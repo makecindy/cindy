@@ -4,13 +4,13 @@ import {
   type MessageSourceHostDevice,
 } from '@cindy/maker-shared/message-source';
 
+const MOBILE_PATH_PREFERENCE = '可用 deliver_files 在当前 Cindy 对话交付文件，手机可预览支持的格式、保存或分享。给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
+
 const MOBILE_OUTPUT_PREFERENCE =
   '产出 HTML 等可预览成品时**优先做成自包含单文件**:样式与脚本内联,'
   + '图片用 data: URI 或公网地址,避免拆成需要同目录资源的多文件产物;'
   + '用户明确要求多文件时照常产出。'
-  + '给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
-
-const MOBILE_PATH_PREFERENCE = '给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
+  + MOBILE_PATH_PREFERENCE;
 
 export function buildMobileClientPromptNote(): string {
   return (

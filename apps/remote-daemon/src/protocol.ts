@@ -59,6 +59,7 @@ export interface DaemonEndpointRecord {
 
 export interface ActiveRemoteDesktopSummary {
   lease: string;
+  leases?: string[];
   peer: string;
   displayId: string;
   controlling: boolean;

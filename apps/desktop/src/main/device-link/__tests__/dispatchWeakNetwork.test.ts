@@ -1,3 +1,7 @@
+import { stat } from 'node:fs/promises';
+
+import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
+import { listRecentWorkdirs } from '../../localDb/ipc/recentWorkdirsCore.js';
 import type { CatalogModel, Provider } from '@cindy/model-providers';
 import * as activeCatalog from '../../maker-host/active-catalog.js';
 import * as pluginEngines from '../../maker-ipc/pluginEnginesIpc.js';
@@ -48,6 +52,11 @@ import {
   type DirectRuntime,
   type DirectRuntimeEvents,
 } from '@cindy/device-link';
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, stat: vi.fn(fs.stat) };
+});
 
 vi.mock('electron', () => ({
   app: {
@@ -1994,6 +2003,56 @@ describe('[3] outbox 保留时长按 channel 收窄', () => {
 });
 
 describe('[5] orphan 截止时间按 channel 收窄', () => {
+  it('distinguishes recent directory queries from a stalled filesystem probe without logging paths', async () => {
+    const client = mkClient();
+    const channel = 'local-db:recent-workdirs:list';
+    const directories = deferred<unknown[][]>();
+    const sessions = deferred<unknown[][]>();
+    const probe = deferred<Awaited<ReturnType<typeof stat>>>();
+    vi.mocked(stat).mockReturnValueOnce(probe.promise);
+    const send = vi.fn().mockReturnValueOnce(directories.promise).mockReturnValueOnce(sessions.promise);
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected database operation'); };
+    const db = {
+      drizzle: createDrizzleProxy({ send }), vecAvailable: false,
+      query: unexpected, queryOne: unexpected, exec: unexpected, tx: unexpected, dispose: unexpected,
+    };
+    invokeRegistry.register(channel, () => listRecentWorkdirs(db, []));
+    const handling = __testing.handleInvoke(client as never, 'ctrl-a', 'fedcba98-1234', { channel, args: [] });
+    const path = '/private/project-name';
+    try {
+      await vi.advanceTimersByTimeAsync(125);
+      directories.resolve([[path, 1000]]);
+      await vi.advanceTimersByTimeAsync(250);
+      sessions.resolve([[path, null, 'pi']]);
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(stat).toHaveBeenCalledWith(path);
+      expect(client.sendInvokeResult).not.toHaveBeenCalled();
+      probe.resolve({ isDirectory: () => true } as Awaited<ReturnType<typeof stat>>);
+      await handling;
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(client.sendInvokeResult.mock.calls[0][2]).toEqual({ ok: true, result: [
+        { path, lastUsedAt: new Date(1000).toISOString(), exists: true, knownAgentKinds: ['pi'] },
+      ] });
+      const events = diagnosticLog.info.mock.calls
+        .filter(([message]) => typeof message === 'string' && message.startsWith('device-link diagnostic '))
+        .map(([message]) => JSON.parse(message.slice('device-link diagnostic '.length)))
+        .filter(event => event.stage === 'execution' && event.request === 'fedcba98');
+      expect(JSON.stringify(events)).not.toContain(path);
+      expect(events).toMatchObject([
+        { outcome: 'waiting', activeStage: 'workdirStat', stagesMs: { workdirRows: 125, workdirSessions: 250 } },
+        { outcome: 'settled', activeStage: null, stagesMs: {
+          workdirRows: 125, workdirSessions: 250, workdirStat: 31_000, handler: 31_375,
+        } },
+      ]);
+    } finally {
+      directories.resolve([]);
+      sessions.resolve([]);
+      probe.resolve({ isDirectory: () => false } as Awaited<ReturnType<typeof stat>>);
+      vi.mocked(stat).mockReset();
+      await handling;
+    }
+  });
+
   it('records execution completion only when the handler settles after the orphan deadline', async () => {
     const client = mkClient();
     const busy = vi.fn();

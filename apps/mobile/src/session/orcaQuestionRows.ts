@@ -8,6 +8,10 @@ type SessionSignals = Pick<typeof remoteSessionStore,
   'getPendingInteractions' | 'getSessionLiveActivity'>
   & Partial<Pick<typeof remoteSessionStore, 'hasKnownPendingInteractions'>>;
 
+function isUnhandledInteraction(kind: string | undefined): boolean {
+  return kind === 'permission' || kind === 'plan_review' || kind === 'input_handoff';
+}
+
 export function projectOrcaQuestionRows(
   sessions: readonly RemoteSession[],
   signals: SessionSignals,
@@ -17,6 +21,7 @@ export function projectOrcaQuestionRows(
 ) {
   const pendingCounts = new Map<string, number>();
   const workerTargets = new Map<string, RemoteSession>();
+  const approvalTargets = new Map<string, RemoteSession>();
   const visibleWorkers = new Set<string>();
   const leads = new Map(sessions.filter(s => s.orcaRole === 'lead' && s.status === 'active').map(s => [s.id, s]));
   const ownQuestions = new Set<string>();
@@ -42,9 +47,21 @@ export function projectOrcaQuestionRows(
         || (session.orcaHasPendingQuestion ??
           (live?.phase === 'needs-interaction' && (!live.interactionKind || live.interactionKind === 'ask_user_question'))));
     const questions = pending.filter(item => item.request.kind === 'ask_user_question').length || Number(waiting);
+    if (showOrphanRemoteWorkers && !remote && session.orcaRole === 'worker' && !questions
+        && live?.phase === 'needs-interaction' && isUnhandledInteraction(live.interactionKind)) {
+      const answeredHere = pending.length === 0 && signals.hasKnownPendingInteractions?.(session.id, device);
+      if (answeredHere) continue;
+      const approvals = pending.filter(item => isUnhandledInteraction(item.request.kind)).length || 1;
+      if (!lead) {
+        visibleWorkers.add(session.id);
+        pendingCounts.set(session.id, Math.max(approvals, pending.length));
+      } else if (isLeadAvailable?.(lead) !== false) {
+        pendingCounts.set(lead.id, (pendingCounts.get(lead.id) ?? 0) + approvals);
+        if (!approvalTargets.has(lead.id)) approvalTargets.set(lead.id, session);
+      }
+      continue;
+    }
     if (listRemoteWorker) {
-      const isUnhandledInteraction = (kind: string | undefined) =>
-        kind === 'permission' || kind === 'plan_review' || kind === 'input_handoff';
       const hasUnhandledInteraction = pending.some(item => isUnhandledInteraction(item.request.kind))
         || (!pendingIsKnown && live?.phase === 'needs-interaction' && isUnhandledInteraction(live.interactionKind));
       const hasUnhandledError = live?.phase === 'error' && live.attention !== false;
@@ -73,6 +90,12 @@ export function projectOrcaQuestionRows(
     }
     pendingCounts.set(lead.id, (pendingCounts.get(lead.id) ?? 0) + questions);
     if (!workerTargets.has(lead.id)) workerTargets.set(lead.id, session);
+  }
+  for (const [id, worker] of approvalTargets) {
+    const lead = leads.get(id)!;
+    const leadIsWaiting = signals.getPendingInteractions(id, lead.deviceLinkDeviceId).length > 0
+      || signals.getSessionLiveActivity(id, lead.deviceLinkDeviceId)?.phase === 'needs-interaction';
+    if (!workerTargets.has(id) && !leadIsWaiting) workerTargets.set(id, worker);
   }
   for (const id of ownQuestions) workerTargets.delete(id);
   return { pendingCounts, workerTargets, visibleWorkers };

@@ -8,6 +8,8 @@ const h = vi.hoisted(() => ({
   peerOnline: true,
   presenceVersion: 0,
   historyActive: false,
+  appState: 'active' as 'active' | 'background' | 'inactive',
+  appStateListeners: new Set<(state: 'active' | 'background' | 'inactive') => void>(),
   outboxListeners: new Set<() => void>(),
   deliveryRun: vi.fn(async () => {}),
   deliveryWake: vi.fn(),
@@ -17,8 +19,11 @@ const h = vi.hoisted(() => ({
 vi.mock('react-native', () => ({
   Alert: { alert: vi.fn() },
   AppState: {
-    currentState: 'active',
-    addEventListener: () => ({ remove: () => {} }),
+    get currentState() { return h.appState; },
+    addEventListener: (_event: string, listener: (state: 'active' | 'background' | 'inactive') => void) => {
+      h.appStateListeners.add(listener);
+      return { remove: () => { h.appStateListeners.delete(listener); } };
+    },
   },
   Platform: { OS: 'ios', select: (map: Record<string, unknown>) => map.ios },
 }));
@@ -313,6 +318,46 @@ describe('MobileOutboxBridge idle streaming guard', () => {
       expect(h.deliveryRun).toHaveBeenCalledTimes(1);
     } finally {
       remoteSessionStore.leaveSessionMessageDetail('s-stream', 'detail-blur', authority);
+    }
+  });
+
+  it('wakes delivery and enables canRun when appForegroundState reconciles active while raw AppState stays background', async () => {
+    const { noteUserForegroundInteraction, resetAppForegroundStateForTests } = await import('@/platform/appForegroundState');
+    const record = {
+      accountId: 'fixture-account',
+      deviceId: 'pc',
+      state: 'host-owned',
+      retrySafe: true,
+      item: { sessionId: 's', clientId: 'c' },
+    } as DurableOutboxRecord;
+    h.records = [record];
+    h.historyActive = true;
+    try {
+      await act(async () => root.render(createElement(MobileOutboxBridge)));
+      const { canRun } = vi.mocked(createDurableOutboxDelivery).mock.calls[0]![0];
+      expect(canRun(record)).toBe(true);
+
+      await act(async () => {
+        h.appState = 'background';
+        for (const listener of [...h.appStateListeners]) listener('background');
+      });
+      expect(canRun(record)).toBe(false);
+      h.deliveryWake.mockClear();
+      h.deliveryRun.mockClear();
+
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+        expect(noteUserForegroundInteraction('touch')).toBe(true);
+        await Promise.resolve();
+      });
+      expect(h.appState).toBe('background');
+      expect(canRun(record)).toBe(true);
+      expect(h.deliveryWake).toHaveBeenCalledOnce();
+      expect(h.deliveryRun).toHaveBeenCalled();
+    } finally {
+      h.appState = 'active';
+      h.appStateListeners.clear();
+      resetAppForegroundStateForTests();
     }
   });
 });

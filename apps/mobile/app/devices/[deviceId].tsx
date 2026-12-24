@@ -43,6 +43,7 @@ import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { useRemoteSyncTask } from '@/device-link/remoteSyncTask';
+import { useDeviceSessionListVersionSync } from '@/session/useDeviceSessionListVersionSync';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { resolveMobileProjectRouteTitle } from '@/session/projectAliasPresentation';
 import {
@@ -411,9 +412,12 @@ function DeviceDetailScreenContent() {
     void loadSessions();
   }, [loadSessions, listQueryScope]);
 
-  useEffect(() => {
-    if (screenFocused && appStateActive && scheduleEventSnapshot.sessionListVersion > 0) void loadSessions();
-  }, [appStateActive, loadSessions, scheduleEventSnapshot.sessionListVersion, screenFocused]);
+  useDeviceSessionListVersionSync({
+    loadSessions,
+    screenFocused,
+    appStateActive,
+    sessionListVersion: scheduleEventSnapshot.sessionListVersion,
+  });
 
   useEffect(() => {
     if (!screenFocused || !appStateActive) return;

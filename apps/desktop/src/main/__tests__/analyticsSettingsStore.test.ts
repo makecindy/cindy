@@ -80,6 +80,23 @@ describe('analytics settings store', () => {
     expect(reloaded.isAnalyticsAllowed()).toBe(true);
   });
 
+  it('allows install sending only from a valid record already in the current settings cache', async () => {
+    const store = await importStore();
+    fs.writeFileSync(settingsFile(), JSON.stringify({ privacyConsentAccepted: true }));
+    expect(store.isAnalyticsAllowedInMemory()).toBe(false);
+    expect(store.readAnalyticsSettings().privacyConsentAccepted).toBe(true);
+    expect(store.isAnalyticsAllowedInMemory()).toBe(true);
+
+    fs.writeFileSync(settingsFile(), JSON.stringify({ privacyConsentAccepted: true, analyticsEnabled: 'invalid' }));
+    store.refreshAnalyticsSettingsFromDisk();
+    store.readAnalyticsSettings();
+    expect(store.isAnalyticsAllowedInMemory()).toBe(false);
+    store.setAnalyticsEnabled(false);
+    expect(store.isAnalyticsAllowedInMemory()).toBe(false);
+    store.setAnalyticsEnabled(true);
+    expect(store.isAnalyticsAllowedInMemory()).toBe(true);
+  });
+
   it('keeps consent but stops reporting when the toggle is switched off', async () => {
     const store = await importStore();
     store.acceptPrivacyConsent();

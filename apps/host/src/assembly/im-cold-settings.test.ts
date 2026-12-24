@@ -1089,6 +1089,13 @@ test('resuming members on Host resets the guest streak counted by the Host guest
   const again = await f.primaryDoc.call('maker:im-chat-settings:resume-members', ['feishu', CHATS.feishu, null]);
   assert.equal((again.body.result as { membersPaused: boolean }).membersPaused, false);
   assert.equal(readImChatSettings('feishu', 'bot_feishu', CHATS.feishu)?.membersPaused, false);
+
+  const raised = await f.primaryDoc.call('maker:im-chat-settings:set', ['feishu', CHATS.feishu, { memberLimit: 30 }, null]);
+  assert.equal((raised.body.result as { memberLimit: number }).memberLimit, 30);
+  for (let i = 0; i < 30; i += 1) assert.equal(await gate.admit(guest(), notify), true);
+  assert.equal(await gate.admit(guest(), notify), false);
+  const rejected = await f.primaryDoc.call('maker:im-chat-settings:set', ['feishu', CHATS.feishu, { memberLimit: 11 }, null]);
+  assert.equal(rejected.body.error?.code, 'INVALID_PARAMS');
 });
 
 test('a chat settings write refuses when the writer is lost just before the file write and leaves the file untouched', async context => {

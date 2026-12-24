@@ -869,6 +869,14 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return rows.length > 0;
   }
 
+  async hasFailureSinceSuccess(scheduleId: string, firedAt: number): Promise<boolean> {
+    const [row] = await this.getDb().select({ status: scheduleRuns.status }).from(scheduleRuns).where(sql`
+      schedule_id = ${scheduleId} AND fired_at <= ${firedAt}
+      AND status IN ('success', 'failed', 'interrupted')
+    `).orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.finishedAt), desc(scheduleRuns.id)).limit(1);
+    return row?.status === 'failed' || row?.status === 'interrupted';
+  }
+
   async previousPrecheckFailures(scheduleId: string, firedAt: number): Promise<number | undefined> {
     const limit = 32;
     const rows = await this.getDb().select({

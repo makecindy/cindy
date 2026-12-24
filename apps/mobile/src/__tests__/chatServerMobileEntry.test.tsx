@@ -67,11 +67,13 @@ import { createDurableOutbox } from '@/session/durableOutbox';
 import { enqueueChatMessage } from '@/chat/chatOutbox';
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { createChatOutboxDelivery } from '@/chat/chatOutbox';
+import { useChatClient } from '@/chat/useChatServer';
 import { createChatServerClient } from '@/chat/chatServerClient';
 import { forgetChatMessages } from '@/chat/chatMessageCache';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex } from '@/chat/chatMessageCache';
+import { runMemoryPressureReleasers } from '@/session/memoryPressureRegistry';
 import { isRemoteResourceUnread, clearRemoteResourceCache, markRemoteResourceRead, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
 import { configureNativeBackgroundUploadRuntime, type NativeBackgroundUploadOutcome } from '@/session/nativeBackgroundUpload';
@@ -3508,5 +3510,49 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     h.focused = false;
     await render();
     await expect(chat.act('stop')).rejects.toThrow('OWNER_CHANGED');
+  });
+
+  it('evicts idle group history caches under memory pressure while keeping the mounted group room intact', async () => {
+    const idleRoomId = '00000000-0000-4000-8000-000000000799';
+    const idleRoom = { ...room, id: idleRoomId, name: 'Idle Group' };
+    const members = [{ id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null }];
+    const activeMsg = { id: '00000000-0000-4000-8000-000000000791', seq: '1', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Active msg' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
+    const idleMsg = { id: '00000000-0000-4000-8000-000000000792', seq: '1', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Idle msg' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      options.assertCurrent();
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' } };
+      if (path === `/v1/conversations/${id}/snapshot`) return { room, members, messages: [activeMsg], cursor: '1' };
+      if (path === `/v1/conversations/${idleRoomId}/snapshot`) return { room: idleRoom, members, messages: [idleMsg], cursor: '1' };
+      if (path.includes('/messages?')) return path.includes(id) ? [activeMsg] : [idleMsg];
+      if (path.endsWith('/plans') || path.includes('/execution-failures?') || path.endsWith('/executions')) return [];
+      return [];
+    });
+
+    let activeRoomId = idleRoomId;
+    let clientApi!: ReturnType<typeof useChatClient>;
+    function SwitchingProbe() {
+      clientApi = useChatClient();
+      chat = useBotGroupChat(host, activeRoomId);
+      return null;
+    }
+
+    await render(SwitchingProbe);
+    await flushChatMessageCache();
+    expect(peekChatMessages(idleRoomId)).not.toBeNull();
+    expect(clientApi.client.peekSnapshot(idleRoomId)).toBeDefined();
+
+    activeRoomId = id;
+    await render(SwitchingProbe);
+    await flushChatMessageCache();
+    expect(peekChatMessages(id)).not.toBeNull();
+    expect(clientApi.client.peekSnapshot(id)).toBeDefined();
+
+    runMemoryPressureReleasers();
+
+    expect(peekChatMessages(id)).not.toBeNull();
+    expect(clientApi.client.peekSnapshot(id)).toBeDefined();
+    expect(peekChatMessages(idleRoomId)).toBeNull();
+    expect(clientApi.client.peekSnapshot(idleRoomId)).toBeUndefined();
+    expect(chat.state.kind).toBe('ready');
   });
 });

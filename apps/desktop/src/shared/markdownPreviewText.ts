@@ -55,7 +55,8 @@ const disableGfmAutolinkLiterals: Plugin<[], string, Root> = function () {
 const previewParser = unified()
   .use(remarkParse)
   .use(remarkGfm)
-  .use(disableGfmAutolinkLiterals);
+  .use(disableGfmAutolinkLiterals)
+  .freeze();
 
 function sliceSafeCodeUnitPrefix(text: string, maxCodeUnits: number): string {
   if (text.length <= maxCodeUnits) return text;

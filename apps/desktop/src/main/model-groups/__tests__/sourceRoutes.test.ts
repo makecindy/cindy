@@ -11,7 +11,7 @@ import {
 } from '../../../shared/modelGroups.js';
 import { pickModelGroupCandidate } from '../pick.js';
 import { createModelGroupResolver } from '../resolver.js';
-import { effectiveModelGroupsConfig } from '../sourceRoutes.js';
+import { augmentRouteWithSameAccountRemoteFailovers, effectiveModelGroupsConfig } from '../sourceRoutes.js';
 import { computeModelGroupSwitchOffer } from '../switchOffer.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 
@@ -1316,4 +1316,42 @@ it('propagates autoReservePercent and manual source route reservePercent onto ex
   expect(childrenOf(out, 'auto:openai').every((child) => child.reservePercent === 15)).toBe(true);
   expect(childrenOf(out, 'sr-manual').every((child) => child.reservePercent === 20)).toBe(true);
   expect(modelGroupsConfigForRemote(out, { includeSourceRoutes: true }).sourceRoutes?.find((r) => r.id === 'auto:openai')?.reservePercent).toBe(15);
+});
+
+it('skips disabled local candidates when expanding same-account remote failovers', () => {
+  const localOpenAi = view('openai', 'OpenAI', 'codex', ['gpt-6-luna'], {
+    auth: { method: 'oauth' },
+    subscriptionAccountPool: 'openai',
+    subscriptionAccountKeys: ['acct-1'],
+  });
+  const remoteOpenAi = view('openai', 'OpenAI', 'codex', ['gpt-6-luna'], {
+    auth: { method: 'oauth' },
+    subscriptionAccountPool: 'openai',
+    subscriptionAccountKeys: ['acct-1'],
+    remoteInvocationEnabled: true,
+  });
+  const catalog = {
+    views: [localOpenAi],
+    agents: AGENTS,
+    remote: new Map([['studio', [remoteOpenAi]]]),
+    localAccounts: new Map([['openai', [{ id: 'a1', label: 'a1', accountKey: 'acct-1', usable: true }]]]),
+    available: () => true,
+  };
+  const disabledOnly = augmentRouteWithSameAccountRemoteFailovers({
+    id: 'manual-off',
+    name: 'Manual Off',
+    strategy: 'order',
+    candidates: [{ agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt-6-luna', off: true }],
+  }, catalog);
+  expect(disabledOnly.route.candidates).toHaveLength(1);
+  expect(disabledOnly.failoverCovers.size).toBe(0);
+
+  const enabled = augmentRouteWithSameAccountRemoteFailovers({
+    id: 'manual-on',
+    name: 'Manual On',
+    strategy: 'order',
+    candidates: [{ agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt-6-luna' }],
+  }, catalog);
+  expect(enabled.route.candidates).toHaveLength(2);
+  expect(enabled.route.candidates[1]).toMatchObject({ agentDeviceId: 'studio', providerId: 'openai', tier: 'fallback' });
 });

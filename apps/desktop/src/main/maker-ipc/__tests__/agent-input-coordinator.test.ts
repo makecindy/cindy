@@ -6,7 +6,12 @@ import { HostTurnErrorReceipts } from '../../../../../host/src/agent/turn-error-
 import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud.js';
-import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
+import {
+  BotCapabilityRefreshDeferredError,
+  createBotCompactRuntimeRefreshCoordinator,
+  prepareBotCapabilityEpochBeforeSend,
+} from '../botCompactRuntimeRefresh.js';
+import { createSessionActivityReader } from '../sessionActivityReader.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BackgroundWakeDeferral, canStartBackgroundWake } from '../../remote-agent/controller/backgroundJobWakeup.js';
 import * as sendDiagnostics from '../../remote-agent/sendDiagnostics.js';
@@ -109,11 +114,15 @@ import { runSchedulerQueuedPreparation } from '../schedulerQueuedPreparation.js'
 import {
   createPiTranslateContext, disposePiTranslateContext, translatePiEvent,
 } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
+import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
+import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/shared/usage-tracker.js';
+import { newRuntimeState, translateSdkMessage } from '../../../../../../packages/maker-core/src/agents/claude-code/translator.js';
+import { resolveSessionUsageReset } from '../sessionUsageReset.js';
 import type { AgentEvent } from '../../../../../../packages/maker-core/src/types/events.js';
 import type { Logger } from '../../../../../../packages/maker-core/src/interfaces/logger.js';
 import {
   InterruptedTurnAutoResumeGuard, INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
-  isInterruptedTurnError,
+  codexReconnectRecoveryNote, isInterruptedTurnError,
 } from '../interruptedTurnAutoResume.js';
 import { createQueuedDispatchReceipts } from '../queuedDispatchReceipts.js';
 import { discardQueuedInvitationWelcomes } from '../queuedInvitationWelcome.js';
@@ -4701,6 +4710,82 @@ describe('AgentInputCoordinator send transaction', () => {
     }
   });
 
+  it.each(['task', 'continuation'])('resumes a deferred companion input when only a background %s remains', async kind => {
+    vi.useFakeTimers();
+    try {
+      const harness = createHarness();
+      const queue = harness.coordinator;
+      const sid = 'companion-background';
+      let turnActive = true;
+      const session = {
+        id: sid, instanceId: 'current',
+        isTurnRunning: () => false,
+        getTurnControlSnapshot: () => ({ active: turnActive }),
+        listBackgroundTasks: () => kind === 'task' ? [{}] : [],
+        countPendingWakeContinuations: () => kind === 'continuation' ? 1 : 0,
+      };
+      harness.setTurnSessionIdentity(session);
+      const refresh = vi.fn(async () => 'refreshed' as const);
+      const coordinator = createBotCompactRuntimeRefreshCoordinator({
+        hasPendingInteraction: () => false, refresh,
+        onReady: id => queue.onBotCapabilityRefreshReady(id),
+      });
+      const accepting = deferred<void>();
+      const dispatch = harness.sendToAgent.getMockImplementation()!;
+      harness.sendToAgent.mockImplementation(async (...args) => {
+        const outcome = await prepareBotCapabilityEpochBeforeSend(session, {
+          readSession: async () => ({ role: 'canonical', source: 'bot', status: 'active', workingDir: '/repo' }),
+          preflight: async () => true, coordinator,
+        });
+        if (outcome === 'deferred') throw new BotCapabilityRefreshDeferredError();
+        await accepting.promise;
+        return dispatch(...args);
+      });
+      await queue.ensureQueueRestored(sid);
+      queue.enqueue(sid, makeItem('original', 'queued before the terminal event'));
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(harness.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(harness.onDispatchedUserTurn).not.toHaveBeenCalled();
+
+      turnActive = false;
+      queue.onTurnEvent(sid, 'done');
+      queue.resume(sid);
+      const readActivity = createSessionActivityReader({
+        getLiveSnapshot: () => null,
+        getPersistedFacts: async () => ({ status: 'active', title: null, startedAt: 1, endedAt: 2, clearedAt: null }),
+        getLatestTerminal: async () => undefined,
+        isTurnRunning: session.isTurnRunning,
+      });
+      expect(await readActivity(sid)).toMatchObject({ phase: 'completed', currentTurnActive: false });
+      expect(queue.getProjection(sid)).toMatchObject({ queuePaused: false, error: null, recovery: null });
+      expect(queue.getQueueInspection(sid)).toMatchObject([{ queuedMessageId: 'original', consuming: false }]);
+      expect(queue.getActiveInputClientId(sid)).toBeNull();
+      expect(coordinator.isBlockedOnlyByBackgroundTasks(session)).toBe(true);
+      await Promise.all([coordinator.attempt(session), coordinator.attempt(session)]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(queue.getQueueInspection(sid)).toMatchObject([{ queuedMessageId: 'original', consuming: true }]);
+      await coordinator.attempt(session);
+      accepting.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refresh).not.toHaveBeenCalled();
+      expect(coordinator.hasPending(sid, session)).toBe(true);
+      expect(harness.sendToAgent).toHaveBeenCalledTimes(3);
+      expect(harness.onDispatchedUserTurn).toHaveBeenCalledTimes(1);
+      expect(queue.getActiveInputClientId(sid)).toBe('original');
+      expect(queue.getQueueInspection(sid)).toEqual([]);
+      const snapshot = harness.persistQueueSnapshot.mock.calls.at(-1)![1];
+      expect(snapshot).toEqual([]);
+      const restarted = createHarness();
+      restarted.setLoadQueueSnapshot(async () => snapshot);
+      await restarted.coordinator.ensureQueueRestored(sid);
+      expect(restarted.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+      await flush();
+      expect(restarted.sendToAgent).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps waiting after an early fallback and dispatches only after the late refresh', async () => {
     vi.useFakeTimers();
     try {
@@ -6971,6 +7056,119 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(persist?.content).toBe(CONTINUE_AFTER_ERROR_PROMPT);
     expect(h.sendToAgent.mock.calls[1]?.[2]?.planMode).toBe(false);
     expect(h.onDispatchedUserTurn.mock.calls[1]?.[1]?.originalSyntheticTrigger).toBe('continue');
+  });
+
+  it('continues a Codex encrypted-content hydration failure without replaying the failed history', async () => {
+    const h = createHarness();
+    const sid = 'retry-codex-invalid-encrypted-content';
+    h.setAgentKind('codex');
+    const original = makeItem('q-first', 'original long task');
+    original.createOpts = { ...original.createOpts, agentKind: 'codex' };
+    h.coordinator.enqueue(sid, original);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(
+      sid,
+      'error',
+      'Encrypted content could not be decrypted or parsed. code=invalid_encrypted_content',
+      { errorStatus: 400 },
+    );
+    await flush();
+
+    const failedProjection = latestProjection(h.projections);
+    expect(failedProjection.error).toContain('invalid_encrypted_content');
+    expect(failedProjection.recovery?.kind).toBe('active-turn');
+    expect(failedProjection.recovery?.kind === 'active-turn' && failedProjection.recovery.item.clientId).toBe('q-first');
+    expect(failedProjection.pendingQueue).toEqual([]);
+    expect(failedProjection.turnInProgress).toBe(false);
+
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({
+      type: 'user',
+      content: CONTINUE_AFTER_ERROR_PROMPT,
+    });
+    expect(h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage?.content).toBe(CONTINUE_AFTER_ERROR_PROMPT);
+    expect(original.chatMessage.content).toBe('original long task');
+    expect(h.onDispatchedUserTurn.mock.calls[1]?.[1]?.originalSyntheticTrigger).toBe('continue');
+  });
+
+  it.each([undefined, 'codex_reconnect_stalled'])('surfaces a blocked encrypted-content takeover and continues on manual retry with reason %s', async (reason) => {
+    const h = createHarness();
+    const sid = 'auto-retry-codex-invalid-encrypted-content';
+    const encryptedContentError = 'Encrypted content could not be decrypted or parsed. code=invalid_encrypted_content';
+    h.setAgentKind('codex');
+    h.setResumableTurnErrorCandidate(() => true);
+    h.setResumableTurnErrorTakeover({
+      attempt: 1,
+      maxAttempts: 3,
+      sessionTotal: 1,
+      reason,
+      error: encryptedContentError,
+    });
+    const original = makeItem('q-auto', 'original long task');
+    original.createOpts = { ...original.createOpts, agentKind: 'codex' };
+    h.coordinator.enqueue(sid, original);
+    await flush();
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', encryptedContentError, { errorStatus: 400, reason });
+    await flush();
+
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: null,
+      recovery: { kind: 'active-turn' },
+      autoResumePending: { reason, error: encryptedContentError },
+      turnInProgress: false,
+    });
+
+    await expect(h.coordinator.autoRetryLastError(sid, 2)).resolves.toBe('superseded');
+    await expect(h.coordinator.autoRetryLastError(sid, 1)).resolves.toBe('no-progress');
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    h.coordinator.abandonAutoResume(sid, encryptedContentError, 1);
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: encryptedContentError,
+      recovery: { kind: 'active-turn' },
+    });
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    const content = reason
+      ? `${CONTINUE_AFTER_ERROR_PROMPT}\n\n---\n${codexReconnectRecoveryNote({ errorStatus: 400 })}`
+      : CONTINUE_AFTER_ERROR_PROMPT;
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content });
+  });
+
+  it.each([
+    { message: 'Error running remote compact task: { "type": "error", "error": { "code": "invalid_encrypted_content" } }', reason: undefined },
+    { message: 'invalid_encrypted_content', reason: 'remote-compact-encrypted-content' },
+  ])('keeps remote compact encrypted-content recovery on its existing replay path for $message', async ({ message, reason }) => {
+    const h = createHarness();
+    const sid = 'retry-codex-remote-compact-encrypted-content';
+    h.setAgentKind('codex');
+    const original = makeItem('q-compact', 'original long task');
+    original.createOpts = { ...original.createOpts, agentKind: 'codex' };
+    h.coordinator.enqueue(sid, original);
+    await flush();
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(
+      sid,
+      'error',
+      message,
+      { errorStatus: 400, reason },
+    );
+    await flush();
+
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'original long task' });
   });
 
   it('active-turn retry with snapshot builds a checkpoint continuation', async () => {
@@ -24637,6 +24835,141 @@ describe('usage-limit wait (ordinary tasks)', () => {
     }
   });
 
+  it.each([
+    { shape: 'result only', envelope: false, stop: false },
+    { shape: 'with prior transport error', envelope: true, stop: false },
+    { shape: 'Sonnet five-hour limit after Opus child', envelope: true, stop: false, fiveHour: true },
+    { shape: 'Stop before reset', envelope: true, stop: true },
+  ])('honors the SDK quota reset in the desktop queue ($shape)', async ({ envelope, stop, fiveHour }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1794574745138);
+    const resetAt = fiveHour ? Date.now() + 5 * 3600_000 : 1794607200000;
+    const sid = 'claude-weekly-quota';
+    const limitMessage = fiveHour ? "You've hit your 5-hour limit" : "You've hit your weekly limit · resets 5pm (America/New_York)";
+    const h = createHarness();
+    const route = {
+      sessionId: sid, agentKind: 'claude-code',
+      modelId: fiveHour ? 'claude-sonnet-4-6' : 'claude-opus-5-5[1m]', providerId: 'anthropic-synthetic-subscription',
+      agentDeviceId: null, remoteHostId: null, sdkSessionId: 'synthetic-sdk',
+    } as const;
+    const readLocalLimit = vi.fn(async () => null);
+    const interrupted = new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: mocks.logger, random: () => 0 });
+    h.isResumableTurnErrorCandidate.mockImplementation(isInterruptedTurnError);
+    h.onResumableTurnError.mockImplementation((id, signals) => {
+      if (!isInterruptedTurnError(signals)) return null;
+      const decision = interrupted.onInterruptedTurn(id, Date.now());
+      return decision.action === 'resume' ? { ...decision, error: signals.message } : null;
+    });
+    const usage = new UsageLimitAutoResume({
+      now: Date.now,
+      random: () => 0,
+      setTimer: setTimeout,
+      clearTimer: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      isEligible: async () => true,
+      resolveResetAt: (_id, signals) => resolveSessionUsageReset(route, signals, {
+        now: Date.now, scopeKey: () => 'synthetic-owner', localFamilyOf: () => 'claude',
+        readLocalLimit, readRemoteProviders: async () => [], readRemoteLimit: async () => null,
+        unavailable: () => {},
+      }),
+      arm: (id, token, at) => h.coordinator.armUsageLimitWait(id, token, at),
+      isCurrent: (id, token) => h.coordinator.isUsageLimitWaitCurrent(id, token),
+      cancel: (id, token) => { h.coordinator.cancelUsageLimitWait(id, token); },
+      continueSession: (id, token, info) => h.coordinator.continueAfterUsageLimitReset(id, token, info),
+      log: () => {},
+    });
+    h.onUsageLimitedTurnError.mockImplementation((id, signals, _item, token) => usage.onTurnError(id, signals, token));
+    try {
+      const createOpts = {
+        agentKind: route.agentKind, model: route.modelId, providerId: route.providerId, workingDir: '/repo',
+      };
+      h.coordinator.enqueue(sid, makeItem('first', 'original task', { createOpts }));
+      await flush();
+      const queue = createAsyncQueue<AgentEvent>();
+      const context: Parameters<typeof translateSdkMessage>[2] = {
+        rt: newRuntimeState(), tracker: new UsageTracker(), log: mocks.logger,
+        turn: {
+          text: '', toolUses: 0, apiCalls: 0, sawCompactBoundary: false,
+          hasEmittedText: false, uiEmittedText: '', pendingApiError: null,
+          interruptRequested: false, generation: 0, interruptGeneration: 0, lastAssistantMsgHadSubstance: true,
+        },
+        getModel: () => route.modelId, getProviderId: () => route.providerId, nativeSubscription: true,
+        getEffort: () => 'high', getPermissionMode: () => 'auto', getSdkSessionId: () => 'synthetic-sdk',
+        getLogTitle: () => undefined, onSessionId: () => {},
+      };
+      const emit = (event: unknown) => translateSdkMessage(event, queue, context);
+      if (fiveHour) {
+        emit({ type: 'rate_limit_event', rate_limit_info: {
+          status: 'rejected', rateLimitType: 'seven_day_opus', resetsAt: Date.now() / 1000 + 168 * 3600,
+        } });
+        emit({ type: 'assistant', error: 'rate_limit', parent_tool_use_id: 'opus-task',
+          message: { model: 'claude-opus-4-6', content: [{ type: 'text', text: 'Opus weekly limit' }] } });
+      }
+      if (envelope) {
+        emit({
+          type: 'assistant', error: 'server_error', uuid: 'api-error',
+          message: { content: [{ type: 'text', text: 'API Error: Connection closed mid-response.' }] },
+        });
+      }
+      emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: fiveHour ? 'five_hour' : 'seven_day', resetsAt: resetAt / 1000 } });
+      emit({
+        type: 'result', is_error: true, terminal_reason: 'api_error', stop_reason: 'stop_sequence',
+        result: limitMessage, total_cost_usd: 0,
+      });
+      emit({ type: 'command_lifecycle', state: 'cancelled', command_uuid: 'synthetic-command' });
+      queue.end();
+      h.setRunning(false);
+      let terminal: ReturnType<typeof readTerminalTurnErrorSignals> | undefined;
+      for await (const event of queue) {
+        if (event.type === 'error') {
+          terminal = readTerminalTurnErrorSignals(event, event);
+          h.coordinator.onTurnEvent(sid, 'error', terminal.message, terminal.signals);
+        } else if (event.type === 'done') {
+          h.coordinator.onTurnEvent(sid, 'done');
+        }
+      }
+      await flush();
+      const resumeAt = resetAt + 60_000;
+      expect.soft(h.coordinator.isAutoResumePending(sid)).toBe(false);
+      expect.soft(h.coordinator.getProjection(sid).usageLimitWait).toEqual({ resumeAt });
+      expect.soft(readLocalLimit).not.toHaveBeenCalled();
+      if (stop) {
+        h.coordinator.stop(sid);
+        h.coordinator.enqueue(sid, makeItem('replacement', 'new user input', { createOpts }));
+        await vi.advanceTimersByTimeAsync(resumeAt - Date.now() + 1);
+        expect(h.sendToAgent.mock.calls.map(([, message]) => message)).toEqual([
+          { type: 'user', content: 'original task' }, { type: 'user', content: 'new user input' },
+        ]);
+        expect(h.coordinator.getProjection(sid).usageLimitWait).toBeNull();
+        return;
+      }
+
+      await vi.advanceTimersByTimeAsync(resumeAt - Date.now() - 1);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect.soft(h.sendToAgent).toHaveBeenCalledTimes(2);
+      if (h.sendToAgent.mock.calls.length === 2) {
+        expect.soft(h.sendToAgent.mock.calls[1]?.[2]).toMatchObject({ providerId: route.providerId });
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'done');
+      }
+      await vi.advanceTimersByTimeAsync(1794618000000 - Date.now());
+      const plan = makeItem('later', 'one-time plan', {
+        createOpts,
+        origin: { kind: 'scheduler', scheduleId: 'one-time', scheduleName: 'One-time check', runId: 'run-1' },
+      });
+      h.coordinator.enqueue(sid, plan);
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      const dispatchedPlans = h.sendToAgent.mock.calls.filter(([, , , opts]) => opts.origin?.kind === 'scheduler');
+      expect.soft(dispatchedPlans).toHaveLength(1);
+      expect.soft(dispatchedPlans[0]?.[1]).toEqual({ type: 'user', content: plan.text });
+      expect.soft(dispatchedPlans[0]?.[3].origin).toEqual(plan.origin);
+      expect(terminal?.signals).toMatchObject({ usageLimit: true, usageResetAt: resetAt });
+    } finally {
+      usage.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('reports the limit error with a candidate token and keeps the normal error banner', async () => {
     const sid = 'usage-wait-notify';
     const { h, candidate } = await failWithLimit(sid, true);
@@ -27551,10 +27884,10 @@ describe('queue message hold (single message)', () => {
 });
 
 describe('tail recovery', () => {
-  async function failQueueHead(sid: string) {
+  async function failQueueHead(sid: string, message = 'Could not complete the project operation.') {
     const h = createHarness();
     await h.coordinator.ensureQueueRestored(sid);
-    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('REHYDRATE_FAILED', 'Could not complete the project operation.'));
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('REHYDRATE_FAILED', message));
     h.coordinator.enqueue(sid, makeItem('head', 'original input'));
     await flush();
     return h;
@@ -27573,6 +27906,12 @@ describe('tail recovery', () => {
     h.coordinator.onTurnEvent('worker', 'done', undefined, undefined, meta);
     return h;
   }
+
+  it('offers only dismissal for an owner token limit even when the failed input is available', async () => {
+    const h = await failQueueHead('owner-limit', '[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.');
+    expect(h.coordinator.getProjection('owner-limit').tailRecovery).toEqual({ id: expect.any(String), action: 'dismiss' });
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
 
   it('names the failed input as the retry target and keeps the id stable across projections', async () => {
     const h = await failQueueHead('tail-retry');

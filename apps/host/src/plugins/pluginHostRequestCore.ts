@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import type { MachineStatus } from '@cindy/device-link';
 import type { CindyMediaCatalogConfig } from '../../../desktop/src/main/cindy-brain/cindyMediaCatalog.js';
 import type { LegacyCindyMediaAction } from '../../../desktop/src/main/cindy-brain/cindyMediaCatalogConfigCore.js';
@@ -27,6 +28,7 @@ export interface HostPluginHostRequests {
     readGhost: () => InstalledGhost | null,
     capability: unknown,
     isLive: () => boolean,
+    signal: AbortSignal,
   ): Promise<GhostCindyPreferenceResult>;
   resourceUsage(readGhost: () => InstalledGhost | null, isLive: () => boolean): Promise<GhostResourceUsageResult>;
 }
@@ -72,7 +74,7 @@ export function createHostPluginHostRequests(ports: HostPluginHostRequestPorts):
   }
 
   return {
-    async cindyPreference(readGhost, capability, isLive) {
+    async cindyPreference(readGhost, capability, isLive, signal) {
       if (typeof capability !== 'string' || !(GHOST_MEDIA_CAPABILITIES as readonly string[]).includes(capability)) {
         return { ok: false, errorCode: 'INVALID_REQUEST', message: '未知的 Cindy 媒体能力' };
       }
@@ -82,8 +84,16 @@ export function createHostPluginHostRequests(ports: HostPluginHostRequestPorts):
       const [type, action] = mediaCapability.split('.') as ['image' | 'video', LegacyCindyMediaAction];
       const catalog = ports.media(type);
       if (!catalog) return { ok: false, errorCode: 'NOT_AVAILABLE', message: '当前没有可用的媒体模型' };
-      await catalog.prepare().catch(() => undefined);
-      if (!isLive()) throwIpcError('PERMISSION_DENIED', REQUEST_EXPIRED);
+      if (signal.aborted || !isLive()) throwIpcError('PERMISSION_DENIED', REQUEST_EXPIRED);
+      const prepared = catalog.prepare().catch(() => undefined);
+      const cancelled = Promise.withResolvers<void>();
+      const subscription = addAbortListener(signal, () => cancelled.resolve());
+      try {
+        await Promise.race([prepared, cancelled.promise]);
+      } finally {
+        subscription[Symbol.dispose]();
+      }
+      if (signal.aborted || !isLive()) throwIpcError('PERMISSION_DENIED', REQUEST_EXPIRED);
       const stillRefused = mediaAdmission(readGhost(), mediaCapability);
       if (stillRefused) return stillRefused;
       const config = catalog.config(action);

@@ -671,14 +671,9 @@ export function SidebarFilterPopover({
           });
         return;
       }
-      const current =
-        controllerManualOrderForDevice(
-          projectOrderScope.deviceId,
-          remoteHostProjectOrders.orders.get(projectOrderScope.deviceId),
-        ) ?? hostKeys;
       void remoteHostProjectOrders
         .apply(projectOrderScope.deviceId, {
-          manualProjectOrder: current,
+          initialManualProjectOrder: hostKeys,
           projectOrder: 'custom',
         })
         .then((result) => {
@@ -694,11 +689,6 @@ export function SidebarFilterPopover({
       return;
     }
     void remoteHostProjectOrders.apply(projectOrderScope.deviceId, {
-      manualProjectOrder:
-        controllerManualOrderForDevice(
-          projectOrderScope.deviceId,
-          remoteHostProjectOrders.orders.get(projectOrderScope.deviceId),
-        ) ?? [],
       projectOrder: 'activity',
     });
   };

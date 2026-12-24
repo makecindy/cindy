@@ -154,6 +154,7 @@ export class ScheduleWebhookQueue {
     plugin: string,
     published: PluginPublishedEvent,
     expectedEndpointId?: string,
+    assertBeforeAccept?: () => void,
   ): Promise<ScheduleWebhookAcceptResult> {
     if (this.stopped) throw new Error('schedule webhook queue is stopped');
     const deliveryId = `${pluginEventSourceId(plugin)}:${published.id}`;
@@ -193,7 +194,7 @@ export class ScheduleWebhookQueue {
       endpoint.receipts[deliveryId] = now;
       this.pruneReceipts(endpoint, now);
       return outcome;
-    });
+    }, assertBeforeAccept);
     if (result === 'queued') this.arm(id);
     return result;
   }
@@ -306,7 +307,10 @@ export class ScheduleWebhookQueue {
     }
   }
 
-  private mutate<T>(change: (state: ScheduleWebhookQueueState) => T | Promise<T>): Promise<T> {
+  private mutate<T>(
+    change: (state: ScheduleWebhookQueueState) => T | Promise<T>,
+    assertBeforeSave?: () => void,
+  ): Promise<T> {
     const write = this.writes.catch(() => undefined).then(async () => {
       const snapshot = structuredClone(this.state);
       const retries = [...this.retries];
@@ -323,6 +327,7 @@ export class ScheduleWebhookQueue {
       }
       const result = await change(snapshot);
       this.pruneExpiredReceiptsAcrossEndpoints(snapshot, this.deps.now());
+      assertBeforeSave?.();
       await this.deps.save(snapshot);
       this.state = snapshot;
       for (const [id, batch] of retries) {

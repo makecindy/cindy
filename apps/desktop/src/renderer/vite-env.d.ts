@@ -3778,6 +3778,8 @@ interface ElectronAPI {
    * Open a local file path with the OS default application. Used by the
    * TextLightbox toolbar Open-in-System button and the Oversize main button.
    */
+  listFileOpeners: (filePath: string) => Promise<import('../shared/openPathResult').PluginFileOpener[]>;
+  openWithPlugin: (filePath: string, instanceId: string) => Promise<boolean>;
   openPath: (filePath: string) => Promise<import('../shared/openPathResult').OpenPathResult>;
 
   /**
@@ -4957,6 +4959,7 @@ interface ElectronAPI {
       /** Only one hybrid discovery leg answered: absence is not an authoritative removal. */
       partial?: boolean;
       accountDirectory?: true;
+      rejoinHints?: import('../shared/deviceLinkIpc').DeviceRejoinHints;
       displayBudget?: { remainingMs: number }; retryAtMs?: number }>;
     /** 远程连接拓扑:本机已建链对端的路径 / RTT 快照 */
     getPeerLinks: () => Promise<DeviceLinkPeerLinksSnapshot>;
@@ -5773,16 +5776,31 @@ interface ElectronAPI {
   // ── chat-data-localization (M-FE2) — local SQLite IPC bridge ──
   localDb: {
     onRuntimeCorruption?: (callback: (stamp: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void) => () => void;
+    onGuestAdoptionProgress?: (
+      callback: (progress: import('../shared/guestAdoption').GuestAdoptionProgress) => void,
+    ) => () => void;
     /** Open / migrate the per-user db file. Failure → fatal dialog + ready:false. */
-    ensureReady: (userId: string, recovery?: import('../shared/dataOwnerPush').DataOwnerPushStamp) => Promise<
+    ensureReady: (
+      userId: string,
+      recovery?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      guestAdoption?: import('../shared/guestAdoption').GuestAdoptionRequest,
+    ) => Promise<
       | { ready: true }
       | {
           ready: false;
           error: {
-            code: 'DB_INIT_FAILED' | 'DB_CORRUPT_NO_BACKUP' | 'MIGRATE_FAILED' | 'DB_SCHEMA_LOCKED' | 'DB_RUNTIME_CORRUPT';
+            code:
+              | 'DB_INIT_FAILED'
+              | 'DB_CORRUPT_NO_BACKUP'
+              | 'MIGRATE_FAILED'
+              | 'DB_SCHEMA_LOCKED'
+              | 'DB_RUNTIME_CORRUPT'
+              | typeof import('../shared/guestAdoption').GUEST_ADOPTION_FAILED
+              | typeof import('../shared/guestAdoption').GUEST_ADOPTION_DECISION_REQUIRED;
             message: string;
           };
         }
+      | { ready: false; guestAdoption: import('../shared/guestAdoption').GuestAdoptionOffer }
     >;
     databaseSizeWarning: {
       getSettings: () => Promise<{
@@ -6929,7 +6947,7 @@ interface ElectronAPI {
     /** 通用 OAuth 供应商（目录 auth.oauth 描述符驱动）登录 / 登出 / 取消。 */
     providerOAuthLogin: (
       providerId: string,
-      options?: { ownerId?: string; method?: 'browser' | 'device' },
+      options?: { ownerId?: string; method?: 'browser' | 'device' | 'local' },
     ) => Promise<{ ok: boolean; reason?: string }>;
     providerOAuthLogout: (
       providerId: string,

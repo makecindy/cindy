@@ -9,6 +9,7 @@ import { installedGhostStoragePart } from '../../../../../desktop/src/shared/plu
 
 export interface CardReceiver {
   acknowledge(id: string, generation: object, payload: unknown): boolean;
+  captureMailUpdate?(id: string, generation: object, call: string): (() => Promise<void>) | undefined;
   updated(id: string, generation: object, call: string, html: string): void;
   retire(id: string, generation: object): void;
   close(): void;
@@ -89,6 +90,15 @@ export function createCardDelivery(host: Host) {
     const run = runs.get(id);
     return run?.generation && !run.signal.aborted && run.signal === host.signal() &&
       host.isCurrent(run.source) && current() && runs.get(id) === run ? run.generation : null;
+  }
+
+  function captureMailUpdate(ghost: InstalledGhost, payload: unknown) {
+    const update = payload as { callId?: unknown; draft?: unknown; statusOnly?: unknown } | null;
+    if ((!update?.draft && !update?.statusOnly) || typeof update.callId !== 'string') return;
+    const id = installedGhostStoragePart(ghost);
+    const run = runs.get(id);
+    if (!run?.generation || run.source !== ghost || !writable() || live(id) !== run.generation) return;
+    return receiver?.captureMailUpdate?.(id, run.generation, update.callId);
   }
 
   function receive(ghost: InstalledGhost, payload: unknown) {
@@ -220,6 +230,7 @@ export function createCardDelivery(host: Host) {
     starting,
     stateChanged,
     receive,
+    captureMailUpdate,
     retire,
     close,
     mount,

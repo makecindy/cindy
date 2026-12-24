@@ -23,6 +23,7 @@ import { registerPluginPage, updatePluginPage } from './pluginPageRegistration.j
 import { commitGoalEdit } from '../../../goal-host/goalEditCore.js';
 import { runGoalEditTransaction, type GoalEditArgs } from './goalEditTx.js';
 import { runTaskTagsTransaction } from './taskTagsTx.js';
+import { insertTaskImageRefs } from './taskImageRefsCore.js';
 import { botsPruneEmptyLegacyRoutineHistory } from './botLegacyRoutineHistoryTx.js';
 import { recordMediaSpend } from './mediaSpendTx.js';
 import { planGatewayVideoSettlementWrite } from '../../../usage/gatewayVideoSettlementRecord.js';
@@ -4076,6 +4077,7 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
     }
     deleteDeletedSessionViewStates(db, replaceSessions.map(session => session.id));
     let messageCount = insertSessionWithMessages(session, messages);
+    if (payload.taskImages !== undefined) insertTaskImageRefs(db, expectString(session.id, 'session.id'), payload.taskImages as Parameters<typeof insertTaskImageRefs>[2]);
     if (orca) {
       const team = asRecord(orca.team, 'orca.team');
       db.prepare(

@@ -5,7 +5,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import type { PluginEngineView } from '../../../../shared/pluginEngines';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUNDLED_CATALOG, buildUserProvider, resolveModelMetadata } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, parseModelsListResponse, providerPresetOAuth, providerPresetOAuthRuntimes, resolveModelMetadata } from '@cindy/model-providers';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 
 const mocks = vi.hoisted(() => ({
@@ -618,23 +618,238 @@ describe('model advanced editor', () => {
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
   });
 
-  it('does not display metered model specs or prices for a Kimi Code connection', () => {
-    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
-    const endpoint = preset.runtimes.codex!;
-    const source = { ...buildUserProvider({ id: 'kimi-plan', name: 'Kimi', runtimes: {
-      codex: { ...endpoint, catalogPresetId: preset.id, models: [{ id: 'k3.1-pro', name: 'K3.1 Pro' }] },
-    } }), connected: true } as ProviderView;
-    const published = { ...source.models.codex![0], maxOutput: 987_654, contextWindowMax: 1_987_654,
-      supportsFastMode: true, status: 'alpha' as const };
-    render(drawer(published, published.defaultEffort, published.efforts, source));
-    expect(screen.getByText('settings.providers.models.subscription')).toBeTruthy();
-    expect(screen.queryByText('987,654')).toBeNull();
-    expect(screen.queryByText('1,987,654')).toBeNull();
-    expect(screen.getByText('1,048,576')).toBeTruthy();
-    expect(screen.getByText(/modalities\.video/)).toBeTruthy();
-    expect(screen.queryByText('settings.providers.models.advanced.lifecycle.alpha')).toBeNull();
-    expect(mocks.priceProps.mock.lastCall?.[0].subscriptionPricing('codex')).toBe(true);
+  it('displays upstream context and output from the OpenCode Go inventory', () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'opencode-go')!;
+    const [model] = parseModelsListResponse({ data: [{
+      id: 'deepseek-v4-pro', limit: { context: 1_000_000, output: 384_000 },
+      capabilities: { tools: { supported: true } },
+    }] }, 'https://opencode.ai/zen/go/v1/models')!;
+    const source = { ...buildUserProvider({ id: 'opencode-go', name: 'OpenCode Go', runtimes: {
+      codex: { ...preset.runtimes.codex!, catalogPresetId: preset.id, models: [model] },
+    } }), connected: true };
+    const projected = source.models.codex![0];
+    const result = render(drawer(projected, projected.defaultEffort, projected.efforts, source));
+    const context = screen.getByText('settings.providers.models.advanced.contextWindow').parentElement!;
+    expect(within(context).getByText('1,000,000')).toBeTruthy();
+    expect(screen.getByText('384,000')).toBeTruthy();
+    result.unmount();
   });
+
+  it.each([
+    ['minimax-cn', 'MiniMax-M2.7', true, undefined, undefined, true],
+    ['minimax-cn', 'MiniMax-M2.7-highspeed', true, 'anthropic-messages', undefined, true],
+    ['minimax-global', 'MiniMax-M2.7', true, undefined, undefined, false],
+    ['minimax-cn', 'MiniMax-M2.7', false, undefined, undefined, false],
+    ['minimax-cn', 'MiniMax-M2.7', true, undefined, '/custom', false],
+  ] as const)('shows M3.1 Flash specs only on the China subscription alias (%s, %s, OAuth: %s, API: %s, path: %s)', (id, modelId, oauth, api, requestPath, expected) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === id)!;
+    const runtime = providerPresetOAuthRuntimes(preset).codex!;
+    const providerWithMetadata = (discoveredMetadata?: { maxOutputTokens: number; supportsToolCalls: boolean }) => ({
+      ...buildUserProvider({
+        id: 'minimax', name: 'MiniMax',
+        auth: oauth ? { method: 'oauth', oauth: providerPresetOAuth(id)! } : { method: 'apiKey' },
+        runtimes: { codex: { ...runtime, requestPath, models: [{ id: modelId, name: modelId, api, discoveredMetadata }] } },
+      }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }),
+      connected: true,
+    });
+    const source = providerWithMetadata();
+    const model = source.models.codex![0];
+    if (expected) {
+      expect(model).toMatchObject({
+        contextWindow: 1_000_000, contextWindowMax: 1_000_000, maxOutput: 524_288,
+        supportsImageInput: true, supportsToolCalls: true, supportsFastMode: false,
+      });
+    } else {
+      expect(model.contextWindow).not.toBe(1_000_000);
+    }
+    const view = render(drawer(model, model.defaultEffort, model.efforts, source));
+    expect(Boolean(screen.queryByText('1,000,000', { exact: true }))).toBe(expected);
+    expect(Boolean(screen.queryByText('524,288', { exact: true }))).toBe(expected);
+    expect(Boolean(screen.queryByText(/modalities\.image/))).toBe(expected);
+    if (expected) {
+      const fast = screen.getByText('Fast', { exact: true }).parentElement!;
+      expect(within(fast).getByText('settings.providers.models.advanced.unsupported')).toBeTruthy();
+      const updated = providerWithMetadata({ maxOutputTokens: 16_384, supportsToolCalls: false });
+      const configured = updated.models.codex![0];
+      expect(configured).toMatchObject({ maxOutput: 16_384, supportsToolCalls: false });
+      view.rerender(drawer(configured, configured.defaultEffort, configured.efforts, updated));
+      expect(screen.queryByText('524,288', { exact: true })).toBeNull();
+      expect(screen.getByText('16,384', { exact: true })).toBeTruthy();
+    }
+  });
+
+  it('uses server interface specs ahead of the bundled MiniMax subscription fallback', () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const registry = BUNDLED_CATALOG.modelRegistry!;
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { codex: {
+        ...providerPresetOAuthRuntimes(preset).codex!,
+        models: [{ id: 'MiniMax-M2.7', name: 'MiniMax-M2.7' }],
+      } },
+    }, { modelRegistry: { ...registry, interfaceProfiles: registry.interfaceProfiles!.map(profile =>
+      profile.id === 'minimax-cn-openai-responses'
+        ? { ...profile, defaults: { maxOutputTokens: 131_072, supportsImageInput: false } }
+        : profile,
+    ) } }), connected: true };
+    const model = source.models.codex![0];
+    expect(model).toMatchObject({ contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false });
+    render(drawer(model, model.defaultEffort, model.efforts, source));
+    expect(screen.getByText('131,072', { exact: true })).toBeTruthy();
+    expect(screen.queryByText(/modalities\.image/)).toBeNull();
+  });
+
+  it.each([
+    ['claude-code', undefined, 131_072, false],
+    ['codex', undefined, 131_072, false],
+    ['codex', 'minimax-cn-anthropic-messages', 524_288, true],
+  ] as const)('applies MiniMax server preset specs only on the matching %s route (%s)', (agent, interfaceId, maxOutput, imageInput) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const runtime = providerPresetOAuthRuntimes(preset)[agent]!;
+    const id = 'MiniMax-M2.7';
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { [agent]: { ...runtime, models: [{ id, name: id, interfaceId }] } },
+    }, {
+      modelRegistry: BUNDLED_CATALOG.modelRegistry,
+      publishedPresets: [{ ...preset, runtimes: { ...preset.runtimes, [agent]: {
+        ...preset.runtimes[agent]!,
+        models: [{ id, name: id, discoveredMetadata: { maxOutputTokens: 131_072, supportsImageInput: false } }],
+      } } }],
+    }), connected: true };
+    const model = source.models[agent]![0];
+    expect(model).toMatchObject({ contextWindow: 1_000_000, maxOutput, supportsImageInput: imageInput });
+    render(<ModelAdvancedDrawer
+      provider={source} row={{ id, name: model.name, avail: [agent], byAgent: { [agent]: model } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false}
+    />);
+    expect(screen.getByText(maxOutput.toLocaleString('en-US'), { exact: true })).toBeTruthy();
+    expect(Boolean(screen.queryByText(/modalities\.image/))).toBe(imageInput);
+  });
+
+  it.each(['explicit Messages path', 'legacy per-model route'] as const)('shows Claude Code subscription specs with a %s', (routeKind) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const agent = 'claude-code';
+    const runtime = providerPresetOAuthRuntimes(preset)[agent]!;
+    const legacy = routeKind === 'legacy per-model route';
+    const id = 'MiniMax-M2.7';
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { [agent]: {
+        ...runtime,
+        requestPath: legacy ? undefined : '/v1/messages',
+        models: [{ id, name: id, ...(legacy ? { route: {
+          baseUrl: runtime.baseUrl, wireProtocol: 'openai-chat' as const,
+        } } : {}) }],
+      } },
+    }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }), connected: true };
+    const model = source.models[agent]![0];
+    expect(source.routing[agent]?.wireProtocol).toBeUndefined();
+    if (legacy) {
+      expect(model.userModelConfig?.route?.wireProtocol).toBe('openai-chat');
+      expect(model.route?.wireProtocol).toBe('anthropic-messages');
+    }
+    render(<ModelAdvancedDrawer
+      provider={source} row={{ id: model.id, name: model.name, avail: [agent], byAgent: { [agent]: model } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false}
+    />);
+    expect(screen.getByText('524,288', { exact: true })).toBeTruthy();
+    expect(screen.getByText('1,000,000', { exact: true })).toBeTruthy();
+  });
+
+  describe('configured windows on a subscription plan', () => {
+    const id = 'deepseek-v4.1-flash-economy';
+    const agents = ['claude-code', 'codex', 'pi'] as const;
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'volcengine-agent-plan')!;
+    const presetWindow = preset.runtimes.pi!.models.find(item => item.id === id)!.contextWindow!;
+    const planDrawer = (windows: Partial<Record<typeof agents[number], number>>, presets = BUNDLED_CATALOG.presets) => {
+      const source = { ...buildUserProvider({ id: 'ark-plan', name: 'Plan', runtimes: Object.fromEntries(agents.map(agent => [agent, {
+        ...preset.runtimes[agent]!, catalogPresetId: preset.id,
+        models: [{ id, name: 'Economy', ...(windows[agent] ? { contextWindow: windows[agent] } : {}) }],
+      }])) }, { presets, modelRegistry: BUNDLED_CATALOG.modelRegistry ?? undefined }), connected: true } as ProviderView;
+      return <ModelAdvancedDrawer provider={source} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
+        row={{ id, name: 'Economy', avail: [...agents], byAgent: Object.fromEntries(agents.map(agent => [agent, source.models[agent]![0]])) }}
+        onDisable={vi.fn()} disabled={false} paymentRequired={false} />;
+    };
+    const input = () => screen.getByLabelText<HTMLInputElement>('settings.providers.models.advanced.contextLimitAria');
+
+    it('shows the configured window, lets a saved limit override it and resets back to it', () => {
+      const windows = { 'claude-code': 500_000, codex: 500_000, pi: 500_000 };
+      const rendered = render(planDrawer(windows));
+      expect(input().value).toBe('500000');
+      fireEvent.change(input(), { target: { value: '1024k' } });
+      fireEvent.keyDown(input(), { key: 'Enter' });
+      expect(mocks.setLimit).toHaveBeenCalledWith(1_024_000);
+      mocks.limit = 300_000;
+      rendered.rerender(planDrawer(windows));
+      expect(input().value).toBe('300000');
+      const heading = screen.getByRole('heading', { name: 'settings.providers.models.advanced.contextLimit' });
+      fireEvent.click(within(heading.closest('section')!).getByRole('button', { name: 'settings.providers.models.advanced.restoreDefault' }));
+      expect(mocks.reset).toHaveBeenCalledOnce();
+      expect(input().value).toBe('500000');
+    });
+
+    const refreshedPresets = (windows: Record<typeof agents[number], number>) => BUNDLED_CATALOG.presets!.map(item => item.id !== preset.id ? item : {
+      ...item, runtimes: Object.fromEntries(agents.map(agent => [agent, { ...item.runtimes[agent]!,
+        models: item.runtimes[agent]!.models.map(model => model.id === id ? { ...model, contextWindow: windows[agent] } : model) }])),
+    });
+
+    it('shows the refreshed plan window, keeps a saved limit separate and resets back to it', () => {
+      const presets = refreshedPresets({ 'claude-code': 1_024_000, codex: 1_024_000, pi: 1_024_000 });
+      const rendered = render(planDrawer({}, presets));
+      expect(input().value).toBe('1024000');
+      expect(screen.queryByText('1.02M')).toBeNull();
+      expect(mocks.setLimit).not.toHaveBeenCalled();
+      expect(mocks.priceProps.mock.lastCall?.[0].subscriptionPricing('codex')).toBe(true);
+      mocks.limit = 300_000;
+      rendered.rerender(planDrawer({}, presets));
+      expect(input().value).toBe('300000');
+      const heading = screen.getByRole('heading', { name: 'settings.providers.models.advanced.contextLimit' });
+      fireEvent.click(within(heading.closest('section')!).getByRole('button', { name: 'settings.providers.models.advanced.restoreDefault' }));
+      expect(mocks.reset).toHaveBeenCalledOnce();
+      expect(input().value).toBe('1024000');
+    });
+
+    it.each(agents)('marks only %s when the refreshed window differs there', (agent) => {
+      const windows = { 'claude-code': 1_024_000, codex: 1_024_000, pi: 1_024_000, [agent]: 640_000 };
+      render(planDrawer({}, refreshedPresets(windows)));
+      const primary = input().value === '640000';
+      expect(screen.queryAllByText('640K')).toHaveLength(primary ? 0 : 1);
+      expect(screen.queryAllByText('1.02M')).toHaveLength(primary ? 2 : 0);
+    });
+
+    it('marks only the engine whose configured window differs', () => {
+      render(planDrawer({ codex: 500_000 }));
+      expect(input().value).toBe(String(presetWindow));
+      expect(screen.getAllByText('500K')).toHaveLength(1);
+    });
+  });
+
+  it.each(['k3.1-pro', 'k3.2-flash'] as const)(
+    'does not display metered model specs or prices for a Kimi Code %s connection',
+    (modelId) => {
+      const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
+      const endpoint = preset.runtimes.codex!;
+      const source = { ...buildUserProvider({ id: 'kimi-plan', name: 'Kimi', runtimes: {
+        codex: { ...endpoint, catalogPresetId: preset.id, models: [{ id: modelId, name: modelId }] },
+      } }), connected: true } as ProviderView;
+      const published = { ...source.models.codex![0], maxOutput: 987_654, contextWindowMax: 1_987_654,
+        supportsFastMode: true, status: 'alpha' as const };
+      render(drawer(published, published.defaultEffort, published.efforts, source));
+      expect(screen.getByText('settings.providers.models.subscription')).toBeTruthy();
+      expect(screen.queryByText('987,654')).toBeNull();
+      expect(screen.queryByText('1,987,654')).toBeNull();
+      expect(screen.getAllByText('1,048,576').length).toBeGreaterThan(0);
+      expect(screen.getByText(/modalities\.video/)).toBeTruthy();
+      expect(screen.queryByText('settings.providers.models.advanced.lifecycle.alpha')).toBeNull();
+      expect(mocks.priceProps.mock.lastCall?.[0].subscriptionPricing('codex')).toBe(true);
+    },
+  );
 
   it.each([
     'aliyun-bailian-coding', 'aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn',
@@ -1321,6 +1536,104 @@ describe('model advanced editor', () => {
     }
   });
 
+  const windowSource = (id: string) => ({ ...provider, id, source: 'user', agents: ['codex', 'pi'], routing: {} }) as ProviderView;
+  const windowDrawer = (codex: Partial<CatalogModel>, pi: Partial<CatalogModel>, id = 'relay') => (
+    <ModelAdvancedDrawer provider={windowSource(id)} row={{ id: model.id, name: model.name, avail: ['codex', 'pi'],
+      byAgent: { codex: { ...model, ...codex }, pi: { ...model, ...pi } } }} open onOpenChange={vi.fn()}
+      pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />
+  );
+  const currentLine = () => screen.getByText(/contextLimitRoute/).textContent;
+
+  it('dashes the current window when saved engine windows differ and keeps each real value', () => {
+    mocks.limit = 1_004_000;
+    mocks.mixed = true;
+    render(windowDrawer({ contextWindowOverride: 1_004_000 }, { contextWindow: 1_000_000 }));
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute —');
+    expect(screen.getByTitle('1,004,000')).toBeTruthy();
+    expect(screen.getByTitle('1M')).toBeTruthy();
+    expect(input.value).toBe('1004000');
+    fireEvent.blur(input);
+    expect(mocks.setLimit).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: 'invalid' } });
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute —');
+    fireEvent.change(input, { target: { value: '600K' } });
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute 600,000');
+    fireEvent.blur(input);
+    expect(mocks.setLimit).toHaveBeenCalledExactlyOnceWith(600_000);
+  });
+
+  it.each([
+    ['a Codex default', 'relay', {}, { contextWindowOverride: 525_000 }],
+    ['equal engine windows', 'relay', { contextWindowOverride: 272_000 }, {}],
+    ['an unknown engine window', 'relay', { contextWindowOverride: 525_000 }, { contextWindow: 0 }],
+    ['a managed llama.cpp source', 'llama-cpp', { contextWindowOverride: 525_000 }, {}],
+    ['a local runtime source', 'ollama', { contextWindowOverride: 525_000 }, {}],
+  ] as const)('keeps the numeric current window for %s', (_name, id, codex, pi) => {
+    mocks.limit = 525_000;
+    mocks.mixed = true;
+    render(windowDrawer(codex, pi, id));
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute 525,000');
+  });
+
+  it('keeps the numeric current window for a subscription plan', () => {
+    mocks.limit = 525_000;
+    mocks.mixed = true;
+    const id = 'zhipu-coding-plan-cn';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === id)!;
+    const source = { ...buildUserProvider({ id: 'glm-plan', name: 'GLM', runtimes: {
+      codex: { ...preset.runtimes.codex!, catalogPresetId: id, models: [{ id: 'glm-test', name: 'GLM' }] },
+      'claude-code': { ...preset.runtimes['claude-code']!, catalogPresetId: id, models: [{ id: 'glm-test', name: 'GLM' }] },
+    } }), connected: true } as ProviderView;
+    render(<ModelAdvancedDrawer provider={source} row={{ id: 'glm-test', name: 'GLM', avail: ['codex', 'claude-code'],
+      byAgent: {
+        codex: { ...source.models.codex![0]!, contextWindowOverride: 525_000 },
+        'claude-code': { ...source.models['claude-code']![0]!, contextWindowOverride: 750_000 },
+      } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false} />);
+    expect(currentLine()).toBe('settings.providers.models.advanced.contextLimitRoute 525,000');
+  });
+
+  it.each([
+    ['dashes conflicting known windows beside a Codex default', 525_000, { contextWindowOverride: 525_000 }, {}, '—', ['272K', '525K', '272K']],
+    ['keeps exact known values beside a Codex default', 1_004_000, { contextWindowOverride: 1_004_000 }, { contextWindow: 1_000_000 }, '—', ['272K', '1,004,000', '1M']],
+    ['keeps the number for equal known windows beside a Codex default', 525_000, { contextWindowOverride: 525_000 }, { contextWindowOverride: 525_000 }, '525,000', ['272K', '525K', '525K']],
+    ['keeps the number without any custom override', 525_000, { contextWindow: 525_000 }, {}, '525,000', ['272K', '525K', '272K']],
+  ] as const)('%s', (_name, limit, claude, pi, current, titles) => {
+    mocks.limit = limit;
+    mocks.mixed = true;
+    const agents: ProviderView['agents'] = ['codex', 'claude-code', 'pi'];
+    const base = { ...model, contextWindow: 272_000 };
+    render(<ModelAdvancedDrawer provider={{ ...provider, id: 'relay', source: 'user', agents, routing: {} }}
+      row={{ id: model.id, name: model.name, avail: agents,
+        byAgent: { codex: base, 'claude-code': { ...base, ...claude }, pi: { ...base, ...pi } } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false} />);
+    expect(currentLine()).toBe(`settings.providers.models.advanced.contextLimitRoute ${current}`);
+    expect([...document.querySelectorAll('span[title]')].map(node => node.getAttribute('title'))).toEqual(titles);
+    expect(mocks.setLimit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['dashes a known conflict beside an unknown window', 0, 1_000_000, '—', ['1,004,000', '1M', '']],
+    ['dashes a known conflict beside an invalid window', Number.NaN, 1_000_000, '—', ['1,004,000', '1M', '']],
+    ['keeps the number for equal known windows beside an unknown window', 0, 1_004_000, '1,004,000', ['1M', '1M', '']],
+  ] as const)('%s', (_name, unknown, known, current, titles) => {
+    mocks.limit = 1_004_000;
+    mocks.mixed = true;
+    const agents: ProviderView['agents'] = ['codex', 'claude-code', 'pi'];
+    render(<ModelAdvancedDrawer provider={{ ...provider, id: 'relay', source: 'user', agents, routing: {} }}
+      row={{ id: model.id, name: model.name, avail: agents, byAgent: {
+        codex: { ...model, contextWindowOverride: 1_004_000 },
+        'claude-code': { ...model, contextWindow: known },
+        pi: { ...model, contextWindow: unknown },
+      } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false} />);
+    expect(currentLine()).toBe(`settings.providers.models.advanced.contextLimitRoute ${current}`);
+    expect([...document.querySelectorAll('span[title]')].map(node => node.getAttribute('title'))).toEqual(titles);
+    expect(mocks.setLimit).not.toHaveBeenCalled();
+  });
+
   it('allows an intentional override above the maximum and rejects invalid input', () => {
     draw();
     const input = screen.getByRole('textbox', {
@@ -1392,6 +1705,29 @@ describe('model advanced editor', () => {
     } finally {
       Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
     }
+  });
+
+  it.each([true, false])('labels the MiniMax subscription catalog image default %s despite a local override', async (baseline) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { codex: {
+        ...providerPresetOAuthRuntimes(preset).codex!,
+        models: [{ id: 'MiniMax-M2.7', name: 'MiniMax-M2.7' }],
+      } },
+    }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }), connected: true };
+    const configured = { ...source.models.codex![0], supportsImageInput: !baseline, imageInputDefault: { supportsImageInput: baseline } };
+    mocks.imageValue = !baseline;
+    render(drawer(configured, configured.defaultEffort, configured.efforts, source));
+    const trigger = screen.getByRole('combobox', { name: 'settings.providers.models.advanced.imageInput' });
+    expect(trigger.textContent).toBe(`settings.providers.models.advanced.${baseline ? 'unsupported' : 'supported'}`);
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    const label = `settings.providers.models.advanced.imageInputDefault settings.providers.models.advanced.${baseline ? 'supported' : 'unsupported'}`;
+    const resetOption = await screen.findByRole('option', { name: label });
+    expect(resetOption.getAttribute('aria-selected')).toBe('false');
+    fireEvent.click(resetOption);
+    expect(mocks.imageSet).toHaveBeenLastCalledWith(null);
   });
 
   it.each([true, false])('offers only two image-input choices with catalog default %s', async (catalogDefault) => {

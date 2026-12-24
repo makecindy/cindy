@@ -7,7 +7,6 @@ import { createFileCallerCapture } from '../cindy-files/localFileActionsCore.js'
 import { createSetupMigrationActions } from './setupMigrationActionsCore.js';
 import { projectSkillList } from '../skillhub/customizationScanHost';
 import { createHash } from 'node:crypto';
-import { hostname as osHostname } from 'node:os';
 
 import { app, BrowserWindow, ipcMain, type WebContents } from 'electron';
 import { resolveAttachedServiceProfile } from '../attachedClientDataCore.js';
@@ -77,7 +76,7 @@ import { createOverrideSettingsFile } from '../maker-host/override-settings-file
 import type { BuiltInSkillDescriptor } from '../maker-host/built-in-skills.js';
 import { getPluginMarketService } from '../plugin-market/service.js';
 import { getRemoteSshPool, getRemoteSshPoolHydrated } from '../remote-ssh/index.js';
-import { generateNewKey } from '../remote-ssh/ssh-keys.js';
+import { generateSetupSshKey } from './setupSshKey.js';
 import {
   addAndCheckSetupSshHost,
   authorizeSetupSshKey,
@@ -280,11 +279,6 @@ function sshPublicKeyFingerprint(line: string): string | null {
   return `SHA256:${createHash('sha256').update(Buffer.from(blob, 'base64')).digest('base64').replace(/=+$/, '')}`;
 }
 
-function setupSshKeyComment(): string {
-  const host = osHostname().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 100) || 'computer';
-  return `cindy-setup@${host}`;
-}
-
 async function listConnectedBuiltinOAuthProviders(): Promise<Array<{ id: string; name: string }>> {
   try {
     const providers = await getDesktopProviderService().listProviders({ allowSideEffects: false });
@@ -431,7 +425,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   }>();
   const market = () => getPluginMarketService();
 
-  const globalSkills = async (requireUnique?: string): Promise<Skill[]> => {
+  const scanSkills = async (): Promise<Skill[]> => {
     await joinSharedSkillPreparation(options.prepareSharedSkills, 'setup-migration');
     const result = await scanAllSkills(
       { projects: [] },
@@ -440,8 +434,9 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       options.getBuiltInSkills(),
       projectSkillList,
     );
-    return setupGlobalSkills(result.skills, requireUnique);
+    return result.skills;
   };
+  const globalSkills = async (requireUnique?: string) => setupGlobalSkills(await scanSkills(), requireUnique);
 
   const setSkillEnabled = setupSkillEnabledSetter({
     acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
@@ -591,7 +586,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       return out;
     },
     marketNames: async () => new Set((await market().listSources()).map((source) => source.name)),
-    localSkills: setupLocalSkillState(() => globalSkills()),
+    localSkills: setupLocalSkillState(scanSkills),
     mcpIds: async () => new Set((await listCustomMcpServers()).map((server) => server.id)),
     providerIds: async () => new Set((await listCustomProviders()).map((provider) => provider.id)),
     builtinTools: async () => {
@@ -644,10 +639,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
           return ghost ? installedGhostStoragePart(ghost) : null;
         },
         storePluginSecrets: storeGhostUserSecretsForSetup,
-        generateSshKey: async () => {
-          const key = await generateNewKey({ name: 'cindy', comment: setupSshKeyComment() });
-          return { privateKeyPath: key.privateKeyPath, publicKey: key.pubkeyContent };
-        },
+        generateSshKey: () => generateSetupSshKey(),
         addSshHost: addAndCheckSetupSshHost,
         importLocalSkill: importLocalSkillForSetup,
         setSkillEnabled,
@@ -916,14 +908,15 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     const progress = (item: SetupMigrationProgress) => {
       if (!sender.isDestroyed()) sender.send(SETUP_MIGRATION_IPC.PROGRESS, item);
     };
+    const consent = createWindowGhostInstallConsentPrompt(sender);
     const local = (continuation?: SetupApplyContinuation) => applyFence.admit(() => service.applyWindowRequest(
       continuation?.request ?? raw,
       sender.id,
-      createWindowGhostInstallConsentPrompt(sender),
+      consent,
       progress,
       continuation?.token,
     ));
-    return dispatchSetupApply(event, raw, progress, local);
+    return dispatchSetupApply(event, raw, progress, local, consent);
   });
   ipcMain.handle(SETUP_MIGRATION_IPC.STATE, (event) => {
     assertTrustedAppRendererEvent(event);

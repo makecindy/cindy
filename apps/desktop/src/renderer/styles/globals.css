@@ -157,6 +157,7 @@
   }
 
   body {
+    --removed-body-scroll-bar-size: 0px;
     background-color: hsl(var(--background));
     color: hsl(var(--foreground));
     margin: 0;
@@ -3373,6 +3374,9 @@ html[data-plugin-ui-hidden~='windowControls'] [data-plugin-ui-element='windowCon
   to {
     transform: translate(-50%, -50%);
   }
+}
+body:has(> [data-confirm-dialog-overlay]) > #root {
+  pointer-events: auto;
 }
 body[style*='pointer-events: none'] > [data-toast-container] .pointer-events-auto {
   pointer-events: none;

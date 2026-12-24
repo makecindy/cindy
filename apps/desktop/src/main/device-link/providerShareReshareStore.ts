@@ -8,9 +8,12 @@ import {
   type RemoteAgentReshareState,
 } from '@cindy/device-link';
 
+import { providerShareReshareScopeOf, sameProviderShareResharePeer } from './providerShareReshareSyncCore.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+
+export { providerShareReshareScopeOf, sameProviderShareResharePeer } from './providerShareReshareSyncCore.js';
 
 const log = createLogger('provider-share:reshare');
 
@@ -99,14 +102,6 @@ export function normalizeProviderShareReshareFile(raw: unknown): ReshareFile {
   return { records };
 }
 
-export function providerShareReshareScopeOf(peer: ProviderShareResharePeer): string {
-  return `${peer.shareId}\0${peer.memberId}\0${peer.deviceId}`;
-}
-
-export function sameProviderShareResharePeer(record: ProviderShareResharePeer, peer: ProviderShareResharePeer): boolean {
-  return record.shareId === peer.shareId && record.memberId === peer.memberId && record.deviceId === peer.deviceId;
-}
-
 const store = createOverrideSettingsFile<ReshareFile>({
   filePath: () => ownerScopedUserDataPath('provider-share-reshare.json'),
   scopeKey: activeOwnerScopeKey,
@@ -134,6 +129,7 @@ export async function syncProviderShareReshare(
   peer: ProviderShareResharePeer,
   entries: readonly RemoteAgentReshareEntry[],
   now = Date.now(),
+  assertWritable?: () => void,
 ): Promise<ProviderShareReshareSyncResult> {
   const added: ProviderShareReshareRecord[] = [];
   const droppedApproved: ProviderShareReshareRecord[] = [];
@@ -172,7 +168,7 @@ export async function syncProviderShareReshare(
       records.push(record);
     }
     return { records };
-  });
+  }, { assertWritable });
   const states = new Map(next.records.filter((record) => sameProviderShareResharePeer(record, peer)).map((record) => [record.key, record.state]));
   return {
     result: {
@@ -224,6 +220,7 @@ export function listProviderShareReshares(): readonly ProviderShareReshareRecord
 
 export async function pruneProviderShareReshares(
   match: (record: ProviderShareReshareRecord) => boolean,
+  assertWritable?: () => void,
 ): Promise<ProviderShareReshareRecord[]> {
   if (!readProviderShareReshares().some(match)) return [];
   const removed: ProviderShareReshareRecord[] = [];
@@ -233,6 +230,6 @@ export async function pruneProviderShareReshares(
       removed.push(record);
       return false;
     }),
-  }));
+  }), { assertWritable });
   return removed;
 }

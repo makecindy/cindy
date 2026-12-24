@@ -3387,6 +3387,42 @@ describe('applyPluginEngineDraftRoute', () => {
     expect(reloaded.getDraft().worktreeEnabled).toBe(false);
   });
 
+  it.each(['main', 'immediate', 'on-demand'] as const)('restores the latest global %s mode for just one project', async globalMode => {
+    const store = await loadModule();
+    store.setProjectWorktreePreference('C:\\Work\\App\\', true, 'on-demand');
+    store.setProjectWorktreePreference('/second', false);
+    const other = await openSecondWindow();
+    other.setWorktreePreference(globalMode !== 'main', globalMode);
+    other.setProjectWorktreePreference('/third', true, 'on-demand');
+    store.resetProjectWorktreePreference('c:/work/app');
+    const draft = store.getDraft();
+    expect(draft.worktreeEnabledByProject).toEqual({ '/second': false, '/third': true });
+    expect(draft.worktreeOnDemandByProject).toEqual({ '/third': true });
+    expect(store.resolveProjectWorktreeMode(draft, 'C:/Work/App')).toBe(globalMode);
+    const reloaded = await reloadModule();
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), 'C:/Work/App')).toBe(globalMode);
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/second')).toBe('main');
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/third')).toBe('on-demand');
+    reloaded.setWorktreePreference(globalMode === 'main', 'immediate');
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), 'C:/Work/App')).toBe(globalMode === 'main' ? 'immediate' : 'main');
+  });
+
+  it('follows changes from another window only after the project override is removed', async () => {
+    const store = await loadModule();
+    store.setProjectWorktreePreference('/repo', false);
+    const other = await openSecondWindow();
+    const sync = () => onStorage?.({ key: store.__STORAGE_KEY, newValue: memStorage.getItem(store.__STORAGE_KEY) } as StorageEvent);
+    other.setWorktreePreference(true, 'immediate');
+    sync();
+    expect(store.resolveProjectWorktreeMode(store.getDraft(), '/repo')).toBe('main');
+    other.resetProjectWorktreePreference('/repo/');
+    sync();
+    expect(store.resolveProjectWorktreeMode(store.getDraft(), '/repo')).toBe('immediate');
+    other.setWorktreePreference(true, 'on-demand');
+    sync();
+    expect(store.resolveProjectWorktreeMode(store.getDraft(), '/repo')).toBe('on-demand');
+  });
+
   it('defaults to on-demand and preserves explicit on/off and per-project modes across reload', async () => {
     const store = await loadModule();
     const mode = (key: string) => store.resolveProjectWorktreeMode(store.getDraft(), key);

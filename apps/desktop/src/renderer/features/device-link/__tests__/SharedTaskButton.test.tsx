@@ -216,6 +216,19 @@ it('keeps an existing guest entry focused on leaving, without another enter butt
   expect(state.resetFence).toHaveBeenCalledWith(peer); expect(state.closeLink).toHaveBeenCalledWith(peer);
 });
 
+it('explains a local standby host and refreshes the task after takeover', async () => {
+  state.host.mockRejectedValueOnce(new Error('[DEVICE_LINK_STANDBY] another instance owns the link'));
+  await openWindow();
+  await screen.findByText('settings.devices.standbyHint');
+  expect(screen.queryByText('sharedTask.statusUnconfirmed')).toBeNull();
+  expect(screen.queryByText('sharedTask.retry')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'sharedTask.open' })).toBeNull();
+  fireEvent(window, new Event('focus'));
+  await screen.findByRole('button', { name: 'sharedTask.invite' });
+  expect(screen.queryByText('settings.devices.standbyHint')).toBeNull();
+  expect(state.host.mock.calls.map(([command]) => command.action)).toEqual(['state', 'state']);
+});
+
 it('hides retention settings for an older host', async () => {
   await openWindow();
   await screen.findByText('sharedTask.hostOfflineNote');

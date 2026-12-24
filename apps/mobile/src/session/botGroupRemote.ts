@@ -636,6 +636,7 @@ export interface BotGroupSendAttempt {
   attachmentIds: readonly string[];
   mentionSignature?: string;
   quoteMessageId?: string;
+  topicTitle?: string;
   clientId: string;
 }
 
@@ -647,15 +648,18 @@ export function nextBotGroupSendAttempt(
   attachmentIds: readonly string[] = [],
   mentions?: BotGroupMention,
   quoteMessageId?: string,
+  topicTitle?: string,
 ): BotGroupSendAttempt {
   const mentionSignature = mentions === undefined ? undefined : JSON.stringify([mentions.all, mentions.allBots === true, mentions.botIds]);
   return previous && previous.text === text && previous.division === division
     && previous.quoteMessageId === quoteMessageId
+    && previous.topicTitle === topicTitle
     && previous.mentionSignature === mentionSignature
     && previous.attachmentIds.length === attachmentIds.length
     && previous.attachmentIds.every((attachmentId, index) => attachmentId === attachmentIds[index])
     ? previous
     : { text, division, attachmentIds: [...attachmentIds], clientId: newClientId(),
       ...(mentionSignature === undefined ? {} : { mentionSignature }),
-      ...(quoteMessageId ? { quoteMessageId } : {}) };
+      ...(quoteMessageId ? { quoteMessageId } : {}),
+      ...(topicTitle ? { topicTitle } : {}) };
 }

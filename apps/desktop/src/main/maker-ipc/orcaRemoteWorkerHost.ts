@@ -24,6 +24,7 @@ import type { AgentKind } from '@cindy/maker-core';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 import { isModelGroupTaskEffort } from '../../shared/modelGroups.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -501,22 +502,23 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
       }
       const liveDevice = deps.liveAgentDeviceId?.(sessionId);
       const agentDevice = liveDevice === undefined ? session.agentDeviceId : liveDevice;
-      if (prepare && !agentDevice && deps.localRuntimeInstanceId) {
+      const receiptDevice = agentDevice && !isProviderShareAgentDeviceId(agentDevice) ? agentDevice : null;
+      if (prepare && !receiptDevice && deps.localRuntimeInstanceId) {
         return { sessionId, target: { deviceId: null, runId: deps.localRuntimeInstanceId(sessionId) } };
       }
-      if (prepare && agentDevice) {
+      if (prepare && receiptDevice) {
         if (!deps.providerArchive) fail('UNSUPPORTED_CAPABILITY', '无法确认供应电脑上的 Worker 已停止。');
-        const snapshot = await deps.providerArchive(agentDevice, sessionId).catch(error => failProviderArchive(error, '供应电脑'));
+        const snapshot = await deps.providerArchive(receiptDevice, sessionId).catch(error => failProviderArchive(error, '供应电脑'));
         assertOwner?.();
         if (!snapshot || typeof snapshot !== 'object' || !('sessionId' in snapshot) || snapshot.sessionId !== sessionId
           || !('runId' in snapshot)) fail('PRECONDITION_FAILED', 'Worker provider run unavailable');
-        return { sessionId, target: parseOrcaArchiveTarget({ deviceId: agentDevice, runId: snapshot.runId }) };
+        return { sessionId, target: parseOrcaArchiveTarget({ deviceId: receiptDevice, runId: snapshot.runId }) };
       }
-      if (target !== undefined && target.deviceId !== (agentDevice ?? null)) {
+      if (target !== undefined && target.deviceId !== receiptDevice) {
         fail('WORKER_STATE_CHANGED', 'Worker provider changed');
       }
       for (const previous of lead.previousProviderDevices ?? []) {
-        if (previous === agentDevice) continue;
+        if (previous === receiptDevice || isProviderShareAgentDeviceId(previous)) continue;
         const receipt = await deps.previousProviderReceipt?.(previous, sessionId)
           .catch(error => failProviderArchive(error, '先前的供应电脑'));
         assertOwner?.();
@@ -527,10 +529,10 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
         }
       }
       if (!deps.closeRuntime) fail('UNSUPPORTED_CAPABILITY', 'Worker archive unavailable');
-      if (agentDevice) {
+      if (receiptDevice) {
         if (!target?.deviceId || !deps.providerArchive) fail('UNSUPPORTED_CAPABILITY', '无法确认供应电脑上的 Worker 已停止。');
         deps.onMutationStarted?.();
-        const receipt = await deps.providerArchive(agentDevice, sessionId, target.runId, ...(ownedCheck ? [ownedCheck] : []))
+        const receipt = await deps.providerArchive(receiptDevice, sessionId, target.runId, ...(ownedCheck ? [ownedCheck] : []))
           .catch(error => failProviderArchive(error, '供应电脑'));
         assertOwner?.();
         if (!receipt || typeof receipt !== 'object' || !('sessionId' in receipt) || receipt.sessionId !== sessionId

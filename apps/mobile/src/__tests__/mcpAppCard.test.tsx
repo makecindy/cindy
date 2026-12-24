@@ -216,7 +216,8 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('@/components/AppText', () => ({
-  Text: ({ children }: { children: React.ReactNode }) => createElement('span', null, children),
+  Text: ({ children, accessibilityRole }: { children: React.ReactNode; accessibilityRole?: string }) =>
+    createElement('span', { role: accessibilityRole }, children),
 }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({
@@ -545,6 +546,7 @@ it('rejects a Desktop-only descriptor without starting a native document or leav
   expect(state.prepare).not.toHaveBeenCalled();
   expect(container.querySelector('[data-testid="mcp-webview"]')).toBeNull();
   expect(container.textContent).toContain('mcpApps.loadFailed');
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe('mcpApps.loadFailed');
   expect(state.invoke).toHaveBeenCalledWith('device', 'maker:mcp-apps:v1', [
     'task', { op: 'teardown', viewId: 'view', alreadyNotified: false },
   ]);
@@ -1096,6 +1098,63 @@ it.each(['success', 'background', 'permanent', 'unresponsive'] as const)('settle
   await act(async () => pageMessage('ui/initialize', {}, 1));
   expect(container.textContent).toContain('mcpApps.loadFailed');
   expect(state.maker.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('static', 'passive');
+});
+
+it('retains the live plugin page View through a transient inactive state', async () => {
+  const close = vi.fn(async () => {});
+  state.prepare.mockResolvedValue({ ...nativeDocument, close });
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open-session') return { ...doc, viewId: 'static', readyWhen: 'document-load' };
+    if (input.op === 'poll') return new Promise(() => {});
+    return {};
+  });
+  await act(async () => render(<PluginSessionPage deviceId="provider"
+    session={{ id: 'static', title: 'static', source: 'plugin-page',
+      pluginSession: { instanceId: 'provider-plugin', name: 'Provider identity' } } as RemoteSession} />));
+  await act(async () => {
+    pageMessage('ui/notifications/sandbox-proxy-ready');
+    pageMessage('ui/notifications/sandbox-resource-loaded');
+  });
+  const slot = container.querySelector('[data-slot]');
+  const webview = container.querySelector('[data-testid="mcp-webview"]');
+  expect(slot).not.toBeNull();
+  expect(webview).not.toBeNull();
+
+  await act(async () => changeAppState('inactive'));
+  expect(container.querySelector('[data-slot]')).toBe(slot);
+  await act(async () => changeAppState('active'));
+  expect(container.querySelector('[data-slot]')).toBe(slot);
+  expect(container.querySelector('[data-testid="mcp-webview"]')).toBe(webview);
+  expect(state.mounts).toBe(1);
+  expect(close).not.toHaveBeenCalled();
+  const ops = state.invoke.mock.calls.map(([, , [, input]]) => input.op);
+  expect(ops.filter((op) => op === 'open-session' || op === 'teardown')).toEqual(['open-session']);
+});
+
+it('closes the plugin page View on background and opens a fresh one on return', async () => {
+  const close = vi.fn(async () => {});
+  state.prepare.mockResolvedValue({ ...nativeDocument, close });
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open-session') return { ...doc, viewId: 'static' };
+    if (input.op === 'poll') return new Promise(() => {});
+    return {};
+  });
+  await act(async () => render(<PluginSessionPage deviceId="provider"
+    session={{ id: 'static', title: 'static', source: 'plugin-page' } as RemoteSession} />));
+  const slot = container.querySelector('[data-slot]');
+  const webview = container.querySelector('[data-testid="mcp-webview"]');
+  expect(slot).not.toBeNull();
+  expect(webview).not.toBeNull();
+
+  await act(async () => changeAppState('background'));
+  expect(container.querySelector('[data-slot]')).toBeNull();
+  expect(close).toHaveBeenCalledOnce();
+  await act(async () => changeAppState('active'));
+  expect(container.querySelector('[data-slot]')).not.toBeNull();
+  expect(container.querySelector('[data-slot]')).not.toBe(slot);
+  expect(container.querySelector('[data-testid="mcp-webview"]')).not.toBe(webview);
+  const ops = state.invoke.mock.calls.map(([, , [, input]]) => input.op);
+  expect(ops.filter((op) => op === 'open-session' || op === 'teardown')).toEqual(['open-session', 'teardown', 'open-session']);
 });
 
 it.each([

@@ -15,6 +15,10 @@
     "removeFailed": "Fehlgeschlagenen Anhang {{name}} entfernen",
     "cancelUpload": "Hochladen von {{name}} abbrechen",
     "uploadFailed": "{{name}} · Hochladen fehlgeschlagen",
+    "preparing": "Wird vorbereitet…",
+    "uploadingPercent": "Wird hochgeladen {{percent}} %",
+    "uploadPercent": "{{percent}} %",
+    "processing": "Wird verarbeitet…",
     "collapsedBadge": "{{count}} Anhänge, zum Aufklappen tippen",
     "imageNotAnnotatable": "Dieses Bild kann nicht mit Anmerkungen versehen oder weitergeleitet werden.",
     "downloadOriginalFailed": "Das Originalbild konnte nicht heruntergeladen werden. Versuch es später erneut (HTTP {{status}}).",
@@ -144,7 +148,6 @@
     "preparing": "Spracherkennung wird vorbereitet…",
     "accessibilityAction": "Zum Sprechen gedrückt halten",
     "notice": {
-      "notHeard": "Nicht verstanden. Bitte noch einmal",
       "micDenied": "Erlaube zuerst den Mikrofonzugriff",
       "unsupported": "Spracherkennung auf dem Gerät ist hier nicht verfügbar",
       "failed": "Zuhören konnte nicht starten. Halte erneut gedrückt"

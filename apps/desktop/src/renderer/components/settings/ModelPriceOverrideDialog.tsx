@@ -8,6 +8,7 @@ import type { AgentKind, ProviderView } from '@cindy/model-providers';
 
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Select } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 
@@ -44,6 +45,11 @@ interface FormState {
   output: string;
   cacheRead: string;
   cacheCreate: string;
+  timeOfUseEnabled: boolean;
+  offPeakInput: string;
+  offPeakOutput: string;
+  offPeakCacheRead: string;
+  offPeakCacheCreate: string;
 }
 
 const EMPTY_FORM: FormState = {
@@ -52,10 +58,38 @@ const EMPTY_FORM: FormState = {
   output: '',
   cacheRead: '',
   cacheCreate: '',
+  timeOfUseEnabled: false,
+  offPeakInput: '',
+  offPeakOutput: '',
+  offPeakCacheRead: '',
+  offPeakCacheCreate: '',
 };
+
+const PEAK_PRICE_FIELDS = [
+  ['input', 'input'],
+  ['output', 'output'],
+  ['cacheRead', 'cacheRead'],
+  ['cacheCreate', 'cacheWrite'],
+] as const;
+
+const OFF_PEAK_PRICE_FIELDS = [
+  ['offPeakInput', 'input'],
+  ['offPeakOutput', 'output'],
+  ['offPeakCacheRead', 'cacheRead'],
+  ['offPeakCacheCreate', 'cacheWrite'],
+] as const;
+
+function halfPriceText(value: string): string {
+  const parsed = parseRequiredPrice(value);
+  if (parsed === null) return '';
+  return Number((parsed * 0.5).toPrecision(12)).toString();
+}
 
 function formFromView(view: ModelPriceOverrideView | null | undefined): FormState {
   const quote = view?.effective ?? view?.reference;
+  const offPeak = view?.timeOfUseSchedule
+    ? (view.effective?.timeOfUse?.offPeak ?? view.override?.timeOfUse?.offPeak)
+    : undefined;
   const empty = { ...EMPTY_FORM, currency: view?.allowedCurrencies?.[0] ?? EMPTY_FORM.currency };
   return quote
     ? {
@@ -64,6 +98,11 @@ function formFromView(view: ModelPriceOverrideView | null | undefined): FormStat
         output: quote.outputPerMtok?.toString() ?? '',
         cacheRead: quote.cacheReadPerMtok?.toString() ?? '',
         cacheCreate: quote.cacheCreatePerMtok?.toString() ?? '',
+        timeOfUseEnabled: Boolean(view?.timeOfUseSchedule && offPeak),
+        offPeakInput: offPeak?.inputPerMtok?.toString() ?? '',
+        offPeakOutput: offPeak?.outputPerMtok?.toString() ?? '',
+        offPeakCacheRead: offPeak?.cacheReadPerMtok?.toString() ?? '',
+        offPeakCacheCreate: offPeak?.cacheCreatePerMtok?.toString() ?? '',
       }
     : empty;
 }
@@ -109,11 +148,16 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
   const currencies = referenceCurrency && !writableCurrencies.includes(referenceCurrency)
     ? [...writableCurrencies, referenceCurrency] : writableCurrencies;
   const canWriteCurrency = writableCurrencies.includes(form.currency);
+  const supportsTimeOfUse = Boolean(view?.timeOfUseSchedule);
   const changeCurrency = (currency: FormState['currency']) => {
     if (!view || currency === form.currency) return;
     const baseline = formFromView(view);
     if (!writableCurrencies.includes(baseline.currency)) {
-      setForm(currency === baseline.currency ? baseline : { ...EMPTY_FORM, currency });
+      setForm(
+        currency === baseline.currency
+          ? baseline
+          : { ...EMPTY_FORM, currency, timeOfUseEnabled: form.timeOfUseEnabled },
+      );
     } else {
       setForm(current => ({ ...current, currency }));
     }
@@ -185,34 +229,80 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     };
   }, [open, target, t, inline]);
 
-  const save = async () => {
-    if (!target || !view || !canWriteCurrency || pricingPending || (inline && (pendingRef.current || !view.editable))) return false;
-    const inputPerMtok = parseRequiredPrice(form.input);
-    const outputPerMtok = parseRequiredPrice(form.output);
-    const cacheReadPerMtok = parseOptionalPrice(form.cacheRead);
-    const cacheCreatePerMtok = parseOptionalPrice(form.cacheCreate);
+  const save = async (overrideForm?: FormState) => {
+    const activeForm = overrideForm ?? form;
+    const canWriteActiveCurrency = writableCurrencies.includes(activeForm.currency);
+    if (!target || !view || !canWriteActiveCurrency || pricingPending || (inline && (pendingRef.current || !view.editable))) return false;
+    const inputPerMtok = parseRequiredPrice(activeForm.input);
+    const outputPerMtok = parseRequiredPrice(activeForm.output);
+    const cacheReadPerMtok = parseOptionalPrice(activeForm.cacheRead);
+    const cacheCreatePerMtok = parseOptionalPrice(activeForm.cacheCreate);
+    const useTimeOfUse = Boolean(view.timeOfUseSchedule && activeForm.timeOfUseEnabled);
+    const offPeakInputPerMtok = useTimeOfUse ? parseRequiredPrice(activeForm.offPeakInput) : null;
+    const offPeakOutputPerMtok = useTimeOfUse ? parseRequiredPrice(activeForm.offPeakOutput) : null;
+    const offPeakCacheReadPerMtok = useTimeOfUse ? parseOptionalPrice(activeForm.offPeakCacheRead) : null;
+    const offPeakCacheCreatePerMtok = useTimeOfUse ? parseOptionalPrice(activeForm.offPeakCacheCreate) : null;
     if (
       inputPerMtok === null ||
       outputPerMtok === null ||
       cacheReadPerMtok === 'invalid' ||
-      cacheCreatePerMtok === 'invalid'
+      cacheCreatePerMtok === 'invalid' ||
+      (useTimeOfUse && (
+        offPeakInputPerMtok === null ||
+        offPeakOutputPerMtok === null ||
+        offPeakCacheReadPerMtok === 'invalid' ||
+        offPeakCacheCreatePerMtok === 'invalid'
+      ))
     ) {
       if (inline) setForm(formFromView(view));
-      toast.error(t('settings.providers.models.priceOverride.invalid'));
+      toast.error(
+        t(
+          useTimeOfUse
+            ? 'settings.providers.models.priceOverride.invalidTimeOfUse'
+            : 'settings.providers.models.priceOverride.invalid',
+        ),
+      );
       return false;
     }
     const desired: ModelPriceOverrideDesiredQuote = {
-      currency: form.currency,
+      currency: activeForm.currency,
       inputPerMtok,
       outputPerMtok,
       cacheReadPerMtok,
       cacheCreatePerMtok,
+      ...(view.timeOfUseSchedule
+        ? {
+            timeOfUse: useTimeOfUse
+              ? {
+                  schedule: view.timeOfUseSchedule,
+                  offPeak: {
+                    inputPerMtok: offPeakInputPerMtok!,
+                    outputPerMtok: offPeakOutputPerMtok!,
+                    cacheReadPerMtok: offPeakCacheReadPerMtok === 'invalid' ? null : offPeakCacheReadPerMtok,
+                    cacheCreatePerMtok: offPeakCacheCreatePerMtok === 'invalid' ? null : offPeakCacheCreatePerMtok,
+                  },
+                }
+              : null,
+          }
+        : {}),
     };
     if (inline) {
       const previous = formFromView(view);
-      if (desired.currency === previous.currency && inputPerMtok === parseRequiredPrice(previous.input) &&
-          outputPerMtok === parseRequiredPrice(previous.output) && cacheReadPerMtok === parseOptionalPrice(previous.cacheRead) &&
-          cacheCreatePerMtok === parseOptionalPrice(previous.cacheCreate)) {
+      const samePeak =
+        desired.currency === previous.currency &&
+        inputPerMtok === parseRequiredPrice(previous.input) &&
+        outputPerMtok === parseRequiredPrice(previous.output) &&
+        cacheReadPerMtok === parseOptionalPrice(previous.cacheRead) &&
+        cacheCreatePerMtok === parseOptionalPrice(previous.cacheCreate);
+      const sameTimeOfUse =
+        useTimeOfUse === previous.timeOfUseEnabled &&
+        (!useTimeOfUse || (
+          offPeakInputPerMtok === parseRequiredPrice(previous.offPeakInput) &&
+          offPeakOutputPerMtok === parseRequiredPrice(previous.offPeakOutput) &&
+          offPeakCacheReadPerMtok === parseOptionalPrice(previous.offPeakCacheRead) &&
+          offPeakCacheCreatePerMtok === parseOptionalPrice(previous.offPeakCacheCreate)
+        ));
+      if (samePeak && sameTimeOfUse) {
         setForm(previous);
         return true;
       }
@@ -233,6 +323,40 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
       return false;
     } finally {
       if (!inline || mutationEpochRef.current === epoch) setPending(false);
+    }
+  };
+
+  const toggleTimeOfUse = (enabled: boolean) => {
+    if (!view?.timeOfUseSchedule) return;
+    const prefillOffPeak = enabled && !form.offPeakInput.trim() && !form.offPeakOutput.trim();
+    const nextForm: FormState = {
+      ...form,
+      timeOfUseEnabled: enabled,
+      ...(prefillOffPeak
+        ? {
+            offPeakInput: halfPriceText(form.input),
+            offPeakOutput: halfPriceText(form.output),
+            offPeakCacheRead: halfPriceText(form.cacheRead),
+            offPeakCacheCreate: halfPriceText(form.cacheCreate),
+          }
+        : {}),
+    };
+    setForm(nextForm);
+    if (!inline || !canWriteCurrency || pricingPending || pendingRef.current || !view.editable) return;
+    const hasValidPeak =
+      parseRequiredPrice(nextForm.input) !== null &&
+      parseRequiredPrice(nextForm.output) !== null &&
+      parseOptionalPrice(nextForm.cacheRead) !== 'invalid' &&
+      parseOptionalPrice(nextForm.cacheCreate) !== 'invalid';
+    const hasValidOffPeak =
+      !enabled || (
+        parseRequiredPrice(nextForm.offPeakInput) !== null &&
+        parseRequiredPrice(nextForm.offPeakOutput) !== null &&
+        parseOptionalPrice(nextForm.offPeakCacheRead) !== 'invalid' &&
+        parseOptionalPrice(nextForm.offPeakCacheCreate) !== 'invalid'
+      );
+    if (hasValidPeak && hasValidOffPeak) {
+      void save(nextForm);
     }
   };
 
@@ -317,14 +441,33 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
             onValueChange={(value) => { if (!pendingRef.current) changeCurrency(value as FormState['currency']); }}
             options={currencies.map(currency => ({ value: currency, label: currency }))} />
         </div>}
-        {([['input', 'input'], ['output', 'output'], ['cacheRead', 'cacheRead'], ['cacheCreate', 'cacheWrite']] as const).map(([field, label]) => (
+        {supportsTimeOfUse && <div className="mt-2 flex min-h-[34px] items-center justify-between gap-4 border-b border-[var(--settings-theme-card-border)] py-2 text-13 text-[var(--text-secondary)]">
+          <span>{t('settings.providers.models.priceOverride.timeOfUse')}</span>
+          <Switch
+            {...pricingSetting.controlProps}
+            checked={form.timeOfUseEnabled}
+            disabled={unavailable || saving || !canWriteCurrency}
+            onCheckedChange={toggleTimeOfUse}
+            aria-label={t('settings.providers.models.priceOverride.timeOfUse')}
+          />
+        </div>}
+        {supportsTimeOfUse && form.timeOfUseEnabled && (
+          <p className="pt-2 text-11 font-medium text-[var(--text-tertiary)]">
+            {t('settings.providers.models.priceOverride.peakRates')}
+          </p>
+        )}
+        {PEAK_PRICE_FIELDS.map(([field, label]) => (
           <label key={field} className="flex min-h-[34px] flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-[var(--settings-theme-card-border)] py-2 last:border-b-0">
             <span className="shrink-0 text-13 text-[var(--text-secondary)]">{t('settings.providers.models.priceOverride.' + label)}</span>
             <span className="ml-auto inline-flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1 text-13 text-[var(--text-primary)]">
               <span aria-hidden className="shrink-0">{form.currency === 'CNY' ? '¥' : '$'}</span>
               <input ref={field === 'input' ? primaryInputRef : undefined} {...pricingSetting.controlProps} data-model-price-input type="number" min="0" step="any" inputMode="decimal"
                 value={form[field]} placeholder="—" disabled={unavailable} readOnly={saving || !canWriteCurrency}
-                aria-label={t('settings.providers.models.priceOverride.' + label)}
+                aria-label={
+                  supportsTimeOfUse && form.timeOfUseEnabled
+                    ? `${t('settings.providers.models.priceOverride.peakRates')} · ${t('settings.providers.models.priceOverride.' + label)}`
+                    : t('settings.providers.models.priceOverride.' + label)
+                }
                 onChange={(event) => setForm(current => ({ ...current, [field]: event.target.value }))}
                 style={{ width: `calc(${Math.max(4, form[field].length + 1)}ch + var(--space-2) + 2px)`, maxWidth: '100%' }}
                 className="h-8 min-w-0 shrink-0 rounded-full border border-transparent bg-transparent px-1 text-right text-13 tabular-nums text-[var(--text-primary)] outline-none hover:border-[var(--border-default)] focus:border-[var(--settings-input-border-focus)] focus:ring-2 focus:ring-[var(--focus-ring-soft)] placeholder:text-[var(--text-placeholder)] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
@@ -332,6 +475,29 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
             </span>
           </label>
         ))}
+        {supportsTimeOfUse && form.timeOfUseEnabled && <>
+          <p className="pt-3 text-11 font-medium text-[var(--text-tertiary)]">
+            {t('settings.providers.models.priceOverride.offPeakRates')}
+          </p>
+          {OFF_PEAK_PRICE_FIELDS.map(([field, label]) => (
+            <label key={field} className="flex min-h-[34px] flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-[var(--settings-theme-card-border)] py-2 last:border-b-0">
+              <span className="shrink-0 text-13 text-[var(--text-secondary)]">{t('settings.providers.models.priceOverride.' + label)}</span>
+              <span className="ml-auto inline-flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1 text-13 text-[var(--text-primary)]">
+                <span aria-hidden className="shrink-0">{form.currency === 'CNY' ? '¥' : '$'}</span>
+                <input {...pricingSetting.controlProps} data-model-price-input type="number" min="0" step="any" inputMode="decimal"
+                  value={form[field]} placeholder="—" disabled={unavailable} readOnly={saving || !canWriteCurrency}
+                  aria-label={`${t('settings.providers.models.priceOverride.offPeakRates')} · ${t('settings.providers.models.priceOverride.' + label)}`}
+                  onChange={(event) => setForm(current => ({ ...current, [field]: event.target.value }))}
+                  style={{ width: `calc(${Math.max(4, form[field].length + 1)}ch + var(--space-2) + 2px)`, maxWidth: '100%' }}
+                  className="h-8 min-w-0 shrink-0 rounded-full border border-transparent bg-transparent px-1 text-right text-13 tabular-nums text-[var(--text-primary)] outline-none hover:border-[var(--border-default)] focus:border-[var(--settings-input-border-focus)] focus:ring-2 focus:ring-[var(--focus-ring-soft)] placeholder:text-[var(--text-placeholder)] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
+                <span className="shrink-0 whitespace-nowrap text-11 text-[var(--text-tertiary)]">{t('settings.providers.models.advanced.perMtok')}</span>
+              </span>
+            </label>
+          ))}
+          <p className="mt-2 text-11 leading-[1.45] text-[var(--text-tertiary)]">
+            {t('settings.providers.models.priceOverride.deepseekScheduleNote')}
+          </p>
+        </>}
         {details && <details className="mt-2 text-12 text-[var(--text-secondary)]">
           <summary className="cursor-pointer">{t('settings.providers.models.priceOverride.referenceDetails')}</summary>
           {details}
@@ -419,7 +585,10 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
 
             <div
               {...pricingSetting.anchorProps}
-              className={cn('grid grid-cols-2 gap-3', loading && 'pointer-events-none opacity-60')}
+              className={cn(
+                'grid max-h-[60vh] grid-cols-2 gap-3 overflow-y-auto',
+                loading && 'pointer-events-none opacity-60',
+              )}
             >
               <div className="col-span-2 flex flex-col gap-1.5">
                 <span className="text-12 font-medium text-[var(--text-secondary)]">
@@ -437,14 +606,26 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
                   }))}
                 />
               </div>
-              {(
-                [
-                  ['input', 'input'],
-                  ['output', 'output'],
-                  ['cacheRead', 'cacheRead'],
-                  ['cacheCreate', 'cacheWrite'],
-                ] as const
-              ).map(([field, label]) => (
+              {supportsTimeOfUse && (
+                <div className="col-span-2 flex items-center justify-between gap-4 border-b border-[var(--border-default)] pb-2.5">
+                  <span className="text-12 font-medium text-[var(--text-secondary)]">
+                    {t('settings.providers.models.priceOverride.timeOfUse')}
+                  </span>
+                  <Switch
+                    {...pricingSetting.controlProps}
+                    checked={form.timeOfUseEnabled}
+                    disabled={loading || saving || !canWriteCurrency}
+                    onCheckedChange={toggleTimeOfUse}
+                    aria-label={t('settings.providers.models.priceOverride.timeOfUse')}
+                  />
+                </div>
+              )}
+              {supportsTimeOfUse && form.timeOfUseEnabled && (
+                <span className="col-span-2 text-11 font-medium text-[var(--text-tertiary)]">
+                  {t('settings.providers.models.priceOverride.peakRates')}
+                </span>
+              )}
+              {PEAK_PRICE_FIELDS.map(([field, label]) => (
                 <label key={field} className="flex flex-col gap-1.5">
                   <span className="text-12 font-medium text-[var(--text-secondary)]">
                     {t(`settings.providers.models.priceOverride.${label}`)}
@@ -457,6 +638,11 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
                     step="any"
                     value={form[field]}
                     readOnly={!canWriteCurrency}
+                    aria-label={
+                      supportsTimeOfUse && form.timeOfUseEnabled
+                        ? `${t('settings.providers.models.priceOverride.peakRates')} · ${t(`settings.providers.models.priceOverride.${label}`)}`
+                        : t(`settings.providers.models.priceOverride.${label}`)
+                    }
                     placeholder={field.startsWith('cache') ? '—' : '0'}
                     onChange={(event) =>
                       setForm((current) => ({ ...current, [field]: event.target.value }))
@@ -465,6 +651,37 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
                   />
                 </label>
               ))}
+              {supportsTimeOfUse && form.timeOfUseEnabled && (
+                <>
+                  <span className="col-span-2 pt-1 text-11 font-medium text-[var(--text-tertiary)]">
+                    {t('settings.providers.models.priceOverride.offPeakRates')}
+                  </span>
+                  {OFF_PEAK_PRICE_FIELDS.map(([field, label]) => (
+                    <label key={field} className="flex flex-col gap-1.5">
+                      <span className="text-12 font-medium text-[var(--text-secondary)]">
+                        {t(`settings.providers.models.priceOverride.${label}`)}
+                      </span>
+                      <input
+                        {...pricingSetting.controlProps}
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={form[field]}
+                        readOnly={!canWriteCurrency}
+                        aria-label={`${t('settings.providers.models.priceOverride.offPeakRates')} · ${t(`settings.providers.models.priceOverride.${label}`)}`}
+                        placeholder={field.includes('Cache') ? '—' : '0'}
+                        onChange={(event) =>
+                          setForm((current) => ({ ...current, [field]: event.target.value }))
+                        }
+                        className={fieldClass}
+                      />
+                    </label>
+                  ))}
+                  <p className="col-span-2 text-11 leading-[1.45] text-[var(--text-tertiary)]">
+                    {t('settings.providers.models.priceOverride.deepseekScheduleNote')}
+                  </p>
+                </>
+              )}
             </div>
 
             <p className="text-11 leading-[1.45] text-[var(--text-tertiary)]">

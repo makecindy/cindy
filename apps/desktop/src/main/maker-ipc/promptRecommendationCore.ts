@@ -104,9 +104,12 @@ async function readPromptPredictionSession(sessionId: string) {
       remoteHostId: sessions.remoteHostId,
       source: sessions.source,
       agentKind: sessions.agentKind,
+      providerId: sessions.providerId,
       workingDir: sessions.workingDir,
       status: sessions.status,
       updatedAt: sessions.updatedAt,
+      userSendAt: sessions.userSendAt,
+      clearedAt: sessions.clearedAt,
       activeTurnStartedAt: sessions.activeTurnStartedAt,
       lastTurnEndedAt: sessions.lastTurnEndedAt,
     })
@@ -217,10 +220,6 @@ export function createPromptRecommendationCore(ports: {
       ) {
         return null;
       }
-      if (latestSessionRow.updatedAt !== sessionRow.updatedAt) {
-        log.debug('predict-prompt session updated during drain — rejecting', { sessionId });
-        return null;
-      }
       const latestDbAgentKind = predictionAgentKindOf(latestSessionRow.agentKind);
       if (latestDbAgentKind !== agentKind) {
         log.warn('predict-prompt agentKind changed after drain — rejecting', {
@@ -229,6 +228,19 @@ export function createPromptRecommendationCore(ports: {
           dbAgentKind: latestDbAgentKind,
         });
         return null;
+      }
+      if (latestSessionRow.updatedAt !== sessionRow.updatedAt) {
+        if (
+          latestSessionRow.source !== sessionRow.source ||
+          latestSessionRow.status !== sessionRow.status ||
+          latestSessionRow.workingDir !== sessionRow.workingDir ||
+          latestSessionRow.providerId !== sessionRow.providerId ||
+          latestSessionRow.activeTurnStartedAt !== sessionRow.activeTurnStartedAt ||
+          latestSessionRow.userSendAt !== sessionRow.userSendAt ||
+          latestSessionRow.clearedAt !== sessionRow.clearedAt ||
+          wasPromptPredictionSessionCancelled(sessionId, completionRevision, ownerScope)
+        ) return null;
+        throw new PromptPredictionPendingError();
       }
 
       const material = await regenerateTitleMaterial(

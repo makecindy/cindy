@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
 import { BOT_GROUP_NAME_MAX_CHARS } from '../../../shared/botGroupChat';
 import { BotAvatar } from './BotAvatar';
@@ -44,13 +44,17 @@ export function BotGroupCreateDialog({
     if (privateChatBotId) return;
     let disposed = false;
     const owner = getDataOwnerGeneration();
-    const current = () => !disposed && isDataOwnerGenerationCurrent(owner);
+    const settle = (mode: 'shared' | 'local' | 'unavailable') => {
+      if (disposed) return;
+      if (isDataOwnerGenerationCurrent(owner)) setGroupMode(mode);
+      else setStatusAttempt(attempt => attempt + 1);
+    };
     void (async () => {
       try {
         const status = await botGroupApi()?.chatServer?.status();
-        if (current()) setGroupMode(status?.enabled ? 'shared' : 'local');
+        settle(status?.enabled ? 'shared' : 'local');
       } catch {
-        if (current()) setGroupMode('unavailable');
+        settle('unavailable');
       }
     })();
     return () => { disposed = true; };
@@ -62,6 +66,17 @@ export function BotGroupCreateDialog({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const submittingOwner = useRef<ReturnType<typeof getDataOwnerGeneration> | null>(null);
+  useEffect(() => {
+    const stop = subscribeDataOwnerGeneration(() => {
+      const owner = submittingOwner.current;
+      if (owner && !isDataOwnerIdCurrent(owner)) submittingOwner.current = null;
+    });
+    return () => {
+      submittingOwner.current = null;
+      stop();
+    };
+  }, []);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const firstMemberRef = useRef<HTMLInputElement>(null);
 
@@ -102,18 +117,21 @@ export function BotGroupCreateDialog({
     setBusy(true);
     setSubmitError(null);
     const owner = getDataOwnerGeneration();
+    submittingOwner.current = owner;
+    const current = () => submittingOwner.current === owner
+      && (isDataOwnerGenerationCurrent(owner) || (owner.dataOwnerId !== null && isDataOwnerIdCurrent(owner)));
     try {
       if (!api) throw new Error('Bot group IPC is unavailable');
       if (privateChatBotId) {
         const status = await api.chatServer?.status();
-        if (!isDataOwnerGenerationCurrent(owner)) return;
+        if (!current()) return;
         if (!status?.enabled) {
           setSubmitError(t('bots.groupChat.errors.chatUnavailable'));
           return;
         }
       }
       const result = await api.createBotGroup({ name: trimmed, botIds: orderedSelection });
-      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (!current()) return;
       if (!result.ok) {
         setSubmitError(t(botGroupErrorKey(result.errorCode, 'bots.groupChat.create.failed')));
         return;
@@ -121,8 +139,9 @@ export function BotGroupCreateDialog({
       refreshBotGroups();
       onCreated(result.groupId, groupMode === 'shared');
     } catch {
-      if (isDataOwnerGenerationCurrent(owner)) setSubmitError(t('bots.groupChat.create.failed'));
+      if (current()) setSubmitError(t('bots.groupChat.create.failed'));
     } finally {
+      submittingOwner.current = null;
       busyRef.current = false;
       setBusy(false);
     }

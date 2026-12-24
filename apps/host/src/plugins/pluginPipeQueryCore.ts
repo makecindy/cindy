@@ -22,7 +22,7 @@ import type {
   PluginTargetRequest,
   PluginTargetView,
 } from '../../../desktop/src/shared/pluginTargets.js';
-import type { PluginTaskRequest, PluginTaskResult, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
+import type { PluginPageTaskView, PluginTaskRequest, PluginTaskResult, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
 import { getGhostControlPointInfo } from '../../../desktop/src/main/cindy-brain/ghostRuntimeQueriesCore.js';
 import {
   orgImProviderOf,
@@ -45,10 +45,13 @@ import {
   hasPluginObserveApproval,
   hasPluginTargetApproval,
   hasPluginTaskApproval,
+  pluginCapabilityApproval,
+  type PluginTaskCapability,
 } from '../../../desktop/src/main/cindy-brain/taskCapability.js';
 import { validPluginTaskRequest } from '../../../desktop/src/main/cindy-brain/taskSlot.js';
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { HostPluginCapabilityConsent } from './pluginCapabilityConsentCore.js';
 import type { HostPluginHostRequests } from './pluginHostRequestCore.js';
 
 export const HOST_PLUGIN_TASK_OPERATIONS = [
@@ -105,6 +108,7 @@ export interface HostPluginPipeTasksPorts {
     request: Extract<PluginTaskRequest, { kind: 'create' }>,
     check: () => void,
   ): Promise<PluginTaskView>;
+  canAutoTitle?(): boolean;
   list(
     pluginId: string,
     after: string | undefined,
@@ -136,6 +140,19 @@ export interface HostPluginPipeTasksPorts {
     hidden: boolean,
     assertWritable: () => void,
   ): Promise<PluginTaskView>;
+  models?(pluginId: string, assertAuthorized: () => void): Promise<unknown>;
+  canSetModel?(): boolean;
+  setModel?(pluginId: string, request: Extract<PluginTaskRequest, { kind: 'setModel' }>, assertWritable: () => void): Promise<unknown>;
+  canOpen?(): boolean;
+  open?(pluginId: string, taskId: string, assertAuthorized: () => void): Promise<unknown>;
+  canArchive?(): boolean;
+  archive?(pluginId: string, taskId: string, assertWritable: () => void): Promise<PluginTaskView>;
+  canPage?(): boolean;
+  page?(
+    pluginId: string,
+    request: Extract<PluginTaskRequest, { kind: 'createPage' | 'updatePage' }>,
+    assertWritable: () => void,
+  ): Promise<PluginPageTaskView>;
 }
 
 export interface HostPluginPipeQueryPorts {
@@ -148,15 +165,17 @@ export interface HostPluginPipeQueryPorts {
   companions: HostPluginPipeCompanionsPorts;
   targets: HostPluginPipeTargetsPorts;
   tasks: HostPluginPipeTasksPorts;
+  consent?: HostPluginCapabilityConsent;
 }
 
 export interface HostPluginPipeQueries {
   flushTaskWrites?(id?: string): Promise<unknown> | undefined;
-  handleHostRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): unknown;
+  handleHostRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext, signal: AbortSignal): unknown;
   handleObserveRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleCompanionsRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleTargetsRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleTasksRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<PluginTaskResult>;
+  cancelMediaPreferences(id: string): void;
   revalidate(): void;
   invalidateCompanions(): void;
   pause(): void;
@@ -208,6 +227,7 @@ function structuredFailure(code: string, message = code, retryable = false) {
 
 export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): HostPluginPipeQueries {
   let disposed = false;
+  const mediaPreferences = new Map<string, AbortController>();
 
   const taskRevisionOf = (id: string): string | null => {
     const ghost = ports.getGhost(id);
@@ -224,6 +244,25 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
   const companionRevisionOf = (id: string): string | null => {
     const ghost = ports.getGhost(id);
     return hasPluginCompanionsApproval(ghost) ? ghostInstallApprovalToken(ghost!.approval) : null;
+  };
+  const consentWaits = new Set<{ isCurrent: () => boolean; release: AbortController }>();
+  const releaseConsentWaits = (stale: (isCurrent: () => boolean) => boolean) => {
+    for (const wait of consentWaits) if (stale(wait.isCurrent)) wait.release.abort();
+  };
+  const consented = async (id: string, ctx: HostPluginPipeQueryContext, capabilities: readonly PluginTaskCapability[]) => {
+    for (const capability of capabilities) {
+      if (pluginCapabilityApproval(capability)(ports.getGhost(id))) continue;
+      const isCurrent = () => !disposed && !ctx.isBoundaryPending() && ctx.canWrite() && ctx.isDbOwnerCurrent();
+      if (!ports.consent || !isCurrent()) return false;
+      const wait = { isCurrent, release: new AbortController() };
+      consentWaits.add(wait);
+      try {
+        if (!await ports.consent.ensure(id, capability, isCurrent, wait.release.signal)) return false;
+      } finally {
+        consentWaits.delete(wait);
+      }
+    }
+    return true;
   };
 
   const watchChecks = new Map<string, () => void>();
@@ -250,6 +289,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     id: string,
     payload: unknown,
     ctx: HostPluginPipeQueryContext,
+    signal: AbortSignal,
   ): { ok: true; points: GhostControlPointInfo[] } | ReturnType<typeof readOrgImStatus> | { ok: false; errorCode: string }
     | Promise<GhostCindyPreferenceResult | GhostResourceUsageResult> {
     if (ctx.isBoundaryPending() || !ctx.isLive()) throw codedError('PLUGIN_PAGE_UNAVAILABLE');
@@ -270,7 +310,16 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       return { ok: false, errorCode: 'HOST_NOT_READY' };
     }
     const live = () => !disposed && !ctx.isBoundaryPending() && ctx.isLive() && ctx.isDbOwnerCurrent();
-    if (kind === 'cindy-preference') return ports.hostRequests.cindyPreference(() => ports.getGhost(id), request?.capability, live);
+    if (kind === 'cindy-preference') {
+      let lifecycle = mediaPreferences.get(id);
+      if (!lifecycle) {
+        lifecycle = new AbortController();
+        mediaPreferences.set(id, lifecycle);
+      }
+      return ports.hostRequests.cindyPreference(
+        () => ports.getGhost(id), request?.capability, live, AbortSignal.any([signal, lifecycle.signal]),
+      );
+    }
     if (kind === 'resource-usage') return ports.hostRequests.resourceUsage(() => ports.getGhost(id), live);
     throwIpcError('INVALID_PARAMS', '未知的宿主请求类型');
   }
@@ -286,6 +335,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if ((payload as { mobilePageId?: unknown } | null)?.mobilePageId !== undefined) {
       return structuredFailure('UNSUPPORTED_CAPABILITY');
     }
+    if (!await consented(id, ctx, ['observe'])) return structuredFailure('PERMISSION_DENIED');
     const revision = observeRevisionOf(id);
     if (!revision) return structuredFailure('PERMISSION_DENIED');
     const assertAuthorized = () => {
@@ -336,6 +386,10 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (answering && ports.getGhost(id)?.manifest.agent?.targets !== true) {
       return structuredFailure('PERMISSION_DENIED');
     }
+    const unsupported = request?.kind === 'open' || answering;
+    if (!unsupported && !await consented(id, ctx, answering ? ['companions', 'tasks', 'targets'] : ['companions'])) {
+      return structuredFailure('PERMISSION_DENIED');
+    }
     const revision = companionRevisionOf(id);
     const targetRevision = answering ? targetRevisionOf(id) : null;
     if (!revision || (answering && !targetRevision)) {
@@ -354,7 +408,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       }
     };
     try { assertAuthorized(); } catch { return structuredFailure('PERMISSION_DENIED'); }
-    if (request?.kind === 'open' || answering) {
+    if (unsupported) {
       return structuredFailure('UNSUPPORTED_CAPABILITY');
     }
     const adapter: PluginCompanionAdapter = {
@@ -407,6 +461,8 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (ports.getGhost(id)?.manifest.agent?.targets !== true) {
       return structuredFailure('PERMISSION_DENIED');
     }
+    const delegating = request?.kind === 'send' && request.delegation !== undefined;
+    if (!delegating && !await consented(id, ctx, ['tasks', 'targets'])) return structuredFailure('PERMISSION_DENIED');
     const revision = targetRevisionOf(id);
     if (!revision) return structuredFailure('PERMISSION_DENIED');
     const assertAuthorized = () => {
@@ -414,7 +470,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         throw codedError('PERMISSION_DENIED');
       }
     };
-    if (request?.kind === 'send' && request.delegation !== undefined) {
+    if (delegating) {
       try { assertAuthorized(); } catch { return structuredFailure('PERMISSION_DENIED'); }
       return structuredFailure('UNSUPPORTED_CAPABILITY');
     }
@@ -522,6 +578,9 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (!validPluginTaskRequest(payload)) {
       return structuredFailure('INVALID_REQUEST', 'Invalid task request');
     }
+    if (!await consented(id, ctx, ['tasks'])) {
+      return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable');
+    }
     const revision = taskRevisionOf(id);
     if (!revision) {
       return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable');
@@ -559,6 +618,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       try { assertAuthorized(); } catch { return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable'); }
       const canDispatch = Boolean(ports.tasks.dispatch && ports.tasks.canDispatch?.() && ctx.canWrite());
       const canCreate = Boolean(ports.tasks.create && ports.tasks.canCreate?.() && ctx.canWrite());
+      const writable = (port: unknown, ready?: () => boolean) => Boolean(port && ready?.() && ctx.canWrite());
       return {
         ok: true,
         data: {
@@ -566,8 +626,13 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           experimental: true,
           operations: [
             ...HOST_PLUGIN_TASK_OPERATIONS,
+            ...(ports.tasks.models ? ['models' as const] : []),
             ...(canCreate ? ['create' as const] : []),
             ...(canDispatch ? ['send' as const, 'cancel' as const] : []),
+            ...(writable(ports.tasks.setModel, ports.tasks.canSetModel) ? ['setModel' as const] : []),
+            ...(ports.tasks.open && ports.tasks.canOpen?.() ? ['open' as const] : []),
+            ...(writable(ports.tasks.archive, ports.tasks.canArchive) ? ['archive' as const] : []),
+            ...(writable(ports.tasks.page, ports.tasks.canPage) ? ['createPage' as const, 'updatePage' as const] : []),
           ],
           targets: ['own-plugin-local-session'],
           maxPageSize: 100,
@@ -578,8 +643,8 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           invocationContext: false,
           messageContext: false,
           messageRelay: false,
-          autoTitle: false,
-          createPermissionMode: false,
+          autoTitle: canCreate && canDispatch && Boolean(ports.tasks.canAutoTitle?.()),
+          createPermissionMode: canCreate,
           teamWorkerPermissions: false,
           teamArchivedWorkers: false,
           fullAccessWriteRequest: false,
@@ -639,6 +704,30 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           assertWritable();
           data = await ports.tasks.setHidden(id, payload.taskId, payload.hidden, assertWritable);
           break;
+        case 'models':
+          if (!ports.tasks.models) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.models(id, assertAuthorized);
+          break;
+        case 'setModel':
+          assertWritable();
+          if (!ports.tasks.setModel) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.setModel(id, payload, assertWritable);
+          break;
+        case 'open':
+          if (!ports.tasks.open) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.open(id, payload.taskId, assertAuthorized);
+          break;
+        case 'archive':
+          assertWritable();
+          if (!ports.tasks.archive) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.archive(id, payload.taskId, assertWritable);
+          break;
+        case 'createPage':
+        case 'updatePage':
+          assertWritable();
+          if (!ports.tasks.page) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Plugin page tasks are unavailable');
+          data = await ports.tasks.page(id, payload, assertWritable);
+          break;
         default:
           throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
       }
@@ -665,8 +754,14 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     handleCompanionsRequest,
     handleTargetsRequest,
     handleTasksRequest,
+    cancelMediaPreferences(id) {
+      const lifecycle = mediaPreferences.get(id);
+      mediaPreferences.delete(id);
+      lifecycle?.abort();
+    },
     revalidate() {
       watchHub.revalidate();
+      releaseConsentWaits(isCurrent => !isCurrent());
     },
     invalidateCompanions() {
       watchHub.invalidate();
@@ -674,11 +769,13 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     pause() {
       watchChecks.clear();
       watchHub.dispose();
+      releaseConsentWaits(() => true);
     },
     close() {
       disposed = true;
       watchChecks.clear();
       watchHub.dispose();
+      releaseConsentWaits(() => true);
     },
   };
 }
