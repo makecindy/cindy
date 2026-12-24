@@ -6656,16 +6656,46 @@ export function ChatInput({
           : null;
       const targetContextWindow =
         verifiedTargetContextWindow ??
-        (targetProviderId !== undefined
-          ? targetRouteProviderId && targetAgentKind
+        await (async (): Promise<number | undefined> => {
+          if (targetProviderId === undefined) return getModelById(newModelId, remoteDeviceId)?.contextWindow;
+          let sessionBudget: number | null | undefined;
+          let modelLimit: number | null | undefined;
+          if (
+            targetRouteProviderId &&
+            targetAgentKind &&
+            targetAgentKind !== 'pi' &&
+            !remoteDeviceId &&
+            !remoteHostId &&
+            typeof window !== 'undefined'
+          ) {
+            try {
+              const bounds = await window.electronAPI?.maker?.getSessionContextWindowBounds?.(sessionId, {
+                agent: targetAgentKind,
+                providerId: targetRouteProviderId,
+                model: newModelId,
+              });
+              if (bounds) {
+                sessionBudget = bounds.budget;
+                modelLimit = bounds.modelLimit;
+              }
+            } catch (boundsError) {
+              if (typeof log !== 'undefined') {
+                log.warn('model switch context window bounds lookup failed:', boundsError);
+              }
+            }
+          }
+          return targetRouteProviderId && targetAgentKind
             ? resolveProviderModelContextWindow({
                 providers,
                 providerId: targetRouteProviderId,
                 modelId: newModelId,
                 agentKind: targetAgentKind,
+                ...(sessionBudget !== undefined ? { sessionBudget } : {}),
+                ...(modelLimit !== undefined ? { modelLimit } : {}),
+                ...(remoteDeviceId || remoteHostId ? { effectiveWindow: false } : {}),
               })
-            : undefined
-          : getModelById(newModelId, remoteDeviceId)?.contextWindow);
+            : undefined;
+        })();
       const hasVerifiedTargetWindow =
         typeof targetContextWindow === 'number' &&
         Number.isFinite(targetContextWindow) &&
