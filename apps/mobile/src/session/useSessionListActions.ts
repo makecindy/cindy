@@ -1,4 +1,4 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { isRemoteSessionDeletionUnknown, isSharedTaskPeer } from '@cindy/device-link';
 import { extractForkErrorCode } from '@cindy/maker-shared/fork-request';
@@ -806,7 +806,10 @@ export function useSessionListActions(options?: {
         Alert.alert(t('devices.list.alert.actionFailed'));
         return false;
       }
-      remoteSessionStore.applySessionPatch(devices.shardId, session.id, { inboxHandledAt: updated.inboxHandledAt });
+      remoteSessionStore.applySessionPatch(devices.shardId, session.id, {
+        inboxHandledAt: updated.inboxHandledAt,
+        ...(updated.lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy: updated.lastTurnInboxPolicy } : {}),
+      });
       return true;
     } catch (err) {
       if (!current()) return false;
@@ -821,7 +824,7 @@ export function useSessionListActions(options?: {
   }, [invoke, preferredRpcDeviceId, t]);
 
   const archiveSession = useCallback((session: RemoteSession) => {
-    if (isInboxModeRef.current() && isHandledImTask(session)) {
+    if (isInboxModeRef.current() && isHandledCompletedTask(session)) {
       void recordInboxHandled(session, true);
       return;
     }
