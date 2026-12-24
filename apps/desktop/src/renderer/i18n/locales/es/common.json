@@ -9394,7 +9394,7 @@
       },
       "sections": {
         "defaults": "Predeterminados de tareas nuevas",
-        "defaultsHint": "Se usan cuando un mensaje inicia una tarea nueva.",
+        "defaultsHint": "Se usan cuando un mensaje inicia una tarea nueva. Si cambias el modelo, las tareas existentes también cambian a partir del siguiente mensaje.",
         "chats": "Grupos y mensajes directos",
         "chatsHint": "Abre una fila para darle su propio proyecto, modelo y permisos. Lo demás sigue los predeterminados de arriba.",
         "more": "Más ajustes",
@@ -9408,6 +9408,40 @@
         "emptyDescription": "Conecta uno ahora. Puedes añadir más después.",
         "addTitle": "Añadir un bot",
         "officialBadge": "Oficial"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} tarea existente no sigue este modelo",
+        "notFollowing_other": "{{count}} tareas existentes no siguen este modelo",
+        "notFollowing_many": "{{count}} tareas existentes no siguen este modelo",
+        "follow": "Cambiar también a este modelo",
+        "followed_one": "{{count}} tarea usará este modelo a partir del siguiente mensaje",
+        "followed_other": "{{count}} tareas usarán este modelo a partir del siguiente mensaje",
+        "followed_many": "{{count}} tareas usarán este modelo a partir del siguiente mensaje",
+        "followFailed": "No se pudo cambiar el modelo de las tareas existentes. Inténtalo de nuevo."
+      },
+      "changeAll": {
+        "title": "Cambiar todos los modelos",
+        "hint": "Pasa los bots, los proyectos y las tareas existentes a un mismo modelo",
+        "model": "Modelo nuevo",
+        "bots": "Bots",
+        "none": "Ninguno",
+        "projects": "Proyectos",
+        "projectsHint": "Los proyectos sin modelo propio siguen el predeterminado y también cambian",
+        "projectsValue_one": "{{count}} con modelo propio",
+        "projectsValue_other": "{{count}} con modelo propio",
+        "projectsValue_many": "{{count}} con modelo propio",
+        "tasks": "Tareas existentes",
+        "tasksHint": "Usan el modelo nuevo a partir del siguiente mensaje",
+        "tasksValue_one": "{{count}} tarea",
+        "tasksValue_other": "{{count}} tareas",
+        "tasksValue_many": "{{count}} tareas",
+        "unchanged": "Los modelos elegidos para un grupo o chat privado concreto no cambian, y los permisos tampoco.",
+        "confirm": "Cambiar todo",
+        "done_one": "Todo cambiado. {{count}} tarea existente usará el modelo nuevo a partir del siguiente mensaje.",
+        "done_other": "Todo cambiado. {{count}} tareas existentes usarán el modelo nuevo a partir del siguiente mensaje.",
+        "done_many": "Todo cambiado. {{count}} tareas existentes usarán el modelo nuevo a partir del siguiente mensaje.",
+        "partial": "No se pudo cambiar: {{names}}. Las tareas existentes aún no han cambiado. Inténtalo de nuevo.",
+        "unsupported": "{{names}} no admite este modelo y no ha cambiado."
       }
     },
     "shortcuts": {
@@ -9823,6 +9857,10 @@
         "globalOccupied": "Otra aplicación ya la está usando. Elige otra combinación."
       },
       "items": {
+        "show-main-window": {
+          "label": "Mostrar la ventana principal",
+          "description": "Trae {{appName}} al primer plano desde cualquier aplicación"
+        },
         "away-guard": {
           "label": "Abrir pantalla de privacidad",
           "description": "Cubre al instante todas las pantallas mientras la IA sigue trabajando; pulsar una tecla o hacer clic bloquea el Mac"
@@ -10355,6 +10393,7 @@
         "rerecord": "Grabar de nuevo"
       },
       "yielded": {
+        "savedVoice": "La entrada de voz de esta cuenta usa esta combinación de teclas. Tu atajo volverá a funcionar cuando la combinación quede libre.",
         "shortcut": "El atajo predeterminado cedió ante tu asignación «{{name}}». Haz clic para asignar otra tecla.",
         "voice": "El atajo predeterminado cedió ante tu atajo de entrada de voz. Haz clic para asignar otra tecla."
       },
@@ -15008,7 +15047,10 @@
         "allBotsHint": "Solo amigos",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Abrir chat directo",
-        "copyName": "Copiar nombre"
+        "copyName": "Copiar nombre",
+        "myBuddyTag": "Mi amigo",
+        "inThreadHint": "Este hilo",
+        "recentHint": "Reciente"
       },
       "composer": {
         "label": "Mensaje de chat grupal",
@@ -15562,10 +15604,9 @@
           "noTeammates": "Aún no tienes ningún amigo",
           "createTeammate": "Crear amigo",
           "back": "Volver a la configuración del grupo",
-          "about": "Acerca de",
+          "about": "Información del grupo",
           "edit": "Editar",
-          "add": "Agregar",
-          "aboutEmpty": "Agrega un tema y una descripción para que los nuevos miembros sepan para qué es este grupo.",
+          "aboutEmpty": "Puedes editar el nombre, el tema y la descripción del grupo.",
           "showMore": "Mostrar más",
           "showLess": "Mostrar menos",
           "you": "Tú",
@@ -15619,7 +15660,7 @@
           "unarchiveRowHint": "Reanudar los mensajes y el trabajo de los amigos",
           "dissolveRowHint": "No se puede deshacer; nadie podrá enviar mensajes",
           "editTitle": "Editar información del grupo",
-          "topicHint": "Se muestra primero en la sección Acerca de",
+          "topicHint": "Se muestra primero en la sección Información del grupo",
           "descriptionHint": "Los amigos leen la descripción más reciente cada vez que responden.",
           "companionTitle": "{{name}} en este grupo",
           "yourTeammate": "Tu amigo",
@@ -18406,6 +18447,7 @@
       "viewAvailableEngines": "Ver motores disponibles para este modelo…",
       "effortStatus": {
         "unknown": "Esta conexión no proporcionó niveles de intensidad.",
+        "unknownManual": "Puedes elegir el nivel de intensidad manualmente en los ajustes avanzados de este modelo.",
         "fixed": "Fijo",
         "none": "Sin niveles ajustables"
       },

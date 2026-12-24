@@ -9235,7 +9235,7 @@
       },
       "sections": {
         "defaults": "新任務預設",
-        "defaultsHint": "收到訊息開新任務時用這些設定。",
+        "defaultsHint": "收到訊息開新任務時用這些設定。更換模型後，已有任務從下一則訊息起也會跟著換。",
         "chats": "群組和私訊",
         "chatsHint": "點開某一行可以單獨設定專案、模型和權限，沒單獨設定的跟隨上面的預設。",
         "more": "更多設定",
@@ -9249,6 +9249,35 @@
         "emptyDescription": "選一種方式連上，之後還可以再加。",
         "addTitle": "新增機器人",
         "officialBadge": "官方"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} 個已有任務不跟隨這裡的模型",
+        "notFollowing_other": "{{count}} 個已有任務不跟隨這裡的模型",
+        "follow": "也換成這個模型",
+        "followed_one": "{{count}} 個任務從下一則訊息起使用這裡的模型",
+        "followed_other": "{{count}} 個任務從下一則訊息起使用這裡的模型",
+        "followFailed": "無法更換已有任務的模型，請再試一次。"
+      },
+      "changeAll": {
+        "title": "更換所有模型",
+        "hint": "把機器人、專案和已有任務一次換成同一個模型",
+        "model": "換成",
+        "bots": "機器人",
+        "none": "無",
+        "projects": "專案",
+        "projectsHint": "沒單獨選模型的專案跟隨預設，也會一起換",
+        "projectsValue_one": "{{count}} 個單獨選了模型",
+        "projectsValue_other": "{{count}} 個單獨選了模型",
+        "tasks": "已有任務",
+        "tasksHint": "從下一則訊息起使用新模型",
+        "tasksValue_one": "{{count}} 個",
+        "tasksValue_other": "{{count}} 個",
+        "unchanged": "群組和私訊裡單獨選的模型不變，所有權限也不變。",
+        "confirm": "全部更換",
+        "done_one": "已全部更換，{{count}} 個已有任務從下一則訊息起使用新模型",
+        "done_other": "已全部更換，{{count}} 個已有任務從下一則訊息起使用新模型",
+        "partial": "這些沒換成：{{names}}。已有任務還沒換，請再試一次。",
+        "unsupported": "{{names}} 不支援這個模型，保持不變。"
       }
     },
     "shortcuts": {
@@ -9664,6 +9693,10 @@
         "globalOccupied": "已被其他應用程式佔用，請換一個組合鍵"
       },
       "items": {
+        "show-main-window": {
+          "label": "顯示主視窗",
+          "description": "使用其他應用程式時，也能將 {{appName}} 主視窗切到前景"
+        },
         "away-guard": {
           "label": "開啟隱私畫面",
           "description": "立即遮住所有螢幕，AI 繼續工作；有人按鍵或點按就鎖定"
@@ -10196,6 +10229,7 @@
         "rerecord": "重錄"
       },
       "yielded": {
+        "savedVoice": "這組快速鍵目前用於此帳號的語音輸入。按鍵空出後，你設定的快速鍵就會恢復。",
         "shortcut": "預設按鍵與「{{name}}」的快速鍵衝突，已停用。點選右側可重新設定。",
         "voice": "預設鍵位因與語音輸入快速鍵衝突已自動讓位，點擊右側可重新設定"
       },
@@ -14810,7 +14844,10 @@
         "allBotsHint": "僅夥伴",
         "memberAction": "@ {{name}}",
         "openDirectChat": "開啟私聊",
-        "copyName": "複製名稱"
+        "copyName": "複製名稱",
+        "myBuddyTag": "我的夥伴",
+        "inThreadHint": "目前話題",
+        "recentHint": "最近相關"
       },
       "composer": {
         "label": "群聊訊息",
@@ -15365,10 +15402,9 @@
           "noTeammates": "你還沒有夥伴",
           "createTeammate": "建立夥伴",
           "back": "返回群組設定",
-          "about": "群組介紹",
+          "about": "群組資料",
           "edit": "編輯",
-          "add": "新增",
-          "aboutEmpty": "新增群組主題和簡介，新成員一進來就知道這裡聊什麼。",
+          "aboutEmpty": "可編輯群組名稱、主題和簡介。",
           "showMore": "展開",
           "showLess": "收起",
           "you": "你",
@@ -15422,7 +15458,7 @@
           "unarchiveRowHint": "恢復新訊息和夥伴工作",
           "dissolveRowHint": "無法復原，所有人都不能再傳訊息",
           "editTitle": "編輯群組資料",
-          "topicHint": "顯示在群組介紹的第一行",
+          "topicHint": "顯示在群組資料的第一行",
           "descriptionHint": "夥伴每次回覆都會參考最新的群組簡介。",
           "companionTitle": "{{name}} 在本群",
           "yourTeammate": "你的夥伴",
@@ -18146,6 +18182,7 @@
       "viewAvailableEngines": "檢視此模型可用的執行引擎…",
       "effortStatus": {
         "unknown": "此連線未提供檔位資訊",
+        "unknownManual": "可在該模型的「進階設定」中手動選擇推理強度。",
         "fixed": "固定",
         "none": "沒有可切換的檔位"
       },

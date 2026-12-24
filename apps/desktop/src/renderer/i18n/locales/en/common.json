@@ -9297,7 +9297,7 @@
       },
       "sections": {
         "defaults": "Defaults for new sessions",
-        "defaultsHint": "Used when a message starts a new session.",
+        "defaultsHint": "Used when a message starts a new session. If you change the model, existing sessions switch from their next message.",
         "chats": "Groups and DMs",
         "chatsHint": "Open a row to give it its own project, model, and permissions. Anything not set uses the defaults above.",
         "more": "More settings",
@@ -9311,6 +9311,35 @@
         "emptyDescription": "Connect one now. You can add more later.",
         "addTitle": "Add a bot",
         "officialBadge": "Official"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} existing session doesn’t follow this model",
+        "notFollowing_other": "{{count}} existing sessions don’t follow this model",
+        "follow": "Switch to this model",
+        "followed_one": "{{count}} session will use this model from its next message",
+        "followed_other": "{{count}} sessions will use this model from their next message",
+        "followFailed": "Couldn’t switch the existing sessions. Try again."
+      },
+      "changeAll": {
+        "title": "Change all models",
+        "hint": "Switch bots, projects, and existing sessions to one model",
+        "model": "New model",
+        "bots": "Bots",
+        "none": "None",
+        "projects": "Projects",
+        "projectsHint": "Projects without their own model follow the default and switch too",
+        "projectsValue_one": "{{count}} with its own model",
+        "projectsValue_other": "{{count}} with their own model",
+        "tasks": "Existing sessions",
+        "tasksHint": "Use the new model from the next message",
+        "tasksValue_one": "{{count}} session",
+        "tasksValue_other": "{{count}} sessions",
+        "unchanged": "Models chosen for a specific group or DM stay the same, and so do all permissions.",
+        "confirm": "Change all",
+        "done_one": "All changed. {{count}} existing session will use the new model from its next message.",
+        "done_other": "All changed. {{count}} existing sessions will use the new model from their next message.",
+        "partial": "Couldn’t change: {{names}}. Existing sessions haven’t switched yet. Try again.",
+        "unsupported": "{{names}} can’t use this model and stayed the same."
       }
     },
     "shortcuts": {
@@ -9726,6 +9755,10 @@
         "globalOccupied": "Already in use by another app. Choose a different combination."
       },
       "items": {
+        "show-main-window": {
+          "label": "Show main window",
+          "description": "Bring {{appName}} to the front from any app"
+        },
         "away-guard": {
           "label": "Open privacy screen",
           "description": "Cover every display right away while AI keeps working; a key press or click locks the Mac"
@@ -10258,6 +10291,7 @@
         "rerecord": "Record again"
       },
       "yielded": {
+        "savedVoice": "Voice input uses this key combination for this account. Your saved shortcut will work again once the keys are free.",
         "shortcut": "Default key yielded to your existing “{{name}}” binding. Click to assign a new key.",
         "voice": "Default key yielded to your voice input shortcut. Click to assign a new key."
       },
@@ -14880,7 +14914,10 @@
         "allBotsHint": "Buddies only",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Open direct chat",
-        "copyName": "Copy name"
+        "copyName": "Copy name",
+        "myBuddyTag": "My buddy",
+        "inThreadHint": "This thread",
+        "recentHint": "Recent"
       },
       "composer": {
         "label": "Group chat message",
@@ -15438,10 +15475,9 @@
           "noTeammates": "You don't have a buddy yet",
           "createTeammate": "Create buddy",
           "back": "Back to Group Settings",
-          "about": "About",
+          "about": "Group Info",
           "edit": "Edit",
-          "add": "Add",
-          "aboutEmpty": "Add a topic and description so new members know what this group is for.",
+          "aboutEmpty": "You can edit the group name, topic, and description.",
           "showMore": "Show more",
           "showLess": "Show less",
           "you": "You",
@@ -15495,7 +15531,7 @@
           "unarchiveRowHint": "Resume messages and buddy work",
           "dissolveRowHint": "Can't be undone; no one can send messages",
           "editTitle": "Edit Group Info",
-          "topicHint": "Shown first in the About section",
+          "topicHint": "Shown first in the Group Info section",
           "descriptionHint": "Buddies read the latest description every time they reply.",
           "companionTitle": "{{name}} in this group",
           "yourTeammate": "Your buddy",
@@ -18236,6 +18272,7 @@
       "viewAvailableEngines": "View available engines for this model…",
       "effortStatus": {
         "unknown": "This connection didn’t provide effort levels.",
+        "unknownManual": "You can manually choose an effort level in this model’s Advanced settings.",
         "fixed": "Fixed",
         "none": "No adjustable levels"
       },

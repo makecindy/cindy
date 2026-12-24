@@ -7958,6 +7958,10 @@ interface ElectronAPI {
       chatId: string,
       name: string | null,
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsView>;
+    imExistingTasksList: () => Promise<import('../shared/imExistingTasks').ImExistingTasksView>;
+    imExistingTasksFollowDefault: (
+      sessionIds: string[],
+    ) => Promise<import('../shared/imExistingTasks').ImExistingTasksFollowResult>;
 
     /** 子代理模型覆盖。null 表示不注入覆盖，仅对新建 agent 会话生效。 */
     subagentModelSettingsGet: () => Promise<SubagentModelSettingsState>;

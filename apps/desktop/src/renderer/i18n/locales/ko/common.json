@@ -9235,7 +9235,7 @@
       },
       "sections": {
         "defaults": "새 작업 기본값",
-        "defaultsHint": "메시지로 새 작업을 열 때 이 설정을 씁니다.",
+        "defaultsHint": "메시지로 새 작업을 열 때 이 설정을 씁니다. 모델을 바꾸면 기존 작업도 다음 메시지부터 함께 바뀝니다.",
         "chats": "그룹과 DM",
         "chatsHint": "행을 열면 그 채팅만의 프로젝트, 모델, 권한을 정할 수 있습니다. 정하지 않은 항목은 위의 기본값을 따릅니다.",
         "more": "추가 설정",
@@ -9249,6 +9249,35 @@
         "emptyDescription": "먼저 하나를 연결하세요. 나중에 더 추가할 수 있습니다.",
         "addTitle": "봇 추가",
         "officialBadge": "공식"
+      },
+      "existing": {
+        "notFollowing_one": "기존 작업 {{count}}개가 이 모델을 따르지 않습니다",
+        "notFollowing_other": "기존 작업 {{count}}개가 이 모델을 따르지 않습니다",
+        "follow": "이 모델로 바꾸기",
+        "followed_one": "작업 {{count}}개가 다음 메시지부터 이 모델을 씁니다",
+        "followed_other": "작업 {{count}}개가 다음 메시지부터 이 모델을 씁니다",
+        "followFailed": "기존 작업의 모델을 바꾸지 못했습니다. 다시 시도하세요."
+      },
+      "changeAll": {
+        "title": "모든 모델 바꾸기",
+        "hint": "봇, 프로젝트, 기존 작업을 한 번에 같은 모델로 바꿉니다",
+        "model": "새 모델",
+        "bots": "봇",
+        "none": "없음",
+        "projects": "프로젝트",
+        "projectsHint": "모델을 따로 설정하지 않은 프로젝트는 기본값을 따라 함께 바뀝니다",
+        "projectsValue_one": "따로 설정 {{count}}개",
+        "projectsValue_other": "따로 설정 {{count}}개",
+        "tasks": "기존 작업",
+        "tasksHint": "다음 메시지부터 새 모델을 씁니다",
+        "tasksValue_one": "{{count}}개",
+        "tasksValue_other": "{{count}}개",
+        "unchanged": "그룹이나 DM에서 따로 고른 모델과 모든 권한은 그대로입니다.",
+        "confirm": "모두 바꾸기",
+        "done_one": "모두 바꿨습니다. 기존 작업 {{count}}개가 다음 메시지부터 새 모델을 씁니다",
+        "done_other": "모두 바꿨습니다. 기존 작업 {{count}}개가 다음 메시지부터 새 모델을 씁니다",
+        "partial": "바꾸지 못했습니다: {{names}}. 기존 작업은 아직 바뀌지 않았습니다. 다시 시도하세요.",
+        "unsupported": "{{names}}: 이 모델을 지원하지 않아 그대로 두었습니다."
       }
     },
     "shortcuts": {
@@ -9664,6 +9693,10 @@
         "globalOccupied": "다른 앱에서 사용 중입니다. 다른 조합을 선택하세요"
       },
       "items": {
+        "show-main-window": {
+          "label": "메인 창 표시",
+          "description": "다른 앱을 사용하는 중에도 {{appName}} 창을 맨 앞으로 가져옵니다"
+        },
         "away-guard": {
           "label": "프라이버시 화면 열기",
           "description": "즉시 모든 화면을 가려 AI가 계속 작업하도록 하고, 키를 누르거나 클릭하면 Mac을 잠급니다"
@@ -10196,6 +10229,7 @@
         "rerecord": "다시 입력"
       },
       "yielded": {
+        "savedVoice": "이 계정에서는 음성 입력이 이 키 조합을 사용하고 있습니다. 음성 입력에서 이 키를 더 이상 사용하지 않으면 저장한 단축키가 다시 작동합니다.",
         "shortcut": "기존 “{{name}}” 설정과 충돌해 기본 키가 양보되었습니다. 클릭해 다시 지정할 수 있습니다.",
         "voice": "음성 입력 단축키와 충돌해 기본 키가 양보되었습니다. 클릭해 다시 지정할 수 있습니다."
       },
@@ -14810,7 +14844,10 @@
         "allBotsHint": "동반자만",
         "memberAction": "@ {{name}}",
         "openDirectChat": "1:1 채팅 열기",
-        "copyName": "이름 복사"
+        "copyName": "이름 복사",
+        "myBuddyTag": "내 동반자",
+        "inThreadHint": "이 스레드",
+        "recentHint": "최근"
       },
       "composer": {
         "label": "그룹 채팅 메시지",
@@ -15365,10 +15402,9 @@
           "noTeammates": "아직 동반자가 없어요",
           "createTeammate": "동반자 만들기",
           "back": "그룹 설정으로 돌아가기",
-          "about": "그룹 소개",
+          "about": "그룹 정보",
           "edit": "편집",
-          "add": "추가",
-          "aboutEmpty": "주제와 소개를 추가하면 새 멤버가 이 그룹에서 무엇을 이야기하는지 바로 알 수 있어요.",
+          "aboutEmpty": "그룹 이름, 주제, 설명을 편집할 수 있어요.",
           "showMore": "더 보기",
           "showLess": "접기",
           "you": "나",
@@ -15422,7 +15458,7 @@
           "unarchiveRowHint": "메시지와 동반자 작업을 다시 시작해요",
           "dissolveRowHint": "되돌릴 수 없고 아무도 메시지를 보낼 수 없어요",
           "editTitle": "그룹 정보 편집",
-          "topicHint": "그룹 소개 맨 위에 표시돼요",
+          "topicHint": "그룹 정보 맨 위에 표시돼요",
           "descriptionHint": "동반자는 답할 때마다 최신 소개를 참고해요.",
           "companionTitle": "이 그룹의 {{name}}",
           "yourTeammate": "내 동반자",
@@ -18147,6 +18183,7 @@
       "viewAvailableEngines": "이 모델에서 사용 가능한 엔진 보기…",
       "effortStatus": {
         "unknown": "이 연결에서는 강도 단계 정보를 제공하지 않았습니다",
+        "unknownManual": "이 모델의 고급 설정에서 강도 단계를 수동으로 선택할 수 있습니다.",
         "fixed": "고정",
         "none": "조절 가능한 단계 없음"
       },

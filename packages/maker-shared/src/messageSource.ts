@@ -202,11 +202,17 @@ const DISPATCH_RECEIPT_STATUS_LABELS: Record<MessageSourceDispatchReceiptStatus,
   blocked: '阻塞，需要本任务决定',
 };
 
-function describeDispatchReceipt(receipt: MessageSourceDispatchReceipt | undefined): string {
+function describeDispatchReceipt(
+  receipt: MessageSourceDispatchReceipt | undefined,
+  senderSessionId?: string,
+): string {
   if (!receipt) return '';
-  return receipt.status
+  const base = receipt.status
     ? `这是对方对本任务所派工作的回执，状态：${DISPATCH_RECEIPT_STATUS_LABELS[receipt.status]}。`
     : '这是对方对本任务所派工作的回执。';
+  const cleanId = sanitizeSourceId(senderSessionId);
+  if (!cleanId || receipt.status === 'failed' || receipt.status === 'blocked') return base;
+  return `${base}核对结果并确认无需再跟进该子任务时，可调用 cindy_helper 的 complete_sessions（session_ids: [${JSON.stringify(cleanId)}]）将其标为完成（带 worktree 的任务会保留工作目录，有新消息自动回到待处理）。`;
 }
 
 export type MessageSourceSender =
@@ -596,7 +602,7 @@ export function buildMessageSourceNote(
     return `[消息来源] 本条${describeMessageSourceSender(sender)}，发言人就是本机用户；附带的群聊新消息是群里其他人说的话，只作背景。这一轮最后的回答会作为群里 Cindy 的回复发回群里。`;
   }
   const followUp = sender.kind === 'session'
-    ? describeDispatchReceipt(sender.dispatchReceipt) + (sender.pluginReply ? describePluginReply(sender.pluginReply) : '')
+    ? describeDispatchReceipt(sender.dispatchReceipt, sender.sessionId) + (sender.pluginReply ? describePluginReply(sender.pluginReply) : '')
     : '';
   if (sender.kind === 'session' && opts.speaksForUser) return `[消息来源] 本条${describeMessageSourceSender(sender)}。${followUp}`;
   if (sender.kind === 'shared-member') {
@@ -650,10 +656,13 @@ export function buildMessageSourceReplyHint(
   const initiatorNote = !remote && hint.initiatorSessionId === sender.sessionId && !sender.botId
     ? '发起方能在派出任务一览里看到你的状态，进度不用发回。'
     : '';
+  const receiptHint = !remote && hint.initiatorSessionId === sender.sessionId
+    ? '回传结果时可附 receipt_status="done"|"failed"|"blocked" 标明完成、失败或阻塞。'
+    : '';
   if (hint.agentKind === 'pi') {
-    return `需要回复时再用 cindy_mcp_call_tool，server="cindy_helper"，tool="call_tool"，args={"name":"send_to_session","args":{"target_session_id":${target},"message":"<回复内容>"}}。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。${initiatorNote}`;
+    return `需要回复时再用 cindy_mcp_call_tool，server="cindy_helper"，tool="call_tool"，args={"name":"send_to_session","args":{"target_session_id":${target},"message":"<回复内容>"}}。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。${receiptHint}${initiatorNote}`;
   }
-  return `需要回复时再用 cindy_helper 的 call_tool，name="send_to_session"，args 至少包含 target_session_id=${target} 和 message="<回复内容>"。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。${initiatorNote}`;
+  return `需要回复时再用 cindy_helper 的 call_tool，name="send_to_session"，args 至少包含 target_session_id=${target} 和 message="<回复内容>"。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。${receiptHint}${initiatorNote}`;
 }
 
 const CLIENT_NOTE_PREAMBLE = '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。';

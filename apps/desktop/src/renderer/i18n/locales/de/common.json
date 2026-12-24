@@ -9298,7 +9298,7 @@
       },
       "sections": {
         "defaults": "Standards für neue Aufgaben",
-        "defaultsHint": "Gilt, wenn eine Nachricht eine neue Aufgabe startet.",
+        "defaultsHint": "Gilt, wenn eine Nachricht eine neue Aufgabe startet. Wenn du das Modell änderst, wechseln bestehende Aufgaben ab der nächsten Nachricht mit.",
         "chats": "Gruppen und DMs",
         "chatsHint": "Öffne eine Zeile, um Projekt, Modell und Berechtigungen eigens festzulegen. Alles andere folgt den Standards oben.",
         "more": "Weitere Einstellungen",
@@ -9312,6 +9312,35 @@
         "emptyDescription": "Verbinde jetzt einen. Weitere kannst du später hinzufügen.",
         "addTitle": "Bot hinzufügen",
         "officialBadge": "Offiziell"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} bestehende Aufgabe folgt diesem Modell nicht",
+        "notFollowing_other": "{{count}} bestehende Aufgaben folgen diesem Modell nicht",
+        "follow": "Auch auf dieses Modell umstellen",
+        "followed_one": "{{count}} Aufgabe nutzt ab der nächsten Nachricht dieses Modell",
+        "followed_other": "{{count}} Aufgaben nutzen ab der nächsten Nachricht dieses Modell",
+        "followFailed": "Die bestehenden Aufgaben konnten nicht umgestellt werden. Versuche es erneut."
+      },
+      "changeAll": {
+        "title": "Alle Modelle ändern",
+        "hint": "Bots, Projekte und bestehende Aufgaben auf ein Modell umstellen",
+        "model": "Neues Modell",
+        "bots": "Bots",
+        "none": "Keine",
+        "projects": "Projekte",
+        "projectsHint": "Projekte ohne eigenes Modell folgen dem Standard und wechseln mit",
+        "projectsValue_one": "{{count}} mit eigenem Modell",
+        "projectsValue_other": "{{count}} mit eigenem Modell",
+        "tasks": "Bestehende Aufgaben",
+        "tasksHint": "Nutzen ab der nächsten Nachricht das neue Modell",
+        "tasksValue_one": "{{count}} Aufgabe",
+        "tasksValue_other": "{{count}} Aufgaben",
+        "unchanged": "Eigene Modelle einzelner Gruppen oder Direktnachrichten bleiben gleich, ebenso alle Berechtigungen.",
+        "confirm": "Alle ändern",
+        "done_one": "Alles geändert. {{count}} bestehende Aufgabe nutzt ab der nächsten Nachricht das neue Modell.",
+        "done_other": "Alles geändert. {{count}} bestehende Aufgaben nutzen ab der nächsten Nachricht das neue Modell.",
+        "partial": "Nicht geändert: {{names}}. Bestehende Aufgaben wurden noch nicht umgestellt. Versuche es erneut.",
+        "unsupported": "{{names}}: Dieses Modell wird nicht unterstützt, nichts geändert."
       }
     },
     "shortcuts": {
@@ -9727,6 +9756,10 @@
         "globalOccupied": "Bereits von einer anderen App verwendet. Wähle eine andere Kombination."
       },
       "items": {
+        "show-main-window": {
+          "label": "Hauptfenster anzeigen",
+          "description": "{{appName}} aus jeder App in den Vordergrund holen"
+        },
         "away-guard": {
           "label": "Sichtschutz öffnen",
           "description": "Verdeckt sofort alle Bildschirme, während die KI weiterarbeitet; ein Tastendruck oder Klick sperrt den Mac"
@@ -10259,6 +10292,7 @@
         "rerecord": "Neu aufnehmen"
       },
       "yielded": {
+        "savedVoice": "Die Spracheingabe nutzt diese Tastenkombination für dieses Konto. Sobald sie wieder frei ist, funktioniert dein gespeichertes Kürzel wieder.",
         "shortcut": "Standardtaste wich deiner bestehenden Belegung „{{name}}“. Zum Zuweisen klicken.",
         "voice": "Standardtaste wich deinem Spracheingabe-Kürzel. Zum Zuweisen klicken."
       },
@@ -14881,7 +14915,10 @@
         "allBotsHint": "Nur Freunde",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Direktchat öffnen",
-        "copyName": "Namen kopieren"
+        "copyName": "Namen kopieren",
+        "myBuddyTag": "Mein Freund",
+        "inThreadHint": "Dieser Thread",
+        "recentHint": "Zuletzt"
       },
       "composer": {
         "label": "Gruppenchat-Nachricht",
@@ -15425,10 +15462,9 @@
           "noTeammates": "Du hast noch keinen Freund",
           "createTeammate": "Freund erstellen",
           "back": "Zurück zu den Gruppeneinstellungen",
-          "about": "Info",
+          "about": "Gruppeninfos",
           "edit": "Bearbeiten",
-          "add": "Hinzufügen",
-          "aboutEmpty": "Füge ein Thema und eine Beschreibung hinzu, damit neue Mitglieder wissen, wofür diese Gruppe gedacht ist.",
+          "aboutEmpty": "Du kannst den Gruppennamen, das Thema und die Beschreibung bearbeiten.",
           "showMore": "Mehr anzeigen",
           "showLess": "Weniger anzeigen",
           "you": "Du",
@@ -15482,7 +15518,7 @@
           "unarchiveRowHint": "Nachrichten und die Arbeit der Freunde fortsetzen",
           "dissolveRowHint": "Kann nicht rückgängig gemacht werden; niemand kann mehr Nachrichten senden",
           "editTitle": "Gruppeninfos bearbeiten",
-          "topicHint": "Wird im Abschnitt „Info“ zuerst angezeigt",
+          "topicHint": "Wird im Abschnitt „Gruppeninfos“ zuerst angezeigt",
           "descriptionHint": "Freunde lesen bei jeder Antwort die aktuelle Beschreibung.",
           "companionTitle": "{{name}} in dieser Gruppe",
           "yourTeammate": "Dein Freund",
@@ -18238,6 +18274,7 @@
       "viewAvailableEngines": "Verfügbare Engines für dieses Modell anzeigen…",
       "effortStatus": {
         "unknown": "Diese Verbindung stellt keine Stufeninformationen bereit.",
+        "unknownManual": "Sie können die Stufe manuell in den erweiterten Einstellungen dieses Modells auswählen.",
         "fixed": "Fest",
         "none": "Keine wählbaren Stufen"
       },

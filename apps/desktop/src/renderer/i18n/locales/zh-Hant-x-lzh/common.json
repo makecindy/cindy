@@ -9235,7 +9235,7 @@
       },
       "sections": {
         "defaults": "新任務之預設",
-        "defaultsHint": "收訊而開新任務時用此諸設。",
+        "defaultsHint": "收訊而開新任務時用此諸設。既易模型，舊有差事自下一訊起亦隨之而易。",
         "chats": "群議與私語",
         "chatsHint": "啟一行可別設項目、模型與權限，未別設者隨上之預設。",
         "more": "更多設定",
@@ -9249,6 +9249,35 @@
         "emptyDescription": "擇一法連之，後可更添。",
         "addTitle": "添機器人",
         "officialBadge": "官方"
+      },
+      "existing": {
+        "notFollowing_one": "舊有差事 {{count}} 件，未從此處之模型",
+        "notFollowing_other": "舊有差事 {{count}} 件，未從此處之模型",
+        "follow": "亦易為此模型",
+        "followed_one": "差事 {{count}} 件，自下一訊起用此模型",
+        "followed_other": "差事 {{count}} 件，自下一訊起用此模型",
+        "followFailed": "舊有差事之模型未能易，請再試之。"
+      },
+      "changeAll": {
+        "title": "盡易模型",
+        "hint": "機器人、項目與舊有差事，一舉易為同一模型",
+        "model": "易為",
+        "bots": "機器人",
+        "none": "無",
+        "projects": "項目",
+        "projectsHint": "未另擇模型之項目從其預設，亦同易",
+        "projectsValue_one": "另擇模型者 {{count}}",
+        "projectsValue_other": "另擇模型者 {{count}}",
+        "tasks": "舊有差事",
+        "tasksHint": "自下一訊起用新模型",
+        "tasksValue_one": "{{count}} 件",
+        "tasksValue_other": "{{count}} 件",
+        "unchanged": "群聊與私聊中另擇之模型不變，諸權柄亦不變。",
+        "confirm": "盡易之",
+        "done_one": "皆已易，舊有差事 {{count}} 件自下一訊起用新模型",
+        "done_other": "皆已易，舊有差事 {{count}} 件自下一訊起用新模型",
+        "partial": "此數者未能易：{{names}}。舊有差事尚未易，請再試之。",
+        "unsupported": "{{names}} 不容此模型，仍其舊。"
       }
     },
     "shortcuts": {
@@ -9664,6 +9693,10 @@
         "globalOccupied": "已為他應用程式所佔，請另擇組合鍵"
       },
       "items": {
+        "show-main-window": {
+          "label": "顯主窗",
+          "description": "雖用他器，亦可使 {{appName}} 主窗居前"
+        },
         "away-guard": {
           "label": "啟隱私畫面",
           "description": "即蔽諸屏，AI 續作；有人按鍵或點按則鎖屏"
@@ -10196,6 +10229,7 @@
         "rerecord": "重錄"
       },
       "yielded": {
+        "savedVoice": "此號以此鍵作聲入。聲入釋鍵，則原設自復。",
         "shortcut": "預設之鍵與「{{name}}」相衝而避讓，點右可另定",
         "voice": "預設之鍵與聲入捷徑相衝而避讓，點右可另定"
       },
@@ -14810,7 +14844,10 @@
         "allBotsHint": "僅同伴",
         "memberAction": "@ {{name}}",
         "openDirectChat": "啟私談",
-        "copyName": "錄其名"
+        "copyName": "錄其名",
+        "myBuddyTag": "吾之同伴",
+        "inThreadHint": "此話題",
+        "recentHint": "近來相關"
       },
       "composer": {
         "label": "群議之訊",
@@ -15351,10 +15388,9 @@
           "noTeammates": "君尚無同伴",
           "createTeammate": "立同伴",
           "back": "歸群議之設",
-          "about": "群之介紹",
+          "about": "群之資料",
           "edit": "修",
-          "add": "增",
-          "aboutEmpty": "增群之主題與簡介，新成員一入，便知此間所議何事。",
+          "aboutEmpty": "可修群名、主題與簡介。",
           "showMore": "展",
           "showLess": "收",
           "you": "君",
@@ -15408,7 +15444,7 @@
           "unarchiveRowHint": "復新訊與同伴之役",
           "dissolveRowHint": "不可復原，眾皆不能再遣訊",
           "editTitle": "修群之資料",
-          "topicHint": "顯於群之介紹首行",
+          "topicHint": "顯於群之資料首行",
           "descriptionHint": "同伴每覆，皆參最新之群簡介。",
           "companionTitle": "{{name}} 於本群",
           "yourTeammate": "君之同伴",
@@ -18146,6 +18182,7 @@
       "viewAvailableEngines": "觀此模可用引擎…",
       "effortStatus": {
         "unknown": "此連未載檔位之訊",
+        "unknownManual": "可於此模型之「進階之設」中手擇推理強度。",
         "fixed": "定",
         "none": "無檔可易"
       },
