@@ -3,7 +3,7 @@ export type PeerPlaybackStage = 'unwatched' | 'unknown' | 'gap' | 'ended' | 'non
 const observers = new Map<string, Progress>();
 const reporting = new Set<string>();
 const seen = new Set<string>();
-const takeovers = new Map<string, () => void>();
+const generations = new Map<string, number>();
 
 const RECENT_RATE_MS = 1500;
 const PLAY_THROUGH_MARGIN = 1.15;
@@ -32,19 +32,19 @@ export function watchPeerPlaybackStart(
   let pausedAt: number | undefined;
   let marks: Array<{ at: number; bytes: number }> = [];
   let slowTimer: ReturnType<typeof setInterval> | undefined;
-  let historyIncomplete = seen.has(url) || observers.has(url);
-  if (reporting.has(url)) seen.add(url);
+  const historyIncomplete = seen.has(url) || observers.has(url);
+  const generation = (generations.get(url) ?? 0) + 1;
+  if (reporting.has(url)) {
+    seen.add(url);
+    generations.set(url, generation);
+  }
   let gap = false;
   let ended = false;
   let openingBytes = 0;
-  const markIncomplete = () => { historyIncomplete = true; };
-  takeovers.get(url)?.();
-  takeovers.set(url, markIncomplete);
   const stopSlowCheck = () => { clearInterval(slowTimer); slowTimer = undefined; };
   const stop = () => {
     stopSlowCheck();
     if (observers.get(url) === update) observers.delete(url);
-    if (takeovers.get(url) === markIncomplete) takeovers.delete(url);
   };
   const watching = () => observers.get(url) === update && began !== undefined;
   const elapsed = () => (pausedAt ?? performance.now()) - began! - idle;
@@ -134,7 +134,7 @@ export function watchPeerPlaybackStart(
   }
   const stage = (): PeerPlaybackStage => {
     if (!reporting.has(url)) return 'unwatched';
-    if (historyIncomplete) return 'unknown';
+    if (historyIncomplete || generations.get(url) !== generation) return 'unknown';
     if (gap) return 'gap';
     if (complete) return 'complete';
     if (ended) return 'ended';
@@ -152,6 +152,7 @@ export function markPeerPlaybackReporting(url: string): () => void {
   return () => {
     reporting.delete(url);
     seen.delete(url);
+    generations.delete(url);
   };
 }
 

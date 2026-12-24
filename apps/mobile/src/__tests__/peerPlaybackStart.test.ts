@@ -29,7 +29,7 @@ it('does not credit a later watcher with bytes an earlier watcher may have asked
     expect(first.stage()).toBe('gap');
     const second = watch(target);
     reportPeerPlaybackRange(target, 0, 99, 1000, 100);
-    expect(second.stage()).toBe('unknown');
+    expect([first.stage(), second.stage()]).toEqual(['unknown', 'unknown']);
     second.stop();
   } finally {
     first.stop();
