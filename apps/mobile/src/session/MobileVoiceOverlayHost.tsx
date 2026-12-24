@@ -58,6 +58,10 @@ function resolveOverlayHint(state: MobileVoiceOverlayState, elapsedSeconds: numb
   return state.strings.releaseToSend;
 }
 
+function pushWaveSample(samples: number[], level: number): number[] {
+  return [...samples.slice(1), Math.max(0.06, Math.min(1, level))];
+}
+
 export function MobileVoiceOverlayHost() {
   const state = useSyncExternalStore(
     subscribeMobileVoiceOverlay,
@@ -80,6 +84,24 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   const [waveSamples, setWaveSamples] = useState<number[]>(
     () => Array.from({ length: WAVEFORM_BAR_COUNT }, () => 0.06),
   );
+  const [sampleInput, setSampleInput] = useState<{ sessionId: string; level: number; reduceMotion: boolean | null } | null>(null);
+  if (sampleInput === null || sampleInput.sessionId !== state.sessionId) {
+    const base = sampleInput === null
+      ? waveSamples
+      : Array.from({ length: WAVEFORM_BAR_COUNT }, () => 0.06);
+    setSampleInput({ sessionId: state.sessionId, level: state.level, reduceMotion });
+    if (!reduceMotion && (sampleInput === null
+      || sampleInput.level !== state.level || sampleInput.reduceMotion !== reduceMotion)) {
+      setWaveSamples(pushWaveSample(base, state.level));
+    } else if (sampleInput !== null) {
+      setWaveSamples(base);
+    }
+  } else if (sampleInput.level !== state.level || sampleInput.reduceMotion !== reduceMotion) {
+    setSampleInput({ sessionId: state.sessionId, level: state.level, reduceMotion });
+    if (!reduceMotion) {
+      setWaveSamples(pushWaveSample(waveSamples, state.level));
+    }
+  }
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const cancelRef = useRef<ViewInstance | null>(null);
   const editRef = useRef<ViewInstance | null>(null);
@@ -101,15 +123,6 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
     const frame = requestAnimationFrame(measureZones);
     return () => cancelAnimationFrame(frame);
   }, [measureZones, state.sessionId, windowWidth]);
-
-  useEffect(() => {
-    setWaveSamples(Array.from({ length: WAVEFORM_BAR_COUNT }, () => 0.06));
-  }, [state.sessionId]);
-
-  useEffect(() => {
-    if (reduceMotion) return;
-    setWaveSamples((previous) => [...previous.slice(1), Math.max(0.06, Math.min(1, state.level))]);
-  }, [reduceMotion, state.level]);
 
   useEffect(() => {
     if (state.closing || state.held) return undefined;
@@ -172,6 +185,33 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   const listeningHint = transcriptEmpty
     ? `${state.phase === 'preparing' ? state.strings.preparing : state.strings.listening} ${hint}`
     : hint;
+  const fadeSvg = useMemo(() => (
+    <Svg height={FADE_HEIGHT} width="100%">
+      <Defs>
+        <LinearGradient id={fadeGradientId} x1="0" x2="0" y1="0" y2="1">
+          <Stop offset="0" stopColor={colors.surface} stopOpacity={0} />
+          <Stop offset="0.4" stopColor={colors.surface} stopOpacity={0.35} />
+          <Stop offset="0.75" stopColor={colors.surface} stopOpacity={0.8} />
+          <Stop offset="1" stopColor={colors.surface} stopOpacity={1} />
+        </LinearGradient>
+      </Defs>
+      <Rect fill={`url(#${fadeGradientId})`} height={FADE_HEIGHT} width="100%" x={0} y={0} />
+    </Svg>
+  ), [colors, fadeGradientId]);
+  const arcSvg = useMemo(() => (
+    <Svg height={arcTotalHeight} width={windowWidth}>
+      <Ellipse
+        cx={windowWidth / 2}
+        cy={arcTotalHeight * 1.1}
+        fill={colors.surfaceElevated}
+        opacity={state.zone === 'send' ? 1 : 0.6}
+        rx={windowWidth * 0.9}
+        ry={arcTotalHeight * 1.1}
+        stroke={colors.border}
+        strokeWidth={StyleSheet.hairlineWidth}
+      />
+    </Svg>
+  ), [arcTotalHeight, colors, state.zone, windowWidth]);
 
   return (
     <View
@@ -182,17 +222,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
     >
       <View pointerEvents="none" style={[styles.veil, { opacity: veilOpacity }]} />
       <View pointerEvents="none" style={[styles.fade, { bottom: panelHeight }]}>
-        <Svg height={FADE_HEIGHT} width="100%">
-          <Defs>
-            <LinearGradient id={fadeGradientId} x1="0" x2="0" y1="0" y2="1">
-              <Stop offset="0" stopColor={colors.surface} stopOpacity={0} />
-              <Stop offset="0.4" stopColor={colors.surface} stopOpacity={0.35} />
-              <Stop offset="0.75" stopColor={colors.surface} stopOpacity={0.8} />
-              <Stop offset="1" stopColor={colors.surface} stopOpacity={1} />
-            </LinearGradient>
-          </Defs>
-          <Rect fill={`url(#${fadeGradientId})`} height={FADE_HEIGHT} width="100%" x={0} y={0} />
-        </Svg>
+        {fadeSvg}
       </View>
       <View pointerEvents="none" style={[styles.panelBackground, { height: panelHeight }]} />
       <View style={styles.content}>
@@ -337,18 +367,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
             testID="mobileVoiceOverlay.send"
           >
             <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-              <Svg height={arcTotalHeight} width={windowWidth}>
-                <Ellipse
-                  cx={windowWidth / 2}
-                  cy={arcTotalHeight * 1.1}
-                  fill={colors.surfaceElevated}
-                  opacity={state.zone === 'send' ? 1 : 0.6}
-                  rx={windowWidth * 0.9}
-                  ry={arcTotalHeight * 1.1}
-                  stroke={colors.border}
-                  strokeWidth={StyleSheet.hairlineWidth}
-                />
-              </Svg>
+              {arcSvg}
             </View>
             <View pointerEvents="none" style={styles.sendArcContent}>
               {(!state.tapMode || !state.held) ? (
