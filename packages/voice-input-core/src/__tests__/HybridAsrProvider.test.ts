@@ -631,9 +631,14 @@ describe('HybridAsrProvider', () => {
       fallbackReason: 'cloud_disconnected',
     });
     expect(events.some((event) => event.type === 'disconnected')).toBe(false);
+    expect(hybrid.retryCount).toBe(1);
 
     await hybrid.flushAudio();
     expect(events.at(-1)).toMatchObject({ type: 'stable', text: '前半句和后半句都在' });
+    await hybrid.stop();
+    expect(hybrid.retryCount).toBe(1);
+    await hybrid.start();
+    expect(hybrid.retryCount).toBe(0);
     await hybrid.stop();
   });
 

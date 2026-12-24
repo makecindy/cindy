@@ -72,7 +72,10 @@
     "avatarHint": "轻点打开成员菜单，长按可直接点名。",
     "allBots": "所有伙伴",
     "groupBuddyTag": "群伙伴",
-    "allBotsHint": "仅伙伴"
+    "allBotsHint": "仅伙伴",
+    "myBuddyTag": "我的伙伴",
+    "inThreadHint": "当前话题",
+    "recentHint": "最近相关"
   },
   "composer": {
     "label": "群聊消息",
@@ -460,7 +463,7 @@
     "attachmentFailed": "附件打开失败，请重试。",
     "attachmentPreviewLoading": "正在读取附件…",
     "attachmentPreviewFailed": "无法预览此附件，请重试。",
-    "attachmentPreviewTooLarge": "附件超过 10 MB，手机上无法预览。",
+    "attachmentPreviewNoSpace": "设备存储空间不足，无法预览附件。",
     "attachmentPreviewBinary": "此附件不是可阅读的文本，无法预览。",
     "attachmentPreviewTruncated": "预览最多显示 10,000 行、100,000 个字符。",
     "attachmentPreviewEmpty": "此文件为空。",

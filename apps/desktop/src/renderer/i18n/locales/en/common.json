@@ -2191,6 +2191,8 @@
       "tasks": "Sessions",
       "tokenUnit": "tokens",
       "noTasksToday": "No sessions yet today",
+      "pinPanel": "Pin card",
+      "unpinPanel": "Unpin card",
       "tabUnread": "Unread",
       "tabOngoing": "In progress",
       "tabUsage": "Today’s usage",
@@ -2727,19 +2729,6 @@
       },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
-      "limitedAppearance": {
-        "label": "Interface effects",
-        "mascot": "Holiday cat",
-        "options": {
-          "off": "None",
-          "christmas": "White Christmas"
-        },
-        "menu": {
-          "hideMascot": "Hide cat",
-          "closeAll": "Turn everything off",
-          "openSettings": "Open appearance settings"
-        }
-      },
       "appIcon": {
         "label": "Dock icon",
         "description": "Choose the icon the app uses in the Dock",
@@ -3071,6 +3060,12 @@
           "label": "Show privacy screen after",
           "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
           "system": "Display-off time"
+        },
+        "appearance": {
+          "label": "Privacy screen appearance",
+          "hint": "Default shows the illustration, logo, and status. Solid black shows only a black screen.",
+          "default": "Default",
+          "black": "Solid black"
         },
         "hintWindows": "Keeps the computer from sleeping when idle. The screen stays on while tasks on this computer are running or about to start. Without tasks, it may still turn off or lock. A privacy screen covers the screen while you’re away, and AI can keep working while it’s unlocked; a key press or click locks it.",
         "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
@@ -3836,7 +3831,8 @@
             "hint": "Choose the message format implemented by the ASR service.",
             "ariaLabel": "Custom realtime ASR protocol",
             "openai": "OpenAI transcription",
-            "qwen": "Qwen realtime ASR"
+            "qwen": "Qwen realtime ASR",
+            "openaiHttpBatch": "OpenAI-compatible HTTP batch"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3847,7 +3843,8 @@
           "model": {
             "label": "ASR model",
             "hint": "The exact speech-recognition model accepted by this service.",
-            "placeholder": "Speech-recognition model ID"
+            "placeholder": "Speech-recognition model ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API key",
@@ -3858,7 +3855,25 @@
             "savedPlaceholder": "Key saved — enter a new value to replace it",
             "clear": "Remove key"
           },
-          "save": "Save voice service"
+          "save": "Save voice service",
+          "httpBatchNotice": "Calls an OpenAI-compatible POST /v1/audio/transcriptions endpoint after recording stops. You can enter a dedicated endpoint and key, or reuse a configured OpenAI-compatible model provider.",
+          "providerSource": {
+            "label": "Connection source",
+            "hint": "Enter a dedicated HTTP endpoint and key, or reuse a configured OpenAI-compatible model provider.",
+            "ariaLabel": "Custom HTTP batch ASR connection source",
+            "standalone": "Custom URL and API key",
+            "standaloneHint": "Uses the URL and locally encrypted API key configured below",
+            "unsupported": "This model provider is not supported for HTTP batch transcription.",
+            "missingKey": "No API key is saved for this model provider.",
+            "unavailable": "The selected model provider is unavailable or no longer configured.",
+            "activeEndpoint": "Reusing credentials and endpoint from the selected model provider: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "Base URL or endpoint URL",
+            "hint": "Enter an https:// base URL (http:// only for local loopback) or full /v1/audio/transcriptions URL. Paths are normalized without duplicating /v1.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Enter a valid https:// URL (http:// only for local loopback) without credentials, a #fragment, or unsupported query parameters."
+          }
         },
         "credential": {
           "gatewayKey": "Requires your AI gateway to support this realtime ASR route",
@@ -3872,7 +3887,8 @@
           "elevenlabsMissing": "No ElevenLabs key configured (environment variable); this model is unavailable.",
           "customAsrConfigMissing": "Complete and save the realtime ASR service settings before starting voice input.",
           "customAsrKeyMissing": "Add and save an API key for the custom realtime ASR service.",
-          "codexRealtimeUnsupported": "Codex sign-in cannot be used for realtime speech recognition. Choose a supported ASR service."
+          "codexRealtimeUnsupported": "Codex sign-in cannot be used for realtime speech recognition. Choose a supported ASR service.",
+          "customAsrProviderUnavailable": "The selected model provider is unavailable or does not support HTTP batch transcription."
         },
         "manageProviders": "Open model providers",
         "reset": "Reset to default",
@@ -5695,7 +5711,13 @@
         "manualAdd": "Add a model manually",
         "manualId": "Model ID",
         "saveProvider": "Save provider",
-        "removeModel": "Remove model"
+        "removeModel": "Remove model",
+        "manualContextWindow": "Context limit (optional)",
+        "manualContextWindowHint": "Enter tokens, K, or M based on the model’s actual capacity. Leave blank if unknown.",
+        "manualContextWindowUnverified": "Context window unverified",
+        "manualContextWindowUnverifiedHint": "Context window is unverified. Optional here — you can also set it later in the model’s Advanced settings.",
+        "editContextWindow": "Set context limit",
+        "manualContextWindowValue": "Context limit: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Managed by your organization",
@@ -9297,7 +9319,7 @@
       },
       "sections": {
         "defaults": "Defaults for new sessions",
-        "defaultsHint": "Used when a message starts a new session.",
+        "defaultsHint": "Used when a message starts a new session. If you change the model, existing sessions switch from their next message.",
         "chats": "Groups and DMs",
         "chatsHint": "Open a row to give it its own project, model, and permissions. Anything not set uses the defaults above.",
         "more": "More settings",
@@ -9311,6 +9333,35 @@
         "emptyDescription": "Connect one now. You can add more later.",
         "addTitle": "Add a bot",
         "officialBadge": "Official"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} existing session doesn’t follow this model",
+        "notFollowing_other": "{{count}} existing sessions don’t follow this model",
+        "follow": "Switch to this model",
+        "followed_one": "{{count}} session will use this model from its next message",
+        "followed_other": "{{count}} sessions will use this model from their next message",
+        "followFailed": "Couldn’t switch the existing sessions. Try again."
+      },
+      "changeAll": {
+        "title": "Change all models",
+        "hint": "Switch bots, projects, and existing sessions to one model",
+        "model": "New model",
+        "bots": "Bots",
+        "none": "None",
+        "projects": "Projects",
+        "projectsHint": "Projects without their own model follow the default and switch too",
+        "projectsValue_one": "{{count}} with its own model",
+        "projectsValue_other": "{{count}} with their own model",
+        "tasks": "Existing sessions",
+        "tasksHint": "Use the new model from the next message",
+        "tasksValue_one": "{{count}} session",
+        "tasksValue_other": "{{count}} sessions",
+        "unchanged": "Models chosen for a specific group or DM stay the same, and so do all permissions.",
+        "confirm": "Change all",
+        "done_one": "All changed. {{count}} existing session will use the new model from its next message.",
+        "done_other": "All changed. {{count}} existing sessions will use the new model from their next message.",
+        "partial": "Couldn’t change: {{names}}. Existing sessions haven’t switched yet. Try again.",
+        "unsupported": "{{names}} can’t use this model and stayed the same."
       }
     },
     "shortcuts": {
@@ -11965,6 +12016,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Save and sign in with OAuth",
+      "oauthSignIn": "OAuth sign-in",
+      "oauthConnected": "OAuth connected",
+      "oauthFailed": "Saved. OAuth sign-in failed. Check the address and try again.",
+      "oauthRemote": "For OAuth, sign in on this computer in Settings → External tools.",
       "title": "External tools",
       "subtitle": "Connect your own remote MCP servers. HTTP/Streamable HTTP servers work with both Claude and Codex; SSE is Claude-only.",
       "cancel": "Cancel",
@@ -14885,7 +14941,10 @@
         "allBotsHint": "Buddies only",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Open direct chat",
-        "copyName": "Copy name"
+        "copyName": "Copy name",
+        "myBuddyTag": "My buddy",
+        "inThreadHint": "This thread",
+        "recentHint": "Recent"
       },
       "composer": {
         "label": "Group chat message",
@@ -18240,6 +18299,7 @@
       "viewAvailableEngines": "View available engines for this model…",
       "effortStatus": {
         "unknown": "This connection didn’t provide effort levels.",
+        "unknownManual": "You can manually choose an effort level in this model’s Advanced settings.",
         "fixed": "Fixed",
         "none": "No adjustable levels"
       },
@@ -19700,6 +19760,8 @@
       "sharedTurnBusy": "Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.",
       "sharedTurnStopped": "Your message was not sent. The computer running the Agent stopped it before sending.",
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this session after it restarts.",
+      "acpInlineMediaLimit": "Images and other media in this conversation exceed the engine’s size limit.",
+      "continueWithText": "Continue with text only",
       "acpExecutorStepInterrupted": "The plugin engine ran into an internal execution state error, interrupting this reply. Retry or continue in this session to start a fresh engine process.",
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
@@ -21300,6 +21362,7 @@
     },
     "layout": {
       "new": "New",
+      "newHint": "New sessions are regular sessions and are not assigned to a buddy automatically",
       "automations": "Automations",
       "markAllAsRead": "Mark all as read",
       "markedAsRead_one": "Marked {{count}} run as read",
@@ -21506,6 +21569,7 @@
         "acp": "Plugin engine"
       },
       "filterGroupBy": {
+        "worktree": "Worktree",
         "project": "Project",
         "flat": "Flat list",
         "device": "Device",
@@ -21514,6 +21578,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Inside each project",
         "device": "Outermost",
         "dialogue": "Sessions without a project",
         "automation": "Automation runs",
@@ -21962,6 +22027,7 @@
       },
       "railNavCount": "{{count}} sessions",
       "groupSummary": {
+        "worktree": "Worktree",
         "project": "Project",
         "dialogue": "Chat",
         "automation": "Automation",
@@ -25820,6 +25886,7 @@
       "cleared": "Goal cleared"
     },
     "wake": "Wake goal",
+    "wakeByMessage": "Send a message to continue.",
     "networkResumeNotice": "Network restored — resuming the goal"
   },
   "review": {
