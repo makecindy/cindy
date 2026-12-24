@@ -2355,6 +2355,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     });
     refreshHostMakerMemorySettings(makerMemory, dataDir, ownerId);
     agentGraph = createHostAgentGraph({
+      onWorktreeChanged: hibernation.onWorktreeChanged,
       llamaCppPreflight: localModels.forGraph(),
       deviceLink: () => deviceLink,
       readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),

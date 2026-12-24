@@ -44,6 +44,7 @@ describe('deliverHostPluginPush', () => {
     [SESSION_IMPORT_PROGRESS_CHANNEL, importJob],
     ['maker:cross-agent:step', { itemId: 'mcp:demo', status: 'success' }],
     ['ghosts:card-pending', { callId: 'card', sessionId: 'task', pending: null }],
+    ['worktree:changed', { sessionId: 'task' }],
   ])('routes %s only to trusted windows in the active account generation', (channel, payload) => {
     expect(isHostActiveOwnerPush(channel)).toBe(true);
     expect(isHostActiveOwnerPush(channel + ':other')).toBe(false);

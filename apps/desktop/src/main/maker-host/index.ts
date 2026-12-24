@@ -96,6 +96,7 @@ import { createWorkerBatchStore, LspServerPool } from '@cindy/mcps';
 import { listCustomMcpRuntimeGenerations } from './custom-mcp-store.desktop.js';
 
 import { createMessage } from '../localDb/ipc/messages.js';
+import { broadcastWorktreeChanged } from '../localDb/ipc/sessions.js';
 import { createCindyMakeMcpProvider } from '../cindy-make/mcpProvider.js';
 import { captureMakeHistoryStore } from '../cindy-make/historyOwner.js';
 import { captureMakeHistoryCompletion } from '../cindy-make/historyCapture.js';
@@ -2488,7 +2489,7 @@ export function getMaker(): Maker {
           }
           await prepareProjectCheckout(sessionId, createOpts, () => {
             if (isAppSessionBoundaryPending()) throw new Error('Account is changing');
-          });
+          }, broadcastWorktreeChanged);
           let preparedSkillLinksDir: string | null = null;
           if (!createOpts.imProjectQuery?.snapshot && !createOpts.remoteHostId && createOpts.workingDir) {
             const result = await prepareSharedProjectSkillLinks({

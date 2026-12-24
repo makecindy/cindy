@@ -9,6 +9,7 @@ export interface WorktreeMeta {
   path: string;
   baseRepo: string;
   branch: string;
+  pendingCommit?: string;
   sourceBranch: string;
   createdAt: string;
   quarantinePath?: string;

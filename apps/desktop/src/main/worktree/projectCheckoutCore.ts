@@ -23,7 +23,12 @@ function formatIncompleteCheckoutError(error: WorktreeError): string {
   return `${INCOMPLETE_CHECKOUT_NOTICE}${hint && hint !== detail ? `${headline}；${hint}` : headline}`;
 }
 
-export async function prepareProjectCheckout(id: string, opts: CreateSessionOptions, assertWritable: () => void): Promise<void> {
+export async function prepareProjectCheckout(
+  id: string,
+  opts: CreateSessionOptions,
+  assertWritable: () => void,
+  onCheckoutComplete?: (sessionId: string) => void,
+): Promise<void> {
   if (!opts.workingDir || opts.remoteHostId || !getManagedWorktreeBasePath(path.resolve(opts.workingDir))) return;
   const meta = getForRead(id);
   if (!meta?.pendingCommit) return;
@@ -62,6 +67,7 @@ export async function prepareProjectCheckout(id: string, opts: CreateSessionOpti
       });
       throw error;
     }
+    onCheckoutComplete?.(id);
     signal.throwIfAborted();
   };
   if (opts.agentDeviceId || opts.deviceHosted || opts.botRuntimeProfile || opts.reviewMode || opts.readOnlyTools ||

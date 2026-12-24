@@ -121,7 +121,7 @@ async function initProject() {
   return { id, repo };
 }
 
-async function reserve() {
+async function reserve(onCheckoutComplete?: (sessionId: string) => void) {
   const { id, repo } = await initProject();
   const head = git(repo, 'rev-parse', 'HEAD');
   const request = {
@@ -137,7 +137,7 @@ async function reserve() {
   expect(await fs.readdir(meta.path)).toEqual(['.git']);
   expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
   const opts = { workingDir: meta.path, agentKind: request.agentKind } as CreateSessionOptions;
-  await prepareProjectCheckout(id, opts, guard);
+  await prepareProjectCheckout(id, opts, guard, onCheckoutComplete);
   expect(opts.readOnlyTools).toBe(true);
   const snapshot = opts.imProjectQuery?.snapshot;
   if (!snapshot) throw new Error('Missing project snapshot');
@@ -155,7 +155,8 @@ it('withdraws access to the owner permission mode during a guest turn', async ()
 }, 30_000);
 
 it('reads the pinned project without a Git checkout until activation, even when the source moved', async () => {
-  const { id, repo, meta, head, snapshot, request, options } = await reserve();
+  const onCheckoutComplete = vi.fn((sessionId: string) => getForRead(sessionId)?.pendingCommit);
+  const { id, repo, meta, head, snapshot, request, options } = await reserve(onCheckoutComplete);
   expect(await createWorktree(request, options)).toMatchObject({ ok: true, meta: { generation: meta.generation } });
   await fs.writeFile(path.join(repo, 'project.txt'), 'new contents');
   git(repo, 'commit', '-qam', 'moved');
@@ -163,7 +164,10 @@ it('reads the pinned project without a Git checkout until activation, even when 
   expect(result.items[0].text).toBe('original');
   expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
   expect(git(repo, 'branch', '--list', meta.branch)).toBe('');
+  expect(onCheckoutComplete).not.toHaveBeenCalled();
   await snapshot.activate(new AbortController().signal);
+  expect(onCheckoutComplete).toHaveBeenCalledExactlyOnceWith(id);
+  expect(onCheckoutComplete).toHaveReturnedWith(undefined);
   expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
   expect(git(meta.path, 'branch', '--show-current')).toBe(meta.branch);
   expect(await fs.readFile(path.join(meta.path, 'project.txt'), 'utf8')).toBe('original');
