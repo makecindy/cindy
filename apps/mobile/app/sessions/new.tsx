@@ -8463,7 +8463,6 @@ interface NewSessionComposerInputProps {
   voiceDraftSnapshotRef: RefObject<(VoiceDraftSnapshot & {
     initialAttachments?: readonly unknown[];
     initialUploadCount?: number;
-    insertedRange?: unknown;
   }) | null>;
   handleHoldToTalkAction: ComposerHoldToTalkOptions['onAction'];
   openVoiceOverlayRef: RefObject<(() => boolean) | null>;
@@ -8618,9 +8617,7 @@ function NewSessionComposerInput({
     scope: 'new-session',
     buildItem: (input) => {
       const snapshot = voiceDraftSnapshotRef.current;
-      // 录音期间草稿或附件变过时，结束时不会自动发送，所以一开始就不显示发送气泡。
-      // 结束时已写入转写（insertedRange）说明已确认会发送，只在录音中途就显示时才需要检查。
-      if (input.initial && snapshot && !snapshot.insertedRange && (
+      if (input.initial && !input.confirmed && snapshot && (
         snapshot.initialDraft !== firstMessage
         || (snapshot.initialAttachments?.length ?? 0) !== attachmentsCount
         || (snapshot.initialUploadCount ?? 0) !== pendingUploadsCount
@@ -8766,7 +8763,7 @@ function NewSessionComposerInput({
     creatingRef.current = creating;
     const pending = holdToTalkCreatePendingRef.current;
     if (holdToTalk.pendingSend !== null) updateVoiceBubble(holdToTalk.pendingSend);
-    else if (pending !== null) updateVoiceBubble(firstMessage === pending.firstMessage ? pending.transcript : null);
+    else if (pending !== null) updateVoiceBubble(firstMessage === pending.firstMessage ? pending.transcript : null, true);
     else if (!creating) updateVoiceBubble(null);
   }, [creating, firstMessage, holdToTalk.pendingSend, holdToTalkCreatePendingRef, updateVoiceBubble]);
 

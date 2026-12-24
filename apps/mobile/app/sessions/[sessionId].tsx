@@ -3906,9 +3906,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const snapshot = holdToTalkDraftSnapshotRef.current;
       if (!snapshot || !canUseComposer || !currentSession
         || queueEditingRef.current || messageEditingRef.current) return null;
-      // 录音期间草稿、附件或引用变过时，结束时不会自动发送，所以一开始就不显示发送气泡。
-      // 结束时已写入转写（insertedRange）说明已确认会发送，不需要再检查。
-      if (input.initial && !snapshot.insertedRange && (
+      if (input.initial && !input.confirmed && (
         draftRef.current !== snapshot.initialDraft
         || snapshot.initialAttachments !== attachmentsRef.current
         || snapshot.initialUploadCount !== getPendingUploadCount()
@@ -16542,6 +16540,8 @@ interface SessionComposerInputProps {
   holdToTalkHybridDriver?: HoldToTalkHybridDriver | null;
 }
 
+const ignoreCollapsedPress = () => undefined;
+
 function SessionComposerInput({
   split, renderActivity, prDeviceId, prEnabled, prRefreshKey,
   canShowVoiceCallButton = false,
@@ -16583,7 +16583,7 @@ function SessionComposerInput({
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
   const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);
   const composerQuoteCount = composerDocumentQuotes(composerDocument).length;
-  const draftMovedToBubble = voiceBubbleShown;
+  const draftMovedToBubble = voiceBubbleShown && !composerFocused;
   const visibleDraft = draftMovedToBubble ? '' : draft;
   const composerSending = sending && !draftMovedToBubble;
   const composerLayout = useMemo(() => buildSessionComposerLayout({
@@ -17023,7 +17023,7 @@ function SessionComposerInput({
                         collapsedHeight={composerDock.enabled ? composerDock.pillHeight : undefined}
                         collapsedOverflowText={collapsedDraftPreview}
                         collapsedOverflowMuted={draftMovedToBubble}
-                        onCollapsedPress={composerCollapsedPress ?? (collapsedDraftPreview && !draftMovedToBubble ? focusComposer : undefined)}
+                        onCollapsedPress={voiceBubbleShown ? ignoreCollapsedPress : composerCollapsedPress ?? (collapsedDraftPreview ? focusComposer : undefined)}
                         accessibilityLabel={t('session.screen.composerPlaceholder')}
                         accessibilityHint={composerLayout.input.disabledReason ?? undefined}
                         accessoryAbove={controls.attachmentTray}

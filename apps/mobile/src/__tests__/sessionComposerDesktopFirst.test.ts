@@ -780,7 +780,8 @@ describe('mobile session composer desktop-first surface', () => {
     expect(sharedSource).toContain('testID={inputTestID}');
     expect(composerInputSource).toContain('value={draft}');
     expect(composerInputSource).toContain('onChangeText={setComposerDraft}');
-    expect(source).toContain('const draftMovedToBubble = voiceBubbleShown;');
+    expect(source).toContain('const draftMovedToBubble = voiceBubbleShown && !composerFocused;');
+    expect(composerInputSource).toContain('onCollapsedPress={voiceBubbleShown ? ignoreCollapsedPress');
     expect(source).toContain('testID="session.voiceStatus"');
     expect(source).not.toContain('mobileVoiceStateLabel(voiceState)');
     expect(source).toContain('const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);');

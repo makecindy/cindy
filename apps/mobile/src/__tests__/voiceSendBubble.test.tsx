@@ -101,15 +101,15 @@ it('drops the bubble when the words go back to the composer or the task changes'
   expect(state.current!.item).toBeNull();
 });
 
-it('tells the builder whether this is the first time the bubble would show', () => {
-  const initial: boolean[] = [];
+it('only lets the builder refuse a first, unconfirmed preview', () => {
+  const calls: Array<{ initial: boolean; confirmed: boolean }> = [];
   const state: { current: ReturnType<typeof useVoiceSendBubble> | null } = { current: null };
   function Probe() {
     state.current = useVoiceSendBubble({
       scope: 'a',
       buildItem: (input) => {
-        initial.push(input.initial);
-        return input.initial && input.transcript === 'refused' ? null : buildVoiceSendPreviewItem({
+        calls.push({ initial: input.initial, confirmed: input.confirmed });
+        return input.initial && !input.confirmed && input.transcript === 'refused' ? null : buildVoiceSendPreviewItem({
           clientId: input.clientId, sentAt: input.sentAt, transcript: input.transcript, sessionId: 'a', snapshot: at(''),
         });
       },
@@ -121,8 +121,13 @@ it('tells the builder whether this is the first time the bubble would show', () 
   cleanups.push(() => act(() => root.unmount()));
   act(() => state.current!.update('refused'));
   expect(state.current!.item).toBeNull();
-  act(() => state.current!.update('发给我'));
+  act(() => state.current!.update('refused', true));
+  expect(state.current!.item).toMatchObject({ text: 'refused' });
   act(() => state.current!.update('发给我看'));
-  expect(initial).toEqual([true, true, false]);
+  expect(calls).toEqual([
+    { initial: true, confirmed: false },
+    { initial: true, confirmed: true },
+    { initial: false, confirmed: false },
+  ]);
   expect(state.current!.item).toMatchObject({ text: '发给我看' });
 });
