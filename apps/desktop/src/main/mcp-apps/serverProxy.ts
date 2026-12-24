@@ -135,15 +135,16 @@ class AppProxyServer extends McpServer {
   }
 }
 
-export function createAppServerProxyFactory(ports: Pick<ReturnType<typeof import('./runtimeCore.js').createMcpAppsRuntime>, 'getMcpAppsHost' | 'readAppServer'> & {
-  reportInitialize?(owner: object, id: string, revision: string, issue?: import('../../shared/customMcp.js').CustomMcpInitializeIssue): void;
+export function createAppServerProxyFactory(ports: Pick<ReturnType<typeof import('./runtimeCore.js').createMcpAppsRuntime>, 'getMcpAppsHost' | 'readAppServer' | 'appServerRegistration'> & {
+  reportInitialize?(owner: object, registration: object | undefined, id: string, revision: string, issue?: import('../../shared/customMcp.js').CustomMcpInitializeIssue): void;
 }) {
-const { getMcpAppsHost, readAppServer } = ports;
+const { getMcpAppsHost, readAppServer, appServerRegistration } = ports;
 function createAppServerProxy(
   readConfig: () => AppServerConfig,
   context: McpProviderContext,
 ): McpServer {
   const config = readConfig();
+  const registration = appServerRegistration(config.id);
   const liveRevision = appServerRevision(config);
   const host = getMcpAppsHost();
   const owner = host.captureOwner();
@@ -220,13 +221,13 @@ function createAppServerProxy(
         const category = data.category === 'unauthorized' ? (hasBearerChallenge(error) ? 'oauth' : 'unauthorized')
           : data.category === 'http_server_error' ? 'server'
           : data.category === 'network_error' ? 'network' : undefined;
-        ports.reportInitialize?.(owner, config.id, liveRevision, category && {
+        ports.reportInitialize?.(owner, registration, config.id, liveRevision, category && {
           category, ...(data.httpStatus !== undefined ? { httpStatus: data.httpStatus } : {}),
         });
       }
       throw error;
     });
-    if (!config.plugin) ports.reportInitialize?.(owner, config.id, liveRevision);
+    if (!config.plugin) ports.reportInitialize?.(owner, registration, config.id, liveRevision);
     return {
       capabilities: client.getServerCapabilities() ?? {},
       instructions: client.getInstructions(),

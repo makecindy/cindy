@@ -20,10 +20,9 @@ export function readInitializeIssue(owner: object | null, id: string) {
 }
 
 export const createAppServerProxy = createAppServerProxyFactory({
-  getMcpAppsHost, readAppServer,
-  reportInitialize(owner, id, revision, issue) {
-    const registration = appServerRegistration(id);
-    if (!registration) return;
+  getMcpAppsHost, readAppServer, appServerRegistration,
+  reportInitialize(owner, registration, id, revision, issue) {
+    if (!registration || appServerRegistration(id) !== registration) return;
     const previous = issues.get(registration);
     if (issue) {
       if (previous?.owner === owner && previous.revision === revision &&
