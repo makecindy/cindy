@@ -454,6 +454,15 @@ it('rebuilds room membership from disk after restart or an independent atomic wr
   expect(first.read('d', 's')).toBeNull();
 });
 
+it('leaves the owner check to the first journal operation when room preloading is disabled', () => {
+  const current = vi.fn(() => true);
+  const journal = chatSendJournal('https://chat.example', current, { preloadRooms: false });
+  expect(journal.roomIndexPreload).toBeUndefined();
+  expect(current).not.toHaveBeenCalled();
+  journal.read('a', 's');
+  expect(current).toHaveBeenCalledOnce();
+});
+
 it('preloads an existing journal without scanning on the first room cleanup', async () => {
   const writer = chatSendJournal('https://chat.example', () => true);
   for (let i = 0; i < 12; i++) writer.save(String(i), 's', {}, i < 2 ? 'first' : 'second');
