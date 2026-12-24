@@ -4579,7 +4579,8 @@
         ]
       },
       "minorityByDesign": {
-        "zh-TW": "狀態標籤統一用「執行中」；「進行中」保留給 Active / In Progress 等其他英文語境，避免同一詞跨概念混用。"
+        "zh-TW": "狀態標籤統一用「執行中」；「進行中」保留給 Active / In Progress 等其他英文語境，避免同一詞跨概念混用。",
+        "fr": "« en cours d'exécution » est la forme retenue pour les états d'exécution dans l'interface, même si d'autres formulations françaises apparaissent dans des contextes distincts ; cette distinction préserve la terminologie d'état existante."
       },
       "forbidden": {
         "zh-CN": [
