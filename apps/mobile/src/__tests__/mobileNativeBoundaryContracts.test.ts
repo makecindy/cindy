@@ -730,7 +730,8 @@ describe('iOS Live Activity lock screen banner colors', () => {
     const island = between('} dynamicIsland: { context in', '.keylineTint(state.tint)');
     expect(island).toContain('AgentActivityCounts(state: state, size: 20, showLabels: true)');
     expect(island.match(/AgentActivityCounts\(state: state, size: 13, compact: true\)/g)).toHaveLength(2);
-    expect(activity).toContain('AgentActivityCounts(state: state, size: 13, compact: true, limitedWidth: limitedWidth)');
+    expect(island).toContain('AgentActivityCounts(state: state, size: 13, compact: true, limitedWidth: limited)');
+    expect(island).toContain('AgentActivityMascot(state: state, size: 27).padding(.trailing, limited ? 3 : 0)');
     expect(island).not.toContain('tints:');
     expect(between('struct AgentActivityGlance: View', '\n}\n')).not.toContain('.banner');
   });
@@ -739,8 +740,10 @@ describe('iOS Live Activity lock screen banner colors', () => {
     const counts = between('private struct AgentActivityCounts', 'private func agentActivityCountLabel');
     expect(counts).toContain('number(state.noticeCount, capped: capped).foregroundStyle(tints.completed)');
     expect(counts).not.toContain('tints.attention');
-    expect(counts).toContain('if limitedWidth && (state.noticeCount > 9 || state.runningCount > 9) {');
-    expect(counts).toContain('counts(capped: true, showsRunning: state.noticeCount == 0)');
+    expect(counts).toContain('if limitedWidth && state.noticeCount > 0 && state.runningCount > 0');
+    expect(counts).toContain('&& (state.noticeCount > 9 || state.runningCount > 9) {');
+    expect(counts).toContain('.font(.system(size: 12, weight: .semibold, design: .rounded))');
+    expect(counts).toContain('} else if limitedWidth {');
     expect(counts).toContain('capped && value > 99 ? Text(verbatim: "99+")');
     expect(counts).toContain('#if compiler(>=6.4)');
     expect(counts).toContain('@Environment(\\.isDynamicIslandLimitedInWidth)');

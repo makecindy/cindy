@@ -151,8 +151,16 @@ private struct AgentActivityCounts: View {
 
   var body: some View {
     Group {
-      if limitedWidth && (state.noticeCount > 9 || state.runningCount > 9) {
-        counts(capped: true, showsRunning: state.noticeCount == 0)
+      if limitedWidth && state.noticeCount > 0 && state.runningCount > 0
+          && (state.noticeCount > 9 || state.runningCount > 9) {
+        VStack(spacing: 0) {
+          number(state.noticeCount, capped: true).foregroundStyle(tints.completed)
+          number(state.runningCount, capped: true).foregroundStyle(tints.running)
+        }
+        .font(.system(size: 12, weight: .semibold, design: .rounded))
+        .fixedSize()
+      } else if limitedWidth {
+        counts(capped: true)
       } else {
         counts(capped: compact)
       }
@@ -162,8 +170,8 @@ private struct AgentActivityCounts: View {
     .accessibilityLabel(agentActivityCountLabel(state))
   }
 
-  private func counts(capped: Bool, showsRunning: Bool = true) -> some View {
-    let running = showsRunning ? state.runningCount : 0
+  private func counts(capped: Bool) -> some View {
+    let running = state.runningCount
     return HStack(alignment: .top, spacing: size * 0.25) {
       if state.noticeCount > 0 {
         VStack(spacing: 2) {
@@ -195,13 +203,11 @@ private struct AgentActivityCounts: View {
 
 #if compiler(>=6.4)
 @available(iOS 27.0, *)
-private struct AgentActivityCompactCounts: View {
+private struct AgentActivityLimitedWidth<Content: View>: View {
   @Environment(\.isDynamicIslandLimitedInWidth) private var limitedWidth
-  let state: CindyAgentActivityAttributes.ContentState
+  @ViewBuilder let content: (Bool) -> Content
 
-  var body: some View {
-    AgentActivityCounts(state: state, size: 13, compact: true, limitedWidth: limitedWidth)
-  }
+  var body: some View { content(limitedWidth) }
 }
 #endif
 
@@ -356,14 +362,26 @@ private enum AgentActivityPresentation {
           expandedTask(state)
         }
       } compactLeading: {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) {
+          AgentActivityLimitedWidth { limited in
+            AgentActivityMascot(state: state, size: 27).padding(.trailing, limited ? 3 : 0)
+          }
+        } else {
+          AgentActivityMascot(state: state, size: 27)
+        }
+        #else
         AgentActivityMascot(state: state, size: 27)
+        #endif
       } compactTrailing: {
         if state.status == "stale" {
           Image(systemName: "clock").foregroundStyle(.secondary).accessibilityHidden(true)
         } else {
           #if compiler(>=6.4)
           if #available(iOS 27.0, *) {
-            AgentActivityCompactCounts(state: state)
+            AgentActivityLimitedWidth { limited in
+              AgentActivityCounts(state: state, size: 13, compact: true, limitedWidth: limited)
+            }
           } else {
             AgentActivityCounts(state: state, size: 13, compact: true)
           }
