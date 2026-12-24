@@ -2294,7 +2294,12 @@ const MISSING_WINDOW_RE = /^No window with window_id \d+ exists\./;
 const STALE_CUA_SESSION_MARKER_RE =
   /session(?:\s+['"`][^'"`\r\n]+['"`])?\s+(?:has\s+)?ended\b|not connected/i;
 
+function isMissingListWindowsToolError(err: unknown): boolean {
+  return err instanceof ComputerContractError && err.missingTool === 'list_windows';
+}
+
 function shouldCleanupCuaMcpSessionAfterError(err: unknown): boolean {
+  if (isMissingListWindowsToolError(err)) return true;
   const message = err instanceof Error ? err.message : String(err);
   if (/timed out after/.test(message)) return true;
   return (
@@ -4324,6 +4329,7 @@ async function callComputerDriverToolImpl(
         throw Object.assign(new ComputerDriverError('Driver connection failed during an action. Its outcome is unknown; the action was not replayed. Take fresh state before continuing.', 'ACTION_OUTCOME_UNKNOWN', true),
           { inputProgress: (err as { inputProgress?: unknown })?.inputProgress });
       }
+      if (isMissingListWindowsToolError(err)) await cleanup.catch(() => undefined);
       if (shouldUseCliFallbackAfterError(name, err)) {
         try {
           return await callCuaCliTool(name);

@@ -3170,18 +3170,21 @@ describe('computer mcp integration', () => {
     it.each([
       { help: 'Options:\n  --direct    Own the runtime\n', args: ['mcp'] },
       { help: 'Options:\n  --legacy-mcp    Serve individual tools\n', args: ['mcp', '--legacy-mcp'] },
-    ])('preserves incompatibility handling when help probing succeeds ($args)', async ({ help, args }) => {
+    ])('reprobes on the next request when help probing succeeds without list_windows ($args)', async ({ help, args }) => {
       respondToHelpProbe(null, help);
-      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools });
+      respondToHelpProbe(null, help);
+      mcpListToolsMock.mockResolvedValue({ tools: packedTools });
 
       await expect(callComputerDriverTool('list_windows', {}, context))
         .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
       await expect(callComputerDriverTool('list_windows', {}, context))
         .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
-      expect(execFile).toHaveBeenCalledTimes(1);
-      expect(mcpCloseMock).not.toHaveBeenCalled();
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(mcpCloseMock).toHaveBeenCalledTimes(2);
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
       expect(mcpCallToolMock).not.toHaveBeenCalled();
-      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([args]);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([args, args]);
     });
   });
 
@@ -3296,20 +3299,23 @@ describe('computer mcp integration', () => {
     it.each([
       { help: 'Options:\n  --direct    Own the runtime\n', args: ['mcp'] },
       { help: 'Options:\n  --legacy-mcp    Serve individual tools\n', args: ['mcp', '--legacy-mcp'] },
-    ])('preserves incompatibility handling when help probing succeeds ($args)', async ({ help, args }) => {
+    ])('reprobes on the next request when help probing succeeds without list_windows ($args)', async ({ help, args }) => {
       respondToHelpProbe(null, help);
-      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools });
+      respondToHelpProbe(null, help);
+      mcpListToolsMock.mockResolvedValue({ tools: packedTools });
 
       await expect(callComputerDriverTool('list_windows', {}, context)).rejects.toMatchObject({
         code: 'COMPUTER_DRIVER_INCOMPATIBLE',
         message: expect.stringMatching(/does not advertise list_windows[\s\S]*request the window list again to re-probe[\s\S]*update or reinstall a compatible driver/i),
       });
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
       await expect(callComputerDriverTool('list_windows', {}, context))
         .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
-      expect(execFile).toHaveBeenCalledTimes(1);
-      expect(mcpCloseMock).not.toHaveBeenCalled();
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(mcpCloseMock).toHaveBeenCalledTimes(2);
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
       expect(mcpCallToolMock).not.toHaveBeenCalled();
-      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([args]);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([args, args]);
     });
   });
 
