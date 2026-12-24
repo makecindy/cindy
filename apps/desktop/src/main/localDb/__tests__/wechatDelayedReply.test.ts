@@ -305,6 +305,104 @@ it.each(['poll before sweep', 'refresh during send'] as const)('delivers a queue
   }
 });
 
+it.each(['backoff', 'restart', 'recovered'] as const)('unblocks the next WeChat turn after upload retries: %s', async mode => {
+  vi.useFakeTimers();
+  const { sql, db } = await openWechatTestDb();
+  const { WechatTaskStore } = await import('../../im/wechat/taskStore');
+  const files = await import('node:fs/promises');
+  const path = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = await files.mkdtemp(path.join(tmpdir(), 'wechat-retry-'));
+  const absPath = path.join(dir, 'reply.txt');
+  const key = Buffer.alloc(32, 3);
+  const store = new WechatTaskStore(db, key);
+  const bindingEpoch = 'epoch';
+  let now = 100;
+  const message = (id: string, peerId: string, sessionId: string) => ({
+    id, platformMessageId: id, platformSeq: now, peerId, sessionId, receivedAt: now, platformCreatedAt: now,
+    conversationEpoch: 0, contextToken: id + '-context', payloadJson: JSON.stringify({ text: id, attachments: [], unsupportedMedia: [] }),
+  });
+  const transport = blockingLiveTransport();
+  const uploads = vi.fn<WechatTransport['uploadMedia']>(async () => {
+    if (mode === 'recovered' && uploads.mock.calls.length === 6) {
+      return { ref: { kind: 'file' }, fileName: 'reply.txt' };
+    }
+    throw new WechatIlinkError('NETWORK_ERROR', 'synthetic upload failure', true);
+  });
+  transport.uploadMedia = uploads;
+  transport.sendMedia = vi.fn(async input => ({ clientId: input.clientId }));
+  transport.sendMessage = vi.fn(async input => ({ clientId: input.clientId }));
+  const credentials = { bindingEpoch, botToken: 'synthetic', ilinkBotId: 'bot', userId: 'owner',
+    baseUrl: 'https://example.invalid', boundAt: now };
+  const im = new WechatIM(deps({ getDbClient: () => db, createTransport: () => transport, now: () => now,
+    host: host({ secretRead: name => name === 'wechat_data_key_v1' ? key.toString('base64')
+      : name === 'wechat_credentials_epoch' ? JSON.stringify(credentials) : null }) }));
+  const dispatched: string[] = [];
+  const dispatchAgentTurn = async (args: { userId: string; userMessageId: string; beforeProviderStart(): Promise<void> }) => {
+    await args.beforeProviderStart();
+    dispatched.push(args.userMessageId);
+    await im.commitFinal({ userId: args.userId, terminal: 'done', text: args.userMessageId });
+    return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
+  };
+  im.attachTurnRuntime({ runner: { dispatchAgentTurn, stopActiveTurn: vi.fn() } } as never);
+  const status = (id: string) => sql.prepare('SELECT status FROM wechat_inbox WHERE id = ?').pluck().get(id);
+  try {
+    await files.writeFile(absPath, 'synthetic attachment');
+    await store.activateBindingEpoch({ bindingEpoch, expectedActiveEpoch: null, now });
+    await store.commitPollBatch({ bindingEpoch, now, expectedCursor: '', nextCursor: '1',
+      messages: [message('first', 'owner', 'old-session')] });
+    expect(await store.leaseNextTask({ bindingEpoch, now })).toMatchObject({ id: 'first' });
+    await store.markAccepted(bindingEpoch, 'first');
+    await store.commitTerminal({ bindingEpoch, taskId: 'first', now, outbox: [
+      { id: 'body', clientId: 'body-client', kind: 'final', chunkIndex: 0, text: 'body' },
+      { id: 'file', clientId: 'file-client', kind: 'final', chunkIndex: 1, text: '',
+        mediaJson: JSON.stringify([{ absPath, clientId: 'media-client' }]) },
+    ] });
+    now += 1;
+    await store.commitPollBatch({ bindingEpoch, now, expectedCursor: '1', nextCursor: '2',
+      messages: [message('next', 'owner', 'old-session'), message('other', 'peer', 'fresh-session')] });
+    await im.init();
+    await vi.waitFor(() => expect(sql.prepare("SELECT status, attempts FROM wechat_outbox WHERE id='file'").get())
+      .toEqual({ status: 'pending', attempts: 3 }));
+    expect(dispatched).toEqual(['other']);
+    expect(status('next')).toBe('pending');
+    expect(await store.claimOutbox(bindingEpoch, 'file', 0)).toBe(false);
+    if (mode === 'backoff') {
+      now += 30_000;
+      await vi.advanceTimersByTimeAsync(1_000);
+    } else {
+      await im.dispose();
+      now += 1_000;
+      await store.refreshPendingOutboxContext({ bindingEpoch, peerId: 'owner', contextToken: 'new-context', now });
+      await im.init();
+    }
+    await vi.waitFor(() => expect(status('next')).toBe('completed'));
+    expect(dispatched).toEqual(['other', 'next']);
+    expect(status('first')).toBe(mode === 'recovered' ? 'completed' : 'failed_terminal');
+    expect(sql.prepare("SELECT status, attempts FROM wechat_outbox WHERE task_id='first' ORDER BY chunk_index").all()).toEqual([
+      { status: 'delivered', attempts: 1 },
+      { status: mode === 'recovered' ? 'delivered' : 'failed_terminal', attempts: 6 },
+    ]);
+    if (mode !== 'recovered') {
+      expect(sql.prepare("SELECT last_error_code FROM wechat_inbox WHERE id='first'").pluck().get()).toBe('NETWORK_ERROR');
+      expect(transport.sendMedia).not.toHaveBeenCalled();
+    } else {
+      expect(transport.sendMedia).toHaveBeenCalledWith(expect.objectContaining({ contextToken: 'new-context', clientId: 'media-client' }), expect.any(AbortSignal));
+    }
+    now += 120_000;
+    await store.refreshPendingOutboxContext({ bindingEpoch, peerId: 'owner', contextToken: 'later', now });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(uploads).toHaveBeenCalledTimes(6);
+    expect(vi.mocked(transport.sendMessage).mock.calls.filter(([input]) => input.clientId === 'body-client')).toHaveLength(1);
+  } finally {
+    await im.dispose();
+    store.destroy();
+    sql.close();
+    await files.rm(dir, { recursive: true, force: true });
+    vi.useRealTimers();
+  }
+});
+
 it('refreshes all 101 queued expiry receipts when the peer sends a new token', async () => {
   const { sql, db } = await openWechatTestDb();
   const { WechatTaskStore } = await import('../../im/wechat/taskStore');
