@@ -2316,9 +2316,10 @@ export class AgentIslandService {
     this.ensureManualUnreadHydrated();
     const restored = buildRestoredUnreadTaskOverview(this.state, now).flatMap((row) => {
       if (this.archivedSessionIds.has(row.sessionId) || isLocalActivitySuppressed(row.sessionId)) return [];
-      this.ensureMetadata(row.sessionId);
       const meta = this.metadataCache.get(row.sessionId);
-      return meta && !meta.companion?.groupId ? [{ ...row, title: meta.title ?? '' }] : [];
+      if (meta?.companion === undefined) this.ensureMetadata(row.sessionId);
+      return meta?.companion !== undefined && !meta.companion?.groupId && meta.source !== 'plugin-page'
+        ? [{ ...row, title: meta.title ?? '' }] : [];
     });
     const rows = [...buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections()), ...restored];
     this.refreshInboxFacts(rows, now);

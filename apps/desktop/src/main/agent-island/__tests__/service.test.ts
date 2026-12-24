@@ -9510,10 +9510,14 @@ describe('restored unread results in the phone share', () => {
     return service;
   }
 
-  async function restartWithUnreadResults(sessionIds: string[], expectedUnread = sessionIds.length) {
+  async function persistUnreadResults(
+    sessionIds: string[],
+    expectedUnread = sessionIds.length,
+    row: { title: string | null; source?: string } = { title: 'Weekly report' },
+  ) {
     const dir = mkdtempSync(path.join(tmpdir(), 'island-unread-'));
     storageDirs.push(dir);
-    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: 'Weekly report', archivedAt: null } as never);
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', archivedAt: null, ...row } as never);
     mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' });
     const before = await launch(dir);
     for (const sessionId of sessionIds) {
@@ -9524,7 +9528,15 @@ describe('restored unread results in the phone share', () => {
     }
     expect(before.getForegroundTaskActivity()).toMatchObject({ unreadCount: expectedUnread });
     before.resetRuntimeState();
-    const after = await launch(dir);
+    return dir;
+  }
+
+  async function restartWithUnreadResults(
+    sessionIds: string[],
+    expectedUnread = sessionIds.length,
+    row?: { title: string | null; source?: string },
+  ) {
+    const after = await launch(await persistUnreadResults(sessionIds, expectedUnread, row));
     after.subscribeTaskOverview(() => { after.getLocalTaskOverview(); });
     after.getForegroundTaskActivity();
     await vi.waitFor(() => expect(after.getForegroundTaskActivity()).toMatchObject({ unreadCount: expectedUnread }));
@@ -9565,6 +9577,89 @@ describe('restored unread results in the phone share', () => {
     service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
     expect(service.getLocalTaskOverview().filter((row) => row.sessionId === 's1')).toHaveLength(1);
     expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1, runningCount: 0 });
+  });
+
+  it.each([null, 'New maker'])('reads a restored result titled %s a bounded number of times', async (title) => {
+    const service = await restartWithUnreadResults(['s1'], 1, { title });
+    vi.useFakeTimers();
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    try {
+      service.subscribeTaskOverview(() => {
+        if (pending) return;
+        pending = setTimeout(() => {
+          pending = undefined;
+          service.getForegroundTaskActivity();
+        }, 80);
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      mocks.getSessionRowSnapshot.mockClear();
+      service.getForegroundTaskActivity();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(mocks.getSessionRowSnapshot.mock.calls.length).toBeLessThanOrEqual(1);
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1, selected: { sessionId: 's1' } });
+    } finally {
+      clearTimeout(pending);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['is missing', () => Promise.resolve(null)],
+    ['cannot be read', () => Promise.reject(new Error('locked'))],
+  ])('stops looking up a restored result whose row %s', async (_label, lookup) => {
+    const service = await launch(await persistUnreadResults(['s1']));
+    mocks.getSessionRowSnapshot.mockReset().mockImplementation(lookup as never);
+    vi.useFakeTimers();
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    try {
+      service.subscribeTaskOverview(() => {
+        if (pending) return;
+        pending = setTimeout(() => {
+          pending = undefined;
+          service.getForegroundTaskActivity();
+        }, 80);
+      });
+      service.getForegroundTaskActivity();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(mocks.getSessionRowSnapshot.mock.calls.length).toBeLessThanOrEqual(1);
+    } finally {
+      clearTimeout(pending);
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for the companion lookup before counting a restored result that only has a title patch', async () => {
+    const dir = await persistUnreadResults(['group-1']);
+    const row = Promise.withResolvers<unknown>();
+    mocks.getSessionRowSnapshot.mockImplementation(() => row.promise as never);
+    mocks.readAgentIslandCompanion.mockResolvedValue({ botId: 'bot', groupId: 'group',
+      companion: { name: 'Chris', groupName: 'Product', hue: 'blue', glyph: 'C', glyphIsInitial: true } });
+    const service = await launch(dir);
+    service.handleSessionMetadataPatch('group-1', { title: 'Product chat' });
+    service.getForegroundTaskActivity();
+    await vi.waitFor(() => expect(mocks.readSessionInboxFacts).toHaveBeenCalledWith('group-1'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0, selected: null });
+
+    row.resolve({ status: 'active', title: 'Product chat', archivedAt: null, source: 'bot' });
+    await vi.waitFor(() => expect(mocks.readAgentIslandCompanion).toHaveBeenCalledWith('group-1'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0, selected: null });
+  });
+
+  it('keeps unread plugin pages out of the phone share', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'island-unread-'));
+    storageDirs.push(dir);
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: 'Sales board', archivedAt: null, source: 'plugin-page' } as never);
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' });
+    const service = await launch(dir);
+    service.handlePageSessionUpdate('page-1', 'completed');
+    service.getForegroundTaskActivity();
+    await vi.waitFor(() => expect(mocks.getSessionRowSnapshot).toHaveBeenCalledWith('page-1'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    service.getForegroundTaskActivity();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0, selected: null });
   });
 
   it('keeps restored Orca Worker and muted results out of the phone share', async () => {
