@@ -752,6 +752,7 @@ describe('utility one-shot candidates', () => {
       expect(getAuxiliaryModelHealthSnapshot()[0].status).toBe('isolated');
       expect(fetchMock).toHaveBeenCalledTimes(2);
       fetchMock.mockResolvedValue(response('Title'));
+      writeChain.mockResolvedValueOnce(true);
       expect(await save()).toEqual({ ok: true, tested: chainState.refs });
       expect(fetchMock).toHaveBeenCalledTimes(4);
       expect(getAuxiliaryModelHealthSnapshot()[0].status).toBe('recovered');

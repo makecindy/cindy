@@ -131,7 +131,7 @@ describe('auxiliary model settings IPC helpers', () => {
     requestText.mockReset();
     writeSettings.mockReset();
   });
-  it('announces recovery when saving a usable replacement for a missing model', async () => {
+  it.each(['config', 'runtime'])('announces recovery after a verified save for a %s failure', async kind => {
     const missing = 'cat:missing:codex:old-model';
     const store = vi.mocked(readAuxiliaryModelSettings);
     const state = vi.mocked(readAuxiliaryModelSettingsState);
@@ -139,7 +139,7 @@ describe('auxiliary model settings IPC helpers', () => {
     const catalogRead = vi.mocked(getDesktopSelectableCatalog);
     const credentials = vi.mocked(hasOneshotProviderCredential);
     requestText.mockResolvedValue({ ok: true, text: 'New title', providerId: 'openrouter', model: 'openai/gpt-5-mini', transport: 'litellm-chat-completions' });
-    store.mockReturnValue({ models: [missing] });
+    store.mockReturnValue({ models: [kind === 'config' ? missing : PIN] });
     const saved = { value: { models: [PIN] }, isCustomized: true, customizedKeys: ['models'], defaults: { models: [] } };
     state.mockReturnValue(saved);
     write.mockImplementation(async () => {
@@ -150,7 +150,11 @@ describe('auxiliary model settings IPC helpers', () => {
     credentials.mockReturnValue(true);
     try {
       registerAuxiliaryModelSettingsIpc();
-      reportAuxiliaryChainOutcome('no_candidate');
+      if (kind === 'config') {
+        reportAuxiliaryChainOutcome('no_candidate');
+      } else {
+        for (let i = 0; i < 3; i++) reportAuxiliaryChainOutcome('failed');
+      }
       const notify = vi.mocked(notifyAppSettingsChanged);
       expect(notify).toHaveBeenCalledWith('auxiliary-model-health');
       notify.mockClear();
