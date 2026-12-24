@@ -13,6 +13,7 @@ vi.mock('../device-link/peerFileRegistry', () => ({
 }));
 import { peerVideoDownload } from '../device-link/peerVideoDownload';
 import { openPeerMediaStream } from '../device-link/peerMediaStream';
+import { watchPeerPlaybackStart } from '../device-link/peerPlaybackStart';
 const metadata = { ossKey: '', size: 2 * 1024 * 1024, mimeType: 'video/mp4', version: 'a'.repeat(64) };
 const destroy = vi.fn(async () => {});
 beforeEach(() => {
@@ -140,6 +141,18 @@ it('publishes the prepared prefix immediately and only fetches missing bytes for
   expect(h.peer).not.toHaveBeenCalled();
   await reader.close();
   expect(fast.close).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])('tells the player whether the stream reports what it has read (fast reader: %s)', async withFastReader => {
+  const url = `http://127.0.0.1:5678/${withFastReader ? 'f' : 'n'}`;
+  h.bridge.mockResolvedValueOnce({ isOpen: () => false, url });
+  const fast = Object.assign(vi.fn(async (start: number, end: number) => new Uint8Array(end - start + 1)), { close: vi.fn() });
+  await openPeerMediaStream('device', 'video', metadata, () => true, undefined, undefined, withFastReader ? fast : undefined);
+  const watcher = watchPeerPlaybackStart(url, () => 10, () => false);
+  expect(watcher.stage()).toBe(withFastReader ? 'waiting' : 'unwatched');
+  await (await h.bridge.mock.calls[0][2]({})).close();
+  expect(watcher.stage()).toBe('unwatched');
+  watcher.stop();
 });
 
 it('rejects a corrupt prepared prefix and falls back only when the fast reader declines', async () => {

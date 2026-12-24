@@ -1,5 +1,7 @@
 type Progress = (start: number, end: number, size: number, prefix: number) => void;
+export type PeerPlaybackStage = 'unwatched' | 'waiting' | 'receiving' | 'complete' | 'stopped';
 const observers = new Map<string, Progress>();
+const reporting = new Set<string>();
 
 const RECENT_RATE_MS = 1500;
 const PLAY_THROUGH_MARGIN = 1.15;
@@ -112,10 +114,19 @@ export function watchPeerPlaybackStart(
       pausedAt = undefined;
     }
   }
+  const stage = (): PeerPlaybackStage => !reporting.has(url) ? 'unwatched'
+    : complete ? 'complete'
+    : observers.get(url) !== update ? 'stopped'
+      : began === undefined ? 'waiting' : 'receiving';
   return {
-    check, stop, sync,
+    check, stop, sync, stage,
     waitingLong: () => watching() && !complete && waitMs(expectedRate(true)) > PREVIEW_WORTH_WAITING_MS,
   };
+}
+
+export function markPeerPlaybackReporting(url: string): () => void {
+  reporting.add(url);
+  return () => { reporting.delete(url); };
 }
 
 export function reportPeerPlaybackRange(url: string, start: number, end: number, size: number, prefix: number) {

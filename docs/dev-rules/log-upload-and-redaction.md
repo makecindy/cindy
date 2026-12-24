@@ -34,7 +34,7 @@
 | `MOBILE_VOICE_CALL_DROPPED` | 语音通话在接通前或通话中因错误结束。用户挂断、切后台、缺少麦克风权限和已暂停的通话不记录。`action` 是错误码，`phase` 是中断时的阶段，正在重连时为 `reconnecting`，`durationMs` 从发起通话算起 |
 | `MOBILE_VOICE_INPUT_FAILED` | 语音输入启动失败、采集中断或识别失败。缺少权限和取消不记录。`action` 是受控原因，`phase` 为 `microphone`、`asr` 或 `recognition` |
 | `MOBILE_VOICE_RESULT_LOST` | 已录到声音却没有文字写入，字段与上一条相同，`empty_transcript` 表示识别正常结束但没有文字。同一次语音输入失败只记这两条中的一条 |
-| `MOBILE_VIDEO_START_SLOW` | 前台可见的本地转发视频请求自动播放 10 秒后仍在起点加载，首帧和开始播放分开计量 |
+| `MOBILE_VIDEO_START_SLOW` | 前台可见的本地转发视频请求自动播放 10 秒后仍在起点加载，首帧和开始播放分开计量。`durationMs` 就是这 10 秒门限，不是实际起播耗时。`action` 是到点时的播放器状态：`no_frame`/`frame` 表示首帧是否已出；`held` 还在等起播判断、`sent` 已调用播放但画面没动、`none` 自动播放请求已作废（如中途隐藏后再显示）。`phase` 是到点时播放器读数据的情况（播放地址生成前，开头一段已从电脑取到手机）：`waiting` 播放器还没读完手机上已有的开头、`receiving` 已读完开头、正在等电脑端后续数据、`complete` 全部数据已在手机上、`stopped` 已不再按到达速率判断起播（已据此发出播放，或播放器跳着读了不连续的位置）、`rewatched` 同一个播放器中途重新开始观察，此前进度不可知、`unwatched` 这条流不上报读取进度（安卓或未走分段快读的流） |
 
 卡顿和内存事件附带记录当时的运行状态，用来区分是谁占着内存：
 

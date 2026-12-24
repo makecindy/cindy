@@ -105,7 +105,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 
 import { startMessageMediaOpen, type MessageImageOpen } from '@/session/messageImageOpen';
-import { reportPeerPlaybackRange } from '@/device-link/peerPlaybackStart';
+import { markPeerPlaybackReporting, reportPeerPlaybackRange } from '@/device-link/peerPlaybackStart';
 import { NativeVideoPlayer, type SlowVideoStart } from '@/session/NativeVideoPlayer';
 
 let container: HTMLDivElement;
@@ -343,7 +343,11 @@ describe('NativeVideoPlayer', () => {
     if (mode === 'playing') act(() => player.emit('playingChange', { isPlaying: true }));
     if (mode === 'suspended') h.lifecycle.forEach(listener => listener('background'));
     act(() => vi.advanceTimersByTime(10000));
-    if (mode === 'loading') expect(h.health).toHaveBeenCalledExactlyOnceWith({ code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000 });
+    if (mode === 'loading') {
+      expect(h.health).toHaveBeenCalledExactlyOnceWith({
+        code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action: 'frame_held', phase: 'unwatched',
+      });
+    }
     else expect(h.health).not.toHaveBeenCalled();
   });
 
@@ -448,7 +452,69 @@ describe('NativeVideoPlayer', () => {
     h.lifecycle.forEach(listener => listener('active'));
     expect(h.health).not.toHaveBeenCalled();
     act(() => vi.advanceTimersByTime(4000));
-    expect(h.health).toHaveBeenCalledExactlyOnceWith({ code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000 });
+    expect(h.health).toHaveBeenCalledExactlyOnceWith({
+      code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action: 'no_frame_held', phase: 'unwatched',
+    });
+  });
+
+  it.each([
+    ['player has not read the bytes already on the phone', 1000, [], true, 'frame_held', 'waiting'],
+    ['bytes still arriving behind a shown frame', 10 * MB, [[0, 99], [100, 199]], true, 'frame_held', 'receiving'],
+    ['every byte already on the phone', 1000, [[0, 99], [100, 999]], false, 'no_frame_held', 'complete'],
+    ['a gap in the forwarded bytes', 1000, [[0, 99], [500, 599]], false, 'no_frame_held', 'stopped'],
+  ] as const)('tells where a stalled video start is waiting (%s)', (_name, size, ranges, frame, action, phase) => {
+    const url = 'http://127.0.0.1:5678/' + 's'.repeat(43);
+    const unmark = markPeerPlaybackReporting(url);
+    const player = render({ url, visible: true, autoPlay: true });
+    player.duration = 10;
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    if (frame) h.frame();
+    for (const [start, end] of ranges) {
+      reportPeerPlaybackRange(url, start, end, size, 100);
+      act(() => vi.advanceTimersByTime(500));
+    }
+    act(() => vi.advanceTimersByTime(10000));
+    unmark();
+    expect(h.health).toHaveBeenCalledExactlyOnceWith({ code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action, phase });
+  });
+
+  it('marks a started but still motionless video as sent', () => {
+    const url = 'http://127.0.0.1:5678/' + 't'.repeat(43);
+    const unmark = markPeerPlaybackReporting(url);
+    const player = render({ url, visible: true, autoPlay: true });
+    player.duration = 10;
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+    act(() => vi.advanceTimersByTime(500));
+    reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+    h.frame();
+    expect(player.play).toHaveBeenCalledOnce();
+    act(() => vi.advanceTimersByTime(10000));
+    unmark();
+    expect(h.health).toHaveBeenCalledExactlyOnceWith({
+      code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action: 'frame_sent', phase: 'stopped',
+    });
+  });
+
+  it.each([[true, 'rewatched'], [false, 'unwatched']] as const)(
+    'does not claim playback was requested or bytes are missing after the video was hidden and shown again (reporting: %s)', (reporting, phase) => {
+    const url = 'http://127.0.0.1:5678/' + (reporting ? 'u' : 'v').repeat(43);
+    const unmark = reporting ? markPeerPlaybackReporting(url) : () => {};
+    const player = render({ url, visible: true, autoPlay: true });
+    player.duration = 10;
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+    render({ url, visible: false, autoPlay: true });
+    render({ url, visible: true, autoPlay: true });
+    act(() => vi.advanceTimersByTime(10000));
+    unmark();
+    expect(player.play).not.toHaveBeenCalled();
+    expect(h.health).toHaveBeenCalledExactlyOnceWith({
+      code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action: 'no_frame_none', phase,
+    });
   });
 
   it('distinguishes first frame from readiness, late frames, and duplicate callbacks', () => {

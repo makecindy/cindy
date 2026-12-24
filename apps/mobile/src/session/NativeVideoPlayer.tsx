@@ -16,7 +16,7 @@ import {
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
 import { createForegroundWait } from "@/debug/foregroundWait";
 import { recordMobileHealth } from "@/debug/structuredDiagnosticEvents";
-import { watchPeerPlaybackStart } from "@/device-link/peerPlaybackStart";
+import { watchPeerPlaybackStart, type PeerPlaybackStage } from "@/device-link/peerPlaybackStart";
 import type { MessageImageOpen } from "./messageImageOpen";
 import { nextFileTrace, sanitizeDiagnosticText } from "@/debug/fileDiagnostics";
 import { createMediaPlayerWebViewLifecycle } from "@/session/mediaPlayerWebViewLifecycle";
@@ -25,6 +25,11 @@ import { radius, spacing } from "@/theme/tokens";
 
 const BUFFERING_HINT_DELAY_MS = 400;
 const HINT_SPINNER = "#FFFFFF";
+
+function videoStartPhase(stage: PeerPlaybackStage | undefined, watchRun: number): PeerPlaybackStage | "rewatched" {
+  if (!stage || stage === "unwatched") return "unwatched";
+  return watchRun > 1 ? "rewatched" : stage;
+}
 
 export interface SlowVideoStart {
   needed(): boolean;
@@ -82,15 +87,21 @@ export function NativeVideoPlayer({
       player.bufferOptions = { preferredForwardBufferDuration: 5 };
   });
   const pendingPlay = useRef(false);
+  const playIssued = useRef(false);
+  const watchRuns = useRef(0);
   const playRequested = useRef(false);
   const fullscreen = useRef(false);
   const slowStart = useRef(onSlowStart);
   slowStart.current = onSlowStart;
   const previewing = !!preview;
   const checkStart = useRef<(() => void) | undefined>(undefined);
-  useLayoutEffect(() => { displayed.current = false; }, [player]);
+  useLayoutEffect(() => {
+    displayed.current = false;
+    watchRuns.current = 0;
+  }, [player]);
   useLayoutEffect(() => {
     pendingPlay.current = autoPlay;
+    playIssued.current = false;
     playRequested.current = autoPlay;
   }, [autoPlay, player]);
   useLayoutEffect(() => {
@@ -103,6 +114,7 @@ export function NativeVideoPlayer({
       try {
         if (pendingPlay.current) {
           pendingPlay.current = false;
+          playIssued.current = true;
           player.play();
         }
       } finally {
@@ -117,10 +129,16 @@ export function NativeVideoPlayer({
       });
       return true;
     }) : undefined;
+    const watchRun = start ? ++watchRuns.current : 0;
     checkStart.current = start?.check;
     const wait = localStream && autoPlay ? createForegroundWait(10_000, durationMs => {
       if (active.current && player.status === "loading" && !player.playing && player.currentTime === 0) {
-        recordMobileHealth({ code: "MOBILE_VIDEO_START_SLOW", durationMs });
+        recordMobileHealth({
+          code: "MOBILE_VIDEO_START_SLOW",
+          durationMs,
+          action: `${displayed.current ? "frame" : "no_frame"}_${pendingPlay.current ? "held" : playIssued.current ? "sent" : "none"}`,
+          phase: videoStartPhase(start?.stage(), watchRun),
+        });
       }
     }) : undefined;
     wait?.sync(AppState.currentState === "active");
@@ -153,6 +171,7 @@ export function NativeVideoPlayer({
     if (!visible) pendingPlay.current = false;
     if (pendingPlay.current && visible && status === 'readyToPlay') {
       pendingPlay.current = false;
+      playIssued.current = true;
       player.play();
     }
   }, [autoPlay, player, status, visible]);
