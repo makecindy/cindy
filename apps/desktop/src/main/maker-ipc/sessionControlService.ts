@@ -195,6 +195,7 @@ export interface SessionControlServiceDeps {
     expectedGeneration?: number;
     beforeMutation?: () => Promise<void>;
     preserveModelGroupBinding?: boolean;
+    modelGroupPickedKey?: string;
     builtinSourceOnly?: true;
     patch: {
       harness?: EngineKind;
@@ -679,6 +680,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       expectedGeneration?: number;
       beforeMutation?: () => Promise<void>;
       preserveModelGroupBinding?: boolean;
+      modelGroupPickedKey?: string;
       builtinSourceOnly?: true;
       patch: {
         harness?: EngineKind;

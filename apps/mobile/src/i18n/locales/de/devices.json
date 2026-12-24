@@ -32,6 +32,7 @@
   "usageOther": "Sonstige",
   "usageTitle": "Nutzungsübersicht",
   "usageAutomatic": "Automatisch",
+  "usageAutomaticAway": "{{name}} ist gerade nicht erreichbar",
   "usageAllComputers": "Alle Computer",
   "usageAllWaitingNotice": "Wartet auf Daten: {{names}}",
   "usageAllOutdatedNotice": "Cindy aktualisieren: {{names}}",

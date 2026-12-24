@@ -184,6 +184,13 @@ const PRICE_OVERRIDE_V2_CHANNELS = new Set([
   'maker:model-price-override:set',
 ]);
 
+const CONTEXT_LIMIT_V2_CHANNELS = new Set([
+  'maker:model-compaction:set',
+  'maker:model-context-limit:get',
+  'maker:model-context-limit:reset',
+  'maker:model-context-limit:set',
+]);
+
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
 
@@ -815,6 +822,9 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
       if (offered.has(extended.channel)) entry = extended;
     }
+    if (entry.channel === 'plugin-market:reviews:v3' && !offered.has(entry.channel)) {
+      entry = findHostIpcEntry('plugin-market:reviews:v2')!;
+    }
     if (PRICE_OVERRIDE_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
@@ -822,6 +832,17 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       } else if (entry.channel === 'maker:model-price-override:set') {
         const quote = args[1];
         if (quote && typeof quote === 'object' && 'timeOfUse' in quote && quote.timeOfUse !== undefined) {
+          throw unsupported(extended ?? entry);
+        }
+      }
+    }
+    if (CONTEXT_LIMIT_V2_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else {
+        const target = args[0];
+        if (target && typeof target === 'object' && 'agentDeviceId' in target && target.agentDeviceId != null && target.agentDeviceId !== '') {
           throw unsupported(extended ?? entry);
         }
       }
