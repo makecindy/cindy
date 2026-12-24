@@ -2689,6 +2689,11 @@
         "width": "内容之宽",
         "hint": "以对谈两旁留白之外为准。栏狭则自调。"
       },
+      "selectionMenuPlacement": {
+        "label": "选中文字时之菜单位置",
+        "auto": "自适",
+        "below": "下方为先"
+      },
       "title": "仪容",
       "modeLabel": "显示之式",
       "appIcon": {

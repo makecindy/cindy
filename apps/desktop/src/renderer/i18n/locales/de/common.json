@@ -2727,6 +2727,11 @@
         "width": "Inhaltsbreite",
         "hint": "Der Anteil bezieht sich auf den Platz zwischen den Chaträndern. Schmale Bereiche passen sich automatisch an."
       },
+      "selectionMenuPlacement": {
+        "label": "Position des Textauswahlmenüs",
+        "auto": "Automatisch",
+        "below": "Bevorzugt unten"
+      },
       "title": "Darstellung",
       "modeLabel": "Darstellungsmodus",
       "appIcon": {
