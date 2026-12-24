@@ -261,6 +261,7 @@ const WINDOWS_WIN32_FALLBACK_TIMEOUT_MS = 4_000;
 const AT_MENTION_WINDOW_CACHE_MS = 3_000;
 const INSTALL_IDLE_TIMEOUT_MS = 180_000;
 const INSTALL_HARD_TIMEOUT_MS = 1_800_000;
+const WINDOWS_BACKGROUND_INSTALL_HARD_TIMEOUT_MS = 300_000;
 const INSTALL_ACTIVITY_POLL_MS = 15_000;
 const PERMISSIONS_GRANT_TIMEOUT_MS = 210_000;
 const PERMISSIONS_GRANT_SETTLE_WAIT_MS = 750;
@@ -593,14 +594,15 @@ const cuaMcpSessionCloseVersions = new Map<string, number>();
 
 const INSTALL_SCRIPT_FETCH_FAILED = 75;
 
-function getInstallCommand(useUpstream = false): string {
+function getInstallCommand(useUpstream = false, options: { background?: boolean } = {}): string {
   if (process.platform === 'win32') {
     const url = useUpstream ? `${upstreamScripts}/install.ps1` : windowsInstallUrl;
     const download = `Invoke-RestMethod -ErrorAction Stop -Uri '${url}'`;
     const fallback = mirrorBase && !useUpstream
       ? `try { $cuaScript = ${download} } catch { $cuaScript = Invoke-RestMethod -ErrorAction Stop -Uri '${upstreamScripts}/install.ps1' }`
       : `$cuaScript = ${download}`;
-    return `$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1'; ${fallback}; & ([ScriptBlock]::Create($cuaScript))`;
+    const noAutoStartArg = options.background ? ' -NoAutoStart' : '';
+    return `$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1'; ${fallback}; & ([ScriptBlock]::Create($cuaScript))${noAutoStartArg}`;
   }
   const url = useUpstream ? `${upstreamScripts}/install.sh` : unixInstallUrl;
   const download = `curl -fsSL '${url}'`;
@@ -940,6 +942,71 @@ function installIdleTimeoutForPlatform(platform: NodeJS.Platform = process.platf
   return platform === 'win32' ? INSTALL_HARD_TIMEOUT_MS : INSTALL_IDLE_TIMEOUT_MS;
 }
 
+function resolveInstallActivityTimeouts(options: { background?: boolean } = {}): {
+  idleTimeoutMs: number;
+  hardTimeoutMs: number;
+} {
+  if (options.background && process.platform === 'win32') {
+    return {
+      idleTimeoutMs: WINDOWS_BACKGROUND_INSTALL_HARD_TIMEOUT_MS,
+      hardTimeoutMs: WINDOWS_BACKGROUND_INSTALL_HARD_TIMEOUT_MS,
+    };
+  }
+  return {
+    idleTimeoutMs: installIdleTimeoutForPlatform(),
+    hardTimeoutMs: INSTALL_HARD_TIMEOUT_MS,
+  };
+}
+
+function isSameWindowsPath(left: string, right: string): boolean {
+  const normalize = (value: string) => path.win32.normalize(value.trim()).replace(/\\+$/, '').toLowerCase();
+  return normalize(left) === normalize(right);
+}
+
+function resolveWindowsBackgroundInstallEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const cannotVerify = () => new ComputerDriverError(
+    'Windows background cua-driver update cannot verify the existing install paths; refusing to run the installer',
+  );
+  const customInstallDir = env.CUA_DRIVER_RS_INSTALL_DIR?.trim();
+  const customHome = env.CUA_DRIVER_RS_HOME?.trim();
+  const customDriverPath = env.XDT_CUA_DRIVER_PATH?.trim();
+  const localAppData = env.LOCALAPPDATA?.trim();
+  const userProfile = env.USERPROFILE?.trim();
+  const defaultInstallDir = localAppData
+    ? path.win32.join(localAppData, 'Programs', 'Cua', 'cua-driver', 'bin')
+    : undefined;
+  const defaultDriverExe = defaultInstallDir
+    ? path.win32.join(defaultInstallDir, 'cua-driver.exe')
+    : undefined;
+  const targetInstallDir = customInstallDir || defaultInstallDir;
+  if (!targetInstallDir) throw cannotVerify();
+  const targetDriverExe = path.win32.join(targetInstallDir, 'cua-driver.exe');
+
+  let currentDriverExe: string;
+  if (customDriverPath) {
+    currentDriverExe = customDriverPath;
+  } else if (defaultDriverExe && existsSync(defaultDriverExe)) {
+    currentDriverExe = defaultDriverExe;
+  } else {
+    throw cannotVerify();
+  }
+  if (!existsSync(currentDriverExe) || !isSameWindowsPath(currentDriverExe, targetDriverExe)) {
+    throw cannotVerify();
+  }
+
+  const extraEnv: Record<string, string> = {};
+  if (!customInstallDir && defaultInstallDir) {
+    extraEnv.CUA_DRIVER_RS_INSTALL_DIR = defaultInstallDir;
+  }
+  if (!customHome) {
+    if (!userProfile) throw cannotVerify();
+    extraEnv.CUA_DRIVER_RS_HOME = path.win32.join(userProfile, '.cua-driver');
+  }
+  return extraEnv;
+}
+
 function buildCuaInstallerProxyEnv(
   proxyUrl: string | null | undefined,
 ): Record<string, string> | undefined {
@@ -974,16 +1041,21 @@ async function resolveCuaInstallerProxyEnv(
 async function runInstallCommand(
   onSpawn?: (pid: number | undefined) => void,
   targetVersion?: string,
+  options: { background?: boolean } = {},
 ): Promise<ExecResult> {
   clearStaleCuaInstallLock();
   const useUpstream = Boolean(targetVersion && targetVersion === upstreamFallbackVersion);
   const versionEnv: Record<string, string> = targetVersion ? { CUA_DRIVER_RS_VERSION: targetVersion } : {};
+  const timeouts = resolveInstallActivityTimeouts(options);
+  const backgroundWindowsEnv = options.background && process.platform === 'win32'
+    ? resolveWindowsBackgroundInstallEnv()
+    : {};
   const activityOptions: ActivityTimeoutOptions = {
-    idleTimeoutMs: installIdleTimeoutForPlatform(),
-    hardTimeoutMs: INSTALL_HARD_TIMEOUT_MS,
+    idleTimeoutMs: timeouts.idleTimeoutMs,
+    hardTimeoutMs: timeouts.hardTimeoutMs,
     pollIntervalMs: INSTALL_ACTIVITY_POLL_MS,
     onSpawn,
-    extraEnv: versionEnv,
+    extraEnv: { ...versionEnv, ...backgroundWindowsEnv },
   };
   if (process.platform === 'win32') {
     return runProcessWithActivityTimeout(
@@ -993,12 +1065,12 @@ async function runInstallCommand(
         '-ExecutionPolicy',
         'Bypass',
         '-Command',
-        getInstallCommand(useUpstream),
+        getInstallCommand(useUpstream, options),
       ],
       activityOptions,
     );
   }
-  const deadline = Date.now() + INSTALL_HARD_TIMEOUT_MS;
+  const deadline = Date.now() + timeouts.hardTimeoutMs;
   const runFrom = async (url: string) => {
     const proxyEnv = await resolveCuaInstallerProxyEnv(url);
     const command = `cua_script="$(curl -fsSL '${url}')" || exit ${INSTALL_SCRIPT_FETCH_FAILED}
@@ -3184,10 +3256,11 @@ async function readDriverStatusAfterInstall(): Promise<ComputerDriverStatus> {
 async function installComputerDriver(
   onSpawn?: (pid: number | undefined) => void,
   targetVersion?: string,
+  options: { background?: boolean } = {},
 ): Promise<ComputerDriverInstallResult> {
   driverInstallInFlightCount += 1;
   try {
-    const res = await runInstallCommand(onSpawn, targetVersion);
+    const res = await runInstallCommand(onSpawn, targetVersion, options);
     const status = res.exitCode === 0 ? await readDriverStatusAfterInstall() : await getComputerDriverStatus();
     if (res.exitCode !== 0 || !status.installed) {
       logger.warn('cua-driver install did not complete cleanly', {
@@ -3699,7 +3772,7 @@ function startDriverUpdateInstall(
       const result = await installComputerDriver((pid) => {
         stopSampler();
         if (report) stopSampler = startInstallProgressSampler(pid, report);
-      }, targetVersion);
+      }, targetVersion, { background });
       const installedVersion = extractDriverSemver(result.status.version);
       if (!installedVersion || compareSemver(installedVersion, targetVersion) < 0) {
         throw new ComputerDriverError(
@@ -4516,5 +4589,5 @@ async function dispose(): Promise<void> {
   powerMonitorHooked = false;
   await cleanupAllComputerDriverSessions();
 }
-return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, autoUpdateComputerDriver, isComputerDriverBackgroundUpdateInstalling, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, hasActiveComputerDriverOperations, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
+return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, resolveInstallActivityTimeouts, resolveWindowsBackgroundInstallEnv, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, autoUpdateComputerDriver, isComputerDriverBackgroundUpdateInstalling, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, hasActiveComputerDriverOperations, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
 }
