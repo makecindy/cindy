@@ -28,6 +28,9 @@ const hostFetch: typeof fetch = (input, init) => new Promise((resolve, reject) =
     headers, body: init?.body });
 });
 let socket: AgentNetSocket | undefined, timer: ReturnType<typeof setInterval> | undefined;
+let pendingRenewals = 0;
+let closingFromParent = false;
+let deferredClose: number | null = null;
 let sessionMessage: ((message: unknown) => boolean) | undefined;
 let rtcBridge: ReturnType<typeof createAgentNetRtcBridge> | undefined;
 let detachRtcBridge: (() => void) | undefined;
@@ -142,7 +145,7 @@ port.on('message', (message) => {
       onDelegations(delegations) { send({ type: 'delegations', delegations }); },
       onPathChanged(id, path) { ids.add(id); send({ type: 'path', id, path }); snapshot(); },
       onRelayReplaced() { if (message.reportRelayReplacements) send({ type: 'relay-replaced' }); },
-      onRelayClosed(closeCode, serverReason, localReason) { send({ type: 'relay-closed', code: closeCode, serverReason, localReason }); },
+      onRelayClosed(closeCode, serverReason, localReason, grant) { send({ type: 'relay-closed', code: closeCode, serverReason, localReason, grant }); },
       onUdpRebound(reason) { send({ type: 'udp-rebound', reason }); },
       ...(message.tap ? { tap: (data, via) => send({ type: 'tap', data, via }) } : {}),
     }).then((value) => {
@@ -153,7 +156,13 @@ port.on('message', (message) => {
         socket!.certificateFor(view.certificate.deviceId)?.signature === view.certificate.signature) });
       socket.on('message', (raw) => { send({ type: 'frame-in', frame: raw.toString() }); snapshot(); });
       socket.onDrain(reportBuffered);
-      socket.once('close', (status) => { if (timer) clearInterval(timer); detachRtcBridge?.(); detachRtcBridge = undefined; send({ type: 'closed', code: status }); });
+      socket.once('close', (status) => {
+        if (timer) clearInterval(timer);
+        detachRtcBridge?.();
+        detachRtcBridge = undefined;
+        if (pendingRenewals > 0 && !closingFromParent) { deferredClose = status; return; }
+        send({ type: 'closed', code: status });
+      });
       snapshot(); timer = setInterval(snapshot, 1000); timer.unref(); send({ type: 'ready' });
     }).catch((error) => send({ type: 'failed', code: code(error) }));
     return;
@@ -171,8 +180,20 @@ port.on('message', (message) => {
     socket.scrubUnauthorizedPending();
     snapshot();
   }
-  if (message.type === 'renew') void socket.replaceClient(client(message.client)).then(() => send({ type: 'renewed', id: message.id }),
-    (error) => send({ type: 'renewed', id: message.id, code: code(error) }));
+  if (message.type === 'renew') {
+    pendingRenewals += 1;
+    void Promise.resolve().then(() => socket!.replaceClient(client(message.client))).then(
+      () => send({ type: 'renewed', id: message.id }),
+      (error) => send({ type: 'renewed', id: message.id, code: code(error) }),
+    ).finally(() => {
+      pendingRenewals = Math.max(0, pendingRenewals - 1);
+      if (pendingRenewals === 0 && deferredClose !== null) {
+        const status = deferredClose;
+        deferredClose = null;
+        send({ type: 'closed', code: status });
+      }
+    });
+  }
   if (message.type === 'restrict' && message.rule && typeof message.rule === 'object') { socket.restrictPeers(message.rule); snapshot(); }
   if (message.type === 'set-peer-path-preference' && typeof message.deviceId === 'string'
     && (message.preference === 'auto' || message.preference === 'direct' || message.preference === 'relay')) {
@@ -193,5 +214,13 @@ port.on('message', (message) => {
   }
   if (message.type === 'refresh-directory') void socket.refreshDirectory().catch(() => undefined);
   if (message.type === 'relay-restart') socket.restartRelay();
-  if (message.type === 'close') socket.close(message.code);
+  if (message.type === 'close') {
+    closingFromParent = true;
+    if (deferredClose !== null) {
+      const status = deferredClose;
+      deferredClose = null;
+      send({ type: 'closed', code: status });
+    }
+    socket.close(message.code);
+  }
 });

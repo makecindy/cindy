@@ -192,11 +192,11 @@ function RemoteBotSessionGate() {
           deviceId,
           currentMirror?.deviceLinkDeviceName ?? bot.deviceName,
           readIsCurrent ? isSessionReadCurrent.mergeActivity(session) : session,
-          { merge: readIsCurrent },
+          { merge: readIsCurrent, companionId: resolved.id },
         );
         if (rebound !== true) { setReady(null); throw new Error('Conflicting remote session owner'); }
       } else {
-        remoteProjectsStore.markCompanionSessionOrigin(deviceId, canonicalId);
+        remoteProjectsStore.markCompanionSessionOrigin(deviceId, canonicalId, resolved.id);
         if (readIsCurrent) {
           remoteProjectsStore.mergeDeviceSessions(deviceId, currentMirror?.deviceLinkDeviceName ?? bot.deviceName, [
             isSessionReadCurrent.mergeActivity(session),

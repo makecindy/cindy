@@ -5,7 +5,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
 import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
-import { hasResolvedPluginWindowModels, pluginWindowScopeAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import {
+  hasResolvedPluginWindowModels,
+  labelHasModelScope,
+  pluginWindowScopeAppliesToModel,
+  scopedLabelAppliesToModel,
+} from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GoogleCapacityPlan } from '@cindy/maker-shared/subscription-capacity';
 import { GHOST_HARNESS_MODELS_MAX, parseGhostHarnessUsage, type GhostHarnessAccountStatus, type GhostHarnessUsage } from '@cindy/plugin-protocol';
@@ -456,7 +461,7 @@ export async function probeLocalPluginEngineCandidateAvailable(
       const statusFresh = isStatusFresh(snapshot, now);
       const usageCached = state.usage.get(key);
       const usageFresh = !reportsUsage || isUsageFresh(usageCached, now);
-      const usageLimited = model !== undefined && pluginUsageState(usageCached?.usage, model, now).limited;
+      const usageLimited = model !== undefined && pluginUsageState(usageCached?.usage, model, now, latestRef.engineKey).limited;
       if (usageFresh && usageLimited) return 'blocked';
       if (statusFresh && (!admissibleFor(snapshot, account) || (model !== undefined && !offersModel(snapshot, model)))) {
         return 'blocked';
@@ -886,8 +891,25 @@ async function readUsage(
   return firstReading ? pending.firstReading : read;
 }
 
-export function pluginUsageState(usage: GhostHarnessUsage | null | undefined, model: string | undefined, now: number) {
-  const allWindows = usage?.windows ?? [];
+function modelQuotaUsage(
+  usage: GhostHarnessUsage | null | undefined,
+  model: string | undefined,
+  engineKey: string,
+): GhostHarnessUsage | null | undefined {
+  const labelModel = { id: concretePluginQuotaModel(model) };
+  if (!usage?.windows || !labelModel.id || !isAntigravityProviderId(pluginEngineProviderId(engineKey))
+    || !usage.windows.some(window => labelHasModelScope(window.label) && scopedLabelAppliesToModel(window.label, labelModel))) return usage;
+  return { ...usage, windows: usage.windows.filter(window => window.models
+    || !labelHasModelScope(window.label) || scopedLabelAppliesToModel(window.label, labelModel)) };
+}
+
+export function pluginUsageState(
+  usage: GhostHarnessUsage | null | undefined,
+  model: string | undefined,
+  now: number,
+  engineKey?: string,
+) {
+  const allWindows = (engineKey ? modelQuotaUsage(usage, model, engineKey) : usage)?.windows ?? [];
   const hasResolvedModelScopes = hasResolvedPluginWindowModels(allWindows);
   const windows = allWindows.filter(window => !window.models
     || (!!model && pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes)));
@@ -1076,7 +1098,15 @@ export function readPluginEngineAccountBlocked(engineKey: string, accountId: str
   return !account || accountBlocked(state, engineKey, account, model);
 }
 
-function accountBlocked(state: AccountViewState, engineKey: string, account: PluginEngineAccountConfig, model: string | undefined): boolean {
+function modelQuotaView(state: AccountViewState, engineKey: string, accountId: string, model: string | undefined): AccountViewState {
+  const key = accountKey(engineKey, accountId);
+  const cached = state.usage.get(key);
+  const usage = modelQuotaUsage(cached?.usage, model, engineKey);
+  return !cached || !usage || usage === cached.usage ? state : { ...state, usage: new Map([[key, { ...cached, usage }]]) };
+}
+
+function accountBlocked(view: AccountViewState, engineKey: string, account: PluginEngineAccountConfig, model: string | undefined): boolean {
+  const state = modelQuotaView(view, engineKey, account.id, model);
   if (accountCooling(state, engineKey, account.id, model)) return true;
   const key = accountKey(engineKey, account.id);
   const snapshot = state.status.get(key);
@@ -1108,7 +1138,7 @@ export async function checkBoundPluginAccountForNetworkRecovery(
   const cached = state.status.get(key);
   if (cached?.status?.state !== 'signed-out' && !cached?.lastKnownSignedOut && !identityUnconfirmed(cached, account)) return true;
   if (accountCooling(state, ref.engineKey, account.id, row.model ?? undefined)
-    || pluginUsageState(state.usage.get(key)?.usage, row.model ?? undefined, Date.now()).limited) return true;
+    || pluginUsageState(state.usage.get(key)?.usage, row.model ?? undefined, Date.now(), ref.engineKey).limited) return true;
   const routed = await readModelGroupRoutedAccount(sessionId, ref.providerId);
   assertOwner(state);
   if (routed && routed !== binding.accountId) return true;
@@ -1275,7 +1305,7 @@ export async function acquirePluginEngineAccount(
     const members = group.map((account): SelectionMember => {
       const key = accountKey(engineKey, account.id);
       const snapshot = state.status.get(key);
-      const usage = pluginUsageState(state.usage.get(key)?.usage, model, now);
+      const usage = pluginUsageState(state.usage.get(key)?.usage, model, now, engineKey);
       const loggingIn = [...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === account.id);
       const cooling = !pinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
       const admissible = admissibleFor(snapshot, account);
@@ -1369,7 +1399,7 @@ export async function acquirePluginEngineAccount(
       if (options.stayOnProvider && member.snapshot && !member.snapshot.failed && needsVerification(member.snapshot))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
       if (options.stayOnProvider && member.limited) {
-        const usage = pluginUsageState(state.usage.get(accountKey(engineKey, choice))?.usage, model, now);
+        const usage = pluginUsageState(state.usage.get(accountKey(engineKey, choice))?.usage, model, now, engineKey);
         throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
           + (usage.resetAtMs && Number.isFinite(usage.resetAtMs) && usage.resetAtMs > now ? `\nresetAtMs=${usage.resetAtMs}` : ''));
       }
@@ -1903,7 +1933,7 @@ function accountStatus(
   if (!signedInFor(snapshot, account)) return 'signed-out';
   if (needsVerification(snapshot)) return 'unavailable';
   const cooling = currentCooling(state.cooling.get(key), Date.now())[''];
-  return cooling || pluginUsageState(state.usage.get(key)?.usage, undefined, Date.now()).limited ? 'limited' : 'ready';
+  return cooling || pluginUsageState(state.usage.get(key)?.usage, undefined, Date.now(), engineKey).limited ? 'limited' : 'ready';
 }
 
 function pluginAccountKey(ref: PluginEngineProviderRef, fingerprint: string): string {

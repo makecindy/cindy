@@ -1070,6 +1070,7 @@ export function createTurnExecutor(deps) {
     if (archiveClose) await archiveClose;
     else if (onlyIfCurrent && session) await maker.closeSessionIfCurrent(session, 'runtime-refresh');
     else await maker.closeSession(id);
+    await histories.get(id)?.drain();
     if (session) confirmLearnDrain(turn, session, histories.get(id), 'closed');
   }
 
@@ -1086,6 +1087,7 @@ export function createTurnExecutor(deps) {
     }
     releaseRuntimeBinding(id);
     await closing;
+    await histories.get(id)?.drain();
     confirmLearnDrain(turn, session, histories.get(id), 'closed');
     return true;
   }

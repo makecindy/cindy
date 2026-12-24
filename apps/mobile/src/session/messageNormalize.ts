@@ -25,6 +25,7 @@ import { i18n } from '@/i18n';
 import { describeAgentAuthError } from '@/device-link/remoteStatus';
 import {
   buildMessageToolResultPairing,
+  isToolResultOfAnotherTool,
   messageNormalizeKey,
   parseMessageToolUse,
   shouldHideToolResult,
@@ -328,7 +329,7 @@ export function normalizeRemoteMessages(
     keepRawResults: true,
   });
 
-  const repeatedReceipts = repeatedToolReceipts(ordered);
+  const repeatedReceipts = repeatedToolReceipts(ordered, toolResultPairing.toolNameByUseId);
   const result: NormalizedRemoteMessage[] = [];
   for (const message of ordered) {
     if (message.role === 'tool_result') continue;
@@ -841,7 +842,10 @@ interface ReusedToolPresentation {
   at?: string;
 }
 
-function repeatedToolReceipts(rows: readonly RemoteMessage[]): Map<RemoteMessage, ReusedToolPresentation> {
+function repeatedToolReceipts(
+  rows: readonly RemoteMessage[],
+  toolNameByUseId: ReadonlyMap<string, string>,
+): Map<RemoteMessage, ReusedToolPresentation> {
   const uses = new Set<string>();
   const orphanBoundary = new Map<string, number>();
   const repeated = new Set<string>();
@@ -886,6 +890,7 @@ function repeatedToolReceipts(rows: readonly RemoteMessage[]): Map<RemoteMessage
       if (next?.role === 'tool_result' && next.sessionId === row.sessionId
         && parent(next) === parent(row) && idFor(next) !== id) {
         const text = toolResultContentToPreview(next.content);
+        if (isToolResultOfAnotherTool({ toolUseId: id, toolName: name }, { toolUseId: idFor(next), content: text }, toolNameByUseId)) continue;
         view.settled = true;
         if (!shouldHideToolResult(name, text)) view.body = text;
       }

@@ -151,6 +151,8 @@ import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_INTERRUPTED_CONTINUATION,
   extractAutoReviewComposerQuotes,
+  isUntrustedInputSource,
+  readAutoReviewUserText,
   restoreAutoReviewUserIntent,
   restoreDelegatedAutoReviewIntent,
   restoreInterruptedContinuationScope,
@@ -2251,10 +2253,16 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         } catch {
           deps.log.warn('auto-review user history unavailable', { sessionId });
         }
+        const unverifiedInput = persistUserMessage !== null
+          && Object.hasOwn(persistUserMessage, AUTO_REVIEW_SOURCE_CONTENT)
+          && persistUserMessage[AUTO_REVIEW_SOURCE_CONTENT] === undefined;
+        const currentContent = persistUserMessage?.content ?? { text: trustedUserText };
         restoredAutoReviewIntent = restoreAutoReviewUserIntent(history, {
           clientId: persistUserMessage?.clientId ?? '',
-          content: persistUserMessage?.content ?? { text: trustedUserText },
+          content: currentContent,
           authoredText: trustedUserText,
+          discardEarlier: (unverifiedInput || isUntrustedInputSource(persistUserMessage) || isUntrustedInputSource(so))
+            && readAutoReviewUserText(currentContent) === null,
         });
         if (
           !persistUserMessage?.sharedTaskAuthor &&
