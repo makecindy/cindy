@@ -21660,6 +21660,8 @@
       "filterSummaryActive": "{{count}} aktiv",
       "filterReset": "Filter zurücksetzen",
       "displayHeading": "Anzeige",
+      "projectSessionLimitHeading": "Aufgaben pro Projekt",
+      "projectSessionLimitDescription": "Die aktuelle Aufgabe und Aufgaben, die in den letzten 24 Stunden aktiv waren, laufen oder Aufmerksamkeit erfordern, bleiben sichtbar.",
       "taskInfoHeading": "Aufgabeninfo",
       "taskInfoSummaryNone": "Keine",
       "taskInfoSummarySeparator": ", ",

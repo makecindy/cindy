@@ -72,7 +72,7 @@ import { UnclassifiedSection } from './UnclassifiedSection';
 import { getSessionListCollapseView } from '../../lib/sessionListCollapse';
 import {
   getProjectCollapseLimit,
-  getProjectSessionCollapseLimit,
+  useProjectSessionCollapseLimit,
 } from '../../lib/sidebarCollapseConfig';
 import {
   applyVisibleProjectReorder,
@@ -332,6 +332,7 @@ export function ProjectsSection({
   const localHostProjectOrder = useLocalHostProjectOrder();
   const remoteHostProjectOrders = useRemoteHostProjectOrders(selectedMachineForOrder);
   const { mode: taskListMode } = useTaskListMode();
+  const projectSessionCollapseLimit = useProjectSessionCollapseLimit();
   const { mode: mainViewMode } = useSidebarMainViewMode();
   const mainSessionVariant: 'text' | 'list' = mainViewMode === 'list' ? 'list' : 'text';
   const projectOrderScope = useMemo(
@@ -1093,6 +1094,7 @@ export function ProjectsSection({
       scheduleSessionIndex={scheduleSessionIndex}
       selectedSessionIds={selectedSessionIds}
       disableSessionCollapse={disableSessionCollapse}
+      collapseLimit={projectSessionCollapseLimit}
       hideRemoteMachineLabel={deviceGroupingActive}
       onToggle={onToggleProject}
       onSettings={onSettings}
@@ -1798,7 +1800,6 @@ export function SessionGroupNode({
             projectOptions={projectOptions}
             onScheduleAction={onScheduleAction}
             collapsible
-            collapseLimit={getProjectSessionCollapseLimit()}
             disableCollapse={disableSessionCollapse}
             foldExemptSessionIds={foldExemptSessionIds}
             sectionCollapsed={parentSectionCollapsed || collapsed}
