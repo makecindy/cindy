@@ -28,6 +28,7 @@ import type {
   MobilePluginEngineModel,
   PluginEngineEffort,
 } from './coldStartProjectionTypes';
+import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import type { NewSessionAgentKind, NewSessionRuntime, RecentWorkspaceOption } from './newSessionTypes';
 
 const agents = ['claude-code', 'codex', 'pi'] as const;
@@ -178,6 +179,7 @@ function defaults(value: unknown) {
   const raw = record(value);
   const byAgent: Partial<Record<NewSessionAgentKind, NewSessionRuntime | null>> & {
     selectedModelGroup?: { type: 'route'; id: string } | null;
+    permissionModeByAgent?: Partial<Record<NewSessionAgentKind, string>>;
   } = {};
   for (const agent of agents) {
     const v = raw[agent];
@@ -195,6 +197,13 @@ function defaults(value: unknown) {
       byAgent.selectedModelGroup = { type: 'route', id: group.id };
     }
   }
+  const rawPermissions = record(raw.permissionModeByAgent);
+  const permissionModeByAgent: Partial<Record<NewSessionAgentKind, string>> = {};
+  for (const agent of agents) {
+    const mode = rawPermissions[agent];
+    if (isSharedPermissionMode(mode) && mode !== 'plan') permissionModeByAgent[agent] = mode;
+  }
+  if (Object.keys(permissionModeByAgent).length > 0) byAgent.permissionModeByAgent = permissionModeByAgent;
   return byAgent;
 }
 

@@ -126,6 +126,18 @@ it('merges a late disk snapshot per engine without overriding a live clear or a 
   expect(getNewSessionHostDefaults(device)?.byAgent).toEqual({ codex: { ...codex, model: 'fresh' }, pi: null });
 });
 
+it('persists the host new-task default permission per agent across restarts', async () => {
+  const codex = { agentKind: agent, model: model.id, providerId: 'source', effort: 'high' } as const;
+  cacheNewSessionHostDefaults({
+    deviceId: device,
+    byAgent: { codex },
+    permissionModeByAgent: { codex: 'bypassPermissions' },
+  }, null);
+  await flushColdStartCache();
+  await start();
+  expect(getNewSessionHostDefaults(device)?.permissionModeByAgent).toEqual({ codex: 'bypassPermissions' });
+});
+
 it('keeps the saved model route when memory was written before hydration without one', async () => {
   const codex = { agentKind: agent, model: model.id, providerId: 'source', effort: 'high' } as const;
   cacheNewSessionHostDefaults({ deviceId: device, byAgent: { codex }, selectedModelGroup: { type: 'route', id: 'saved' } }, null);
