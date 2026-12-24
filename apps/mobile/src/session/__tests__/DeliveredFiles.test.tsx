@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import en from '@/i18n/locales/en/files.json';
+import { withMediaTransferStage } from '@/session/attachmentFailure';
 import { DeliveredFiles } from '@/session/DeliveredFiles';
 import { MessageHistoryActive } from '@/session/messageHistoryActivity';
 
@@ -30,8 +31,11 @@ function resolvedStyle(style: PressableProps['style']): unknown[] {
   return [value].flat(3).filter(entry => !!entry);
 }
 
-const text = (key: string) => key.slice(key.indexOf('.') + 1).split('.')
-  .reduce<unknown>((node, part) => (node as Record<string, unknown>)[part], en);
+const text = (key: string) => {
+  const value = key.slice(key.indexOf('.') + 1).split('.')
+    .reduce<unknown>((node, part) => (node && typeof node === 'object' ? (node as Record<string, unknown>)[part] : undefined), en);
+  return typeof value === 'string' ? value : key;
+};
 
 vi.mock('react-native', () => ({
   View: ({ children, testID }: PressableProps) => <div data-testid={testID}>{children}</div>,
@@ -316,4 +320,51 @@ it('keeps long deliveries collapsed to five rows until expanded', () => {
   expect(screen.getAllByTestId('thumbnail')).toHaveLength(5);
   fireEvent.click(screen.getByRole('button', { name: en.browser.showAll }));
   expect(screen.getAllByTestId('thumbnail')).toHaveLength(7);
+});
+
+it.each([
+  ['single', 'prepare', withMediaTransferStage(new Error('META'), 'prepare'), en.preview.prepareFailed],
+  ['single', 'upload', withMediaTransferStage(new Error('EXPORT'), 'upload'), en.preview.uploadFailed],
+  ['single', 'download', withMediaTransferStage(new Error('FETCH'), 'download'), en.preview.downloadStageFailed],
+  ['batch', 'prepare', withMediaTransferStage(new Error('META'), 'prepare'), en.preview.prepareFailed],
+  ['batch', 'upload', withMediaTransferStage(new Error('EXPORT'), 'upload'), en.preview.uploadFailed],
+  ['batch', 'download', withMediaTransferStage(new Error('FETCH'), 'download'), en.preview.downloadStageFailed],
+  ['batch', 'offline', new Error('NOT_CONNECTED'), 'message.lightbox.deviceOffline'],
+] as const)('reports staged failure for %s share at %s', async (mode, _stage, error, expectedText) => {
+  mocks.share.mockImplementationOnce(async (_selection, _resolve, _signal, progress: (index: number) => void) => {
+    progress(mode === 'batch' ? 1 : 0);
+    throw error;
+  });
+  show();
+  const trigger = mode === 'batch'
+    ? screen.getByRole('button', { name: shareAll })
+    : rowShareButtons()[0]!;
+  fireEvent.click(trigger);
+  const expectedName = mode === 'batch' ? '照片.png' : 'report.pdf';
+  const expectedLine = expectedName + ' · ' + expectedText;
+  const line = await screen.findByText(expectedLine);
+  await flushEffects();
+  expect(line.getAttribute('data-live')).toBe('polite');
+  expect(mocks.announceQueued).toHaveBeenCalledExactlyOnceWith(expectedLine, { queue: true });
+});
+
+it.each([
+  ['single', new Error('SHARE_CANCELLED')],
+  ['single', new Error('FILE_PEER_CANCELLED')],
+  ['batch', new Error('DOWNLOAD_CANCELLED')],
+  ['batch', Object.assign(new Error('aborted'), { name: 'AbortError' })],
+] as const)('does not show or announce failure when %s share is cancelled', async (mode, error) => {
+  mocks.share.mockImplementationOnce(async (_selection, _resolve, _signal, progress: (index: number) => void) => {
+    progress(0);
+    throw error;
+  });
+  show();
+  const trigger = mode === 'batch'
+    ? screen.getByRole('button', { name: shareAll })
+    : rowShareButtons()[0]!;
+  fireEvent.click(trigger);
+  await act(async () => {});
+  await flushEffects();
+  expect(screen.queryByText(/·/)).toBeNull();
+  expect(announced()).toEqual([]);
 });

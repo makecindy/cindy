@@ -27,7 +27,12 @@ import { useTranslation } from "react-i18next";
 import { attachmentPreviewKind } from "@cindy/maker-shared/attachment-preview";
 import { Text } from "@/components/AppText";
 import { FileWarning } from "lucide-react-native";
-import { attachmentFailureKey, attachmentRetryKey } from "./attachmentFailure";
+import {
+  attachmentRetryKey,
+  isMediaTransferCancelled,
+  mediaTransferFailureKey,
+  withMediaTransferStage,
+} from "./attachmentFailure";
 import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import { iconSize, iconStroke, radius, spacing, textStyles, useTheme } from "@/theme";
 import {
@@ -257,7 +262,7 @@ function RemoteAttachmentBody({
   shareResolver.current = resolveForShare;
   const [file, setFile] = useState<ResolvedPreviewFile | null>(null);
   const [local, setLocal] = useState<string | null>(null);
-  const [failure, setFailure] = useState<ReturnType<typeof attachmentFailureKey> | null>(null);
+  const [failure, setFailure] = useState<ReturnType<typeof mediaTransferFailureKey> | null>(null);
   const [videoChrome, setVideoChrome] = useState(true);
   const [nativeFailed, setNativeFailed] = useState(false);
   const [webFailed, setWebFailed] = useState(false);
@@ -321,7 +326,7 @@ function RemoteAttachmentBody({
           undefined,
           { preview: true },
         );
-        if (!owned) throw new Error("PREVIEW_DOWNLOAD_FAILED");
+        if (!owned) throw withMediaTransferStage(new Error("PREVIEW_DOWNLOAD_FAILED"), 'download');
         if (abort.signal.aborted) {
           remove(owned);
           return;
@@ -329,8 +334,8 @@ function RemoteAttachmentBody({
         setLocal(owned);
       })
       .catch((error: unknown) => {
-        if (abort.signal.aborted) return;
-        setFailure(attachmentFailureKey(error));
+        if (abort.signal.aborted || isMediaTransferCancelled(error)) return;
+        setFailure(mediaTransferFailureKey(error, 'deviceLink.remoteError.mediaFetchFailed'));
         reportAudioPhase('error');
         if (mediaKind === 'audio') mobileDebugLog('warn', 'files', 'audio attachment fetch failed', { retry: retry > 0 });
       });
@@ -372,14 +377,17 @@ function RemoteAttachmentBody({
             name,
             request.signal,
           );
-        if (!uri) throw new Error("PREVIEW_DOWNLOAD_FAILED");
+        if (!uri) throw withMediaTransferStage(new Error("PREVIEW_DOWNLOAD_FAILED"), 'download');
         stage = 'share';
         if (alive.current && !request.signal.aborted)
           await Sharing.shareAsync(uri, { mimeType: shareTarget.mimeType });
       } catch (error) {
-        if (alive.current && !request.signal.aborted) {
-          const key = stage === 'resolve' ? attachmentFailureKey(error)
-            : stage === 'download' ? 'files.preview.downloadFailed' : 'files.browser.shareFailed';
+        if (alive.current && !request.signal.aborted && !isMediaTransferCancelled(error)) {
+          const key = stage === 'resolve'
+            ? mediaTransferFailureKey(error, 'deviceLink.remoteError.mediaFetchFailed')
+            : stage === 'download'
+              ? mediaTransferFailureKey(error, 'files.preview.downloadFailed', 'download')
+              : 'files.browser.shareFailed';
           presentNativeInformationalAlert(t(key));
         }
       } finally {

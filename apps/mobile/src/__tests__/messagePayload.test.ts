@@ -344,7 +344,7 @@ describe('Windows attachment fetching', () => {
     const passthrough = vi.fn();
     for (const source of ['https://fixture.invalid/a.txt', 'data:text/plain;base64,YQ==', 'custom:opaque']) {
       await resolveAttachmentPreviewSource(buildFilePayload('report.txt', source), passthrough, signal);
-      expect(passthrough).toHaveBeenLastCalledWith({ kind: 'file', url: source, previewable: false }, { front: true, signal });
+      expect(passthrough).toHaveBeenLastCalledWith({ kind: 'file', url: source, previewable: false, stream: false }, { front: true, signal });
     }
   });
 });
