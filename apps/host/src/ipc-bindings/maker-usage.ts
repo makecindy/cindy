@@ -277,6 +277,8 @@ const USAGE_HISTORY_MODEL_FIELDS = {
   engineName: 'optional',
   modelLabel: 'optional',
   acpMissingPrice: 'optional',
+  cacheUsageUnavailable: 'optional',
+  cacheRateBasis: 'optional',
   agentKind: 'required',
   model: 'required',
   money: 'required',
@@ -293,6 +295,8 @@ const USAGE_HISTORY_MODEL_DAY_FIELDS = {
   modelLabel: 'optional',
   acpHasEstimate: 'optional',
   acpMissingPrice: 'optional',
+  cacheUsageUnavailable: 'optional',
+  cacheRateBasis: 'optional',
   requestCount: 'optional',
   source: 'optional',
   day: 'required',
@@ -307,6 +311,11 @@ const USAGE_HISTORY_MODEL_DAY_FIELDS = {
   cacheReadTokens: 'required',
   cacheCreateTokens: 'required',
 } as const satisfies ResultFields<UsageHistoryModelDay>;
+
+const CACHE_RATE_BASIS_FIELDS = {
+  read: 'required',
+  prompt: 'required',
+} as const satisfies ResultFields<NonNullable<UsageHistoryModel['cacheRateBasis']>>;
 
 const USAGE_DEVICE_SUMMARY_FIELDS = {
   deviceId: 'required',
@@ -448,10 +457,12 @@ export const MAKER_USAGE_RESULT_FIELDS: HostIpcResultFields = {
     'result.days[]': USAGE_HISTORY_DAY_FIELDS,
     'result.days[].money': REGIONAL_MONEY_FIELDS,
     'result.modelDaily[]': USAGE_HISTORY_MODEL_DAY_FIELDS,
+    'result.modelDaily[].cacheRateBasis': CACHE_RATE_BASIS_FIELDS,
     'result.modelDaily[].money': REGIONAL_MONEY_FIELDS,
     'result.modelDaily[].apiMoney': REGIONAL_MONEY_FIELDS,
     'result.modelDaily[].subscriptionEstimateMoney': REGIONAL_MONEY_FIELDS,
     'result.models[]': USAGE_HISTORY_MODEL_FIELDS,
+    'result.models[].cacheRateBasis': CACHE_RATE_BASIS_FIELDS,
     'result.models[].money': REGIONAL_MONEY_FIELDS,
     'result.models[].estimatedMoney': REGIONAL_MONEY_FIELDS,
     'result.streak': USAGE_HISTORY_STREAK_FIELDS,

@@ -322,7 +322,7 @@ it('keeps incomplete ACP receipts separate from measured cache counts in the dai
   const turn = bindSession(id, 'acp');
   const send = async (usage: Record<string, number>) => {
     await turn.send();
-    await turn.deliver({ type: 'done', source: 'acp', data: {
+    await turn.deliver({ type: 'done', data: {
       type: 'acp/prompt_end', status: 'completed', usageModel: 'fixture', usage,
     } });
   };
