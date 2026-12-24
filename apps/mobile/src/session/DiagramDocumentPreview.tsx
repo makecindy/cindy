@@ -3,6 +3,8 @@ import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { WebView } from "react-native-webview";
 import type { File } from "expo-file-system";
 import { documentBlobScript, useDocumentPreviewTransfer } from "./documentPreviewTransfer";
+import { isAndroidLargeHtmlAllowedUrl } from "@/session/htmlNavigationPolicy";
+import { useAndroidLargeHtmlSource } from "@/session/androidLargeHtmlSource";
 import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
 import { spacing, textStyles, useTheme } from "@/theme";
@@ -89,7 +91,7 @@ ${documentBlobScript(data.size, "text/plain")}.then(blob=>blob.text()).then(asyn
       toolbar: "zoom layers pages",
       "dark-mode": mode === "dark" ? "1" : "0",
       "check-visible-state": false,
-    }).replace(/</g, "\\u003c");
+    }).replace(UNSAFE_SCRIPT_CHARS, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
     const start = data
       ? `${documentBlobScript(data.size, "text/xml")}.then(blob=>blob.text()).then(xml=>show({...options,xml})).catch(fail);`
       : "try{show(options);}catch{fail();}";
@@ -99,6 +101,28 @@ ${documentBlobScript(data.size, "text/plain")}.then(blob=>blob.text()).then(asyn
   const fail = () => {
     if (renderer.finish()) setFailed(true);
   };
+  const largeHtml = useAndroidLargeHtmlSource(failed ? "" : html, {
+    csp: DRAWIO_PREVIEW_CSP,
+    reloadKey: `${name}:${mode}:${retry}`,
+    isCurrent: renderer.isCurrent,
+    onFailure: fail,
+  });
+  const documentSettledRef = useRef(false);
+  const lastSourceKeyRef = useRef<{ html: string; bootstrapUrl: string | undefined }>({
+    html,
+    bootstrapUrl: largeHtml.bootstrapUrl,
+  });
+  if (
+    lastSourceKeyRef.current.html !== html
+    || lastSourceKeyRef.current.bootstrapUrl !== largeHtml.bootstrapUrl
+  ) {
+    lastSourceKeyRef.current = { html, bootstrapUrl: largeHtml.bootstrapUrl };
+    documentSettledRef.current = false;
+  }
+  const originWhitelist = useMemo(
+    () => (largeHtml.origin ? ["about:*", largeHtml.origin] : ["about:*"]),
+    [largeHtml.origin],
+  );
   if (!drawio && !file)
     return (
       <View style={styles.fill}>
@@ -130,7 +154,7 @@ ${documentBlobScript(data.size, "text/plain")}.then(blob=>blob.text()).then(asyn
         </Pressable>
       </View>
     );
-  if (!html)
+  if (!html || !largeHtml.source)
     return (
       <View style={[styles.center, { backgroundColor: colors.surface }]}>
         <ActivityIndicator color={colors.textSecondary} />
@@ -140,13 +164,23 @@ ${documentBlobScript(data.size, "text/plain")}.then(blob=>blob.text()).then(asyn
     <WebView
       ref={web}
       key={`${name}:${mode}:${retry}:${colors.surface}`}
-      source={{ html }}
-      originWhitelist={["about:*"]}
-      onShouldStartLoadWithRequest={(request) => request.url === "about:blank"}
+      source={largeHtml.source}
+      originWhitelist={originWhitelist}
+      onShouldStartLoadWithRequest={(request) =>
+        request.url === "about:blank"
+        || (Boolean(largeHtml.bootstrapUrl)
+          && isAndroidLargeHtmlAllowedUrl(request.url ?? "", largeHtml.bootstrapUrl!, documentSettledRef.current))
+      }
+      onLoadEnd={(event) => {
+        largeHtml.handleLoadEnd(event, () => {
+          documentSettledRef.current = true;
+        });
+      }}
       onMessage={(event) => {
         if (!renderer.handleChunk(event.nativeEvent.data, fail) && event.nativeEvent.data === "error") fail();
       }}
-      onError={fail}
+      onError={(event) => largeHtml.handleError(event, fail)}
+      onHttpError={largeHtml.handleHttpError}
       onRenderProcessGone={fail}
       onContentProcessDidTerminate={fail}
       allowFileAccess={false}
@@ -157,6 +191,10 @@ ${documentBlobScript(data.size, "text/plain")}.then(blob=>blob.text()).then(asyn
     />
   );
 }
+
+const UNSAFE_SCRIPT_CHARS = /[<>\/\u2028\u2029]/g;
+
+const DRAWIO_PREVIEW_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:";
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },

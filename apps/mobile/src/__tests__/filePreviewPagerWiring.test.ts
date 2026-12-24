@@ -132,12 +132,15 @@ const navPolicySource = readSource('src/session/htmlNavigationPolicy.ts');
 
 describe('HTML 渲染态的 WebView 约束', () => {
   it('显式给 baseUrl,不吃两端默认值不一致(Android 空串会吞掉页内锚点)', () => {
-    expect(htmlReaderSource).toContain("source={previewUrl ? { uri: previewUrl } : { baseUrl: 'about:blank', html: guardedHtml }}");
+    expect(htmlReaderSource).toContain("useAndroidLargeHtmlSource(previewUrl ? '' : guardedHtml, {");
+    expect(htmlReaderSource).toContain("baseUrl: 'about:blank'");
+    expect(htmlReaderSource).toContain('const source = previewUrl ? { uri: previewUrl } : largeHtml.source;');
+    expect(htmlReaderSource).toContain('source={source}');
   });
 
   it('回调是唯一导航决策点:originWhitelist 不得收窄', () => {
     expect(htmlReaderSource).toContain('onShouldStartLoadWithRequest={interceptNavigation}');
-    expect(htmlReaderSource).toContain('interceptHtmlNavigation(request, documentSettledRef.current)');
+    expect(htmlReaderSource).toContain('interceptHtmlNavigation(request, documentSettledRef.current, bootstrapUrlRef.current)');
     expect(htmlReaderSource).toContain("originWhitelist={['*']}");
     expect(htmlReaderSource).not.toContain("originWhitelist={['about:blank']}");
   });
@@ -266,10 +269,13 @@ describe('导航门:只放行同文档锚点与首份文档加载(review P1)', (
   });
 
   it('闩由 onLoadEnd 合上,换 html 时重置(渲染期比对,不用弱 key)', () => {
-    expect(source_reader).toContain('onLoadEnd={() => { if (renderer.isCurrent()) documentSettledRef.current = true; }}');
-    expect(source_reader).toContain('lastHtmlRef.current !== guardedHtml');
-    expect(source_reader).toContain('documentSettledRef.current = false');
-    expect(source_reader).not.toContain('key={guardedHtml.length}');
+    const htmlFileReader = source_reader.slice(source_reader.indexOf('export function HtmlFileReader('));
+    expect(htmlFileReader).toContain('if (!renderer.isCurrent()) return;');
+    expect(htmlFileReader).toContain('documentSettledRef.current = true;');
+    expect(htmlFileReader).toContain('lastSourceKeyRef.current.html !== guardedHtml');
+    expect(htmlFileReader).toContain('lastSourceKeyRef.current.bootstrapUrl !== largeHtml.bootstrapUrl');
+    expect(htmlFileReader).toContain('documentSettledRef.current = false');
+    expect(htmlFileReader).not.toContain('key={guardedHtml.length}');
   });
 
   it('opens HTML straight into the pending browser chrome instead of the classic header', () => {

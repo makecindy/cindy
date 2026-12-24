@@ -193,7 +193,11 @@ describe('渲染载体的安全接线(源码级守卫)', () => {
 
   it('CSP 挂在渲染载体上:任何进 WebView 的 HTML 都带策略', () => {
     expect(readerSource).toContain('withHtmlPreviewCsp(html)');
-    expect(readerSource).toContain("source={previewUrl ? { uri: previewUrl } : { baseUrl: 'about:blank', html: guardedHtml }}");
+    expect(readerSource).toContain("useAndroidLargeHtmlSource(previewUrl ? '' : guardedHtml, {");
+    expect(readerSource).toContain('csp: HTML_PREVIEW_CSP');
+    expect(readerSource).toContain("baseUrl: 'about:blank'");
+    expect(readerSource).toContain('const source = previewUrl ? { uri: previewUrl } : largeHtml.source;');
+    expect(readerSource).toContain('source={source}');
     expect(readerSource).not.toMatch(/html:\s*html\s*\}/);
   });
 
