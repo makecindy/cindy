@@ -820,19 +820,20 @@ export function useAndroidLargeHtmlSource(
     if (detailUrl && !matchesActiveOrigin) {
       return true;
     }
-    if (loadedRef.current) {
-      return true;
-    }
     if (detailUrl && !isAndroidLargeHtmlAllowedUrl(detailUrl, activeUrl, false)) {
       return true;
     }
-    releaseActive();
     if (!isAppForeground()) {
+      releaseActive();
       clearRetryTimer();
       loadedRef.current = false;
       updateResolved(null);
       return true;
     }
+    if (loadedRef.current) {
+      return true;
+    }
+    releaseActive();
     if (scheduleBoundedRetry()) {
       return true;
     }
