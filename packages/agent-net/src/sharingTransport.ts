@@ -20,6 +20,18 @@ export interface SharingTransportOptions {
   verifyCertificate(root: string, value: unknown): value is DeviceCertificate;
   verifyDelegation(root: string, value: unknown): value is Delegation;
 }
+export function isAgentNetGuestAuthRejection(error: unknown): boolean {
+  const code = typeof (error as { code?: unknown } | null)?.code === 'string'
+    ? (error as { code: string }).code
+    : error instanceof Error ? error.message : '';
+  return /^AGENT_NET_(?:UPGRADE_(?:401|403)|CLOSED_(?:4401|4403|4410))$/.test(code) || code === 'GRANT_INVALID';
+}
+export function isAgentNetDelegationExpired(error: unknown): boolean {
+  const code = typeof (error as { code?: unknown } | null)?.code === 'string'
+    ? (error as { code: string }).code
+    : error instanceof Error ? error.message : '';
+  return code === 'AGENT_NET_DELEGATION_EXPIRED' || code === 'AGENT_NET_CLOSED_4408';
+}
 export class AgentNetSharingTransport {
   private closed = false;
   private pending: Promise<Delegation> | null = null;
@@ -108,6 +120,17 @@ export class AgentNetSharingTransport {
       const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, ms);
       if (signal.aborted) abort(); else signal.addEventListener('abort', abort, { once: true });
     });
+  }
+  invalidate(grant?: Pick<Delegation, 'id'> & { signature?: string; expiresAt?: number }): boolean {
+    const current = this.cached;
+    if (!current) return false;
+    if (grant) {
+      if (current.id !== grant.id) return false;
+      if (grant.signature !== undefined && current.signature !== grant.signature) return false;
+      if (grant.expiresAt !== undefined && current.expiresAt !== grant.expiresAt) return false;
+    }
+    this.cached = null;
+    return true;
   }
   close(): void { this.closed = true; this.cached = null; this.rateLimit = null; this.controller?.abort(); }
 }

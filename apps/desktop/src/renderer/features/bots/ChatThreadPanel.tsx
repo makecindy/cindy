@@ -23,6 +23,7 @@ import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import type { BotGroupAttachment, BotGroupDetail, BotGroupExecutionFailureView, BotGroupMemberView, BotGroupMessageView, ChatServerApi } from '../../../shared/botGroupChat';
 import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
+import { BotGroupSelectionQuoteButton } from './BotGroupSelectionQuoteButton';
 import { botGroupQuoteFromMessage, isBotGroupMessageQuotable, isBotGroupMessageEditable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
 import { useBotGroupMessageEdit } from './useBotGroupMessageEdit';
 import { botGroupAttachmentPreview, botGroupThreadDraftKey, refreshPendingBotGroupAttachments } from './botGroupAttachments';
@@ -198,7 +199,7 @@ function ThreadRepliesSkeleton({ count, label }: { count: number; label: string 
   );
 }
 
-export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onToggleLockTopic, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onToggleLockTopic, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, sidebarSessionId, onRootResolved }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
@@ -218,6 +219,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   resize?: ThreadPanelResize;
   embedded?: boolean;
   visible?: boolean;
+  sidebarSessionId?: string;
   onRootResolved?: (root: BotGroupMessageView) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -934,6 +936,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         selfActorId={group.selfActorId}
         locale={locale}
         shareScope={shareScope}
+        sidebarSessionId={sidebarSessionId}
         sharing={sharing}
         readOnly={readOnly}
         onEdit={editable ? () => startEditThreadMessage(message) : undefined}
@@ -1128,6 +1131,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
             <div className="pointer-events-none absolute right-4 top-2.5 z-raised flex justify-end">
               {renderFollowControl('floating')}
             </div>
+          ) : null}
+          {!sharing && !readOnly && root && !root.deleted && !root.locked ? (
+            <BotGroupSelectionQuoteButton draftKey={attachmentScope} containerRef={scrollRef} onAdd={pauseMentionReading} />
           ) : null}
           <div ref={scrollRef} data-group-mention-viewport="" onCopy={copyChatSelection}
             onPointerDownCapture={event => {

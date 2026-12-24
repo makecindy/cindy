@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { AnthropicMessageCollector } from '../anthropic-message-collector.js';
 import { SseTranslator, type AnthropicSseEvent } from '../translate-sse.js';
 
 function run(events: unknown[]): AnthropicSseEvent[] {
@@ -152,6 +153,72 @@ describe('SseTranslator', () => {
       { type: 'response.incomplete', response: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, usage: { input_tokens: 1, output_tokens: 1 } } },
     ]);
     expect((byType(out, 'message_delta')[0].data.delta as Record<string, unknown>).stop_reason).toBe('max_tokens');
+  });
+
+  it('preserves content filtering as a refusal even when a tool was emitted before the stop', () => {
+    for (const item of [
+      { type: 'message', id: 'msg', content: [{ type: 'output_text', text: 'partial' }] },
+      { type: 'function_call', id: 'fc', call_id: 'call', name: 'lookup', arguments: '{}', status: 'completed' },
+    ]) {
+      const response = {
+        id: 'r', status: 'incomplete', incomplete_details: { reason: 'content_filter' }, output: [item],
+      };
+      for (const events of [
+        run([
+          { type: 'response.created', response: { id: 'r' } },
+          { type: 'response.output_item.added', output_index: 0, item },
+          { type: 'response.output_item.done', output_index: 0, item },
+          { type: 'response.incomplete', response },
+        ]),
+        new SseTranslator('m').pushJson(response),
+      ]) {
+        expect(byType(events, 'message_delta').map(ev => ev.data.delta)).toEqual([
+          { stop_reason: 'refusal', stop_sequence: null },
+        ]);
+        expect(byType(events, 'message_stop')).toHaveLength(1);
+      }
+    }
+  });
+
+  it('accepts an empty aggregate only for an explicit, complete filtered response', () => {
+    const filtered = { id: 'r', status: 'incomplete', incomplete_details: { reason: 'content_filter' }, output: [] };
+    const collect = (events: AnthropicSseEvent[]) => {
+      const collector = new AnthropicMessageCollector();
+      for (const event of events) collector.push(event);
+      return collector.finish();
+    };
+    for (const events of [
+      run([{ type: 'response.incomplete', response: filtered }]),
+      new SseTranslator('m').pushJson(filtered),
+    ]) {
+      expect(collect(events)).toMatchObject({ ok: true, message: { content: [], stop_reason: 'refusal' } });
+      expect(collect(events.filter(event => event.event !== 'message_stop')).ok).toBe(false);
+      expect(byType(events, 'message_stop').map(event => event.data)).toEqual([{ type: 'message_stop' }]);
+    }
+    for (const invalid of [
+      { ...filtered, status: 'completed' }, { ...filtered, status: 'failed' },
+      { ...filtered, incomplete_details: { reason: 'max_output_tokens' } }, { ...filtered, incomplete_details: {} },
+      { ...filtered, output: undefined }, { ...filtered, output: 'malformed' }, { ...filtered, output: [{ type: 'unknown' }] },
+      { ...filtered, id: undefined }, { ...filtered, id: '  ' }, { ...filtered, error: { message: 'failed' } },
+    ]) {
+      expect(collect(new SseTranslator('m').pushJson(invalid)).ok).toBe(false);
+      expect(collect(run([{ type: 'response.incomplete', response: invalid }])).ok).toBe(false);
+    }
+    const created = (id: string) => ({ type: 'response.created', response: { id } });
+    const terminal = { type: 'response.incomplete', response: filtered };
+    expect(collect(run([created('r'), terminal])).ok).toBe(true);
+    for (const prelude of [
+      [created('other')], [created('r'), { type: 'response.in_progress', response: { id: 'other' } }],
+      [created('other'), created('r')], [created('')],
+      [{ type: 'response.created', response: { id: 'r', output: [{ type: 'message' }] } }],
+      [{ type: 'response.in_progress', response: { id: 'r', error: { message: 'failed' } } }],
+      [{ type: 'response.output_item.added', output_index: 0, item: { type: 'message' } }],
+      [{ type: 'response.output_item.added', output_index: 0, item: { type: 'unknown' } }],
+      [{ type: 'response.function_call_arguments.delta', output_index: 0, delta: '{}' }],
+    ]) {
+      expect(collect(run([...prelude, terminal])).ok).toBe(false);
+    }
+    expect(collect(run([{ type: 'response.completed', response: filtered }])).ok).toBe(false);
   });
 
   it('response.failed → 关块 + error 事件', () => {

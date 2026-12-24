@@ -109,6 +109,7 @@ void mountPage({
         prewarm: async () => ({ ok: true }),
         start: forbid('voiceInput.start'),
       },
+      onSelectionContextMenuAddToChat: subscription('selection-context-menu'),
       getFilePath: (file: File) => `/fixture/${file.name}`,
       localDb: {
         sessionShare: {
