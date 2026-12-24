@@ -19,6 +19,7 @@ export interface CustomMcpListContext {
 }
 
 export interface CustomMcpListEntry extends CustomMcpConfig {
+  oauthState?: 'connected' | 'available';
   available?: boolean;
 }
 

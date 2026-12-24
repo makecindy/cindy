@@ -17,7 +17,7 @@ import { SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { McpServerDialog } from './McpServerDialog';
 import { McpDuplicateNotice } from './McpDuplicateNotice';
 
-import type { CustomMcpConfig } from '@/../shared/customMcp';
+import type { CustomMcpConfig, CustomMcpListEntry } from '@/../shared/customMcp';
 
 type DialogState = { mode: 'create' } | { mode: 'edit'; config: CustomMcpConfig } | null;
 
@@ -48,11 +48,13 @@ function Divider() {
 
 export function McpRow({
   config,
+  description,
   onEdit,
   onDelete,
   actions,
 }: {
-  config: CustomMcpConfig;
+  config: CustomMcpListEntry;
+  description?: string;
   onEdit?: () => void;
   onDelete?: () => void;
   actions?: React.ReactNode;
@@ -83,6 +85,12 @@ export function McpRow({
         >
           {config.url}
         </span>
+        {description && <span className="text-13 text-[var(--text-secondary)]">{description}</span>}
+        {config.oauthState && onEdit && (
+          <button type="button" onClick={onEdit} className="self-start text-13 text-[var(--text-secondary)] underline">
+            {config.oauthState === 'connected' ? t('settings.mcp.oauthConnected') : t('settings.mcp.oauthSignIn')}
+          </button>
+        )}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {onEdit && (

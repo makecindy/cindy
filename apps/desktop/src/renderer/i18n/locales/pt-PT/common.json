@@ -12064,6 +12064,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Guardar e iniciar sessão com OAuth",
+      "oauthSignIn": "Iniciar sessão com OAuth",
+      "oauthConnected": "OAuth ligado",
+      "oauthFailed": "Configuração guardada. Falha ao iniciar sessão com OAuth. Verifique o endereço e tente de novo.",
+      "oauthRemote": "Para OAuth, inicie sessão neste computador em Definições → Ferramentas externas.",
       "title": "Ferramentas externas",
       "subtitle": "Ligue os seus próprios servidores MCP remotos. Os servidores HTTP/Streamable HTTP funcionam com Claude e Codex; SSE apenas com Claude.",
       "cancel": "Cancelar",

@@ -11897,6 +11897,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "保存并用 OAuth 登录",
+      "oauthSignIn": "OAuth 登录",
+      "oauthConnected": "OAuth 已连接",
+      "oauthFailed": "已保存。OAuth 登录失败，请核对地址后重试。",
+      "oauthRemote": "如需 OAuth，请在这台电脑的设置 → 外部工具中登录。",
       "title": "外部工具",
       "subtitle": "接入你自己的远程 MCP 服务器。HTTP / Streamable HTTP 服务器 Claude 和 Codex 均可调用；SSE 仅支持 Claude。",
       "cancel": "取消",

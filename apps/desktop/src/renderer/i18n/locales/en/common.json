@@ -11960,6 +11960,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Save and sign in with OAuth",
+      "oauthSignIn": "OAuth sign-in",
+      "oauthConnected": "OAuth connected",
+      "oauthFailed": "Saved. OAuth sign-in failed. Check the address and try again.",
+      "oauthRemote": "For OAuth, sign in on this computer in Settings → External tools.",
       "title": "External tools",
       "subtitle": "Connect your own remote MCP servers. HTTP/Streamable HTTP servers work with both Claude and Codex; SSE is Claude-only.",
       "cancel": "Cancel",

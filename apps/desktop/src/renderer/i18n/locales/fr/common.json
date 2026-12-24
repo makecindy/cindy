@@ -12064,6 +12064,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Enregistrer et se connecter avec OAuth",
+      "oauthSignIn": "Connexion OAuth",
+      "oauthConnected": "OAuth connecté",
+      "oauthFailed": "Enregistré. Échec de la connexion OAuth. Vérifiez l’adresse et réessayez.",
+      "oauthRemote": "Pour OAuth, connectez-vous sur cet ordinateur dans Paramètres → Outils externes.",
       "title": "Outils externes",
       "subtitle": "Connectez vos propres serveurs MCP distants. Les serveurs HTTP/Streamable HTTP fonctionnent avec Claude et Codex ; SSE est réservé à Claude.",
       "cancel": "Annuler",

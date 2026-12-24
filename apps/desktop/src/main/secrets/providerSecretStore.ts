@@ -563,6 +563,24 @@ export function removeCustomProviderHeaders(
   }
 }
 
+// Private to main. Do not expose OAuth grants through the renderer token namespace.
+export function customMcpOAuthStorage(digest: string) {
+  const key = 'private_mcp_oauth_' + digest;
+  const physical = resolveOwnerScopedSecretStorageKey(key);
+  function check() {
+    if (!physical || physical !== resolveOwnerScopedSecretStorageKey(key) || isAppSessionBoundaryPending())
+      throw new Error('MCP_OAUTH_OWNER_CHANGED');
+  }
+  return {
+    read() { check(); return electronSecretIo.read(key) ?? ''; },
+    write(value: string) {
+      check();
+      if (!(value ? electronSecretIo.write(key, value) : electronSecretIo.remove(key).success))
+        throw new Error('MCP_OAUTH_STORAGE_FAILED');
+    },
+  };
+}
+
 export function readCustomMcpToken(mcpId: string): string | null {
   try {
     return electronSecretIo.read(customMcpSecretStorageKey(mcpId));

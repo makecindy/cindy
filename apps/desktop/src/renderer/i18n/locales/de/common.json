@@ -11961,6 +11961,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Speichern und mit OAuth anmelden",
+      "oauthSignIn": "OAuth-Anmeldung",
+      "oauthConnected": "OAuth verbunden",
+      "oauthFailed": "Gespeichert. OAuth-Anmeldung fehlgeschlagen. Adresse prüfen und erneut versuchen.",
+      "oauthRemote": "Für OAuth auf diesem Computer unter Einstellungen → Externe Tools anmelden.",
       "title": "Externe Tools",
       "subtitle": "Verbinde deine eigenen Remote-MCP-Server. HTTP/Streamable HTTP-Server funktionieren mit Claude und Codex; SSE nur mit Claude.",
       "cancel": "Abbrechen",
