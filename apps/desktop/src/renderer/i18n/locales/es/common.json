@@ -6980,6 +6980,19 @@
       "toggleAria": "Alternar sugerencias para el siguiente mensaje"
     },
     "collaboration": {
+      "rotation": {
+        "title": "Renovación del chat principal del compañero",
+        "hint": "Se renueva la sesión interna tras la inactividad. Los límites estrictos no esperan. Deja los tokens en blanco para desactivarlos.",
+        "softMessages": "Mensajes",
+        "hardMessages": "Límite estricto (mensajes)",
+        "softBytes": "Bytes",
+        "hardBytes": "Límite estricto (bytes)",
+        "idleMinutes": "Inactividad (min)",
+        "intervalMinutes": "Intervalo de revisión (min)",
+        "contextTokens": "Contexto actual (tokens)",
+        "invalid": "Usa enteros positivos. Los límites estrictos no pueden ser inferiores a los normales. Intervalo máximo de 35791 minutos.",
+        "reset": "Restablecer renovación"
+      },
       "loading": "Cargando configuración de colaboración…",
       "title": "Colaboración",
       "remoteWorkerModel": "Modelo predeterminado para Workers remotos",

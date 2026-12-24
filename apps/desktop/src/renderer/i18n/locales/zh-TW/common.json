@@ -6839,6 +6839,19 @@
       "toggleAria": "切換下一則訊息的輸入建議"
     },
     "collaboration": {
+      "rotation": {
+        "title": "夥伴主聊輪換",
+        "hint": "閒置達標後更新底層工作階段，保留歷史。強制上限免等待。Token 留空即關閉。",
+        "softMessages": "一般訊息數",
+        "hardMessages": "強制訊息數",
+        "softBytes": "一般位元組數",
+        "hardBytes": "強制位元組數",
+        "idleMinutes": "閒置時間（分鐘）",
+        "intervalMinutes": "檢查間隔（分鐘）",
+        "contextTokens": "目前上下文 Token",
+        "invalid": "請輸入正整數，強制上限不得低於一般上限，檢查間隔最多 35791 分鐘。",
+        "reset": "重設主聊輪換"
+      },
       "loading": "正在載入協同設定…",
       "title": "協同",
       "remoteWorkerModel": "遠端 Worker 預設模型",

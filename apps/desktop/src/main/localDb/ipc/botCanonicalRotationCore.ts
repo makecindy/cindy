@@ -1,3 +1,6 @@
+import { onBotRotationIntervalChanged } from '../../maker-host/collaborationSettingsCore.js';
+import { defaultBotRotation, type BotRotationSettings } from '../../../shared/botRotationSettings.js';
+import { readRotationContext } from '../../maker-ipc/botRotationContext.js';
 import { createId } from '@paralleldrive/cuid2';
 import { and, eq, inArray } from 'drizzle-orm';
 import { extractIpcError } from '../../../shared/ipcError.js';
@@ -26,22 +29,23 @@ import {
 } from './botCanonicalRotationHandoff.js';
 import { maintainBotSessionsSlimming } from './botSessionSlimmingCore.js';
 
-export const BOT_CANONICAL_ROTATE_SOFT_MESSAGES = 800;
-export const BOT_CANONICAL_ROTATE_HARD_MESSAGES = 2_000;
-export const BOT_CANONICAL_ROTATE_SOFT_BYTES = 8 * 1024 * 1024;
-export const BOT_CANONICAL_ROTATE_HARD_BYTES = 16 * 1024 * 1024;
+export const BOT_CANONICAL_ROTATE_SOFT_MESSAGES = defaultBotRotation.softMessages;
+export const BOT_CANONICAL_ROTATE_HARD_MESSAGES = defaultBotRotation.hardMessages;
+export const BOT_CANONICAL_ROTATE_SOFT_BYTES = defaultBotRotation.softBytes;
+export const BOT_CANONICAL_ROTATE_HARD_BYTES = defaultBotRotation.hardBytes;
 export const BOT_CANONICAL_ROTATE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export const BOT_CANONICAL_ROTATE_AGE_MIN_MESSAGES = 40;
-export const BOT_CANONICAL_ROTATE_IDLE_MS = 30 * 60 * 1000;
+export const BOT_CANONICAL_ROTATE_IDLE_MS = defaultBotRotation.idleMinutes * 60_000;
 export const BOT_CANONICAL_RESTORE_INITIAL_DELAY_MS = 5_000;
 export const BOT_CANONICAL_ROTATE_INITIAL_DELAY_MS = 90_000;
-export const BOT_CANONICAL_ROTATE_INTERVAL_MS = 60 * 60 * 1000;
+export const BOT_CANONICAL_ROTATE_INTERVAL_MS = defaultBotRotation.intervalMinutes * 60_000;
 
 export type BotCanonicalRotationReason =
   | 'hard-messages'
   | 'hard-bytes'
   | 'soft-messages'
   | 'soft-bytes'
+  | 'context-tokens'
   | 'age';
 
 export interface BotCanonicalRotationPolicy {
@@ -52,6 +56,7 @@ export interface BotCanonicalRotationPolicy {
   maxAgeMs: number;
   ageMinMessages: number;
   idleMs: number;
+  contextTokens?: number;
 }
 
 export const DEFAULT_BOT_CANONICAL_ROTATION_POLICY: BotCanonicalRotationPolicy = {
@@ -65,6 +70,7 @@ export const DEFAULT_BOT_CANONICAL_ROTATION_POLICY: BotCanonicalRotationPolicy =
 };
 
 export interface BotCanonicalRotationMetrics {
+  contextTokens?: number;
   messageCount: number;
   contentBytes: number;
   createdAt: number;
@@ -88,6 +94,11 @@ export function evaluateBotCanonicalRotation(
   }
   if (now - metrics.lastActivityAt < policy.idleMs) {
     return { shouldRotate: false };
+  }
+  if (policy.contextTokens !== undefined && Number.isSafeInteger(policy.contextTokens) && policy.contextTokens > 0
+    && metrics.contextTokens !== undefined && Number.isSafeInteger(metrics.contextTokens)
+    && metrics.contextTokens >= policy.contextTokens) {
+    return { shouldRotate: true, reason: 'context-tokens' };
   }
   if (metrics.messageCount >= policy.softMessages) {
     return { shouldRotate: true, reason: 'soft-messages' };
@@ -216,6 +227,7 @@ export const BOT_CANONICAL_ROTATION_CANDIDATES_SQL = `SELECT bp.id AS botId,
 export const BOT_CANONICAL_ROTATION_STATS_SQL = `WITH session_snapshot AS MATERIALIZED (
   SELECT id AS sessionId,
          sdk_session_id AS sdkSessionId,
+         context_tokens AS contextTokens,
          cleared_at AS clearedAt,
          MAX(0, COALESCE(cleared_at, 0)) AS clearedBoundary,
          created_at AS createdAt,
@@ -236,6 +248,7 @@ export const BOT_CANONICAL_ROTATION_STATS_SQL = `WITH session_snapshot AS MATERI
      AND (role = 'context_rebuild' OR rewind_at IS NULL)
 )
 SELECT s.sdkSessionId,
+       s.contextTokens,
        s.clearedAt,
        s.createdAt,
        s.updatedAt,
@@ -259,6 +272,7 @@ interface NativeRotationCandidateRow {
 }
 
 interface NativeRotationStatsRow {
+  contextTokens: number;
   sdkSessionId: string;
   clearedAt: number | null;
   createdAt: number;
@@ -637,10 +651,16 @@ export async function rotateOversizedBotCanonicalSessions(
       Number(stats.updatedAt ?? 0),
       Number(stats.createdAt ?? 0),
     );
+    const readContext = () => readRotationContext(ports.client, row.sessionId);
+    const snapshot = policy.contextTokens ? readContext() : undefined;
+    const contextTokens = snapshot && snapshot.sdkSessionId === stats.sdkSessionId
+      && snapshot.capturedAt > boundaryAt && snapshot.contextTokens === stats.contextTokens
+      ? snapshot.contextTokens : undefined;
     const decision = evaluateBotCanonicalRotation(
       {
         messageCount,
         contentBytes,
+        contextTokens,
         createdAt: epochStartedAt,
         lastActivityAt,
       },
@@ -696,6 +716,15 @@ export async function rotateOversizedBotCanonicalSessions(
         ports.assertCurrent();
         if (!handoffCurrent()) return null;
 
+        if (decision.reason === 'context-tokens') {
+          if (await ports.hasDraft?.(row.sessionId) || await hasActiveBotDelegation(ports.client, row.sessionId)) return null;
+          const latest = await ports.client.queryOne<NativeRotationStatsRow>(BOT_CANONICAL_ROTATION_STATS_SQL, [row.sessionId]);
+          ports.assertCurrent();
+          if (!latest || latest.sdkSessionId !== stats.sdkSessionId || latest.boundaryAt !== boundaryAt
+            || latest.contextTokens !== contextTokens || latest.lastMessageAt !== stats.lastMessageAt
+            || latest.updatedAt !== stats.updatedAt || latest.lastActivityAt !== stats.lastActivityAt
+            || readContext() !== snapshot || !handoffCurrent()) return null;
+        }
         await ports.closeSession(row.sessionId);
         ports.assertCurrent();
         if (!handoffCurrent()) return null;
@@ -784,6 +813,7 @@ export function startBotCanonicalRotationMaintenance(
     restoreInitialDelayMs?: number;
     initialDelayMs?: number;
     intervalMs?: number;
+    readSettings?: () => Promise<BotRotationSettings | undefined>;
     log?: { warn?(message: string, fields?: Record<string, unknown>): void };
   },
 ): () => void {
@@ -846,12 +876,25 @@ export function startBotCanonicalRotationMaintenance(
   const schedule = (delayMs: number) => {
     if (stopped) return;
     timer = setTimeout(() => {
+      timer = undefined;
       void scan();
     }, delayMs);
     timer.unref?.();
   };
 
+  let changedDelay: number | undefined;
+  const unsubscribe = onBotRotationIntervalChanged(minutes => {
+    if (stopped || !options?.readSettings || options.intervalMs !== undefined) return;
+    if (timer === undefined) {
+      changedDelay = minutes * 60_000;
+      return;
+    }
+    clearTimeout(timer);
+    schedule(minutes * 60_000);
+  });
+
   const scan = async () => {
+    let nextDelay = intervalMs;
     try {
       const ports = guardedPorts();
       if (ports) {
@@ -860,6 +903,20 @@ export function startBotCanonicalRotationMaintenance(
           compactedPrefixWatermarks.clear();
         }
         await runRestore(ports);
+        const settings = await options?.readSettings?.();
+        ports.assertCurrent();
+        if (settings) {
+          nextDelay = options?.intervalMs ?? settings.intervalMinutes * 60_000;
+          ports.policy = {
+            ...DEFAULT_BOT_CANONICAL_ROTATION_POLICY,
+            softMessages: settings.softMessages,
+            hardMessages: settings.hardMessages,
+            softBytes: settings.softBytes,
+            hardBytes: settings.hardBytes,
+            idleMs: settings.idleMinutes * 60_000,
+            contextTokens: settings.contextTokens,
+          };
+        }
         await runAsBackgroundDbRpc(() => rotateOversizedBotCanonicalSessions(ports));
         await runAsBackgroundDbRpc(() => maintainBotSessionsSlimming(ports, compactedPrefixWatermarks));
       }
@@ -868,7 +925,8 @@ export function startBotCanonicalRotationMaintenance(
         error: String(error),
       });
     } finally {
-      if (!stopped) schedule(intervalMs);
+      if (!stopped) schedule(changedDelay ?? nextDelay);
+      changedDelay = undefined;
     }
   };
 
@@ -882,6 +940,7 @@ export function startBotCanonicalRotationMaintenance(
   schedule(initialDelayMs);
   return () => {
     stopped = true;
+    unsubscribe();
     if (restoreTimer !== undefined) clearTimeout(restoreTimer);
     restoreTimer = undefined;
     if (timer !== undefined) clearTimeout(timer);

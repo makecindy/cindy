@@ -6839,6 +6839,19 @@
       "toggleAria": "切换次讯之输入建议"
     },
     "collaboration": {
+      "rotation": {
+        "title": "伙伴主聊轮换",
+        "hint": "空闲达标后更新底层会话，保留历史。强制上限免等待。Token 留空即关闭。",
+        "softMessages": "普通消息数",
+        "hardMessages": "强制消息数",
+        "softBytes": "普通字节数",
+        "hardBytes": "强制字节数",
+        "idleMinutes": "空闲时间（分钟）",
+        "intervalMinutes": "检查间隔（分钟）",
+        "contextTokens": "当前上下文 Token",
+        "invalid": "请输入正整数，强制上限不得低于普通上限，检查间隔最多 35791 分钟。",
+        "reset": "重置主聊轮换"
+      },
       "loading": "方载协同之设…",
       "title": "协同",
       "remoteWorkerModel": "远端 Worker 常用模型",

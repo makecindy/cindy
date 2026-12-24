@@ -6839,6 +6839,19 @@
       "toggleAria": "다음 메시지 입력 제안 전환"
     },
     "collaboration": {
+      "rotation": {
+        "title": "파트너 기본 채팅 갱신",
+        "hint": "유휴 시간이 지나면 내부 세션을 갱신합니다. 강제 한도는 대기하지 않습니다. 토큰을 비우면 꺼집니다.",
+        "softMessages": "메시지 수",
+        "hardMessages": "강제 한도(메시지)",
+        "softBytes": "바이트 수",
+        "hardBytes": "강제 한도(바이트)",
+        "idleMinutes": "유휴 시간(분)",
+        "intervalMinutes": "확인 간격(분)",
+        "contextTokens": "현재 컨텍스트(토큰)",
+        "invalid": "양의 정수를 입력하세요. 강제 한도는 일반 한도 이상, 확인 간격은 35791분 이하여야 합니다.",
+        "reset": "갱신 설정 초기화"
+      },
       "loading": "협업 설정을 불러오는 중…",
       "title": "협업",
       "remoteWorkerModel": "원격 Worker 기본 모델",

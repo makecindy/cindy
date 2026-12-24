@@ -1,3 +1,8 @@
+import { notifyBotRotationIntervalChanged, collaborationSettingsDefaults } from '../../../maker-host/collaborationSettingsCore.js';
+import { defaultBotRotation } from '../../../../shared/botRotationSettings.js';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../client/current.js';
+import { contextSnapshotForEvent } from '../../../maker-ipc/sessionContextSnapshot.js';
+import { rememberRotationContext } from '../../../maker-ipc/botRotationContext.js';
 import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../../../scheduler-host/replyOrigin.js';
 import * as grants from '../../../scheduler-host/feishuDeliveryStore.js';
 import { scheduleReplyOrigins } from '../../../scheduler-host/replyOriginFilesCore.js';
@@ -402,6 +407,67 @@ describe('rotateOversizedBotCanonicalSessions', () => {
     } finally {
       sqlite.close();
     }
+  });
+
+  it('rotates only idle current native contexts, preserving history and links', async () => {
+    const { sqlite, client } = createFixtureDb();
+    onTestFinished(() => sqlite.close());
+    seedCompanion(sqlite, { botId: 'b', sessionId: 's', createdAt: 1000, lastActivityAt: 5000,
+      messageCount: 2, contextTokens: 82_000 });
+    sqlite.exec(`INSERT INTO schedules VALUES ('job', 'active', 's', 1);
+      CREATE TABLE im_bindings (target_session_id TEXT);
+      INSERT INTO im_bindings VALUES ('s');`);
+    let now = 5999;
+    let draft = false;
+    let running = false;
+    configureBotCanonicalReplacementCoordinator(async (_, operation) => {
+      if (running) throwIpcError('SESSION_RUNNING', 'Running');
+      return operation();
+    });
+    const closeSession = vi.fn(async () => {});
+    setCurrentDbClient(client, 'owner');
+    onTestFinished(() => clearCurrentDbClient(client));
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const session = { id: 's', sdkSessionId: 'old', instanceId: 'i', agentKind: 'pi' as const, getTurnGeneration: () => 1 };
+    const record = (data: Record<string, number>) => {
+      const event = { type: 'status' as const, data: { status: 'Done', isRunning: false, ...data } };
+      const snapshot = contextSnapshotForEvent(session, event);
+      if (snapshot) rememberRotationContext(session, event, snapshot.contextTokens);
+    };
+    const scan = () => rotateOversizedBotCanonicalSessions({
+      client, pendingHandoff: createPendingHandoff(), assertCurrent() {}, now: () => now,
+      policy: { ...policy, contextTokens: 80_000 }, closeSession, hasDraft: () => draft,
+    });
+    await expect(scan()).resolves.toEqual([]);
+    now++;
+    record({ contextTokens: 82_000 });
+    await expect(scan()).resolves.toEqual([]);
+    session.sdkSessionId = 'sdk-s';
+    record({ totalTokens: 100_000, cacheReadTokens: 90_000 });
+    await expect(scan()).resolves.toEqual([]);
+    now--;
+    record({ contextTokens: 82_000, cacheReadTokens: 70_000 });
+    await expect(scan()).resolves.toEqual([]);
+    now++;
+    running = true;
+    await expect(scan()).resolves.toEqual([]);
+    running = false;
+    draft = true;
+    await expect(scan()).resolves.toEqual([]);
+    draft = false;
+    sqlite.exec("INSERT INTO bot_delegations (id, parent_session_id, status) VALUES ('d', 's', 'running')");
+    await expect(scan()).resolves.toEqual([]);
+    sqlite.exec("UPDATE bot_delegations SET status = 'completed'");
+    expect(closeSession).not.toHaveBeenCalled();
+    await expect(scan()).resolves.toMatchObject([{ sessionId: 's', reason: 'context-tokens' }]);
+    expect(sqlite.prepare('SELECT canonical_session_id FROM bot_profiles').pluck().get()).toBe('s');
+    expect(sqlite.prepare('SELECT target_session_id FROM schedules').pluck().get()).toBe('s');
+    expect(sqlite.prepare('SELECT target_session_id FROM im_bindings').pluck().get()).toBe('s');
+    expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 's'").pluck().get()).toBe(3);
+    expect(sqlite.prepare('SELECT sdk_session_id FROM sessions').pluck().get()).toBeNull();
+    sqlite.exec("UPDATE sessions SET sdk_session_id = 'sdk-s', context_tokens = 82000");
+    now += 5000;
+    await expect(scan()).resolves.toEqual([]);
   });
 
   it('leaves a session alone during clear and abandons a rotation cleared while closing', async () => {
@@ -1509,6 +1575,48 @@ describe('startBotCanonicalRotationMaintenance', () => {
       },
     };
   }
+
+  it('reschedules a pending check when rotation settings change', async () => {
+    vi.useFakeTimers();
+    const harness = createRestoreMaintenanceHarness({ count: 0 });
+    const botRotation = { ...defaultBotRotation, intervalMinutes: 1 };
+    const stop = startBotCanonicalRotationMaintenance(harness.read, {
+      initialDelayMs: 10, restoreInitialDelayMs: 10,
+      readSettings: async () => botRotation,
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    notifyBotRotationIntervalChanged({ ...collaborationSettingsDefaults, botRotation });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(harness.rotateCandidateCalls).toHaveLength(2);
+    stop();
+    notifyBotRotationIntervalChanged(collaborationSettingsDefaults);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('uses the latest interval after each sweep and returns to hourly checks on reset', async () => {
+    vi.useFakeTimers();
+    const harness = createRestoreMaintenanceHarness({ count: 0 });
+    let intervalMinutes: number | undefined = 2;
+    const stop = startBotCanonicalRotationMaintenance(harness.read, {
+      initialDelayMs: 10, restoreInitialDelayMs: 10,
+      readSettings: async () => intervalMinutes ? {
+        intervalMinutes, idleMinutes: 30, softMessages: 800, hardMessages: 2000,
+        softBytes: 8388608, hardBytes: 16777216,
+      } : undefined,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(10);
+      intervalMinutes = undefined;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(harness.rotateCandidateCalls).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(3599999);
+      expect(harness.rotateCandidateCalls).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.rotateCandidateCalls).toHaveLength(3);
+    } finally {
+      stop();
+    }
+  });
 
   it('runs quick restore, periodic scans, and stops cleanly when disposed', async () => {
     vi.useFakeTimers();

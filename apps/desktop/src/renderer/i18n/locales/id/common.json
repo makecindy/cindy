@@ -6886,6 +6886,19 @@
       "toggleAria": "Alihkan saran untuk pesan berikutnya"
     },
     "collaboration": {
+      "rotation": {
+        "title": "Pembaruan obrolan utama pendamping",
+        "hint": "Sesi internal diperbarui setelah tidak aktif. Batas mutlak berlaku langsung. Kosongkan token untuk menonaktifkannya.",
+        "softMessages": "Pesan",
+        "hardMessages": "Batas mutlak (pesan)",
+        "softBytes": "Byte",
+        "hardBytes": "Batas mutlak (byte)",
+        "idleMinutes": "Waktu tidak aktif (menit)",
+        "intervalMinutes": "Interval pemeriksaan (menit)",
+        "contextTokens": "Konteks saat ini (token)",
+        "invalid": "Gunakan bilangan bulat positif. Batas mutlak tidak boleh lebih rendah. Interval maksimal 35791 menit.",
+        "reset": "Atur ulang pembaruan"
+      },
       "loading": "Memuat pengaturan kolaborasi…",
       "title": "Kolaborasi",
       "remoteWorkerModel": "Model default untuk Worker jarak jauh",

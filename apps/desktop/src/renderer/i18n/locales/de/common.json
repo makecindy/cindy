@@ -6901,6 +6901,19 @@
       "toggleAria": "Vorschläge für die nächste Nachricht umschalten"
     },
     "collaboration": {
+      "rotation": {
+        "title": "Hauptchat des Begleiters erneuern",
+        "hint": "Nach Inaktivität wird die interne Sitzung erneuert. Harte Grenzen gelten sofort. Leeres Tokenfeld deaktiviert die Prüfung.",
+        "softMessages": "Nachrichten",
+        "hardMessages": "Harte Grenze (Nachrichten)",
+        "softBytes": "Bytes",
+        "hardBytes": "Harte Grenze (Bytes)",
+        "idleMinutes": "Inaktivität (Min.)",
+        "intervalMinutes": "Prüfintervall (Min.)",
+        "contextTokens": "Aktueller Kontext (Token)",
+        "invalid": "Positive ganze Zahlen eingeben. Harte Grenzen dürfen nicht niedriger sein. Prüfintervall maximal 35791 Minuten.",
+        "reset": "Erneuerung zurücksetzen"
+      },
       "loading": "Zusammenarbeitseinstellungen werden geladen…",
       "title": "Zusammenarbeit",
       "remoteWorkerModel": "Standardmodell für Remote-Worker",

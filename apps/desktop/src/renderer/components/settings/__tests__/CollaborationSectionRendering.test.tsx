@@ -109,6 +109,27 @@ describe('CollaborationSection', () => {
     expect(screen.queryByText('gpt-5.5/high')).toBeNull();
   });
 
+  it('validates, saves and resets companion limits independently', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    render(<CollaborationSection />);
+    fireEvent.click(await screen.findByText('settings.collaboration.rotation.title'));
+    const tokens = () => screen.getByLabelText('settings.collaboration.rotation.contextTokens') as HTMLInputElement;
+    expect(tokens().value).toBe('');
+    fireEvent.change(tokens(), { target: { value: '0' } });
+    fireEvent.click(screen.getByText('pluginUi.save'));
+    expect(api.setCollaborationSetting).not.toHaveBeenCalled();
+    fireEvent.change(tokens(), { target: { value: '80000' } });
+    fireEvent.click(screen.getByText('pluginUi.save'));
+    await waitFor(() => expect(api.setCollaborationSetting).toHaveBeenCalledWith('botRotation', {
+      softMessages: 800, hardMessages: 2000, softBytes: 8388608, hardBytes: 16777216,
+      idleMinutes: 30, intervalMinutes: 60, contextTokens: 80000,
+    }));
+    fireEvent.click(await screen.findByLabelText('settings.collaboration.rotation.reset'));
+    await waitFor(() => expect(tokens().value).toBe(''));
+    expect(api.setCollaborationSetting).toHaveBeenLastCalledWith('botRotation', null);
+    expect(api.resetCollaborationSettings).not.toHaveBeenCalled();
+  });
+
   it('renders the three worker limits', async () => {
     installElectronApi(DEFAULT_WIRE);
     render(<CollaborationSection />);
