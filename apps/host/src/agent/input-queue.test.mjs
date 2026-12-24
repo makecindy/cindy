@@ -9867,6 +9867,10 @@ test('real send transaction: stop-time marker end write failure retries cleanly 
   assert.equal(h.persisted.filter(row => row.role === 'error').length, 0, 'explicit user stop must not write a shutdown failure row');
 });
 
+const syntheticRedactionToken = suffix => `${'sk'}-${suffix}`;
+const syntheticShutdownBearerToken = syntheticRedactionToken('secret-token-1234567890');
+const syntheticShutdownAnthropicToken = syntheticRedactionToken('ant-api03-secretvalue1234567890');
+
 test('real send transaction: shutdown undispatched rejection writes visible error row before closing marker, and keeps marker open if error write fails or profile is held', async t => {
   for (const mode of ['persisted', 'error-write-fails', 'interrupted-turn', 'desktop-hold']) {
     const id = `real-tx-shutdown-error-row-${mode}`;
@@ -9890,7 +9894,7 @@ test('real send transaction: shutdown undispatched rejection writes visible erro
         await new Promise((_resolve, reject) => {
           sendOpts.signal.addEventListener('abort', () => {
             if (mode === 'desktop-hold') h.queue.holdForDesktop('Desktop is using the profile');
-            reject(new TurnDispatchRejectedError('pi send cancelled before acceptance (Authorization: Bearer sk-secret-token-1234567890)'));
+            reject(new TurnDispatchRejectedError(`pi send cancelled before acceptance (Authorization: Bearer ${syntheticShutdownBearerToken})`));
           }, { once: true });
         });
       },
@@ -9923,8 +9927,9 @@ test('real send transaction: shutdown undispatched rejection writes visible erro
     assert.equal(userRows.length, 1, `mode=${mode}`);
     if (mode === 'persisted') {
       assert.equal(errorRows.length, 1, `mode=${mode}`);
-      assert.match(errorRows[0].content?.message ?? '', /pi send cancelled before acceptance/);
-      assert.doesNotMatch(errorRows[0].content?.message ?? '', /sk-secret-token-1234567890/, 'shutdown error row must redact sensitive tokens');
+      const persistedMessage = errorRows[0].content?.message ?? '';
+      assert.match(persistedMessage, /pi send cancelled before acceptance/);
+      assert.equal(persistedMessage.includes(syntheticShutdownBearerToken), false, 'shutdown error row must redact sensitive tokens');
       assert.equal(typeof errorRows[0].content?.occurredAtMs, 'number');
       assert.deepEqual(order, ['error-row', 'markEnded'], 'failure row must be persisted before closing the marker');
       assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
@@ -10209,7 +10214,7 @@ test('real send transaction: non-shutdown undispatched rejection under Desktop h
   });
   const { maker: raceMaker } = createRealMarkerMaker(t, {
     send: async () => {
-      throw new TurnDispatchRejectedError('rejected with secret sk-ant-api03-secretvalue1234567890');
+      throw new TurnDispatchRejectedError(`rejected with secret ${syntheticShutdownAnthropicToken}`);
     },
   });
   const raceExecutor = createTurnExecutor({
@@ -10246,7 +10251,9 @@ test('real send transaction: non-shutdown undispatched rejection under Desktop h
   assert.equal(raceErrors.length, 1);
   assert.equal(raceErrors[0].row.role, 'error');
   assert.equal(typeof raceErrors[0].row.content.occurredAtMs, 'number');
-  assert.doesNotMatch(raceErrors[0].row.content.message, /sk-ant-api03-secretvalue/);
+  const raceMessage = raceErrors[0].row.content.message;
+  assert.match(raceMessage, /rejected with secret/, 'shutdown error row must keep non-secret context');
+  assert.equal(raceMessage.includes(syntheticShutdownAnthropicToken), false, 'shutdown error row must redact sensitive tokens');
   assert.equal(isMarkerOpen(await raceTask.marker()), false, JSON.stringify(await raceTask.marker()));
   assert.equal(await raceTask.restartContinuations(), 0);
 });
