@@ -17,6 +17,7 @@ import {
   listPluginEngineSeparateProviders,
   readPluginEnginePoolModels,
   onPluginEngineAccountsChanged,
+  readPluginEngineSeparateProviderUsage,
   readPluginEngineTaskUsage,
 } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { PLUGIN_ENGINES_INVOKE, type PluginEngineView } from '../../../desktop/src/shared/pluginEngines.js';
@@ -71,6 +72,7 @@ export function createHostPluginEngines(deps: HostPluginEnginesDeps) {
       onChange: onPluginEnginePrefsChanged,
     },
     readTaskUsage: readPluginEngineTaskUsage,
+    readSeparateProviderUsage: readPluginEngineSeparateProviderUsage,
     accountProviders: {
       list: listPluginEngineSeparateProviders,
       models: readPluginEnginePoolModels,

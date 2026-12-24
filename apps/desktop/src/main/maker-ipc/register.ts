@@ -80,6 +80,7 @@ import {
   listPluginEngineSeparateProviders,
   readPluginEnginePoolModels,
   onPluginEngineAccountsChanged,
+  readPluginEngineSeparateProviderUsage,
   readPluginEngineTaskUsage,
   checkBoundPluginAccountForNetworkRecovery,
 } from '../plugin-engine-accounts/runtime.js';
@@ -9645,6 +9646,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       onChange: onPluginEnginePrefsChanged,
     },
     readTaskUsage: readPluginEngineTaskUsage,
+    readSeparateProviderUsage: readPluginEngineSeparateProviderUsage,
     accountProviders: {
       list: listPluginEngineSeparateProviders,
       models: readPluginEnginePoolModels,
