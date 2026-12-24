@@ -11977,6 +11977,12 @@
       "subtitle": "独自のリモート MCP サーバーを接続します。HTTP / Streamable HTTP サーバーは Claude と Codex の両方で利用できます。SSE は Claude 専用です。",
       "cancel": "キャンセル",
       "save": "保存",
+      "initialize": {
+        "oauth": "Bearer 認証が必要です。OAuth トークンを確認してください。",
+        "unauthorized": "認証に失敗しました。認証情報を確認してください。",
+        "server": "サーバーエラーです。後でもう一度お試しください。",
+        "network": "接続できません。ネットワークと URL を確認してください。"
+      },
       "editAria": "編集",
       "deleteAria": "削除",
       "addCustom": {

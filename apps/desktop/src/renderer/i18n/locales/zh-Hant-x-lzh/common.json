@@ -11977,6 +11977,12 @@
       "subtitle": "接君自有之遠端 MCP 伺服器。HTTP / Streamable HTTP 伺服器，Claude 與 Codex 皆可呼叫；SSE 僅支援 Claude。",
       "cancel": "罷",
       "save": "存之",
+      "initialize": {
+        "oauth": "須 Bearer 授權，請核 OAuth 權杖。",
+        "unauthorized": "未獲授權，請核憑證。",
+        "server": "伺服器有誤，稍後再試。",
+        "network": "連線未成，請核網路與網址。"
+      },
       "editAria": "修",
       "deleteAria": "刪",
       "addCustom": {
