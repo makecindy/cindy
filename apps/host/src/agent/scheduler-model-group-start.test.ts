@@ -315,6 +315,7 @@ async function setupHarness(t: test.TestContext, options: {
   const queuedClientIds: string[] = [];
   const hostScheduler = createHostScheduler({
     profileHold: () => null,
+    readSessionRuntimeProfile: async () => null,
     workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),
     agentLocation: {
       locations: async () => [{ deviceId: 'remote-dev-1', name: 'Remote Device', online: true }],
