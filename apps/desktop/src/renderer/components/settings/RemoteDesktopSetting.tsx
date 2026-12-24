@@ -73,7 +73,8 @@ export function RemoteDesktopSetting() {
   if (!window.electronAPI?.remoteDesktop) return null;
   const inactive = windowsSupport === 'stopped' || windowsSupport === 'mismatch' || windowsSupport === 'refused';
   const removeService = inactive || windowsSupport === 'ready' || serviceFailure === 'remove';
-  const canAuthorize = serviceFailure !== 'remove' &&
+  const retryRemovalOnly = serviceFailure === 'remove' && !inactive;
+  const canAuthorize = !retryRemovalOnly &&
     (inactive || windowsSupport === 'missing' || windowsSupport === 'installRequired');
   const configureService = (removing: boolean) => {
     if (changing.current) return;
@@ -205,7 +206,7 @@ export function RemoteDesktopSetting() {
             <p className="text-13 font-medium text-[var(--text-primary)]">
               {t('remoteDesktop.windowsTitle')}
             </p>
-            {serviceFailure !== 'remove' && (
+            {!retryRemovalOnly && (
               <p role="status" className="text-12 text-[var(--text-tertiary)]">
                 {t(`remoteDesktop.windows${windowsSupport}`)}
               </p>
