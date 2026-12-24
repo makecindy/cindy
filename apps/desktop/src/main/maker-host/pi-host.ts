@@ -216,6 +216,7 @@ export interface BuildPiAgentOpts {
   resolvePiRuntimeModels?: AgentDeps['resolvePiRuntimeModels'];
   resolvePiGatewayModelDescriptor?: AgentDeps['resolvePiGatewayModelDescriptor'];
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
+  getGhostRosterSnapshot?: AgentDeps['getGhostRosterSnapshot'];
   resolvePiProjectTrustInput?: AgentDeps['resolvePiProjectTrustInput'];
   getRemotePiTransport?: AgentDeps['getRemotePiTransport'];
   probeRemotePiProviderEndpoint?: AgentDeps['probeRemotePiProviderEndpoint'];
@@ -372,6 +373,7 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
     resolvePiGatewayModelApi: resolvePiCindyGatewayModelApi,
     resolvePiGatewayModelSpec: resolvePiCindyGatewayModelSpec,
     getGhostRosterPrompt: opts.getGhostRosterPrompt,
+    getGhostRosterSnapshot: opts.getGhostRosterSnapshot,
     resolvePiProjectTrustInput: opts.resolvePiProjectTrustInput,
     getRemotePiTransport: opts.getRemotePiTransport,
     probeRemotePiProviderEndpoint: opts.probeRemotePiProviderEndpoint,

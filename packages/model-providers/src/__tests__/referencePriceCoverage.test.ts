@@ -474,3 +474,47 @@ describe("GPT-6.3 Astra official reference prices", () => {
     expect(resolveBaseModelReferencePrice(registry, "gpt-6.3-astra", { ...options, at: "2026-12-10" })).toBeUndefined();
   });
 });
+
+describe("Claude Opus 5.6 and Sonnet 5.6 official reference prices", () => {
+  it.each([
+    ["claude-opus-5-6", "standard", 4, 20, 0.2, 5, 8],
+    ["claude-opus-5-6", "batch", 2, 10, undefined, undefined, undefined],
+    ["claude-sonnet-5-6", "standard", 2, 10, 0.1, 2.5, 4],
+    ["claude-sonnet-5-6", "batch", 1, 5, undefined, undefined, undefined],
+  ] as const)(
+    "resolves %s %s across the 1M window from launch day",
+    (model, variant, input, output, read, write, write1h) => {
+      for (const inputTokens of [1, 200_001, 1_000_000]) {
+        const options = { at: "2026-12-21", officialOnly: true, variant, inputTokens };
+        const price = resolveModelReferencePrice(registry, "anthropic", model, options)?.price;
+        expect(price).toMatchObject({
+          currency: "USD",
+          variant,
+          inputPerMtok: input,
+          outputPerMtok: output,
+          ...(read !== undefined ? { cacheReadPerMtok: read, cacheWritePerMtok: write, cacheWrite1hPerMtok: write1h } : {}),
+        });
+        if (read === undefined) {
+          expect(price?.cacheReadPerMtok).toBeUndefined();
+          expect(price?.cacheWritePerMtok).toBeUndefined();
+          expect(price?.cacheWrite1hPerMtok).toBeUndefined();
+        }
+        expect(resolveBaseModelReferencePrice(registry, model, options)?.price).toEqual(price);
+      }
+      expect(resolveModelReferencePrice(registry, "anthropic", model, { at: "2026-12-20", officialOnly: true, variant })).toBeUndefined();
+      expect(resolveModelReferencePrice(registry, "anthropic", model, { at: "2026-12-21", officialOnly: true, variant, currency: "CNY" })).toBeUndefined();
+    },
+  );
+
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"] as const)(
+    "keeps first-party %s Fast tariff unknown while native Claude Platform Fast mode is unavailable",
+    (model) => {
+      expect(resolveModelReferencePrice(registry, "anthropic", model, {
+        at: "2026-12-21", officialOnly: true, variant: "fast",
+      })).toBeUndefined();
+      expect(resolveBaseModelReferencePrice(registry, model, {
+        at: "2026-12-21", variant: "fast",
+      })).toBeUndefined();
+    },
+  );
+});

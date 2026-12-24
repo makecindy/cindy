@@ -30,6 +30,8 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
     epoch: string;
     sequence: number;
     fieldTap?: boolean;
+    active?: boolean;
+    text?: string;
     events?: Array<{ kind: string; code?: string; text?: string; down?: boolean }>;
   }> = [];
   const listeners: Record<string, (event: unknown) => void> = {};
@@ -1691,6 +1693,94 @@ describe("remote desktop viewport", () => {
       { kind: "key", code: "Enter", down: true },
       { kind: "key", code: "Enter", down: false },
     ]);
+  });
+  it("reports mobile IME composition preedit and clears it on end or blur", () => {
+    const v = viewer();
+    v.send({ type: "init", epoch: "ime", width: 1280, height: 800 });
+    v.send({ type: "control", enabled: true });
+    v.send({ type: "keyboard", enabled: true });
+
+    v.keyboardInput("compositionstart", { data: "f" });
+    v.elements["keyboard-input"].value = "\u200bfang dong";
+    v.keyboardInput("compositionupdate", { data: "fang dong" });
+    v.keyboardInput("input", { isComposing: true });
+    v.elements["keyboard-input"].value = "\u200b房东";
+    v.keyboardInput("compositionend");
+
+    const compositions = v.messages
+      .filter((m) => m.type === "composition")
+      .map((m) => ({ active: m.active, text: m.text }));
+    expect(compositions).toEqual([
+      { active: true, text: "f" },
+      { active: true, text: "fang dong" },
+      { active: false, text: "" },
+    ]);
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
+      { kind: "text", text: "房东" },
+    ]);
+
+    v.keyboardInput("compositionstart", { data: "ni" });
+    v.keyboardInput("blur");
+    expect(v.messages.filter((m) => m.type === "composition").at(-1)).toMatchObject({
+      active: false,
+      text: "",
+    });
+  });
+  it("forwards extended hardware keys and iPad macKeyboard CapsLock when host supports extendedKeys", () => {
+    const v = viewer();
+    v.send({
+      type: "init",
+      epoch: "hw",
+      width: 1280,
+      height: 800,
+      extendedKeys: true,
+      macKeyboard: true,
+    });
+    v.send({ type: "control", enabled: true });
+
+    v.key("keydown", "ShiftRight", "Shift");
+    v.key("keyup", "ShiftRight", "Shift");
+    v.flush();
+    v.ack();
+    v.key("keydown", "CapsLock", "CapsLock");
+    v.ack();
+    v.key("keyup", "CapsLock", "CapsLock");
+    v.ack();
+
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
+      { kind: "key", code: "ShiftRight", down: true },
+      { kind: "key", code: "ShiftRight", down: false },
+      { kind: "key", code: "CapsLock", down: true },
+      { kind: "key", code: "CapsLock", down: false },
+      { kind: "key", code: "CapsLock", down: true },
+      { kind: "key", code: "CapsLock", down: false },
+    ]);
+  });
+  it("downgrades right modifiers and drops CapsLock on legacy hosts without extendedKeys", () => {
+    const v = viewer();
+    v.send({
+      type: "init",
+      epoch: "legacy-hw",
+      width: 1280,
+      height: 800,
+      extendedKeys: false,
+      macKeyboard: true,
+    });
+    v.send({ type: "control", enabled: true });
+
+    v.key("keydown", "ShiftRight", "Shift");
+    v.key("keyup", "ShiftRight", "Shift");
+    v.key("keydown", "CapsLock", "CapsLock");
+    v.key("keyup", "CapsLock", "CapsLock");
+    v.flush();
+
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
+      { kind: "key", code: "ShiftLeft", down: true },
+      { kind: "key", code: "ShiftLeft", down: false },
+    ]);
+    expect(remoteDesktopViewerHtml("#fff", "#111")).toContain(
+      "#keyboard-input{position:absolute;left:50%;bottom:8px;transform:translateX(-50%)",
+    );
   });
   it.each([false, true])(
     "recognizes a small pinch with control=%s",

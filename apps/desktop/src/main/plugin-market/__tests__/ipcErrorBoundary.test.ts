@@ -57,6 +57,7 @@ describe('Plugin Market IPC error boundary', () => {
     for (const channel of [
       'plugin-market:review-target',
       'plugin-market:reviews',
+      'plugin-market:reviews:v2',
       'plugin-market:my-review',
     ]) {
       const start = registerSource.indexOf(`ipcMain.handle('${channel}'`);

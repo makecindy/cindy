@@ -99,6 +99,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: confirmDialog }),
+  useOptionalConfirmDialog: () => ({ confirm: confirmDialog }),
 }));
 
 const detail: PluginMarketDetail = {
@@ -3114,7 +3115,7 @@ it('opens the exact installed plugin’s reviews directly without fetching revie
   const reviewTarget = vi.fn().mockResolvedValue({ ownerKey: 'navigation-owner', pluginId: detail.pluginId,
     installedVersion: detail.version, serverRoot: 'https://plugins.invalid', canReadOwnReview: true });
   const myReview = vi.fn().mockResolvedValue({ review: null });
-  const reviews = vi.fn().mockResolvedValue({ summary, items: [], nextCursor: null });
+  const reviews = vi.fn().mockResolvedValue({ summary, items: [], textCount: 0, nextCursor: null });
   Object.assign(window.electronAPI.pluginMarket, { reviewTarget, myReview, reviews });
   render(page('/plugins'));
   const shortcut = await screen.findByRole('button', { name: 'settings.ghosts.reviews.reviewPlugin' });
@@ -3122,17 +3123,17 @@ it('opens the exact installed plugin’s reviews directly without fetching revie
   expect(reviews).not.toHaveBeenCalled();
   expect(myReview).not.toHaveBeenCalled();
   fireEvent.click(shortcut);
-  const reviewPanel = await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' });
+  const reviewPanel = await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tabWithCount' });
   await within(reviewPanel).findByRole('radiogroup');
   expect(reviewTarget).toHaveBeenCalledExactlyOnceWith({ pluginId: detail.pluginId });
   expect(myReview).toHaveBeenCalledOnce();
   expect(reviews).toHaveBeenCalledOnce();
   const details = screen.getByRole('tab', { name: 'settings.ghosts.market.details' });
-  fireEvent.keyDown(screen.getByRole('tab', { name: 'settings.ghosts.reviews.tab' }), { key: 'ArrowLeft' });
+  fireEvent.keyDown(screen.getByRole('tab', { name: 'settings.ghosts.reviews.tabWithCount' }), { key: 'ArrowLeft' });
   await screen.findByRole('tabpanel', { name: 'settings.ghosts.market.details' });
   expect(document.activeElement).toBe(details);
   fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.score' }));
-  await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' });
+  await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tabWithCount' });
   fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.backToList' }));
   fireEvent.click(await screen.findByRole('button', { name: detail.name }));
   await screen.findByRole('tabpanel', { name: 'settings.ghosts.market.details' });

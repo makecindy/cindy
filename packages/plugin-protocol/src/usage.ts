@@ -90,12 +90,14 @@ export interface PluginUsageCapabilities {
   bucketFormat?: typeof PLUGIN_USAGE_BUCKET_FORMAT_V2;
   authorUsageSchemaVersion?: 1;
   operationsSchemaVersion?: 1;
+  installAttributionSchemaVersion?: 1;
   failedCountSchemaVersion?: 1;
 }
 
 export function parsePluginUsageCapabilities(value: unknown): PluginUsageCapabilities | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { schemaVersion, bucketFormat, authorUsageSchemaVersion, operationsSchemaVersion, failedCountSchemaVersion } = value as Record<string, unknown>;
+  const { schemaVersion, bucketFormat, authorUsageSchemaVersion, operationsSchemaVersion,
+    installAttributionSchemaVersion, failedCountSchemaVersion } = value as Record<string, unknown>;
   if (schemaVersion !== 1 || (bucketFormat !== PLUGIN_USAGE_BUCKET_FORMAT_V2 &&
       authorUsageSchemaVersion !== 1 && operationsSchemaVersion !== 1 && failedCountSchemaVersion !== 1)) return undefined;
   return {
@@ -103,6 +105,7 @@ export function parsePluginUsageCapabilities(value: unknown): PluginUsageCapabil
     ...(bucketFormat === PLUGIN_USAGE_BUCKET_FORMAT_V2 ? { bucketFormat } : {}),
     ...(authorUsageSchemaVersion === 1 ? { authorUsageSchemaVersion } : {}),
     ...(operationsSchemaVersion === 1 ? { operationsSchemaVersion } : {}),
+    ...(operationsSchemaVersion === 1 && installAttributionSchemaVersion === 1 ? { installAttributionSchemaVersion } : {}),
     ...(failedCountSchemaVersion === 1 ? { failedCountSchemaVersion } : {}),
   };
 }
@@ -117,11 +120,43 @@ export const PLUGIN_INSTALL_SOURCES = [
   "update", "reinstall", "source_replacement", "market_detail", "unknown",
 ] as const;
 export type PluginInstallSource = typeof PLUGIN_INSTALL_SOURCES[number];
+export const PLUGIN_AGENT_SOURCES = ['user_specified', 'user_discovery', 'agent_proactive', 'unknown'] as const;
+export type PluginAgentSource = typeof PLUGIN_AGENT_SOURCES[number];
+
+const legacyOnlyInstallSources = ['remote_management', 'default_install', 'organization_assignment',
+  'update', 'reinstall', 'source_replacement'] as const;
+type LegacyOnlyInstallSource = typeof legacyOnlyInstallSources[number];
+export const PLUGIN_INSTALL_CHANNELS = [
+  ...PLUGIN_INSTALL_SOURCES.filter((source): source is Exclude<PluginInstallSource, LegacyOnlyInstallSource> =>
+    !(legacyOnlyInstallSources as readonly PluginInstallSource[]).includes(source)),
+  'system_assignment', 'system_update',
+] as const;
+export type PluginInstallChannel = typeof PLUGIN_INSTALL_CHANNELS[number];
+export const PLUGIN_INSTALL_BEHAVIORS = ['unknown', 'new_install', 'reinstall', 'update', 'source_replacement'] as const;
+export const PLUGIN_INSTALL_INITIATORS = ['unknown', 'desktop', 'mobile', 'system'] as const;
+export type PluginInstallBehavior = typeof PLUGIN_INSTALL_BEHAVIORS[number];
+export type PluginInstallInitiator = typeof PLUGIN_INSTALL_INITIATORS[number];
+export type PluginInstallAttribution = {
+  channel: PluginInstallChannel;
+  behavior: PluginInstallBehavior;
+  initiator: PluginInstallInitiator;
+  agentSource?: PluginAgentSource;
+};
+
+export function legacyPluginInstallSource({ channel, behavior }: PluginInstallAttribution): PluginInstallSource {
+  if (behavior === 'reinstall' || behavior === 'update' || behavior === 'source_replacement') return behavior;
+  switch (channel) {
+    case 'system_assignment': return 'default_install';
+    case 'system_update': return 'update';
+    default: return channel;
+  }
+}
 export const PLUGIN_USAGE_OPERATION_KINDS = ["install", "uninstall", "disable", "enabled"] as const;
 
 export type PluginUsageOperationFact =
-  | { kind: "install"; installSource: PluginInstallSource }
-  | { kind: Exclude<typeof PLUGIN_USAGE_OPERATION_KINDS[number], "install">; installSource?: never };
+  | { kind: "install"; installSource: PluginInstallSource; installAttribution?: never }
+  | { kind: "install"; installAttribution: PluginInstallAttribution; installSource?: never }
+  | { kind: Exclude<typeof PLUGIN_USAGE_OPERATION_KINDS[number], "install">; installSource?: never; installAttribution?: never };
 export type PluginUsageOperationInput = { eventId: string; pluginId: string; releaseId: string; day: string } &
   PluginUsageOperationFact;
 export const PLUGIN_USAGE_OPERATION_REJECTION_CODES = [

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import {
@@ -23,6 +23,8 @@ import {
   type ThemeColors,
 } from "@/theme";
 import { PreviewGlassGroup, PreviewIconButton, PreviewToolLabel } from "./PreviewChrome";
+import { MARKDOWN_FILE_PAGER_SCRIPT, parseMarkdownPageSwipe } from "./markdownFilePager";
+import { PreviewNavigationContext } from "./PreviewNavigation";
 import { preparePdfPreviewSource } from "./pdfPreviewSource";
 import { buildPdfWebViewHtml } from "./pdfWebViewHtml";
 import {
@@ -139,6 +141,7 @@ function PdfRenderer({ previewData, pdfRuntime, onFailure }: {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const navigation = useContext(PreviewNavigationContext);
   const web = useRef<WebView>(null);
   const [status, setStatus] = useState({ page: 1, pages: 0, zoom: 1 });
   const [passwordNeeded, setPasswordNeeded] = useState(false);
@@ -160,6 +163,14 @@ function PdfRenderer({ previewData, pdfRuntime, onFailure }: {
     );
   const onMessage = (event: WebViewMessageEvent) => {
     if (!renderer.isCurrent() || renderer.handleChunk(event.nativeEvent.data, fail)) return;
+    const direction = parseMarkdownPageSwipe(event.nativeEvent.data);
+    if (direction) {
+      if (navigation && status.zoom <= 1 && !passwordNeeded) {
+        const next = navigation.index + (direction === "next" ? 1 : -1);
+        if (next >= 0 && next < navigation.count) navigation.select(next);
+      }
+      return;
+    }
     try {
       const data = JSON.parse(event.nativeEvent.data);
       if (
@@ -179,6 +190,7 @@ function PdfRenderer({ previewData, pdfRuntime, onFailure }: {
   return (
     <>
       <WebView
+        injectedJavaScript={MARKDOWN_FILE_PAGER_SCRIPT}
         ref={web}
         source={{ html }}
         originWhitelist={["about:*"]}

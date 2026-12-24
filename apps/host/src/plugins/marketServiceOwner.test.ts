@@ -222,14 +222,15 @@ async function fixture(
   return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports, published, lease };
 }
 
-test('the eleven market commands read an admitted profile without ledger recovery or installation writes', async t => {
+test('the twelve market commands read an admitted profile without ledger recovery or installation writes', async t => {
   const { commands, open, target, sent, runtime } = await fixture(t);
   const { localIcons, ...market } = commands;
   assert.equal(typeof localIcons, 'function');
   const ipcKeys = Object.keys(market).filter(key => key.startsWith('plugin-market:'));
-  assert.equal(ipcKeys.length, 11);
+  assert.equal(ipcKeys.length, 12);
   assert.ok(ipcKeys.includes('plugin-market:consume-removal-notice'));
   assert.ok(ipcKeys.includes('plugin-market:snapshot-with-attention'));
+  assert.ok(ipcKeys.includes('plugin-market:reviews:v2'));
   const inventory = async () => {
     const root = runtime.root();
     const paths = await fs.readdir(root, { recursive: true });
@@ -256,6 +257,7 @@ test('the eleven market commands read an admitted profile without ledger recover
   assert.equal(review.installedVersion, null);
   assert.deepEqual(await commands['plugin-market:my-review'](open().request, review), reviews.unrated);
   assert.equal((await commands['plugin-market:reviews'](open().request, review)).summary.count, 5);
+  assert.equal((await commands['plugin-market:reviews:v2'](open().request, review, null, true)).summary.count, 5);
   await assert.rejects(commands['plugin-market:put-my-review'](open().request, review, draft), { code: 'PLUGIN_NOT_INSTALLED' });
   assert.equal(sent.filter(h => h.method === 'PUT').length, 0);
   assert.ok(sent.every(h => h.version === '1.2.3'));

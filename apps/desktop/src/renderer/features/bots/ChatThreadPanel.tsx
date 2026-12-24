@@ -23,6 +23,7 @@ import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import type { BotGroupAttachment, BotGroupDetail, BotGroupExecutionFailureView, BotGroupMemberView, BotGroupMessageView, ChatServerApi } from '../../../shared/botGroupChat';
 import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
+import { BotGroupSelectionQuoteButton } from './BotGroupSelectionQuoteButton';
 import { botGroupQuoteFromMessage, isBotGroupMessageQuotable, isBotGroupMessageEditable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
 import { useBotGroupMessageEdit } from './useBotGroupMessageEdit';
 import { botGroupAttachmentPreview, botGroupThreadDraftKey, refreshPendingBotGroupAttachments } from './botGroupAttachments';
@@ -1129,6 +1130,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               {renderFollowControl('floating')}
             </div>
           ) : null}
+          {!sharing && !readOnly && root && !root.deleted && !root.locked ? (
+            <BotGroupSelectionQuoteButton draftKey={attachmentScope} containerRef={scrollRef} onAdd={pauseMentionReading} />
+          ) : null}
           <div ref={scrollRef} data-group-mention-viewport="" onCopy={copyChatSelection}
             onPointerDownCapture={event => {
               if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true);
@@ -1173,6 +1177,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
                   <BotGroupProgressStrip step={null} speakers={[speaker]} onStop={onStop} stopping={stopping}
                     onViewSession={onViewSession}
                     autoExpand={speaker === autoOpenSpeaker}
+                    stopAffectsSpeaker={item => canStopBotGroupSpeaker(group, { ...item, botId: item.member.botId })}
                     canStop={canStopMine} showStop={speaker === stopSpeaker}
                     assistantEnabled={group.assistantEnabled}
                     readOnly={readOnly}

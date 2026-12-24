@@ -351,3 +351,35 @@ test('agent user actions are one-shot and stay bound to the card session, live p
   assert.equal(userActions.consume(aborted, id, session), false);
   delivery.close();
 });
+
+test('captureMailUpdate forwards draft and statusOnly updates for the live run only', async t => {
+  const { runtime, ghost, id } = await fixture(t);
+  const controller = new AbortController();
+  let paused = false;
+  const captured: Array<[string, object, string]> = [];
+  const delivery = createCardDelivery({
+    cards: runtime.cards, current: () => true, getGhostReadOnly: runtime.getGhostReadOnly,
+    isCurrent: candidate => candidate.enabled, signal: () => controller.signal,
+    paused: () => paused, held: () => false, admit: key => key === id,
+    spawn: async () => { throw Error('already running'); },
+    accept: () => true, publish() {},
+  });
+  const source = delivery.starting(ghost);
+  const { receiver: { ports } } = delivery.mount(ports => ({
+    ports, retire() {}, close() {}, updated() {}, acknowledge: () => true,
+    captureMailUpdate(ghostId, generation, callId) {
+      captured.push([ghostId, generation, callId]);
+      return async () => {};
+    },
+  }));
+  delivery.stateChanged(id, 'running');
+  const generation = ports.generation(id)!;
+  assert.equal(delivery.captureMailUpdate(source, { callId: call }), undefined);
+  assert.ok(delivery.captureMailUpdate(source, { callId: call, draft: {} }));
+  assert.ok(delivery.captureMailUpdate(source, { callId: call, statusOnly: { state: 'error', status: 'Failed' } }));
+  assert.equal(delivery.captureMailUpdate({ ...source }, { callId: call, statusOnly: { state: 'error' } }), undefined);
+  paused = true;
+  assert.equal(delivery.captureMailUpdate(source, { callId: call, draft: {} }), undefined);
+  assert.deepEqual(captured, [[id, generation, call], [id, generation, call]]);
+  delivery.close();
+});

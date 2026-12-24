@@ -9,6 +9,7 @@ import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { migrationScope, type IncomingMigration } from './journal.js';
+import { readTaskMoveBindings, type RestoredBindings, type TaskMoveBindingsBundle } from './moveBindingsBundle.js';
 import { taskGitRecoveryStamp } from './taskGitCore.js';
 import { verifyTaskImages } from './taskImageCore.js';
 
@@ -73,13 +74,34 @@ function validMoveProof(record: IncomingMigration) {
   if (dividerId === undefined) {
     return record.move === undefined && autoContinue === undefined && prompt === undefined && accepting === undefined;
   }
+  const { bindings, sourceWorkingDir, restored, ...move } = record.move ?? {};
   const expected = { autoContinue: autoContinue === true, divided: true, ...(continued && { continued: true }) };
-  return /^[0-9a-f-]{36}$/.test(dividerId) && isDeepStrictEqual(record.move, expected) &&
+  return /^[0-9a-f-]{36}$/.test(dividerId) && isDeepStrictEqual(move, expected) &&
+    validMovedBindings(record, bindings, sourceWorkingDir, restored) &&
     (autoContinue === undefined || autoContinue === true) &&
     (prompt === undefined) === (accepting === undefined) &&
     (accepting === undefined || (autoContinue === true && typeof prompt === 'string' && prompt.length > 0 &&
       prompt.length <= 16384 && digestText(accepting) && record.stage === 'active')) &&
     (continued === undefined || (continued === true && accepting !== undefined));
+}
+
+function validMovedBindings(record: IncomingMigration, bindings: unknown, sourceWorkingDir: unknown, restored: unknown) {
+  if (bindings === undefined) return sourceWorkingDir === undefined && restored === undefined;
+  let bundle: TaskMoveBindingsBundle | undefined;
+  try {
+    bundle = readTaskMoveBindings(bindings, new Set([record.sourceSessionId]));
+  } catch {
+    return false;
+  }
+  if (!bundle || (!bundle.schedules.length && !bundle.goals.length) || typeof sourceWorkingDir !== 'string' ||
+      !sourceWorkingDir || sourceWorkingDir.length > 4096 || sourceWorkingDir.includes('\0')) return false;
+  if (restored === undefined) return true;
+  if (record.stage !== 'active' || !restored || typeof restored !== 'object' || Array.isArray(restored)) return false;
+  const { schedules, goals, ...rest } = restored as Partial<RestoredBindings>;
+  const ids = new Set(bundle.schedules.map(schedule => schedule.id));
+  return !Object.keys(rest).length && Array.isArray(schedules) && Array.isArray(goals) &&
+    new Set(schedules).size === schedules.length && schedules.every(id => ids.has(id)) && goals.length <= 1 &&
+    goals.every(id => id === record.sourceSessionId && bundle!.goals.some(goal => goal.sessionId === id));
 }
 
 function stamp(file: string) {
@@ -92,6 +114,7 @@ function stamp(file: string) {
 export async function reconcilePeerCopy(
   scope: Scope, request: Incoming, record: IncomingMigration, peer: string,
   self: () => string, delivery: () => void, retain?: (check: () => void) => void,
+  restore?: (record: IncomingMigration, check: () => void) => Promise<RestoredBindings>,
 ): Promise<IncomingMigration> {
   const proof = record.copyProof;
   const caller = getDeviceLinkInvokeContext();
@@ -140,10 +163,29 @@ export async function reconcilePeerCopy(
     retain?.(check);
     current();
   }
+  async function restoreBindings(saved: IncomingMigration) {
+    if (!saved.move?.bindings || saved.move.restored) return saved;
+    if (!restore) throw new Error('MIGRATION_HOST_NOT_READY');
+    const before = stamp(file);
+    const writable = () => {
+      scope.assertCurrent();
+      authorized();
+      if (stamp(file) !== before || !isDeepStrictEqual(journal.readIncoming(saved.id), saved)) conflict();
+    };
+    writable();
+    const restored = await restore(saved, writable);
+    const next: IncomingMigration = { ...saved, move: { ...saved.move, restored } };
+    if (!validMoveProof(next)) conflict();
+    writable();
+    journal.save(next, writable);
+    authorized();
+    if (!isDeepStrictEqual(journal.readIncoming(saved.id), next)) conflict();
+    return next;
+  }
   current();
   if (record.stage === 'active' && !record.commitPending) {
     if ((proof.images || proof.repository) && record.move?.autoContinue && !record.move.continued) await verifyAssets();
-    return record;
+    return restoreBindings(record);
   }
   if (record.stage !== 'receiving' || record.commitPending !== true) conflict();
   const row = await db.client.queryOne<{ matched: number }>(
@@ -178,5 +220,5 @@ export async function reconcilePeerCopy(
   journal.save(active, writable);
   authorized();
   if (!isDeepStrictEqual(journal.readIncoming(record.id), active)) conflict();
-  return active;
+  return restoreBindings(active);
 }

@@ -1945,6 +1945,76 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
   });
 
+  it('allows a supplement only on the built-in question tool’s own select', async () => {
+    const handle = await start();
+    const title = 'Travel';
+    const options = ['Train', 'Bus'];
+    const combined = JSON.stringify(['Train', 'Window seat']);
+    const resolve = vi.fn(async (request: InteractionRequest): Promise<InteractionDecision> => ({
+      kind: 'ask_user_question', answers: { [title]: request.requestId === 'built-in' ? combined : 'Bus' },
+    }));
+    handle.setInteractionResolver(resolve);
+    const mark = (statusText: string) => captured.onEvent!({
+      type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:question-select', statusText,
+    });
+    const select = (id: string) => {
+      captured.onEvent!({ type: 'extension_ui_request', id, method: 'select', title, options });
+      return waitForResponse(id);
+    };
+    try {
+      captured.onEvent!({ type: 'agent_start' });
+      captured.onEvent!({ type: 'tool_execution_start', toolName: 'ask_user_question', toolCallId: 'travel' });
+      mark('travel');
+      expect(await select('built-in')).toEqual({ type: 'extension_ui_response', id: 'built-in', value: combined });
+      await select('extension');
+      mark('unrelated');
+      await select('unknown');
+      mark('travel');
+      captured.onEvent!({ type: 'tool_execution_end', toolName: 'ask_user_question', toolCallId: 'travel' });
+      await select('expired');
+      const question = { question: title, header: title, options: options.map(label => ({ label })) };
+      const constrained = { ...question, answerConstraints: { required: false } };
+      expect(resolve.mock.calls.map(([request]) => request.kind === 'ask_user_question' && request.questions[0]))
+        .toEqual([question, constrained, constrained, constrained]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each([
+    ['selected label', 'Blue (Recommended)'],
+    ['custom text resembling a combined answer', '["Blue (Recommended)","note"]'],
+    ['dismissal', undefined],
+  ] as const)('requests a single optional value for extension select and responds once on %s', async (_, answer) => {
+    const handle = await start();
+    const id = 'extension-select';
+    const title = 'Pick a color';
+    const options = ['Red', 'Blue (Recommended)'];
+    const answers: Record<string, string> = {};
+    if (answer !== undefined) answers[title] = answer;
+    const resolve = vi.fn(async (): Promise<InteractionDecision> => ({ kind: 'ask_user_question', answers }));
+    handle.setInteractionResolver(resolve);
+    try {
+      captured.onEvent!({ type: 'extension_ui_request', id, method: 'select', title, options });
+      await waitForResponse(id);
+      expect(resolve).toHaveBeenCalledExactlyOnceWith({
+        kind: 'ask_user_question',
+        requestId: id,
+        questions: [{
+          question: title,
+          header: title,
+          options: options.map(label => ({ label })),
+          answerConstraints: { required: false },
+        }],
+      });
+      expect(captured.sent.filter(message => message.id === id)).toEqual([{
+        type: 'extension_ui_response', id, ...(answer === undefined ? { cancelled: true } : { value: answer }),
+      }]);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('only confirms an explicit, final Pi dialog choice', async () => {
     const handle = await start();
     const decisions: Record<string, Omit<Extract<InteractionDecision, { kind: 'ask_user_question' }>, 'kind'>> = {
@@ -4076,11 +4146,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       try {
         const index = captured.args.indexOf('--tools');
         const tools = index < 0 ? undefined : captured.args[index + 1];
-        if (mode === 'checkout') expect(tools).toBe('+bash,+edit,+write');
+        if (mode === 'checkout') expect(tools).toBe('+bash,+edit,+write,+read,+grep,+find,+ls');
         else if (mode === 'ordinary') expect(tools).toBeUndefined();
         else {
           expect(tools).toBeDefined();
-          for (const name of ['bash', 'edit', 'write', '+bash', '+edit', '+write']) expect(tools!.split(',')).not.toContain(name);
+          for (const name of ['bash', 'edit', 'write', '+bash', '+edit', '+write', '+read', '+grep', '+find', '+ls']) expect(tools!.split(',')).not.toContain(name);
         }
         expect(captured.requests).toContainEqual(expect.objectContaining({ type: 'switch_session', sessionPath: resumeFile }));
       } finally { await handle.close(); }
@@ -4675,6 +4745,18 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     firePermissionInputRequest('deny-system', 'write', { path: '/tmp/no-resolver.txt' });
     expect(await waitForResponse('deny-system')).toMatchObject({ value: 'system-deny' });
     await systemHandle.close();
+  });
+
+  it.each([
+    ['owner_changed', 'system-deny:owner_changed'],
+    ['session_replaced', 'system-deny:session_replaced'],
+    ['unknown_code', 'user-deny:unknown_code'],
+  ])('reports the Host denial %s with its source', async (reason, value) => {
+    const handle = await start('ask');
+    handle.setInteractionResolver?.(async () => ({ kind: 'permission', behavior: 'deny', reason }) as never);
+    firePermissionInputRequest('deny-host', 'write', { path: '/tmp/host-denied.txt' });
+    expect(await waitForResponse('deny-host')).toMatchObject({ value });
+    await handle.close();
   });
 
   it('passes the actual Auto-review reason back to the Pi tool hook', async () => {

@@ -18,7 +18,7 @@ import type { BotGroupOutboxEntry } from './botGroupOutbox';
 import { chatGroupHumanDisplayName } from '@cindy/maker-shared/botGroupPresentation';
 import { mergeBotGroupMessages, mergeBotGroupPlans } from './botGroupPresentation';
 
-export type BotGroupTimelineMessage = BotGroupMessageView & { pending?: true; sendConfirmed?: true; outbox?: BotGroupOutboxEntry };
+export type BotGroupTimelineMessage = BotGroupMessageView & { pending?: true; sendConfirmed?: true; outbox?: BotGroupOutboxEntry; outboxBlocked?: true };
 
 export const BOT_GROUP_MERGE_WINDOW_MS = 5 * 60 * 1_000;
 

@@ -14,6 +14,7 @@ import {
   PI_DEFAULT_RUNNING_STATUS,
   pushPiTurnStartReset,
   pushPiTurnStartStatus,
+  recordPiRequestStartedAt,
   rollbackPiHostTurnStart,
   translatePiEvent,
   usageSnapshotOf,
@@ -1973,8 +1974,49 @@ describe('pi translator', () => {
     events.length = 0;
     translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: { estimatedTokensAfter: postTokens } }), queue, ctx);
     expect(ctx.contextTokens).toBe(579216);
-    expect(events.find(event => event.type === 'compact_boundary')?.data).not.toHaveProperty('postTokens');
-    expect(events.some(event => event.type === 'status')).toBe(false);
+    const boundary = events.find(event => event.type === 'compact_boundary');
+    expect(boundary?.data).toMatchObject({ boundaryId: expect.stringMatching(/^pi-compact:/) });
+    expect(boundary?.data).not.toHaveProperty('postTokens');
+    const status = events.find(event => event.type === 'status');
+    expect(status?.data).toMatchObject({ status: 'Thinking...', contextTokens: 579216, isRunning: true });
+    expect(status?.data).not.toHaveProperty('contextSnapshotAuthoritative');
+  });
+
+  it('assigns distinct boundaryId values and clears compacting status for idle and failed compactions', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), queue, ctx);
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: { tokensBefore: 200_000, estimatedTokensAfter: 50_000 } }), queue, ctx);
+    translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), queue, ctx);
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: { tokensBefore: 200_000, estimatedTokensAfter: 50_000 } }), queue, ctx);
+
+    const boundaries = events.filter((e) => e.type === 'compact_boundary');
+    expect(boundaries).toHaveLength(2);
+    const ids = boundaries.map((e) => (e.data as { boundaryId?: string }).boundaryId);
+    expect(ids[0]).toMatch(/^pi-compact:/);
+    expect(ids[1]).toMatch(/^pi-compact:/);
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(events.filter((e) => e.type === 'status' && (e.data as { status?: string; isRunning?: boolean }).status === 'Done' && (e.data as { isRunning?: boolean }).isRunning === false)).toHaveLength(2);
+
+    const streamingCtx = createPiTranslateContext(noopLogger);
+    const { queue: sq, events: se } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), sq, streamingCtx);
+    translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), sq, streamingCtx);
+    se.length = 0;
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: null, aborted: true }), sq, streamingCtx);
+    expect(se.some((e) => e.type === 'compact_boundary')).toBe(false);
+    expect(se.find((e) => e.type === 'status')?.data).toMatchObject({ status: 'Thinking...', isRunning: true });
+
+    const idleAbortCtx = createPiTranslateContext(noopLogger);
+    const { queue: iaq, events: iae } = makeQueue();
+    translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), iaq, idleAbortCtx);
+    iae.length = 0;
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: null, aborted: true }), iaq, idleAbortCtx);
+    expect(iae.some((e) => e.type === 'compact_boundary')).toBe(false);
+    expect(iae.find((e) => e.type === 'status')).toMatchObject({
+      turnScope: 'background',
+      data: expect.objectContaining({ status: 'Done', isRunning: false }),
+    });
   });
 
   it('does not emit compact_boundary for aborted or failed compaction_end', () => {
@@ -3979,4 +4021,157 @@ describe('#10651 DSML output', () => {
       }
     },
   );
+});
+
+describe('Pi request dispatch timestamps', () => {
+  it('stamps each turn usage segment with its recorded request dispatch time across multiple calls', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const firstDispatchedAt = Date.parse('2026-12-21T11:59:58+08:00');
+    const secondDispatchedAt = Date.parse('2026-12-21T12:00:05+08:00');
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+
+      recordPiRequestStartedAt(ctx, firstDispatchedAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'toolUse',
+            content: [],
+            usage: { input: 1000, output: 100 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      recordPiRequestStartedAt(ctx, secondDispatchedAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'done' }],
+            usage: { input: 2000, output: 200 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      const done = events.find((e) => e.type === 'done')?.data as {
+        usage?: { segments?: Array<{ requestedAt?: number; inputTokens: number }> };
+      };
+      expect(done.usage?.segments).toHaveLength(2);
+      expect(done.usage?.segments?.[0]?.requestedAt).toBe(firstDispatchedAt);
+      expect(done.usage?.segments?.[1]?.requestedAt).toBe(secondDispatchedAt);
+      expect(ctx.usageReceipts[0]?.requestedAt).toBe(firstDispatchedAt);
+      expect(ctx.usageReceipts[1]?.requestedAt).toBe(secondDispatchedAt);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('prefers post-hook dispatchedAt over earlier controlModelRequest identity timestamp', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const dispatchedAt = Date.parse('2026-12-21T12:00:05+08:00');
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      const identity = beginPiModelRequest(ctx);
+      expect(identity.requestStartedAt).toBeGreaterThan(0);
+      recordPiRequestStartedAt(ctx, dispatchedAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'done' }],
+            usage: { input: 1000, output: 100 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      const done = events.find((e) => e.type === 'done')?.data as {
+        usage?: { segments?: Array<{ requestedAt?: number }> };
+      };
+      expect(done.usage?.segments?.[0]?.requestedAt).toBe(dispatchedAt);
+      expect(ctx.usageReceipts[0]?.requestedAt).toBe(dispatchedAt);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('overwrites superseded dispatch timestamps from suppressed retries without contaminating the next call', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const rejectedAttemptAt = Date.parse('2026-12-21T11:59:58+08:00');
+    const retriedAttemptAt = Date.parse('2026-12-21T12:00:05+08:00');
+    const nextRequestAt = Date.parse('2026-12-21T12:01:00+08:00');
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'turn_start' }), queue, ctx);
+
+      recordPiRequestStartedAt(ctx, rejectedAttemptAt);
+      recordPiRequestStartedAt(ctx, retriedAttemptAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'toolUse',
+            content: [],
+            usage: { input: 1000, output: 100 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      translatePiEvent(ev({ type: 'turn_start' }), queue, ctx);
+      recordPiRequestStartedAt(ctx, nextRequestAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'done' }],
+            usage: { input: 2000, output: 200 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      const done = events.find((e) => e.type === 'done')?.data as {
+        usage?: { segments?: Array<{ requestedAt?: number }> };
+      };
+      expect(done.usage?.segments).toHaveLength(2);
+      expect(done.usage?.segments?.[0]?.requestedAt).toBe(retriedAttemptAt);
+      expect(done.usage?.segments?.[1]?.requestedAt).toBe(nextRequestAt);
+      expect(ctx.usageReceipts[0]?.requestedAt).toBe(retriedAttemptAt);
+      expect(ctx.usageReceipts[1]?.requestedAt).toBe(nextRequestAt);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
 });

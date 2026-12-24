@@ -19,7 +19,7 @@ import { markProviderGroupReleased, readProviderGroupBinding } from '../provider
 import { readProviderGroup } from '../provider-group/store.js';
 import { bindSessionSubscriptionAccount, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
 import { localProviderView, refreshAutoModelGroupRoutes, resolveDesktopBoundScheduleModelGroup, resolver } from './desktopResolver.js';
-import { bindModelGroupSession, peekModelGroupSessionBinding } from './sessionBindings.js';
+import { bindModelGroupSession, isModelGroupSessionBound, readModelGroupSessionBindingRevision } from './sessionBindings.js';
 import { createModelGroupSessionStart } from './sessionStart.js';
 import { recordRouteSourceFailure } from './sourceCooldown.js';
 import { registerModelGroupStartBridge } from './startBridge.js';
@@ -79,10 +79,8 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
     }
   },
   bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
-  isBound: (sessionId, groupId) => {
-    const binding = peekModelGroupSessionBinding(sessionId);
-    return Boolean(binding && (!groupId || (binding.selection.type === 'route' && binding.selection.id === groupId)));
-  },
+  isBound: (...args) => isModelGroupSessionBound(...args),
+  bindingRevision: sessionId => readModelGroupSessionBindingRevision(sessionId),
   recordFailure: (target, options) => {
     const scope = activeOwnerScopeKey();
     if (options?.unavailableDeviceId) {
@@ -119,7 +117,7 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
       });
     })().catch((error: unknown) => log.warn('model group start note failed', { sessionId, error: String(error) }));
   },
-  t: (key, values) => t(key as never, values as never) as string,
+  t: (key, values) => t(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
   locale: () => getResolvedMainLocale(),
   locationName: resolveDesktopModelGroupLocationName,
   now: () => Date.now(),

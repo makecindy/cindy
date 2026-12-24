@@ -8,9 +8,8 @@ import type { createSkillhubMarketFetcher } from '../../skills/skillhub-ipc-serv
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { tapWindowBroadcast } from '../../../../desktop/src/main/device-link/broadcast-tap.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.ts';
-import { readModelDisableOverrides } from '../../../../desktop/src/main/maker-host/model-disable-store.js';
 import { getNewTaskDraftSelection } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
-import { listPluginEngineViews } from '../../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { admitLocalPluginEngineSwitchTarget } from '../../../../desktop/src/main/maker-ipc/pluginEngineLocalAdmission.js';
 import { isCindyLearnSkillEnabled } from '../../../../desktop/src/main/skillhub/activationPreferences.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { resolveHostRegion } from '../../profile-path.mjs';
@@ -138,7 +137,7 @@ export function wirePlugins(ports: PluginsServices) {
       isReady: () => ports.runtime.state === 'ready' && !!ports.agentGraph, isEnabled: isCindyLearnSkillEnabled,
       listProviders: ports.listProviders, readGateway: ports.currentGateway,
       readOwnerScopeKey: activeOwnerScopeKey, readDraft: getNewTaskDraftSelection,
-      listPluginEngines: listPluginEngineViews, readModelDisableOverrides,
+      admitPluginEngine: admitLocalPluginEngineSwitchTarget,
       market: ports.skillhubMarketFetch, pendingHandoff: ports.pendingHandoff, insertMessage: ports.insertSessionMessage,
       sessions: ports.sessionDraftPorts,
       recoverInstalls: owner => ports.recoverSkillInstalls?.(owner), broadcastWindow: tapWindowBroadcast,

@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "すべて共有・保存",
+    "showAll": "すべてのファイルを表示",
     "titleFallback": "リモートファイル",
     "workdirSuffix": " · 作業ディレクトリ",
     "footerOnline": "接続済み · リアルタイム同期",

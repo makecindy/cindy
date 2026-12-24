@@ -82,6 +82,7 @@ import {
   type HostPluginPipeQueryContext,
   type HostPluginPipeQueryPorts,
 } from './pluginPipeQueryCore.js';
+import { createHeadlessPluginSandbox } from './chromium-sandbox.js';
 import { createHostPluginRuntime } from './runtime.js';
 import { createHostPluginHostRequests } from './pluginHostRequestCore.js';
 import { attachHostPluginSyncLink } from './pluginDeviceSyncAssembly.js';
@@ -97,6 +98,7 @@ const silentLog = {
 interface SubstitutePage {
   isClosed(): boolean;
   url(): string;
+  disappear(): void;
   send(kind: 'ping' | 'send', payload?: unknown): Promise<unknown>;
 }
 
@@ -112,6 +114,7 @@ function assertSlowFsObserved(t: TestContext): void {
 function installSandboxSubstitute(t: TestContext) {
   const received = new Map<string, (call: string) => void>();
   const pages: SubstitutePage[] = [];
+  const companionPushes: GhostPipeCompanionsChanged[] = [];
   const waiters: Array<{ count: number; resolve: (page: SubstitutePage) => void }> = [];
   const notifyLoaded = (page: SubstitutePage) => {
     for (let i = waiters.length - 1; i >= 0; i -= 1) {
@@ -137,8 +140,13 @@ function installSandboxSubstitute(t: TestContext) {
             let binding: ((source: { page: unknown; frame: unknown }, kind: string, payload?: unknown) => Promise<unknown>) | null = null;
             let scriptCalls = 0;
             const frame = { url: () => loadUrl };
+            const closeListeners: Array<() => void> = [];
             const page = {
-              on() {},
+              on(event: string, listener: () => void) { if (event === 'close') closeListeners.push(listener); },
+              disappear() {
+                closed = true;
+                for (const listener of closeListeners) listener();
+              },
               isClosed: () => closed,
               url: () => loadUrl,
               mainFrame: () => frame,
@@ -153,6 +161,7 @@ function installSandboxSubstitute(t: TestContext) {
               async evaluateHandle() {
                 return { async evaluate(_send: unknown, payload: { type?: string; callId: string; args: { label: string } }) {
                   if (payload?.type === 'tool-call') received.get(payload.args.label)?.(payload.callId);
+                  if (payload?.type === 'companions-changed') companionPushes.push(payload as unknown as GhostPipeCompanionsChanged);
                   return true;
                 } };
               },
@@ -170,7 +179,7 @@ function installSandboxSubstitute(t: TestContext) {
     return browser;
   });
   return {
-    pages, received,
+    pages, received, companionPushes,
     waitForPage(count: number): Promise<SubstitutePage> {
       if (pages.length >= count) return Promise.resolve(pages[count - 1]!);
       return new Promise(resolve => { waiters.push({ count, resolve }); });
@@ -215,6 +224,7 @@ async function createQueryRuntimeFixture(
     isProfileHeld?: () => boolean;
     assertWritable?: () => void;
     maintenance?: { closed: boolean; assertAccepting(): void };
+    createSandbox?: Parameters<typeof createHostPluginRuntime>[0]['createSandbox'];
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
@@ -309,6 +319,7 @@ async function createQueryRuntimeFixture(
     isProfileHeld: opts.isProfileHeld,
     assertWritable: opts.assertWritable,
     maintenance: opts.maintenance,
+    ...(opts.createSandbox ? { createSandbox: opts.createSandbox } : {}),
     log: silentLog as never,
     chromiumExecutable: '/fixture/chromium',
   });
@@ -708,6 +719,106 @@ test('companions-request serves local directory, avatar, reply, history, watch/u
   assert.equal(openRes.error.code, 'UNSUPPORTED_CAPABILITY');
   assertSlowFsObserved(t);
 });
+
+function companionWatcherPlugins() {
+  return ['watch-first', 'watch-middle', 'watch-last'].map(id => ({
+    id,
+    manifest: {
+      schemaVersion: 3, minCindyVersion: '0.1.61', id, name: id,
+      kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+      agent: { companions: true },
+    },
+    approve: { companions: true as const },
+  }));
+}
+
+async function watchCompanions(page: SubstitutePage): Promise<string> {
+  const result = await page.send('send', { type: 'companions-request', kind: 'watch' }) as {
+    ok: boolean; data: { subscriptionId: string };
+  };
+  assert.equal(result.ok, true);
+  return result.data.subscriptionId;
+}
+
+function advanceCompanionHeartbeat(t: TestContext): void {
+  for (let step = 0; step < 50; step += 1) t.mock.timers.tick(100);
+}
+
+test('a vanished plugin page loses only its own companion subscription', async t => {
+  const f = await createQueryRuntimeFixture(t, { plugins: companionWatcherPlugins() });
+  const [first, middle, last] = ['watch-first', 'watch-middle', 'watch-last'].map(id => f.pages.get(id)!);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+  try {
+    const firstId = await watchCompanions(first!);
+    const middleId = await watchCompanions(middle!);
+    const lastId = await watchCompanions(last!);
+    const pushes = f.sandbox.companionPushes;
+    const sequence = (id: string) => pushes.filter(push => push.subscriptionId === id).map(push => push.seq);
+    t.mock.timers.tick(2000);
+    advanceCompanionHeartbeat(t);
+    assert.deepEqual([firstId, middleId, lastId].map(sequence), [[1], [1], [1]]);
+
+    middle!.disappear();
+    assert.equal(f.runtime.runtimeStates().states[installedGhostStoragePart(f.installed.get('watch-middle')!)], 'crashed');
+    advanceCompanionHeartbeat(t);
+    advanceCompanionHeartbeat(t);
+    assert.deepEqual([firstId, middleId, lastId].map(sequence), [[1, 2, 3], [1], [1, 2, 3]]);
+
+    const replaced = f.sandbox.waitForPage(4);
+    await f.runtime.reconcile();
+    const replacement = await replaced;
+    advanceCompanionHeartbeat(t);
+    assert.deepEqual([firstId, middleId, lastId].map(sequence), [[1, 2, 3, 4], [1], [1, 2, 3, 4]]);
+    const replacementId = await watchCompanions(replacement);
+    advanceCompanionHeartbeat(t);
+    assert.deepEqual([firstId, middleId, lastId, replacementId].map(sequence), [[1, 2, 3, 4, 5], [1], [1, 2, 3, 4, 5], [1]]);
+    for (const [page, subscriptionId] of [[first!, firstId], [last!, lastId], [replacement, replacementId]] as const) {
+      assert.deepEqual(
+        await page.send('send', { type: 'companions-request', kind: 'unwatch', subscriptionId }),
+        { ok: true, data: { stopped: true } },
+      );
+    }
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
+for (const message of ['fixture delivery failure', 'PLUGIN_PAGE_UNAVAILABLE: fixture detail']) {
+  test(`companion delivery still reports other failures and keeps the subscription: ${message}`, async t => {
+    let failing = false;
+    const f = await createQueryRuntimeFixture(t, {
+      plugins: companionWatcherPlugins().slice(0, 1),
+      createSandbox(ports) {
+        const sandbox = createHeadlessPluginSandbox(ports);
+        return {
+          ...sandbox,
+          acceptGatewayDelivery(id, payload) {
+            if (failing) throw new Error(message);
+            return sandbox.acceptGatewayDelivery(id, payload);
+          },
+        };
+      },
+    });
+    const page = f.pages.get('watch-first')!;
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+    try {
+      const subscriptionId = await watchCompanions(page);
+      failing = true;
+      assert.throws(() => { t.mock.timers.tick(2000); advanceCompanionHeartbeat(t); }, { message });
+      assert.deepEqual([...f.sandbox.companionPushes], []);
+      failing = false;
+      advanceCompanionHeartbeat(t);
+      assert.ok(f.sandbox.companionPushes.length > 0);
+      assert.ok(f.sandbox.companionPushes.every(push => push.subscriptionId === subscriptionId));
+      assert.deepEqual(
+        await page.send('send', { type: 'companions-request', kind: 'unwatch', subscriptionId }),
+        { ok: true, data: { stopped: true } },
+      );
+    } finally {
+      t.mock.timers.reset();
+    }
+  });
+}
 
 test('targets-request serves capabilities, list, resolve, get and enforces permission before fail-closed send/cancel', async t => {
   const f = await createQueryRuntimeFixture(t, {

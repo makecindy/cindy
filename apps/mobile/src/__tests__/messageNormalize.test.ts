@@ -9,6 +9,7 @@ import { buildMobileMessageCopyText } from '@/session/messageActions';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
 import { isShareableMessage } from '@/session/shareSelectionStore';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
+import * as messageMarkdown from '@/session/messageMarkdown';
 import {
   MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES,
   projectLargeSettledToolInputs,
@@ -31,6 +32,57 @@ function parsesOf(calls: readonly unknown[][], texts: ReadonlySet<unknown>): num
 }
 
 describe('normalizeRemoteMessages', () => {
+  it('keeps sequential repeated tool IDs attached to their own ordinary step', () => {
+    const use = (id: string, name: string) => message({
+      id, role: 'tool_use', toolUseId: 'call_1', content: { toolName: name, input: {} },
+    });
+    const receipt = (id: string, content: string) => message({
+      id, role: 'tool_result', toolUseId: 'call_1', content,
+    });
+    const a = use('a', 'Read'), ra = receipt('ra', 'first result'), b = use('b', 'Lookup'), rb = receipt('rb', 'second result');
+    const summarize = (rows: RemoteMessage[]) => normalizeRemoteMessages(rows, { preserveSourceOrder: true })
+      .filter(row => row.kind === 'tool').map(row => [row.key, row.secondaryBody, row.toolSettled]);
+    expect(summarize([a, ra, b])).toEqual([['a', 'first result', true], ['b', undefined, false]]);
+    expect(summarize([a, ra, b, rb])).toEqual([['a', 'first result', true], ['b', 'second result', true]]);
+    expect(summarize([a, b, rb])).toEqual([['a', undefined, false], ['b', undefined, false]]);
+    const user = message({ id: 'u2', role: 'user', content: 'next turn' });
+    expect(summarize([ra, user, b])).toEqual([['b', undefined, false]]);
+    expect(summarize([ra, user, b, rb])).toEqual([['b', 'second result', true]]);
+    const c = use('c', 'Search');
+    expect(summarize([a, b, ra, rb, user, c, receipt('rc', 'ambiguous')])).toEqual([
+      ['a', undefined, false], ['b', undefined, false], ['c', undefined, false],
+    ]);
+    const child = (row: RemoteMessage, parentUuid: string) => ({ ...row, agentMeta: { parentUuid } });
+    expect(summarize([child(a, 'A'), child(b, 'B'), child(ra, 'A'), child(rb, 'B')])).toEqual([
+      ['a', 'first result', true], ['b', 'second result', true],
+    ]);
+  });
+
+  it('retains per-step visible receipts independently from its final acknowledgment time', () => {
+    const use = (id: string) => message({ id, role: 'tool_use', toolUseId: 'x', content: { toolName: 'send_to_lead' } });
+    const receipt = (id: string, content: string) => message({
+      id, role: 'tool_result', toolUseId: 'x', content, createdAt: '2026-01-01T00:00:0' + id + '.000Z',
+    });
+    const last = receipt('3', '{"ok":true}');
+    const rows = normalizeRemoteMessages([use('a'), receipt('1', 'one'), use('b'), receipt('2', 'two'), last], { preserveSourceOrder: true });
+    expect(rows.map(row => [row.secondaryBody, row.toolSettled])).toEqual([['one', true], ['two', true]]);
+    expect(rows[1].settledAt).toBe(last.createdAt);
+  });
+
+  it('preserves adjacent merged results when the secondary ID recurs in different batches', () => {
+    const call = (id: string, toolUseId: string) => message({ id, role: 'tool_use', toolUseId, content: { toolName: 'Read' } });
+    const result = (id: string, toolUseId: string) => message({ id, role: 'tool_result', toolUseId, content: id });
+    const rows = normalizeRemoteMessages([
+      call('d', 'd'), call('a', 'x'), result('first', 'd'),
+      call('e', 'e'), call('b', 'x'), result('second', 'e'),
+    ], { preserveSourceOrder: true });
+    expect(rows.map(row => [row.secondaryBody, row.toolSettled])).toEqual([
+      ['first', true], ['first', true], ['second', true], ['second', true],
+    ]);
+    expect(rows[1].settledAt).toBeUndefined();
+    expect(rows[3].settledAt).toBeUndefined();
+  });
+
   it('localizes reasoning usage in persisted output-limit messages', () => {
     const items = normalizeRemoteMessages([message({ id: 'limited', role: 'error', content: JSON.stringify({
       message: 'limit', reason: 'output-limit', outputLimit: { outputTokens: 131072, reasoningTokens: 131064 },
@@ -835,6 +887,168 @@ describe('normalizeRemoteMessages', () => {
 
     expect(items.find((item) => item.source.id === 'tool-1')?.media).toEqual([]);
     expect(items.find((item) => item.source.id === 'tool-2')?.media).toMatchObject([{ url }]);
+  });
+
+  it('collects the inline image URLs of a settled assistant reply once across normalisations instead of reparsing it per batch', () => {
+    const url = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const rows = [
+      message({ id: 'u-image-memo', role: 'user', content: 'draw one', createdAt: '2026-01-01T00:00:01.000Z' }),
+      message({
+        id: 'tool-image-memo',
+        role: 'tool_use',
+        toolUseId: 'tu-image-memo',
+        content: { toolUseId: 'tu-image-memo', toolName: 'image_generate', input: {} },
+        createdAt: '2026-01-01T00:00:02.000Z',
+      }),
+      message({
+        id: 'result-image-memo',
+        role: 'tool_result',
+        toolUseId: 'tu-image-memo',
+        content: JSON.stringify({ xdt_image_url: url }),
+        createdAt: '2026-01-01T00:00:03.000Z',
+      }),
+      message({
+        id: 'a-image-memo',
+        role: 'assistant',
+        content: `![a](${url})`,
+        createdAt: '2026-01-01T00:00:04.000Z',
+      }),
+    ];
+    const collect = vi.spyOn(messageMarkdown, 'collectMobileMarkdownImages');
+    try {
+      const first = normalizeRemoteMessages(rows);
+      const second = normalizeRemoteMessages(rows);
+      expect(first.find((item) => item.source.id === 'tool-image-memo')?.media).toEqual([]);
+      expect(second).toEqual(first);
+      expect(collect.mock.calls).toEqual([[`![a](${url})`]]);
+    } finally {
+      collect.mockRestore();
+    }
+  });
+
+  it('does not parse assistant replies with inline images while no tool result in the turn carries an image', () => {
+    const url = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const rows = [
+      message({ id: 'u-no-tool-image', role: 'user', content: 'review the screenshot', createdAt: '2026-01-01T00:00:01.000Z' }),
+      message({
+        id: 'tool-no-tool-image',
+        role: 'tool_use',
+        toolUseId: 'tu-no-tool-image',
+        content: { toolUseId: 'tu-no-tool-image', toolName: 'Read', input: { file_path: '/repo/notes.md' } },
+        createdAt: '2026-01-01T00:00:02.000Z',
+      }),
+      message({
+        id: 'result-no-tool-image',
+        role: 'tool_result',
+        toolUseId: 'tu-no-tool-image',
+        content: JSON.stringify({ ok: true, text: 'no attachment' }),
+        createdAt: '2026-01-01T00:00:03.000Z',
+      }),
+      message({
+        id: 'a-no-tool-image',
+        role: 'assistant',
+        content: `![a](${url})`,
+        createdAt: '2026-01-01T00:00:04.000Z',
+      }),
+    ];
+    const collect = vi.spyOn(messageMarkdown, 'collectMobileMarkdownImages');
+    try {
+      const items = normalizeRemoteMessages(rows);
+      expect(items.find((item) => item.source.id === 'a-no-tool-image')).toMatchObject({ kind: 'assistant', body: `![a](${url})` });
+      expect(items.find((item) => item.source.id === 'tool-no-tool-image')?.media).toEqual([]);
+      expect(collect.mock.calls).toEqual([]);
+    } finally {
+      collect.mockRestore();
+    }
+  });
+
+  it('does not reuse an earlier-turn image unless the caller preserves the receipt after its call', () => {
+    const url = `cindy-media://blobs/${'f'.repeat(64)}.png`;
+    const rows = [
+      message({ id: 'user', role: 'user', content: 'draw', createdAt: '2026-01-01T00:00:01.000Z' }),
+      message({ id: 'call', role: 'tool_use', toolUseId: 'call_1',
+        content: { toolName: 'image_generate' }, createdAt: '2026-01-01T00:00:02.000Z' }),
+      message({ id: 'receipt', role: 'tool_result', toolUseId: 'call_1',
+        content: JSON.stringify({ xdt_image_url: url }), createdAt: '2026-01-01T00:00:00.000Z' }),
+    ];
+    const tool = (preserveSourceOrder: boolean) => normalizeRemoteMessages(rows, { preserveSourceOrder })
+      .find(row => row.kind === 'tool');
+    expect(tool(false)).toMatchObject({ toolSettled: false, media: [] });
+    expect(tool(true)).toMatchObject({ toolSettled: true, media: [{ url }] });
+  });
+
+  it('collects assistant inline URLs once a tool result in the turn gains an image', () => {
+    const inlineUrl = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+    const keptUrl = `cindy-media://blobs/${'e'.repeat(64)}.png`;
+    const result = message({
+      id: 'result-late-image',
+      role: 'tool_result',
+      toolUseId: 'tu-late-image',
+      createdAt: '2026-01-01T00:00:03.000Z',
+      content: JSON.stringify({ ok: true, text: 'still rendering' }),
+    });
+    const rows = [
+      message({ id: 'u-late-image', role: 'user', content: 'draw two', createdAt: '2026-01-01T00:00:01.000Z' }),
+      message({
+        id: 'tool-late-image',
+        role: 'tool_use',
+        toolUseId: 'tu-late-image',
+        content: { toolUseId: 'tu-late-image', toolName: 'image_generate', input: {} },
+        createdAt: '2026-01-01T00:00:02.000Z',
+      }),
+      result,
+      message({
+        id: 'a-late-image',
+        role: 'assistant',
+        content: `![a](${inlineUrl})`,
+        createdAt: '2026-01-01T00:00:04.000Z',
+      }),
+    ];
+    const toolMedia = () => normalizeRemoteMessages(rows).find((item) => item.source.id === 'tool-late-image')?.media;
+    const collect = vi.spyOn(messageMarkdown, 'collectMobileMarkdownImages');
+    try {
+      expect(toolMedia()).toEqual([]);
+      expect(collect.mock.calls).toEqual([]);
+      result.content = JSON.stringify({ ok: true, xdt_image_urls: [inlineUrl, keptUrl] });
+      expect(toolMedia()).toMatchObject([{ url: keptUrl }]);
+      expect(collect.mock.calls).toEqual([[`![a](${inlineUrl})`]]);
+    } finally {
+      collect.mockRestore();
+    }
+  });
+
+  it('re-collects assistant inline URLs when the reply body changes on the same row object', () => {
+    const firstUrl = `cindy-media://blobs/${'f'.repeat(64)}.png`;
+    const secondUrl = `cindy-media://blobs/${'1'.repeat(64)}.png`;
+    const reply = message({
+      id: 'a-growing-reply',
+      role: 'assistant',
+      content: `![a](${firstUrl})`,
+      agentMeta: { isStreaming: true },
+      createdAt: '2026-01-01T00:00:04.000Z',
+    });
+    const rows = [
+      message({ id: 'u-growing-reply', role: 'user', content: 'draw two', createdAt: '2026-01-01T00:00:01.000Z' }),
+      message({
+        id: 'tool-growing-reply',
+        role: 'tool_use',
+        toolUseId: 'tu-growing-reply',
+        content: { toolUseId: 'tu-growing-reply', toolName: 'image_generate', input: {} },
+        createdAt: '2026-01-01T00:00:02.000Z',
+      }),
+      message({
+        id: 'result-growing-reply',
+        role: 'tool_result',
+        toolUseId: 'tu-growing-reply',
+        content: JSON.stringify({ xdt_image_urls: [firstUrl, secondUrl] }),
+        createdAt: '2026-01-01T00:00:03.000Z',
+      }),
+      reply,
+    ];
+    const toolMedia = () => normalizeRemoteMessages(rows).find((item) => item.source.id === 'tool-growing-reply')?.media;
+    expect(toolMedia()).toMatchObject([{ url: secondUrl }]);
+    reply.content = `![a](${firstUrl})\n![b](${secondUrl})`;
+    expect(toolMedia()).toEqual([]);
   });
 
   it('keeps desktop media action metadata as mobile read-only actions', () => {

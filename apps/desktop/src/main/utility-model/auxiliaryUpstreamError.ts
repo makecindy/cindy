@@ -5,7 +5,15 @@ const details = new WeakMap<object, { upstreamMessage?: string; httpStatus?: num
 export function attachUpstreamMessage(object: object, message: string | undefined, status?: number): void {
   if (message || status) details.set(object, { ...(message ? { upstreamMessage: message } : {}), ...(status ? { httpStatus: status } : {}) });
 }
+const unsentConnections = new WeakSet<object>();
+export function markUnsentConnection(failure: object): void {
+  unsentConnections.add(failure);
+}
+export function isUnsentConnection(failure: object): boolean {
+  return unsentConnections.has(failure);
+}
 export function copyUpstreamDetail(from: object, to: object): void {
+  if (unsentConnections.has(from)) unsentConnections.add(to);
   const detail = details.get(from);
   if (detail) details.set(to, detail);
 }
