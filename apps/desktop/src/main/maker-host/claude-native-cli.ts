@@ -543,11 +543,19 @@ function runPlanUsageSubprocess(options: {
   });
 }
 
+function planUsageNeedsStoredLogin(status: ClaudeCliLoginStatus | null): boolean {
+  return !!status?.longLivedToken && status.storedLogin === false;
+}
+
+function claudeCliPlanUsageReadable(): boolean {
+  return !planUsageNeedsStoredLogin(currentPlanUsageLoginContext().status);
+}
+
 async function readClaudeCliPlanUsage(configDir?: string): Promise<ClaudeCliPlanUsage | null> {
   const binary = cliBinaryPath();
   if (!binary) throw new Error('claude cli unavailable');
   const { key, status, loginRevision } = currentPlanUsageLoginContext(configDir);
-  if (status?.longLivedToken && status.storedLogin === false) throw new Error('claude stored login unavailable');
+  if (planUsageNeedsStoredLogin(status)) throw new Error('claude stored login unavailable');
   const viaStoredLogin = !!status?.longLivedToken;
   const settingSources = status?.longLivedToken === 'settings' ? '' : 'user';
   const effectiveConfigDir = key ? configDir : undefined;
@@ -604,9 +612,7 @@ async function readClaudeCliPlanUsage(configDir?: string): Promise<ClaudeCliPlan
       const currentBinary = cliBinaryPath();
       if (!currentBinary) throw new Error('claude cli unavailable');
       const latestLogin = currentPlanUsageLoginContext(configDir);
-      if (latestLogin.status?.longLivedToken && latestLogin.status.storedLogin === false) {
-        throw new Error('claude stored login unavailable');
-      }
+      if (planUsageNeedsStoredLogin(latestLogin.status)) throw new Error('claude stored login unavailable');
       const effectiveViaStoredLogin = !!latestLogin.status?.longLivedToken;
       const effectiveSettingSources = latestLogin.status?.longLivedToken === 'settings' ? '' : 'user';
       const env = await cliEnv({ network: true, configDir: effectiveConfigDir });
@@ -806,5 +812,5 @@ function resetClaudeNativeCliForTest(): void {
   planUsageSlots.clear();
 }
 
-return { claudeCliNetworkEnv, refreshClaudeCliLoginStatus, readClaudeCliLoginStatus, readClaudeCliPlanUsage, parseClaudeCliPlanUsageLine, beginClaudeCliLogin, cancelClaudeCliLogin, runClaudeCliLogin, runClaudeCliLongLivedToken, removeClaudeCliLongLivedToken, resetClaudeNativeCliForTest };
+return { claudeCliNetworkEnv, refreshClaudeCliLoginStatus, readClaudeCliLoginStatus, readClaudeCliPlanUsage, claudeCliPlanUsageReadable, parseClaudeCliPlanUsageLine, beginClaudeCliLogin, cancelClaudeCliLogin, runClaudeCliLogin, runClaudeCliLongLivedToken, removeClaudeCliLongLivedToken, resetClaudeNativeCliForTest };
 }

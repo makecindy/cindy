@@ -5744,6 +5744,7 @@ function initHostUsageRuntime(ownerScope: string): void {
     readAccount: () => (!inputQueue.isHeldForDesktop() && hasClaudeNativeLogin()
       ? currentClaudeAccountFingerprint() ?? ''
       : null),
+    canFetchSnapshot: () => providerConfig?.claudeNative.claudeCliPlanUsageReadable() ?? true,
     fetchSnapshot: async () => {
       if (inputQueue.isHeldForDesktop()) throw new Error('Profile held by Desktop');
       const usage = await providerConfig?.claudeNative.readClaudeCliPlanUsage();

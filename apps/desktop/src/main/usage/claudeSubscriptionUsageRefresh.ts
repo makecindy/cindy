@@ -11,6 +11,7 @@ import {
 
 interface ClaudeSubscriptionUsageRefreshDeps {
   readAccount(): string | null;
+  canFetchSnapshot(): boolean;
   fetchSnapshot(): Promise<ClaudeSubscriptionUsageSnapshot | 'empty'>;
   recordSnapshot(snapshot: ClaudeSubscriptionUsageSnapshot): Promise<void>;
   clearSnapshot(): Promise<void>;
@@ -137,8 +138,8 @@ export function createClaudeSubscriptionUsageReader(
       }
       return inFlight;
     }
-
     resetStateForAccount(account);
+    if (!deps.canFetchSnapshot()) return Promise.resolve();
     const now = deps.now();
     const resetsAtMs = opts.resetsAtMs && opts.resetsAtMs.length > 0 ? opts.resetsAtMs : lastKnownResetsAtMs;
     const allowed = opts.manual

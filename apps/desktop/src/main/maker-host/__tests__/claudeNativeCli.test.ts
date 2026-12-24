@@ -56,6 +56,7 @@ import {
   CLAUDE_LOGIN_CANCELLED_EXIT_CODE,
   CLAUDE_LOGIN_CLI_ENV,
   claudeCliNetworkEnv,
+  claudeCliPlanUsageReadable,
   parseClaudeCliLoginStatus,
   parseClaudeCliPlanUsageLine,
   peekClaudeCliLoginStatus,
@@ -69,6 +70,8 @@ import {
 } from '../claude-native-cli.desktop.js';
 import { publishClaudeCliLoginStatus } from '../claude-native-cli-status.js';
 import { claudeCliPlanUsageStartedAt } from '../claude-native-cli.js';
+import { createClaudeSubscriptionUsageReader } from '../../usage/claudeSubscriptionUsageRefresh.js';
+import type { ClaudeSubscriptionUsageSnapshot } from '../../../shared/claudeSubscriptionUsage.js';
 
 type FakeChild = EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: ReturnType<typeof vi.fn> };
 
@@ -836,6 +839,70 @@ describe('readClaudeCliPlanUsage', () => {
     h.binary = null;
     await expect(readClaudeCliPlanUsage()).rejects.toThrow('unavailable');
     expect(h.spawn).not.toHaveBeenCalled();
+  });
+});
+
+describe('默认账号用量刷新遇到只剩长期令牌的登录', () => {
+  const LIVE: ClaudeSubscriptionUsageSnapshot = {
+    fiveHour: { utilization: 40, resetsAt: 1 },
+    sevenDay: { utilization: 10, resetsAt: 2 },
+    scoped: [],
+    source: 'oauth-endpoint',
+    updatedAt: 0,
+  };
+  const STORED = { loggedIn: true, authMethod: 'oauth_token', longLivedToken: 'settings', storedLogin: true, email: 'a@example.com' } as const;
+  const TOKEN_ONLY = { loggedIn: true, authMethod: 'oauth_token', longLivedToken: 'settings', storedLogin: false } as const;
+  const usageChild = () => fakeSdkChild((id) => ({
+    type: 'control_response',
+    response: { subtype: 'success', request_id: id, response: { rate_limits_available: true, rate_limits: RATE_LIMITS } },
+  }));
+
+  function usageReader() {
+    const state = { now: 10_000_000, cached: null as ClaudeSubscriptionUsageSnapshot | null };
+    const fetches = vi.fn(() => readClaudeCliPlanUsage());
+    const deps = {
+      readAccount: () => peekClaudeCliLoginStatus()?.email ?? '',
+      canFetchSnapshot: claudeCliPlanUsageReadable,
+      fetchSnapshot: async () => ((await fetches()) ? LIVE : 'empty' as const),
+      recordSnapshot: vi.fn(async (snapshot: ClaudeSubscriptionUsageSnapshot) => { state.cached = snapshot; }),
+      clearSnapshot: vi.fn(async () => { state.cached = null; }),
+      readCachedSnapshot: async () => state.cached,
+      now: () => state.now,
+      onRefreshError: vi.fn(),
+    };
+    const reader = createClaudeSubscriptionUsageReader(deps, {
+      throttleMs: 1_000_000, failureBackoffInitialMs: 10_000, failureBackoffMaxMs: 40_000,
+    });
+    return { state, fetches, deps, reader };
+  }
+
+  it('只剩长期令牌时每次刷新都不再发起注定失败的读取，面板继续显示已有用量；补回普通登录后立即恢复读取', async () => {
+    const { state, fetches, deps, reader } = usageReader();
+    publishClaudeCliLoginStatus(STORED);
+    h.spawn.mockReturnValueOnce(usageChild());
+    const shown = await reader.read({ fresh: true });
+    expect(shown).toMatchObject(LIVE);
+    expect(fetches).toHaveBeenCalledOnce();
+
+    publishClaudeCliLoginStatus(TOKEN_ONLY);
+    for (let i = 0; i < 5; i += 1) {
+      state.now += 60_000;
+      await expect(reader.read({ fresh: true })).resolves.toEqual(shown);
+      reader.triggerRefresh({ activity: true });
+      await reader.syncForCredentialChange();
+    }
+    expect(fetches).toHaveBeenCalledOnce();
+    expect(deps.onRefreshError).not.toHaveBeenCalled();
+    expect(deps.clearSnapshot).not.toHaveBeenCalled();
+    expect(h.spawn).toHaveBeenCalledOnce();
+
+    h.spawn.mockReturnValueOnce(usageChild());
+    publishClaudeCliLoginStatus(STORED);
+    state.now += 1;
+    await expect(reader.read({ fresh: true })).resolves.toMatchObject(LIVE);
+    expect(fetches).toHaveBeenCalledTimes(2);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(deps.onRefreshError).not.toHaveBeenCalled();
   });
 });
 

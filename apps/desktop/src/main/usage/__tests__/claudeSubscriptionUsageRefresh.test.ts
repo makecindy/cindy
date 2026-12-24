@@ -19,6 +19,7 @@ function setup(options: { account?: string | null; cached?: ClaudeSubscriptionUs
   };
   const deps = {
     readAccount: vi.fn(() => state.account),
+    canFetchSnapshot: () => true,
     fetchSnapshot: vi.fn(async (): Promise<ClaudeSubscriptionUsageSnapshot | 'empty'> => SNAPSHOT),
     recordSnapshot: vi.fn(async (snapshot: ClaudeSubscriptionUsageSnapshot) => {
       state.cached = snapshot;
@@ -199,6 +200,7 @@ describe('createClaudeSubscriptionUsageReader', () => {
     let cached: ClaudeSubscriptionUsageSnapshot | null = null;
     const deps = {
       readAccount: vi.fn(() => 'acct-a'),
+      canFetchSnapshot: () => true,
       fetchSnapshot: vi.fn(async (): Promise<ClaudeSubscriptionUsageSnapshot> => ({
         ...SNAPSHOT,
         fiveHour: { utilization: 40, resetsAt: resetSec },

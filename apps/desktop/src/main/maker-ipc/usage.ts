@@ -70,7 +70,7 @@ import { isCodexAccountProvider } from '../maker-host/codex-account-auth.desktop
 import { desktopCodexAuthAdapter } from '../maker-host/auth-adapters.js';
 import { hasClaudeNativeLogin } from '../maker-host/claude-native-auth.js';
 import { peekClaudeCliLoginStatus } from '../maker-host/claude-native-cli-status.js';
-import { readClaudeCliPlanUsage } from '../maker-host/claude-native-cli.desktop.js';
+import { claudeCliPlanUsageReadable, readClaudeCliPlanUsage } from '../maker-host/claude-native-cli.desktop.js';
 import {
   codexPoolResetAccountGone,
   codexResetProviderIdForAccount,
@@ -119,6 +119,7 @@ function currentClaudeAccountFingerprint(): string | null {
 
 const claudeSubscriptionUsageReader = createClaudeSubscriptionUsageReader({
   readAccount: () => (hasClaudeNativeLogin() ? currentClaudeAccountFingerprint() ?? '' : null),
+  canFetchSnapshot: () => claudeCliPlanUsageReadable(),
   fetchSnapshot: async () => {
     const usage = await readClaudeCliPlanUsage();
     if (!usage) return 'empty';
