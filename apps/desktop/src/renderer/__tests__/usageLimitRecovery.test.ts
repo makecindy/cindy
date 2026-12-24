@@ -169,6 +169,24 @@ describe('usage limit recovery detection', () => {
     ).toBeNull();
   });
 
+  it.each([
+    ['18:15:00 后可重试（Asia/Shanghai）', null],
+    ['18:15:30 后可重试（Asia/Shanghai）', null],
+    ['18:15： 30 后可重试（Asia/Shanghai）', null],
+    ['118:15 后可重试（Asia/Shanghai）', null],
+    ['24:15 后可重试（Asia/Shanghai）', null],
+    ['18:60 后可重试（Asia/Shanghai）', null],
+    ['北京时间 18:58 后可重试（UTC）', null],
+    ['18:58（东八区）后（UTC）可重试', null],
+    ['北京时间 18:58 后可重试（CST）', null],
+    ['北京时间 18:58 后可重试（Asia/Shanghai）', '2026-01-24T10:58:00Z'],
+    ['UTC 18:58 后可重试（Etc/GMT）', '2026-01-24T18:58:00Z'],
+    ['17:58 后可重试（Asia/Shanghai）', '2026-01-25T09:58:00Z'],
+  ])('validates the complete Chinese clock and its zones in %s', (message, resetAt) => {
+    expect(extractUsageLimitRecoveryHint({ errorStatus: 429, message }, NOW))
+      .toEqual({ resetAtMs: resetAt === null ? null : Date.parse(resetAt) });
+  });
+
   it('respects explicit Chinese dates and rejects unparsed date qualifiers', () => {
     expect(
       extractUsageLimitRecoveryHint(

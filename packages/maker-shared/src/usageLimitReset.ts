@@ -16,7 +16,7 @@ const CHINESE_CLOCK_RETRY_RE = new RegExp(
     + `(?:重试|请求|尝试|使用)`
     + `(?:\\s*[（(]([^）)]+)[）)])?`
     + `(?=$|[\\s，。,;；:：.!！])`,
-  'g',
+  'gi',
 );
 
 const UNSUPPORTED_PREFIX_RE =
@@ -215,7 +215,7 @@ function resolveZone(raw: string | undefined): ZoneSpec | null {
   const value = raw.trim();
   if (!value) return null;
   if (value === '北京时间' || value === '东八区') return { kind: 'iana', timeZone: 'Asia/Shanghai' };
-  if (/^(?:UTC|GMT|Etc\/UTC|Etc\/GMT)$/i.test(value)) return { kind: 'iana', timeZone: 'UTC' };
+  if (/^(?:UTC|GMT|Etc\/UTC|Etc\/GMT)$/i.test(value)) return { kind: 'offset', offsetMinutes: 0 };
   const offset = /^(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$/i.exec(value);
   if (offset) {
     const hours = Number(offset[2]);
@@ -244,17 +244,25 @@ export function parseChineseTimeOfDayResetAt(
 ): number | null {
   CHINESE_CLOCK_RETRY_RE.lastIndex = 0;
   for (const match of text.matchAll(CHINESE_CLOCK_RETRY_RE)) {
+    const prefix = text.slice(0, match.index ?? 0);
+    if (/^\d/.test(match[0]) && /(?:\d[:：]?$|(?:^|[^\d])\d{1,2}[:：]\s+$)/.test(prefix)) continue;
     const hour = Number(match[3] ?? match[5]);
     const minute = Number(match[4] ?? match[6] ?? 0);
     if (!Number.isInteger(hour) || hour < 0 || hour > 23 || minute < 0 || minute > 59) continue;
     const direction = match[8];
     const before = direction === '前' || direction === '之前';
     if (before !== Boolean(match[10])) continue;
-    const explicitZone = match[1]?.trim() || match[7]?.trim() || match[9]?.trim() || match[11]?.trim();
-    const zone = resolveZone(explicitZone);
-    if (!zone) continue;
+    const zones = [match[1], match[7], match[9], match[11]]
+      .filter((value) => value !== undefined)
+      .map(resolveZone);
+    const zone = zones[0];
+    if (!zone || zones.some((other) => {
+      if (zone.kind === 'offset') {
+        return other?.kind !== 'offset' || other.offsetMinutes !== zone.offsetMinutes;
+      }
+      return other?.kind !== 'iana' || other.timeZone !== zone.timeZone;
+    })) continue;
 
-    const prefix = text.slice(0, match.index ?? 0);
     const prefixDate = parseDateQualifier(prefix);
     const inlineDateRaw = match[2];
     const inlineDate = inlineDateRaw
