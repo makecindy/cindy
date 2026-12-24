@@ -1,3 +1,4 @@
+import { INLINE_TEXT_PREVIEW_BYTES, localTextPages, openTextPages, isBinaryPreviewText } from './textPreviewPages';
 import type { FilePeerVideoCompat } from '@cindy/device-link';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
@@ -26,6 +27,7 @@ import {
 
 export interface RemoteAbsFileFetchDeps {
   stream?: boolean;
+  latest?: boolean;
   mediaKind?: 'image' | 'video' | 'audio';
   videoCompat?: FilePeerVideoCompat;
   skipCache?: boolean;
@@ -204,6 +206,7 @@ export async function fetchRemoteAbsFileToMedia(
       beforeFetch: () => deps.openLink(deps.deviceId),
       ...(deps.deleteOssObject ? { discardBackgroundOssKey: deps.deleteOssObject } : {}),
       ...(deps.stream === false ? { stream: false } : { reusable: true }),
+      ...(deps.latest ? { latest: true } : {}),
       ...(deps.videoCompat ? { videoCompat: deps.videoCompat } : {}),
       ...(deps.onProgress ? { onProgress: deps.onProgress } : {}),
       ...(forceSkipCache ? { skipCache: true } : {}),
@@ -285,7 +288,9 @@ export function adaptTextFilePreviewResult(
   if (res.success && typeof res.data === 'string') {
     return {
       ok: true,
-      data: { relPath: absPath, content: res.data, size: res.size, mtimeMs: 0 },
+      data: { relPath: absPath, content: res.data, size: res.size, mtimeMs: 0,
+        ...(res[localTextPages] ? { [localTextPages]: res[localTextPages] } : {}),
+      },
     };
   }
   if (res.reason === 'oversize') {
@@ -309,7 +314,7 @@ export async function readRemoteTextFilePreview(
     isCurrent: () => boolean;
   },
   path: string,
-  signal: AbortSignal = new AbortController().signal,
+  signal?: AbortSignal,
   ssh?: RemoteMediaSshContext | null,
 ): Promise<RemoteTextFilePreviewResult> {
   const assertActive = () => {
@@ -325,16 +330,16 @@ export async function readRemoteTextFilePreview(
       if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'PAYLOAD_TOO_LARGE') throw error;
     }
     assertActive();
-    if (preview && (!preview.success || !preview.transferRequired)) return preview;
+    if (preview && (preview.success ? !preview.transferRequired : preview.reason !== 'oversize')) return preview;
   }
-  const maxBytes = 10 * 1024 * 1024;
+  const expectedSize = preview?.size;
   const uploaded = new Set<string>();
   let localUri: string | undefined;
   try {
     let media: MobileResolvedRemoteMedia;
     try {
       media = await resolveMobileRemoteMedia(
-        { kind: 'image', url: remoteFileMediaUrl(path, undefined, effSsh, { maxBytes }) },
+        { kind: 'file', url: remoteFileMediaUrl(path, undefined, effSsh, expectedSize ? { maxBytes: expectedSize } : undefined) },
         { fetchRemoteMedia: deps.maker.fetchRemoteMedia, presignGet: deps.presignGet },
         { signal, stream: false, revalidate: true, beforeFetch: async () => {
           assertActive();
@@ -346,13 +351,13 @@ export async function readRemoteTextFilePreview(
       if (effSsh) {
         const msg = error instanceof Error ? error.message : String(error);
         if (/\[MEDIA_SOURCE_MISSING\]|ENOENT|NOT_FOUND/i.test(msg)) {
-          return { success: false, reason: 'not_found', size: 0, limitMb: 10 };
+          return { success: false, reason: 'not_found', size: 0 };
         }
         if (/超出取件大小上限|REMOTE_FILE_TOO_LARGE|FILE_TOO_LARGE/i.test(msg)) {
-          return { success: false, reason: 'oversize', size: maxBytes + 1, limitMb: 10 };
+          return { success: false, reason: 'oversize', size: expectedSize ?? 0 };
         }
         if (/\[PERMISSION_DENIED\]|\bFORBIDDEN\b/i.test(msg)) {
-          return { success: false, reason: 'forbidden', size: 0, limitMb: 10 };
+          return { success: false, reason: 'forbidden', size: 0 };
         }
       }
       throw error;
@@ -360,22 +365,29 @@ export async function readRemoteTextFilePreview(
     if (media.url.startsWith('file://')) localUri = media.url;
     assertActive();
     if (!Number.isSafeInteger(media.size) || media.size < 0) throw new Error('PREVIEW_CHANGED');
-    if (media.size > maxBytes) return { success: false, reason: 'oversize', size: media.size, limitMb: 10 };
+    if (expectedSize !== undefined && media.size !== expectedSize) throw new Error('PREVIEW_CHANGED');
     if (media.inlineBase64 !== undefined) {
       const bytes = Uint8Array.from(atob(media.inlineBase64), (c) => c.charCodeAt(0));
       if (bytes.byteLength !== media.size) throw new Error('PREVIEW_CHANGED');
       const data = new TextDecoder('utf-8').decode(bytes);
       assertActive();
-      return { success: true, data, size: media.size, limitMb: 10 };
+      return { success: true, data, size: media.size };
     }
     const { withDownloadedRemoteMediaFile } = await import('./remoteMediaDiskCacheExpo');
-    const result = await withDownloadedRemoteMediaFile(media.url, media.mimeType, maxBytes, async (file) => {
+    localUri = undefined;
+    const result = await withDownloadedRemoteMediaFile<RemoteTextFilePreviewResult>(media.url, media.mimeType, undefined, async (file) => {
       assertActive();
       if (file.size !== media.size) throw new Error('PREVIEW_CHANGED');
+      if (file.size > INLINE_TEXT_PREVIEW_BYTES) {
+        const pages = await openTextPages(file);
+        assertActive();
+        if (isBinaryPreviewText(pages.first)) return { success: false, reason: 'read_failed', size: file.size };
+        return { success: true, data: pages.first, size: file.size, ...(signal ? { [localTextPages]: pages } : {}) };
+      }
       const data = await file.text();
       assertActive();
-      return { success: true, data, size: media.size, limitMb: 10 };
-    }, signal);
+      return { success: true, data, size: media.size };
+    }, signal, undefined, { allowEmpty: true, expectedBytes: media.size, retainUntil: value => value[localTextPages] ? signal : undefined });
     assertActive();
     if (!result) throw new Error('PREVIEW_READ_FAILED');
     return result;

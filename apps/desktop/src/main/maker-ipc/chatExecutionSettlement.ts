@@ -487,6 +487,9 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
         if (run.attachedTasks) await attachPublicTasks(run, pending, run.attachedTasks);
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         run.lifecycle.markSettled();
+        if (action === 'complete' && run.assistant && run.sessionId) {
+          void Promise.resolve(deps.onGroupAssistantReplyDelivered?.(run.sessionId)).catch(() => undefined);
+        }
         if (pending.cancelled || pending.terminal.outcome === 'error') textProgress.delete(run.sessionId);
         else if (run.textProgress) {
           const runtime = laneContext(run.sessionId);

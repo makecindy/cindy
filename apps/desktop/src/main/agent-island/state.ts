@@ -131,6 +131,7 @@ interface AgentIslandSessionMeta {
 interface ApplyAgentIslandEventOptions {
   suppressCompletionAttention?: boolean;
   preserveCompletionAttention?: boolean;
+  retainQuietCompletion?: boolean;
   allowCompletionAfterTerminalError?: boolean;
 }
 
@@ -598,6 +599,18 @@ export function createAgentIslandUserPromptRollbackToken(
   };
 }
 
+export function dismissAgentIslandRollbackInteraction(
+  state: AgentIslandState,
+  token: AgentIslandUserPromptRollbackToken,
+  requestId: string,
+  now: number,
+): void {
+  if (!token.session) return;
+  const sessions = new Map([[token.sessionId, token.session]]);
+  dismissPendingInteraction({ ...state, sessions }, token.session, requestId, now, { requirePending: true });
+  token.session = sessions.get(token.sessionId) ?? null;
+}
+
 export function rollbackAgentIslandUserPrompt(
   state: AgentIslandState,
   token: AgentIslandUserPromptRollbackToken,
@@ -753,6 +766,7 @@ export function applyAgentIslandEvent(
         completeAgentIslandSession(state, session, now, {
           suppressAttention: options.suppressCompletionAttention === true,
           preserveAttention: options.preserveCompletionAttention === true,
+          retainQuietCompletion: options.retainQuietCompletion === true,
         });
       }
       return true;
@@ -842,6 +856,7 @@ export function applyAgentIslandEvent(
     completeAgentIslandSession(state, session, now, {
       suppressAttention: options.suppressCompletionAttention === true,
       preserveAttention: options.preserveCompletionAttention === true,
+      retainQuietCompletion: options.retainQuietCompletion === true,
     });
     if (session.sourceDeviceId === null && !session.groupChat && session.phase === 'completed') {
       const policy = event.agentMeta?.turnInboxPolicy;
@@ -1182,7 +1197,7 @@ export function completeAgentIslandSessionWithoutAttention(
   state: AgentIslandState,
   sessionId: string,
   now: number,
-  options: { preserveAttention: boolean },
+  options: { preserveAttention: boolean; retainQuietCompletion?: boolean },
 ): boolean {
   const session = state.sessions.get(sessionId);
   if (!session) return false;
@@ -1198,6 +1213,7 @@ export function completeAgentIslandSessionWithoutAttention(
   completeAgentIslandSession(state, session, now, {
     suppressAttention: true,
     preserveAttention: options.preserveAttention,
+    retainQuietCompletion: options.retainQuietCompletion,
   });
 
   if (canDropIdleSession(session, now)) {
@@ -2149,7 +2165,7 @@ function completeAgentIslandSession(
   state: AgentIslandState,
   session: AgentIslandSessionState,
   now: number,
-  options: { suppressAttention: boolean; preserveAttention: boolean },
+  options: { suppressAttention: boolean; preserveAttention: boolean; retainQuietCompletion?: boolean },
 ): void {
   if (session.phase === 'error' && !session.completionAllowedAfterTerminalError) return;
 
@@ -2170,7 +2186,7 @@ function completeAgentIslandSession(
   session.completionAllowedAfterTerminalError = false;
 
   if (options.suppressAttention) {
-    session.completedUntil = null;
+    session.completedUntil = options.retainQuietCompletion ? now + AGENT_ISLAND_COMPLETION_DWELL_MS : null;
     session.revealUntil = null;
     session.deferredReveal = false;
     session.deferredRevealReason = null;

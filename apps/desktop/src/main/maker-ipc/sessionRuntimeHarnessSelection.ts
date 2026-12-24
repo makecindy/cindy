@@ -241,6 +241,7 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
     const code = (error as { code?: string }).code;
     if (
       code === 'CONFLICT' ||
+      code === 'HARNESS_SWITCH_NOT_READY' ||
       code === 'NOT_FOUND' ||
       code === 'INVALID_PARAMS' ||
       code === 'PRECONDITION_FAILED' ||
@@ -259,7 +260,8 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
     ) {
       return {
         ok: false,
-        errorCode: code === 'CONFLICT' || code === 'NOT_FOUND' ? code : 'ROUTE_UNAVAILABLE',
+        errorCode: code === 'HARNESS_SWITCH_NOT_READY' ? 'CONFLICT'
+          : code === 'CONFLICT' || code === 'NOT_FOUND' ? code : 'ROUTE_UNAVAILABLE',
         message: error instanceof Error ? error.message : String(error),
       };
     }

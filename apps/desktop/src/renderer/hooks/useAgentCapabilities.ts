@@ -3,11 +3,16 @@ import {
   canProbeModelCatalogTransport,
   invokeModelCatalog,
   isModelCatalogTargetDisconnected,
+  isModelCatalogTargetRevoked,
+  MODEL_CATALOG_TARGET_ACCESS_REVOKED,
   MODEL_CATALOG_TARGET_OFFLINE,
   modelCatalogTransportErrorMessage,
   probeModelCatalogTransportReady,
+  captureModelCatalogTransportProbeStamp,
+  isModelCatalogTransportProbeStampCurrent,
   type ModelCatalogLinkShape,
 } from '@/lib/invokeModelCatalog';
+import { isRemoteAgentDeviceSource } from '../../shared/providerShare';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { MetadataSnapshotExpiry, readProviderMetadataContinuity } from '@cindy/device-link';
@@ -110,9 +115,14 @@ export function canExposeWritableDirsChange(options: {
 export type CompactChannel = 'claude-input' | 'compact-session';
 
 export function resolveManualCompactChannel(
-  agentKind: AgentKind | null | undefined,
+  agentKind: AgentKind | 'acp' | null | undefined,
   capabilities: Pick<AgentCapabilities, 'manualCompact'> | null | undefined,
+  pluginSource?: { remoteHostId?: string | null; agentDeviceId?: string | null },
 ): CompactChannel | null {
+  if (pluginSource) {
+    const { remoteHostId, agentDeviceId } = pluginSource;
+    return !remoteHostId && (!agentDeviceId || isRemoteAgentDeviceSource(agentDeviceId)) ? 'compact-session' : null;
+  }
   if (agentKind === 'claude-code') return 'claude-input';
   if (capabilities?.manualCompact?.supported) return 'compact-session';
   return null;
@@ -389,6 +399,18 @@ async function fetchCapabilities(
   deviceId?: string,
 ): Promise<AgentCapabilities | null> {
   const key = cacheKey(agentKind, deviceId);
+  if (deviceId && isModelCatalogTargetRevoked(deviceId)) {
+    cache.delete(key);
+    displayCache.delete(key);
+    expiry.forget(key);
+    inflight.delete(key);
+    notifyRemoteCapabilities(deviceId, agentKind, {
+      status: 'error',
+      error: MODEL_CATALOG_TARGET_ACCESS_REVOKED,
+      clearDisplay: true,
+    });
+    throw new Error(MODEL_CATALOG_TARGET_ACCESS_REVOKED);
+  }
   const cached = expiry.valid(key) ? cache.get(key) : undefined;
   if (cached && !unchecked.has(cached)) return cached;
   if (deviceId && isModelCatalogTargetDisconnected(deviceId)) {
@@ -415,13 +437,18 @@ async function fetchCapabilities(
     if (!dl) throw new Error('device-link IPC not available');
     if (canProbeModelCatalogTransport(dl, deviceId)) {
       const startOwner = getDataOwnerGeneration();
+      const probeStamp = captureModelCatalogTransportProbeStamp(deviceId);
       const status = await probeModelCatalogTransportReady(dl, deviceId);
       if (!isDataOwnerGenerationCurrent(startOwner)) {
         return null;
       }
+      if (status === 'access-revoked' && !isModelCatalogTargetRevoked(deviceId)
+        && !isModelCatalogTransportProbeStampCurrent(probeStamp)) {
+        return fetchCapabilities(agentKind, deviceId);
+      }
       const refreshedCache = expiry.valid(key) ? cache.get(key) : undefined;
-      if (refreshedCache && refreshedCache !== cached) return refreshedCache;
-      const activeInflight = inflight.get(key);
+      if (status !== 'access-revoked' && refreshedCache && refreshedCache !== cached) return refreshedCache;
+      const activeInflight = status === 'access-revoked' ? undefined : inflight.get(key);
       if (activeInflight) return activeInflight;
       if ((deviceGen.get(deviceId) ?? 0) !== startGen) {
         return null;
@@ -432,7 +459,17 @@ async function fetchCapabilities(
           return refreshedCache;
         }
         const message = modelCatalogTransportErrorMessage(status);
-        notifyRemoteCapabilities(deviceId, agentKind, { status: 'error', error: message });
+        if (status === 'access-revoked') {
+          cache.delete(key);
+          displayCache.delete(key);
+          expiry.forget(key);
+          inflight.delete(key);
+        }
+        notifyRemoteCapabilities(deviceId, agentKind, {
+          status: 'error',
+          error: message,
+          ...(status === 'access-revoked' ? { clearDisplay: true as const } : {}),
+        });
         throw new Error(message);
       }
     }
@@ -452,6 +489,7 @@ async function fetchCapabilities(
           const last = expiryRereadAt.get(key);
           if ((remoteListeners.get(key)?.size ?? 0) === 0 || inflight.has(key)
             || isModelCatalogTargetDisconnected(deviceId)
+            || isModelCatalogTargetRevoked(deviceId)
             || (last !== undefined && now - last < EXPIRY_REREAD_MIN_INTERVAL_MS)) {
             retireDeviceCapabilityKey(deviceId, agentKind, true);
             return;
@@ -701,11 +739,17 @@ export async function prefetchDeviceCapabilities(
   await Promise.allSettled(agents.map((agent) => fetchCapabilities(agent, deviceId)));
 }
 
-export function evictControlledDeviceCapabilities(taskDeviceId: string, recovered?: ReadonlySet<string>): void {
+export function evictControlledDeviceCapabilities(
+  taskDeviceId: string,
+  recovered?: ReadonlySet<string>,
+  options?: { keepIdle?: boolean; error?: string },
+): void {
   const devices = new Set([...cache.keys(), ...displayCache.keys(), ...inflight.keys(), ...remoteListeners.keys()]
     .map(key => key.slice(0, key.lastIndexOf(':'))));
   for (const key of devices) {
-    if (parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId && !recovered?.has(key)) evictDeviceCapabilities(key);
+    if (parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId && !recovered?.has(key)) {
+      evictDeviceCapabilities(key, options);
+    }
   }
 }
 
@@ -740,11 +784,16 @@ export function evictDeviceCapabilities(
     keepCached?: ReadonlySet<string>;
     skipRoutedKeys?: ReadonlySet<string>;
     error?: string;
+    routedScope?: 'all' | 'task';
   },
 ): void {
+  const routedScope = options?.routedScope ?? 'all';
   if (!options?.directOnly) {
     if (!parseModelCatalogKey(deviceId)) {
-      routedCapabilityGenerations.set(deviceId, getRoutedCapabilityGeneration(deviceId) + 1);
+      routedTaskCapabilityGenerations.set(deviceId, (routedTaskCapabilityGenerations.get(deviceId) ?? 0) + 1);
+      if (routedScope === 'all') {
+        routedAgentCapabilityGenerations.set(deviceId, (routedAgentCapabilityGenerations.get(deviceId) ?? 0) + 1);
+      }
     }
     const scopedDevices = new Set([
       ...cache.keys(),
@@ -754,7 +803,12 @@ export function evictDeviceCapabilities(
     ].map(key => key.slice(0, key.lastIndexOf(':'))));
     for (const key of scopedDevices) {
       const route = parseModelCatalogKey(key);
-      if (route && (route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)) {
+      if (
+        route
+        && (routedScope === 'task'
+          ? route.taskDeviceId === deviceId
+          : route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)
+      ) {
         if (options?.skipRoutedKeys?.has(key)) continue;
         evictDeviceCapabilities(key, options);
       }
@@ -797,10 +851,15 @@ export function evictDeviceCapabilities(
   }
 }
 
-const routedCapabilityGenerations = new Map<string, number>();
+const routedTaskCapabilityGenerations = new Map<string, number>();
+const routedAgentCapabilityGenerations = new Map<string, number>();
 
 export function getRoutedCapabilityGeneration(deviceId: string): number {
-  return routedCapabilityGenerations.get(deviceId) ?? 0;
+  return routedTaskCapabilityGenerations.get(deviceId) ?? 0;
+}
+
+export function getRoutedAgentCapabilityGeneration(deviceId: string): number {
+  return routedAgentCapabilityGenerations.get(deviceId) ?? 0;
 }
 
 export function evictAllRemoteCapabilities(options?: { keepIdle?: boolean }): void {

@@ -263,6 +263,7 @@ export interface SessionSendOptions extends SendOptions {
   onTurnReserved?: (turnGeneration: number) => void;
   onDispatching?: () => void;
   onProviderDispatch?: () => void;
+  onProviderDispatchRejected?: (message?: string) => void;
 }
 
 export interface SessionTurnLifecycleObserver {
@@ -843,6 +844,10 @@ export class Session {
 
   dismissAsyncQuestionsForUserInput(): void { this.asyncUserQuestions.expire('superseded'); }
 
+  hasPendingAsyncQuestions(): boolean {
+    return this.asyncUserQuestions.hasPending();
+  }
+
   manageAsyncUserQuestions(input: { action: 'list' } | { action: 'withdraw'; request_ids: string[]; reason: string }) {
     if (this.getStatus() !== 'active' || this.terminationStarted) throw new Error('No active question session');
     return input.action === 'list'
@@ -875,6 +880,7 @@ export class Session {
       onAccepted,
       onDispatching,
       onProviderDispatch,
+      onProviderDispatchRejected,
       onTurnReserved,
       resolveAutoReviewUserIntent,
       ...handleOpts
@@ -1105,6 +1111,7 @@ export class Session {
       } catch (e) {
         if (e instanceof TurnDispatchRejectedError) {
           dispatchConfirmedUndispatched = true;
+          onProviderDispatchRejected?.(e.message);
           if (remotePolicyMode && !reservation.cancelled) {
             const unsupported = new TurnPermissionPolicyUnsupportedError(this.agentKind, remotePolicyMode);
             if (e.message === unsupported.message) throw unsupported;

@@ -237,6 +237,15 @@ it('preserves nested list rows and source-line locations in the file reader', ()
   expect(html).toContain('<span class="list-marker">2.</span>');
 });
 
+it('lets long ordered-list markers grow on one line', () => {
+  const html = buildSelectableMarkdownHtml('10. ten\n\n100. hundred', { markerWidth: 20 });
+  expect(html).toContain('<span class="list-marker">100.</span>');
+  const rule = html.match(/#xdt-content \.list-marker \{([^}]*)\}/)![1];
+  expect(rule).toMatch(/flex:\s*0 0 auto;/);
+  expect(rule).toMatch(/min-width:\s*20px;/);
+  expect(rule).toMatch(/white-space:\s*nowrap;/);
+});
+
 describe('buildSelectableMarkdownHtml carousel & interactive images', () => {
   it('renders carousel blocks with slide switcher and interactive image slots when interactiveImages is enabled', () => {
     const md = [
