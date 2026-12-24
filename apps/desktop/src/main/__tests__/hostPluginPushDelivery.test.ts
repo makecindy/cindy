@@ -9,7 +9,11 @@ import {
 } from '../../../../../packages/maker-shared/src/hostMarketInstallProtocol';
 import { ORCA_SAVED_TEAMS_CHANGED } from '@cindy/maker-shared/host-ipc-registry';
 import { PROJECT_IMPORTS_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
+import { HOOK_CONTROL_EVENT } from '../../shared/hookControlIpc';
+import { MODEL_ACCESS_STATUS_CHANNEL } from '../../shared/modelAccess';
 import { PEER_INBOX_CHANGED_CHANNEL } from '../../shared/peerInbox';
+import { PLUGIN_ENGINES_PUSH } from '../../shared/pluginEngines';
+import { TASK_ARCHIVE_NOTICE, TASK_MANAGEMENT_CHANGED } from '../../shared/taskManagement';
 import { MAKER_PUSH } from '../maker-ipc/channels';
 import { deliverHostPluginPush, deliverHostPreferencePush, deliverHostSkillhubRefresh, isHostActiveOwnerPush, type HostPluginPushWindow } from '../hostPluginPushDelivery';
 
@@ -321,6 +325,16 @@ describe('deliverHostPluginPush', () => {
     [PEER_INBOX_CHANGED_CHANNEL, null],
     [PROJECT_IMPORTS_CHANGED_CHANNEL, { jobs: [] }],
     [ORCA_SAVED_TEAMS_CHANGED, 3],
+    [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, { sessionId: 'task' }],
+    [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED, { sessionId: 'task' }],
+    [HOOK_CONTROL_EVENT.STATUS_CHANGED, { enabled: true }],
+    [HOOK_CONTROL_EVENT.SHARED_PREFS_CHANGED, { prefs: {} }],
+    [HOOK_CONTROL_EVENT.TELEGRAM_BEHAVIOR_CHANGED, { bindingId: 'binding' }],
+    [HOOK_CONTROL_EVENT.WORKSPACE_PROVIDER_SOURCE_CHANGED, []],
+    [PLUGIN_ENGINES_PUSH.CHANGED, []],
+    [MODEL_ACCESS_STATUS_CHANNEL, { state: 'ok', source: 'server', endpoint: null, accountTier: 'free' }],
+    [TASK_ARCHIVE_NOTICE, { ownerId: 'account-a', batchId: 'batch', count: 2 }],
+    [TASK_MANAGEMENT_CHANGED, { ownerId: 'account-a' }],
   ])('forwards host live push %s only to trusted windows in the active account generation', (channel, payload) => {
     expect(isHostActiveOwnerPush(channel)).toBe(true);
     expect(isHostActiveOwnerPush(channel + ':other')).toBe(false);
