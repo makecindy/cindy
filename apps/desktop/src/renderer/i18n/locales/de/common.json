@@ -2727,21 +2727,13 @@
         "width": "Inhaltsbreite",
         "hint": "Der Anteil bezieht sich auf den Platz zwischen den Chaträndern. Schmale Bereiche passen sich automatisch an."
       },
+      "selectionMenuPlacement": {
+        "label": "Position des Textauswahlmenüs",
+        "auto": "Automatisch",
+        "below": "Bevorzugt unten"
+      },
       "title": "Darstellung",
       "modeLabel": "Darstellungsmodus",
-      "limitedAppearance": {
-        "label": "Oberflächeneffekte",
-        "mascot": "Festtagskatze",
-        "options": {
-          "off": "Keine",
-          "christmas": "Weiße Weihnacht"
-        },
-        "menu": {
-          "hideMascot": "Katze ausblenden",
-          "closeAll": "Alles ausschalten",
-          "openSettings": "Zu den Darstellungseinstellungen"
-        }
-      },
       "appIcon": {
         "label": "Dock-Symbol",
         "description": "Wähle das Symbol, das die App im Dock verwendet",
@@ -3073,6 +3065,12 @@
           "label": "Sichtschutz anzeigen nach",
           "hint": "So lange darf niemand Tastatur oder Maus berühren, bevor der Sichtschutz erscheint. Standard ist die Zeit, nach der das System den Bildschirm ausschaltet.",
           "system": "Zeit bis Bildschirm aus"
+        },
+        "appearance": {
+          "label": "Darstellung des Sichtschutzes",
+          "hint": "Standard zeigt Illustration, Logo und Status. Vollständig schwarz zeigt nur einen schwarzen Bildschirm.",
+          "default": "Standard",
+          "black": "Vollständig schwarz"
         },
         "hintWindows": "Cindy verhindert den Ruhezustand bei Inaktivität. Während Aufgaben auf diesem Computer laufen oder bald beginnen, bleibt der Bildschirm an. Ohne Aufgaben kann er sich trotzdem ausschalten oder gesperrt werden. In deiner Abwesenheit verdeckt ein Sichtschutz den Bildschirm, und die KI kann weiterarbeiten, solange er nicht gesperrt ist; ein Tastendruck oder Klick sperrt ihn.",
         "hintLinux": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
@@ -6812,6 +6810,15 @@
       "choose": "Verzeichnis auswählen",
       "clear": "Standardverzeichnis löschen",
       "failed": "Das Standard-Arbeitsverzeichnis konnte nicht gespeichert werden. Bitte erneut versuchen."
+    },
+    "taskEditor": {
+      "title": "Externer Editor",
+      "label": "Bevorzugter Editor",
+      "hint": "Zeigt neben dem Ordnernamen lokaler Aufgaben eine Schaltfläche an, die das aktuelle Verzeichnis oder den Worktree in diesem Editor öffnet.",
+      "off": "Schaltfläche ausblenden",
+      "saveFailed": "Editor-Einstellung konnte nicht gespeichert werden",
+      "open": "Aktuellen Arbeitsordner mit {{editor}} öffnen",
+      "openFailed": "Dieser Ordner kann nicht mit {{editor}} geöffnet werden. Prüfe, ob die App installiert ist und der Ordner noch vorhanden ist."
     },
     "linkOpen": {
       "title": "Links öffnen",
@@ -13496,7 +13503,7 @@
       "filterRgUnavailable": "ripgrep ist auf dem Remote-Gerät nicht installiert; Filtern nach Dateinamen ist nicht verfügbar",
       "filterIndexFailed": "Dateiindizierung fehlgeschlagen",
       "filterTruncated": "Zu viele Ergebnisse, die ersten {{limit}} werden angezeigt. Grenze den Suchbegriff ein",
-      "deviceTooOld": "Auf dem Remote-Gerät läuft eine ältere Version von {{appName}}, die keinen Remote-Dateizugriff unterstützt. Aktualisiere sie und versuche es erneut",
+      "channelNotAllowed": "Das Remote-Gerät bietet den Remote-Dateizugriff nicht an oder erlaubt ihn nicht",
       "loadFailed": "Dateibaum konnte nicht geladen werden",
       "unsupportedDropFile": "Für dieses Dateiformat ist noch keine Vorschau verfügbar",
       "multipleDropFilesUnsupported": "Lege jeweils nur eine Datei ab"
@@ -18611,6 +18618,7 @@
       "taskInactive": "Diese Aufgabe kann gerade keine Nachrichten empfangen.",
       "inputNotSupported": "Dieser Computer unterstützt diesen Nachrichtentyp für die Aufgabe nicht.",
       "taskClearedBeforeSend": "Die Aufgabe wurde oder wird gerade geleert. Die Nachricht bleibt auf diesem Gerät gespeichert.",
+      "pluginEngineLeadOnly": "Der andere Computer nimmt Nachrichten für diese Plugin-Engine-Aufgabe nur vom Computer des Lead an.",
       "invalidInput": "Der Computer hat die Nachricht wegen ungültiger Inhalte abgelehnt.",
       "maintenanceRetry": "Der Cindy-Hintergrunddienst bereitet die Wartung vor. Dein Entwurf bleibt erhalten. Versuche es später erneut.",
       "profileInUseByDesktop": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet. Beende sie und sende dann erneut.",
@@ -19811,6 +19819,7 @@
       "networkReconnecting": "Verbindung unterbrochen — wird wiederhergestellt ({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "Der Modellanbieter ist vorübergehend ausgelastet. Automatischer Neuversuch ({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "Anfragelimit erreicht — automatischer Neuversuch ({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "Anfragelimit erreicht — automatischer Neuversuch ({{attempt}}/{{maxAttempts}})… Voraussichtlich wieder verfügbar ab {{resetAt}}.",
       "overloadBusy": "Der Modellanbieter ist vorübergehend ausgelastet und hat keine freie Kapazität. Klicke auf „Erneut versuchen“ oder wechsle das Modell.",
       "overloadBusyNoRetry": "Der Modellanbieter ist vorübergehend ausgelastet und hat keine freie Kapazität. Versuche es später erneut oder wechsle das Modell.",
       "streamInterrupted": "Die Antwortübertragung des Modellanbieters wurde unterbrochen. Klicke auf „Erneut versuchen“.",
@@ -25895,6 +25904,7 @@
       "cleared": "Ziel entfernt"
     },
     "wake": "Ziel wecken",
+    "wakeByMessage": "Sende eine Nachricht, um fortzufahren.",
     "networkResumeNotice": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt"
   },
   "review": {
@@ -28710,6 +28720,10 @@
   "crashDiagnosis": {
     "title": "Cindy wurde unerwartet beendet",
     "description": "Möchtest du die Ursache untersuchen? Wir bereiten einen Aufgabenentwurf mit Beendigungsdetails und bereinigten Protokollen vor, den du vor dem Senden prüfen kannst. Auch erzwungenes Beenden oder ein Stromausfall kann die Ursache sein.",
+    "windowProcessKilled": {
+      "title": "Der Fensterprozess von Cindy wurde von außen beendet",
+      "description": "Der Fensterprozess wurde von einem anderen Programm oder dem System zwangsweise beendet, wodurch Cindy geschlossen wurde. Möchtest du die Ursache untersuchen? Wir bereiten einen Aufgabenentwurf mit Beendigungsdetails und bereinigten Protokollen vor, den du vor dem Senden prüfen kannst."
+    },
     "diagnose": "Problem untersuchen",
     "later": "Nicht jetzt",
     "logExcerpt": "Relevante Protokolle (Auszug, möglicherweise unvollständig)",

@@ -2689,21 +2689,13 @@
         "width": "內容之寬",
         "hint": "以對談兩旁留白之外為準。欄狹則自調。"
       },
+      "selectionMenuPlacement": {
+        "label": "選中文字時之選單位置",
+        "auto": "自適",
+        "below": "下方為先"
+      },
       "title": "儀容",
       "modeLabel": "顯示之式",
-      "limitedAppearance": {
-        "label": "界面之效",
-        "mascot": "節慶之貓",
-        "options": {
-          "off": "無",
-          "christmas": "聖誕白雪"
-        },
-        "menu": {
-          "hideMascot": "隱節慶之貓",
-          "closeAll": "悉關之效",
-          "openSettings": "往外觀之設"
-        }
-      },
       "appIcon": {
         "label": "Dock 之標",
         "description": "擇應用於 Dock 所用之標",
@@ -3035,6 +3027,12 @@
           "label": "離座幾時啟隱私畫面",
           "hint": "鍵鼠無人觸及滿此時，乃覆隱私畫面。默與系統熄屏之時同。",
           "system": "從系統熄屏之時"
+        },
+        "appearance": {
+          "label": "隱私畫面之貌",
+          "hint": "預設則顯插畫、標誌與狀態之示，純黑則唯黑屏而已。",
+          "default": "預設之畫",
+          "black": "純黑"
         },
         "hintWindows": "啟之則機閒不眠。本機差事方行或將始，則屏常明。無差事時，屏猶或熄或鎖。離席則以隱私畫面覆之，屏未鎖時 AI 可續作；有人按鍵或點按則鎖屏。",
         "hintLinux": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
@@ -6715,6 +6713,15 @@
       "choose": "擇目錄",
       "clear": "清常例目錄",
       "failed": "存常例工作目錄未成，請重試"
+    },
+    "taskEditor": {
+      "title": "外部編器",
+      "label": "所好編器",
+      "hint": "於本機差事目錄名旁置鈕，以所選編器啟目前目錄或 worktree。",
+      "off": "隱其鈕",
+      "saveFailed": "編器偏好存之不成",
+      "open": "以 {{editor}} 啟目前工作目錄",
+      "openFailed": "不可用 {{editor}} 啟此目錄，須確認該應用已安裝，且目錄猶存。"
     },
     "linkOpen": {
       "title": "啟連結",
@@ -13432,7 +13439,7 @@
       "filterRgUnavailable": "遠方之機未裝 ripgrep，不能篩檔名",
       "filterIndexFailed": "卷索引未成",
       "filterTruncated": "所得過多，僅示前 {{limit}} 條；請縮其關鍵詞",
-      "deviceTooOld": "彼裝置之 {{appName}} 版本過舊，不支援遠端覽卷，請升級後再試",
+      "channelNotAllowed": "彼裝置未提供或未許遠端覽卷",
       "loadFailed": "卷樹載入未成",
       "unsupportedDropFile": "此格式之卷，暫不能展示",
       "multipleDropFilesUnsupported": "一次僅可拖入一卷"
@@ -18520,6 +18527,7 @@
       "taskInactive": "此差事今不能收訊。",
       "inputNotSupported": "此機尚不能向此差事傳此類之訊。",
       "taskClearedBeforeSend": "差事已清或方清，訊猶存於此機。",
+      "pluginEngineLeadOnly": "彼機唯受 Lead 所在之機傳於此法器引擎差事之訊。",
       "invalidInput": "此訊有誤，此機未收。",
       "maintenanceRetry": "Cindy 背景服務將修，稿已留存，請稍後再試。",
       "profileInUseByDesktop": "此資料為獨行之 Cindy 電腦端所用。先退其程，再傳訊。",
@@ -19732,6 +19740,7 @@
       "networkReconnecting": "網路連線中斷，方重連（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetrying": "模型供方暫繁，方自重試（{{attempt}}/{{maxAttempts}}）…",
       "rateLimitRetrying": "請求受限流，方自動再試（{{attempt}}/{{maxAttempts}}）…",
+      "rateLimitRetryingWithReset": "請求受限流，方自動再試（{{attempt}}/{{maxAttempts}}），預計 {{resetAt}} 後可再試…",
       "overloadBusy": "模型供方暫繁，無餘力可承。可點「重試」，或更他型。",
       "overloadBusyNoRetry": "模型供方暫繁，無餘力可承。可少頃再試，或更他型。",
       "streamInterrupted": "模型供方傳覆中斷，可點「重試」。",
@@ -25747,6 +25756,7 @@
       "cleared": "目標已清"
     },
     "wake": "喚醒目標",
+    "wakeByMessage": "發一言，即可續行。",
     "networkResumeNotice": "網路已復，續推目標"
   },
   "review": {
@@ -28546,6 +28556,10 @@
   "crashDiagnosis": {
     "title": "Cindy 前次異常而止",
     "description": "欲究其因乎？將取退出之記與已隱敏文之日誌，備為差事草稿，閱定乃發。強止或斷電，亦可致此。",
+    "windowProcessKilled": {
+      "title": "Cindy 前次窗程為外所止",
+      "description": "窗程為他程式或系統強止，致 Cindy 閉。欲究其因乎？將取退出之記與已隱敏文之日誌，備為差事草稿，閱定乃發。"
+    },
     "diagnose": "診斷其因",
     "later": "暫置",
     "logExcerpt": "相關日誌（節錄，或有未全）",

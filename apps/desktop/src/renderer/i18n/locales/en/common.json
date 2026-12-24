@@ -2727,21 +2727,13 @@
         "width": "Content width",
         "hint": "A share of the space between the chat margins. Narrow panes adjust automatically."
       },
+      "selectionMenuPlacement": {
+        "label": "Text selection menu position",
+        "auto": "Automatic",
+        "below": "Prefer below"
+      },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
-      "limitedAppearance": {
-        "label": "Interface effects",
-        "mascot": "Holiday cat",
-        "options": {
-          "off": "None",
-          "christmas": "White Christmas"
-        },
-        "menu": {
-          "hideMascot": "Hide cat",
-          "closeAll": "Turn everything off",
-          "openSettings": "Open appearance settings"
-        }
-      },
       "appIcon": {
         "label": "Dock icon",
         "description": "Choose the icon the app uses in the Dock",
@@ -3073,6 +3065,12 @@
           "label": "Show privacy screen after",
           "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
           "system": "Display-off time"
+        },
+        "appearance": {
+          "label": "Privacy screen appearance",
+          "hint": "Default shows the illustration, logo, and status. Solid black shows only a black screen.",
+          "default": "Default",
+          "black": "Solid black"
         },
         "hintWindows": "Keeps the computer from sleeping when idle. The screen stays on while tasks on this computer are running or about to start. Without tasks, it may still turn off or lock. A privacy screen covers the screen while you’re away, and AI can keep working while it’s unlocked; a key press or click locks it.",
         "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
@@ -6811,6 +6809,15 @@
       "choose": "Choose directory",
       "clear": "Clear default",
       "failed": "Could not save the default working directory. Try again."
+    },
+    "taskEditor": {
+      "title": "External editor",
+      "label": "Preferred editor",
+      "hint": "Show a button next to the folder name in local sessions to open the current directory or worktree in this editor.",
+      "off": "Hide button",
+      "saveFailed": "Could not save editor preference",
+      "open": "Open current working directory with {{editor}}",
+      "openFailed": "Could not open this directory with {{editor}}. Make sure the app is installed and the directory still exists."
     },
     "linkOpen": {
       "title": "Open Links",
@@ -13495,7 +13502,7 @@
       "filterRgUnavailable": "ripgrep is not installed on the remote machine; file name filtering is unavailable",
       "filterIndexFailed": "File indexing failed",
       "filterTruncated": "Too many results. Showing the first {{limit}}; try a more specific keyword",
-      "deviceTooOld": "The remote device is running an older {{appName}} version that does not support remote file browsing. Update it and try again.",
+      "channelNotAllowed": "The remote device does not offer or allow remote file browsing",
       "loadFailed": "Failed to load the file tree",
       "unsupportedDropFile": "This file format cannot be previewed yet",
       "multipleDropFilesUnsupported": "Drop one file at a time"
@@ -18609,6 +18616,7 @@
       "taskInactive": "This session cannot receive messages right now.",
       "inputNotSupported": "This computer does not support sending this type of message to the session.",
       "taskClearedBeforeSend": "The session was cleared or is being cleared. The message is still saved on this device.",
+      "pluginEngineLeadOnly": "That computer only accepts messages for this plugin engine session from the Lead’s computer.",
       "invalidInput": "The computer rejected the message because its contents are invalid.",
       "maintenanceRetry": "The Cindy background service is preparing for maintenance. Your draft is saved. Try again later.",
       "profileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
@@ -19846,6 +19854,7 @@
       "networkReconnecting": "Connection interrupted — reconnecting ({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "The model provider is temporarily busy. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "Request rate limited — retrying automatically ({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "Request rate limited — retrying automatically ({{attempt}}/{{maxAttempts}}). Expected to be retryable after {{resetAt}}.",
       "overloadBusy": "The model provider is temporarily busy and has no available capacity. Click Retry or switch to another model.",
       "overloadBusyNoRetry": "The model provider is temporarily busy and has no available capacity. Try again later or switch to another model.",
       "streamInterrupted": "The reply stream from the model provider was interrupted mid-response. Click Retry to try again.",
@@ -25893,6 +25902,7 @@
       "cleared": "Goal cleared"
     },
     "wake": "Wake goal",
+    "wakeByMessage": "Send a message to continue.",
     "networkResumeNotice": "Network restored — resuming the goal"
   },
   "review": {
@@ -28708,6 +28718,10 @@
   "crashDiagnosis": {
     "title": "Cindy exited unexpectedly",
     "description": "Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending. An unexpected exit can also result from a forced quit or power loss.",
+    "windowProcessKilled": {
+      "title": "Cindy’s window process was terminated externally",
+      "description": "The window process was forcibly ended by another program or the system, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
+    },
     "diagnose": "Diagnose problem",
     "later": "Not now",
     "logExcerpt": "Relevant logs (excerpt; may be incomplete)",

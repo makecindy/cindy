@@ -192,6 +192,8 @@ vi.mock('react-native', () => {
       },
       style: { minHeight: Object.assign({}, ...[style].flat()).minHeight,
         alignItems: Object.assign({}, ...[style].flat()).alignItems,
+        flexWrap: Object.assign({}, ...[style].flat()).flexWrap,
+        columnGap: Object.assign({}, ...[style].flat()).columnGap,
         paddingTop: Object.assign({}, ...[style].flat()).paddingTop,
         flexShrink: Object.assign({}, ...[style].flat()).flexShrink,
         paddingBottom: [style].flat().filter(Boolean).findLast((item: any) => item.paddingBottom !== undefined)?.paddingBottom,
@@ -214,7 +216,7 @@ vi.mock('react-native', () => {
     },
     Modal: ({ visible, children }: any) => (visible ? el('div', { 'data-testid': 'modal' }, children) : null),
     Pressable: ({ children, onPress, onLongPress, disabled, testID, accessibilityLabel, accessibilityRole, accessibilityHint, accessibilityState,
-      accessibilityActions, onAccessibilityAction, onAccessibilityTap, style, hitSlop }: any) => {
+      accessibilityValue, accessibilityActions, onAccessibilityAction, onAccessibilityTap, style, hitSlop }: any) => {
       const resolvedStyle = typeof style === 'function' ? style({ pressed: false }) : style;
       const flatStyle = Object.assign({}, ...[resolvedStyle].flat(Infinity).filter(Boolean));
       return el(
@@ -225,6 +227,7 @@ vi.mock('react-native', () => {
         'data-hitslop': hitSlop !== undefined ? JSON.stringify(hitSlop) : undefined,
         'aria-label': accessibilityLabel,
         'aria-description': accessibilityHint,
+        'aria-valuetext': accessibilityValue?.text,
         'aria-checked': accessibilityState?.checked !== undefined ? String(accessibilityState.checked) : undefined,
         role: accessibilityRole,
         disabled: onPress ? disabled : undefined,
@@ -8747,6 +8750,36 @@ it('summarizes multiple inline failures under one source message without renderi
 });
 
 describe('Topic Mode interactive UI flows', () => {
+  it.each([
+    ['zh-CN', 0, null],
+    ['zh-CN', 1, '1 条回复'],
+    ['zh-CN', 2, '2 条回复'],
+    ['en', 0, null],
+    ['en', 1, '1 reply'],
+    ['en', 2, '2 replies'],
+  ] as const)('shows the localized topic reply count in %s with count %i', async (lng, replyCount, countLabel) => {
+    const translate = i18n.getFixedT(lng);
+    h.translate = (key, options) => translate(key, options);
+    h.chat.server = true;
+    await render(group({
+      serverBacked: true, chatMode: 'topic', supportsTopicMode: true,
+      messages: [message('root', 1, { authorKind: 'user', authorName: 'Ada', content: 'Release notes', replyCount })],
+    }), 'ready', undefined, '');
+
+    const bar = byId('botGroup.topicCard.replyBar');
+    const reply = translate('groupChat.topicCard.replyTopic');
+    expect(bar?.textContent).toBe(countLabel ?? reply);
+    expect(bar?.getAttribute('aria-label')).toBe(countLabel ? translate('groupChat.thread.open') : reply);
+    expect(bar?.getAttribute('aria-valuetext')).toBe(countLabel);
+    if (countLabel) {
+      const style = byId('botGroup.topicCard.replyHeader')!.style;
+      expect(style.flexWrap).toBe('wrap');
+      expect(parseFloat(style.columnGap)).toBeGreaterThan(0);
+    }
+    await click('botGroup.topicCard.replyBar');
+    expect(h.push).toHaveBeenLastCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', threadRootId: 'root' } });
+  });
+
   it('renders optional topic titles and sends normalized title from composer', async () => {
     h.chat.server = true;
     await render(group({
@@ -9079,8 +9112,8 @@ describe('Topic Mode interactive UI flows', () => {
     await render(data(topics()), 'ready', undefined, '');
     expect(texts('t-text')).toEqual(['Leo Earlier reply', 'Ada Line one line two']);
     expect(bar('t-text')?.textContent).not.toContain('Oldest hidden');
-    expect(bar('t-text')?.getAttribute('aria-label')).toBe('groupChat.thread.open(count=3)');
-    expect(bar('t-text')?.getAttribute('aria-description')).toBe('groupChat.thread.replyCount(count=3) · Leo: Earlier reply · Ada: Line one line two');
+    expect(bar('t-text')?.getAttribute('aria-label')).toBe('groupChat.thread.open');
+    expect(bar('t-text')?.getAttribute('aria-description')).toBe('Leo: Earlier reply · Ada: Line one line two');
     expect(bar('t-text')?.textContent?.split('groupChat.thread.replyCount').length).toBe(2);
     expect(bar('t-text')?.textContent).not.toContain('groupChat.topicCard.replyTopic');
     expect(bar('t-text')?.querySelectorAll('[data-testid="botGroup.topicCard.latestReply.avatar"]')).toHaveLength(2);
@@ -9098,7 +9131,8 @@ describe('Topic Mode interactive UI flows', () => {
     expect(texts('t-image')).toEqual(['Leo groupChat.thread.rootKind.image']);
     expect(bar('t-image')?.textContent).not.toContain('shot.png');
     expect(texts('t-blank')).toEqual([]);
-    expect(bar('t-blank')?.getAttribute('aria-description')).toBe('groupChat.thread.replyCount(count=1)');
+    expect(bar('t-blank')?.getAttribute('aria-description')).toBeNull();
+    expect(bar('t-blank')?.getAttribute('aria-valuetext')).toBe('groupChat.thread.replyCount(count=1)');
     expect(bar('t-blank')?.querySelector('[data-testid="botGroup.topicCard.replyCount"]')?.textContent).toBe('groupChat.thread.replyCount(count=1)');
     expect(texts('t-none')).toEqual([]);
     expect(bar('t-none')?.getAttribute('aria-label')).toBe('groupChat.topicCard.replyTopic');
@@ -9107,7 +9141,7 @@ describe('Topic Mode interactive UI flows', () => {
     expect(bar('t-none')?.querySelector('[data-testid="botGroup.topicCard.replyCount"]')).toBeNull();
     expect(texts('t-locked')).toEqual(['Leo Closed note']);
     expect(bar('t-locked')?.textContent).not.toContain('groupChat.topicCard.viewTopic');
-    expect(bar('t-locked')?.getAttribute('aria-label')).toBe('groupChat.thread.open(count=1)');
+    expect(bar('t-locked')?.getAttribute('aria-label')).toBe('groupChat.thread.open');
     expect(byId('botGroup.row.t-locked')?.querySelector('[data-testid="botGroup.topicCard.lockedBadge"]')).not.toBeNull();
     expect(texts('t-plain')).toEqual([]);
     expect(bar('t-plain')?.textContent).toContain('groupChat.thread.replyCount(count=3)');
@@ -9121,7 +9155,7 @@ describe('Topic Mode interactive UI flows', () => {
 
     await render(data(topics([...initialReplies, reply('r-9', 'Leo', 'Newest answer')], 4)), 'ready', undefined, '');
     expect(texts('t-text')).toEqual(['Ada Line one line two', 'Leo Newest answer']);
-    expect(bar('t-text')?.getAttribute('aria-description')).toBe('groupChat.thread.replyCount(count=4) · Ada: Line one line two · Leo: Newest answer');
+    expect(bar('t-text')?.getAttribute('aria-description')).toBe('Ada: Line one line two · Leo: Newest answer');
     expect(bar('t-text')?.textContent).toContain('groupChat.thread.replyCount(count=4)');
 
     await render(data(topics([initialReplies[1]!], 1)), 'ready', undefined, '');

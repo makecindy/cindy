@@ -4,13 +4,21 @@ import { useTranslation } from 'react-i18next';
 import { ChevronLeft, ChevronRight } from 'lucide-react-native';
 import { useTheme } from '@/theme';
 import { PreviewIconButton, PreviewToolLabel, PreviewToolbar } from './PreviewChrome';
-import { TextDocumentPreview } from './TextDocumentPreview';
+import { TextDocumentPreview, type TextDocumentFindController } from './TextDocumentPreview';
 import { HtmlFileReader } from './HtmlFileReader';
 import { MarkdownFileReader } from './MarkdownFileReader';
 import { DiagramDocumentPreview } from './DiagramDocumentPreview';
-import { readTextPage, textPageLines, type TextPreviewPages } from './textPreviewPages';
+import {
+  createTextPageLineStarts,
+  readTextPage,
+  searchTextPages,
+  textPageRows,
+  type TextPageMatch,
+  type TextPreviewPages,
+} from './textPreviewPages';
 
 const NO_EXTERNAL_IMAGES: ReadonlyMap<string, { uri: string }> = new Map();
+const SEARCH_DEBOUNCE_MS = 200;
 
 export function PagedTextDocument({ pages, name, rendered, onFailure, showSource, testID }: {
   pages: TextPreviewPages;
@@ -23,20 +31,77 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
   const { t } = useTranslation();
   const { colors } = useTheme();
   const [index, setIndex] = useState(0);
-  const [loaded, setLoaded] = useState<{ index: number; text: string } | null>(null);
+  const [loaded, setLoaded] = useState<{ index: number; text: string; firstLine: number } | null>(null);
   const [htmlUrl, setHtmlUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState<'page' | 'html' | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [searchState, setSearchState] = useState<{
+    query: string;
+    matches: TextPageMatch[];
+    truncated: boolean;
+    searching: boolean;
+  }>({ query: '', matches: [], truncated: false, searching: false });
+  const [matchIndex, setMatchIndex] = useState(0);
+  const lineStarts = useMemo(() => createTextPageLineStarts(pages), [pages]);
   const text = index === 0 ? pages.first : loaded?.index === index ? loaded.text : null;
-  const lines = useMemo(() => text === null || rendered ? undefined : textPageLines(text), [text, rendered]);
+  const rows = useMemo(() => (text === null || rendered ? undefined : textPageRows(text)), [text, rendered]);
+  const lines = useMemo(() => rows?.map(row => row.text), [rows]);
+  const firstLine = index === 0 ? 1 : loaded?.index === index ? loaded.firstLine : 0;
+  const lineNumbers = useMemo(() => {
+    if (!rows) return undefined;
+    const numbers: (number | null)[] = [];
+    let line = firstLine;
+    rows.forEach((row, rowIndex) => {
+      const phantomTail = rowIndex === rows.length - 1 && row.text === '' && text !== null && text.endsWith('\n');
+      if (row.continued || phantomTail) {
+        numbers.push(null);
+        return;
+      }
+      numbers.push(line);
+      line += 1;
+    });
+    return numbers;
+  }, [rows, firstLine, text]);
   useEffect(() => {
     if (index === 0) return;
     let active = true;
-    void readTextPage(pages.file, index).then(
-      text => { if (active) setLoaded({ index, text }); },
-      () => { if (active) setFailed('page'); },
-    );
+    void readTextPage(pages.file, index)
+      .then(async pageText => {
+        const pageFirstLine = await lineStarts.firstLine(index);
+        if (active) setLoaded({ index, text: pageText, firstLine: pageFirstLine });
+      })
+      .catch(() => { if (active) setFailed('page'); });
     return () => { active = false; };
-  }, [index, pages]);
+  }, [index, pages, lineStarts]);
+  useEffect(() => {
+    if (!findOpen) return;
+    if (!query) {
+      setSearchState({ query: '', matches: [], truncated: false, searching: false });
+      setMatchIndex(0);
+      return;
+    }
+    const abort = new AbortController();
+    setSearchState(previous => ({ ...previous, searching: true }));
+    const timer = setTimeout(() => {
+      void searchTextPages(pages, query, { signal: abort.signal }).then(
+        result => {
+          if (abort.signal.aborted) return;
+          setSearchState({ query, matches: result.matches, truncated: result.truncated, searching: false });
+          setMatchIndex(0);
+        },
+        () => {
+          if (abort.signal.aborted) return;
+          setSearchState({ query, matches: [], truncated: false, searching: false });
+          setMatchIndex(0);
+        },
+      );
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [findOpen, query, pages]);
   useEffect(() => {
     if (rendered !== 'html') return;
     const abort = new AbortController();
@@ -52,6 +117,31 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
     if (failed === 'html') showSource();
     else onFailure();
   }, [failed, showSource, onFailure]);
+  const matches = searchState.query === query ? searchState.matches : [];
+  const activeMatchIndex = matches.length ? Math.min(matchIndex, matches.length - 1) : -1;
+  const activeMatch = activeMatchIndex >= 0 ? matches[activeMatchIndex]! : null;
+  const activeRow = activeMatch && activeMatch.page === index ? activeMatch.row : null;
+  const goToMatch = (step: number) => {
+    if (!matches.length) return;
+    const next = (activeMatchIndex + step + matches.length) % matches.length;
+    setMatchIndex(next);
+    const match = matches[next]!;
+    if (match.page !== index) setIndex(match.page);
+  };
+  const findController: TextDocumentFindController = {
+    open: findOpen,
+    query,
+    total: matches.length,
+    current: activeMatch ? activeMatchIndex + 1 : 0,
+    truncated: matches.length ? searchState.truncated : false,
+    searching: searchState.searching,
+    activeRow,
+    onToggle: () => setFindOpen(open => !open),
+    onQueryChange: value => { setQuery(value); setMatchIndex(0); },
+    onPrevious: () => goToMatch(-1),
+    onNext: () => goToMatch(1),
+    onClose: () => { setFindOpen(false); setQuery(''); },
+  };
   const loading = <View style={{ flex: 1, justifyContent: 'center' }}>
     <ActivityIndicator color={colors.textSecondary} />
   </View>;
@@ -65,7 +155,15 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
     <View style={{ flex: 1 }}>
       {text === null ? loading : rendered === 'markdown'
         ? <MarkdownFileReader key={index} markdown={text} imageSources={NO_EXTERNAL_IMAGES} onFailure={showSource} testID={testID} />
-        : <TextDocumentPreview key={index} text={text} lines={lines} testID={testID} />}
+        : <TextDocumentPreview
+            key={index}
+            text={text}
+            lines={lines}
+            lineNumbers={lineNumbers}
+            find={findController}
+            page={{ number: index + 1, count: pages.count }}
+            testID={testID}
+          />}
       <PreviewToolbar>
         <PreviewIconButton
           icon={ChevronLeft}

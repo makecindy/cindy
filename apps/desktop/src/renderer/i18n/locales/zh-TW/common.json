@@ -2689,21 +2689,13 @@
         "width": "內容寬度",
         "hint": "依對話區扣除兩側留白後的寬度計算。窄欄會自動調整。"
       },
+      "selectionMenuPlacement": {
+        "label": "選中文字時的選單位置",
+        "auto": "自動",
+        "below": "優先顯示於下方"
+      },
       "title": "外觀",
       "modeLabel": "顯示模式",
-      "limitedAppearance": {
-        "label": "介面特效",
-        "mascot": "節日貓咪",
-        "options": {
-          "off": "無",
-          "christmas": "聖誕白雪"
-        },
-        "menu": {
-          "hideMascot": "隱藏貓咪",
-          "closeAll": "關閉所有",
-          "openSettings": "前往外觀設定"
-        }
-      },
       "appIcon": {
         "label": "Dock 圖示",
         "description": "選擇應用程式在 Dock 中使用的圖示",
@@ -3035,6 +3027,12 @@
           "label": "離開多久後開啟隱私畫面",
           "hint": "鍵盤滑鼠無人操作這麼久後，蓋上隱私畫面。預設與系統關閉螢幕的時間一致。",
           "system": "依系統關螢幕時間"
+        },
+        "appearance": {
+          "label": "隱私畫面外觀",
+          "hint": "預設顯示插畫、標誌與狀態提示，純黑只顯示黑畫面。",
+          "default": "預設畫面",
+          "black": "純黑"
         },
         "hintWindows": "開啟後阻止電腦閒置休眠。本機任務執行中或即將開始時保持螢幕常亮。沒有任務時，螢幕仍可能熄滅或鎖定。離開後改由隱私畫面遮住螢幕，螢幕未鎖定時 AI 可以繼續操作；有人按鍵或點按會鎖定。",
         "hintLinux": "系統不再自動關閉螢幕和鎖定，離開後改由隱私畫面遮住螢幕，AI 可以繼續操作；有人按鍵或點按才會鎖定。",
@@ -6715,6 +6713,15 @@
       "choose": "選擇目錄",
       "clear": "清除預設目錄",
       "failed": "儲存預設工作目錄失敗，請重試"
+    },
+    "taskEditor": {
+      "title": "外部編輯器",
+      "label": "首選編輯器",
+      "hint": "在本機任務的目錄名稱旁顯示按鈕，用所選編輯器開啟目前的目錄或 worktree。",
+      "off": "隱藏按鈕",
+      "saveFailed": "無法儲存編輯器偏好",
+      "open": "使用 {{editor}} 開啟目前工作目錄",
+      "openFailed": "無法使用 {{editor}} 開啟此目錄，請確認已安裝該應用程式，且目錄仍然存在。"
     },
     "linkOpen": {
       "title": "開啟連結",
@@ -13432,7 +13439,7 @@
       "filterRgUnavailable": "遠端機器未安裝 ripgrep，檔名篩選不可用",
       "filterIndexFailed": "檔案索引失敗",
       "filterTruncated": "結果過多，僅顯示前 {{limit}} 條；請縮小關鍵詞",
-      "deviceTooOld": "對方裝置的 {{appName}} 版本過舊，不支援遠端檔案瀏覽，請升級後重試",
+      "channelNotAllowed": "遠端裝置未提供或未允許遠端檔案瀏覽",
       "loadFailed": "檔案樹載入失敗",
       "unsupportedDropFile": "暫時不支援展示該格式的檔案",
       "multipleDropFilesUnsupported": "一次只能拖入一個檔案"
@@ -18520,6 +18527,7 @@
       "taskInactive": "這個任務目前無法接收訊息。",
       "inputNotSupported": "這部電腦暫不支援向這個任務傳送這類訊息。",
       "taskClearedBeforeSend": "任務已清空或正在清空，訊息仍儲存在這部裝置上。",
+      "pluginEngineLeadOnly": "那部電腦只接收 Lead 所在電腦傳給這個插件引擎任務的訊息。",
       "invalidInput": "這則訊息包含無效內容，電腦未接收。",
       "maintenanceRetry": "Cindy 背景服務正在準備維護。草稿已保留，請稍後再試。",
       "profileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
@@ -19740,6 +19748,7 @@
       "networkReconnecting": "網路連線中斷，正在重新連線（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetrying": "模型供應商暫時繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
       "rateLimitRetrying": "請求受到限流，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
+      "rateLimitRetryingWithReset": "請求受到限流，正在自動重試（{{attempt}}/{{maxAttempts}}），預計 {{resetAt}} 後可重試…",
       "overloadBusy": "模型供應商暫時繁忙，目前沒有可用容量。可點擊「重試」，或換一個模型。",
       "overloadBusyNoRetry": "模型供應商暫時繁忙，目前沒有可用容量。可稍後重試，或換一個模型。",
       "streamInterrupted": "模型供應商回傳回覆時中途斷線，可點擊「重試」。",
@@ -25747,6 +25756,7 @@
       "cleared": "目標已清除"
     },
     "wake": "喚醒目標",
+    "wakeByMessage": "傳送一則訊息即可繼續。",
     "networkResumeNotice": "網路已恢復，繼續推進目標"
   },
   "review": {
@@ -28546,6 +28556,10 @@
   "crashDiagnosis": {
     "title": "Cindy 上次意外結束了",
     "description": "要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。強制結束或斷電也可能造成意外結束。",
+    "windowProcessKilled": {
+      "title": "Cindy 上次的視窗處理程序被外部終止了",
+      "description": "視窗處理程序被其他程式或系統強制結束，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
+    },
     "diagnose": "診斷問題",
     "later": "暫不處理",
     "logExcerpt": "相關日誌（節錄，可能不完整）",

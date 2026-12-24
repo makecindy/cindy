@@ -1,3 +1,4 @@
+import { AsrRecoveryWindow } from './asrRecoveryWindow';
 import type {
   AsrEvent,
   AsrProvider,
@@ -93,8 +94,7 @@ type CryptoWithUuid = {
 const ASR_STALL_WARN_AFTER_WALL_MS = 4_000;
 const ASR_STALL_WARN_AFTER_VOICED_MS = 2_000;
 const ASR_STALL_CHECK_INTERVAL_MS = 1_000;
-const ASR_NETWORK_RECOVERY_MAX_ATTEMPTS = 3;
-const ASR_NETWORK_RECOVERY_WINDOW_MS = 60_000;
+export const ASR_NETWORK_RECOVERY_MAX_ATTEMPTS = 3;
 const DEFAULT_SOFT_ROTATE_AFTER_MS = 150_000;
 const DEFAULT_HARD_ROTATE_AFTER_MS = 165_000;
 const DEFAULT_ROTATE_PAUSE_QUIET_MS = 800;
@@ -145,6 +145,7 @@ export class VoiceInputController {
   private speechActivitySeen = false;
   private pendingStableResolvers: Array<(text: string | undefined) => void> = [];
   private currentRunCancelled = false;
+  private interrupting = false;
   private asrStarted = false;
   private lastAsrSignalAt = 0;
   private audioMsSinceLastSignal = 0;
@@ -152,8 +153,7 @@ export class VoiceInputController {
   private stallWarned = false;
   private stallCheckTimer?: ReturnType<typeof setInterval>;
   private networkRecoveryInFlight = false;
-  private networkRecoveryAttempts = 0;
-  private lastNetworkRecoveryAt = Number.NEGATIVE_INFINITY;
+  private readonly networkRecoveryWindow = new AsrRecoveryWindow(ASR_NETWORK_RECOVERY_MAX_ATTEMPTS);
   private everSawAsrSignal = false;
   private transcriptEmitted = false;
   private submitCallbackThrew = false;
@@ -204,13 +204,13 @@ export class VoiceInputController {
     this.firstAudioChunkSeen = false;
     this.speechActivitySeen = false;
     this.currentRunCancelled = false;
+    this.interrupting = false;
     this.asrStarted = false;
     this.lastAsrSignalAt = performance.now();
     this.audioMsSinceLastSignal = 0;
     this.voicedAudioMsSinceLastSignal = 0;
     this.stallWarned = false;
-    this.networkRecoveryAttempts = 0;
-    this.lastNetworkRecoveryAt = Number.NEGATIVE_INFINITY;
+    this.networkRecoveryWindow.reset();
     this.networkRecoveryInFlight = false;
     this.everSawAsrSignal = false;
     this.transcriptEmitted = false;
@@ -240,6 +240,7 @@ export class VoiceInputController {
       }
       return this.runId;
     } catch (error) {
+      if (gateRunId !== this.runId || this.currentRunCancelled || this.interrupting) return gateRunId;
       this.fail(error instanceof Error ? error.message : String(error));
       throw error;
     }
@@ -288,6 +289,45 @@ export class VoiceInputController {
     if (this.state !== 'listening' || !this.asrStarted || this.latestTranscriptSource !== 'stable') return;
     if (this.sessionRotationInFlight || this.networkRecoveryInFlight || this.preparedStopRefinement) return;
     this.preparedStopRefinement = this.startOptimisticRefinement(this.runId);
+  }
+
+  async interrupt(drain: () => Promise<void>, budgetMs: number, stableWaitMs: number): Promise<void> {
+    if (this.state !== 'listening' || this.interrupting) return;
+    const runId = this.runId;
+    this.interrupting = true;
+    this.stopStallWatchdog();
+    this.asr.interrupt?.();
+    const current = () => runId === this.runId && !this.currentRunCancelled && this.interrupting;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, budgetMs); });
+    const finish = async () => {
+      await drain();
+      if (!current()) return;
+      this.setState('submitting');
+      await this.audioGate?.finish();
+      if (!current()) return;
+      await this.asr.flushAudio();
+      if (current()) await this.waitForStable(stableWaitMs);
+    };
+    try {
+      await Promise.race([finish(), deadline]);
+    } catch (error) {
+      if (current()) this.logger.record({
+        type: 'asr_stop_error_ignored', runId, at: Date.now(),
+        message: error instanceof Error ? error.message : String(error), textChars: this.latestTranscript.length,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!current()) return;
+    this.asr.finalizeInterruption?.();
+    this.salvageTranscript();
+    void this.cancel().catch((error: unknown) => {
+      this.logger.record({
+        type: 'asr_stop_error_ignored', runId, at: Date.now(),
+        message: error instanceof Error ? error.message : String(error), textChars: 0,
+      });
+    });
   }
 
   async stop(options?: VoiceInputStopOptions): Promise<void> {
@@ -434,7 +474,7 @@ export class VoiceInputController {
   private async retryEmptyRecording(runId: string): Promise<string | undefined> {
     const startedAt = performance.now();
     this.logger.record({
-      type: 'asr_recovery_attempted', runId, at: Date.now(), trigger: 'empty_transcript', attempt: 1,
+      type: 'asr_recovery_attempted', runId, at: Date.now(), trigger: 'empty_transcript', attempt: (this.asr.retryCount ?? 0) + 1,
       audioMsSinceLastSignal: this.audioMsSinceLastSignal,
       voicedAudioMsSinceLastSignal: this.voicedAudioMsSinceLastSignal,
       wallMsSinceLastSignal: startedAt - this.lastAsrSignalAt,
@@ -481,7 +521,8 @@ export class VoiceInputController {
   }
 
   private handleAsrEvent(event: AsrEvent): void {
-    if (!this.runId) return;
+    if (!this.runId || this.currentRunCancelled) return;
+    if (this.interrupting && (event.type === 'error' || event.type === 'disconnected')) return;
 
     switch (event.type) {
       case 'connected':
@@ -578,10 +619,7 @@ export class VoiceInputController {
       return true;
     }
     if (this.networkRecoveryInFlight) return true;
-    if (performance.now() - this.lastNetworkRecoveryAt >= ASR_NETWORK_RECOVERY_WINDOW_MS) {
-      this.networkRecoveryAttempts = 0;
-    }
-    if (this.networkRecoveryAttempts >= ASR_NETWORK_RECOVERY_MAX_ATTEMPTS) return false;
+    if (!this.networkRecoveryWindow.available) return false;
     this.attemptNetworkRecovery(
       trigger,
       this.audioMsSinceLastSignal,
@@ -1324,7 +1362,7 @@ export class VoiceInputController {
     });
     void rotateSession.call(this.asr)
       .then(() => {
-        if (runId !== this.runId) return;
+        if (runId !== this.runId || this.currentRunCancelled || this.interrupting) return;
         this.rotationTransportLost = false;
         this.sessionRotationCount = rotationCount;
         this.sessionStartedAt = performance.now();
@@ -1342,7 +1380,7 @@ export class VoiceInputController {
         });
       })
       .catch((error: unknown) => {
-        if (runId !== this.runId) return;
+        if (runId !== this.runId || this.currentRunCancelled || this.interrupting) return;
         const message = error instanceof Error ? error.message : String(error);
         this.nextRotationRetryAt = performance.now() + ROTATION_RETRY_BACKOFF_MS;
         this.logger.record({
@@ -1355,7 +1393,7 @@ export class VoiceInputController {
         });
       })
       .finally(() => {
-        if (runId !== this.runId) return;
+        if (runId !== this.runId || this.currentRunCancelled || this.interrupting) return;
         this.sessionRotationInFlight = false;
         if (this.rotationTransportLost && this.state === 'listening') {
           this.rotationTransportLost = false;
@@ -1375,15 +1413,14 @@ export class VoiceInputController {
     if (!this.asr.recover) return;
     const runId = this.runId;
     this.networkRecoveryInFlight = true;
-    this.networkRecoveryAttempts += 1;
     const startedAt = performance.now();
-    this.lastNetworkRecoveryAt = startedAt;
+    const attempt = this.networkRecoveryWindow.recordAttempt(startedAt);
     this.logger.record({
       type: 'asr_recovery_attempted',
       runId,
       at: Date.now(),
       trigger,
-      attempt: this.networkRecoveryAttempts,
+      attempt: this.asr.retryCount === undefined ? attempt : this.asr.retryCount + 1,
       audioMsSinceLastSignal: Math.round(audioMs),
       voicedAudioMsSinceLastSignal: Math.round(voicedMs),
       wallMsSinceLastSignal: Math.round(wallMs),
@@ -1392,7 +1429,7 @@ export class VoiceInputController {
     void this.asr
       .recover()
       .then(() => {
-        if (runId !== this.runId) return;
+        if (runId !== this.runId || this.currentRunCancelled || this.interrupting) return;
         this.sessionStartedAt = performance.now();
         this.lastAsrSignalAt = this.sessionStartedAt;
         this.audioMsSinceLastSignal = 0;
@@ -1406,7 +1443,7 @@ export class VoiceInputController {
         });
       })
       .catch((error: unknown) => {
-        if (runId !== this.runId) return;
+        if (runId !== this.runId || this.currentRunCancelled || this.interrupting) return;
         const reason = error instanceof Error ? error.message : String(error);
         this.logger.record({
           type: 'asr_recovery_failed',
@@ -1423,7 +1460,7 @@ export class VoiceInputController {
         );
       })
       .finally(() => {
-        if (runId !== this.runId) return;
+        if (runId !== this.runId || this.currentRunCancelled || this.interrupting) return;
         this.networkRecoveryInFlight = false;
       });
   }
