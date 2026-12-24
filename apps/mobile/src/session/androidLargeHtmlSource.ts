@@ -4,6 +4,7 @@ import * as ReactNative from 'react-native';
 import { errorText } from '@/debug/fileDiagnostics';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import {
+  isAndroidLargeHtmlAllowedUrl,
   isAndroidLargeHtmlDocumentUrl,
   isAndroidLargeHtmlOriginUrl,
 } from '@/session/htmlNavigationPolicy';
@@ -492,6 +493,18 @@ function isOriginInSet(url: string, origins: ReadonlySet<string>): boolean {
   }
 }
 
+function isAndroidLargeHtmlLoadCompletedUrl(url: string, bootstrapUrl: string): boolean {
+  if (isAndroidLargeHtmlDocumentUrl(url, bootstrapUrl)) return true;
+  try {
+    const target = new URL(url);
+    const initial = new URL(bootstrapUrl);
+    if (target.origin !== initial.origin || target.username || target.password) return false;
+    return target.pathname !== initial.pathname;
+  } catch {
+    return false;
+  }
+}
+
 function isCancelledError(error: unknown): boolean {
   return error instanceof Error && error.message === 'PREVIEW_CANCELLED';
 }
@@ -775,7 +788,7 @@ export function useAndroidLargeHtmlSource(
   const markLoaded = useCallback((loadedUrl?: string) => {
     const active = activeRef.current;
     if (!active || active.key !== currentKeyRef.current) return;
-    if (!loadedUrl || !isAndroidLargeHtmlDocumentUrl(loadedUrl, active.url)) return;
+    if (!loadedUrl || !isAndroidLargeHtmlLoadCompletedUrl(loadedUrl, active.url)) return;
     clearRetryTimer();
     loadedRef.current = true;
     releaseActive();
@@ -805,6 +818,12 @@ export function useAndroidLargeHtmlSource(
       return entry?.status === 'failed';
     }
     if (detailUrl && !matchesActiveOrigin) {
+      return true;
+    }
+    if (loadedRef.current) {
+      return true;
+    }
+    if (detailUrl && !isAndroidLargeHtmlAllowedUrl(detailUrl, activeUrl, false)) {
       return true;
     }
     releaseActive();
@@ -851,7 +870,7 @@ export function useAndroidLargeHtmlSource(
     const bootstrapUrl = entry?.status === 'ready' ? entry.url : undefined;
     if (shouldServeRef.current && !bootstrapUrl) return false;
     const loadedUrl = event?.nativeEvent?.url;
-    if (bootstrapUrl && (!loadedUrl || !isAndroidLargeHtmlDocumentUrl(loadedUrl, bootstrapUrl))) {
+    if (bootstrapUrl && (!loadedUrl || !isAndroidLargeHtmlLoadCompletedUrl(loadedUrl, bootstrapUrl))) {
       return false;
     }
     markLoaded(loadedUrl);
