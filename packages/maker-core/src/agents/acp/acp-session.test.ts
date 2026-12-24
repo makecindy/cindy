@@ -352,6 +352,46 @@ describe('openAcpSession handshake', () => {
     expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
   });
 
+  it('only returns replies from the current run of an announced child', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const announce = (state: string, stopReason?: string) =>
+      agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', state: { state, stopReason } });
+    const chunk = (text: string, messageId?: string) =>
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } }, 'child');
+    announce('running');
+    chunk('first');
+    announce('idle', 'end_turn');
+    announce('running');
+    announce('idle', 'end_turn');
+    announce('requires_action');
+    chunk('second ', 'answer');
+    announce('running');
+    announce('running');
+    chunk('reply', 'answer');
+    announce('idle', 'cancelled');
+    announce('requires_action');
+    chunk('   ');
+    for (const senderSessionId of ['peer', 'sess-1']) {
+      agent.update({ sessionUpdate: 'session_message', senderSessionId, messageId: senderSessionId,
+        content: [{ type: 'text', text: 'not a reply' }] }, 'child');
+    }
+    announce('idle', 'error');
+    await session.close();
+    await ended;
+
+    const updates = events.filter(event => event.type === 'agent_task_update').map(event => event.data as AcpRecord);
+    const terminal = updates.filter(update => update.status !== 'running');
+    expect(terminal.map(update => [update.status, update.summary])).toEqual([
+      ['completed', 'first'], ['completed', undefined], ['stopped', 'second reply'], ['failed', undefined],
+    ]);
+    const results = events.filter(event => event.type === 'tool_result_full').map(event => event.data as AcpRecord);
+    expect(results.map(result => [result.fullText, result.isError])).toEqual([
+      ['first', false], ['', false], ['second reply', false], ['', true],
+    ]);
+    expect(new Set(results.map(result => result.toolUseId))).toEqual(new Set([terminal[0]!.taskId]));
+  });
+
   it('carries the last subagent reply into the terminal update and tool result, bounded and with late descriptions', async () => {
     const agent = createFakeAgent();
     const { session, events, ended } = await open(agent);

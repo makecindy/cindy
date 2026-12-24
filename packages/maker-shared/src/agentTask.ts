@@ -401,6 +401,7 @@ export function normalizeAgentTaskUpdate(
 
 export function mergeAgentTaskUpdate(prev: AgentTaskUpdate | undefined, next: AgentTaskUpdate): AgentTaskUpdate {
   if (!prev) return next;
+  const resumed = next.provider === 'acp' && next.status === 'running' && prev.status !== 'running';
   const hasNewToolActivity = next.lastToolName !== undefined || next.recentActivities !== undefined;
   const lastToolSummary = next.lastToolSummary !== undefined
     ? next.lastToolSummary
@@ -413,7 +414,7 @@ export function mergeAgentTaskUpdate(prev: AgentTaskUpdate | undefined, next: Ag
     usage: next.usage ?? prev.usage,
     title: next.title ?? prev.title,
     description: next.description ?? prev.description,
-    summary: next.summary ?? prev.summary,
+    summary: resumed ? next.summary : next.summary ?? prev.summary,
     outputFile: next.outputFile ?? prev.outputFile,
     lastToolName: next.lastToolName ?? prev.lastToolName,
     lastToolSummary,

@@ -190,7 +190,15 @@ export class AcpSubagents {
       child.status =
         state.stopReason === 'error' ? 'failed' : state.stopReason === 'cancelled' ? 'stopped' : 'completed';
       child.summary = this.finalReply(child);
-    } else if (state.state === 'running' || state.state === 'requires_action') child.status = 'running';
+    } else if (state.state === 'running' || state.state === 'requires_action') {
+      if (child.status !== 'running') {
+        this.flush(child);
+        child.messages.clear();
+        child.segment = undefined;
+        child.summary = undefined;
+      }
+      child.status = 'running';
+    }
     this.update(child, first || child.status === 'running' ? 'spawn' : 'terminal');
     if (state.state === 'idle')
       this.emit([

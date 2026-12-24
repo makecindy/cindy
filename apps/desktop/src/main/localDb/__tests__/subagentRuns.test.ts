@@ -198,6 +198,17 @@ describe('durable Subagent runs', () => {
     const remoteDetail = await getSubagentRunDetail('session-1', 'acp', 'acp-spawn-1');
     expect(remoteDetail?.capabilities.viewFullTranscript).toBe(true);
     expect(remoteDetail?.returnedResult).toBe('Found root cause in acp/subagents.ts');
+
+    const child = { provider: 'acp', taskId: 'acp-spawn-1', parentToolUseId: 'acp-spawn-1' };
+    await persistSubagentTaskUpdate('session-1', observed({ ...child, status: 'running' }, { providerRunIds: ['acp-child-1'] }));
+    await persistSubagentTaskUpdate('session-1', observed({ ...child, status: 'completed' }, { kind: 'terminal' }));
+    const reopened = await getSubagentRunDetail('session-1', 'acp', child.taskId);
+    expect(reopened?.status).toBe('completed');
+    expect(reopened?.summary).toBeUndefined();
+    expect(reopened?.returnedResult).toBeUndefined();
+    const service = createSubagentReadService({ getUserDataDir: () => '', activeOwnerScopeKey: () => 'owner' });
+    const history = await service.transcript({ sessionId: 'session-1', provider: 'acp', runIdOrAlias: child.taskId });
+    expect(history.entries.map(entry => entry.content)).toEqual([transcriptEntry.content]);
   });
   it('reads only the verified native Codex thread and tails a completed UTF-8 line', async () => {
     const parent = '00000000-0000-4000-8000-000000000001';
