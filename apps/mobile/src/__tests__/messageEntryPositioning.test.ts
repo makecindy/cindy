@@ -117,6 +117,18 @@ describe('message entry lifecycle', () => {
     expect(h.state.revealed).toBe(true);
     expect(h.bindings.scrollToEndProgrammatically).toHaveBeenCalledTimes(1);
   });
+  it('shows a just-sent first message immediately but still covers a task that has history', () => {
+    const sent = { key: 'sent', type: 'pending_send' };
+    const fresh = fixture();
+    fresh.bindings.listData = [sent];
+    fresh.layout();
+    expect(fresh.state.revealed).toBe(true);
+    expect(fresh.bindings.scrollToEndProgrammatically).toHaveBeenCalledTimes(1);
+    const withHistory = fixture();
+    withHistory.bindings.listData = [{ key: 'older', type: 'message' }, sent];
+    withHistory.layout();
+    expect(withHistory.state.revealed).toBe(false);
+  });
   it.each([true, false])('ignores an old native animation after changing histories (finished=%s)', (finished) => {
     const h = fixture();
     let settle!: (result: { finished: boolean }) => void;
@@ -203,12 +215,19 @@ it('reconciles late attachment, composer and keyboard measurements through the p
         layoutSettleAt: 0, animatedScrollUntil: 0 }),
       seekEnd: vi.fn(), correctOffset: correct,
     });
-    const bindings = {
-      scrollMetricsRef: metrics, nearBottomRef: nearBottom, readingOlderRef: readingOlder,
-      focusedItemKeyRef: ref<string | null>(null),
+    const disclosure = {
+      nearBottomRef: nearBottom,
+      previousItemKeysRef: ref(['latest']), listDataRef: ref([{ key: 'latest' }]),
       disclosureResizePendingRef: ref(new Map<string, boolean>()),
+      disclosureViewportRef: ref(null),
+    };
+    const bindings = {
+      ...disclosure,
+      releaseDisclosureForNewTail: callback('const previousTail = previousItemKeysRef.current.at(-1)', disclosure),
+      scrollMetricsRef: metrics, readingOlderRef: readingOlder,
+      focusedItemKeyRef: ref<string | null>(null),
       disclosureFollowSuspendedRef: ref(false),
-      disclosureViewportRef: ref(null), listRef: ref(null),
+      listRef: ref(null),
       processViewport: { inspecting: ref(false) },
       clearProgrammaticScroll: vi.fn(), setIsAwayFromBottom: vi.fn(),
       scrollToOffsetProgrammatically: (offset: number) => correct(offset),

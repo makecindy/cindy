@@ -2169,6 +2169,29 @@ describe('tool_result 顺序:先 tool_result(摘要)后 tool_result_full(全文)
     expect(updateMessageContent).toHaveBeenCalledWith(SESSION, r1!.persistId, r2!.content);
   });
 
+  it('keeps one result row per call when a turn reuses a tool_use id', async () => {
+    const firstUse = onToolUseEvent(SESSION, { toolUseId: 'call_dup', toolName: 'Bash', input: { command: 'echo one' } }, null);
+    const firstSummary = onToolResultEvent(SESSION, { summary: 'one-summary', toolUseIds: ['call_dup'] }, null);
+    const firstFull = onToolResultFullEvent(SESSION, { toolUseId: 'call_dup', fullText: 'one-full-result' }, null);
+    const secondUse = onToolUseEvent(SESSION, { toolUseId: 'call_dup', toolName: 'Bash', input: { command: 'echo two' } }, null);
+    const secondSummary = onToolResultEvent(SESSION, { summary: 'two-summary', toolUseIds: ['call_dup'] }, null);
+    const secondFull = onToolResultFullEvent(SESSION, { toolUseId: 'call_dup', fullText: 'two-full-result' }, null);
+    expect(secondUse).not.toBe(firstUse);
+    expect(firstFull?.persistId).toBe(firstSummary?.persistId);
+    expect(secondSummary?.persistId).not.toBe(firstSummary?.persistId);
+    expect(secondFull?.persistId).toBe(secondSummary?.persistId);
+
+    await drainPersistQueue();
+    const rows = vi.mocked(createMessage).mock.calls.map(([, row]) => row)
+      .filter(row => row.role === 'tool_result');
+    expect(rows).toEqual([
+      expect.objectContaining({ clientId: firstSummary?.persistId, toolUseId: 'call_dup', content: 'one-summary' }),
+      expect.objectContaining({ clientId: secondSummary?.persistId, toolUseId: 'call_dup', content: 'two-summary' }),
+    ]);
+    expect(updateMessageContent).toHaveBeenCalledWith(SESSION, firstSummary?.persistId, 'one-full-result');
+    expect(updateMessageContent).toHaveBeenCalledWith(SESSION, secondSummary?.persistId, 'two-full-result');
+  });
+
   it('剥离 tool_result 摘要和全文中的 NUL 后再落库，保留换行、制表符和 ANSI', async () => {
     vi.clearAllMocks();
     const r1 = onToolResultEvent(SESSION, { summary: 'summary\u0000\u0000text', toolUseIds: ['tu_nul'] }, null);

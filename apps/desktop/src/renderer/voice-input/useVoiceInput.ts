@@ -2034,6 +2034,9 @@ export function useVoiceInput(
         case 'custom-asr-key-missing':
           readinessError = t('settings.voiceInput.serviceSource.credentialError.customAsrKeyMissing');
           break;
+        case 'custom-asr-provider-unavailable':
+          readinessError = t('settings.voiceInput.serviceSource.credentialError.customAsrProviderUnavailable');
+          break;
         case 'codex-realtime-unsupported':
           readinessError = t('settings.voiceInput.serviceSource.credentialError.codexRealtimeUnsupported');
           break;
