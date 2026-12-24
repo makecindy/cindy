@@ -635,6 +635,24 @@ function beginRepoScan(repo: string, deps?: IdleCleanupDeps) {
   return { track, cooling };
 }
 
+const GIT_LINK_WARN_INTERVAL_MS = 10 * 60_000;
+const GIT_LINK_ERRNO_CODES = new Set([
+  'EACCES', 'EBUSY', 'EIO', 'ELOOP', 'EMFILE', 'ENAMETOOLONG', 'ENFILE', 'ENOMEM', 'ENOTDIR', 'EPERM', 'ESTALE', 'ETIMEDOUT',
+]);
+const gitLinkWarnedAt = new Map<string, number>();
+
+function warnGitLinkCheckFailed(repo: string, rawCode: unknown, deps?: IdleCleanupDeps): void {
+  const code = typeof rawCode === 'string' && GIT_LINK_ERRNO_CODES.has(rawCode) ? rawCode : 'UNKNOWN';
+  const key = JSON.stringify([deps?.probeScope ?? currentOverviewOwnerScopeKey(), normalizePathKey(repo), code]);
+  const now = (deps?.now ?? Date.now)();
+  for (const [scope, at] of gitLinkWarnedAt) {
+    if (now < at || now - at >= GIT_LINK_WARN_INTERVAL_MS) gitLinkWarnedAt.delete(scope);
+  }
+  if (gitLinkWarnedAt.has(key)) return;
+  gitLinkWarnedAt.set(key, now);
+  log.warn('managed worktree check failed; cleanup refused', { stage: 'git-link-lstat', code });
+}
+
 function getGitProbeCache(scope: string, queue = worktreeProbeQueue): WorktreeProbeCache<WorktreeGitFacts> {
   let cache = gitProbeCaches.get(scope);
   if (!cache) {
@@ -1320,6 +1338,16 @@ async function inspectCleanupCandidates(
         ...(fields.protectedReason ? { protectedReason: fields.protectedReason } : {}),
       };
     };
+
+    const untrustedGitLink = managed && dirExists && await fs.lstat(path.join(entry.physical, '.git'), { bigint: true })
+      .then(stat => stat.isSymbolicLink(), (error: NodeJS.ErrnoException | null) => {
+        if (error?.code === 'ENOENT') return false;
+        if (!hasRunningSession) warnGitLinkCheckFailed(physicalRepo, error?.code, deps);
+        return true;
+      });
+    if (untrustedGitLink && !hasRunningSession) {
+      return buildCandidate({ category: 'protected', sizeEst: null, protectedReason: 'check-unavailable', unchecked: !!demand });
+    }
 
     if (isProtected) {
       const sizeEst =

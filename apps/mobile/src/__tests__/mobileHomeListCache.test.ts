@@ -6,12 +6,17 @@ import {
   getHomeDeviceDirectoryScopeKey,
   getCachedHomeListSnapshot,
   getHomeDeviceDeletions,
+  MAX_CACHED_HOME_LIST_BYTES,
   MAX_CACHED_UNREAD_RUN_IDS,
+  MIN_CACHED_HOME_SESSIONS_PER_DEVICE,
+  __testing as cacheTesting,
   reconcileHomeDeviceDeletions,
   removeDeletedHomeDevice,
 } from '@/session/mobileHomeListCache';
 import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProjectAliasesSnapshot, setRemoteProjectAliasesAccount } from '@/session/remoteProjectAliases';
+import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
 import { resolveProjectAliasForSessions } from '@cindy/maker-shared/project-alias-sync';
+import type { RemoteSessionScheduleInfo } from '@cindy/maker-shared/session-list';
 import type { RemoteSession } from '@/session/types';
 import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -513,7 +518,7 @@ describe('mobileHomeListCache', () => {
   });
 
   it('truncates oversized text fields', async () => {
-    const { MAX_CACHED_HOME_TEXT_CHARS, cacheHomeListSnapshot, getCachedHomeListSnapshot } =
+    const { MAX_CACHED_HOME_PREVIEW_CHARS, MAX_CACHED_HOME_TEXT_CHARS, cacheHomeListSnapshot, getCachedHomeListSnapshot } =
       await import('@/session/mobileHomeListCache');
 
     await cacheHomeListSnapshot(USER_ID, [
@@ -529,7 +534,7 @@ describe('mobileHomeListCache', () => {
 
     const cached = (await getCachedHomeListSnapshot(USER_ID))[0].sessions[0];
     expect(cached.title).toHaveLength(MAX_CACHED_HOME_TEXT_CHARS);
-    expect(cached.preview).toHaveLength(MAX_CACHED_HOME_TEXT_CHARS);
+    expect(cached.preview).toHaveLength(MAX_CACHED_HOME_PREVIEW_CHARS);
     expect(cached.summary).toHaveLength(MAX_CACHED_HOME_TEXT_CHARS);
     expect(cached.workingDir).toHaveLength(MAX_CACHED_HOME_TEXT_CHARS);
   });
@@ -566,6 +571,67 @@ describe('mobileHomeListCache', () => {
     expect(snapshot).toHaveLength(MAX_CACHED_HOME_DEVICES);
     expect(snapshot[0].sessions.length).toBeLessThan(MAX_CACHED_HOME_SESSIONS_PER_DEVICE);
     expect(snapshot[0].sessions.length).toBeGreaterThan(0);
+  });
+
+  it('restores every task of a full computer list, including the few with an unfinished turn', async () => {
+    const createdBySession = { kind: 'session' as const, sessionId: 'parent' };
+    const sessions = Array.from({ length: 205 }, (_, index) => makeSession(`s-${index}`, 'dev-a', {
+      updatedAt: isoAt(index), createdAt: isoAt(index),
+      ...(index % 5 ? { createdBySession } : {}),
+      ...(index === 1 ? { activeTurnStartedAt: 9, interruptedTurnStartedAt: 9, lastTurnEndedAt: 3 } : {}),
+      ...(index === 2 ? { activeTurnStartedAt: 9, interruptedTurnStartedAt: 9, lastTurnEndedAt: 12 } : {}),
+    }));
+    await cacheHomeListSnapshot(USER_ID, sessions);
+
+    const [device] = await getCachedHomeListSnapshot(USER_ID);
+    expect(device.sessions.map((s) => s.id).sort()).toEqual(sessions.map((s) => s.id).sort());
+    expect(device.sessions.filter((s) => hasPendingSessionInterruption(s)).map((s) => s.id)).toEqual(['s-1']);
+  });
+
+  it('gives up tasks created by other tasks first when many computers exceed the byte cap', async () => {
+    const createdBySession = { kind: 'session' as const, sessionId: 'parent', title: '来'.repeat(200) };
+    const devices = Array.from({ length: 8 }, (_, index) => `dev-${index}`);
+    const isOwn = (index: number) => index % 5 === 0;
+    const sessions = devices.flatMap((deviceId) => Array.from({ length: 200 }, (_, index) =>
+      makeSession(`${deviceId}-${index}`, deviceId, {
+        preview: '回'.repeat(200), updatedAt: isoAt(1000 - index), createdAt: isoAt(1000 - index),
+        ...(isOwn(index) ? {} : { createdBySession }),
+      })));
+    const idle = makeSession('idle-only', 'dev-idle', { createdBySession, updatedAt: isoAt(1), createdAt: isoAt(1) });
+    const inboxSignals = new Map([['dev-7-199', { waiting: true as const }], ['dev-7-198', { running: true as const }]]);
+    const run = { scheduleId: 'daily', scheduleName: 'Daily', unreadRunIds: ['run'], unreadCount: 1, running: false, latestRunAt: 1 };
+    const scheduleIndex = new Map<string, RemoteSessionScheduleInfo>([['dev-7-197', { ...run, hasUnreadFailedRun: true }], ['dev-7-196', run]]);
+    await cacheHomeListSnapshot(USER_ID, [...sessions, idle], USER_ID, { inboxSignals, scheduleIndex });
+
+    const raw = store.get(cacheTesting.storageKeyForUser(USER_ID))!;
+    expect(Buffer.byteLength(raw)).toBeLessThanOrEqual(MAX_CACHED_HOME_LIST_BYTES);
+    expect(Buffer.byteLength(raw)).toBeGreaterThan(MAX_CACHED_HOME_LIST_BYTES * 0.98);
+    const snapshot = await getCachedHomeListSnapshot(USER_ID);
+    const kept = new Set(snapshot.flatMap((device) => device.sessions.map((s) => s.id)));
+    expect(kept.size).toBeLessThan(sessions.length);
+    expect(sessions.filter((s) => !s.createdBySession && !kept.has(s.id))).toEqual([]);
+    expect(kept.has('idle-only')).toBe(true);
+    expect(kept.has('dev-7-199')).toBe(true);
+    expect(kept.has('dev-7-198')).toBe(false);
+    expect(kept.has('dev-7-197')).toBe(true);
+    expect(kept.has('dev-7-196')).toBe(false);
+    expect(snapshot.find(({ deviceId }) => deviceId === 'dev-7')?.inboxSignals).toEqual({ 'dev-7-199': { waiting: true } });
+    expect(Math.min(...devices.map((id) => snapshot.find(({ deviceId }) => deviceId === id)!.sessions.length)))
+      .toBeGreaterThanOrEqual(MIN_CACHED_HOME_SESSIONS_PER_DEVICE);
+  });
+
+  it('keeps a shorter task that still fits after a longer one does not', async () => {
+    const devices = Array.from({ length: 8 }, (_, index) => `dev-${index}`);
+    const sessions = devices.flatMap((deviceId) => Array.from({ length: 200 }, (_, index) =>
+      makeSession(`${deviceId}-${index}`, deviceId, {
+        title: '长'.repeat(240), preview: '回'.repeat(120), updatedAt: isoAt(1000 - index), createdAt: isoAt(1000 - index),
+      })));
+    await cacheHomeListSnapshot(USER_ID, [...sessions, makeSession('short', 'dev-0', { updatedAt: isoAt(1), createdAt: isoAt(1) })]);
+
+    expect(Buffer.byteLength(store.get(cacheTesting.storageKeyForUser(USER_ID))!)).toBeLessThanOrEqual(MAX_CACHED_HOME_LIST_BYTES);
+    const kept = new Set((await getCachedHomeListSnapshot(USER_ID)).flatMap((device) => device.sessions.map((s) => s.id)));
+    expect(kept.size).toBeLessThan(sessions.length);
+    expect(kept.has('short')).toBe(true);
   });
 
   it('writing an empty snapshot clears the cache entry', async () => {

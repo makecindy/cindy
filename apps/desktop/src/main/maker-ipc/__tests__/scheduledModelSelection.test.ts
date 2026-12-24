@@ -167,6 +167,37 @@ describe('one-run automation model preferences', () => {
     expect(h.state()).toEqual({ profile: h.original, baseline: null });
   });
 
+  it('rechecks a disabled permanent baseline before applying the old route for a send', async () => {
+    const h = scopeFixture();
+    const recoverDisabledBaseline = vi.fn(async () => {
+      h.choose();
+      return true;
+    });
+    const scope = createScheduledModelScope({ ...h.deps, recoverDisabledBaseline });
+    await scope.begin('task');
+    h.automate();
+    const expected = h.state().baseline;
+    await scope.restoreBeforeSend('task', { hasImages: true });
+    expect(recoverDisabledBaseline).toHaveBeenCalledExactlyOnceWith('task', expected, { hasImages: true });
+    expect(h.deps.apply).not.toHaveBeenCalled();
+    expect(h.state()).toMatchObject({ profile: { model: 'new-owner-model' }, baseline: null });
+  });
+
+  it('does not restore the old baseline when it changes during the pre-send check', async () => {
+    const h = scopeFixture();
+    const scope = createScheduledModelScope({
+      ...h.deps,
+      recoverDisabledBaseline: async () => {
+        h.choose();
+        return false;
+      },
+    });
+    await scope.begin('task');
+    h.automate();
+    await expect(scope.restoreBeforeSend('task')).rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+    expect(h.deps.apply).not.toHaveBeenCalled();
+  });
+
   it('retains a pending bot profile even when the remaining axes match', async () => {
     const h = scopeFixture();
     await h.scope.begin('task');

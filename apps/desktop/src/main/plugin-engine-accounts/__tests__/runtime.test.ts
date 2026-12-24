@@ -1205,8 +1205,8 @@ describe('plugin engine account pool', () => {
   it('stops applying a depleted quota window at its exact reset time', () => {
     const resetsAt = 1_000_000;
     const usage = { updatedAt: resetsAt - 1000, windows: [{ label: 'Weekly', remainingPercent: 0, resetsAt }] };
-    expect(pluginUsageState(usage, undefined, resetsAt - 1)).toMatchObject({ limited: true, resetAtMs: resetsAt });
-    expect(pluginUsageState(usage, undefined, resetsAt)).toMatchObject({ limited: false, resetAtMs: null });
+    expect(pluginUsageState(usage, undefined, resetsAt - 1, ENGINE)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+    expect(pluginUsageState(usage, undefined, resetsAt, ENGINE)).toMatchObject({ limited: false, resetAtMs: null });
   });
 
   it('returns the selected quota before its model scopes and keeps the last reading on timeout', async () => {
@@ -1651,6 +1651,71 @@ describe('plugin engine account pool', () => {
     ]));
     const next = await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t2']);
     expect(next!.accountId).toBe(B);
+  });
+
+  it.each(['paused', 'removed'])('keeps a host-routed native session out of the pool with a %s default account', async reason => {
+    h.status.set(A, { state: 'signed-out' });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: reason === 'removed'
+        ? pool.accounts.filter(account => account.id === A)
+        : pool.accounts.map(account => ({ ...account, paused: true })),
+    }));
+    const rebuild = vi.fn();
+    const readSession = async () => ({
+      status: 'active', providerId: PROVIDER + '@company', agentKind: 'acp',
+      model: 'gemini-4-neon', sdkSessionId: 'native-host',
+    });
+    const deps = { readSession, isRunning: () => false, rebuild };
+    expect(await preparePluginEngineAccountForSend('host-task', deps)).toBe(false);
+    expect(await canSwitchPluginEngineTaskAccount('host-task', readSession)).toBe(false);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:host-task')).toBeUndefined();
+  });
+
+  it('moves a new task to an account whose session offers the chosen model instead of starting it on another model', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'base', name: 'Base' }, { id: 'pro-model', name: 'Pro' }] }];
+    const offered: Record<string, string[]> = { [A]: ['base'], [B]: ['base', 'pro-model'] };
+    const closed: string[] = [];
+    const agent = {
+      kind: 'acp',
+      async startSession(options: StartSessionOptions): Promise<AgentSessionHandle> {
+        const id = path.basename(options[NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir);
+        const models = offered[id]!;
+        return {
+          id: `native-${id}`,
+          model: models.includes(options.model ?? '') ? options.model : models[0],
+          negotiatedCapabilities: { availableModels: models.map(model => ({ id: model, displayName: model })) },
+          events: async function* () {},
+          close: async () => { closed.push(id); },
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent;
+    const start = (sessionId: string, model: string) => withPluginEngineAccounts(agent)
+      .startSession({ providerId: PROVIDER, sessionId, model, workingDir: '/w' } as StartSessionOptions);
+
+    const handle = await start('pro-task', 'pro-model');
+    expect(handle.id).toBe(`native-${B}`);
+    expect(handle.model).toBe('pro-model');
+    expect(closed).toEqual([A]);
+    expect(readPluginEngineBinding(ENGINE, 'task:pro-task')?.accountId).toBe(B);
+    expect(h.cooling[ENGINE]).toBeUndefined();
+    await handle.close();
+
+    closed.length = 0;
+    offered[B] = ['base'];
+    await expect(start('pro-task-2', 'pro-model')).rejects.toMatchObject({
+      name: 'AgentStartupStoppedError', code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE',
+    });
+    expect(closed).toEqual([A, B]);
+    expect(readPluginEngineBinding(ENGINE, 'task:pro-task-2')).toBeUndefined();
+
+    closed.length = 0;
+    const retired = await start('retired-task', 'retired-model');
+    expect(retired.id).toBe(`native-${A}`);
+    expect(closed).toEqual([]);
+    await retired.close();
   });
 
   it('hands a task off before sending when its account is used up or paused, and fails when no account is left', async () => {
@@ -2287,6 +2352,29 @@ describe('plugin engine account pool', () => {
     expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toBe('unsupported');
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, availability: { state: 'unavailable' } }];
     expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([]);
+  });
+
+  it('rereads an account usage at once when a turn reports its quota used up', async () => {
+    const now = Date.now();
+    const weekly = (remainingPercent: number) => ({
+      updatedAt: now, windows: [{ label: 'Weekly', remainingPercent, windowMinutes: 10_080 }],
+    });
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    h.usage.set(A, weekly(60));
+    const remainingOfA = async () => {
+      const readings = await readPluginEnginePoolAccountUsages(PROVIDER);
+      if (!Array.isArray(readings)) throw new Error('usage unsupported');
+      return readings.find(reading => reading.usage?.windows?.[0]?.label === 'Weekly')?.usage?.windows?.[0]?.remainingPercent;
+    };
+    expect(await remainingOfA()).toBe(60);
+
+    h.usage.set(A, weekly(0));
+    const lease = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', ['task:quota'], { routedAccountId: A });
+    lease!.observeFailure({ message: 'used up', usageLimit: true, usageResetAt: now + 3_600_000 }, 'gemini-4-neon', 'run');
+    lease!.release();
+
+    expect(h.invalidateUsage).toHaveBeenCalledWith(ENGINE, expect.stringMatching(new RegExp(`${A}$`)));
+    await vi.waitFor(async () => expect(await remainingOfA()).toBe(0));
   });
 
   it('projects the dispatch cooldown and model catalog without exposing account identity', async () => {
@@ -3039,9 +3127,9 @@ it('falls back to group labels in pluginUsageState only when all window model li
       { label: 'Unused', remainingPercent: 0, resetsAt, windowMinutes: 300, models: [] },
     ],
   };
-  expect(pluginUsageState(unresolved, 'gemini-4-neon', now)).toMatchObject({ limited: true, resetAtMs: resetsAt });
-  expect(pluginUsageState(unresolved, 'claude-opus-4-7', now)).toMatchObject({ limited: false, resetAtMs: null });
-  expect(pluginUsageState(unresolved, undefined, now)).toMatchObject({ limited: false, resetAtMs: null });
+  expect(pluginUsageState(unresolved, 'gemini-4-neon', now, ENGINE)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+  expect(pluginUsageState(unresolved, 'claude-opus-4-7', now, ENGINE)).toMatchObject({ limited: false, resetAtMs: null });
+  expect(pluginUsageState(unresolved, undefined, now, ENGINE)).toMatchObject({ limited: false, resetAtMs: null });
 
   const resolved: GhostHarnessUsage = {
     updatedAt: now,
@@ -3050,7 +3138,7 @@ it('falls back to group labels in pluginUsageState only when all window model li
       { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt, windowMinutes: 10_080, models: [] },
     ],
   };
-  expect(pluginUsageState(resolved, 'claude-opus-4-7', now)).toMatchObject({ limited: false, resetAtMs: null });
+  expect(pluginUsageState(resolved, 'claude-opus-4-7', now, ENGINE)).toMatchObject({ limited: false, resetAtMs: null });
 });
 
 it('clears model and claude cooldowns from all-empty models[] windows by group label without clearing from resolved empty windows', async () => {
@@ -3090,4 +3178,259 @@ it('clears model and claude cooldowns from all-empty models[] windows by group l
   });
   await readPluginEnginePoolView(PROVIDER, undefined, true);
   expect(h.clearCooling).not.toHaveBeenCalled();
+});
+
+it.each([
+  { engine: 'antigravity:agy', expected: true },
+  { engine: ENGINE, expected: undefined },
+])('marks a local task quota read active only for a dispatched Antigravity login ($engine)', async ({ engine, expected }) => {
+  const [ghostId, harnessId] = engine.split(':');
+  const provider = `acp-plugin:${engine}`;
+  h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId, harnessId, reportsUsage: true }];
+  await updatePluginEnginePool(engine, pool => ({
+    ...pool, accounts: [...pool.accounts.filter(account => account.id === 'default'),
+      ...[A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 }))],
+  }));
+  await writePluginEngineBindings(engine, ['task:active'], A, provider);
+  await writePluginEngineBindings(engine, ['task:other'], B, provider);
+  const reads = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const read = async (task: string, options?: { fallbackToOriginal?: boolean }) => {
+    vi.setSystemTime(Date.now() + 60_001);
+    reads.mockClear();
+    await readPluginEngineTaskUsage(engine, task, options);
+    expect(reads).toHaveBeenCalledOnce();
+    const [, dir, passed] = reads.mock.calls[0]!;
+    expect(path.basename(dir!)).toBe(task === 'other' ? B : A);
+    expect(passed?.force).toBe(false);
+    return passed?.treatAsActive;
+  };
+  let lease: Awaited<ReturnType<typeof acquirePluginEngineAccount>> = null;
+  try {
+    await readPluginEnginePoolView(provider, undefined, true);
+    lease = await acquirePluginEngineAccount(provider, undefined, ['task:active']);
+    expect(await read('active')).toBeUndefined();
+    lease!.prepareQuotaDispatch();
+    lease!.running(true, 'default');
+    expect(await read('active')).toBe(expected);
+    expect(await read('other')).toBeUndefined();
+    expect(await read('active', { fallbackToOriginal: true })).toBeUndefined();
+
+    vi.setSystemTime(Date.now() + 60_001);
+    reads.mockClear();
+    await readPluginEnginePoolAccountUsages(provider);
+    expect(reads.mock.calls.length).toBeGreaterThan(1);
+    expect(reads.mock.calls.every(call => call[2]?.treatAsActive === undefined)).toBe(true);
+
+    h.status.delete(A);
+    await readPluginEnginePoolView(provider, undefined, true);
+    expect(await read('active')).toBeUndefined();
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    await readPluginEnginePoolView(provider, undefined, true);
+    expect(await read('active')).toBe(expected);
+    h.status.set(A, { state: 'signed-in', identity: { email: 'replacement@example.com' } });
+    await readPluginEnginePoolView(provider, undefined, true);
+    expect(await read('active')).toBeUndefined();
+
+    lease!.prepareQuotaDispatch();
+    lease!.running(false);
+    expect(await read('active')).toBeUndefined();
+  } finally {
+    lease?.release();
+    reads.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+describe('legacy Antigravity quota pools named only by label', () => {
+  const AGY = 'antigravity:agy';
+  const AGY_PROVIDER = `acp-plugin:${AGY}`;
+  const GEMINI = ['gemini-4-hydrogen', 'gemini-4-neon'];
+  const CLAUDE_GPT = ['claude-sonnet-4-6', 'gpt-oss-120b'];
+  type Windows = NonNullable<GhostHarnessUsage['windows']>;
+  const legacyUsage = (now: number, resetsAt: number, extra: Windows = []): GhostHarnessUsage => ({
+    updatedAt: now,
+    windows: [
+      { label: 'Gemini Models · 5h', remainingPercent: 93, resetsAt: now + 3_600_000, windowMinutes: 300 },
+      { label: 'Gemini Models · weekly', remainingPercent: 85, resetsAt: now + 5 * 86_400_000, windowMinutes: 10_080 },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt, windowMinutes: 10_080 },
+      ...extra,
+    ],
+  });
+
+  it('applies omitted-model Antigravity pool labels only to the models they name', () => {
+    const now = 1_800_000_000_000;
+    const resetsAt = now + 86_400_000;
+    const usage = legacyUsage(now, resetsAt);
+    for (const model of GEMINI) expect(pluginUsageState(usage, model, now, AGY)).toMatchObject({ limited: false, resetAtMs: null });
+    for (const model of CLAUDE_GPT) expect(pluginUsageState(usage, model, now, AGY)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+    for (const model of [undefined, 'default', 'unknown', 'MODEL_PLACEHOLDER_M37']) {
+      expect(pluginUsageState(usage, model, now, AGY)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+    }
+    expect(pluginUsageState(usage, GEMINI[0], now, ENGINE)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+    expect(pluginUsageState(usage, CLAUDE_GPT[0], resetsAt, AGY)).toMatchObject({ limited: false, resetAtMs: null });
+
+    const sharedReset = now + 7_200_000;
+    for (const label of ['Weekly', 'Pro plan · weekly']) {
+      const shared = legacyUsage(now, resetsAt, [{ label, remainingPercent: 0, resetsAt: sharedReset, windowMinutes: 10_080 }]);
+      expect(pluginUsageState(shared, GEMINI[0], now, AGY)).toMatchObject({ limited: true, resetAtMs: sharedReset });
+      expect(pluginUsageState(shared, CLAUDE_GPT[0], now, AGY)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+    }
+
+    const geminiSpent: GhostHarnessUsage = { updatedAt: now, windows: [
+      { label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt, windowMinutes: 10_080 },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 70, resetsAt: now + 3 * 86_400_000, windowMinutes: 10_080 },
+    ] };
+    expect(pluginUsageState(geminiSpent, GEMINI[1], now, AGY)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+    expect(pluginUsageState(geminiSpent, CLAUDE_GPT[1], now, AGY)).toMatchObject({ limited: false, resetAtMs: null });
+
+    const listed: GhostHarnessUsage = { updatedAt: now, windows: [
+      { label: 'Gemini Models · weekly', remainingPercent: 85, resetsAt, windowMinutes: 10_080, models: [GEMINI[0]] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt, windowMinutes: 10_080, models: [...CLAUDE_GPT, GEMINI[1]] },
+    ] };
+    expect(pluginUsageState(listed, GEMINI[0], now, AGY)).toMatchObject({ limited: false, resetAtMs: null });
+    expect(pluginUsageState(listed, GEMINI[1], now, AGY)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+
+    const mixed: GhostHarnessUsage = { updatedAt: now, windows: [
+      { label: 'Gemini Models · weekly', remainingPercent: 85, resetsAt, windowMinutes: 10_080, models: GEMINI },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt, windowMinutes: 10_080 },
+    ] };
+    for (const model of GEMINI) expect(pluginUsageState(mixed, model, now, AGY)).toMatchObject({ limited: false, resetAtMs: null });
+    expect(pluginUsageState(mixed, CLAUDE_GPT[0], now, AGY)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+    expect(pluginUsageState(mixed, GEMINI[0], now, ENGINE)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+    expect(pluginUsageState(mixed, 'MODEL_PLACEHOLDER_M37', now, AGY)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+
+    const unresolved: GhostHarnessUsage = { updatedAt: now, windows: (usage.windows ?? []).map(window => ({ ...window, models: [] })) };
+    expect(pluginUsageState(unresolved, GEMINI[0], now, AGY)).toMatchObject({ limited: false, resetAtMs: null });
+    expect(pluginUsageState(unresolved, CLAUDE_GPT[0], now, AGY)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+    expect(pluginUsageState(unresolved, undefined, now, AGY)).toMatchObject({ limited: false, resetAtMs: null });
+  });
+
+  it('starts and resumes Gemini tasks on a legacy Antigravity account while its Claude and GPT pool stays limited', async () => {
+    const now = Date.now();
+    const resetsAt = now + 86_400_000;
+    h.harnesses = [
+      { ...h.harnesses[0], reportsUsage: true },
+      { ...h.harnesses[0], key: AGY, ghostId: 'antigravity', harnessId: 'agy', name: 'Antigravity', reportsUsage: true },
+    ];
+    await updatePluginEnginePool(AGY, pool => ({
+      ...pool,
+      accounts: [
+        ...pool.accounts.filter(account => account.id === 'default').map(account => ({ ...account, paused: true })),
+        ...[A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+      ],
+    }));
+    for (const id of [A, B]) h.usage.set(id, legacyUsage(now, resetsAt));
+    resetPluginEngineAccountsRuntimeForTests();
+    const start = vi.fn(async (options: StartSessionOptions) => ({ id: `native-${options.sessionId}`, close: async () => {} } as AgentSessionHandle));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    const quota = (reset: number) => `[PLUGIN_ENGINE_POOL_UNAVAILABLE] quota\nresetAtMs=${reset}\nCause: Error: No subscription account is available`;
+
+    for (const model of GEMINI) {
+      await agent.startSession({ providerId: AGY_PROVIDER, sessionId: `agy-${model}`, model, workingDir: '/w' });
+      expect([A, B]).toContain(readPluginEngineBinding(AGY, `task:agy-${model}`)?.accountId);
+      await expect(checkLocalPluginEngineCandidateAvailable(AGY_PROVIDER, model)).resolves.toBe(true);
+      expect(readPluginEngineAccountBlocked(AGY, A, model)).toBe(false);
+    }
+    expect(start).toHaveBeenCalledTimes(GEMINI.length);
+    for (const model of CLAUDE_GPT) {
+      await expect(agent.startSession({ providerId: AGY_PROVIDER, sessionId: `agy-${model}`, model, workingDir: '/w' }))
+        .rejects.toMatchObject({ name: 'AgentStartupStoppedError', message: quota(resetsAt) });
+      await expect(checkLocalPluginEngineCandidateAvailable(AGY_PROVIDER, model)).resolves.toBe(false);
+      expect(readPluginEngineAccountBlocked(AGY, A, model)).toBe(true);
+    }
+    expect(start).toHaveBeenCalledTimes(GEMINI.length);
+    await expect(acquirePluginEngineAccount(PROVIDER, GEMINI[0], ['task:other-engine'])).rejects.toThrow('No subscription account is available');
+
+    await writePluginEngineBindings(AGY, ['task:agy-resume'], A, AGY_PROVIDER);
+    const resumed = await acquirePluginEngineAccount(AGY_PROVIDER, GEMINI[1], ['task:agy-resume'], { resuming: true, stayOnProvider: true });
+    expect(resumed?.accountId).toBe(A);
+    resumed?.release();
+    await expect(acquirePluginEngineAccount(AGY_PROVIDER, CLAUDE_GPT[0], ['task:agy-resume'], { resuming: true, stayOnProvider: true }))
+      .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=${resetsAt}`);
+
+    const until = now + 120_000;
+    h.cooling = { [AGY]: { [A]: { [`model:${GEMINI[1]}`]: until }, [B]: { [`model:${GEMINI[1]}`]: until } } };
+    resetPluginEngineAccountsRuntimeForTests();
+    await expect(agent.startSession({ providerId: AGY_PROVIDER, sessionId: 'agy-cooling', model: GEMINI[1], workingDir: '/w' }))
+      .rejects.toMatchObject({ name: 'AgentStartupStoppedError',
+        message: `[PLUGIN_ENGINE_POOL_UNAVAILABLE] cooling\nresetAtMs=${until}\nCause: Error: No subscription account is available` });
+    await agent.startSession({ providerId: AGY_PROVIDER, sessionId: 'agy-cooling-other', model: GEMINI[0], workingDir: '/w' });
+
+    h.cooling = {};
+    const sharedReset = now + 7_200_000;
+    for (const id of [A, B]) {
+      h.usage.set(id, legacyUsage(now, resetsAt, [{ label: 'Weekly', remainingPercent: 0, resetsAt: sharedReset, windowMinutes: 10_080 }]));
+    }
+    resetPluginEngineAccountsRuntimeForTests();
+    await expect(agent.startSession({ providerId: AGY_PROVIDER, sessionId: 'agy-shared', model: GEMINI[0], workingDir: '/w' }))
+      .rejects.toMatchObject({ name: 'AgentStartupStoppedError', message: quota(sharedReset) });
+    expect(start).toHaveBeenCalledTimes(GEMINI.length + 1);
+  });
+
+  it('keeps omitted-model Antigravity pool limits for models that their labels cannot place in a group', async () => {
+    const now = Date.now();
+    const weeklyReset = now + 86_400_000;
+    const claudeReset = now + 2 * 86_400_000;
+    const sharedReset = now + 7_200_000;
+    const OPAQUE = 'MODEL_PLACEHOLDER_M37';
+    const opaqueListed = (extra: Windows = []): GhostHarnessUsage => ({ updatedAt: now, windows: [
+      { label: 'Gemini Models · 5h', remainingPercent: 93, resetsAt: now + 3_600_000, windowMinutes: 300, models: [OPAQUE] },
+      { label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: weeklyReset, windowMinutes: 10_080 },
+      ...extra,
+    ] });
+    const reviewed = opaqueListed();
+    const claudeSpent = opaqueListed([{ label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080 }]);
+    const shared = opaqueListed([{ label: 'Weekly', remainingPercent: 0, resetsAt: sharedReset, windowMinutes: 10_080 }]);
+    const geminiListed: GhostHarnessUsage = { updatedAt: now, windows: [
+      { label: 'Gemini Models · 5h', remainingPercent: 93, resetsAt: now + 3_600_000, windowMinutes: 300, models: [GEMINI[0]] },
+      { label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: weeklyReset, windowMinutes: 10_080 },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080 },
+    ] };
+
+    expect(pluginUsageState(reviewed, OPAQUE, now, AGY)).toMatchObject({ limited: true, resetAtMs: weeklyReset });
+    expect(pluginUsageState(claudeSpent, OPAQUE, now, AGY)).toMatchObject({ limited: true, resetAtMs: claudeReset });
+    expect(pluginUsageState(shared, OPAQUE, now, AGY)).toMatchObject({ limited: true, resetAtMs: weeklyReset });
+    for (const model of [undefined, 'default']) {
+      expect(pluginUsageState(reviewed, model, now, AGY)).toMatchObject({ limited: true, resetAtMs: weeklyReset });
+    }
+    expect(pluginUsageState(reviewed, OPAQUE, now, ENGINE)).toMatchObject({ limited: true, resetAtMs: weeklyReset });
+    expect(pluginUsageState(reviewed, OPAQUE, weeklyReset, AGY)).toMatchObject({ limited: false, resetAtMs: null });
+    expect(pluginUsageState(geminiListed, GEMINI[0], now, AGY)).toMatchObject({ limited: true, resetAtMs: weeklyReset });
+    expect(pluginUsageState(geminiListed, CLAUDE_GPT[0], now, AGY)).toMatchObject({ limited: true, resetAtMs: claudeReset });
+    const geminiShared: GhostHarnessUsage = { updatedAt: now, windows: [
+      { label: 'Gemini Models · 5h', remainingPercent: 93, resetsAt: now + 3_600_000, windowMinutes: 300, models: [GEMINI[0]] },
+      { label: 'Gemini Models · weekly', remainingPercent: 85, resetsAt: weeklyReset, windowMinutes: 10_080 },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080 },
+      { label: 'Weekly', remainingPercent: 0, resetsAt: sharedReset, windowMinutes: 10_080 },
+    ] };
+    expect(pluginUsageState(geminiShared, GEMINI[0], now, AGY)).toMatchObject({ limited: true, resetAtMs: sharedReset });
+    expect(pluginUsageState({ ...geminiShared, windows: geminiShared.windows!.slice(0, 3) }, GEMINI[0], now, AGY))
+      .toMatchObject({ limited: false, resetAtMs: null });
+
+    h.harnesses = [
+      { ...h.harnesses[0], reportsUsage: true },
+      { ...h.harnesses[0], key: AGY, ghostId: 'antigravity', harnessId: 'agy', name: 'Antigravity', reportsUsage: true },
+    ];
+    await updatePluginEnginePool(AGY, pool => ({
+      ...pool,
+      accounts: [
+        ...pool.accounts.filter(account => account.id === 'default').map(account => ({ ...account, paused: true })),
+        ...[A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+      ],
+    }));
+    for (const id of [A, B]) h.usage.set(id, reviewed);
+    resetPluginEngineAccountsRuntimeForTests();
+    const start = vi.fn(async (options: StartSessionOptions) => ({ id: `native-${options.sessionId}`, close: async () => {} } as AgentSessionHandle));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    await expect(agent.startSession({ providerId: AGY_PROVIDER, sessionId: 'agy-opaque', model: OPAQUE, workingDir: '/w' }))
+      .rejects.toMatchObject({ name: 'AgentStartupStoppedError',
+        message: `[PLUGIN_ENGINE_POOL_UNAVAILABLE] quota\nresetAtMs=${weeklyReset}\nCause: Error: No subscription account is available` });
+    await expect(checkLocalPluginEngineCandidateAvailable(AGY_PROVIDER, OPAQUE)).resolves.toBe(false);
+    expect(readPluginEngineAccountBlocked(AGY, A, OPAQUE)).toBe(true);
+    await writePluginEngineBindings(AGY, ['task:agy-opaque-resume'], A, AGY_PROVIDER);
+    await expect(acquirePluginEngineAccount(AGY_PROVIDER, OPAQUE, ['task:agy-opaque-resume'], { resuming: true, stayOnProvider: true }))
+      .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=${weeklyReset}`);
+    expect(start).not.toHaveBeenCalled();
+  });
 });
