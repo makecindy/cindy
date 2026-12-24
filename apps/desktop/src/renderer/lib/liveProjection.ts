@@ -1,6 +1,7 @@
 const layout = `
 html,body,#root{margin:0;overflow:hidden}
 body{pointer-events:none!important}
+#browser-webview-pool,[data-pool-tab-id]{display:none!important}
 *{scroll-behavior:auto!important;overflow-anchor:none!important}
 [data-radix-popper-content-wrapper]{max-width:100vw;max-height:100vh}
 html, body, #root, [data-plugin-ui-element="workspace"] { height: 100vh !important; width: 100vw !important; }
@@ -25,7 +26,7 @@ html, body, #root, [data-plugin-ui-element="workspace"] { height: 100vh !importa
   [data-scroll-container] pre { overflow-wrap: anywhere; white-space: pre-wrap; }
 }`;
 
-function mirrorBrowserPanels(host: Document, view: Document) {
+function mirrorBrowserPanels(host: Document, view: Document, synthetic: WeakSet<Node>) {
   const selector = '[data-pool-tab-id][data-pool-presentation="visible"] > webview';
   const panels = new Map<HTMLElement, { canvas: HTMLCanvasElement; busy: boolean }>();
 
@@ -88,6 +89,7 @@ function mirrorBrowserPanels(host: Document, view: Document) {
         const canvas = view.createElement('canvas');
         canvas.style.cssText =
           'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none';
+        synthetic.add(canvas);
         slot.prepend(canvas);
         panel = { canvas, busy: false };
         panels.set(source, panel);
@@ -112,6 +114,7 @@ export function projectLiveView(host: Document, view: Document) {
   ]);
   const scrollers = new Set<Element>();
   const canvases = new Set<HTMLCanvasElement>();
+  const synthetic = new WeakSet<Node>();
   const ignored =
     /^(script|noscript|iframe|object|embed|webview|audio|video|animate|animateTransform|set|link|base|meta|style|template|foreignobject)$/i;
   const forbidden = /^(on|srcdoc|autoplay|autofocus|formaction|action|nonce|integrity|value$)/i;
@@ -156,7 +159,13 @@ export function projectLiveView(host: Document, view: Document) {
     }
     if (n.nodeType !== Node.ELEMENT_NODE) return;
     const src = n as Element;
-    if (ignored.test(src.localName) || src.localName.includes('-')) return;
+    if (
+      ignored.test(src.localName) ||
+      src.localName.includes('-') ||
+      src.id === 'browser-webview-pool' ||
+      src.hasAttribute('data-pool-tab-id')
+    )
+      return;
     const dest = view.createElementNS(src.namespaceURI, src.localName);
     nodes.set(n, dest);
     attrs(src, dest);
@@ -166,16 +175,20 @@ export function projectLiveView(host: Document, view: Document) {
     reconcile(n, dest);
     return dest;
   }
+  function nextMirrored(node: ChildNode | null): ChildNode | null {
+    while (node && synthetic.has(node)) node = node.nextSibling;
+    return node;
+  }
   function reconcile(src: Node, dest: Node) {
-    let next = dest.firstChild;
+    let next = nextMirrored(dest.firstChild);
     for (const child of Array.from(src.childNodes)) {
       const item = nodes.get(child) ?? create(child);
       if (!item) continue;
       if (item !== next) dest.insertBefore(item, next);
-      next = item.nextSibling;
+      next = nextMirrored(item.nextSibling);
     }
     while (next) {
-      const after = next.nextSibling;
+      const after = nextMirrored(next.nextSibling);
       dest.removeChild(next);
       next = after;
     }
@@ -298,7 +311,7 @@ export function projectLiveView(host: Document, view: Document) {
   });
   host.addEventListener('scroll', onScroll, true);
   host.addEventListener('input', onInput, true);
-  const stopPanels = mirrorBrowserPanels(host, view);
+  const stopPanels = mirrorBrowserPanels(host, view, synthetic);
   const tick = window.setInterval(() => {
     for (const canvas of canvases) {
       if (!canvas.isConnected) {
