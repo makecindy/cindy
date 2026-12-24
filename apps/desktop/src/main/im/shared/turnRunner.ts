@@ -289,6 +289,7 @@ interface TurnState {
   streamingOutputInvalidated: boolean;
   sentStructuredPlan: boolean;
   outboundTurnToken: string | null;
+  typingStarted?: boolean;
   presenter: TurnPresenter;
   mediaAbsPaths: string[];
   unsentImagesReported: boolean;
@@ -2421,6 +2422,7 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
       );
       failureSource = 'session.send';
+      startTypingFor(item.turn);
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
@@ -2688,6 +2690,7 @@ export function createTurnRunner(
       if (isImAccountScopeClosedError(err)) {
         const index = state.queue.indexOf(item.turn);
         if (index >= 0) state.queue.splice(index, 1);
+        stopTypingFor(item.turn);
         endOutboundTurnFor(item.turn);
         throw err;
       }
@@ -4565,7 +4568,20 @@ export function createTurnRunner(
     }
   }
 
+  function startTypingFor(turn: TurnState): void {
+    if (turn.typingStarted || !im.setTyping) return;
+    turn.typingStarted = true;
+    void im.setTyping(turn.userId, true).catch(() => {});
+  }
+
+  function stopTypingFor(turn: TurnState): void {
+    if (!turn.typingStarted) return;
+    turn.typingStarted = false;
+    void im.setTyping?.(turn.userId, false).catch(() => {});
+  }
+
   function completeTurnCallback(turn: TurnState): void {
+    stopTypingFor(turn);
     endOutboundTurnFor(turn);
     releaseTurnInteractionRoute(turn, 'turn_terminal');
     releaseAttachedImTurnHeadless(turn);
@@ -4586,6 +4602,7 @@ export function createTurnRunner(
   }
 
   async function completeTurnCallbackAfterAck(turn: TurnState): Promise<void> {
+    stopTypingFor(turn);
     endOutboundTurnFor(turn);
     releaseTurnInteractionRoute(turn, 'turn_not_dispatched');
     releaseAttachedImTurnHeadless(turn);
@@ -5245,6 +5262,7 @@ export function createTurnRunner(
     releaseTurnInteractionRoute(turn, 'overload_retry');
     turn.releaseHeadlessSetupTurn?.();
     turn.releaseHeadlessSetupTurn = null;
+    stopTypingFor(turn);
     turn.overloadRetryCount += 1;
     showRecoveryNotice(turn, formatChannelRecoveryNotice(decision, errData));
     if (decision.action === 'switch-model-group') {
@@ -5462,6 +5480,7 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
         { hadOutput: useContinuationPrompt },
       );
+      startTypingFor(turn);
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
@@ -6655,6 +6674,7 @@ export function createTurnRunner(
       }
     }
     for (const turn of state.queue) {
+      stopTypingFor(turn);
       endOutboundTurnFor(turn);
       releaseTurnInteractionRoute(turn, 'session_cleanup');
       turn.terminalKind = 'aborted';

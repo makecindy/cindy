@@ -1808,6 +1808,128 @@ describe('BlueBubbles local ingress', () => {
     expect(f.im.health()).toMatchObject({ uncertainInputs: 1, uncertainSends: 1 });
     expect(f.send).toHaveBeenCalledTimes(1);
   });
+
+  it('exposes capabilities in health and skips enhanced operations when Private API is unavailable', async () => {
+    const f = await fixture();
+    expect(f.im.health().capabilities).toEqual({ privateApi: false, helperConnected: false, enhanced: false });
+    const setTyping = vi.spyOn(f.api, 'setTyping');
+    const react = vi.spyOn(f.api, 'react');
+    await expect(f.im.setTyping(f.chat.guid, true)).resolves.toBeUndefined();
+    await expect(f.im.react(f.chat.guid, 'target', 'like')).resolves.toBe(false);
+    expect(setTyping).not.toHaveBeenCalled();
+    expect(react).not.toHaveBeenCalled();
+    await expect(f.im.sendText(f.chat.guid, 'hello', { replyToMessageId: 'target' })).resolves.toEqual({ messageId: 'outbound' });
+    expect(f.send.mock.calls[0]).toHaveLength(3);
+
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: false });
+    await f.im.reconcile();
+    expect(f.im.health().capabilities).toEqual({ privateApi: true, helperConnected: false, enhanced: false });
+    await f.im.setTyping(f.chat.guid, true);
+    await expect(f.im.react(f.chat.guid, 'target', 'like')).resolves.toBe(false);
+    expect(setTyping).not.toHaveBeenCalled();
+    expect(react).not.toHaveBeenCalled();
+
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+    expect(f.im.health().capabilities).toEqual({ privateApi: true, helperConnected: true, enhanced: true });
+    setTyping.mockResolvedValue(true);
+    react.mockResolvedValue(true);
+    await f.im.setTyping(f.chat.guid, true);
+    expect(setTyping).toHaveBeenLastCalledWith(f.chat.guid, true);
+    await f.im.setTyping(f.chat.guid, false);
+    expect(setTyping).toHaveBeenLastCalledWith(f.chat.guid, false);
+    await expect(f.im.react(f.chat.guid, 'target', 'like')).resolves.toBe(true);
+    expect(react).toHaveBeenLastCalledWith(f.chat.guid, 'target', 'like', false);
+    await expect(f.im.react(f.chat.guid, 'target', 'like', true)).resolves.toBe(true);
+    expect(react).toHaveBeenLastCalledWith(f.chat.guid, 'target', 'like', true);
+    f.send.mockClear();
+    await f.im.sendText(f.chat.guid, 'hello', { replyToMessageId: 'target' });
+    expect(f.send).toHaveBeenLastCalledWith(f.chat.guid, 'hello', expect.any(String), { selectedMessageGuid: 'target' });
+  });
+
+  it('clears typing on disconnect when Private API is available', async () => {
+    const f = await fixture();
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+    const setTyping = vi.spyOn(f.api, 'setTyping').mockResolvedValue(true);
+    await f.im.setTyping(f.chat.guid, true);
+    setTyping.mockClear();
+    await f.im.dispose();
+    expect(setTyping).toHaveBeenCalledWith(f.chat.guid, false);
+  });
+
+  it('delivers inbound reactions as ambient context without marking them ignored', async () => {
+    const f = await fixture();
+    f.message('target', { text: 'report ready' });
+    await f.webhook('target');
+    await vi.waitFor(() => expect(f.received).toHaveLength(1));
+    f.received.length = 0;
+    f.message('reaction-add', { associatedMessageType: 2001, associatedMessageGuid: 'target', text: undefined });
+    f.message('reaction-remove', { associatedMessageType: 3000, associatedMessageGuid: 'target', text: undefined });
+    await f.webhook('reaction-add');
+    await f.webhook('reaction-remove');
+    await vi.waitFor(() => expect(f.received).toHaveLength(2));
+    expect(f.received.map(event => [event.messageId, event.ambient, event.invoked, event.imessageReaction])).toEqual([
+      ['reaction-add', true, false, { targetMessageId: 'target', reaction: 'like', emoji: '👍', removed: false }],
+      ['reaction-remove', true, false, { targetMessageId: 'target', reaction: 'love', emoji: '❤️', removed: true }],
+    ]);
+    expect(f.received.every(event => event.text.includes('target'))).toBe(true);
+    expect(f.state().inbox['reaction-add']?.state).toBe('accepted');
+    expect(f.state().inbox['reaction-remove']?.state).toBe('accepted');
+  });
+});
+
+it('gates typing, reactions and quoted replies on Private API availability', async () => {
+  const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+  let info: { private_api?: boolean; helper_connected?: boolean } = { private_api: false, helper_connected: true };
+  const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+    const url = new URL(String(input));
+    const method = init?.method ?? 'GET';
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+    calls.push({ method, path: url.pathname, ...(body === undefined ? {} : { body }) });
+    if (url.pathname === '/api/v1/server/info') return Response.json({ status: 200, data: info });
+    if (url.pathname === '/api/v1/message/text') return Response.json({ status: 200, data: { guid: 'sent' } });
+    if (url.pathname === '/api/v1/message/react') return Response.json({ status: 200, data: { guid: 'reacted' } });
+    return Response.json({ status: 200, message: 'ok' });
+  });
+  const api = new BlueBubblesApi('http://127.0.0.1:1234', 'test-only', fetcher);
+  const chat = 'any;-;owner@example.test';
+  const typingPath = `/api/v1/chat/${encodeURIComponent(chat)}/typing`;
+  await api.info();
+  expect(api.capabilities).toEqual({ privateApi: false, helperConnected: true, enhanced: false });
+  await expect(api.setTyping(chat, true)).resolves.toBe(false);
+  await expect(api.react(chat, 'target', 'like')).resolves.toBe(false);
+  await expect(api.sendText(chat, 'hello', 'temp', { selectedMessageGuid: 'target' })).resolves.toEqual({ guid: 'sent' });
+  expect(calls).toEqual([
+    { method: 'GET', path: '/api/v1/server/info' },
+    { method: 'POST', path: '/api/v1/message/text', body: { chatGuid: chat, message: 'hello', tempGuid: 'temp', method: 'apple-script' } },
+  ]);
+
+  calls.length = 0;
+  info = { private_api: true, helper_connected: false };
+  await api.info();
+  expect(api.capabilities).toEqual({ privateApi: true, helperConnected: false, enhanced: false });
+  await expect(api.setTyping(chat, true)).resolves.toBe(false);
+  await expect(api.react(chat, 'target', 'like')).resolves.toBe(false);
+  expect(calls).toEqual([{ method: 'GET', path: '/api/v1/server/info' }]);
+
+  calls.length = 0;
+  info = { private_api: true, helper_connected: true };
+  await api.info();
+  expect(api.capabilities).toEqual({ privateApi: true, helperConnected: true, enhanced: true });
+  await expect(api.setTyping(chat, true)).resolves.toBe(true);
+  await expect(api.setTyping(chat, false)).resolves.toBe(true);
+  await expect(api.react(chat, 'target', 'love')).resolves.toBe(true);
+  await expect(api.react(chat, 'target', 'love', true)).resolves.toBe(true);
+  await api.sendText(chat, 'hello', 'temp', { selectedMessageGuid: 'target' });
+  expect(calls).toEqual([
+    { method: 'GET', path: '/api/v1/server/info' },
+    { method: 'POST', path: typingPath },
+    { method: 'DELETE', path: typingPath },
+    { method: 'POST', path: '/api/v1/message/react', body: { chatGuid: chat, messageGuid: 'target', reaction: 'love' } },
+    { method: 'POST', path: '/api/v1/message/react', body: { chatGuid: chat, messageGuid: 'target', reaction: '-love' } },
+    { method: 'POST', path: '/api/v1/message/text', body: { chatGuid: chat, message: 'hello', tempGuid: 'temp', method: 'apple-script', selectedMessageGuid: 'target' } },
+  ]);
 });
 
 it('does not follow credential-bearing redirects or expose failed request URLs', async () => {

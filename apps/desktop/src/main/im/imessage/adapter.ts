@@ -121,7 +121,7 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
       requesterIsOwner: event.speaker?.isOwner === true, companion: true };
     },
     channelNoteSourceFor: event => ({
-      toolsHint: 'iMessage via local BlueBubbles. cindy_imessage tools provide connected chat history, immediate text/file sending, original attachment download (fetch_attachment, for previews and files over 64 MiB) and connection health. When asked for a report or document addressed to this private chat, use latest_direct_delivery in the current private chat. Reply with the returned original verbatim, including after a failed proactive send. Normal final replies are delivered automatically.',
+      toolsHint: 'iMessage via local BlueBubbles. cindy_imessage tools provide connected chat history, immediate text/file sending (send_text accepts reply_to_message_id to quote a message), tapback reactions (set_reaction), original attachment download (fetch_attachment, for previews and files over 64 MiB) and connection health. When asked for a report or document addressed to this private chat, use latest_direct_delivery in the current private chat. Reply with the returned original verbatim, including after a failed proactive send. Normal final replies are delivered automatically.',
       chatKind: im.isGroup(event.chatId) ? 'group' : 'direct', chatId: event.chatId,
       chatName: event.interactionSource?.chatName, senderId: event.speaker?.id,
       senderName: event.speaker?.name, senderIsOwner: event.speaker?.isOwner === true,
@@ -129,7 +129,8 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
     ambientTurnGate: async event => {
       const record = readBotImConnection(options.connectionId);
       const route = authorizedIMessageRoute(record, event.chatId, im.groupAuthorization(event.chatId));
-      if ((route?.replyMode ?? record?.groupActivation?.[event.chatId]) === 'always') return 'proceed';
+      const reaction = event.imessageReaction !== undefined;
+      if (!reaction && (route?.replyMode ?? record?.groupActivation?.[event.chatId]) === 'always') return 'proceed';
       await IMESSAGE_GROUP_WINDOW.record({ botId: event.contextId, chatId: event.chatId, threadId: '',
         messageId: event.messageId, chatName: sanitizeGroupWindowName(event.interactionSource?.chatName ?? '') || null,
         author: { name: sanitizeGroupWindowName(event.speaker?.name ?? 'user') }, text: event.text,
@@ -143,7 +144,10 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
     },
     prepareAgentTurnText: async event => {
       const group = im.isGroup(event.chatId);
-      if (!group && !event.imessageReplyGuid) return null;
+      const reactionContext = group ? null : await IMESSAGE_GROUP_WINDOW.buildContextPrefix({ botId: event.contextId,
+        chatId: event.chatId, threadId: '', triggerMessageId: event.messageId, contextKind: 'reactions' })
+        .catch(() => { createLogger('im:imessage').warn('reaction context unavailable'); return null; });
+      if (!group && !event.imessageReplyGuid && !reactionContext?.prefix) return null;
       const context = group ? await (async () => {
         await IMESSAGE_GROUP_WINDOW.record({ botId: event.contextId, chatId: event.chatId, threadId: '',
           messageId: event.messageId, chatName: sanitizeGroupWindowName(event.interactionSource?.chatName ?? '') || null,
@@ -151,8 +155,8 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
           text: event.text, fileNames: event.attachments.map(file => file.originalName), sentAt: Date.now() });
         return IMESSAGE_GROUP_WINDOW.buildContextPrefix({ botId: event.contextId,
           chatId: event.chatId, threadId: '', triggerMessageId: event.messageId, replyMessageId: event.imessageReplyGuid });
-      })().catch(() => { createLogger('im:imessage').warn('group input context unavailable'); return null; }) : null;
-      const media = await im.contextMedia(event, event.ambient ? [] : context?.attachmentMessageIds ?? []);
+      })().catch(() => { createLogger('im:imessage').warn('group input context unavailable'); return null; }) : reactionContext;
+      const media = await im.contextMedia(event, event.ambient || !group ? [] : context?.attachmentMessageIds ?? []);
       const replyBlock = media.reply ? buildImReplyContextBlock(media.reply, event.text) : '';
       const note = buildHistoryMediaNote({ provided: media.providedBy, unavailable: media.unavailable, directReply: !group });
       return { agentText: (context?.prefix ?? '') + replyBlock + note.modelText + event.text,

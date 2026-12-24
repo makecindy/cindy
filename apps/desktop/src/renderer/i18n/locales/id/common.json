@@ -16438,6 +16438,14 @@
           "listenPortPlaceholder": "18747",
           "hint": "Hubungkan ke BlueBubbles di jaringan lokal; hanya obrolan yang dipilih yang ditangani. Sebelum menghubungkan, hentikan dulu program balasan otomatis lain untuk obrolan tersebut.",
           "automationDenied": "Saat mengirim, macOS menolak permintaan BlueBubbles untuk mengendalikan “Pesan”. Periksa “Pengaturan Sistem → Privasi & Keamanan → Otomasi” di Mac yang menjalankan BlueBubbles.",
+          "capabilities": {
+            "title": "Fitur lanjutan",
+            "available": "Indikator mengetik, reaksi, dan balasan kutipan tersedia.",
+            "unavailable": "Indikator mengetik, reaksi, dan balasan kutipan tidak tersedia.",
+            "reasonPrivateApi": "Server BlueBubbles belum mengaktifkan Private API.",
+            "reasonHelper": "Asisten BlueBubbles tidak terhubung.",
+            "basicUnaffected": "Pengiriman teks dan file biasa tetap berfungsi."
+          },
           "uncertain": "Ada {{count}} hasil pemrosesan pesan yang perlu diperiksa. Lihat riwayat obrolan dulu sebelum memutuskan mencoba lagi, agar tidak terjadi balasan ganda."
         }
       },

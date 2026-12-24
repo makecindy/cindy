@@ -16393,6 +16393,14 @@
           "listenPortPlaceholder": "18747",
           "hint": "于本地网络接 BlueBubbles，仅理所选言谈。接入前，须先停此等言谈中其余自动应答程序。",
           "automationDenied": "发讯时，macOS 禁 BlueBubbles 控制“信息”。请于运行 BlueBubbles 之 Mac 查“系统设置 → 隐私与安全性 → 自动化”。",
+          "capabilities": {
+            "title": "增强功能",
+            "available": "正在输入、表情回应和引用回复可用。",
+            "unavailable": "正在输入、表情回应和引用回复暂不可用。",
+            "reasonPrivateApi": "BlueBubbles 服务器未启用 Private API。",
+            "reasonHelper": "BlueBubbles 助手未连接。",
+            "basicUnaffected": "常规文字与文件收发不受影响。"
+          },
           "uncertain": "{{count}} 则讯尚待核验。先查言谈记录，再议重试，勿重答。"
         }
       },

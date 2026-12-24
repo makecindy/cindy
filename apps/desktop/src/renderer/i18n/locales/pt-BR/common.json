@@ -16617,6 +16617,14 @@
           "listenPortPlaceholder": "18747",
           "hint": "Conecte-se ao seu servidor BlueBubbles na rede local. Apenas os chats selecionados são processados. Pare as outras respostas automáticas desses chats antes de conectar.",
           "automationDenied": "Durante o envio, o macOS negou ao BlueBubbles o acesso ao Mensagens. No Mac que executa o BlueBubbles, verifique Ajustes do Sistema → Privacidade e Segurança → Automação.",
+          "capabilities": {
+            "title": "Recursos avançados",
+            "available": "Indicadores de digitação, reações e respostas com citação estão disponíveis.",
+            "unavailable": "Indicadores de digitação, reações e respostas com citação não estão disponíveis.",
+            "reasonPrivateApi": "O servidor BlueBubbles não ativou a Private API.",
+            "reasonHelper": "O assistente do BlueBubbles não está conectado.",
+            "basicUnaffected": "O envio normal de texto e arquivos continua funcionando."
+          },
           "uncertain": "É preciso verificar {{count}} envios. Confira o histórico antes de tentar novamente para evitar duplicatas."
         }
       },

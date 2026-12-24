@@ -1105,6 +1105,20 @@ it.each([false, true])('edits iMessage settings with a blank password and refres
   expect(screen.getByRole('radio', { name: 'bots.channels.groups.mode.always' })).toBeTruthy();
 });
 
+it.each([
+  ['available', { privateApi: true, helperConnected: true, enhanced: true }, ['bots.channels.add.imessage.capabilities.available'], ['bots.channels.add.imessage.capabilities.unavailable']],
+  ['private-api-missing', { privateApi: false, helperConnected: true, enhanced: false }, ['bots.channels.add.imessage.capabilities.unavailable', 'bots.channels.add.imessage.capabilities.reasonPrivateApi', 'bots.channels.add.imessage.capabilities.basicUnaffected'], ['bots.channels.add.imessage.capabilities.available']],
+  ['helper-missing', { privateApi: true, helperConnected: false, enhanced: false }, ['bots.channels.add.imessage.capabilities.unavailable', 'bots.channels.add.imessage.capabilities.reasonHelper', 'bots.channels.add.imessage.capabilities.basicUnaffected'], ['bots.channels.add.imessage.capabilities.available']],
+] as const)('shows iMessage enhanced feature status in the connection dialog (%s)', async (_name, capabilities, shown, hidden) => {
+  render(<BotImConnectionDialog connection={connection({
+    channel: 'imessage',
+    health: { lastCatchUpAt: null, lastWebhookAt: null, uncertainInputs: 0, uncertainSends: 0, capabilities },
+  })} api={null} botName={mia.name} open />);
+  expect(screen.getByText('bots.channels.add.imessage.capabilities.title')).toBeTruthy();
+  for (const key of shown) expect(screen.getByText(key)).toBeTruthy();
+  for (const key of hidden) expect(screen.queryByText(key)).toBeNull();
+});
+
 it('loads and polls IM lanes only while the task section is expanded', async () => {
   vi.useFakeTimers();
   try {

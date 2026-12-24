@@ -9,7 +9,7 @@ import type { TextChannelIM, ImFinalOutput } from '../channelIM.js';
 import type { IMHost, IMMessageEvent, IMStatus, SendFileResult } from '../types.js';
 import { classifyInboundAttachment, UnsupportedInboundMediaError } from '../inboundKind.js';
 import { isPrivateListener, LocalWebhookReceiver } from '../localWebhook.js';
-import { AUTOMATION_DENIED, BlueBubblesApi, BlueBubblesApiError, blueBubblesOrigin, BLUEBUBBLES_MAX_BYTES, type BlueBubblesAttachment, type BlueBubblesChat, type BlueBubblesMessage } from './api.js';
+import { AUTOMATION_DENIED, BLUEBUBBLES_REACTIONS, BlueBubblesApi, BlueBubblesApiError, blueBubblesOrigin, BLUEBUBBLES_MAX_BYTES, type BlueBubblesAttachment, type BlueBubblesCapabilities, type BlueBubblesChat, type BlueBubblesMessage, type BlueBubblesReaction } from './api.js';
 import { markdownToBlueBubblesText } from './markdown.js';
 import { isHeicPhoto, localHeicPreview } from './heic.js';
 import { BlueBubblesReceipts, type BlueBubblesStateStorage } from './state.js';
@@ -42,6 +42,45 @@ function formatBytes(bytes: number): string {
 }
 function originalPointer(messageId: string, attachmentGuid: string): string {
   return `message_id=${messageId}，attachment_guid=${attachmentGuid}；可用 cindy_imessage.fetch_attachment 取原件`;
+}
+interface InboundReaction {
+  targetMessageId: string;
+  reaction: string;
+  emoji: string;
+  removed: boolean;
+}
+const TAPBACKS: Record<number, { reaction: BlueBubblesReaction; emoji: string; removed: boolean }> = {
+  2000: { reaction: 'love', emoji: '❤️', removed: false },
+  2001: { reaction: 'like', emoji: '👍', removed: false },
+  2002: { reaction: 'dislike', emoji: '👎', removed: false },
+  2003: { reaction: 'laugh', emoji: '😂', removed: false },
+  2004: { reaction: 'emphasize', emoji: '‼️', removed: false },
+  2005: { reaction: 'question', emoji: '❓', removed: false },
+  3000: { reaction: 'love', emoji: '❤️', removed: true },
+  3001: { reaction: 'like', emoji: '👍', removed: true },
+  3002: { reaction: 'dislike', emoji: '👎', removed: true },
+  3003: { reaction: 'laugh', emoji: '😂', removed: true },
+  3004: { reaction: 'emphasize', emoji: '‼️', removed: true },
+  3005: { reaction: 'question', emoji: '❓', removed: true },
+};
+function reactionType(message: BlueBubblesMessage): number | undefined {
+  const raw = message.associatedMessageType as unknown;
+  const value = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN;
+  return Number.isInteger(value) && value >= 2000 ? value : undefined;
+}
+function inboundReaction(message: BlueBubblesMessage): InboundReaction | undefined {
+  const type = reactionType(message);
+  const target = message.associatedMessageGuid;
+  if (type === undefined || typeof target !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(target)) return undefined;
+  const known = TAPBACKS[type];
+  return known
+    ? { targetMessageId: target, ...known }
+    : { targetMessageId: target, reaction: `reaction-${type}`, emoji: '💬', removed: type >= 3000 };
+}
+function reactionText(reaction: InboundReaction): string {
+  return reaction.removed
+    ? `取消了对消息 ${reaction.targetMessageId} 的回应：${reaction.emoji} ${reaction.reaction}`
+    : `对消息 ${reaction.targetMessageId} 回应了 ${reaction.emoji} ${reaction.reaction}`;
 }
 
 export interface BlueBubblesConfig {
@@ -151,6 +190,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
   private lastWebhookAt: number | null = null;
   private readonly activeDispatches = new Set<string>();
   private readonly activeSends = new Set<string>();
+  private readonly typingChats = new Set<string>();
   private readonly deferredEvents = new Map<string, IMMessageEvent>();
   private readonly pendingInputs = new Map<string, IMMessageEvent>();
   private readonly cancelledEvents = new WeakSet<IMMessageEvent>();
@@ -221,10 +261,11 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     });
   }
   getChat(chatGuid: string): BlueBubblesChat | undefined { return this.chats.get(chatGuid); }
-  health(): { lastCatchUpAt: number | null; lastWebhookAt: number | null; uncertainInputs: number; uncertainSends: number; automationDenied?: boolean } {
+  health(): { lastCatchUpAt: number | null; lastWebhookAt: number | null; uncertainInputs: number; uncertainSends: number; automationDenied?: boolean; capabilities: BlueBubblesCapabilities } {
     return { lastCatchUpAt: this.lastCatchUpAt, lastWebhookAt: this.lastWebhookAt,
       ...(this.receipts?.uncertainCounts(this.activeDispatches, this.activeSends)
-        ?? { uncertainInputs: 0, uncertainSends: 0 }) };
+        ?? { uncertainInputs: 0, uncertainSends: 0 }),
+      capabilities: this.api?.capabilities ?? { privateApi: false, helperConnected: false, enhanced: false } };
   }
 
   async saveCredentials(input: BlueBubblesConfig & { password: string }): Promise<void> {
@@ -333,7 +374,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
       if (!raw || !password || !token) throw new Error('BLUEBUBBLES_CONFIG_MISSING');
       const config = parseBlueBubblesConfig(JSON.parse(raw));
       const api = this.options.api?.(config.serverUrl, password) ?? new BlueBubblesApi(config.serverUrl, password);
-      await api.info();
+      api.recordServerInfo?.(await api.info());
       this.assertLive(generation);
       for (const guid of config.chatGuids) {
         const chat = await api.chat(guid);
@@ -421,6 +462,11 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     const listener = this.listener;
     this.listener = null;
     await listener?.close();
+    const api = this.api;
+    if (api && this.typingChats.size) {
+      await Promise.allSettled([...this.typingChats].map(chat => api.setTyping(chat, false)));
+    }
+    this.typingChats.clear();
     this.api = null; this.config = null; this.receipts = null; this.chats.clear();
     this.setStatus({ kind: 'idle' });
   }
@@ -476,6 +522,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     this.assertLive(generation);
     this.verifiedMentionAddress = undefined;
     const info = await api.info(); this.assertLive(generation);
+    api.recordServerInfo?.(info);
     const mentionAddress = config.mentionAddress;
     const account = mentionAddress && info.private_api === true && info.helper_connected === true
       && config.chatGuids.some(chat => this.isGroup(chat))
@@ -636,10 +683,12 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
           const verifiedSelfService = !message.handle && selfAddress && participants?.length
             && participants.every(person => person.service === 'iMessage');
           const service = message.handle?.service ?? (verifiedSelfService ? 'iMessage' : undefined);
+          const associatedType = reactionType(message);
+          const reaction = inboundReaction(message);
           if (message.guid !== guid || echoChat || (message.isFromMe && (!selfAddress || sender !== selfAddress)) || !chat || !sender || service !== 'iMessage'
             || (message.service != null && message.service !== 'iMessage')
             || !Number.isFinite(message.dateCreated) || message.dateCreated < receipts.activatedAtFor(chat.guid)
-            || (message.associatedMessageType !== undefined && message.associatedMessageType >= 2000)) {
+            || (associatedType !== undefined && !reaction)) {
             receipts.mark(guid, 'ignored'); this.pendingInputs.delete(guid); this.retryAt.delete(guid); continue;
           }
           if (selfAddress && !message.tempGuid && associations.some(item => receipts.mayBeUnconfirmedEcho(item.guid, message))) {
@@ -654,10 +703,15 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
           const grant = group && this.groupAuthorization(chat.guid);
           const alias = grant && await this.options.delegatedGroupAlias?.(chat.guid, grant);
           this.assertLive(generation);
-          const invoked = group && (this.isGroupInvocation(message.text ?? '', alias ? [alias] : undefined)
+          const invoked = !reaction && group && (this.isGroupInvocation(message.text ?? '', alias ? [alias] : undefined)
             || (typeof message.replyToGuid === 'string' && receipts.hasSentMessage(chat.guid, message.replyToGuid))
             || mentionsSelf(message.attributedBody, this.verifiedMentionAddress));
-          event = { channelName: 'imessage', senderId: chat.guid, chatId: chat.guid,
+          event = reaction ? { channelName: 'imessage', senderId: chat.guid, chatId: chat.guid,
+            contextId: this.botContextId, messageId: guid, text: reactionText(reaction), attachments: [], unsupported: [],
+            speaker: { id: sender, name: sender, isOwner: sender === config.ownerAddress && (!message.isFromMe || chat.guid === this.getOwnerUserId()) },
+            interactionSource: { chatName: chat.displayName, senderName: sender },
+            ambient: true, invoked: false, imessageReaction: reaction }
+          : { channelName: 'imessage', senderId: chat.guid, chatId: chat.guid,
             contextId: this.botContextId, messageId: guid, text: message.text ?? '', attachments: [], unsupported: [],
             speaker: { id: sender, name: sender, isOwner: sender === config.ownerAddress && (!message.isFromMe || chat.guid === this.getOwnerUserId()) },
             ...(typeof message.threadOriginatorGuid === 'string' && message.threadOriginatorGuid !== guid ? { imessageReplyGuid: message.threadOriginatorGuid } : {}),
@@ -666,7 +720,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
           this.eventSentAt.set(event, message.dateCreated);
           this.pendingInputs.set(guid, event);
           preparing = true;
-          if (message.attachments?.length || this.partialCleanup.has(guid)) {
+          if (!reaction && (message.attachments?.length || this.partialCleanup.has(guid))) {
             if ([...this.preparations.keys()].some(id => this.pendingInputs.get(id)?.chatId === event!.chatId)) {
               this.metadata.set(guid, message);
               continue;
@@ -1076,7 +1130,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     if (!url || !this.isGroup(chatId)) throw new Error('BLUEBUBBLES_INVALID_GROUP');
     let step = 'SERVER';
     try {
-      await api.info();
+      api.recordServerInfo?.(await api.info());
       this.assertLive(generation);
       step = 'CHAT';
       const chat = await api.chat(chatId);
@@ -1096,15 +1150,33 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     };
   }
   listChats(): BlueBubblesChat[] { return [...this.chats.values()].map(chat => structuredClone(chat)); }
-  sendText(chatId: string, text: string): Promise<{ messageId: string }> { return this.send(chatId, text, (api, id) => api.sendText(chatId, text, id)); }
+  sendText(chatId: string, text: string, opts?: { replyToMessageId?: string }): Promise<{ messageId: string }> {
+    return this.send(chatId, text, (api, id) => opts?.replyToMessageId && api.capabilities?.enhanced
+      ? api.sendText(chatId, text, id, { selectedMessageGuid: opts.replyToMessageId })
+      : api.sendText(chatId, text, id));
+  }
+  async setTyping(chatId: string, typing: boolean): Promise<void> {
+    if (!typing) this.typingChats.delete(chatId);
+    const api = this.api;
+    if (!api || !api.capabilities?.enhanced || !this.config?.chatGuids.includes(chatId)) return;
+    if (typing) this.typingChats.add(chatId);
+    try { await api.setTyping(chatId, typing); }
+    catch { this.log.warn('iMessage typing indicator update failed'); }
+  }
+  async react(chatId: string, messageId: string, reaction: BlueBubblesReaction, remove = false): Promise<boolean> {
+    if (!BLUEBUBBLES_REACTIONS.includes(reaction)) throw new Error('BLUEBUBBLES_INVALID_REACTION');
+    const { api } = this.target(chatId);
+    if (!api.capabilities?.enhanced) return false;
+    return api.react(chatId, messageId, reaction, remove);
+  }
   sendDirectDelivery(chatId: string, text: string, requestId: string): Promise<{ messageId: string }> {
     if (!/^(?:iMessage|any);-;/.test(chatId) || this.isGroup(chatId)) {
       return Promise.reject(new Error('BLUEBUBBLES_DIRECT_CHAT_REQUIRED'));
     }
     return this.send(chatId, text, (api, id) => api.sendText(chatId, text, id), requestId);
   }
-  sendMarkdownText(chatId: string, text: string): Promise<{ messageId: string }> {
-    return this.sendText(chatId, markdownToBlueBubblesText(text));
+  sendMarkdownText(chatId: string, text: string, opts?: { replyToMessageId?: string }): Promise<{ messageId: string }> {
+    return this.sendText(chatId, markdownToBlueBubblesText(text), opts);
   }
   async sendFile(chatId: string, absPath: string, displayName?: string): Promise<SendFileResult & { deliveryError?: typeof AUTOMATION_DENIED | 'BLUEBUBBLES_SEND_UNKNOWN' }> {
     const { generation } = this.target(chatId);

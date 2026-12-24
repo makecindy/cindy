@@ -34,6 +34,14 @@ export interface BlueBubblesMessage {
   attributedBody?: unknown;
 }
 
+export const BLUEBUBBLES_REACTIONS = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question'] as const;
+export type BlueBubblesReaction = (typeof BLUEBUBBLES_REACTIONS)[number];
+export interface BlueBubblesCapabilities {
+  privateApi: boolean;
+  helperConnected: boolean;
+  enhanced: boolean;
+}
+
 const WITH_MESSAGE = 'chats,chats.participants,attachments,attributed-body';
 export const BLUEBUBBLES_MAX_BYTES = 64 * 1024 * 1024;
 export const BLUEBUBBLES_ORIGINAL_MAX_BYTES = 4 * 1024 * 1024 * 1024;
@@ -89,12 +97,17 @@ async function sendHttpError(response: Response, path: string): Promise<BlueBubb
 export class BlueBubblesApi {
   readonly origin: string;
   private groupSendMethod: 'apple-script' | 'private-api' = 'apple-script';
+  private privateApi = false;
+  private helperConnected = false;
   constructor(origin: string, private readonly password: string, private readonly fetcher: typeof fetch = fetch) {
     this.origin = blueBubblesOrigin(origin);
     if (!password) throw new BlueBubblesApiError('BLUEBUBBLES_PASSWORD_REQUIRED');
   }
+  get capabilities(): BlueBubblesCapabilities {
+    return { privateApi: this.privateApi, helperConnected: this.helperConnected, enhanced: this.privateApi && this.helperConnected };
+  }
 
-  async request<T>(method: string, path: string, body?: unknown, binary = false, timeoutMs = 30_000): Promise<T> {
+  async request<T>(method: string, path: string, body?: unknown, binary = false, timeoutMs = 30_000, allowMissingData = false): Promise<T> {
     if (!path.startsWith('/api/v1/') || path.includes('#')) throw new BlueBubblesApiError('BLUEBUBBLES_INVALID_ROUTE');
     const url = new URL(path, this.origin);
     url.searchParams.set('password', this.password);
@@ -112,7 +125,7 @@ export class BlueBubblesApi {
       if (binary) return bytes as T;
       const result = JSON.parse(bytes.toString('utf8')) as { status?: number; data?: T };
       if (result.status !== undefined && result.status !== 200) throw new BlueBubblesApiError('BLUEBUBBLES_API_ERROR');
-      if (method !== 'DELETE' && !Object.hasOwn(result, 'data')) throw new BlueBubblesApiError('BLUEBUBBLES_INVALID_RESPONSE');
+      if (method !== 'DELETE' && !allowMissingData && !Object.hasOwn(result, 'data')) throw new BlueBubblesApiError('BLUEBUBBLES_INVALID_RESPONSE');
       return result.data as T;
     } catch (error) {
       if (error instanceof BlueBubblesApiError) throw error;
@@ -120,9 +133,14 @@ export class BlueBubblesApi {
     }
   }
 
+  recordServerInfo(info: { private_api?: boolean; helper_connected?: boolean }): void {
+    this.privateApi = info.private_api === true;
+    this.helperConnected = info.helper_connected === true;
+    this.groupSendMethod = this.capabilities.enhanced ? 'private-api' : 'apple-script';
+  }
   async info(): Promise<{ server_version?: string; private_api?: boolean; helper_connected?: boolean }> {
     const info = await this.request<{server_version?: string; private_api?: boolean; helper_connected?: boolean}>('GET', '/api/v1/server/info');
-    this.groupSendMethod = info.private_api === true && info.helper_connected === true ? 'private-api' : 'apple-script';
+    this.recordServerInfo(info);
     return info;
   }
   iMessageAccount(): Promise<{ vetted_aliases?: unknown } | null> {
@@ -178,8 +196,28 @@ export class BlueBubblesApi {
       throw new BlueBubblesApiError('BLUEBUBBLES_REQUEST_FAILED');
     }
   }
-  sendText(chatGuid: string, message: string, tempGuid: string): Promise<{ guid: string }> {
-    return this.request('POST', '/api/v1/message/text', { chatGuid, message, tempGuid, method: chatGuid.split(';')[1] === '+' ? this.groupSendMethod : 'apple-script' });
+  sendText(chatGuid: string, message: string, tempGuid: string, opts?: { selectedMessageGuid?: string }): Promise<{ guid: string }> {
+    const selectedMessageGuid = this.capabilities.enhanced && typeof opts?.selectedMessageGuid === 'string' && opts.selectedMessageGuid
+      ? opts.selectedMessageGuid : undefined;
+    return this.request('POST', '/api/v1/message/text', {
+      chatGuid, message, tempGuid,
+      method: chatGuid.split(';')[1] === '+' ? this.groupSendMethod : 'apple-script',
+      ...(selectedMessageGuid ? { selectedMessageGuid } : {}),
+    });
+  }
+  async setTyping(chatGuid: string, typing: boolean): Promise<boolean> {
+    if (!this.capabilities.enhanced) return false;
+    const path = `/api/v1/chat/${encodeURIComponent(chatGuid)}/typing`;
+    if (typing) await this.request('POST', path, undefined, false, 5_000, true);
+    else await this.request('DELETE', path, undefined, false, 5_000, true);
+    return true;
+  }
+  async react(chatGuid: string, messageGuid: string, reaction: BlueBubblesReaction, remove = false): Promise<boolean> {
+    if (!this.capabilities.enhanced || !BLUEBUBBLES_REACTIONS.includes(reaction)) return false;
+    await this.request('POST', '/api/v1/message/react', {
+      chatGuid, messageGuid, reaction: remove ? `-${reaction}` : reaction,
+    });
+    return true;
   }
   sendFile(chatGuid: string, data: Blob | Uint8Array, name: string, tempGuid: string): Promise<{ guid: string }> {
     const form = new FormData();

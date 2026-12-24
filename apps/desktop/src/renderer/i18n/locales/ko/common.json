@@ -16393,6 +16393,14 @@
           "listenPortPlaceholder": "18747",
           "hint": "로컬 네트워크의 BlueBubbles에 연결하여 선택한 채팅만 처리합니다. 연결 전에 해당 채팅의 다른 자동 응답 프로그램을 중지하세요.",
           "automationDenied": "전송 중에 macOS가 BlueBubbles의 메시지 앱 제어 요청을 거부했습니다. BlueBubbles가 실행 중인 Mac에서 시스템 설정 → 개인정보 보호 및 보안 → 자동화를 확인하세요.",
+          "capabilities": {
+            "title": "고급 기능",
+            "available": "입력 중 표시, 반응, 인용 답장을 사용할 수 있습니다.",
+            "unavailable": "입력 중 표시, 반응, 인용 답장을 사용할 수 없습니다.",
+            "reasonPrivateApi": "BlueBubbles 서버에서 Private API가 활성화되지 않았습니다.",
+            "reasonHelper": "BlueBubbles 도우미가 연결되지 않았습니다.",
+            "basicUnaffected": "일반 텍스트와 파일 송수신은 계속 작동합니다."
+          },
           "uncertain": "메시지 {{count}}개의 처리 결과를 확인해야 합니다. 중복을 피하려면 재시도 전에 채팅 기록을 확인하세요."
         }
       },

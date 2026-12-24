@@ -16393,6 +16393,14 @@
           "listenPortPlaceholder": "18747",
           "hint": "ローカルネットワークで BlueBubbles に接続し、選択したチャットのみ処理します。接続前に、これらのチャットの他の自動応答を停止してください。",
           "automationDenied": "送信時に、macOS が BlueBubbles による「メッセージ」の操作を拒否しました。BlueBubbles を実行している Mac で「システム設定」→「プライバシーとセキュリティ」→「オートメーション」を確認してください。",
+          "capabilities": {
+            "title": "拡張機能",
+            "available": "入力中表示、リアクション、引用返信が利用できます。",
+            "unavailable": "入力中表示、リアクション、引用返信は利用できません。",
+            "reasonPrivateApi": "BlueBubbles サーバーで Private API が有効になっていません。",
+            "reasonHelper": "BlueBubbles ヘルパーが接続されていません。",
+            "basicUnaffected": "通常のテキストとファイルの送受信は引き続き利用できます。"
+          },
           "uncertain": "{{count}} 件の処理結果の確認が必要です。重複を避けるため、再試行前にチャット履歴を確認してください。"
         }
       },
