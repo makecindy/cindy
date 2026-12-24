@@ -18,7 +18,7 @@ import {
   collectPluginEngineSkillNames,
   defusePluginEngineSlashMentions,
   formatPluginEngineCompactionBriefing,
-  renderPluginEngineCapabilityBriefing,
+  renderPluginEngineCapabilityBriefingWithFootprint,
   type PluginEngineBriefingSkill,
 } from './briefing.js';
 import { loadMemoryContext } from '../../memory/context.js';
@@ -47,9 +47,11 @@ import {
   AcpResumeUnavailableError,
   requiredOrcaMcpServers,
   openAcpSession,
+  type AcpBriefingWithFootprint,
   type AcpClientInfo,
   type AcpContextSnapshot,
   type AcpContextWatermarkStore,
+  type AcpStartupFootprintBlocks,
   type AcpMcpSyncResolution,
   type AcpVerificationRecovery,
   type AcpSession,
@@ -461,46 +463,82 @@ export class AcpAgent extends BaseAgent {
         skills: skillsAllowed ? await readSkills() : [],
       };
     };
-    const renderMemoryText = (
+    const renderMemoryBriefing = (
       ctx: { rules: string; index: string; projectDirectory?: string } | null,
       acceptedMcpServers: readonly string[],
       names: readonly string[],
-    ): string => {
-      if (!ctx) return '';
+    ): { text: string; blocks: AcpStartupFootprintBlocks } => {
+      if (!ctx) return { text: '', blocks: { memoryRules: '', memoryIndex: '' } };
       const includeRules = Boolean(ctx.projectDirectory) || acceptedMcpServers.includes('cindy_memory');
-      const raw = [
-        includeRules ? ctx.rules.trim() : '',
-        ctx.index.trim(),
-      ].filter(Boolean).join('\n\n');
-      return raw ? defusePluginEngineSlashMentions(raw, names) : '';
+      const rules = includeRules ? ctx.rules.trim() : '';
+      const index = ctx.index.trim();
+      const raw = [rules, index].filter(Boolean).join('\n\n');
+      return {
+        text: raw ? defusePluginEngineSlashMentions(raw, names) : '',
+        blocks: {
+          memoryRules: rules ? defusePluginEngineSlashMentions(rules, names) : '',
+          memoryIndex: index ? defusePluginEngineSlashMentions(index, names) : '',
+        },
+      };
     };
+    const renderCapabilityBriefing = (
+      input: { pluginRoster: string; skills: readonly PluginEngineBriefingSkill[] } | null,
+      acceptedMcpServers: readonly string[],
+    ) => input
+      ? renderPluginEngineCapabilityBriefingWithFootprint(input, acceptedMcpServers)
+      : { text: '', ghostRoster: '', skills: '', builtinDevSkillsBytes: 0, schedulerHint: '' };
     const memoryContext = !opts.resumeSessionId ? await loadMemoryForBriefing() : null;
     const capabilities = !opts.resumeSessionId ? await loadCapabilitiesForBriefing() : null;
     const skillCommandNames = capabilities ? collectPluginEngineSkillNames(capabilities.skills) : [];
     const hostedBriefing = hosted && !application ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '';
     const roleBriefing = application ? '' : opts.pluginEngineBriefing ?? '';
-    const briefing = (acceptedMcpServers: readonly string[]): string => reviewMode ? '' : [
-      hostedBriefing,
-      companionBriefing,
-      renderMemoryText(memoryContext, acceptedMcpServers, skillCommandNames),
-      capabilities ? renderPluginEngineCapabilityBriefing(capabilities, acceptedMcpServers) : '',
-      roleBriefing,
-    ].filter((part) => part.trim()).join('\n\n');
+    const briefing = (acceptedMcpServers: readonly string[]): AcpBriefingWithFootprint => {
+      if (reviewMode) return { text: '' };
+      const memory = renderMemoryBriefing(memoryContext, acceptedMcpServers, skillCommandNames);
+      const capability = renderCapabilityBriefing(capabilities, acceptedMcpServers);
+      return {
+        text: [
+          hostedBriefing,
+          companionBriefing,
+          memory.text,
+          capability.text,
+          roleBriefing,
+        ].filter((part) => part.trim()).join('\n\n'),
+        footprintBlocks: {
+          memoryRules: memory.blocks.memoryRules,
+          memoryIndex: memory.blocks.memoryIndex,
+          ghostRoster: capability.ghostRoster,
+          skills: capability.skills,
+          builtinDevSkillsBytes: capability.builtinDevSkillsBytes,
+          schedulerHint: capability.schedulerHint,
+        },
+      };
+    };
     const refreshDurableBriefing: OpenAcpSessionOptions['refreshDurableBriefing'] = reviewMode ? undefined : async (acceptedMcpServers, reason) => {
       const [freshMemory, freshCapabilities] = await Promise.all([
         loadMemoryForBriefing(),
         loadCapabilitiesForBriefing(),
       ]);
       const freshSkillNames = freshCapabilities ? collectPluginEngineSkillNames(freshCapabilities.skills) : [];
+      const memory = renderMemoryBriefing(freshMemory, acceptedMcpServers, freshSkillNames);
+      const capability = renderCapabilityBriefing(freshCapabilities, acceptedMcpServers);
       const body = [
         hostedBriefing,
         companionBriefing,
-        renderMemoryText(freshMemory, acceptedMcpServers, freshSkillNames),
-        freshCapabilities ? renderPluginEngineCapabilityBriefing(freshCapabilities, acceptedMcpServers) : '',
+        memory.text,
+        capability.text,
       ].filter((part) => part.trim()).join('\n\n');
       return {
         text: reason === 'compaction' ? formatPluginEngineCompactionBriefing(body) : body,
         skillCommandNames: freshSkillNames,
+        footprintBlocks: {
+          memoryRules: memory.blocks.memoryRules,
+          memoryIndex: memory.blocks.memoryIndex,
+          ghostRoster: capability.ghostRoster,
+          skills: capability.skills,
+          builtinDevSkillsBytes: capability.builtinDevSkillsBytes,
+          schedulerHint: capability.schedulerHint,
+        },
       };
     };
     const watermarkStore = !reviewMode && !hosted?.guest ? this.acpDeps.contextWatermarkStore : undefined;
@@ -558,12 +596,27 @@ export class AcpAgent extends BaseAgent {
               ? await Promise.all([loadMemoryForBriefing(), loadCapabilitiesForBriefing()])
               : [memoryContext, capabilities];
             const names = currentCapabilities ? collectPluginEngineSkillNames(currentCapabilities.skills) : [];
+            const memoryBriefing = renderMemoryBriefing(memory, acceptedMcpServers, names);
+            const capability = renderCapabilityBriefing(currentCapabilities, acceptedMcpServers);
             const text = [
-              renderMemoryText(memory, acceptedMcpServers, names),
-              currentCapabilities ? renderPluginEngineCapabilityBriefing(currentCapabilities, acceptedMcpServers) : '',
+              memoryBriefing.text,
+              capability.text,
               personalSystemPrompt ?? '',
             ].filter((part) => part.trim()).join('\n\n');
-            return { snapshotId: randomUUID(), text, skillCommandNames: names };
+            return {
+              snapshotId: randomUUID(),
+              text,
+              skillCommandNames: names,
+              footprintBlocks: {
+                memoryRules: memoryBriefing.blocks.memoryRules,
+                memoryIndex: memoryBriefing.blocks.memoryIndex,
+                ghostRoster: capability.ghostRoster,
+                skills: capability.skills,
+                builtinDevSkillsBytes: capability.builtinDevSkillsBytes,
+                schedulerHint: capability.schedulerHint,
+                userPrompt: personalSystemPrompt ?? '',
+              },
+            };
           },
           onApplied: (nativeId, snapshot) => {
             retainContextEntry(this.contextSnapshots, snapshotKey(nativeId), { snapshot, mcpScope });

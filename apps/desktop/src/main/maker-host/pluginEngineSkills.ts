@@ -6,6 +6,7 @@ import {
   type ListCustomizationsResult,
   type PluginEngineBriefingSkill,
 } from '@cindy/maker-core';
+import { CINDY_BUILT_IN_SKILL_NAMES } from '../../shared/cindyBuiltInSkills.js';
 import { DESKTOP_DRIVER_SKILL_NAME } from './capability-routing.js';
 
 export interface PluginEngineSkillPorts {
@@ -13,6 +14,8 @@ export interface PluginEngineSkillPorts {
   scanCustomizations(engine: 'pi', options: ListCustomizationsOptions): Promise<ListCustomizationsResult>;
   readDisabledSkillPaths(): readonly string[] | Promise<readonly string[]>;
 }
+
+const BUILT_IN_SKILL_NAMES = new Set<string>(CINDY_BUILT_IN_SKILL_NAMES);
 
 function pluginEngineSkillPriority(skill: { managed?: boolean; scope?: 'user' | 'repo' }): number {
   if (skill.managed) return 2;
@@ -35,9 +38,15 @@ export function createPluginEngineSkillLister(ports: PluginEngineSkillPorts) {
         path: item.mdPath ?? path.join(item.absolutePath, 'SKILL.md'),
         scope: item.scope === 'repo' ? 'repo' as const : 'user' as const,
         managed: false,
+        builtin: false,
       }));
     const skills = await filterDisabledSkillEntries(
-      [...managed.map((skill) => ({ ...skill, scope: 'user' as const, managed: true })), ...discovered],
+      [...managed.map((skill) => ({
+        ...skill,
+        scope: 'user' as const,
+        managed: true,
+        ...(BUILT_IN_SKILL_NAMES.has(skill.name) ? { builtin: true } : {}),
+      })), ...discovered],
       await ports.readDisabledSkillPaths(),
     );
     const identities = await Promise.all(
@@ -71,6 +80,7 @@ export function createPluginEngineSkillLister(ports: PluginEngineSkillPorts) {
       ...(skill.path ? { path: skill.path } : {}),
       scope: skill.scope,
       ...(skill.managed ? { managed: true } : {}),
+      ...(skill.builtin ? { builtin: true } : {}),
     }));
   };
 }
