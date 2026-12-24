@@ -42,8 +42,22 @@ export interface ModelGroupCandidateFactsOptions {
   failoverCovers?: ReadonlyMap<string, readonly string[]>;
 }
 
+export interface ModelGroupQuotaLimit {
+  untilMs: number | null;
+}
+
+export type ModelGroupRemoteUnavailableReason =
+  | 'locations-unread'
+  | 'not-listed'
+  | 'catalog-unread'
+  | 'accounts-unavailable'
+  | 'engine-not-ready'
+  | 'model-not-selectable';
+
 export interface ModelGroupCandidateFacts {
   available: boolean;
+  quotaLimit?: ModelGroupQuotaLimit;
+  remoteUnavailableReason?: ModelGroupRemoteUnavailableReason;
   modelName: string;
   sourceName: string;
   windows: readonly ModelGroupTraceQuota[] | null;
@@ -576,7 +590,11 @@ export function pickModelGroupCandidate(
     if (row === picked) return { ...base, state: 'picked', why, ...(row.limited ? { limitedUntilMs: row.limitedUntilMs } : {}) };
     if (row.candidate.off) return { ...base, state: 'skipped', why: 'off' };
     if (row.sameAccountFailoverInactive) return { ...base, state: 'standby', why: 'standby' };
-    if (fact?.available !== true) return { ...base, state: 'skipped', why: 'unavailable' };
+    if (fact?.available !== true) {
+      return fact?.quotaLimit
+        ? { ...base, state: 'skipped', why: 'limited', limitedUntilMs: fact.quotaLimit.untilMs }
+        : { ...base, state: 'skipped', why: 'unavailable' };
+    }
     if (row.noVision) return { ...base, state: 'skipped', why: 'noVision' };
     if (row.limited) {
       return {

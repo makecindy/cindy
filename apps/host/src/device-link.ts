@@ -3862,7 +3862,16 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           let receivedReply = false;
           try {
             if (client.needsLinkRecovery(peer) || (!client.isLinkReady(peer) && !canStartOnSession(peer))) {
-              await client.connectionFor(peer).waitUntilOnline(5_000);
+              const connection = client.connectionFor(peer);
+              try {
+                await connection.waitUntilOnline(5_000);
+              } catch (error) {
+                if (error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED') {
+                  setupWindow.throwIfAborted();
+                  throwIpcError('SETUP_LOCAL_CONNECTION_UNAVAILABLE', 'This computer could not connect for migration');
+                }
+                throw error;
+              }
             }
             const reply = await sendSameAccountRequest(peer, channel, args, false, check, noResultCache);
             receivedReply = true;

@@ -18,6 +18,7 @@ import { drainPersistQueue } from './messagePersistBroadcaster.desktop';
 import { getInputHandoffNoticeOwnership } from './im/shared/inputHandoffChannelNotice';
 import { createLogger } from './logger';
 import { isLocalPrivacyScreenActive } from './remote-desktop/privacyScreenPresence';
+import { getDesktopNotificationsEnabled, setDesktopNotificationsEnabled } from './desktopNotificationPreference';
 import { dismissLocalDesktopNotification, showLocalDesktopNotification } from './localDesktopNotification';
 import {
   getNotificationImageLabel,
@@ -29,21 +30,17 @@ import {
 } from './sessionNotificationCopy';
 
 export type { SessionEventKind } from './sessionNotificationCopy';
+export { getDesktopNotificationsEnabled } from './desktopNotificationPreference';
 
 const log = createLogger('notificationService');
-let desktopNotificationsEnabled = true;
 let shouldSilenceTaskNotification: (kind: SessionEventKind) => boolean = () => false;
-
-export function getDesktopNotificationsEnabled(): boolean {
-  return desktopNotificationsEnabled;
-}
 
 export function showPrivacyScreenNotification(title: string, body: string, openSettings: () => void): void {
   showSettingsNotification(title, body, openSettings);
 }
 
 export function showSettingsNotification(title: string, body: string, openSettings: () => void): void {
-  if (!desktopNotificationsEnabled || isLocalPrivacyScreenActive() || !Notification.isSupported()) return;
+  if (!getDesktopNotificationsEnabled() || isLocalPrivacyScreenActive() || !Notification.isSupported()) return;
   try {
     const notification = new Notification({ title, body });
     notification.on('click', () => openSettings());
@@ -61,13 +58,13 @@ export async function showDesktopChatMessage(payload: ChatMessageNotification, c
     try { return new URL(window.webContents.getURL()).hash.split('?')[0] === `#/bots/groups/${payload.groupId}`; }
     catch { return false; }
   };
-  if (!current() || !desktopNotificationsEnabled || isLocalPrivacyScreenActive() || visible() || !Notification.isSupported()) return;
+  if (!current() || !getDesktopNotificationsEnabled() || isLocalPrivacyScreenActive() || visible() || !Notification.isSupported()) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const thumbnail = await Promise.race([
     companionAvatarThumbnail(payload.avatar).catch(() => undefined),
     new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 600); }),
   ]).finally(() => clearTimeout(timer));
-  if (!current() || !desktopNotificationsEnabled || isLocalPrivacyScreenActive() || visible()) return;
+  if (!current() || !getDesktopNotificationsEnabled() || isLocalPrivacyScreenActive() || visible()) return;
   const icon = thumbnail ? nativeImage.createFromBuffer(Buffer.from(thumbnail, 'base64')) : undefined;
   const notification = new Notification({ title: payload.conversationKind === 'direct' ? payload.senderName : [payload.groupName,payload.threadName].filter(Boolean).join(' · '),
     body: payload.conversationKind === 'direct' ? payload.preview : [payload.senderName,payload.preview].filter(Boolean).join(': '),
@@ -428,7 +425,7 @@ export function showDeviceSessionDesktopEvent(
   getWindow: () => BrowserWindow | null,
   event: { sessionId: string; deviceId: string; title: string | null; deviceName: string | null; kind: SessionEventKind },
 ): void {
-  if (!desktopNotificationsEnabled) return;
+  if (!getDesktopNotificationsEnabled()) return;
   showDesktopSessionEvent(getWindow, {
     sessionId: event.sessionId,
     deviceId: event.deviceId,
@@ -454,7 +451,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
     if (typeof enabled !== 'boolean') {
       throw new TypeError('notification desktop enabled must be a boolean');
     }
-    desktopNotificationsEnabled = enabled;
+    setDesktopNotificationsEnabled(enabled);
     return { ok: true as const };
   });
 

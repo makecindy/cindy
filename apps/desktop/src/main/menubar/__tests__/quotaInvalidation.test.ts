@@ -163,6 +163,14 @@ import { createLinuxQuotaPanelLifecycle } from '../../linuxTrayLifecycle';
 import { WindowsQuotaPanel } from '../../quota-overview/windowsPanel';
 import * as quotaOverview from '../../quota-overview/service';
 import { acceptMenubarDeviceIconPrefs, resetMenubarDeviceIconPrefsForTests } from '../deviceIcons';
+import {
+  resetProviderAccountUsageForTest, setAccountUsageFetch, setAccountUsageKeyReader,
+  setAccountUsageNow, setAccountUsageProviderReader,
+} from '../../maker-host/provider-account-usage';
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
+  isRemoteProviderInvocationAllowed: (id: string) => id !== 'blocked',
+  remoteProviderAccessEpoch: () => 0,
+}));
 import { getQuotaOverviewService, QuotaOverviewService, readUsageWidgetSnapshot } from '../../quota-overview/service';
 import { beginAppSessionBoundary } from '../../appSessionState';
 import { registerMenubarRouteCatalogRefresh } from '../routeConfig';
@@ -873,6 +881,54 @@ it('answers a widget request with no panel running and stops collecting when the
   expect(mocks.collect).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(30 * 60_000);
   expect(getQuotaOverviewService().latest()).toBeNull();
+});
+
+it('refreshes only allowed official balances independently of cached widget sources', async () => {
+  const now = Date.now();
+  const collected = emptyMenubarInputs(now, 'Fixture');
+  collected.sources.push(
+    { kind: 'balance', id: 'balance', logoSvg: '', available: 80, fullAmount: 100,
+      burnPerDay: 10, observedAtMs: now, currency: 'USD', quota: null },
+    { kind: 'subscription', id: 'plan', providerId: 'plan', family: 'codex', logoSvg: '', brand: 'Codex',
+      account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+      windows: [{ kind: 'week', label: 'weekly', usedPercent: 20, resetsAtMs: now + 60_000, windowMinutes: 10080 }] },
+  );
+  for (const id of ['ds', 'blocked', 'proxy']) {
+    collected.sources.push({ kind: 'payg', id, providerId: id, name: 'DeepSeek', billing: 'api', logoSvg: '' });
+  }
+  mocks.collect.mockResolvedValue(collected);
+  setAccountUsageProviderReader(id => ({
+    id, name: 'DeepSeek', source: 'user', agents: ['codex'], auth: { method: 'apiKey' },
+    routing: { codex: { upstream: id === 'proxy' ? 'https://example.org' : 'https://api.deepseek.com', authStrategy: 'api-key-header' } },
+    models: {},
+  }));
+  setAccountUsageKeyReader(() => 'fixture-key');
+  setAccountUsageNow(() => Date.now());
+  const query = vi.fn().mockResolvedValueOnce(Response.json({ is_available: true, balance_infos: [
+    { currency: 'CNY', total_balance: '8.20', granted_balance: '2', topped_up_balance: '6.20' },
+    { currency: 'USD', total_balance: '0', granted_balance: '0', topped_up_balance: '0' },
+  ] })).mockRejectedValue(new Error('offline'));
+  setAccountUsageFetch(query);
+  try {
+    const pending = readUsageWidgetSnapshot();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = await pending;
+    expect(first.ok && first.snapshot.providerBalances).toEqual([
+      { providerId: 'ds', name: 'DeepSeek', fetchedAtMs: now, currency: 'CNY', totalBalance: '8.20' },
+      { providerId: 'ds', name: 'DeepSeek', fetchedAtMs: now, currency: 'USD', totalBalance: '0' },
+    ]);
+    expect(query).toHaveBeenCalledOnce();
+    expect(String(query.mock.calls[0]![0])).toBe('https://api.deepseek.com/user/balance');
+    expect(JSON.stringify(first)).not.toContain('fixture-key');
+    await vi.advanceTimersByTimeAsync(16_000);
+    const next = await readUsageWidgetSnapshot();
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(next.ok && next.snapshot.providerBalances).toBeUndefined();
+    expect(next.ok && next.snapshot.sources.map(source => source.kind).sort()).toEqual(['balance', 'subscription']);
+  } finally {
+    resetProviderAccountUsageForTest();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+  }
 });
 
 it('never serves a build read for the previous account', async () => {
