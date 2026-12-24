@@ -60,6 +60,7 @@ export function visibleModelUnion(
   providers: readonly ProviderView[],
   agent: AgentKind,
   isVisible: (providerId: string, model: CatalogModel) => boolean,
+  includeHiddenProviders = false,
 ): CatalogModel[] {
   return deriveModelList({
     providers,
@@ -67,6 +68,7 @@ export function visibleModelUnion(
     providerScope: 'connected-for-agent',
     isVisible,
     dedupe: 'first-wins',
+    includeHiddenProviders,
     excludeModel: (model, provider) =>
       !isAgentSelectableModel(model, { userProvider: provider.source === 'user' }),
   });
