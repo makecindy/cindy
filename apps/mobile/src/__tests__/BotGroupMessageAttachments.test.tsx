@@ -141,7 +141,7 @@ vi.mock('@/session/ImageLightbox', async () => {
       if (resolveOpaqueSource && !entry?.renderDocument) void onResolveRemoteMedia({ url: initialUrl }, {}).then((value: any) => setUrl(value.url));
     }, []);
     if (entry?.renderDocument) return entry.renderDocument();
-    return createElement('div', { 'data-testid': 'lightbox', 'data-url': url });
+    return createElement('div', { 'data-testid': 'lightbox', 'data-url': url, 'data-image-key': initialImageKey });
   } };
 });
 const savedGroupFile = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null));
@@ -530,6 +530,29 @@ describe('group attachments the computer has not fetched yet', () => {
   const picture = (id: string, name: string) => ({ id, name, category: 'image' as const, mimeType: 'image/png', size: 1, url: `xdt-image://cache/${id}.png`, path: null });
   const summary = (runs: ReturnType<typeof botGroupAttachmentRuns>) =>
     runs.map((run) => run.kind === 'pending' ? `${run.attachment.id}:${run.attachment.state}` : run.attachments.map((item) => item.id).join('+'));
+
+  it.each(['device', 'server'] as const)('opens the tapped group image by ID when preview URLs match (%s)', async (source) => {
+    host = document.createElement('div');
+    root = createRoot(host);
+    const shared = 'https://example.invalid/shared-preview.png';
+    const attachments = ['first', 'second'].map(id => ({ ...picture(id, 'same.png'), url: shared }));
+    const resolveServerMedia = vi.fn(async (id: string, _signal?: AbortSignal, options?: { thumbnail?: boolean }) => ({
+      ...attachments.find(item => item.id === id)!, url: options?.thumbnail ? shared : `https://example.invalid/full/${id}`,
+    }));
+    await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: 'same-preview', align: 'left', attachments, onResolveRemoteMedia: resolveMedia,
+      ...(source === 'server' ? { resolveServerMedia } : {}),
+    })));
+    const buttons = host.querySelectorAll<HTMLElement>('[data-testid="message.mediaPreviewButton"]');
+    expect(buttons.length).toBe(2);
+    if (source === 'server') resolveServerMedia.mockClear();
+    await act(async () => buttons[1]!.click());
+    expect(host.querySelector('[data-testid="lightbox"]')?.getAttribute('data-image-key')).toBe('second');
+    if (source === 'server') {
+      expect(resolveServerMedia).toHaveBeenCalledTimes(1);
+      expect(resolveServerMedia).toHaveBeenCalledWith('second', expect.any(AbortSignal));
+    }
+  });
 
   it.each(['left', 'right'] as const)('groups direct-server files while opening each same-named attachment by ID (%s)', async (align) => {
     host = document.createElement('div');

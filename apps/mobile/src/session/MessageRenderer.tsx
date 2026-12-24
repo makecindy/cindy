@@ -9123,6 +9123,7 @@ export function AttachmentStrip({
   layout,
   onOpen,
   onOpenFile,
+  onOpenImage,
   onImageError,
   imageReloadKeys,
   onResolveRemoteMedia,
@@ -9137,6 +9138,7 @@ export function AttachmentStrip({
   layout: MessageContentLayout;
   onOpen?: (payload: MessagePayload) => void;
   onOpenFile?: (index: number) => void;
+  onOpenImage?: (index: number) => void;
   onImageError?: (index: number) => void;
   imageReloadKeys?: readonly number[];
   onResolveRemoteMedia?: ResolveRemoteMediaFn;
@@ -9162,7 +9164,8 @@ export function AttachmentStrip({
         ...(item.cacheKey ? { cacheKey: item.cacheKey } : {}),
       }}
       localPreview={clientId ? getImagePreview?.(clientId, index, item.name, undefined, item.sha256, item.uri) : undefined}
-      onOpen={onOpen ? () => onOpen(buildAttachmentPayload(applySentAttachmentThumbOverlay(item))) : undefined}
+      onOpen={onOpenImage ? () => onOpenImage(index)
+        : onOpen ? () => onOpen(buildAttachmentPayload(applySentAttachmentThumbOverlay(item))) : undefined}
       onResolveRemoteMedia={onResolveRemoteMedia}
       onImageError={onImageError ? () => onImageError(index) : undefined}
       variant="attachment"

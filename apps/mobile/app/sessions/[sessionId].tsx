@@ -1,9 +1,16 @@
+import { RenderDiagnosticBoundary } from '@/debug/renderErrorBoundary';
 import { ComposerPalettePanel } from '@/session/ComposerPalettePanel';
 import { startSlashPaletteLoad } from '@/session/loadSlashPalette';
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 import { useMobileReplyReadAloud } from '@/voice-call/useMobileReplyReadAloud';
 import { isProviderSafetyRefusalError, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
+import { parseSessionPluginEngineDisplay, parseSessionRemoteModelDisplay } from '@cindy/maker-shared';
+import {
+  GOOGLE_GEMINI_MARK_DATA_URL,
+  GOOGLE_GEMINI_PROVIDER_NAME,
+  isAntigravityProviderId,
+} from '@cindy/maker-shared/branding';
 import { useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
@@ -64,7 +71,8 @@ import { sessionNavigationTitleMaxWidth } from '@/platform/chrome/navigationTitl
 import { useAdaptiveWindow, useAdaptiveWindowDimensions, PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
 import { useSessionHeaderHeight } from '@/session/useSessionHeaderHeight';
 import { useDoubleTap } from '@/session/useDoubleTap';
-import { useSessionPaneLayout, useSessionSidebarWidthPreference } from '@/session/ResidentHomeList';
+import { useSessionPaneLayout, useSessionSidebarToggleControl, useSessionSidebarWidthPreference } from '@/session/ResidentHomeList';
+import { SessionSidebarToggleButton, type SessionSidebarToggleState } from '@/session/SessionSidebarToggleButton';
 import { nativeComposerAvailable, nativeComposerEarlyEditsAvailable } from '@/session/ComposerNativeInput';
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { FailedScheduleNotice } from '@/session/FailedScheduleNotice';
@@ -1315,7 +1323,13 @@ const MemoizedSessionScreenContent = memo(SessionScreenContent);
 
 export default function SessionScreen() {
   return (
-    <SessionTaskLayout>{(chrome) => <MemoizedSessionScreenContent {...chrome} />}</SessionTaskLayout>
+    <SessionTaskLayout>
+      {(chrome) => (
+        <RenderDiagnosticBoundary name="session-root">
+          <MemoizedSessionScreenContent {...chrome} />
+        </RenderDiagnosticBoundary>
+      )}
+    </SessionTaskLayout>
   );
 }
 
@@ -3298,15 +3312,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : null,
     [composerModelSections],
   );
+  const sharedRemoteModelDisplay = useMemo(
+    () => (isSharedTaskPeer(deviceId) && !pluginEngineTask && !agentSwitchIntent
+      ? parseSessionRemoteModelDisplay(currentSession?.remoteModelDisplay)
+      : null),
+    [agentSwitchIntent, currentSession?.remoteModelDisplay, deviceId, pluginEngineTask],
+  );
+  const sharedGuestRemoteAgentRoute = isSharedTaskPeer(deviceId)
+    && (Boolean(currentSession?.agentDeviceId) || Boolean(sharedRemoteModelDisplay));
   const composerSelectedSourceDisconnected = useMemo(
-    () => isSessionComposerSourceDisconnected({
-      session: composerDisplaySession,
-      agentKind: composerDisplayAgentKind,
-      catalog: composerAgentCatalog,
-      pluginEngineActive: Boolean(pluginEngineSwitchIntent) || (pluginEngineTask && !agentSwitchIntent),
-      pendingModelGroupSwitch: Boolean(currentSession?.modelGroupBinding?.pendingSwitch),
-      agentSwitchPending: Boolean(agentSwitchIntent),
-    }),
+    () => (sharedGuestRemoteAgentRoute
+      ? false
+      : isSessionComposerSourceDisconnected({
+          session: composerDisplaySession,
+          agentKind: composerDisplayAgentKind,
+          catalog: composerAgentCatalog,
+          pluginEngineActive: Boolean(pluginEngineSwitchIntent) || (pluginEngineTask && !agentSwitchIntent),
+          pendingModelGroupSwitch: Boolean(currentSession?.modelGroupBinding?.pendingSwitch),
+          agentSwitchPending: Boolean(agentSwitchIntent),
+        })),
     [
       agentSwitchIntent,
       composerAgentCatalog,
@@ -3315,6 +3339,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       currentSession?.modelGroupBinding?.pendingSwitch,
       pluginEngineSwitchIntent,
       pluginEngineTask,
+      sharedGuestRemoteAgentRoute,
     ],
   );
   const composerPillSourceProvider = useMemo(() => {
@@ -3345,7 +3370,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           modelId: composerDisplaySession.model,
         }
       : null,
-    composerCatalogModel?.name,
+    composerCatalogModel?.name ?? sharedRemoteModelDisplay?.modelName,
     isModelCatalogPending(composerAgentCatalog),
     composerPillSourceProvider?.id,
   );
@@ -3406,15 +3431,24 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerPluginEngineDisplay = (() => {
     if (!composerPluginEngine) return null;
     const { engine, modelId, effort, pending } = composerPluginEngine;
+    const fallbackDisplay = !engine && !pending && isSharedTaskPeer(deviceId)
+      ? parseSessionPluginEngineDisplay(currentSession?.pluginEngineDisplay)
+      : null;
     const isDefaultModel = !modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL;
     const model = isDefaultModel
       ? t('models.pluginEngines.defaultModel')
-      : composerModelLabel(modelId, pluginEngineModelName(engine, modelId));
-    const level = resolvePluginEngineEffort(engine, modelId, effort);
+      : composerModelLabel(modelId, pluginEngineModelName(engine, modelId) ?? fallbackDisplay?.modelName);
+    const level = engine
+      ? resolvePluginEngineEffort(engine, modelId, effort)
+      : (fallbackDisplay?.effort ?? null);
     const modelSummary = [model, level ? t(`models.options.effortLevels.${level}`, { defaultValue: level }) : null]
       .filter(Boolean).join(' · ');
-    const engineName = engine?.name ?? t('models.pluginEngines.genericName');
-    const executionDeviceName = pluginEngineTargetIsRemote
+    const isSharedAntigravity = !engine && !pending && isSharedTaskPeer(deviceId)
+      && (fallbackDisplay?.harnessBrand === 'antigravity' || isAntigravityProviderId(currentSession?.providerId));
+    const engineName = engine?.name
+      ?? fallbackDisplay?.engineName
+      ?? (isSharedAntigravity ? GOOGLE_GEMINI_PROVIDER_NAME : t('models.pluginEngines.genericName'));
+    const executionDeviceName = pluginEngineTargetIsRemote && !isSharedTaskPeer(deviceId)
       ? deviceDisplayName(pluginEngineTargetId, remoteAgentCatalogs.find((catalog) => catalog.deviceId === pluginEngineTargetId)?.name, knownDevices)
       : null;
     const sourceName = executionDeviceName ? `${engineName} · ${executionDeviceName}` : engineName;
@@ -3425,7 +3459,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       modelOnlySummary: model,
       isDefaultModel,
       pending,
-      iconDataUrl: engine?.iconDataUrl ?? null,
+      iconDataUrl: engine?.iconDataUrl ?? (isSharedAntigravity ? GOOGLE_GEMINI_MARK_DATA_URL : fallbackDisplay?.iconDataUrl) ?? null,
     };
   })();
   const composerPreparationIntent = pluginEngineSwitchIntent ?? agentSwitchIntent;
@@ -3476,6 +3510,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return name && name !== deviceId ? name : null;
   })();
   const paneLayout = useSessionPaneLayout();
+  const sidebarToggle = useSessionSidebarToggleControl();
   const { selected: wallpaper } = useWallpaper();
   const blurOutsets = !paneLayout.persistent && wallpaper !== 'none' ? insets : undefined;
   const horizontalSystemHeader = Platform.OS === 'ios' && adaptiveWindow.barEdge === 'none'
@@ -4243,6 +4278,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     for (const quote of quotes) next = appendComposerNode(next, { type: 'quote', quote });
     clearQuotes(sessionId);
     applyComposerDocument(next, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
+    composerInputRef.current?.applyDocumentAndSetSelectionToEnd(next, { focus: false });
   }, [applyComposerDocument, composerDraftHydrated, quotes, sessionId]);
 
   const capabilitiesRefreshNonce = useSessionCapabilitiesRefreshNonce({
@@ -13703,12 +13739,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             <Stack.Screen options={COMPANION_NATIVE_HEADER_OPTIONS} />
           )}
       {companionEntry.threadRootSessionId ? (
-            <ChatIdentityHeader routeOwnsBackdrop nativeHeader={horizontalSystemHeader}
+            <ChatIdentityHeader routeOwnsBackdrop nativeHeader={horizontalSystemHeader} sidebarToggle={sidebarToggle}
         testIDPrefix="companion.thread" mark={companionPortrait(32)} title={t('groupChat.thread.title')}
         subtitle={companionName} identityLabel={t('groupChat.thread.title')} onBack={deferredGoBackToHome} />
           ) : (
             <CompanionHeader key={`${auth.accountGeneration}:${deviceId}:${companionResource.ref.id}`}
         nativeHeader={horizontalSystemHeader}
+        sidebarToggle={sidebarToggle}
         resource={companionResource} deviceId={deviceId} deviceName={deviceName} online={companionOnline} avatarOnline={companionAvatarOnline}
         topicsEnabled={companionThreadOptions.enabled}
         beginDeletion={companionEntry.beginDeletion}
@@ -13741,6 +13778,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               noticeOverride={currentSession?.source === 'side-chat'
                 ? t('session.sideChat.fromMain', { title: sideChatParent?.title || t('session.sideChat.mainTask') }) : undefined}
               onOpenSessionList={!paneLayout.persistent && wideSessionNav.enabled ? openSessionListDrawer : undefined}
+              sidebarToggle={sidebarToggle}
               onNewSession={paneLayout.persistent ? handleDrawerNewSession : undefined}
               shortcuts={taskTools.header}
               onOpenSettings={() => openSessionMenu('menu')}
@@ -13837,6 +13875,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             </View>
           ) : null}
           <View style={[styles.sessionChromeContent, { paddingTop: sessionHeaderTop }, companionChat && Platform.OS !== 'ios' && { backgroundColor: colors.surface }]}>
+            <RenderDiagnosticBoundary name="session-header">
             {headerNode}
 
             {!companionChat && !isSharedTaskAccessRevoked && !isSharedTaskPeer(deviceId) && !currentSession?.orcaRemoteLead && currentSession?.createdBySession ? (
@@ -13890,9 +13929,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 variant="bar"
               />
             ) : null}
+            </RenderDiagnosticBoundary>
           </View>
         </View>
         </SessionChromeLayer>
+        <RenderDiagnosticBoundary name="session-sheets">
         {sharedTaskExit.dialog}
         <MountOnFirstOpen open={settingsOpen}>{() =>
               currentSession ? (
@@ -14685,7 +14726,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             onClose={() => setComposerPreviewAttachmentId(null)}
           />
           {composerAnnotations.host}
+        </RenderDiagnosticBoundary>
         <View style={styles.sessionMainLayer} testID="session.mainLayer">
+          <RenderDiagnosticBoundary name="session-messages">
           {isSharedTaskAccessRevoked ? (
             <ScrollView contentContainerStyle={{ paddingTop: messageListTopOverlayHeight + spacing.lg, paddingHorizontal: spacing.lg }}>
               <SharedTaskEndedState onReturnToTasks={() => router.replace('/devices')} />
@@ -14823,6 +14866,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     queueFooter={
                             <>
                         {companionInlineInteraction && !shareSelectionActive ? (
+                                <RenderDiagnosticBoundary name="session-interaction">
                                 <InteractionPanel
                           fileContext={chatFilePathContextValue}
                           embedded
@@ -14837,7 +14881,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           planViewerState={pendingPlanViewerState} onPlanViewerStateChange={setPendingPlanViewerState}
                           onError={setError}
                         />
+                                </RenderDiagnosticBoundary>
                               ) : null}
+                        <RenderDiagnosticBoundary name="session-tail">
                         {deviceId && sessionId && !isSharedTaskPeer(deviceId) ? (
                           <WorktreeRestoreBanner
                             deviceId={deviceId}
@@ -14929,6 +14975,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           projection={inputProjection}
                           readOnlyReason={queueAvailabilityReason}
                         />
+                        </RenderDiagnosticBoundary>
                       </>
                           }
                     scrollResetKey={sessionId}
@@ -14946,6 +14993,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
             </>
           )}
+          </RenderDiagnosticBoundary>
         </View>
 
         {!isSharedTaskAccessRevoked && nativeComposerFrameAvailable && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive ? (
@@ -15045,6 +15093,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ]}
             testID="session.bottomContent"
           >
+          <RenderDiagnosticBoundary name="session-composer">
           <SessionComposerPalette
             key={activeComposerDraftScopeKey}
             source={composerDraftSource}
@@ -15090,7 +15139,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ) : null}
           <PluginUiEnablePrompt deviceId={deviceId} deviceName={deviceName} sessionId={sessionId}
             online={!remoteRealtimeControlsUnavailable} active={creationScreenFocused && !shareSelectionActive} />
+          </RenderDiagnosticBoundary>
           {!shareSelectionActive && !companionInlineInteraction && sessionOperationLayout.pendingInteractionPlacement === 'above-composer' ? (
+            <RenderDiagnosticBoundary name="session-interaction">
             <CollapsedAskBarDragWrap
               bounds={askSheetBounds}
               enabled={activePendingKind === 'ask_user_question' && activePendingCollapsed}
@@ -15122,10 +15173,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 />
               </ScrollView>
             </CollapsedAskBarDragWrap>
+            </RenderDiagnosticBoundary>
           ) : null}
 
           {shareSelectionActive ? null : sessionOperationLayout.composerSlot === 'pending-interaction' ? (
-            companionInlineInteraction ? null : useDraggableAskSheet ? (
+            companionInlineInteraction ? null : (
+            <RenderDiagnosticBoundary key="pending-interaction" name="session-interaction">
+            {useDraggableAskSheet ? (
               <AskUserSheetContainer
                 bounds={askSheetBounds}
                 onCollapse={collapseActiveAskSheet}
@@ -15228,8 +15282,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 </ScrollView>
               )}
             </View>
+            )}
+            </RenderDiagnosticBoundary>
           )) : (
-            <>
+            <RenderDiagnosticBoundary key="composer" name="session-composer">
               {creationTask?.enteredWithAttachments && creationTask.status === 'create-failed' && (
                 <ErrorNotice message={t('session.recovery.creation')} description={humanizeOutboxFailureError(creationTask.error, deviceName) || undefined} actions={<>
                   <ErrorNoticeAction primary label={t('session.screen.retry')} onPress={() => retryNewSessionCreation(sessionId)} />
@@ -15696,15 +15752,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   />
                 </>
                         ) : null}
-            </>
+            </RenderDiagnosticBoundary>
         )}
           {shareSelectionActive ? (
+            <RenderDiagnosticBoundary name="session-share">
             <ShareSelectionBar
               busy={conversationShareBusy}
               count={shareSelectionCount}
               onCancel={cancelShareSelection}
               onShare={() => void shareSelectedConversation()}
             />
+            </RenderDiagnosticBoundary>
           ) : null}
           </View>
         </View>
@@ -15721,10 +15779,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
       {Platform.OS === 'ios' && adaptiveWindow.barEdge !== 'none' && paneLayout.persistent
         && !shareSelectionActive && !sessionListDrawerOverlayMounted ? (
+        <RenderDiagnosticBoundary name="session-drawer">
         <HomeNewTaskButton bottomInset={insets.bottom} onPress={handleDrawerNewSession} />
+        </RenderDiagnosticBoundary>
       ) : null}
 
       {shareSelectionActive && selectedShareMessages.length > 0 ? (
+        <RenderDiagnosticBoundary name="session-share">
         <ConversationShareSvg
           key={`${shareImages.revision}-${mode}`}
           allShareableIds={allShareableIds}
@@ -15733,19 +15794,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ref={conversationShareSvgRef}
           width={conversationShareWidth}
         />
+        </RenderDiagnosticBoundary>
       ) : null}
       <MessageHistoryOverlay>
+        <RenderDiagnosticBoundary name="session-overlay">
         {taskPlugins.overlay}
+        </RenderDiagnosticBoundary>
       </MessageHistoryOverlay>
       <MessageHistoryOverlay>
+        <RenderDiagnosticBoundary name="session-overlay">
         <SessionTransientNotice
           notice={transientNotice}
           onDismiss={dismissTransientNotice}
           top={topChromeHeight + spacing.sm}
         />
+        </RenderDiagnosticBoundary>
       </MessageHistoryOverlay>
       <MessageHistoryOverlay>
         {!paneLayout.persistent || sessionListDrawerOverlayMounted ? (
+        <RenderDiagnosticBoundary name="session-drawer">
         <SessionFloatingDrawer
           overlayMounted={sessionListDrawerOverlayMounted}
           aboveSystemBar={Platform.OS === 'ios'}
@@ -15766,6 +15833,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           resize={paneLayout.persistent ? undefined : sessionListDrawerResize}
           motion={sessionListDrawerMotion}
         />
+        </RenderDiagnosticBoundary>
         ) : null}
       </MessageHistoryOverlay>
     </View>
@@ -15823,6 +15891,7 @@ function SessionHeaderBar({
   onBack,
   onNewSession,
   onOpenSessionList,
+  sidebarToggle,
   onOpenSettings,
   shortcuts,
   automation,
@@ -15847,6 +15916,7 @@ function SessionHeaderBar({
   onBack(): void;
   onNewSession?: () => void;
   onOpenSessionList?: () => void;
+  sidebarToggle?: SessionSidebarToggleState;
   onOpenSettings(): void;
   shortcuts: TaskShortcut[];
   automation?: { label: string; onPress(): void };
@@ -15959,7 +16029,7 @@ function SessionHeaderBar({
   return (
     <View style={[styles.sessionHeaderBar, nativeHeader && styles.sessionHeaderBarNative]} testID="session.summary">
       {projectSettings}
-      <SystemNavigationBack label={t('shared.back')} onPress={onBack} hideBackButton={listOnly} />
+      <SystemNavigationBack label={t('shared.back')} onPress={onBack} hideBackButton={listOnly} sidebarToggle={sidebarToggle} />
       {sessionListButton}
       {systemBack ? (
         <SessionStackActions available={!!currentSession} detailsOnly={workerHeader}
@@ -15975,6 +16045,13 @@ function SessionHeaderBar({
           testID="session.backButton"
         />
       )}
+      {!systemBack && sidebarToggle ? (
+        <SessionSidebarToggleButton
+          collapsed={sidebarToggle.collapsed}
+          onPress={sidebarToggle.onToggle}
+          testID="session.sidebarToggle"
+        />
+      ) : null}
 
       {nativeHeader ? <SessionHeaderNativeTitle
         title={sharedTaskEnded ? t('sharedTask.ended') : title}
