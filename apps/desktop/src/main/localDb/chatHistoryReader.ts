@@ -533,15 +533,34 @@ export async function getMessagesForHistory(
   const projectedCandidateIds = new Set<string>();
   if (roomOrder) {
     const cursor = params.cursor;
-    const ids = [...roomOrder.positions]
+    const copies = [...roomOrder.positions]
       .filter(([, position]) => !cursor || compareHistoryMessageOrder(position, cursor, params.order) > 0)
-      .sort((a, b) => compareHistoryMessageOrder(a[1], b[1], params.order))
-      .slice(0, fetchLimit)
-      .map(([id]) => id);
-    if (ids.length) {
-      const projected = await selectCandidates().where(and(...conds,
-        sql`${messages.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`,
-      ));
+      .sort((a, b) => compareHistoryMessageOrder(a[1], b[1], params.order));
+    const sourceCopies = new Map<string, string[]>();
+    for (const [id, position] of copies) {
+      const ids = sourceCopies.get(position.id);
+      if (ids) ids.push(id);
+      else sourceCopies.set(position.id, [id]);
+    }
+    const groups = [...sourceCopies.values()];
+    if (groups.length) {
+      const selectVisibleSources = (sources: string[][], limit: number) => {
+        const sourceGroup = sql`json_extract(room_positions.value, '$[1]')`;
+        const sourceCandidates = sources.flatMap((ids, group) => ids.map((id) => [id, group]));
+        const visibleIds = db.select({ id: sql<string>`min(${messages.id})` })
+          .from(sql`json_each(${JSON.stringify(sourceCandidates)}) AS room_positions`)
+          .crossJoin(messages)
+          .innerJoin(sessions, eq(messages.sessionId, sessions.id))
+          .where(and(eq(messages.id, sql`json_extract(room_positions.value, '$[0]')`), ...conds))
+          .groupBy(sourceGroup)
+          .orderBy(sourceGroup)
+          .limit(limit);
+        return selectCandidates().where(inArray(messages.id, visibleIds));
+      };
+      const projected = await selectVisibleSources(groups.slice(0, fetchLimit), fetchLimit);
+      if (projected.length < fetchLimit && groups.length > fetchLimit) {
+        projected.push(...await selectVisibleSources(groups.slice(fetchLimit), fetchLimit - projected.length));
+      }
       for (const candidate of projected) projectedCandidateIds.add(candidate.id);
       candidates.push(...projected);
       const position = (candidate: typeof candidates[number]) => roomOrder.positions.get(candidate.id)
