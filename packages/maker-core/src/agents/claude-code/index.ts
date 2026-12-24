@@ -2541,7 +2541,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             : 'This downstream source was not selected.',
         };
       }
-      if (isPlanToolBlocked(toolName)) {
+      if (isPlanToolBlocked(toolName, input)) {
         return { behavior: 'deny', message: 'The current Plan turn is read-only.' };
       }
       if (mutablePermissionMode === 'bypassPermissions' && !forceTurnConfirmation(toolName, input)) {
@@ -3082,9 +3082,16 @@ export class ClaudeCodeAgent extends BaseAgent {
 
     const currentTurnSdkPermissionMode = (): SdkPermissionMode =>
       planTurnActive ? 'plan' : toSdkPermissionMode(mutablePermissionMode);
-    const isPlanToolBlocked = (toolName: string): boolean =>
-      mutablePermissionMode === 'bypassPermissions'
-      && (planTurnActive || sdkInPlanMode) && !isReadOnlyClaudeTool(toolName);
+    const isPlanToolBlocked = (toolName: string, input?: unknown): boolean => {
+      if (!planTurnActive && !sdkInPlanMode) return false;
+      if (mutablePermissionMode === 'bypassPermissions') return !isReadOnlyClaudeTool(toolName);
+      const action = normalizeBuiltinToolForAutoReview(toolName, input);
+      if (action.kind !== 'file-write' || !action.path) return false;
+      const workingDir = hosted?.workingDir ?? opts.workingDir;
+      const paths = hosted ? (hosted.platform === 'win32' ? path.win32 : path.posix) : path;
+      const relative = paths.relative(workingDir, paths.resolve(workingDir, action.path));
+      return relative !== '..' && !relative.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relative);
+    };
     let mutableFastMode = opts.fastMode === true && opts.fastModePolicy?.isAllowed() !== false;
     let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || reviewMode ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
     let mutableExtraDirs: string[] = Array.isArray(opts.extraDirs) ? [...opts.extraDirs] : [];
@@ -3835,7 +3842,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                   : 'This downstream source was not selected.',
               };
             }
-            if (isPlanToolBlocked(remoteToolName)) {
+            if (isPlanToolBlocked(remoteToolName, params.input)) {
               return { kind: 'permission', behavior: 'deny', reason: 'The current Plan turn is read-only.' };
             }
             const canReviewRemoteWithoutUi = mutablePermissionMode === 'auto';

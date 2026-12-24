@@ -385,6 +385,24 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
+  it('denies ordinary project writes before approval during an Allow Edits Plan turn', async () => {
+    const { handle, queryOptions, workingDir } = await startPlanSession(true);
+    const resolve = vi.fn(async () => ({ kind: 'plan_review' as const, behavior: 'allow' as const }));
+    handle.setInteractionResolver(resolve);
+    await handle.send({ type: 'user', content: 'Plan changes without editing the project.' });
+    const canUseTool = queryOptions.canUseTool!;
+    for (const [toolName, filePath] of [['Edit', 'README.md'], ['Write', path.join(workingDir, 'new.md')]]) {
+      expect(await canUseTool(toolName!, { file_path: filePath }, { toolUseID: `plan-${toolName}` })).toMatchObject({
+        behavior: 'deny', message: 'The current Plan turn is read-only.',
+      });
+    }
+    expect(resolve).not.toHaveBeenCalled();
+    expect(await canUseTool('ExitPlanMode', { plan: 'Prepare the change.' }, { toolUseID: 'plan-review' })).toMatchObject({ behavior: 'allow' });
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    await handle.close();
+  });
+
   it('Full Access cannot bypass an active one-shot Plan turn, but resumes after plan approval', async () => {
     const { handle, queryOptions } = await startPlanSession(true, {}, 'bypassPermissions');
     const resolver = vi.fn(async () => ({ kind: 'plan_review' as const, behavior: 'allow' as const }));
