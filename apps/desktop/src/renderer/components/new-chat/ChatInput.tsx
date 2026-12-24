@@ -368,6 +368,7 @@ import {
   mergeAtResourceItems,
   peekCachedAtBaseScan,
   rememberAtBaseScan,
+  resourceSearchKeys,
   scanAtResources,
   type AtResourceItem,
 } from '@/lib/atResourceService';
@@ -2901,8 +2902,10 @@ export function ChatInput({
           pluginId: instanceId,
           ...(ghost.iconDataUrl ? { iconDataUrl: ghost.iconDataUrl } : {}),
           sourceLabel: entryKey,
-          _nameLower: `${ghost.manifest.name} ${entryKey}`.toLowerCase(),
-          _relPathLower: `${entryKey} ${instanceId}`.toLowerCase(),
+          ...resourceSearchKeys(
+            `${ghost.manifest.name} ${entryKey}`,
+            `${entryKey} ${instanceId}`,
+          ),
         },
       });
     }
@@ -4692,8 +4695,7 @@ export function ChatInput({
         name: bot.name,
         relPath: bot.id,
         ...(bot.description ? { description: bot.description } : {}),
-        _nameLower: bot.name.toLowerCase(),
-        _relPathLower: bot.id.toLowerCase(),
+        ...resourceSearchKeys(bot.name, bot.id),
       }));
       return [...bots, ...scanned];
     },

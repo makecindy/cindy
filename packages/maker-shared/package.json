@@ -58,6 +58,7 @@
     "./slack-plugin": "./src/slackPlugin.ts",
     "./file-browser": "./src/fileBrowser.ts",
     "./file-browser-grid": "./src/fileBrowserGrid.ts",
+    "./search-text": "./src/searchText.ts",
     "./file-preview": "./src/filePreview.ts",
     "./fork-request": "./src/forkRequest.ts",
     "./attachment-preview": "./src/attachmentPreview.ts",
