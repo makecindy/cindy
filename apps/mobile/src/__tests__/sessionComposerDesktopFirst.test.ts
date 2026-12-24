@@ -81,7 +81,7 @@ describe('mobile session composer desktop-first surface', () => {
     const input = composer.indexOf('expanded={composerCardActive}');
     expect(header).toBeGreaterThan(-1);
     expect(firstFrame).toBeGreaterThan(header);
-    expect(composer.slice(header, firstFrame)).toContain('!composerCardActive && controls.detachedAttachment');
+    expect(composer.slice(header, firstFrame)).toContain('!composerCardActive && !voiceBubbleShown && controls.detachedAttachment');
     expect(attachment).toBeGreaterThan(firstFrame);
     expect(composer.slice(attachment, input)).toContain('</ComposerFrame>');
     expect(input).toBeGreaterThan(attachment);
@@ -782,6 +782,8 @@ describe('mobile session composer desktop-first surface', () => {
     expect(composerInputSource).toContain('onChangeText={setComposerDraft}');
     expect(source).toContain('const draftMovedToBubble = voiceBubbleShown;');
     expect(source).toContain('&& !sending && !voiceBubbleShown,');
+    expect(source).toContain("<View pointerEvents={voiceBubbleShown ? 'none' : 'auto'} style={split ? styles.composerSplitRow");
+    expect(source).toContain('keyboardVoiceEnabled={canUseComposer && voiceUiAvailable && !voiceBubbleShown}');
     expect(source).toMatch(/&& !voiceStartPending\s*&& !voiceBubbleShown;/);
     expect(source).toContain('editable={!composerLayout.input.disabled && !voiceBubbleShown}');
     expect(composerInputSource).toContain('collapsedOpensEditor={!voiceBubbleShown}');

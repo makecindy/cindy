@@ -16998,8 +16998,8 @@ function SessionComposerInput({
                     ) : null}
                   </View>
                 ) : null}
-                <View style={split ? styles.composerSplitRow : styles.composerScrollFrame}>
-                  {!composerCardActive && controls.detachedAttachment ? (
+                <View pointerEvents={voiceBubbleShown ? 'none' : 'auto'} style={split ? styles.composerSplitRow : styles.composerScrollFrame}>
+                  {!composerCardActive && !voiceBubbleShown && controls.detachedAttachment ? (
                     <ComposerFrame
                       expanded={false}
                       style={{ width: composerDock.pillHeight, height: composerDock.pillHeight }}
@@ -17021,7 +17021,7 @@ function SessionComposerInput({
                       <ResizableComposerInputRow resize={composerResize}
                         key={sessionId}
                         onKeyboardVoice={onKeyboardVoice}
-                        keyboardVoiceEnabled={canUseComposer && voiceUiAvailable}
+                        keyboardVoiceEnabled={canUseComposer && voiceUiAvailable && !voiceBubbleShown}
                         frameOutside={nativeComposerFrameAvailable}
                         bodyScrollGesture={composerResize.scrollGesture}
                         bodyScrollRef={composerScrollViewRef}
