@@ -246,6 +246,7 @@ import {
   type PersistedManualUnreadEntry,
 } from './manualUnreadStore.js';
 import { registerCompletedUnreadHandoff, takeCompletedUnreadHandoff, writeCompletedUnreadHandoff } from './completedUnreadHandoff.js';
+import { dbToMakerEngineKind, isDbEngineKind } from '../../shared/agentKindConversion.js';
 import type { MarkSessionUnreadResult } from '../../shared/sessionAttention.js';
 
 const log = createLogger('agent-island');
@@ -270,6 +271,7 @@ interface AgentIslandSessionMeta {
 
 interface AgentIslandCachedMetadata {
   title: string | null;
+  agentKind?: string;
   workingDir: string | null;
   projectDir?: string | null;
   workspaceKind: string | null;
@@ -705,6 +707,7 @@ export class AgentIslandService {
     screen.on('display-removed', refreshDisplays);
 
     ipcMain.handle(AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL, (event, sessionId: unknown) => {
+      this.ensureManualUnreadHydrated();
       const sourceWindow = BrowserWindow.fromWebContents(event.sender);
       if (!sourceWindow || sourceWindow.isDestroyed()) {
         return { ok: true };
@@ -1855,6 +1858,12 @@ export class AgentIslandService {
         ? [{ sessionId: row.sessionId, completionToken: row.completionToken,
           completedAt: this.state.sessions.get(row.sessionId)?.completedAt ?? row.lastActivityAt }]
         : []);
+      const written = new Set(entries.map((entry) => entry.sessionId));
+      for (const sessionId of this.handedOffUnreadIds) {
+        const unread = this.state.remoteUnreadTerminals.get(sessionId);
+        if (written.has(sessionId) || this.archivedSessionIds.has(sessionId) || unread?.phase !== 'completed' || !unread.completionToken) continue;
+        entries.push({ sessionId, completionToken: unread.completionToken, completedAt: unread.lastActivityAt });
+      }
       writeCompletedUnreadHandoff(scope.userDataDir, scope.ownerId, entries);
       this.unreadHandoffWritten = true;
     } catch (err) {
@@ -2117,6 +2126,7 @@ export class AgentIslandService {
           projectDir: row?.projectDir ?? null,
           workspaceKind: row?.workspaceKind ?? null,
           source: row?.source ?? null,
+          ...(isDbEngineKind(row?.agentKind) ? { agentKind: dbToMakerEngineKind(row.agentKind) } : {}),
           companion,
         });
       })
@@ -2353,7 +2363,7 @@ export class AgentIslandService {
       const meta = this.metadataCache.get(row.sessionId);
       if (meta?.companion === undefined) this.ensureMetadata(row.sessionId);
       return meta?.companion !== undefined && !meta.companion?.groupId && meta.source !== 'plugin-page'
-        ? [{ ...row, title: meta.title ?? '' }] : [];
+        ? [{ ...row, title: meta.title ?? '', ...(meta.agentKind ? { agentKind: meta.agentKind } : {}) }] : [];
     });
     const rows = [...buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections()), ...restored];
     this.refreshInboxFacts(rows, now);
@@ -2431,10 +2441,7 @@ export class AgentIslandService {
   }
 
   getTaskOverview(): AgentIslandSessionSnapshot[] {
-    const rows = buildAgentIslandTaskOverview(this.state, Date.now(), this.companionChatProjections());
-    const ids = new Set(rows.map((row) => row.sessionId));
-    return [...rows, ...this.listRestoredUnreadRows()
-      .filter((row) => !ids.has(row.sessionId) && !this.state.sidebarHiddenSessionIds.has(row.sessionId))];
+    return buildAgentIslandTaskOverview(this.state, Date.now(), this.companionChatProjections(), this.listRestoredUnreadRows());
   }
 
   listRestoredUnreadRows(): AgentIslandSessionSnapshot[] {

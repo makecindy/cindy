@@ -9703,10 +9703,10 @@ describe('completed unread handed off across a restart', () => {
     return service;
   }
 
-  async function quitWithUnreadResult() {
+  async function quitWithUnreadResult(agentKind?: string) {
     const dir = mkdtempSync(path.join(tmpdir(), 'island-handoff-'));
     storageDirs.push(dir);
-    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: 'Weekly report', archivedAt: null } as never);
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: 'Weekly report', archivedAt: null, ...(agentKind ? { agentKind } : {}) } as never);
     mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' });
     const before = await launch(dir);
     before.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'write the report');
@@ -9788,6 +9788,69 @@ describe('completed unread handed off across a restart', () => {
     expect(terminal(service)?.completionToken).not.toBe(token);
     expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0 });
     expect(service.getLocalTaskActivitySnapshots().some((row) => row.completionToken === token)).toBe(false);
+  });
+
+  it.each([
+    ['before its lookups finish', true],
+    ['right after launch without reading anything', false],
+  ])('hands off a restored result again when quitting %s', async (_label, startLookups) => {
+    const { dir, token } = await quitWithUnreadResult();
+    const firstRestored = await (async () => {
+      const probe = await restart(dir);
+      const restored = terminal(probe);
+      handOffCompletedUnread();
+      probe.resetRuntimeState();
+      return restored;
+    })();
+    mocks.getSessionRowSnapshot.mockImplementation(() => new Promise(() => undefined) as never);
+    mocks.readSessionInboxFacts.mockImplementation(() => new Promise(() => undefined));
+    const early = await launch(dir);
+    if (startLookups) early.getForegroundTaskActivity();
+    handOffCompletedUnread();
+    early.resetRuntimeState();
+    mocks.getSessionRowSnapshot.mockReset().mockResolvedValue({ status: 'active', title: 'Weekly report', archivedAt: null } as never);
+    mocks.readSessionInboxFacts.mockReset().mockResolvedValue({ status: 'active', kind: 'task' });
+    const later = await restart(dir);
+    expect(terminal(later)).toMatchObject({ completionToken: token, lastActivityAt: firstRestored?.lastActivityAt });
+  });
+
+  it('shows the real engine of a restored result in the desktop overview', async () => {
+    const { dir } = await quitWithUnreadResult('codex');
+    const service = await restart(dir);
+    await vi.waitFor(() => expect(service.getTaskOverview().find((row) => row.sessionId === 's1')?.agentKind).toBe('codex'));
+  });
+
+  it('sorts a restored result among the other overview rows by recency', async () => {
+    const { dir } = await quitWithUnreadResult();
+    const service = await restart(dir);
+    const restoredAt = terminal(service)?.lastActivityAt ?? 0;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(restoredAt - 60_000);
+    try {
+      service.handleUserPrompt({ sessionId: 's2', agentKind: 'codex' }, 'older task');
+      service.handleAgentEvent({ sessionId: 's2', agentKind: 'codex' }, textEvent('Older result.', true));
+      service.handleAgentEvent({ sessionId: 's2', agentKind: 'codex' }, doneEvent());
+    } finally {
+      clock.mockRestore();
+    }
+    expect(service.getTaskOverview().filter((row) => row.attention).map((row) => row.sessionId)).toEqual(['s1', 's2']);
+  });
+
+  it('keeps a restored result read when its window is already showing it at launch', async () => {
+    const { dir } = await quitWithUnreadResult();
+    const focused = { isDestroyed: () => false, isFocused: () => true, webContents: { id: 902 } } as unknown as BrowserWindow;
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => focused,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+      getManualUnreadStorageScope: () => ({ userDataDir: dir, ownerId: 'test-owner' }),
+    });
+    service.registerIpc();
+    mocks.browserWindowFromWebContents.mockReturnValue(focused);
+    await registeredIpcHandler(AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL)({ sender: focused.webContents }, 's1');
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
+    expect(terminal(service)).toBeUndefined();
+    expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0 });
   });
 
   it('does not let the old token clear the new round', async () => {

@@ -1813,8 +1813,17 @@ export function buildAgentIslandTaskOverview(
   state: AgentIslandState,
   now: number,
   companionChats: readonly AgentIslandCompanionChatProjection[] = [],
+  restoredUnread: readonly AgentIslandSessionSnapshot[] = [],
 ): AgentIslandSessionSnapshot[] {
-  return visibleOverviewSessions(state, now, companionChats).map(toSnapshot);
+  return visibleOverviewSessions(state, now, companionChats, {}, restoredUnread).map(toSnapshot);
+}
+
+function toRestoredUnreadSession(row: AgentIslandSessionSnapshot): AgentIslandSessionState {
+  return {
+    ...createSession({ sessionId: row.sessionId, agentKind: row.agentKind, title: row.title }, row.lastActivityAt),
+    phase: 'completed', unread: true, completedAt: row.lastActivityAt, completionNotification: 'silent',
+    manualCompletionToken: row.completionToken,
+  };
 }
 
 export function buildLocalAgentIslandTaskOverview(
@@ -1840,8 +1849,11 @@ function visibleOverviewSessions(
   now: number,
   companionChats: readonly AgentIslandCompanionChatProjection[],
   options: { applySidebarVisibility?: boolean } = {},
+  restoredUnread: readonly AgentIslandSessionSnapshot[] = [],
 ): AgentIslandSessionState[] {
-  return projectCompanionChats(state, companionChats)
+  const projected = projectCompanionChats(state, companionChats);
+  const ids = new Set(projected.map((session) => session.sessionId));
+  return [...projected, ...restoredUnread.filter((row) => !ids.has(row.sessionId)).map(toRestoredUnreadSession)]
     .filter((session) => shouldDisplaySession(
       state, session, now,
       isPointerInsideIsland(state) || state.hoverExpanded || isCollapsePending(state, now),
