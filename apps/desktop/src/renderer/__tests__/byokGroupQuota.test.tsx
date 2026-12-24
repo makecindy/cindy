@@ -127,6 +127,55 @@ describe('quota within the model row', () => {
     }
   });
 
+  it('identifies the organization model in quota details when a custom source uses the same model ID', () => {
+    const props = rowProps();
+    const model = { id: props.entry.modelId, name: 'Astra', contextWindow: 16_384, efforts: [], defaultEffort: null };
+    const providers: typeof props.providers = [
+      {
+        id: 'custom-acme', name: 'Private connection', source: 'user', agents: ['codex'],
+        auth: { method: 'none' }, connected: true, routing: {}, models: { codex: [model] },
+      },
+      {
+        id: props.entry.providerId, name: 'Organization connection', source: 'organization', agents: ['codex'],
+        auth: { method: 'managed' }, connected: true, routing: {}, models: { codex: [model] },
+      },
+    ];
+    const view = render(<UnifiedModelRow {...props} providers={providers} groupQuota={quota} />);
+    fireEvent.click(view.container.querySelector('[data-byok-group-quota]')!);
+    const details = screen.getByRole('dialog', { hidden: true });
+    expect(details.textContent).toContain('Organization connection · Astra');
+    expect(details.textContent).not.toContain('Private connection · Astra');
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it('uses the current row for a repeated organization ID and falls back for a casing mismatch', () => {
+    const props = rowProps();
+    const member = { id: props.entry.modelId, name: 'Astra', contextWindow: 16_384, efforts: [], defaultEffort: null };
+    const current: (typeof props.providers)[number] = {
+      id: props.entry.providerId, name: 'Current organization source', source: 'organization', agents: ['codex'],
+      auth: { method: 'managed' }, connected: true, routing: {}, models: { codex: [member] },
+    };
+    const providers = [
+      { ...current, id: 'other-org-source', name: 'Other organization source' },
+      {
+        ...current, id: 'case-variant', name: 'Case variant',
+        models: { codex: [{ ...member, id: 'byok-acme/NOVA', name: 'Different ID' }] },
+      },
+      current,
+    ];
+    const group = {
+      ...quota.group, modelIds: [...quota.group.modelIds, 'byok-acme/nova'],
+      models: [...quota.group.models, 'Nova Preview'],
+    };
+    const view = render(<UnifiedModelRow {...props} providers={providers} groupQuota={{ ...quota, group }} />);
+    fireEvent.click(view.container.querySelector('[data-byok-group-quota]')!);
+    const details = screen.getByRole('dialog', { hidden: true });
+    expect(details.textContent).toContain('Current organization source · Astra');
+    expect(details.textContent).not.toContain('Other organization source');
+    expect(details.textContent).toContain('Nova Preview');
+    expect(details.textContent).not.toContain('Different ID');
+  });
+
   it('opens usage for exhausted groups and leaves the model selectable', () => {
     const props = rowProps();
     const view = render(<UnifiedModelRow {...props} groupQuota={{ ...quota, group: { ...quota.group, spend: 101 } }} />);
@@ -147,6 +196,154 @@ afterEach(() => {
 });
 
 describe('on-demand quota fetching', () => {
+  it('hides exhausted quota at reset while keeping other groups and refreshing the visible panel', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const exhausted = { ...quota.group, spend: 100, resetAt: new Date(start + 40_000).toISOString() };
+      const active = { ...quota.group, accessGroupId: 'nova', models: ['Nova'], modelIds: ['byok-acme/nova'],
+        resetAt: new Date(start + 60_000).toISOString() };
+      const newCycle = { ...exhausted, spend: 0, resetAt: new Date(start + 120_000).toISOString() };
+      const refresh = Promise.withResolvers<ByokGroupQuotaSnapshot>();
+      read.mockResolvedValueOnce({ ...snapshot, groups: [exhausted, active] })
+        .mockReturnValueOnce(refresh.promise)
+        .mockResolvedValueOnce({ ...snapshot, groups: [newCycle, active] });
+      const hook = mount(true, true);
+      await act(async () => { visible(true); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(39_999); });
+      expect(hook.result.current?.models.get(exhausted.modelIds[0]!)).toEqual(exhausted);
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect([...hook.result.current!.models.values()]).toEqual([active]);
+      expect(read).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(hook.result.current?.models.size).toBe(0);
+      expect(read).toHaveBeenCalledTimes(2);
+      await act(async () => { refresh.resolve({ ...snapshot, groups: [exhausted, active] }); });
+      expect([...hook.result.current!.models.values()]).toEqual([newCycle]);
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe('quota that expires during a refresh', () => {
+    let hook: ReturnType<typeof mount>;
+    let refresh: ReturnType<typeof Promise.withResolvers<ByokGroupQuotaSnapshot>>;
+    let previousCycle: ByokGroupQuotaSnapshot;
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      const start = Date.now();
+      const first = { ...quota.group, spend: 100, resetAt: new Date(start + 1_000).toISOString() };
+      const second = { ...first, accessGroupId: 'nova', models: ['Nova'], modelIds: ['byok-acme/nova'],
+        resetAt: new Date(start + 2_000).toISOString() };
+      previousCycle = { ...snapshot, groups: [first, second] };
+      refresh = Promise.withResolvers<ByokGroupQuotaSnapshot>();
+      read.mockResolvedValueOnce(previousCycle).mockReturnValueOnce(refresh.promise);
+      hook = mount(true, true);
+      await act(async () => { visible(true); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(hook.result.current?.models.size).toBe(0);
+      expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    afterEach(() => vi.useRealTimers());
+
+    it('defers the follow-up until the panel is visible again after a failed refresh', async () => {
+      visible(false);
+      await act(async () => { refresh.reject(new Error('offline')); });
+      expect(read).toHaveBeenCalledTimes(2);
+      await act(async () => { visible(true); });
+      expect(read).toHaveBeenCalledTimes(3);
+    });
+
+    it.each(['switching accounts', 'unmounting'] as const)('discards the queued follow-up when %s', async action => {
+      if (action === 'switching accounts') {
+        auth.member = 'two';
+        auth.generation++;
+        hook.rerender({ open: true, candidates: true });
+      } else {
+        hook.unmount();
+      }
+      await act(async () => { refresh.resolve(previousCycle); });
+      expect(read).toHaveBeenCalledTimes(2);
+      if (action === 'switching accounts') {
+        expect(hook.result.current).toBeNull();
+        await act(async () => { visible(true); });
+        expect(hook.result.current?.currency).toBe('CNY');
+        expect(read).toHaveBeenCalledTimes(3);
+      }
+    });
+
+    it('does not keep retrying when the follow-up still returns expired groups', async () => {
+      read.mockResolvedValue(previousCycle);
+      await act(async () => { refresh.resolve(previousCycle); });
+      expect(hook.result.current?.models.size).toBe(0);
+      expect(read).toHaveBeenCalledTimes(3);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      visible(false);
+      await act(async () => { visible(true); });
+      expect(read).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  it.each(['hidden', 'visible'] as const)('recovers an expired group when a %s panel receives the IPC reply before its expiry timer runs', async visibility => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const first = { ...quota.group, spend: 100, resetAt: new Date(start + 1_000).toISOString() };
+      const second = { ...first, accessGroupId: 'nova', models: ['Nova'], modelIds: ['byok-acme/nova'],
+        resetAt: new Date(start + 1_100).toISOString() };
+      const firstNewCycle = { ...first, spend: 0, resetAt: new Date(start + 60_000).toISOString() };
+      const secondNewCycle = { ...second, spend: 0, resetAt: new Date(start + 61_000).toISOString() };
+      const refresh = Promise.withResolvers<ByokGroupQuotaSnapshot>();
+      const followUp = Promise.withResolvers<ByokGroupQuotaSnapshot>();
+      read.mockResolvedValueOnce({ ...snapshot, groups: [first, second] })
+        .mockReturnValueOnce(refresh.promise)
+        .mockReturnValueOnce(followUp.promise);
+      const hook = mount(true, true);
+      await act(async () => { visible(true); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      visible(visibility === 'visible');
+      vi.setSystemTime(start + 1_150);
+      expect([...hook.result.current!.models.values()]).toEqual([second]);
+      expect(read).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        refresh.resolve({ ...snapshot, groups: [firstNewCycle, second] });
+        if (visibility === 'visible') await vi.advanceTimersByTimeAsync(100);
+      });
+      expect([...hook.result.current!.models.values()]).toEqual([firstNewCycle]);
+      expect(read).toHaveBeenCalledTimes(visibility === 'hidden' ? 2 : 3);
+      await act(async () => { visible(true); });
+      expect(read).toHaveBeenCalledTimes(3);
+      await act(async () => { followUp.resolve({ ...snapshot, groups: [firstNewCycle, secondNewCycle] }); });
+      expect(read).toHaveBeenCalledTimes(3);
+      expect([...hook.result.current!.models.values()]).toEqual([firstNewCycle, secondNewCycle]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits until the panel is visible to refresh expired quota', async () => {
+    vi.useFakeTimers();
+    try {
+      const group = { ...quota.group, resetAt: new Date(Date.now() + 1_000).toISOString() };
+      read.mockResolvedValueOnce({ ...snapshot, groups: [group] });
+      const hook = mount(true, true);
+      await act(async () => { visible(true); });
+      visible(false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(hook.result.current?.models.size).toBe(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => { visible(true); });
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('starts once when open and visible, and ignores repeats', async () => {
     const hook = mount(false, true);
     visible(true);

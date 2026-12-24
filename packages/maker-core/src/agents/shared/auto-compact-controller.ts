@@ -3,6 +3,8 @@ import { isContextOverflowErrorMessage } from './context-overflow-error.js';
 
 const MIN_THRESHOLD_PCT = 50;
 const MAX_THRESHOLD_PCT = 95;
+const EFFECTIVE_COMPACT_DROP_RATIO = 0.9;
+const MAX_CONSECUTIVE_INEFFECTIVE_COMPACTIONS = 2;
 
 const EMPTY_SUMMARY_RE = /summarization produced empty response/i;
 const COMPACTION_TURN_RE = /error during compaction|pi compact failed/i;
@@ -34,6 +36,12 @@ export class AutoCompactController {
   private latest: UsageSnapshot | null = null;
   private fired = false;
   private rolloverLatched = false;
+  private lastTriggeredPreTokens: number | null = null;
+  private lastTriggeredWindow: number | null = null;
+  private lastCompactedPreTokens: number | null = null;
+  private awaitingPostCompactUsage = false;
+  private consecutiveIneffectiveCompactions = 0;
+  private nonConvergingLatched = false;
 
   constructor(private readonly deps: AutoCompactControllerDeps) {}
 
@@ -45,6 +53,11 @@ export class AutoCompactController {
       contextTokens,
       contextWindow,
     };
+    if (this.awaitingPostCompactUsage) {
+      this.evaluateCompactConvergence(contextTokens, contextWindow);
+      return;
+    }
+    this.maybeResetNonConvergingLatchForCurrentUsage();
   }
 
   shouldCompactNow(): boolean {
@@ -52,6 +65,16 @@ export class AutoCompactController {
     if (thresholdPct === undefined || this.latest === null || this.fired) return false;
     if (this.rolloverLatched) {
       this.deps.logger.debug('auto-compact skipped: compact failure needs rollover', {
+        contextTokens: this.latest.contextTokens,
+        contextWindow: this.latest.contextWindow,
+        workdir: this.deps.workdir,
+        agentKind: this.deps.agentKind,
+      });
+      return false;
+    }
+    if (this.nonConvergingLatched) {
+      this.deps.logger.debug('auto-compact skipped: consecutive compactions did not shrink context', {
+        consecutiveIneffectiveCompactions: this.consecutiveIneffectiveCompactions,
         contextTokens: this.latest.contextTokens,
         contextWindow: this.latest.contextWindow,
         workdir: this.deps.workdir,
@@ -70,6 +93,8 @@ export class AutoCompactController {
     }
     if (this.latest.ratio < thresholdPct / 100) return false;
     this.fired = true;
+    this.lastTriggeredPreTokens = this.latest.contextTokens;
+    this.lastTriggeredWindow = this.latest.contextWindow;
     this.deps.logger.debug('auto-compact threshold crossed', {
       thresholdPct,
       ratio: Number(this.latest.ratio.toFixed(3)),
@@ -89,13 +114,33 @@ export class AutoCompactController {
       contextTokens: this.latest.contextTokens,
       contextWindow,
     };
+    this.maybeResetNonConvergingLatchForCurrentUsage();
   }
 
-  onCompactBoundary(): void {
+  onCompactBoundary(postTokens?: number): void {
     const wasFired = this.fired;
+    const preTokens = this.lastTriggeredPreTokens;
+    const contextWindow = this.lastTriggeredWindow ?? this.latest?.contextWindow ?? null;
     this.fired = false;
     this.latest = null;
-    if (!wasFired) return;
+    this.lastTriggeredPreTokens = null;
+    this.lastTriggeredWindow = null;
+    if (!wasFired) {
+      this.resetNonConvergingState();
+      return;
+    }
+    this.lastCompactedPreTokens = preTokens;
+    if (
+      typeof postTokens === 'number' &&
+      Number.isFinite(postTokens) &&
+      postTokens > 0 &&
+      contextWindow !== null &&
+      contextWindow > 0
+    ) {
+      this.evaluateCompactConvergence(postTokens, contextWindow);
+    } else {
+      this.awaitingPostCompactUsage = true;
+    }
     this.deps.logger.debug('auto-compact fired flag reset (compact_boundary)', {
       workdir: this.deps.workdir,
       agentKind: this.deps.agentKind,
@@ -105,12 +150,19 @@ export class AutoCompactController {
   onCompactCanceled(reason: string): void {
     const wasFired = this.fired;
     this.fired = false;
+    this.lastTriggeredPreTokens = null;
+    this.lastTriggeredWindow = null;
     if (!wasFired) return;
     this.deps.logger.debug('auto-compact fired flag reset (compact canceled)', {
       reason,
       workdir: this.deps.workdir,
       agentKind: this.deps.agentKind,
     });
+  }
+
+  onUserInputAccepted(): void {
+    this.lastCompactedPreTokens = null;
+    this.awaitingPostCompactUsage = false;
   }
 
   markNeedsRollover(reason: string): void {
@@ -135,6 +187,51 @@ export class AutoCompactController {
 
   getCurrentThresholdPct(): number | undefined {
     return this.normalizeThreshold(this.deps.getThresholdPct());
+  }
+
+  private resetNonConvergingState(): void {
+    this.lastCompactedPreTokens = null;
+    this.awaitingPostCompactUsage = false;
+    this.consecutiveIneffectiveCompactions = 0;
+    this.nonConvergingLatched = false;
+  }
+
+  private maybeResetNonConvergingLatchForCurrentUsage(): void {
+    if (!this.nonConvergingLatched && this.consecutiveIneffectiveCompactions === 0) return;
+    if (this.latest === null) return;
+    const thresholdPct = this.normalizeThreshold(this.deps.getThresholdPct());
+    if (thresholdPct !== undefined && this.latest.ratio < thresholdPct / 100) {
+      this.resetNonConvergingState();
+    }
+  }
+
+  private evaluateCompactConvergence(postTokens: number, contextWindow: number): void {
+    const preTokens = this.lastCompactedPreTokens;
+    this.lastCompactedPreTokens = null;
+    this.awaitingPostCompactUsage = false;
+    const thresholdPct = this.normalizeThreshold(this.deps.getThresholdPct());
+    const ratio = postTokens / contextWindow;
+    const belowThreshold = thresholdPct !== undefined && ratio < thresholdPct / 100;
+    const meaningfullyShrank =
+      preTokens !== null && preTokens > 0 && postTokens <= preTokens * EFFECTIVE_COMPACT_DROP_RATIO;
+    if (belowThreshold || meaningfullyShrank) {
+      this.consecutiveIneffectiveCompactions = 0;
+      this.nonConvergingLatched = false;
+      return;
+    }
+    this.consecutiveIneffectiveCompactions += 1;
+    if (this.consecutiveIneffectiveCompactions >= MAX_CONSECUTIVE_INEFFECTIVE_COMPACTIONS) {
+      this.nonConvergingLatched = true;
+      this.deps.logger.info('auto-compact latched: consecutive compactions did not shrink context', {
+        consecutiveIneffectiveCompactions: this.consecutiveIneffectiveCompactions,
+        preTokens,
+        postTokens,
+        contextWindow,
+        thresholdPct,
+        workdir: this.deps.workdir,
+        agentKind: this.deps.agentKind,
+      });
+    }
   }
 
   private normalizeThreshold(value: number | undefined): number | undefined {

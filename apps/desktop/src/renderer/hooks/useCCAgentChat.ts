@@ -47,6 +47,7 @@ import {
 } from '@/lib/makerChatStore';
 import type { ChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
 import { clampReorderAcrossStop } from '@/components/new-chat/pendingQueueHold';
+import { hasComposerPlanObscuringPrompt, isPlanTurnWorking } from '@/features/cc-agent/lib/planTurnActivity';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
@@ -79,6 +80,8 @@ interface UseCCAgentChatReturn {
   taskUpdates: ReadonlyMap<string, AgentTaskUpdate>;
   agentStatus: AgentStatus;
   isStreaming: boolean;
+  isPlanTurnWorking: boolean;
+  showComposerPlan: boolean;
   isAgentBusy: boolean;
   pendingQueueLength: number;
   pendingQueue: QueuedMessage[];
@@ -180,11 +183,13 @@ interface UseCCAgentChatReturn {
   errorRetryText: string | null;
   queueHeadRetry: boolean;
   inputNotDispatched: boolean;
+  blockedQueueHeadClientId: string | null;
   failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
   errorCanContinue?: boolean;
   errorInstanceId?: string;
   errorPersistId: string | null;
+  liveErrorPersistedRow: ChatMessage | null;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   usageLimitWait: { resumeAt: number } | null;
@@ -891,6 +896,8 @@ export function useCCAgentChat(
     taskUpdates: heavyState.taskUpdates ?? EMPTY_TASK_UPDATES,
     agentStatus: lightState.agentStatus,
     isStreaming: lightState.isStreaming,
+    isPlanTurnWorking: isPlanTurnWorking(lightState),
+    showComposerPlan: !hasComposerPlanObscuringPrompt(lightState),
     isAgentBusy,
     pendingQueueLength,
     pendingQueue: lightState.pendingQueue,
@@ -941,11 +948,13 @@ export function useCCAgentChat(
     errorRetryText: lightState.errorRetryText,
     queueHeadRetry: lightState.queueHeadRetry,
     inputNotDispatched: lightState.inputNotDispatched,
+    blockedQueueHeadClientId: lightState.blockedQueueHeadClientId,
     failedLocalCodexProviderId: lightState.failedLocalCodexProviderId,
     worktreeRestoreRecheckKey: lightState.worktreeRestoreRecheckKey,
     errorCanContinue: lightState.errorCanContinue,
     errorInstanceId: lightState.errorInstanceId,
     errorPersistId: lightState.errorPersistId,
+    liveErrorPersistedRow: lightState.liveErrorPersistedRow,
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,
     usageLimitWait: lightState.error ? (lightState.usageLimitWait ?? null) : null,

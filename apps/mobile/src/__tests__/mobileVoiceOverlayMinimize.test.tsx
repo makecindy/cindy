@@ -2,6 +2,7 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { VoiceSendPreview } from '@/session/VoiceSendPreview';
 import { MobileVoiceOverlayHost } from '@/session/MobileVoiceOverlayHost';
 import { MinimizedVoiceToolbar, MinimizedVoiceTranscript } from '@/session/MinimizedVoiceComposer';
 import { dismissMobileVoiceOverlay, getMobileVoiceOverlaySnapshot, presentMobileVoiceOverlay, updateMobileVoiceOverlay } from '@/session/mobileVoiceOverlayStore';
@@ -18,7 +19,7 @@ vi.mock('react-native', () => {
   }) => createElement('button', { disabled, onClick: onPress, 'data-testid': testID }, children);
   return {
     ActivityIndicator: view,
-    Animated: { View: view, Value: class {} },
+    Animated: { View: view, Value: class { setValue() {} interpolate() {} } },
     AppState: { addEventListener: () => ({ remove: () => {} }) },
     BackHandler: { addEventListener: () => ({ remove: () => {} }) },
     Pressable: button,
@@ -29,7 +30,7 @@ vi.mock('react-native', () => {
   };
 });
 vi.mock('lucide-react-native', () => ({
-  ArrowUp: () => null, ChevronDown: () => null, ChevronUp: () => null,
+  Clock3: () => null, ArrowUp: () => null, ChevronDown: () => null, ChevronUp: () => null,
   Mic: () => null, Pencil: () => null, X: () => null,
 }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 34 }) }));
@@ -85,9 +86,7 @@ const strings = {
   releaseToSend: 'Release to send',
   releaseToCancel: 'Release to cancel',
   releaseToEdit: 'Release to edit',
-  secondsLeft: '{count}s left',
   tapToSend: 'Tap send',
-  tapLimitReached: '{count}s limit reached',
   cancel: 'Cancel',
   edit: 'Edit',
   send: 'Send',
@@ -96,12 +95,33 @@ const strings = {
   minimize: 'Collapse',
 };
 
+it('only shows a send preview when there are words to display', () => {
+  const ui = mount(<VoiceSendPreview text="" />);
+  expect(ui.find('voice.pendingSend')).toBeNull();
+  ui.render(<VoiceSendPreview text="稍后到达的转写" />);
+  expect(ui.find('voice.pendingSend')?.textContent).toBe('稍后到达的转写');
+});
+
 describe('MobileVoiceOverlayHost', () => {
+  it('shows the controls immediately and waits for the first transcript before showing a bubble', () => {
+    const ui = mount(<MobileVoiceOverlayHost />);
+    act(() => {
+      presentMobileVoiceOverlay({ sessionId: 'voice', tapMode: false, minimizeSupported: false, strings, onAction: vi.fn() });
+    });
+    expect(ui.find('mobileVoiceOverlay.panel')).not.toBeNull();
+    expect(ui.find('mobileVoiceOverlay.bubble')).toBeNull();
+    expect(ui.find('mobileVoiceOverlay.root')?.textContent).not.toContain(strings.preparing);
+    act(() => {
+      updateMobileVoiceOverlay('voice', { settled: '', pending: '你好', level: 0.2, phase: 'preparing' });
+    });
+    expect(ui.find('mobileVoiceOverlay.bubble')?.textContent).toBe('你好');
+  });
+
   it.each(['minimize', 'minimizeBackdrop'])('offers %s while listening without a transcript bubble', action => {
     const onAction = vi.fn();
     const ui = mount(<MobileVoiceOverlayHost />);
     act(() => {
-      presentMobileVoiceOverlay({ sessionId: 'tap', tapMode: true, minimizeSupported: true, limitSeconds: 180, strings, onAction });
+      presentMobileVoiceOverlay({ sessionId: 'tap', tapMode: true, minimizeSupported: true, strings, onAction });
       updateMobileVoiceOverlay('tap', { settled: '', pending: '', level: 0, phase: 'listening' });
     });
     expect(ui.find('mobileVoiceOverlay.bubble')).toBeNull();
@@ -116,17 +136,30 @@ describe('MobileVoiceOverlayHost', () => {
     const onAction = vi.fn();
     const ui = mount(<MobileVoiceOverlayHost />);
     act(() => {
-      presentMobileVoiceOverlay({ sessionId: 'voice', tapMode, minimizeSupported, limitSeconds: 180, strings, onAction });
+      presentMobileVoiceOverlay({ sessionId: 'voice', tapMode, minimizeSupported, strings, onAction });
     });
     expect(ui.find('mobileVoiceOverlay.minimize')).toBeNull();
     expect(ui.find('mobileVoiceOverlay.minimizeBackdrop')).toBeNull();
+  });
+
+  it.each([true, false])('keeps recording for hours until the user acts (tapMode=%s)', tapMode => {
+    vi.useFakeTimers();
+    const onAction = vi.fn();
+    const ui = mount(<MobileVoiceOverlayHost />);
+    act(() => {
+      presentMobileVoiceOverlay({ sessionId: 'long', tapMode, minimizeSupported: tapMode, strings, onAction });
+    });
+    act(() => vi.advanceTimersByTime(3 * 60 * 60 * 1000));
+    expect(onAction).not.toHaveBeenCalled();
+    expect(ui.find('mobileVoiceOverlay.root')?.textContent)
+      .toContain(tapMode ? strings.tapToSend : strings.releaseToSend);
   });
 
   it('hides collapse while sending', () => {
     const onAction = vi.fn();
     const ui = mount(<MobileVoiceOverlayHost />);
     act(() => {
-      presentMobileVoiceOverlay({ sessionId: 'tap', tapMode: true, minimizeSupported: true, limitSeconds: 180, strings, onAction });
+      presentMobileVoiceOverlay({ sessionId: 'tap', tapMode: true, minimizeSupported: true, strings, onAction });
     });
     ui.click('mobileVoiceOverlay.send');
     expect(onAction).toHaveBeenCalledExactlyOnceWith('send');
@@ -137,7 +170,7 @@ describe('MobileVoiceOverlayHost', () => {
 it('renders the original draft around the pending transcript and retains time from the recording start', () => {
   vi.useFakeTimers();
   const recording: MinimizedVoiceOverlay = {
-    startedAtMs: Date.now() - 14_000, limitSeconds: 180, settled: '', pending: '',
+    startedAtMs: Date.now() - 14_000, settled: '', pending: '',
     expand: vi.fn(), cancel: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), edit: vi.fn(), send: vi.fn(),
   };
   const ui = mount(<>
@@ -162,4 +195,23 @@ it('renders the original draft around the pending transcript and retains time fr
     ui.click(`minimizedVoice.${action}`);
     expect(recording[action]).toHaveBeenCalledOnce();
   }
+});
+
+it('hides expand for a recording that started inline while keeping cancel, stop and send', () => {
+  const recording: MinimizedVoiceOverlay = {
+    startedAtMs: Date.now(), settled: '第一句。第二句', pending: '识别中', expandable: false,
+    expand: vi.fn(), cancel: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), edit: vi.fn(), send: vi.fn(),
+  };
+  const ui = mount(<>
+    <MinimizedVoiceTranscript recording={recording} draft="" snapshot={null} />
+    <MinimizedVoiceToolbar recording={recording} draft="" />
+  </>);
+  expect(ui.find('minimizedVoice.expand')).toBeNull();
+  expect(ui.find('minimizedVoice.edit')?.textContent).toContain('第一句。第二句识别中|');
+  expect(ui.find('minimizedVoice.send')?.disabled).toBe(false);
+  ui.click('minimizedVoice.cancel');
+  expect(recording.cancel).toHaveBeenCalledOnce();
+  ui.click('minimizedVoice.send');
+  expect(recording.send).toHaveBeenCalledOnce();
+  expect(recording.expand).not.toHaveBeenCalled();
 });

@@ -21,7 +21,7 @@ it('coalesces navigation, retains only bounded categories and stops periodic sam
   sampler.observe('background', '/plugins');
   vi.advanceTimersByTime(90_000);
   expect(write).toHaveBeenCalledTimes(4);
-  expect(write).toHaveBeenLastCalledWith('active>background', 'session>settings>other>plugins', 1000);
+  expect(write).toHaveBeenLastCalledWith('active>background', 'session>settings>other>plugins', 0);
   expect(JSON.stringify(write.mock.calls)).not.toContain('private');
   sampler.observe('active', '/');
   sampler.reset();
@@ -86,6 +86,91 @@ it('restarts background duration even when both transitions fit inside a samplin
   vi.advanceTimersByTime(400);
   sampler.observe('background', '/');
   vi.advanceTimersByTime(500);
-  expect(write).toHaveBeenLastCalledWith('background>active>background', 'home', 500);
+  expect(write).toHaveBeenLastCalledWith('background>active>background', 'home', 0);
   sampler.reset();
+});
+
+it('coalesces route changes inside the background instead of sampling each one', () => {
+  vi.useFakeTimers();
+  const write = vi.fn();
+  const sampler = createCrashSceneSampler(write);
+  sampler.observe('active', '/');
+  sampler.observe('background', '/');
+  expect(write).toHaveBeenCalledTimes(2);
+  for (const route of ['/settings', '/plugins', '/sessions/new', '/settings', '/plugins']) {
+    vi.setSystemTime(Date.now() + 200);
+    sampler.observe('background', route);
+  }
+  expect(write).toHaveBeenCalledTimes(2);
+  vi.advanceTimersByTime(5000);
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(write).toHaveBeenLastCalledWith('active>background', 'plugins>session>settings>plugins', expect.any(Number));
+  sampler.observe('inactive', '/plugins');
+  expect(write).toHaveBeenCalledTimes(4);
+  sampler.reset();
+});
+
+it('records background transitions and later background work even when timers never fire', () => {
+  vi.useFakeTimers();
+  const write = vi.fn();
+  const sampler = createCrashSceneSampler(write);
+  sampler.observe('active', '/');
+  vi.setSystemTime(Date.now() + 200);
+  sampler.observe('background', '/');
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(write).toHaveBeenLastCalledWith('active>background', 'home', 0);
+  sampler.work();
+  vi.setSystemTime(Date.now() + 9_000);
+  sampler.work();
+  expect(write).toHaveBeenCalledTimes(2);
+  vi.setSystemTime(Date.now() + 2_000);
+  sampler.work();
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(write).toHaveBeenLastCalledWith('active>background', 'home', expect.any(Number));
+  sampler.work();
+  expect(write).toHaveBeenCalledTimes(3);
+  vi.setSystemTime(Date.now() + 500);
+  sampler.observe('active', '/');
+  expect(write).toHaveBeenCalledTimes(3);
+  vi.advanceTimersByTime(500);
+  expect(write).toHaveBeenLastCalledWith('active>background>active', 'home');
+  sampler.reset();
+});
+
+it('requires a matching signal and validated relative frames without accepting paths or raw dumps', () => {
+  const header = 'native-fault: tid=71 signal=11 code=-6';
+  const valid = '#0 pc 100 libhermes.so (BuildId: aabbccdd)';
+  const raw = [
+    header, valid, '#1 pc 101 /private/libc.so (BuildId: aabbccdd)',
+    '#2 pc 102 libreact_ghp_private.so (BuildId: aabbccdd)',
+    '#3 pc 103 unknown (BuildId: -)', '#4 pc 104 libc.so (BuildId: nothex)',
+    '#5 pc 105 private.so (BuildId: aabbccdd)', 'native-tombstone-libs: libart.so',
+    'private', 'at app.cindy.Main.read(SourceFile:1)',
+  ].join('\n');
+  const expected = { kind: 'native_frames', stack: [header, valid].join('\n') };
+  expect(crashEvidence('native_crash', raw)).toEqual(expected);
+  expect(crashEvidence('signaled', raw, undefined, 11)).toEqual(expected);
+  expect(crashEvidence('signaled', raw, undefined, 9).stack).toBeUndefined();
+  expect(crashEvidence('signaled', raw.replace('signal=11', 'signal=6'), undefined, 11).stack).toBeUndefined();
+  expect(crashEvidence('native_crash', header).stack).toBeUndefined();
+  expect(crashEvidence('native_crash', valid).stack).toBeUndefined();
+  const long = [header, ...Array.from({ length: 24 }, (_, i) =>
+    '#' + i + ' pc 10 unknown (BuildId: ' + 'aa'.repeat(64) + ')')].join('\n');
+  const result = crashEvidence('native_crash', long);
+  expect(result.kind).toBe('native_frames_truncated');
+  expect(result.stack!.length).toBeLessThanOrEqual(1200);
+  expect(result.stack!.endsWith(')')).toBe(true);
+});
+
+it('preserves app, graphics and WebView modules without allowing arbitrary library suffixes', () => {
+  const modules = ['appmodules', 'expo-modules-core', 'GLESv3', 'vulkan', 'gui', 'ui', 'monochrome',
+    'monochrome_64', 'monochrome_64_32', 'webviewchromium', 'hermesvm', 'reactnative', 'reanimated', 'worklets'];
+  const stack = ['native-fault: tid=10 signal=11 code=1',
+    ...modules.map((name, index) => '#' + index + ' pc a lib' + name + '.so (BuildId: -)')].join('\n');
+  const extra = '\n#15 pc b libmonochrome_private.so (BuildId: -)\n#16 pc c libexpo-modules-private.so (BuildId: -)';
+  expect(crashEvidence('native_crash', stack + extra)).toEqual({ stack, kind: 'native_frames' });
+  expect(crashEvidence('signaled', 'native-trace: invalid\n' + stack, undefined, 11)).toEqual({
+    stack: undefined, kind: 'native_trace_invalid',
+  });
+  expect(crashEvidence('native_crash', 'native-trace: private').kind).toBe('unavailable');
 });

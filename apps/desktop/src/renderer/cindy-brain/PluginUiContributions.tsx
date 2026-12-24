@@ -193,7 +193,8 @@ export function usePluginUiComposerCandidates(allowInline = false) {
 export function PluginUiProvider({ children, host: hostNode, enabled = true }: { children: ReactNode; host?: ReactNode; enabled?: boolean }) {
   const ghosts = useInstalledGhosts(enabled);
   const directory = compiledDirectory(ghosts);
-  return <DirectoryContext.Provider value={directory.entries}>
+  const [pendingActions] = useState(createPendingActions);
+  return <PendingActionsContext.Provider value={pendingActions}><DirectoryContext.Provider value={directory.entries}>
     <LauncherContext.Provider value={directory.launchers}>
       <ComposerSnapshotSubscribersContext.Provider value={directory.composerSubscribers}>
         <PetContext.Provider value={directory.pet}>
@@ -203,7 +204,7 @@ export function PluginUiProvider({ children, host: hostNode, enabled = true }: {
         </PetContext.Provider>
       </ComposerSnapshotSubscribersContext.Provider>
     </LauncherContext.Provider>
-  </DirectoryContext.Provider>;
+  </DirectoryContext.Provider></PendingActionsContext.Provider>;
 }
 
 interface Target {
@@ -307,6 +308,54 @@ const HEADER_BUTTON = 'w-full min-w-0 px-2.5 text-12 font-normal';
 const HEADER_ICON_BUTTON = 'w-full min-w-0 px-0';
 const HEADER_OVERFLOW_MAX_WIDTH = 416;
 const HEADER_TOOLTIP_CLASS = 'max-w-[min(20rem,calc(100vw-1rem))]';
+
+function createPendingActions() {
+  const keys = new Set<string>();
+  const listeners = new Set<() => void>();
+  const emit = () => { for (const changed of listeners) changed(); };
+  return {
+    has: (key: string) => keys.has(key),
+    begin(key: string) {
+      if (keys.has(key)) return false;
+      keys.add(key); emit();
+      return true;
+    },
+    end(key: string) { keys.delete(key); emit(); },
+    subscribe(changed: () => void) {
+      listeners.add(changed);
+      return () => { listeners.delete(changed); };
+    },
+  };
+}
+const PendingActionsContext = createContext<ReturnType<typeof createPendingActions> | null>(null);
+
+function usePendingAction(entry: PluginUiEntry, sessionId: string | null, clientId?: string) {
+  const shared = useContext(PendingActionsContext);
+  const [local] = useState(createPendingActions);
+  const store = shared ?? local;
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const key = JSON.stringify([owner.dataOwnerId, owner.generation, sessionId, getStickySessionDeviceId(sessionId) ?? null,
+    entry.instanceId, entry.contribution.id, clientId ?? null, entry.item?.id ?? null]);
+  const pending = useSyncExternalStore(store.subscribe, () => store.has(key));
+  const begin = () => store.begin(key) ? () => store.end(key) : null;
+  return [pending, begin] as const;
+}
+
+function useTaskPopover(task: string) {
+  const [openTask, setOpenTask] = useState<string | null>(null);
+  const openedTask = useRef(task);
+  const currentTask = useRef(task);
+  currentTask.current = task;
+  useLayoutEffect(() => { setOpenTask(current => current === task ? current : null); }, [task]);
+  const setOpen = useCallback((next: boolean) => {
+    if (next) openedTask.current = currentTask.current;
+    setOpenTask(next ? currentTask.current : null);
+  }, []);
+  const onCloseAutoFocus = useCallback((event: Event) => {
+    if (openedTask.current !== currentTask.current) event.preventDefault();
+  }, []);
+  return { open: openTask === task, setOpen, onCloseAutoFocus };
+}
 
 function ComposerHeaderLabel({ title, icon }: { title: string; icon?: string }) {
   const Icon = icon === 'sparkles' ? Sparkles : MAIN_VIEW_ICONS[icon as keyof typeof MAIN_VIEW_ICONS] ?? Puzzle;
@@ -522,9 +571,11 @@ export function PluginUiWorkdirButton({ sessionId, path, children, onOpenDirecto
 
 function EntryControl({ entry, sessionId, clientId, active, appearance }: { entry: PluginUiEntry; sessionId: string | null; clientId?: string; active: boolean; appearance?: ControlAppearance }) {
   const { t } = useTranslation();
-  const [pending, setPending] = useState(false);
-  const [value, setValue] = useState('');
-  const [open, setOpen] = useState(false);
+  const task = sessionId ?? '';
+  const [pending, beginPending] = usePendingAction(entry, sessionId, clientId);
+  const [values, setValues] = useState<Readonly<Record<string, string>>>({});
+  const value = values[task] ?? '';
+  const { open, setOpen, onCloseAutoFocus } = useTaskPopover(task);
   const action = entry.contribution;
   const interest = useMemo(() => ({ instanceId: entry.instanceId, id: action.id, sessionId,
     ...(clientId ? { clientId } : {}) }), [entry.instanceId, action.id, sessionId, clientId]);
@@ -533,11 +584,15 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   const visible = state?.visible ?? action.visible ?? !entry.inlineComposerAction;
   useEffect(() => { if (!active || state?.disabled || !visible) setOpen(false); }, [active, state?.disabled, visible]);
   const run = async (next?: string) => {
-    if (pending || state?.disabled) return;
-    setPending(true);
-    try { await runPluginUiEntry(entry, sessionId, next); if (next !== undefined) setValue(next); }
+    if (state?.disabled) return;
+    const endPending = beginPending();
+    if (!endPending) return;
+    try {
+      await runPluginUiEntry(entry, sessionId, next);
+      if (next !== undefined) setValues(current => ({ ...current, [task]: next }));
+    }
     catch { toast.error(t('pluginUi.actionFailed')); }
-    finally { setPending(false); }
+    finally { endPending(); }
   };
   if (!visible) return null;
   const title = state?.title ?? action.title;
@@ -574,7 +629,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   </button>;
   if (action.kind === 'status') return <span role="status" className={`text-12 text-[var(--text-secondary)] ${header ? 'w-full truncate text-center' : ''}`}
     title={controlTitle}>{title}</span>;
-  if (action.kind === 'select') return <Select label={title} value={state?.value ?? value} options={action.options ?? []}
+  if (action.kind === 'select') return <Select key={task} label={title} value={state?.value ?? value} options={action.options ?? []}
     disabled={pending || state?.disabled} onValueChange={next => void run(next)} size="inline" width={header ? 'full' : undefined}
     className="max-w-48 text-12" />;
   if (action.presentation === 'popover' && action.view) return <Popover open={open && active} onOpenChange={setOpen}>
@@ -584,7 +639,8 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     </Tip></PopoverTrigger>
     <PopoverContent align={trailingStatus ? 'end' : 'start'}
       side={action.position === 'composer.header' || action.position === 'composer.toolbar' || statusbar ? 'top' : 'bottom'}
-      aria-label={title} className="w-[min(26rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2">
+      aria-label={title} className="w-[min(26rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2"
+      onCloseAutoFocus={onCloseAutoFocus}>
       {open && active && <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" ghost={entry.ghost} viewId={action.view}
         sessionId={sessionId} composerPlacement={JSON.stringify([action.id, clientId])}
         input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }} onUnavailable={() => setOpen(false)} /></Suspense>}
@@ -621,7 +677,8 @@ function ComposerHeaderControls({ entries, sessionId, clientId }: Parameters<typ
   const more = useRef<HTMLButtonElement>(null);
   const [active, setActive] = useState(false);
   const [overflow, setOverflow] = useState<{ keys: string[]; width: number; offset: number }>({ keys: [], width: 0, offset: 0 });
-  const [open, setOpen] = useState(false);
+  const task = sessionId ?? '';
+  const { open, setOpen, onCloseAutoFocus } = useTaskPopover(task);
   const templates = useMemo(() => entries.filter(entry => isDynamicComposerContribution(entry.contribution)), [entries]);
   const interests = useMemo(() => templates.map(entry => ({ instanceId: entry.instanceId, id: entry.contribution.id,
     sessionId: sessionId ?? null, ...(clientId ? { clientId } : {}) })), [templates, sessionId, clientId]);
@@ -712,6 +769,7 @@ function ComposerHeaderControls({ entries, sessionId, clientId }: Parameters<typ
         </Button>
       </PopoverTrigger>
       <PopoverContent side="top" align="start" alignOffset={overflow.offset} avoidCollisions={false}
+        onCloseAutoFocus={onCloseAutoFocus}
         style={{ width: overflow.width }}
         aria-label={moreLabel}
         className="flex max-h-[min(10rem,var(--radix-popover-content-available-height))] flex-row-reverse flex-wrap items-center justify-start gap-1.5 overflow-y-auto p-1">

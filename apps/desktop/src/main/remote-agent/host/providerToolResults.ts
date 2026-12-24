@@ -5,10 +5,12 @@ import path from 'node:path';
 import { parseClaudeToolResultPath, type ClaudeToolResultPathMatch } from '@cindy/maker-core';
 
 import { ccRead, ReadStateTracker, textResult } from '../executor/files.js';
+import { twinWorkspaceDir } from '../workspaceNames.js';
 import type { TunnelHttpRequest, TunnelHttpResponse } from './tunnel.js';
 
 export interface ProviderToolResultsInterceptorOptions {
   shadowDir: string;
+  mirrorRoot?: string;
   getClaudeConfigDirs?: () => readonly string[];
   isAuthorized: () => boolean;
 }
@@ -99,7 +101,11 @@ export function createProviderToolResultsInterceptor(
       expandWithRealpaths(rawConfigDirs),
       expandWithRealpaths([options.shadowDir]),
     ]);
-    return parseClaudeToolResultPath(targetPath, configDirs, shadowDirs);
+    const { mirrorRoot } = options;
+    const twinDirs = mirrorRoot
+      ? shadowDirs.flatMap((dir) => twinWorkspaceDir(dir, path.resolve(dir, path.relative(options.shadowDir, mirrorRoot))) ?? [])
+      : [];
+    return parseClaudeToolResultPath(targetPath, configDirs, [...shadowDirs, ...twinDirs]);
   }
 
   return async (request: TunnelHttpRequest): Promise<TunnelHttpResponse | null> => {

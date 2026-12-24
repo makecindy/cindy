@@ -15,6 +15,10 @@
     "removeFailed": "移除失敗的附件 {{name}}",
     "cancelUpload": "取消上傳 {{name}}",
     "uploadFailed": "{{name}} · 上傳失敗",
+    "preparing": "準備中…",
+    "uploadingPercent": "上傳中 {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "處理中…",
     "collapsedBadge": "{{count}} 個附件，點選展開",
     "imageNotAnnotatable": "這張圖片暫不支援標註或轉發。",
     "downloadOriginalFailed": "原圖下載失敗，請稍後重試（HTTP {{status}}）。",
@@ -71,7 +75,8 @@
     "simulatorNoCamera": "模擬器沒有相機，請用「照片與影片」從相簿選擇。",
     "cameraPermission": "相機權限未開啟，請在系統設定裡允許 {{appName}} 使用相機。",
     "photoPermission": "照片權限未開啟，請在系統設定裡允許 {{appName}} 存取照片。",
-    "noFileRead": "沒有讀取到可上傳的檔案。"
+    "noFileRead": "沒有讀取到可上傳的檔案。",
+    "copyFailed": "附件複製失敗，請重新選擇檔案後再試。"
   },
   "voice": {
     "cancelled": "語音輸入已取消。",
@@ -131,12 +136,10 @@
     "releaseToSend": "放開 傳送",
     "releaseToCancel": "放開 取消",
     "releaseToEdit": "放開 編輯",
-    "secondsLeft": "還能說 {{seconds}} 秒",
     "tapToSend": "說完點「傳送」",
     "minimize": "收起",
     "expand": "展開",
     "listeningInComposer": "正在聆聽…",
-    "tapLimitReached": "已說滿 {{seconds}} 秒，點「傳送」",
     "cancel": "取消",
     "edit": "編輯",
     "send": "傳送",
@@ -144,7 +147,6 @@
     "preparing": "正在準備語音辨識…",
     "accessibilityAction": "按住說話",
     "notice": {
-      "notHeard": "沒聽清楚，再說一次",
       "micDenied": "需要先允許使用麥克風",
       "unsupported": "這台裝置暫時無法使用本機語音辨識",
       "failed": "沒能開始聆聽，請再按住試一次"

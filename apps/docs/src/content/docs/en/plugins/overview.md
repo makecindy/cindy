@@ -6,11 +6,14 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/cindy-brain/PluginSessionBadge.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
+  - "apps/desktop/src/renderer/features/plugin/audience/PluginAudiencePicker.tsx"
+  - "apps/desktop/src/renderer/features/plugin/audience/ImportAudienceEmails.tsx"
+  - "apps/desktop/src/renderer/features/plugin/audience/audienceEmailImport.ts"
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "docs/native-plugins-troubleshooting.md"
-verified: 2026-12-20
-verifiedRevision: 667fd6e9e8a88f82d9c56e61d1a26c382afa9bbb
+verified: 2026-12-24
+verifiedRevision: 6d42a675787c9ddb1896aa755f147a135e2a057c
 ---
 
 1. Open **Plugins** in the sidebar, then open the plugin marketplace. Browse by category, combine it with the official or community filter, or search by service name. Review the permissions on the plugin’s detail page and install it.
@@ -25,6 +28,12 @@ If the capability does not appear, check the extension type, current project, en
 When an enabled plugin supports badges, pinned cards and both list layouts can show a short status next to each local task’s time. Hover over a badge to see the plugin name and what the status means. A cache countdown uses the plugin’s estimate and disappears when it expires.
 
 To hide badges, open the sidebar filter menu and clear **Session info → Plugin badges**. Badges also hide when **Time** is off or there is too little space for the title and time.
+
+## Import email addresses for an organization plugin
+
+When publishing a plugin on desktop or editing **Visibility** in a published plugin’s details, choose **Specific departments and members**. If you already have a selection, click **Add**. Choose **Import emails** and paste the addresses or select a CSV or XLSX file up to 1 MB. Only the first worksheet is read. If the file has multiple columns, name the target column **Email**.
+
+Review the new addresses and any skipped entries. You can have up to 500 email addresses in total. Click **Add emails** to keep your existing selections and add the new addresses. Confirm the selection, then save or confirm publication. Members who join the organization later with these addresses will also see the plugin.
 
 ## Ask Cindy to uninstall a plugin
 

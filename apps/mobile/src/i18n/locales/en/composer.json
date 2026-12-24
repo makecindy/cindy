@@ -15,6 +15,10 @@
     "removeFailed": "Remove failed attachment {{name}}",
     "cancelUpload": "Cancel uploading {{name}}",
     "uploadFailed": "{{name}} · Upload failed",
+    "preparing": "Preparing…",
+    "uploadingPercent": "Uploading {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "Processing…",
     "collapsedBadge": "{{count}} attachments, tap to expand",
     "imageNotAnnotatable": "This image can't be annotated or forwarded.",
     "downloadOriginalFailed": "Couldn't download the original image. Try again later (HTTP {{status}}).",
@@ -71,7 +75,8 @@
     "simulatorNoCamera": "The simulator has no camera. Use “Photos and videos” to pick from the library.",
     "cameraPermission": "Camera access is off. Allow {{appName}} to use the camera in system settings.",
     "photoPermission": "Photo access is off. Allow {{appName}} to access photos in system settings.",
-    "noFileRead": "No uploadable file was read."
+    "noFileRead": "No uploadable file was read.",
+    "copyFailed": "Couldn't copy the attachment. Choose the file again and try again."
   },
   "voice": {
     "cancelled": "Voice input cancelled.",
@@ -131,12 +136,10 @@
     "releaseToSend": "Release to send",
     "releaseToCancel": "Release to cancel",
     "releaseToEdit": "Release to edit",
-    "secondsLeft": "{{seconds}}s left",
     "tapToSend": "Tap Send when you’re done",
     "minimize": "Collapse",
     "expand": "Expand",
     "listeningInComposer": "Listening…",
-    "tapLimitReached": "{{seconds}}s limit reached. Tap Send",
     "cancel": "Cancel",
     "edit": "Edit",
     "send": "Send",
@@ -144,7 +147,6 @@
     "preparing": "Preparing speech recognition…",
     "accessibilityAction": "Hold to talk",
     "notice": {
-      "notHeard": "Didn’t catch that. Try again",
       "micDenied": "Allow microphone access first",
       "unsupported": "On-device speech recognition isn’t available on this device",
       "failed": "Couldn’t start listening. Hold to try again"
