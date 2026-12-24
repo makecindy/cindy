@@ -1875,10 +1875,10 @@ it('remembers plugin engine (with merged source route) and custom model group on
   }
 });
 
-it('skips execution-device settings reads for shared-task hosts and short-circuits deterministic permission denials until reconnect', async () => {
+it('skips execution-device settings reads for shared-task hosts and lets reopening the form probe and recover after permission restoration', async () => {
   const listExecutionDevices = vi.fn(async () => ({ devices: [] }));
   const getCollaborationSettings = vi.fn()
-    .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Shared task request denied'))
+    .mockRejectedValueOnce(new Error('[DEVICE_LINK_ACCESS_REVOKED] access revoked'))
     .mockResolvedValueOnce({ remoteWorkerModel: { agent: 'pi', model: 'recovered-model', effort: 'low' } });
   const maker = {
     listAvailableAgents: vi.fn(async () => ['codex']),
@@ -1915,9 +1915,5 @@ it('skips execution-device settings reads for shared-task hosts and short-circui
   await act(async () => { root.render(<Probe active={false} deviceId="dev-1" epoch={1} />); });
   await act(async () => { root.render(<Probe active deviceId="dev-1" epoch={1} />); });
   expect(listExecutionDevices).toHaveBeenCalledTimes(2);
-  expect(getCollaborationSettings).toHaveBeenCalledTimes(1);
-
-  await act(async () => { root.render(<Probe active deviceId="dev-1" epoch={2} />); });
-  expect(listExecutionDevices).toHaveBeenCalledTimes(3);
   expect(getCollaborationSettings).toHaveBeenCalledTimes(2);
 });

@@ -1,4 +1,5 @@
 import { isScopedPeer, readOrcaWorkerModelIdentity } from '@cindy/device-link';
+import { classifySyncErrorCode } from '@cindy/maker-shared/diagnostic-events';
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
 import {
@@ -114,7 +115,7 @@ const DEFAULT_COALESCE_MS = 100;
 const ACTIVE_REVALIDATE_FRESH_MS = 1_000;
 const LOCAL_BATCH_CHUNK_SIZE = 200;
 const MAX_SETTINGS_PEER_STATES = 256;
-const MAX_SETTINGS_FAILURE_SUMMARY_CHARS = 120;
+export const SETTINGS_DENIAL_COOLDOWN_MS = 5 * 60_000;
 const DETERMINISTIC_SETTINGS_DENIAL_CODES: ReadonlySet<string> = new Set([
   'PERMISSION_DENIED',
   'ACCESS_REVOKED',
@@ -124,9 +125,8 @@ const DETERMINISTIC_SETTINGS_DENIAL_CODES: ReadonlySet<string> = new Set([
   'UNSUPPORTED_CAPABILITY',
 ]);
 
-const deniedSettingsPeers = new Set<string>();
+const deniedSettingsUntil = new Map<string, number>();
 const settingsPeerSeq = new Map<string, number>();
-const settingsPeerVersions = new Map<string, string>();
 const lastSettingsFailureTag = new Map<string, string>();
 let settingsResetGen = 0;
 let settingsSeqCounter = 0;
@@ -152,16 +152,6 @@ function setBoundedPeerEntry<T>(
   map.set(deviceId, value);
 }
 
-function addBoundedPeer(set: Set<string>, deviceId: string): void {
-  if (set.has(deviceId)) {
-    set.delete(deviceId);
-  } else if (set.size >= MAX_SETTINGS_PEER_STATES) {
-    const oldest = set.values().next().value;
-    if (oldest !== undefined) set.delete(oldest);
-  }
-  set.add(deviceId);
-}
-
 function getSettingsPeerSeq(deviceId: string): number {
   return settingsPeerSeq.get(deviceId) ?? settingsEvictedSeqFloor;
 }
@@ -176,7 +166,7 @@ function bumpSettingsPeerSeq(deviceId: string): void {
 function invalidateSettingsPeer(deviceId: string): void {
   if (!deviceId) return;
   bumpSettingsPeerSeq(deviceId);
-  deniedSettingsPeers.delete(deviceId);
+  deniedSettingsUntil.delete(deviceId);
   lastSettingsFailureTag.delete(deviceId);
 }
 
@@ -185,8 +175,7 @@ function resetAllSettingsPeers(): void {
   settingsSeqCounter += 1;
   settingsEvictedSeqFloor = settingsSeqCounter;
   settingsPeerSeq.clear();
-  settingsPeerVersions.clear();
-  deniedSettingsPeers.clear();
+  deniedSettingsUntil.clear();
   lastSettingsFailureTag.clear();
 }
 
@@ -217,15 +206,6 @@ function syncSettingsLinkWatch(): void {
       if (observedSettingsDeviceLink !== api) return;
       if (payload?.deviceId) invalidateSettingsPeer(payload.deviceId);
     }),
-    api.onPresenceChanged?.((presence) => {
-      if (observedSettingsDeviceLink !== api || !presence?.deviceId) return;
-      const version = typeof presence.appVersion === 'string' ? presence.appVersion : '';
-      const previous = settingsPeerVersions.get(presence.deviceId);
-      if (version && previous && previous !== version) {
-        invalidateSettingsPeer(presence.deviceId);
-      }
-      if (version) setBoundedPeerEntry(settingsPeerVersions, presence.deviceId, version);
-    }),
     api.onStatusChanged?.((payload) => {
       if (observedSettingsDeviceLink !== api) return;
       if (payload?.status !== 'online') resetAllSettingsPeers();
@@ -244,8 +224,14 @@ subscribeDataOwnerGeneration(() => {
   resetAllSettingsPeers();
 });
 
-function isSettingsPeerDenied(deviceId: string): boolean {
-  return deniedSettingsPeers.has(deviceId);
+function isSettingsPeerCoolingDown(deviceId: string): boolean {
+  const until = deniedSettingsUntil.get(deviceId);
+  if (until === undefined) return false;
+  if (nowMs() >= until) {
+    deniedSettingsUntil.delete(deviceId);
+    return false;
+  }
+  return true;
 }
 
 function isSettingsAttemptCurrent(
@@ -261,57 +247,34 @@ function isSettingsAttemptCurrent(
   );
 }
 
-function extractSettingsErrorCode(error: unknown): string | undefined {
+function classifySettingsError(error: unknown): { code: string; denied: boolean } {
   const ipcCode = extractIpcError(error)?.code;
-  if (ipcCode) return ipcCode;
-  if (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string') {
-    return error.code;
-  }
-  return undefined;
-}
-
-function summarizeSettingsFailure(error: unknown): string {
-  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
-  const compact = raw.replace(/[\r\n]+/g, ' ').trim();
-  return compact ? compact.slice(0, MAX_SETTINGS_FAILURE_SUMMARY_CHARS) : 'unknown';
-}
-
-function isDeterministicSettingsDenial(error: unknown): boolean {
-  const code = extractSettingsErrorCode(error);
-  return code !== undefined && DETERMINISTIC_SETTINGS_DENIAL_CODES.has(code);
+  const objCode =
+    typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+      ? error.code
+      : undefined;
+  const rawCode = ipcCode ?? objCode;
+  const denied = rawCode !== undefined && DETERMINISTIC_SETTINGS_DENIAL_CODES.has(rawCode);
+  const rawText = error instanceof Error ? error.message : typeof error === 'string' ? error : undefined;
+  const code = rawCode ?? classifySyncErrorCode(rawText, rawCode);
+  return { code, denied };
 }
 
 function markSettingsPeerSucceeded(deviceId: string): void {
-  deniedSettingsPeers.delete(deviceId);
+  deniedSettingsUntil.delete(deviceId);
   lastSettingsFailureTag.delete(deviceId);
   bumpSettingsPeerSeq(deviceId);
-}
-
-function recordSettingsPeerDenial(
-  deviceId: string,
-  ownerGen: DataOwnerGeneration,
-  requestResetGen: number,
-  requestSeq: number,
-  code: string | undefined,
-): void {
-  if (!isSettingsAttemptCurrent(deviceId, ownerGen, requestResetGen, requestSeq)) {
-    return;
-  }
-  const alreadyDenied = deniedSettingsPeers.has(deviceId);
-  addBoundedPeer(deniedSettingsPeers, deviceId);
-  if (!alreadyDenied) {
-    log.warn('collaboration settings read deterministically denied', { deviceId, ...(code ? { code } : {}) });
-  }
 }
 
 export async function readCollaborationSettingsForDevice(
   deviceId: string | null | undefined,
   read: () => Promise<unknown>,
+  options?: { respectDenialCooldown?: boolean },
 ): Promise<unknown> {
   if (deviceId && isScopedPeer(deviceId)) return null;
   if (deviceId) {
     syncSettingsLinkWatch();
-    if (isSettingsPeerDenied(deviceId)) return null;
+    if (options?.respectDenialCooldown && isSettingsPeerCoolingDown(deviceId)) return null;
   }
   const ownerGen = getDataOwnerGeneration();
   const requestResetGen = settingsResetGen;
@@ -328,17 +291,21 @@ export async function readCollaborationSettingsForDevice(
     }
     return result;
   } catch (error) {
-    const code = extractSettingsErrorCode(error);
-    if (deviceId && isDeterministicSettingsDenial(error)) {
-      recordSettingsPeerDenial(deviceId, ownerGen, requestResetGen, requestSeq, code);
-    } else {
-      const summary = code ? undefined : summarizeSettingsFailure(error);
-      const failureTag = code ?? summary ?? 'unknown';
+    const { code, denied } = classifySettingsError(error);
+    const shouldRecord = !deviceId
+      ? isDataOwnerGenerationCurrent(ownerGen)
+      : isSettingsAttemptCurrent(deviceId, ownerGen, requestResetGen, requestSeq);
+    if (shouldRecord) {
+      if (deviceId && denied) {
+        setBoundedPeerEntry(deniedSettingsUntil, deviceId, nowMs() + SETTINGS_DENIAL_COOLDOWN_MS);
+      }
+      const failureTag = `${denied ? 'denied' : 'transient'}:${code}`;
       if (lastSettingsFailureTag.get(failureKey) !== failureTag) {
         setBoundedPeerEntry(lastSettingsFailureTag, failureKey, failureTag);
         log.warn('getCollaborationSettings failed', {
           ...(deviceId ? { deviceId } : {}),
-          ...(code ? { code } : { reason: summary }),
+          code,
+          denied: Boolean(deviceId && denied),
         });
       }
     }
@@ -1066,8 +1033,10 @@ export function revalidateActiveWorkersProjection(leadSessionId: string): Promis
 
 function requestWorkerSettings(
   leadSessionId: string,
-  minFreshMs = 0,
+  options: { minFreshMs?: number; respectDenialCooldown?: boolean } = {},
 ): Promise<WorkerSettingsRefreshResult> {
+  const minFreshMs = options.minFreshMs ?? 0;
+  const respectDenialCooldown = options.respectDenialCooldown === true;
   const entry = getEntry(leadSessionId);
   const leadDeviceId = getStickySessionDeviceId(leadSessionId);
   if (isScopedPeer(leadDeviceId)) {
@@ -1075,7 +1044,7 @@ function requestWorkerSettings(
   }
   if (leadDeviceId) {
     syncSettingsLinkWatch();
-    if (isSettingsPeerDenied(leadDeviceId)) {
+    if (respectDenialCooldown && isSettingsPeerCoolingDown(leadDeviceId)) {
       return Promise.resolve({ status: 'failed', hardLimit: null });
     }
   }
@@ -1090,6 +1059,7 @@ function requestWorkerSettings(
   const request = readCollaborationSettingsForDevice(
     leadDeviceId,
     () => workflows.getCollaborationSettings(),
+    { respectDenialCooldown },
   ).then((settings) => {
       if (entry.settingsSeq !== requestId) return { status: 'failed' as const, hardLimit: null };
       const raw = settings as Record<string, unknown> | null;
@@ -1129,7 +1099,10 @@ function requestWorkerSettings(
 export function revalidateActiveWorkerSettings(
   leadSessionId: string,
 ): Promise<WorkerSettingsRefreshResult> {
-  return requestWorkerSettings(leadSessionId, ACTIVE_REVALIDATE_FRESH_MS);
+  return requestWorkerSettings(leadSessionId, {
+    minFreshMs: ACTIVE_REVALIDATE_FRESH_MS,
+    respectDenialCooldown: true,
+  });
 }
 
 export async function refreshWorkerCreationState(
@@ -1137,7 +1110,7 @@ export async function refreshWorkerCreationState(
 ): Promise<WorkerCreationRefreshResult> {
   const [workersResult, settingsResult] = await Promise.all([
     requestWorkersProjection(leadSessionId, { mode: 'authoritative' }),
-    requestWorkerSettings(leadSessionId),
+    requestWorkerSettings(leadSessionId, { respectDenialCooldown: false }),
   ]);
   if (workersResult.status !== 'applied' || settingsResult.status !== 'applied') {
     return {
@@ -1194,8 +1167,6 @@ export function clearWorkerProjectionStore(leadSessionId?: string): void {
   if (leadSessionId) {
     const entry = entries.get(leadSessionId);
     if (entry) clearEntry(leadSessionId, entry);
-    const leadDeviceId = getStickySessionDeviceId(leadSessionId);
-    if (leadDeviceId) invalidateSettingsPeer(leadDeviceId);
   } else {
     resetSettingsPeerWatch();
     for (const [id, entry] of entries) clearEntry(id, entry);

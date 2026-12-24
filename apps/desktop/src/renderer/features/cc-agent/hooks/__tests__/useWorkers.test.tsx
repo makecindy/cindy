@@ -37,6 +37,7 @@ import { clearWorkersCache, useWorkers } from '../useWorkers';
 import {
   __getWorkerProjectionOwnerCountForTest,
   __setWorkerProjectionCoalesceMsForTest,
+  SETTINGS_DENIAL_COOLDOWN_MS,
   getAllWorkerProjectionVersion,
   getWorkerProjectionSnapshot,
   listRetainedWorkerProjections,
@@ -769,7 +770,8 @@ describe('useWorkers / worker projection store', () => {
     }
   });
 
-  it('short-circuits deterministic permission denials per remote peer until reconnect, control change, or account switch while retrying transient failures', async () => {
+  it('cools down passive permission denials with 5-minute TTL, lets active creation refresh bypass and clear cooldown after access restoration, and retries transient failures', async () => {
+    vi.useFakeTimers();
     const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
     const reopenListeners = new Set<(payload: { deviceId: string }) => void>();
     const controlListeners = new Set<(payload: { deviceId: string; enabled: boolean; disabledControlDeviceIds: string[] }) => void>();
@@ -786,13 +788,15 @@ describe('useWorkers / worker projection store', () => {
       },
     });
     remoteProjectsStore.setDeviceSessions('dev-denied', 'Denied Mac', [leadSession('remote-denied-lead')]);
+    remoteProjectsStore.setDeviceSessions('dev-ttl', 'TTL Mac', [leadSession('remote-ttl-lead')]);
     remoteProjectsStore.setDeviceSessions('dev-transient', 'Flaky Mac', [leadSession('remote-flaky-lead')]);
     mocks.isRemoteSessionSticky.mockReturnValue(true);
 
     try {
       mocks.getCollaborationSettings
-        .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Shared task request denied'))
+        .mockRejectedValueOnce(new Error('[DEVICE_LINK_ACCESS_REVOKED] access revoked'))
         .mockResolvedValueOnce({ workerSoftLimit: 4, workerHardLimit: 9 })
+        .mockResolvedValueOnce({ workerSoftLimit: 4, workerHardLimit: 10 })
         .mockRejectedValueOnce(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel not allowed remotely'))
         .mockResolvedValueOnce({ workerSoftLimit: 5, workerHardLimit: 11 })
         .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] denied'))
@@ -800,21 +804,27 @@ describe('useWorkers / worker projection store', () => {
 
       expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
       expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
-      expect(await refreshWorkerCreationState('remote-denied-lead')).toMatchObject({ status: 'failed', hardLimit: null });
       expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(1);
 
-      for (const cb of reopenListeners) cb({ deviceId: 'dev-denied' });
-      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({
+      expect(await refreshWorkerCreationState('remote-denied-lead')).toMatchObject({
         status: 'applied',
         hardLimit: 9,
         softLimit: 4,
       });
       expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(2);
 
-      clearWorkersCache('remote-denied-lead');
-      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
-      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({
+        status: 'applied',
+        hardLimit: 10,
+        softLimit: 4,
+      });
       expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(3);
+
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
+      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(4);
 
       for (const cb of controlListeners) {
         cb({ deviceId: 'dev-denied', enabled: true, disabledControlDeviceIds: [] });
@@ -824,12 +834,12 @@ describe('useWorkers / worker projection store', () => {
         hardLimit: 11,
         softLimit: 5,
       });
-      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(4);
-
-      clearWorkersCache('remote-denied-lead');
-      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
-      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
       expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(5);
+
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
+      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(6);
 
       setDataOwnerGeneration('next-owner');
       expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({
@@ -837,9 +847,27 @@ describe('useWorkers / worker projection store', () => {
         hardLimit: 12,
         softLimit: 6,
       });
-      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(6);
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(7);
 
-      mocks.getCollaborationSettings.mockClear();
+      mocks.getCollaborationSettings.mockReset();
+      mocks.getCollaborationSettings
+        .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] temporary revoke'))
+        .mockResolvedValueOnce({ workerSoftLimit: 3, workerHardLimit: 8 });
+
+      expect(await revalidateActiveWorkerSettings('remote-ttl-lead')).toEqual({ status: 'failed', hardLimit: null });
+      await vi.advanceTimersByTimeAsync(SETTINGS_DENIAL_COOLDOWN_MS - 1);
+      expect(await revalidateActiveWorkerSettings('remote-ttl-lead')).toEqual({ status: 'failed', hardLimit: null });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await revalidateActiveWorkerSettings('remote-ttl-lead')).toEqual({
+        status: 'applied',
+        hardLimit: 8,
+        softLimit: 3,
+      });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(2);
+
+      mocks.getCollaborationSettings.mockReset();
       mocks.getCollaborationSettings
         .mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] timed out'))
         .mockResolvedValueOnce({ workerSoftLimit: 2, workerHardLimit: 7 });
@@ -853,8 +881,10 @@ describe('useWorkers / worker projection store', () => {
       expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(2);
     } finally {
       remoteProjectsStore.setDeviceSessions('dev-denied', 'Denied Mac', []);
+      remoteProjectsStore.setDeviceSessions('dev-ttl', 'TTL Mac', []);
       remoteProjectsStore.setDeviceSessions('dev-transient', 'Flaky Mac', []);
       __resetStickySessionOriginForTest();
+      vi.useRealTimers();
     }
   });
 
