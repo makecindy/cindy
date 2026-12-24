@@ -12,6 +12,8 @@ import { runProviderGroupBeforeSend } from '../imSessionBootstrap.js';
 import { buildMakerUserMessage } from '../../../shared/agentInputQueue.js';
 import { buildBotReferenceHref } from '@cindy/maker-shared/agent-input-projection';
 import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
+import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
+import type { InteractionDecision } from '../../../../../../packages/maker-core/src/types/events.js';
 import { createLiziMcpProviders, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { readAcpSendToSessionHint } from '../../maker-host/acpSendToSessionHint.js';
 import { QUEUED_MESSAGE_PROJECTION } from '../queuedMessageProjection.js';
@@ -63,6 +65,7 @@ import {
   INHERITED_CAPABILITY_SELECTION,
   appendAutoReviewUserIntent,
   MAIN_OWNED_SEND_CONTEXT,
+  ASYNC_QUESTION_ANSWER,
   PINNED_SKILL_INVOCATION,
   type AgentKind,
   type AgentEvent,
@@ -6449,6 +6452,117 @@ describe('maker SEND transaction', () => {
     expect(deps.markOrcaRoleIfNeeded).toHaveBeenCalledWith('orca-session', 'lead');
     expect(oldSession.send).not.toHaveBeenCalled();
     expect(newSession.send).toHaveBeenCalled();
+  });
+
+  it('defers Orca rehydrate while async questions are pending so each answer reaches the live session once', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    let running = false;
+    const handle = {
+      id: 'thread', agentKind: 'claude-code', model: 'test-model', events: () => queue,
+      send: vi.fn(async () => { running = true; }),
+      steer: vi.fn(async () => {}),
+      abort: vi.fn(async () => { running = false; }),
+      close: vi.fn(async () => { running = false; queue.end(); }),
+      isTurnRunning: () => running,
+      setInteractionResolver: vi.fn(),
+      getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+    };
+    const oldSession = new Session({
+      id: 'orca-session', agentKind: 'claude-code', workDir: 'C:\\repo', turnStallMs: 0,
+      logger: createConsoleLogger('orca-pending-questions'),
+      capabilities: { sameTurnSteer: { supported: true } } as never,
+      handle: handle as never,
+    });
+    const events: AgentEvent[] = [];
+    oldSession.onEvent((event) => events.push(event));
+    const resolvers: Array<(decision: InteractionDecision) => void> = [];
+    oldSession.setInteractionListener(() =>
+      new Promise<InteractionDecision>((resolve) => { resolvers.push(resolve); }));
+    const newSession = createSession({ id: 'orca-session', workDir: 'C:\\repo' });
+    let live: MakerSendTransactionSession | undefined =
+      oldSession as unknown as MakerSendTransactionSession;
+    let hydrated = false;
+    const { deps } = createDeps({
+      getSession: () => live,
+      isOrcaMcpHydrated: () => hydrated,
+      synthesizeOrcaVendorOptionsFromDb: vi.fn(async () => true),
+      closeSession: vi.fn(async () => { live = undefined; await oldSession.close(); }),
+      bootstrapSession: vi.fn(async () => {
+        hydrated = true;
+        live = newSession;
+        return { session: newSession, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+      }),
+    });
+    const transaction = createMakerSendTransaction(deps);
+    const createOpts: MakerSessionCreateOpts = {
+      id: 'orca-session',
+      agentKind: 'claude-code',
+      workingDir: 'C:\\repo',
+      model: 'test-model',
+      orcaRole: 'lead',
+    };
+    oldSession.setAsyncQuestionAnswerDispatcher(async (text, _signal, requestId) => {
+      const result = await transaction.sendToAgentAccepted('orca-session', text, createOpts, {
+        [ASYNC_QUESTION_ANSWER]: true,
+      });
+      if (!result.accepted) throw new Error(`answer ${requestId} was not accepted`);
+    });
+    const endTurn = async () => {
+      running = false;
+      queue.push({ type: 'done', source: 'claude-code', data: {} });
+      await vi.waitFor(() => expect(oldSession.isTurnRunning()).toBe(false));
+    };
+    const pendingIds = () =>
+      oldSession.manageAsyncUserQuestions({ action: 'list' }).questions?.map((q) => q.request_id);
+    try {
+      await oldSession.send('start collaboration');
+      const receipt = oldSession.askUserQuestionAsync([
+        { question: 'First?', options: [{ label: 'one' }] },
+        { question: 'Second?', options: [{ label: 'two' }] },
+        { question: 'Third?', options: [{ label: 'three' }] },
+      ]);
+      expect(receipt.pending_count).toBe(3);
+      await endTurn();
+
+      const [firstId, secondId, thirdId] = receipt.questions.map((q) => q.request_id);
+      resolvers[2]({ kind: 'ask_user_question', answers: { 'Third?': 'third-answer' } });
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(pendingIds()).toEqual([firstId, secondId]));
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(handle.send).mock.calls[1])).toContain('third-answer');
+      await expect(oldSession.submitAsyncQuestionAnswer(thirdId!, {
+        kind: 'ask_user_question', answers: { 'Third?': 'third-answer' },
+      })).resolves.toBe(false);
+      expect(handle.send).toHaveBeenCalledTimes(2);
+      await endTurn();
+
+      resolvers[0]({ kind: 'ask_user_question', answers: { 'First?': 'first-answer' } });
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledTimes(3));
+      await vi.waitFor(() => expect(pendingIds()).toEqual([secondId]));
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(handle.send).mock.calls[2])).toContain('first-answer');
+      await endTurn();
+
+      resolvers[1]({ kind: 'ask_user_question', answers: { 'Second?': 'second-answer' } });
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledTimes(4));
+      await vi.waitFor(() => expect(pendingIds()).toEqual([]));
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(events.filter((event) => event.type === 'interaction_dismissed')).toEqual([]);
+      await endTurn();
+
+      await expect(transaction.sendToAgentAccepted('orca-session', 'next please', createOpts))
+        .resolves.toMatchObject({ accepted: true });
+      expect(deps.closeSession).toHaveBeenCalledTimes(1);
+      expect(deps.bootstrapSession).toHaveBeenCalledTimes(1);
+      expect(newSession.send).toHaveBeenCalledOnce();
+      expect(handle.send).toHaveBeenCalledTimes(4);
+      expect(events.filter((event) => event.type === 'interaction_dismissed')).toEqual([]);
+    } finally {
+      await oldSession.close().catch(() => undefined);
+    }
   });
 
   it('rebuilds an idle live Orca session on request and leaves a hydrated one alone', async () => {
