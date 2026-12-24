@@ -1105,3 +1105,106 @@ it('ends the shown activity and unregisters as soon as it is turned off, then re
   expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
   expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.status).toBe('attention');
 });
+
+type RegistrationFailure = '401 same token' | '401 no token' | '403' | '404' | 'timeout' | '503';
+
+function endedActivityFixture() {
+  const fetchMock = liveActivityFixture();
+  let current: ActivityPushRegistration = {
+    accountScope: JSON.stringify(['https://example.test', 'account-a']), enabled: true, startToken: 'start',
+    updateToken: 'update', activityId: 'live', dismissed: false, supportsInputPushToken: true,
+  };
+  const listeners = new Set<() => void>();
+  let refreshed: string | null = 'test-token';
+  mock.auth = { ...mock.auth, refreshAccessToken: async () => refreshed } as typeof mock.auth;
+  mock.native.getPushRegistration = vi.fn(async () => current);
+  mock.native.addListener = vi.fn((event: string, listener: () => void) => {
+    if (event === 'pushRegistrationChanged') listeners.add(listener);
+    return { remove: () => { listeners.delete(listener); } };
+  }) as AgentActivityNative['addListener'];
+  const failWith = (failure: RegistrationFailure) => {
+    if (failure === '401 same token' || failure === '401 no token') {
+      refreshed = failure === '401 same token' ? 'test-token' : null;
+      fetchMock.mockImplementation(async () => ({ ok: false, status: 401 } as Response));
+    } else if (failure === 'timeout') {
+      fetchMock.mockImplementation(async () => { throw Object.assign(new Error('aborted'), { name: 'AbortError' }); });
+    } else {
+      fetchMock.mockImplementation(async () => ({ ok: false, status: Number(failure) } as Response));
+    }
+  };
+  const change = async (next: Partial<ActivityPushRegistration>) => {
+    current = { ...current, ...next };
+    await act(async () => {
+      for (const listener of [...listeners]) listener();
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+  };
+  const shown = () => mock.native.setState.mock.calls.filter(([json]) => json !== null);
+  return { fetchMock, failWith, change, shown };
+}
+
+const ended = { updateToken: null, activityId: null } as const;
+
+it.each(['401 same token', '401 no token', '403', '404', 'timeout', '503'] as const)(
+  'starts a local activity in the foreground after the server-owned one ended and re-registration fails (%s)',
+  async failure => {
+    const fixture = endedActivityFixture();
+    await act(() => root.render(createElement(AgentActivityBridge)));
+    expect(fixture.fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
+    expect(fixture.shown()).toEqual([]);
+    fixture.failWith(failure);
+    await fixture.change(ended);
+    expect(fixture.fetchMock.mock.calls.length).toBeGreaterThan(1);
+    expect(JSON.parse(fixture.shown().at(-1)![0]).state.status).toBe('running');
+  },
+);
+
+it.each(['401 same token', '403', '503'] as const)(
+  'does not start a second activity while the server-owned one is still live and re-registration fails (%s)',
+  async failure => {
+    const fixture = endedActivityFixture();
+    await act(() => root.render(createElement(AgentActivityBridge)));
+    fixture.failWith(failure);
+    await fixture.change({ updateToken: 'rotated' });
+    expect(fixture.fetchMock.mock.calls.length).toBeGreaterThan(1);
+    expect(fixture.shown()).toEqual([]);
+  },
+);
+
+it('does not restart an activity the user swiped away when re-registration fails', async () => {
+  const fixture = endedActivityFixture();
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  fixture.failWith('503');
+  await fixture.change({ ...ended, dismissed: true });
+  expect(fixture.shown()).toEqual([]);
+});
+
+it('does not restart an activity after Live Activities were turned off in iOS Settings', async () => {
+  const fixture = endedActivityFixture();
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  fixture.failWith('503');
+  await fixture.change({ ...ended, enabled: false });
+  expect(fixture.fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'DELETE' });
+  expect(fixture.shown()).toEqual([]);
+});
+
+it('does not restart an activity after it was turned off in Cindy', async () => {
+  const fixture = endedActivityFixture();
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  fixture.failWith('503');
+  await act(() => saveLiveActivityPreference(false));
+  await fixture.change(ended);
+  expect(fixture.shown()).toEqual([]);
+});
+
+it('ignores an ended activity reported for the previous account after switching accounts', async () => {
+  const fixture = endedActivityFixture();
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  fixture.failWith('503');
+  setMobileAuthOwner('account-b', 'global');
+  mock.auth = { ...mock.auth, user: { id: 'account-b' }, accountGeneration: 2 };
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  mock.native.setState.mockClear();
+  await fixture.change(ended);
+  expect(fixture.shown()).toEqual([]);
+});
