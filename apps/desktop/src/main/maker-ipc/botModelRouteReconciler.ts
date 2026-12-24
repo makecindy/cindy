@@ -251,8 +251,8 @@ export function createBotModelRouteReconciler(deps: {
         }
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
+        const previousKey = previous?.startsWith(appliedEffortPrefix) ? parseAppliedEffortKey(previous)?.key : previous;
         if (!state.chain.length) {
-          const previousKey = previous?.startsWith(appliedEffortPrefix) ? parseAppliedEffortKey(previous)?.key : previous;
           if (state.hasTaskChoice || previousKey === key) return;
           throwIpcError('PRECONDITION_FAILED', '请先选择已开启的伙伴模型');
         }
@@ -275,7 +275,7 @@ export function createBotModelRouteReconciler(deps: {
           if (needsApply) await deps.apply(sessionId, route, current);
           if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
           if ((revisions.get(sessionId) ?? 0) !== revision) continue;
-          if (previous === '') {
+          if (previousKey === '') {
             const accepted = await deps.onSelectionAccepted?.(sessionId, state.scheduledModelBaseline);
             if (accepted === false) continue;
           }
@@ -289,7 +289,7 @@ export function createBotModelRouteReconciler(deps: {
         modelGroupPick?.commit();
         configured.set(sessionId, persistKey);
         await deps.applied?.set(sessionId, persistKey).catch(() => {});
-        if (previous && !previous.startsWith(pendingEffortPrefix) && previous !== key && !sameRoute(route, current)
+        if (previousKey && !previousKey.startsWith(pendingEffortPrefix) && previousKey !== key && !sameRoute(route, current)
           && deps.ownerEpoch() === epoch && (revisions.get(sessionId) ?? 0) === revision) {
           await modelGroupPick?.reportSwitch?.(sessionId, current);
         }
