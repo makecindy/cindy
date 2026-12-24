@@ -15989,7 +15989,7 @@
       "learned": {
         "group": "Skills appris",
         "loadFailed": "Impossible de charger les skills appris.",
-        "empty": "Aucun skill appris pour l’instant. L’apprentissage nocturne transforme les façons de faire récurrentes en skills, ou demandez-lui d’en retenir une dans la conversation.",
+        "empty": "Aucun skill appris pour l’instant. Vous pouvez lui demander dans la conversation de retenir une méthode en tant que skill.",
         "meta": "Appris · Mis à jour le {{date}}",
         "metaUndated": "Appris",
         "missing": "Ce skill n’existe plus.",
@@ -18552,6 +18552,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Instantané en lecture seule",
+      "readOnlySnapshotDescription": "Le navigateur peut uniquement lire les sites de documentation autorisés. Les outils de bureau sont indisponibles. Le mode d’autorisation choisi s’applique après l’extraction d’une copie isolée.",
       "triggerAria": "Sélectionner le mode d'autorisation : {{label}}",
       "listAria": "Modes d'autorisation",
       "autoFallback": "La revue automatique est temporairement indisponible. Passage aux autorisations par défaut ; une confirmation sera demandée si nécessaire.",
@@ -18943,7 +18945,20 @@
       "approve": "Approuver le plan et commencer à coder",
       "feedbackPlaceholder": "Dites à l'Agent quoi faire à la place",
       "cancel": "Ignorer ce plan",
-      "submitFeedbackAria": "Envoyer le retour"
+      "submitFeedbackAria": "Envoyer le retour",
+      "selectionCommentRegion": "Commenter le texte sélectionné",
+      "addComment": "Ajouter un commentaire",
+      "dismissSelection": "Ignorer la sélection",
+      "commentPlaceholder": "Écrivez un commentaire sur le texte sélectionné",
+      "commentInputAria": "Commenter le texte sélectionné",
+      "saveComment": "Enregistrer le commentaire",
+      "cancelComment": "Annuler",
+      "commentsLabel": "Commentaires sur le texte sélectionné",
+      "editComment": "Modifier le commentaire",
+      "deleteComment": "Supprimer le commentaire",
+      "editCommentPlaceholder": "Modifier le commentaire",
+      "feedbackQuoteLabel": "Texte cité",
+      "feedbackCommentLabel": "Commentaire"
     },
     "pastedText": {
       "pluginContextLabel": "Contexte joint",
@@ -19497,6 +19512,7 @@
     "cindyServiceUnavailable": "Le service vocal Cindy est indisponible. Vérifiez votre réseau ou changez de source de service.",
     "asrServiceUnavailable": "Impossible de se connecter au service de reconnaissance vocale. Vérifiez votre réseau et réessayez.",
     "emptyTranscript": "Une voix a été détectée, mais aucun texte n'a été reconnu. Veuillez réessayer.",
+    "noSoundDetectedCheckMicrophone": "Aucun son n'a été détecté. Vérifiez que votre microphone est activé et que le bon microphone est sélectionné, puis réessayez.",
     "speakerFiltered": "Voix d'une autre personne ignorée",
     "connectionInterrupted": "La connexion vocale a été interrompue. Vérifiez votre réseau et réessayez.",
     "recognitionStalled": "La reconnaissance vocale ne renvoie plus de résultats. Réessayez.",

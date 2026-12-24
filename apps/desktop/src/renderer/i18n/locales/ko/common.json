@@ -15774,7 +15774,7 @@
       "learned": {
         "group": "배운 스킬",
         "loadFailed": "배운 스킬을 불러올 수 없습니다.",
-        "empty": "아직 배운 스킬이 없습니다. 야간 학습이 자주 쓰는 방법을 스킬로 정리하며, 채팅에서 기억해 달라고 할 수도 있습니다.",
+        "empty": "아직 배운 스킬이 없습니다. 채팅에서 한 가지 방법을 스킬로 기억해 달라고 요청할 수 있습니다.",
         "meta": "직접 배움 · {{date}} 업데이트",
         "metaUndated": "직접 배움",
         "missing": "이 스킬은 더 이상 없습니다.",
@@ -18293,6 +18293,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "읽기 전용 스냅샷",
+      "readOnlySnapshotDescription": "브라우저는 지정된 문서 사이트만 읽을 수 있으며 데스크톱 도구는 사용할 수 없습니다. 격리된 사본을 체크아웃하면 선택한 권한 모드가 적용됩니다.",
       "triggerAria": "권한 모드 선택: {{label}}",
       "listAria": "권한 모드",
       "autoFallback": "자동 리뷰를 일시적으로 사용할 수 없어 기본 권한으로 전환했습니다. 필요한 작업은 확인을 요청합니다.",
@@ -18683,7 +18685,20 @@
       "approve": "계획을 승인하고 코딩 시작",
       "feedbackPlaceholder": "Agent에게 어떻게 해야 할지 알려주세요",
       "cancel": "이번 계획 취소",
-      "submitFeedbackAria": "피드백 보내기"
+      "submitFeedbackAria": "피드백 보내기",
+      "selectionCommentRegion": "선택한 텍스트에 댓글",
+      "addComment": "댓글 추가",
+      "dismissSelection": "선택 해제",
+      "commentPlaceholder": "선택한 텍스트에 대한 댓글 작성",
+      "commentInputAria": "선택한 텍스트에 댓글 달기",
+      "saveComment": "댓글 저장",
+      "cancelComment": "취소",
+      "commentsLabel": "선택한 텍스트 댓글",
+      "editComment": "댓글 편집",
+      "deleteComment": "댓글 삭제",
+      "editCommentPlaceholder": "댓글 편집",
+      "feedbackQuoteLabel": "인용한 텍스트",
+      "feedbackCommentLabel": "댓글"
     },
     "pastedText": {
       "pluginContextLabel": "첨부 자료",
@@ -19215,6 +19230,7 @@
     "cindyServiceUnavailable": "Cindy 음성 서비스를 사용할 수 없습니다. 네트워크를 확인하거나 서비스 소스를 전환하세요.",
     "asrServiceUnavailable": "음성 인식 서비스에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도하세요.",
     "emptyTranscript": "음성이 감지되었지만 텍스트를 인식하지 못했습니다. 다시 시도하세요.",
+    "noSoundDetectedCheckMicrophone": "소리가 감지되지 않았습니다. 마이크가 켜져 있고 올바른 마이크가 선택되었는지 확인한 후 다시 시도하세요.",
     "speakerFiltered": "다른 사람의 목소리를 제외했습니다",
     "connectionInterrupted": "음성 연결이 중단되었습니다. 네트워크를 확인한 뒤 다시 시도하세요.",
     "recognitionStalled": "음성 인식 결과가 더 이상 오지 않습니다. 다시 시도하세요.",
