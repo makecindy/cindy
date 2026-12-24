@@ -279,16 +279,17 @@ it.each([
   } finally { stop(); }
 });
 it('only retains an unlisted guest peer while its own origin is incomplete and has not confirmed removal', async () => {
-  let incomplete = true;
-  fake.http.mockImplementation(async (url: string) => url.endsWith('/join') ? admitted()
-    : Response.json({ sharedTasks: [], authorityIncomplete: incomplete, unavailableSharedTaskIds: [] }));
+  let page: Record<string, unknown> = { sharedTasks: [], unavailableSharedTaskIds: [receipt.resourceId] };
+  fake.http.mockImplementation(async (url: string) => url.endsWith('/join') ? admitted() : Response.json(page));
   await joinMobileAgentNetSharedTask(link(), 'Guest', context);
   const list = () => requestMobileAgentNetSharedTask('/api/device-link/shared-tasks', { method: 'GET' }, context, vi.fn());
   const peer = sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId);
+  await expect(list()).resolves.toMatchObject({ sharedTasks: [], pendingGuestPeers: new Set([peer]), authorityIncomplete: true });
+  page = { sharedTasks: [], authorityIncomplete: true };
   await expect(list()).resolves.toMatchObject({ sharedTasks: [], pendingGuestPeers: new Set([peer]) });
-  incomplete = false;
+  page = { sharedTasks: [], unavailableSharedTaskIds: ['another-task'] };
   await expect(list()).resolves.not.toHaveProperty('pendingGuestPeers');
-  incomplete = true;
+  page = { sharedTasks: [], authorityIncomplete: true };
   await expect(list()).resolves.not.toHaveProperty('pendingGuestPeers');
 });
 
@@ -308,6 +309,10 @@ it('keeps a joined guest task listed as unavailable while its origin returns an 
       Promise<{ sharedTasks: unknown[]; unavailableSharedTaskIds: string[]; authorityIncomplete?: true }>;
     await expect(list()).resolves.toMatchObject({ sharedTasks: [row], unavailableSharedTaskIds: [] });
     const halt = vi.spyOn(primary.connectionFor(peer), 'stop');
+
+    page = { sharedTasks: [], unavailableSharedTaskIds: [receipt.resourceId] };
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [row], unavailableSharedTaskIds: [receipt.resourceId] });
+    expect(halt).not.toHaveBeenCalled();
 
     page = { sharedTasks: [], unavailableSharedTaskIds: ['elsewhere-task'], authorityIncomplete: true };
     const partial = await list();

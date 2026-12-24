@@ -591,6 +591,73 @@ describe('RemoteTerminalScreen', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('remoteTerminal.errors.revoked');
   });
 
+  it.each(['success', 'rejection', 'second restart'] as const)('keeps the new host in control when the previous restart is pending: %s', async (outcome) => {
+    const sessionId = 'term_restart_hosts';
+    const button = (id: string) => container.querySelector<HTMLButtonElement>(`[data-testid="remoteTerminal.${id}"]`);
+    const exit = (host: string, generation: string) => act(async () => {
+      for (const listener of mocks.eventListeners) listener(host, {
+        sessionId, generation, event: { type: 'exit', exit: { code: 0, signal: null }, cursor: 0 },
+      });
+    });
+    const reply = (generation: string) => ({
+      version: 1, sessionId, generation, shellId: 'zsh', shellDisplayName: 'zsh', pid: 42,
+      cwd: '/work/app', cols: 80, rows: 24, cursor: 0, status: 'running', exit: null, reattached: false,
+    });
+    await mountRunningSession(sessionId);
+    await exit('pc-1', 'gen-1');
+    let succeed!: (value: unknown) => void;
+    let reject!: (reason: Error) => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise((resolve, fail) => { succeed = resolve; reject = fail; }));
+    await act(async () => button('restart')!.click());
+    mocks.params = { deviceId: 'pc-2', deviceName: 'Another computer' };
+    await act(async () => root.render(createElement(RemoteTerminalScreen)));
+    await typeDraft('new host draft');
+    if (outcome === 'second restart') {
+      await exit('pc-2', 'gen-1');
+      expect(button('restart')?.disabled).toBe(false);
+      let succeedNew!: (value: unknown) => void;
+      mocks.invoke.mockImplementationOnce(() => new Promise(resolve => { succeedNew = resolve; }));
+      await act(async () => button('restart')!.click());
+      await act(async () => reject(new DeviceLinkError('BACKPRESSURE', 'old restart failed')));
+      expect(button('restart')?.disabled).toBe(true);
+      await act(async () => succeedNew(reply('new-generation')));
+      expect(button('send')?.disabled).toBe(false);
+    } else {
+      const before = mocks.invoke.mock.calls.length;
+      await act(async () => {
+        if (outcome === 'success') succeed(reply('retired-generation'));
+        else reject(new DeviceLinkError('ACCESS_REVOKED', 'old host restart denied'));
+      });
+      expect(mocks.invoke.mock.calls.slice(before)).toEqual([]);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(container.querySelector<HTMLInputElement>('[data-testid="remoteTerminal.input"]')?.value).toBe('new host draft');
+      await exit('pc-2', 'gen-1');
+      expect(button('restart')?.disabled).toBe(false);
+    }
+  });
+
+  it('does not submit a second restart before the busy state renders or undo a host closure when the first reply arrives', async () => {
+    const sessionId = 'term_restart_closed';
+    await mountRunningSession(sessionId);
+    const push = (event: RemoteTerminalPushPayload['event']) => act(async () => {
+      for (const listener of mocks.eventListeners) listener('pc-1', { sessionId, generation: 'gen-1', event });
+    });
+    await push({ type: 'exit', exit: { code: 0, signal: null }, cursor: 0 });
+    let succeed!: (value: unknown) => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise(resolve => { succeed = resolve; }));
+    const button = container.querySelector<HTMLButtonElement>('[data-testid="remoteTerminal.restart"]')!;
+    await act(async () => { button.click(); button.click(); });
+    expect(mocks.invoke.mock.calls.filter(([, , [request]]) => request.op === 'restart')).toHaveLength(1);
+    await push({ type: 'closed', reason: 'revoked' });
+    const before = mocks.invoke.mock.calls.length;
+    await act(async () => succeed({
+      version: 1, sessionId, generation: 'retired-generation', shellId: 'zsh', shellDisplayName: 'zsh',
+      pid: 42, cwd: '/work/app', cols: 80, rows: 24, cursor: 2, status: 'running', exit: null, reattached: false,
+    }));
+    expect(mocks.invoke.mock.calls.slice(before)).toEqual([]);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('remoteTerminal.errors.revoked');
+  });
+
   it('streams output, dispatches shortcut keys & sticky Ctrl, handles exit/restart, and closes on unmount', async () => {
     mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
       const req = args[0] as { op: string };

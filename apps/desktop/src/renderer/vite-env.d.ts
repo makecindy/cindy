@@ -1552,7 +1552,7 @@ interface ElectronAPI {
     answerRemoteSettingsDirectory: (answer: import('../shared/remotePluginSettings').RemotePluginSettingsDirectoryAnswer) => Promise<void>;
     recommendationsSync: () => import('../shared/homePluginRecommendations').HomePluginRecommendationsSnapshot;
     /** 首帧同步拉取已装清单(规则 7:意识面板与内置面板同帧注册,无跳变)。 */
-    listSync: () => { ghosts: import('../shared/ghost').InstalledGhost[] };
+    listSync: () => { ghosts: import('../shared/ghost').DesktopInstalledGhost[] };
     onForgeOidcInstallConfirmRequest: (
       callback: (payload: {
         requestId: string;
@@ -1691,7 +1691,7 @@ interface ElectronAPI {
     peekPendingInstall: () => Promise<import('../shared/cindyFile').PendingCindyFileInstall | null>;
     onChanged: (
       callback: (payload: {
-        ghosts: import('../shared/ghost').InstalledGhost[];
+        ghosts: import('../shared/ghost').DesktopInstalledGhost[];
         rosterChanged?: boolean;
       }) => void,
     ) => () => void;
@@ -2018,6 +2018,7 @@ interface ElectronAPI {
 
   /** Plugin Protocol v2 市场；网络、下载与安装全部在 main 进程完成。 */
   pluginMarket: {
+    authorUsage: (pluginId: string) => Promise<import('@cindy/plugin-protocol').PluginAuthorUsage | null>;
     reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest) => Promise<import('../shared/pluginMarket').PluginReviewTarget>;
     reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor?: string | null, textOnly?: boolean) => Promise<import('@cindy/plugin-protocol').PluginReviewsPage>;
     myReview: (target: import('../shared/pluginMarket').PluginReviewTarget) => Promise<import('@cindy/plugin-protocol').MyPluginReviewResponse>;
@@ -4855,6 +4856,8 @@ interface ElectronAPI {
 
   // ── Device Link (设备互联/跨设备远程控制) ─────────────────────────────
   openRemoteDesktop: (target: { deviceId: string; name: string; handoff?: string }) => Promise<void>;
+  getActiveRemoteDesktopTargets?: () => Promise<string[]>;
+  onActiveRemoteDesktopTargetsChanged?: (cb: (deviceIds: string[]) => void) => () => void;
   remoteDesktopViewer: import('../shared/remoteDesktopViewer').RemoteDesktopViewerApi;
   /** 主窗口：为某台设备打开 SSH 终端窗口。 */
   openDeviceTerminal: (target: { deviceId: string; name: string }) => Promise<void>;
@@ -8204,7 +8207,7 @@ interface ElectronAPI {
     autoTitle: (request: {
       sessionId: string;
       text: string;
-      agentKind: 'claude-code' | 'codex' | 'pi';
+      agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
       isUserText?: boolean;
     }) => Promise<{ applied: boolean; done: boolean }>;
     /** 输入框推荐提示词:turn 结束后预测用户下一步输入。 */
