@@ -3114,6 +3114,33 @@ describe('AcpSession model and effort', () => {
     });
   };
 
+  it('marks an omitted model catalog as unreliable instead of an explicit empty catalog', async () => {
+    const resumeAgent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const { session: resumed } = await open(resumeAgent, { resumeSessionId: 'old-omitted-catalog' });
+    const updates: Array<{ omitted: boolean; models: number }> = [];
+    resumed.onCapabilitiesChange((caps) => updates.push({
+      omitted: caps.availableModelsOmitted === true,
+      models: caps.availableModels.length,
+    }));
+    expect(resumed.capabilities.availableModels).toEqual([]);
+    expect(resumed.capabilities.availableModelsOmitted).toBe(true);
+    resumeAgent.update({ sessionUpdate: 'config_option_update', configOptions: makeEffortConfigOptions('v4-flash', 'high') }, 'old-omitted-catalog');
+    await vi.waitFor(() => expect(resumed.capabilities.availableModelsOmitted).toBeUndefined());
+    expect(resumed.capabilities.availableModels.map((model) => model.id)).toEqual(['v4-pro', 'v4-flash']);
+    await resumed.close();
+
+    const emptyAgent = createFakeAgent({
+      configOptions: [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'v4-flash', options: [] }],
+    });
+    const { session: empty } = await open(emptyAgent);
+    expect(empty.capabilities.availableModels).toEqual([]);
+    expect(empty.capabilities.availableModelsOmitted).toBeUndefined();
+    await empty.close();
+  });
+
   it('keeps unmodified model defaultEffort after setEffort and marks models switched post-override as defaultEffortUnknown', async () => {
     const agent = createStatefulEffortAgent();
     const { session } = await open(agent);
