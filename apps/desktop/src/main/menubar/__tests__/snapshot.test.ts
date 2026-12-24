@@ -1518,8 +1518,10 @@ describe('Claude two-window quota', () => {
     expect(modelRoute?.weekFill).toBeCloseTo(0.6, 5);
     const desktopWidget = buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'desktop');
     const desktopAccount = desktopWidget?.sources.find(item => item.id === source.id);
-    expect(desktopAccount?.shortFill).toBeCloseTo(0.05, 5);
-    expect(desktopAccount?.weekFill).toBeCloseTo(0.6, 5);
+    expect(desktopAccount).toMatchObject({ value: '60', unit: '%', fill: 0.6 });
+    expect(desktopAccount?.shortFill).toBeUndefined();
+    expect(desktopAccount?.weekFill).toBeUndefined();
+    expect(JSON.stringify(desktopWidget)).not.toMatch(/shortFill|weekFill/);
   });
 
   it.each([

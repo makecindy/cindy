@@ -1,6 +1,7 @@
 import SwiftUI
 import WidgetKit
 
+#if os(iOS)
 struct QuotaWindowMarks: View {
   let windows: WidgetQuotaWindows
   let width: CGFloat
@@ -51,6 +52,7 @@ struct QuotaWindowLegend: View {
     .minimumScaleFactor(0.7)
   }
 }
+#endif
 
 struct TubeView: View {
   let source: WidgetSource
@@ -115,9 +117,11 @@ struct TubeView: View {
       }
       .clipShape(RoundedRectangle(cornerRadius: radius - inset, style: .circular))
       .padding(inset)
+#if os(iOS)
       if let windows = source.quotaWindows {
         QuotaWindowMarks(windows: windows, width: width, height: height)
       }
+#endif
       RoundedRectangle(cornerRadius: radius, style: .circular)
         .strokeBorder(source.emphasized ? WidgetPalette.ink2 : WidgetPalette.ink4, lineWidth: source.emphasized ? 1 : 0.5)
     }
@@ -268,18 +272,24 @@ struct SourceColumn: View {
   }
 
   var body: some View {
+#if os(iOS)
     let windows = source.quotaWindows
     let showsLegend = windows != nil && tubeWidth >= 28 && tubeHeight >= 48
     let legendSpace: CGFloat = showsLegend ? 24 : 0
+#else
+    let legendSpace: CGFloat = 0
+#endif
     VStack(spacing: 0) {
       SourceValue(source: source, size: valueSize, unitSize: unitSize)
         .frame(height: valueSize + 2 + (creditHeader ? unitSize + 3 : 0), alignment: creditHeader ? .top : .bottom)
       TubeView(source: source, width: tubeWidth, height: tubeHeight - (creditHeader ? unitSize + 3 : 0) - legendSpace)
         .padding(.top, stacked ? 6 : 4)
+#if os(iOS)
       if showsLegend, let windows {
         QuotaWindowLegend(windows: windows, format: format, size: 9)
           .padding(.top, 2)
       }
+#endif
       Group {
         if stacked {
           VStack(spacing: 4) {
