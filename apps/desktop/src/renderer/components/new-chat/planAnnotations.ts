@@ -9,6 +9,20 @@ export interface PlanAnnotationFeedbackLabels {
   commentLabel: string;
 }
 
+export interface PlanAnnotationDraft {
+  selectionDraft: { quote: string; commenting: boolean } | null;
+  newComment: string;
+  editingAnnotationId: string | null;
+  editingComment: string;
+}
+
+export const EMPTY_PLAN_ANNOTATION_DRAFT: PlanAnnotationDraft = {
+  selectionDraft: null,
+  newComment: '',
+  editingAnnotationId: null,
+  editingComment: '',
+};
+
 const MAX_PLAN_ANNOTATION_QUOTE_LENGTH = 400;
 
 const BLOCK_TAGS = new Set([
@@ -137,4 +151,31 @@ export function formatPlanReviewFeedback(
   const overall = overallFeedback.trim();
   if (overall) sections.push(overall);
   return sections.join('\n\n');
+}
+
+export function hasBlankPlanAnnotationEdit(
+  annotations: readonly PlanAnnotation[],
+  draft: PlanAnnotationDraft | undefined,
+): boolean {
+  if (!draft?.editingAnnotationId || draft.editingComment.trim()) return false;
+  return annotations.some((annotation) => annotation.id === draft.editingAnnotationId);
+}
+
+export function resolvePlanAnnotationDrafts(
+  annotations: readonly PlanAnnotation[],
+  draft: PlanAnnotationDraft | undefined,
+): PlanAnnotation[] {
+  if (!draft) return [...annotations];
+  const editingComment = draft.editingComment.trim();
+  const resolved = annotations.map((annotation) =>
+    annotation.id === draft.editingAnnotationId && editingComment
+      ? { ...annotation, comment: editingComment }
+      : annotation,
+  );
+  const newComment = draft.newComment.trim();
+  if (!draft.selectionDraft?.commenting || !newComment) return resolved;
+  return [
+    ...resolved,
+    { id: 'plan-annotation-draft', quote: draft.selectionDraft.quote, comment: newComment },
+  ];
 }

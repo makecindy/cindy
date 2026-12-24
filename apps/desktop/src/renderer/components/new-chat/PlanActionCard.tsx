@@ -12,7 +12,13 @@ import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 import { SendButton } from './SendButton';
 import { ListComposerTextarea } from './ListComposerTextarea';
 import { sixAnswerRows, useAnswerComposerExpanded } from './useAnswerComposerExpanded';
-import { formatPlanReviewFeedback, type PlanAnnotation } from './planAnnotations';
+import {
+  formatPlanReviewFeedback,
+  hasBlankPlanAnnotationEdit,
+  resolvePlanAnnotationDrafts,
+  type PlanAnnotation,
+  type PlanAnnotationDraft,
+} from './planAnnotations';
 
 interface PlanActionCardProps {
   keyboardShortcutsEnabled?: boolean;
@@ -20,19 +26,29 @@ interface PlanActionCardProps {
   onRespond: (requestId: string, approved: boolean, feedback?: string) => void;
   onCancel?: (requestId: string) => void;
   annotations?: PlanAnnotation[];
+  draft?: PlanAnnotationDraft;
+  onBlankEditBlocked?: () => void;
 }
 
 const EMPTY_PLAN_ANNOTATIONS: PlanAnnotation[] = [];
 
 export function PlanActionCard({
   requestId, onRespond, onCancel, keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
-  annotations: annotationsProp,
+  annotations: annotationsProp, draft, onBlankEditBlocked,
 }: PlanActionCardProps) {
   const { t } = useTranslation();
   const annotations = annotationsProp ?? EMPTY_PLAN_ANNOTATIONS;
+  const resolvedAnnotations = useMemo(
+    () => resolvePlanAnnotationDrafts(annotations, draft),
+    [annotations, draft],
+  );
+  const blankEditPending = useMemo(
+    () => hasBlankPlanAnnotationEdit(annotations, draft),
+    [annotations, draft],
+  );
   const feedbackAnnotations = useMemo(
-    () => annotations.filter((annotation) => annotation.comment.trim().length > 0),
-    [annotations],
+    () => resolvedAnnotations.filter((annotation) => annotation.comment.trim().length > 0),
+    [resolvedAnnotations],
   );
   const hasAnnotations = feedbackAnnotations.length > 0;
   const buildFeedbackText = useCallback(
@@ -101,6 +117,10 @@ export function PlanActionCard({
 
   const handleSubmitFeedback = useCallback(async () => {
     if (submitted || voiceSubmitRef.current) return;
+    if (blankEditPending) {
+      onBlankEditBlocked?.();
+      return;
+    }
     if (voiceRef.current.isBusy) {
       voiceSubmitRef.current = true;
       setVoiceSubmitting(true);
@@ -121,7 +141,7 @@ export function PlanActionCard({
     if (!formatted) return;
     setSubmitted(true);
     onRespond(requestId, false, formatted);
-  }, [buildFeedbackText, requestId, onRespond, submitted]);
+  }, [blankEditPending, buildFeedbackText, onBlankEditBlocked, requestId, onRespond, submitted]);
 
   const handleCancel = useCallback(() => {
     if (submitted || !onCancel || voiceSubmitRef.current) return;

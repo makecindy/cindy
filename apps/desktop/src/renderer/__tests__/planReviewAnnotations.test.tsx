@@ -230,6 +230,157 @@ describe('计划审阅逐段批注', () => {
     expect(onRespond).toHaveBeenCalledWith('req-1', false, '原样反馈');
   });
 
+  it('编辑批注未保存时直接发送反馈会提交当前编辑的新意见', () => {
+    const onRespond = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} />);
+    addCommentOnText('First paragraph text', '旧意见');
+
+    fireEvent.click(screen.getByLabelText('newChat.planReview.editComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.editCommentPlaceholder'), {
+      target: { value: '新意见' },
+    });
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    const [requestId, approved, feedback] = onRespond.mock.calls[0];
+    expect(requestId).toBe('req-1');
+    expect(approved).toBe(false);
+    expect(feedback).toContain('新意见');
+    expect(feedback).not.toContain('旧意见');
+  });
+
+  it('新建批注未保存时直接发送反馈会带上当前草稿', () => {
+    const onRespond = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} />);
+    selectInPreview('Second paragraph text');
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.planReview.addComment' }));
+    fireEvent.change(screen.getByPlaceholderText('newChat.planReview.commentPlaceholder'), {
+      target: { value: '待保存的意见' },
+    });
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    const [, approved, feedback] = onRespond.mock.calls[0];
+    expect(approved).toBe(false);
+    expect(feedback).toContain('> Second paragraph text');
+    expect(feedback).toContain('待保存的意见');
+  });
+
+  it('编辑批注被清空时拦截发送并回到编辑框，不静默发送旧意见', () => {
+    const onRespond = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} />);
+    addCommentOnText('First paragraph text', '旧意见');
+
+    fireEvent.click(screen.getByLabelText('newChat.planReview.editComment'));
+    const editInput = screen.getByLabelText(
+      'newChat.planReview.editCommentPlaceholder',
+    ) as HTMLTextAreaElement;
+    fireEvent.change(editInput, { target: { value: '   ' } });
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+
+    expect(onRespond).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('newChat.planReview.editCommentPlaceholder')).toBe(editInput);
+    expect(editInput.value).toBe('   ');
+    expect(document.activeElement).toBe(editInput);
+
+    fireEvent.change(editInput, { target: { value: '新意见' } });
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    expect(onRespond.mock.calls[0][2]).toContain('新意见');
+  });
+
+  it('最小化并恢复后保留未保存的新批注草稿并可直接发送', () => {
+    const onRespond = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} />);
+    selectInPreview('First paragraph text');
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.planReview.addComment' }));
+    fireEvent.change(screen.getByPlaceholderText('newChat.planReview.commentPlaceholder'), {
+      target: { value: '待保存的意见' },
+    });
+
+    fireEvent.click(screen.getByLabelText('newChat.planReview.toolbar.minimize'));
+    expect(screen.queryByPlaceholderText('newChat.planReview.commentPlaceholder')).toBeNull();
+    fireEvent.click(screen.getByLabelText('newChat.planReview.restoreAria'));
+
+    const restored = screen.getByPlaceholderText(
+      'newChat.planReview.commentPlaceholder',
+    ) as HTMLTextAreaElement;
+    expect(restored.value).toBe('待保存的意见');
+
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    const feedback = onRespond.mock.calls[0][2] as string;
+    expect(feedback).toContain('> First paragraph text');
+    expect(feedback).toContain('待保存的意见');
+  });
+
+  it('进入计划编辑模式再退出时保留未保存的批注编辑', () => {
+    render(<PlanReviewHarness />);
+    addCommentOnText('First paragraph text', '原批注');
+    fireEvent.click(screen.getByLabelText('newChat.planReview.editComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.editCommentPlaceholder'), {
+      target: { value: '修改中的意见' },
+    });
+
+    fireEvent.click(screen.getByLabelText('newChat.planReview.toolbar.edit'));
+    fireEvent.click(screen.getByLabelText('newChat.planReview.toolbar.exitEdit'));
+
+    const editInput = screen.getByLabelText(
+      'newChat.planReview.editCommentPlaceholder',
+    ) as HTMLTextAreaElement;
+    expect(editInput.value).toBe('修改中的意见');
+  });
+
+  it('在计划编辑模式下发送反馈仍会提交未保存的批注编辑', () => {
+    const onRespond = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} />);
+    addCommentOnText('First paragraph text', '原批注');
+    fireEvent.click(screen.getByLabelText('newChat.planReview.editComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.editCommentPlaceholder'), {
+      target: { value: '修改中的意见' },
+    });
+
+    fireEvent.click(screen.getByLabelText('newChat.planReview.toolbar.edit'));
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    const [, approved, feedback] = onRespond.mock.calls[0];
+    expect(approved).toBe(false);
+    expect(feedback).toContain('修改中的意见');
+    expect(feedback).not.toContain('原批注');
+  });
+
+  it('从最小化恢复后编辑批注被清空时同样拦截发送并恢复预览', () => {
+    const onRespond = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} />);
+    addCommentOnText('First paragraph text', '旧意见');
+    fireEvent.click(screen.getByLabelText('newChat.planReview.editComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.editCommentPlaceholder'), {
+      target: { value: '' },
+    });
+
+    fireEvent.click(screen.getByLabelText('newChat.planReview.toolbar.minimize'));
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+
+    expect(onRespond).not.toHaveBeenCalled();
+    const editInput = screen.getByLabelText(
+      'newChat.planReview.editCommentPlaceholder',
+    ) as HTMLTextAreaElement;
+    expect(editInput.value).toBe('');
+    expect(document.activeElement).toBe(editInput);
+  });
+
+  it('纯选区进入最小化后恢复不会重新出现评论入口', () => {
+    render(<PlanReviewHarness />);
+    selectInPreview('First paragraph text');
+    expect(screen.getByTestId('plan-selection-comment-entry')).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText('newChat.planReview.toolbar.minimize'));
+    fireEvent.click(screen.getByLabelText('newChat.planReview.restoreAria'));
+
+    expect(screen.queryByTestId('plan-selection-comment-entry')).toBeNull();
+  });
+
   it('切换半高、最小化并恢复不丢批注', () => {
     render(<PlanReviewHarness />);
     addCommentOnText('First paragraph text', '保留这条批注');
