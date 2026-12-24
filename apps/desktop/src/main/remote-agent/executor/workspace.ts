@@ -1251,6 +1251,10 @@ export class ExecutorWorkspace {
           const outer = state.quote === 'none';
           const closesPayload = state.payloadScript && char === (state.quote === 'single' ? "'" : '"');
           if (state.commentStart !== undefined) {
+            if (state.quote === 'double' && char === '\\' && /[$\x60"\\\n]/.test(command[i + 1] ?? '')) {
+              state.escaped = true;
+              continue;
+            }
             if (char !== '\n' && !closesPayload) continue;
             state.commentStart = undefined;
           }
