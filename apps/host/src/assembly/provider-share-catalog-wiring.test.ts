@@ -17,23 +17,25 @@ import {
   getActiveDataOwnerPushStamp,
   getDataOwnerLifetime,
 } from '../../../desktop/src/main/appSessionState.ts';
+import { crossRegionParityShare } from '../../../desktop/src/main/device-link/__tests__/providerShareCrossRegionParity.ts';
 import { PARITY_ENDPOINT, parityRow } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.ts';
 import type { ProviderShareGuestCrossRegion } from '../../../desktop/src/main/device-link/providerShareGuestCore.ts';
+import { createProviderShareUsageStore } from '../../../desktop/src/main/device-link/providerShareUsageStore.ts';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../../desktop/src/shared/controlledModelCatalog.ts';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.ts';
 import { DEVICE_LINK_PUSH } from '../../../desktop/src/shared/deviceLinkIpc.ts';
 import { PROVIDER_SHARE_IPC } from '../../../desktop/src/shared/providerShare.ts';
-import { createProviderShareLinkedHost } from '../agent/wave4/providerShareLinkedHostCore.ts';
+import { createHostProviderShareGuest } from '../agent/provider-share-received.ts';
+import { createHostShareAccess } from '../agent/wave4/providerShareAccessCore.ts';
+import { createShareWriteAuthority } from '../agent/wave4/providerShareWriteAuthorityCore.ts';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostServerApi } from '../server-api.ts';
-import { createHostPartyUsageGrant, createHostShareAttribution } from './provider-share-attribution.ts';
 import { createHostShareOwnerCatalogPush } from './provider-share-catalog-push.ts';
 import { createHostShareCatalogWiring } from './provider-share-catalog-wiring.ts';
-import { wireHostShares, type HostProviderShareCommand, type HostProviderShareCommandDeps } from './provider-share-command.ts';
 import { createHostProviderShareEvents } from './provider-share-events.ts';
-import { linkedSharesFile } from './provider-share-linked-host.ts';
+import { createHostShareLifecycle } from './provider-share-lifecycle.ts';
 import { createHostShareWriter, shareDeliveryScope } from './provider-share-writer.ts';
 
 const DEVICE = 'catalog-wiring-device';
@@ -85,14 +87,13 @@ async function until(predicate: () => boolean, rounds = 200): Promise<boolean> {
 
 let counter = 0;
 
-async function setupService(t: TestContext, options: { failStandbyOnce?: boolean } = {}) {
+async function setupService(t: TestContext, options: { failBeforeAttachOnce?: boolean } = {}) {
   const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-share-catalog-wire-')));
   const owner = `catalog-wire-${++counter}`;
   configureUserDataDir(profile);
   commitVolatileAppSession('cloud', owner, true);
 
   const state = {
-    online: true,
     held: false,
     hold: 0,
     sameRegionReceived: [receivedRow('sh-same', 'host-same', 'global')] as ProviderShareReceived[],
@@ -101,11 +102,12 @@ async function setupService(t: TestContext, options: { failStandbyOnce?: boolean
     crossUnavailableShareIds: [] as string[],
     transportCurrent: true,
     revokedPeers: new Set<string>(),
-    failStandbyRemaining: options.failStandbyOnce ? 1 : 0,
+    failBeforeAttachRemaining: options.failBeforeAttachOnce ? 1 : 0,
+    writerClosed: false,
+    started: false,
   };
   const crossCallbacks: Array<{ catalogChanged(deviceId: string): void; changed(): void }> = [];
   const boundaries = new Set<() => void>();
-  const relayListeners = new Set<() => void>();
   const published: Array<{ type: 'plugin_push'; channel: string; payload: unknown; ownerStamp: DataOwnerPushStamp }> = [];
   const remotePushes: Array<{ deviceId: string; channel: string }> = [];
   const guestCatalogInvalidations: string[] = [];
@@ -132,18 +134,163 @@ async function setupService(t: TestContext, options: { failStandbyOnce?: boolean
     return Response.json({ shares: [ownedRow()] });
   });
 
-  const codec = {
-    encrypt: (value: string) => Buffer.from(value).toString('base64'),
-    decrypt: (value: string) => Buffer.from(value, 'base64').toString(),
-  };
-  const account = () => ({ key: owner, file: path.join(profile, 'provider-usage-by-party.json') });
+  const serverApi = createHostServerApi({
+    token: () => 'synthetic-catalog-token',
+    refresh: async () => false,
+    invalidate: async () => {},
+    locale: () => 'en',
+  });
 
-  const deps: Omit<HostProviderShareCommandDeps, 'services' | 'lifecycle'> & {
-    lifecycle: Omit<HostProviderShareCommandDeps['lifecycle'], 'startReceived'>;
+  const crossRegion: ProviderShareGuestCrossRegion = {
+    received: () => state.crossShares,
+    isShareListUnavailable: shareId => state.crossUnavailableShareIds.includes(shareId),
+    hasUnconfirmedReceivedList: () => state.crossConfirmedRegions.length === 0,
+    membershipConfirmedRegions: () => [...state.crossConfirmedRegions],
+    unavailableShareIds: () => [...state.crossUnavailableShareIds],
+    confirmedRegionBudgets: () => ({}),
+    confirmedRegions: () => [...state.crossConfirmedRegions],
+    isReceivedComplete: () => state.crossConfirmedRegions.length > 0,
+    isReceivedReady: () => state.crossConfirmedRegions.length > 0,
+    ensureReceivedForFavorites: () => {},
+    retryReceivedForShare: () => undefined,
+    restoreReceivedForRemoteGroup: async () => {},
+    waitForReceived: async () => state.crossConfirmedRegions.length > 0,
+    start(events, startOptions) {
+      assert.equal(startOptions?.userDataDir, profile);
+      crossCallbacks.push({ catalogChanged: events.catalogChanged, changed: events.changed });
+    },
+    stop: () => {},
+  };
+
+  const lists = {
+    serverApi,
+    endpoint: () => PARITY_ENDPOINT,
+    authorityOwnerKey: () => owner,
+    ownerLifetime: getDataOwnerLifetime,
+    ownerScopeKey: activeOwnerScopeKey,
+    ownerPushStamp: getActiveDataOwnerPushStamp,
+    shareOwnerKey: () => `cloud:${owner}`,
+    authRealm: () => 'global' as const,
+    isAuthenticated: () => true,
+    isBoundaryPending: () => false,
+    isProfileHeld: () => state.held,
+    encryptedSharing: () => false,
+    sharingPolicyGeneration: () => 0,
+    crossRegion,
+  };
+  const owned = {
+    selfDeviceId: () => DEVICE,
+    remoteControlEnabled: () => true,
+    providerRemote: () => true,
+    profileHoldGeneration: () => state.hold,
+  };
+
+  let currentGuestEvents: {
+    settled(s: Parameters<NonNullable<Parameters<typeof createHostProviderShareGuest>[0]['guestEvents']>['settled']>[0],
+      p: Parameters<NonNullable<Parameters<typeof createHostProviderShareGuest>[0]['guestEvents']>['settled']>[1]): void;
+    catalogChanged(deviceId: string): void;
   } = {
-    lifecycle: {
+    settled: () => {},
+    catalogChanged: () => {},
+  };
+
+  interface ActiveSession {
+    lifecycle: ReturnType<typeof createHostShareLifecycle>;
+    access: ReturnType<typeof createHostShareAccess>;
+    authority: ReturnType<typeof createShareWriteAuthority>;
+    writer: ReturnType<typeof createHostShareWriter>;
+    detachWiring: (() => void) | null;
+    unsubscribeRuntime: () => void;
+    generation: number;
+  }
+
+  let active: ActiveSession | null = null;
+  let attachGeneration = 0;
+
+  const wiring = createHostShareCatalogWiring({
+    ownerStamp: getActiveDataOwnerPushStamp,
+    authRealm: () => 'global',
+    isHeld: () => state.held,
+    isWritable: () => !state.held && !state.writerClosed && !!active?.lifecycle.runtimeKey() && !!active?.authority.current(),
+    isPeerAllowed: peer => !state.revokedPeers.has(peer),
+    createEvents: () => {
+      eventsFactoryCalls += 1;
+      return createHostProviderShareEvents({
+        publish: event => published.push(event),
+        ownerStamp: getActiveDataOwnerPushStamp,
+        selfDeviceId: () => DEVICE,
+        approvalWindows: () => null,
+        memberNotes: { readStrict: async () => ({ 'member-a': 'owner-note' }) },
+      });
+    },
+    createCatalogPush: () => {
+      catalogFactoryCalls += 1;
+      return createHostShareOwnerCatalogPush({
+        publish: event => published.push(event),
+        ownerStamp: getActiveDataOwnerPushStamp,
+        notifyRemotePush: (deviceId, channel) => {
+          remotePushes.push({ deviceId, channel });
+        },
+      });
+    },
+  });
+
+  function syncAttachment(session: ActiveSession) {
+    if (active !== session) return;
+    const canAttach = state.started && !state.held && !state.writerClosed
+      && !!session.lifecycle.runtimeKey() && session.authority.current()
+      && getActiveDataOwnerPushStamp()?.dataOwnerId === owner;
+    if (!canAttach) {
+      if (session.detachWiring) {
+        const prev = session.detachWiring;
+        session.detachWiring = null;
+        prev();
+      }
+      return;
+    }
+    if (!session.detachWiring) {
+      const gen = ++attachGeneration;
+      session.generation = gen;
+      session.detachWiring = wiring.shareEvents.attach({
+        access: session.access,
+        lifecycle: session.lifecycle,
+        owner: {
+          capture: () => {
+            const grant = session.authority.capture();
+            return () => grant.check();
+          },
+        },
+        authority: session.authority,
+      });
+      currentGuestEvents = wiring.shareEvents.guestEventsFor(
+        () => active === session && session.generation === gen && !!session.detachWiring && !state.held && !state.writerClosed,
+      );
+    }
+  }
+
+  function buildSession(): ActiveSession {
+    let lifecycle!: ReturnType<typeof createHostShareLifecycle>;
+    const authority = createShareWriteAuthority({
+      lease: () => state.writerClosed ? null : deliveryLease,
+      leaseProfile: () => profile,
+      ownerStamp: getActiveDataOwnerPushStamp,
+      shareScope: () => lifecycle?.runtimeKey() ?? null,
+      holdGeneration: () => state.hold,
+      policyGeneration: () => 0,
+      isAuthenticated: () => true,
+      isBoundaryPending: () => false,
+      isProfileHeld: () => state.held,
+      deliveryScope: shareDeliveryScope(lists, owned),
+    });
+    const writer = createHostShareWriter({
+      authority,
+      admission: () => state.writerClosed ? null : lease,
+      userDataDir: profile,
+    });
+    lifecycle = createHostShareLifecycle({
       userDataDir: profile,
       connected: () => true,
+      startReceived: true,
       effects: {
         activeControllers: () => [],
         async forgetDirect(_target, check) { check(); return false; },
@@ -151,7 +298,7 @@ async function setupService(t: TestContext, options: { failStandbyOnce?: boolean
         async purgeControllers(_match, _strict, check) { check(); },
         async pruneReshares(_match, check) { check(); },
         async reconcileLinked() {},
-        async withWriter() {},
+        withWriter: fn => writer.usageWriter()(fn),
       },
       onBoundary(listener) {
         boundaries.add(listener);
@@ -159,182 +306,111 @@ async function setupService(t: TestContext, options: { failStandbyOnce?: boolean
       },
       onMembershipChange: () => () => undefined,
       lists: {
-        serverApi: createHostServerApi({
-          token: () => 'synthetic-catalog-token',
-          refresh: async () => false,
-          invalidate: async () => {},
-          locale: () => 'en',
-        }),
-        endpoint: () => PARITY_ENDPOINT,
-        authorityOwnerKey: () => owner,
-        ownerLifetime: getDataOwnerLifetime,
-        ownerScopeKey: activeOwnerScopeKey,
-        ownerPushStamp: getActiveDataOwnerPushStamp,
-        shareOwnerKey: () => `cloud:${owner}`,
-        authRealm: () => 'global',
-        isAuthenticated: () => true,
-        isBoundaryPending: () => false,
-        isProfileHeld: () => state.held,
-        encryptedSharing: () => false,
-        sharingPolicyGeneration: () => 0,
+        ...lists,
+        guestEvents: {
+          settled: (s, p) => currentGuestEvents.settled(s, p),
+          catalogChanged: deviceId => currentGuestEvents.catalogChanged(deviceId),
+        },
       },
-      owned: {
-        selfDeviceId: () => DEVICE,
-        remoteControlEnabled: () => true,
-        providerRemote: () => true,
-        profileHoldGeneration: () => state.hold,
-      },
+      owned,
       directory: {
         revocation: () => null,
         read: async () => { throw new Error('unexpected directory read'); },
       },
+    });
+    const access = createHostShareAccess({
+      live: () => lifecycle.live(),
+      onRuntimeChanged: listener => lifecycle.onRuntimeChanged(listener),
+    });
+    const session: ActiveSession = {
+      lifecycle,
+      access,
+      authority,
+      writer,
+      detachWiring: null,
+      unsubscribeRuntime: () => {},
+      generation: 0,
+    };
+    session.unsubscribeRuntime = lifecycle.onRuntimeChanged(() => syncAttachment(session));
+    return session;
+  }
+
+  async function teardownActive() {
+    const prev = active;
+    if (!prev) return;
+    active = null;
+    prev.unsubscribeRuntime();
+    if (prev.detachWiring) {
+      const detach = prev.detachWiring;
+      prev.detachWiring = null;
+      detach();
+    }
+    prev.authority.close();
+    await prev.lifecycle.stop();
+  }
+
+  const service = {
+    get access() { return active?.access ?? null; },
+    start() {
+      if (state.failBeforeAttachRemaining > 0) {
+        state.failBeforeAttachRemaining -= 1;
+        state.started = true;
+        const doomed = buildSession();
+        active = doomed;
+        doomed.lifecycle.start();
+        try {
+          throw new Error('standby-construct-boom');
+        } catch (error) {
+          state.started = false;
+          void teardownActive();
+          throw error;
+        }
+      }
+      state.started = true;
+      state.writerClosed = false;
+      const next = buildSession();
+      active = next;
+      next.lifecycle.start();
+      return until(() => wiring.isAttached());
     },
-    authority: { lease: () => deliveryLease, leaseProfile: () => profile },
-    relay: {
-      online: () => state.online,
-      onChanged(listener) {
-        relayListeners.add(listener);
-        return () => { relayListeners.delete(listener); };
-      },
+    async stop() {
+      state.started = false;
+      await teardownActive();
+      return true;
+    },
+    async handover() {
+      await teardownActive();
+      state.hold += 1;
+      const next = buildSession();
+      active = next;
+      next.lifecycle.start();
+      return until(() => wiring.isAttached());
+    },
+    async flushUsageToDisk() {
+      assert.ok(active);
+      const store = createProviderShareUsageStore(active.writer.usageFile, {
+        transactionCheck: () => {
+          if (state.held || state.writerClosed) throw new Error('usage write fenced');
+        },
+      });
+      await active.writer.usageWriter()(async check => {
+        check();
+        await store.preload();
+        await store.flush();
+      });
+    },
+    async closeWriter() {
+      state.writerClosed = true;
+      if (active) {
+        active.authority.close();
+        syncAttachment(active);
+      }
+    },
+    async close() {
+      state.started = false;
+      await teardownActive();
     },
   };
-
-  let service!: ReturnType<typeof wireHostShares>;
-  const wiring = createHostShareCatalogWiring<
-    HostProviderShareCommand,
-    ReturnType<typeof createHostProviderShareEvents>,
-    ReturnType<typeof createHostShareOwnerCatalogPush>
-  >({
-    createEvents() {
-      eventsFactoryCalls += 1;
-      return createHostProviderShareEvents({
-        publish: event => { published.push(event); },
-        ownerStamp: () => {
-          const stamp = getActiveDataOwnerPushStamp();
-          return stamp.dataOwnerId ? stamp : null;
-        },
-        selfDeviceId: () => DEVICE,
-        memberNotes: { readStrict: async () => ({ 'member-a': 'owner-note' }) },
-      });
-    },
-    createCatalogPush() {
-      catalogFactoryCalls += 1;
-      return createHostShareOwnerCatalogPush({
-        publish: event => { published.push(event); },
-        ownerStamp: () => {
-          const stamp = getActiveDataOwnerPushStamp();
-          return stamp.dataOwnerId ? stamp : null;
-        },
-        notifyRemotePush: (deviceId, channel) => { remotePushes.push({ deviceId, channel }); },
-      });
-    },
-    ownerStamp: () => {
-      const stamp = getActiveDataOwnerPushStamp();
-      return stamp.dataOwnerId ? stamp : null;
-    },
-    authRealm: () => 'global',
-    isHeld: () => state.held,
-    isWritable: () => service.writer.state().phase === 'open',
-    isPeerAllowed: peer => !state.revokedPeers.has(peer),
-    onInvalidated(listener) {
-      boundaries.add(listener);
-      return () => { boundaries.delete(listener); };
-    },
-  });
-
-  const makeCrossRegion = (): ProviderShareGuestCrossRegion => ({
-    received: () => state.crossShares,
-    isShareListUnavailable: shareId => state.crossUnavailableShareIds.includes(shareId),
-    hasUnconfirmedReceivedList: () => state.crossConfirmedRegions.length === 0,
-    membershipConfirmedRegions: () => state.crossConfirmedRegions,
-    unavailableShareIds: () => state.crossUnavailableShareIds,
-    confirmedRegionBudgets: () => ({}),
-    confirmedRegions: () => state.crossConfirmedRegions,
-    isReceivedComplete: () => state.crossConfirmedRegions.length > 0 && state.crossUnavailableShareIds.length === 0,
-    isReceivedReady: () => state.crossConfirmedRegions.length > 0,
-    ensureReceivedForFavorites: () => {},
-    retryReceivedForShare: () => undefined,
-    restoreReceivedForRemoteGroup: async () => {},
-    waitForReceived: async () => true,
-    start(events) { crossCallbacks.push(events); },
-    stop() {},
-  });
-
-  service = wireHostShares(deps, {
-    admission: () => lease,
-    deliveryScope: shareDeliveryScope,
-    events: wiring.shareEvents,
-    cross: () => ({
-      guestCrossRegion: makeCrossRegion(),
-      local: {
-        resolve: async () => 'cn',
-        requests: () => ({
-          preview: async () => { throw new Error('unused'); },
-          sendRequest: async () => { throw new Error('unused'); },
-          getRequest: async () => { throw new Error('unused'); },
-          withdraw: async () => { throw new Error('unused'); },
-          leave: async () => { throw new Error('unused'); },
-          refresh: async () => {},
-          waitForReceived: async () => true,
-        }),
-      },
-    }),
-    standby: options.failStandbyOnce ? () => {
-      if (state.failStandbyRemaining > 0) {
-        state.failStandbyRemaining -= 1;
-        throw new Error('standby-construct-boom');
-      }
-      return {
-        ready: () => true,
-        connected: async () => true,
-        disconnected: () => {},
-        refresh: async () => true,
-        halt: () => {},
-        close: () => {},
-      };
-    } : undefined,
-    partyGrant: inputs => createHostPartyUsageGrant({ ...inputs, account }),
-    writer: inputs => createHostShareWriter(inputs),
-    attribution: inputs => createHostShareAttribution({
-      ...inputs,
-      account,
-      selfDeviceId: () => DEVICE,
-      session: { providerOf: () => 'openai', bindingOf: () => null },
-    }),
-    vault: {
-      codec: () => codec,
-      linkedSharesFile,
-      routes: {
-        network: {
-          service: () => null,
-          encryptedActive: () => false,
-          allowLegacy: () => true,
-          member: () => null,
-          realm: 'global',
-          serverRoot: PARITY_ENDPOINT,
-          app: 'cindy',
-          displayName: () => null,
-          fetch: async () => { throw new Error('unexpected transport'); },
-          createWebSocket: () => { throw new Error('unexpected socket'); },
-          identityCard: async () => { throw new Error('unexpected identity'); },
-        },
-        legacy() { throw new Error('unexpected legacy'); },
-        extras: { failed(error) { throw error; }, identityCard: async () => 'synthetic' },
-      },
-      linked: {
-        createLinked: createProviderShareLinkedHost,
-        member: () => null,
-        official: () => null,
-        realm: () => 'global' as const,
-        supportsLinked: () => false,
-        now: Date.now,
-        schedule() { throw new Error('unexpected timer'); },
-        retryFailed: () => assert.fail(),
-        executors: { invalidate() {} },
-        business() { throw new Error('unexpected business'); },
-      },
-    },
-  });
 
   const inbound = wiring.createInboundPeerPushHandler(() => state.transportCurrent);
   const transport = {
@@ -348,9 +424,10 @@ async function setupService(t: TestContext, options: { failStandbyOnce?: boolean
 
   const notifyBoundary = () => {
     for (const listener of [...boundaries]) listener();
+    if (active) syncAttachment(active);
   };
   const attachGuestCatalogObserver = () => {
-    const received = service.current()?.command.access.receivedShares();
+    const received = active?.access.receivedShares();
     return received?.onCatalogChanged?.(deviceId => { guestCatalogInvalidations.push(deviceId); }) ?? (() => {});
   };
 
@@ -383,13 +460,13 @@ async function setupService(t: TestContext, options: { failStandbyOnce?: boolean
   };
 }
 
-test('wires real events and catalogPush onto one wireHostShares service with synthetic transport, dedupe, and cross-region visibility/invalidation', async t => {
+test('wires real events and catalogPush onto one real share lifecycle and writer with synthetic transport, dedupe, and cross-region visibility/invalidation', async t => {
   const f = await setupService(t);
   assert.deepEqual(f.factoryCounts(), { eventsFactoryCalls: 1, catalogFactoryCalls: 1 });
   assert.equal(await f.service.start(), true);
   assert.equal(f.wiring.isAttached(), true);
   assert.equal(await until(() => {
-    const list = f.service.current()?.command.access.receivedShares()?.list() ?? [];
+    const list = f.service.access?.receivedShares()?.list() ?? [];
     return list.some(s => s.shareId === 'sh-same') && list.some(s => s.shareId === 'sh-cross') && f.crossCallbacks.length > 0;
   }), true);
 
@@ -446,13 +523,13 @@ test('wires real events and catalogPush onto one wireHostShares service with syn
 
     f.clearEvents();
     f.state.crossUnavailableShareIds = ['sh-cross'];
-    assert.equal(f.service.current()?.command.access.receivedShares()?.list().some(s => s.shareId === 'sh-cross'), false);
+    assert.equal(f.service.access?.receivedShares()?.list().some(s => s.shareId === 'sh-cross'), false);
     crossEvents.catalogChanged('share:sh-cross');
     assert.deepEqual(f.publishedEvents(), []);
 
     f.state.crossUnavailableShareIds = [];
     f.state.crossConfirmedRegions = [];
-    assert.equal(f.service.current()?.command.access.receivedShares()?.list().some(s => s.shareId === 'sh-cross'), false);
+    assert.equal(f.service.access?.receivedShares()?.list().some(s => s.shareId === 'sh-cross'), false);
     crossEvents.catalogChanged('share:sh-cross');
     assert.deepEqual(f.publishedEvents(), []);
 
@@ -470,15 +547,15 @@ test('wires real events and catalogPush onto one wireHostShares service with syn
   }
 });
 
-test('handles standby construction failure, hold/recovery, handover, stop, lost write authority, and owner switch on real wireHostShares', async t => {
-  const f = await setupService(t, { failStandbyOnce: true });
+test('handles construction failure, hold/recovery, handover, stop, lost write authority, and owner switch on real lifecycle and writer', async t => {
+  const f = await setupService(t, { failBeforeAttachOnce: true });
   assert.throws(() => f.service.start(), /standby-construct-boom/);
   assert.equal(await until(() => !f.wiring.isAttached()), true);
 
   assert.equal(await f.service.start(), true);
   assert.equal(f.wiring.isAttached(), true);
   assert.equal(await until(() => {
-    const list = f.service.current()?.command.access.receivedShares()?.list() ?? [];
+    const list = f.service.access?.receivedShares()?.list() ?? [];
     return list.some(s => s.shareId === 'sh-same') && list.some(s => s.shareId === 'sh-cross') && f.crossCallbacks.length > 0;
   }), true);
 
@@ -498,7 +575,7 @@ test('handles standby construction failure, hold/recovery, handover, stop, lost 
   f.state.hold += 1;
   f.notifyBoundary();
   assert.equal(await until(() => {
-    const list = f.service.current()?.command.access.receivedShares()?.list() ?? [];
+    const list = f.service.access?.receivedShares()?.list() ?? [];
     return f.wiring.isAttached() && list.some(s => s.shareId === 'sh-same') && f.crossCallbacks.length >= 2;
   }), true);
 
@@ -510,18 +587,12 @@ test('handles standby construction failure, hold/recovery, handover, stop, lost 
   assert.equal(f.publishedEvents().filter(p => p.channel === DEVICE_LINK_PUSH.REMOTE_PUSH).length, 1);
   assert.equal(f.transport.receiveDirectFrame(samePeer, MAKER_PUSH.PROVIDER_CHANGED, 'post-hold'), true);
 
-  await f.service.usage.transact(async (store, tx) => {
-    tx.check();
-    await store.flush();
-  });
+  await f.service.flushUsageToDisk();
 
-  const handed = await f.service.handover({
-    confirmRetired: async () => true,
-  });
-  assert.equal(handed, true);
+  assert.equal(await f.service.handover(), true);
   assert.equal(f.wiring.isAttached(), true);
   assert.equal(await until(() => {
-    const list = f.service.current()?.command.access.receivedShares()?.list() ?? [];
+    const list = f.service.access?.receivedShares()?.list() ?? [];
     return list.some(s => s.shareId === 'sh-same') && f.crossCallbacks.length >= 3;
   }), true);
 
@@ -537,15 +608,14 @@ test('handles standby construction failure, hold/recovery, handover, stop, lost 
 
   assert.equal(await f.service.start(), true);
   assert.equal(f.wiring.isAttached(), true);
-  await f.service.writer.close();
-  f.notifyBoundary();
+  await f.service.closeWriter();
   assert.equal(f.wiring.isAttached(), false);
   assert.equal(f.transport.receiveDirectFrame(samePeer, MAKER_PUSH.PROVIDER_CHANGED, 'after-writer-close'), false);
 
   const f2 = await setupService(t);
   assert.equal(await f2.service.start(), true);
   assert.equal(f2.wiring.isAttached(), true);
-  assert.equal(await until(() => (f2.service.current()?.command.access.receivedShares()?.list() ?? []).some(s => s.shareId === 'sh-same')), true);
+  assert.equal(await until(() => (f2.service.access?.receivedShares()?.list() ?? []).some(s => s.shareId === 'sh-same')), true);
   commitVolatileAppSession('cloud', 'other-owner-account', true);
   f2.notifyBoundary();
   assert.equal(f2.wiring.isAttached(), false);
@@ -558,6 +628,137 @@ test('handles standby construction failure, hold/recovery, handover, stop, lost 
     assert.ok(positive.length > 0, 'missing positive slowfs delay in catalog wiring integration test');
   }
   console.log(`# slowfs-exit-trace role=catalog-wiring pid=${process.pid} seed=${trace?.seed ?? 'none'} recorded=${first.length} positive=${positive.length} maxMs=${positive.length ? Math.max(...positive) : 0}`);
+});
+
+test('wires real catalog wiring, events, catalogPush and HostProviderShareGuest for cross-region catalog pushes and hold isolation', async t => {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-share-catalog-cross-'));
+  t.after(() => fs.rmSync(userDataDir, { recursive: true, force: true }));
+  const state = {
+    userId: 'user-cross-1',
+    ownerGeneration: 1,
+    writable: true,
+    shares: [crossRegionParityShare('share-cn-1', 'cn')] as ProviderShareReceived[],
+  };
+  const remotePushes: Array<{ deviceId: string; channel: string }> = [];
+  const catalogCallbacks: string[] = [];
+  const runtimeListeners = new Set<() => void>();
+  const crossSlot: { catalogChanged?: (agentDeviceId: string) => void } = {};
+  let receivedUserDataDir: string | undefined;
+
+  const ownerStamp = () => ({ dataOwnerId: state.userId, ownerGeneration: state.ownerGeneration });
+  const wiring = createHostShareCatalogWiring({
+    createEvents: () => createHostProviderShareEvents({
+      publish: () => {},
+      ownerStamp,
+      selfDeviceId: () => 'device-1',
+      memberNotes: { readStrict: async () => ({}) },
+    }),
+    createCatalogPush: () => createHostShareOwnerCatalogPush({
+      publish: () => {},
+      ownerStamp,
+      notifyRemotePush: (deviceId, channel) => remotePushes.push({ deviceId, channel }),
+    }),
+    ownerStamp,
+    authRealm: () => 'global',
+    isHeld: () => !state.writable,
+    isWritable: () => state.writable,
+  });
+
+  let guestRef: ReturnType<typeof createHostProviderShareGuest> | null = null;
+  const detach = wiring.shareEvents.attach({
+    owner: { capture: () => () => {} },
+    authority: { current: () => state.writable },
+    lifecycle: {
+      runtimeKey: () => 'rt-cross-1',
+      owner: () => null,
+      onRuntimeChanged: fn => { runtimeListeners.add(fn); return () => runtimeListeners.delete(fn); },
+    },
+    access: {
+      ownedShares: () => [],
+      onOwnedChanged: () => () => {},
+      onReceivedChanged: fn => guestRef ? guestRef.onChanged(fn) : () => {},
+      receivedShares: () => guestRef ? {
+        list: () => guestRef!.list(),
+        accessEpoch: shareId => guestRef!.accessEpoch(shareId),
+        state: () => guestRef!.state(),
+        removed: shareId => guestRef!.removed(shareId),
+        snapshot: recovery => guestRef!.snapshot(recovery),
+        requests: () => guestRef!.requests,
+        reads: () => guestRef!.reads,
+        notifyCatalogChanged: id => guestRef!.notifyCatalogChanged(id),
+        onCatalogChanged: fn => guestRef!.onCatalogChanged(fn),
+      } : null,
+    },
+  });
+  t.after(() => detach());
+
+  const crossRegion: ProviderShareGuestCrossRegion = {
+    received: () => state.shares,
+    isShareListUnavailable: () => false,
+    hasUnconfirmedReceivedList: () => false,
+    membershipConfirmedRegions: () => ['cn'],
+    unavailableShareIds: () => [],
+    confirmedRegionBudgets: () => ({}),
+    confirmedRegions: () => ['cn'],
+    isReceivedComplete: () => true,
+    isReceivedReady: () => true,
+    ensureReceivedForFavorites: () => {},
+    retryReceivedForShare: () => undefined,
+    restoreReceivedForRemoteGroup: async () => {},
+    waitForReceived: async () => true,
+    start(events, opts) {
+      receivedUserDataDir = opts?.userDataDir;
+      crossSlot.catalogChanged = events.catalogChanged;
+    },
+    stop: () => {},
+  };
+
+  const serverApi = (async (reqPath: string) => {
+    if (reqPath === '/api/device-link/provider-shares/received') return { shares: [] };
+    return {};
+  }) as unknown as ReturnType<typeof createHostServerApi>;
+
+  const guest = createHostProviderShareGuest({
+    serverApi,
+    endpoint: () => PARITY_ENDPOINT,
+    authorityOwnerKey: () => `global:${state.userId}`,
+    ownerScopeKey: () => `global:${state.userId}`,
+    ownerLifetime: () => state.ownerGeneration,
+    ownerPushStamp: ownerStamp,
+    shareOwnerKey: () => `global:${state.userId}`,
+    isAuthenticated: () => true,
+    isBoundaryPending: () => false,
+    isProfileHeld: () => !state.writable,
+    authRealm: () => 'global',
+    encryptedSharing: () => false,
+    sharingPolicyGeneration: () => 1,
+    crossRegion,
+    guestEvents: {
+      settled: () => {},
+      catalogChanged: wiring.shareEvents.guestEventsFor(() => state.writable).catalogChanged,
+    },
+  });
+  guestRef = guest;
+  t.after(() => guest.stop());
+  guest.onCatalogChanged(deviceId => catalogCallbacks.push(deviceId));
+
+  guest.start({ userDataDir });
+  await guest.refresh('startup');
+
+  assert.equal(receivedUserDataDir, userDataDir);
+  assert.equal(guest.list().length, 1);
+  assert.equal(guest.list()[0]?.shareId, 'share-cn-1');
+
+  assert.ok(crossSlot.catalogChanged);
+  crossSlot.catalogChanged('share:share-cn-1');
+  assert.deepEqual(remotePushes, [{ deviceId: 'share:share-cn-1', channel: MAKER_PUSH.PROVIDER_CHANGED }]);
+  assert.deepEqual(catalogCallbacks, ['share:share-cn-1']);
+
+  state.writable = false;
+  for (const fn of [...runtimeListeners]) fn();
+  crossSlot.catalogChanged('share:share-cn-1');
+  assert.equal(remotePushes.length, 1);
+  assert.equal(catalogCallbacks.length, 1);
 });
 
 test('catalog wiring module stays dormant: no production importer, channel or timer', () => {
