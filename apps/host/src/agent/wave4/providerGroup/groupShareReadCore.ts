@@ -90,10 +90,10 @@ export function createGroupShareRead(sources: GroupShareReadSources) {
     const check = () => live === entry;
     return {
       list: options => (check() ? guest.list(options) : []),
-      accessEpoch: shareId => guest.accessEpoch(shareId),
+      accessEpoch: shareId => (check() ? guest.accessEpoch(shareId) : Number.NaN),
       state: () => (check() ? guest.state() : 'unavailable'),
       removed: shareId => check() && guest.removed(shareId),
-      requests: () => ({ refresh: reason => guest.requests.refresh(reason) }),
+      requests: () => ({ refresh: reason => (check() ? guest.requests.refresh(reason) : Promise.resolve()) }),
     };
   }
 

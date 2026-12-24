@@ -180,9 +180,178 @@ test('the remote assembly binds pick fast policy through the bundle, maps bound 
   const text = fs.readFileSync(path.join(here, 'provider-group-remote.ts'), 'utf8');
   const sources = text.slice(text.indexOf('createProviderGroupInbound({'), text.indexOf('live = { bundle, inbound, lifetime };'));
   assert.ok(sources.includes('management:'));
-  assert.match(sources, /bindFastPolicy: \(input, link\) => commands\.bindFastPolicy\(link, input\)/);
+  assert.match(sources, /bindFastPolicy: \(input, link\) => markCommitted\(commands\.bindFastPolicy\(link, input\)\)/);
   assert.doesNotMatch(sources, /prepareContinuity|continuity\s*:/);
   assert.match(sources, /\.\.\.\(sources\.readBoundSubscriptionBelowReserve \? \{ readBoundReserve: readBoundReserve\(sources\.readBoundSubscriptionBelowReserve\) \} : \{\}\),/);
   assert.match(text, /read\(request\.providerId, hostSessionIdFor\(controller, request\.sessionId\), request\.model, request\.reservePercent\)/);
   assert.equal(text.match(/createProviderGroupInbound\(/g)?.length, 1);
+});
+
+test('committed conditional writes, rebalance choices and fast-policy binds return their result even if hold or bundle changes before reply, while pre-commit changes and reads still fail closed', async t => {
+  const { state, remote, source, ask } = setup(t);
+  let detach = remote.attach(source);
+  const save = { action: 'manage-group', command: { action: 'save-if-current', providerId: 'anthropic', expectedConfig: GROUP, config: { ...GROUP, autoSwitch: false } } };
+  const pref = { action: 'rebalance-preference', sessionId: 's1', enabled: false };
+  const decision = { action: 'rebalance-decision', sessionId: 's1', memberKey: 'local', remember: true, clientId: 'c1' };
+  const pick = { action: 'pick', providerId: 'anthropic', agentKind: 'claude-code', model: 'm', sessionId: 's1', exclude: [] };
+
+  const makeBundle = (opts: {
+    onWrite?: (link: { assertBeforeCommit(): void }) => Promise<void> | void;
+    onRebalance?: (link: { assertBeforeCommit(): void }) => Promise<void> | void;
+    onBind?: (link: { assertBeforeCommit(): void }) => Promise<void> | void;
+    pickKind?: 'member' | 'none';
+    readGate?: Promise<void>;
+  }): HostProviderGroupRemoteBundle => {
+    const router = {
+      async pick(input: { onPicked?: (memberKey: string) => void }) {
+        if (opts.pickKind === 'none') return { kind: 'none' as const };
+        input.onPicked?.('local');
+        return { kind: 'member' as const, member: LOCAL, label: 'This' };
+      },
+    };
+    const scope = {
+      isCurrent: () => true,
+      router,
+      externalLoad: { recordPick() {} },
+    } as unknown as NonNullable<ReturnType<HostProviderGroupRemoteBundle['runtime']['ownerScope']>>;
+    const inbound: ProviderGroupLinkedCommands = {
+      async read(link) {
+        await opts.readGate;
+        link?.assertCurrent();
+        return { providerId: 'anthropic', config: GROUP, members: [] };
+      },
+      async conditionalWrite(link) {
+        link.assertBeforeCommit();
+        await opts.onWrite?.(link);
+        return { providerId: 'anthropic', config: { ...GROUP, autoSwitch: false }, members: [] };
+      },
+      async rebalance(link) {
+        link.assertBeforeCommit();
+        await opts.onRebalance?.(link);
+        return { ok: true };
+      },
+      async bindFastPolicy(link) {
+        link.assertBeforeCommit();
+        await opts.onBind?.(link);
+      },
+    };
+    return {
+      command: { inbound },
+      runtime: { ownerScope: () => scope, captureRemoteAccess: () => () => true },
+      policy: { check() {} },
+    };
+  };
+
+  for (const afterCommit of [
+    () => { state.held = true; },
+    () => { state.generation++; },
+    () => { state.bundle = makeBundle({}); },
+    () => {
+      state.bundle = makeBundle({});
+      void ask(GET).catch(() => {});
+    },
+  ]) {
+    state.held = false;
+    state.bundle = makeBundle({ onWrite: () => { afterCommit(); } });
+    const saved = await ask(save) as { result: { config: ProviderGroupConfig } };
+    assert.equal(saved.result.config.autoSwitch, false);
+
+    state.held = false;
+    state.bundle = makeBundle({ onRebalance: () => { afterCommit(); } });
+    assert.deepEqual(await ask(pref), { ok: true });
+
+    state.held = false;
+    state.bundle = makeBundle({ onRebalance: () => { afterCommit(); } });
+    assert.deepEqual(await ask(decision), { ok: true });
+  }
+
+  state.held = false;
+  let closing: Promise<void> | undefined;
+  state.bundle = makeBundle({ onWrite: () => { closing = detach(); } });
+  const closedReply = await ask(save) as { result: { config: ProviderGroupConfig } };
+  await closing;
+  assert.equal(closedReply.result.config.autoSwitch, false);
+
+  const fresh = createHostProviderGroupRemoteSource({
+    bundle: () => state.bundle,
+    localDeviceId: () => 'host-self',
+    isProfileHeld: () => state.held,
+    holdGeneration: () => state.generation,
+    isRemoteAllowed: () => true,
+    readGroup: id => (id === 'anthropic' ? GROUP : null),
+  });
+  detach = remote.attach(fresh);
+
+  for (const afterBind of [
+    () => { state.generation++; },
+    () => { state.bundle = makeBundle({}); },
+  ]) {
+    state.held = false;
+    state.bundle = makeBundle({ onBind: () => { afterBind(); } });
+    const picked = await ask(pick) as { kind: string; member?: { key: string } };
+    assert.equal(picked.kind, 'member');
+    assert.equal(picked.member?.key, 'local');
+  }
+  state.held = false;
+  state.bundle = makeBundle({ onBind: () => { state.held = true; } });
+  await assert.rejects(ask(pick), { code: 'PRECONDITION_FAILED' });
+
+  state.held = false;
+  const noneGate = Promise.withResolvers<void>();
+  state.bundle = {
+    ...makeBundle({ pickKind: 'none' }),
+    runtime: {
+      ownerScope: () => ({
+        isCurrent: () => true,
+        router: { async pick() { await noneGate.promise; return { kind: 'none' }; } },
+        externalLoad: { recordPick() {} },
+      }) as unknown as NonNullable<ReturnType<HostProviderGroupRemoteBundle['runtime']['ownerScope']>>,
+      captureRemoteAccess: () => () => true,
+    },
+  };
+  const pendingNone = ask(pick);
+  await new Promise(resolve => setImmediate(resolve));
+  state.generation++;
+  noneGate.resolve();
+  await assert.rejects(pendingNone, /no longer current/);
+
+  state.held = false;
+  let committedWrites = 0;
+  const writeGate = Promise.withResolvers<void>();
+  state.bundle = {
+    ...makeBundle({}),
+    command: {
+      inbound: {
+        ...makeBundle({}).command.inbound!,
+        async conditionalWrite(link) {
+          await writeGate.promise;
+          link.assertBeforeCommit();
+          committedWrites++;
+          return { providerId: 'anthropic', config: GROUP, members: [] };
+        },
+      },
+    },
+  };
+  const pendingWrite = ask(save);
+  await new Promise(resolve => setImmediate(resolve));
+  state.bundle = makeBundle({});
+  writeGate.resolve();
+  await assert.rejects(pendingWrite, { code: 'PRECONDITION_FAILED' });
+  assert.equal(committedWrites, 0);
+
+  state.held = false;
+  const readGate = Promise.withResolvers<void>();
+  const writeDone = Promise.withResolvers<void>();
+  state.bundle = makeBundle({
+    readGate: readGate.promise,
+    onWrite: () => { state.held = true; writeDone.resolve(); },
+  });
+  const concurrentRead = ask(GET);
+  await new Promise(resolve => setImmediate(resolve));
+  const concurrentWrite = await ask(save) as { result: { config: ProviderGroupConfig } };
+  await writeDone.promise;
+  readGate.resolve();
+  assert.equal(concurrentWrite.result.config.autoSwitch, false);
+  await assert.rejects(concurrentRead, /no longer current|not current/);
+  await detach();
 });

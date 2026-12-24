@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { isProviderSharePeer, isSharedTaskPeer } from '@cindy/device-link';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import type { ProviderGroupRemoteHandler } from '../../../desktop/src/main/device-link/dispatch.js';
@@ -14,7 +15,7 @@ import { createProviderGroupInbound, type ProviderGroupInbound } from '../agent/
 export const HOST_PROVIDER_GROUP_REMOTE_NOTES = {
   once: 'Host 设备链接只登记一次 provider-group:remote 处理器（这里的 handler），每个请求取属主运行时当前的 bundle；没有 bundle 时明确拒绝。',
   bundle: '每个 bundle 一份 D8 的入站处理器：写入、改道和只读命令走该 bundle 的 commandCore 收窄方法，ownerScope、远端存活探针和写权都取同一 bundle。换代时旧入站立即中止并等在途请求结束。',
-  stale: '请求开始时记下 bundle 与 hold 代次；返回前 bundle 已换、hold 代次变了或正被 hold，一律不回成功。',
+  stale: '请求开始时记下 bundle 与 hold 代次；未提交写入的请求在返回前遇到 bundle 更换、hold 代次变化、正被 hold 或关闭时一律报 stale；已提交的写入不因事后 hold 或 bundle 更换而被改写成失败。',
   gaps: 'prepareContinuity 与 continuity 留空：续接授权的生产端口另成一包；留空时 continuity-* 明确拒绝，pick 照常返回只是不带续接信息。pick 的快速策略绑定走本 bundle commandCore 的 bindFastPolicy。运行中计数不接。',
   reserve: 'bound-reserve 交给属主装配的那一份 D2 订阅池读取：会话 id 先按控制端换成本机会话 id（hostSessionIdFor，与桌面 remoteRegistration 和 runHost 同一换法），不带原生会话 id；undefined 原样返回，由桌面处理器回空结果，成员按缓存的保留额度判断。没有注入时不接，bound-reserve 一律回空。',
   usage: '成员报量在 Host 上按原规则拒收（UNSUPPORTED_CAPABILITY）：按账号落盘的报量要等分享用量包接上，这里不提供注入口；对端收不到 committed，序号也不记，接上后重报即可。',
@@ -77,6 +78,15 @@ export function createHostProviderGroupRemoteSource(sources: HostProviderGroupRe
   let closed = false;
   let live: { bundle: HostProviderGroupRemoteBundle; inbound: ProviderGroupInbound; lifetime: AbortController } | null = null;
   const retiring = new Set<Promise<void>>();
+  const callState = new AsyncLocalStorage<{ committed: boolean }>();
+
+  function markCommitted<T>(work: Promise<T>): Promise<T> {
+    return work.then(result => {
+      const state = callState.getStore();
+      if (state) state.committed = true;
+      return result;
+    });
+  }
 
   function retire(entry: NonNullable<typeof live>) {
     entry.lifetime.abort();
@@ -100,7 +110,7 @@ export function createHostProviderGroupRemoteSource(sources: HostProviderGroupRe
       isBoundaryPending: isAppSessionBoundaryPending,
       isProfileHeld: () => sources.isProfileHeld(),
       holdGeneration: () => sources.holdGeneration(),
-      assertWritable: () => bundle.policy.check(),
+      assertWritable: () => { if (closed || sources.bundle() !== bundle) stale(); bundle.policy.check(); },
       isRemoteAllowed: providerId => sources.isRemoteAllowed(providerId),
       readGroup: providerId => sources.readGroup(providerId),
       scope: () => bundle.runtime.ownerScope(),
@@ -110,11 +120,11 @@ export function createHostProviderGroupRemoteSource(sources: HostProviderGroupRe
       sessionGroup: async sessionId => await commands.read(null, { action: 'session-group', sessionId }) as ProviderGroupSessionGroup,
       rebalanceSuggestion: async sessionId =>
         await commands.read(null, { action: 'rebalance-suggestion', sessionId }) as ProviderGroupRebalanceSuggestion,
-      executeRebalance: (link, command) => commands.rebalance(link, command),
-      bindFastPolicy: (input, link) => commands.bindFastPolicy(link, input),
+      executeRebalance: (link, command) => markCommitted(commands.rebalance(link, command)),
+      bindFastPolicy: (input, link) => markCommitted(commands.bindFastPolicy(link, input)),
       management: {
         read: (link, command) => commands.read(link, command),
-        write: (link, command) => commands.conditionalWrite(link, command),
+        write: (link, command) => markCommitted(commands.conditionalWrite(link, command)),
       },
       warn: (code, detail) => log.warn(code, detail),
     });
@@ -131,8 +141,9 @@ export function createHostProviderGroupRemoteSource(sources: HostProviderGroupRe
     async handle(controller, raw) {
       const bundle = current();
       const generation = sources.holdGeneration();
-      const result = await inboundFor(bundle).handler.handle(controller, raw);
-      if (closed || sources.bundle() !== bundle || sources.holdGeneration() !== generation || sources.isProfileHeld()) stale();
+      const state = { committed: false };
+      const result = await callState.run(state, () => inboundFor(bundle).handler.handle(controller, raw));
+      if (!state.committed && (closed || sources.bundle() !== bundle || sources.holdGeneration() !== generation || sources.isProfileHeld())) stale();
       return result;
     },
     async decorateProviderList(result) {

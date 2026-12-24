@@ -101,6 +101,37 @@ test('shareChanged sends nothing extra, close stops the instance and later reads
   assert.equal(state.opens, 1);
 });
 
+test('a retired share handle fails closed on accessEpoch and never triggers another refresh', async () => {
+  const { state, guests, read } = fixture();
+  const before = read.ports.receivedShares()!;
+  const beforeRequests = before.requests();
+  const activeEpoch = before.accessEpoch('a1');
+  const absentEpoch = before.accessEpoch('missing');
+  assert.equal(activeEpoch, 1);
+
+  state.key = 'owner-b';
+  read.ports.receivedShares();
+  assert.equal(guests[0]!.stopped, 1);
+
+  const retiredEpoch = before.accessEpoch('a1');
+  assert.equal(Number.isNaN(retiredEpoch), true);
+  assert.notEqual(retiredEpoch, activeEpoch, 'retired epoch never matches the prior active epoch');
+  assert.notEqual(before.accessEpoch('missing'), absentEpoch, 'retired epoch never matches a prior zero epoch');
+  assert.equal(before.accessEpoch('a1') === before.accessEpoch('a1'), false, 'runtimeCore === epoch comparison never passes on a retired handle');
+  await before.requests().refresh('after-scope-switch');
+  await beforeRequests.refresh('cached-after-scope-switch');
+  assert.deepEqual(guests[0]!.refreshes, [], 'retired handle never invokes guest refresh');
+
+  const second = read.ports.receivedShares()!;
+  const secondRequests = second.requests();
+  const secondEpoch = second.accessEpoch('a2');
+  read.close();
+  assert.equal(second.accessEpoch('a2') === secondEpoch, false);
+  await second.requests().refresh('after-close');
+  await secondRequests.refresh('cached-after-close');
+  assert.deepEqual(guests[1]!.refreshes, [], 'closed handle never invokes guest refresh');
+});
+
 test('creating a share link on another computer is refused before any request leaves, other remote management passes', () => {
   const create = { action: 'remote-manage', deviceId: 'mac-2', request: { action: 'manage-share', command: { action: 'create-link', providerId: 'anthropic' } } };
   assert.equal(isRemoteShareLinkCreate(create), true);

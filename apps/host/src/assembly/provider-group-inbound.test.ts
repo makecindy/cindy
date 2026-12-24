@@ -120,7 +120,7 @@ test('only the dormant remote assembly loads it, no handler registration here, n
   walk(hostSrc);
   const loaders = sources.filter(file => /provider-group-inbound\.js|providerGroup\/inboundCore\.js/.test(fs.readFileSync(file, 'utf8'))
     && !/provider-group-inbound\.ts$|inboundCore\.ts$/.test(file));
-  assert.deepEqual(loaders.map(file => path.relative(hostSrc, file)), ['assembly/provider-group-remote.ts']);
+  assert.deepEqual(loaders.map(file => path.relative(hostSrc, file)), [path.join('assembly', 'provider-group-remote.ts')]);
   for (const file of ['assembly/provider-group-inbound.ts', 'agent/wave4/providerGroup/inboundCore.ts']) {
     const text = fs.readFileSync(path.join(hostSrc, file), 'utf8');
     assert.doesNotMatch(text, /setProviderGroupRemoteHandler\(|HOST_IPC_ENTRIES|nativeOnly\s*:\s*(true|false)/, file);
