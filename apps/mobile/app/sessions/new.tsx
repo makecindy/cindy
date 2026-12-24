@@ -8460,7 +8460,11 @@ interface NewSessionComposerInputProps {
   firstMessageSelectionRef: RefObject<{ start: number; end: number }>;
   holdToTalkCreatePendingRef: RefObject<HoldToTalkPendingCreate | null>;
   handleHoldToTalkStart: () => void;
-  voiceDraftSnapshotRef: RefObject<VoiceDraftSnapshot | null>;
+  voiceDraftSnapshotRef: RefObject<(VoiceDraftSnapshot & {
+    initialAttachments?: readonly unknown[];
+    initialUploadCount?: number;
+    insertedRange?: unknown;
+  }) | null>;
   handleHoldToTalkAction: ComposerHoldToTalkOptions['onAction'];
   openVoiceOverlayRef: RefObject<(() => boolean) | null>;
   voiceOverlayAvailableRef: RefObject<boolean>;
@@ -8614,8 +8618,13 @@ function NewSessionComposerInput({
     scope: 'new-session',
     buildItem: (input) => {
       const snapshot = voiceDraftSnapshotRef.current;
-      // 录音期间草稿变过时，结束时不会自动发送，所以一开始就不显示发送气泡。
-      if (input.initial && snapshot && snapshot.initialDraft !== firstMessage) return null;
+      // 录音期间草稿或附件变过时，结束时不会自动发送，所以一开始就不显示发送气泡。
+      // 结束时已写入转写（insertedRange）说明已确认会发送，只在录音中途就显示时才需要检查。
+      if (input.initial && snapshot && !snapshot.insertedRange && (
+        snapshot.initialDraft !== firstMessage
+        || (snapshot.initialAttachments?.length ?? 0) !== attachmentsCount
+        || (snapshot.initialUploadCount ?? 0) !== pendingUploadsCount
+      )) return null;
       return snapshot && buildVoiceSendPreviewItem({
         ...input, sessionId: 'new-session',
         snapshot: { ...snapshot, initialDocument: textComposerDocument(snapshot.initialDraft) },

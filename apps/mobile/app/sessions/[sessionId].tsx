@@ -3907,7 +3907,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (!snapshot || !canUseComposer || !currentSession
         || queueEditingRef.current || messageEditingRef.current) return null;
       // 录音期间草稿、附件或引用变过时，结束时不会自动发送，所以一开始就不显示发送气泡。
-      if (input.initial && (
+      // 结束时已写入转写（insertedRange）说明已确认会发送，不需要再检查。
+      if (input.initial && !snapshot.insertedRange && (
         draftRef.current !== snapshot.initialDraft
         || snapshot.initialAttachments !== attachmentsRef.current
         || snapshot.initialUploadCount !== getPendingUploadCount()
@@ -17022,7 +17023,7 @@ function SessionComposerInput({
                         collapsedHeight={composerDock.enabled ? composerDock.pillHeight : undefined}
                         collapsedOverflowText={collapsedDraftPreview}
                         collapsedOverflowMuted={draftMovedToBubble}
-                        onCollapsedPress={composerCollapsedPress ?? (collapsedDraftPreview ? focusComposer : undefined)}
+                        onCollapsedPress={composerCollapsedPress ?? (collapsedDraftPreview && !draftMovedToBubble ? focusComposer : undefined)}
                         accessibilityLabel={t('session.screen.composerPlaceholder')}
                         accessibilityHint={composerLayout.input.disabledReason ?? undefined}
                         accessoryAbove={controls.attachmentTray}
@@ -17116,7 +17117,7 @@ function SessionComposerInput({
                           ? <MinimizedVoiceToolbar recording={holdToTalk.minimized} draft={draft} plain={split} />
                           : controls.toolbar}
                         trailing={composerCardActive ? null : controls.trailing}
-                        value={visibleDraft}
+                        value={draft}
                         voicePlacement={composerVoicePlacement}
                       />
                     </View>
