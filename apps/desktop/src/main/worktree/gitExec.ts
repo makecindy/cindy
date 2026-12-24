@@ -79,8 +79,8 @@ export class GitExecError extends Error {
   readonly cause?: NodeJS.ErrnoException;
   readonly timedOut: boolean;
   readonly aborted: boolean;
-  readonly cleanupUnconfirmed: boolean;
   cleanupProbe?: () => boolean | Promise<boolean>;
+  readonly cleanupUnconfirmed: boolean;
 
   constructor(opts: {
     args: readonly string[];
@@ -90,8 +90,8 @@ export class GitExecError extends Error {
     cause?: NodeJS.ErrnoException;
     timedOut?: boolean;
     aborted?: boolean;
-    cleanupUnconfirmed?: boolean;
     cleanupProbe?: () => boolean | Promise<boolean>;
+    cleanupUnconfirmed?: boolean;
   }) {
     super(
       `git ${opts.args.join(' ')} failed${
@@ -106,8 +106,8 @@ export class GitExecError extends Error {
     this.cause = opts.cause;
     this.timedOut = opts.timedOut ?? false;
     this.aborted = opts.aborted ?? false;
-    this.cleanupUnconfirmed = opts.cleanupUnconfirmed ?? false;
     this.cleanupProbe = opts.cleanupProbe;
+    this.cleanupUnconfirmed = opts.cleanupUnconfirmed ?? false;
   }
 }
 
