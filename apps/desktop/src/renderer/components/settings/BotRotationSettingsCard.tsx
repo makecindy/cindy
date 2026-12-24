@@ -3,8 +3,10 @@ import { useTranslation } from 'react-i18next';
 import { defaultBotRotation, isBotRotationSettings, type BotRotationSettings } from '../../../shared/botRotationSettings';
 import { Button } from '@/components/ui/button';
 import { SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
+import { collaborationSettings } from './CollaborationSection.settings-search';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { SettingsTextInput } from './SettingsTextInput';
+import { useSettingDefinition } from './useSettingDefinition';
 
 const fields = ['softMessages', 'hardMessages', 'softBytes', 'hardBytes', 'idleMinutes', 'intervalMinutes', 'contextTokens'] as const;
 
@@ -13,6 +15,7 @@ export function BotRotationSettingsCard({ value, save }: {
   save: (value: BotRotationSettings | null) => Promise<boolean>;
 }) {
   const { t } = useTranslation();
+  const rotation = useSettingDefinition(collaborationSettings.rotation);
   const id = useId();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -35,9 +38,9 @@ export function BotRotationSettingsCard({ value, save }: {
   return (
     <SettingsCard>
       <SettingsRow
-        title={<Button variant="secondary" size="sm" aria-expanded={open} aria-controls={id}
-          onClick={() => setOpen(!open)}>{t('settings.collaboration.rotation.title')}</Button>}
-        hint={t('settings.collaboration.rotation.hint')}
+        title={<Button {...rotation.anchorProps} {...rotation.controlProps} variant="secondary" size="sm" aria-expanded={open} aria-controls={id}
+          onClick={() => setOpen(!open)}>{rotation.title}</Button>}
+        hint={rotation.description}
         trailing={<DefaultOverrideControls isCustomized={!!value || dirty} disabled={busy}
           showCustomizedBadge={!!value} label={t('settings.collaboration.rotation.reset')}
           onReset={() => value ? void commit(null) : setDraft({})} />}
@@ -47,13 +50,14 @@ export function BotRotationSettingsCard({ value, save }: {
         {open && fields.map(key => (
           <SettingsRow key={key} wrap
             title={<label htmlFor={id + key}>{t(`settings.collaboration.rotation.${key}`)}</label>}
-            trailing={<SettingsTextInput id={id + key} type="number" min={1} size="md"
+            trailing={<SettingsTextInput {...rotation.controlProps} id={id + key} type="number" min={1} size="md"
               className="w-36 shrink-0" disabled={busy} value={text(key)}
               onChange={raw => setDraft(prev => ({ ...prev, [key]: raw }))} />}
           />
         ))}
         <SettingsRow title={!valid && <span role="alert">{t('settings.collaboration.rotation.invalid')}</span>}
-          trailing={<Button size="sm" disabled={busy || !valid || !dirty}
+          trailing={<Button data-settings-search-action="Save the edited companion chat rotation thresholds"
+            size="sm" disabled={busy || !valid || !dirty}
             onClick={() => valid && void commit(next)}>{t('pluginUi.save')}</Button>} />
       </div>
     </SettingsCard>
