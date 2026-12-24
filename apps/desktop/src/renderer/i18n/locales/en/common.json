@@ -2191,6 +2191,8 @@
       "tasks": "Sessions",
       "tokenUnit": "tokens",
       "noTasksToday": "No sessions yet today",
+      "pinPanel": "Pin card",
+      "unpinPanel": "Unpin card",
       "tabUnread": "Unread",
       "tabOngoing": "In progress",
       "tabUsage": "Today’s usage",

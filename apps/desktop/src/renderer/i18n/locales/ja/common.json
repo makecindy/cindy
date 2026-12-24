@@ -2159,6 +2159,8 @@
       "tasks": "タスク",
       "tokenUnit": "token",
       "noTasksToday": "今日のタスクはまだありません",
+      "pinPanel": "カードを固定",
+      "unpinPanel": "カードの固定を解除",
       "tabUnread": "未読",
       "tabOngoing": "進行中",
       "tabUsage": "今日の使用量",

@@ -2229,6 +2229,8 @@
       "tasks": "Tâches",
       "tokenUnit": "jetons",
       "noTasksToday": "Aucune tâche aujourd'hui",
+      "pinPanel": "Épingler la carte",
+      "unpinPanel": "Désépingler la carte",
       "tabUnread": "Non lues",
       "tabOngoing": "En cours",
       "tabUsage": "Consommation du jour",

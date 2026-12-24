@@ -2159,6 +2159,8 @@
       "tasks": "작업",
       "tokenUnit": "token",
       "noTasksToday": "오늘은 아직 작업이 없어요",
+      "pinPanel": "카드 고정",
+      "unpinPanel": "카드 고정 해제",
       "tabUnread": "읽지 않음",
       "tabOngoing": "진행 중",
       "tabUsage": "오늘 사용량",
