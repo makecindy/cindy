@@ -3037,6 +3037,23 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       authRecovery = deps.refreshToken().catch(() => undefined).finally(() => { authRecovery = null; });
     }
   });
+  const sameAccountPeerOnlineListeners = new Set<(deviceId: string) => void>();
+  const sameAccountPeer = (deviceId: string) => !isScopedPeer(deviceId) && deviceId !== client.getSelfDeviceId();
+  const announceSameAccountPeerOnline = (deviceId: string) => {
+    if (!current() || !sameAccountPeer(deviceId) || settings.readDeviceLinkSettings().revokedControllers.includes(deviceId)) return;
+    for (const listener of [...sameAccountPeerOnlineListeners]) {
+      try { listener(deviceId); } catch { }
+    }
+  };
+  const sameAccountPresence = Object.freeze({
+    isOnline: (deviceId: string) => current() && sameAccountPeer(deviceId)
+      && (onlinePeers.has(deviceId) || client.hasOfflineDirectPath(deviceId)),
+    onPeerOnline(listener: (deviceId: string) => void): () => void {
+      const entry = (deviceId: string) => listener(deviceId);
+      sameAccountPeerOnlineListeners.add(entry);
+      return () => { sameAccountPeerOnlineListeners.delete(entry); };
+    },
+  });
   const handlePeerPresence = (value: PresenceSnapshot): void => {
     if (!isScopedPeer(value.deviceId)) {
       hostWolService.handlePeerPresenceChange(value);
@@ -3062,6 +3079,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         remotePluginCallService.onPeerOnline(value.deviceId);
         syncHostWolPeers();
       }
+      if (!wasOnline) announceSameAccountPeerOnline(value.deviceId);
     } else {
       presenceDisabledPeers.delete(value.deviceId);
       daemonOutboundLinks.delete(value.deviceId);
@@ -4090,6 +4108,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     sameAccountCapabilities: () => dispatch.sameAccountCapabilities(),
     agentNetSharingNode: () => agentNetSharing,
     linkedShareBinding: () => agentNet && current() ? linkedShareBinding : null,
+    sameAccountPresence: () => (current() ? sameAccountPresence : null),
     handleDaemonInboundLinkAccepted: (link: Parameters<typeof dispatch.noteDaemonInboundLinkAccepted>[0]) => {
       if (delegatedToDaemon && daemonInboundBridgeAttached) dispatch.noteDaemonInboundLinkAccepted(link);
     },
@@ -4367,6 +4386,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
       receivedCatalogStops.clear();
       sharePeerCloseListeners.clear();
+      sameAccountPeerOnlineListeners.clear();
       cancelPluginOauth(); sshAccess?.deactivate(); sshTunnel?.dispose();
       usageAndPlugins.dispose();
       releaseSetupWindows();
