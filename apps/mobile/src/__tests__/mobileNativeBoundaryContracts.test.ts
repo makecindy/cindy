@@ -736,6 +736,8 @@ describe('iOS Live Activity lock screen banner colors', () => {
     expect(counts).toContain('.filter { $0.0 > 0 }');
     expect(counts).toContain('if index > 0 { Text(verbatim: "·")');
     expect(counts).toContain('.accessibilityLabel(summary.accessibilityLabel)');
+    expect(counts).toContain('var abbreviates = false');
+    expect(counts).toContain('abbreviates && count > 99');
     expect(summary).toContain('activity.pendingCount');
     expect(summary).toContain('activity.unreadCount');
     expect(summary).toContain('Text("activity.inProgress")');
@@ -756,7 +758,9 @@ describe('iOS Live Activity lock screen banner colors', () => {
     const island = between('} dynamicIsland: { context in', '.keylineTint(state.tint)');
     expect(island).toContain('AgentActivityCounts(state: state, size: 20)');
     expect(island).toContain('.dynamicIsland(verticalPlacement: .belowIfTooWide)');
-    expect(island).toContain('AgentActivityCounts(state: state, size: 13)');
+    const compact = between('} compactTrailing: {', '} minimal: {');
+    expect(compact).toMatch(/ViewThatFits\(in: \.horizontal\) \{\s+AgentActivityCounts\(state: state, size: 13\)\s+AgentActivityCounts\(state: state, size: 13, abbreviates: true\)/);
+    expect(island.match(/abbreviates: true/g)).toHaveLength(1);
     expect(island).not.toContain('tints:');
     expect(between('struct AgentActivityGlance: View', '\n}\n')).not.toContain('.lightBanner');
   });

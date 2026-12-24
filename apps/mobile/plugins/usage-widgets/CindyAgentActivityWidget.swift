@@ -166,15 +166,19 @@ private struct AgentActivityCounts: View {
   let state: CindyAgentActivityAttributes.ContentState
   let size: CGFloat
   var tints = AgentActivityTints.standard
+  var abbreviates = false
 
   var body: some View {
     let summary = AgentActivityCountSummary(state)
     let entries = [(summary.pending, tints.pendingCount), (summary.unread, tints.completed), (summary.running, tints.running)]
       .filter { $0.0 > 0 }
-    HStack(spacing: size == 13 ? 2 : size * 0.25) {
+    HStack(spacing: size == 13 ? 0.5 : size * 0.25) {
       ForEach(entries.indices, id: \.self) { index in
         if index > 0 { Text(verbatim: "·").foregroundStyle(.secondary) }
-        Text(entries[index].0, format: .number).foregroundStyle(entries[index].1)
+        let count = entries[index].0
+        let number = Text(abbreviates ? min(count, 99) : count, format: .number)
+        (abbreviates && count > 99 ? number + Text(verbatim: "+") : number)
+          .foregroundStyle(entries[index].1)
       }
     }
     .font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit()
@@ -311,7 +315,12 @@ private enum AgentActivityPresentation {
         if state.status == "stale" {
           Image(systemName: "clock").foregroundStyle(.secondary).accessibilityHidden(true)
         } else {
-          AgentActivityCounts(state: state, size: 13)
+          ViewThatFits(in: .horizontal) {
+            AgentActivityCounts(state: state, size: 13)
+            AgentActivityCounts(state: state, size: 13, abbreviates: true)
+          }
+          .frame(maxWidth: 90, alignment: .trailing)
+          .fixedSize(horizontal: true, vertical: false)
         }
       } minimal: {
         let summary = AgentActivityCountSummary(state)
