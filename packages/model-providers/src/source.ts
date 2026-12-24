@@ -8,7 +8,7 @@ import {
 import type { AgentKind, Catalog, Provider, ProviderPreset } from "./types.js";
 
 export const CATALOG_API_PATH =
-  "/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1";
+  "/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1";
 export const CATALOG_CFG_PATH = "/cfg/providers.json";
 
 export const DEFAULT_REMOTE_CATALOG_BUDGET_MS = 15_000;
@@ -98,6 +98,7 @@ export function resolveCatalogUrl(cfg: CatalogSourceConfig): string | null {
         url.searchParams.set("registryLocalRuntimes", "1");
         url.searchParams.set("registryRecommendedAgents", "1");
         url.searchParams.set("registryClaude56", "1");
+        url.searchParams.set("registryModelIdentity", "1");
         return url.toString();
       }
     } catch {
@@ -136,16 +137,21 @@ function stripCatalogQueryParam(rawUrl: string, param: string): string {
     : `${prefix}${suffix}`;
 }
 
+const CAPABILITY_PARAMS_NEWEST_FIRST = [
+  "registryModelIdentity",
+  "registryClaude56",
+  "registryRecommendedAgents",
+];
+
 function priorCapabilityCacheUrls(sourceUrl: string): string[] {
   if (!isCatalogApiUrl(sourceUrl)) return [];
-  const beforeClaude56 = stripCatalogQueryParam(sourceUrl, "registryClaude56");
-  const beforeRecommendedAgents = stripCatalogQueryParam(
-    beforeClaude56,
-    "registryRecommendedAgents",
-  );
-  return [...new Set([beforeClaude56, beforeRecommendedAgents])].filter(
-    (candidate) => candidate !== sourceUrl,
-  );
+  const prior: string[] = [];
+  let candidate = sourceUrl;
+  for (const param of CAPABILITY_PARAMS_NEWEST_FIRST) {
+    candidate = stripCatalogQueryParam(candidate, param);
+    prior.push(candidate);
+  }
+  return [...new Set(prior)].filter((url) => url !== sourceUrl);
 }
 
 function replaceCatalogQueryParam(

@@ -2286,6 +2286,60 @@ describe('[6] active controller 生命周期与故障半径', () => {
     },
   );
 
+  it('重连后的首个有效订阅只替换本设备记住的旧通配，保留正在查看的任务', async () => {
+    vi.useRealTimers();
+    const relay = new DispatchTestRelay();
+    const target = makeDispatchTestClient(relay, 'target');
+    const phone = makeDispatchTestClient(relay, 'phone');
+    const legacy = makeDispatchTestClient(relay, 'legacy');
+    const unwire = wireInboundDispatch(target);
+    const offRoute = target.onPeerRouteStateChanged(change => {
+      if (change.state === 'offline') handleControllerOffline(change.deviceId, change);
+    });
+    const relaxed = vi.fn(subscriptions.getRemoteArchiveProtection);
+    const offRelaxed = subscriptions.onRemoteArchiveProtectionRelaxed(relaxed);
+    const subscribe = (topics: string[]) => phone.invoke('target', {
+      channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics }],
+    });
+    try {
+      const clients = [target, phone, legacy];
+      for (const client of clients) client.start();
+      await vi.waitFor(() => expect(clients.every(client => client.getStatus() === 'online')).toBe(true));
+      const open = { controllerName: 'controller', protocolVersion: PROTOCOL_VERSION, appVersion: '1' };
+      await phone.openLink('target', open);
+      await legacy.openLink('target', open);
+      relay.offline.add('phone');
+      target.sendInvokeResult('phone', 'offline-probe', { ok: true, result: null });
+      expect(subscriptions.controllerHasTopic('phone', '*')).toBe(false);
+      expect(subscriptions.getControllerTopics('phone')).toEqual(['*']);
+
+      relay.offline.delete('phone');
+      await phone.openLink('target', { ...open, capabilities: [CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1] });
+      expect(subscriptions.controllerHasTopic('phone', '*')).toBe(false);
+      await subscribe([]);
+      await subscribe(['*', 'session:', 'invalid']);
+      expect(subscriptions.getControllerTopics('phone')).toEqual(['*']);
+      await expect(subscribe(['sessions', 'session:a'])).resolves.toMatchObject({ ok: true });
+      expect(subscriptions.getKnownControllersForTopic('session:b')).toEqual(['legacy']);
+      expect(subscriptions.getRemoteArchiveProtection().remoteUnknown).toBe(true);
+      expect(relaxed).not.toHaveBeenCalled();
+
+      legacy.closeLink('target', 'user');
+      expect(relaxed).toHaveReturnedWith({ viewed: new Set(['a']), remoteUnknown: false });
+      await subscribe(['sessions', 'session:a']);
+      expect(relaxed).toHaveBeenCalledTimes(1);
+      phone.closeLink('target', 'user');
+      expect(subscriptions.getRemoteArchiveProtection()).toEqual({ viewed: new Set(), remoteUnknown: false });
+    } finally {
+      offRelaxed();
+      offRoute();
+      unwire();
+      target.stop();
+      phone.stop();
+      legacy.stop();
+    }
+  });
+
   it('真实双 peer 链路中 A 的 DEVICE_OFFLINE 不清 B，B 的在途请求仍能完成', async () => {
     const lost = vi.spyOn(remoteDesktop, 'signalingLost');
     const stop = vi.spyOn(remoteDesktop, 'stop');
@@ -2803,6 +2857,29 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
       unreadSummary: true,
     });
     expect(projectScheduleEvent(sent[1]).runPatch.sessionId).toBe('sess-loop-602');
+  });
+
+  it('keeps the previously staged item when a newer one for the same key exceeds the byte cap', () => {
+    const stage = new LatestStatePushStage(
+      undefined,
+      () => false,
+      async () => {},
+      () => {},
+      () => true,
+      { maxBytes: 100 },
+    );
+    try {
+      stage.enqueue('k', { channel: 'c', payload: 'old', bytes: 40 });
+      stage.enqueue('k', { channel: 'c', payload: 'too-big', bytes: 101 });
+      expect(stage.size).toBe(1);
+      expect(stage.byteSize).toBe(40);
+      expect(stage.peek('k')?.payload).toBe('old');
+      stage.enqueue('k', { channel: 'c', payload: 'new', bytes: 60 });
+      expect(stage.peek('k')?.payload).toBe('new');
+      expect(stage.byteSize).toBe(60);
+    } finally {
+      stage.dispose();
+    }
   });
 
   it('delivers staged schedule events and latest-state snapshots on time during continuous 40ms ACK nudges without starvation', async () => {

@@ -83,6 +83,7 @@ import type {
   PiModelApi,
   ProviderView,
 } from '@cindy/model-providers';
+import { recognizedModelFamily } from '@cindy/model-providers/model-identity';
 
 import { isLocalRuntimeBetaProviderId, isManagedSidecarProviderId, MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime';
 import { MANAGED_LLAMACPP_PROVIDER_ID, supportsLlamaCppMillionContext, llamaCppMaxContextSize } from '../../../shared/llamaCpp';
@@ -1036,13 +1037,13 @@ export function ModelAdvancedDrawer({
                     const contextLimitPresets = !supportsMillionContext && presetDefaultWindow > 0 && routeWindow > 0
                       ? buildContextWindowBudgetOptions({ defaultWindow: presetDefaultWindow, maxWindow: routeWindow })
                       : [];
-                    const isGptContextHint = /^(?:(?:openai-codex|codex|openai|chatgpt)\/)?gpt-/.test(primaryModel.id)
+                    const isGptContextHint = recognizedModelFamily(primaryModel.id) === 'openai' && /^gpt-/.test(primaryModel.id.split('/').at(-1)!)
                       && provider.source !== 'user'
                       && ['openai', 'xd'].includes(provider.id);
                     const isClaudeContextHint = !isGptContextHint
                       && presetDefaultWindow > 0
                       && routeWindow > presetDefaultWindow
-                      && (primaryModel.group === 'anthropic' || /^(?:anthropic\/)?claude-/i.test(primaryModel.id));
+                      && (primaryModel.group === 'anthropic' || recognizedModelFamily(primaryModel.id) === 'anthropic');
                     return (
                     <Section
                       id={providersSettings.modelContextLimit.targetId}

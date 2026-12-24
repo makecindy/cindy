@@ -102,6 +102,10 @@ it('distinguishes a missing catalog setting from failed catalog preparation', as
 });
 
 describe('Codex custom context model catalog', () => {
+  it('advertises Code Mode support on fallback descriptors', () => {
+    expect(nativeCodexFallbackModel('glm-5.3')).toMatchObject({ tool_mode: 'code_mode_only' });
+  });
+
   it.each(['\n', '\r\n'] as const)('declares freeform apply_patch only for normal custom-context fallback descriptors (%j)', async lineEnding => {
     const known = { slug: 'known-model', base_instructions: 'Use the declared native tools.',
       apply_patch_tool_type: 'freeform', context_window: 272_000 };
@@ -121,7 +125,7 @@ describe('Codex custom context model catalog', () => {
     const generated = JSON.parse(await fs.readFile(guest.catalogPath, 'utf8')).models[0];
     expect(custom.models[1].base_instructions).toBe(generated.base_instructions);
     expect(generated).not.toHaveProperty('apply_patch_tool_type');
-    expect(generated).toMatchObject({ shell_type: 'unified_exec', experimental_supported_tools: [] });
+    expect(generated).toMatchObject({ shell_type: 'unified_exec', tool_mode: 'code_mode_only', experimental_supported_tools: [] });
     expect(generated.base_instructions).toContain('Follow the current tool declarations');
     expect(generated.base_instructions).toContain('only when declared there');
     expect(generated.base_instructions).toContain('shell command `apply_patch`');

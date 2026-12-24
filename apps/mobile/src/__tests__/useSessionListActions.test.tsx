@@ -211,6 +211,14 @@ describe('fork from the task options sheet', () => {
     },
   );
 
+  it('keeps every row action stable when another task becomes the open one or the link reconnects', () => {
+    render('["host","task-1"]');
+    const { sessionSwipeControls, showSessionOptions } = actions;
+    render('["host","task-2"]');
+    expect(actions.showSessionOptions).toBe(showSessionOptions);
+    expect(actions.sessionSwipeControls).toBe(sessionSwipeControls);
+  });
+
   it('hides unsupported rows and an offline host, and rechecks connectivity at confirmation', async () => {
     for (const fields of [
       { status: 'archived' }, { remoteHostId: 'ssh' }, { source: 'bot' }, { source: 'side-chat' },

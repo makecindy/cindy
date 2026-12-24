@@ -4,7 +4,7 @@ export { compactModelDisplayName } from './compactModelName.js';
 export { providerProtocolCandidates, type ProviderProtocolCandidate } from './providerProtocolProbe.js';
 export { remoteInvocationModels, withEffectiveModelContextWindows } from './remoteModels.js';
 export { discoveredVideoModelMaxOutput } from './videoModelLimits.js';
-export { isLegacyMiniMaxPlanSeed, miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
+export { isLegacyMiniMaxPlanSeed, isMiniMaxPlanDeepSeekFlash, miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
 
 export {
   BYOK_CREDENTIALS_PATH,
@@ -91,6 +91,8 @@ export {
   sortPresetsForRegion,
 } from "./catalog.js";
 export { expandPresetModels } from "./presetModels.js";
+export { catalogModelIdentity, type CatalogModelIdentity } from "./catalogModelIdentity.js";
+export { ORG_BYOK_PREFIX, stripContextWindowSuffix, type ModelIdentity, type ModelIdentityConfig, type ModelIdentityResolver } from "./modelIdentity/index.js";
 
 export {
   buildUserProvider,
