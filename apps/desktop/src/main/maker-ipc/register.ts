@@ -1784,6 +1784,7 @@ import {
   refreshActiveCatalogFromSource,
   refreshActiveCatalogFromSourceWithChange,
   refreshCustomProvidersIntoCatalog,
+  refreshPiGoogleAiUltraModels,
   syncLocalCatalogOverridesIntoActiveCatalog,
 } from '../maker-host/createDesktopProviderService.js';
 import {
@@ -10355,7 +10356,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!result.ok) return result;
         return { ...result, afterCommit: async () => {
           await result.afterCommit?.();
-          if (isCurrent()) broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {});
+          await refreshPiGoogleAiUltraModels().catch((err) => {
+            log.warn('refreshPiGoogleAiUltraModels failed after login', { error: err });
+          });
+          if (isCurrent()) refreshSelectableModelsAndBroadcast({ providerId: PI_GOOGLE_AI_ULTRA_PROVIDER });
         } };
       }
       if (method === 'local') return { ok: false, reason: 'login_unsupported' };
@@ -16488,6 +16492,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             };
           }
         }
+        const queuePiModelGroupInput = Boolean(
+          dispatcherSessionId && preparedModelGroup && inherited.agentKind === 'pi' &&
+          !inheritedAgentDeviceId && !executionOverrides?.model &&
+          await isModelGroupAutoSwitchEnabledForSelection({ type: 'route', id: preparedModelGroup.groupId }),
+        );
         const titleOwner = getCurrentDbClientSnapshot();
         const newTitle = title?.trim() || normalizeAutoTitle(message);
         const createOpts = buildCreateOptsWithStderr({
@@ -16614,7 +16623,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!inheritedAgentDeviceId && !session.remoteHostId && params.beforeLocalTaskDispatch) {
           await params.beforeLocalTaskDispatch(session.id);
         }
-        if (verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || params.silent === true || params.peerInbox) {
+        if (queuePiModelGroupInput || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || params.silent === true || params.peerInbox) {
           const meta = await maker.getSessionMeta(session.id);
           const dbRow = await getSessionRowSnapshot(session.id);
           if (!meta || !dbRow) throw new Error('Created session metadata unavailable');
