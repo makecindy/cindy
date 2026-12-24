@@ -613,6 +613,7 @@ export class Scheduler extends EventEmitter {
   private lastPreGateTimeoutLogAt = 0;
   private lastExpireWriteBackoffLogAt = 0;
   private readonly inflightAttempts = new Map<string, InflightAttempt>();
+  private readonly automaticFireSettlements = new Map<string, Promise<void>>();
   private readonly automaticDispatchSchedules = new Map<string, Schedule>();
   private readonly manualContinuations = new Map<string, string | null>();
   private readonly waitingSchedules = new Map<string, SchedulerWaitingSchedule>();
@@ -828,6 +829,7 @@ export class Scheduler extends EventEmitter {
     this.lastExpireWriteBackoffLogAt = 0;
     this.inflightControllers.clear();
     this.inflightByschedule.clear();
+    this.automaticFireSettlements.clear();
     this.consecutiveDeferrals.clear();
     this.consecutivePermissionBlocks.clear();
     this.persistentPrecheck.clear();
@@ -1436,11 +1438,15 @@ export class Scheduler extends EventEmitter {
       ...(this.usesPrecheckPool(schedule) ? { precheckOnly: true } : {}),
     });
     this.automaticDispatchSchedules.set(runId, schedule);
+    const settlement = Promise.withResolvers<void>();
+    this.automaticFireSettlements.set(runId, settlement.promise);
     try {
       await this.fireOneInner(schedule, runId, this.captureFireContext?.(), sleepCatchUpPlannedAt);
     } finally {
       this.automaticDispatchSchedules.delete(runId);
       this.finishInflightAttempt(runId);
+      this.automaticFireSettlements.delete(runId);
+      settlement.resolve();
     }
   }
 
@@ -1487,6 +1493,15 @@ export class Scheduler extends EventEmitter {
       }
     }
     this.updateInflightAttempt(runId, 'persisting', schedule);
+    if (!this.inflightAttempts.has(runId)) {
+      this.logger?.info?.('scheduler: attempt released before run persisted; dropping fire', {
+        schedulerInstanceId: this.schedulerInstanceId,
+        processId: this.processId,
+        runId,
+        scheduleId: schedule.id,
+      });
+      return;
+    }
     const firedAt = this.clock.now();
     const sleepCatchUpPlannedAt =
       wakeCatchUpPlannedAt !== undefined && wakeCatchUpPlannedAt < firedAt ? wakeCatchUpPlannedAt : undefined;
@@ -2529,14 +2544,16 @@ export class Scheduler extends EventEmitter {
 
   async updateFromCurrent(
     id: string,
-    buildPatch: (current: Schedule) => Promise<UpdateScheduleInput>,
+    buildPatch: (current: Schedule) => Promise<UpdateScheduleInput | null>,
     expected?: ScheduleMutationGuard,
   ): Promise<Schedule> {
     return this.serializeScheduleMutation(id, async () => {
       const current = await this.get(id);
       if (!current) throw new Error(`Schedule not found: ${id}`);
       assertScheduleMutationGuard(expected, current);
-      return this.updateUnlocked(id, await buildPatch(current), expected);
+      const patch = await buildPatch(current);
+      if (patch === null) return current;
+      return this.updateUnlocked(id, patch, expected);
     });
   }
 
@@ -2635,6 +2652,17 @@ export class Scheduler extends EventEmitter {
       && patch.agentKind === undefined && !hasRoutePatch
       && (existing.modelAgentKind || (!existing.model && !existing.providerId))) {
       updates.agentKind = existing.modelAgentKind ?? 'claude-code';
+    }
+    const nextCandidate: Schedule = { ...existing, ...updates };
+    if (
+      patch.workspaceKind === undefined &&
+      nextCandidate.workspaceKind !== 'dialogue' &&
+      (nextCandidate.executionMode ?? 'agent') !== 'script' &&
+      !nextCandidate.targetSessionId &&
+      !nextCandidate.useWorktree &&
+      !(nextCandidate.workingDir ?? '').trim()
+    ) {
+      updates.workspaceKind = 'dialogue';
     }
     const candidate: Schedule = { ...existing, ...updates };
     validateScheduleExecutionShape(
@@ -3613,18 +3641,32 @@ export class Scheduler extends EventEmitter {
 
   private async abortInflightAndWait(scheduleId: string, exempt?: ReadonlySet<string>): Promise<void> {
     const set = this.inflightByschedule.get(scheduleId);
-    if (!set || set.size === 0) return;
-    const runIds = Array.from(set).filter((runId) => !exempt?.has(runId));
-    if (runIds.length === 0) return;
+    const runIds = set ? Array.from(set).filter((runId) => !exempt?.has(runId)) : [];
     for (const runId of runIds) {
       this.inflightControllers.get(runId)?.abort();
     }
+    const prewarming = [...this.inflightAttempts.values()].filter((attempt) =>
+      attempt.scheduleId === scheduleId &&
+      attempt.source === 'automatic' &&
+      !attempt.controllerRegistered &&
+      (attempt.phase === 'claiming' || attempt.phase === 'persisting') &&
+      !exempt?.has(attempt.runId),
+    );
+    const prewarmingRunIds = new Set(prewarming.map((attempt) => attempt.runId));
+    for (const attempt of prewarming) {
+      this.finishInflightAttempt(attempt.runId);
+    }
+    if (runIds.length === 0 && prewarmingRunIds.size === 0) return;
     const pendingCount = (): number => {
-      const current = this.inflightByschedule.get(scheduleId);
-      if (!current) return 0;
       let n = 0;
-      for (const runId of current) {
-        if (!exempt?.has(runId)) n += 1;
+      const current = this.inflightByschedule.get(scheduleId);
+      if (current) {
+        for (const runId of current) {
+          if (!exempt?.has(runId)) n += 1;
+        }
+      }
+      for (const runId of prewarmingRunIds) {
+        if (this.automaticFireSettlements.has(runId)) n += 1;
       }
       return n;
     };
