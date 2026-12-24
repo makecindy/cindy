@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
+import { resolveThemeColors } from '@/theme/tokens';
 import { contrastRatio } from './wallpaperContrast';
 
 it('invokes the composer attach bridge inline inside the worklet', () => {
@@ -700,97 +701,58 @@ describe('iOS Live Activity lock screen banner colors', () => {
     return activity.slice(from, to);
   };
 
-  it.each(['running', 'attention', 'completed'])('keeps %s text legible on light and dark', (status) => {
+  it.each(['running', 'attention', 'completed'])('keeps %s text legible on light and unchanged on dark', (status) => {
     const background = palette.match(/static let background = dynamic\(rgb\(0x([0-9A-F]{6})\), rgb\(0x([0-9A-F]{6})\)\)/);
-    const ink = activity.match(new RegExp(`${status}: bannerInk\\(0x([0-9A-F]{6}), dark: standard.${status}\\)`));
+    const ink = activity.match(new RegExp(`${status}: bannerInk\\(0x([0-9A-F]{6}), dark: standard\\.${status}\\)`));
     expect(ink, `${status} banner ink`).not.toBeNull();
     expect(contrastRatio(`#${ink![1]}`, `#${background![1]}`)).toBeGreaterThanOrEqual(4.5);
-    const assetName = status === 'attention' ? 'pending-count' : status;
     if (status === 'attention') {
-      expect(ink![1]).toBe('1D4ED8');
+      expect(`#${ink![1]}`).toBe(resolveThemeColors('light', true).statusAwaiting);
     }
-    expect(activity).toContain(`static let ${status} = Color("agent-island-${assetName}")`);
-    const { components } = JSON.parse(readFileSync(
-      resolve(widgets, `Assets.xcassets/agent-island-${assetName}.colorset/Contents.json`), 'utf8',
-    )).colors[0].color;
-    const dark = '#' + [components.red, components.green, components.blue]
-      .map((value) => Math.round(Number(value) * 255).toString(16).padStart(2, '0')).join('');
-    expect(contrastRatio(dark, `#${background![2]}`)).toBeGreaterThanOrEqual(4.5);
-    if (status === 'attention') expect(dark).toBe('#60a5fa');
+
+    const token = { running: 'statusAccent', attention: 'statusAwaiting', completed: 'statusDone' } as const;
+    const dark = activity.match(new RegExp(`static let ${status} = status\\(0x([0-9A-F]{6})\\)`));
+    expect(`#${dark![1]}`).toBe(resolveThemeColors('dark', false)[token[status as keyof typeof token]]);
+    expect(contrastRatio(`#${dark![1]}`, `#${background![2]}`)).toBeGreaterThanOrEqual(4.5);
+    expect(activity).toContain('UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : light }');
   });
 
-  it('splits notification totals and keeps separators between positive counts', () => {
-    const summary = between('private struct AgentActivityCountSummary', 'private struct AgentActivityCounts');
-    expect(summary).toContain('min(state.noticeCount, max(0, state.attentionCount))');
-    expect(summary).toContain('unread = state.noticeCount - pending');
-    expect(summary).toContain('running = max(0, state.runningCount)');
-
-    const counts = between('private struct AgentActivityCounts', 'private struct AgentActivityBanner');
-    expect(counts).toContain('[(summary.pending, tints.attention), (summary.unread, tints.completed)]');
-    expect(counts).toContain('let running = summary.running > 0 ? [(summary.running, tints.running)] : []');
-    expect(counts).toContain('.filter { $0.0 > 0 }');
-    expect(counts).toContain('if index > 0 { separator }');
-    expect(counts).toContain('.accessibilityLabel(summary.accessibilityLabel)');
-    expect(counts).toContain('abbreviates: Bool = false');
-    expect(counts).toContain('abbreviates && count > 99');
-    expect(summary).toContain('activity.pendingCount');
-    expect(summary).toContain('activity.unreadCount');
-    expect(summary).toContain('Text("activity.inProgress")');
-  });
-
-  it('shares one attention tint between status text, badge and count', () => {
+  it('applies banner inks only to lock screen status text and counts', () => {
     const banner = between('private struct AgentActivityBanner: View', '\n}\n');
     expect(banner).toContain('.foregroundStyle(state.tint(in: .banner))');
     expect(banner).toContain('AgentActivityCounts(state: state, size: 18, tints: .banner)');
-    expect(banner).toContain('.activityBackgroundTint(WidgetPalette.background)');
-    expect(banner).toContain('.foregroundStyle(WidgetPalette.ink)');
-    expect(activity).toContain('UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : light }');
-    expect(banner).toContain('AgentActivityMascot(state: state, size: 38, showBadge: true, attentionTint: AgentActivityTints.banner.attention)');
-    const mascot = between('private struct AgentActivityMascot', 'private struct AgentActivityCountSummary');
-    expect(mascot).toContain('var attentionTint = AgentActivityTints.standard.attention');
-    expect(mascot).toContain('Circle().fill(state.pose == "attention" ? attentionTint : state.tint)');
-    expect(activity).toContain('case "attention": return tints.attention');
+    expect(banner).toContain('AgentActivityMascot(state: state, size: 38, showBadge: true)');
+    expect(activity.match(/: \.banner\)|in: \.banner\)/g)).toHaveLength(2);
     expect(activity).toContain('var tint: Color { tint(in: .standard) }');
     expect(activity).toContain('var tints = AgentActivityTints.standard');
     expect(activity).toContain('static let standard = Self(running: AgentActivityPalette.running, attention: AgentActivityPalette.attention, completed: AgentActivityPalette.completed)');
 
     const island = between('} dynamicIsland: { context in', '.keylineTint(state.tint)');
     expect(island).toContain('AgentActivityCounts(state: state, size: 20, showLabels: true)');
-    expect(island).toContain('.dynamicIsland(verticalPlacement: .belowIfTooWide)');
-    const compact = between('} compactTrailing: {', '} minimal: {');
-    expect(compact).toContain('AgentActivityCounts(state: state, size: 13, compact: true)');
-    expect(compact).not.toContain('.fixedSize');
-    expect(island.match(/compact: true/g)).toHaveLength(1);
+    expect(island.match(/AgentActivityCounts\(state: state, size: 13, compact: true\)/g)).toHaveLength(2);
+    expect(activity).toContain('AgentActivityCounts(state: state, size: 13, compact: true, limitedWidth: limitedWidth)');
     expect(island).not.toContain('tints:');
     expect(between('struct AgentActivityGlance: View', '\n}\n')).not.toContain('.banner');
   });
 
-  it('tries compact count rows in order and keeps the full accessibility label', () => {
-    const counts = between('private struct AgentActivityCounts', 'private struct AgentActivityAttentionBreakdown');
-    const fit = between('ViewThatFits(in: .horizontal)', '      } else {');
-    expect(counts).toContain('let priorityNotice = Array(notices.prefix(1))');
-    expect(fit.match(/countRow\([^\n]+/g)).toEqual([
-      'countRow(notices + running)',
-      'countRow(notices + running, abbreviates: true)',
-      'countRow(priorityNotice + running, abbreviates: true)',
-      'countRow(priorityNotice.isEmpty ? running : priorityNotice, abbreviates: true)',
-    ]);
-    expect(counts).toContain('.fixedSize(horizontal: !compact, vertical: false)');
-    expect(counts).toContain('.accessibilityLabel(summary.accessibilityLabel)');
-  });
+  it('shows two counts with a separate pending dot and keeps narrow islands readable', () => {
+    const counts = between('private struct AgentActivityCounts', 'private func agentActivityCountLabel');
+    expect(counts).toContain('number(state.noticeCount, capped: capped).foregroundStyle(tints.completed)');
+    expect(counts).not.toContain('tints.attention');
+    expect(counts).toContain('if limitedWidth && (state.noticeCount > 9 || state.runningCount > 9) {');
+    expect(counts).toContain('counts(capped: true, showsRunning: state.noticeCount == 0)');
+    expect(counts).toContain('capped && value > 99 ? Text(verbatim: "99+")');
+    expect(counts).toContain('#if compiler(>=6.4)');
+    expect(counts).toContain('@Environment(\\.isDynamicIslandLimitedInWidth)');
 
-  it('shows expanded labels and the per-status notification breakdown', () => {
-    const counts = between('private struct AgentActivityCounts', 'private struct AgentActivityAttentionBreakdown');
-    expect(counts).toContain('var showLabels = false');
-    expect(counts).toContain('labeledCounts(notices, label: "activity.toReview")');
-    expect(counts).toContain('labeledCounts(running, label: "activity.inProgress")');
+    const mascot = between('private struct AgentActivityMascot', 'private struct AgentActivityCounts');
+    expect(mascot).toContain('private var hasPending: Bool { state.attentionCount > 0 && state.status != "stale" }');
+    expect(mascot).toContain('Circle().fill(hasPending ? AgentActivityPalette.attention : state.tint)');
 
-    const breakdown = between('private struct AgentActivityAttentionBreakdown', 'private struct AgentActivityBanner');
-    expect(breakdown).toContain('activity.pendingCount \\(summary.pending)").foregroundColor(AgentActivityPalette.attention)');
-    expect(breakdown).toContain('activity.unreadCount \\(summary.unread)").foregroundColor(AgentActivityPalette.completed)');
-    expect(breakdown).toContain('if summary.pending == 0 { return unread }');
-    expect(breakdown).toContain('if summary.unread == 0 { return pending }');
-    const task = between('private static func expandedTask', 'static var configuration');
-    expect(task).toContain('AgentActivityAttentionBreakdown(summary: AgentActivityCountSummary(state))');
+    const label = between('private func agentActivityCountLabel', 'private struct AgentActivityAttentionBreakdown');
+    expect(label).toContain('activity.pendingCount');
+    expect(label).toContain('activity.unreadCount');
+    expect(label).toContain('Text("activity.inProgress")');
+    expect(between('} minimal: {', '.keylineTint(state.tint)')).toContain('agentActivityCountLabel(state)');
   });
 });

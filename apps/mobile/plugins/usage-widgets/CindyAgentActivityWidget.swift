@@ -3,11 +3,15 @@ import SwiftUI
 import WidgetKit
 
 private enum AgentActivityPalette {
-  static let running = Color("agent-island-running")
-  static let attention = Color("agent-island-pending-count")
-  static let completed = Color("agent-island-completed")
+  static let running = status(0xEA6B17)
+  static let attention = status(0x19D2C1)
+  static let completed = status(0x2AAE5B)
   static let islandText = Color.white
   static let islandSecondary = Color.white.opacity(0.62)
+
+  private static func status(_ value: UInt32) -> Color {
+    Color(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
+  }
 }
 
 private struct AgentActivityTints {
@@ -18,7 +22,7 @@ private struct AgentActivityTints {
   static let standard = Self(running: AgentActivityPalette.running, attention: AgentActivityPalette.attention, completed: AgentActivityPalette.completed)
   static let banner = Self(
     running: bannerInk(0x92400E, dark: standard.running),
-    attention: bannerInk(0x1D4ED8, dark: standard.attention),
+    attention: bannerInk(0x00685D, dark: standard.attention),
     completed: bannerInk(0x177C3C, dark: standard.completed)
   )
 
@@ -98,7 +102,6 @@ private struct AgentActivityMascot: View {
   let state: CindyAgentActivityAttributes.ContentState
   let size: CGFloat
   var showBadge = false
-  var attentionTint = AgentActivityTints.standard.attention
 
   var body: some View {
     identity
@@ -109,8 +112,8 @@ private struct AgentActivityMascot: View {
             .font(.system(size: max(10, size * 0.4)))
             .foregroundStyle(.primary)
             .background(.background, in: Circle())
-        } else if showBadge || showsCompanion {
-          Circle().fill(state.pose == "attention" ? attentionTint : state.tint)
+        } else if showBadge || showsCompanion || hasPending {
+          Circle().fill(hasPending ? AgentActivityPalette.attention : state.tint)
             .frame(width: max(5, size * 0.3), height: max(5, size * 0.3))
             .overlay(Circle().stroke(.black, lineWidth: max(1, size * 0.06)))
         }
@@ -119,6 +122,8 @@ private struct AgentActivityMascot: View {
   }
 
   @Environment(\.redactionReasons) private var redactionReasons
+
+  private var hasPending: Bool { state.attentionCount > 0 && state.status != "stale" }
 
   private var showsCompanion: Bool {
     state.companion != nil && state.status != "running" && !redactionReasons.contains(.privacy)
@@ -136,114 +141,95 @@ private struct AgentActivityMascot: View {
   }
 }
 
-private struct AgentActivityCountSummary {
-  let pending: Int
-  let unread: Int
-  let running: Int
-
-  init(_ state: CindyAgentActivityAttributes.ContentState) {
-    pending = min(state.noticeCount, max(0, state.attentionCount))
-    unread = state.noticeCount - pending
-    running = max(0, state.runningCount)
-  }
-
-  var isEmpty: Bool { pending == 0 && unread == 0 && running == 0 }
-
-  var accessibilityLabel: Text {
-    var labels: [Text] = []
-    if pending > 0 { labels.append(Text("activity.pendingCount \(pending)")) }
-    if unread > 0 { labels.append(Text("activity.unreadCount \(unread)")) }
-    if running > 0 {
-      labels.append(Text("activity.inProgress") + Text(verbatim: " ") + Text(running, format: .number))
-    }
-    return labels.dropFirst().reduce(labels.first ?? Text(verbatim: "")) {
-      $0 + Text(verbatim: ", ") + $1
-    }
-  }
-}
-
 private struct AgentActivityCounts: View {
   let state: CindyAgentActivityAttributes.ContentState
   let size: CGFloat
   var showLabels = false
   var tints = AgentActivityTints.standard
   var compact = false
+  var limitedWidth = false
 
   var body: some View {
-    let summary = AgentActivityCountSummary(state)
-    let notices = [(summary.pending, tints.attention), (summary.unread, tints.completed)].filter { $0.0 > 0 }
-    let running = summary.running > 0 ? [(summary.running, tints.running)] : []
     Group {
-      if showLabels {
-        HStack(alignment: .top, spacing: size * 0.25) {
-          if !notices.isEmpty {
-            labeledCounts(notices, label: "activity.toReview")
-          }
-          if !notices.isEmpty && !running.isEmpty {
-            separator
-          }
-          if !running.isEmpty {
-            labeledCounts(running, label: "activity.inProgress")
-          }
-        }
-      } else if compact {
-        let priorityNotice = Array(notices.prefix(1))
-        ViewThatFits(in: .horizontal) {
-          countRow(notices + running)
-          countRow(notices + running, abbreviates: true)
-          countRow(priorityNotice + running, abbreviates: true)
-          countRow(priorityNotice.isEmpty ? running : priorityNotice, abbreviates: true)
-        }
+      if limitedWidth && (state.noticeCount > 9 || state.runningCount > 9) {
+        counts(capped: true, showsRunning: state.noticeCount == 0)
       } else {
-        countRow(notices + running)
+        counts(capped: compact)
       }
     }
     .font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit()
-    .lineLimit(1)
-    .fixedSize(horizontal: !compact, vertical: false)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(summary.accessibilityLabel)
-    .accessibilityHidden(summary.isEmpty)
+    .accessibilityLabel(agentActivityCountLabel(state))
   }
 
-  private var separator: some View {
-    Text(verbatim: "·").foregroundStyle(.secondary)
-  }
-
-  private func labeledCounts(_ entries: [(Int, Color)], label: LocalizedStringKey) -> some View {
-    VStack(spacing: 2) {
-      countRow(entries)
-      Text(label).font(.caption2).foregroundStyle(AgentActivityPalette.islandSecondary)
-    }
-  }
-
-  private func countRow(_ entries: [(Int, Color)], abbreviates: Bool = false) -> some View {
-    HStack(spacing: size == 13 ? 0.5 : size * 0.25) {
-      ForEach(entries.indices, id: \.self) { index in
-        if index > 0 { separator }
-        let count = entries[index].0
-        let number = Text(abbreviates ? min(count, 99) : count, format: .number)
-        (abbreviates && count > 99 ? number + Text(verbatim: "+") : number)
-          .foregroundStyle(entries[index].1)
+  private func counts(capped: Bool, showsRunning: Bool = true) -> some View {
+    let running = showsRunning ? state.runningCount : 0
+    return HStack(alignment: .top, spacing: size * 0.25) {
+      if state.noticeCount > 0 {
+        VStack(spacing: 2) {
+          number(state.noticeCount, capped: capped).foregroundStyle(tints.completed)
+          if showLabels {
+            Text("activity.toReview").font(.caption2).foregroundStyle(AgentActivityPalette.islandSecondary)
+          }
+        }
+      }
+      if state.noticeCount > 0 && running > 0 {
+        Text("·").foregroundStyle(.secondary)
+      }
+      if running > 0 {
+        VStack(spacing: 2) {
+          number(running, capped: capped).foregroundStyle(tints.running)
+          if showLabels {
+            Text("activity.inProgress").font(.caption2).foregroundStyle(AgentActivityPalette.islandSecondary)
+          }
+        }
       }
     }
-    .fixedSize(horizontal: true, vertical: false)
+    .fixedSize()
+  }
+
+  private func number(_ value: Int, capped: Bool) -> Text {
+    capped && value > 99 ? Text(verbatim: "99+") : Text(value, format: .number)
   }
 }
 
-private struct AgentActivityAttentionBreakdown: View {
-  let summary: AgentActivityCountSummary
+#if compiler(>=6.4)
+@available(iOS 27.0, *)
+private struct AgentActivityCompactCounts: View {
+  @Environment(\.isDynamicIslandLimitedInWidth) private var limitedWidth
+  let state: CindyAgentActivityAttributes.ContentState
 
-  private var text: Text {
-    let pending = Text("activity.pendingCount \(summary.pending)").foregroundColor(AgentActivityPalette.attention)
-    let unread = Text("activity.unreadCount \(summary.unread)").foregroundColor(AgentActivityPalette.completed)
-    if summary.pending == 0 { return unread }
-    if summary.unread == 0 { return pending }
-    return pending + Text(verbatim: " · ").foregroundColor(AgentActivityPalette.islandSecondary) + unread
+  var body: some View {
+    AgentActivityCounts(state: state, size: 13, compact: true, limitedWidth: limitedWidth)
+  }
+}
+#endif
+
+private func agentActivityCountLabel(_ state: CindyAgentActivityAttributes.ContentState) -> Text {
+  let pending = min(state.noticeCount, max(0, state.attentionCount))
+  var parts: [Text] = []
+  if pending > 0 { parts.append(Text("activity.pendingCount \(pending)")) }
+  if state.noticeCount > pending { parts.append(Text("activity.unreadCount \(state.noticeCount - pending)")) }
+  if state.runningCount > 0 { parts.append(Text("activity.inProgress") + Text(verbatim: " \(state.runningCount)")) }
+  return parts.dropFirst().reduce(parts.first ?? Text(verbatim: "")) { $0 + Text(verbatim: ", ") + $1 }
+}
+
+private struct AgentActivityAttentionBreakdown: View {
+  let state: CindyAgentActivityAttributes.ContentState
+
+  private var pending: Int { min(state.noticeCount, max(0, state.attentionCount)) }
+  private var unread: Int { state.noticeCount - pending }
+
+  private var summary: Text {
+    let pendingText = Text("activity.pendingCount \(pending)").foregroundColor(AgentActivityPalette.attention)
+    let unreadText = Text("activity.unreadCount \(unread)").foregroundColor(AgentActivityPalette.completed)
+    if pending == 0 { return unreadText }
+    if unread == 0 { return pendingText }
+    return pendingText + Text(" · ").foregroundColor(AgentActivityPalette.islandSecondary) + unreadText
   }
 
   var body: some View {
-    text.font(.footnote).lineLimit(2).accessibilityHidden(true)
+    summary.font(.footnote).lineLimit(2)
   }
 }
 
@@ -253,7 +239,7 @@ private struct AgentActivityBanner: View {
   var body: some View {
     let state = context.state.displayState(isStale: context.isStale)
     HStack(spacing: 12) {
-      AgentActivityMascot(state: state, size: 38, showBadge: true, attentionTint: AgentActivityTints.banner.attention)
+      AgentActivityMascot(state: state, size: 38, showBadge: true)
       VStack(alignment: .leading, spacing: 4) {
         Text(state.title).font(.headline).lineLimit(1).privacySensitive()
         Text(state.detail)
@@ -333,7 +319,7 @@ private enum AgentActivityPresentation {
       Text(state.detail)
         .font(.subheadline).foregroundStyle(state.tint).lineLimit(2)
       if state.noticeCount > 0 {
-        AgentActivityAttentionBreakdown(summary: AgentActivityCountSummary(state))
+        AgentActivityAttentionBreakdown(state: state)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -361,8 +347,10 @@ private enum AgentActivityPresentation {
         }
         DynamicIslandExpandedRegion(.trailing) {
           AgentActivityCounts(state: state, size: 20, showLabels: true)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: 160)
             .padding(.trailing, 4)
-            .dynamicIsland(verticalPlacement: .belowIfTooWide)
         }
         DynamicIslandExpandedRegion(.bottom) {
           expandedTask(state)
@@ -373,14 +361,19 @@ private enum AgentActivityPresentation {
         if state.status == "stale" {
           Image(systemName: "clock").foregroundStyle(.secondary).accessibilityHidden(true)
         } else {
+          #if compiler(>=6.4)
+          if #available(iOS 27.0, *) {
+            AgentActivityCompactCounts(state: state)
+          } else {
+            AgentActivityCounts(state: state, size: 13, compact: true)
+          }
+          #else
           AgentActivityCounts(state: state, size: 13, compact: true)
-            .frame(maxWidth: 90, alignment: .trailing)
+          #endif
         }
       } minimal: {
-        let summary = AgentActivityCountSummary(state)
-        let detail = Text(state.detail)
         AgentActivityMascot(state: state, size: 27, showBadge: true)
-          .accessibilityLabel(summary.isEmpty ? detail : detail + Text(verbatim: ", ") + summary.accessibilityLabel)
+          .accessibilityLabel(state.count > 0 ? Text(state.detail) + Text(verbatim: ", ") + agentActivityCountLabel(state) : Text(state.detail))
       }
       .keylineTint(state.tint)
     }
