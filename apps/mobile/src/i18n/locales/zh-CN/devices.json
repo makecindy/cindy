@@ -1173,6 +1173,7 @@
     "changed": "内容已在别处更改，你未保存的编辑已保留。",
     "discardAndReload": "放弃编辑并重新加载",
     "memoryEntries": "已存记忆",
+    "memoryAboutYou": "关于你",
     "memorySearch": "搜索记忆",
     "memoryEmpty": "还没有记忆",
     "memoryNoResults": "没有找到相关记忆",

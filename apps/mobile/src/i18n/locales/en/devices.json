@@ -1173,6 +1173,7 @@
     "changed": "Changed elsewhere. Your unsaved edits are retained.",
     "discardAndReload": "Discard edits and reload",
     "memoryEntries": "Saved Memories",
+    "memoryAboutYou": "About you",
     "memorySearch": "Search memories",
     "memoryEmpty": "No memories yet",
     "memoryNoResults": "No matching memories",

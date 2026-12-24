@@ -1173,6 +1173,7 @@
     "changed": "別の場所で変更されました。未保存の編集は保持されています。",
     "discardAndReload": "編集を破棄して再読み込み",
     "memoryEntries": "保存した記憶",
+    "memoryAboutYou": "あなたについて",
     "memorySearch": "記憶を検索",
     "memoryEmpty": "まだ記憶はありません",
     "memoryNoResults": "一致する記憶はありません",
