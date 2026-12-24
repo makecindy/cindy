@@ -21614,6 +21614,10 @@
       "filterAllText": "Semua",
       "filterSelectedProjects": "{{count}} dipilih",
       "filterSelectedHarnesses": "{{count}} dipilih",
+      "filterAllTags": "Semua",
+      "filterUntagged": "Tanpa tag",
+      "filterTagUnavailable": "Tag tidak tersedia",
+      "filterSelectedTags": "{{count}} dipilih",
       "filterVendorPluginHeading": "Dari plugin",
       "filterStatus": {
         "active": "Aktif",

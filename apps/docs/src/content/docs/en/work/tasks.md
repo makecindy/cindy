@@ -57,6 +57,9 @@ sources:
   - "apps/host/src/agent/wave4/taskSendCore.ts"
   - "apps/host/src/device-link/taskCopyPeerAttachmentCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useSidebarFilter.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/sidebarTagFilter.ts"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
   - "apps/host/src/agent/wave4/taskCopyCore.ts"
   - "apps/host/src/agent/wave4/taskWaitingCore.ts"
@@ -73,8 +76,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-23
-verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
+verified: 2026-12-25
+verifiedRevision: 8941ef0025096b4b82b030a6339a548a3a8f4b0b
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -182,6 +185,12 @@ In a desktop task or a private conversation with a buddy, tick marks appear to t
 ## See where a message came from
 
 In a task on desktop or mobile, select a message’s source label to open the task or group chat it came from. If the source location was saved, Cindy scrolls to the original conversation and highlights the corresponding message. Older messages without a saved location still open the source task or group chat.
+
+## Filter tasks by tag
+
+On desktop, open **Sidebar settings → Filters → Tags** and select one or more tags. If you choose **Work** and **Follow up**, you’ll see tasks with either tag. A task with both tags appears once. Select a project to narrow the results to that project. Pinned items stay in place.
+
+You can select identically named tags on different computers separately. Choose **Untagged** to see tasks without tags. The session list and Inbox remember their selections independently. Choose **All** in the Tags menu to clear the tag filter for the current view, or **Reset filters** to clear the other filters as well.
 
 ## Move a task to another project
 

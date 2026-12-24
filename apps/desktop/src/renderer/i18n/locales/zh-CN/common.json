@@ -21520,6 +21520,10 @@
       "filterAllText": "全部",
       "filterSelectedProjects": "已选 {{count}} 个",
       "filterSelectedHarnesses": "已选 {{count}} 个",
+      "filterAllTags": "全部",
+      "filterUntagged": "未打标签",
+      "filterTagUnavailable": "标签暂不可用",
+      "filterSelectedTags": "已选 {{count}} 个",
       "filterVendorPluginHeading": "来自插件",
       "filterStatus": {
         "active": "活跃",

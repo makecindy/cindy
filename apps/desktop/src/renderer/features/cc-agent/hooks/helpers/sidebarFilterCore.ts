@@ -22,11 +22,13 @@ import {
 import { normalizeProjectKey, projectKeyComparisonKey } from '../../lib/projectGrouping';
 import { isPinnedProjectEntryId } from '../../lib/pinnedSidebarOrder';
 import { isFirstRunOfFreshInstall } from '../../lib/sidebarInstallVintage';
+import { parseFilterTags, type FilterTags } from '../../lib/sidebarTagFilter';
 
 const log = createLogger('SidebarFilterCore');
 
 export const STATUS_KEY = 'cc-agent.sidebar.filter.status';
 export const PROJECTS_KEY = 'cc-agent.sidebar.filter.projects';
+export const TAGS_KEY = 'cc-agent.sidebar.filter.tags';
 export const CREATORS_KEY = 'cc-agent.sidebar.filter.creators';
 export type FilterCreators = 'all' | 'none' | string[];
 
@@ -89,6 +91,7 @@ function safeStorage(): Storage | null {
 
 const SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS = [
   PROJECTS_KEY,
+  TAGS_KEY,
   CREATORS_KEY,
   VENDOR_KEY,
   LAST_ACTIVITY_KEY,
@@ -169,6 +172,24 @@ export function loadProjects(ownerId: string | null, mode: TaskListMode = 'tasks
     return cleaned;
   }
   return 'all';
+}
+
+export function loadTags(ownerId: string | null, mode: TaskListMode = 'tasks'): FilterTags {
+  const raw = readSidebarOwnerStorage(sidebarModeKey(TAGS_KEY, mode), ownerId);
+  if (!raw) return 'all';
+  try {
+    return parseFilterTags(JSON.parse(raw));
+  } catch {
+    log.warn('[useSidebarFilter] failed to parse task tag filters');
+    return 'all';
+  }
+}
+
+export function persistTags(tags: FilterTags, ownerId: string | null, mode: TaskListMode = 'tasks'): void {
+  if (!writeSidebarOwnerStorage(sidebarModeKey(TAGS_KEY, mode), ownerId, JSON.stringify(tags))) {
+    log.warn('[useSidebarFilter] failed to persist task tag filters');
+  }
+  notifySidebarFilterChange();
 }
 
 const CREATORS_STORAGE_VERSION = 3;
@@ -604,12 +625,14 @@ export function persistHideEmptyProjects(hide: boolean, mode: TaskListMode = 'ta
 
 export function sidebarNarrowFilterCount(filter: {
   projects: FilterProjects;
+  tags?: FilterTags;
   vendor: FilterVendor;
   lastActivity: FilterLastActivity;
   creators: FilterCreators;
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
 }): number {
   return Number(filter.projects !== 'all')
+    + Number((filter.tags ?? 'all') !== 'all')
     + Number(filter.vendor !== 'all')
     + Number((filter.pluginSources ?? 'all') !== 'all')
     + Number(filter.lastActivity !== 'all')
@@ -641,6 +664,7 @@ export function sidebarHideCount(filter: ProjectRowScope & {
 
 export function sidebarContentFilterCount(filter: ProjectRowScope & {
   projects: FilterProjects;
+  tags?: FilterTags;
   vendor: FilterVendor;
   lastActivity: FilterLastActivity;
   creators: FilterCreators;

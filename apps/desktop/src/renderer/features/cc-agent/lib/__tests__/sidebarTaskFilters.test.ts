@@ -69,6 +69,28 @@ function makeSession(overrides: Partial<Session> & { id: string }): Session {
 const emptyCreators = new Map<string, ReadonlySet<string>>();
 
 describe('filterSidebarTasks', () => {
+  it('matches any chosen tag on its source device once, intersecting activity and hide rules', () => {
+    const work = { id: 'preset:work', name: 'Work', color: 'indigo', revision: 1, favoriteOrder: null } as const;
+    const follow = { ...work, id: 'follow', name: 'Follow up' };
+    const rows = [
+      makeSession({ id: 'both', tags: [work, follow], agentDeviceId: 'other' }),
+      makeSession({ id: 'one', tags: [follow] }),
+      makeSession({ id: 'remote', deviceLinkDeviceId: 'other', tags: [work] }),
+      makeSession({ id: 'automation', source: 'scheduler', tags: [work] }),
+      makeSession({ id: 'old', tags: [work], updatedAt: '2026-11-01T00:00:00Z', userSendAt: null }),
+      makeSession({ id: 'empty', tags: [] }),
+      makeSession({ id: 'legacy' }),
+    ];
+    const options = { hideAutomations: true, creators: 'all', lastActivity: '1d' } as const;
+    const apply = (tags: NonNullable<Parameters<typeof filterSidebarTasks>[1]['tags']>) =>
+      filterSidebarTasks(rows, { ...options, tags }, emptyCreators, Date.parse('2026-11-26T12:00:00Z'))
+        .map(row => row.id);
+    expect(apply([[null, work.id], [null, follow.id]])).toEqual(['both', 'one']);
+    expect(apply([['other', work.id], 'untagged'])).toEqual(['remote', 'empty', 'legacy']);
+    expect(apply(['untagged'])).toEqual(['empty', 'legacy']);
+    expect(apply('all')).toEqual(['both', 'one', 'remote', 'empty', 'legacy']);
+  });
+
   it('hides scheduler, legacy [Schedule] prefix, and teammate routine tasks when hideAutomations is enabled', () => {
     const tasks: Session[] = [
       makeSession({ id: 'user-task', title: 'Normal work' }),
@@ -301,6 +323,26 @@ describe('isSessionHiddenBySidebarRules', () => {
     expect(isSessionHiddenBySidebarRules({ ...task, projectDir: '/other' }, context)).toBe(true);
     expect(isSessionHiddenBySidebarRules({ ...task, createdBySession: null }, context)).toBe(true);
     expect(isSessionHiddenBySidebarRules({ ...task, workspaceKind: 'dialogue' }, context)).toBe(true);
+  });
+
+  it('keeps badges aligned with tag, project and harness filters while exempting pins', () => {
+    const context = baseContext({ pinnedProjectKeys: new Set(['local:/starred']) });
+    context.rules.tags = [[null, 'work'], [null, 'follow']];
+    context.rules.projects = ['local:/repo'];
+    context.rules.vendor = ['cc'];
+    const tag = { id: 'work', name: 'Renamed', color: 'red', revision: 4, favoriteOrder: null } as const;
+    const tags = [tag, { ...tag, id: 'follow' }];
+    const rows = [
+      makeSession({ id: 'matches-both', tags }),
+      makeSession({ id: 'missing' }),
+      makeSession({ id: 'wrong-harness', agentKind: 'codex', tags }),
+      makeSession({ id: 'wrong-project', workingDir: '/other', projectDir: '/other', tags }),
+      makeSession({ id: 'pinned', pinnedAt: '2026-11-26T10:00:00Z' }),
+      makeSession({ id: 'in-pinned-project', projectDir: '/starred', workingDir: '/starred' }),
+    ];
+    expect([...collectSidebarHiddenSessionIds(rows, context)]).toEqual(['missing', 'wrong-harness', 'wrong-project']);
+    expect(sidebarNarrowFilterCount(context.rules)).toBe(3);
+    expect(sidebarContentFilterCount(context.rules)).toBe(3);
   });
 
   it('applies project, dialogue, hidden-project, vendor, lastActivity, and inbox snooze rules', () => {

@@ -21867,6 +21867,10 @@
       "filterAllText": "tous",
       "filterSelectedProjects": "{{count}} sélectionnés",
       "filterSelectedHarnesses": "{{count}} sélectionnés",
+      "filterAllTags": "Toutes",
+      "filterUntagged": "Sans étiquette",
+      "filterTagUnavailable": "Étiquette indisponible",
+      "filterSelectedTags": "Sélection ({{count}})",
       "filterVendorPluginHeading": "Depuis des plugins",
       "filterStatus": {
         "active": "Actives",

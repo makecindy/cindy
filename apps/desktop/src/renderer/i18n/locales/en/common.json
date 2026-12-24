@@ -21635,6 +21635,10 @@
       "filterAllText": "all",
       "filterSelectedProjects": "{{count}} selected",
       "filterSelectedHarnesses": "{{count}} selected",
+      "filterAllTags": "All",
+      "filterUntagged": "Untagged",
+      "filterTagUnavailable": "Tag unavailable",
+      "filterSelectedTags": "{{count}} selected",
       "filterVendorPluginHeading": "From plugins",
       "filterStatus": {
         "active": "Active",

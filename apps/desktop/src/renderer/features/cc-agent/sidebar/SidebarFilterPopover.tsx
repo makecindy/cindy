@@ -1,7 +1,7 @@
 import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { MountedMenuContent } from './MountedMenuContent';
 import { SectionCollapse } from './SectionCollapse';
-import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   AlignJustify,
   Archive,
@@ -39,16 +39,20 @@ import {
   Lightbulb,
   PanelTop,
   SlidersHorizontal,
+  Tags,
   Timer,
   Wallet,
   Users,
   type LucideIcon,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { taskTagNameKey } from '@cindy/maker-shared';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { isSharedTaskPeer, providerSharePickerState } from '@cindy/device-link';
 
 import { BotAvatar } from '@/features/bots/BotAvatar';
+import { TaskTagDots } from '@/features/task-tags/TaskTags';
+import { deviceDisplayName } from '@/lib/deviceName';
 import { taskCreatorFilterKey } from '@/features/bots/cindyDeviceRoster';
 import { usePluginEngineIdentity } from '@/hooks/usePluginEngines';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
@@ -87,6 +91,7 @@ import {
 } from '../hooks/useRemoteHostProjectOrders';
 import type { ProjectNode as ProjectNodeData } from '../lib/projectGrouping';
 import { getRemoteProjectMachineIdentity } from '../lib/remoteProjectIdentity';
+import { sidebarTagOptions, type TagChoice } from '../lib/sidebarTagFilter';
 import type {
   FilterLastActivity,
   FilterProjectOrder,
@@ -297,10 +302,13 @@ function IconSummary({ icons }: { icons: readonly LucideIcon[] }) {
   );
 }
 
-function RowHint({ text }: { text?: string }) {
+function RowHint({ text, keepVisible }: { text?: string; keepVisible?: boolean }) {
   if (!text) return null;
   return (
-    <span className="ml-auto min-w-0 shrink-[100] truncate pl-2 text-12 font-normal text-[var(--cmd-palette-item-meta)]" title={text}>
+    <span className={cn(
+      'ml-auto min-w-0 truncate pl-2 text-12 font-normal text-[var(--cmd-palette-item-meta)]',
+      keepVisible ? 'max-w-[48%] shrink-0' : 'shrink-[100]',
+    )} title={text}>
       {text}
     </span>
   );
@@ -343,6 +351,7 @@ function SelectMenuItem({
 
 function CheckMenuItem({
   label,
+  deviceName,
   checked,
   onToggle,
   Icon,
@@ -352,6 +361,7 @@ function CheckMenuItem({
   tip,
 }: {
   label: string;
+  deviceName?: string;
   checked: boolean;
   onToggle: () => void;
   Icon?: LucideIcon;
@@ -363,6 +373,7 @@ function CheckMenuItem({
   return (
     <Tip text={tip} side="right">
       <DropdownMenuCheckboxItem
+        aria-label={deviceName ? [label, deviceName].join(' ') : undefined}
         checked={checked}
         disabled={disabled}
         onSelect={(event) => {
@@ -374,9 +385,60 @@ function CheckMenuItem({
       >
         {icon ? <span aria-hidden className="inline-flex shrink-0">{icon}</span> : <MenuItemIcon Icon={Icon} />}
         <span className="truncate" title={label}>{label}</span>
-        <RowHint text={hint} />
+        <RowHint text={deviceName ?? hint} keepVisible={!!deviceName} />
       </DropdownMenuCheckboxItem>
     </Tip>
+  );
+}
+
+const FILTER_MENU_VIEWPORT = cn(
+  'data-[side=left]:left-[max(0px,100%_-_var(--radix-dropdown-menu-content-available-width)_+_8px)]',
+  'data-[side=right]:right-[max(0px,100%_-_var(--radix-dropdown-menu-content-available-width)_+_8px)]',
+);
+
+function TagFilterMenu({ filter }: { filter: UseSidebarFilterReturn }) {
+  const { t } = useTranslation();
+  const { tags = 'all', tagSessions, setTags } = filter;
+  const groups = useMemo(() => sidebarTagOptions(tagSessions ?? []), [tagSessions]);
+  const devices = groups.flatMap(({ deviceId, name }) => deviceId ? [{ deviceId, name }] : []);
+  const selected = new Map((tags === 'all' ? [] : tags).map(choice => [JSON.stringify(choice), choice]));
+  const options = new Map<string, { choice: TagChoice; label: string; icon?: ReactNode; deviceName?: string }>();
+  options.set(JSON.stringify('untagged'), { choice: 'untagged', label: t('ccAgent.sidebar.filterUntagged') });
+  for (const group of groups) {
+    const deviceName = group.deviceId ? deviceDisplayName(group.deviceId, group.name, devices)
+      : devices.length ? t('ccAgent.sidebar.deviceGroup.local') : undefined;
+    for (const tag of group.tags) {
+      const choice: TagChoice = [group.deviceId, tag.id];
+      const key = taskTagNameKey(tag);
+      options.set(JSON.stringify(choice), {
+        choice, label: key ? t(key) : tag.name, deviceName, icon: <TaskTagDots tags={[tag]} />,
+      });
+    }
+  }
+  for (const [key, choice] of selected) {
+    if (!options.has(key)) options.set(key, { choice, label: t('ccAgent.sidebar.filterTagUnavailable') });
+  }
+  const all = t('ccAgent.sidebar.filterAllTags');
+  const single = tags !== 'all' && tags.length === 1 ? options.get(JSON.stringify(tags[0])) : undefined;
+  const summary = tags === 'all' ? all : single
+    ? [single.label, single.deviceName].filter(Boolean).join(' ')
+    : t('ccAgent.sidebar.filterSelectedTags', { count: tags.length });
+  return (
+    <MenuSubRow label={t('taskTags.title')} value={summary} Icon={Tags} contentClassName={cn('w-[256px]', FILTER_MENU_VIEWPORT)}>
+      <SelectMenuItem label={all} selected={tags === 'all'} onSelect={() => setTags('all')} Icon={Layers} />
+      <DropdownMenuSeparator />
+      <div className="max-h-[256px] overflow-y-auto">
+        {[...options].map(([key, { choice, label, icon, deviceName }]) => (
+          <CheckMenuItem key={key} label={label} icon={icon} deviceName={deviceName} checked={selected.has(key)}
+            onToggle={() => {
+              const next = new Map(selected);
+              if (next.has(key)) next.delete(key);
+              else next.set(key, choice);
+              setTags(next.size ? [...next.values()] : 'all');
+            }} />
+        ))}
+      </div>
+    </MenuSubRow>
   );
 }
 
@@ -777,7 +839,7 @@ export function SidebarFilterPopover({
     return orderedMetaFields.length > 1 && position >= 0 ? String(position + 1) : undefined;
   };
 
-  const ariaLabel = inboxMode ? [t('ccAgent.sidebar.organizeSidebar'), filterSummary].join(' · ') : t('ccAgent.sidebar.filterAria', {
+  const baseAriaLabel = inboxMode ? [t('ccAgent.sidebar.organizeSidebar'), filterSummary].join(' · ') : t('ccAgent.sidebar.filterAria', {
     status: statusValue,
     vendor: vendorValue,
     lastActivity: lastActivityValue,
@@ -786,6 +848,9 @@ export function SidebarFilterPopover({
     projects: projectValue,
     creators: creatorValue,
   });
+  const ariaLabel = Array.isArray(filter.tags)
+    ? [baseAriaLabel, t('taskTags.title'), t('ccAgent.sidebar.filterSelectedTags', { count: filter.tags.length })].join(' · ')
+    : baseAriaLabel;
 
   const closeMenu = () => {
     if (isContextMode) onContextMenuOpenChange?.(false);
@@ -940,7 +1005,7 @@ export function SidebarFilterPopover({
                 value={filterSummary}
                 valueEmphasized={narrowFilterCount > 0}
                 Icon={Filter}
-                contentClassName="w-[280px]"
+                contentClassName={cn('w-[280px]', FILTER_MENU_VIEWPORT)}
               >
                 {setPluginSources && (pluginSourceOptions.length > 0 || pluginSources !== 'all') && (
                   <MenuSubRow label={t('mcpApps.sessionSource')} Icon={Filter}
@@ -1055,6 +1120,7 @@ export function SidebarFilterPopover({
                   </div>
                 </MenuSubRow>
 
+                <TagFilterMenu filter={filter} />
                 <MenuSubRow label={t('ccAgent.sidebar.filterCreatorsHeading')} value={creatorValue} Icon={Users}>
                   <SelectMenuItem label={t('ccAgent.sidebar.filterCreatorsAny')} selected={creators === 'all'}
                     onSelect={setCreatorsAll} Icon={Users} />
@@ -1257,7 +1323,9 @@ export function SidebarFilterPopover({
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={showInboxIntro} className={MENU_ITEM_CLASS}>
                   <MenuItemIcon Icon={Lightbulb} />
-                  <span className="truncate">{t('ccAgent.sidebar.taskListMode.inboxTips')}</span>
+                  <span className="truncate" title={t('ccAgent.sidebar.taskListMode.inboxTips')}>
+                    {t('ccAgent.sidebar.taskListMode.inboxTips')}
+                  </span>
                 </DropdownMenuItem>
               </SectionCollapse>
             </div>

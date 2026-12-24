@@ -68,6 +68,8 @@ function makeFilter(overrides: Partial<UseSidebarFilterReturn> = {}): UseSidebar
     status: 'active',
     projects: 'all',
     projectsAsSet: null,
+    tags: 'all',
+    setTags: vi.fn(),
     vendor: 'all',
     lastActivity: 'all',
     groupBy: 'project',
@@ -430,6 +432,82 @@ describe('sidebar display settings menu', () => {
     fireEvent.click(within(group).getByRole('menuitemcheckbox', { name: /^worktree/ }));
     expect(setGroupBy).toHaveBeenLastCalledWith('worktree');
   });
+});
+
+it('keeps tag choices distinct across devices, supports keyboard toggles and counts just one filter', async () => {
+  const work = { id: 'preset:work', name: 'Work', color: 'indigo', revision: 1, favoriteOrder: null } as const;
+  const filter = makeFilter({
+    tags: [[null, work.id], 'untagged'],
+    tagSessions: [
+      { tags: [work] }, { tags: [work] },
+      { tags: [work], deviceLinkDeviceId: 'other', deviceLinkDeviceName: 'Laptop' },
+    ],
+  });
+  render(<Preview filter={filter} />);
+  expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('1 项生效');
+  await openSubmenu(/^筛选/);
+  const menu = await openSubmenu(/^标签/);
+  const choice = (name: string) => within(menu).getByRole('menuitemcheckbox', { name });
+  expect(within(menu).getAllByRole('menuitemcheckbox')).toHaveLength(3);
+  expect(choice('工作 本机').getAttribute('aria-checked')).toBe('true');
+  expect(choice('未打标签').getAttribute('aria-checked')).toBe('true');
+  fireEvent.keyDown(choice('工作 Laptop'), { key: 'Enter' });
+  expect(filter.setTags).toHaveBeenCalledWith([[null, work.id], 'untagged', ['other', work.id]]);
+  expect(screen.getAllByRole('menu')).toHaveLength(3);
+  fireEvent.click(within(menu).getByRole('menuitem', { name: '全部' }));
+  expect(filter.setTags).toHaveBeenLastCalledWith('all');
+});
+
+it('resolves the latest tag name and distinguishes two devices with the same display name', async () => {
+  const tag = { id: 'release', name: '旧名称', color: 'indigo', revision: 1, favoriteOrder: null } as const;
+  const updated = { ...tag, name: '发布', revision: 2 };
+  const filter = makeFilter({
+    tags: [['a', tag.id]],
+    tagSessions: [
+      { tags: [updated], deviceLinkDeviceId: 'b', deviceLinkDeviceName: 'Studio' },
+      { tags: [updated], deviceLinkDeviceId: 'a', deviceLinkDeviceName: 'Studio' },
+      { tags: [tag], deviceLinkDeviceId: 'a', deviceLinkDeviceName: 'Studio' },
+    ],
+  });
+  render(<Preview filter={filter} />);
+  await openSubmenu(/^筛选/);
+  const menu = await openSubmenu(/^标签/);
+  expect(menu.textContent).not.toContain('旧名称');
+  const choice = (name: string) => within(menu).getByRole('menuitemcheckbox', { name });
+  expect(choice('发布 Studio (1)').getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(choice('发布 Studio (2)'));
+  expect(filter.setTags).toHaveBeenCalledWith([['a', tag.id], ['b', tag.id]]);
+});
+
+it('keeps a remote tag selected across disconnect and reconnect without adopting a local namesake', async () => {
+  const tag = { id: 'release', name: '发布', color: 'indigo', revision: 1, favoriteOrder: null } as const;
+  const local = { tags: [tag] };
+  const remote = { tags: [tag], deviceLinkDeviceId: 'studio', deviceLinkDeviceName: 'Studio' };
+  const filter = makeFilter({ tags: [['studio', tag.id]], tagSessions: [local, remote] });
+  const view = render(<Preview filter={filter} />);
+  await openSubmenu(/^筛选/);
+  const menu = within(await openSubmenu(/^标签/));
+  const checked = (name: RegExp) => menu.getByRole('menuitemcheckbox', { name }).getAttribute('aria-checked');
+  expect(checked(/^发布 Studio$/)).toBe('true');
+  view.rerender(<Preview filter={{ ...filter, tagSessions: [local] }} />);
+  expect(checked(/暂不可用/)).toBe('true');
+  expect(checked(/^发布$/)).toBe('false');
+  const updated = { ...remote, tags: [{ ...tag, name: '上线', revision: 2 }] };
+  view.rerender(<Preview filter={{ ...filter, tagSessions: [updated, local] }} />);
+  expect(checked(/^上线 Studio$/)).toBe('true');
+  expect(checked(/^发布 本机$/)).toBe('false');
+  expect(menu.queryByRole('menuitemcheckbox', { name: /暂不可用/ })).toBeNull();
+  expect(filter.setTags).not.toHaveBeenCalled();
+});
+
+it('allows an unavailable tag to be deselected without exposing its stored identifiers', async () => {
+  const filter = makeFilter({ tags: [['private-device', 'private-id']], tagSessions: [{}] });
+  render(<Preview filter={filter} />);
+  await openSubmenu(/^筛选/);
+  const menu = await openSubmenu(/^标签/);
+  expect(menu.textContent).not.toContain('private');
+  fireEvent.click(within(menu).getByRole('menuitemcheckbox', { name: /暂不可用/ }));
+  expect(filter.setTags).toHaveBeenCalledWith('all');
 });
 
 it('keeps the creator submenu open for multiple selections and exposes an all reset', async () => {

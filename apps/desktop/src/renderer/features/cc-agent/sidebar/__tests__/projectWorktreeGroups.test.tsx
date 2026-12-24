@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
 import { groupSessions } from '../../lib/projectGrouping';
+import { filterSidebarTasks } from '../../lib/sidebarTaskFilters';
 import type { FilterGroupBy } from '../../hooks/useSidebarFilter';
 import {
   loadWorktreeGroupCollapsedKeys,
@@ -104,8 +105,7 @@ function fixtureSessions(): Session[] {
   ];
 }
 
-function props(groupBy: FilterGroupBy): ProjectsSectionProps {
-  const sessions = fixtureSessions();
+function props(groupBy: FilterGroupBy, sessions = fixtureSessions()): ProjectsSectionProps {
   const projects = groupSessions(sessions, { localPlatform: 'darwin' }).projects;
   return {
     unclassified: [],
@@ -135,6 +135,8 @@ function props(groupBy: FilterGroupBy): ProjectsSectionProps {
       projectOrder: 'activity',
       manualProjectOrder: [],
       projects: 'all',
+      tags: 'all',
+      setTags: vi.fn(),
       status: 'active',
       isFilterActive: groupBy !== 'project',
       projectsAsSet: null,
@@ -205,6 +207,31 @@ afterEach(() => {
 });
 
 describe('project / worktree / task sidebar view', () => {
+  it('keeps each matching task in its worktree or project exactly once and restores hidden groups on reset', () => {
+    const work = { id: 'preset:work', name: 'Work', color: 'indigo', revision: 1, favoriteOrder: null } as const;
+    const follow = { ...work, id: 'follow', name: 'Follow up' };
+    const sessions = fixtureSessions().map(s => {
+      if (s.id === 'alpha-1') return { ...s, tags: [work, follow] };
+      if (s.id === 'main-1') return { ...s, tags: [follow] };
+      return s;
+    });
+    const all = props('worktree', sessions);
+    const filter: ProjectsSectionProps['filter'] = {
+      ...all.filter, tags: [[null, work.id], [null, follow.id]], isSessionContentFiltered: true,
+    };
+    const visible = filterSidebarTasks(sessions, filter, new Map());
+    const view = render(<ProjectsSection {...props('worktree', visible)} filter={filter} allProjectSessions={sessions} />);
+    const alpha = screen.getByText('alpha').closest<HTMLElement>('[data-worktree-group]')!;
+    expect(within(alpha).getByText('Alpha 1')).toBeTruthy();
+    expect(screen.getByText('Main 1').closest('[data-worktree-group]')).toBeNull();
+    expect(screen.queryByText('beta')).toBeNull();
+    expect(view.container.querySelectorAll('[data-session-id]')).toHaveLength(2);
+
+    view.rerender(<ProjectsSection {...all} />);
+    expect(screen.getByText('beta')).toBeTruthy();
+    expect(view.container.querySelectorAll('[data-session-id]')).toHaveLength(sessions.length);
+  });
+
   it('renders worktree groups inside the project, keeps direct tasks at project level and switches with groupBy', () => {
     const p = props('worktree');
     const view = render(<ProjectsSection {...p} />);

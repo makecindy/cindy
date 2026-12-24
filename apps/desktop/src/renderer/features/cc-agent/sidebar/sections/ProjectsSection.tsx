@@ -643,7 +643,7 @@ export function ProjectsSection({
   });
 
   const heldKeys = useProjectOrderHold(sortedEntries, JSON.stringify([
-    selectedMachineId, filter.status, filter.projects, filter.vendor, filter.creators,
+    selectedMachineId, filter.status, filter.projects, filter.tags, filter.vendor, filter.creators,
     filter.lastActivity, filter.hideAutomations, filter.hideIm, filter.hideTaskCreated,
     filter.pluginSources, filter.groupBy, filter.groupDialogue, filter.groupAutomation,
     filter.groupIm, filter.groupPlugin, filter.groupDevice, filter.sortBy,

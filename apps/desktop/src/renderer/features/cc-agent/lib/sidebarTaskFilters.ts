@@ -40,12 +40,14 @@ import {
 } from '../sidebar/sidebarRightStatus';
 import { sessionActivityMs } from './dateSessionGrouping';
 import { normalizeWorkingDir, projectIdentityKeyForSession } from './projectGrouping';
+import { tagFilterPredicate, type FilterTags } from './sidebarTagFilter';
 import {
   buildProjectKeyComparisonSet,
   projectKeyComparisonSetHas,
 } from './sidebarProjectVisibility';
 
 type TaskContentFilters = Pick<UseSidebarFilterReturn, 'lastActivity' | 'creators' | 'hideAutomations'> & {
+  tags?: FilterTags;
   hideIm?: boolean;
   hideTaskCreated?: boolean;
 };
@@ -57,6 +59,7 @@ export interface SidebarDisplayFilterRules {
   hideTaskCreated: boolean;
   creators: FilterCreators;
   projects: FilterProjects;
+  tags?: FilterTags;
   vendor: FilterVendor;
   lastActivity: FilterLastActivity;
   pluginSources?: PluginSessionFilter;
@@ -155,15 +158,17 @@ export function cutoffForLastActivity(
 
 export function filterSidebarTasks(
   sessions: Session[],
-  { hideAutomations, hideIm = false, hideTaskCreated = false, creators, lastActivity }: TaskContentFilters,
+  { hideAutomations, hideIm = false, hideTaskCreated = false, creators, lastActivity, tags }: TaskContentFilters,
   creatorIndex: ReadonlyMap<string, ReadonlySet<string>>,
   now = Date.now(),
   attention?: SidebarTaskAttentionSignals,
 ): Session[] {
   const cutoff = cutoffForLastActivity(lastActivity, now);
-  if (!hideAutomations && !hideIm && !hideTaskCreated && creators === 'all' && cutoff === null) return sessions;
+  const matchesTags = tagFilterPredicate(tags);
+  if (!matchesTags && !hideAutomations && !hideIm && !hideTaskCreated && creators === 'all' && cutoff === null) return sessions;
   return sessions.filter(session =>
-    (!hideAutomations || !isAutomationHiddenSidebarSession(session))
+    (!matchesTags || matchesTags(session))
+    && (!hideAutomations || !isAutomationHiddenSidebarSession(session))
     && (!hideIm || !isImSidebarSession(session))
     && (!hideTaskCreated || !isTaskCreatedHiddenByFilter(session, attention))
     && (cutoff === null || sessionActivityMs(session) >= cutoff)
@@ -175,6 +180,7 @@ interface PreparedSidebarVisibility {
   now: number;
   cutoff: number | null;
   vendorPredicate: ReturnType<typeof harnessFilterPredicate>;
+  matchesTags: ReturnType<typeof tagFilterPredicate>;
   projectsSet: Set<string> | null;
   hiddenProjectComparisonKeys: Set<string>;
   pinnedProjectComparisonKeys: Set<string>;
@@ -191,6 +197,7 @@ function prepareSidebarVisibility(context: SidebarVisibilityContext): PreparedSi
     now,
     cutoff: cutoffForLastActivity(context.rules.lastActivity, now),
     vendorPredicate: harnessFilterPredicate(context.rules.vendor),
+    matchesTags: tagFilterPredicate(context.rules.tags),
     projectsSet: context.rules.projects === 'all' ? null : new Set(context.rules.projects),
     hiddenProjectComparisonKeys: buildProjectKeyComparisonSet(
       context.hiddenProjectKeys,
@@ -262,6 +269,7 @@ function isSessionHiddenWithPrepared(
     if (folder && demotedFolders.has(folder)) return true;
   }
 
+  if (prepared.matchesTags && !prepared.matchesTags(normalized)) return true;
   if (rules.hideAutomations && isAutomationHiddenSidebarSession(normalized)) return true;
   if (rules.hideIm && isImSidebarSession(normalized)) return true;
   if (rules.hideTaskCreated && isTaskCreatedHiddenByFilter(normalized, prepared.attention)) return true;

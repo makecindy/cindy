@@ -21520,6 +21520,10 @@
       "filterAllText": "전체",
       "filterSelectedProjects": "{{count}}개 선택됨",
       "filterSelectedHarnesses": "{{count}}개 선택됨",
+      "filterAllTags": "전체",
+      "filterUntagged": "태그 없음",
+      "filterTagUnavailable": "사용할 수 없는 태그",
+      "filterSelectedTags": "{{count}}개 선택됨",
       "filterVendorPluginHeading": "플러그인 제공",
       "filterStatus": {
         "active": "활성",

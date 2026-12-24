@@ -21520,6 +21520,10 @@
       "filterAllText": "全",
       "filterSelectedProjects": "已擇 {{count}} 案",
       "filterSelectedHarnesses": "已擇 {{count}} 項",
+      "filterAllTags": "全",
+      "filterUntagged": "未標籤",
+      "filterTagUnavailable": "籤暫不可用",
+      "filterSelectedTags": "已擇 {{count}} 項",
       "filterVendorPluginHeading": "出自法器",
       "filterStatus": {
         "active": "活躍",

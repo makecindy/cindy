@@ -57,6 +57,9 @@ sources:
   - "apps/host/src/agent/wave4/taskSendCore.ts"
   - "apps/host/src/device-link/taskCopyPeerAttachmentCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useSidebarFilter.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/sidebarTagFilter.ts"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
   - "apps/host/src/agent/wave4/taskCopyCore.ts"
   - "apps/host/src/agent/wave4/taskWaitingCore.ts"
@@ -73,8 +76,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-23
-verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
+verified: 2026-12-25
+verifiedRevision: 8941ef0025096b4b82b030a6339a548a3a8f4b0b
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -182,6 +185,12 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 ## 查看消息从哪里发出
 
 在桌面或手机的任务里，点击消息的来源标签，可回到发出它的任务或群聊。如果消息保存了来源位置，Cindy 会滚动到原对话并高亮对应消息；没有保存位置的旧消息仍会打开来源任务或群聊。
+
+## 按标签筛选任务
+
+在桌面端打开 **侧边栏显示设置 → 筛选 → 标签**，勾选一个或多个标签。选中“工作”和“待跟进”后，带其中任一标签的任务都会显示，同时带两个标签的任务只出现一次。再选一个项目，就只看该项目中符合条件的任务。置顶区保持不变。
+
+不同电脑上的同名标签可以分别勾选。选 **未打标签** 可查看没有标签的任务。任务列表和收件箱分别记住选择。要取消当前视图的标签限制，在标签菜单中选 **全部**。要一并清除其他筛选条件，选 **重置筛选**。
 
 ## 把任务移到其他项目
 
