@@ -4,7 +4,7 @@ import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { create } from 'tar';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ userData: '', version: '', archive: Buffer.alloc(0) as Buffer }));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
@@ -36,12 +36,8 @@ vi.mock('../binary-version-probe.js', async importOriginal => ({
   probeBinaryVersion: async (file: string) => fs.readFileSync(file, 'utf8'),
 }));
 
-beforeEach(() => {
-  // reset-modules: 每个临时用户目录独立加载进程级目录设置和就绪缓存。
-  vi.resetModules();
-});
-
-afterEach(() => {
+afterEach(async () => {
+  (await import('../managed-root.js')).selectInitialEngineRoot('');
   fs.rmSync(state.userData, { recursive: true, force: true });
 });
 
