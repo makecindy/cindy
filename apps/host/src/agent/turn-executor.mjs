@@ -1289,7 +1289,8 @@ export function createTurnExecutor(deps) {
       assertLocalProvider(id, turn.createOpts);
       turn.check();
       historyFor(id).noteTurnStarted(id);
-      const reopensInterruptedTurn = typeof stored?.activeTurnStartedAt === 'number'
+      const reopensInterruptedTurn = !turn.carriesUnclosedUndispatchedMarker
+        && typeof stored?.activeTurnStartedAt === 'number'
         && stored.activeTurnStartedAt > (stored.lastTurnEndedAt ?? 0);
       await deps.markStarted?.(id);
       if (deps.markStarted && !turn.markerWritten) {
@@ -1452,12 +1453,17 @@ export function createTurnExecutor(deps) {
   function openTurn(sessionId, createOpts, sendOpts, clientId) {
     assertExclusiveMarkerCanBeReplaced(sessionId);
     const group = deps.groupInput?.(sessionId);
+    const previous = turns.get(sessionId);
+    const carriesUnclosedUndispatchedMarker = Boolean(
+      previous && !previous.assertMarkerCurrent && previous.undispatchedMarkerCleanup && !previous.endDurable,
+    );
     const turn = { running: true, terminal: false, dbKind: dbKind(createOpts.agentKind),
       createOpts, sendOpts: group?.toolsDisabled ? { ...sendOpts, toolsDisabled: true } : sendOpts,
       clientId, groupInputId: group?.clientId,
-      previousGeneration: turns.get(sessionId)?.generation };
-    turns.get(sessionId)?.learnTerminal?.resolve(false);
-    turns.get(sessionId)?.learnEnd?.resolve(false);
+      previousGeneration: previous?.generation,
+      carriesUnclosedUndispatchedMarker };
+    previous?.learnTerminal?.resolve(false);
+    previous?.learnEnd?.resolve(false);
     turns.set(sessionId, turn);
     const ownerGeneration = getActiveAppSession().generation;
     turn.check = () => {
@@ -1511,7 +1517,8 @@ export function createTurnExecutor(deps) {
       || error instanceof TurnDispatchRejectedError
       || error instanceof TurnPermissionPolicyUnsupportedError
       || isUndispatchedRemoteInput(error);
-    if (turns.get(sessionId) !== turn || (turn.terminal && !turn.interruptedByShutdown) || !turn.markerWritten || !confirmedUndispatched
+    if (turns.get(sessionId) !== turn || (turn.terminal && !turn.interruptedByShutdown)
+      || !(turn.markerWritten || turn.carriesUnclosedUndispatchedMarker) || !confirmedUndispatched
       || error instanceof TurnDispatchUnconfirmedError || turn.reopensInterruptedTurn) return;
     const isShutdown = () => deps.isStoppingRuntime() || turn.interruptedByShutdown;
     const needsErrorRowOnShutdownOrHold = turn.userMessagePersisted && !turn.userAbortSettled && !turn.shutdownFailurePersisted;
@@ -1781,8 +1788,13 @@ export function createTurnExecutor(deps) {
         if (exclusiveKind !== 'Review' && previous.session === session && previous.generation === generation) return;
         throw new Error('Host turn is already running');
       }
+      const carriesUnclosedUndispatchedMarker = Boolean(
+        !assertMarkerCurrent && previous && !previous.assertMarkerCurrent
+        && previous.undispatchedMarkerCleanup && !previous.endDurable,
+      );
       const turn = { session, generation, direct: true, running: true, terminal: false,
-        dbKind: dbKind(session.agentKind), assertMarkerCurrent, exclusiveKind };
+        dbKind: dbKind(session.agentKind), assertMarkerCurrent, exclusiveKind,
+        carriesUnclosedUndispatchedMarker };
       turns.get(id)?.learnTerminal?.resolve(false);
       turns.get(id)?.learnEnd?.resolve(false);
       turns.set(id, turn);
@@ -1834,7 +1846,7 @@ export function createTurnExecutor(deps) {
         if (pendingExclusiveTurns.get(id) === turn) await abandon();
         else if (turns.get(id) === turn) {
           releaseUndispatched();
-          if (ordinaryMarkerCommitted) {
+          if (ordinaryMarkerCommitted || carriesUnclosedUndispatchedMarker) {
             await closeOrdinaryMarkerWithoutFinish(id, turn, failure => {
               turn.persistenceError = errorText(failure);
               if (deps.isCurrent()) deps.onPersistenceError(id, failure);
@@ -2016,7 +2028,8 @@ export function createTurnExecutor(deps) {
         if (turn && !deps.isStoppingRuntime()) turn.userAbortSettled = true;
         if (turn && session?.isTurnRunning?.() !== true &&
             !(turn.exclusiveKind === 'Learn' && session?.hasStartedClosing?.())) await finish(id, turn);
-        else if (turn?.userAbortSettled && turn.markerWritten && !turn.terminal && !turn.endDurable
+        else if (turn?.userAbortSettled && (turn.markerWritten || turn.carriesUnclosedUndispatchedMarker)
+          && !turn.terminal && !turn.endDurable
           && !turn.assertMarkerCurrent && turns.get(id) === turn && deps.isCurrent()) {
           await closeOrdinaryMarkerWithoutFinish(id, turn, failure => {
             log.warn('stopped turn marker end failed', { sessionId: id, error: errorText(failure) });

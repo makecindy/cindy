@@ -10251,6 +10251,84 @@ test('real send transaction: non-shutdown undispatched rejection under Desktop h
   assert.equal(await raceTask.restartContinuations(), 0);
 });
 
+test('real send transaction: failed undispatched marker close does not misclassify the next undispatched send as an interrupted turn, while preserving real interrupted and unknown-delivery markers', async t => {
+  for (const mode of ['second-fails-rejected', 'second-fails-preparing', 'real-interrupted', 'unknown-delivery']) {
+    const id = `real-tx-failed-close-next-send-${mode}`;
+    let failFirstMarkEnded = mode === 'second-fails-rejected' || mode === 'second-fails-preparing';
+    let markEndedCalls = 0;
+    let sendAttempt = 0;
+    const task = await undispatchedMarkerTask(id, {
+      previousStart: mode === 'real-interrupted' ? Date.now() - 60_000 : null,
+      markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+        markEndedCalls += 1;
+        if (failFirstMarkEnded) {
+          failFirstMarkEnded = false;
+          throw new Error('SQLITE_BUSY: transient end write failure');
+        }
+        return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+      },
+    });
+    const { maker, handles } = createRealMarkerMaker(t, {
+      send: async () => {
+        sendAttempt += 1;
+        if (mode === 'unknown-delivery' && sendAttempt === 1) {
+          throw new Error('transport error after provider dispatch');
+        }
+        throw new TurnDispatchRejectedError(`provider rejected send attempt ${sendAttempt}`);
+      },
+    });
+    let failSecondPrepare = false;
+    let prepareReadsToAllow = 0;
+    let secondPrepareFailed = false;
+    const h = createHarness({
+      ...task.deps,
+      getMaker: () => maker,
+      readSession: async sessionId => {
+        if (failSecondPrepare) {
+          if (prepareReadsToAllow > 0) {
+            prepareReadsToAllow -= 1;
+            return task.deps.readSession(sessionId);
+          }
+          secondPrepareFailed = true;
+          throw new Error('session unreadable during preparing');
+        }
+        return task.deps.readSession(sessionId);
+      },
+    });
+    t.after(() => h.queue.dispose());
+    await h.queue.enqueue(id, { clientId: 'u-1', text: 'first never dispatched' });
+    await waitFor(() => sendAttempt === 1 && Boolean(h.queue.projection(id).error) && !h.queue.projection(id).turnInProgress
+      && (!(mode === 'second-fails-rejected' || mode === 'second-fails-preparing') || markEndedCalls === 1));
+    assert.equal(handles[0]?.sent.length ?? 0, 0, `mode=${mode}`);
+    assert.equal(task.state.markerWritten, 1, `mode=${mode}`);
+    assert.equal(isMarkerOpen(await task.marker()), true, `mode=${mode} marker should remain open after send 1`);
+    if (mode === 'second-fails-preparing') {
+      failSecondPrepare = true;
+      prepareReadsToAllow = 1;
+    }
+    await h.queue.enqueue(id, { clientId: 'u-2', text: 'second never dispatched' });
+    await waitFor(() => !h.queue.projection(id).turnInProgress
+      && (mode === 'second-fails-preparing'
+        ? secondPrepareFailed && markEndedCalls >= 2
+        : sendAttempt === 2 && (mode !== 'second-fails-rejected' || markEndedCalls >= 2)));
+    failSecondPrepare = false;
+    await h.queue.dispose();
+    await settle();
+    if (mode === 'second-fails-rejected' || mode === 'second-fails-preparing') {
+      assert.equal(sendAttempt, mode === 'second-fails-preparing' ? 1 : 2, `mode=${mode}`);
+      assert.equal(task.state.markerWritten, mode === 'second-fails-preparing' ? 1 : 2, `mode=${mode}`);
+      assert.ok(markEndedCalls >= 2, `mode=${mode} expected second send to retry closing marker, got markEndedCalls=${markEndedCalls}`);
+      assert.equal(isMarkerOpen(await task.marker()), false, `mode=${mode} marker=${JSON.stringify(await task.marker())}`);
+      assert.equal(await task.restartContinuations(), 0, `mode=${mode} cold restart must not auto-continue never-dispatched sends`);
+    } else {
+      assert.equal(sendAttempt, 2, `mode=${mode}`);
+      assert.equal(markEndedCalls, 0, `mode=${mode} must not close real interrupted or unknown-delivery marker`);
+      assert.equal(isMarkerOpen(await task.marker()), true, `mode=${mode} marker=${JSON.stringify(await task.marker())}`);
+      assert.equal(await task.restartContinuations(), 1, `mode=${mode} cold restart must still resume once`);
+    }
+  }
+});
+
 test('real send transaction: replay settles undispatched failures, preserves unknown/interrupted markers, and closes after delivery', async t => {
   for (const mode of ['undispatched', 'rejected', 'interrupted-rejected', 'cancelled-rejected', 'interrupted-cancelled-rejected', 'unknown', 'shutdown-unknown', 'delivered', 'interrupted-undispatched']) {
     const id = `real-tx-replay-${mode}`;
