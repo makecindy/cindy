@@ -107,7 +107,7 @@ import { removeRefById } from '../cindy-media/ledger.js';
 import { ghostToolDeclaresHandoff } from '../../shared/ghost.js';
 import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
-import { restorePluginPageSession } from '../mcp-apps/pluginPageCall.js';
+import { createPluginPageColdRestorer } from './pluginPageColdRestore.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
 import { archiveQuietSilentTask } from '../scheduler-host/quietRunArchive.desktop.js';
 import {
@@ -25257,13 +25257,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         content: [{ type: 'text', text: JSON.stringify(result) }] };
     }
     const pageSessionId = grant.sessionId;
-    const session = await withSendToSessionLock(pageSessionId, () => restorePluginPageSession(pageSessionId, {
+    const restoreColdSession = createPluginPageColdRestorer({
       getSession: (id) => maker.getSession(id),
       getMeta: (id) => maker.getSessionMeta(id),
-      buildCreateOpts: (id, meta) => buildCreateOptsForQueuedSession(id, meta, true),
-      bootstrap: async (opts) => (await bootstrapSession({ ...opts, effort: opts.effort as Effort | undefined, permissionMode: permissionModeOrAsk(opts.permissionMode) }, assertOwner)).session,
-      assertCurrent: async () => { await grant.assertCurrent(); assertOwner(); },
-    }));
+      buildQueuedCreateOpts: (id, meta, inheritTargetPlanMode) => buildCreateOptsForQueuedSession(id, meta, inheritTargetPlanMode),
+      withStderr: buildCreateOptsWithStderr,
+      reconcile: reconcileCreateOptsAgainstDb,
+      bootstrapSession: (opts, assertAccess) => bootstrapSession(opts, assertAccess),
+      assertOwner,
+      assertCurrent: () => grant.assertCurrent(),
+    });
+    const session = await withSendToSessionLock(pageSessionId, () => restoreColdSession(pageSessionId));
     await grant.assertCurrent();
     signal.throwIfAborted();
     if (session.remoteHostId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
