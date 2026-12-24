@@ -134,6 +134,15 @@ describe('buildHelpPrompt', () => {
       expect(clear).toContain('Queued messages that have not been sent may be discarded');
     },
   );
+
+  it('keeps the Feishu progress-card reply timing aligned with the settings copy', () => {
+    const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'feishu-bot');
+    expect(docs).toHaveLength(1);
+    const prompt = buildHelpPrompt(history, 'en', 'claude-code', docs);
+    expect(prompt).toContain('Replies are usually sent in a new message after the work is finished');
+    expect(prompt).toContain('before asking a question or requesting confirmation, some of the reply text may still be sent');
+    expect(prompt).not.toContain('Turn off the progress card to receive the result in a new message when the task finishes');
+  });
 });
 
 describe('truncateHelpHistory', () => {

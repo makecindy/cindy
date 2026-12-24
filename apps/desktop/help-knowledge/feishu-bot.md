@@ -36,7 +36,7 @@ Cindy can take requests and send you DMs through a Feishu or Lark bot that you a
 
 - For your own bot, open **Notifications** under **More settings**, even if a buddy replies. For a buddy’s dedicated bot, select its connection name in the Feishu / Lark list.
 - **Emoji reactions** and **Progress card** are independent and both start on. Turn off emoji reactions to stop automatic reactions to incoming messages.
-- Turn off the progress card to receive the result in a new message when the task finishes. You can still follow the task in Cindy. Questions and approval requests still arrive.
+- Turn off the progress card to hide progress. Replies are usually sent in a new message after the work is finished; before asking a question or requesting confirmation, some of the reply text may still be sent. You can still follow the task in Cindy, and questions and approval requests still arrive.
 
 **Notifications (shown after the bot is bound):**
 
