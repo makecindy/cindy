@@ -70,7 +70,7 @@ export interface MobileResolvedRemoteMedia {
 export interface MobileRemoteMediaFetchOptions {
   onFileTrace?: (trace: number) => void;
   playback?: boolean;
-  adaptivePlayback?: boolean;
+  adaptivePlayback?: boolean | 'stalled';
   originalImage?: boolean;
   revalidate?: boolean;
   beforeFetch?: () => Promise<unknown>;
@@ -100,7 +100,7 @@ export interface MobileRemoteMediaResolverDeps {
 }
 
 export interface MobileRemoteMediaResolveOptions {
-  adaptivePlayback?: boolean;
+  adaptivePlayback?: boolean | 'stalled';
   revalidate?: boolean;
   beforeFetch?: () => Promise<unknown>;
   onFileExportStart?: () => void;
@@ -121,7 +121,7 @@ export const REMOTE_MEDIA_NEVER_EXPIRES = "9999-12-31T00:00:00.000Z";
 export type ResolveRemoteMediaFn = (
   media: Pick<NormalizedToolMedia, "url" | "previewable"> & {
     kind: NormalizedToolMedia["kind"] | "file";
-    adaptivePlayback?: boolean;
+    adaptivePlayback?: boolean | 'stalled';
     thumbnail?: boolean;
     videoCompat?: FilePeerVideoCompat;
   },
@@ -244,7 +244,7 @@ export async function resolveMobileRemoteMedia(
   }
   const fetchOpts = {
     ...(media.kind === 'image' && retainCopy && !opts?.thumbnail && !opts?.preview ? { originalImage: true } : {}),
-    ...(media.kind === 'video' && opts?.stream !== false ? { playback: true, ...(opts?.adaptivePlayback ? { adaptivePlayback: true } : {}) } : {}),
+    ...(media.kind === 'video' && opts?.stream !== false ? { playback: true, ...(opts?.adaptivePlayback ? { adaptivePlayback: opts.adaptivePlayback } : {}) } : {}),
     ...(opts?.revalidate || media.kind === 'video' ? { revalidate: true } : {}),
     ...(opts?.onFileExportStart ? { onFileExportStart: opts.onFileExportStart } : {}),
     ...(opts?.beforeFetch ? { beforeFetch: opts.beforeFetch } : {}),
