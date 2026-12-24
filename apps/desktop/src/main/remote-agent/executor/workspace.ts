@@ -253,7 +253,6 @@ function assignedVariableValue(
       continue;
     }
 
-    // Keep scanner offsets in the original command, but parse the logical Bash line.
     const segment = command.slice(scope.segmentStart, index).replace(/\\\n/g, (pair, offset) =>
       continuations.has(scope.segmentStart + offset) ? '' : pair);
     if (operator === '\n' && !segment.trim() && /^(?:&&|\|\|)$/.test(scope.connector)) {
