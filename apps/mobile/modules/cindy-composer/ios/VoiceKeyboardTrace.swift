@@ -3,6 +3,7 @@ import Foundation
 final class VoiceKeyboardTrace {
   enum Stage: String {
     case beforeTap, afterEndEditing, dismissRequest, dismissComplete
+    case afterKeyboardDismiss, inlineDismissRequest, inlineDismissCommit
     case edit, refocusRequested, refocusSkipped, writeOK, writeFailed
     case focusStart, focusEnd, beganEditing, endedEditing, willShow, didShow, willHide, didHide
   }
@@ -32,7 +33,7 @@ final class VoiceKeyboardTrace {
       guard active == id else { return }
     }
     guard let active, now < expires else { return }
-    if stage == .dismissRequest { expires = now + 60 }
+    if stage == .dismissRequest || stage == .inlineDismissRequest { expires = now + 60 }
     emit("ms=\(Int(now * 1000)) round=\(active) \(stage.rawValue) key=\(key) focused=\(focused) visible=\(visible)")
     if stage == .writeFailed || stage == .refocusSkipped || stage == .focusEnd {
       expires = now + 5

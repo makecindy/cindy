@@ -193,6 +193,14 @@ export function useComposerHoldToTalk({
   const activeDriverRef = useRef<HoldToTalkHybridDriver | null>(null);
   const activeRunKindRef = useRef<'hold' | 'nativeTap' | 'fallbackTap' | null>(null);
   const activeNativeSessionIdRef = useRef<string | undefined>(undefined);
+  const pendingInlineDismiss = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const round = pendingInlineDismiss.current;
+    if (round && !minimized) {
+      pendingInlineDismiss.current = undefined;
+      nativeModule?.markVoiceKeyboard?.(round, 'inlineDismissCommit');
+    }
+  }, [minimized]);
   const externalRunSeqRef = useRef(0);
   const finishingSeqRef = useRef(-1);
   const activeTapSubscriptionRef = useRef<EventSubscription | null>(null);
@@ -342,7 +350,7 @@ export function useComposerHoldToTalk({
     seq: number,
     kind: HoldToTalkExternalActionKind,
     onCleanup: () => void,
-    options?: { preserveWithoutFocus?: boolean },
+    options?: { preserveWithoutFocus?: boolean; inlineRound?: string },
   ) => {
     if (externalRunSeqRef.current !== seq || finishingSeqRef.current === seq) return;
     const driver = activeDriverRef.current ?? hybridDriverRef.current;
@@ -367,7 +375,7 @@ export function useComposerHoldToTalk({
         nativeModule?.dismissExternalOverlay?.(activeNativeSessionIdRef.current);
       }
     }
-    const round = activeRunKindRef.current === 'nativeTap' ? activeNativeSessionIdRef.current : undefined;
+    const round = activeRunKindRef.current === 'nativeTap' ? activeNativeSessionIdRef.current : options?.inlineRound;
     void driver.finish(kind).then((outcome) => {
       if (externalRunSeqRef.current !== seq) return;
       onCleanup();
@@ -520,6 +528,8 @@ export function useComposerHoldToTalk({
     const seq = ++externalRunSeqRef.current;
     const startedAtMs = Date.now();
     const limitSeconds = driver.limitSeconds ?? HYBRID_HOLD_LIMIT_SECONDS;
+    const inlineRound = inline && nativeModule?.voiceKeyboardTrace ? `ios-tap-${++nextTapOverlaySessionId}` : undefined;
+    if (inlineRound) nativeModule?.markVoiceKeyboard?.(inlineRound, 'beforeTap');
     activeRunKindRef.current = inline ? 'fallbackTap' : useNative ? 'nativeTap' : 'fallbackTap';
     runStartedAtRef.current = startedAtMs;
     runTargetDetachedRef.current = false;
@@ -528,6 +538,7 @@ export function useComposerHoldToTalk({
     clearNotice();
     if (!useNative) {
       Keyboard.dismiss();
+      if (inlineRound) nativeModule?.markVoiceKeyboard?.(inlineRound, 'afterKeyboardDismiss');
       playHaptic('commit');
     }
     onHoldStartRef.current?.({ tapMode: true });
@@ -547,6 +558,10 @@ export function useComposerHoldToTalk({
       if (activeFallbackOverlayIdRef.current) {
         dismissMobileVoiceOverlay(activeFallbackOverlayIdRef.current);
         activeFallbackOverlayIdRef.current = null;
+      }
+      if (inlineRound && minimizedRef.current) {
+        pendingInlineDismiss.current = inlineRound;
+        nativeModule?.markVoiceKeyboard?.(inlineRound, 'inlineDismissRequest');
       }
       leaveMinimized();
     };
@@ -574,7 +589,7 @@ export function useComposerHoldToTalk({
       },
       stop: () => finishHybridDriverRun(seq, 'edit', cleanupTap, { preserveWithoutFocus: true }),
       interrupt: () => finishHybridDriverRun(seq, 'interrupted', cleanupTap),
-      edit: () => finishHybridDriverRun(seq, 'edit', cleanupTap),
+      edit: () => finishHybridDriverRun(seq, 'edit', cleanupTap, { inlineRound }),
       cancel: () => finishHybridDriverRun(seq, 'cancel', cleanupTap),
       send: () => finishHybridDriverRun(seq, 'send', cleanupTap),
     }, limitSeconds);
