@@ -1082,7 +1082,6 @@ async function processClaimedMessage(
     }
   }
 
-  // The initial DM has no thread id. Only a native topic reply can reuse its root.
   const { root_id: root, thread_id: thread } = data.message ?? {};
   const directRoot = !isGroup && senderIsOwner && /^oc_[A-Za-z0-9_-]+$/.test(chatId) && getScope().directTopics?.()
     ? !root && !thread && !parentMessageId ? messageId
