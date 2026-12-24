@@ -9,6 +9,7 @@ import { CodexResumePreparationBlockedError, NotSupportedError, isCodexHistoryRe
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 import { isClaudeSessionOwnerRefusedError } from '@cindy/maker-shared/error-redaction';
 
+import { isCompanionShadowed } from '../companion-cloud/homes.js';
 import { assertCindyMakeSessionAvailable } from '../cindy-make/featureGate.js';
 import { parseProviderShareAgentDeviceId } from '../device-link/providerShareGuestCore.js';
 import type { remoteBackgroundInvoke } from '../device-link/index.js';
@@ -23,7 +24,7 @@ import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { ForkSessionArgs } from '../localDb/client/tx/types.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
-import { sessions, messages } from '../localDb/schema';
+import { botProfiles, botSessionLinks, sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
 import { parseAgentMetaRecord } from '../localDb/messageMutations.js';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
@@ -190,9 +191,29 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
   if (!source || source.status !== 'active') {
     throw forkError('SOURCE_NOT_FOUND', 'Source task is unavailable');
   }
-  if ((source.source === 'side-chat' && !source.sideChatPromoted) || source.source === 'review' || source.source === 'bot') {
+  if ((source.source === 'side-chat' && !source.sideChatPromoted) || source.source === 'review') {
     throw forkError('UNSUPPORTED_HISTORY', 'Open a side chat from the main task');
   }
+  const assertCompanionMainChat = async () => {
+    const [link] = owner ? await db.select({ botId: botSessionLinks.botId })
+      .from(botSessionLinks)
+      .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+      .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+      .where(and(
+        eq(botSessionLinks.sessionId, sourceSessionId),
+        eq(botSessionLinks.role, 'canonical'),
+        isNull(botSessionLinks.routeKey),
+        isNull(botSessionLinks.archivedAt),
+        eq(botProfiles.canonicalSessionId, sourceSessionId),
+        or(isNull(botProfiles.hiddenAt), eq(botProfiles.hiddenAt, 0)),
+        eq(botProfiles.status, 'active'),
+        eq(sessions.source, 'bot'),
+        eq(sessions.status, 'active'),
+      )).limit(1) : [];
+    check();
+    if (!link || isCompanionShadowed(link.botId)) throw forkError('UNSUPPORTED_HISTORY', 'Open a side chat from the main task');
+  };
+  if (source.source === 'bot') await assertCompanionMainChat();
   if (childId) {
     const [existing] = await db.select().from(sessions).where(eq(sessions.id, childId)).limit(1);
     if (existing) {
@@ -201,6 +222,7 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
       }
       const [history] = await db.select({ total: count() }).from(messages).where(eq(messages.sessionId, childId));
       await assertTaskActionCurrent();
+      if (source.source === 'bot') await assertCompanionMainChat();
       check();
       return sessionToCamel({ ...existing, messageCount: history.total });
     }
@@ -231,7 +253,11 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
         claim = claimSideChat(profile, directory, childId, sourceSessionId, anchor.clientId!, snapshot, check);
       } : undefined,
       ...(childId ? { setSideChatRetryable: (value: boolean) => { canRetry = value; } } : {}),
-      beforeEffect, assertCurrent: async () => beforeEffect(),
+      beforeEffect,
+      assertCurrent: async () => {
+        if (source.source === 'bot') await assertCompanionMainChat();
+        beforeEffect();
+      },
     });
   } catch (error) {
     if (childId && claim && canRetry) {

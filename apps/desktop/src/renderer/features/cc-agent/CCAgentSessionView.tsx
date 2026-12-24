@@ -1285,11 +1285,6 @@ function CCAgentSessionContent({
       : null;
   const readOnly = readOnlyProp || !!session?.taskMove || session?.status === 'deleted' || (!!session && isOrcaWorkerHistory(session));
   const isOrcaLeadSessionView = session?.orcaRole === 'lead';
-  useEffect(() => {
-    if (!sessionId || !session || !canNavigateSession || readOnly
-      || ['side-chat', 'bot', 'review'].includes(session.source ?? '')) return;
-    return watchSideChatTabs(sessionId);
-  }, [sessionId, session?.id, session?.source, session?.deviceLinkDeviceId, session?.deviceLinkConnectionStatus, canNavigateSession, readOnly]);
 
   const voiceCall = useVoiceCallSummary();
   const voiceQuestionBridge = useRef<VoiceQuestionTarget | null>(null);
@@ -1405,8 +1400,15 @@ function CCAgentSessionContent({
     session?.remoteHostId,
     botMentions,
   );
-  const sideChatBlockedKey = sideChatUnavailableKey(session, rightSidebarDeviceLinkDeviceId)
+  const sideChatUnavailable = sideChatUnavailableKey(session, rightSidebarDeviceLinkDeviceId);
+  const sideChatBlockedKey = sideChatUnavailable
     ?? (canNavigateSession ? null : 'chat.sideChat.mainTaskOnly');
+  const canRestoreSideChats = canNavigateSession && !readOnly
+    && (sideChatUnavailable === null || sideChatUnavailable === 'chat.sideChat.archivedTask');
+  useEffect(() => {
+    if (!sessionId || !canRestoreSideChats) return;
+    return watchSideChatTabs(sessionId);
+  }, [sessionId, canRestoreSideChats, rightSidebarDeviceLinkDeviceId, session?.deviceLinkConnectionStatus]);
   const subagentRunStatuses = useSubagentRunStatusIndex({
     sessionId: confirmedSessionId,
     deviceId: rightSidebarDeviceLinkDeviceId,
