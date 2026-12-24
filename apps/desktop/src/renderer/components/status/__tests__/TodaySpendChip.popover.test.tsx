@@ -110,8 +110,6 @@ vi.mock('react-i18next', () => ({
         'providerAccountUsage.vercel.passResetsAt': 'Token Pass 恢复时间 {{at}}',
         'providerAccountUsage.vercel.windowUsed': '5 小时窗口已用 {{used}} / {{limit}}',
         'providerAccountUsage.vercel.windowResetsAt': '5 小时窗口恢复时间 {{at}}',
-        'providerAccountUsage.deepSeek.chipBalance': '余额 {{balance}}',
-        'providerAccountUsage.deepSeek.balanceLine': '余额 {{total}}（充值 {{toppedUp}} / 赠送 {{granted}}）',
         'quotaCard.waiting': '等待额度数据',
         'quotaCard.latestMessageTitle': '最近一轮',
         'chat.messageActionBar.userTurnCostDetailsTitle': '本轮明细',
@@ -2414,7 +2412,7 @@ describe('TodaySpendChip Vercel AI Gateway balance', () => {
     const trigger = screen.getByTestId('task-usage-trigger');
     expect(trigger.textContent).toContain('余额 US$12.50');
     const { card } = openCardFromHover();
-    expect(within(card).getByText('余额 US$12.50（充值 US$10.00 / 赠送 US$2.50）')).toBeTruthy();
+    expect(within(card).getByText('总额 US$12.50（赠送 US$2.50 · 充值 US$10.00）')).toBeTruthy();
     expect(card.textContent).not.toContain('团队 API 余额');
     expect(card.textContent).not.toContain('Token Pass');
   });
