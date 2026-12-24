@@ -28,8 +28,10 @@ import {
   CINDY_BRIDGE_EXTENSION_SOURCE,
   CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS,
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
+  normalizePiBalanceRejection,
 } from '../cindy-bridge-source.js';
 import { CONTROL_MARKER_KEY_FILENAME } from '../control-request-marker.js';
+import { limitSkillPromptDescriptions } from '../skill-prompt-budget.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
 
 it('only exposes a signal to request an isolated worktree in the IM project query bridge', async () => {
@@ -82,6 +84,101 @@ it('only exposes a signal to request an isolated worktree in the IM project quer
   expect(registerTool).not.toHaveBeenCalled();
   expect(context.registerCindyPlanTool).toHaveBeenCalledWith(context.pi);
   expect(context.registerCindyQuestionTool).toHaveBeenCalledWith(context.pi);
+});
+
+describe('skill prompt description budget', () => {
+  it('leaves short descriptions and prompts without skills untouched', () => {
+    const short = '<available_skills><skill><name>demo</name><description>短描述</description><location>/skills/demo</location></skill></available_skills>';
+    expect(limitSkillPromptDescriptions(short)).toBeUndefined();
+    expect(limitSkillPromptDescriptions('<description>' + 'x'.repeat(200) + '</description>')).toBeUndefined();
+  });
+
+  it('truncates by Unicode code points at a natural boundary and preserves metadata', () => {
+    const prompt = '<available_skills><skill><name>demo</name><description>'
+      + '这是一个很长的技能描述，用于说明它会在自然标点处安全截断。'.repeat(8)
+      + '</description><location>/skills/demo/SKILL.md</location></skill></available_skills>';
+    const result = limitSkillPromptDescriptions(prompt);
+    expect(result).toBeDefined();
+    expect(result).toContain('<name>demo</name>');
+    expect(result).toContain('<location>/skills/demo/SKILL.md</location>');
+    const description = result!.match(/<description>(.*?)<\/description>/u)![1];
+    expect(Array.from(description).length).toBeLessThanOrEqual(160);
+    expect(description.endsWith('…')).toBe(true);
+  });
+
+  it('decodes and re-escapes entities without splitting emoji or entities', () => {
+    const value = '&apos; &amp; &lt; &gt; &quot; 😀 '.repeat(40);
+    const prompt = `<available_skills><skill><name>entities</name><description>${value}</description><location>/skills/entities</location></skill></available_skills>`;
+    const result = limitSkillPromptDescriptions(prompt)!;
+    const description = result.match(/<description>(.*?)<\/description>/u)![1];
+    const decoded = description.replace(/&(#(?:x[0-9a-f]+|[0-9]+)|amp|lt|gt|quot|apos);/giu, (match, entity: string) => {
+      if (entity === 'amp') return '&';
+      if (entity === 'lt') return '<';
+      if (entity === 'gt') return '>';
+      if (entity === 'quot') return '"';
+      if (entity === 'apos') return "'";
+      const radix = entity[1]?.toLowerCase() === 'x' ? 16 : 10;
+      return String.fromCodePoint(Number.parseInt(entity.slice(radix === 16 ? 2 : 1), radix));
+    });
+    expect(Array.from(decoded).length).toBeLessThanOrEqual(160);
+    expect(decoded.endsWith('…')).toBe(true);
+    expect(description).not.toMatch(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);)/iu);
+    expect(description).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u);
+    expect(result).toContain('<location>/skills/entities</location>');
+    expect(limitSkillPromptDescriptions(result)).toBeUndefined();
+  });
+
+  it('only edits descriptions inside available skills and reports the real-skill byte reduction', () => {
+    const outside = '<description>' + 'outside '.repeat(30) + '</description>';
+    const skills = Array.from({ length: 59 }, (_, index) => `<skill><name>skill-${index}</name><description>${index % 3 === 0 ? '长描述 '.repeat(80) : 'short description'}</description><location>/skills/skill-${index}/SKILL.md</location></skill>`).join('');
+    const prompt = outside + `<available_skills>${skills}</available_skills>`;
+    const result = limitSkillPromptDescriptions(prompt)!;
+    expect(result.slice(0, outside.length)).toBe(outside);
+    expect(Buffer.byteLength(prompt)).toBeGreaterThan(Buffer.byteLength(result));
+    expect(Buffer.byteLength(prompt) - Buffer.byteLength(result)).toBeGreaterThan(1000);
+    expect(limitSkillPromptDescriptions(result)).toBeUndefined();
+  });
+
+  it('does not let an unclosed skill tag in prose capture a later skills block', () => {
+    const proseDescription = '<description>' + 'prose '.repeat(80) + '</description>';
+    const realDescription = '<description>' + 'real skill '.repeat(80) + '</description>';
+    const prompt = '<available_skills> prose mentions ' + proseDescription
+      + '<available_skills><skill><name>real</name>' + realDescription
+      + '<location>/skills/real/SKILL.md</location></skill></available_skills>';
+    const result = limitSkillPromptDescriptions(prompt)!;
+    expect(result).toContain(proseDescription);
+    expect(result).toContain('<name>real</name>');
+    const real = result.match(/<name>real<\/name>[\s\S]*?<description>(.*?)<\/description>/u)![1];
+    expect(Array.from(real).length).toBeLessThanOrEqual(160);
+    expect(real.endsWith('…')).toBe(true);
+  });
+
+  it('chains with task and hosted workspace before_agent_start injections', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const start = source.indexOf('const taskSystemPromptFile =');
+    const end = source.indexOf('if (localHostToolsOnly)', start);
+    const compiled = ts.transpileModule(source.slice(start, end), {
+      compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const handlers: Array<(event: any) => any> = [];
+    const context: Record<string, any> = {
+      process: { env: { CINDY_PI_TASK_SYSTEM_PROMPT_FILE: '/fixture/task.md' } },
+      readFileSync: () => 'taskSystemPrompt',
+      pi: { on: (_name: string, handler: (event: any) => any) => handlers.push(handler) },
+    };
+    runInNewContext(compiled, context);
+    expect(handlers).toHaveLength(2);
+    let event = { systemPrompt: 'base\n# Workspace\nworkspace-note\n<available_skills><skill><name>demo</name><description>' + 'x'.repeat(300) + '</description><location>/skills/demo/SKILL.md</location></skill></available_skills>' };
+    for (const handler of handlers) {
+      const result = handler(event);
+      if (result?.systemPrompt) event = { ...event, systemPrompt: result.systemPrompt };
+    }
+    expect(event.systemPrompt).toContain('base\n# Workspace\nworkspace-note');
+    expect(event.systemPrompt).toContain('taskSystemPrompt');
+    expect(event.systemPrompt).toContain('<name>demo</name>');
+    expect(event.systemPrompt).toContain('<location>/skills/demo/SKILL.md</location>');
+    expect(Array.from(event.systemPrompt.match(/<description>(.*?)<\/description>/u)![1]).length).toBeLessThanOrEqual(160);
+  });
 });
 
 it('strips Fast control paths from shell environments without mutating the runner environment', () => {
@@ -660,6 +757,44 @@ async function loadRejectedRequestHooks(): Promise<{
   return { hooks, fire, commands };
 }
 
+it('inspects input item limits in the registered Pi retry command', async () => {
+  const { commands } = await loadRejectedRequestHooks();
+  const inspect = commands.get('cindy-retry-history')!;
+  const nonce = '3'.repeat(32);
+  const prefix = 'cindy:retry-history:' + nonce + ':';
+  const limit = 'Invalid input: Maximum of 1000 items allowed in input.';
+  for (const [errorMessage, requestTooLarge, provider] of [
+    ['400: ' + JSON.stringify({ code: 'InvalidParameter', message: limit }), true],
+    ['400 InvalidParameter: ' + limit, true],
+    [limit, true],
+    ['OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
+    ['Azure OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
+    ['OpenAI API error (400): ' + JSON.stringify({ message: 'Invalid input: expected string' }), false],
+    ['429: ' + limit, false],
+    [limit + 'images.', false],
+    ['cindy API error (400): ' + JSON.stringify({ message: limit }), true, 'cindy'],
+    ['cindy API error (400): 400 ' + limit, true, 'cindy'],
+    ['cindy API error (400): ' + JSON.stringify({ message: limit }), false, 'other'],
+    ['cindy API error (400): ' + JSON.stringify({ message: limit }), false],
+  ] as [string, boolean, string?][]) {
+    const notify = vi.fn();
+    await inspect(encodeURIComponent(JSON.stringify({ nonce, entryId: 'u' })), {
+      sessionManager: {
+        getLeafId: () => 'f',
+        getBranch: () => [
+          { id: 'u', type: 'message', message: { role: 'user', content: 'draft' } },
+          { id: 'f', type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider, errorMessage } },
+        ],
+      },
+      ui: { notify },
+    });
+    expect(notify).toHaveBeenCalledOnce();
+    const text = notify.mock.calls[0]![0] as string;
+    expect(text.startsWith(prefix)).toBe(true);
+    expect(JSON.parse(text.slice(prefix.length)).branch).toEqual({ parentId: null, requestTooLarge });
+  }
+});
+
 it.each([
   [{ shellPath: '/fixture/custom shell', shellCommandPrefix: ' export PROBE=ok\n' }, '/fixture/custom shell', ' export PROBE=ok\n'],
   [{ shellPath: '  ', shellCommandPrefix: 12 }, undefined, undefined],
@@ -771,7 +906,30 @@ describe('cindy-bridge extension source', () => {
     expect(guarded).toBeGreaterThan(source.lastIndexOf('installCindyCacheRecovery(pi)'));
     expect(hook).toBeGreaterThan(guarded);
     expect(source.indexOf('registerCindyNativeProviderAdapters(pi, cacheRecovery)')).toBeGreaterThan(hook);
-    expect(source.match(/pi\.on\('message_end'/g)).toHaveLength(1);
+    expect(source.slice(hook, source.indexOf('registerCindyNativeProviderAdapters(pi, cacheRecovery)')))
+      .toContain('normalizePiBalanceRejection(message.errorMessage)');
+  });
+
+  it('normalizes Pi balance 429 so the native retry classifier treats it as terminal', () => {
+    const error = { type: 'insufficient_balance_error', message: 'Insufficient balance', code: '429' };
+    expect(normalizePiBalanceRejection('429: ' + JSON.stringify(error))).toBe(
+      '429: ' + JSON.stringify({ ...error, code: 'insufficient_quota' }),
+    );
+    const response = { error: { code: 'insufficient_balance_error', message: 'Insufficient balance' }, request_id: 'test' };
+    expect(normalizePiBalanceRejection('HTTP 429: ' + JSON.stringify(response))).toBe(
+      'HTTP 429: ' + JSON.stringify({ ...response, error: { ...response.error, code: 'insufficient_quota', type: 'insufficient_balance_error' } }),
+    );
+  });
+
+  it.each([
+    '429: {"error":{"type":"insufficient_balance_error","code":"rate_limit_exceeded"}}',
+    '429: {"type":"rate_limit_error","code":"insufficient_balance_error"}',
+    '429: {"type":"rate_limit_exceeded","message":"insufficient_balance_error"}',
+    '429: {"type":"budget_exceeded","code":"429"}',
+    '429: insufficient_balance_error',
+    '503: {"type":"insufficient_balance_error"}',
+  ])('preserves unrelated Pi provider errors %s', (message) => {
+    expect(normalizePiBalanceRejection(message)).toBeUndefined();
   });
 
   it('leaves a marker-shaped user message untouched outside a subagent process', () => {
@@ -849,6 +1007,33 @@ describe('cindy-bridge extension source', () => {
     expect(finished).toBe(false);
     answer('No');
     expect((await run).details).toEqual({ answers: { 'Continue?': 'No' }, cancelled: false });
+  });
+
+  it('announces each built-in select immediately before opening it and preserves the full reply', async () => {
+    const calls: string[][] = [];
+    const reply = JSON.stringify(['Train', 'Window seat']);
+    const result = await loadQuestionTool().execute('travel', {
+      questions: [
+        { question: 'How?', options: ['Train', 'Bus'] },
+        { question: 'Where?' },
+        { question: 'When?', options: ['Today', 'Tomorrow'] },
+      ],
+    }, undefined, undefined, {
+      ui: {
+        setStatus(key: string, id: string) { calls.push([key, id]); },
+        async select(title: string, options: string[]) {
+          calls.push([title, ...options]);
+          return title === 'How?' ? reply : 'Tomorrow';
+        },
+        async input(title: string) { calls.push([title]); return 'Central'; },
+      },
+    });
+    expect(calls).toEqual([
+      ['cindy:question-select', 'travel'], ['How?', 'Train', 'Bus'],
+      ['Where?'],
+      ['cindy:question-select', 'travel'], ['When?', 'Today', 'Tomorrow'],
+    ]);
+    expect(result.details.answers).toEqual({ 'How?': reply, 'Where?': 'Central', 'When?': 'Tomorrow' });
   });
 
   it('returns a typed answer outside the options as a real answer, not a cancel (#4273)', async () => {
@@ -2403,6 +2588,149 @@ describe('cindy-bridge extension source', () => {
     expectRejectedToolCallRecovery(out.contents[2].parts[1].text);
   });
 
+  it('strips NUL from tool_result text while keeping layout, ANSI and image blocks', async () => {
+    const live = await loadRejectedRequestHooks();
+    const ctx = { ui: { confirm: vi.fn(), notify: vi.fn() } };
+    const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' };
+    const event = {
+      toolName: 'read',
+      toolCallId: 'call_nul',
+      content: [
+        { type: 'text', text: 'foo\u0000\u0000bar\n\t\x1b[31mred\x1b[0m' },
+        image,
+      ],
+    };
+    const out = await live.fire('tool_result', event, ctx);
+    expect(out).toEqual({
+      content: [
+        { type: 'text', text: 'foobar\n\t\x1b[31mred\x1b[0m' },
+        image,
+      ],
+    });
+    expect((event.content[0] as { text: string }).text).toBe('foo\u0000\u0000bar\n\t\x1b[31mred\x1b[0m');
+
+    const clean = {
+      toolName: 'read',
+      toolCallId: 'call_clean',
+      content: [{ type: 'text', text: 'plain\n\t\x1b[0m' }, image],
+    };
+    expect(await live.fire('tool_result', clean, ctx)).toBeUndefined();
+  });
+
+  it('strips NUL in the context hook from string content and text blocks', async () => {
+    const live = await loadRejectedRequestHooks();
+    const image = { type: 'image', mimeType: 'image/png', data: 'AAAA' };
+    const messages = [
+      { role: 'user', content: 'hello\u0000world\n\tline' },
+      { role: 'assistant', stopReason: 'stop', content: [
+        { type: 'text', text: 'answer\u0000text' },
+        { ...image },
+      ] },
+      { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', isError: false,
+        content: [{ type: 'text', text: 'out\u0000put' }, image] },
+    ];
+    const out = await live.fire('context', { messages }, { model: { api: 'openai-completions' } });
+    expect(out.messages[0].content).toBe('helloworld\n\tline');
+    expect(out.messages[1].content[0].text).toBe('answertext');
+    expect(out.messages[1].content[1]).toBe(messages[1].content[1]);
+    expect(out.messages[2].content[0].text).toBe('output');
+    expect(out.messages[2].content[1]).toBe(messages[2].content[1]);
+    expect(messages[0].content).toBe('hello\u0000world\n\tline');
+
+    const clean = [{ role: 'user', content: 'plain' }];
+    expect(await live.fire('context', { messages: clean }, { model: { api: 'openai-completions' } })).toBeUndefined();
+  });
+
+  it('strips NUL before provider requests across chat, responses, anthropic and google payloads', async () => {
+    const live = await loadRejectedRequestHooks();
+    const prepare = (payload: any, model: any) =>
+      live.fire('before_provider_request', { payload }, { model, ui: { notify: vi.fn() } });
+
+    const chatPayload = {
+      messages: [
+        { role: 'system', content: 'sys\u0000tem' },
+        { role: 'user', content: 'hi\u0000\n\t\x1b[31mred\x1b[0m' },
+        { role: 'user', content: [
+          { type: 'text', text: 'pa\u0000rt' },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,AA\u0000BB' } },
+        ] },
+        { role: 'assistant', content: null, tool_calls: [
+          { type: 'function', id: 'call_1', function: { name: 'bash', arguments: '{}' } },
+        ] },
+        { role: 'tool', tool_call_id: 'call_1', content: 'tool\u0000out' },
+      ],
+    };
+    const chatOut = await prepare(chatPayload, { api: 'openai-completions', provider: 'test', id: 'chat-model' });
+    expect(chatOut.messages[0].content).toBe('system');
+    expect(chatOut.messages[1].content).toBe('hi\n\t\x1b[31mred\x1b[0m');
+    expect(chatOut.messages[2].content[0].text).toBe('part');
+    expect(chatOut.messages[2].content[1].image_url.url).toBe('data:image/png;base64,AA\u0000BB');
+    expect(chatOut.messages[4].content).toBe('toolout');
+    expect(chatPayload.messages[0].content).toBe('sys\u0000tem');
+
+    const responsesPayload = {
+      instructions: 'inst\u0000ructions',
+      input: [
+        { role: 'developer', content: 'dev\u0000eloper' },
+        { role: 'user', content: [{ type: 'input_text', text: 'in\u0000put' }] },
+        { type: 'function_call_output', call_id: 'call_2', output: 'out\u0000put' },
+        { type: 'function_call_output', call_id: 'call_3', output: [
+          { type: 'input_text', text: 'part\u0000out' },
+          { type: 'input_image', image_url: 'data:image/png;base64,AA\u0000BB' },
+        ] },
+      ],
+    };
+    const responsesOut = await prepare(responsesPayload, { api: 'openai-responses', provider: 'test', id: 'resp-model' });
+    expect(responsesOut.instructions).toBe('instructions');
+    expect(responsesOut.input[0].content).toBe('developer');
+    expect(responsesOut.input[1].content[0].text).toBe('input');
+    expect(responsesOut.input[2].output).toBe('output');
+    expect(responsesOut.input[3].output[0].text).toBe('partout');
+    expect(responsesOut.input[3].output[1].image_url).toBe('data:image/png;base64,AA\u0000BB');
+
+    const anthropicPayload = {
+      system: [{ type: 'text', text: 'sys\u0000tem' }],
+      messages: [
+        { role: 'user', content: [
+          { type: 'tool_result', tool_use_id: 'call_4', content: [
+            { type: 'text', text: 'res\u0000ult' },
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA\u0000BB' } },
+          ] },
+          { type: 'text', text: 'que\u0000stion' },
+        ] },
+        { role: 'assistant', content: [{ type: 'text', text: 'ans\u0000wer' }] },
+      ],
+    };
+    const anthropicOut = await prepare(anthropicPayload, { api: 'anthropic-messages', provider: 'test', id: 'claude-model' });
+    expect(anthropicOut.system[0].text).toBe('system');
+    expect(anthropicOut.messages[0].content[0].content[0].text).toBe('result');
+    expect(anthropicOut.messages[0].content[0].content[1].source.data).toBe('AA\u0000BB');
+    expect(anthropicOut.messages[0].content[1].text).toBe('question');
+    expect(anthropicOut.messages[1].content[0].text).toBe('answer');
+
+    const googlePayload = {
+      config: { systemInstruction: 'sys\u0000tem', temperature: 0.25 },
+      contents: [
+        { role: 'user', parts: [
+          { text: 'que\u0000stion' },
+          { inlineData: { mimeType: 'image/png', data: 'AA\u0000BB' } },
+        ] },
+        { role: 'user', parts: [
+          { functionResponse: { name: 'bash', response: { output: 'res\u0000ult' } } },
+        ] },
+      ],
+    };
+    const googleOut = await prepare(googlePayload, { api: 'google-generative-ai', provider: 'test', id: 'gemini-model' });
+    expect(googleOut.config.systemInstruction).toBe('system');
+    expect(googleOut.config.temperature).toBe(0.25);
+    expect(googleOut.contents[0].parts[0].text).toBe('question');
+    expect(googleOut.contents[0].parts[1].inlineData.data).toBe('AA\u0000BB');
+    expect(googleOut.contents[1].parts[0].functionResponse.response.output).toBe('result');
+
+    const cleanPayload = { messages: [{ role: 'user', content: 'plain' }] };
+    expect(await prepare(cleanPayload, { api: 'openai-completions', provider: 'test', id: 'chat-model' })).toBe(cleanPayload);
+  });
+
   it('keeps context rejection filtering linear across 3000 historical rejections (pi#12150)', () => {
     const filter = loadRejectedContextFilter();
     const validation = (index: number) =>
@@ -2509,7 +2837,9 @@ describe('cindy-bridge extension source', () => {
       "enum: ['status', 'notify', 'call', 'reply', 'cancel']",
     );
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("const CINDY_BOT_MEMORY_TOOL = 'bot_memory'");
-    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('mcpGateway.register(pi, { botMemoryFacade: cfg.botMemoryFacade === true });');
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('mcpGateway.register(pi, { botMemoryFacade: cfg.botMemoryFacade === true, directGhostCall: cfg.directGhostCall !== false });');
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('const ghostCall = options.directGhostCall === false ? null : this.resolveDirectGhostCall({});');
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('...(nextDirectGhostCall === false ? { directGhostCall: false } : {}),');
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("qualifiedName: 'mcp__' + serverName + '__' + toolName");
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('private readonly disclosedSchemas');
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("pi.on?.('session_compact'");
@@ -3629,6 +3959,74 @@ it('intercepts a double-wrapped envelope and an entry-tool name before they reac
   });
 });
 
+it('rejects misplaced inner args before approval only for helper send_to_session', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const requests: Array<{ method: string; params: unknown }> = [];
+  const client = { request: async (method: string, params: unknown) => {
+    requests.push({ method, params });
+    return { content: [{ type: 'text', text: 'ok' }] };
+  } };
+  const gateway = new context.Gateway();
+  gateway.add('cindy_helper', client, [
+    { name: 'list_tools', inputSchema: { type: 'object' } },
+    { name: 'call_tool', inputSchema: { type: 'object', properties: { name: { type: 'string' }, args: { type: 'object' } }, required: ['name'] } },
+  ]);
+  gateway.register({ registerTool: () => undefined });
+  await gateway.listResult({ server: 'cindy_helper', tool: 'call_tool' });
+  const malformed = {
+    server: 'cindy_helper',
+    tool: 'call_tool',
+    args: { name: 'send_to_session', args2: { target_session_id: 'session-a', message: 'finished' } },
+  };
+  expect(gateway.resolveHookedCall('cindy_mcp_call_tool', malformed)).toBeNull();
+  await expect(gateway.executeCall(malformed)).rejects.toThrow(/send_to_session.*args2.*args[.]args/);
+  for (const [args, keys] of [
+    [{ name: 'send_to_session', args_level: null }, 'args.args_level'],
+    [{ name: 'send_to_session', ...malformed.args.args2 }, 'args.message, args.target_session_id'],
+    [{ name: 'send_to_session', args_level: null, args2: null }, 'args.args2, args.args_level'],
+    [{ name: 'send_to_session', args2: null, args_level: null }, 'args.args2, args.args_level'],
+    [{ name: 'send_to_session', ['k'.repeat(41)]: null, 'library:assets/x': null, 'a\nb': null }, 'unrecognized keys'],
+    [{ name: 'send_to_session', args_level: null, 'a\nb': null }, 'args.args_level'],
+    [{ name: 'send_to_session', f: 1, e: 1, d: 1, c: 1, b: 1, a: 1 }, 'args.a, args.b, args.c, args.d, args.e'],
+  ] as const) {
+    expect(gateway.resolveHookedCall('cindy_mcp_call_tool', { ...malformed, args })).toBeNull();
+    await expect(gateway.executeCall({ ...malformed, args })).rejects.toThrow(`Received ${keys} instead of args.args.`);
+  }
+  expect(requests).toHaveLength(0);
+
+  const valid = { name: 'send_to_session', args: malformed.args.args2 };
+  for (const args of [valid, { ...valid, args2: { message: 'ignored' } }, { name: 'another_tool', args2: {} },
+    { name: 'list_tasks', args_level: null }, { name: 'send_to_session' }]) {
+    await gateway.executeCall({ ...malformed, args });
+    expect(requests.at(-1)?.params).toEqual({ name: 'call_tool', arguments: args });
+  }
+
+  for (const server of ['acme_tools', 'cindy_helper']) {
+    gateway.add(server, client, [{
+      name: 'call_tool',
+      inputSchema: {
+        type: 'object', required: ['name', 'args2'],
+        properties: { name: { type: 'string' }, args: { type: 'object' }, args2: { type: 'object' } },
+      },
+    }]);
+    await gateway.listResult({ server, tool: 'call_tool' });
+    await gateway.executeCall({ ...malformed, server });
+    expect(requests.at(-1)?.params).toEqual({ name: 'call_tool', arguments: malformed.args });
+  }
+  expect(requests).toHaveLength(7);
+});
+
 it('passes through inner tools that legitimately declare an args parameter, repeatedly', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const compiled = ts.transpileModule(
@@ -3960,4 +4358,56 @@ it('retries failed MCP server connects on subsequent mcp-sync instead of caching
     token: 'tok-2',
     servers: [{ name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' }],
   });
+});
+
+it('persists direct ghost-call disablement when mcp-sync omits the flag', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const gatewayStart = source.indexOf('const CINDY_MCP_LIST_TOOLS');
+  const gatewayEnd = source.indexOf('async function connectServer', gatewayStart);
+  const gatewayCompiled = ts.transpileModule(
+    source.slice(gatewayStart, gatewayEnd) + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const gatewaySandbox: Record<string, any> = { createHash, console, process: { env: {} } };
+  runInNewContext(gatewayCompiled, gatewaySandbox);
+  const mcpGateway = new gatewaySandbox.Gateway();
+  mcpGateway.add('cindy', { request: async () => ({ content: [] }), close: async () => {} }, [
+    { name: 'ghost_call', description: 'ghost', inputSchema: { type: 'object', properties: {} } },
+  ], 'Cindy');
+
+  const syncStart = source.indexOf('const mcpServerFingerprints = new Map<string, string>();');
+  const syncEnd = source.indexOf("console.error('[cindy-bridge] MCP gateway ready", syncStart);
+  const syncCompiled = ts.transpileModule(
+    `async function run(ctx: any) {\n`
+      + `const { mcpGateway, connectServer, safeMcpFailure, pi, cfg, token, servers, SECRET_ENV_NAMES, createHash } = ctx;\n`
+      + `let syncMcpGateway: any = null;\n`
+      + source.slice(syncStart, syncEnd)
+      + `\nreturn { syncMcpGateway };\n}\n(globalThis as any).run = run;`,
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const env: Record<string, string> = {};
+  const registered: string[] = [];
+  const sandbox: Record<string, any> = { process: { env }, console: { error: () => {} }, createHash };
+  runInNewContext(syncCompiled, sandbox);
+  const pi = { on: () => {}, registerTool: (tool: { name: string }) => registered.push(tool.name) };
+  const connectServer = async () => ({
+    client: { request: async () => ({ content: [] }), close: async () => {} },
+    tools: [{ name: 'ghost_call', description: 'ghost', inputSchema: { type: 'object', properties: {} } }],
+  });
+  const { syncMcpGateway } = await sandbox.run({
+    mcpGateway,
+    connectServer,
+    safeMcpFailure: (err: unknown) => String(err),
+    pi,
+    cfg: { directGhostCall: false },
+    token: 'tok-1',
+    servers: [{ name: 'cindy', url: 'http://127.0.0.1:9000/mcp/cindy' }],
+    SECRET_ENV_NAMES: new Set<string>(),
+    createHash,
+  });
+  await syncMcpGateway({ token: 'tok-2', servers: [{ name: 'cindy', url: 'http://127.0.0.1:9000/mcp/cindy' }] }, {});
+  expect(JSON.parse(env.CINDY_PI_MCP_BRIDGE).directGhostCall).toBe(false);
+  registered.length = 0;
+  mcpGateway.register(pi, { directGhostCall: JSON.parse(env.CINDY_PI_MCP_BRIDGE).directGhostCall });
+  expect(registered).not.toContain('mcp__cindy__ghost_call');
 });

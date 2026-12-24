@@ -2,7 +2,7 @@ import {
   shouldRefreshLatestMessageWindowOnReopen,
   type MessagePageRetryResult,
 } from '@/session/messagePaging';
-import type { RemoteSession } from '@/session/types';
+import type { RemoteMessage, RemoteSession } from '@/session/types';
 import type { MessageHistoryRead } from '@/session/sessionEmptyState';
 import { readProgressiveMessageWindow } from '@/device-link/sessionSnapshotSingleFlight';
 
@@ -68,5 +68,23 @@ export async function syncSessionMessageWindow(input: SessionMessageWindowSync):
   if (input.isCurrent()) {
     input.commit(session, page);
     if (page === null) markHistorySynced();
+  }
+}
+
+export async function readReplacementCoveringSends(input: {
+  baseline: readonly RemoteMessage[];
+  storedRows(): readonly RemoteMessage[];
+  read(): Promise<MessagePageRetryResult>;
+  isCurrent(): boolean;
+}): Promise<MessagePageRetryResult> {
+  let before = input.baseline;
+  for (let rereads = 0; ; rereads += 1) {
+    const page = await input.read();
+    if (rereads === 2 || !input.isCurrent()) return page;
+    const known = [...before, ...page.messages];
+    const ids = new Set(known.map((row) => row.id).filter(Boolean));
+    const clientIds = new Set(known.map((row) => row.clientId).filter(Boolean));
+    before = input.storedRows();
+    if (before.every((row) => row.role !== 'user' || ids.has(row.id) || clientIds.has(row.clientId))) return page;
   }
 }

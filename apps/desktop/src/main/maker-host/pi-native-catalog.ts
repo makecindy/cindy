@@ -1,4 +1,4 @@
-import { copilotModelsUrl, providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
+import { copilotModelsUrl, isMiniMaxPlanDeepSeekFlash, providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
 import type { PiNativeApi, PiNativeModelSpec, PiNativeProviderSpec, PiNativeProvidersResult } from '@cindy/maker-core';
 import { PI_REASONING_EFFORTS, discoveredVideoModelMaxOutput, resolvePiModelRoute, runtimeCustomProviderId } from '@cindy/model-providers';
 import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
@@ -139,6 +139,17 @@ function isOfficialOpenAIChatEndpoint(baseUrl: string): boolean {
     return url.origin === 'https://api.openai.com' && /^\/v1\/?$/.test(url.pathname)
       && !url.search && !url.hash;
   } catch { return false; }
+}
+
+function isOfficialCommandCodeEndpoint(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl);
+    return url.origin === 'https://api.commandcode.ai' &&
+      /^\/provider(?:\/v1)?\/?$/.test(url.pathname) &&
+      !url.search && !url.hash && !url.username && !url.password;
+  } catch {
+    return false;
+  }
 }
 
 const COPILOT_NATIVE_APIS = new Set<PiNativeApi>([
@@ -598,6 +609,14 @@ export function buildPiNativeProvidersFromConfigs(
             ? { samplingParams: structuredClone(bundledModel.samplingParams) }
             : {}),
         };
+        if (authMethod === 'oauth' && modelApi === 'anthropic-messages' && spec.reasoning &&
+            isMiniMaxPlanDeepSeekFlash(spec.wireId ?? spec.id, resolvedProvider?.auth.oauth, {
+              baseUrl: modelBaseUrl ?? rt.baseUrl,
+              wireProtocol: modelApi,
+              requestPath: explicitRoute?.requestPath ?? m.route?.requestPath ?? rt.requestPath,
+            })) {
+          spec.compat = { ...spec.compat, forceAdaptiveThinking: true };
+        }
         if ((spec.wireId ?? spec.id) === 'MiniMax-M4' && modelApi === 'anthropic-messages' &&
             !explicitRoute?.requestPath && !rt.requestPath) {
           const upstream = modelBaseUrl ?? rt.baseUrl;
@@ -639,7 +658,7 @@ export function buildPiNativeProvidersFromConfigs(
         if (modelApi === 'openai-completions' && resolved?.supportsStore !== undefined) {
           spec.compat = { ...spec.compat, supportsStore: resolved.supportsStore };
         }
-        if (modelApi === 'openai-completions' && resolved?.supportsLongCacheRetention === false) {
+        if ((modelApi === 'openai-completions' || modelApi === 'openai-responses') && resolved?.supportsLongCacheRetention === false) {
           spec.compat = { ...spec.compat, supportsLongCacheRetention: false };
         }
         if (modelApi === 'openai-completions') {
@@ -650,6 +669,14 @@ export function buildPiNativeProvidersFromConfigs(
           if (resolved?.maxToolCallIdLength !== undefined) {
             spec.compat = { ...spec.compat, maxToolCallIdLength: resolved.maxToolCallIdLength };
           }
+        }
+        if (
+          (modelApi === 'openai-completions' || modelApi === 'anthropic-messages') &&
+          !explicitRoute?.requestPath &&
+          !rt.requestPath &&
+          isOfficialCommandCodeEndpoint(modelBaseUrl ?? rt.baseUrl)
+        ) {
+          spec.compat = { ...spec.compat, sendSessionAffinityHeaders: true };
         }
         if (resolvedProvider?.routing.pi?.usagePresetId === 'magpie' &&
           (modelApi === 'openai-completions' || modelApi === 'anthropic-messages')) {

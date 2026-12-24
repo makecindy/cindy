@@ -1,4 +1,4 @@
-import { openSession } from '../sessionOpening.js';
+import { openSession, type OpenedSessionRow } from '../sessionOpening.js';
 
 import { randomUUID } from 'node:crypto';
 
@@ -29,6 +29,7 @@ export async function findActiveSessionByWorkdir(dirAbs: string): Promise<string
         isNotNull(sessions.workingDir),
         isNull(sessions.remoteHostId),
         or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+        isNull(sessions.orcaRemoteLead),
       ),
     );
   return pickSessionForWorkdir(rows, dirAbs);
@@ -102,33 +103,50 @@ export async function createPluginTaskSession(params: {
   agentDeviceId?: string;
   permissionMode: GhostErrandPermissionMode;
   workingDir?: string;
+  projectDir?: string;
+  worktreePath?: string;
   hidden?: boolean;
   notifySessionCreated?: (info: { sessionId: string; workdir?: string }) => void;
 }): Promise<string> {
   if (params.shouldContinue && !params.shouldContinue()) throw new Error('Plugin task owner changed');
   const now = Date.now();
   const id = params.sessionId ?? randomUUID();
-  const projectDir = params.workingDir
+  const workingDir = params.workingDir
     ? (normalizeWorkingDirForStorage(params.workingDir) ?? undefined)
+    : undefined;
+  const projectDir = params.projectDir !== undefined
+    ? (normalizeWorkingDirForStorage(params.projectDir) ?? undefined)
+    : workingDir;
+  const worktreePath = params.worktreePath !== undefined
+    ? (normalizeWorkingDirForStorage(params.worktreePath) ?? undefined)
     : undefined;
   const owner = getCurrentDbClientSnapshot();
   const assertCurrent = () => {
     if (getCurrentDbClientSnapshot() !== owner || (params.shouldContinue && !params.shouldContinue()))
       throw new Error('Plugin task owner changed');
   };
-  const membership = await projectForNewTask(projectDir);
+  const membership = await projectForNewTask(workingDir, params.projectDir !== undefined ? projectDir : undefined);
   assertCurrent();
   if (params.hidden) noteSessionHidden(id, true);
-  const { row: insertRow } = await openSession({ id, now, source: 'plugin',
+  let commit: ((row: OpenedSessionRow, assertRowCurrent: () => void) => Promise<void>) | undefined;
+  if (worktreePath) {
+    const db = getDbClient().drizzle;
+    commit = async (row, assertRowCurrent) => {
+      await db.insert(sessions).values({ ...row, worktreePath }).run();
+      assertRowCurrent();
+    };
+  }
+  const openParams = { id, now, source: 'plugin' as const,
     ...(params.hidden ? { hiddenAt: now } : {}),
-    body: { workingDir: projectDir, ...membership, permissionMode: params.permissionMode,
+    body: { workingDir, ...membership, permissionMode: params.permissionMode,
       agentKind: params.agentKind, model: params.model, effort: params.effort,
       fastMode: params.fastMode, providerId: params.providerId,
       ...(params.agentDeviceId ? { agentDeviceId: params.agentDeviceId } : {}),
       ...(params.title ? { title: params.title } : {}) },
     assertCurrent,
     onPersistenceStarted: params.onPersistenceStarted,
-  });
+  };
+  const { row: insertRow } = commit ? await openSession(openParams, commit) : await openSession(openParams);
   if (params.shouldContinue && !params.shouldContinue()) throw new Error('Plugin task owner changed');
   if (projectDir && insertRow.workingDir) {
     void touchRecentWorkdir(insertRow.projectDir, now);

@@ -15,6 +15,10 @@
     "removeFailed": "Fehlgeschlagenen Anhang {{name}} entfernen",
     "cancelUpload": "Hochladen von {{name}} abbrechen",
     "uploadFailed": "{{name}} · Hochladen fehlgeschlagen",
+    "preparing": "Wird vorbereitet…",
+    "uploadingPercent": "Wird hochgeladen {{percent}} %",
+    "uploadPercent": "{{percent}} %",
+    "processing": "Wird verarbeitet…",
     "collapsedBadge": "{{count}} Anhänge, zum Aufklappen tippen",
     "imageNotAnnotatable": "Dieses Bild kann nicht mit Anmerkungen versehen oder weitergeleitet werden.",
     "downloadOriginalFailed": "Das Originalbild konnte nicht heruntergeladen werden. Versuch es später erneut (HTTP {{status}}).",
@@ -71,7 +75,8 @@
     "simulatorNoCamera": "Der Simulator hat keine Kamera. Verwende „Fotos und Videos“, um Medien aus der Mediathek auszuwählen.",
     "cameraPermission": "Der Kamerazugriff ist deaktiviert. Erlaube {{appName}} in den Systemeinstellungen den Zugriff auf die Kamera.",
     "photoPermission": "Der Fotozugriff ist deaktiviert. Erlaube {{appName}} in den Systemeinstellungen den Zugriff auf Fotos.",
-    "noFileRead": "Keine hochladbare Datei gelesen."
+    "noFileRead": "Keine hochladbare Datei gelesen.",
+    "copyFailed": "Der Anhang konnte nicht kopiert werden. Wähle die Datei erneut aus und versuche es noch einmal."
   },
   "voice": {
     "cancelled": "Spracheingabe abgebrochen.",
@@ -144,7 +149,6 @@
     "preparing": "Spracherkennung wird vorbereitet…",
     "accessibilityAction": "Zum Sprechen gedrückt halten",
     "notice": {
-      "notHeard": "Nicht verstanden. Bitte noch einmal",
       "micDenied": "Erlaube zuerst den Mikrofonzugriff",
       "unsupported": "Spracherkennung auf dem Gerät ist hier nicht verfügbar",
       "failed": "Zuhören konnte nicht starten. Halte erneut gedrückt"

@@ -4,6 +4,7 @@ import * as voiceInputCore from '@cindy/voice-input-core';
 type FakePlayer = { uri: string };
 
 const players = vi.hoisted(() => [] as FakePlayer[]);
+vi.mock('@/session/mobileRealtimeAudio', () => ({ requestNativeDictationEndCue: () => false }));
 vi.mock('expo-audio', () => ({
   createAudioPlayer: (uri: string) => {
     const player: FakePlayer = { uri };

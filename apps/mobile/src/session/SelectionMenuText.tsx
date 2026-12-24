@@ -8,6 +8,7 @@ import { i18n } from '@/i18n';
 import { useMessageHistoryActive } from './messageHistoryActivity';
 import { MessageListItemViewableContext } from './messageListVisibility';
 import { commitSelectionMenuAction, SelectionQuoteContext, selectionQuoteMenuLabel } from './selectionQuote';
+import { useMarkdownBlockViewport } from './useMarkdownBlockViewport';
 
 interface SelectionMenuActionEvent {
   registration: string;
@@ -69,13 +70,9 @@ export function SelectionMenuText({ onLayout, ...props }: TextProps) {
   const attachedRef = useRef<AttachedSelectionMenu | null>(null);
   const quoteLabel = selectionQuoteMenuLabel();
   const sideChatLabel = ctx?.askInSideChat ? i18n.t('session.sideChat.title') : '';
-  const shouldAttach = Boolean(
-    native
-    && props.selectable
-    && quoteCallback
-    && historyActive
-    && itemViewable !== false,
-  );
+  const eligible = Boolean(native && props.selectable && quoteCallback && historyActive);
+  const { visible, onLayout: measureText } = useMarkdownBlockViewport(itemViewable !== false, eligible, textRef);
+  const shouldAttach = eligible && (itemViewable !== false || visible);
   const desiredRef = useRef({ shouldAttach, quoteCallback, quoteLabel, sideChatLabel });
   desiredRef.current = { shouldAttach, quoteCallback, quoteLabel, sideChatLabel };
 
@@ -141,8 +138,9 @@ export function SelectionMenuText({ onLayout, ...props }: TextProps) {
         syncAttachment();
       }
     }
+    measureText?.();
     onLayout?.(event);
-  }, [onLayout, syncAttachment]);
+  }, [measureText, onLayout, syncAttachment]);
 
   return <Text {...props} ref={textRef} onLayout={native || onLayout ? handleLayout : undefined} />;
 }

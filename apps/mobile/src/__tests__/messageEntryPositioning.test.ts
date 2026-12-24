@@ -33,7 +33,7 @@ const ref = <T>(current: T) => ({ current });
 function fixture(focused: string | null = null, saved?: object) {
   const state = { revealed: false, away: false };
   const bindings: Record<string, any> = {
-    historyPositioning: true, initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
+    historyPositioning: true, companion: false, initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
     initialRevealAnimationRef: ref(null), initialRevealProgress: { setValue: vi.fn() },
     setListRevealed: (value: boolean) => { state.revealed = value; },
     setIsAwayFromBottom: (value: boolean) => { state.away = value; },
@@ -218,9 +218,11 @@ it('reconciles late attachment, composer and keyboard measurements through the p
       isDraggingRef: ref(false),
       pendingViewportExpandPreviousHeightRef: ref(0),
       historyPrependTransactionRef: ref(null),
+      historyPrependNativeMvcpDisabledRef: ref(false),
       acknowledgeCompanionReadRef: ref(vi.fn()),
       messageListVisibility: { viewportChanged() {} },
       reconcileReopeningAnchor: vi.fn(), markMobileMvcpSettle: vi.fn(),
+      noteAndroidNativeMvcpActivity: vi.fn(),
       refreshReadingPositionAfterResize: vi.fn(),
       getTailFollower: () => follower, runStickToLatestVerify: () => follower.reconcile(),
     };
@@ -321,4 +323,81 @@ it('re-enables automatic ownership before checking turn-top anchor when a stale 
   expect(holdCheckTurnTopAnchor).toHaveBeenCalledExactlyOnceWith(1800);
   expect(holdNearBottomRef.current).toBe(false);
   expect(scrollToBottom).not.toHaveBeenCalled();
+});
+
+describe('leaving a task after its older reading place was superseded', () => {
+  function visitTask(store: { value?: any }, options: {
+    tail: string; turnTop?: boolean; missingRow?: boolean; tapBeforeSync?: boolean;
+  }) {
+    const h = fixture();
+    let fresh = false;
+    const tail = { clientId: options.tail };
+    Object.assign(h.bindings, {
+      historyActive: true, bookmarkHydrating: false, WAITING_FOR_ENTRY_BOOKMARK: Symbol('waiting'),
+      readingPosition: { isHydrating: () => false, read: () => store.value, write: (next: object) => { store.value = next; } },
+      canUseReadingTail: () => fresh, readingTailRef: ref(tail), readingTail: tail,
+      readingPositionActiveRef: ref(() => true), readingVisitRef: ref(null), companionEntryReleasedRef: ref(false),
+      checkTurnTopAnchorRef: ref(() => {
+        if (!options.turnTop || !fresh) return 'follow-bottom';
+        h.bindings.nearBottomRef.current = false;
+        h.bindings.anchoredTurnTopKeyRef.current = 'latest';
+        return 'anchor-reply-top';
+      }),
+      scrollToBottom: vi.fn(() => {
+        h.bindings.nearBottomRef.current = true;
+        store.value = { anchor: null, atEnd: true };
+      }),
+    });
+    if (options.missingRow) h.bindings.listData = h.bindings.listDataRef.current = [{ key: 'latest' }];
+    h.bindings.seekReadingBookmark = callback('if (!saved?.anchor || !shouldRestoreMobileReadingPosition', h.bindings);
+    const commit = () => {
+      h.layout();
+      callback('if (entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK) {', h.bindings)();
+      callback('visit.bookmark = bookmark', h.bindings)();
+    };
+    const leave = callback('const visit: NonNullable<typeof readingVisitRef.current>', h.bindings)();
+    commit();
+    const openedAtOlder = h.bindings.listRef.current.scrollToIndex.mock.calls
+      .some(([target]: [{ index: number }]) => h.bindings.listData[target.index].key === 'older');
+    if (options.tapBeforeSync) callback('entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK && !readingPosition?.isHydrating()', h.bindings)();
+    fresh = true;
+    commit();
+    leave();
+    return { openedAtOlder };
+  }
+  const olderPlace = () => ({
+    atEnd: false, anchor: { key: 'older', viewportOffset: 24 }, readingTail: { clientId: 'old-tail' },
+  });
+
+  it.each([true, false])('reopens at the latest reply (long reply shown from its top=%s)', (turnTop) => {
+    const store = { value: olderPlace() };
+    visitTask(store, { tail: 'new-reply', turnTop });
+    expect(visitTask(store, { tail: 'new-reply', turnTop }).openedAtOlder).toBe(false);
+  });
+
+  it('reopens at the latest reply when the older row never loaded and the reader only tapped', () => {
+    const store = { value: olderPlace() };
+    visitTask(store, { tail: 'new-reply', missingRow: true, tapBeforeSync: true });
+    expect(visitTask(store, { tail: 'new-reply' }).openedAtOlder).toBe(false);
+  });
+
+  it('keeps a saved place that is still loading when the reader touches the list early', () => {
+    const write = vi.fn();
+    const entryBookmarkRef = ref<unknown>(undefined);
+    const WAITING_FOR_ENTRY_BOOKMARK = Symbol('waiting');
+    entryBookmarkRef.current = WAITING_FOR_ENTRY_BOOKMARK;
+    const take = callback('entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK && !readingPosition?.isHydrating()', {
+      entryBookmarkRef, companionEntryReleasedRef: ref(false), reopeningAnchorRef: ref(null), WAITING_FOR_ENTRY_BOOKMARK,
+      readingPosition: { isHydrating: () => true, write },
+    });
+    take();
+    expect(write).not.toHaveBeenCalled();
+    expect(entryBookmarkRef.current).toBeNull();
+  });
+
+  it('still returns to a deliberate place while nothing new has arrived', () => {
+    const store = { value: olderPlace() };
+    visitTask(store, { tail: 'old-tail', turnTop: true });
+    expect(visitTask(store, { tail: 'old-tail', turnTop: true }).openedAtOlder).toBe(true);
+  });
 });

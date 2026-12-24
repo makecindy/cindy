@@ -458,7 +458,7 @@
     },
     {
       "name": "notification_settings",
-      "value": "任務完成通知"
+      "value": "任務和聊天通知"
     },
     {
       "name": "last_input",
@@ -1421,6 +1421,14 @@
       "value": "回車"
     },
     {
+      "name": "task_desktop_backspace",
+      "value": "退格"
+    },
+    {
+      "name": "task_desktop_switch_ime",
+      "value": "切換遠端輸入法"
+    },
+    {
       "name": "task_desktop_text",
       "value": "輸入到電腦"
     },
@@ -2342,7 +2350,15 @@
     },
     {
       "name": "feedback_push_enabled",
-      "value": "任務通知已開啓"
+      "value": "已開啟任務和聊天通知"
+    },
+    {
+      "name": "feedback_push_task_only",
+      "value": "僅開啟任務通知，聊天通知暫時無法使用"
+    },
+    {
+      "name": "feedback_push_chat_only",
+      "value": "僅開啟聊天通知，任務通知暫時無法使用"
     },
     {
       "name": "feedback_push_signature",

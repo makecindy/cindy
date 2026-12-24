@@ -1,14 +1,17 @@
+import type { ModelCompactionPolicy } from '@cindy/maker-core';
 import type { AgentKind, Catalog } from '@cindy/model-providers';
 
 import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { findContextWindowModels, resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow.js';
 import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
 import { resolveVerifiedContextWindow } from './catalog-to-descriptors.js';
-import { readModelContextLimit } from './model-context-limit-store.js';
+import { readModelCompactionPct, readModelContextLimit } from './model-context-limit-store.js';
 import type { ModelContextProviderResolver } from './routeModelEfforts.js';
 
 export interface SessionContextBudgetOpts {
   contextWindowBudget?: number | null;
+  compactionPolicy?: ModelCompactionPolicy;
   agentKind: AgentKind | 'acp';
   providerId?: string | null;
   model?: string | null;
@@ -21,6 +24,23 @@ export function contextWindowBudgetSettledElsewhere(opts: {
   remoteHostId?: string | null;
 }): boolean {
   return typeof opts.agentDeviceId === 'string' && opts.agentDeviceId.length > 0 && !opts.remoteHostId;
+}
+
+export function resolveProviderShareClientBudget(input: {
+  agentDeviceId: string | null | undefined;
+  agentKind: AgentKind;
+  providerId: string | null | undefined;
+  model: string;
+  sessionBudget?: number | null;
+  workingBudget?: number | null;
+}): number | null {
+  if (!isProviderShareAgentDeviceId(input.agentDeviceId) || !input.providerId) return null;
+  const explicit = normalizeContextWindowBudget(input.workingBudget)
+    ?? normalizeContextWindowBudget(input.sessionBudget);
+  if (explicit !== null) return explicit;
+  return normalizeContextWindowBudget(
+    readModelContextLimit(input.agentKind, input.providerId, input.model, input.agentDeviceId),
+  );
 }
 
 export interface SessionContextBudgetPorts {
@@ -62,13 +82,35 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
       delete opts.contextWindowBudget;
       return;
     }
-    const explicitBudget = normalizeContextWindowBudget(opts.contextWindowBudget);
-    const requestedBudget = explicitBudget ?? await readStoredSessionContextWindowBudget(sessionId);
-    if (requestedBudget === null) {
+    if (typeof opts.model !== 'string' || opts.model.length === 0) {
       delete opts.contextWindowBudget;
       return;
     }
-    if (typeof opts.model !== 'string' || opts.model.length === 0) {
+    const explicitBudget = normalizeContextWindowBudget(opts.contextWindowBudget);
+    const requestedBudget = explicitBudget
+      ?? normalizeContextWindowBudget(await readStoredSessionContextWindowBudget(sessionId));
+    if (contextWindowBudgetSettledElsewhere(opts)) {
+      const remoteScope = isProviderShareAgentDeviceId(opts.agentDeviceId) ? opts.agentDeviceId : null;
+      const effectiveBudget = remoteScope
+        ? (resolveProviderShareClientBudget({
+            agentDeviceId: remoteScope,
+            agentKind: opts.agentKind,
+            providerId: opts.providerId,
+            model: opts.model,
+            sessionBudget: requestedBudget,
+          }) ?? requestedBudget)
+        : requestedBudget;
+      if (effectiveBudget !== null) opts.contextWindowBudget = effectiveBudget;
+      else delete opts.contextWindowBudget;
+      if (remoteScope && opts.compactionPolicy === undefined && opts.providerId) {
+        const clientPct = readModelCompactionPct(opts.providerId, opts.model, remoteScope);
+        opts.compactionPolicy = clientPct !== null
+          ? { mode: 'pct', pct: clientPct }
+          : { mode: 'native' };
+      }
+      return;
+    }
+    if (requestedBudget === null) {
       delete opts.contextWindowBudget;
       return;
     }
@@ -76,7 +118,6 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
       catalog, opts.agentKind, opts.providerId ?? null, opts.model, requestedBudget,
     );
     if (resolvedBudget !== null) opts.contextWindowBudget = resolvedBudget;
-    else if (contextWindowBudgetSettledElsewhere(opts)) opts.contextWindowBudget = requestedBudget;
     else delete opts.contextWindowBudget;
   }
 
@@ -87,9 +128,12 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
     modelId: string,
     sessionBudget?: number | null,
     verification?: 'required',
+    options?: { ignoreHostModelLimit?: boolean },
   ): number | null {
     const source = ports.resolveContextProviderId(catalog, agent, providerId, modelId);
-    const modelLimit = source ? readModelContextLimit(agent, source, modelId) : null;
+    const modelLimit = options?.ignoreHostModelLimit === true
+      ? null
+      : (source ? readModelContextLimit(agent, source, modelId) : null);
     const rows = catalog.providers
       .filter(provider => provider.id === source && provider.routing[agent]?.disabled !== true)
       .flatMap(provider => findContextWindowModels(provider, agent, modelId));
@@ -123,9 +167,12 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
     next: number | null;
     settledElsewhere?: boolean;
   }): boolean {
+    if (input.settledElsewhere) {
+      return normalizeContextWindowBudget(input.previous) !== normalizeContextWindowBudget(input.next);
+    }
     const effective = (budget: number | null) => resolveConfiguredContextWindow(
       input.catalog, input.agent, input.providerId, input.modelId, budget,
-    ) ?? (input.settledElsewhere === true ? normalizeContextWindowBudget(budget) : null);
+    );
     return effective(input.previous) !== effective(input.next);
   }
 

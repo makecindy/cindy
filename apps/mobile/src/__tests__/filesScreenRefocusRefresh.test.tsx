@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Screen from '../../app/files/[sessionId]';
 import { storeCachedListing } from '@/session/fileBrowserCache';
 
-type GridProps = { data: Array<{ key: string; name: string }>; directoryKey: string };
+type GridProps = {
+  data: Array<{ key: string; name: string }>;
+  directoryKey: string;
+  ListEmptyComponent?: ReactNode;
+};
 
 const state = vi.hoisted(() => {
   const scopeHolder = { scope: '' };
@@ -42,6 +46,7 @@ const state = vi.hoisted(() => {
     searchInput: { onChange: (_next: string) => {}, value: '' },
     listDir,
     resolvers: [] as Array<(value: unknown) => void>,
+    rejecters: [] as Array<(reason: unknown) => void>,
     params: { sessionId: 'task', deviceId: 'device', deviceName: 'Dev', relPath: '' } as Record<string, string>,
     sessions: [{ id: 'task', workingDir: '/repo' }] as Array<{ id: string; workingDir: string }>,
     maker: maker as unknown,
@@ -58,7 +63,7 @@ vi.mock('react-native', async () => {
     createElement('div', { 'data-testid': testID }, children);
   return {
     AccessibilityInfo: { announceForAccessibility: () => {} },
-    ActivityIndicator: () => null,
+    ActivityIndicator: () => createElement('div', { 'data-testid': 'files.activityIndicator' }),
     AppState: { addEventListener: () => ({ remove: () => {} }) },
     FlatList: () => null,
     Image: () => null,
@@ -124,6 +129,7 @@ vi.mock('@legendapp/list/react-native', async () => {
     LegendList: (props: GridProps) => {
       state.grid = props;
       return createElement('div', { 'data-testid': 'files.grid' },
+        props.data.length === 0 ? props.ListEmptyComponent : null,
         props.data.map(item => createElement('div', { key: item.key }, item.name)));
     },
   };
@@ -185,9 +191,9 @@ vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => null }));
 vi.mock('@/session/fileBrowserGallery', () => ({
   buildFileBrowserGalleryImages: () => [],
-  createFileBrowserMediaResolver: () => async () => ({}),
   remoteFileMediaUrl: () => '',
 }));
+vi.mock('@/session/useFileBrowserMedia', () => ({ useFileBrowserMedia: () => async () => ({}) }));
 vi.mock('@/session/attachments', () => ({ buildMobileRemoteFileAttachment: () => null }));
 vi.mock('@/session/composerAttachmentInbox', () => ({
   queueComposerAnnotationSubmission: async () => {}, queueComposerAttachment: async () => {},
@@ -245,6 +251,11 @@ async function resolveListing(index: number, value: unknown) {
   await act(async () => { resolve(value); });
 }
 
+async function rejectListing(index: number, reason: unknown) {
+  const reject = state.rejecters[index]!;
+  await act(async () => { reject(reason); });
+}
+
 async function showCachedListing() {
   storeCachedListing(state.scopeHolder.scope, '/repo', '', entriesA);
   await renderScreen();
@@ -263,8 +274,12 @@ beforeEach(() => {
   state.params = { sessionId: 'task', deviceId: 'device', deviceName: 'Dev', relPath: '' };
   state.sessions = [{ id: 'task', workingDir: '/repo' }];
   state.resolvers = [];
+  state.rejecters = [];
   state.listDir.mockReset();
-  state.listDir.mockImplementation(() => new Promise((resolve) => { state.resolvers.push(resolve); }));
+  state.listDir.mockImplementation(() => new Promise((resolve, reject) => {
+    state.resolvers.push(resolve);
+    state.rejecters.push(reject);
+  }));
   host = document.createElement('div');
   root = createRoot(host);
 });
@@ -330,11 +345,48 @@ describe('files screen refocus revalidation', () => {
     expect(state.listDir).toHaveBeenCalledTimes(1);
   });
 
-  it('skips the refocus reload while the directory has no rows', async () => {
+  it('revalidates an empty directory silently after a long blur and shows the new rows', async () => {
+    await renderScreen();
+    expect(node('files.activityIndicator')).not.toBeNull();
+    await resolveListing(0, { entries: [] });
+    expect(node('files.activityIndicator')).toBeNull();
+    await refocusAfter(11_000);
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expect(node('files.activityIndicator')).toBeNull();
+    expect(state.syncActive).toBe(false);
+    await resolveListing(1, { entries: entriesA });
+    expect(names()).toEqual(namesA);
+  });
+
+  it('does not re-read an empty directory on an immediate refocus', async () => {
     await renderScreen();
     await resolveListing(0, { entries: [] });
-    await refocusAfter(11_000);
+    await refocusAfter(0);
     expect(state.listDir).toHaveBeenCalledTimes(1);
+  });
+
+  it('still revalidates a directory hydrated from cache after its first load failed', async () => {
+    storeCachedListing(state.scopeHolder.scope, '/repo', '', entriesA);
+    await renderScreen();
+    await rejectListing(0, new Error('offline'));
+    expect(state.listDir).toHaveBeenCalledTimes(1);
+    await refocusAfter(11_000);
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expect(state.syncActive).toBe(false);
+    await resolveListing(1, { entries: entriesB });
+    expect(names()).toEqual(['a.txt', 'gone.txt']);
+  });
+
+  it('shows the loading indicator again when the directory changes in place after an empty listing', async () => {
+    await renderScreen();
+    await resolveListing(0, { entries: [] });
+    state.params = { ...state.params, relPath: 'docs' };
+    await renderScreen();
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expect(node('files.activityIndicator')).not.toBeNull();
+    await resolveListing(1, { entries: entriesA });
+    expect(node('files.activityIndicator')).toBeNull();
+    expect(names()).toEqual(namesA);
   });
 
   it('keeps an open search and its query across a refocus that revalidates the listing', async () => {

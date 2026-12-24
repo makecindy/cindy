@@ -88,7 +88,7 @@ Desktop 信任来源已经完成的版本选择，不再按 `minCindyVersion` �
 `imEntrance: true` 要求同时声明 `agent.tasks: true` 和 `agent.targets: true`。启用的插件会出现在「设置 → IM 机器人」和伙伴的「消息平台」。可选的 `imEntranceMetadata.name` 是显示给用户的平台名，去掉首尾空白后须为 1–80 字符，省略时使用插件名称。平台名与图标随插件安装信息显示。伙伴连接需要用户在「消息平台」明确确认。见[伙伴消息平台](plugin-agent-tasks.md#伙伴消息平台)。
 
 `agent.hostTools: string[]` 声明插件直接调用的宿主工具组，包括 `history`、`control`、`handoff`、`settings`、`scheduler`、`terminal`、`files`、`storage`、`browser`、`computer`、`ssh`、`docs`、`discovery`、`usage` 和 `github`。
-`usage` 只读本机订阅配额，以及本机和同账号已授权电脑的已记录用量、供应商组状态和可见成员信息。
+`usage` 只读本机和同账号已授权电脑的订阅配额、已记录用量、供应商组状态和可见成员信息。
 `github` 在 Desktop 读取 GitHub PR，并查询或管理本机和同账号电脑的任务关联。
 安装/更新确认整体授予该版本的全部已知声明能力，不另存分项批准。未知组会被保留，是否支持取决于执行宿主。
 UI 与随包 Node 工作进程均使用 `cindy.host.call`，详见[宿主工具调用](plugin-host-tools.md)。

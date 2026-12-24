@@ -59,7 +59,7 @@ import {
 import * as gatewayModelCatalog from '../pi-gateway-model-catalog.js';
 import { getActiveCatalog, setActiveCatalog, setCustomProviderConfigs, setCustomProviders, setDiscoveredCodexModels, setXdGatewayModels, setXaiDiscoveredModels, setLocalCatalogOverrides } from '../active-catalog.js';
 import { buildEmptyManagedOllamaProvider, toPlainRuntimeModel, toQwenRuntimeModel } from '../../local-model-runtime/managedOllamaProvider.js';
-import { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
+import { EMPTY_MODEL_CATALOG_OVERRIDES, applyExistingModelLocalPatch, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
 import { deriveAvailableModels, resolvePiRuntimeModelDescriptor } from '../catalog-to-descriptors.js';
 
 it('projects manual levels, automatic levels and a binary Pi toggle from the active catalog', () => {
@@ -192,6 +192,60 @@ it.each([false, true])('projects only same-protocol discovered capabilities into
     thinkingLevelMap: { high: same ? 'high' : null },
   });
   expect(native.providers[0]?.models[1].input).toEqual(same ? ['text'] : undefined);
+});
+
+it('sends the selected DeepSeek Flash effort through the MiniMax China subscription proxy', async () => {
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+  const runtime = providerPresetOAuthRuntimes(preset).pi!;
+  const id = 'DeepSeek-Flash';
+  const config = {
+    id: 'flash-subscription', name: preset.name,
+    auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
+    runtimes: { pi: { ...runtime, models: [{ id, name: id }] } },
+  };
+  const projected = buildUserProvider(config, BUNDLED_CATALOG);
+  const proxy = 'http://127.0.0.1:18765';
+  const provider = buildPiNativeProvidersFromConfigs([config], () => 'fixture', undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [projected] }, proxy).providers[0];
+  const native = provider.models[0];
+  expect(native.baseUrl ?? provider.baseUrl).toBe(proxy);
+  expect(native.api ?? provider.api).toBe('anthropic-messages');
+  expect(native.requiredThinkingDefault).toBeUndefined();
+  const model: Model<'anthropic-messages'> = {
+    ...native, name: id, api: 'anthropic-messages', provider: provider.id, baseUrl: proxy,
+    reasoning: native.reasoning!, input: native.input ?? ['text'], contextWindow: native.contextWindow!,
+    maxTokens: native.maxTokens ?? 4096, cost: native.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  for (const reasoning of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+    const requests: unknown[] = [];
+    await streamSimple(model, { messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] }, {
+      reasoning, apiKey: 'fixture', fetch: async (input, init) => {
+        requests.push(await new Request(input, init).json());
+        return new Response('{}', { status: 400 });
+      },
+    }).result();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ model: id, thinking: { type: 'adaptive' }, output_config: { effort: reasoning } });
+    expect(requests[0]).not.toHaveProperty('thinking.budget_tokens');
+  }
+});
+
+it('keeps custom DeepSeek Flash routes on their configured thinking format', () => {
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+  const runtime = providerPresetOAuthRuntimes(preset).pi!;
+  const config = {
+    id: 'custom-flash', name: preset.name,
+    auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
+    runtimes: { pi: {
+      ...runtime, baseUrl: 'https://relay.example/anthropic',
+      models: [{ id: 'DeepSeek-Flash', name: 'Flash', reasoning: true, reasoningEfforts: ['high' as const] }],
+    } },
+  };
+  const projected = buildUserProvider(config, BUNDLED_CATALOG);
+  const provider = buildPiNativeProvidersFromConfigs([config], () => 'fixture', undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [projected] }, 'http://127.0.0.1:18765').providers[0];
+  expect(provider.models[0].reasoning).toBe(true);
+  expect(provider.models[0].compat?.forceAdaptiveThinking).toBeUndefined();
 });
 
 it.each([
@@ -425,6 +479,32 @@ describe('Pi subscription connection reader (#12298)', () => {
       grokLogin: false,
     });
     expect(disconnected.reader('xai')).toBe(false);
+  });
+
+  it('reads a created OpenAI subscription pool from hasConnectedSubscriptionPool', () => {
+    const connected = build({
+      providers: [{ id: 'openai-sub-12345678', auth: { method: 'oauth' }, subscriptionPool: 'openai' }],
+      poolConnected: true,
+    });
+    expect(connected.reader('openai-sub-12345678')).toBe(true);
+    expect(connected.hasConnectedSubscriptionPool)
+      .toHaveBeenCalledWith('openai-sub-12345678', { includeBoundAccounts: true });
+
+    const disconnected = build({
+      providers: [{ id: 'openai-sub-12345678', auth: { method: 'oauth' }, subscriptionPool: 'openai' }],
+      poolConnected: false,
+    });
+    expect(disconnected.reader('openai-sub-12345678')).toBe(false);
+
+    const withoutPoolReader = createPiSubscriptionConnectionReader({
+      getActiveCatalog: () => catalogOf([
+        { id: 'openai-sub-12345678', auth: { method: 'oauth' }, subscriptionPool: 'openai' },
+      ]),
+      hasGrokOAuthLogin: () => false,
+      codexAccountState: () => ({ authenticated: false }),
+      hasCodexOAuthLoginReadOnly: () => true,
+    });
+    expect(withoutPoolReader('openai-sub-12345678')).toBe(false);
   });
 
   it('reads an independent Codex account from its own login state', () => {
@@ -1092,6 +1172,30 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     },
   );
 
+  it.each(['anthropic-messages', 'openai-completions', 'openai-responses'] as const)(
+    'launches Kimi K3.2 Flash through the selected V6 %s interface with official efforts', (api) => {
+      const config = { id: 'kimi-k32-v6', name: 'Kimi', runtimes: { pi: {
+        catalogPresetId: 'moonshot-kimi-code', baseUrl: 'https://api.kimi.com/coding',
+        wireProtocol: 'anthropic-messages' as const,
+        models: [{ id: 'k3.2-flash', name: 'Kimi K3.2 Flash', interfaceId: `moonshot-kimi-code-${api}` }],
+      } } };
+      const provider = buildUserProvider(config);
+      const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+      const result = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined, catalog);
+      const projected = result.providers[0].models[0];
+      expect(projected.api ?? result.providers[0].api).toBe(api);
+      expect(projected.baseUrl ?? result.providers[0].baseUrl).toBe(api === 'anthropic-messages' ? 'https://api.kimi.com/coding' : 'https://api.kimi.com/coding/v1');
+      expect(projected).toMatchObject({
+        wireId: 'k3.2-flash',
+        contextWindow: 1_048_576,
+        maxTokens: 1_048_576,
+        input: ['text', 'image'],
+        reasoning: true,
+        thinkingLevelMap: { minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
+      });
+    },
+  );
+
   it.each(['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'])(
     'sends the Google Gemini API preset %s to the native /v1beta root', (id) => {
       const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'google-gemini-api')!;
@@ -1113,6 +1217,28 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       pi: piRuntime({ baseUrl, wireProtocol: 'openai-chat', models: [{ id: 'gemini-3.6-flash', name: 'Gemini', piApi: 'google-generative-ai' }] }),
     } }], () => 'fixture-key');
     expect(providers[0].models[0].baseUrl ?? providers[0].baseUrl).toBe(baseUrl);
+  });
+
+  it.each([
+    { wireProtocol: 'openai-chat', api: 'openai-completions' },
+    { wireProtocol: 'openai-responses', api: 'openai-responses' },
+  ] as const)('projects Pi long cache retention compatibility onto $api models', ({ wireProtocol, api }) => {
+    const config = { id: 'long-cache-fixture', name: 'Long cache fixture', runtimes: { pi: {
+      baseUrl: 'https://cache.example/v1', wireProtocol,
+      models: [{ id: 'cache-model', name: 'Cache model' }],
+    } } };
+    const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const { overrides, invalid } = sanitizeModelCatalogOverrides({ patches: {
+      [`${config.id}:cache-model`]: { perAgent: { pi: { supportsLongCacheRetention: false } } },
+    } });
+    expect(invalid).toEqual([]);
+    provider.models.pi = provider.models.pi!.map(model =>
+      applyExistingModelLocalPatch(provider.id, 'pi', model, overrides));
+    const nativeProvider = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined,
+      { ...BUNDLED_CATALOG, providers: [provider] }).providers[0];
+    const native = nativeProvider.models[0];
+    expect(native.api ?? nativeProvider.api).toBe(api);
+    expect(native.compat?.supportsLongCacheRetention).toBe(false);
   });
 
   it.each([
@@ -4322,5 +4448,191 @@ describe('discovered Seedance video model maxTokens fallback', () => {
     expect(models.find((m) => m.id === 'doubao-seedance-2-5-flash-261115')?.maxTokens).toBe(8_192);
     expect(models.find((m) => m.id === 'doubao-seedance-2-5-bundled')?.maxTokens).toBe(16_384);
     expect(models.find((m) => m.id === 'custom-ark-endpoint')?.maxTokens).toBe(12_288);
+  });
+});
+
+describe('Command Code official endpoint session affinity', () => {
+  const preset = BUNDLED_CATALOG.presets!.find((candidate) => candidate.id === 'command-code')!;
+  const build = (
+    configs: Cfg[],
+    bundledModelsByProvider?: Map<string, Map<string, PiBundledModelInfo>>,
+  ) => buildPiNativeProvidersFromConfigs([...configs], () => 'fixture-key', undefined, bundledModelsByProvider);
+
+  it('enables affinity for the standard preset Chat connection', () => {
+    const model = { id: 'cc-preset-chat-fixture', name: 'Preset Chat Fixture' };
+    const runtime = presetConnectionRuntime(preset, 'pi', [model]);
+    const { providers } = build([{
+      id: 'command-code', name: 'Command Code', auth: { method: 'apiKey' },
+      runtimes: { pi: { ...runtime, models: runtime.models ?? [model] } },
+    }]);
+    expect(providers[0]).toMatchObject({
+      baseUrl: 'https://api.commandcode.ai/provider/v1',
+      api: 'openai-completions',
+    });
+    expect(providers[0]!.models[0]!.compat).toEqual({
+      supportsDeveloperRole: false,
+      sendSessionAffinityHeaders: true,
+    });
+  });
+
+  it.each([
+    ['openai-chat', 'openai-completions', 'https://api.commandcode.ai/provider/v1'],
+    ['openai-chat', 'openai-completions', 'https://api.commandcode.ai/provider'],
+    ['anthropic-messages', 'anthropic-messages', 'https://api.commandcode.ai/provider'],
+    ['anthropic-messages', 'anthropic-messages', 'https://api.commandcode.ai/provider/v1'],
+  ] as const)(
+    'enables affinity for a manual official endpoint (%s / %s / %s)',
+    (wireProtocol, api, baseUrl) => {
+      const { providers } = build([{
+        id: 'manual-command-code', name: 'Manual endpoint', auth: { method: 'apiKey' },
+        runtimes: { pi: piRuntime({
+          baseUrl, wireProtocol,
+          models: [{ id: 'cc-manual-fixture', name: 'Manual Fixture' }],
+        }) },
+      }]);
+      const model = providers[0]!.models[0]!;
+      expect(providers[0]!.api).toBe(api);
+      expect(model.api ?? providers[0]!.api).toBe(api);
+      expect(model.compat).toMatchObject({ sendSessionAffinityHeaders: true });
+      if (api === 'openai-completions') {
+        expect(model.compat).toMatchObject({ supportsDeveloperRole: false });
+      }
+    },
+  );
+
+  it('keeps bundled compat entries when enabling affinity', () => {
+    const bundled = new Map([['fixture', new Map([
+      ['cc-bundled-fixture', piBundledModel('cc-bundled-fixture', 'openai-completions', {
+        baseUrl: 'https://api.commandcode.ai/provider/v1',
+        compat: { supportsDeveloperRole: false, maxTokensField: 'max_tokens', thinkingFormat: 'openai' },
+      })],
+    ])]]);
+    const { providers } = build([{
+      id: 'manual-command-code-bundled', name: 'Manual bundled', auth: { method: 'apiKey' },
+      runtimes: { pi: piRuntime({
+        baseUrl: 'https://api.commandcode.ai/provider/v1', wireProtocol: 'openai-chat',
+        models: [{ id: 'cc-bundled-fixture', name: 'Bundled Fixture' }],
+      }) },
+    }], bundled);
+    expect(providers[0]!.models[0]!.compat).toEqual({
+      supportsDeveloperRole: false,
+      maxTokensField: 'max_tokens',
+      thinkingFormat: 'openai',
+      sendSessionAffinityHeaders: true,
+    });
+  });
+
+  it('does not enable affinity for Responses on the official endpoint', () => {
+    const { providers } = build([{
+      id: 'manual-command-code-responses', name: 'Manual Responses', auth: { method: 'apiKey' },
+      runtimes: { pi: piRuntime({
+        baseUrl: 'https://api.commandcode.ai/provider/v1', wireProtocol: 'openai-responses',
+        models: [{ id: 'cc-responses-fixture', name: 'Responses Fixture' }],
+      }) },
+    }]);
+    expect(providers[0]!.models[0]!.compat ?? {}).not.toHaveProperty('sendSessionAffinityHeaders');
+  });
+
+  it('does not enable affinity for a Responses model on the official provider', () => {
+    const { providers } = build([{
+      id: 'manual-command-code-mixed', name: 'Manual mixed', auth: { method: 'apiKey' },
+      runtimes: { pi: piRuntime({
+        baseUrl: 'https://api.commandcode.ai/provider/v1', wireProtocol: 'openai-chat',
+        models: [{ id: 'cc-model-responses-fixture', name: 'Responses Model', piApi: 'openai-responses' }],
+      }) },
+    }]);
+    expect(providers[0]!.models[0]!.compat ?? {}).not.toHaveProperty('sendSessionAffinityHeaders');
+  });
+
+  it.each([
+    'https://api.commandcode.ai.evil.example/provider/v1',
+    'https://sub.api.commandcode.ai/provider/v1',
+    'https://api.commandcode.ai@evil.example/provider/v1',
+    'https://user:pass@api.commandcode.ai/provider/v1',
+    'http://api.commandcode.ai/provider/v1',
+    'https://api.commandcode.ai/provider/v2',
+    'https://api.commandcode.ai/other/provider/v1',
+    'https://api.commandcode.ai/provider/v1?proxy=1',
+  ])('does not enable affinity for a non-official endpoint %s', (baseUrl) => {
+    const { providers } = build([{
+      id: 'command-code', name: 'Command Code', auth: { method: 'apiKey' },
+      runtimes: { pi: piRuntime({
+        baseUrl, wireProtocol: 'openai-chat',
+        models: [{ id: 'cc-spoof-fixture', name: 'Spoof Fixture' }],
+      }) },
+    }]);
+    expect(providers[0]!.models[0]!.compat ?? {}).not.toHaveProperty('sendSessionAffinityHeaders');
+  });
+
+  it('does not enable affinity from a name or fixed header on a custom endpoint', () => {
+    const { providers } = build([{
+      id: 'command-code', name: 'Command Code', auth: { method: 'apiKey' },
+      runtimes: { pi: piRuntime({
+        baseUrl: 'https://relay.example/provider/v1', wireProtocol: 'openai-chat',
+        headers: { 'x-session-affinity': 'fixed-session-id' },
+        models: [{ id: 'cc-header-fixture', name: 'Header Fixture' }],
+      }) },
+    }]);
+    expect(providers[0]!.models[0]!.compat ?? {}).not.toHaveProperty('sendSessionAffinityHeaders');
+  });
+
+  it('does not enable affinity when a custom request path replaces the official path', () => {
+    const { providers } = build([{
+      id: 'manual-command-code-path', name: 'Manual endpoint', auth: { method: 'apiKey' },
+      runtimes: { pi: piRuntime({
+        baseUrl: 'https://api.commandcode.ai/provider/v1', wireProtocol: 'openai-chat',
+        requestPath: '/custom/chat',
+        models: [{ id: 'cc-path-fixture', name: 'Path Fixture' }],
+      }) },
+    }]);
+    expect(providers[0]!.models[0]!.compat ?? {}).not.toHaveProperty('sendSessionAffinityHeaders');
+  });
+
+  it('uses the final model endpoint override for affinity', () => {
+    const { providers } = build([{
+      id: 'custom-mixed-endpoints', name: 'Custom endpoints', auth: { method: 'apiKey' },
+      runtimes: { pi: piRuntime({
+        baseUrl: 'https://relay.example/v1', wireProtocol: 'openai-chat',
+        models: [
+          { id: 'cc-relay-default', name: 'Relay Default' },
+          { id: 'cc-relay-official-route', name: 'Official Route',
+            route: { baseUrl: 'https://api.commandcode.ai/provider/v1', wireProtocol: 'openai-chat' } },
+          { id: 'cc-relay-official-messages-route', name: 'Official Messages Route',
+            api: 'anthropic-messages', piApi: 'anthropic-messages',
+            route: { baseUrl: 'https://api.commandcode.ai/provider', wireProtocol: 'anthropic-messages' } },
+          { id: 'cc-relay-official-request-path', name: 'Official Request Path Route',
+            route: { baseUrl: 'https://api.commandcode.ai/provider/v1', wireProtocol: 'openai-chat',
+              requestPath: '/custom/chat' } },
+          { id: 'cc-relay-spoof-route', name: 'Spoof Route',
+            route: { baseUrl: 'https://api.commandcode.ai.evil.example/provider/v1', wireProtocol: 'openai-chat' } },
+        ],
+      }) },
+    }]);
+    const byId = new Map(providers[0]!.models.map((model) => [model.id, model]));
+    expect(byId.get('cc-relay-default')!.compat ?? {}).not.toHaveProperty('sendSessionAffinityHeaders');
+    expect(byId.get('cc-relay-official-route')!.compat).toMatchObject({ sendSessionAffinityHeaders: true });
+    expect(byId.get('cc-relay-official-messages-route')!.compat).toEqual({ sendSessionAffinityHeaders: true });
+    expect(byId.get('cc-relay-official-request-path')!.compat ?? {}).not.toHaveProperty('sendSessionAffinityHeaders');
+    expect(byId.get('cc-relay-spoof-route')!.compat ?? {}).not.toHaveProperty('sendSessionAffinityHeaders');
+  });
+
+  it('keeps affinity off for a model that overrides away from the official endpoint', () => {
+    const { providers } = build([{
+      id: 'manual-command-code-override', name: 'Manual endpoint', auth: { method: 'apiKey' },
+      runtimes: { pi: piRuntime({
+        baseUrl: 'https://api.commandcode.ai/provider/v1', wireProtocol: 'openai-chat',
+        models: [
+          { id: 'cc-official-default', name: 'Official Default' },
+          { id: 'cc-override-spoof', name: 'Override Spoof',
+            route: { baseUrl: 'https://api.commandcode.ai.evil.example/provider/v1', wireProtocol: 'openai-chat' } },
+          { id: 'cc-override-other-provider', name: 'Override Other',
+            route: { baseUrl: 'https://relay.example/provider/v1', wireProtocol: 'openai-chat' } },
+        ],
+      }) },
+    }]);
+    const byId = new Map(providers[0]!.models.map((model) => [model.id, model]));
+    expect(byId.get('cc-official-default')!.compat).toMatchObject({ sendSessionAffinityHeaders: true });
+    expect(byId.get('cc-override-spoof')!.compat ?? {}).not.toHaveProperty('sendSessionAffinityHeaders');
+    expect(byId.get('cc-override-other-provider')!.compat ?? {}).not.toHaveProperty('sendSessionAffinityHeaders');
   });
 });

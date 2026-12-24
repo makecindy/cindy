@@ -11,7 +11,11 @@ import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, 
 import { requireAppCapability } from '../../../../desktop/src/main/appCapabilities.js';
 import { getSelectedNewMakerRoute } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { isReservedConnectionPluginSlug } from '../../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
-import { getKnownControllerIds } from '../../../../desktop/src/main/device-link/subscriptions.js';
+import {
+  getRemoteArchiveProtection,
+  onRemoteArchiveProtectionRelaxed,
+} from '../../../../desktop/src/main/device-link/subscriptions.js';
+import { getHostProtectedComposerDraftSessionKeysSync } from '../../agent/composer-drafts.js';
 import { resolveClaudeProjectsRoot } from '../../../../desktop/src/main/session-import/sources/claude.js';
 import { pinDirectory } from '../../../../desktop/src/main/utils/pinnedDirectory.js';
 import { createChatInviteShares } from '../../../../desktop/src/main/maker-ipc/chatInviteSharesCore.js';
@@ -21,11 +25,12 @@ import {
   groupAssistantId, readChatActors, readChatMe, type ChatRequest,
 } from '../../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { readTeammateProjectMode } from '../../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
+import { groupBotModelRoute, groupBotModelRouteOverrideOf } from '../../../../desktop/src/shared/groupBotSettings.js';
 import { ownTeammateProjectPrimaryModel, readOwnTeammateProject } from '../../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { resolveTeammateScheduleModel } from '../../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
 import { createHostGroupChatRequest } from '../../agent/group-chat-request.js';
 import { createHostSessionMovePorts } from '../../agent/session-move.js';
-import { hostPackagedReleaseIdentity, type hostRuntimeLayout } from '../../runtime-layout.mjs';
+import type { hostRuntimeLayout } from '../../runtime-layout.mjs';
 import path from 'node:path';
 import { HOOK_CONTROL_EVENT } from '../../../../desktop/src/shared/hookControlIpc.js';
 import { companionHomes, inactiveCompanionCopyIds, isCompanionShadowed } from '../../../../desktop/src/main/companion-cloud/homes.js';
@@ -40,12 +45,14 @@ import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb
 import { resolveHelperSurface } from '../../../../desktop/src/main/mcp-integrations/helperSurface.js';
 import { isClaudeSubscriptionProviderId } from '../../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { getActiveCatalog, getActiveCatalogRevision, setActiveCatalog, setDiscoveredCodexModels } from '../../../../desktop/src/main/maker-host/active-catalog.js';
+import { prepareStandaloneCodexRediscovery } from '../../agent/wave4/standaloneCodexRediscovery.js';
 import { mapCodexAppServerModelsToCatalog } from '../../../../desktop/src/main/maker-host/codexModelMapping.js';
 import { readHostDeviceName } from '../../platform/machine-status.js';
 import { hostAuthFetch } from '../../auth-fetch.mjs';
 import { hostOutbound } from '../../outbound.mjs';
 import { createHostSharedTaskNetworkPorts } from '../../agent/wave4/sharedTaskSelectionCore.js';
 import { taskArrival } from '../../agent/wave4/taskArrivalCore.js';
+import { taskTurns } from '../../agent/wave4/taskWaitingCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { hostPackageRegion } from '../../auth/region-policy.js';
 import { readProfileSettings, resetAppearanceSettingsFields, updateAppearanceSettingsAtomic } from '../../profile-settings.mjs';
@@ -72,6 +79,7 @@ import type { BatchOnePorts, BatchTwoPorts, BatchThreePorts, createWave4RuntimeO
 import { hostWindowKey } from '../wave4-contribution-live.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
+import { taskBindingOwners, type TaskBindingSources } from '../task-bindings.js';
 import type { HostPluginWindowPrompts } from '../../agent/wave4/pluginConfirmationsCore.js';
 import type { createHostConfirmations } from '../../host-confirmations.js';
 import type { createHostModelAccess } from '../../agent/model-access.js';
@@ -92,16 +100,18 @@ import type { createEventHub } from '../../events.mjs';
 import type { createHostMessageStore } from '../../message-store.js';
 import type { createHostServerApi } from '../../server-api.js';
 import type { createHostSshRuntime } from '../../ssh/runtime.js';
-import { createReleasedSshLaunchFence } from '../../ssh/sshLaunchFenceCore.js';
 import type { HostAssemblySources } from '../context.js';
 import { createSetupHostExecution, hostSetupExecutionSources } from '../setup-host-execution.js';
+import { assertNoSshSessionReferences, releasedSshLaunchFence } from '../ssh-local-references.js';
+import { hostSetupTransfer, type SetupTransferServices } from '../setup-transfer.js';
 import { hostSetupOwnerSettingsGroups } from '../setup-settings-groups.js';
 import type { MakerMemorySettingsDeps } from '../../ipc-bindings/maker-memory-settings.js';
+import { hostRefusesScriptCapabilities } from '../../agent/hostScriptCapabilitiesCore.js';
 
-const releasedSshLaunchFence = createReleasedSshLaunchFence(hostPackagedReleaseIdentity);
 
 type LivePorts = ReturnType<typeof createLiveRuntimePorts>['ports'];
 export interface SharedWiringServices extends LivePorts {
+  readonly setupBrowser: import('../../agent/wave4/setupBrowserSettingsCore.js').SetupBrowser | null;
   captureWave4: ReturnType<typeof createWave4RuntimeOwners>['capture'];
   registerWave4OwnerPorts?: ReturnType<typeof createWave4RuntimeOwners>['registerOwnerPorts'];
   registerWave4Window?: ReturnType<typeof createWave4RuntimeOwners>['registerSessionWindow'];
@@ -122,6 +132,7 @@ export interface SharedWiringServices extends LivePorts {
     'captureDocument' | 'sendToDocument'
   > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'canSendToDocument'>> | null;
   readonly requireRegionalHandover?: () => boolean;
+  readonly databaseMaintenanceSupervision?: import('./database-maintenance.js').DatabaseMaintenanceSupervision;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly gatewayMedia?: GatewayMediaServices;
@@ -134,6 +145,9 @@ export interface SharedWiringServices extends LivePorts {
   readonly eventHub: ReturnType<typeof createEventHub>;
   readonly hostLog: ReturnType<typeof createLogger>;
   readonly hostSsh: ReturnType<typeof createHostSshRuntime> | null;
+  readonly broadcastMcpChanged?: (owner: import('@cindy/maker-shared/host-ipc-registry').HostIpcOwnerStamp) => void;
+  readonly refreshMcpHarnesses?: (owner: import('@cindy/maker-shared/host-ipc-registry').HostIpcOwnerStamp) => Promise<void>;
+  readonly setupPluginLifecycle?: (runtime: unknown) => import('../../agent/wave4/marketInstallRuntimeCore.js').SetupMarketLifecycle | null;
   readonly hostWriteRefusal: ReturnType<typeof createHostWriteAdmission>['reason'];
   readonly inputQueue: ReturnType<typeof createInputQueue>;
   readonly insertSessionMessage: ReturnType<typeof createHostMessageStore>;
@@ -631,6 +645,13 @@ export function batchOneSources(s: BatchSource, source: {
       return source.groupEntry?.()?.readProjectDir?.(groupId) ?? null;
     },
     readEffectiveBotModelChain: profilePorts.readEffectiveBotModelChain,
+    fillModelGroupRoute: async route => {
+      if (!source.current()) missing();
+      const [filled] = await profilePorts
+        .readEffectiveBotModelChain({ modelChainOverride: [groupBotModelRoute(route)] })
+        .catch(() => []);
+      return filled ? groupBotModelRouteOverrideOf(filled) : route;
+    },
   };
   let localDeviceId: string | undefined;
   const localIdentity = Object.freeze({
@@ -698,12 +719,7 @@ export function batchOneSources(s: BatchSource, source: {
         directory: { profileDir: s.profileDir, homeDir: homedir(), captureWriteAdmission() {
           return captureHostTaskWriteAdmission(s.taskWriteAdmission, { owner: s.taskWriteAdmission.readOwnerStamp() });
         }, captureLaunchFence: releasedSshLaunchFence },
-        noSessionReferences(id) {
-          if (!database || database !== getCurrentDbClientSnapshot() || !database.client.withMemberDatabase) missing();
-          const row = database.client.withMemberDatabase(db => db.prepare(
-            "SELECT 1 FROM sessions WHERE remote_host_id=? AND status != 'deleted' LIMIT 1").get(id));
-          if (row) throwIpcError('PRECONDITION_FAILED', 'SSH host still in use');
-        },
+        noSessionReferences: id => assertNoSshSessionReferences(database, id, missing),
         async loadModel() {
           if (!graph || graph !== s.agentGraph) missing();
           return ({ prompt, ...options }) => graph.autoReview.oneShot.requestUtilityText(graph.maker, prompt,
@@ -719,6 +735,7 @@ export function batchOneSources(s: BatchSource, source: {
         broadcastSessionPatched: (sessionId, patch) => s.eventHub.publish({ type: 'session_changed', sessionId, patch }) },
       subscription: id => isClaudeSubscriptionProviderId(id) ? 'anthropic'
         : id === 'openai' || getActiveCatalog().providers.some(p => p.id === id && p.auth.native === 'codex') ? 'openai' : null,
+      prepareCodexRediscovery: (id, admit) => prepareStandaloneCodexRediscovery(source.config, id, admit),
       onClaudeModels: (id, models) => (source.onClaudeModels ?? missing())(id, models),
       async prepareCodexModels(id, models) {
         if (id !== 'openai') missing();
@@ -753,7 +770,7 @@ export function batchOneSources(s: BatchSource, source: {
   };
 }
 
-export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & {
+export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & SetupTransferServices & TaskBindingSources & {
   readonly hostSessionStop?: {
     readonly busy?: {
       readonly forArchive?: (sessionId: string) => boolean;
@@ -783,6 +800,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
     s.eventHub.publish({ ...event, ownerStamp: s.taskWriteAdmission.readOwnerStamp() });
   };
   const getMaker = () => { check(); return graph?.maker ?? missing(); };
+  const taskBindings = taskBindingOwners(s, check);
   const model = graph && { userDataDir: profileDir, getMaker, providerConfig: source.config,
     gateway: s.currentGateway(), auxiliary: source.auxiliary, logger: s.hostLog };
   const busy = (id: string) => queue.isTurnRunning(id) || queue.hasPendingQueuedWork(id)
@@ -800,6 +818,15 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       if (ids.length) publish({ type: 'message_deleted', sessionId: session.id, clientId: ids[0], clientIds: ids });
     },
   };
+  const setupSources = hostSetupExecutionSources(s, {
+    maker: () => { check(); return graph?.maker; },
+    managedRoots: () => {
+      check();
+      if (plugins !== s.plugins) missing();
+      return plugins?.manager.managedRootDirs() ?? [];
+    },
+    prepare: () => { check(); return graph?.ensureSharedGlobalSkills(); },
+  });
   function original() {
     check();
     if (!telegram || s.telegram !== telegram) missing();
@@ -816,19 +843,18 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       resourcesPath: () => s.layout.packaged ? path.dirname(s.layout.configDir) : undefined,
       outboundFetch: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize) },
     setupLink: source.setupLink,
-    setupExecution: createSetupHostExecution({ ...hostSetupExecutionSources(s, {
-      maker: () => { check(); return graph?.maker; },
-      managedRoots: () => {
-        check();
-        if (plugins !== s.plugins) missing();
-        return plugins?.manager.managedRootDirs() ?? [];
-      },
-      prepare: () => { check(); return graph?.ensureSharedGlobalSkills(); },
-    }), ownerSettingsGroups: execution => hostSetupOwnerSettingsGroups(execution,
-      { memory: s.hostMemorySettings, auxiliary: source.auxiliary }) }),
+    setupPreviewSkills: wanted => setupSources.previewSkills(wanted),
+    setupExecution: createSetupHostExecution({
+      ...setupSources,
+      transfer: hostSetupTransfer(s, () => source.config),
+      ownerSettingsGroups: execution => hostSetupOwnerSettingsGroups(execution,
+        { memory: s.hostMemorySettings, auxiliary: source.auxiliary }),
+    }),
     taskLink: source.taskLink, taskVersion: () => s.layout.version,
     drainTaskHistories() { check(); return queue.drainHistories(); },
-    taskArrival: taskArrival(queue, check, readHostDeviceName),
+    taskArrival: taskArrival(queue, check, readHostDeviceName, taskBindings),
+    taskBindings,
+    taskTurns: taskTurns(queue, () => { check(); return graph?.maker; }),
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
     engine: () => { check(); return engine; },
@@ -867,7 +893,9 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
           pending: async id => isRunning(id) || isProtected(id),
         };
       },
-      remoteUnknown: () => getKnownControllerIds().length > 0,
+      remoteProtection: () => getRemoteArchiveProtection(),
+      hostDrafts: () => getHostProtectedComposerDraftSessionKeysSync(),
+      onRemoteProtectionRelaxed: listener => onRemoteArchiveProtectionRelaxed(listener),
       canRun: () => Boolean(s.layout?.packaged) || process.env.XDT_SCHEDULER_PASSIVE !== '1',
       publish,
       warn: message => s.hostLog.warn(message),
@@ -1241,7 +1269,7 @@ export function batchThreeSources(s: BatchSource, source: {
         if (plan.agentDeviceId || plan.modelAgentDeviceId || plan.agentKind === 'acp' || plan.modelAgentKind === 'acp' ||
             ((plan.targetSessionId || plan.persistentSession) && plan.modelAgentKind) || plan.preRunPlugin || plan.primaryHostKey ||
             plan.prTrigger || plan.webhookTrigger || plan.notify?.feishu || plan.notify?.wecomGroup ||
-            plan.scriptConfig?.capabilities.some(c => ['sessions.dispatch', 'settings.read', 'usage.read'].includes(c))) missing();
+            hostRefusesScriptCapabilities(plan.scriptConfig?.capabilities)) missing();
       },
     },
     groupEntry: source.groupEntry,

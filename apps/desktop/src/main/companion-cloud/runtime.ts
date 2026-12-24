@@ -66,7 +66,7 @@ export interface CompanionCloudHost {
   readValues: (botId: string, scope?: 'skills') => Promise<CompanionPreferenceValue[]>;
   hasProjectAutomations?: (botId: string) => Promise<boolean>;
   hasLocalData?: (botId: string) => Promise<boolean>;
-  replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string) => Promise<CompanionMirrorAttachment[]>;
+  replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string, unavailable: (name: string) => void) => Promise<CompanionMirrorAttachment[]>;
   canonicalSession: (botId: string) => Promise<string | null>;
   rowsAfter: (sessionId: string, cursor: CompanionMirrorCursor, limit: number) => Promise<CompanionMirrorRow[]>;
   latestRows: (sessionId: string, limit: number, options?: { excludeClientIdPrefix?: string }) => Promise<CompanionMirrorRow[]>;
@@ -1164,8 +1164,10 @@ export function startCompanionCloud(input: {
 
   function syncFailure(error: unknown): CompanionCloudActionResult {
     const code = errorCode(error);
+    const status = error instanceof Error && 'status' in error ? error.status : undefined;
+    const clientError = typeof status === 'number' && status >= 400 && status < 500;
     return ['NOT_HOME', COMPANION_VALUE_TOO_LARGE, COMPANION_READ_INCOMPLETE, 'COMPANION_STILL_CHANGING', 'INVALID_AVATAR', 'AVATAR_UPLOAD_FAILED'].includes(code)
-      ? { ok: false, code: 'FAILED' } : actionFailure(error, 'OFFLINE');
+      ? { ok: false, code: 'FAILED' } : actionFailure(error, clientError ? 'FAILED' : 'OFFLINE');
   }
 
   async function flushOwn(botId: string, options: { preferencesOnly?: boolean } = {}): Promise<CompanionCloudActionResult> {

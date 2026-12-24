@@ -1,3 +1,6 @@
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
+import { withPiGoogleAiUltra } from './pi-google-ai-ultra-catalog.js';
+import { piGoogleAiUltraAuthFile } from './pi-google-ai-ultra.desktop.js';
 import { listEvaluationModels } from '../cindy-evaluate/models.js';
 import { createXaiProviderTokenReader } from './xaiProviderToken.js';
 import { createCatalogCache } from './catalogCache.js';
@@ -375,6 +378,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
     const sourceKey = catalogSourceKey(source);
     void cleanupLegacyCatalogCache();
     let authorityCatalog: CatalogLoadResult['authorityCatalog'] = null;
+    let publishedPresets: CatalogLoadResult['publishedPresets'];
     let capabilityEvidence: CatalogCapabilityEvidence = 'fallback';
     let unverifiedXdMediaKinds: CatalogLoadResult['unverifiedXdMediaKinds'] = [
       'image',
@@ -385,6 +389,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
     let loadedRemoteEtag: CatalogRemoteEtag | null = null;
     activeInflight = loadCatalog(source, io, (result) => {
       authorityCatalog = result.authorityCatalog;
+      publishedPresets = result.publishedPresets;
       capabilityEvidence = result.capabilityEvidence;
       unverifiedXdMediaKinds = result.unverifiedXdMediaKinds;
       loadedSource = result.source;
@@ -396,7 +401,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
           loadedSource === 'remote' && capabilityEvidence === 'current' && loadedRemoteEtag
             ? { sourceKey, ...loadedRemoteEtag }
             : null;
-        setActiveCatalog(catalog, { authorityCatalog, capabilityEvidence, unverifiedXdMediaKinds });
+        setActiveCatalog(catalog, { authorityCatalog, publishedPresets, capabilityEvidence, unverifiedXdMediaKinds });
         syncLocalCatalogOverridesIntoActiveCatalog();
         getActiveCatalog();
         logModelPlaneWarnings();
@@ -452,6 +457,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
   broadcastReferenceModelPricing();
 
   let authorityCatalog: CatalogLoadResult['authorityCatalog'] = null;
+  let publishedPresets: CatalogLoadResult['publishedPresets'];
   let capabilityEvidence: CatalogCapabilityEvidence = 'fallback';
   let unverifiedXdMediaKinds: CatalogLoadResult['unverifiedXdMediaKinds'] = [
     'image',
@@ -462,6 +468,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
   let loadedRemoteEtag: CatalogRemoteEtag | null = null;
   const flight = loadCatalog(source, io, (result) => {
     authorityCatalog = result.authorityCatalog;
+    publishedPresets = result.publishedPresets;
     capabilityEvidence = result.capabilityEvidence;
     unverifiedXdMediaKinds = result.unverifiedXdMediaKinds;
     loadedSource = result.source;
@@ -479,7 +486,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
         loadedSource === 'remote' && capabilityEvidence === 'current' && loadedRemoteEtag
           ? { sourceKey, ...loadedRemoteEtag }
           : null;
-      setActiveCatalog(catalog, { authorityCatalog, capabilityEvidence, unverifiedXdMediaKinds });
+      setActiveCatalog(catalog, { authorityCatalog, publishedPresets, capabilityEvidence, unverifiedXdMediaKinds });
       broadcastReferenceModelPricing();
       return getActiveCatalog();
     })
@@ -517,7 +524,7 @@ export async function refreshActiveCatalogFromSourceWithChange(): Promise<Active
         }
       : baseSourceConfig;
   const flight = loadCatalogWithSource(sourceConfig, io)
-    .then(({ catalog, authorityCatalog, source, capabilityEvidence, unverifiedXdMediaKinds, notModified, remoteEtag }) => {
+    .then(({ catalog, authorityCatalog, publishedPresets, source, capabilityEvidence, unverifiedXdMediaKinds, notModified, remoteEtag }) => {
       if (source === 'bundled') {
         throw new Error('catalog refresh exhausted configured sources; keeping current snapshot');
       }
@@ -548,6 +555,7 @@ export async function refreshActiveCatalogFromSourceWithChange(): Promise<Active
         if (relation === 'same') {
           const changed = commitActiveCatalogSnapshot(catalog, {
             authorityCatalog,
+            publishedPresets,
             capabilityEvidence,
             unverifiedXdMediaKinds,
           });
@@ -574,6 +582,7 @@ export async function refreshActiveCatalogFromSourceWithChange(): Promise<Active
       }
       const changed = commitActiveCatalogSnapshot(catalog, {
         authorityCatalog,
+        publishedPresets,
         capabilityEvidence,
         unverifiedXdMediaKinds,
       });
@@ -815,7 +824,7 @@ export function getDesktopSelectableCatalog(): Catalog {
 }
 
 function getDesktopSelectableBaseCatalog(): Catalog {
-  return filterProviderCatalogForAccount(getActiveCatalog(), {
+  return filterProviderCatalogForAccount(withPiGoogleAiUltra(getActiveCatalog()), {
     canUseCindyGateway: getAppCapabilities().canUseCindyGateway,
   });
 }
@@ -983,7 +992,7 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
     getCatalog: getDesktopSelectableBaseCatalog,
     refreshPickerPools: (providers, options) => refreshProviderPools(providers.map(provider => provider.id), options),
     projectCatalog: (catalog, routingCatalog, include, includeLastConfirmed) => {
-      const projected = projectSubscriptionPoolCatalog(catalog, routingCatalog, include, includeLastConfirmed);
+      const projected = projectSubscriptionPoolCatalog(withPiGoogleAiUltra(catalog), routingCatalog, include, includeLastConfirmed);
       return routingCatalog ? projected : filterLegacyGptContextProfiles(projected);
     },
     connection: {
@@ -1024,7 +1033,8 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
       },
       xai: () => hasGrokOAuthLogin(),
     },
-    genericOAuthConnected: (providerId) => hasGenericOAuthLogin(storedCustomProviderId(providerId)),
+    genericOAuthConnected: (providerId) => providerId === PI_GOOGLE_AI_ULTRA_PROVIDER
+      ? !!piGoogleAiUltraAuthFile() : hasGenericOAuthLogin(storedCustomProviderId(providerId)),
     codexAccountConnected: (providerId, options) => resolveSubscriptionPoolProvider(providerId)
       ? hasConnectedSubscriptionPool(providerId, options) : codexAccountState(providerId).authenticated,
     subscriptionPoolConnected: hasConnectedSubscriptionPool,

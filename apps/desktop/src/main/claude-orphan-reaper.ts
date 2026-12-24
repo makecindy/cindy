@@ -4,6 +4,12 @@ import { fileURLToPath } from 'node:url';
 import { allUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 import { CURRENT_CINDY_REGION } from '../shared/brandRegion.js';
 import { createLogger } from './logger';
+import {
+  describeSafeWin32Error,
+  redactDiagnosticPaths,
+  terminateWin32PinnedProcessTreeNative,
+  type Win32NativePinnedKillResult,
+} from './utils/win32NativeProbe.js';
 
 const log = createLogger('claude-orphan-reaper');
 
@@ -450,45 +456,122 @@ function isParentAlive(ppid: number): boolean {
 type WindowsProcessIdentity = import('./process-monitor/codex-process-registry.js').RegisteredProcessIdentity;
 
 const WINDOWS_PINNED_KILL_TIMEOUT_MS = 5000;
+const MAX_WINDOWS_PID = 0xffffffff;
+
+export const WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE = 42;
+export const WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE = 43;
+export const WINDOWS_PINNED_KILL_TIMEOUT_EXIT_CODE = 44;
+export const WINDOWS_PINNED_KILL_FAILED_EXIT_CODE = 45;
+
+export type PinnedWindowsKillResult =
+  | { status: 'terminated'; via: 'native' | 'powershell' }
+  | { status: 'not-found'; via: 'native' | 'powershell' }
+  | { status: 'identity-mismatch'; via: 'native' | 'powershell' }
+  | { status: 'timeout'; via: 'native' | 'powershell'; reason: string }
+  | { status: 'failed'; via: 'native' | 'powershell'; reason: string };
 
 export function buildPinnedWindowsKillScript(pid: number): string {
   return [
     "$ErrorActionPreference='Stop'",
-    '$p=Get-Process -Id ' + pid,
+    `$p=Get-Process -Id ${pid} -ErrorAction SilentlyContinue`,
+    `if ($null -eq $p) { exit ${WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE} }`,
     'try { $null=$p.Handle',
-    'if ($p.HasExited -or $p.StartTime.ToUniversalTime().Ticks.ToString() -ne $env:CINDY_EXPECTED_START) { exit 1 }',
+    `if ($p.HasExited) { exit ${WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE} }`,
+    `if ($p.StartTime.ToUniversalTime().Ticks.ToString() -ne $env:CINDY_EXPECTED_START) { exit ${WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE} }`,
     "$r=Get-CimInstance Win32_Process -Filter 'ProcessId = " + pid + "'",
-    'if ($null -eq $r -or [string]::IsNullOrEmpty($r.ExecutablePath) -or [string]::IsNullOrEmpty($r.CommandLine)) { exit 1 }',
+    `if ($p.HasExited) { exit ${WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE} }`,
+    `if ($null -eq $r -or [string]::IsNullOrEmpty($r.ExecutablePath) -or [string]::IsNullOrEmpty($r.CommandLine)) { exit ${WINDOWS_PINNED_KILL_FAILED_EXIT_CODE} }`,
     "$norm={ param([string]$v) $s=$v; if ($s.StartsWith('\\\\?\\UNC\\',[StringComparison]::OrdinalIgnoreCase)) { $s='\\'+$s.Substring(7) } elseif ($s.StartsWith('\\\\?\\')) { $s=$s.Substring(4) }; [IO.Path]::GetFullPath($s) }",
-    'if ((& $norm $r.ExecutablePath) -ine (& $norm $env:CINDY_EXPECTED_EXECUTABLE)) { exit 1 }',
+    `if ((& $norm $r.ExecutablePath) -ine (& $norm $env:CINDY_EXPECTED_EXECUTABLE)) { exit ${WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE} }`,
     '$sha=[Security.Cryptography.SHA256]::Create()',
     'try { $hash=([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$r.CommandLine)))).Replace("-","").ToLowerInvariant() } finally { $sha.Dispose() }',
-    'if ($hash -ne $env:CINDY_EXPECTED_COMMAND_HASH -or $p.HasExited) { exit 1 }',
+    `if ($hash -ne $env:CINDY_EXPECTED_COMMAND_HASH) { exit ${WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE} }`,
+    `if ($p.HasExited) { exit ${WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE} }`,
     '$info=New-Object System.Diagnostics.ProcessStartInfo',
     '$info.FileName=[IO.Path]::Combine([Environment]::SystemDirectory,"taskkill.exe")',
     '$info.Arguments="/T /F /PID " + $p.Id',
     '$info.UseShellExecute=$false; $info.CreateNoWindow=$true',
     '$worker=[Diagnostics.Process]::Start($info)',
-    'try { if (-not $worker.WaitForExit(1000)) { try { $worker.Kill() } catch {}; $null=$worker.WaitForExit(500); exit 1 }; exit $worker.ExitCode }',
+    `try { if (-not $worker.WaitForExit(1000)) { try { $worker.Kill() } catch {}; $null=$worker.WaitForExit(500); exit ${WINDOWS_PINNED_KILL_TIMEOUT_EXIT_CODE} }; if ($worker.ExitCode -eq 0) { exit 0 }; exit ${WINDOWS_PINNED_KILL_FAILED_EXIT_CODE} }`,
     'finally { $worker.Dispose() }',
     '} finally { $p.Dispose() }',
   ].join('\n');
 }
 
-function killWindowsProcessTree(pid: number, original?: WindowsProcessIdentity): void {
-  if (original) {
-    if (
-      !Number.isSafeInteger(pid) ||
-      pid <= 0 ||
-      !/^\d+$/.test(original.start) ||
-      !original.executable ||
-      !/^[0-9a-f]{64}$/.test(original.commandHash)
-    ) {
-      throw new Error('Invalid process identity');
+function isValidPinnedWindowsTarget(pid: number, original: WindowsProcessIdentity): boolean {
+  return (
+    Number.isSafeInteger(pid) &&
+    pid > 0 &&
+    pid <= MAX_WINDOWS_PID &&
+    /^\d+$/.test(original.start) &&
+    Boolean(original.executable) &&
+    /^[0-9a-f]{64}$/.test(original.commandHash)
+  );
+}
+
+function classifyPowerShellPinnedKillError(
+  err: unknown,
+): Exclude<PinnedWindowsKillResult, { status: 'terminated' }> {
+  const execErr = err as {
+    code?: unknown;
+    errno?: unknown;
+    status?: unknown;
+    killed?: unknown;
+  };
+  if (
+    execErr?.code === 'ETIMEDOUT' ||
+    execErr?.errno === 'ETIMEDOUT' ||
+    (execErr?.killed === true && execErr?.status == null)
+  ) {
+    return { status: 'timeout', via: 'powershell', reason: describeSafeWin32Error(err) };
+  }
+  if (execErr?.status === WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE) {
+    return { status: 'identity-mismatch', via: 'powershell' };
+  }
+  if (execErr?.status === WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE) {
+    return { status: 'not-found', via: 'powershell' };
+  }
+  if (execErr?.status === WINDOWS_PINNED_KILL_TIMEOUT_EXIT_CODE) {
+    return { status: 'timeout', via: 'powershell', reason: 'taskkill-wait-timeout' };
+  }
+  return { status: 'failed', via: 'powershell', reason: describeSafeWin32Error(err) };
+}
+
+export function killPinnedWindowsProcessTree(
+  pid: number,
+  original: WindowsProcessIdentity,
+  options: {
+    nativeKill?: typeof terminateWin32PinnedProcessTreeNative;
+    execPowerShell?: typeof execFileSync;
+  } = {},
+): PinnedWindowsKillResult {
+  if (!isValidPinnedWindowsTarget(pid, original)) {
+    return { status: 'failed', via: 'native', reason: 'invalid-process-identity' };
+  }
+  const nativeKill = options.nativeKill ?? terminateWin32PinnedProcessTreeNative;
+  let nativeResult: Win32NativePinnedKillResult;
+  try {
+    nativeResult = nativeKill(pid, original);
+  } catch (err) {
+    nativeResult = { status: 'fallback', reason: describeSafeWin32Error(err) };
+  }
+  if (nativeResult.status !== 'fallback') {
+    if (nativeResult.status === 'timeout' || nativeResult.status === 'failed') {
+      return { status: nativeResult.status, via: 'native', reason: nativeResult.reason };
     }
-    const script = buildPinnedWindowsKillScript(pid);
-    execFileSync((process.env.SystemRoot ?? 'C:\\Windows') + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', script], {
+    return { status: nativeResult.status, via: 'native' };
+  }
+  log.warn('native pinned windows kill unavailable; falling back to powershell', {
+    pid,
+    reason: redactDiagnosticPaths(nativeResult.reason),
+  });
+  const execPowerShell = options.execPowerShell ?? execFileSync;
+  const script = buildPinnedWindowsKillScript(pid);
+  try {
+    execPowerShell(
+      `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`,
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      {
         timeout: WINDOWS_PINNED_KILL_TIMEOUT_MS,
         windowsHide: true,
         stdio: 'ignore',
@@ -498,9 +581,15 @@ function killWindowsProcessTree(pid: number, original?: WindowsProcessIdentity):
           CINDY_EXPECTED_EXECUTABLE: original.executable,
           CINDY_EXPECTED_COMMAND_HASH: original.commandHash,
         },
-      });
-    return;
+      },
+    );
+    return { status: 'terminated', via: 'powershell' };
+  } catch (err) {
+    return classifyPowerShellPinnedKillError(err);
   }
+}
+
+function killWindowsProcessTree(pid: number): void {
   execFileSync(
     'taskkill',
     ['/T', '/F', '/PID', String(pid)],
@@ -537,7 +626,20 @@ function killPosixProcessTree(pid: number, childrenByParent: Map<number, number[
 export function killProcessTree(pid: number, childrenByParent: Map<number, number[]>, original?: WindowsProcessIdentity): boolean {
   try {
     if (process.platform === 'win32') {
-      killWindowsProcessTree(pid, original);
+      if (original) {
+        const result = killPinnedWindowsProcessTree(pid, original);
+        if (result.status === 'terminated') return true;
+        if (result.status === 'timeout' || result.status === 'failed') {
+          log.warn('pinned windows process tree termination failed', {
+            pid,
+            status: result.status,
+            via: result.via,
+            reason: result.reason,
+          });
+        }
+        return false;
+      }
+      killWindowsProcessTree(pid);
     } else {
       killPosixProcessTree(pid, childrenByParent);
     }
@@ -545,7 +647,7 @@ export function killProcessTree(pid: number, childrenByParent: Map<number, numbe
   } catch (err) {
     log.debug('failed to kill claude process tree', {
       pid,
-      error: err instanceof Error ? err.message : String(err),
+      error: describeSafeWin32Error(err),
     });
     return false;
   }
