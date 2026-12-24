@@ -4228,7 +4228,7 @@ export async function acquireSubscriptionAccount(
       const now = Date.now();
       const usageLimit = decision.cause === 'usage-limit';
       const resetAt = usageLimit
-        ? readTurnUsageResetAt(signals, now) ?? readProviderInsufficientQuotaResetAt(signals.message, now)
+        ? readTurnUsageResetAt(signals, now) ?? readProviderInsufficientQuotaResetAt(signals.message, signals.errorStatus, now)
         : null;
       const scope = usageLimit
         ? coolingScope(provider === 'openai' ? failedModel?.replace(/^chatgpt\//, '') : failedModel)

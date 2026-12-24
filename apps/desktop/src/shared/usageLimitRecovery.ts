@@ -127,8 +127,13 @@ function parseStructuredResetAt(records: readonly UnknownRecord[], nowMs: number
   return null;
 }
 
-export function readProviderInsufficientQuotaResetAt(message: string | undefined, nowMs: number): number | null {
-  const body = /^\s*(?:HTTP\s+)?429:\s*(\{[\s\S]*\})\s*$/i.exec(message ?? '')?.[1];
+export function readProviderInsufficientQuotaResetAt(
+  message: string | undefined,
+  errorStatus: number | undefined,
+  nowMs: number,
+): number | null {
+  const prefixedBody = /^\s*(?:HTTP\s+)?429:\s*(\{[\s\S]*\})\s*$/i.exec(message ?? '')?.[1];
+  const body = prefixedBody ?? (errorStatus === 429 ? message : undefined);
   if (!body) return null;
   let response: unknown;
   try {

@@ -6418,7 +6418,7 @@ describe('native account assignment on the executing computer', () => {
       expect(await prepareSubscriptionAccountFailover('t', { ...deps, readSession: async () => ({ ...row, ...other }) })).toBe(false);
     }
   });
-  it('keeps the matching Pi subscription model limited for the reported gateway reset', async () => {
+  it.each(['HTTP 429: ', ''])('keeps the matching Pi subscription model limited with gateway prefix %j', async (prefix) => {
     vi.useFakeTimers();
     const now = Date.now();
     const resetAt = now + 60 * 60_000;
@@ -6427,17 +6427,19 @@ describe('native account assignment on the executing computer', () => {
     const lease = await acquireSubscriptionAccount('openai', model, []);
     try {
       expect(lease?.accountId).toBe('default');
-      const message = `HTTP 429: {"error":{"code":"insufficient_quota","resetAtMs":${resetAt}}}`;
+      const message = `${prefix}{"error":{"code":"insufficient_quota","resetAtMs":${resetAt}}}`;
       expect(lease!.observeFailure({ message, errorStatus: 429 }, model, 'run')).toBe(true);
       expect(h.writeCooling).toHaveBeenCalledWith(expect.objectContaining({
         openai: { default: { 'model:gpt-6.1-sol': resetAt } },
       }));
-      vi.setSystemTime(now + 120_000);
-      const next = await acquireSubscriptionAccount('openai', model, []);
-      try {
-        expect(next?.accountId).toBe('second');
-      } finally {
-        next?.release();
+      for (const minutes of [2, 31]) {
+        vi.setSystemTime(now + minutes * 60_000);
+        const next = await acquireSubscriptionAccount('openai', model, []);
+        try {
+          expect(next?.accountId).toBe('second');
+        } finally {
+          next?.release();
+        }
       }
     } finally {
       lease?.release();
