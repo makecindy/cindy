@@ -404,17 +404,17 @@ export function workerCreationIssue(
     projectReady &&
     role.length >= 1 && role.length <= 32 &&
     (!executionDevice || remoteDirMode !== 'path' || isAbsoluteRemoteDir(draft.remoteDir.trim())) &&
-    !executionDeviceUnavailable
+    !executionDeviceUnavailable &&
+    permissionSupported
   );
   if (!settingsReady) return 'settings';
-  const modelReady = permissionSupported &&
-    (workerUsesCompanionDefaults(draft, companion)
-      ? companion?.kind === 'local' || executionDevice?.supportsCompanionWorker === true
-      : draft.pluginEngine
-        ? pluginEngineAvailable && !agentLocationUnsendable
-        : customModelGroup
-          ? customModelGroupAvailable
-          : modelAvailable && !agentLocationUnsendable);
+  const modelReady = workerUsesCompanionDefaults(draft, companion)
+    ? companion?.kind === 'local' || executionDevice?.supportsCompanionWorker === true
+    : draft.pluginEngine
+      ? pluginEngineAvailable && !agentLocationUnsendable
+      : customModelGroup
+        ? customModelGroupAvailable
+        : modelAvailable && !agentLocationUnsendable;
   if (!modelReady) return 'model';
   if (companionLaunch && !draft.initialTask.trim() && !(companionHasContext && draft.carrySourceContext)) {
     return 'companionGoal';
