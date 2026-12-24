@@ -23083,7 +23083,8 @@
         "finishSendToGroup": "Post to Cindy group",
         "groupPickerPlaceholder": "Select group",
         "groupSenderAssistant": "@Cindy",
-        "device": "Computer"
+        "device": "Computer",
+        "timezone": "Time zone"
       },
       "runSession": {
         "label": "Run session",
@@ -23402,7 +23403,13 @@
       },
       "runSettings": "Run settings",
       "deviceOfflineWarning": "{{device}} is offline. Your draft is kept and can be saved once it reconnects.",
-      "remoteWorkingDirPlaceholder": "Enter a folder path on the target computer (optional)"
+      "remoteWorkingDirPlaceholder": "Enter a folder path on the target computer (optional)",
+      "timezone": {
+        "common": "Common time zones",
+        "all": "All time zones",
+        "searchPlaceholder": "Search time zones…",
+        "noResults": "No matching time zones"
+      }
     },
     "chips": {
       "selectProject": "Select project",

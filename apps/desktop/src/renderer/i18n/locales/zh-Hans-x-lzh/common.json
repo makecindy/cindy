@@ -22944,7 +22944,8 @@
         "finishSendToGroup": "发到群聊",
         "groupPickerPlaceholder": "选择群聊",
         "groupSenderAssistant": "@Cindy",
-        "device": "行机"
+        "device": "行机",
+        "timezone": "时区"
       },
       "runSession": {
         "label": "行之差事",
@@ -23263,7 +23264,13 @@
       },
       "runSettings": "运行设置",
       "deviceOfflineWarning": "{{device}} 今方离席，草稿已存，俟复联即可落定。",
-      "remoteWorkingDirPlaceholder": "书或贴彼机目录之径"
+      "remoteWorkingDirPlaceholder": "书或贴彼机目录之径",
+      "timezone": {
+        "common": "常用时区",
+        "all": "诸方时区",
+        "searchPlaceholder": "寻城邑或时区…",
+        "noResults": "未得相合时区"
+      }
     },
     "chips": {
       "selectProject": "择案",
