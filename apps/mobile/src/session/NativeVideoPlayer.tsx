@@ -158,7 +158,10 @@ export function NativeVideoPlayer({
     status: player.status,
   });
   useEffect(() => {
-    if (!visible) pendingPlay.current = false;
+    if (!visible) {
+      pendingPlay.current = false;
+      playIssued.current = false;
+    }
     if (pendingPlay.current && visible && status === 'readyToPlay') {
       pendingPlay.current = false;
       playIssued.current = true;
@@ -198,10 +201,7 @@ export function NativeVideoPlayer({
 
   const lifecycleRef = useRef(createMediaPlayerWebViewLifecycle());
   useEffect(() => {
-    if (lifecycleRef.current.onVisibilityChange(visible)) {
-      playIssued.current = false;
-      player.pause();
-    }
+    if (lifecycleRef.current.onVisibilityChange(visible)) player.pause();
   }, [player, visible]);
 
   return (
