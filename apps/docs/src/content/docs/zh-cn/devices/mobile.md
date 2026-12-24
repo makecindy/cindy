@@ -4,6 +4,9 @@ description: "扫码登录，在手机上找到电脑并继续任务。"
 sidebar:
   order: 1
 sources:
+  - "apps/mobile/src/session/SessionImportSheet.tsx"
+  - "apps/mobile/src/session/TerminalRelay.tsx"
+  - "apps/desktop/src/main/session-import/terminalRelay.ts"
   - "apps/desktop/src/renderer/components/sidebar/MobileDownloadDialog.tsx"
   - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
@@ -38,8 +41,8 @@ sources:
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-21
-verifiedRevision: 1a62ab737dbe06ca3d0fa7a8ebfc8933ad47df3f
+verified: 2026-12-24
+verifiedRevision: 0355f74d7980ea4efddf9ebf43a7638c2af1515c
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -52,6 +55,14 @@ verifiedRevision: 1a62ab737dbe06ca3d0fa7a8ebfc8933ad47df3f
 用手机控制 Windows 电脑时，轻点普通输入框，Cindy 识别到它可以编辑后会自动打开键盘面板。如果点的是密码框，或键盘没有出现，先确认光标在要输入的位置，再点远程桌面工具栏的键盘图标。
 
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
+
+## 接续电脑上的终端任务
+
+1. 保持电脑在线，在手机的电脑详情页点**从其他工具导入**，再点**接续终端任务**。如果没有这个入口，请先更新手机和电脑上的 Cindy。
+2. 选择一个项目。这台手机会记住这台电脑上的一个项目。点**重新扫描**，可以看到最近 100 个 Codex CLI 和 Claude Code 任务，包括之前导入过的任务。点任务可预览最近 8 条文字消息。
+3. 要接手时，先在电脑上停止终端任务，再点**在 Cindy 中继续**，确认创建副本。导入完成后，点结果中的任务打开。如果终端在预览后又有写入，请重新扫描并核对消息。
+
+副本和终端使用同一工作目录，各自保留对话记录。之后终端再有进展，可以打开已有任务，也可以从新进度另建副本。点**取消关联**可忘记项目，已有任务会保留。
 
 ## 在 iPhone 上继续对话
 

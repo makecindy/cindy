@@ -4,6 +4,9 @@ description: "Scan to sign in, find the computer on your phone and continue a ta
 sidebar:
   order: 1
 sources:
+  - "apps/mobile/src/session/SessionImportSheet.tsx"
+  - "apps/mobile/src/session/TerminalRelay.tsx"
+  - "apps/desktop/src/main/session-import/terminalRelay.ts"
   - "apps/desktop/src/renderer/components/sidebar/MobileDownloadDialog.tsx"
   - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
@@ -38,8 +41,8 @@ sources:
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-21
-verifiedRevision: 1a62ab737dbe06ca3d0fa7a8ebfc8933ad47df3f
+verified: 2026-12-24
+verifiedRevision: 0355f74d7980ea4efddf9ebf43a7638c2af1515c
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -52,6 +55,14 @@ If the computer is missing, check the account and edition on both devices and ma
 When controlling a Windows computer from your phone, tap a text field. If Cindy detects that you can edit it, the keyboard panel opens automatically. For password fields, or if the keyboard stays closed, check that the caret is in the right place and tap the keyboard icon on the remote desktop toolbar.
 
 Tap the device name above the task list to change which tasks you see. A checkmark marks the current device. Other devices show their icons. To change one, open **Manage devices** at the bottom of the menu, select the computer, then tap **Edit icon**. Choose a preset or a photo, or restore automatic detection. The choice is saved for the current account on this phone.
+
+## Continue a terminal session from your phone
+
+1. Keep the computer online. On its details page on your phone, tap **Import from Other Tools**, then **Continue from Terminal**. If the option is missing, update Cindy on both devices.
+2. Choose a project. Your phone remembers one project per computer. Tap **Scan Again** to see up to 100 recent Codex CLI and Claude Code sessions, including previously imported sessions. Tap a session to preview up to 8 recent text messages.
+3. Stop the task in the terminal before tapping **Continue in Cindy** and confirming the copy. When the import finishes, tap the task to open it. If the terminal wrote more data after the preview, scan again and check the latest messages.
+
+The copy shares the working folder with the terminal and keeps a separate history. If the terminal changes later, you can open your existing task or make another copy. **Unlink project** forgets the project and keeps the tasks you created.
 
 ## Continue a conversation on iPhone
 
