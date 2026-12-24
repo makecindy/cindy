@@ -1058,4 +1058,43 @@ describe('useWorkers / worker projection store', () => {
       __resetStickySessionOriginForTest();
     }
   });
+
+  it('does not let an active creation refresh inherit an in-flight passive settings read', async () => {
+    const passive = deferred<unknown>();
+    mocks.getCollaborationSettings
+      .mockReturnValueOnce(passive.promise)
+      .mockResolvedValueOnce({ workerSoftLimit: 3, workerHardLimit: 6 });
+
+    const passiveRead = revalidateActiveWorkerSettings('lead-1');
+    const creation = await refreshWorkerCreationState('lead-1');
+
+    expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(2);
+    expect(creation).toMatchObject({ status: 'applied', hardLimit: 6, softLimit: 3 });
+
+    passive.resolve({ workerSoftLimit: 1, workerHardLimit: 2 });
+    await expect(passiveRead).resolves.toEqual({ status: 'failed', hardLimit: null });
+  });
+
+  it('keeps an in-flight settings read of an unrelated peer valid while other peers fill the bounded settlement table', async () => {
+    const reopenListeners = new Set<(payload: { deviceId: string }) => void>();
+    Object.assign((window as unknown as { electronAPI: Record<string, unknown> }).electronAPI, {
+      deviceLink: {
+        onPeerLinkReopened: (cb: (payload: { deviceId: string }) => void) => {
+          reopenListeners.add(cb);
+          return () => reopenListeners.delete(cb);
+        },
+      },
+    });
+    let resolveRead!: (value: unknown) => void;
+    const pending = readCollaborationSettingsForDevice(
+      'dev-unrelated-inflight',
+      () => new Promise<unknown>((resolve) => { resolveRead = resolve; }),
+    );
+    for (let i = 0; i < 300; i += 1) {
+      for (const cb of reopenListeners) cb({ deviceId: `fill-peer-${i}` });
+    }
+
+    resolveRead({ workerHardLimit: 7 });
+    expect(await pending).toEqual({ workerHardLimit: 7 });
+  });
 });

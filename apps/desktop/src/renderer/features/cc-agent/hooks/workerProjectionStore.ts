@@ -133,6 +133,7 @@ interface SettingsSettlement {
 
 const settledSettingsTicket = new Map<string, SettingsSettlement>();
 const lastSettingsFailureTag = new Map<string, string>();
+const settingsReadsInFlight = new Map<string, number>();
 let settingsTicketCounter = 0;
 let settledSettingsFloor: SettingsSettlement = { ticket: 0, barrier: 0 };
 let observedSettingsDeviceLink: unknown;
@@ -142,15 +143,15 @@ function setBoundedPeerEntry<T>(
   map: Map<string, T>,
   deviceId: string,
   value: T,
-  onEvict?: (evictedValue: T) => void,
+  canEvict?: (evictedDeviceId: string) => boolean,
 ): void {
   if (map.has(deviceId)) {
     map.delete(deviceId);
   } else if (map.size >= MAX_SETTINGS_PEER_STATES) {
-    const oldest = map.entries().next().value;
-    if (oldest !== undefined) {
-      map.delete(oldest[0]);
-      onEvict?.(oldest[1]);
+    for (const key of map.keys()) {
+      if (canEvict && !canEvict(key)) continue;
+      map.delete(key);
+      break;
     }
   }
   map.set(deviceId, value);
@@ -166,12 +167,12 @@ function settleSettingsPeer(deviceId: string, ticket: number, blocksOlderSuccess
     ticket: Math.max(current.ticket, ticket),
     barrier: blocksOlderSuccess ? Math.max(current.barrier, ticket) : current.barrier,
   };
-  setBoundedPeerEntry(settledSettingsTicket, deviceId, next, (evicted) => {
-    settledSettingsFloor = {
-      ticket: Math.max(settledSettingsFloor.ticket, evicted.ticket),
-      barrier: Math.max(settledSettingsFloor.barrier, evicted.barrier),
-    };
-  });
+  setBoundedPeerEntry(
+    settledSettingsTicket,
+    deviceId,
+    next,
+    (candidate) => !settingsReadsInFlight.has(candidate),
+  );
 }
 
 function invalidateSettingsPeer(deviceId: string): void {
@@ -295,6 +296,7 @@ export async function readCollaborationSettingsForDevice(
   const ownerGen = getDataOwnerGeneration();
   const ticket = deviceId ? (settingsTicketCounter += 1) : 0;
   const failureKey = deviceId ?? '__local__';
+  if (deviceId) settingsReadsInFlight.set(deviceId, (settingsReadsInFlight.get(deviceId) ?? 0) + 1);
   try {
     const result = await read();
     if (deviceId) {
@@ -326,6 +328,12 @@ export async function readCollaborationSettingsForDevice(
       }
     }
     return null;
+  } finally {
+    if (deviceId) {
+      const remaining = (settingsReadsInFlight.get(deviceId) ?? 1) - 1;
+      if (remaining > 0) settingsReadsInFlight.set(deviceId, remaining);
+      else settingsReadsInFlight.delete(deviceId);
+    }
   }
 }
 
@@ -340,6 +348,7 @@ interface LeadEntry {
   queuedRefresh: QueuedRefresh | null;
   authoritativeWaiters: Set<(value: WorkersRefreshResult) => void>;
   settingsInFlight: Promise<WorkerSettingsRefreshResult> | null;
+  settingsInFlightPassive: boolean;
   workersUpdatedAt: number;
   settingsUpdatedAt: number;
 }
@@ -417,6 +426,7 @@ function getEntry(leadSessionId: string): LeadEntry {
       queuedRefresh: null,
       authoritativeWaiters: new Set(),
       settingsInFlight: null,
+      settingsInFlightPassive: false,
       workersUpdatedAt: 0,
       settingsUpdatedAt: 0,
     };
@@ -1067,7 +1077,9 @@ function requestWorkerSettings(
   if (minFreshMs > 0 && nowMs() - entry.settingsUpdatedAt <= minFreshMs) {
     return Promise.resolve({ status: 'applied', hardLimit: entry.snapshot.hardLimit });
   }
-  if (entry.settingsInFlight) return entry.settingsInFlight;
+  if (entry.settingsInFlight && (respectDenialCooldown || !entry.settingsInFlightPassive)) {
+    return entry.settingsInFlight;
+  }
 
   const requestId = entry.settingsSeq + 1;
   entry.settingsSeq = requestId;
@@ -1106,8 +1118,12 @@ function requestWorkerSettings(
       return { status: 'applied' as const, hardLimit, ...(softLimit !== null ? { softLimit } : {}) };
     });
   entry.settingsInFlight = request;
+  entry.settingsInFlightPassive = respectDenialCooldown;
   void request.finally(() => {
-    if (entry.settingsInFlight === request) entry.settingsInFlight = null;
+    if (entry.settingsInFlight === request) {
+      entry.settingsInFlight = null;
+      entry.settingsInFlightPassive = false;
+    }
   });
   return request;
 }
@@ -1153,6 +1169,7 @@ export function clearWorkerProjectionStore(leadSessionId?: string): void {
     entry.settingsSeq += 1;
     entry.inFlight = null;
     entry.settingsInFlight = null;
+    entry.settingsInFlightPassive = false;
     const failed = failedWorkersResult(id, entry);
     const queuedBatchItem = localBatchQueue.get(id);
     if (queuedBatchItem?.entry === entry) {
