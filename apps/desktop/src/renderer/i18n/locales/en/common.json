@@ -9256,6 +9256,10 @@
         "searchPlaceholderChannels": "Search by channel name",
         "emptyLocal": "No groups recorded yet. @mention the bot once in a group and it will show up here.",
         "emptyChannels": "No channels are open yet. Turn on the channels the bot works in under Server channels first.",
+        "topicVideos": {
+          "label": "Receive videos quoted in threads",
+          "hint": "Reply to a video and @mention the bot in a thread in this group to prioritize that video as an attachment (up to 30 MB). A video alone won’t start a session."
+        },
         "members": {
           "label": "Members can ask too",
           "hint": "When on, other members who @mention the bot also get answers, using this group’s project and model. Their questions run at Auto review at most, so actions still need your approval; your own questions use this group’s permissions.",
