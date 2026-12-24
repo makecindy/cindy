@@ -13574,6 +13574,14 @@
         "unified": "合觀",
         "split": "並列"
       },
+      "addComment": "加批註",
+      "removeComment": "刪批註",
+      "oldSide": "舊本",
+      "newSide": "新本",
+      "requestChanges": "請依下列批註修訂程式碼。",
+      "commentFailed": "批註未達，請查任務再試。",
+      "clearComments": "發後清空",
+      "sendComments": "傳送批註",
       "noNewlineAtEof": "\\ 卷末無換行符",
       "commitMenu": {
         "loading": "方載提交…",

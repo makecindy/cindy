@@ -13574,6 +13574,14 @@
         "unified": "통합",
         "split": "분할"
       },
+      "addComment": "댓글 추가",
+      "removeComment": "댓글 삭제",
+      "oldSide": "이전 파일",
+      "newSide": "새 파일",
+      "requestChanges": "다음 검토 의견에 따라 코드를 수정해 주세요.",
+      "commentFailed": "전송하지 못했습니다. 작업 상태를 확인하고 다시 시도하세요.",
+      "clearComments": "전송 후 지우기",
+      "sendComments": "댓글 보내기",
       "noNewlineAtEof": "\\ 파일 끝에 줄바꿈 없음",
       "commitMenu": {
         "loading": "커밋을 불러오는 중…",

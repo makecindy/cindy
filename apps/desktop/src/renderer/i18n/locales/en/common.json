@@ -13637,6 +13637,14 @@
         "unified": "Unified",
         "split": "Split"
       },
+      "addComment": "Add comment",
+      "removeComment": "Remove comment",
+      "oldSide": "Old",
+      "newSide": "New",
+      "requestChanges": "Please make the following changes based on my review.",
+      "commentFailed": "Could not send comments. Check the task and try again.",
+      "clearComments": "Clear after sending",
+      "sendComments": "Send comments",
       "noNewlineAtEof": "\\ No newline at end of file",
       "commitMenu": {
         "loading": "Loading commits…",

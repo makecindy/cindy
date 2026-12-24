@@ -13638,6 +13638,14 @@
         "unified": "Vereinigt",
         "split": "Nebeneinander"
       },
+      "addComment": "Kommentar hinzufügen",
+      "removeComment": "Kommentar löschen",
+      "oldSide": "Alt",
+      "newSide": "Neu",
+      "requestChanges": "Bitte ändere den Code gemäß den folgenden Kommentaren.",
+      "commentFailed": "Senden fehlgeschlagen. Prüfe die Aufgabe und versuche es erneut.",
+      "clearComments": "Nach dem Senden löschen",
+      "sendComments": "Kommentare senden",
       "noNewlineAtEof": "\\ Kein Zeilenumbruch am Dateiende",
       "commitMenu": {
         "loading": "Commits werden geladen…",

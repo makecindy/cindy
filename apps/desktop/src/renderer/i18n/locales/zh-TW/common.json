@@ -13574,6 +13574,14 @@
         "unified": "統一",
         "split": "分欄"
       },
+      "addComment": "新增批註",
+      "removeComment": "刪除批註",
+      "oldSide": "舊檔案",
+      "newSide": "新檔案",
+      "requestChanges": "請根據以下審查批註修改程式碼。",
+      "commentFailed": "批註傳送失敗，請檢查任務狀態後重試。",
+      "clearComments": "傳送後清空",
+      "sendComments": "傳送批註",
       "noNewlineAtEof": "\\ 檔案末尾沒有換行符",
       "commitMenu": {
         "loading": "正在載入提交…",
