@@ -12706,6 +12706,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "タスク {{cost}}",
     "sessionEstimateLabel": "タスクの推定費用 {{cost}}",
+    "sessionValueEstimateLabel": "タスク推定値 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",

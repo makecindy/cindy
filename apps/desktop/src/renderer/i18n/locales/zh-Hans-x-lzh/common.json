@@ -12706,6 +12706,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "此差事 {{cost}}",
     "sessionEstimateLabel": "此差事估算费用 {{cost}}",
+    "sessionValueEstimateLabel": "此差事估值 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",

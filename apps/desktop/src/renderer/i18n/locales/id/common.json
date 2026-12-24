@@ -12753,6 +12753,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tugas {{cost}}",
     "sessionEstimateLabel": "Perkiraan biaya tugas {{cost}}",
+    "sessionValueEstimateLabel": "Perkiraan nilai {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
