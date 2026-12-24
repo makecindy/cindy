@@ -11228,7 +11228,8 @@
             "composer_completion": "autocompletado de entrada",
             "composer_attachment": "acciones de adjuntos",
             "sidebar_section": "sección lateral",
-            "window_titlebar": "barra de título de la ventana"
+            "window_titlebar": "barra de título de la ventana",
+            "message_selection": "selección en una respuesta de IA"
           },
           "kinds": {
             "button": "botón",

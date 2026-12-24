@@ -11121,7 +11121,8 @@
             "composer_completion": "input completion",
             "composer_attachment": "attachment actions",
             "sidebar_section": "sidebar section",
-            "window_titlebar": "window title bar"
+            "window_titlebar": "window title bar",
+            "message_selection": "selection in an AI reply"
           },
           "kinds": {
             "button": "button",

@@ -309,7 +309,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} context={botQuote} />
         ) : null}
         {failedSamplingAttempt && <FailedSamplingNotice />}
-        <div data-selection-quote-body="" className="contents">
+        <div data-selection-quote-body="" data-selection-quote-role="assistant" className="contents">
           {renderPluginUiBody(pluginUi.messageBody ? { position: 'message.body', role: 'assistant', sessionId: currentSessionId, clientId: messageClientId,
             disabled: !!ghostRenderCard || !!remoteHostId,
             context: () => ({ message: { clientId: messageClientId, role: 'assistant', content, isStreaming } }) } : undefined,
