@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   capabilitiesError: null as string | null,
   providersLoading: false,
   disabledModels: [] as string[],
+  pickEffort: 'high' as 'high' | 'low',
   localProviders: [] as Array<{
     id: string;
     name: string;
@@ -161,7 +162,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       <button
         type="button"
         data-testid="pick-hidden-provider"
-        onClick={() => props.onProviderChange?.('hidden-provider', 'codex/gpt-5.5', 'high', false)}
+        onClick={() => props.onProviderChange?.('hidden-provider', 'codex/gpt-5.5', mocks.pickEffort, false)}
       />
       <button
         type="button"
@@ -233,6 +234,7 @@ describe('CreateWorkerPopover hidden provider routing', () => {
     mocks.capabilitiesError = null;
     mocks.providersLoading = false;
     mocks.disabledModels = [];
+    mocks.pickEffort = 'high';
     mocks.localProviders = [];
   });
 
@@ -308,6 +310,34 @@ describe('CreateWorkerPopover hidden provider routing', () => {
     await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({
       model: 'codex/gpt-5.5',
       providerId: 'hidden-provider',
+    })));
+  });
+
+  it('keeps the reconciled effort after an explicit selection of a hidden-only model', async () => {
+    const gpt = model('codex/gpt-5.5', ['high', 'low'], 'high');
+    mocks.localProviders = [{
+      id: 'hidden-provider',
+      name: 'Hidden Provider',
+      connected: true,
+      hidden: true,
+      agents: ['codex'],
+      models: { codex: [gpt] },
+    }];
+    mocks.capabilitiesByAgent.codex = { availableModels: [gpt] };
+    mocks.pickEffort = 'low';
+    const onCreate = vi.fn();
+
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={onCreate} />);
+
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.createWorker.submit' });
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('pick-hidden-provider'));
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'codex/gpt-5.5',
+      providerId: 'hidden-provider',
+      effort: 'low',
     })));
   });
 
