@@ -1391,6 +1391,7 @@ const ghostOwnerScope: GhostOwnerScope = {
     !isAppSessionBoundaryPending() &&
     isSameAppSession(scope as ActiveAppSession, getActiveAppSession()),
   onInvalidated: (ghostId) => {
+    if (!isAppSessionBoundaryPending()) return;
     try {
       getGhostRuntime().stop(ghostId);
     } catch (error) {
@@ -3613,9 +3614,12 @@ export function getGhostCardService(): GhostCardService {
       sanitize: sanitizeGhostCardHtml,
       persist: async (row) => {
         const tracker = getCardActionPendingTracker();
+        const generation = invocationRuntimeGenerations.get(row.ghostId) ?? 0;
+        const state = cardServiceSingleton?.lastActivityStateOf(row.callId) ?? null;
+        const captured = tracker.captureCardUpdate(row.ghostId, row.callId, row.html, generation, state);
         await persistGhostCardWithRemoteChange(row);
         if (cardActionPendingSingleton?.tracker === tracker && isSameGhostMutationOwner(cardActionPendingSingleton.owner)) {
-          tracker.cardUpdated(row.callId, row.html);
+          tracker.commitCardUpdate(captured);
         }
       },
       broadcast: (payload) => {
@@ -3623,17 +3627,12 @@ export function getGhostCardService(): GhostCardService {
       },
       onActivity: ({ callId, ghostId, sessionId, state }) => {
         if (isAppSessionBoundaryPending()) return;
-        const activePending = cardActionPendingSingleton;
-        const deferInPlaceClickEnd = state === 'done'
-          && !!activePending
-          && isSameGhostMutationOwner(activePending.owner)
-          && activePending.tracker.hasActiveClick(callId);
         getGhostSessionActivityTracker().noteCardUpdate(
           callId,
           sessionId,
           state,
           ghostId,
-          deferInPlaceClickEnd ? { deferInPlaceClickEnd: true } : undefined,
+          { deferInPlaceClickEnd: true },
         );
       },
       log,
@@ -3674,21 +3673,25 @@ export function getCardActionPendingTracker(): CardActionPendingTracker {
     clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     onChange: ({ callId, sessionId, pending }) => {
       if (cardActionPendingSingleton?.tracker !== tracker || !isSameGhostMutationOwner(owner)) return;
-      if (!pending) cardReplies.forget(callId);
       broadcastGhostWindowPush(GHOST_CARD_PENDING_CHANNEL, { callId, pending }, stamp);
       notifyGhostCardRemoteChanged(sessionId, callId);
     },
-    onSettled: ({ spawnCallId, activityKey, reason }) => {
+    onSettled: ({ activityKey, reason }) => {
       if (cardActionPendingSingleton?.tracker !== tracker || !isSameGhostMutationOwner(owner)) return;
       if (
         reason === 'ack-done' ||
         reason === 'ack-rejected' ||
         reason === 'unconfirmed' ||
         reason === 'cancelled' ||
-        reason === 'card-updated'
+        reason === 'card-updated' ||
+        reason === 'evicted'
       ) {
-        endGhostSessionActivityForClick(activityKey ?? spawnCallId);
+        endGhostSessionActivityForClick(activityKey);
       }
+    },
+    onForgetClick: (clickId) => {
+      if (cardActionPendingSingleton?.tracker !== tracker || !isSameGhostMutationOwner(owner)) return;
+      cardReplies.forgetClick?.(clickId);
     },
     log,
   });
@@ -3762,9 +3765,10 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
         if ('clickId' in payload && typeof payload.clickId === 'string' && 'callId' in payload && typeof payload.callId === 'string') {
           const owner = captureGhostMutationOwner();
           const revision = ghostInstallApprovalToken(ghost.approval);
-          const generation = invocationRuntimeGenerations.get(ghostId);
+          const generation = invocationRuntimeGenerations.get(ghostId) ?? 0;
+          cardActionPendingSingleton?.tracker.bindGeneration?.(payload.callId, payload.clickId, generation);
           cardReplies.issued(payload.callId, payload.clickId, () => isSameGhostMutationOwner(owner) &&
-            generation === invocationRuntimeGenerations.get(ghostId) &&
+            generation === (invocationRuntimeGenerations.get(ghostId) ?? 0) &&
             revision === ghostInstallApprovalToken(findGhostForPhysicalStoragePart(ghostId)?.approval));
         }
       },
@@ -3783,12 +3787,12 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
       onActivityStart: (key, sessionId, ghostId) => getGhostSessionActivityTracker().begin(key, sessionId, ghostId),
       now: () => Date.now(),
       ownerScope: {
-        ...ghostOwnerScope,
+        capture: () => ghostOwnerScope.capture(),
+        isCurrent: owner => ghostOwnerScope.isCurrent(owner),
         isStable: owner => {
           try { cardTarget.getStore()?.check?.(); } catch { return false; }
           return isCurrentPluginInteraction() && ghostOwnerScope.isStable(owner);
         },
-        onInvalidated: id => { if (isCurrentPluginInteraction()) ghostOwnerScope.onInvalidated?.(id); },
       },
       log,
     });

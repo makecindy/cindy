@@ -113,6 +113,7 @@ interface CallEntry {
   settledAt: number | null;
   reopenedAt: number | null;
   workingSince: number | null;
+  lastState?: 'working' | 'done' | null;
 }
 
 export class GhostCardService {
@@ -224,6 +225,10 @@ export class GhostCardService {
     return e ? { ghostId: e.ghostId, sessionId: e.sessionId, scriptWorkdir: e.scriptWorkdir } : null;
   }
 
+  lastActivityStateOf(callId: string): 'working' | 'done' | null {
+    return this.calls.get(callId)?.lastState ?? null;
+  }
+
   inFlightCallInfoOf(callId: string): { ghostId: string; sessionId: string | null; sessionInstanceId?: string; remoteHostId: string | null | undefined; scriptWorkdir: string | null; scriptWritePath: string | null; channel: 'session' | 'script'; tool?: string } | null {
     const e = this.calls.get(callId);
     if (!e || e.settledAt !== null || e.reopenedAt !== null) return null;
@@ -331,6 +336,7 @@ export class GhostCardService {
     entry.hasCard = true;
     entry.turnEnd = isTurnEndGhostCardHtml(sanitized.html);
     entry.lastAcceptedAt = now;
+    entry.lastState = activityState;
     if (activityState === 'working') {
       if (entry.workingSince === null) entry.workingSince = now;
     } else if (activityState === 'done') {

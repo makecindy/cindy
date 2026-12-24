@@ -178,16 +178,23 @@ export function createPluginCards(ports: PluginCardPorts) {
     return false;
   }
 
-  function updated(id: string, generation: object, call: string, html: string) {
+  function updated(id: string, generation: object, call: string, html: string, state: 'working' | 'done' | null = null) {
     const affected = [...flights, ...notices].filter(([key, f]) => key === call || f.spawn === call);
-    if (!affected.length || affected.some(([key]) => flights.get(key)?.attachment) || !affected.every(([, f]) => matches(f, id, generation))) return;
+    if (!affected.length) {
+      if (ports.generation(id) === generation && valid(current)) {
+        tracker.commitCardUpdate(tracker.captureCardUpdate(id, call, html, generation, state));
+      }
+      return;
+    }
+    if (affected.some(([key]) => flights.get(key)?.attachment) || !affected.every(([, f]) => matches(f, id, generation))) return;
     for (const [key] of affected) {
       const flight = flights.get(key);
       if (!flight || key === call || flight.spawn !== call) continue;
       const pending = tracker.view(key);
       if (pending?.clickId === flight.click && !pending.label && valid(flight.write)) flight.resolve(true);
     }
-    tracker.cardUpdated(call, html);
+    const captured = tracker.captureCardUpdate(id, call, html, generation, state);
+    tracker.commitCardUpdate(captured);
   }
 
   function captureMailUpdate(id: string, generation: object, call: string) {
@@ -243,6 +250,7 @@ export function createPluginCards(ports: PluginCardPorts) {
 
   function retire(id: string, generation: object) {
     for (const [key, f] of [...flights, ...notices]) if (f.id === id && f.generation === generation) tracker.cancel(key, f.click);
+    tracker.clearWorkingForGhost(id, generation);
     attachmentConfirmations.delete(generation);
   }
   function close() {
@@ -328,6 +336,8 @@ export function createPluginCards(ports: PluginCardPorts) {
       },
       pending: {
         isLocked: key => tracker.isLocked(key),
+        isDeliverable: (key, token) => tracker.isDeliverable(key, token),
+        markDelivered: (key, token) => tracker.markDelivered(key, token),
         begin(input) {
           write();
           click = tracker.begin(input);
@@ -363,8 +373,11 @@ export function createPluginCards(ports: PluginCardPorts) {
             verify: () => valid(verifyIdentity),
           });
         }
-        if (click) flights.set(call, { id, generation, click, spawn: spawnCallId, session: sessionId ?? null,
-          verify: identity, write, accepted: false, resolve: result.resolve, attachment });
+        if (click) {
+          tracker.bindGeneration(call, click, generation);
+          flights.set(call, { id, generation, click, spawn: spawnCallId, session: sessionId ?? null,
+            verify: identity, write, accepted: false, resolve: result.resolve, attachment });
+        }
       },
       onActivityStart(key, session, id) {
         const f = flights.get(call);

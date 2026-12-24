@@ -11,6 +11,11 @@ export interface GhostSessionActivityDeps {
 }
 
 export const GHOST_SESSION_ACTIVITY_TTL_MS = 180_000;
+export const GHOST_CLICK_ACTIVITY_PREFIX = 'click:';
+
+export function ghostClickActivityKey(clickId: string): string {
+  return `${GHOST_CLICK_ACTIVITY_PREFIX}${clickId}`;
+}
 
 interface ActivityEntry {
   sessionId: string;
@@ -77,6 +82,10 @@ export class GhostSessionActivityTracker {
     }
   }
 
+  isCardWorking(key: string): boolean {
+    return this.entries.get(key)?.working === true;
+  }
+
   noteCardUpdate(
     key: string,
     sessionId: string | null,
@@ -85,8 +94,9 @@ export class GhostSessionActivityTracker {
     options?: { deferInPlaceClickEnd?: boolean },
   ): void {
     if (state === 'done') {
+      const wasWorking = this.entries.get(key)?.working === true;
       this.end(key);
-      if (!options?.deferInPlaceClickEnd) this.endClicksAnsweredInPlace(key);
+      if (!wasWorking && !options?.deferInPlaceClickEnd) this.endClicksAnsweredInPlace(key);
       return;
     }
     const existing = this.entries.get(key);

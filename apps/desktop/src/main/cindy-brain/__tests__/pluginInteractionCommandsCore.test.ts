@@ -50,6 +50,13 @@ it('reads only resident consumers and dispatches the execution pipe before fallb
   expect(accept).not.toHaveBeenCalled();
   acks.issued('c', 'new', () => true);
   expect(acks.acknowledge({ clickId: 'new' }, accept)).toBe(true);
+  const concurrentAccept = vi.fn(() => true);
+  acks.issued('same-card', 'click-a', () => true);
+  acks.issued('same-card', 'click-b', () => true);
+  acks.forgetClick('click-b');
+  expect(acks.acknowledge({ clickId: 'click-b' }, concurrentAccept)).toBe(false);
+  expect(acks.acknowledge({ clickId: 'click-a' }, concurrentAccept)).toBe(true);
+  expect(concurrentAccept).toHaveBeenCalledTimes(1);
 });
 
 it.each([true, false])('rechecks the original usage lease at the queued transactions, expired=%s', async expired => {

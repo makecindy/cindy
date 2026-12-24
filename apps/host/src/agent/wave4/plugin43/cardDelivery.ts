@@ -10,7 +10,7 @@ import { installedGhostStoragePart } from '../../../../../desktop/src/shared/plu
 export interface CardReceiver {
   acknowledge(id: string, generation: object, payload: unknown): boolean;
   captureMailUpdate?(id: string, generation: object, call: string): (() => Promise<void>) | undefined;
-  updated(id: string, generation: object, call: string, html: string): void;
+  updated(id: string, generation: object, call: string, html: string, state?: 'working' | 'done' | null): void;
   retire(id: string, generation: object): void;
   close(): void;
 }
@@ -65,10 +65,26 @@ export function createCardDelivery(host: Host) {
   function retire(id: string) {
     const run = runs.get(id);
     runs.delete(id);
-    if (!run?.generation) return;
+    if (!run?.generation) {
+      tracker.endRuntime(id);
+      return;
+    }
     for (const [token, grant] of grants) if (grant.id === id) grants.delete(token);
     try { receiver?.retire(id, run.generation); }
-    finally { for (const activity of activities.values()) if (activity.id === id) activity.stop(); }
+    finally {
+      for (const activity of activities.values()) if (activity.id === id) activity.stop();
+      tracker.endRuntime(id);
+    }
+  }
+
+  function noteCardUpdate(info: {
+    callId: string;
+    ghostId: string;
+    sessionId: string | null;
+    state: 'working' | 'done' | null;
+  }) {
+    if (!current() || !live(info.ghostId)) return;
+    tracker.noteCardUpdate(info.callId, info.sessionId, info.state, info.ghostId, { deferInPlaceClickEnd: true });
   }
 
   function starting(ghost: InstalledGhost) {
@@ -116,8 +132,13 @@ export function createCardDelivery(host: Host) {
     if (!admitted) return { ok: false };
     const { accepted } = host.cards.handleCardUpdate(id, payload);
     if (accepted && writable() && target === receiver && live(id) === run.generation) {
-      const { callId, html } = payload as { callId: string; html: string };
-      target.updated(id, run.generation, callId, html);
+      const { callId, html, state } = payload as { callId: string; html: string; state?: 'working' | 'done' };
+      const activityState = state === 'working' || state === 'done' ? state : null;
+      if (activityState !== null || tracker.isCardWorking(callId)) {
+        const callInfo = host.cards.callInfoOf(callId);
+        noteCardUpdate({ callId, ghostId: id, sessionId: callInfo?.sessionId ?? null, state: activityState });
+      }
+      target.updated(id, run.generation, callId, html, activityState);
     }
     return { ok: accepted };
   }
@@ -170,7 +191,7 @@ export function createCardDelivery(host: Host) {
         const stop = () => {
           if (activities.get(key)?.stop !== stop) return;
           activities.delete(key);
-          tracker.end(key);
+          tracker.endIfNotWorking(key);
         };
         activities.get(key)?.stop();
         activities.set(key, { id, stop });
@@ -205,6 +226,7 @@ export function createCardDelivery(host: Host) {
     for (const id of runs.keys()) retire(id);
     unmount?.();
     unmount = undefined;
+    tracker.clear({ broadcast: false });
   }
   function peekUserAction(token: string, id: string): CardUserActionPeek {
     const grant = grants.get(token);
@@ -230,6 +252,7 @@ export function createCardDelivery(host: Host) {
     starting,
     stateChanged,
     receive,
+    noteCardUpdate,
     captureMailUpdate,
     retire,
     close,

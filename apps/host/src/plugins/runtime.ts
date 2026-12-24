@@ -479,6 +479,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     void work.then(cleanup, cleanup);
     return work;
   };
+  let noteCardActivity: ((info: { callId: string; ghostId: string; sessionId: string | null; state: 'working' | 'done' | null }) => void) | undefined;
   const cards = new GhostCardService({
     hasCardSlot: id => { const ghost = getGhost(id); return Boolean(ghost?.enabled && ghost.manifest.card); },
     sanitize: sanitizeGhostCardHtml,
@@ -490,7 +491,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         if (canPersistCardFor(row.ghostId)) trackCardPrRefs(row);
       })());
     },
-    broadcast: payload => { if (canPersistCardFor(payload.ghostId)) publish('ghosts:card-updated', payload); }, log,
+    broadcast: payload => { if (canPersistCardFor(payload.ghostId)) publish('ghosts:card-updated', payload); },
+    onActivity: info => { if (canPersistCardFor(info.ghostId)) noteCardActivity?.(info); },
+    log,
   });
   const mailCards = new MailCardService({
     cards,
@@ -748,6 +751,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     accept: (id, payload) => sandbox.acceptGatewayDelivery(id, payload), publish,
     userActionIssued: (id, session) => agentRequests.userActionIssued(id, session),
   });
+  noteCardActivity = info => cardDelivery.noteCardUpdate(info);
   const readSessionStateRows = createHostPluginSessionStateReader(getDbClient);
   const nativeUi = createHostPluginNativeUi({
     owner: () => (current() && !pausedReason() ? getActiveDataOwnerPushStamp() : null),

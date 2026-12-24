@@ -93,19 +93,27 @@ export function currentPendingSnapshot<T>(current: boolean, tracker?: { snapshot
 }
 
 export function createCardReplyOwnership() {
+  const MAX_CLICK_ENTRIES = 512;
   const byClick = new Map<string, { callId: string; current(): boolean }>();
-  const byCall = new Map<string, string>();
+  function forgetClick(click: string) {
+    byClick.delete(click);
+  }
   function forget(callId: string) {
-    const click = byCall.get(callId);
-    if (click !== undefined) byClick.delete(click);
-    byCall.delete(callId);
+    for (const [click, entry] of [...byClick]) {
+      if (entry.callId === callId) byClick.delete(click);
+    }
   }
   return {
     forget,
-    clear() { byClick.clear(); byCall.clear(); },
+    forgetClick,
+    clear() { byClick.clear(); },
     issued(callId: string, click: string, current: () => boolean) {
-      forget(callId);
-      byCall.set(callId, click);
+      byClick.delete(click);
+      while (byClick.size >= MAX_CLICK_ENTRIES) {
+        const oldest = byClick.keys().next().value;
+        if (oldest === undefined) break;
+        byClick.delete(oldest);
+      }
       byClick.set(click, { callId, current });
     },
     acknowledge(payload: unknown, accept: () => boolean) {

@@ -25,6 +25,18 @@ import { createHostPluginRuntime } from '../../../plugins/runtime.js';
 import { createSnapshotProcess } from '../../../snapshot-process.mjs';
 import { lifoCleanup } from '../../../test-support/cleanup.mjs';
 import { createCardDelivery, type CardDeliveryPorts } from './cardDelivery.js';
+import { createPluginCards } from './cards.js';
+import { once } from 'node:events';
+import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/localDb/client/current.js';
+import { DOCUMENT_LIFETIME_CONTROL } from '../../../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
+import { configureUserDataDir } from '../../../../../desktop/src/main/userDataPath.js';
+import { createEventHub } from '../../../events.mjs';
+import { createHostConfirmations } from '../../../host-confirmations.js';
+import { createHostIpcRoute } from '../../../ipc-route.mjs';
+import { createHostServer } from '../../../server.mjs';
+import { admitHostProfile } from '../../handover-admission.js';
 
 const session = 'session-a';
 const call = 'call-a';
@@ -97,7 +109,7 @@ async function fixture(t: TestContext) {
   cleanup.after(() => runtime.close());
   await upsertGhostCard({ callId: call, ghostId: id, sessionId: session, height: 100, v: 1, updatedAt: Date.now(),
     html: '<button data-ghost-action="go" data-ghost-pending-label="Working">Go</button>' });
-  return { runtime, id, ghost, pages, state, sent, pushes, install };
+  return { runtime, id, ghost, pages, state, sent, pushes, install, root, profile };
 }
 
 function connect(runtime: Awaited<ReturnType<typeof createHostPluginRuntime>>) {
@@ -382,4 +394,145 @@ test('captureMailUpdate forwards draft and statusOnly updates for the live run o
   assert.equal(delivery.captureMailUpdate(source, { callId: call, draft: {} }), undefined);
   assert.deepEqual(captured, [[id, generation, call], [id, generation, call]]);
   delivery.close();
+});
+
+test('createPluginCards + createCardDelivery preserves working activity across in-place and spawned updates until done or retire', async t => {
+  const { runtime, id, pages, sent, pushes, root, profile } = await fixture(t);
+  const importSource = join(root, 'import-source');
+  fs.mkdirSync(importSource, { recursive: true });
+  configureUserDataDir(profile);
+  const occupancy = await admitHostProfile(profile, root, {
+    target: profile,
+    importSource,
+    assertCurrent() {},
+    verifyRetirement: async p => ({ profile: p, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused' }),
+  }, () => false);
+  t.after(() => occupancy.release());
+  const lease = occupancy.admission;
+  assert.ok(lease);
+  const binding = runtime.mountCardDelivery(delivery => createPluginCards({
+    ...delivery,
+    admission: () => lease,
+    holdGeneration: () => 0,
+    usage: { recordAccepted() {} },
+    available: async () => true,
+    pick: async () => null,
+    stage: async () => { throw Error('unexpected stage'); },
+    materialize: async () => { throw Error('unexpected materialize'); },
+  }));
+  t.after(() => binding.close());
+
+  const owner = getActiveDataOwnerPushStamp();
+  const channel = 'ghosts:card-delivery-working-test';
+  const entry: HostIpcEntry = {
+    channel, audience: ['local'], nativeOnly: true, documentScope: 'connection', access: 'write',
+    contractVersion: 1, sender: 'trusted-app-renderer', params: [{ type: 'json' }], result: { type: 'json' },
+  };
+  const controllers = createHostConfirmations({ current: () => !!getCurrentDbClientSnapshot() });
+  const token = randomUUID(), instanceId = randomUUID();
+  const route = createHostIpcRoute({
+    instanceId, entries: [entry], readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable: lease.assertCurrent,
+    bindings: { async [channel](args, ctx) {
+      const document = controllers.captureDocument(ctx, getActiveDataOwnerPushStamp, { assertCurrent: lease.assertDeliveryCurrent });
+      assert.ok(document);
+      const scope = { ...document, assertBeforeCommit: lease.assertCurrent };
+      const params = args[0] as unknown[];
+      if (!params.length) return binding.receiver.snapshot(ctx, scope);
+      return binding.receiver.action(ctx, scope, params);
+    } },
+  });
+  const server = createHostServer({
+    instanceId, token, events: createEventHub(), ipcRoute: route,
+    readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: () => !!getCurrentDbClientSnapshot(),
+    connectController(caller: string, send: Parameters<typeof controllers.connect>[1]) {
+      const disconnect = controllers.connect(caller, send);
+      return Object.assign(() => disconnect(), {
+        registerDocument: (docId: string, deliver: typeof send) => disconnect.registerDocument(docId, owner, deliver),
+      });
+    },
+  });
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  t.after(async () => {
+    controllers.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const base = 'http://127.0.0.1:' + address.port;
+  const document = randomUUID();
+  const headers = {
+    authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': randomUUID(),
+    'x-cindy-host-owner': owner.dataOwnerId ?? '', 'x-cindy-host-owner-generation': String(owner.ownerGeneration),
+    'x-cindy-ipc-document': document, 'x-cindy-ipc-contract': hostIpcFingerprint(entry), 'content-type': 'application/json',
+  };
+  const ready = Promise.withResolvers<void>();
+  const stream = startHostEventStream({
+    confirmations: true, open: (query, signal) => fetch(base + '/events' + query, { headers, signal }),
+    onState: s => { if (s.status === 'connected') ready.resolve(); },
+    onError: ready.reject, onEvent: () => {},
+  });
+  t.after(stream.stop);
+  await ready.promise;
+  const post = async (key: string, body: object) => {
+    const response = await fetch(base + '/api/ipc/' + encodeURIComponent(key), {
+      method: 'POST', headers, body: JSON.stringify({ owner, ...body }),
+    });
+    return { status: response.status, ...await response.json() as { ok: boolean; result: unknown } };
+  };
+  const opened = await post(DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
+  assert.equal(opened.status, 200);
+  const snapshot = () => post(channel, { documentTicket: opened.result, args: [[]] });
+  const dispatchAction = () => post(channel, { documentTicket: opened.result, args: [[call, 'go']] });
+
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.after(() => t.mock.timers.reset());
+
+  const inPlaceAction = dispatchAction();
+  while (sent.length < 1) await new Promise(resolve => setTimeout(resolve, 1));
+  const click1 = sent[0]!.clickId!;
+  assert.deepEqual(await pages[0]!.send({ type: 'card-action-ack', clickId: click1, callId: call, status: 'accepted' }), { ok: true });
+  assert.deepEqual((await inPlaceAction).result, { ok: true });
+  pushes.length = 0;
+
+  assert.deepEqual(await pages[0]!.send({ type: 'card-update', callId: call, html: '<p>Working in place</p>', state: 'working', v: 2 }), { ok: true });
+  await runtime.cards.flushWrites();
+  assert.deepEqual((await snapshot()).result, {});
+  assert.equal(runtime.isPluginBusy(id), true);
+  assert.ok((runtime.maintenanceActivity().ghost ?? 0) >= 1);
+  assert.deepEqual(
+    pushes.filter(p => p.channel === 'ghosts:session-activity' && (p.payload as { busy?: boolean }).busy === false),
+    [],
+  );
+
+  t.mock.timers.tick(1_500);
+  assert.deepEqual(await pages[0]!.send({ type: 'card-update', callId: call, html: '<button data-ghost-action="go" data-ghost-pending-label="Working">Go</button>', state: 'done', v: 2 }), { ok: true });
+  await runtime.cards.flushWrites();
+  assert.equal(runtime.isPluginBusy(id), false);
+  assert.equal(runtime.maintenanceActivity().ghost, 0);
+  assert.ok(pushes.some(p => p.channel === 'ghosts:session-activity' && (p.payload as { sessionId?: string; busy?: boolean }).sessionId === session && (p.payload as { busy?: boolean }).busy === false));
+
+  pushes.length = 0;
+  const spawnedAction = dispatchAction();
+  while (sent.length < 2) await new Promise(resolve => setTimeout(resolve, 1));
+  const click2 = sent[1]!.clickId!;
+  const spawn2 = sent[1]!.spawnCallId!;
+  assert.deepEqual(await pages[0]!.send({ type: 'card-action-ack', clickId: click2, callId: call, status: 'accepted' }), { ok: true });
+  assert.deepEqual((await spawnedAction).result, { ok: true });
+  pushes.length = 0;
+
+  assert.deepEqual(await pages[0]!.send({ type: 'card-update', callId: spawn2, html: '<p>Working in spawned card</p>', state: 'working', v: 2 }), { ok: true });
+  await runtime.cards.flushWrites();
+  assert.deepEqual((await snapshot()).result, {});
+  assert.equal(runtime.isPluginBusy(id), true);
+  assert.ok((runtime.maintenanceActivity().ghost ?? 0) >= 1);
+  assert.deepEqual(
+    pushes.filter(p => p.channel === 'ghosts:session-activity' && (p.payload as { busy?: boolean }).busy === false),
+    [],
+  );
+
+  pages[0]!.crash();
+  assert.equal(runtime.isPluginBusy(id), false);
+  assert.equal(runtime.maintenanceActivity().ghost, 0);
+  assert.ok(pushes.some(p => p.channel === 'ghosts:session-activity' && (p.payload as { sessionId?: string; busy?: boolean }).sessionId === session && (p.payload as { busy?: boolean }).busy === false));
 });

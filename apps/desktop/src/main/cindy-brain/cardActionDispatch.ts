@@ -13,6 +13,7 @@ import {
   type InstalledGhost,
 } from '../../shared/ghost.js';
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
+import { ghostClickActivityKey } from './ghostSessionActivity.js';
 
 export interface CardActionDispatchDeps {
   resolveLiveInfo(callId: string): { ghostId: string; sessionId: string | null } | null;
@@ -33,6 +34,8 @@ export interface CardActionDispatchDeps {
   pending?: {
     isLocked(callId: string): boolean;
     begin(input: { callId: string; spawnCallId: string; activityKey?: string; ghostId: string; sessionId: string | null; actionId: string; label?: string }): string;
+    isDeliverable?(callId: string, clickId: string): boolean;
+    markDelivered?(callId: string, clickId: string): void;
     cancel(callId: string, clickId: string): void;
   };
   log?: {
@@ -48,10 +51,24 @@ export type CardActionResult =
   | { ok: false; reason: string };
 
 export class GhostCardActionDispatcher {
+  private lastSpawnTs = -1;
+  private spawnSeq = 0;
+
   constructor(private readonly deps: CardActionDispatchDeps) {}
 
   private now(): number {
     return this.deps.now?.() ?? Date.now();
+  }
+
+  private nextSpawnSuffix(): string {
+    const ts = this.now();
+    if (ts === this.lastSpawnTs) {
+      this.spawnSeq += 1;
+      return `${ts.toString(36)}_${this.spawnSeq.toString(36)}`;
+    }
+    this.lastSpawnTs = ts;
+    this.spawnSeq = 0;
+    return ts.toString(36);
   }
 
   async dispatch(callId: unknown, actionId: unknown, prompt?: unknown, mobilePageId?: string, formValues?: unknown, change = false, upload?: MailAttachmentUpload, modelSelection?: unknown): Promise<CardActionResult> {
@@ -180,16 +197,18 @@ export class GhostCardActionDispatcher {
 
     this.deps.reopenForAction(callId, { ghostId, sessionId });
     const root = ghostCardRootCallId(callId);
-    let spawnCallId = `${root}${GHOST_CARD_SPAWN_SEP}${this.now().toString(36)}`;
+    let spawnCallId = `${root}${GHOST_CARD_SPAWN_SEP}${this.nextSpawnSuffix()}`;
     if (spawnCallId.length > MAX_CALL_ID_LEN) spawnCallId = callId;
     if (change || mailAction) spawnCallId = callId;
     if (spawnCallId !== callId) {
       this.deps.reopenForAction(spawnCallId, { ghostId, sessionId });
     }
 
-    const activityKey = fields ? callId : spawnCallId;
-    const clickId = pending?.begin({ callId, spawnCallId, activityKey, ghostId, sessionId, actionId, ...(pendingLabel ? { label: pendingLabel } : {}) });
+    const fallbackActivityKey = fields ? callId : spawnCallId;
+    const clickId = pending?.begin({ callId, spawnCallId, ghostId, sessionId, actionId, ...(pendingLabel ? { label: pendingLabel } : {}) });
+    const activityKey = clickId ? ghostClickActivityKey(clickId) : fallbackActivityKey;
     let delivered = false;
+    let expiredBeforeDelivery = false;
     try {
       try {
         if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
@@ -219,6 +238,11 @@ export class GhostCardActionDispatcher {
         }
         const userActionToken = change ? null : this.deps.issueUserActionToken?.(ghostId, sessionId) ?? null;
         if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
+        if (clickId && pending?.isDeliverable && !pending.isDeliverable(callId, clickId)) {
+          await staged?.discard();
+          expiredBeforeDelivery = true;
+          return { ok: false, reason: 'action-expired' };
+        }
         this.deps.sendToGhost(ghostId, {
           type: 'event',
           name: 'card-action',
@@ -237,6 +261,7 @@ export class GhostCardActionDispatcher {
           ts: this.now(),
         });
         delivered = true;
+        if (clickId) pending?.markDelivered?.(callId, clickId);
         try { staged?.accepted(); } catch { }
       } catch (err) {
         await staged?.discard();
@@ -255,7 +280,7 @@ export class GhostCardActionDispatcher {
       if (!change) this.deps.log?.info('card-action delivered', { ghostId, callId, actionId, spawnCallId });
       return { ok: true };
     } finally {
-      if (clickId && !delivered) pending?.cancel(callId, clickId);
+      if (clickId && !delivered && !expiredBeforeDelivery) pending?.cancel(callId, clickId);
     }
   }
 }
