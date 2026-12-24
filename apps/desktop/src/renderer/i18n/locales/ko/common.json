@@ -20296,6 +20296,7 @@
         "label": "응답이 비어 있어 자동으로 재개했습니다"
       },
       "autoResumePending": {
+        "codexReconnect": "이번 턴 재연결 {{attempt}}/{{total}}. 2분 동안 진행이 없으면 이번 턴이 중단됩니다.",
         "label": "다시 연결하는 중",
         "continuingWithProgress": "자동으로 계속하는 중({{attempt}}/{{total}})…",
         "labelWithProgress": "다시 연결하는 중 {{attempt}}/{{total}}",

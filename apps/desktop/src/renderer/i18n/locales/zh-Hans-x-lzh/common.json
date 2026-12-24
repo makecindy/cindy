@@ -20287,6 +20287,7 @@
         "label": "未得答，已自续"
       },
       "autoResumePending": {
+        "codexReconnect": "此轮复连 {{attempt}}/{{total}}，逾二分无进则止",
         "label": "方重连",
         "continuingWithProgress": "自动续行中（{{attempt}}/{{total}}）…",
         "labelWithProgress": "方重连 {{attempt}}/{{total}}",

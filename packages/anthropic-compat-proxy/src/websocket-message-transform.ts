@@ -70,6 +70,7 @@ export function createWebSocketMessageTransform(
           if (masked) for (let i = 0; i < payload.length; i++) payload[i] ^= frame[maskOffset + i % 4]!;
           if (op >= 8) {
             if (!fin || length > 125 || ![8, 9, 10].includes(op)) throw new Error('Invalid websocket control frame');
+            if (op === 8) this.emit('webSocketCloseFrame', payload.length >= 2 ? payload.readUInt16BE(0) : undefined);
             this.push(frame); continue;
           }
           if (op === 0 ? opcode === 0 : opcode !== 0 || op !== 1) throw new Error('Expected a websocket text message');

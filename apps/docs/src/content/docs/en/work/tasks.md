@@ -19,6 +19,7 @@ sources:
   - "apps/desktop/src/main/localDb/completeSessionsCore.ts"
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
+  - "packages/maker-core/src/agents/codex/index.ts"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/AutoContinueNotice.tsx"
@@ -124,6 +125,12 @@ When an official bot connects to a Git project, local Claude Code, Codex and Pi 
 If you switch from chat to the same session on desktop or mobile while the Git project is still read-only, Cindy prepares a separate worktree when you send a message there. Opening the session alone does not create a worktree.
 
 If you enable automatic worktree cleanup, processed tasks may hibernate after your chosen idle period. Cindy only frees a worktree that is unshared, has no uncommitted changes and can be restored. Your next chat message, or switching the task to another engine, triggers restoration. If that fails, Cindy stops and keeps the recovery data.
+
+## Why did Codex stop at reconnect 3/5?
+
+On desktop, **Reconnect 3/5 this turn** means Codex is making its third connection retry in the current turn. If the task makes no progress for two minutes from the first reconnect notice, Cindy stops the turn even if retries remain. A new retry does not restart the timer. During automatic context compaction, the timer is off and Cindy shows only the retry count.
+
+If the local OpenAI connection repeatedly drops, Codex may switch to HTTP in the same turn. Wait for output before resending. If Cindy later shows **Continuing automatically**, that counter tracks attempts to resume the task after the turn stopped.
 
 ## Switch models within a task
 

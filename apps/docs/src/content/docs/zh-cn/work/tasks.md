@@ -19,6 +19,7 @@ sources:
   - "apps/desktop/src/main/localDb/completeSessionsCore.ts"
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
+  - "packages/maker-core/src/agents/codex/index.ts"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/AutoContinueNotice.tsx"
@@ -124,6 +125,12 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 在电脑或手机上打开同一个任务，直接从任务界面发送消息时，Cindy 会先为仍处于只读查询阶段的 Git 项目准备独立工作区。仅打开任务不会触发创建。
 
 开启工作区自动清理后，超过所选闲置天数的已处理任务可能会休眠。Cindy 只会回收独占、没有未提交改动且能验证恢复的工作区。下次在原聊天中发消息或为任务切换引擎时，Cindy 会先恢复工作区。恢复失败时会停止执行，保留恢复信息。
+
+## 为什么 Codex 重连到 3/5 就停了？
+
+桌面端的 **本轮重连 3/5** 表示 Codex 正在进行本轮的第 3 次重连。从首次提示重连开始，如果连续 2 分钟没有进展，即使还有重连次数，Cindy 也会中断本轮。每次重连共用这 2 分钟。自动压缩上下文时，这个计时器不会运行，Cindy 只显示重连次数。
+
+使用本机 OpenAI 连接时，如果反复断流，Codex 可能在同一轮改用 HTTP 继续。请先等待输出，避免重复发送。如果随后看到 **正在自动继续**，此处的次数单独计算，表示本轮中断后尝试继续任务的次数。
 
 ## 在同一任务里切换模型
 

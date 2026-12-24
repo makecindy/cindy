@@ -93,13 +93,14 @@ describe('SystemCard auto-resume 行', () => {
   });
 
   it.each([
-    { reason: undefined, label: 'chat.systemCard.autoResumePending.labelWithProgress' },
-    { reason: 'codex_reconnect_stalled', label: 'chat.systemCard.autoResumePending.continuingWithProgress' },
-  ])('未回填 + 正在飞 → 显示当前重连或续跑次数 ($reason)', ({ reason, label }) => {
+    { reason: undefined, codexReconnect: true, label: 'chat.systemCard.autoResumePending.codexReconnect' },
+    { reason: undefined, codexReconnect: false, label: 'chat.systemCard.autoResumePending.labelWithProgress' },
+    { reason: 'codex_reconnect_stalled', codexReconnect: false, label: 'chat.systemCard.autoResumePending.continuingWithProgress' },
+  ])('未回填 + 正在飞 → 显示当前重连或续跑次数 ($label)', ({ reason, codexReconnect, label }) => {
     render(
       <SystemCard
         cardType="auto-resume"
-        data={{ reason, error: 'Connection timed out.', attempt: 1, maxAttempts: 5 }}
+        data={{ reason, codexReconnect, error: 'Connection timed out.', attempt: 1, maxAttempts: 5 }}
         autoResumeInFlight
       />,
     );

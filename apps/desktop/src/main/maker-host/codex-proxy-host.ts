@@ -866,6 +866,17 @@ function bridgeUpstreamErrorRelay(observe: ReturnType<typeof bridgeUpstreamError
 
 const reviewerModelBySession = new Map<string, string>();
 const httpRecoveryReasonByThread = new Map<string, string>();
+const streamFallbackByThread = new Map<string, { sessionId: string; turnId: string; expiresAt: number }>();
+
+function armCodexStreamFallback(sessionId: string, threadId: string, turnId: string) {
+  if (!turnId || sessionToThread.get(sessionId) !== threadId || threadToSession.get(threadId) !== sessionId) return;
+  const pending = { sessionId, turnId, expiresAt: performance.now() + 10_000 };
+  streamFallbackByThread.set(threadId, pending);
+  return () => {
+    if (streamFallbackByThread.get(threadId) === pending) streamFallbackByThread.delete(threadId);
+  };
+}
+
 const pendingHttpRecoveryStripByThread = new Map<string, string>();
 let responsesToolAudioStripController = createThreadStripController();
 let responsesCallIdLengthStripController = createThreadStripController();
@@ -5135,6 +5146,15 @@ async function createCodexProxyHandle(
         hostedWebSocketSessionIds.add(sessionId);
         return CODEX_OAUTH_UPSTREAM;
       }
+      const pending = streamFallbackByThread.get(threadId);
+      if (pending && pending.sessionId === sessionId && sessionToThread.get(sessionId) === threadId &&
+          !headerValue(headers, 'x-openai-subagent') && codexRequestTurn(threadId, headers) === pending.turnId) {
+        streamFallbackByThread.delete(threadId);
+        if (performance.now() < pending.expiresAt && proxyHandle?.hasProvenWebSocketForThread?.(threadId)) {
+          log.info('codex websocket declined for slow stream recovery');
+          return null;
+        }
+      }
       return CODEX_OAUTH_UPSTREAM;
     },
   });
@@ -5508,6 +5528,7 @@ function clearSessionThreads(sessionId: string): string[] {
       smartSubagentRoutesByThread.delete(threadId);
       observedSubagentIdentityByThread.delete(threadId);
       httpRecoveryReasonByThread.delete(threadId);
+      streamFallbackByThread.delete(threadId);
       pendingHttpRecoveryStripByThread.delete(threadId);
       clearCodexThreadState(threadId);
     }
@@ -5551,6 +5572,7 @@ function clearSessionThreads(sessionId: string): string[] {
   observedSubagentIdentityByThread.clear();
   reviewerModelBySession.clear();
   httpRecoveryReasonByThread.clear();
+  streamFallbackByThread.clear();
   pendingHttpRecoveryStripByThread.clear();
   responsesToolAudioStripController = createThreadStripController();
   responsesCallIdLengthStripController = createThreadStripController();
@@ -5610,5 +5632,5 @@ function clearSessionThreads(sessionId: string): string[] {
   }));
   clearCodexTextOnlyPolicies();
 }
-return { setCodexAppliedCustomProviderRoutes, getCodexBudgetResponse, hasCodexUpstreamServerError, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
+return { setCodexAppliedCustomProviderRoutes, armCodexStreamFallback, getCodexBudgetResponse, hasCodexUpstreamServerError, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
 }

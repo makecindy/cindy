@@ -20574,6 +20574,7 @@
         "label": "Respuesta vacía. Se ha continuado automáticamente"
       },
       "autoResumePending": {
+        "codexReconnect": "Reconexión {{attempt}}/{{total}} de este turno. El turno se interrumpirá tras 2 minutos sin avances.",
         "label": "Reconectando",
         "continuingWithProgress": "Continuando automáticamente ({{attempt}}/{{total}})…",
         "labelWithProgress": "Reconectando {{attempt}}/{{total}}",

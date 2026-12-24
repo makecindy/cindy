@@ -20401,6 +20401,7 @@
         "label": "Empty response — resumed automatically"
       },
       "autoResumePending": {
+        "codexReconnect": "Reconnect {{attempt}}/{{total}} this turn. The turn stops after 2 minutes without progress.",
         "label": "Reconnecting",
         "continuingWithProgress": "Continuing automatically ({{attempt}}/{{total}})…",
         "labelWithProgress": "Reconnecting {{attempt}}/{{total}}",

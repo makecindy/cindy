@@ -66,6 +66,7 @@ export interface AgentErrorEventData {
   retryAttempt?: number;
   maxRetries?: number;
   retryProgressOnly?: true;
+  codexReconnectTimeoutActive?: boolean;
   sdkError?: string;
   reason?: string;
   usageResetAt?: number;

@@ -7,6 +7,7 @@ export const PORTS_ONLY_CODEX_READS = {
   closeCodexMcpSessionInstance: undefined,
   armCodexHttpRecovery: undefined,
   getObservedCodexUpstreamCapacity: undefined,
+  armCodexStreamFallback: undefined,
   getCodexBudgetResponse: undefined,
   hasCodexUpstreamServerError: undefined,
   getRejectedCodexDownshiftModel: undefined,

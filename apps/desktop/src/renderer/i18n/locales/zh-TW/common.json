@@ -20295,6 +20295,7 @@
         "label": "回覆為空，已自動繼續"
       },
       "autoResumePending": {
+        "codexReconnect": "本輪重新連線 {{attempt}}/{{total}}，連續 2 分鐘無進展將中斷本輪",
         "label": "重新連線中",
         "continuingWithProgress": "正在自動繼續（{{attempt}}/{{total}}）…",
         "labelWithProgress": "重新連線中 {{attempt}}/{{total}}",
