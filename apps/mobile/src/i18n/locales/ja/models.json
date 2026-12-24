@@ -175,6 +175,7 @@
       "off": "このルートではオフ",
       "unavailable": "未接続、またはこのモデルは今選べません",
       "limited": "クォータを使い切りました",
+      "limitedUntil": "クォータを使い切りました。{{reset}} に回復",
       "belowReserve": "最低保留クォータに達しました",
       "belowReservePercent": "最低保留クォータ（{{percent}}%）に達しました",
       "tight": "5 時間のクォータがほぼ上限のため、今は使いません",
