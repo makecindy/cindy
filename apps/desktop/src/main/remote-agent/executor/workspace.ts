@@ -230,8 +230,13 @@ function assignedVariableValue(
   let scope: Scope = { segmentStart: start, value: undefined, status: undefined, connector: '' };
   const parents: Array<{ scope: Scope; close: string }> = [];
   const assignment = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/;
+  const continuations = new Set<number>();
   for (const token of command.slice(start, upTo).matchAll(/&&|\|\||[;&|()\n\x60]/g)) {
     const index = start + token.index;
+    if (token[0] === '\n' && index > start && command[index - 1] === '\\' && isCode(index - 1)) {
+      continuations.add(index - 1);
+      continue;
+    }
     if (!isCode(index)) continue;
     const operator = token[0];
     const parent = parents.at(-1);
@@ -248,7 +253,9 @@ function assignedVariableValue(
       continue;
     }
 
-    const segment = command.slice(scope.segmentStart, index);
+    // Keep scanner offsets in the original command, but parse the logical Bash line.
+    const segment = command.slice(scope.segmentStart, index).replace(/\\\n/g, (pair, offset) =>
+      continuations.has(scope.segmentStart + offset) ? '' : pair);
     if (operator === '\n' && !segment.trim() && /^(?:&&|\|\|)$/.test(scope.connector)) {
       scope.segmentStart = index + 1;
       continue;
@@ -258,8 +265,8 @@ function assignedVariableValue(
     if (scope.connector !== '&&' && scope.connector !== '||') executes = true;
     if (executes !== false) {
       const prefix = assignment.exec(segment);
-      const assigned = prefix && readAssignedValue(command, scope.segmentStart + prefix[0].length, index + 1);
-      const standalone = assigned && assigned.end <= index && !command.slice(assigned.end, index).trim();
+      const assigned = prefix && readAssignedValue(segment + operator, prefix[0].length, segment.length + 1);
+      const standalone = assigned && assigned.end <= segment.length && !segment.slice(assigned.end).trim();
       const synchronous = operator !== '&' && operator !== '|' && scope.connector !== '|';
       if (executes && standalone && synchronous && prefix?.[1] === name) scope.value = assigned.value;
       const simple = segment.trim();
@@ -288,6 +295,7 @@ function variableSuffixReachesPathBoundary(
     if (value === undefined) return false;
     if (value !== '') return value[0] === '/' || value[0] === '\\';
     expansion = variable.lastIndex;
+    while (command[expansion] === '\\' && command[expansion + 1] === '\n') expansion += 2;
   }
   return isBoundary(expansion);
 }
