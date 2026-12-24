@@ -193,7 +193,7 @@ vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () =>
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { wallpaperRaisedFill, wallpaperReadingFill } from '@/theme/wallpaper';
 import { palettes } from '@/theme/tokens';
-import { HomeActiveSelectionContext } from '@/session/HomeActiveSelectionContext';
+import { HomeActiveSelectionProvider } from '@/session/HomeActiveSelectionContext';
 import { HomeTeammatesSection } from '../session/HomeTeammatesSection';
 import { groupHomeTeammateTasks, useStableTeammateTaskGrouping, type MobileHomeTeammateTasksGrouping } from '../session/teammateWorkspaceTasks';
 import { __testing as pinStoreTesting, botPinFallbackKey, setMobileBotGroupPinned, unpinMobileBotGroup } from '../session/teammatePinStore';
@@ -996,7 +996,7 @@ it.each(['light', 'dark'] as const)('highlights only the active companion or gro
 
     await act(async () => root.render(
       el(selection.Provider, { value: h.selected },
-        el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', botId: 'bot', sessionId: 'bot-session' } },
+        el(HomeActiveSelectionProvider, { value: { highlightSidebarSelection: true, deviceId: 'host', botId: 'bot', sessionId: 'bot-session' } },
           el(HomeTeammatesSection, {
             context: { navigation: null, route: null, shared: { roster, groups } } as any,
             active: true, refreshKey: 0, visible: true, query: '', viewMode: 'icons',
@@ -1014,7 +1014,7 @@ it.each(['light', 'dark'] as const)('highlights only the active companion or gro
 
     await act(async () => root.render(
       el(selection.Provider, { value: h.selected },
-        el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', groupId: 'group' } },
+        el(HomeActiveSelectionProvider, { value: { highlightSidebarSelection: true, deviceId: 'host', groupId: 'group' } },
           el(HomeTeammatesSection, {
             context: { navigation: null, route: null, shared: { roster, groups } } as any,
             active: true, refreshKey: 0, visible: true, query: '', viewMode: 'icons',
