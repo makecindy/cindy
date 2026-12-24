@@ -122,7 +122,7 @@ export interface MenubarSubscriptionInput {
   brand: string;
   label?: string | null;
   providerName?: string | null;
-  sharedAccountWindows?: MenubarWindowInput[][];
+  sharedAccounts?: { windows: MenubarWindowInput[]; capacityPlan?: string }[];
   shared?: { label: string; note: string; ownerName?: string; highestWeekly?: boolean };
   account: string | null;
   plan: string | null;
@@ -350,6 +350,11 @@ interface SubscriptionState {
   remaining: number | null;
   cycleLimit: WindowState | null;
   cycleRemaining: number | null;
+  sharedPool?: {
+    members: QuotaPoolMemberInput[];
+    expiringPercent: number | null;
+    nextFill?: number;
+  };
 }
 
 function isShortWindowBlocked({ limit, cycleLimit }: Pick<SubscriptionState, 'limit' | 'cycleLimit'>): boolean {
@@ -715,7 +720,7 @@ class Builder {
     const visible = ordered.filter((source) => !isHidden(source));
     this.visible = visible.length > 0 ? visible : ordered;
     for (const source of input.sources) {
-      if (source.kind === 'subscription') this.states.set(source.id, subscriptionState(source, input.nowMs));
+      if (source.kind === 'subscription') this.states.set(source.id, this.sharedPoolState(source) ?? subscriptionState(source, input.nowMs));
     }
   }
 
@@ -1154,7 +1159,7 @@ class Builder {
   }
 
   private capacityFamily(source: MenubarSubscriptionInput): string {
-    return source.family === 'plugin' ? source.providerId || source.family : source.family;
+    return source.family === 'plugin' || source.family === 'shared' ? source.providerId || source.family : source.family;
   }
 
   private poolMemberOf(
@@ -1220,6 +1225,45 @@ class Builder {
     };
   }
 
+  private sharedPoolState(source: MenubarSubscriptionInput, models?: readonly MenubarRouteModelRef[]): SubscriptionState | undefined {
+    if (!source.sharedAccounts || source.lastSeenAtMs != null) return undefined;
+    const now = this.input.nowMs;
+    const members = source.sharedAccounts.flatMap(({ windows, capacityPlan }, index) => {
+      if (!windows.some(w => w.kind === 'week' && isLiveQuotaWindow(w, now))) return [];
+      const account = { ...source, id: JSON.stringify([source.id, index]), windows, capacityPlan, sharedAccounts: undefined };
+      const member = this.poolMemberOf(account, models);
+      return member ? [member] : [];
+    });
+    const pool = computeWeightedQuotaPool(members, now);
+    const { usableNowPercent, cycleRemainingPercent, shortThrottled, recovery } = pool;
+    if (usableNowPercent === null || cycleRemainingPercent === null) {
+      return { windows: [], counted: [], limit: null, remaining: null, cycleLimit: null, cycleRemaining: null,
+        sharedPool: { members: [], expiringPercent: null } };
+    }
+    const cycles = pool.members.flatMap(member => member.mainWindow?.resetsAtMs != null
+      ? [{ member, window: member.mainWindow, at: member.mainWindow.resetsAtMs }] : []);
+    const expiring = cycles.flatMap(({ member, window, at }) => {
+      const remaining = member.cycleRemainingPercent;
+      return remaining > 0 && resetTimeLevel(at - now, true) !== 'normal' && willLeaveQuotaUnused({
+        usedPercent: 100 - remaining, windowMs: window.windowMinutes * 60_000, leftMs: at - now,
+      }) ? [{ key: member.id, remaining, at }] : [];
+    });
+    const nextRecoveryAt = !shortThrottled && recovery.nextWave && recovery.nextWave.atMs > now ? recovery.nextWave.atMs : null;
+    const cycleResets = (expiring.length ? expiring : cycles).map(cycle => cycle.at);
+    const cycleResetAt = (expiring.length ? null : nextRecoveryAt) ?? (cycleResets.length ? Math.min(...cycleResets) : null);
+    const cycleLimit = windowState({ kind: 'week', usedPercent: 100 - cycleRemainingPercent,
+      resetsAtMs: cycleResetAt, windowMinutes: 10_080 }, now);
+    const limit = shortThrottled ? windowState({ kind: 'session', usedPercent: 100 - usableNowPercent,
+      resetsAtMs: recovery.nextWave?.atMs ?? null, windowMinutes: 300 }, now) : cycleLimit;
+    const windows = shortThrottled ? [limit, cycleLimit] : [cycleLimit];
+    for (const item of windows) { item.pace = null; item.etaMs = null; }
+    return {
+      windows, counted: windows, limit, remaining: usableNowPercent, cycleLimit, cycleRemaining: cycleRemainingPercent,
+      sharedPool: { members, expiringPercent: summarizePoolExpiring(expiring, pool)?.poolPercent ?? null,
+        ...(shortThrottled && recovery.nextWave ? { nextFill: recovery.nextWave.projectedPercent / 100 } : {}) },
+    };
+  }
+
   private cycleExpiringOf(
     source: MenubarSubscriptionInput,
     cycleLimit: WindowState | null,
@@ -1251,15 +1295,11 @@ class Builder {
     detailGroupId?: string;
   } {
     if (source.kind !== 'subscription') return { cell: this.withLow(this.cell(source, false, roomy), source), remaining: null, backed: false };
-    const narrowed = models === undefined ? undefined : this.narrowedState(source, models);
+    const narrowed = models === undefined ? undefined : this.sharedPoolState(source, models) ?? this.narrowedState(source, models);
     const state = narrowed ?? this.state(source);
     const cell = this.withLow(this.cell(source, false, roomy, narrowed), source, state);
     const poolMember = this.poolMemberOf(source, models, state);
-    const sharedPoolMembers = source.sharedAccountWindows?.flatMap((windows, index) => {
-      if (!windows.some(w => w.kind === 'week' && (w.resetsAtMs === null || w.resetsAtMs > this.input.nowMs))) return [];
-      const member = this.poolMemberOf({ ...source, id: JSON.stringify([source.id, index]), windows }, models);
-      return member ? [member] : [];
-    });
+    const sharedPoolMembers = 'sharedPool' in state ? state.sharedPool?.members : undefined;
     const remaining = state.limit?.remaining ?? null;
     const cycleExpiring = remaining !== null && remaining > 0 ? this.cycleExpiringOf(source, state.cycleLimit) : undefined;
     const detailGroupId = models?.length
@@ -1563,7 +1603,7 @@ class Builder {
     source: MenubarSourceInput,
     emphasized: boolean,
     roomy: boolean,
-    modelOverride?: { limit: WindowState | null; cycleLimit: WindowState | null; counted: WindowState[] },
+    modelOverride?: Pick<SubscriptionState, 'limit' | 'cycleLimit' | 'counted' | 'sharedPool'>,
   ): MenubarSourceCell {
     const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true && !(source.kind === 'subscription' && isDisplayOnlyQuota(source.family)) };
     if (source.kind === 'payg') {
@@ -1668,7 +1708,9 @@ class Builder {
     } else if (fallbackCycleResetMs !== null) {
       when = this.shortDuration(fallbackCycleResetMs - this.input.nowMs);
     }
-    const unusedAtReset = limit === cycleLimit && seenAtMs === null && cycleLimit.window.resetsAtMs !== null
+    const sharedPool = (modelOverride ?? state).sharedPool;
+    const unusedAtReset = sharedPool ? !isShortWindowBlocked(modelOverride ?? state) && sharedPool.expiringPercent !== null
+      : limit === cycleLimit && seenAtMs === null && cycleLimit.window.resetsAtMs !== null
       && willLeaveQuotaUnused({ usedPercent: 100 - cycleLimit.remaining, windowMs: cycleLimit.window.windowMinutes * 60_000, leftMs: cycleLimit.leftMs });
     const whenLevel = unusedAtReset ? panelLevel(resetTimeLevel(cycleLimit.leftMs, true)) : 'normal';
     const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
@@ -1676,7 +1718,7 @@ class Builder {
     const expiryOnly = limit.window.resetsAtMs === null && limit.window.expiresAtMs !== undefined;
     const resetsAtMs = seenAtMs !== null || expiryOnly ? null : (limit.window.resetsAtMs ?? fallbackCycleResetMs);
     const recoveryResetMs = seenAtMs !== null || expiryOnly ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
-    const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, limit, cycleLimit, recoveryResetMs);
+    const cycleFill = sharedPool ? sharedPool.nextFill : reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, limit, cycleLimit, recoveryResetMs);
     return {
       ...base,
       name,
@@ -1691,6 +1733,8 @@ class Builder {
       whenLevel,
       resetsAtMs,
       ...(unusedAtReset ? { unusedAtReset: true } : {}),
+      ...(sharedPool ? { accountCount: sharedPool.members.length } : {}),
+      ...(unusedAtReset && sharedPool?.expiringPercent ? { expiringPercent: sharedPool.expiringPercent } : {}),
       ...(isExpiring ? { expiringPercent: Math.round(remaining) } : {}),
       ...(seenAtMs !== null ? { stale: true } : {}),
       accessibilityLabel: reserve

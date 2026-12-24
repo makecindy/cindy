@@ -25,6 +25,9 @@ const h = vi.hoisted(() => ({
   cleanup: vi.fn(),
   readImage: vi.fn(),
   setDirectories: vi.fn(),
+  hasStaleRoot: vi.fn(),
+  refreshRoot: vi.fn(),
+  forgetRootIdentity: vi.fn(),
   validateDirectories: vi.fn(),
   register: vi.fn(),
   hasWorkdir: vi.fn(),
@@ -51,6 +54,9 @@ vi.mock('../projectDirectoryStore.js', () => ({
   readProjectDirectories: () => h.directories,
   readProjectDirectoryIdentities: () => [],
   setProjectDirectories: h.setDirectories,
+  hasStaleProjectRoot: h.hasStaleRoot,
+  refreshProjectRoot: h.refreshRoot,
+  forgetProjectRootIdentity: h.forgetRootIdentity,
 }));
 vi.mock('../localDb/ipc/recentWorkdirsCore.js', () => ({
   upsertRecentWorkdir: h.register,
@@ -126,6 +132,9 @@ beforeEach(() => {
   h.unregister.mockResolvedValue({ deleted: true });
   h.validateRoot.mockImplementation(async (workingDir) => ({ ok: true, workingDir }));
   h.setDirectories.mockResolvedValue(undefined);
+  h.hasStaleRoot.mockResolvedValue(false);
+  h.refreshRoot.mockResolvedValue(null);
+  h.forgetRootIdentity.mockResolvedValue(undefined);
   h.validateDirectories.mockImplementation(async (_key, directories) => directories);
   h.rename.mockResolvedValue(undefined);
   h.importImage.mockResolvedValue(`cindy-media://blobs/${'a'.repeat(64)}.png`);
@@ -1062,4 +1071,63 @@ it('still rejects sync updateProjectInfo if the account changes during project r
     }),
   ).rejects.toThrow('PRECONDITION_FAILED');
   expect(h.restoreVisibility).not.toHaveBeenCalled();
+});
+
+it('requires picker proof to refresh a genuinely stale registered project root and rolls back on failure', async () => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-stale-reregister-')));
+  const normalizedDir = dir.replace(/\\/g, '/');
+  try {
+    h.hasWorkdir.mockResolvedValue(true);
+    h.hasStaleRoot.mockResolvedValue(true);
+    const previousIdentity = { path: normalizedDir, canonical: dir, ancestors: ['1:999999'] };
+    h.refreshRoot.mockResolvedValue(previousIdentity);
+    const authorization = projectRendererAuthorization(7, 'reregister', h.stamp, vi.fn(), () => {});
+    const request = {
+      ...h.stamp,
+      create: true,
+      projectKey: `local:${dir}`,
+      field: 'profile',
+      value: { name: 'Recovered' },
+    };
+
+    await expect(updateProjectInfo(request, authorization)).rejects.toThrow('AUTHORIZATION_REQUIRED');
+    expect(h.refreshRoot).not.toHaveBeenCalled();
+
+    await issueWritableDirectoryPickerGrant({
+      useCanonicalPath: true,
+      scopeId: projectDirectoryGrantScope(h.stamp, 'reregister'),
+      senderId: 7,
+      directory: dir,
+    });
+    await updateProjectInfo(request, authorization);
+    expect(h.refreshRoot).toHaveBeenCalledTimes(1);
+    expect(h.refreshRoot.mock.calls[0]![0]).toMatchObject({ path: normalizedDir, canonical: dir });
+
+    h.refreshRoot.mockClear();
+    h.restoreVisibility.mockRejectedValueOnce(new Error('visibility write failed'));
+    await issueWritableDirectoryPickerGrant({
+      useCanonicalPath: true,
+      scopeId: projectDirectoryGrantScope(h.stamp, 'reregister'),
+      senderId: 7,
+      directory: dir,
+    });
+    await expect(updateProjectInfo(request, authorization)).rejects.toThrow('visibility write failed');
+    expect(h.refreshRoot).toHaveBeenCalledTimes(2);
+    expect(h.refreshRoot.mock.calls[1]![0]).toEqual(previousIdentity);
+
+    h.refreshRoot.mockClear();
+    h.forgetRootIdentity.mockClear();
+    h.refreshRoot.mockResolvedValueOnce(null);
+    h.restoreVisibility.mockRejectedValueOnce(new Error('visibility write failed again'));
+    await issueWritableDirectoryPickerGrant({
+      useCanonicalPath: true,
+      scopeId: projectDirectoryGrantScope(h.stamp, 'reregister'),
+      senderId: 7,
+      directory: dir,
+    });
+    await expect(updateProjectInfo(request, authorization)).rejects.toThrow('visibility write failed again');
+    expect(h.forgetRootIdentity).toHaveBeenCalledWith(normalizedDir, expect.any(Function));
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
