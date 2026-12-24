@@ -2689,6 +2689,11 @@
         "width": "콘텐츠 너비",
         "hint": "채팅 영역의 양쪽 여백을 뺀 너비를 기준으로 합니다. 좁은 패널에서는 자동으로 조정됩니다."
       },
+      "selectionMenuPlacement": {
+        "label": "텍스트 선택 메뉴 위치",
+        "auto": "자동",
+        "below": "아래쪽 우선"
+      },
       "title": "외관",
       "modeLabel": "표시 모드",
       "appIcon": {
@@ -6743,6 +6748,15 @@
       "choose": "디렉터리 선택",
       "clear": "기본값 지우기",
       "failed": "기본 작업 디렉터리를 저장하지 못했습니다. 다시 시도해 주세요."
+    },
+    "taskEditor": {
+      "title": "외부 편집기",
+      "label": "선호하는 편집기",
+      "hint": "로컬 작업의 폴더 이름 옆에 버튼을 표시해 현재 디렉터리나 worktree를 이 편집기에서 열 수 있습니다.",
+      "off": "버튼 숨기기",
+      "saveFailed": "편집기 설정을 저장할 수 없습니다",
+      "open": "{{editor}}(으)로 현재 작업 디렉터리 열기",
+      "openFailed": "{{editor}}(으)로 이 디렉터리를 열 수 없습니다. 앱이 설치되어 있고 디렉터리가 아직 있는지 확인하세요."
     },
     "linkOpen": {
       "title": "링크 열기",
@@ -13425,7 +13439,7 @@
       "filterRgUnavailable": "원격 머신에 ripgrep이 설치되어 있지 않아 파일명 필터를 사용할 수 없습니다",
       "filterIndexFailed": "파일 인덱싱에 실패했습니다",
       "filterTruncated": "결과가 너무 많아 처음 {{limit}}개만 표시합니다. 키워드를 좁혀 주세요",
-      "deviceTooOld": "상대 기기의 {{appName}} 버전이 오래되어 원격 파일 탐색을 지원하지 않습니다. 업데이트 후 다시 시도해 주세요",
+      "channelNotAllowed": "원격 기기가 원격 파일 탐색을 제공하지 않거나 허용하지 않습니다",
       "loadFailed": "파일 트리를 불러오지 못했습니다",
       "unsupportedDropFile": "이 형식의 파일은 아직 미리 볼 수 없습니다",
       "multipleDropFilesUnsupported": "파일은 한 번에 하나만 드롭할 수 있습니다"
