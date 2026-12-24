@@ -19740,6 +19740,7 @@
       "networkReconnecting": "网络连接中断，正在重新连接（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetrying": "模型供应商暂时繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
       "rateLimitRetrying": "请求受到限流，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
+      "rateLimitRetryingWithReset": "请求受到限流，正在自动重试（{{attempt}}/{{maxAttempts}}），预计 {{resetAt}} 后可重试…",
       "overloadBusy": "模型供应商暂时繁忙，当前没有可用容量。可点击「重试」，或换一个模型。",
       "overloadBusyNoRetry": "模型供应商暂时繁忙，当前没有可用容量。可稍后重试，或换一个模型。",
       "streamInterrupted": "模型供应商返回回复时中途中断，可点击「重试」。",
@@ -28549,6 +28550,10 @@
   "crashDiagnosis": {
     "title": "Cindy 上次意外退出了",
     "description": "要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。强制退出或断电也可能导致意外退出。",
+    "windowProcessKilled": {
+      "title": "Cindy 上次的窗口进程被外部终止了",
+      "description": "窗口进程被其他程序或系统强制结束，导致 Cindy 退出。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。"
+    },
     "diagnose": "诊断问题",
     "later": "暂不处理",
     "logExcerpt": "相关日志（节选，可能不完整）",

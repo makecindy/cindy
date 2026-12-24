@@ -19731,6 +19731,7 @@
       "networkReconnecting": "网络连接中断，方重连（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetrying": "模型供方暂繁，方自重试（{{attempt}}/{{maxAttempts}}）…",
       "rateLimitRetrying": "请求受限流，方自动再试（{{attempt}}/{{maxAttempts}}）…",
+      "rateLimitRetryingWithReset": "请求受限流，方自动再试（{{attempt}}/{{maxAttempts}}），预计 {{resetAt}} 后可再试…",
       "overloadBusy": "模型供方暂繁，无余力可承。可点「重试」，或更他型。",
       "overloadBusyNoRetry": "模型供方暂繁，无余力可承。可少顷再试，或更他型。",
       "streamInterrupted": "模型供方传覆中断，可点「重试」。",
@@ -28546,6 +28547,10 @@
   "crashDiagnosis": {
     "title": "Cindy 前次异常而止",
     "description": "欲究其因乎？将取退出之记与已隐敏文之日志，备为差事草稿，阅定乃发。强止或断电，亦可致此。",
+    "windowProcessKilled": {
+      "title": "Cindy 前次窗程为外所止",
+      "description": "窗程为他程序或系统强止，致 Cindy 闭。欲究其因乎？将取退出之记与已隐敏文之日志，备为差事草稿，阅定乃发。"
+    },
     "diagnose": "诊断其因",
     "later": "暂置",
     "logExcerpt": "相关日志（节录，或有未全）",

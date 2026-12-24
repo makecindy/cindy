@@ -19824,6 +19824,7 @@
       "networkReconnecting": "Koneksi terputus, menyambung ulang ({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "Layanan model sedang sibuk, mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "Permintaan dibatasi (rate limit), mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "Permintaan dibatasi (rate limit), mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})… Diperkirakan dapat dicoba lagi setelah {{resetAt}}.",
       "overloadBusy": "Layanan model sedang sibuk, kapasitas upstream sementara tidak tersedia. Klik “Coba lagi”, atau ganti ke model lain.",
       "overloadBusyNoRetry": "Layanan model sedang sibuk, kapasitas upstream sementara tidak tersedia. Coba lagi nanti, atau ganti ke model lain.",
       "streamInterrupted": "Output model terputus di tengah. Biasanya karena gangguan upstream sementara; klik “Coba lagi”.",
@@ -28663,6 +28664,10 @@
   "crashDiagnosis": {
     "title": "Cindy terakhir keluar secara tak terduga",
     "description": "Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim. Keluar paksa atau listrik mati juga bisa menyebabkan keluar tak terduga.",
+    "windowProcessKilled": {
+      "title": "Proses jendela Cindy dihentikan dari luar",
+      "description": "Proses jendela dihentikan paksa oleh program lain atau sistem, sehingga Cindy tertutup. Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim."
+    },
     "diagnose": "Diagnosis masalah",
     "later": "Nanti saja",
     "logExcerpt": "Log terkait (kutipan, mungkin tidak lengkap)",

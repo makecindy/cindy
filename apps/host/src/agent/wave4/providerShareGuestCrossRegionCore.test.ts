@@ -354,8 +354,12 @@ test('guest recovery retries join the same pending read even inside the cooldown
   assert.equal(f.posts().length, 3);
   f.state.sessionFailure = undefined;
   const explicit = f.guest.received.refresh('cn');
-  assert.equal(cross.retryReceivedForShare('share-x'), explicit);
+  const joined = cross.retryReceivedForShare('share-x');
+  assert.ok(joined);
+  assert.equal(cross.retryReceivedForShare('share-x'), joined);
   assert.equal(await cross.waitForReceived(), true);
+  await joined;
+  await explicit;
   assert.equal(f.posts().length, 4);
   f.state.sessionFailure = new Error('offline');
   const failing = f.guest.received.refresh('cn');
@@ -479,4 +483,146 @@ test('guest recovery drops confirmed rows at the writer boundary, joins explicit
   f.state.epoch = null;
   assert.equal(await cross.waitForReceived(), false);
   assert.equal(f.posts().length, 4);
+});
+
+test('recovery wait and share retry follow a queued replacement after an already-joined read or group recovery is invalidated', async t => {
+  for (const kind of ['read', 'group'] as const) {
+    const f = fixture(t);
+    const cross = f.guest.guestCrossRegion;
+    if (kind === 'read') {
+      await f.guest.received.refresh('cn');
+      f.state.sessionFailure = new Error('offline');
+      await f.guest.received.refresh('cn');
+      assert.equal(cross.isShareListUnavailable('share-x'), true);
+      f.state.sessionFailure = undefined;
+    }
+
+    const entered1 = Promise.withResolvers<void>();
+    const resume1 = Promise.withResolvers<void>();
+    const entered2 = Promise.withResolvers<void>();
+    const resume2 = Promise.withResolvers<void>();
+    let call = 0;
+    f.state.before['/session'] = () => {
+      call += 1;
+      if (call === 1) {
+        entered1.resolve();
+        return resume1.promise;
+      }
+      entered2.resolve();
+      return resume2.promise;
+    };
+
+    const first = kind === 'read'
+      ? f.guest.received.refresh('cn')
+      : cross.restoreReceivedForRemoteGroup(['share-x']);
+    await entered1.promise;
+
+    const retry = kind === 'read' ? cross.retryReceivedForShare('share-x') : undefined;
+    const waiting = cross.waitForReceived();
+    let firstSettled = false;
+    let waitSettled = false;
+    let retrySettled = false;
+    void first.then(() => { firstSettled = true; });
+    void waiting.then(() => { waitSettled = true; });
+    if (retry) void retry.then(() => { retrySettled = true; });
+
+    f.guest.received.invalidate('cn');
+    const replacement = f.guest.received.refresh('cn');
+    resume1.resolve();
+    if (kind === 'read') await first;
+    await entered2.promise;
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(waitSettled, false, kind + ': waitForReceived must not settle before queued replacement');
+    if (retry) assert.equal(retrySettled, false, 'retryReceivedForShare must not settle before queued replacement');
+    if (kind === 'group') assert.equal(firstSettled, false, 'restoreReceivedForRemoteGroup must not settle before queued replacement');
+
+    resume2.resolve();
+    await replacement;
+    await first;
+    if (retry) await retry;
+    assert.equal(await waiting, true, kind);
+    assert.equal(cross.isShareListUnavailable('share-x'), false, kind);
+  }
+});
+
+test('leave records its departure barrier before refreshing an expired credential and clears it on failure', async t => {
+  for (const order of ['wait-first', 'leave-first'] as const) {
+    const f = fixture(t);
+    const cross = f.guest.guestCrossRegion;
+    await f.guest.received.refresh('cn');
+
+    f.state.wall = Date.parse('2030-01-01T02:00:00.000Z');
+    f.state.expiresAt = '2030-01-01T03:00:00.000Z';
+    const refreshEntered = Promise.withResolvers<void>();
+    const refreshResume = Promise.withResolvers<void>();
+    const leaveEntered = Promise.withResolvers<void>();
+    const leaveResume = Promise.withResolvers<void>();
+    const route = '/received/' + share.memberId + '/leave';
+    f.state.before['/session'] = () => { refreshEntered.resolve(); return refreshResume.promise; };
+    f.state.before[route] = () => { leaveEntered.resolve(); return leaveResume.promise; };
+
+    let left = 0;
+    let waiting: Promise<boolean>;
+    let restoring: Promise<void>;
+    let leaving: Promise<boolean>;
+    if (order === 'wait-first') {
+      f.guest.received.invalidate('cn');
+      f.state.mono += 1_000;
+      waiting = cross.waitForReceived();
+      restoring = cross.restoreReceivedForRemoteGroup(['share-missing']);
+      await refreshEntered.promise;
+      leaving = f.guest.requests(() => {}).leave(share.memberId, () => { left += 1; });
+    } else {
+      leaving = f.guest.requests(() => {}).leave(share.memberId, () => { left += 1; });
+      await refreshEntered.promise;
+      waiting = cross.waitForReceived();
+      restoring = cross.restoreReceivedForRemoteGroup(['share-missing']);
+    }
+
+    let waitSettled = false;
+    let restoreSettled = false;
+    void waiting.then(() => { waitSettled = true; });
+    void restoring.then(() => { restoreSettled = true; });
+
+    delete f.state.before['/session'];
+    refreshResume.resolve();
+    await leaveEntered.promise;
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(waitSettled, false, order + ': waitForReceived must not settle during leave credential refresh');
+    assert.equal(restoreSettled, false, order + ': restoreReceivedForRemoteGroup must not settle during leave credential refresh');
+
+    leaveResume.resolve();
+    assert.equal(await leaving, true, order);
+    assert.equal(left, 1, order);
+    assert.equal(await waiting, true, order);
+    await restoring;
+    assert.deepEqual(cross.received(), [], order);
+    assert.equal(f.guest.received.absenceConfirmed('cn', share.shareId), true, order);
+  }
+
+  const f2 = fixture(t);
+  const cross2 = f2.guest.guestCrossRegion;
+  await f2.guest.received.refresh('cn');
+  f2.state.wall = Date.parse('2030-01-01T02:00:00.000Z');
+  f2.state.sessionFailure = new Error('refresh offline');
+  const failEntered = Promise.withResolvers<void>();
+  const failResume = Promise.withResolvers<void>();
+  f2.state.before['/session'] = () => { failEntered.resolve(); return failResume.promise; };
+
+  const failingLeave = f2.guest.requests(() => {}).leave(share.memberId, () => {});
+  await failEntered.promise;
+  const waiter2 = cross2.waitForReceived();
+  delete f2.state.before['/session'];
+  failResume.resolve();
+  await assert.rejects(failingLeave, code('DEVICE_LINK_NOT_CONNECTED'));
+  assert.equal(await waiter2, false);
+
+  f2.state.sessionFailure = undefined;
+  f2.state.expiresAt = '2030-01-01T03:00:00.000Z';
+  f2.state.mono += 1_000;
+  assert.equal(await cross2.waitForReceived(), true);
 });
