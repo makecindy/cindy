@@ -19911,6 +19911,7 @@
       "enablePlugin": "启用插件",
       "dismissTitle": "关闭历史失败提示"
     },
+    "worktreeCheckoutPending": "工作区待检出。正式检出时才会创建预留分支 {{branch}}。检出前，插件调用和外部访问受限。此时缺少工具入口，无法据此判断插件是否已安装、是否获得授权或网关是否正常。",
     "worktreeRestoreBanner": {
       "text": "该任务的 worktree「{{name}}」已被回收（目录不存在）。",
       "textAutoRestoreFailed": "发消息时未能自动恢复 worktree「{{name}}」：{{message}}。",
