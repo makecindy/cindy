@@ -21571,6 +21571,7 @@
         "acp": "Plugin engine"
       },
       "filterGroupBy": {
+        "worktree": "Worktree",
         "project": "Project",
         "flat": "Flat list",
         "device": "Device",
@@ -21579,6 +21580,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Inside each project",
         "device": "Outermost",
         "dialogue": "Sessions without a project",
         "automation": "Automation runs",
@@ -22027,6 +22029,7 @@
       },
       "railNavCount": "{{count}} sessions",
       "groupSummary": {
+        "worktree": "Worktree",
         "project": "Project",
         "dialogue": "Chat",
         "automation": "Automation",

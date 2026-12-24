@@ -21457,6 +21457,7 @@
         "acp": "法器引擎"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "案",
         "flat": "平列",
         "device": "机",
@@ -21465,6 +21466,7 @@
         "im": "即时通讯"
       },
       "filterGroupByHint": {
+        "worktree": "案内按 worktree 分组",
         "device": "最外之层",
         "dialogue": "无案之差事",
         "automation": "自运所行之差事",
@@ -21913,6 +21915,7 @@
       },
       "railNavCount": "{{count}} 个差事",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "案",
         "dialogue": "言谈",
         "automation": "自运",

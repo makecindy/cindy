@@ -21457,6 +21457,7 @@
         "acp": "插件引擎"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "專案",
         "flat": "平鋪",
         "device": "裝置",
@@ -21465,6 +21466,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "專案內依 worktree 分組",
         "device": "最外層",
         "dialogue": "沒有專案的任務",
         "automation": "自動化執行的任務",
@@ -21913,6 +21915,7 @@
       },
       "railNavCount": "{{count}} 個任務",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "專案",
         "dialogue": "對話",
         "automation": "自動化",

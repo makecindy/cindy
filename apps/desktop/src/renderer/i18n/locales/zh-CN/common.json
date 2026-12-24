@@ -21457,6 +21457,7 @@
         "acp": "插件引擎"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "项目",
         "flat": "平铺",
         "device": "设备",
@@ -21465,6 +21466,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "项目内按 worktree 分组",
         "device": "最外层",
         "dialogue": "没有项目的任务",
         "automation": "自动化运行的任务",
@@ -21913,6 +21915,7 @@
       },
       "railNavCount": "{{count}} 个任务",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "项目",
         "dialogue": "对话",
         "automation": "自动化",

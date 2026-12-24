@@ -21457,6 +21457,7 @@
         "acp": "플러그인 엔진"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "프로젝트",
         "flat": "평면 목록",
         "device": "기기",
@@ -21465,6 +21466,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "프로젝트 안에서 worktree별로 묶기",
         "device": "최상위",
         "dialogue": "프로젝트가 없는 작업",
         "automation": "자동화 실행",
@@ -21913,6 +21915,7 @@
       },
       "railNavCount": "작업 {{count}}개",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "프로젝트",
         "dialogue": "대화",
         "automation": "자동화",

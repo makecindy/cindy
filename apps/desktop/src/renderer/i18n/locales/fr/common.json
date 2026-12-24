@@ -21802,6 +21802,7 @@
         "acp": "Moteur de plugin"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "Projet",
         "flat": "Liste simple",
         "device": "Appareil",
@@ -21810,6 +21811,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Dans chaque projet par worktree",
         "device": "Niveau extérieur",
         "dialogue": "Tâches sans projet",
         "automation": "Exécutions d’automatisations",
@@ -22267,6 +22269,7 @@
       },
       "railNavCount": "{{count}} tâches",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "Projet",
         "dialogue": "Conversation",
         "automation": "Automatisation",

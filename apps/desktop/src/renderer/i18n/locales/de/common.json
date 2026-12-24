@@ -21573,6 +21573,7 @@
         "acp": "Plugin-Engine"
       },
       "filterGroupBy": {
+        "worktree": "Worktree",
         "project": "Projekt",
         "flat": "Flache Liste",
         "device": "Gerät",
@@ -21581,6 +21582,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Innerhalb jedes Projekts nach Worktree",
         "device": "Äußerste Ebene",
         "dialogue": "Aufgaben ohne Projekt",
         "automation": "Automatisierungsläufe",
@@ -22029,6 +22031,7 @@
       },
       "railNavCount": "{{count}} Aufgaben",
       "groupSummary": {
+        "worktree": "Worktree",
         "project": "Projekt",
         "dialogue": "Chat",
         "automation": "Automatisierung",
