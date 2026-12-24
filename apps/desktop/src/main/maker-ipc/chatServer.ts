@@ -174,7 +174,7 @@ const CHANGE_COALESCE_MS = 150;
 const PROFILE_REFRESH_MS = 300_000;
 const SNAPSHOT_REUSE_MS = 30_000;
 const SUMMARY_REUSE_MS = 60_000;
-const LIVE_SETTLED_SUMMARY_REUSE_MS = 300_000;
+const SETTLED_WORK_REUSE_MS = 300_000;
 const SUMMARY_CONCURRENCY = 8;
 const isListTransportFailure = (error: unknown) => error instanceof ChatOfflineError || isRetryableProbeTransportError(error);
 export const REACTION_REVISION_MESSAGE_LIMIT = 500;
@@ -712,10 +712,7 @@ function createChatServer(
     get findRegistered() { return deps.findProjectDirsForRepo; },
     get validate() { return deps.validateProjectDir; },
   });
-  const unsubscribeProjects = onProjectCatalogChanged(() => {
-    projectFolders.invalidate();
-    summaries.clear();
-  });
+  const unsubscribeProjects = onProjectCatalogChanged(projectFolders.invalidate);
   let profileFailures = new Map<string, unknown>();
   let profileRefreshedAt = 0;
   const rooms = new Map<string, string>();
@@ -894,6 +891,7 @@ function createChatServer(
   let snapshotConnection = 0;
   const snapshots = new Map<string, { value: Snapshot; generation: number; at: number }>();
   const summaries = new Map<string, { key: string; value: BotGroupDetail; at: number }>();
+  const settledWork = new Map<string, { key: string; at: number; executions: RoomExecution[]; planRoute: string; plans: ServerPlan[] }>();
   const pendingReactorMembers = createSingleFlightMap<string, Member[]>();
   const pendingSummaries = createSingleFlightMap<string, BotGroupDetail>();
   let assistantOwnershipRevision = 0;
@@ -905,9 +903,11 @@ function createChatServer(
     summaries.delete(roomId);
     if (roomId) {
       pendingSummaries.delete(roomId);
+      settledWork.delete(roomId);
     } else {
       pendingSummaries.clear();
       groupListReads.clear();
+      settledWork.clear();
     }
   };
   const pendingChanges = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1495,7 +1495,7 @@ function createChatServer(
         profiles.map(p => [p.id, p.status, p.displayName, p.avatar, p.avatarColor])]);
       if (key !== registryKey) {
         const replaced = registryKey !== '';
-        registryKey = key; summaries.clear(); inactiveSummaries.clear(); snapshots.clear(); verifiedGroups.clear(); pendingSummaries.clear(); groupListReads.clear();
+        registryKey = key; summaries.clear(); settledWork.clear(); inactiveSummaries.clear(); snapshots.clear(); verifiedGroups.clear(); pendingSummaries.clear(); groupListReads.clear();
         if (replaced) { changed(''); for (const roomId of rooms.keys()) changed(roomId); }
       }
     })().catch(error => {
@@ -2902,7 +2902,7 @@ function createChatServer(
     };
   }
   async function detail(roomId: string, options?: unknown, summaryOnly = false, attempt = 0,
-    readAssistantSessionIds: (id: string) => string[] = assistantSessionIdsForRoom): Promise<BotGroupDetail> {
+    readAssistantSessionIds: (id: string) => string[] = assistantSessionIdsForRoom, summaryHead?: string): Promise<BotGroupDetail> {
     id.parse(roomId);
     const attentionGeneration = generation(roomId);
     const attentionConnection = snapshotConnection;
@@ -2944,7 +2944,11 @@ function createChatServer(
     const readMessages = () => detailHistory()?.page<Message>(roomId, query) ?? readChatMessages(api, roomId, query);
     const messagesRead = summaryOnly || previous?.page ? undefined : readMessages();
     const request = summaryOnly ? backgroundApi : api;
-    const readExecutions = () => request<RoomExecution[]>(`/conversations/${roomId}/executions`);
+    const workKey = summaryOnly && !direct && summaryHead ? JSON.stringify([summaryHead, attentionGeneration, attentionConnection, registryKey]) : null;
+    const knownWork = workKey && hasLiveSubscription(roomId) ? settledWork.get(roomId) : undefined;
+    const reusedWork = knownWork?.key === workKey && Date.now() - knownWork.at < SETTLED_WORK_REUSE_MS ? knownWork : undefined;
+    const readExecutions = () => reusedWork ? Promise.resolve(reusedWork.executions)
+      : request<RoomExecution[]>(`/conversations/${roomId}/executions`);
     const executionsRead = direct || previous || knownInactive ? undefined : readExecutions();
     for (const read of [messagesRead, executionsRead]) read?.catch(() => undefined);
     const rawSnapshot = initialSnapshot ?? await snapshotRead;
@@ -2982,10 +2986,18 @@ function createChatServer(
     ])];
     const planRoute = `/conversations/${roomId}/plans${ids.length ? `?ids=${ids.join(',')}` : ''}`;
     if (metadata && inactive && ids.length === 0) metadata.plans = {};
-    const plansRead = direct || (inactive && ids.length === 0) ? Promise.resolve([] as ServerPlan[]) : readDetailMetadata(metadata?.plans, planRoute, () => request<ServerPlan[]>(planRoute));
+    const plansRead = direct || (inactive && ids.length === 0) ? Promise.resolve([] as ServerPlan[]) : readDetailMetadata(metadata?.plans, planRoute,
+      () => reusedWork?.planRoute === planRoute ? Promise.resolve(reusedWork.plans) : request<ServerPlan[]>(planRoute));
     plansRead.catch(() => undefined);
     const executionFailures = await executionFailuresRead;
     const serverPlans = await plansRead;
+    if (workKey && !reusedWork) {
+      const settled = !inactive && !planning.has(roomId)
+        && !executions.some(e => ['queued', 'running', 'needs_input', 'stopping'].includes(e.status))
+        && !serverPlans.some(plan => ['proposed', 'running', 'waiting'].includes(plan.status));
+      if (settled && detailIsCurrent() && canWriteRoom(roomId)) settledWork.set(roomId, { key: workKey, at: Date.now(), executions, planRoute, plans: serverPlans });
+      else settledWork.delete(roomId);
+    }
     const metadataRetryAt = Math.max(metadata?.executions.retryAt ?? 0, metadata?.failures.retryAt ?? 0, metadata?.plans.retryAt ?? 0);
     if (metadata && detailIsCurrent() && canWriteRoom(roomId)) {
       if (metadataRetryAt) {
@@ -3067,7 +3079,7 @@ function createChatServer(
     }
     if (cacheGeneration && history()?.generation(roomId) !== cacheGeneration) {
       if (attempt >= 2) throw new Error('CHAT_HISTORY_CHANGED');
-      return detail(roomId, options, summaryOnly, attempt + 1, readAssistantSessionIds);
+      return detail(roomId, options, summaryOnly, attempt + 1, readAssistantSessionIds, summaryHead);
     }
     if (hasPreviewInPage && rowMainChat.has(roomId) && canWriteRoom(roomId)) {
       rowMainChat.set(roomId, { historyGeneration: cacheGeneration, page: Promise.resolve(fullPage) });
@@ -3787,13 +3799,11 @@ function createChatServer(
     const head = typeof room.head === 'string' && /^\d+$/.test(room.head) ? room.head : null;
     const key = head === null ? null : JSON.stringify([head, room.revision, room.updated_at, room.external === true, room.org_name ?? null, generation(room.id), registryKey]);
     const known = summaries.get(room.id);
-    const reuseMs = known && hasLiveSubscription(room.id) && known.value.round.status === 'idle' && !known.value.openPlan
-      && known.value.teammateActivity?.phase === 'idle' ? LIVE_SETTLED_SUMMARY_REUSE_MS : SUMMARY_REUSE_MS;
-    if (key !== null && known?.key === key && Date.now() - known.at < reuseMs
+    if (key !== null && known?.key === key && Date.now() - known.at < SUMMARY_REUSE_MS
       && !(known.value.metadataRetryAt && Date.now() >= known.value.metadataRetryAt)) return known.value;
     const loadSummary = async (): Promise<BotGroupDetail> => {
       backgroundGate.check();
-      const value = await detail(room.id, undefined, true, 0, readAssistantSessionIds).catch(error => {
+      const value = await detail(room.id, undefined, true, 0, readAssistantSessionIds, head ?? undefined).catch(error => {
         backgroundGate.observe(error);
         throw error;
       });

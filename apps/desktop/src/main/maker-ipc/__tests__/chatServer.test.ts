@@ -7882,31 +7882,59 @@ describe('Chat Server result delivery and refresh', () => {
       expect(routesSince(moved).filter(call => call.includes(`${second}/snapshot`))).toHaveLength(1);
     });
 
-    function settledSidebar(executions: unknown[] = []) {
+    function settledSidebar(executions: unknown[] = [], head = () => '5') {
       fixture.handle.mockImplementation(route => {
-        if (route === '/conversations?limit=100') return { body: [{ ...room(roomId), head: '5' }] };
+        if (route === '/conversations?limit=100') return { body: [{ ...room(roomId), head: head() }] };
         if (route.endsWith('/snapshot')) return snapshotOf();
         if (route.endsWith(`${roomId}/executions`)) return { body: executions };
         return response(route);
       });
     }
-    const summaryRereads = (from: number) => routesSince(from).filter(call => call === `GET /conversations/${roomId}/executions`).length;
+    const workRereads = (from: number) => routesSince(from).filter(call => call === `GET /conversations/${roomId}/executions`
+      || call.startsWith(`GET /conversations/${roomId}/plans`)).length;
+    const executionRereads = (from: number) => routesSince(from).filter(call => call === `GET /conversations/${roomId}/executions`).length;
+    const snapshotRereads = (from: number) => routesSince(from).filter(call => call === `GET /conversations/${roomId}/snapshot`).length;
 
-    it('keeps a settled sidebar summary the realtime connection follows for five minutes while its head stays put', async () => {
+    it('rebuilds a followed settled summary every minute but reuses its work reads for five minutes while its head stays put', async () => {
       settledSidebar();
       await live();
       expect((await service.listGroups()).ok).toBe(true);
       vi.setSystemTime(Date.now() + 61_000);
       let from = fixture.handle.mock.calls.length;
       expect((await service.listGroups()).ok).toBe(true);
-      expect(routesSince(from)).toEqual(['GET /conversations?limit=100']);
+      expect(snapshotRereads(from)).toBe(1);
+      expect(workRereads(from)).toBe(0);
       vi.setSystemTime(Date.now() + 240_000);
       from = fixture.handle.mock.calls.length;
       expect((await service.listGroups()).ok).toBe(true);
-      expect(summaryRereads(from)).toBe(1);
+      expect(executionRereads(from)).toBe(1);
     });
 
-    it('re-reads a sidebar summary after a minute once the realtime connection stops following the room', async () => {
+    it('keeps re-syncing chat history every minute even when the realtime frame for a new head was lost', async () => {
+      const disk = new Map<string, ChatHistoryState>();
+      deps.chatHistoryStore = () => ({ read: async key => structuredClone(disk.get(key)),
+        write: async (key, state) => { if (state) disk.set(key, structuredClone(state)); else disk.delete(key); } });
+      let head = '1';
+      fixture.handle.mockImplementation(route => {
+        if (route === '/conversations?limit=100') return { body: [{ ...room(roomId), head }] };
+        if (route.startsWith('/changes?')) return { body: { cursor: head, changes: [], hasMore: false } };
+        if (route.endsWith('/snapshot')) return snapshotOf([], head);
+        return response(route);
+      });
+      await live();
+      expect((await service.listGroups()).ok).toBe(true);
+      vi.setSystemTime(Date.now() + 10_000);
+      head = '2';
+      expect((await service.listGroups()).ok).toBe(true);
+      vi.setSystemTime(Date.now() + 61_000);
+      const from = fixture.handle.mock.calls.length;
+      expect((await service.listGroups()).ok).toBe(true);
+      const historyReads = fixture.handle.mock.calls.slice(from).filter(([route]) =>
+        (route.startsWith('/changes?') && route.includes(roomId)) || route.endsWith(`${roomId}/snapshot`));
+      expect(historyReads.length).toBeGreaterThan(0);
+    });
+
+    it('re-reads the work of a followed room after a minute once the realtime connection stops following it', async () => {
       settledSidebar();
       const socket = await live();
       expect((await service.listGroups()).ok).toBe(true);
@@ -7914,10 +7942,10 @@ describe('Chat Server result delivery and refresh', () => {
       vi.setSystemTime(Date.now() + 61_000);
       const from = fixture.handle.mock.calls.length;
       expect((await service.listGroups()).ok).toBe(true);
-      expect(summaryRereads(from)).toBe(1);
+      expect(executionRereads(from)).toBe(1);
     });
 
-    it('keeps re-reading a followed room with work in flight every minute', async () => {
+    it('keeps re-reading the work of a followed room with work in flight every minute', async () => {
       settledSidebar([{ ...execution, status: 'running' }]);
       await live();
       const first = await service.listGroups();
@@ -7925,26 +7953,21 @@ describe('Chat Server result delivery and refresh', () => {
       vi.setSystemTime(Date.now() + 61_000);
       const from = fixture.handle.mock.calls.length;
       expect((await service.listGroups()).ok).toBe(true);
-      expect(summaryRereads(from)).toBe(1);
+      expect(executionRereads(from)).toBe(1);
     });
 
-    it('re-reads a followed settled summary as soon as its change head moves', async () => {
+    it('re-reads the work of a followed settled room as soon as its change head moves', async () => {
       let head = '5';
-      fixture.handle.mockImplementation(route => {
-        if (route === '/conversations?limit=100') return { body: [{ ...room(roomId), head }] };
-        if (route.endsWith('/snapshot')) return snapshotOf();
-        return response(route);
-      });
+      settledSidebar([], () => head);
       await live();
       expect((await service.listGroups()).ok).toBe(true);
-      vi.setSystemTime(Date.now() + 61_000);
       head = '6';
       const from = fixture.handle.mock.calls.length;
       expect((await service.listGroups()).ok).toBe(true);
-      expect(summaryRereads(from)).toBe(1);
+      expect(executionRereads(from)).toBe(1);
     });
 
-    it('re-reads a followed settled summary right after a realtime change on the room', async () => {
+    it('re-reads the work of a followed settled room right after a realtime change on the room', async () => {
       settledSidebar();
       const socket = await live();
       expect((await service.listGroups()).ok).toBe(true);
@@ -7953,10 +7976,10 @@ describe('Chat Server result delivery and refresh', () => {
       await vi.advanceTimersByTimeAsync(0);
       const from = fixture.handle.mock.calls.length;
       expect((await service.listGroups()).ok).toBe(true);
-      expect(summaryRereads(from)).toBe(1);
+      expect(executionRereads(from)).toBe(1);
     });
 
-    it('re-reads a followed settled summary right after the realtime connection reconnects', async () => {
+    it('re-reads the work of a followed settled room right after the realtime connection reconnects', async () => {
       settledSidebar();
       const socket = await live();
       expect((await service.listGroups()).ok).toBe(true);
@@ -7964,10 +7987,10 @@ describe('Chat Server result delivery and refresh', () => {
       await vi.advanceTimersByTimeAsync(0);
       const from = fixture.handle.mock.calls.length;
       expect((await service.listGroups()).ok).toBe(true);
-      expect(summaryRereads(from)).toBe(1);
+      expect(executionRereads(from)).toBe(1);
     });
 
-    it('does not serve a followed summary cached for the previous account after an account switch', async () => {
+    it('does not reuse the work reads of the previous account after an account switch', async () => {
       let epoch = 0;
       service.dispose();
       deps.captureOwnerScope = () => ({ epoch }) as unknown as ReturnType<NonNullable<typeof deps.captureOwnerScope>>;
@@ -7982,19 +8005,20 @@ describe('Chat Server result delivery and refresh', () => {
       await vi.advanceTimersByTimeAsync(150);
       expect((await service.listGroups()).ok).toBe(true);
       epoch++;
+      vi.setSystemTime(Date.now() + 61_000);
       const from = fixture.handle.mock.calls.length;
       expect((await service.listGroups()).ok).toBe(true);
-      expect(summaryRereads(from)).toBe(1);
+      expect(executionRereads(from)).toBe(1);
     });
 
-    it('re-reads cached sidebar summaries when the project catalog changes', async () => {
+    it('leaves cached sidebar summaries alone when a project is used or registered', async () => {
       settledSidebar();
       await live();
       expect((await service.listGroups()).ok).toBe(true);
       emitProjectCatalogChanged();
       const from = fixture.handle.mock.calls.length;
       expect((await service.listGroups()).ok).toBe(true);
-      expect(summaryRereads(from)).toBe(1);
+      expect(routesSince(from)).toEqual(['GET /conversations?limit=100']);
     });
 
     it('claims newly queued work from its realtime notice instead of waiting for the poll', async () => {
