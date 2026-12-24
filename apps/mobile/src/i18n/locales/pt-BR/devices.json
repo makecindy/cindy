@@ -32,6 +32,7 @@
   "usageOther": "Outros",
   "usageTitle": "Resumo de uso",
   "usageAutomatic": "Automático",
+  "usageAutomaticAway": "Não é possível acessar {{name}} no momento",
   "usageAllComputers": "Todos os computadores",
   "usageAllWaitingNotice": "Aguardando dados: {{names}}",
   "usageAllOutdatedNotice": "Atualize o Cindy em: {{names}}",
@@ -789,7 +790,9 @@
         "automations": "Tarefas automatizadas",
         "taskCreated": "Tarefas criadas por outras tarefas",
         "teammates": "Tarefas de amigos",
-        "im": "Tarefas de IM"
+        "im": "Tarefas de IM",
+        "taskSuggestions": "Sugestões de tarefas",
+        "inboxClearedHint": "Aviso de caixa de entrada vazia"
       },
       "taskInfoSection": {
         "identity": "Identificadores da tarefa",
@@ -862,6 +865,7 @@
     },
     "viewAllConversations": "Ver todas as {{count}} tarefas",
     "viewAllRuns": "Ver todas as {{count}} execuções",
+    "viewAllRunsEntry": "Ver todas as execuções",
     "preview": {
       "needAttention": "{{count}} precisam de atenção",
       "waiting": "{{count}} aguardando",

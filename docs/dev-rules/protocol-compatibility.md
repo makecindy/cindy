@@ -87,6 +87,12 @@ try {
 - 只接受同账号控制端。来源须开启远程调用并通过远程模型范围，否则返回 `REMOTE_AGENT_PROVIDER_NOT_ALLOWED`；分享来宾和供应商组任务返回 `REMOTE_AGENT_UNSUPPORTED`。Host 仍不声明 `guestRelay`、`directGuestExecution`、`runtimeSelectionReceipt` 和 `nativeHistoryTransfer`。
 - 同账号控制端不变，照旧直接发起 `open`：旧 Host 仍以 `REMOTE_AGENT_UNSUPPORTED` 拒绝，新 Host 正常启动。
 
+## 远程任务的替身目录名
+
+- `maker:remote-agent:v1` 的 `open` 载荷追加可选 `acceptsWorkspaceNames: true`，由项目所在电脑声明。执行端只对带此声明的全新原生会话使用新目录名，并按原生会话编号记录；旧执行端忽略该字段，旧控制端不发送，两种组合都沿用 24 层 `p`。
+- 没有记录的原生会话一律沿用 24 层 `p`，包括升级前的会话和从其他电脑搬来的历史；分支沿用来源会话的目录名。项目层级过深时也沿用原目录。
+- 新目录名由执行端目录中的控制端标识推导，控制端与执行端各自计算，算法与层数不可变更。任务搬到旧执行端，或执行端降级后再升级时，历史中会同时出现两种目录。新控制端无论当前使用哪种目录都识别另一种，只用于解析收到的路径，发给模型的路径始终使用当前目录；执行端读取 Claude 超长工具结果文件时也接受同一任务的两种目录。目录名会遮住上级目录中的同名文件夹，因此固定用两个字符并避开常见文件夹名。
+
 ## Orca Worker 归档原因
 
 - `maker:remote-agent:v1` 的 `worker-archive` 请求追加可选 `acceptsArchiveReasons: true`。供应端只对带此声明的执行设备在本轮仍有未确认关闭的实例、停机标记或不可确认的中转运行时返回 `REMOTE_AGENT_WORKER_UNCLOSED`；未声明时照旧返回 `REMOTE_AGENT_UNAVAILABLE`。它不是停机回执，Worker 保留。旧供应端忽略该字段。
@@ -118,6 +124,16 @@ try {
 `userMessage` 是必填纯文本。宿主清除控制字符和敏感内容后保留最多 300 个 Unicode 字符，清洗后为空时仍按旧规则处理错误。`userMessages` 可提供最多 16 条相同长度上限的翻译，键用语言标签，忽略无效项。显示端按自己的界面语言选择完整标签或基础语言，最后回退到 `userMessage`。首版唯一支持的 `action` 为 `open-plugin-settings`，插件有设置页且任务允许打开本机设置时才提供入口。未知动作被忽略。IM 展示同一提示，无自动重试或账号切换。
 
 任务错误照旧携带回退 `message`，新增 `reason: "acp-action-required"` 和可选 `actionRequired: { userMessages?, action? }`。原任务事件、消息内容和输入投影均可传递该对象，旧客户端可忽略它并使用 `message`。不新增通道或能力位，中转继续透传现有载荷。宿主日志只记录分类、已识别动作和是否提供翻译。
+
+## 企业与个人媒体模型
+
+Desktop 在 BYOK v3 目录请求头中声明 `byok_media_passthrough`，只接收服务端回显能力的直通模型。目录把完整别名、模态和接口系列单独存进 `mediaModels`，允许只有媒体的供应商。旧版加载失败时重拉目录。
+
+Node Host 读取同一快照，把已就绪企业连接的媒体模型交给 media 工具，其执行路径与 Desktop 相同。Host 的 media 工具只开放企业模型，不导入本机图片，也不解析本机路径。下载地址超出调用说明的范围时直接拒绝。401 后重读快照，不在 Host 内同步目录。Host 自行同步目录时同样声明这项能力。
+
+个人连接按预设 ID、地址、协议和请求路径匹配 `runtimes.pi.media`。旧版会忽略这个字段。媒体模型随预设更新，不写回连接配置。个人调用直连已匹配的供应商，企业直通只读取官方调用说明、使用当前成员凭据和完整别名。查询可在同一账号和端点下换 Key，切换账号或端点必须停止。401 最多刷新一次并只重试查询，403 不刷新。
+
+调用说明以 operation 的 `requires` 声明新能力。客户端丢弃未知说明字段、跳过不认识的操作，已知操作规范化后再存入任务快照。若目标操作需要升级，返回 `CLIENT_UPGRADE_REQUIRED`。启用 `strictInput` 时先校验原始请求，再注入模型和展开引用。异步查询遇到业务错误时，匹配状态码和错误字段才判失败，未确认的请求不自动重提。
 
 ## 本机企业 BYOK 模型转发
 
@@ -220,6 +236,8 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 - `provider-share:insights:v1` 的 `quota.accounts[].windows[]` 追加可选 append-only 字段 `models?: string[]`（最多 200 项、每项 1–256 字符、去重清洗；缺省表示不限模型，空数组表示不匹配任何模型），供多配额池插件引擎（如 Antigravity）在跨账号分享时保留各窗口所属模型 ID。
 - 旧接收端的 Zod 校验（非 `.strict()`）自动忽略未知字段，正常解析其余额度；新接收端智能路由优先按显式 `models` 匹配，不以窗口的周期分类决定模型范围；缺省时仍按整账号限额，仅对已知 Antigravity 的旧版模型分组标签（`labelHasModelScope` / `scopedLabelAppliesToModel`）隔离模型池，避免单一子池耗尽误判其他模型池为 `limited`。不新增通道或往返，自建中转按原通道透传。
+- Claude / OpenAI 分享额度的 `quota.accounts[]` 追加可选 `capacityTier?: string`（`[a-z0-9-]`，1–32 字符），值为 `normalizeCapacityPlanTier` 的档位键（如 `max-5x`、`team`、`pro-lite`），只用于合并余量时的容量加权；仅在原额度阅读授权下发送，不附带套餐原文、账号标识或身份。供应组成员电脑经 `quota-account` 返回的同名字段按同一格式校验后透传。旧接收端忽略字段；旧分享端缺省或格式不符时，新接收端按同供应商账号的容量估算，不影响额度展示。
+- 同账号手机的被动选路预览（`model-groups:resolve`，`passiveQuota: true`）返回的 `sharedQuotaAccounts` 由仅含 OpenAI 分享扩展为同时包含 Claude 分享，并追加同名 `capacityTier`。旧手机忽略档位，按已有匿名账号窗口汇总；新手机连接旧电脑收不到 Claude 分享的账号时，沿用原代表读数。
 - Antigravity 好友分享额度的 `quota.accounts[]` 追加可选 `routing: { models: string[], coolingScopes: Record<string, number> }`，仅在原额度阅读授权下发送。模型限于同次已披露额度窗口的模型 ID（最多 200 项），并经宿主账号准入及模型目录校验；冷却只保留账号级及这些模型对应的作用域和截止时刻（最多 64 项）。不附带账号标识、身份或错误详情。旧接收端忽略字段并保留额度展示；新接收端在任一可读账号缺失或无法解析该信息、或仍含旧版仅标签分池窗时，沿用原代表账号选路。默认模型及没有目标模型额度证据时仍沿用原处理。无需新通道、往返或存量插件迁移。
 
 ## Lead 所在电脑的独立 Worker 对话目录

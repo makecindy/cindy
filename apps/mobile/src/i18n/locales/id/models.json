@@ -95,7 +95,7 @@
     "favoriteChanged": "Favorit ini sudah diubah atau dihapus. Batalkan pengubahan lalu buka lagi untuk mencoba.",
     "favoriteExists": "Konfigurasi ini sudah ada di favorit. Batalkan pengubahan untuk langsung memakainya.",
     "favorites": "Favorit",
-    "favoritesEmpty": "Belum ada favorit. Buka “Pengaturan lainnya” pada sebuah model, lalu simpan konfigurasi yang paling sering Anda pakai. Konfigurasi itu akan muncul di sini.",
+    "favoritesEmpty": "Belum ada favorit. Ketuk tombol di sebelah kanan model, lalu tambahkan konfigurasi yang paling sering Anda pakai. Konfigurasi itu akan muncul di sini.",
     "all": "Semua model",
     "recommended": "Disarankan",
     "source": "Sumber",

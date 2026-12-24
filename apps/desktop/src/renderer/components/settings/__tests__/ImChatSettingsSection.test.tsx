@@ -443,3 +443,58 @@ it('群聊模型支持选择 Antigravity 插件引擎，且渠道默认是插件
     'acp-plugin:cindy-antigravity:antigravity|gemini-3-pro|',
   );
 });
+
+it.each([
+  ['feishu', 'permission', 'listPermission', 'empty', null],
+  ['feishu', 'unavailable', 'listUnavailable', 'empty', null],
+  ['feishu', 'permission', 'listPermission', 'empty', 'companion-a'],
+  ['discord', 'unavailable', 'listUnavailable', 'emptyChannels', null],
+] as const)('%s 名单读取失败（%s）时只说明失败, 刷新成功后才显示空态', async (channel, listError, notice, empty, companionId) => {
+  const dm: ImChatSettingsView = { ...FOLLOWING, chatId: '@dm', kind: 'dm', name: null, avatarUrl: null };
+  state.list.mockResolvedValue({ ...listOf([dm]), channel, source: 'local', listError });
+  render(<ImChatSettingsCard channel={channel} companionId={companionId} />);
+
+  expect(await screen.findByText(`settings.imBot.chats.${notice}`)).toBeTruthy();
+  expect(screen.queryByText(`settings.imBot.chats.${empty}`)).toBeNull();
+  expect(screen.queryByText('settings.imBot.chats.dm.name') === null).toBe(companionId !== null);
+
+  state.list.mockResolvedValue({ ...listOf([dm]), channel });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.imBot.chats.refresh' }));
+  expect(await screen.findByText(`settings.imBot.chats.${empty}`)).toBeTruthy();
+  expect(state.list).toHaveBeenLastCalledWith(channel, { refresh: true });
+  expect(screen.queryByText(`settings.imBot.chats.${notice}`)).toBeNull();
+});
+
+it.each([null, 'companion-a'])('名单读取失败但有已知群时, 群、失败说明和刷新都保留（伙伴 %s）', async (companionId) => {
+  state.list.mockResolvedValue({ ...listOf([FOLLOWING]), source: 'local', listError: 'permission' });
+  render(<ImChatSettingsCard channel="feishu" companionId={companionId} />);
+
+  expect(await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:项目群' })).toBeTruthy();
+  expect(screen.getByText('settings.imBot.chats.listPermission')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'settings.imBot.chats.refresh' })).toBeTruthy();
+  expect(screen.queryByText('settings.imBot.chats.empty')).toBeNull();
+});
+
+it.each([
+  ['feishu', 'empty'],
+  ['discord', 'emptyChannels'],
+] as const)('%s 断开时只提示未连接, 不断言没有群', async (channel, empty) => {
+  state.list.mockResolvedValue({ ...listOf([]), channel, connected: false, source: 'local' });
+  render(<ImChatSettingsCard channel={channel} />);
+
+  expect(await screen.findByText('settings.imBot.chats.notConnected')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'settings.imBot.chats.refresh' })).toBeTruthy();
+  expect(screen.queryByText(`settings.imBot.chats.${empty}`)).toBeNull();
+});
+
+it.each([
+  ['telegram', true], ['telegram', false],
+  ['dingtalk', true], ['dingtalk', false],
+  ['wecom', true], ['wecom', false],
+] as const)('%s 使用本地名单时照常显示本地空态（已连接 %s）', async (channel, connected) => {
+  state.list.mockResolvedValue({ ...listOf([]), channel, connected, source: 'local' });
+  render(<ImChatSettingsCard channel={channel} />);
+
+  expect(await screen.findByText('settings.imBot.chats.emptyLocal')).toBeTruthy();
+  expect(screen.queryByText('settings.imBot.chats.notConnected')).toBeNull();
+});

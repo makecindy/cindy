@@ -91,6 +91,7 @@ import {
 } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { setCindySkillEnabled } from '../skillhub/activationPreferences.js';
+import { invalidateAgentSkillListCache } from '../maker-ipc/agentSkillListCacheCore.js';
 import { currentLocalSkillImportIdentity, importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.desktop.js';
 import * as skillInstallService from '../skillhub/installService.desktop.js';
 import { getSkillInstallLockOwner, tryAcquireSkillInstallLock } from '../skillhub/installLock.js';
@@ -264,6 +265,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 }
 
 function broadcastSkillsChanged(): void {
+  invalidateAgentSkillListCache();
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
     try {
@@ -425,7 +427,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   }>();
   const market = () => getPluginMarketService();
 
-  const globalSkills = async (requireUnique?: string): Promise<Skill[]> => {
+  const scanSkills = async (): Promise<Skill[]> => {
     await joinSharedSkillPreparation(options.prepareSharedSkills, 'setup-migration');
     const result = await scanAllSkills(
       { projects: [] },
@@ -434,8 +436,9 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       options.getBuiltInSkills(),
       projectSkillList,
     );
-    return setupGlobalSkills(result.skills, requireUnique);
+    return result.skills;
   };
+  const globalSkills = async (requireUnique?: string) => setupGlobalSkills(await scanSkills(), requireUnique);
 
   const setSkillEnabled = setupSkillEnabledSetter({
     acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
@@ -585,7 +588,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       return out;
     },
     marketNames: async () => new Set((await market().listSources()).map((source) => source.name)),
-    localSkills: setupLocalSkillState(() => globalSkills()),
+    localSkills: setupLocalSkillState(scanSkills),
     mcpIds: async () => new Set((await listCustomMcpServers()).map((server) => server.id)),
     providerIds: async () => new Set((await listCustomProviders()).map((provider) => provider.id)),
     builtinTools: async () => {

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IPty } from 'node-pty';
 import type { WebContents } from 'electron';
 
-import { PtyManager, type DataPayload, type ExitPayload } from '../ptyManager';
+import { PtyManager, type DataPayload, type ExitPayload, type PtySnapshot } from '../ptyManager';
 import { HostTerminalService, type HostTerminalScope } from '../hostTerminalService';
 import { getDesktopHostTerminalService } from '../terminalService.desktop';
 import * as appSessionState from '../../appSessionState';
@@ -355,6 +355,40 @@ describe('HostTerminalService caller ownership', () => {
     allSpawns[0].__triggerExit({ exitCode: 0 });
     await expect(host.start(a, {})).resolves.toMatchObject({ status: 'running' });
     await expect(host.start(scope('other'), {})).resolves.toMatchObject({ status: 'running' });
+    host.disposeScoped();
+  });
+  it('rejects restarting an exited job at capacity and keeps its record and output', async () => {
+    const host = service(), a = scope('restart-quota');
+    const program = { command: '/fixture/program', args: [] };
+    const jobs: PtySnapshot[] = [];
+    for (let i = 0; i < 10; i++) jobs.push(await host.start(a, { program }));
+    allSpawns[0].__triggerData('kept');
+    allSpawns[0].__triggerExit({ exitCode: 0 });
+    await host.start(a, { program });
+    const before = host.read(a, jobs[0].id);
+    const records = host.list(a);
+    expect(() => host.restart(a, jobs[0].id)).toThrow(
+      expect.objectContaining({ message: 'TERMINAL_JOB_LIMIT', current: 10, limit: 10 }),
+    );
+    expect(host.list(a)).toEqual(records);
+    expect(host.read(a, jobs[0].id)).toEqual(before);
+    expect(allSpawns).toHaveLength(11);
+    expect(() => host.restart(a, jobs[1].id)).toThrow(/still running/);
+    expect(() => host.restart(a, 'missing')).toThrow('TERMINAL_NOT_FOUND');
+    allSpawns[1].__triggerExit({ exitCode: 0 });
+    expect(host.restart(a, jobs[0].id)).toMatchObject({ id: jobs[0].id, status: 'running' });
+    host.disposeScoped();
+  });
+  it('counts pending starts before restarting an exited job', async () => {
+    const host = service(), a = scope('restart-pending');
+    const program = { command: '/fixture/program', args: [] };
+    const jobs: PtySnapshot[] = [];
+    for (let i = 0; i < 10; i++) jobs.push(await host.start(a, { program }));
+    allSpawns[0].__triggerExit({ exitCode: 0 });
+    const pending = host.start(a, { program });
+    expect(() => host.restart(a, jobs[0].id)).toThrow('TERMINAL_JOB_LIMIT');
+    await expect(pending).resolves.toMatchObject({ status: 'running' });
+    expect(allSpawns).toHaveLength(11);
     host.disposeScoped();
   });
   it('bounds live output at 256KiB and settled output at 16KiB without splitting Unicode', async () => {

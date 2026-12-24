@@ -308,7 +308,7 @@ export function ImChatSettingsCard({ channel, companionId }: {
       {searching && matched.length === 0 && (
         <p className="text-12 text-[var(--text-secondary)]">{t(`${K}.noMatch`, { query: query.trim() })}</p>
       )}
-      {groups.length === 0 && (list.connected || !remoteList) && (
+      {groups.length === 0 && !list.listError && (list.connected || !remoteList) && (
         <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
           {t(channels ? `${K}.emptyChannels` : channel === 'feishu' ? `${K}.empty` : `${K}.emptyLocal`)}
         </p>

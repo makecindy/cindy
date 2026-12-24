@@ -146,6 +146,93 @@ function terminate(child: ChildProcess): void {
   });
 }
 
+function siblingGitTool(shellFile: string, name: string): string | null {
+  const dir = path.dirname(shellFile);
+  for (const candidate of [path.join(dir, name), path.join(dir, '..', 'usr', 'bin', name)]) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function runWindowsTool(file: string, args: string[], timeoutMs: number): Promise<string> {
+  return new Promise((resolve) => {
+    let output = '';
+    let done = false;
+    let child: ChildProcess;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(output);
+    };
+    try { child = spawn(file, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }); }
+    catch { resolve(''); return; }
+    child.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+    child.once('error', finish);
+    child.once('close', finish);
+    const timer = setTimeout(() => { try { child.kill(); } catch {} finish(); }, timeoutMs);
+    timer.unref?.();
+  });
+}
+
+export interface CleanupWindowsDeps {
+  readPgidFile?: () => Promise<string>;
+  resolveTool?: (name: string) => string | null;
+  runTool?: (file: string, args: string[], timeoutMs: number) => Promise<string>;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export async function cleanupWindowsMsysGroup(child: ChildProcess, file: ScriptFile, shell: ExecutorShell, budgetMs = 1_500, deps: CleanupWindowsDeps = {}): Promise<boolean> {
+  if (process.platform !== 'win32' || shell.dialect !== 'bash') return false;
+  const now = deps.now ?? Date.now;
+  const deadline = now() + budgetMs;
+  const runTool = async (tool: string, args: string[], timeoutMs: number): Promise<string> => {
+    try { return await (deps.runTool ?? runWindowsTool)(tool, args, timeoutMs); }
+    catch { return ''; }
+  };
+  const resolveTool = deps.resolveTool ?? ((name: string) => siblingGitTool(shell.file, name));
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const remaining = (): number => Math.max(0, deadline - now());
+  const childPid = child.pid;
+  let pgid: number | undefined;
+  let bashWinPid: number | undefined;
+  const readPgid = async (): Promise<void> => {
+    try {
+      const match = /^(\d+)(?:\s+(\d+))?\s*$/.exec(await (deps.readPgidFile ? deps.readPgidFile() : fsp.readFile(path.join(file.dir, '.cindy-pgid'), 'utf8')));
+      if (match) { pgid = Number(match[1]); bashWinPid = match[2] ? Number(match[2]) : undefined; }
+    } catch {}
+  };
+  await readPgid();
+  if ((pgid === undefined || bashWinPid === undefined) && child.exitCode === null && child.signalCode === null && remaining() > 0) {
+    const waitUntil = Math.min(deadline, now() + 300);
+    while (pgid === undefined || bashWinPid === undefined) {
+      if (child.exitCode !== null || child.signalCode !== null || now() >= waitUntil || remaining() <= 0) break;
+      await sleep(Math.min(30, waitUntil - now(), remaining()));
+      await readPgid();
+    }
+  }
+  let groupValidated = false;
+  const winPids = new Set<number>();
+  const ps = resolveTool('ps.exe');
+  if (pgid !== undefined && bashWinPid !== undefined && ps && remaining() > 0) {
+    const listing = await runTool(ps, [], remaining());
+    const rows = listing.split(/\r?\n/).map((line) => /^(?:[A-Z]\s+)?(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\b/.exec(line.trim())).filter(Boolean) as RegExpExecArray[];
+    const leader = rows.find((row) => Number(row[1]) === pgid);
+    if (leader && Number(leader[4]) === bashWinPid) {
+      groupValidated = true;
+      for (const row of rows) if (Number(row[3]) === pgid) winPids.add(Number(row[4]));
+    }
+  }
+  const pids: number[] = [];
+  if (childPid !== undefined && child.exitCode === null && child.signalCode === null) pids.push(childPid);
+  if (groupValidated) for (const pid of winPids) if (!pids.includes(pid)) pids.push(pid);
+  if (pids.length && remaining() > 0) await runTool('taskkill', ['/T', '/F', ...pids.flatMap((pid) => ['/pid', String(pid)])], remaining());
+  const kill = resolveTool('kill.exe');
+  if (kill && groupValidated && remaining() > 0) await runTool(kill, ['-9', '--', `-${pgid}`], remaining());
+  return groupValidated;
+}
+
 export interface RunResult {
   output: Buffer;
   exitCode: number | null;
@@ -195,11 +282,12 @@ async function writeScriptFile(
   shell: ExecutorShell,
   cwd: string,
   body: string,
+  trackMsysGroup = false,
 ): Promise<ScriptFile> {
   const dir = await fsp.mkdtemp(path.join(baseDir, 'cindy-run-'));
   const content = shell.dialect === 'cmd'
     ? `@echo off\r\ncd /d "${cwd.replace(/"/g, '')}" || exit /b 1\r\n${body}\r\n`
-    : `cd -- ${shellQuote(cwd)} || exit 1\n${body}\n`;
+    : `${trackMsysGroup ? 'read -r __cindy_winpid < /proc/$$/winpid 2>/dev/null; printf \'%s %s\\n\' "$$" "$__cindy_winpid" > .cindy-pgid\n' : ''}cd -- ${shellQuote(cwd)} || exit 1\n${body}\n`;
   await fsp.writeFile(path.join(dir, shell.scriptName), content);
   return {
     dir,
@@ -217,7 +305,7 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
       const shell = resolveExecutorShell();
       let file: ScriptFile;
       try {
-        file = await writeScriptFile(os.tmpdir(), shell, opts.cwd, script);
+        file = await writeScriptFile(os.tmpdir(), shell, opts.cwd, script, process.platform === 'win32' && shell.dialect === 'bash');
       } catch (error) {
         reject(error);
         return;
@@ -246,13 +334,16 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
       const buffer = new OutputBuffer(RUN_MAX_OUTPUT_BYTES);
       let timedOut = false;
       let aborted = false;
+      let settled = false;
+      let timer: NodeJS.Timeout | undefined;
+      let onAbort: () => void;
       const onChunk = (chunk: Buffer) => {
+        if (settled) return;
         buffer.push(chunk);
         opts.onData?.(chunk);
       };
       child.stdout?.on('data', onChunk);
       child.stderr?.on('data', onChunk);
-      let settled = false;
       const cleanup = () => {
         if (timer) clearTimeout(timer);
         opts.signal?.removeEventListener('abort', onAbort);
@@ -270,7 +361,15 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
       const hasDeadline = opts.timeoutMs !== undefined && opts.timeoutMs > 0;
       const completionBudget = KILL_GRACE_MS + 500;
       let termination: Promise<boolean> | undefined;
-      const releaseScope = () => (termination ??= observation.terminate(completionBudget));
+      const windowsMsysBash = process.platform === 'win32' && shell.dialect === 'bash';
+      const releaseScope = () => (termination ??= (async () => {
+        const msys = windowsMsysBash
+          ? cleanupWindowsMsysGroup(child, file, shell, completionBudget).catch(() => false)
+          : undefined;
+        const scoped = await observation.terminate(completionBudget);
+        await msys;
+        return scoped;
+      })());
       const observation = ownChildProcess(child, {
         scopeEmpty: scope.scopeEmpty,
         terminate: scope.terminate,
@@ -454,7 +553,7 @@ export class ShellSession {
         if (this.opts.isAllowedCwd(next)) this.cwd = next;
         else {
           this.cwd = this.opts.workingDir;
-          resetNote = `\nShell cwd was reset to ${this.opts.workingDir}`;
+          resetNote = `\nShell working directory was outside the project and was reset to the project directory: ${this.opts.workingDir}`;
         }
       }
     } catch {

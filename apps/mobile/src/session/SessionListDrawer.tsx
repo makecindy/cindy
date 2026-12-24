@@ -1,5 +1,6 @@
 import { TaskDrawerPresentation, useTaskDrawerPresentation } from './TaskDrawerPresentation';
 import { SharedTaskListContent, useSharedTaskList } from './SharedTaskList';
+import { HomePopupsDismissedContext } from './homePopupState';
 import { useIsFocused } from 'expo-router/react-navigation';
 import type { ViewInstance } from 'react-native';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ComponentProps } from 'react';
@@ -12,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { Gesture, GestureDetector, GestureHandlerRootView } from '@/platform/gestureHandler';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { mobileDrawerSpring, motionDuration, motionEasing } from '@/theme/tokens';
 import type { RemoteSessionListItem } from './sessionList';
@@ -389,14 +391,15 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
     return () => subscription.remove();
   }, [onClose, open, persistent]);
 
-  const closeFromGesture = useCallback(() => onClose(), [onClose]);
+  const closeFromGesture = useStableCallback(onClose);
   const home = resize?.home;
-  const enterHome = useCallback(() => {
+  const homeFullWidth = home?.width;
+  const enterHome = useStableCallback(() => {
     if (!home) return;
     dismissingRef.current = true;
     setHomeWidth(home.width - insets.left);
     home.open();
-  }, [home, insets.left]);
+  });
   const stretchTo = useCallback((overflow: number) => { stretch.value = rubberBand(overflow); }, [stretch]);
   const settleStretch = useCallback(() => {
     stretch.value = withSpring(0, mobileDrawerSpring);
@@ -463,7 +466,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         cancelAnimation(dragX);
         cancelAnimation(stretch);
         homeEntered.value = false;
-        const room = home ? home.width - (event.absoluteX - event.translationX) : 0;
+        const room = homeFullWidth === undefined ? 0 : homeFullWidth - (event.absoluteX - event.translationX);
         homeAt.value = Math.min(DRAWER_HOME_TRAVEL, Math.max(24, room * 0.6));
       })
       .onUpdate((event) => {
@@ -475,7 +478,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
           return;
         }
         dragX.value = 0;
-        if (home && event.translationX >= homeAt.value) {
+        if (homeFullWidth !== undefined && event.translationX >= homeAt.value) {
           homeEntered.value = true;
           runOnJS(enterHome)();
           return;
@@ -489,7 +492,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         settleSlide(event.translationX, event.velocityX);
       });
     return { panel, scrim };
-  }, [closeFromGesture, closeVelocity, dragX, edgeInset, enterHome, getEdgeLeft, home, homeAt, homeEntered, open, panelWidth, persistent, progress, stretch]);
+  }, [closeFromGesture, closeVelocity, dragX, edgeInset, enterHome, getEdgeLeft, homeAt, homeEntered, homeFullWidth, open, panelWidth, persistent, progress, stretch]);
 
   const scrimStyle = useAnimatedStyle(() => ({
     opacity: Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth)),
@@ -539,6 +542,15 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const listActive = mounted && !collapsingColumn
     && (!coordinateIosFloatingModal || persistent || !aboveSystemBar || floatingModalPhase === 'presented');
   const contentInteractive = open && (!sharedList || !retainHome || listActive);
+  const [popupHost, setPopupHost] = useState<'idle' | 'presenting' | 'column' | 'drawer' | null>(persistent ? 'column' : 'idle');
+  const nextPopupHost = persistent ? 'column'
+    : open ? (contentInteractive ? 'drawer' : popupHost === 'idle' ? 'presenting' : popupHost)
+      : popupHost === 'column' || popupHost === 'idle' ? popupHost : null;
+  if (popupHost !== nextPopupHost) setPopupHost(nextPopupHost);
+  const popupsDismissed = nextPopupHost === null;
+  const scopedHomeContent = useMemo(() => <HomePopupsDismissedContext.Provider value={popupsDismissed}>
+    {homeContent}
+  </HomePopupsDismissedContext.Provider>, [homeContent, popupsDismissed]);
   const homeContentRef = useRef<ViewInstance>(null);
   useEffect(() => {
     if (!contentInteractive || persistent) return;
@@ -551,11 +563,11 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
 
   const RetainedHost = NativeTaskDrawerHost ?? NativeHistoryHost;
   const retainedHome = retainHome && (prepared || mounted) && RetainedHost ? sharedList
-    ? <SharedTaskListContent retainPresentation={retainPresentation} width={shownWidth} height={retainedHeight!} active={listActive} onDock={persistent && handoff ? finishHandoff : undefined}>{homeContent}</SharedTaskListContent>
+    ? <SharedTaskListContent retainPresentation={retainPresentation} width={shownWidth} height={retainedHeight!} active={listActive} onDock={persistent && handoff ? finishHandoff : undefined}>{scopedHomeContent}</SharedTaskListContent>
     : <RetainedHost key="home" surfaceId={surfaceId}
     testID="sessionDrawer.retainedHost" pointerEvents="none" accessibilityElementsHidden
     style={{ position: 'absolute', width: shownWidth, height: retainedHeight }}>
-    <LocalHomeList><HomePresentationFocus active={mounted && !collapsingColumn}>{homeContent}</HomePresentationFocus></LocalHomeList>
+    <LocalHomeList><HomePresentationFocus active={mounted && !collapsingColumn}>{scopedHomeContent}</HomePresentationFocus></LocalHomeList>
   </RetainedHost> : null;
   const floatingModalPhaseRef = useRef<FloatingModalPhase>(floatingModalPhase);
   floatingModalPhaseRef.current = floatingModalPhase;
@@ -709,7 +721,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
           {retainHome && NativeHistorySlot ? <NativeHistorySlot surfaceId={surfaceId} selected={!handoffShell && (!sharedList || (focused || retainPresentation) && !persistent)}
             onDock={persistent && !handoffShell && taskDrawerHandoffAvailable ? finishHandoff : undefined}
             testID="sessionDrawer.retainedSlot" style={styles.content} />
-            : Platform.OS === 'ios' ? <LocalHomeList>{homeContent}</LocalHomeList> : homeContent}
+            : Platform.OS === 'ios' ? <LocalHomeList>{scopedHomeContent}</LocalHomeList> : scopedHomeContent}
         </View>
 
       </Animated.View>;

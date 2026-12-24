@@ -1,3 +1,4 @@
+import { DeviceLinkError } from '@cindy/device-link';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -465,6 +466,8 @@ function createRunnerHarness(
     replyRequest?: MakerScheduleRunnerDeps['replyRequest'];
     applyPiModelSelectionUnderLock?: MakerScheduleRunnerDeps['applyPiModelSelectionUnderLock'];
     admitPluginEngine?: MakerScheduleRunnerDeps['admitPluginEngine'];
+    resolvePluginSkillProjection?: MakerScheduleRunnerDeps['resolvePluginSkillProjection'];
+    hookEnv?: MakerScheduleRunnerDeps['hookEnv'];
     modelGroupStart?: MakerScheduleRunnerDeps['modelGroupStart'];
     resolveBoundModelGroup?: MakerScheduleRunnerDeps['resolveBoundModelGroup'];
   } = {},
@@ -515,6 +518,8 @@ function createRunnerHarness(
     }),
     resolveModelSelection: opts.resolveModelSelection,
     admitPluginEngine: opts.admitPluginEngine,
+    resolvePluginSkillProjection: opts.resolvePluginSkillProjection,
+    hookEnv: opts.hookEnv,
     modelGroupStart: opts.modelGroupStart,
     resolveBoundModelGroup: opts.resolveBoundModelGroup,
   });
@@ -736,7 +741,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const groupId = '20000000-0000-4000-8000-000000000100';
     const beginCindy = vi.spyOn(cindy, 'beginScheduledCindyGroupDelivery').mockResolvedValue({
       targetRoute: { groupId, sender: 'assistant', threadRootId: null, botId: null, implicit: false },
-      finish: finishCindy, advancePersistentBinding: vi.fn(),
+      finish: finishCindy, advanceHostScheduleUpdate: vi.fn(),
     });
     try {
       const h = createSessionHarness(async () => ({ accepted: true }));
@@ -3090,7 +3095,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       schedulerFailureDetail: (message: string) => message,
       schedulerAutoResumeFailureListeners: new Map([['run', [{ quotaWait: { start: () => queue.startQuotaWait() } }]]]),
       schedulerAutoResumeRunKey: () => 'run',
-      inputCoordinator: { scheduledQuotaOrigin: () => undefined, getProviderGroupSwitchHoldId: () => null },
+      inputCoordinator: {
+        scheduledQuotaOrigin: () => undefined,
+        getProviderGroupSwitchHoldId: () => null,
+        isDirectAcpLeadUsageLimitRecovery: () => false,
+      },
       providerGroupService: { onTurnError },
       interruptedTurnAutoResumeGuard: guard,
       usageLimitAutoResume: { onTurnError: waitForReset },
@@ -3195,7 +3204,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         [SCHEDULER_TURN_ORIGIN.runId, [{ quotaWait: { start: waitB } }]],
       ]),
       schedulerAutoResumeRunKey: (_id: string, runId: string) => runId,
-      inputCoordinator: { scheduledQuotaOrigin: () => undefined, getProviderGroupSwitchHoldId: () => null },
+      inputCoordinator: {
+        scheduledQuotaOrigin: () => undefined,
+        getProviderGroupSwitchHoldId: () => null,
+        isDirectAcpLeadUsageLimitRecovery: () => false,
+      },
       providerGroupService: { onTurnError },
       interruptedTurnAutoResumeGuard: new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: { debug: vi.fn(), warn: vi.fn() } }),
       usageLimitAutoResume: { onTurnError: waitForReset },
@@ -6631,6 +6644,139 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
       }
       await expect(fire).resolves.toMatchObject({ deferred: true, deferReason: 'routine-dispatch-invalidated' });
       expect(apply).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['quiet', 'visible', 'other error', 'already deferred', 'already skipped'] as const)(
+    'settles a queued deferred ACP admission failure once: %s', async scenario => {
+      vi.useFakeTimers();
+      const source = createSessionHarness(async () => ({ accepted: true }));
+      const target = createSessionHarness(async () => ({ accepted: true }));
+      const providerId = 'plugin-engine:antigravity';
+      const agentDeviceId = 'remote-test-device';
+      const model = 'gemini-4-neon';
+      const permissions = { permissionMode: 'ask' as const, planMode: false };
+      const saved = { permissionMode: 'ask', planModeEnabled: false };
+      Object.assign(source.session, { agentKind: 'codex', model: 'gpt-5.4',
+        stablePermissionModeState: { mode: 'ask', generation: 0 },
+        stablePlanModeState: { enabled: false, generation: 0 } });
+      Object.assign(target.session, { agentKind: 'acp', model, agentDeviceId,
+        stablePermissionModeState: { mode: 'ask', generation: 0 } });
+      mocks.getSessionFsSnapshot.mockResolvedValue(saved);
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active', agentKind: 'codex', providerId: 'openai', model: source.session.model, userSendAt: null,
+      });
+      mocks.executePreRunHook.mockResolvedValue({ status: 'passed', decision: 'run', exitCode: 0,
+        timedOut: false, durationMs: 1, stdout: 'CINDY_PRECHECK_OK', stderr: '',
+        stdoutTruncated: false, stderrTruncated: false, aborted: false });
+      const preparations = new Map<string, SchedulerQueuedPreparation>();
+      const watchers = new Map<string, SchedulerQueuedPromptObserver>();
+      const admission = Promise.withResolvers<never>();
+      const admitPluginEngine = vi.fn(() => admission.promise);
+      const sent = vi.fn();
+      const finishPreparation = vi.fn();
+      let busy = true;
+      const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
+        sendToAgent: async (_id, _text, _opts, sendOpts) => {
+          const clientId = sendOpts.persistUserMessage!.clientId;
+          try {
+            await runSchedulerQueuedPreparation(clientId, preparations, () => watchers.delete(clientId));
+          } finally {
+            finishPreparation();
+          }
+          sent();
+          return { kind: 'session-dispatch', source: 'test', dispatched: true };
+        },
+        steerToAgent: async () => {}, abortSession: async () => {},
+        isTurnRunning: () => busy, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+        getSdkSessionId: async () => 'sdk-1', emitProjection: () => {},
+      });
+      const bridge = createSchedulerQueueBridge({
+        coordinator, isSessionBusy: () => busy, getSessionMeta: async () => ({ id: SESSION_ID }),
+        getSessionRowSnapshot: mocks.getSessionRowSnapshot, createId: () => 'deferred-acp',
+        preparations, discardWatchers: watchers,
+        enqueue: async req => {
+          req.onQueuedPermissions?.(permissions);
+          coordinator.enqueue(req.targetSessionId, {
+            clientId: req.clientId, text: req.message, persistedContent: req.persistedContent, origin: req.origin,
+            model: source.session.model, effort: '', permissionMode: 'ask', workingDir: '.',
+            createOpts: { agentKind: 'codex', model: source.session.model, workingDir: '.', ...permissions,
+              userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+            chatMessage: { clientId: req.clientId, role: 'user', content: req.persistedContent, createdAt: new Date().toISOString() },
+          });
+        },
+      });
+      const skillsRoot = join(tmpdir(), 'owners', 'test-owner', 'ghost-install-state', 'agent-skills', 'skills');
+      const script = join(skillsRoot, '_root__cindy-github--pr', 'scripts', 'pr-heartbeat-gate.mjs');
+      const apply = vi.fn<NonNullable<MakerScheduleRunnerDeps['applyQueuedModelSelection']>>(async (_id, selection) => {
+        harness.replaceLiveSession(target.session);
+        mocks.getSessionProvider.mockReturnValue(providerId);
+        mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', ...selection, ...saved, agentDeviceId });
+        return { ...selection, agentDeviceId };
+      });
+      const harness = createRunnerHarness(source.session, bridge, {
+        acquirePendingAgentSwitch: async () => { throw new ScheduledModelSelectionBusyError('busy'); },
+        applyQueuedModelSelection: apply,
+        admitPluginEngine,
+        resolvePluginSkillProjection: () => ({ skillsRoot, resolveStoragePart: () => '_root__cindy-github' }),
+        hookEnv: () => ({}),
+      });
+      const quietSettlement = vi.fn();
+      const tryQuietPrGateDispatchFailure = vi.fn(async () => {
+        if (scenario === 'visible' || quietSettlement.mock.calls.length > 0) return false;
+        quietSettlement();
+        return true;
+      });
+      const ctx = { ...createFireContext(), tryQuietPrGateDispatchFailure, deferToCaller: false };
+      const url = 'https://github.com/o/r/pull/1';
+      const fire = harness.runner.fire(heartbeatSchedule({
+        recurring: false, agentKind: 'acp', modelAgentKind: 'acp',
+        model, providerId, prTrigger: { url, change: 'any' },
+        preRunHook: { command: `node "${script}" ${url}` },
+      }), ctx);
+      const settled = fire.then(value => ({ value }), error => ({ error }));
+      const late = scenario === 'already deferred' || scenario === 'already skipped';
+      const error = scenario === 'other error'
+        ? new Error('plugin engine disabled')
+        : new DeviceLinkError('BACKPRESSURE', 'request expired before socket write within 10000ms');
+      try {
+        await vi.waitFor(() => expect(bridge.hasQueuedPrompt(SESSION_ID, 'schedule-hb')).toBe(true));
+        expect(apply).not.toHaveBeenCalled();
+        busy = false;
+        coordinator.onTurnEvent(SESSION_ID, 'done');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(apply).toHaveBeenCalledOnce();
+        expect(admitPluginEngine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentDeviceId }));
+        let priorSettlement: Awaited<typeof settled> | undefined;
+        if (late) {
+          ctx.deferToCaller = scenario === 'already deferred';
+          await vi.advanceTimersByTimeAsync(QUEUED_DISPATCH_MAX_WAIT_MS + QUEUED_DISPATCH_TRACK_POLL_MS);
+          priorSettlement = await settled;
+          expect(priorSettlement).toMatchObject({ value: scenario === 'already deferred'
+            ? { deferred: true, deferReason: 'queue-wait-timeout' }
+            : { skipped: true, resultText: expect.stringContaining('[QUEUE_WAIT_TIMEOUT]') } });
+          expect(harness.notifier.notify).not.toHaveBeenCalled();
+          expect(finishPreparation).not.toHaveBeenCalled();
+        }
+        admission.reject(error);
+        await vi.advanceTimersByTimeAsync(0);
+        if (late) {
+          expect(await settled).toEqual(priorSettlement);
+        } else {
+          await expect(fire).rejects.toThrow(`schedule route unavailable: ${error.message}`);
+        }
+        expect(finishPreparation).toHaveBeenCalledOnce();
+        expect(sent).not.toHaveBeenCalled();
+        expect(harness.notifier.notify).toHaveBeenCalledTimes(scenario === 'visible' || scenario === 'other error' ? 1 : 0);
+        expect(tryQuietPrGateDispatchFailure).toHaveBeenCalledTimes(scenario === 'quiet' || scenario === 'visible' ? 1 : 0);
+        expect(quietSettlement).toHaveBeenCalledTimes(scenario === 'quiet' ? 1 : 0);
+      } finally {
+        ctx.abortController.abort();
+        coordinator.clearSession(SESSION_ID);
+        await settled;
+        vi.useRealTimers();
+      }
     },
   );
 

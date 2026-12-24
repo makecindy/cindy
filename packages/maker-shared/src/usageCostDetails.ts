@@ -212,29 +212,42 @@ export function messageCostParts(total: UsageCostMoney, detailsValue: unknown) {
   return { conversation: amounts.filter(value => value.amount > 1e-9), additional };
 }
 
+function additionalRowsWithRemainder(
+  detailsValue: unknown,
+  totalsValue: unknown,
+  billingSource: UsageBillingSource["billingSource"],
+  accept: (money: UsageCostMoney) => boolean = () => true,
+): UsageCostRow[] {
+  const details = normalizeUsageCostRows(detailsValue).filter((row) => accept(row.money));
+  const totals = Array.isArray(totalsValue) ? totalsValue : [];
+  for (const raw of totals) {
+    const money = normalizeUsageCostMoney(raw);
+    if (!money || !accept(money)) continue;
+    const known = details
+      .filter((row) => row.money.currency === money.currency)
+      .reduce((sum, row) => sum + row.money.amount, 0);
+    if (money.amount - known > 1e-9)
+      details.push({
+        model: "",
+        category: "additional",
+        billingSource,
+        money: { ...money, amount: money.amount - known },
+      });
+  }
+  return details;
+}
+
 export function messageUsageCostRows(
   metaValue: unknown,
   role: string,
 ): UsageCostRow[] {
   const meta = record(metaValue);
   if (role === "user") {
-    const details = normalizeUsageCostRows(meta.mediaCostDetails);
-    const totals = Array.isArray(meta.mediaCosts) ? meta.mediaCosts : [];
-    for (const raw of totals) {
-      const money = normalizeUsageCostMoney(raw);
-      if (!money) continue;
-      const known = details
-        .filter((row) => row.money.currency === money.currency)
-        .reduce((sum, row) => sum + row.money.amount, 0);
-      if (money.amount - known > 1e-9)
-        details.push({
-          model: "",
-          category: "additional",
-          billingSource: "cindy-ai",
-          money: { ...money, amount: money.amount - known },
-        });
-    }
-    return details;
+    return [
+      ...additionalRowsWithRemainder(meta.mediaCostDetails, meta.mediaCosts, "cindy-ai"),
+      ...additionalRowsWithRemainder(meta.mediaValueDetails, meta.mediaValueEstimates, "provider",
+        (money) => money.kind === "value-estimate"),
+    ];
   }
   if (role !== "assistant") return [];
   const usage = record(meta.turnUsageDetails);

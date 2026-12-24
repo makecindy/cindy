@@ -25,6 +25,7 @@ import {
 import { projectPiPackageCommandDiagnostic, projectPiManagedCommandFailure } from "../base-agent.js";
 import { shellInputRedirectionParserSource } from "../shared/shell-input-redirections.js";
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
+import { isInputItemLimitRejection } from "@cindy/maker-shared/context-overflow-error";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
 import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
@@ -3737,11 +3738,16 @@ class CindyMcpGateway {
     if (!tool) return null;
     const args = recordInput(record.args);
     if (tool.serverName === 'cindy_helper' && tool.name === 'call_tool'
-      && args.name === 'send_to_session' && !Object.hasOwn(args, 'args') && Object.hasOwn(args, 'args2')
-      && !Object.hasOwn(recordInput(tool.inputSchema.properties), 'args2')) {
-      return 'Invalid send_to_session call: no message was sent. Received args.args2 instead of args.args. '
-        + 'Retry cindy_mcp_call_tool with the original parameters under the key "args" next to "name". '
-        + 'Keep the outer args unchanged.';
+      && args.name === 'send_to_session' && !Object.hasOwn(args, 'args')) {
+      const declared = recordInput(tool.inputSchema.properties);
+      const misplaced = Object.keys(args).filter(key => key !== 'name' && !Object.hasOwn(declared, key));
+      if (misplaced.length > 0) {
+        const named = misplaced.filter(key => /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/.test(key)).sort().slice(0, 5);
+        return 'Invalid send_to_session call: no message was sent. Received '
+          + (named.length > 0 ? named.map(key => 'args.' + key).join(', ') : 'unrecognized keys') + ' instead of args.args. '
+          + 'Retry cindy_mcp_call_tool with the original parameters under the key "args" next to "name". '
+          + 'Keep the outer args unchanged.';
+      }
     }
     if (tool.serverName !== 'cindy' || !tool.name.startsWith('ghost_')) return null;
     const schema = tool.inputSchema;
@@ -6005,6 +6011,7 @@ export default async function cindyBridge(piApi: any) {
   // RPC 没有 navigate_tree command；ExtensionCommandContext 才暴露 navigateTree。
   // 参数用 percent-encoded JSON，避免 prompt 命令的空格/斜杠解析污染 payload。
   const retryBranch = ${piRetryActiveBranch.toString()};
+  const inputItemLimit = ${isInputItemLimitRejection.toString()};
   pi.registerCommand('cindy-retry-history', {
     description: 'Cindy internal retry branch inspection',
     handler: async (args: string, ctx: any) => {
@@ -6015,7 +6022,7 @@ export default async function cindyBridge(piApi: any) {
       let result;
       try {
         const branch = entryId === undefined ? null
-          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)});
+          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit);
         const entries = manager.getBranch();
         const lastAssistantIndex = entries.findLastIndex((entry: any) =>
           entry.type === 'message' && entry.message?.role === 'assistant');
