@@ -3,6 +3,7 @@ import fsSync from 'node:fs';
 import type fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
+import { isPairedWorkspace } from '../workspace-handoff.js';
 
 import {
   captureWorktreeContent,
@@ -1088,6 +1089,9 @@ async function checkBasicMetaGuards(
   const expectedParent = path.join(await physicalWorktreeKey(meta.baseRepo), path.basename(path.dirname(meta.path)));
   if (realParent !== expectedParent) {
     return fail('WORKTREE_NOT_MANAGED', 'redirected-worktree-parent', 'Worktree parent directory has been redirected.');
+  }
+  if (isPairedWorkspace(meta.path)) {
+    return fail('WORKTREE_KEPT', 'workspace-handoff', 'Unpair this workspace before reclaiming it.');
   }
   if (await hasKeepSentinel(meta.path, fsOps)) {
     return fail('WORKTREE_KEPT', 'keep-sentinel', 'Worktree is explicitly pinned by .worktree-keep.');

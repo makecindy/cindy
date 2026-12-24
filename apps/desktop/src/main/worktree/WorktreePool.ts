@@ -226,7 +226,7 @@ export async function releaseWorktree(sessionId: string): Promise<'pooled' | 'pr
   if (inflight.has(key)) return 'preserved';
 
   if (hasKeepSentinel(meta.path)) {
-    log.info(`[WorktreePool] worktree at ${meta.path} has .worktree-keep sentinel, preserving`);
+    log.info(`[WorktreePool] worktree at ${meta.path} is pinned or paired, preserving`);
     return 'preserved';
   }
 
@@ -376,7 +376,7 @@ export async function recoverPool(): Promise<void> {
 
     if (hasKeepSentinel(meta.path)) {
       log.info(
-        `[WorktreePool] preserved sentinel worktree at ${meta.path} (session ${meta.sessionId})`,
+        `[WorktreePool] preserved pinned or paired worktree at ${meta.path} (session ${meta.sessionId})`,
       );
       continue;
     }

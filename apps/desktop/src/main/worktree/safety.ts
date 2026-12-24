@@ -1,5 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
+import { isPairedWorkspace } from '../workspace-handoff.js';
 import { MANAGED_WORKTREE_DIR_NAMES } from '../../shared/managedWorktreePaths';
 
 export const WORKTREE_KEEP_SENTINEL = '.worktree-keep';
@@ -9,7 +10,7 @@ export function hasKeepSentinel(worktreePath: string): boolean {
     fs.statSync(path.join(worktreePath, WORKTREE_KEEP_SENTINEL));
     return true;
   } catch {
-    return false;
+    return isPairedWorkspace(worktreePath);
   }
 }
 

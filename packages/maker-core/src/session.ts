@@ -266,8 +266,9 @@ export interface SessionSendOptions extends SendOptions {
 }
 
 export interface SessionTurnLifecycleObserver {
-  onTurnReserved?(generation: number): ((dispatched: boolean) => void) | void;
+  onTurnReserved?(generation: number, directInput?: boolean): ((dispatched: boolean) => void) | void;
   onDispatching?(): void;
+  providerMessage?(generation: number, message: UserMessage): UserMessage;
   beforeProviderStart(turnGeneration: number, signal?: AbortSignal): void | Promise<void>;
   onUndispatched(turnGeneration: number): void | Promise<void>;
   onTerminal(input: {
@@ -970,7 +971,12 @@ export class Session {
       return { accepted: false, reason: 'cancelled-before-dispatch' };
     };
     try {
-      releaseReservation = turnLifecycleObserver?.onTurnReserved?.(reservedTurnGeneration);
+      const directInput = (!handleOpts.origin || handleOpts.origin.kind === 'user')
+        && handleOpts.origin?.surface !== 'im'
+        && (!handleOpts.turnPermissionPolicy || handleOpts.turnPermissionPolicy.origin.kind === 'desktop');
+      releaseReservation = directInput
+        ? turnLifecycleObserver?.onTurnReserved?.(reservedTurnGeneration)
+        : turnLifecycleObserver?.onTurnReserved?.(reservedTurnGeneration, false);
       onTurnReserved?.(reservedTurnGeneration);
       const cancelledBeforePreparation = finishCancelledBeforeDispatch();
       if (cancelledBeforePreparation !== null) return cancelledBeforePreparation;
@@ -1098,8 +1104,9 @@ export class Session {
             return this.terminalEventObservedGeneration === reservedTurnGeneration
               && this.unsolicitedTurnGeneration !== reservedTurnGeneration ? 'settled' : 'unsettled';
           });
+          const providerMessage = turnLifecycleObserver?.providerMessage?.(reservedTurnGeneration, msg) ?? msg;
           onProviderDispatch?.();
-          await this.handle.send(msg, providerOptions);
+          await this.handle.send(providerMessage, providerOptions);
         } catch (error) {
           if (this.toolLoopUserIntent === loopIntent) this.toolLoopUserIntent = previousLoopIntent;
           throw error;

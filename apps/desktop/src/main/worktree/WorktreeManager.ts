@@ -2555,7 +2555,7 @@ async function removeWorktreeForSessionInner(
 
   const guardedPaths = [...new Set([meta.path, worktreePath])];
   if (guardedPaths.some((candidate) => hasKeepSentinel(candidate))) {
-    log.info(`[worktree] preserved worktree at ${worktreePath}: has ${'.worktree-keep'} sentinel`);
+    log.info(`[worktree] preserved pinned or paired worktree at ${worktreePath}`);
     return 'keep-sentinel';
   }
 

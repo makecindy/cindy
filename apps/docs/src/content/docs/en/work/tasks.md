@@ -115,6 +115,12 @@ On the computer you assign work from, open **Settings → General → Collaborat
 
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
 
+### Continue in a paired local tool
+
+If another tool on this computer supports workspace handoff, start discovery in that tool when both tasks are idle. Use the same Git working directory and finish a short turn in each task. Select the two tasks in the other tool and confirm which one can run. Switch only between turns. When you return to Cindy, send a message in the original desktop task.
+
+The tools share the working files. Each keeps its own conversation and permissions. You can send a note with the handoff. Sharing recent replies is optional and sends them to the other model. While paired, the worktree is protected from automatic cleanup. Unpair in the other tool before removing it. Other terminals can still change files.
+
 ## Continue a project task from chat
 
 Select **Done** in the inbox to move a task linked to a chat to **Processed**. Ask a follow-up in the same conversation to continue with the same task and workspace. You can also select **Restore session** in **Processed**. To end the conversation, choose **Archive**. Your next message will start a new task.

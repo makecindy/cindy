@@ -11,6 +11,7 @@ import { describeModelRouteRejection } from '../maker-host/model-route-guard.js'
 import { SilentStopTurnLeaseGate, SessionTurnLeaseTracker } from './sessionTurnLease.js';
 import { prepareBotPermissionDispatch } from './botPermissionDispatch.js';
 import { assertTaskAcceptsInput } from '../task-migration/moveFence.js';
+import { createWorkspaceTurns } from './workspaceTurns.js';
 
 export interface InstallSessionTurnObserverDeps {
   readonly onLocalTurnTerminal?: (session: Session, generation: number, event: AgentEvent) => void;
@@ -33,11 +34,27 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
   usage?: { reserve(generation: number): (dispatched: boolean) => void; dispatch(generation: number): void }) {
   let assertPermissionDispatch: (() => void) | undefined;
   const channelTurn = createChannelTurnObserver(session);
+  const workspace = createWorkspaceTurns(session);
   session.setTurnLifecycleObserver({
-    onTurnReserved: (generation) => {
-      channelTurn.onTurnReserved();
-      return usage?.reserve(generation);
+    onTurnReserved: (generation, directInput) => {
+      const paired = workspace.reserve(generation, directInput);
+      try {
+        channelTurn.onTurnReserved();
+        const release = usage?.reserve(generation);
+        if (!paired) return release;
+        return (dispatched: boolean) => {
+          try {
+            release?.(dispatched);
+          } finally {
+            if (!dispatched) workspace.finish(generation);
+          }
+        };
+      } catch (error) {
+        workspace.finish(generation);
+        throw error;
+      }
     },
+    providerMessage: workspace.forProvider,
     onDispatching: () => {
       assertPermissionDispatch?.();
       channelTurn.onDispatching();
@@ -138,24 +155,28 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
     },
     onTerminal: ({ turnGeneration, event, isCurrentGeneration }) => {
       if (session.remoteHostId) return;
-      if (isCurrentGeneration && !session.agentDeviceId) deps.onLocalTurnTerminal?.(session, turnGeneration, event);
-      const turnLeaseId = deps.providerTurnLeaseId(session.instanceId, turnGeneration);
-      const isSilentStop =
-        event.type === 'done' &&
-        (event.data as { silentStop?: unknown } | null | undefined)?.silentStop === true;
-      if (isSilentStop && isCurrentGeneration) {
-        const scheduled = deps.silentStopTurnLeaseGate.schedule(session.id, event, turnLeaseId);
-        if (scheduled) session.claimHostTurnContinuation(turnGeneration);
-        if (!scheduled) {
-          deps.log.debug('ignored duplicate silent-stop terminal for the current turn', {
-            sessionId: session.id,
-            turnLeaseId,
-          });
+      try {
+        if (isCurrentGeneration && !session.agentDeviceId) deps.onLocalTurnTerminal?.(session, turnGeneration, event);
+        const turnLeaseId = deps.providerTurnLeaseId(session.instanceId, turnGeneration);
+        const isSilentStop =
+          event.type === 'done' &&
+          (event.data as { silentStop?: unknown } | null | undefined)?.silentStop === true;
+        if (isSilentStop && isCurrentGeneration) {
+          const scheduled = deps.silentStopTurnLeaseGate.schedule(session.id, event, turnLeaseId);
+          if (scheduled) session.claimHostTurnContinuation(turnGeneration);
+          if (!scheduled) {
+            deps.log.debug('ignored duplicate silent-stop terminal for the current turn', {
+              sessionId: session.id,
+              turnLeaseId,
+            });
+          }
+          return;
         }
-        return;
+        if (isCurrentGeneration) deps.silentStopTurnLeaseGate.supersede(session.id);
+        void deps.sessionTurnLeaseTracker.markTurnEnded(session.id, turnLeaseId);
+      } finally {
+        workspace.finish(turnGeneration, event);
       }
-      if (isCurrentGeneration) deps.silentStopTurnLeaseGate.supersede(session.id);
-      void deps.sessionTurnLeaseTracker.markTurnEnded(session.id, turnLeaseId);
     },
   });
   return () => {
