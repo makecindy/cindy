@@ -18631,6 +18631,7 @@
         "overflowDescriptionRemote": "This remote session already uses {{used}} / {{total}} of the smaller model's context (about {{pct}}%), so Cindy cannot switch safely. Keep the current model or start a new session before choosing this model."
       },
       "agentSwitch": {
+        "keepCurrentModel": "Keep current model",
         "engineNotReady": "Engine switched, but the new engine failed to start; it will retry when you send a message",
         "waitingForCompaction": "Waiting for context compaction before switching models…",
         "failed": "Engine switch failed; not applied",

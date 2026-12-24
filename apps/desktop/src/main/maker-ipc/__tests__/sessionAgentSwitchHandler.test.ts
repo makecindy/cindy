@@ -10,6 +10,7 @@ import {
   applyPendingAgentSwitchIfIdle,
   applySetModelThenCancelAgentSwitchIntent,
   createPendingAgentSwitchRegistry,
+  withdrawFailedAgentSwitch,
   performSessionAgentSwitch,
   prepareCleanSafetyRebuildForSession,
   prepareFailedLocalModelChoiceWithdrawal,
@@ -1713,6 +1714,7 @@ describe('same-engine selection at send', () => {
       row = { ...row, model: intent.model, providerId: intent.providerId ?? null };
     });
     const { deps, calls } = makeDeps({
+      enableFailedSwitchWithdrawal: true,
       pendingSwitches: pending,
       getSessionRow: async () => row,
       selectSameAgentModel: async (id, intent, applyNow) => {
@@ -1933,6 +1935,56 @@ describe('same-engine selection at send', () => {
     await applyPendingAgentSwitchIfIdle(h.deps, 's1');
     expect(h.row()).toMatchObject({ model: 'b', providerId: 'B' });
     expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  it.each([true, false])('withdraws only the observed context failure (same engine: %s)', async (sameAgentSelection) => {
+    const h = selectionHarness();
+    const targetAgentKind = sameAgentSelection ? 'codex' : 'pi';
+    const onPendingSwitchChanged = h.deps.onPendingSwitchChanged = vi.fn();
+    const failure = createIpcError('MODEL_CONTEXT_USAGE_UNKNOWN', 'current context usage is unknown');
+    await performSessionAgentSwitch(h.deps, {
+      ...validParams, targetAgentKind, providerId: 'B', model: 'target-model',
+    });
+    expect(!!h.pending.get('s1')?.sameAgentSelection).toBe(sameAgentSelection);
+    if (sameAgentSelection) {
+      h.apply.mockRejectedValueOnce(failure);
+    } else {
+      h.deps.resolveProviderGroupTarget = vi.fn().mockRejectedValueOnce(failure);
+    }
+
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1')).rejects.toHaveProperty('code', failure.code);
+    const failed = h.pending.get('s1');
+    expect(failed).toBeDefined();
+    const token = onPendingSwitchChanged.mock.lastCall?.[1]?.withdrawalToken;
+    expect(token).toEqual(expect.any(String));
+    expect(h.row()).toMatchObject({ agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' });
+
+    const publish = vi.fn();
+    expect(await withdrawFailedAgentSwitch(h.pending, 's1', token, publish)).toBe(true);
+    expect(h.pending.get('s1')).toBeUndefined();
+    expect(publish).toHaveBeenCalledOnce();
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1')).resolves.toBeUndefined();
+    expect(h.deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    expect(h.row()).toMatchObject({ agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' });
+
+    expect(await withdrawFailedAgentSwitch(h.pending, 's1', token, publish)).toBe(false);
+    expect(publish).toHaveBeenCalledOnce();
+  });
+
+  it('does not withdraw a failed switch after the user replaces it', async () => {
+    const h = selectionHarness();
+    const onPendingSwitchChanged = h.deps.onPendingSwitchChanged = vi.fn();
+    await performSessionAgentSwitch(h.deps, { ...validParams, providerId: 'B', model: 'rejected-choice' });
+    h.apply.mockRejectedValueOnce(createIpcError('MODEL_CONTEXT_USAGE_UNKNOWN', 'unknown usage'));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1')).rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    const token = onPendingSwitchChanged.mock.lastCall?.[1]?.withdrawalToken;
+    expect(token).toEqual(expect.any(String));
+
+    await performSessionAgentSwitch(h.deps, { ...validParams, providerId: 'C', model: 'new-choice' });
+    const publish = vi.fn();
+    expect(await withdrawFailedAgentSwitch(h.pending, 's1', token, publish)).toBe(false);
+    expect(h.pending.get('s1')).toMatchObject({ model: 'new-choice', providerId: 'C' });
+    expect(publish).not.toHaveBeenCalled();
   });
 
   it('holds a rejected selection after unknown context usage without retrying the same apply', async () => {

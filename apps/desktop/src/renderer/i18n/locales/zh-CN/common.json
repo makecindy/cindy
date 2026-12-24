@@ -18542,6 +18542,7 @@
         "overflowDescriptionRemote": "当前远程任务的上下文已用 {{used}} / {{total}}（约 {{pct}}%），无法安全切换到这个小窗口模型。请保留当前模型，或新建任务后再选择。"
       },
       "agentSwitch": {
+        "keepCurrentModel": "保留当前模型",
         "engineNotReady": "引擎已切换，但新引擎启动失败；发送消息时会自动重试",
         "waitingForCompaction": "正在等待上下文压缩完成，随后登记模型切换…",
         "failed": "引擎切换失败，未生效",
