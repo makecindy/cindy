@@ -1,0 +1,13 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+group = 'app.cindy.appicon'
+version = '0.1.0'
+dependencies {
+  testImplementation 'junit:junit:4.13.2'
+}
+android {
+  namespace 'app.cindy.appicon'
+  defaultConfig { minSdkVersion 24 }
+}

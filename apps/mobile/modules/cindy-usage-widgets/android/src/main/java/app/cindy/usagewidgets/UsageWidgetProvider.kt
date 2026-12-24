@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Build
@@ -315,8 +316,21 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
       }
     }
 
-    private fun openAppIntent(context: Context): PendingIntent? {
+    private fun launchIntent(context: Context): Intent? {
       val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return null
+      val entry = launch.component ?: return launch
+      val target = try {
+        context.packageManager.getActivityInfo(entry, PackageManager.MATCH_DISABLED_COMPONENTS).targetActivity
+      } catch (_: PackageManager.NameNotFoundException) {
+        null
+      }
+      if (target == null) return launch
+      val className = if (target.startsWith(".")) "${context.packageName}$target" else target
+      return launch.setClassName(context, className)
+    }
+
+    private fun openAppIntent(context: Context): PendingIntent? {
+      val launch = launchIntent(context) ?: return null
       launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
       return PendingIntent.getActivity(context, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }

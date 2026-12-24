@@ -641,13 +641,26 @@ object AgentActivityDelivery {
     )
   }
 
+  private fun launchIntent(context: Context): Intent? {
+    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return null
+    val entry = launch.component ?: return launch
+    val target = try {
+      context.packageManager.getActivityInfo(entry, PackageManager.MATCH_DISABLED_COMPONENTS).targetActivity
+    } catch (_: PackageManager.NameNotFoundException) {
+      null
+    }
+    if (target == null) return launch
+    val className = if (target.startsWith(".")) "${context.packageName}$target" else target
+    return launch.setClassName(context, className)
+  }
+
   private fun buildContentIntent(context: Context, deepLinkUrl: String?): PendingIntent? {
     val intent = if (!deepLinkUrl.isNullOrEmpty()) {
       Intent(Intent.ACTION_VIEW, Uri.parse(deepLinkUrl))
         .setPackage(context.packageName)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     } else {
-      context.packageManager.getLaunchIntentForPackage(context.packageName)
+      launchIntent(context)
         ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     } ?: return null
     return PendingIntent.getActivity(

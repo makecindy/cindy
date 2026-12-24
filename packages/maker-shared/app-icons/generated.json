@@ -19,6 +19,9 @@
     "apps/mobile/assets/app-icons/wordmark-dark.png": "20f65a0fa0088203c5b390a2d155fb5b438958e770015e73766878fb29ab13fb",
     "apps/mobile/assets/app-icons/mark-light.png": "f09606b8b90cff96184530a0f0226684254b059708b0844a8664a2ceb6b12ece",
     "apps/mobile/assets/app-icons/mark-dark.png": "8180ac4c0fe127cf9a698ac7787cbccffa7432120139899218d8125efd1d086b",
-    "apps/mobile/assets/app-icons/default.png": "0aa1f0e2245fa7f75a9f5f6bdf0d5033e51b6f22da32ebec77be246a5f97b931"
+    "apps/mobile/assets/app-icons/default.png": "0aa1f0e2245fa7f75a9f5f6bdf0d5033e51b6f22da32ebec77be246a5f97b931",
+    "apps/mobile/assets/app-icons/android/cat.png": "faa79086628ec30833fd74d610ee0a0e312738702817bfb85f7ffaa8965dc92c",
+    "apps/mobile/assets/app-icons/android/wordmark-light.png": "337725d56c2a7d4d6e288a153de994382c484cfab32365db5279098ba5533f66",
+    "apps/mobile/assets/app-icons/android/mark-light.png": "739fc881abbdbfe7807d0231a7a30ea2f84db8689e4b0dceb358b7f15553ae45"
   }
 }
