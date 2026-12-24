@@ -288,6 +288,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   );
   const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(rightStatusKind);
   const isPinned = session.pinnedAt != null;
+  const inPinnedSection = isPinned || pinnedRow;
   const isEmpty = isEmptyDraftSession(session);
   const activityIso = inboxMode && session.status === 'archived'
     ? getSessionArchivedActivityAt(session)
@@ -401,6 +402,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             : awaitingKind === 'input_handoff'
               ? t('ccAgent.sidebar.card.awaitingInputHandoff')
               : t('ccAgent.sidebar.card.awaitingQuestion');
+  const previewNamesAwaitingDot =
+    awaitingKind == null && awaitingText != null && rightStatusKind === 'awaiting';
   const runningDetail =
     previewActivity?.phase === 'running' && previewActivity.compactDetail
       ? previewActivity.compactDetail
@@ -1317,6 +1320,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               hasAttentionNotification={rowHasAttentionNotification}
               isActive={isActive}
               size={11}
+              nameAttentionDot={inPinnedSection && !previewNamesAwaitingDot}
+              attentionToneOverride={
+                inPinnedSection && (rightStatusKind === 'error' || rightStatusKind === 'awaiting')
+                  ? rightStatusKind
+                  : undefined
+              }
             />
             {renderAutomationMeta(11)}
             {showTaskOriginMark && (

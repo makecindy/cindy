@@ -1392,14 +1392,16 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       throw error;
     }
   }, [api, groupId, identity, valid, view, loseAccess, request]);
-  const loadOlder = useCallback(() => {
+  const loadOlder = useCallback((options?: { commit?: () => boolean; stale?: () => void }) => {
     const previous = page.current;
     if (!previous || previous.identity !== identity || olderPending.current) return Promise.resolve();
     setState(old => ({ ...old, loadingOlder: true }));
     olderPending.current = (async () => {
       try {
         const next = await api.client.older(groupId, previous.page);
-        if (!valid() || page.current !== previous) return;
+        if (!valid()) return;
+        if (page.current !== previous) { options?.stale?.(); return; }
+        if (options?.commit?.() === false) return;
         page.current = { ...previous, page: next };
         void cacheChatMessages(groupId, { version: 1, page: next, self: previous.self, actors: previous.actors }, true);
         setState(old => ({ ...old, value: { kind: 'ready', group: view(next, previous.self, previous.actors) }, online: true, loadingOlder: false }));

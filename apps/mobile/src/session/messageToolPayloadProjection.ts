@@ -16,7 +16,7 @@ export const MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES = 32 * 1024;
 
 const TOOL_SUMMARY_MAX_CHARS = 480;
 
-const evaluatedSettledToolInputs = new WeakSet<RemoteMessage>();
+const unprojectedSettledToolInputs = new WeakSet<RemoteMessage>();
 
 export interface MobileToolInputProjection {
   projected: true;
@@ -61,11 +61,11 @@ export function projectLargeSettledToolInputs(
       !tool.toolUseId
       || !settledToolUseIds.has(tool.toolUseId)
     ) return message;
-    if (evaluatedSettledToolInputs.has(message)) return message;
-    evaluatedSettledToolInputs.add(message);
-    if (!toolInputCanBeProjected(tool.toolName, tool.input, tool.mcpToolName)) return message;
-
-    if (!toolInputExceedsProjectionThreshold(tool.input)) return message;
+    if (unprojectedSettledToolInputs.has(message)) return message;
+    if (!toolInputCanBeProjected(tool.toolName, tool.input, tool.mcpToolName) || !toolInputExceedsProjectionThreshold(tool.input)) {
+      unprojectedSettledToolInputs.add(message);
+      return message;
+    }
 
     const summary = limitText(
       formatPayloadToolUseSummary(tool.toolName, tool.input),
