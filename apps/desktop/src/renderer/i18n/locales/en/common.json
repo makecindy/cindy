@@ -13716,7 +13716,7 @@
         "diverged": "Branches diverged without conflicts. Rebase or merge manually.",
         "conflict": "Resolve these conflicts manually before retrying.",
         "current": "No new commits to merge.",
-        "running": "Wait for the task to finish."
+        "running": "Wait for the session to finish."
       },
       "push": {
         "submit": "Push",

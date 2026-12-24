@@ -28,7 +28,6 @@ async function checkoutFor(root: string, ref: string) {
   const matches = listing.split('\0\0').filter(row => row.split('\0').includes('branch ' + ref));
   if (matches.length > 1) throw new Error('Multiple checkouts');
   if (!matches.length) {
-    // Rebase and bisect can detach HEAD while still owning the branch.
     for (const row of listing.split('\0\0')) {
       const fields = row.split('\0');
       if (fields.includes('detached')) await checkOperation(fields[0].slice('worktree '.length));
