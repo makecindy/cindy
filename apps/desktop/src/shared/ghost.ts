@@ -1125,6 +1125,8 @@ export function ghostFallbackDisplayAuthor(ghost: Pick<InstalledGhost, 'manifest
   return ghost.publishingSource?.kind === 'public-market' ? null : ghost.manifest.author ?? null;
 }
 
+export type DesktopInstalledGhost = InstalledGhost & { restartRequired?: true };
+
 export interface InstalledGhost {
   navIconDataUrl?: string;
   navIconStaticDataUrl?: string;

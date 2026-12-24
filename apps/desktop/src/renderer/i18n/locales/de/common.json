@@ -171,6 +171,14 @@
       "throttled": "Das Guthaben wurde gerade aktualisiert. Versuche es etwas später erneut.",
       "unknown": "Cindy kann das Guthaben beim Anbieter nicht laden. Versuche es später erneut."
     },
+    "vercel": {
+      "balance": "API-Guthaben des Teams {{amount}}",
+      "passRemaining": "Token Pass: {{amount}} übrig",
+      "passUnreadable": "Token-Pass-Guthaben derzeit nicht lesbar",
+      "passResetsAt": "Token Pass: Zurücksetzung {{at}}",
+      "windowUsed": "5-Stunden-Fenster: {{used}} / {{limit}} verbraucht",
+      "windowResetsAt": "5-Stunden-Fenster: Zurücksetzung {{at}}"
+    },
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} Credits übrig"
     },
@@ -909,7 +917,12 @@
       "modelsEmpty": "Es wurden noch keine Modelle bereitgestellt.",
       "pausedNote": "Diese Freigabe wurde pausiert. Du kannst sie wieder nutzen, sobald sie fortgesetzt wird.",
       "offlineNote": "Der freigebende Computer ist offline. Du kannst die Freigabe wieder nutzen, sobald er wieder online ist.",
-      "needsUpdateNote": "Cindy muss auf dem freigebenden Computer aktualisiert werden, bevor du diese Freigabe nutzen kannst."
+      "needsUpdateNote": "Cindy muss auf dem freigebenden Computer aktualisiert werden, bevor du diese Freigabe nutzen kannst.",
+      "modelSettings": {
+        "configureAction": "Modelleinstellungen",
+        "contextLimitHint": "Legen Sie das bevorzugte Standard-Kontextfenster und die Komprimierungsschwelle für dieses geteilte Modell auf diesem Computer fest.",
+        "localOnlyNote": "Gilt nur für Aufgaben, die auf diesem Computer mit diesem geteilten Anbieter gestartet werden; die Einstellungen des Anbieters bleiben unverändert."
+      }
     },
     "picker": {
       "unavailable": "Freigabe nicht verfügbar",
@@ -929,7 +942,8 @@
     },
     "runLimits": {
       "title": "Limits für Remote-Aufgaben",
-      "description": "Gilt für alle Anbieter auf diesem Computer, einschließlich deiner anderen Computer und Geräte, die freigegebene Anbieter nutzen. Inaktive Aufgaben zählen mit, bis ihre belegte Kapazität freigegeben wird. Aufgaben, die direkt auf diesem Computer laufen, zählen nicht mit.",
+      "description": "Gilt für alle Anbieter auf diesem Computer. Solange für direkt verbundene Aufgaben deines eigenen Kontos kein separates Limit festgelegt ist, teilen sich deine anderen Computer, eingeladenen Geräte und über die Gruppe weitergeleitete Aufgaben dieses Limit. Inaktive Aufgaben zählen mit, bis ihre belegte Kapazität freigegeben wird. Aufgaben, die direkt auf diesem Computer laufen, zählen nicht mit.",
+      "descriptionOwner": "Für direkt verbundene Aufgaben deines eigenen Kontos ist ein separates Limit festgelegt. Die Standardlimits gelten nur noch für eingeladene Geräte und über die Gruppe weitergeleitete Aufgaben; direkt verbundene Aufgaben deines eigenen Kontos werden stattdessen gegen dein separates Gerätelimit gezählt. Inaktive Aufgaben zählen mit, bis ihre belegte Kapazität freigegeben wird. Aufgaben, die direkt auf diesem Computer laufen, zählen nicht mit.",
       "perDevice": "Maximale Aufgaben pro verbundenem Gerät",
       "total": "Maximale Aufgaben auf allen verbundenen Geräten",
       "invalid": "Gib ganze Zahlen von 1 bis {{max}} ein. Das Limit pro Gerät darf das Gesamtlimit nicht überschreiten.",
@@ -3044,7 +3058,7 @@
       "macRestartNote": "Starte unter macOS die App neu, damit die Änderungen wirksam werden.",
       "awayGuard": {
         "label": "Sichtschutz statt Sperren verwenden",
-        "hint": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
+        "hint": "Cindy verhindert den Ruhezustand bei Inaktivität. Während Aufgaben auf diesem Computer laufen oder bald beginnen, bleibt der Bildschirm an. Ohne Aufgaben kann er sich trotzdem ausschalten oder gesperrt werden. In deiner Abwesenheit verdeckt ein Sichtschutz den Bildschirm, und die KI kann weiterarbeiten, solange er nicht gesperrt ist; ein Tastendruck oder Klick sperrt ihn.",
         "permission": "Erlaube Cindy unter Systemeinstellungen > Datenschutz & Sicherheit > Bedienungshilfen, damit der Bildschirm sofort gesperrt wird, wenn jemand diesen Mac berührt. Bis dahin geht der Bildschirm wie gewohnt in den Ruhezustand und wird gesperrt.",
         "preview": "Jetzt ausprobieren",
         "previewStarting": "Der Sichtschutz wird geöffnet. Sobald der Bildschirm verdeckt ist, drücke eine beliebige Taste, um die Sperre zu testen.",
@@ -3058,7 +3072,7 @@
           "hint": "So lange darf niemand Tastatur oder Maus berühren, bevor der Sichtschutz erscheint. Standard ist die Zeit, nach der das System den Bildschirm ausschaltet.",
           "system": "Zeit bis Bildschirm aus"
         },
-        "hintWindows": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
+        "hintWindows": "Cindy verhindert den Ruhezustand bei Inaktivität. Während Aufgaben auf diesem Computer laufen oder bald beginnen, bleibt der Bildschirm an. Ohne Aufgaben kann er sich trotzdem ausschalten oder gesperrt werden. In deiner Abwesenheit verdeckt ein Sichtschutz den Bildschirm, und die KI kann weiterarbeiten, solange er nicht gesperrt ist; ein Tastendruck oder Klick sperrt ihn.",
         "hintLinux": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
         "permissionMissing": "Der Sichtschutz ist aus. Cindy benötigt die Berechtigung, den Mac bei einem Klick oder Tastendruck zu sperren.",
         "checkFailed": "Cindy konnte die Berechtigung für den Sichtschutz auf diesem Computer nicht prüfen.",
@@ -3102,6 +3116,8 @@
       "soundAria": "Töne für Agent Notch ein-/ausschalten",
       "soundSelectAria": "Ton für {{event}}",
       "soundPreviewAria": "Ton für {{event}} vorhören",
+      "soundVolume": "Lautstärke",
+      "soundVolumeValue": "{{percent}}%",
       "skinAnimationAria": "Animationsvorschau für {{skin}} umschalten",
       "skins": {
         "cindy": {
@@ -3887,7 +3903,7 @@
       "shortcut": {
         "label": "Tastenkombination",
         "hint": "Verwende eine Tastenkombination, eine einzelne Taste von F1-F24 oder halte die linke/rechte Command-, Option-, Control- oder Fn-Taste gedrückt.",
-        "linuxUnsupported": "Globale Tastenkürzel für die Spracheingabe werden in Wayland-Sitzungen noch nicht unterstützt. Wähle bei der Anmeldung eine X11-Sitzung (Xorg) oder verwende stattdessen die Schaltfläche für die Spracheingabe in der App.",
+        "linuxUnsupported": "Unter Wayland funktioniert dieses Tastenkürzel in Cindy-Eingabefeldern. Für die appübergreifende Nutzung ist eine X11-Sitzung (Xorg) erforderlich.",
         "ariaLabel": "Tastenkombination festlegen",
         "recording": "Neues Tastenkürzel drücken",
         "none": "Nicht festgelegt",
@@ -4442,6 +4458,8 @@
         "modelFilterAll": "Alle Modelle",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Nächster Zug → {{target}}",
+        "nextTurnDisabledSource": "Quelle deaktiviert · Automatischer Wechsel beim nächsten Durchlauf",
+        "nextTurnDisabledModel": "Modell deaktiviert · Automatischer Wechsel beim nächsten Durchlauf",
         "count": {
           "running_one": "{{count}} aktiv",
           "running_other": "{{count}} aktiv",
@@ -5097,6 +5115,8 @@
           "close": "Schließen",
           "saved": "API-Preisschätzung gespeichert",
           "invalid": "Gültige, nicht negative Eingabe- und Ausgabepreise eingeben",
+          "invalidFields": "{{fields}}: Gültigen, nicht negativen Preis eingeben",
+          "invalidSeparator": "{{fields}}: Preis mit Dezimalpunkt eingeben, z. B. 0.8",
           "loadFailed": "Preisschätzung konnte nicht geladen werden. Bitte versuche es erneut.",
           "saveFailed": "Preisschätzung konnte nicht gespeichert werden. Bitte versuche es erneut.",
           "timeOfUse": "Zeitabhängige Preise (Spitzen-/Nebenzeiten)",
@@ -5162,11 +5182,12 @@
           "contextLimitAria": "Kontextlimit (Tokens, K oder M)",
           "compaction": {
             "title": "Automatische Komprimierung",
-            "hint": "Kontext beim gewählten Auslastungsprozentsatz komprimieren. Niedrigere Werte führen zu früherer Komprimierung; die Engine-Limits gelten weiterhin.",
+            "hint": "Folgt standardmäßig der nativen Komprimierungsschwelle der Engine. Ziehen Sie den Regler für einen eigenen Prozentsatz.",
             "timing": "Gilt für alle verfügbaren Engines für dieses Modell und diese Quelle bei nachfolgenden Durchläufen, ohne eine Antwort zu unterbrechen.",
             "defaultBadge": "Standard",
             "sliderAria": "Schwelle für die automatische Komprimierung anpassen",
-            "restoreAria": "Standardmäßiges Verhältnis der automatischen Komprimierung wiederherstellen"
+            "restoreAria": "Standardmäßiges Verhältnis der automatischen Komprimierung wiederherstellen",
+            "nativeValue": "Engine-Standard"
           },
           "antigravityHydrogenDescription": "Für alltägliche Programmieraufgaben und schnelle Ausführung.",
           "contextLimitRoute": "Aktuell {{tokens}} Tokens",
@@ -6778,6 +6799,15 @@
       "options": {
         "sidebar": "Integrierter Browser",
         "external": "Standardbrowser des Systems"
+      },
+      "preview": {
+        "label": "Medien und Dateien",
+        "description": "Standardansicht für Bilder, Videos, Audio, Dokumente, Tabellen, PDFs, Diagramme und 3D-Modelle.",
+        "ariaLabel": "Standardansicht für Medien und Dateien wählen",
+        "options": {
+          "modal": "Vorschaufenster",
+          "sidebar": "Seitenleiste"
+        }
       }
     },
     "streamFade": {
@@ -8798,9 +8828,40 @@
         "disconnected": "Alle Remote-Verbindungen getrennt",
         "disconnectFailed": "Remote-Verbindung konnte nicht getrennt werden",
         "remoteSessionEnded": "Das entfernte Gerät hat diese Sitzung beendet",
-        "remotePowerControlToggleFailed": "Einstellung für Ruhezustand und Neustart aus der Ferne konnte nicht aktualisiert werden"
+        "remotePowerControlOn": "Remote-Ruhezustand, Neustart und Herunterfahren aktiviert.",
+        "remotePowerControlOff": "Remote-Ruhezustand, Neustart und Herunterfahren deaktiviert.",
+        "remotePowerControlToggleFailed": "Einstellung für Remote-Ruhezustand, Neustart und Herunterfahren konnte nicht aktualisiert werden"
       },
-      "control": "Steuern",
+      "control": {
+        "showRemoteWindow": "Remote-Fenster anzeigen",
+        "localConnectedShort": "Hier verbunden",
+        "beingControlledShort": "Gesteuert",
+        "controlledCount": "{{count}} aktiv",
+        "runningTasksShort": "{{count}} aktiv",
+        "runningTasksBanner": "Agent führt {{count}} Aufgaben aus",
+        "controlledByThisDevice": "Von diesem Gerät gesteuert",
+        "controlledByPeer": "Gesteuert von „{{name}}“",
+        "viewedByPeer": "Angesehen von „{{name}}“",
+        "controlledByMultiple": "Von {{count}} Geräten verbunden",
+        "disconnectOne": "Trennen",
+        "disconnectAll": "Trennen",
+        "disconnectAllShort": "Alle trennen",
+        "disconnectAllConfirmTitle": "Remote-Desktop auf „{{name}}“ trennen?",
+        "disconnectPeerConfirmTitle": "„{{peer}}“ von „{{name}}“ trennen?",
+        "disconnectAllConfirmDescription": "Aktive Remote-Desktop-Verbindungen werden sofort beendet. Laufende Aufgaben bleiben aktiv.",
+        "disconnectAndLockConfirmDescription": "Aktive Remote-Desktop-Verbindungen werden beendet und der Bildschirm von „{{name}}“ wird sofort gesperrt.",
+        "disconnectAllConfirmAction": "Trennen",
+        "disconnectAndLockConfirmAction": "Trennen & sperren",
+        "lockAfterDisconnectOption": "Remote-Bildschirm ebenfalls sperren",
+        "disconnected": "Remote-Desktop auf „{{name}}“ getrennt.",
+        "disconnectedAndLocked": "Remote-Desktop getrennt und „{{name}}“ gesperrt.",
+        "disconnectFailed": "Remote-Desktop auf „{{name}}“ konnte nicht getrennt werden.",
+        "lockButton": "Bildschirm sperren",
+        "locked": "Bildschirm von „{{name}}“ gesperrt.",
+        "lockUnsupported": "Fernsperrung wird auf „{{name}}“ nicht unterstützt. Aktualisiere {{appName}} auf diesem Gerät.",
+        "lockFailed": "Bildschirm von „{{name}}“ konnte nicht gesperrt werden.",
+        "upgradeRequired": "Aktualisiere {{appName}} auf „{{name}}“, um Remote-Verbindungen zu verwalten."
+      },
       "standbyHint": "Eine andere Cindy-Instanz auf diesem Computer verwendet die Remote-Verbindung. Schließe sie, damit diese Instanz automatisch übernimmt.",
       "identityConflict": {
         "notice": "Dieser Computer und „{{name}}“ werden als derselbe Computer erkannt. Dadurch verdrängen sie sich gegenseitig aus der Remote-Verbindung und werden womöglich abgemeldet. Gib einem der beiden eine neue Identität, um das zu beheben.",
@@ -8830,9 +8891,12 @@
       },
       "actions": {
         "settings": "Remote-Einstellungen",
+        "settingsShort": "Einstellungen",
         "settingsAria": "Remote-Einstellungen für {{name}} öffnen",
         "update": "Updates",
         "updateAria": "Updates für {{name}} prüfen und verwalten",
+        "power": "Energie",
+        "powerAria": "Sperr- und Energieaktionen für {{name}}",
         "offlineReason": "Gerät ist offline",
         "controlOffReason": "Fernsteuerung für dieses Gerät ist deaktiviert",
         "notReadyReason": "Im aktuellen Zustand nicht verfügbar",
@@ -8906,14 +8970,15 @@
           "toastFailed": "Das Update konnte nicht angefordert werden. Versuchen Sie es später erneut."
         }
       },
-      "remotePowerControl": "Ruhezustand und Neustart aus der Ferne erlauben",
-      "remotePowerControlHint": "Andere Geräte deines Kontos können diesen Computer nach Bestätigung in den Ruhezustand versetzen oder neu starten. Wake-on-LAN braucht diese Option nicht.",
+      "remotePowerControl": "Ruhezustand, Neustart und Herunterfahren aus der Ferne erlauben",
+      "remotePowerControlHint": "Andere Geräte deines Kontos können diesen Computer nach Bestätigung in den Ruhezustand versetzen, neu starten oder herunterfahren. Wake-on-LAN braucht diese Option nicht.",
       "wol": {
         "wakeButton": "Aufwecken",
         "wakeAria": "{{name}} über LAN aufwecken",
         "waking": "Wecke auf…",
         "waitingOnline": "Warte…",
         "sent": "Wake-on-LAN-Paket an „{{name}}“ gesendet. Warte auf Verbindung…",
+        "timeout": "Zeitüberschreitung beim Warten auf „{{name}}“. Das Gerät ist möglicherweise ausgeschaltet, Wake-on-LAN ist deaktiviert oder {{appName}} startet nicht automatisch.",
         "alreadyOnline": "„{{name}}“ ist bereits online.",
         "proxyUpdateRequired": "Aktualisiere Cindy auf einem Online-Computer im selben LAN, um Wake-on-LAN zu nutzen.",
         "rateLimited": "Zu viele Aufweck-Anfragen. Bitte kurz warten und erneut versuchen.",
@@ -8929,7 +8994,25 @@
         "sleepFailed": "„{{name}}“ konnte nicht in den Ruhezustand versetzt werden.",
         "trustedProxy": "Weck-Proxy",
         "trustedProxyAria": "{{name}} erlauben, das Wake-on-LAN-Netzwerkprofil dieses Computers zu speichern",
-        "trustedProxyFailed": "Autorisierung des Weck-Proxys konnte nicht aktualisiert werden."
+        "trustedProxyFailed": "Autorisierung des Weck-Proxys konnte nicht aktualisiert werden.",
+        "powerDisabled": "Fernsteuerung der Stromversorgung ist auf „{{name}}“ deaktiviert.",
+        "powerUpdateRequired": "Aktualisiere {{appName}} auf „{{name}}“, um Remote-Ruhezustand, Neustart und Herunterfahren zu verwenden.",
+        "powerOffMenuTitle": "Remote-Energiesteuerung ist aus",
+        "powerOffMenuHint": "Auf dem Gerät unter „Dieses Gerät“ aktivieren",
+        "powerUpdateMenuTitle": "Remote-Energiesteuerung nicht verfügbar",
+        "powerUpdateMenuHint": "{{appName}} auf diesem Gerät aktualisieren",
+        "restartButton": "Neu starten",
+        "restartConfirmTitle": "„{{name}}“ neu starten?",
+        "restartConfirmDescription": "„{{name}}“ wird sofort neu gestartet. Aktive Verbindungen und laufende Aufgaben werden unterbrochen.",
+        "restartConfirmAction": "Neu starten",
+        "restartSent": "Neustartbefehl an „{{name}}“ gesendet.",
+        "restartFailed": "„{{name}}“ konnte nicht neu gestartet werden.",
+        "shutdownButton": "Herunterfahren",
+        "shutdownConfirmTitle": "„{{name}}“ herunterfahren?",
+        "shutdownConfirmDescription": "„{{name}}“ wird sofort ausgeschaltet und ungespeicherte Arbeit kann verloren gehen. Nach vollständigem Herunterfahren (S5) funktioniert Wake-on-LAN nur, wenn es im BIOS/UEFI aktiviert ist.",
+        "shutdownConfirmAction": "Herunterfahren",
+        "shutdownSent": "Befehl zum Herunterfahren an „{{name}}“ gesendet.",
+        "shutdownFailed": "„{{name}}“ konnte nicht heruntergefahren werden."
       }
     },
     "imBot": {
@@ -11002,6 +11085,7 @@
       "errors": {
         "fileInvalid": "Keine gültige .cindy-Plugin-Datei",
         "hostUnsupported": "Diese Cindy-Version kann das Manifestformat dieses Plugins nicht lesen.",
+        "restartRequired": "Das Plugin ist aktiviert, aber derzeit nicht verfügbar. Starte Cindy neu, um es wieder zu verwenden.",
         "reinstallCleanupPending": "Das Plugin wurde zuvor nicht vollständig deinstalliert. Versuche die Installation später erneut.",
         "reinstallStartupCleanupPending": "Die vorherige Deinstallation des Plugins ist noch nicht abgeschlossen. Cindy setzt die Bereinigung beim nächsten Start fort. Danach kannst du das Plugin erneut installieren.",
         "alreadyInstalled": "Dieses Plugin ist bereits installiert",
@@ -11488,7 +11572,19 @@
         "stars_other": "{{count}} Sterne",
         "textOptional": "Rezensionstext (optional)",
         "howWasIt": "Wie lief es?",
-        "experiencePrompt": "Wofür hast du das Plugin genutzt? Was lief gut oder war schwierig? (optional)",
+        "addExperience": "Ergänze deine Erfahrung …",
+        "experiencePrompt": "Anfangs war die Einrichtung knifflig, jetzt klappt’s gut.",
+        "sharePrompt": "Dafür musste ich früher ständig die Fenster wechseln.",
+        "uninstallPrompt": "Ich wollte alles auf einmal erledigen, aber es geht nur einzeln.",
+        "quick": "Bewerten",
+        "writeOne": "Kurz schreiben",
+        "pickStars": "Erst Sterne auswählen",
+        "publicNote": "Text nach Prüfung öffentlich",
+        "uninstallNote": "Beim Deinstallieren gesendet. Texte zu öffentlichen Plugins werden geprüft.",
+        "submitFailed": "Deine Bewertung konnte nicht gesendet werden.",
+        "sent": "Gesendet",
+        "tabWithCount": "Bewertungen ({{count}})",
+        "textOnly": "Nur Bewertungen mit Text ({{count}})",
         "submit": "Rezension senden",
         "update": "Rezension aktualisieren",
         "cancel": "Abbrechen",
@@ -11572,6 +11668,27 @@
         "versionUnknown": "Version unbekannt",
         "noPendingVersion": "Keine Prüfung ausstehend",
         "versionFacts": "Versionsstatus",
+        "viewPlugin": "Plugin ansehen",
+        "previewMarket": "Marktvorschau",
+        "updatedOn": "Aktualisiert am {{date}}",
+        "viewSubmission": "Einreichung ansehen",
+        "trend": "Überblick",
+        "trendHelp": "Gemeldete erfolgreiche Vorgänge pro UTC-Tag. Nur auf dem Gerät erkannte Neuinstallationen zählen. Updates, erneute Installationen, Wiederherstellungen und Quellenwechsel sind ausgeschlossen.",
+        "weekChange": "{{metric}} in den letzten 7 Tagen im Vergleich zu den 7 Tagen davor",
+        "statsUnavailable": "Daten sind derzeit nicht verfügbar.",
+        "noOperations": "Keine Einträge für „{{metric}}“ in den letzten 7 Tagen.",
+        "allRatings": "Alle",
+        "currentRatings": "Aktuell v{{release}}",
+        "lowRatings": "1–2 Sterne",
+        "noMatchingReviews": "Noch keine passenden Bewertungen",
+        "trendPeriod": "Letzte {{days}} Tage",
+        "installs": "Neuinstallationen",
+        "updates": "Updates",
+        "uninstalls": "Deinstallationen",
+        "missingDays": "Ein Strich (—) kennzeichnet fehlende Daten.",
+        "feedback": "Bewertungen",
+        "invite": "Zum Testen einladen",
+        "viewChanges": "Änderungen ansehen",
         "publishing": "Veröffentlichung",
         "latestSubmission": "Letzte Einreichung",
         "noSubmission": "Noch keine Einreichungen",
@@ -11725,8 +11842,8 @@
         "keepReview": "Prüfung fortsetzen",
         "cancelledAt": "Abgebrochen am",
         "cancelled": "Abgebrochen",
-        "cancelReviewCompleted": "Prüfung abgebrochen. Die aktuell gelistete Version bleibt unverändert.",
-        "cancelReviewAlreadyFinal": "Die Prüfung war bereits abgeschlossen und wurde daher nicht abgebrochen. Das tatsächliche Ergebnis wird unten angezeigt.",
+        "cancelReviewCompleted": "Prüfung für v{{version}} abgebrochen.",
+        "cancelReviewAlreadyFinal": "Die Prüfung für v{{version}} war bereits abgeschlossen und konnte nicht mehr abgebrochen werden.",
         "submitFailed": "Einreichung fehlgeschlagen",
         "viewDetails": "Details ansehen",
         "publishTo": "Veröffentlichen in",
@@ -12089,6 +12206,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (bei Netzbetrieb)",
+      "keepAwakeOnBattery": "Im Akkubetrieb wach bleiben",
+      "batteryHint": "Deaktiviere diese Option, um im Akkubetrieb die Energiespareinstellungen des Systems zu verwenden.",
+      "batteryPrivacyHint": "Der Sichtschutz hält den Computer auch im Akkubetrieb wach.",
       "title": "Wenn du weg bist",
       "mode": {
         "system": {
@@ -12741,6 +12862,8 @@
     "monthlyLimitLabel": "Abrechnungszeitraum {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Aufgabe {{cost}}",
+    "sessionEstimateLabel": "Geschätzte Aufgabenkosten {{cost}}",
+    "sessionValueEstimateLabel": "Schätzwert {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12828,6 +12951,7 @@
     "extraUsageEnabled": "Zusatznutzung aktiviert",
     "costLine": "Kosten dieser Nachricht: {{cost}}",
     "valueLine": "Token-Wert dieser Nachricht: {{cost}}",
+    "estimateLine": "Geschätzte Kosten dieser Nachricht: {{cost}}",
     "noBilledCost": "Kosten für diese Nachricht nicht verfügbar; nur Nutzung wird angezeigt",
     "latestMessageTitle": "Letzte Nachricht",
     "turnCostUnavailable": "Kosten für diese Nachricht nicht verfügbar",
@@ -16080,7 +16204,7 @@
         "reactions": "Emoji-Reaktionen",
         "reactionsHint": "Automatisch mit einem Emoji auf eingehende Nachrichten reagieren.",
         "progressCard": "Fortschrittskarte",
-        "progressCardHint": "Wenn die Karte deaktiviert ist, wird der Fortschritt ausgeblendet und das Ergebnis als neue Nachricht gesendet.",
+        "progressCardHint": "Wenn die Karte deaktiviert ist, wird kein Fortschritt angezeigt. Die Antwort kommt meist nach Abschluss der Aufgabe als neue Nachricht. Bevor eine Frage gestellt oder um Bestätigung gebeten wird, kann dennoch schon ein Teil des Antworttexts gesendet werden.",
         "saveFailed": "Speichern fehlgeschlagen. Bitte erneut versuchen."
       },
       "externalNote": "Nach der Verknüpfung nehmen Telegram und Feishu/Lark private Nachrichten nur vom Besitzer an. Für Gruppen gelten die jeweiligen Teilnahme-Einstellungen und die Tool-Berechtigungen von {{name}}. Getrennte Aufgaben teilen Dateien und Erinnerungen.",
@@ -18420,6 +18544,7 @@
       "waitingForDevice": "Nicht gesendet · Wird gesendet, sobald der andere Computer wieder verbunden ist",
       "stopping": "Wird gestoppt",
       "queued": "In der Warteschlange",
+      "workdirMissing": "Nicht gesendet – Arbeitsordner fehlt",
       "editingInComposer": "Wird im Eingabefeld unten bearbeitet…",
       "moveUp": "Nach vorne verschieben",
       "moveDown": "Nach hinten verschieben",
@@ -19374,6 +19499,7 @@
       "tokens": "{{count}} Tokens",
       "toolUses_one": "{{count}} Tool-Aufruf",
       "toolUses_other": "{{count}} Tool-Aufrufe",
+      "requestedCount": "Angefordert: {{count}}",
       "lastTool": "Letztes Tool: {{tool}}",
       "outputFile": "Ausgabe: {{path}}",
       "runningFor": "Läuft seit {{duration}}",
@@ -19614,6 +19740,9 @@
       "attachmentSourceUnavailableNamed": "Der Anhang „{{name}}“ ist nicht mehr verfügbar",
       "attachmentSourceUnavailable": "Ein Anhang ist nicht mehr verfügbar",
       "attachmentSourceUnavailableRecovery": "Entferne den Anhang oder füge ihn erneut hinzu und sende dann die Nachricht.",
+      "workdirMissing": "Das Arbeitsverzeichnis dieser Aufgabe existiert nicht mehr, daher wurde deine Nachricht nicht gesendet.",
+      "workdirMissingQueuedRecovery": "Deine Nachricht bleibt erhalten. Stelle das Verzeichnis wieder her und wähle „Erneut versuchen“, um sie unverändert zu senden, oder starte eine neue Aufgabe.",
+      "workdirMissingRecovery": "Stelle das Verzeichnis vor einem neuen Versuch wieder her oder starte eine neue Aufgabe.",
       "attachmentAccessDeniedRecovery": "Speichere eine Kopie unter Downloads oder in einem anderen zugänglichen Ordner, entferne den ursprünglichen Anhang und füge die Kopie über die Anhang-Schaltfläche hinzu, bevor du erneut sendest.",
       "providerSafetyRefusalWithProvider": "Die Sicherheitsrichtlinie von {{provider}} hat diese Antwort blockiert. Passe deine Anfrage an oder wechsle das Modell und versuche es erneut.",
       "overloadRetryingWithProvider": "{{provider}} ist vorübergehend ausgelastet. Automatischer Neuversuch ({{attempt}}/{{maxAttempts}})…",
@@ -20295,6 +20424,10 @@
       "openLink": "Link öffnen",
       "anchorNotFound": "Überschrift nicht gefunden",
       "openInSidebarBrowser": "In Seitenleiste öffnen",
+      "openInPopupPreview": "Im Vorschaufenster öffnen",
+      "openInSidebarBrowserTip": "In der Seitenleiste öffnen (Standard in den Einstellungen änderbar)",
+      "sidebarPreviewSettingHint": "In den Einstellungen lässt sich die Seitenleiste als Standard für Medien und Dateien festlegen",
+      "openPreviewSettings": "Einstellungen öffnen",
       "openInSidebarFileBrowser": "In Dateiliste finden",
       "openInSidebarFileBrowserFailed": "Öffnen im Dateibrowser der Seitenleiste fehlgeschlagen",
       "openInSidebarFileBrowserOutsideWorkdir": "Diese Datei liegt außerhalb des Arbeitsverzeichnisses der aktuellen Aufgabe und kann im Dateibrowser der Seitenleiste nicht gefunden werden",
@@ -21074,6 +21207,7 @@
       "loading": "Aufgabe wird geladen…",
       "syncing": "Aufgabe wird synchronisiert…",
       "suspectStall": "Diese Runde wurde länger nicht aktualisiert — der Stream wurde möglicherweise unterbrochen",
+      "syncHalted": "Diese Aufgabe konnte nicht synchronisiert werden — automatische Wiederholung pausiert",
       "finalizeStuck": "Runde beenden",
       "issue": {
         "auth-failed": "Die Anmeldung ist abgelaufen — melde dich erneut an, um die Remoteverbindung wiederherzustellen",
@@ -21525,6 +21659,7 @@
       "confirmDelete": {
         "title": "Aufgabe löschen",
         "description": "Diese Aufgabe löschen? Das kann nicht rückgängig gemacht werden.",
+        "collaborationHint": "Das Löschen einer Zusammenarbeitsaufgabe beendet die Zusammenarbeit nicht automatisch. Falls die Zusammenarbeit noch läuft, prüfe zuerst, ob sie beendet werden soll.",
         "dirtyWorktreeWarning": "Der Worktree dieser Aufgabe enthält nicht committete Änderungen. Sie werden vor dem Löschen als Git-Snapshot gespeichert (der Branch bleibt erhalten und kann über git wiederhergestellt werden).",
         "gitOperationWorktreeWarning": "Das Worktree dieser Aufgabe enthält eine laufende Git-Operation oder ungelöste Konflikte. Dieser Zustand wird vor dem Löschen als Git-Snapshot gespeichert (der Branch bleibt erhalten und kann über git wiederhergestellt werden).",
         "unknownWorktreeWarning": "Der Worktree-Status dieser Aufgabe konnte nicht überprüft werden. Eventuelle nicht committete Änderungen werden vor dem Löschen geschützt.",
@@ -21737,6 +21872,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Ordner als Projekt hinzufügen",
         "menu": "Projektmenü für {{name}}",
         "previewFailed": "Die Aufgaben dieses Projekts konnten nicht geladen werden. Versuche es erneut.",
         "remotePreviewFailed": "Die Aufgaben des Remote-Projekts konnten nicht geladen werden. Prüfe die Verbindung und die Cindy-Version auf dem anderen Computer.",
@@ -23042,7 +23178,7 @@
         "manually": "Manuell",
         "session": "Aufgabe",
         "silentRun": "Stille Ausführung",
-        "silentRunTooltip": "Wenn aktiviert, benachrichtigen erfolgreiche Ausführungen standardmäßig nicht. Verlangt der Aufgaben-Prompt eine Benachrichtigung unter bestimmten Bedingungen, meldet sich die KI, sobald diese erfüllt sind. Fehler und Ausnahmen werden weiterhin gemeldet.",
+        "silentRunTooltip": "Bei stillen Ausführungen werden Erfolge standardmäßig weder gemeldet noch automatisch an Feishu, WeCom oder Gruppen gesendet. Verlangt der Aufgaben-Prompt eine Benachrichtigung unter bestimmten Bedingungen, kann die KI eine Benachrichtigung anfordern. Fehler werden weiterhin gemäß den Benachrichtigungseinstellungen gemeldet; derselbe noch nicht behobene Fehler wird möglicherweise nicht erneut gemeldet.",
         "finishSendToFeishu": "Ergebnis an FeishuBot senden",
         "finishSendToWecomGroup": "Ergebnis an WeCom-Gruppe senden",
         "configWecomGroup": "WeCom-Gruppenbenachrichtigungen konfigurieren",
@@ -23050,7 +23186,8 @@
         "finishSendToGroup": "An Cindy-Gruppe senden",
         "groupPickerPlaceholder": "Gruppe auswählen",
         "groupSenderAssistant": "@Cindy",
-        "device": "Computer"
+        "device": "Computer",
+        "timezone": "Zeitzone"
       },
       "runSession": {
         "label": "Ausführungsaufgabe",
@@ -23369,7 +23506,13 @@
       },
       "runSettings": "Ausführungseinstellungen",
       "deviceOfflineWarning": "{{device}} ist offline. Der Entwurf bleibt erhalten und kann nach erneuter Verbindung gespeichert werden.",
-      "remoteWorkingDirPlaceholder": "Ordnerpfad auf dem Zielcomputer eingeben"
+      "remoteWorkingDirPlaceholder": "Ordnerpfad auf dem Zielcomputer eingeben",
+      "timezone": {
+        "common": "Häufige Zeitzonen",
+        "all": "Alle Zeitzonen",
+        "searchPlaceholder": "Zeitzone suchen…",
+        "noResults": "Keine passenden Zeitzonen"
+      }
     },
     "chips": {
       "selectProject": "Projekt auswählen",
@@ -25414,6 +25557,7 @@
       "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Freund oder Worker.",
       "companionLeadDefaultTitle": "{{name}} · Zusammenarbeit",
       "companionGoalLabel": "Woran wollt ihr gemeinsam arbeiten?",
+      "companionGoalRequired": "Gib an, woran ihr gemeinsam arbeiten möchtet.",
       "carrySourceContext": "Letzten Chat mit {{name}} mitnehmen ({{count}} Nachr.)",
       "companionGoalPlaceholderWithContext": "Ziel oder Aufgabe beschreiben (leer lassen, um den letzten Chat mit {{name}} fortzuführen)",
       "companionGoalPlaceholderNoContext": "Beschreibe das gemeinsame Ziel oder die Aufgabe…",
@@ -28215,6 +28359,7 @@
     "additional": "Zusätzliche Gebühren",
     "unknownModel": "Modell nicht erfasst",
     "estimate": "Geschätzter Wert",
+    "estimatedCost": "Geschätzte Kosten",
     "charged": "Nutzungsgebühr",
     "loading": "Details werden geladen…",
     "unavailable": "Für diesen Eintrag sind keine Details verfügbar.",
@@ -28734,6 +28879,7 @@
       "retiredStrategies": "Nicht mehr angeboten",
       "effort": "Denkintensität",
       "effortHint": "Standard für Quellen ohne eigene Einstellung; unterstützt ein Modell diese Stufe nicht, wird die nächstgelegene verwendet.",
+      "autoEffortFollow": "Modell folgen",
       "weight": "Gewichtung",
       "weightAria": "Gewichtung für „{{name}}“",
       "invalidKey": "Ungültiger API-Schlüssel",
@@ -28912,8 +29058,10 @@
     "turnSwitch": {
       "alignment": "Verteilung der Route angepasst, von {{from}} zu {{to}} gewechselt",
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
-      "sourceDisabled": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt",
-      "sourceDisabledCredits": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",
+      "sourceDisabled": "{{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt",
+      "sourceDisabledCredits": "{{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",
+      "modelDisabled": "Das Modell {{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt",
+      "modelDisabledCredits": "Das Modell {{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",
       "imageInput": "Nachricht enthält Bilder; auf eine bildfähige Quelle gewechselt",
       "cacheExpired": "Aufgabe nach längerer Pause fortgesetzt; Quelle nach Route neu gewählt"
     },

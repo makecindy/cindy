@@ -4,17 +4,30 @@ function isPrimaryClick(event: MouseEvent) {
   return event.button === 0 && !event.ctrlKey;
 }
 
+function menuItem(target: EventTarget) {
+  return target instanceof Element ? target.closest('[role^="menuitem"]') : null;
+}
+
 export function useTeammateMenuPointerGuard(openMenu: object | null) {
-  const pressedMenu = useRef<object | null>(null);
+  const press = useRef<{ menu: object; item: Element; pointerId: number } | null>(null);
 
   return {
     onPointerDownCapture: (event: PointerEvent) => {
-      pressedMenu.current = isPrimaryClick(event) ? openMenu : null;
+      const item = menuItem(event.target);
+      press.current = openMenu && item && isPrimaryClick(event)
+        ? { menu: openMenu, item, pointerId: event.pointerId }
+        : null;
+    },
+    onPointerCancelCapture: () => {
+      press.current = null;
     },
     onPointerUpCapture: (event: PointerEvent) => {
-      const startedInMenu = openMenu !== null && pressedMenu.current === openMenu;
-      pressedMenu.current = null;
-      if (!startedInMenu || !isPrimaryClick(event)) event.preventDefault();
+      const start = press.current;
+      press.current = null;
+      if (!start || start.menu !== openMenu || start.pointerId !== event.pointerId
+        || start.item !== menuItem(event.target) || !isPrimaryClick(event)) {
+        event.preventDefault();
+      }
     },
     onClickCapture: (event: MouseEvent) => {
       if (!isPrimaryClick(event)) {

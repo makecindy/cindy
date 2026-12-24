@@ -53,6 +53,7 @@ import {
   listInstalledGhostsForOwner,
 } from '../ghostAvailability.js';
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
+import { invalidateAgentSkillListCache } from '../../maker-ipc/agentSkillListCacheCore.js';
 
 const productionIdentityDeps = {
   onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents,
@@ -123,6 +124,7 @@ const productionIdentityDeps = {
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
   createTrustedBundledIdMatcher,
+  invalidateAgentSkillListCache,
   libraryRestartRequiredReason: (): string | null => null,
   clearStalePluginPageActivityOnKeyChange,
   getPluginSessionCleanupKey: (): string | undefined => undefined,
@@ -255,6 +257,7 @@ export function createGhostProductionCallbacks<Result>(options: {
   ).outputText;
   return (deps) => {
     const merged = { ...productionIdentityDeps, ...instanceLookupDeps(deps),
+      cancelCardActionPendingForGhost: () => {},
       cardReplies: interactionCore.createCardReplyOwnership(), cardTarget: new AsyncLocalStorage(),
       invocationRuntimeGenerations: new Map(), onAppSessionInvalidated: () => {},
       notifyLocalPluginCatalogChangeListeners: () => {},

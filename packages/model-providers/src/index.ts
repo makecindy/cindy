@@ -91,6 +91,8 @@ export {
   sortPresetsForRegion,
 } from "./catalog.js";
 export { expandPresetModels } from "./presetModels.js";
+export { catalogModelIdentity, type CatalogModelIdentity } from "./catalogModelIdentity.js";
+export { ORG_BYOK_PREFIX, stripContextWindowSuffix, type ModelIdentity, type ModelIdentityConfig, type ModelIdentityResolver } from "./modelIdentity/index.js";
 
 export {
   buildUserProvider,

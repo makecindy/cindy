@@ -6,12 +6,14 @@
   "apple": {
     "podspecPath": "./ios/CindyComposer.podspec",
     "modules": [
-      "CindyComposerModule"
+      "CindyComposerModule",
+      "CindyComposerKeyboardModule"
     ]
   },
   "android": {
     "modules": [
-      "app.cindy.composer.CindyComposerModule"
+      "app.cindy.composer.CindyComposerModule",
+      "com.cindy.composer.CindyComposerKeyboardModule"
     ]
   }
 }

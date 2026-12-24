@@ -61,6 +61,7 @@ export interface GroupChatToolCallbacks {
     mentionAll?: boolean;
     asTeammate?: boolean;
     idempotencyKey?: string;
+    followReplies?: boolean;
   }): Promise<GroupToolOutcome>;
   replyThread(input: {
     callerSessionId?: string;
@@ -270,7 +271,9 @@ export function registerGroupChatTools(
     description:
       '在群主时间线发送消息，或引用回复某条消息（传 quote_message_id）。默认以登录用户身份发言。用户明确要求以当前伙伴身份发言时，传 as_teammate=true；从伙伴私聊或向其他群发言时指定 group_id。' +
       '以伙伴身份主动 @ 其他伙伴时，teammate_execution_status=unconfirmed 表示消息已发出，无法确认对方是否开始处理。不要据此宣称对方已接手或重复发送。' +
-      '注意：若你要围绕某条消息新建讨论话题或回复已有话题，请用 reply_group_thread。',
+      '注意：若你要围绕某条消息新建讨论话题或回复已有话题，请用 reply_group_thread。' +
+      '需要群成员回答后才能继续当前任务时，传 follow_replies=true：发出后宿主跟进这条消息，他人在它的话题里回复或引用它回复时，把回复送回当前任务并唤醒继续。' +
+      '传了之后直接结束本轮等待，不要轮询群消息、不要建定时检查；回执里的 follow_replies.status=following 表示已开始跟进。',
     inputShape: {
       group_id: groupSelector,
       text: z.string().trim().min(1).max(8000).describe('要发送的消息正文（支持 Markdown）。'),
@@ -279,6 +282,7 @@ export function registerGroupChatTools(
       mention_all: z.boolean().optional().describe('是否 @所有人（须具备群主/管理员权限或群已开启成员 @所有人；as_teammate=true 时不可用）。'),
       as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份发送（须已加入目标群且本机为其宿主）；默认 false（以登录人类用户身份发送）。'),
       idempotency_key: idempotencyKey,
+      follow_replies: z.boolean().optional().describe('true=发出后跟进回复：他人在这条消息的话题里回复或引用它回复时，宿主把回复送回当前任务并唤醒（最多 3 天、5 次）。仅普通任务可用。'),
     },
     handler: async (args) => {
       if (isPlugin() && args.as_teammate === true) {
@@ -293,6 +297,7 @@ export function registerGroupChatTools(
         ...(args.mention_all !== undefined ? { mentionAll: args.mention_all } : {}),
         ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
         ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
+        ...(args.follow_replies === true ? { followReplies: true } : {}),
       }));
     },
   });

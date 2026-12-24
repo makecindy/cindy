@@ -5,6 +5,12 @@ import {
 } from '@cindy/maker-shared/image-annotation-marks';
 import { createHash } from 'node:crypto';
 import type { materializeToolProcessMedia } from './cindy-media/toolProcessMedia.js';
+import {
+  commandImageSource,
+  readCommandImageScope,
+  type CommandImageScope,
+  type CommandImageSource,
+} from './cindy-media/commandImagePaths.js';
 import { taskMediaFromBytes } from './cindy-media/taskMediaProvenance.js';
 import {
   withToolProcessMedia,
@@ -29,6 +35,7 @@ import type {
 } from './assistantSamplingSettlement.js';
 
 import { readAcpPlanTerminal } from '@cindy/maker-shared/message-render';
+import { resolveHistoryToolName } from '@cindy/maker-shared/message-window';
 import { desc, eq } from 'drizzle-orm';
 
 import type {
@@ -962,7 +969,17 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   const MAX_TOOL_USE_INFO_PER_SESSION = 2000;
   const toolUseInfoBySession = new Map<
     string,
-    Map<string, { toolName: string; mcpToolName?: string; input?: unknown; isSnapshot?: boolean }>
+    Map<
+      string,
+      {
+        toolName: string;
+        historyToolName?: string;
+        mcpToolName?: string;
+        input?: unknown;
+        isSnapshot?: boolean;
+        commandImages?: CommandImageScope;
+      }
+    >
   >();
   const pendingPiToolUseRowsBySession = new Map<string, Map<string, string>>();
 
@@ -996,9 +1013,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     mcpToolName?: string,
   ): void {
     const map = getOrCreateSessionMap(toolUseInfoBySession, sessionId);
+    const commandImages = mcpToolName ? undefined : readCommandImageScope(toolName, input);
+    const resolvedHistoryToolName = resolveHistoryToolName(toolName, input);
     map.set(toolUseId, {
       toolName,
+      ...(resolvedHistoryToolName !== toolName ? { historyToolName: resolvedHistoryToolName } : {}),
       ...(mcpToolName ? { mcpToolName } : {}),
+      ...(commandImages ? { commandImages } : {}),
       input: retainToolUseInputForTurn(toolName, input, mcpToolName),
       ...(isSnapshot ? { isSnapshot: true } : {}),
     });
@@ -1022,7 +1043,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     }
   }
   function getHistoryToolName(sessionId: string, toolUseId: string): string {
-    return toolUseInfoBySession.get(sessionId)?.get(toolUseId)?.toolName ?? '';
+    const info = toolUseInfoBySession.get(sessionId)?.get(toolUseId);
+    return info?.historyToolName ?? info?.toolName ?? '';
   }
 
   const updatableToolUsePersistIdBySession = new Map<string, Map<string, string>>();
@@ -1215,7 +1237,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     knownToolUseIds: Set<string>;
     pendingToolUseIds: Set<string>;
     toolUseCreatedAt: Map<string, number>;
-    toolUseInfo?: Map<string, { toolName: string; mcpToolName?: string; input?: unknown }>;
+    toolUseInfo?: Map<string, { toolName: string; mcpToolName?: string; input?: unknown; commandImages?: CommandImageScope }>;
     toolResultIdByToolUseId: Map<string, string>;
     pendingFullTextByToolUseId: Map<string, { text: string; createdAt: number }>;
     toolResultContentByClientId: Map<string, string>;
@@ -1469,13 +1491,21 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       if (!persistId || (scope === 'background' && backgroundTurnPredatesSessionClear(sessionId, backgroundTurnStartedAt))) {
         return undefined;
       }
-      const tools = toolUseInfoBySession.get(sessionId);
-      if (tools?.has(toolUseId)) {
-        tools.set(toolUseId, {
-          toolName,
-          ...(mcpToolName ? { mcpToolName } : {}),
-          input: retainToolUseInputForTurn(toolName, persistedInput, mcpToolName),
-        });
+      const commandImages = mcpToolName ? undefined : readCommandImageScope(toolName, persistedInput);
+      const resolvedHistoryToolName = resolveHistoryToolName(toolName, persistedInput);
+      const patchedInfo = {
+        toolName,
+        ...(resolvedHistoryToolName !== toolName ? { historyToolName: resolvedHistoryToolName } : {}),
+        ...(mcpToolName ? { mcpToolName } : {}),
+        ...(commandImages ? { commandImages } : {}),
+        input: retainToolUseInputForTurn(toolName, persistedInput, mcpToolName),
+      };
+      const infoMaps = [
+        toolUseInfoBySession.get(sessionId),
+        ...(backgroundTurnPersistStatesBySession.get(sessionId) ?? []).map((state) => state.toolUseInfo),
+      ];
+      for (const infoMap of infoMaps) {
+        if (infoMap?.has(toolUseId)) infoMap.set(toolUseId, patchedInfo);
       }
       enqueueWrite(sessionId, `tool_use_update:${sessionId}:${persistId}`, async (ownerScope) => {
         const updated = await updateDbMessageContent(sessionId, persistId, content);
@@ -1510,6 +1540,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         return undefined;
       }
       if (toolUseId && !isSnapshot) {
+        const commandImages = mcpToolName ? undefined : readCommandImageScope(toolName, persistedInput);
         const state: BackgroundTurnPersistState = {
           createdAt,
           agentMeta,
@@ -1522,6 +1553,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
               {
                 toolName,
                 ...(mcpToolName ? { mcpToolName } : {}),
+                ...(commandImages ? { commandImages } : {}),
                 input: retainToolUseInputForTurn(toolName, persistedInput, mcpToolName),
               },
             ],
@@ -2129,7 +2161,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     data: { toolUseId?: unknown; fullText?: unknown; isError?: unknown },
     agentMeta: AgentMeta | null,
     scope: 'turn' | 'background' = 'turn',
-  ): { persistId: string; content: string } | null {
+  ): { persistId: string; content: string; commandImages?: CommandImageSource } | null {
     const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : '';
     const rawText = typeof data.fullText === 'string' ? data.fullText : null;
     const isError = data.isError === true;
@@ -2149,6 +2181,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const toolInfo =
       backgroundState?.toolUseInfo?.get(toolUseId) ??
       toolUseInfoBySession.get(sessionId)?.get(toolUseId);
+    const startedAt = (backgroundState?.toolUseCreatedAt ?? toolUseCreatedAtBySession.get(sessionId))?.get(toolUseId);
+    const commandImages = toolInfo?.commandImages && startedAt !== undefined && !isError
+      ? commandImageSource(toolInfo.commandImages, rawText, startedAt)
+      : undefined;
+    if (toolInfo) delete toolInfo.commandImages;
     const recoveredText =
       recoverHostMcpPresentationResult({
         sessionId,
@@ -2197,7 +2234,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           ),
         });
         if (scope !== 'background') notePersistedMessage(sessionId, 'tool_result', persistId);
-        return { persistId, content: fullText };
+        return { persistId, content: fullText, ...(commandImages ? { commandImages } : {}) };
       }
       pending.set(toolUseId, { text: fullText, createdAt });
       return null;
@@ -2212,7 +2249,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         prevMeta.fullHash !== '' &&
         prevMeta.fullLength === fullText.length &&
         prevMeta.fullHash === hashToolResultText(fullText));
-    if (isSameContent) return null;
+    if (isSameContent) {
+      return commandImages
+        ? {
+            persistId: target,
+            content: contentWithProcessMedia(contentMap, target, fullText),
+            commandImages,
+          }
+        : null;
+    }
     const cappedPrev =
       prevMeta?.capped ?? (prev === undefined ? undefined : capToolResultTextForPersist(prev));
     const capped = persistableToolResultContent(sessionId, fullText);
@@ -2227,7 +2272,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       );
     }
     if (scope !== 'background') notePersistedMessage(sessionId, 'tool_result', target);
-    return { persistId: target, content: contentWithProcessMedia(contentMap, target, fullText) };
+    return {
+      persistId: target,
+      content: contentWithProcessMedia(contentMap, target, fullText),
+      ...(commandImages ? { commandImages } : {}),
+    };
   }
 
   function onInteractionMessage(

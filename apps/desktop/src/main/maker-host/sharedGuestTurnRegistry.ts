@@ -22,6 +22,7 @@ export interface SharedGuestTurnSession {
 export type SharedGuestTurnSend = (options: Partial<SessionSendOptions>) => Promise<SessionSendResult>;
 
 interface GuestTurn {
+  token: symbol;
   session: SharedGuestTurnSession;
   generation: number;
   holders: Set<symbol>;
@@ -96,6 +97,10 @@ export function createSharedGuestTurnRegistry() {
     return getActiveSession(session.id) === session;
   }
 
+  function activeToken(sessionId: string): symbol | undefined {
+    return isActive(sessionId) ? turns.get(sessionId)?.token : undefined;
+  }
+
   function hold(entry: GuestTurn): () => void {
     const token = Symbol();
     entry.holders.add(token);
@@ -112,6 +117,7 @@ export function createSharedGuestTurnRegistry() {
     let unsubscribe = () => {};
     let unsubscribeStatus = () => {};
     const entry: GuestTurn = {
+      token: Symbol(),
       session,
       generation,
       holders: new Set(),
@@ -201,11 +207,13 @@ export function createSharedGuestTurnRegistry() {
     return (outer) => track(session, (inner) => send(composeSend(outer, inner)));
   }
 
-  return { getActiveSession, isActive, isActiveForSession, wasGuestTurn, matchesRecordedTurn, mark, track, wrap, continuation };
+  return { getActiveSession, isActive, isActiveForSession, activeToken, wasGuestTurn, matchesRecordedTurn, mark, track, wrap, continuation };
 }
 
 const guestTurns = createSharedGuestTurnRegistry();
 const sharedGuestInputSessions = new AsyncLocalStorage<ReadonlySet<string>>();
+
+export const activeSharedGuestTurnToken = guestTurns.activeToken;
 
 export function isSharedGuestTurnActive(sessionId: string | undefined): boolean {
   if (!sessionId) return false;
