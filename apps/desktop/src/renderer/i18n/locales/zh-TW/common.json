@@ -2691,19 +2691,6 @@
       },
       "title": "外觀",
       "modeLabel": "顯示模式",
-      "limitedAppearance": {
-        "label": "介面特效",
-        "mascot": "節日貓咪",
-        "options": {
-          "off": "無",
-          "christmas": "聖誕白雪"
-        },
-        "menu": {
-          "hideMascot": "隱藏貓咪",
-          "closeAll": "關閉所有",
-          "openSettings": "前往外觀設定"
-        }
-      },
       "appIcon": {
         "label": "Dock 圖示",
         "description": "選擇應用程式在 Dock 中使用的圖示",

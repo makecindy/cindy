@@ -4,8 +4,6 @@ import { isAcpInlineMediaLimit } from '../../../shared/inputError';
 import { manualQueueMergeRunLengths } from '../../../shared/manualQueueMerge';
 import { queueDispatchRow } from '../../../shared/agentInputQueue';
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
-import { WinterSnow } from '@/components/xmas/WinterDecor';
-import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
@@ -1121,7 +1119,6 @@ function CCAgentSessionContent({
   const onSessionNavigate = onSessionNavigateProp ?? inheritedSessionNavigate ?? undefined;
   const { t, i18n } = useTranslation();
   const uiLocale = i18n.resolvedLanguage ?? i18n.language;
-  const christmasActive = useActiveLimitedAppearance() === 'christmas';
   const hasWorkdirMenu = usePluginUiHas('workdir.menu');
   const hasPluginStatusbar = usePluginUiHas('statusbar');
   const hasTrailingPluginStatusbar = usePluginUiHas('statusbar.trailing');
@@ -7421,7 +7418,7 @@ function CCAgentSessionContent({
         setWorkdir={setRightSidebarWorkdir}
       />
       <section
-        className={cn(christmasActive && 'winter-panel', 'relative flex h-full w-full flex-col bg-content-area')}
+        className="relative flex h-full w-full flex-col bg-content-area"
         data-pet-bounds=""
         data-plugin-ui-task={!session?.remoteHostId && !session?.deviceLinkDeviceId ? sessionId : undefined}
         aria-label={t('ccAgent.layout.chatDropAreaAria')}
@@ -7489,7 +7486,6 @@ function CCAgentSessionContent({
           }
         }}
       >
-        {ownsRoute && christmasActive && <WinterSnow />}
         {ownsRoute && session ? (
           botChatIdentity ? (
             <BotSessionContentHeaderRegistration bot={botChatIdentity} />

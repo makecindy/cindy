@@ -2691,19 +2691,6 @@
       },
       "title": "외관",
       "modeLabel": "표시 모드",
-      "limitedAppearance": {
-        "label": "화면 효과",
-        "mascot": "홀리데이 고양이",
-        "options": {
-          "off": "없음",
-          "christmas": "화이트 크리스마스"
-        },
-        "menu": {
-          "hideMascot": "고양이 숨기기",
-          "closeAll": "모두 끄기",
-          "openSettings": "외관 설정 열기"
-        }
-      },
       "appIcon": {
         "label": "Dock 아이콘",
         "description": "Dock에 표시할 앱 아이콘을 선택합니다",

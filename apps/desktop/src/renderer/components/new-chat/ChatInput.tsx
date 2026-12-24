@@ -1,7 +1,6 @@
 import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 import '@/styles/chatContentDirection.css';
 import { TaskPetInput } from '@/cindy-brain/ComposerPetSlot';
-import { WinterCap } from '@/components/xmas/WinterDecor';
 import {
   useCallback,
   useEffect,
@@ -9014,9 +9013,7 @@ export function ChatInput({
       {composerHeaderTarget === undefined ? pluginHeader : composerRegionVisible && pluginHeader &&
         composerHeaderTarget && createPortal(pluginHeader, composerHeaderTarget)}
       <div ref={paletteAnchorRef} className="relative w-full">
-        {composerRegionVisible && <TaskPetInput anchor={paletteAnchorRef} editor={editor}>
-          {active => <WinterCap editor={editor} mascot={!active && Boolean(sessionId)} busy={showStopButton} />}
-        </TaskPetInput>}
+        {composerRegionVisible && <TaskPetInput anchor={paletteAnchorRef} editor={editor} />}
         <ComposerCard
           ref={mergedCardRef}
           framed={showFusedWrapper}

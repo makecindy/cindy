@@ -2729,19 +2729,6 @@
       },
       "title": "Darstellung",
       "modeLabel": "Darstellungsmodus",
-      "limitedAppearance": {
-        "label": "Oberflächeneffekte",
-        "mascot": "Festtagskatze",
-        "options": {
-          "off": "Keine",
-          "christmas": "Weiße Weihnacht"
-        },
-        "menu": {
-          "hideMascot": "Katze ausblenden",
-          "closeAll": "Alles ausschalten",
-          "openSettings": "Zu den Darstellungseinstellungen"
-        }
-      },
       "appIcon": {
         "label": "Dock-Symbol",
         "description": "Wähle das Symbol, das die App im Dock verwendet",

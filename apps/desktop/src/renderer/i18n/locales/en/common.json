@@ -2729,19 +2729,6 @@
       },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
-      "limitedAppearance": {
-        "label": "Interface effects",
-        "mascot": "Holiday cat",
-        "options": {
-          "off": "None",
-          "christmas": "White Christmas"
-        },
-        "menu": {
-          "hideMascot": "Hide cat",
-          "closeAll": "Turn everything off",
-          "openSettings": "Open appearance settings"
-        }
-      },
       "appIcon": {
         "label": "Dock icon",
         "description": "Choose the icon the app uses in the Dock",

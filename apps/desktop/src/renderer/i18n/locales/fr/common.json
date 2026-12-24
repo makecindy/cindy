@@ -2777,19 +2777,6 @@
       },
       "title": "Apparence",
       "modeLabel": "Mode d'apparence",
-      "limitedAppearance": {
-        "label": "Effets d’interface",
-        "mascot": "Chat festif",
-        "options": {
-          "off": "Aucun",
-          "christmas": "Noël blanc"
-        },
-        "menu": {
-          "hideMascot": "Masquer le chat",
-          "closeAll": "Tout désactiver",
-          "openSettings": "Ouvrir les réglages d’apparence"
-        }
-      },
       "appIcon": {
         "label": "Icône du Dock",
         "description": "Choisissez l’icône utilisée par l’app dans le Dock",
