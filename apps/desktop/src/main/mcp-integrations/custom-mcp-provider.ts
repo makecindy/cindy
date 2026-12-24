@@ -1,3 +1,4 @@
+import { hasAuthorizationHeader } from '../../shared/customMcp.js';
 import {
   canonicalMcpFingerprint,
   type CodexHttpMcpServerConfig,
@@ -26,10 +27,6 @@ function encodeEnvSegment(raw: string): string {
 
 function headerEnvVar(id: string, headerName: string): string {
   return `CUSTOM_MCP_${encodeEnvSegment(id)}_HDR_${encodeEnvSegment(headerName)}`;
-}
-
-function hasAuthorizationHeader(headers: Record<string, string>): boolean {
-  return Object.keys(headers).some((k) => k.toLowerCase() === 'authorization');
 }
 
 export class CustomMcpProvider implements McpProvider {

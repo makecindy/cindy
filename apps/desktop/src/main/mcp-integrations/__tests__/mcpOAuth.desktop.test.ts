@@ -120,3 +120,13 @@ it('persists needs-relogin state after refresh rejection until reconnecting or d
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+it('preserves grants across ordinary header edits and respects static authorization', () => {
+  const config = { id: 'tenant', name: 'Tenant', transport: 'http' as const, url: 'https://example.test/mcp', headers: {} };
+  const tenant = { ...config, headers: { 'X-Tenant': 'example' } };
+  desktopMcpOAuth(config)!.write(JSON.stringify(grant('https://example.test')));
+  forgetMcpOAuth(config.id, tenant);
+  expect(desktopMcpOAuth(tenant)?.state()).toBe('connected');
+  expect(desktopMcpOAuth({ ...config, headers: { AuThOrIzAtIoN: 'custom' } })).toBeUndefined();
+  forgetMcpOAuth(config.id);
+});

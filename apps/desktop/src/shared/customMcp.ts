@@ -4,6 +4,10 @@ import type { BotModelRoute } from './botModelChain.js';
 export const MCP_TRANSPORTS = ['http', 'sse'] as const;
 export type McpTransport = (typeof MCP_TRANSPORTS)[number];
 
+export function hasAuthorizationHeader(headers: Record<string, string> = {}): boolean {
+  return Object.keys(headers).some((k) => k.toLowerCase() === 'authorization');
+}
+
 export interface CustomMcpConfig {
   id: string;
   name: string;

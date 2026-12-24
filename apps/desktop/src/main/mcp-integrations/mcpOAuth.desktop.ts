@@ -1,3 +1,4 @@
+import { hasAuthorizationHeader } from '../../shared/customMcp.js';
 import { createHash } from 'node:crypto';
 import { safeStorage, shell } from 'electron';
 import type { CustomMcpConfig, CustomMcpOAuthState } from '../../shared/customMcp.js';
@@ -24,10 +25,13 @@ function storedBinding(raw: string): string | undefined {
 export function forgetMcpOAuth(id: string, next?: CustomMcpConfig) {
   const owner = getCurrentDbClientSnapshot();
   if (!owner) return;
-  if (next && !Object.keys(next.headers ?? {}).length) {
+  if (next) {
     const raw = storage(id).read();
     const previous = sessions.get(owner)?.get(id)?.binding ?? storedBinding(raw);
-    if (!previous || previous === JSON.stringify([next.url, next.transport])) return;
+    if (!previous || previous === JSON.stringify([next.url, next.transport])) {
+      if (hasAuthorizationHeader(next.headers) || readCustomMcpToken(id)) sessions.get(owner)?.delete(id);
+      return;
+    }
   }
   sessions.get(owner)?.delete(id);
   storage(id).write('');
@@ -35,7 +39,7 @@ export function forgetMcpOAuth(id: string, next?: CustomMcpConfig) {
 
 export function desktopMcpOAuth(config: CustomMcpConfig): DesktopMcpOAuth | undefined {
   const owner = getCurrentDbClientSnapshot();
-  if (!owner || Object.keys(config.headers ?? {}).length || readCustomMcpToken(config.id) ||
+  if (!owner || hasAuthorizationHeader(config.headers) || readCustomMcpToken(config.id) ||
       !oauthSecureStorageAvailable({ platform: process.platform, available: safeStorage.isEncryptionAvailable(),
         backend: safeStorage.getSelectedStorageBackend?.() })) return;
   const { id, url, transport } = config;

@@ -24,7 +24,7 @@ If the capability does not appear, check the extension type, current project, en
 
 ## Sign in to a custom MCP service
 
-On the computer that runs the tools, open **Settings → External tools**. Add or edit an HTTP or SSE service. Leave the token and headers blank, then choose **Save and sign in with OAuth** or, on an existing entry, **Authorize** / **Sign in again**. Complete authorization in your browser. The service must advertise OAuth resource metadata and support dynamic client registration. The entry shows whether OAuth is connected or sign-in is required again; choose **Disconnect** to remove stored OAuth credentials without deleting the service configuration. If access is revoked, sign in again from the entry.
+On the computer that runs the tools, open **Settings → External tools**. Add or edit an HTTP or SSE service. Leave the token blank and omit the Authorization header. You can keep other headers. Choose **Save and sign in with OAuth** or, on an existing entry, **Authorize** / **Sign in again**. Complete authorization in your browser. The service must advertise OAuth resource metadata and support dynamic client registration. The entry shows whether OAuth is connected or sign-in is required again; choose **Disconnect** to remove stored OAuth credentials without deleting the service configuration. If access is revoked, sign in again from the entry.
 
 ## Import email addresses for an organization plugin
 
