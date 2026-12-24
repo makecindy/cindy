@@ -199,7 +199,7 @@ function ThreadRepliesSkeleton({ count, label }: { count: number; label: string 
   );
 }
 
-export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onToggleLockTopic, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onToggleLockTopic, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, sidebarSessionId, onRootResolved }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
@@ -219,6 +219,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   resize?: ThreadPanelResize;
   embedded?: boolean;
   visible?: boolean;
+  sidebarSessionId?: string;
   onRootResolved?: (root: BotGroupMessageView) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -935,6 +936,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         selfActorId={group.selfActorId}
         locale={locale}
         shareScope={shareScope}
+        sidebarSessionId={sidebarSessionId}
         sharing={sharing}
         readOnly={readOnly}
         onEdit={editable ? () => startEditThreadMessage(message) : undefined}

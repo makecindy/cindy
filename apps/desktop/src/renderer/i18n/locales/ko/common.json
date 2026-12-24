@@ -5046,6 +5046,8 @@
           "close": "닫기",
           "saved": "API 가격 추정치를 저장했습니다",
           "invalid": "0 이상의 올바른 입력 및 출력 가격을 입력하세요",
+          "invalidFields": "{{fields}}: 0 이상의 올바른 가격을 입력하세요",
+          "invalidSeparator": "{{fields}}: 가격은 소수점(.)으로 입력하세요(예: 0.8)",
           "loadFailed": "가격 추정치를 불러오지 못했습니다. 다시 시도하세요.",
           "saveFailed": "가격 추정치를 저장하지 못했습니다. 다시 시도하세요.",
           "timeOfUse": "시간대별 요금 (피크/비피크)",
@@ -12051,6 +12053,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (전원 연결 시)",
+      "keepAwakeOnBattery": "배터리 사용 시 절전 모드 방지",
+      "batteryHint": "이 옵션을 끄면 배터리 사용 시 시스템의 절전 설정을 따릅니다.",
+      "batteryPrivacyHint": "프라이버시 화면이 켜져 있으면 배터리로 작동할 때도 절전 모드로 전환되지 않습니다.",
       "title": "자리를 비울 때",
       "mode": {
         "system": {
@@ -12704,6 +12710,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "작업 {{cost}}",
     "sessionEstimateLabel": "작업 예상 비용 {{cost}}",
+    "sessionValueEstimateLabel": "작업 추정치 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19574,6 +19581,9 @@
       "attachmentSourceUnavailableNamed": "첨부 파일 ‘{{name}}’을(를) 더 이상 사용할 수 없습니다",
       "attachmentSourceUnavailable": "더 이상 사용할 수 없는 첨부 파일이 있습니다",
       "attachmentSourceUnavailableRecovery": "첨부 파일을 제거하거나 다시 추가한 뒤 메시지를 보내세요.",
+      "workdirMissing": "이 작업의 작업 디렉터리가 더 이상 존재하지 않아 메시지를 보내지 못했습니다.",
+      "workdirMissingQueuedRecovery": "이전 메시지는 그대로 남아 있습니다. 디렉터리를 복원한 뒤 ‘다시 시도’를 눌러 그대로 보내거나 새 작업에서 이어서 진행하세요.",
+      "workdirMissingRecovery": "디렉터리를 복원한 뒤 다시 시도하거나 새 작업에서 이어서 진행하세요.",
       "attachmentAccessDeniedRecovery": "다운로드 등 접근 가능한 폴더에 사본을 저장하고, 원본 첨부 파일을 제거한 뒤 첨부 버튼으로 사본을 추가하여 다시 전송하세요.",
       "providerSafetyRefusalWithProvider": "{{provider}}의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정하거나 다른 모델로 바꿔 다시 시도하세요.",
       "overloadRetryingWithProvider": "{{provider}}가 일시적으로 혼잡합니다. 자동 재시도 중({{attempt}}/{{maxAttempts}})…",
@@ -21656,6 +21666,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "이 폴더를 프로젝트로 추가",
         "menu": "{{name}} 프로젝트 메뉴",
         "previewFailed": "이 프로젝트의 작업을 불러오지 못했습니다. 다시 시도하세요.",
         "remotePreviewFailed": "원격 프로젝트의 작업을 읽을 수 없습니다. 연결 상태와 원격 컴퓨터의 Cindy 버전을 확인하세요.",
@@ -22944,7 +22955,8 @@
         "finishSendToGroup": "그룹으로 전송",
         "groupPickerPlaceholder": "그룹 선택",
         "groupSenderAssistant": "@Cindy",
-        "device": "실행 기기"
+        "device": "실행 기기",
+        "timezone": "시간대"
       },
       "runSession": {
         "label": "실행 작업",
@@ -23263,7 +23275,13 @@
       },
       "runSettings": "실행 설정",
       "deviceOfflineWarning": "{{device}}가 오프라인입니다. 초안은 유지되며 다시 연결되면 저장할 수 있습니다.",
-      "remoteWorkingDirPlaceholder": "대상 컴퓨터의 폴더 경로 입력"
+      "remoteWorkingDirPlaceholder": "대상 컴퓨터의 폴더 경로 입력",
+      "timezone": {
+        "common": "자주 쓰는 시간대",
+        "all": "모든 시간대",
+        "searchPlaceholder": "시간대 검색…",
+        "noResults": "일치하는 시간대가 없습니다"
+      }
     },
     "chips": {
       "selectProject": "프로젝트 선택",
@@ -28597,6 +28615,7 @@
       "retiredStrategies": "더 이상 제공되지 않음",
       "effort": "추론 강도",
       "effortHint": "개별 설정이 없는 소스의 기본값입니다. 모델이 해당 단계를 지원하지 않으면 가장 가까운 지원 단계로 실행합니다.",
+      "autoEffortFollow": "모델 따르기",
       "weight": "가중치",
       "weightAria": "“{{name}}”의 가중치",
       "invalidKey": "유효하지 않은 API 키",

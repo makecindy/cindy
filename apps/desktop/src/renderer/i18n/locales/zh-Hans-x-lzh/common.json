@@ -5046,6 +5046,8 @@
           "close": "阖",
           "saved": "API 估价已存",
           "invalid": "请输有效且不小于 0 之输入、输出价",
+          "invalidFields": "{{fields}}：请填有效且不小于 0 之价",
+          "invalidSeparator": "{{fields}}：请以小数点填价，如 0.8",
           "loadFailed": "API 估价加载未成，请再试",
           "saveFailed": "API 估价存之未成，请再试",
           "timeOfUse": "分时计价（峰谷单价）",
@@ -12051,6 +12053,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}}（接外电时）",
+      "keepAwakeOnBattery": "用电池时常醒",
+      "batteryHint": "关闭则用电池时从系统休眠之设。",
+      "batteryPrivacyHint": "蔽屏开启，用电池时亦常醒。",
       "title": "离座之时",
       "mode": {
         "system": {
@@ -12704,6 +12710,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "此差事 {{cost}}",
     "sessionEstimateLabel": "此差事估算费用 {{cost}}",
+    "sessionValueEstimateLabel": "此差事估值 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19565,6 +19572,9 @@
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
       "attachmentSourceUnavailableRecovery": "移除此件或重加，而后遣讯。",
+      "workdirMissing": "此差事之工作目录已亡，此信未发。",
+      "workdirMissingQueuedRecovery": "原讯尚存。复原目录后点「再试」可依原样遣发，亦可另开新差事以续之。",
+      "workdirMissingRecovery": "复原目录后再试，或另开新差事以续之。",
       "attachmentAccessDeniedRecovery": "请将卷另存至「下载」或他可访问之卷匣，移除原附件，再以附件钮加入副本后遣之。",
       "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。可修所请，或易他模型复试",
       "overloadRetryingWithProvider": "{{provider}} 暂繁，方自重试（{{attempt}}/{{maxAttempts}}）…",
@@ -21656,6 +21666,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "将此目录添为项目",
         "menu": "「{{name}}」项目之目",
         "previewFailed": "未能读取此项目诸务，请再试。",
         "remotePreviewFailed": "远机项目之差事未得读取。请察连线，并核远机 Cindy 是否为新版。",
@@ -22944,7 +22955,8 @@
         "finishSendToGroup": "发到群聊",
         "groupPickerPlaceholder": "选择群聊",
         "groupSenderAssistant": "@Cindy",
-        "device": "行机"
+        "device": "行机",
+        "timezone": "时区"
       },
       "runSession": {
         "label": "行之差事",
@@ -23263,7 +23275,13 @@
       },
       "runSettings": "运行设置",
       "deviceOfflineWarning": "{{device}} 今方离席，草稿已存，俟复联即可落定。",
-      "remoteWorkingDirPlaceholder": "书或贴彼机目录之径"
+      "remoteWorkingDirPlaceholder": "书或贴彼机目录之径",
+      "timezone": {
+        "common": "常用时区",
+        "all": "诸方时区",
+        "searchPlaceholder": "寻城邑或时区…",
+        "noResults": "未得相合时区"
+      }
     },
     "chips": {
       "selectProject": "择案",
@@ -28597,6 +28615,7 @@
       "retiredStrategies": "今已不设",
       "effort": "思之深浅",
       "effortHint": "未别设之源皆从此档；所择模型不支此档时，自动就近配档而行。",
+      "autoEffortFollow": "从模",
       "weight": "权",
       "weightAria": "「{{name}}」之权",
       "invalidKey": "密钥已失效",
