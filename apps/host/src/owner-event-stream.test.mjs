@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
+import { USAGE_TODAY_SPEND_CHANGED } from '../../desktop/src/main/usageBroadcasterCore.ts';
 import { createHostClient, startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.ts';
 import { createEventHub } from './events.mjs';
@@ -55,6 +56,43 @@ test('owner event stream synchronizes before opening, hides payloads, and reconn
   t.after(stop);
   await result.promise;
   assert.deepEqual(observed, ['first', 'second']);
+});
+
+test('automation events reach only connections of their own account, live and on replay', { timeout: 10_000 }, async t => {
+  const events = createEventHub();
+  const ownerA = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  const ownerB = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
+  let current = ownerA;
+  const token = 'fixture-bearer';
+  const instanceId = 'fixture-host';
+  const server = createHostServer({ token, instanceId, events, requiresNativeOwnerEvent, readSessionOwnerStamp: () => current });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const changed = (ownerStamp, scheduleId) => events.publish({ type: 'schedule_event', event: { type: 'changed', scheduleId }, ownerStamp });
+  const received = async owner => {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/events?since=0', {
+      headers: { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId,
+        'x-cindy-host-owner': owner.dataOwnerId, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) },
+      signal: AbortSignal.timeout(8_000),
+    });
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (!buffer.includes('"channel":"fixture:public"')) {
+      const chunk = await reader.read();
+      assert.equal(chunk.done, false);
+      buffer += decoder.decode(chunk.value, { stream: true });
+    }
+    await reader.cancel();
+    return buffer.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)))
+      .filter(event => event.type === 'schedule_event').map(event => event.event.scheduleId);
+  };
+  changed(ownerA, 'schedule-a');
+  current = ownerB;
+  changed(ownerB, 'schedule-b');
+  events.publish({ type: 'plugin_push', channel: 'fixture:public' });
+  assert.deepEqual(await received(ownerB), ['schedule-b']);
+  assert.deepEqual(await received(ownerA), []);
 });
 
 test('the Host shares one native owner filter for GitHub and window terminal events', { timeout: 5000 }, async t => {
@@ -171,6 +209,84 @@ test('new_maker_worktree_branch_changed is hidden from web, non-document, and mi
   assert.deepEqual(await readEvents({ ...nativeHeaders, cookie: webHeaders.cookie }), hiddenBoth);
   assert.deepEqual(await readEvents({ ...nativeHeaders, 'x-cindy-host-owner-generation': '2' }), hiddenBoth);
   assert.deepEqual(await readEvents({ ...nativeHeaders, 'x-cindy-host-owner': 'other-owner' }), hiddenBoth);
+});
+
+test("today's spend reaches only desktop connections of its own account, live and on replay", { timeout: 10_000 }, async t => {
+  const events = createEventHub();
+  const ownerA = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  const ownerB = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
+  let current = ownerA;
+  const token = 'fixture-bearer';
+  const instanceId = 'fixture-host';
+  const server = createHostServer({
+    token, instanceId, events, requiresNativeOwnerEvent, readSessionOwnerStamp: () => current,
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const desktop = owner => ({
+    'x-cindy-host-instance': instanceId,
+    'x-cindy-host-owner': owner.dataOwnerId,
+    'x-cindy-host-owner-generation': String(owner.ownerGeneration),
+  });
+  const spend = (ownerStamp, amount) => events.publish({
+    type: 'plugin_push', channel: USAGE_TODAY_SPEND_CHANGED, payload: { money: { amount, currency: 'USD' } }, ownerStamp,
+  });
+  const fence = () => events.publish({ type: 'plugin_push', channel: 'fixture:public' });
+  const hide = ({ seq }) => ({ type: 'host_event_hidden', seq });
+  async function open(headers, query = '') {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/events' + query, {
+      headers: { authorization: 'Bearer ' + token, ...headers }, signal: AbortSignal.timeout(8_000),
+    });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    t.after(() => reader.cancel().catch(() => {}));
+    const decoder = new TextDecoder();
+    let buffer = '';
+    return async last => {
+      const frames = [];
+      while (frames.at(-1)?.seq !== last.seq) {
+        const end = buffer.indexOf('\n\n');
+        if (end < 0) {
+          const chunk = await reader.read();
+          assert.equal(chunk.done, false, 'the stream closed before the expected event');
+          buffer += decoder.decode(chunk.value, { stream: true });
+          continue;
+        }
+        const data = buffer.slice(0, end).split('\n').find(line => line.startsWith('data: '));
+        buffer = buffer.slice(end + 2);
+        if (data) frames.push(JSON.parse(data.slice(6)));
+      }
+      return frames;
+    };
+  }
+
+  const connections = {
+    matching: await open(desktop(ownerA)),
+    web: await open({}),
+    otherAccount: await open(desktop(ownerB)),
+    otherGeneration: await open(desktop({ ...ownerA, ownerGeneration: 2 })),
+  };
+  const first = spend(ownerA, 1);
+  const firstFence = fence();
+  assert.deepEqual(await connections.matching(firstFence), [first, firstFence]);
+  for (const name of ['web', 'otherAccount', 'otherGeneration']) {
+    assert.deepEqual(await connections[name](firstFence), [hide(first), firstFence], name);
+  }
+
+  current = ownerB;
+  const late = spend(ownerA, 2);
+  const second = spend(ownerB, 3);
+  const secondFence = fence();
+  assert.deepEqual(await connections.otherAccount(secondFence), [hide(late), second, secondFence]);
+  for (const name of ['matching', 'web', 'otherGeneration']) {
+    assert.deepEqual(await connections[name](secondFence), [hide(late), hide(second), secondFence], name);
+  }
+
+  const replay = async headers => (await open(headers, '?since=0'))(secondFence);
+  assert.deepEqual(await replay(desktop(ownerB)), [hide(first), firstFence, hide(late), second, secondFence]);
+  const allHidden = [hide(first), firstFence, hide(late), hide(second), secondFence];
+  assert.deepEqual(await replay(desktop(ownerA)), allHidden);
+  assert.deepEqual(await replay({}), allHidden);
 });
 
 test('native Skill progress is fenced to the subscribed owner and generation at the Host exit', { timeout: 5000 }, async t => {

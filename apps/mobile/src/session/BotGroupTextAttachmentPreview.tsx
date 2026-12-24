@@ -78,6 +78,7 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
   const previewChrome = usePreviewChromeFrame();
   const [source, setSource] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const shareInFlight = useRef(false);
   const [state, setState] = useState<PreviewState>({ status: 'loading' });
   const controller = useRef<AbortController | null>(null);
   const resolveRef = useRef(resolve);
@@ -162,7 +163,8 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
   };
 
   const share = async () => {
-    if (sharing) return;
+    if (shareInFlight.current) return;
+    shareInFlight.current = true;
     setSharing(true);
     let uri: string | null = null;
     const request = controller.current;
@@ -189,7 +191,8 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
         } catch {
         }
       }
-      if (!request?.signal.aborted) setSharing(false);
+      shareInFlight.current = false;
+      if (!controller.current?.signal.aborted) setSharing(false);
     }
   };
 
