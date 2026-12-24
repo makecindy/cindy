@@ -118,6 +118,7 @@ function createJointFixture(t: TestContext, options: { markerFs?: CrossRegionMar
   };
   const boundaryListeners = new Set<() => void>();
   const clients: SyntheticClient[] = [];
+  let failNextPublish = false;
   const published: Array<{ channel: string; payload: unknown; ownerStamp: DataOwnerPushStamp }> = [];
   const remotePushes: Array<{ deviceId: string; channel: string }> = [];
   const calls: Array<{ path: string; method?: string; headers?: Record<string, string> }> = [];
@@ -221,7 +222,13 @@ function createJointFixture(t: TestContext, options: { markerFs?: CrossRegionMar
       ...(options.markerFs ? { markerFs: options.markerFs } : {}),
     },
     events: {
-      publish: event => published.push({ channel: event.channel, payload: event.payload, ownerStamp: event.ownerStamp }),
+      publish: event => {
+        if (failNextPublish) {
+          failNextPublish = false;
+          throw new Error('publish-boom');
+        }
+        published.push({ channel: event.channel, payload: event.payload, ownerStamp: event.ownerStamp });
+      },
       notifyRemotePush: (deviceId, channel) => remotePushes.push({ deviceId, channel }),
       approvalWindows: () => null,
       memberNotes: { readStrict: async () => ({}) },
@@ -253,6 +260,7 @@ function createJointFixture(t: TestContext, options: { markerFs?: CrossRegionMar
     calls,
     peerRestarts,
     emitBoundary() { for (const fn of [...boundaryListeners]) fn(); },
+    armPublishFailure() { failNextPublish = true; },
   };
 }
 
@@ -594,4 +602,33 @@ test('H2 device-link router on the real joint: one raw frame id delivers once ac
   assert.equal(daemon(peerA, 'frame-1'), false);
   const last = f.published.filter(e => e.channel === DEVICE_LINK_PUSH.REMOTE_PUSH).at(-1);
   assert.equal(last?.ownerStamp.dataOwnerId, 'owner-2');
+});
+
+test('real joint assembly does not mark cross-region catalogChanged frame deduped when share is not yet active or publish throws', async t => {
+  const f = createJointFixture(t);
+  assert.equal(await f.joint.start(), true);
+  await waitForReceivedReady(f.joint);
+
+  const crossPeer = providerShareHostPeer('share-cn-1', 'owner-pc');
+  const publishedRemoteCount = () => f.published.filter(
+    e => e.channel === DEVICE_LINK_PUSH.REMOTE_PUSH && (e.payload as { deviceId?: string })?.deviceId === 'share:share-cn-1',
+  ).length;
+
+  f.armPublishFailure();
+  f.clients[0].emitFrame({ v: 1, id: 'env-cross-publish-throw', kind: 'push', src: crossPeer, payload: { channel: MAKER_PUSH.PROVIDER_CHANGED } });
+  assert.equal(publishedRemoteCount(), 0);
+
+  f.clients[0].emitFrame({ v: 1, id: 'env-cross-publish-throw', kind: 'push', src: crossPeer, payload: { channel: MAKER_PUSH.PROVIDER_CHANGED } });
+  assert.equal(publishedRemoteCount(), 1);
+
+  f.clients[0].emitFrame({ v: 1, id: 'env-cross-publish-throw', kind: 'push', src: crossPeer, payload: { channel: MAKER_PUSH.PROVIDER_CHANGED } });
+  assert.equal(publishedRemoteCount(), 1);
+
+  const pinned = f.joint.catalogWiring.shareEvents.guestEventsFor(() => true);
+  assert.equal(pinned.catalogChanged('share:missing-share'), false);
+  f.armPublishFailure();
+  assert.equal(pinned.catalogChanged('share:share-cn-1'), false);
+  assert.equal(publishedRemoteCount(), 1);
+  assert.equal(pinned.catalogChanged('share:share-cn-1'), true);
+  assert.equal(publishedRemoteCount(), 2);
 });

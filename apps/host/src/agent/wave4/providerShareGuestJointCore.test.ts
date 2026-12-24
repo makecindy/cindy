@@ -92,12 +92,19 @@ function createHarness() {
   };
 
   let pushTarget: ShareCatalogWiringTarget | null = null;
+  let failPublishOnce = false;
   const catalogPushCore = createShareOwnerCatalogPush({
     generation: () => pushTarget?.lifecycle.runtimeKey() ?? null,
     ownerStamp: () => state.owner,
     received: () => pushTarget?.access.receivedShares()?.list() ?? null,
     notifyRemotePush: (deviceId, channel) => remotePushes.push({ deviceId, channel }),
-    publish: (channel, payload, owner) => published.push({ channel, payload, owner }),
+    publish: (channel, payload, owner) => {
+      if (failPublishOnce) {
+        failPublishOnce = false;
+        throw new Error('publish-boom');
+      }
+      published.push({ channel, payload, owner });
+    },
   });
 
   const catalogPushPort = {
@@ -112,8 +119,8 @@ function createHarness() {
     },
     guestCatalogChangedFor(current: () => boolean) {
       return (agentDeviceId: string) => {
-        if (!current()) return;
-        catalogPushCore.notifyCatalogChanged(agentDeviceId);
+        if (!current()) return false;
+        return catalogPushCore.notifyCatalogChanged(agentDeviceId);
       };
     },
     receivePeerPush: (srcPeer: string, channel: string) => catalogPushCore.receivePeerPush(srcPeer, channel),
@@ -191,6 +198,7 @@ function createHarness() {
     get crossStops() { return crossStops; },
     get listenerCount() { return runtimeListeners.size + boundaryListeners.size; },
     armStartFailure() { failStartOnce = true; },
+    armPublishFailure() { failPublishOnce = true; },
     emitBoundary() { for (const fn of [...boundaryListeners]) fn(); },
   };
 }
@@ -327,3 +335,44 @@ test('failed start rolls back subscriptions cleanly and direct owner switch fenc
   await h.core.stop();
   assert.equal(h.listenerCount, 0);
 });
+
+for (const mode of ['guestEvents', 'guestEventsFor'] as const) {
+  test(`cross-region catalogChanged (${mode}) records frame dedupe only after actual delivery`, async () => {
+    const h = createHarness();
+    h.state.shares = [makeShare('sh-local', 'dev-local', 'global')];
+    assert.equal(await h.core.start(), true);
+
+    const pinned = mode === 'guestEventsFor' ? h.core.guestEventsFor(() => true) : null;
+    const rawClient = createFakeClient();
+    const wrapped = h.core.wrapCrossRegionClient(rawClient);
+    wrapped.onFrame(frame => {
+      if (frame.kind === 'push' && (frame.payload as { channel?: string })?.channel === MAKER_PUSH.PROVIDER_CHANGED) {
+        if (pinned) pinned.catalogChanged('share:sh-cross');
+        else h.core.guestEvents.catalogChanged('share:sh-cross');
+      }
+    });
+    const crossPeer = providerShareHostPeer('sh-cross', 'dev-cross');
+
+    rawClient.emitFrame({ v: 1, id: 'missing-share-frame', kind: 'push', src: crossPeer, payload: { channel: MAKER_PUSH.PROVIDER_CHANGED } });
+    assert.equal(h.published.length, 0);
+
+    h.state.shares = [makeShare('sh-local', 'dev-local', 'global'), makeShare('sh-cross', 'dev-cross', 'cn')];
+    rawClient.emitFrame({ v: 1, id: 'missing-share-frame', kind: 'push', src: crossPeer, payload: { channel: MAKER_PUSH.PROVIDER_CHANGED } });
+    assert.equal(h.published.length, 2);
+
+    rawClient.emitFrame({ v: 1, id: 'missing-share-frame', kind: 'push', src: crossPeer, payload: { channel: MAKER_PUSH.PROVIDER_CHANGED } });
+    assert.equal(h.published.length, 2);
+
+    h.armPublishFailure();
+    rawClient.emitFrame({ v: 1, id: 'publish-throw-frame', kind: 'push', src: crossPeer, payload: { channel: MAKER_PUSH.PROVIDER_CHANGED } });
+    assert.equal(h.published.length, 2);
+
+    rawClient.emitFrame({ v: 1, id: 'publish-throw-frame', kind: 'push', src: crossPeer, payload: { channel: MAKER_PUSH.PROVIDER_CHANGED } });
+    assert.equal(h.published.length, 4);
+
+    rawClient.emitFrame({ v: 1, id: 'publish-throw-frame', kind: 'push', src: crossPeer, payload: { channel: MAKER_PUSH.PROVIDER_CHANGED } });
+    assert.equal(h.published.length, 4);
+
+    await h.core.stop();
+  });
+}

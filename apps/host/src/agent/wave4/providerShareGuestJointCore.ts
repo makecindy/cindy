@@ -177,7 +177,7 @@ export function createHostShareGuestJointCore<TTarget extends ShareCatalogWiring
     if (!binding) {
       return {
         settled(_state: ProviderShareRequestState, _preview: ProviderShareLinkPreview | null): void {},
-        catalogChanged(_agentDeviceId: string): void {},
+        catalogChanged(_agentDeviceId: string): boolean { return false; },
       };
     }
     const pinnedCheck = () => current() && binding.check();
@@ -187,17 +187,18 @@ export function createHostShareGuestJointCore<TTarget extends ShareCatalogWiring
         if (!pinnedCheck()) return;
         pinnedEvents.settled(state, preview);
       },
-      catalogChanged(agentDeviceId: string): void {
-        if (!pinnedCheck()) return;
+      catalogChanged(agentDeviceId: string): boolean {
+        if (!pinnedCheck()) return false;
         const frameKey = currentCrossFrameKey;
         const deliveryKey = frameKey
           ? JSON.stringify([binding.ownerKey, binding.runtimeKey, agentDeviceId, frameKey])
           : null;
-        if (deliveryKey && seenCrossDeliveries.has(deliveryKey)) return;
-        pinnedEvents.catalogChanged(agentDeviceId);
-        if (deliveryKey && pinnedCheck()) {
+        if (deliveryKey && seenCrossDeliveries.has(deliveryKey)) return false;
+        const delivered = pinnedEvents.catalogChanged(agentDeviceId);
+        if (delivered && deliveryKey && pinnedCheck()) {
           rememberBounded(seenCrossDeliveries, deliveryKey, dedupeLimit);
         }
+        return delivered;
       },
     };
   }
@@ -208,18 +209,19 @@ export function createHostShareGuestJointCore<TTarget extends ShareCatalogWiring
       if (!binding) return;
       binding.events.settled(state, preview);
     },
-    catalogChanged(agentDeviceId: string): void {
+    catalogChanged(agentDeviceId: string): boolean {
       const binding = currentGuestBinding();
-      if (!binding) return;
+      if (!binding) return false;
       const frameKey = currentCrossFrameKey;
       const deliveryKey = frameKey
         ? JSON.stringify([binding.ownerKey, binding.runtimeKey, agentDeviceId, frameKey])
         : null;
-      if (deliveryKey && seenCrossDeliveries.has(deliveryKey)) return;
-      binding.events.catalogChanged(agentDeviceId);
-      if (deliveryKey && binding.check()) {
+      if (deliveryKey && seenCrossDeliveries.has(deliveryKey)) return false;
+      const delivered = binding.events.catalogChanged(agentDeviceId);
+      if (delivered && deliveryKey && binding.check()) {
         rememberBounded(seenCrossDeliveries, deliveryKey, dedupeLimit);
       }
+      return delivered;
     },
   };
 
