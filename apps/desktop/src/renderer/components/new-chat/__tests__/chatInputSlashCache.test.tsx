@@ -360,6 +360,212 @@ describe('ChatInput local slash command cache, SWR disk refresh, and IME safety'
     expect(h.paletteRenders[0]?.commands).toContain('alpha-deploy');
   });
 
+  it('keeps warm-hydrated session commands while SWR refresh is pending across same-dir and cross-dir revisits', async () => {
+    const view = render(renderComposer({ sessionId: 'sess-a1', initialWorkingDir: '/proj/alpha' }).element);
+    await waitFor(() => {
+      expect(getSlashCommandRoster(h.editor!.state).some((c) => c.name === 'alpha-deploy')).toBe(true);
+    });
+
+    view.rerender(renderComposer({ sessionId: 'sess-a2', initialWorkingDir: '/proj/alpha' }).element);
+    await waitFor(() => {
+      expect(getSlashCommandRoster(h.editor!.state).some((c) => c.name === 'alpha-a2-only')).toBe(true);
+    });
+
+    h.listAgentSkills.mockClear();
+    h.paletteRenders = [];
+    view.rerender(renderComposer({ sessionId: 'sess-a1', initialWorkingDir: '/proj/alpha' }).element);
+    await act(async () => {});
+    expect(h.listAgentSkills).not.toHaveBeenCalled();
+
+    let resolveSameDirRefresh!: (value: { success: boolean; skills: UnifiedCommand[] }) => void;
+    h.listAgentSkills.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSameDirRefresh = resolve; }),
+    );
+
+    await act(async () => {
+      h.editor!.commands.setContent('<p>/</p>');
+      h.editor!.commands.setTextSelection(2);
+    });
+    await act(async () => {});
+
+    expect(h.listAgentSkills).toHaveBeenCalledTimes(1);
+    expect(h.listAgentSkills).toHaveBeenCalledWith('claude-code', {
+      workingDir: '/proj/alpha',
+      sessionId: 'sess-a1',
+      forceReload: true,
+    });
+    const sameDirPendingPalette = screen.getByTestId('slash-palette').getAttribute('data-commands') ?? '';
+    expect(sameDirPendingPalette).toContain('alpha-deploy');
+    expect(sameDirPendingPalette).not.toContain('alpha-a2-only');
+    expect(h.paletteRenders.length).toBeGreaterThan(0);
+    for (const renderEntry of h.paletteRenders) {
+      expect(renderEntry.commands).toContain('alpha-deploy');
+      expect(renderEntry.commands).not.toContain('alpha-a2-only');
+    }
+    const sameDirPendingRoster = getSlashCommandRoster(h.editor!.state).map((c) => c.name);
+    expect(sameDirPendingRoster).toContain('alpha-deploy');
+    expect(sameDirPendingRoster).not.toContain('alpha-a2-only');
+
+    await act(async () => {
+      resolveSameDirRefresh({ success: true, skills: [makeSkill('alpha-deploy'), makeSkill('alpha-refreshed')] });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('slash-palette').getAttribute('data-commands')).toContain('alpha-refreshed');
+    });
+
+    await act(async () => {
+      h.editor!.commands.setContent('<p></p>');
+    });
+    view.rerender(renderComposer({ sessionId: 'sess-b1', initialWorkingDir: '/proj/beta' }).element);
+    await waitFor(() => {
+      expect(getSlashCommandRoster(h.editor!.state).some((c) => c.name === 'beta-lint')).toBe(true);
+    });
+
+    h.listAgentSkills.mockClear();
+    h.paletteRenders = [];
+    view.rerender(renderComposer({ sessionId: 'sess-a1', initialWorkingDir: '/proj/alpha' }).element);
+    await act(async () => {});
+    expect(h.listAgentSkills).not.toHaveBeenCalled();
+
+    let resolveCrossDirRefresh!: (value: { success: boolean; skills: UnifiedCommand[] }) => void;
+    h.listAgentSkills.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveCrossDirRefresh = resolve; }),
+    );
+
+    await act(async () => {
+      h.editor!.commands.setContent('<p>/</p>');
+      h.editor!.commands.setTextSelection(2);
+    });
+    await act(async () => {});
+
+    expect(h.listAgentSkills).toHaveBeenCalledTimes(1);
+    const crossDirPendingPalette = screen.getByTestId('slash-palette').getAttribute('data-commands') ?? '';
+    expect(crossDirPendingPalette).toContain('alpha-refreshed');
+    expect(crossDirPendingPalette).not.toContain('beta-lint');
+    expect(h.paletteRenders.length).toBeGreaterThan(0);
+    for (const renderEntry of h.paletteRenders) {
+      expect(renderEntry.commands).toContain('alpha-refreshed');
+      expect(renderEntry.commands).not.toContain('beta-lint');
+    }
+
+    await act(async () => {
+      resolveCrossDirRefresh({ success: true, skills: [makeSkill('alpha-cross-refreshed')] });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('slash-palette').getAttribute('data-commands')).toContain('alpha-cross-refreshed');
+    });
+  });
+
+  it('retains warm-hydrated session roster and Pi runtime status across ordinary rerenders after cache TTL expiry', async () => {
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    h.listAgentCommands.mockImplementation(async (agentKind: string) => (
+      agentKind === 'pi'
+        ? {
+            success: true,
+            commands: [{ kind: 'agent-builtin', name: 'pi-ready-cmd', description: 'Pi ready' }],
+            runtimeStatus: 'loaded' as PiPackageCommandRuntimeStatus,
+          }
+        : { success: true, commands: [] }
+    ));
+
+    const view = render(
+      renderComposer({
+        sessionId: 'sess-a1',
+        initialWorkingDir: '/proj/alpha',
+        runtimeAgentKind: 'pi',
+        vendorKey: 'pi',
+      }).element,
+    );
+    await waitFor(() => {
+      const names = getSlashCommandRoster(h.editor!.state).map((c) => c.name);
+      expect(names).toContain('alpha-deploy');
+      expect(names).toContain('pi-ready-cmd');
+    });
+
+    view.rerender(
+      renderComposer({
+        sessionId: 'sess-b1',
+        initialWorkingDir: '/proj/beta',
+        runtimeAgentKind: 'claude-code',
+        vendorKey: 'cc',
+      }).element,
+    );
+    await waitFor(() => {
+      expect(getSlashCommandRoster(h.editor!.state).some((c) => c.name === 'beta-lint')).toBe(true);
+    });
+
+    h.listDesktopCommands.mockClear();
+    h.listAgentCommands.mockClear();
+    h.listAgentSkills.mockClear();
+    view.rerender(
+      renderComposer({
+        sessionId: 'sess-a1',
+        initialWorkingDir: '/proj/alpha',
+        runtimeAgentKind: 'pi',
+        vendorKey: 'pi',
+      }).element,
+    );
+    await act(async () => {});
+    expect(h.listDesktopCommands).not.toHaveBeenCalled();
+    expect(h.listAgentCommands).not.toHaveBeenCalled();
+    expect(h.listAgentSkills).not.toHaveBeenCalled();
+
+    now += 30_000;
+    view.rerender(
+      renderComposer({
+        sessionId: 'sess-a1',
+        initialWorkingDir: '/proj/alpha',
+        runtimeAgentKind: 'pi',
+        vendorKey: 'pi',
+        disabled: true,
+      }).element,
+    );
+    await act(async () => {});
+
+    expect(h.listDesktopCommands).not.toHaveBeenCalled();
+    expect(h.listAgentCommands).not.toHaveBeenCalled();
+    expect(h.listAgentSkills).not.toHaveBeenCalled();
+    const expiredRerenderRoster = getSlashCommandRoster(h.editor!.state).map((c) => c.name);
+    expect(expiredRerenderRoster).toContain('alpha-deploy');
+    expect(expiredRerenderRoster).toContain('pi-ready-cmd');
+    expect(expiredRerenderRoster).not.toContain('beta-lint');
+
+    let resolveLateRefresh!: (value: { success: boolean; skills: UnifiedCommand[] }) => void;
+    h.listAgentSkills.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveLateRefresh = resolve; }),
+    );
+    view.rerender(
+      renderComposer({
+        sessionId: 'sess-a1',
+        initialWorkingDir: '/proj/alpha',
+        runtimeAgentKind: 'pi',
+        vendorKey: 'pi',
+        disabled: false,
+      }).element,
+    );
+    await act(async () => {
+      h.editor!.commands.setContent('<p>/</p>');
+      h.editor!.commands.setTextSelection(2);
+    });
+    await act(async () => {});
+
+    const pendingAfterExpiry = screen.getByTestId('slash-palette').getAttribute('data-commands') ?? '';
+    expect(pendingAfterExpiry).toContain('alpha-deploy');
+    expect(pendingAfterExpiry).toContain('pi-ready-cmd');
+    expect(pendingAfterExpiry).not.toContain('beta-lint');
+
+    await act(async () => {
+      resolveLateRefresh({ success: true, skills: [makeSkill('alpha-post-expiry')] });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('slash-palette').getAttribute('data-commands')).toContain('alpha-post-expiry');
+    });
+  });
+
   it('invalidates all local cached sessions when skillhub, pi packages, or ghosts change', async () => {
     const view = render(renderComposer({ sessionId: 'sess-a1', initialWorkingDir: '/proj/alpha' }).element);
     await waitFor(() => expect(h.listAgentSkills).toHaveBeenCalledTimes(1));

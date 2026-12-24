@@ -4260,8 +4260,11 @@ export function ChatInput({
       deviceLinkDeviceId,
     ],
   );
-  const warmCachedSlashCommands = readWarmCachedSlashCommands();
-  if (slashCommandLoadState.contextKey !== slashCommandContextKey && warmCachedSlashCommands) {
+  const warmCachedSlashCommands =
+    slashCommandLoadState.contextKey !== slashCommandContextKey
+      ? readWarmCachedSlashCommands()
+      : null;
+  if (warmCachedSlashCommands) {
     activeSlashLoadState = {
       contextKey: slashCommandContextKey,
       ...(slashCommandReuseKey !== undefined ? { reuseKey: slashCommandReuseKey } : {}),
@@ -4365,12 +4368,33 @@ export function ChatInput({
     piRuntimeRetryRef.current = 0;
   }, [slashCommandContextKey]);
   useEffect(() => {
-    if (slashContextReady && readWarmCachedSlashCommands()) {
+    const warmCached = slashContextReady ? readWarmCachedSlashCommands() : null;
+    if (warmCached) {
       slashCommandLoadSeqRef.current += 1;
+      setSlashCommandLoadState((current) =>
+        completeSlashCommandRosterLoad(
+          current,
+          slashCommandContextKey,
+          warmCached.commands,
+          slashCommandReuseKey,
+        ),
+      );
+      const nextPiStatus = warmCached.piRuntimeStatus ?? null;
+      setPiRuntimeCommandState((current) =>
+        current.contextKey === slashCommandContextKey && current.status === nextPiStatus
+          ? current
+          : { contextKey: slashCommandContextKey, status: nextPiStatus },
+      );
       return;
     }
     reloadSlashCommands({ preferWarmCache: true });
-  }, [slashContextReady, slashCommandContextKey, reloadSlashCommands, readWarmCachedSlashCommands]);
+  }, [
+    slashContextReady,
+    slashCommandContextKey,
+    slashCommandReuseKey,
+    reloadSlashCommands,
+    readWarmCachedSlashCommands,
+  ]);
 
   useEffect(() => {
     if (deviceLinkDeviceId) return;

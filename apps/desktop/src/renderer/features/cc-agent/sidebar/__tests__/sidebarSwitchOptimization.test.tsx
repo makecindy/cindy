@@ -162,6 +162,8 @@ describe('sidebarScrollAnchor performance and layout mutation guard', () => {
   it('skips post-commit layout reads on pure active-row paint toggles while preserving scroll anchoring on real mutations', () => {
     let scrollTop = 40 * ROW_HEIGHT;
     let rectCalls = 0;
+    let now = 50_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
 
     function ListHarness({
       items,
@@ -215,10 +217,14 @@ describe('sidebarScrollAnchor performance and layout mutation guard', () => {
       return idx < 0 ? new DOMRect(0, 0, 0, 0) : new DOMRect(0, idx * ROW_HEIGHT - scrollTop, 280, ROW_HEIGHT);
     });
 
+    fireEvent.scroll(list);
+    now += 200;
+
     const beforePaintOnlyCalls = rectCalls;
     page.rerender(<ListHarness items={baseItems} activeId="s-43" />);
     const paintOnlyCalls = rectCalls - beforePaintOnlyCalls;
     expect(scrollTop).toBe(40 * ROW_HEIGHT);
+    expect(paintOnlyCalls).toBeGreaterThan(0);
     expect(paintOnlyCalls).toBeLessThan(40);
 
     const promoted = ['s-119', 's-118', ...baseItems.slice(0, 118)];
