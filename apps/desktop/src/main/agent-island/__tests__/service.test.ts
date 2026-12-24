@@ -5249,6 +5249,34 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it('syncs in-memory turnInboxPolicy when session inbox facts update to silent or null', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish },
+    });
+    syncEnabledForTest(service, publish);
+    const meta = { sessionId: 'policy-sync-1', agentKind: 'claude-code' as const };
+    try {
+      service.handleUserPrompt(meta, 'check PR');
+      service.handleAgentEvent(meta, {
+        ...doneEvent(),
+        source: 'claude-code',
+        agentMeta: { turnInboxPolicy: 'notify' },
+      });
+      expect(service.getSessionActivitySnapshot('policy-sync-1')?.turnInboxPolicy).toBe('notify');
+
+      service.handleSessionInboxFactsChanged('policy-sync-1', 'silent');
+      expect(service.getSessionActivitySnapshot('policy-sync-1')?.turnInboxPolicy).toBe('silent');
+
+      service.handleSessionInboxFactsChanged('policy-sync-1', null);
+      expect(service.getSessionActivitySnapshot('policy-sync-1')?.turnInboxPolicy).toBeUndefined();
+    } finally {
+      service.resetRuntimeState();
+    }
+  });
+
   it('does not play a completion sound or reveal card for a silenced scheduler completion', async () => {
     vi.useFakeTimers();
     try {

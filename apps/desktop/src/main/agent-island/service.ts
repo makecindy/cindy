@@ -351,7 +351,8 @@ export function initAgentIslandService(deps: AgentIslandServiceDeps): AgentIslan
   setAgentIslandCompanionChangeSink({
     companionChanged: (botId) => service.handleCompanionProfileChanged(botId),
     groupChanged: (groupId) => service.handleBotGroupChanged(groupId),
-    inboxFactsChanged: (sessionId) => service.handleSessionInboxFactsChanged(sessionId),
+    inboxFactsChanged: (sessionId, turnInboxPolicy) =>
+      service.handleSessionInboxFactsChanged(sessionId, turnInboxPolicy),
   });
   service.registerDeviceSessionIpc();
   if (supportsNativeIsland) {
@@ -2361,12 +2362,27 @@ export class AgentIslandService {
     }
   }
 
-  handleSessionInboxFactsChanged(sessionId: string): void {
+  handleSessionInboxFactsChanged(sessionId: string, turnInboxPolicy?: 'silent' | 'notify' | null): void {
+    let policyChanged = false;
+    if (turnInboxPolicy !== undefined) {
+      const prevPolicy = this.state.turnInboxPolicies.get(sessionId)?.policy ?? null;
+      if (turnInboxPolicy === 'silent' || turnInboxPolicy === 'notify') {
+        if (prevPolicy !== turnInboxPolicy) {
+          this.state.turnInboxPolicies.set(sessionId, { policy: turnInboxPolicy, at: Date.now() });
+          policyChanged = true;
+        }
+      } else if (this.state.turnInboxPolicies.delete(sessionId)) {
+        policyChanged = true;
+      }
+    }
     const cached = this.inboxFacts.get(sessionId);
-    if (!cached && !this.inboxFactsLoading.has(sessionId) && !this.startupInterrupted?.tasks.length) return;
     if (cached) this.inboxFacts.set(sessionId, { stamp: '', facts: cached.facts });
-    this.inboxFactsLoading.delete(sessionId);
-    this.notifyTaskOverview();
+    const hadCachedOrLoading = Boolean(cached) || this.inboxFactsLoading.delete(sessionId);
+    if (policyChanged) {
+      this.publish();
+    } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length) {
+      this.notifyTaskOverview();
+    }
   }
 
   getSessionActivitySnapshot(sessionId: string): SessionActivitySnapshot | null {
