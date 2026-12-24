@@ -7229,6 +7229,34 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     await session.close();
   });
 
+  it('estimates only the handoff text sent in the fitted prompt', async () => {
+    const agent = createFakeAgent();
+    const briefing = 'Host instructions';
+    const { session } = await open(agent, {
+      briefing: () => ({ text: briefing, contextBytes: { host: Buffer.byteLength(briefing) } }),
+    });
+    const handoff = [
+      '[Session handoff · internal context]',
+      '例'.repeat(170_000),
+      "== End of handoff note; the user's new message follows ==",
+      'hello',
+    ].join('\n');
+    await session.send({ type: 'user', content: handoff });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const [sentBriefing, sentMessage] = agent.prompts[0]!.params.prompt as Array<{ text: string }>;
+    expect(sentBriefing!.text).toBe(briefing);
+    expect(sentMessage!.text.length).toBeLessThan(handoff.length);
+    expect(sentMessage!.text.endsWith('hello')).toBe(true);
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    expect((await session.getContextUsage()).textEstimate?.items).toEqual(expect.arrayContaining([
+      { source: 'host', tokens: Math.ceil(Buffer.byteLength(briefing) / 4) },
+      { source: 'messages', tokens: Math.ceil(Buffer.byteLength(sentMessage!.text) / 4) },
+    ]));
+    await session.close();
+  });
+
   it('mutates live vendorOptions in-place and queues role briefing on setVendorOptions', async () => {
     const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
     const capturedContexts: Array<Record<string, unknown>> = [];

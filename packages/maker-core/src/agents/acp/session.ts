@@ -2361,7 +2361,7 @@ export class AcpSession {
       cancelTimer: null,
       gate: next.gate,
     };
-    const inputBytes = promptTextBytes(next.blocks);
+    const messageBlockCount = next.blocks.length;
     let directoryBytes = 0;
     let dynamicBriefingBytes = 0;
     const firstText = next.blocks.find((block): block is Extract<AcpContentBlock, { type: 'text' }> => block.type === 'text')?.text ?? '';
@@ -2430,6 +2430,7 @@ export class AcpSession {
         next.blocks.unshift({ type: 'text', text: defusePluginEngineSlashMentions(briefing, this.commandNames) });
       }
     }
+    const messageBlockStart = next.blocks.length - messageBlockCount;
     if (!this.reviewMode && this.libraryRoot !== undefined) {
       const promptText = next.blocks
         .filter((block): block is Extract<AcpContentBlock, { type: 'text' }> => block.type === 'text')
@@ -2491,7 +2492,9 @@ export class AcpSession {
         this.onPromptSent?.(options?.origin?.kind, options?.[MAIN_OWNED_SEND_CONTEXT]?.origin.kind,
           options?.[AUTO_REVIEW_DELEGATED_CONTINUATION]);
       } catch { }
-      this.visibleMessageBytes += inputBytes;
+      this.visibleMessageBytes += promptTextBytes(
+        fitted.blocks.slice(messageBlockStart, messageBlockStart + messageBlockCount),
+      );
       if (directoryBytes) this.hostContextBytes.set('directories', directoryBytes);
       if (baseBriefingBytes || consumedDurableRefresh) {
         this.baseBriefingContextBytes = briefingContext ?? { host: baseBriefingBytes };
