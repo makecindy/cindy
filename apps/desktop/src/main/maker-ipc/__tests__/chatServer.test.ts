@@ -7928,6 +7928,65 @@ describe('Chat Server result delivery and refresh', () => {
       expect(summaryRereads(from)).toBe(1);
     });
 
+    it('re-reads a followed settled summary as soon as its change head moves', async () => {
+      let head = '5';
+      fixture.handle.mockImplementation(route => {
+        if (route === '/conversations?limit=100') return { body: [{ ...room(roomId), head }] };
+        if (route.endsWith('/snapshot')) return snapshotOf();
+        return response(route);
+      });
+      await live();
+      expect((await service.listGroups()).ok).toBe(true);
+      vi.setSystemTime(Date.now() + 61_000);
+      head = '6';
+      const from = fixture.handle.mock.calls.length;
+      expect((await service.listGroups()).ok).toBe(true);
+      expect(summaryRereads(from)).toBe(1);
+    });
+
+    it('re-reads a followed settled summary right after a realtime change on the room', async () => {
+      settledSidebar();
+      const socket = await live();
+      expect((await service.listGroups()).ok).toBe(true);
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `conversation:${roomId}`, cursor: '7',
+        changes: [{ type: 'execution.changed', entityId: execution.id, data: { status: 'done', botId: peerId } }] }));
+      await vi.advanceTimersByTimeAsync(0);
+      const from = fixture.handle.mock.calls.length;
+      expect((await service.listGroups()).ok).toBe(true);
+      expect(summaryRereads(from)).toBe(1);
+    });
+
+    it('re-reads a followed settled summary right after the realtime connection reconnects', async () => {
+      settledSidebar();
+      const socket = await live();
+      expect((await service.listGroups()).ok).toBe(true);
+      socket.emit('message', JSON.stringify({ type: 'ready' }));
+      await vi.advanceTimersByTimeAsync(0);
+      const from = fixture.handle.mock.calls.length;
+      expect((await service.listGroups()).ok).toBe(true);
+      expect(summaryRereads(from)).toBe(1);
+    });
+
+    it('does not serve a followed summary cached for the previous account after an account switch', async () => {
+      let epoch = 0;
+      service.dispose();
+      deps.captureOwnerScope = () => ({ epoch }) as unknown as ReturnType<NonNullable<typeof deps.captureOwnerScope>>;
+      deps.isOwnerScopeCurrent = captured => (captured as unknown as { epoch: number }).epoch === epoch;
+      service = withChatServer({ listGroups: async () => ({ ok: true, groups: [] }), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+      settledSidebar();
+      await vi.advanceTimersByTimeAsync(2000);
+      const socket = fixture.sockets.at(-1)!;
+      Object.defineProperty(socket, 'readyState', { value: 1 });
+      socket.emit('message', JSON.stringify({ type: 'ready' }));
+      expect((await service.getGroup(roomId)).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(150);
+      expect((await service.listGroups()).ok).toBe(true);
+      epoch++;
+      const from = fixture.handle.mock.calls.length;
+      expect((await service.listGroups()).ok).toBe(true);
+      expect(summaryRereads(from)).toBe(1);
+    });
+
     it('re-reads cached sidebar summaries when the project catalog changes', async () => {
       settledSidebar();
       await live();
