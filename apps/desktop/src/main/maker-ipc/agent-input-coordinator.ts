@@ -11021,6 +11021,14 @@ export class AgentInputCoordinator {
     const state = this.getState(sessionId);
     if (this.discardSupersededScheduledAutoResume(sessionId, state, runId, retryClientId)) return;
     const recovery = state.recovery;
+    if (recovery?.kind === 'queue-head') {
+      if (this.isQueueHeadWaitingRecovery(state)) return;
+      const item = state.pendingQueue.find(entry => entry.clientId === recovery.clientId);
+      if (item?.origin?.kind === 'scheduler' && item.origin.runId === runId) {
+        this.remove(sessionId, item.clientId);
+      }
+      return;
+    }
     if (
       recovery?.kind !== 'active-turn' ||
       recovery.item.origin?.kind !== 'scheduler' ||
