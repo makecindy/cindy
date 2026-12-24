@@ -7,11 +7,12 @@ const INLINE_DATE_SOURCE =
 
 const LEADING_ZONE_SOURCE = `(?:${ZONE_TOKEN_SOURCE}|[（(][^（(）)]+[）)])`;
 const LEADING_ZONE_RE = new RegExp(LEADING_ZONE_SOURCE, 'gi');
-const LEADING_ZONES_SOURCE = `(?:${LEADING_ZONE_SOURCE}\\s*(?:的\\s*)?)*`;
+const QUALIFIER_SEPARATOR_SOURCE = '\\s*(?:[的，,、]\\s*)?';
+const LEADING_ZONES_SOURCE = `(?:${LEADING_ZONE_SOURCE}${QUALIFIER_SEPARATOR_SOURCE})*`;
 
 const CHINESE_CLOCK_RETRY_RE = new RegExp(
   `(${LEADING_ZONES_SOURCE})`
-    + `(?:(${INLINE_DATE_SOURCE})(?:T\\s*|\\s*(?:的|[，,、])?\\s*)(${LEADING_ZONES_SOURCE}))?`
+    + `(?:(${INLINE_DATE_SOURCE})(?:T\\s*|${QUALIFIER_SEPARATOR_SOURCE})(${LEADING_ZONES_SOURCE}))?`
     + `(?:(\\d{1,2})\\s*[:：]\\s*(\\d{2})|(\\d{1,2})\\s*[点时](?:\\s*(\\d{1,2})\\s*分?)?)\\s*`
     + `(?:[（(]([^）)]+)[）)]\\s*)?`
     + `(之前|前|之后|以后|后)\\s*`
