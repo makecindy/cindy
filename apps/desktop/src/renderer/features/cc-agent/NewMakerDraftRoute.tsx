@@ -5220,6 +5220,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     effectiveFastMode, selectedFavoriteUid, handleUnifiedDraftSelect]);
 
   const projectInfo = useProjectInfo(effectiveDeviceLinkDeviceId ?? null);
+  const canCreateProject = projectInfo
+    ? (projectInfo.settingsVersion ?? 0) >= 6
+    : !effectiveDeviceLinkDeviceId && !effectiveRemoteHostId &&
+      !!window.electronAPI?.localDb?.projectAliases?.snapshot;
   const [projectSettingsMode, setProjectSettingsMode] = useState<'create' | 'edit' | null>(null);
   const handleWorkingDirChange = useCallback(
     (dir: string | null) => {
@@ -10125,7 +10129,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   />
                 )}
                 <FolderPickerPopover
-                  onCreateProject={(projectInfo?.settingsVersion ?? 0) >= 6 ? () => setProjectSettingsMode('create') : undefined}
+                  onCreateProject={canCreateProject ? () => setProjectSettingsMode('create') : undefined}
                   open={folderPickerOpen}
                   onOpenChange={handleFolderPickerOpenChange}
                   onSelect={handleModePickerSelect}
