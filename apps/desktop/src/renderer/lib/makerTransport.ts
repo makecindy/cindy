@@ -28,9 +28,11 @@ import {
 } from '../../shared/messageNavIndex';
 import type { TurnChangeSetUpdatedPayload } from '../../shared/turnChangeSet';
 import type { LocalPluginOauthRequest, LocalPluginSecretRequest, LocalPluginConnectionRequest } from '../../shared/pluginOauth';
+import { toRemoteInputInvokeArgs } from '../../shared/remoteInputWire';
 import {
   INPUT_HANDOFF_ACTION_ID,
   INPUT_HANDOFF_GHOST_ID,
+  isScopedPeer,
   isSharedTaskPeer,
   type InputHandoffPicture,
   type InputHandoffPresentation,
@@ -214,7 +216,7 @@ export interface RoutableMaker {
 }
 
 function invokeRemote(deviceId: string, channel: string, args: unknown[]): Promise<unknown> {
-  return window.electronAPI.deviceLink.invoke(deviceId, channel, args);
+  return window.electronAPI.deviceLink.invoke(deviceId, channel, toRemoteInputInvokeArgs(channel, args));
 }
 
 type SetModelArgs = Parameters<FullMaker['setModel']>;
@@ -359,10 +361,14 @@ export function makerApiFor(sessionId: string): RoutableMaker {
   return deviceId ? makerApiForDevice(deviceId) : window.electronAPI.maker;
 }
 
+export function prewarmSessionOnDevice(deviceId: string, sessionId: string, createOpts: unknown): Promise<unknown> {
+  return invokeRemote(deviceId, 'maker:session:prewarm', [sessionId, createOpts]);
+}
+
 export function prewarmSessionFor(sessionId: string, createOpts: unknown): Promise<unknown> {
   const deviceId = getSessionDeviceId(sessionId);
   if (isSharedTaskPeer(deviceId)) return Promise.resolve(undefined);
-  if (deviceId) return invokeRemote(deviceId, 'maker:session:prewarm', [sessionId, createOpts]);
+  if (deviceId) return prewarmSessionOnDevice(deviceId, sessionId, createOpts);
   return window.electronAPI.maker.prewarmSession?.(sessionId, createOpts) ?? Promise.resolve(undefined);
 }
 
@@ -1202,9 +1208,9 @@ function remoteOrcaWorkflows(deviceId: string): RoutableOrcaWorkflows {
       label?: string;
     }) => invokeRemote(deviceId, 'maker:worker:update', [input])) as FullOrca['updateWorker'],
     endTeam: t('maker:team:end') as FullOrca['endTeam'],
-    getCollaborationSettings: t(
-      'maker:collaboration-settings:get',
-    ) as FullOrca['getCollaborationSettings'],
+    getCollaborationSettings: (isScopedPeer(deviceId)
+      ? async () => null
+      : t('maker:collaboration-settings:get')) as FullOrca['getCollaborationSettings'],
     listExecutionDevices: t('maker:orca:execution-devices') as FullOrca['listExecutionDevices'],
     projectContext: t('maker:worker:project-context') as FullOrca['projectContext'],
   };

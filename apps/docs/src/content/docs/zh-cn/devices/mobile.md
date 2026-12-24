@@ -4,6 +4,9 @@ description: "扫码登录，在手机上找到电脑并继续任务。"
 sidebar:
   order: 1
 sources:
+  - "apps/harmony/entry/src/main/ets/pages/SettingsPage.ets"
+  - "apps/harmony/entry/src/main/ets/services/nativeEntry.js"
+  - "apps/harmony/entry/src/main/ets/services/workspace.js"
   - "apps/desktop/src/renderer/components/sidebar/MobileDownloadDialog.tsx"
   - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
@@ -38,8 +41,8 @@ sources:
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-21
-verifiedRevision: 1a62ab737dbe06ca3d0fa7a8ebfc8933ad47df3f
+verified: 2026-12-22
+verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -60,6 +63,14 @@ verifiedRevision: 1a62ab737dbe06ca3d0fa7a8ebfc8933ad47df3f
 有草稿时，建议会暂时隐藏。清空草稿并收起键盘后，原建议会再次出现。想跳过这条建议，在文字上向左或向右滑动即可。本轮再打开输入框时，它会保持隐藏。
 
 如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
+
+## 在鸿蒙手机上接收任务和聊天通知
+
+:::cn
+在支持华为推送的国内版 Cindy 中，打开 **设置 → 通知 → 任务和聊天通知**，允许系统通知。开关下方会显示当前可用的通知类型。如果只有一类可用，另一类消息仍可打开应用查看。要隐藏消息正文，关闭 **显示消息内容预览**。
+
+点任务通知回到任务，需要审批时请在应用里查看请求再决定。点聊天通知打开对应的群聊、话题或伙伴会话。如果提示账号不匹配，先切回收到通知的账号。若系统通知已关闭，请点 **系统通知设置**，在系统中允许通知后回到 Cindy 再开启。
+:::
 
 ## 在手机上试玩电脑里的游戏
 
@@ -83,7 +94,7 @@ verifiedRevision: 1a62ab737dbe06ca3d0fa7a8ebfc8933ad47df3f
 
 ## 在手机上收取和分享文件
 
-在普通任务或伙伴对话里说「把这几份 PDF 发给我」。文件卡片会列在回复下方。点文件名即可预览支持的格式。同组多份 PDF 可以左右滑动切换，放大后横拖可查看当前页的其他位置。
+在普通任务或伙伴对话里说「把这几份 PDF 发给我」。文件卡片会列在回复下方。图片会带缩略图。点文件名即可预览支持的格式。同组多份 PDF 可以左右滑动切换，放大后横拖可查看当前页的其他位置。
 
 点文件右侧的分享按钮可单独保存或转发。要一起保存，点**全部分享 / 保存**，等下载完成后，在系统菜单里选择保存位置或目标应用。如果按钮标有 **ZIP**，收到的是压缩包，解压后可取得每份原件。
 
@@ -104,3 +115,9 @@ verifiedRevision: 1a62ab737dbe06ca3d0fa7a8ebfc8933ad47df3f
 - 在通知里核对请求。普通单选题可直接点选，低风险的读取请求可以 **允许一次**。发邮件、付款、删除或提示在 iPhone 上查看时，请在手机打开任务，核对完整内容后处理。
 - 打开 **电脑** 查看连接并切换目标。只有支持远程唤醒时才会显示 **唤醒**。离线时显示的可能是缓存，先检查手表网络，并在配对的 iPhone 上打开 Cindy 重新同步。
 - 连接耳机后，可在任务详情朗读结果。在 **晨间简报** 中点 **加入健康数据**，按系统提示选择授权项目。拒绝授权仍能看任务数量。睡眠、静息心率和步数只在手表上显示。
+
+## 用手机号登录 Linux Host
+
+在与账号区域一致的 Host 上打开交互式终端，运行 `./cindy-host login --method=phone --no-open`。只有账号服务支持手机登录时才能使用。按提示输入手机号。如果需要人机验证，在手机浏览器打开终端显示的链接，完成后复制地址栏里的完整网址（包括 `#cindy-captcha=` 及其后内容），粘贴到终端的验证提示处。收到短信后输入验证码。输入不会显示，按 Ctrl+C 可取消。请勿分享验证网址或短信验证码。
+
+运行 `./cindy-host serve`，在另一终端运行 `./cindy-host remote status`，需要开启远程控制时运行 `./cindy-host remote enable`。用 `./cindy-host stop` 停止后，以同一系统用户和配置目录再次运行 `./cindy-host serve`。在手机上登录同一账号，刷新电脑列表，选择这台 Host，发送一项简单任务并确认收到结果。

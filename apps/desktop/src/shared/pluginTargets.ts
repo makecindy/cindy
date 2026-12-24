@@ -36,6 +36,8 @@ export type PluginTargetRequest =
       delivery?: PluginTargetDelivery;
       delegation?: { task: string };
       invocationId?: string;
+      useWorktree?: boolean;
+      baseRef?: string;
     }
   | { kind: 'get'; requestKey: string }
   | { kind: 'cancel'; requestKey: string };

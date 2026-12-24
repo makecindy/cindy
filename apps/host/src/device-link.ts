@@ -106,6 +106,7 @@ import {
 } from './device-link/receivedCatalogTransportCore.ts';
 import { assembleCompanionLiveReader, type CompanionLiveMount } from './assembly/companion-live.js';
 import { catalogSendGuard } from './device-link/receivedCatalogDeliveryCore.js';
+import { createSharePeerPushRouter, type SharePeerPushSource } from './device-link/sharePeerPushCore.ts';
 import { attachReceivedCatalogTransport, type ProviderDirectoryServices } from './assembly/wiring/provider-directory.js';
 import type { CatalogInvoke } from '../../desktop/src/main/device-link/providerShareCommandsCore.js';
 import { providerCatalogLinkOpen, type PeerCatalog } from '../../desktop/src/main/device-link/providerShareGuestCore.js';
@@ -339,6 +340,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   sshTunnel: 'refused-at-entry',
   remoteVoiceCall: 'unbound',
   remoteTerminal: 'unbound',
+  sharedGuestPluginEngineDisplay: 'unbound',
 } as const satisfies Record<keyof InboundDispatchPorts, 'read' | 'service-gate' | 'refused-at-entry' | 'unbound'>);
 type UnboundDispatchPort = { [K in keyof typeof HOST_DISPATCH_PORTS_WHILE_HELD]:
   (typeof HOST_DISPATCH_PORTS_WHILE_HELD)[K] extends 'unbound' ? K : never }[keyof typeof HOST_DISPATCH_PORTS_WHILE_HELD];
@@ -354,6 +356,7 @@ import { normalizeDeviceLinkSetModelWireArgs } from '../../desktop/src/main/make
 type ServiceResult = { status: number; body: any };
 const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
 export interface HostDeviceLinkPorts {
+  sharePeerPush?: () => SharePeerPushSource | null | undefined;
   providerDirectory?: {
     services: ProviderDirectoryServices;
     link: Parameters<typeof attachReceivedCatalogTransport>[1];
@@ -1277,6 +1280,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     cancelBeforeWrite?: AbortSignal,
     beforeDispatch?: () => void,
     onRequestWritten?: () => void,
+    background = true,
   ) {
     deps.maintenance?.assertAccepting();
     const assertOutbound = captureSameAccountDeviceAccess(peer, forRemoteAgent);
@@ -1341,7 +1345,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     } else await openReceiptLink(peer);
     check();
     const result = await client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-      { preSend: check, background: true, noResultCache, cancelBeforeWrite, beforeDispatch, onRequestWritten });
+      { preSend: check, background, noResultCache, cancelBeforeWrite, beforeDispatch, onRequestWritten });
     if (forRemoteAgent && channel === REMOTE_AGENT_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'poll') check();
     return result;
   }
@@ -2360,7 +2364,19 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       });
     },
     invokePeerWol: async (peer, request) => {
-      const res = await invokeSameAccountDevice(peer, WOL_WAKE_CHANNEL, [request], true, undefined, true);
+      const background = request.op === 'profile' || request.op === 'probe';
+      const res = await invokeSameAccountDevice(
+        peer,
+        WOL_WAKE_CHANNEL,
+        [request],
+        true,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        background,
+      );
       if (res.ok) return res.result;
       throw Object.assign(new Error(res.error.message || res.error.code), { code: res.error.code });
     },
@@ -2952,10 +2968,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
     notifyRemotePush(src, channel, payload);
   };
+  const sharePeerPush = createSharePeerPushRouter({
+    source: () => deps.sharePeerPush?.(),
+    current,
+    selfDeviceId: () => client.getSelfDeviceId(),
+  });
   const offControllerFrames = client.onFrame(env => {
     if (!env.src || !current()) return;
     if (isScopedPeer(env.src)) {
       if (env.kind === 'link-close') noteSharePeerClose(env.src, (env.payload as { reason?: unknown } | undefined)?.reason);
+      else if (env.kind === 'push') {
+        sharePeerPush.route({ src: env.src, dst: env.dst, id: env.id, channel: (env.payload as { channel?: unknown } | undefined)?.channel });
+      }
       return;
     }
     if (env.kind === 'link-close') {
@@ -3223,6 +3247,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           emit(PROJECT_IMPORTS_CHANGED_CHANNEL, event.payload);
         }
         if ((event.channel === PR_STATUS_CHANGED_CHANNEL || event.channel === PR_REFS_CHANGED_CHANNEL) && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
+          emit(event.channel, event.payload);
+        }
+        if ((event.channel === MAKER_PUSH.GOAL_STATUS_CHANGED
+          || event.channel === MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED
+          || event.channel === MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_FAILED) && scope.ownerStamp
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
           emit(event.channel, event.payload);
         }
@@ -3838,7 +3868,16 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           let receivedReply = false;
           try {
             if (client.needsLinkRecovery(peer) || (!client.isLinkReady(peer) && !canStartOnSession(peer))) {
-              await client.connectionFor(peer).waitUntilOnline(5_000);
+              const connection = client.connectionFor(peer);
+              try {
+                await connection.waitUntilOnline(5_000);
+              } catch (error) {
+                if (error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED') {
+                  setupWindow.throwIfAborted();
+                  throwIpcError('SETUP_LOCAL_CONNECTION_UNAVAILABLE', 'This computer could not connect for migration');
+                }
+                throw error;
+              }
             }
             const reply = await sendSameAccountRequest(peer, channel, args, false, check, noResultCache);
             receivedReply = true;
@@ -4031,6 +4070,15 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         try { assertPeerAccess(peer); return !offlineControllers.has(peer); }
         catch { return false; }
       }),
+    captureControllerWriteAccess: (peer: string) => {
+      if (!current()) return null;
+      const holdGeneration = deps.profileHoldGeneration?.() ?? 0;
+      const check = captureResourceAccess(peer, true);
+      return () => {
+        check();
+        if ((deps.profileHoldGeneration?.() ?? 0) !== holdGeneration) throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
+      };
+    },
     canAuthorize: (peer: string) => current() && client.getStatus() === 'online' && deps.canRegister()
       && settings.readDeviceLinkSettings().remoteControlEnabled && !settings.readDeviceLinkSettings().revokedControllers.includes(peer),
     state: () => ({ enabled: settings.readDeviceLinkSettings().remoteControlEnabled,
@@ -4069,10 +4117,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         handlePeerPresence(snapshot);
       }
     },
-    handleDaemonRemotePush(event: { srcDeviceId: string; channel: string; payload: unknown }) {
-      if (delegatedToDaemon && daemonInboundBridgeAttached) {
-        handleRemotePushFrame(event.srcDeviceId, event.channel, event.payload);
+    handleDaemonRemotePush(event: { srcDeviceId: string; channel: string; payload: unknown; id?: string }) {
+      if (!delegatedToDaemon || !daemonInboundBridgeAttached) return;
+      if (event.srcDeviceId && isScopedPeer(event.srcDeviceId)) {
+        sharePeerPush.route({ src: event.srcDeviceId, id: event.id, channel: event.channel });
+        return;
       }
+      handleRemotePushFrame(event.srcDeviceId, event.channel, event.payload);
     },
     handleDaemonRemoteLinkClose(event: { srcDeviceId: string; reason?: LinkClosePayload['reason'] }) {
       if (!delegatedToDaemon || !daemonInboundBridgeAttached || !event.srcDeviceId || !current()) return;

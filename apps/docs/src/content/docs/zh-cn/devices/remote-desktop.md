@@ -26,6 +26,9 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/device-link/keepAwakePowerMonitor.ts"
+  - "apps/desktop/src/main/device-link/power-blocker.ts"
+  - "apps/desktop/src/renderer/components/settings/AwayFromComputerSection.tsx"
   - "apps/remote-daemon/src/platform/windowsPrivacy.ts"
   - "apps/desktop/native/remote-desktop/windows-input/src/standby.rs"
   - "apps/desktop/src/main/remote-desktop/desktopFilesTransportCore.ts"
@@ -98,6 +101,14 @@ Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了
 ## Windows 更新后询问网络权限
 
 Windows 防火墙按程序的完整路径匹配规则。远程桌面待命服务现在从固定位置运行受管 Node 运行时 `daemon-node.exe` 和媒体程序 `cindy-remote-media.exe`，后续更新会沿用这些位置。首次使用或从旧版迁移时，Windows 仍可能询问一次（已有安装会在下一次待命服务重启后切到固定的 Node 路径）。请按当前网络的安全要求选择。Cindy 不会自动修改防火墙规则。
+
+## 离开电脑时保持唤醒
+
+在要远程连接的电脑上打开 **设置 → 通用 → 离开电脑时**。如果 Cindy 在 Mac 或 Windows 电脑上检测到电池，可以选择接通电源时的睡眠策略，并单独设置 **使用电池时保持唤醒**。供电方式切换后，Cindy 会应用对应设置。未检测到电池的电脑使用同一项睡眠设置。
+
+开启离开电脑时的隐私屏后，两种供电状态下电脑都会保持唤醒。关闭隐私屏后，Cindy 会恢复使用已保存的睡眠设置。
+
+在 Mac 上，隐私屏开启后还可以选择 **隐私屏外观**：**默认画面** 显示插画、标志和状态提示，**纯黑** 只显示黑屏。
 
 ## 连接 Windows 时提示隐私屏未开启
 

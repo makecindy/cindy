@@ -75,7 +75,8 @@
     "simulatorNoCamera": "O simulador não tem câmera. Use “Fotos e vídeos” para escolher na galeria.",
     "cameraPermission": "O acesso à câmera está desativado. Permita que {{appName}} use a câmera nas configurações do sistema.",
     "photoPermission": "O acesso às fotos está desativado. Permita que {{appName}} acesse as fotos nas configurações do sistema.",
-    "noFileRead": "Nenhum arquivo que possa ser enviado foi lido."
+    "noFileRead": "Nenhum arquivo que possa ser enviado foi lido.",
+    "copyFailed": "Não foi possível copiar o anexo. Selecione o arquivo novamente e tente de novo."
   },
   "voice": {
     "cancelled": "Entrada por voz cancelada.",
@@ -135,12 +136,10 @@
     "releaseToSend": "Solte para enviar",
     "releaseToCancel": "Solte para cancelar",
     "releaseToEdit": "Solte para editar",
-    "secondsLeft": "Faltam {{seconds}} s",
     "tapToSend": "Quando terminar, toque em “Enviar”",
     "minimize": "Recolher",
     "expand": "Expandir",
     "listeningInComposer": "Ouvindo…",
-    "tapLimitReached": "Limite de {{seconds}} s atingido. Toque em “Enviar”",
     "cancel": "Cancelar",
     "edit": "Editar",
     "send": "Enviar",
