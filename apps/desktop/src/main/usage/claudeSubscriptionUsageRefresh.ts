@@ -86,6 +86,21 @@ export function createClaudeSubscriptionUsageReader(
   let lastKnownResetsAtMs: number[] = [];
   let backoffMs = 0;
   let backoffUntil = 0;
+  let readable = true;
+  let readableEpoch = 0;
+
+  function observeReadable(): boolean {
+    const next = deps.canFetchSnapshot();
+    if (next && !readable) {
+      readableEpoch += 1;
+      lastRefreshAt = 0;
+      lastAttemptAt = 0;
+      backoffMs = 0;
+      backoffUntil = 0;
+    }
+    readable = next;
+    return next;
+  }
 
   function resetStateForAccount(account: string): void {
     if (stateAccount === account) return;
@@ -129,6 +144,7 @@ export function createClaudeSubscriptionUsageReader(
     account: string,
     opts: { treatAsActive?: boolean; manual?: boolean; resetsAtMs?: number[] } = {},
   ): Promise<void> {
+    const canFetch = observeReadable();
     if (inFlight) {
       if (inFlightAccount !== account) {
         return inFlight.then(() => {
@@ -138,8 +154,9 @@ export function createClaudeSubscriptionUsageReader(
       }
       return inFlight;
     }
+
     resetStateForAccount(account);
-    if (!deps.canFetchSnapshot()) return Promise.resolve();
+    if (!canFetch) return Promise.resolve();
     const now = deps.now();
     const resetsAtMs = opts.resetsAtMs && opts.resetsAtMs.length > 0 ? opts.resetsAtMs : lastKnownResetsAtMs;
     const allowed = opts.manual
@@ -158,6 +175,7 @@ export function createClaudeSubscriptionUsageReader(
     }
 
     const attemptSeq = activitySeq;
+    const attemptEpoch = readableEpoch;
     const prevLastRefreshAt = lastRefreshAt;
     lastRefreshAt = now;
     lastAttemptAt = now;
@@ -180,9 +198,11 @@ export function createClaudeSubscriptionUsageReader(
           ...(account ? { accountFingerprint: account } : {}),
         });
       } catch (err) {
-        backoffMs = nextExponentialBackoffMs(backoffMs, timing);
-        backoffUntil = deps.now() + backoffMs;
-        if (backoffMs > 0) lastRefreshAt = prevLastRefreshAt;
+        if (attemptEpoch === readableEpoch) {
+          backoffMs = nextExponentialBackoffMs(backoffMs, timing);
+          backoffUntil = deps.now() + backoffMs;
+          if (backoffMs > 0) lastRefreshAt = prevLastRefreshAt;
+        }
         deps.onRefreshError(err);
       } finally {
         inFlight = null;
@@ -218,6 +238,7 @@ export function createClaudeSubscriptionUsageReader(
       if (!manual && opts?.activity !== false) {
         activitySeq += 1;
       }
+      if (!observeReadable()) return;
       const now = deps.now();
       if (inFlight) return;
       const allowed = manual

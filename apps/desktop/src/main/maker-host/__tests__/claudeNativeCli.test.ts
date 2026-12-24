@@ -857,11 +857,13 @@ describe('默认账号用量刷新遇到只剩长期令牌的登录', () => {
     response: { subtype: 'success', request_id: id, response: { rate_limits_available: true, rate_limits: RATE_LIMITS } },
   }));
 
-  function usageReader() {
+  function usageReader(options: Parameters<typeof createClaudeSubscriptionUsageReader>[1] = {
+    throttleMs: 1_000_000, failureBackoffInitialMs: 10_000, failureBackoffMaxMs: 40_000,
+  }) {
     const state = { now: 10_000_000, cached: null as ClaudeSubscriptionUsageSnapshot | null };
     const fetches = vi.fn(() => readClaudeCliPlanUsage());
     const deps = {
-      readAccount: () => peekClaudeCliLoginStatus()?.email ?? '',
+      readAccount: vi.fn(() => peekClaudeCliLoginStatus()?.email ?? ''),
       canFetchSnapshot: claudeCliPlanUsageReadable,
       fetchSnapshot: async () => ((await fetches()) ? LIVE : 'empty' as const),
       recordSnapshot: vi.fn(async (snapshot: ClaudeSubscriptionUsageSnapshot) => { state.cached = snapshot; }),
@@ -870,9 +872,7 @@ describe('默认账号用量刷新遇到只剩长期令牌的登录', () => {
       now: () => state.now,
       onRefreshError: vi.fn(),
     };
-    const reader = createClaudeSubscriptionUsageReader(deps, {
-      throttleMs: 1_000_000, failureBackoffInitialMs: 10_000, failureBackoffMaxMs: 40_000,
-    });
+    const reader = createClaudeSubscriptionUsageReader(deps, options);
     return { state, fetches, deps, reader };
   }
 
@@ -902,6 +902,41 @@ describe('默认账号用量刷新遇到只剩长期令牌的登录', () => {
     await expect(reader.read({ fresh: true })).resolves.toMatchObject(LIVE);
     expect(fetches).toHaveBeenCalledTimes(2);
     expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(deps.onRefreshError).not.toHaveBeenCalled();
+  });
+
+  it('没有邮箱的普通登录经过只剩令牌再恢复后，按默认节奏照旧读到新用量', async () => {
+    const NO_EMAIL = { loggedIn: true, authMethod: 'claude.ai' } as const;
+    const { state, deps, reader } = usageReader({});
+    h.spawn.mockImplementation(() => usageChild());
+    publishClaudeCliLoginStatus(NO_EMAIL);
+    await reader.read({ fresh: true });
+    expect(deps.recordSnapshot).toHaveBeenCalledOnce();
+
+    state.now += 20_000;
+    publishClaudeCliLoginStatus(TOKEN_ONLY);
+    await reader.syncForCredentialChange();
+    reader.triggerRefresh({ manual: true });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    state.now += 310_000;
+    publishClaudeCliLoginStatus(NO_EMAIL);
+    await reader.syncForCredentialChange();
+    reader.triggerRefresh({ activity: false });
+    await vi.waitFor(() => expect(deps.recordSnapshot).toHaveBeenCalledTimes(2));
+    expect(deps.clearSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('冷启动就只剩长期令牌时，重复的轮询不读账号绑定、不发起读取', async () => {
+    publishClaudeCliLoginStatus(TOKEN_ONLY);
+    const { state, fetches, deps, reader } = usageReader({});
+    for (let i = 0; i < 10; i += 1) {
+      reader.triggerRefresh({ activity: false });
+      state.now += 1_000;
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(deps.readAccount).not.toHaveBeenCalled();
+    expect(fetches).not.toHaveBeenCalled();
     expect(deps.onRefreshError).not.toHaveBeenCalled();
   });
 });
