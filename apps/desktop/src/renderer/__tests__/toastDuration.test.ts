@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { getToastSnapshot, toast } from '../lib/toast';
+import { __resetToastStoreForTest, getToastSnapshot, toast } from '../lib/toast';
 
 const EXIT_MS = 300 + 50;
 
@@ -21,6 +21,24 @@ describe('toast default duration', () => {
     toast.dismissAll();
     vi.advanceTimersByTime(EXIT_MS);
     vi.useRealTimers();
+  });
+
+  it('resets exiting and queued toasts after their fake clock is discarded', () => {
+    const onClose = vi.fn();
+    const id = toast.info('first', { onClose });
+    toast.info('second');
+    toast.info('third');
+    const queued = toast.info('queued', { onClose });
+    vi.advanceTimersByTime(1200);
+    expect(item(id)?.exiting).toBe(true);
+    expect(isVisible(queued)).toBe(false);
+    vi.useRealTimers();
+    vi.useFakeTimers();
+
+    __resetToastStoreForTest();
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(getToastSnapshot()).toEqual([]);
+    expect(isVisible(toast.error('next'))).toBe(true);
   });
 
   it('info / success 默认 1200ms', () => {

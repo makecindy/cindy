@@ -32,7 +32,7 @@ import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectM
 import { peekComposerSubmitRequest, requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
 import { hasPendingAgentSwitchOperation } from '@/lib/agentSwitchCoordinator';
 import { buildCreateOptsForCurrentSession, makerChatStore } from '@/lib/makerChatStore';
-import { getToastSnapshot, toast } from '@/lib/toast';
+import { __resetToastStoreForTest, getToastSnapshot, toast } from '@/lib/toast';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   COMPOSER_FOLLOW_UP_STORAGE_KEY,
@@ -4110,13 +4110,6 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
   expect(modeOf(onSendEmpty)).toBe('queue');
 });
 
-function flushAllToasts() {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  toast.dismissAll();
-  vi.advanceTimersByTime(400);
-  vi.useRealTimers();
-}
-
 describe('permission mode shortcut feedback', () => {
   const permissionCaps: AgentCapabilities = {
     availableModels: [],
@@ -4130,7 +4123,7 @@ describe('permission mode shortcut feedback', () => {
   };
 
   function setupPermissionFeedbackHarness() {
-    flushAllToasts();
+    __resetToastStoreForTest();
     h.deviceCapabilities = permissionCaps;
     h.t = (key: string, options?: Record<string, unknown>) => {
       if (key === 'newChat.chatInput.permissionSwitched') {
@@ -4220,7 +4213,7 @@ describe('permission mode shortcut feedback', () => {
       );
       expect(pill().getAttribute('data-highlight-signal')).toBe('3');
     } finally {
-      flushAllToasts();
+      __resetToastStoreForTest();
       h.deviceCapabilities = null;
     }
   });
@@ -4288,7 +4281,7 @@ describe('permission mode shortcut feedback', () => {
       );
       expect(screen.getByTestId('permission-selector').getAttribute('data-highlight-signal')).toBe('1');
     } finally {
-      flushAllToasts();
+      __resetToastStoreForTest();
       h.deviceCapabilities = null;
     }
   });
@@ -4360,7 +4353,7 @@ describe('permission mode shortcut feedback', () => {
       expect(onModeChange).not.toHaveBeenCalled();
       expect(screen.getByTestId('permission-selector').getAttribute('data-highlight-signal')).toBe('0');
     } finally {
-      flushAllToasts();
+      __resetToastStoreForTest();
       h.deviceCapabilities = null;
     }
   });
@@ -4556,7 +4549,7 @@ describe('plan mode composer entries', () => {
   }
 
   beforeEach(() => {
-    flushAllToasts();
+    __resetToastStoreForTest();
     unhandled.length = 0;
     process.on('unhandledRejection', recordUnhandled);
     h.deviceCapabilities = { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [], planMode: { supported: true } };
@@ -4565,7 +4558,7 @@ describe('plan mode composer entries', () => {
     process.off('unhandledRejection', recordUnhandled);
     h.deviceCapabilities = null;
     h.setPlanMode.mockReset();
-    flushAllToasts();
+    __resetToastStoreForTest();
   });
 
   it('rolls the toggle back without an unhandled rejection when the agent device is offline', async () => {
