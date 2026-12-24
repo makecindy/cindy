@@ -1,5 +1,5 @@
 import type { HistoryMessageSource } from './historyView.js';
-import { messageContentToPreview, parseMessageToolUse } from './messageNormalize.js';
+import { messageContentToPreview, parseMessageToolUse, readExplicitToolResultIsError } from './messageNormalize.js';
 import { describeToolUse, type ToolUseDescriptor } from './toolUseDescriptor.js';
 import {
   MAX_LIVE_WORK_ACTIVITIES,
@@ -95,6 +95,7 @@ export function projectHistoryWorkLines(
   const children: ProjectableWorkChild<LineSource>[] = [];
   const toolClientIds = new Map<string, string>();
   const results = new Map<string, string>();
+  const resultErrors = new Map<string, boolean>();
   let tools: ProjectableWorkChild<LineSource> | null = null;
   for (const row of rows) {
     if ((row.agentMeta as { parentUuid?: unknown } | null | undefined)?.parentUuid) continue;
@@ -102,7 +103,7 @@ export function projectHistoryWorkLines(
       const tool = parseMessageToolUse(row);
       if (tool.toolUseId) toolClientIds.set(tool.toolUseId, row.clientId);
       if (!tools) {
-        tools = { kind: 'tools', key: row.clientId, toolCalls: [], resultMap: results };
+        tools = { kind: 'tools', key: row.clientId, toolCalls: [], resultMap: results, resultIsErrorMap: resultErrors };
         children.push(tools);
       }
       tools.toolCalls!.push({ clientId: row.clientId, content: '', toolName: tool.toolName, toolInput: tool.input, acp: tool.acp });
@@ -110,7 +111,12 @@ export function projectHistoryWorkLines(
     }
     if (row.role === 'tool_result') {
       const owner = row.toolUseId ? toolClientIds.get(row.toolUseId) : undefined;
-      if (owner) results.set(owner, messageContentToPreview(row.content));
+      if (owner) {
+        results.set(owner, messageContentToPreview(row.content));
+        const explicitIsError = readExplicitToolResultIsError(row.agentMeta);
+        if (explicitIsError === undefined) resultErrors.delete(owner);
+        else resultErrors.set(owner, explicitIsError);
+      }
       continue;
     }
     if (row.role === 'thinking') {
