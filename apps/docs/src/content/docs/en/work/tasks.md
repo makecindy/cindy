@@ -144,6 +144,12 @@ On your phone, if a route switch fails, expand the error in the picker to see wh
 
 If Claude Code says the current sign-in can’t resume the session, switch back to the original account or API key on the computer running the task, then retry. If the message appeared after you moved the task to another computer, you can also choose **Switch back** on desktop to continue on the original one. To keep the current sign-in, choose **Continue in a copy with this account**. After you confirm, the copy sends the earlier conversation with the current account and the original task stays unchanged. You can also start a new task. Cindy won’t automatically forward the message to another account.
 
+## Merge task commits locally
+
+In desktop branch review for a local worktree task, select a local target independently of the comparison branch. Preview the commit and file counts, then confirm the fast-forward. Uncommitted edits stay in the task. Nothing is pushed and the worktree is retained.
+
+If the target has pending edits or a Git operation in progress, handle those first and preview again. Diverged branches require a manual merge or rebase.
+
 ## Restore an archived task’s worktree
 
 Open the archived task and select **Restore worktree** in the banner. If another task is still using the worktree, or Cindy cannot verify whether one is, recovery pauses and the saved draft stays in the snapshot. If the worktree folder changed after the snapshot was saved, Cindy leaves it as is rather than overwrite it, and the banner says so. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.

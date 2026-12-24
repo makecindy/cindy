@@ -428,3 +428,15 @@ export interface ReviewPushNeedsForceResult {
 }
 
 export type ReviewPushResult = ReviewPushPushedResult | ReviewPushNeedsForceResult;
+
+export interface LocalMergeRequest {
+  sessionId: string;
+  target: string;
+}
+
+export type LocalMergeResult =
+  | { kind: 'ready'; source: string; target: string; sourceOid: string; targetOid: string;
+      commits: number; files: number; dirty: boolean; lease: string }
+  | { kind: 'merged'; pushed: false; removedWorktree: false }
+  | { kind: 'conflict'; paths: string[] }
+  | { kind: 'blocked' | 'dirty' | 'operation' | 'stale' | 'diverged' | 'current' | 'running' };

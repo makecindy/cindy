@@ -13703,6 +13703,22 @@
         "disabledWriteGate": "Der aktuelle Zustand erlaubt weder Committen noch Pushen.",
         "disabledWriteGateWithReasons": "Committen oder Pushen ist vorübergehend nicht verfügbar: {{reasons}}."
       },
+      "localMerge": {
+        "target": "In lokalen Branch übernehmen",
+        "preview": "Vorschau",
+        "confirm": "Fast-Forward bestätigen",
+        "summary": "Commits: {{commits}} · Dateien: {{files}}",
+        "excluded": "Nicht eingecheckte Änderungen bleiben außen vor.",
+        "merged": "Lokal zusammengeführt. Kein Push. Worktree bleibt erhalten.",
+        "stale": "Stand geändert. Vorschau erneuern.",
+        "blocked": "Branch und Rechte prüfen und Vorschau erneuern.",
+        "dirty": "Zielarbeitsbaum bereinigen und Vorschau erneuern.",
+        "operation": "Git-Vorgang abschließen und Vorschau erneuern.",
+        "diverged": "Branches ohne Konflikte auseinanderentwickelt. Rebase oder Merge manuell ausführen.",
+        "conflict": "Diese Konflikte zuerst manuell lösen.",
+        "current": "Keine neuen Commits.",
+        "running": "Auf das Aufgabenende warten."
+      },
       "push": {
         "submit": "Pushen",
         "ready_one": "{{count}} lokalen Commit pushen.",

@@ -1,0 +1,109 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { runGit } from '../gitRunner';
+import { localMerge } from '../localMerge';
+import type { ReviewScope } from '../types';
+
+vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+let root: string, main: string, task: string, base: string, tip: string;
+const git = async (cwd: string, ...args: string[]) => (await runGit(args, { cwd })).stdout.trim();
+const edit = (cwd: string, value: string) => writeFile(join(cwd, 'file'), value);
+const deps = {
+  resolveScope: async () => ({
+    repoRoot: task, worktreePath: task, workingDir: main, source: 'worktree', branch: 'task',
+  } as ReviewScope),
+  isSessionRunning: () => false,
+};
+const preview = async (target = 'main') => {
+  const result = await localMerge(deps, 'session', target);
+  if (result.kind !== 'ready') throw new Error(result.kind);
+  return result;
+};
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'review-merge-'));
+  main = join(root, 'main');
+  task = join(root, 'task');
+  await git(root, 'init', '-b', 'main', main);
+  await git(main, 'config', 'user.name', 'Test');
+  await git(main, 'config', 'user.email', 'test@example.invalid');
+  await git(main, 'config', 'commit.gpgsign', 'false');
+  await edit(main, 'base');
+  await git(main, 'add', 'file');
+  await git(main, 'commit', '-m', 'seed');
+  base = await git(main, 'rev-parse', 'HEAD');
+  await git(main, 'worktree', 'add', '-b', 'task', task);
+  await edit(task, 'tip');
+  await git(task, 'commit', '-am', 'change');
+  tip = await git(task, 'rev-parse', 'HEAD');
+});
+afterEach(async () => rm(root, { recursive: true, force: true }));
+
+it('fast-forwards only committed work without a remote', async () => {
+  await edit(task, 'draft');
+  const p = await preview();
+  expect(p).toMatchObject({ source: 'task', target: 'main', sourceOid: tip, targetOid: base,
+    commits: 1, files: 1, dirty: true });
+  expect(await localMerge(deps, 'session', 'main', p.lease)).toMatchObject({
+    kind: 'merged', pushed: false, removedWorktree: false,
+  });
+  expect(await git(main, 'rev-parse', 'HEAD')).toBe(tip);
+  expect(await readFile(join(main, 'file'), 'utf8')).toBe('tip');
+  expect(await readFile(join(task, 'file'), 'utf8')).toBe('draft');
+});
+
+it('updates an unchecked branch without changing main', async () => {
+  await git(main, 'branch', 'other');
+  const p = await preview('other');
+  expect((await localMerge(deps, 'session', 'other', p.lease)).kind).toBe('merged');
+  expect(await git(main, 'rev-parse', 'other')).toBe(tip);
+  expect(await git(main, 'rev-parse', 'HEAD')).toBe(base);
+});
+
+it.each(['task', 'main', 'draft'])('rejects a changed %s', async change => {
+  const p = await preview();
+  if (change === 'draft') await edit(task, 'new');
+  else await git(change === 'task' ? task : main, 'commit', '--allow-empty', '-m', 'moved');
+  const before = await git(main, 'rev-parse', 'HEAD');
+  expect((await localMerge(deps, 'session', 'main', p.lease)).kind).toBe('stale');
+  expect(await git(main, 'rev-parse', 'HEAD')).toBe(before);
+  expect(await readFile(join(main, 'file'), 'utf8')).toBe('base');
+});
+
+it.each(['dirty', 'operation'])('protects a target with %s', async kind => {
+  const p = await preview();
+  if (kind === 'dirty') await edit(main, 'mine');
+  else await writeFile(join(main, '.git', 'BISECT_START'), 'main');
+  expect((await localMerge(deps, 'session', 'main')).kind).toBe(kind);
+  expect((await localMerge(deps, 'session', 'main', p.lease)).kind).toBe(kind);
+  expect(await git(main, 'rev-parse', 'HEAD')).toBe(base);
+  expect(await readFile(join(main, 'file'), 'utf8')).toBe(kind === 'dirty' ? 'mine' : 'base');
+});
+
+it.each([true, false])('classifies divergence with conflict=%s', async conflict => {
+  if (conflict) await edit(main, 'mine');
+  await git(main, 'commit', '-am', 'other', '--allow-empty');
+  const before = await git(main, 'rev-parse', 'HEAD');
+  expect(await localMerge(deps, 'session', 'main')).toMatchObject(
+    conflict ? { kind: 'conflict', paths: ['file'] } : { kind: 'diverged' });
+  expect(await git(main, 'rev-parse', 'HEAD')).toBe(before);
+  expect(await git(main, 'status', '--porcelain')).toBe('');
+});
+
+it('does not update a branch whose worktree is detached during rebase', async () => {
+  await git(main, 'switch', '--detach');
+  await mkdir(join(main, '.git', 'rebase-merge'));
+  await writeFile(join(main, '.git', 'rebase-merge', 'head-name'), 'refs/heads/main\n');
+  expect((await localMerge(deps, 'session', 'main')).kind).toBe('operation');
+  expect(await git(main, 'rev-parse', 'main')).toBe(base);
+});
+
+it('does not let branch merge options turn a fast-forward into a squash', async () => {
+  await git(main, 'config', 'branch.main.mergeoptions', '--squash');
+  const p = await preview();
+  expect((await localMerge(deps, 'session', 'main', p.lease)).kind).toBe('merged');
+  expect(await git(main, 'rev-parse', 'HEAD')).toBe(tip);
+  expect(await git(main, 'status', '--porcelain')).toBe('');
+});
