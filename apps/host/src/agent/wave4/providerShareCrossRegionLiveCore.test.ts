@@ -894,3 +894,69 @@ test('getToken returns null during kick backoff and transient /session failure b
   await flushMicrotasks();
   assert.equal(h.requests.filter(r => r.path === '/session').length, afterReplace);
 });
+
+test('live core rejects mixed or all foreign-region rows on /session and /directory without saving credential or clearing existing shares, and recovers on next valid read', async () => {
+  const BAD_CRED = 'Z'.repeat(43);
+  const foreignShare = makeShare('foreign-1', { owner: { displayName: 'Foreign', avatarUrl: null, region: 'global' } });
+
+  const h = createHarness();
+  h.queue.push(async () => ({
+    shares: [makeShare('s1'), foreignShare],
+    credential: BAD_CRED,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h.start();
+  await flushMicrotasks();
+  assert.deepEqual(h.core.guestCrossRegion.received(), []);
+  assert.equal(h.clients.length, 0);
+  assert.equal(h.core.captureAvailabilityContext('s1'), null);
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_A,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  await h.core.refresh('cn');
+  assert.deepEqual(h.core.guestCrossRegion.received().map(s => s.shareId), ['s1']);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), false);
+  assert.equal(h.clients.length, 1);
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1'), foreignShare],
+  }));
+  await h.core.refresh('cn');
+  assert.deepEqual(h.core.guestCrossRegion.received().map(s => s.shareId), ['s1']);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), true);
+  assert.equal(h.clients[0]!.stopped, 0);
+
+  h.advance(12 * 60 * 60_000);
+  h.queue.push(async () => ({
+    shares: [foreignShare],
+    credential: BAD_CRED,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  await h.core.refresh('cn');
+  assert.deepEqual(h.core.guestCrossRegion.received().map(s => s.shareId), ['s1']);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), true);
+  assert.equal(h.clients[0]!.stopped, 0);
+  assert.equal(h.core.captureAvailabilityContext('s1'), null);
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1'), makeShare('s2')],
+    credential: SECRET_B,
+    expiresAt: new Date(h.nowWall() + 12 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  await h.core.refresh('cn');
+  assert.deepEqual(h.core.guestCrossRegion.received().map(s => s.shareId), ['s1', 's2']);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), false);
+  const avail = h.core.captureAvailabilityContext('s1');
+  assert.ok(avail);
+  await avail.send('/ping', {}, { beforeDispatch: () => {} });
+  assert.equal(h.requests.at(-1)?.credential, SECRET_B);
+  assert.equal(h.requests.some(r => r.credential === BAD_CRED), false);
+  h.core.guestCrossRegion.stop();
+});

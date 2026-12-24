@@ -626,3 +626,64 @@ test('leave records its departure barrier before refreshing an expired credentia
   f2.state.mono += 1_000;
   assert.equal(await cross2.waitForReceived(), true);
 });
+
+test('readPeerList rejects mixed or all foreign-region rows without saving credential or clearing existing members, and recovers on next normal read', async t => {
+  const BAD_CRED_1 = 'X'.repeat(43);
+  const BAD_CRED_2 = 'Y'.repeat(43);
+  const GOOD_CRED_2 = 'G'.repeat(43);
+  const foreignRow = crossRegionParityShare('share-foreign', 'global');
+  const secondCnRow = crossRegionParityShare('share-cn-2', 'cn');
+
+  const f = fixture(t);
+  f.state.shares = [share, foreignRow];
+  f.state.credential = BAD_CRED_1;
+  await f.guest.received.refresh('cn');
+  assert.equal(f.guest.received.status('cn'), 'failed');
+  assert.deepEqual(f.guest.received.received(), []);
+  assert.equal(f.marker(), null);
+
+  f.state.shares = [share];
+  f.state.credential = CREDENTIAL;
+  await f.guest.received.refresh('cn');
+  assert.equal(f.guest.received.status('cn'), 'confirmed');
+  assert.deepEqual(f.guest.received.received().map(item => item.shareId), ['share-x']);
+
+  f.state.shares = [share, foreignRow];
+  f.state.credential = BAD_CRED_1;
+  await f.guest.received.refresh('cn');
+  assert.equal(f.guest.received.status('cn'), 'failed');
+  assert.deepEqual(f.guest.received.received().map(item => item.shareId), ['share-x']);
+  assert.equal(f.guest.received.isShareListUnavailable('share-x'), true);
+  assert.equal(f.guest.received.absenceConfirmed('cn', 'share-x'), false);
+
+  f.state.shares = [foreignRow];
+  f.state.credential = BAD_CRED_2;
+  await f.guest.received.refresh('cn');
+  assert.equal(f.guest.received.status('cn'), 'failed');
+  assert.deepEqual(f.guest.received.received().map(item => item.shareId), ['share-x']);
+  assert.equal(f.guest.received.isShareListUnavailable('share-x'), true);
+  assert.equal(f.guest.received.absenceConfirmed('cn', 'share-x'), false);
+
+  f.state.shares = [share, secondCnRow];
+  f.state.credential = GOOD_CRED_2;
+  await f.guest.received.refresh('cn');
+  assert.equal(f.guest.received.status('cn'), 'confirmed');
+  assert.deepEqual(f.guest.received.received().map(item => item.shareId), ['share-x', 'share-cn-2']);
+  assert.equal(f.guest.received.isShareListUnavailable('share-x'), false);
+
+  const left = await f.guest.requests(() => {}).leave(share.memberId, () => {});
+  assert.equal(left, true);
+  const leaveCall = f.bodies.find(entry => entry.path.endsWith('/leave'));
+  assert.equal(leaveCall?.credential, GOOD_CRED_2);
+
+  const fExpired = fixture(t);
+  await fExpired.guest.received.refresh('cn');
+  fExpired.state.wall = Date.parse('2030-01-01T02:00:00.000Z');
+  fExpired.state.shares = [share, foreignRow];
+  fExpired.state.credential = BAD_CRED_1;
+  fExpired.state.expiresAt = '2030-01-01T04:00:00.000Z';
+  await fExpired.guest.received.refresh('cn');
+  assert.equal(fExpired.guest.received.status('cn'), 'failed');
+  await assert.rejects(fExpired.guest.requests(() => {}).leave(share.memberId, () => {}));
+  assert.equal(fExpired.bodies.some(entry => entry.credential === BAD_CRED_1), false);
+});

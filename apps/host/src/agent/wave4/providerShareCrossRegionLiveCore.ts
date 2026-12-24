@@ -687,6 +687,9 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
             }, { beforeDispatch: checkDispatch, signal: rt.abort.signal });
         if (!isCurrent()) return;
         const shares = providerShareParsers.receivedList(value);
+        if (shares.some(share => share.owner.region !== region)) {
+          throwIpcError('INTERNAL', 'Cross-region share list contained mismatched owner region');
+        }
         const keepDirectoryCredential = directoryCredential !== null
           && target.credentialGeneration === startedCredentialGeneration
           && target.credential === directoryCredential;
