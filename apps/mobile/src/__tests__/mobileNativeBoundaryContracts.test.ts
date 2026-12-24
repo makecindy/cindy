@@ -676,6 +676,21 @@ describe('mobile file open-with native boundary contracts', () => {
     expect(swift).toContain('app.endBackgroundTask(activeTaskId)');
     expect(swift).toContain('CindyIncomingShareUpdateBridge.shared.notifyUpdated()');
     expect(swift).toContain('IncomingShareOpenFileIntake.importFile(');
+    expect(swift).toContain('Function("cancelPendingImports")');
+    expect(swift).toContain('IncomingShareOpenFileGate.shared.invalidatePending()');
+    expect(swift).toContain('IncomingShareOpenFileGate.shared.begin');
+    expect(swift).toContain('try checkImportCancellation()');
+    expect(swift).toContain('_ = try? storage.clear(snapshot)');
+    const beginIndex = swift.indexOf('IncomingShareOpenFileGate.shared.begin');
+    expect(beginIndex).toBeGreaterThan(-1);
+    expect(beginIndex).toBeLessThan(swift.indexOf('containerURL(forSecurityApplicationGroupIdentifier: group)', beginIndex));
+    expect(beginIndex).toBeLessThan(swift.indexOf('url.startAccessingSecurityScopedResource()', beginIndex));
+
+    const lifecycle = readFileSync(
+      resolve(process.cwd(), 'src/session/mobileColdStartLifecycle.ts'),
+      'utf8',
+    );
+    expect(lifecycle).toContain('installIncomingShareStartupAccountGuard()');
 
     const activity = readFileSync(
       resolve(

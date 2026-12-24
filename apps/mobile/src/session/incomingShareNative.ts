@@ -12,6 +12,7 @@ const native = requireOptionalNativeModule<{
   discardSnapshot?(expected: string): boolean;
   completeDiscardSnapshotAsync?(expected: string): Promise<boolean>;
   rejectUnreadableSnapshot?(): void;
+  cancelPendingImports?(): void;
   getShareContainerUri?(): string | null;
   addListener?(eventName: 'onIncomingShareUpdated', listener: () => void): { remove(): void };
 }>('CindyIncomingShare');
@@ -125,6 +126,12 @@ export function discardSharedPayloads(expected: SharePayload[]): void {
 
 export function rejectUnreadableSharedPayloads(): void {
   native?.rejectUnreadableSnapshot?.();
+}
+
+export function cancelPendingSharedPayloads(): void {
+  if (typeof native?.cancelPendingImports === 'function') {
+    native.cancelPendingImports();
+  }
 }
 
 function isMissingShareCopy(uri: string): boolean {
