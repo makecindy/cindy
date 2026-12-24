@@ -25222,6 +25222,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "The model repeated the same tool call {{count}} times, so Cindy stopped this turn to prevent an infinite loop. Send a new message to continue.",
       "toolUseLoopDetectedPingPongWithCount": "The model kept cycling between tool calls, so Cindy stopped this turn after detecting {{count}} calls in the loop. Send a new message to continue.",
       "toolUseLoopDetectedRotationWithCount": "The model kept rotating through tool calls, so Cindy stopped this turn after detecting {{count}} calls in the loop. Send a new message to continue.",
+      "toolUseLoopDetectedDetailTool": "Failed tool: {{tool}}",
+      "toolUseLoopDetectedDetailCode": "Error code: {{code}}",
+      "toolUseLoopDetectedDetailMissing": "Missing parameters: {{keys}}",
       "credentialSaveFailed": "Could not save the bot credentials. Retry."
     },
     "validation": {

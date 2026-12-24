@@ -3222,7 +3222,11 @@ export class Session {
         message: `Repeated tool calls (${verdict.count}) indicate a tool loop; this turn was interrupted. You can send the next message to continue.`,
         isTerminal: true,
         reason: 'tool_use_loop_detected',
-        toolLoop: { kind: verdict.reason, count: verdict.count },
+        toolLoop: {
+          kind: verdict.reason,
+          count: verdict.count,
+          ...(verdict.invalidArgs ? { invalidArgs: verdict.invalidArgs } : {}),
+        },
       },
       source: this.eventSource,
     });

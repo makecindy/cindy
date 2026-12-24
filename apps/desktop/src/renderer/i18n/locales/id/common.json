@@ -25181,6 +25181,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "Model memanggil tool yang sama {{count}} kali, jadi Cindy menghentikan giliran ini untuk menghindari perulangan tanpa henti. Kirim pesan baru untuk melanjutkan.",
       "toolUseLoopDetectedPingPongWithCount": "Model berputar di antara beberapa panggilan tool, jadi Cindy menghentikan giliran ini setelah mendeteksi {{count}} panggilan. Kirim pesan baru untuk melanjutkan.",
       "toolUseLoopDetectedRotationWithCount": "Model terus bergantian memanggil beberapa tool, jadi Cindy menghentikan giliran ini setelah mendeteksi {{count}} panggilan. Kirim pesan baru untuk melanjutkan.",
+      "toolUseLoopDetectedDetailTool": "Alat yang gagal: {{tool}}",
+      "toolUseLoopDetectedDetailCode": "Kode kesalahan: {{code}}",
+      "toolUseLoopDetectedDetailMissing": "Parameter yang hilang: {{keys}}",
       "credentialSaveFailed": "Kredensial Bot tidak dapat disimpan. Coba lagi."
     },
     "validation": {

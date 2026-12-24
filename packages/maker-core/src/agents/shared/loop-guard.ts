@@ -1,5 +1,9 @@
 import { createHash, type Hash } from 'node:crypto';
 import { normalizeDisplayCommand } from '@cindy/maker-shared/command-display';
+import {
+  parseToolLoopInvalidArgsDetails,
+  type ToolLoopInvalidArgsDetails,
+} from '@cindy/maker-shared/tool-loop-error';
 
 const DEFAULT_CONSECUTIVE_LIMIT = 4;
 const DEFAULT_WINDOW_SIZE = 12;
@@ -73,14 +77,35 @@ export function classifyToolContractError(
   return null;
 }
 
-function isSchedulerArgumentRejection(output: string): boolean {
+function readInvalidArgsReceipt(output: string): { missing: unknown } | null {
+  if (output.length === 0 || output.length > 128_000) return null;
+  let receipt: unknown;
   try {
-    const receipt = JSON.parse(output);
-    return receipt?.ok === false && receipt.errorCode === 'INVALID_ARGS'
-      && Array.isArray(receipt.data?.validation_errors) && receipt.data.validation_errors.length > 0;
+    receipt = JSON.parse(output);
   } catch {
-    return false;
+    return null;
   }
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return null;
+  const record = receipt as { ok?: unknown; errorCode?: unknown; data?: unknown };
+  if (record.ok !== false || record.errorCode !== 'INVALID_ARGS') return null;
+  if (!record.data || typeof record.data !== 'object' || Array.isArray(record.data)) return null;
+  const data = record.data as { validation_errors?: unknown; missing?: unknown };
+  if (!Array.isArray(data.validation_errors) || data.validation_errors.length === 0) return null;
+  return { missing: data.missing };
+}
+
+function isSchedulerArgumentRejection(output: string): boolean {
+  return readInvalidArgsReceipt(output) !== null;
+}
+
+function readInvalidArgsDetails(toolName: string, output: string): ToolLoopInvalidArgsDetails | undefined {
+  const receipt = readInvalidArgsReceipt(output);
+  if (!receipt) return undefined;
+  return parseToolLoopInvalidArgsDetails({
+    toolName,
+    errorCode: 'INVALID_ARGS',
+    missing: receipt.missing,
+  });
 }
 
 function isRepeatedIdenticalError(recent: readonly ToolLoopEvidence[]): boolean {
@@ -171,6 +196,7 @@ export type ToolLoopGuardVerdict =
     contractCategory?: ToolContractErrorCategory;
     repeatedInvalidArgs?: true;
     repeatedIdenticalError?: true;
+    invalidArgs?: ToolLoopInvalidArgsDetails;
     final: boolean;
   };
 
@@ -293,6 +319,10 @@ export class ToolLoopGuard {
     this.lastResultObservedValue = true;
 
     const finishedAt = this.now();
+    const invalidArgs = isError && output !== null ? readInvalidArgsDetails(toolUse.name, output) : undefined;
+    const withInvalidArgs = (verdict: ToolLoopGuardVerdict): ToolLoopGuardVerdict => (
+      verdict.kind === 'hard' && invalidArgs ? { ...verdict, invalidArgs } : verdict
+    );
     const paced = (this.lastOrdinaryStartedAt !== null
       && toolUse.startedAt - this.lastOrdinaryStartedAt >= this.pacedIntervalMs)
       || (this.lastOrdinaryFinishedAt !== null
@@ -316,14 +346,14 @@ export class ToolLoopGuard {
     if (paced) {
       if (!READ_ONLY_TOOL_NAMES.has(toolUse.name)) this.stableReadWindow = [];
       if (fullFingerprint !== null) this.observeStreak(fullFingerprint, false);
-      return this.finalVerdict(toolUse.name);
+      return withInvalidArgs(this.finalVerdict(toolUse.name));
     }
     if (burstRepeat) {
       this.lastResultObservedValue = false;
       if (!READ_ONLY_TOOL_NAMES.has(toolUse.name)) this.stableReadWindow = [];
       if (fullFingerprint === null || fullFingerprint !== this.lastFullFingerprint) return { kind: 'ok' };
       this.observeStreak(fullFingerprint, false);
-      return this.finalVerdict(toolUse.name);
+      return withInvalidArgs(this.finalVerdict(toolUse.name));
     }
     const suspect = (verdict: ToolLoopGuardVerdict, pattern: Iterable<string>): ToolLoopGuardVerdict => {
       if (inGrace) return { kind: 'ok' };
@@ -343,14 +373,14 @@ export class ToolLoopGuard {
             : 1;
           this.contractStreakByKey.set(contractKey, streak);
           if (streak >= this.contractConsecutiveLimit) {
-            return suspect({
+            return withInvalidArgs(suspect({
               kind: 'hard',
               reason: 'contract',
               count: streak,
               toolName: toolUse.name,
               contractCategory,
               final: false,
-            }, [callFingerprint]);
+            }, [callFingerprint]));
           }
         }
       }
@@ -361,14 +391,14 @@ export class ToolLoopGuard {
         this.contractStreak = contractKey === this.lastContractKey ? this.contractStreak + 1 : 1;
         this.lastContractKey = contractKey;
         if (this.contractStreak >= this.contractConsecutiveLimit) {
-          return suspect({
+          return withInvalidArgs(suspect({
             kind: 'hard',
             reason: 'contract',
             count: this.contractStreak,
             toolName: toolUse.name,
             contractCategory,
             final: false,
-          }, [callFingerprint]);
+          }, [callFingerprint]));
         }
       } else {
         this.lastContractKey = null;
@@ -388,9 +418,9 @@ export class ToolLoopGuard {
           sum + (count >= STABLE_READ_MIN_REPEATS ? count : 0), 0);
         if (counts.size <= STABLE_READ_DISTINCT_LIMIT &&
           repeated >= Math.ceil(STABLE_READ_WINDOW_SIZE * 0.9)) {
-          return {
+          return withInvalidArgs({
             kind: 'hard', reason: 'rotation', count: STABLE_READ_WINDOW_SIZE, toolName: toolUse.name, final: true,
-          };
+          });
         }
       }
     } else {
@@ -399,7 +429,7 @@ export class ToolLoopGuard {
 
     if (fullFingerprint !== null) this.observeStreak(fullFingerprint, true);
     const final = this.finalVerdict(toolUse.name);
-    if (final.kind === 'hard') return final;
+    if (final.kind === 'hard') return withInvalidArgs(final);
     if (this.consecutiveStreak >= this.consecutiveLimit) {
       let repeatedInvalidArgs = false;
       let repeatedIdenticalError = false;
@@ -413,7 +443,7 @@ export class ToolLoopGuard {
         repeatedIdenticalError = !isSchedulerTool
           && isRepeatedIdenticalError(recentEvidence);
       }
-      return suspect({
+      return withInvalidArgs(suspect({
         ...(repeatedInvalidArgs ? { repeatedInvalidArgs: true as const } : {}),
         ...(repeatedIdenticalError ? { repeatedIdenticalError: true as const } : {}),
         kind: 'hard',
@@ -421,7 +451,7 @@ export class ToolLoopGuard {
         count: this.consecutiveStreak,
         toolName: toolUse.name,
         final: false,
-      }, [callFingerprint]);
+      }, [callFingerprint]));
     }
 
     this.callWindow.push(callFingerprint);
@@ -432,13 +462,13 @@ export class ToolLoopGuard {
       const recent = this.callWindow.slice(-this.windowSize);
       const distinct = new Set(recent).size;
       if (distinct <= this.windowDistinctLimit) {
-        return suspect({
+        return withInvalidArgs(suspect({
           kind: 'hard',
           reason: 'pingpong',
           count: recent.length,
           toolName: toolUse.name,
           final: false,
-        }, recent);
+        }, recent));
       }
     }
 
@@ -446,13 +476,13 @@ export class ToolLoopGuard {
       const recent = this.callWindow.slice(-this.rotationWindowSize);
       const distinct = new Set(recent).size;
       if (distinct <= this.rotationDistinctLimit) {
-        return suspect({
+        return withInvalidArgs(suspect({
           kind: 'hard',
           reason: 'rotation',
           count: recent.length,
           toolName: toolUse.name,
           final: false,
-        }, recent);
+        }, recent));
       }
     }
 

@@ -25509,6 +25509,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "Le modèle a répété le même appel d'outil {{count}} fois, Cindy a donc arrêté ce tour pour éviter une boucle infinie. Envoyez un nouveau message pour continuer.",
       "toolUseLoopDetectedPingPongWithCount": "Le modèle alternait sans fin entre des appels d'outils, Cindy a donc arrêté ce tour après avoir détecté {{count}} appels dans la boucle. Envoyez un nouveau message pour continuer.",
       "toolUseLoopDetectedRotationWithCount": "Le modèle enchaînait des appels d'outils en rotation, Cindy a donc arrêté ce tour après avoir détecté {{count}} appels dans la boucle. Envoyez un nouveau message pour continuer.",
+      "toolUseLoopDetectedDetailTool": "Outil en échec : {{tool}}",
+      "toolUseLoopDetectedDetailCode": "Code d'erreur : {{code}}",
+      "toolUseLoopDetectedDetailMissing": "Paramètres manquants : {{keys}}",
       "credentialSaveFailed": "Impossible d'enregistrer les identifiants du bot. Veuillez réessayer."
     },
     "validation": {
