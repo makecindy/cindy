@@ -372,6 +372,7 @@ describe('plugin engine account pool', () => {
       accountProviders: {
         list: listPluginEngineSeparateProviders,
         models: readPluginEnginePoolModels,
+        sources: listPluginEnginePoolSources,
         onChange: () => () => {},
       },
     });
@@ -1747,8 +1748,16 @@ describe('plugin engine account pool', () => {
     expect(readPluginEngineBinding(ENGINE, 'task:pro-task-2')).toBeUndefined();
 
     closed.length = 0;
+    await expect(start('unreported-task', 'retired-model')).rejects.toMatchObject({
+      name: 'AgentStartupStoppedError', code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE',
+    });
+    expect(readPluginEngineBinding(ENGINE, 'task:unreported-task')).toBeUndefined();
+    expect(closed).toEqual([]);
+
+    h.harnesses = [{ ...h.harnesses[0], models: [] }];
     const retired = await start('retired-task', 'retired-model');
     expect(retired.id).toBe(`native-${A}`);
+    expect(retired.model).toBe('base');
     expect(closed).toEqual([]);
     await retired.close();
   });

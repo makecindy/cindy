@@ -834,6 +834,7 @@ describe('plugin engines with accounts', () => {
           { suffix: 'cd56ef78', identity: 'c@example.com' },
         ],
         models: (providerId) => accountCatalog.get(providerId) ?? [],
+        sources: () => null,
         onChange: () => () => {},
       },
       isCurrentOwner: (stamp) => stamp.dataOwnerId === host.owner && stamp.ownerGeneration === 1,
