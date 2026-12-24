@@ -2182,6 +2182,19 @@ describe('makerChatStore text delta batching', () => {
     await flushPromises();
   });
 
+  it('tells the user when a local card click fails and lets them click again', async () => {
+    emitInteractionRequest(pluginSetupRequest(1));
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockRejectedValueOnce(new Error('AUTH_CHANGED'));
+    makerChatStore.respondToPluginSetup(SESSION_ID, 'plugin-setup-1', 'run_action', 'oauth:google-account');
+    await flushPromises();
+    expect(getToastSnapshot()).toContainEqual(expect.objectContaining({
+      variant: 'warning',
+      message: i18n.t('newChat.pluginSetup.error.ACTION_FAILED'),
+    }));
+    expect(makerChatStore.getSnapshot(SESSION_ID).pluginSetupCommandInFlight).toBeNull();
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingPluginSetup).not.toBeNull();
+  });
+
   it.each([
     ['UNSUPPORTED_CAPABILITY', 'REMOTE_UNSUPPORTED'],
     ['PRECONDITION_FAILED', 'REMOTE_FAILED'],
