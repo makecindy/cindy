@@ -2229,6 +2229,8 @@
       "tasks": "Tareas",
       "tokenUnit": "tokens",
       "noTasksToday": "Aún no hay tareas hoy",
+      "pinPanel": "Fijar tarjeta",
+      "unpinPanel": "Desfijar tarjeta",
       "tabUnread": "No leídos",
       "tabOngoing": "En progreso",
       "tabUsage": "Uso de hoy",
@@ -3884,7 +3886,8 @@
             "hint": "Elige el formato de mensaje que implementa el servicio ASR.",
             "ariaLabel": "Protocolo ASR personalizado en tiempo real",
             "openai": "Transcripción OpenAI",
-            "qwen": "ASR en tiempo real de Qwen"
+            "qwen": "ASR en tiempo real de Qwen",
+            "openaiHttpBatch": "Lote HTTP compatible con OpenAI"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3895,7 +3898,8 @@
           "model": {
             "label": "Modelo ASR",
             "hint": "El modelo exacto de reconocimiento de voz aceptado por este servicio.",
-            "placeholder": "ID del modelo de reconocimiento de voz"
+            "placeholder": "ID del modelo de reconocimiento de voz",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "Clave API de ASR",
@@ -3906,7 +3910,25 @@
             "savedPlaceholder": "Clave guardada: introduce un nuevo valor para reemplazarla",
             "clear": "Quitar clave"
           },
-          "save": "Guardar servicio de voz"
+          "save": "Guardar servicio de voz",
+          "httpBatchNotice": "Llama a un endpoint compatible con OpenAI POST /v1/audio/transcriptions al detener la grabación. Puedes indicar una URL y clave propias o reutilizar un proveedor de modelos compatible.",
+          "providerSource": {
+            "label": "Origen de conexión",
+            "hint": "Introduce una URL HTTP y clave propias o reutiliza un proveedor compatible con OpenAI ya configurado.",
+            "ariaLabel": "Origen de conexión de ASR por lotes HTTP personalizado",
+            "standalone": "URL y clave API propias",
+            "standaloneHint": "Usa la URL y la clave API cifrada localmente configuradas abajo",
+            "unsupported": "Este proveedor de modelos no admite transcripción por lotes HTTP.",
+            "missingKey": "No hay una clave API guardada para este proveedor de modelos.",
+            "unavailable": "El proveedor seleccionado no está disponible o ya no está configurado.",
+            "activeEndpoint": "Reutilizando credenciales y dirección del proveedor seleccionado: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "URL base o URL del endpoint",
+            "hint": "Introduce una URL base https:// (http:// solo para bucle local) o la URL completa /v1/audio/transcriptions. No se duplica /v1.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Introduce una URL https:// válida (http:// solo para bucle local) sin credenciales, #fragmento ni parámetros de consulta no admitidos."
+          }
         },
         "credential": {
           "gatewayKey": "Requiere que tu puerta de enlace de IA admita esta ruta ASR en tiempo real",
@@ -3920,7 +3942,8 @@
           "elevenlabsMissing": "No hay ninguna clave de ElevenLabs configurada (variable de entorno); este modelo no está disponible.",
           "customAsrConfigMissing": "Completa y guarda la configuración del servicio ASR en tiempo real antes de iniciar la entrada de voz.",
           "customAsrKeyMissing": "Agrega y guarda una clave API para el servicio ASR personalizado en tiempo real.",
-          "codexRealtimeUnsupported": "El inicio de sesión de Codex no se puede usar para el reconocimiento de voz en tiempo real. Elige un servicio ASR compatible."
+          "codexRealtimeUnsupported": "El inicio de sesión de Codex no se puede usar para el reconocimiento de voz en tiempo real. Elige un servicio ASR compatible.",
+          "customAsrProviderUnavailable": "El proveedor de modelos seleccionado no está disponible o no admite transcripción por lotes HTTP."
         },
         "manageProviders": "Abrir proveedores de modelos",
         "reset": "Restablecer los valores predeterminados",
@@ -9394,7 +9417,7 @@
       },
       "sections": {
         "defaults": "Predeterminados de tareas nuevas",
-        "defaultsHint": "Se usan cuando un mensaje inicia una tarea nueva.",
+        "defaultsHint": "Se usan cuando un mensaje inicia una tarea nueva. Si cambias el modelo, las tareas existentes también cambian a partir del siguiente mensaje.",
         "chats": "Grupos y mensajes directos",
         "chatsHint": "Abre una fila para darle su propio proyecto, modelo y permisos. Lo demás sigue los predeterminados de arriba.",
         "more": "Más ajustes",
@@ -9408,6 +9431,40 @@
         "emptyDescription": "Conecta uno ahora. Puedes añadir más después.",
         "addTitle": "Añadir un bot",
         "officialBadge": "Oficial"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} tarea existente no sigue este modelo",
+        "notFollowing_other": "{{count}} tareas existentes no siguen este modelo",
+        "notFollowing_many": "{{count}} tareas existentes no siguen este modelo",
+        "follow": "Cambiar también a este modelo",
+        "followed_one": "{{count}} tarea usará este modelo a partir del siguiente mensaje",
+        "followed_other": "{{count}} tareas usarán este modelo a partir del siguiente mensaje",
+        "followed_many": "{{count}} tareas usarán este modelo a partir del siguiente mensaje",
+        "followFailed": "No se pudo cambiar el modelo de las tareas existentes. Inténtalo de nuevo."
+      },
+      "changeAll": {
+        "title": "Cambiar todos los modelos",
+        "hint": "Pasa los bots, los proyectos y las tareas existentes a un mismo modelo",
+        "model": "Modelo nuevo",
+        "bots": "Bots",
+        "none": "Ninguno",
+        "projects": "Proyectos",
+        "projectsHint": "Los proyectos sin modelo propio siguen el predeterminado y también cambian",
+        "projectsValue_one": "{{count}} con modelo propio",
+        "projectsValue_other": "{{count}} con modelo propio",
+        "projectsValue_many": "{{count}} con modelo propio",
+        "tasks": "Tareas existentes",
+        "tasksHint": "Usan el modelo nuevo a partir del siguiente mensaje",
+        "tasksValue_one": "{{count}} tarea",
+        "tasksValue_other": "{{count}} tareas",
+        "tasksValue_many": "{{count}} tareas",
+        "unchanged": "Los modelos elegidos para un grupo o chat privado concreto no cambian, y los permisos tampoco.",
+        "confirm": "Cambiar todo",
+        "done_one": "Todo cambiado. {{count}} tarea existente usará el modelo nuevo a partir del siguiente mensaje.",
+        "done_other": "Todo cambiado. {{count}} tareas existentes usarán el modelo nuevo a partir del siguiente mensaje.",
+        "done_many": "Todo cambiado. {{count}} tareas existentes usarán el modelo nuevo a partir del siguiente mensaje.",
+        "partial": "No se pudo cambiar: {{names}}. Las tareas existentes aún no han cambiado. Inténtalo de nuevo.",
+        "unsupported": "{{names}} no admite este modelo y no ha cambiado."
       }
     },
     "shortcuts": {
@@ -15013,7 +15070,10 @@
         "allBotsHint": "Solo amigos",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Abrir chat directo",
-        "copyName": "Copiar nombre"
+        "copyName": "Copiar nombre",
+        "myBuddyTag": "Mi amigo",
+        "inThreadHint": "Este hilo",
+        "recentHint": "Reciente"
       },
       "composer": {
         "label": "Mensaje de chat grupal",
@@ -18410,6 +18470,7 @@
       "viewAvailableEngines": "Ver motores disponibles para este modelo…",
       "effortStatus": {
         "unknown": "Esta conexión no proporcionó niveles de intensidad.",
+        "unknownManual": "Puedes elegir el nivel de intensidad manualmente en los ajustes avanzados de este modelo.",
         "fixed": "Fijo",
         "none": "Sin niveles ajustables"
       },
@@ -19857,6 +19918,8 @@
       "sharedTurnBusy": "Tu mensaje no se envió. La computadora que ejecuta el Agent todavía está procesando el mensaje anterior. Vuelve a intentarlo en un momento.",
       "sharedTurnStopped": "Tu mensaje no se envió. La computadora que ejecuta el Agent lo detuvo antes de enviarlo.",
       "acpPluginUpdateInterrupted": "El complemento del motor se detuvo para actualizarse e interrumpió esta respuesta. Puedes continuar en esta tarea cuando se reinicie.",
+      "acpInlineMediaLimit": "Las imágenes y otros archivos multimedia de esta conversación superan el límite de tamaño del motor.",
+      "continueWithText": "Continuar solo con texto",
       "acpExecutorStepInterrupted": "El motor del complemento encontró un error interno de estado de ejecución e interrumpió esta respuesta. Vuelve a intentarlo o continúa en esta tarea para iniciar un nuevo proceso del motor.",
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
@@ -21521,6 +21584,7 @@
     },
     "layout": {
       "new": "Nuevo",
+      "newHint": "Las tareas nuevas son tareas normales y no se asignan automáticamente a un amigo",
       "automations": "Automatizaciones",
       "markAllAsRead": "Marcar todo como leído",
       "markedAsRead_one": "Se marcó {{count}} ejecución como leída",

@@ -2159,6 +2159,8 @@
       "tasks": "任務",
       "tokenUnit": "token",
       "noTasksToday": "今天還沒有任務",
+      "pinPanel": "固定卡片",
+      "unpinPanel": "取消固定",
       "tabUnread": "未讀",
       "tabOngoing": "進行中",
       "tabUsage": "今日用量",
@@ -3798,7 +3800,8 @@
             "hint": "請選擇 ASR 服務實際實作的訊息格式。",
             "ariaLabel": "自訂即時 ASR 協定",
             "openai": "OpenAI 轉寫協定",
-            "qwen": "Qwen 即時 ASR"
+            "qwen": "Qwen 即時 ASR",
+            "openaiHttpBatch": "OpenAI 相容 HTTP 批次轉寫"
           },
           "websocketUrl": {
             "label": "WebSocket 網址",
@@ -3809,7 +3812,8 @@
           "model": {
             "label": "ASR 模型",
             "hint": "填寫該服務實際接受的語音識別模型 ID。",
-            "placeholder": "語音識別模型 ID"
+            "placeholder": "語音識別模型 ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API Key",
@@ -3820,7 +3824,25 @@
             "savedPlaceholder": "Key 已儲存；輸入新值可替換",
             "clear": "移除 Key"
           },
-          "save": "儲存語音服務"
+          "save": "儲存語音服務",
+          "httpBatchNotice": "錄音結束後呼叫 OpenAI 相容的 POST /v1/audio/transcriptions 介面轉寫。可填寫獨立位址與 Key，或重用已設定的 OpenAI 相容模型供應商。",
+          "providerSource": {
+            "label": "連線來源",
+            "hint": "可填寫獨立 HTTP 位址與 Key，或重用已設定的 OpenAI 相容模型供應商。",
+            "ariaLabel": "自訂 HTTP 批次 ASR 連線來源",
+            "standalone": "獨立位址與 API Key",
+            "standaloneHint": "使用下方填寫的位址與本機加密儲存的 API Key",
+            "unsupported": "此模型供應商不支援 HTTP 批次轉寫。",
+            "missingKey": "此模型供應商尚未儲存可用的 API Key。",
+            "unavailable": "所選模型供應商已失效或未設定。",
+            "activeEndpoint": "將重用所選模型供應商的憑證與位址：{{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "Base URL 或完整介面位址",
+            "hint": "填寫 https:// 基礎位址（本機迴圈可用 http://）或完整 /v1/audio/transcriptions 位址，會自動規範化且不重複拼接 /v1。",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "請輸入有效的 https:// 位址（僅本機迴圈允許 http://），不能包含內嵌憑證、#片段或不支援的查詢參數。"
+          }
         },
         "credential": {
           "gatewayKey": "需要 AI 閘道器支援所選即時 ASR 路由",
@@ -3834,7 +3856,8 @@
           "elevenlabsMissing": "未配置 ElevenLabs Key（環境變數），當前模型無法使用。",
           "customAsrConfigMissing": "請先完整填寫並儲存即時 ASR 服務配置，再開始語音輸入。",
           "customAsrKeyMissing": "請為自訂即時 ASR 服務填寫並儲存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登入不能用於即時語音識別，請選擇受支援的 ASR 服務。"
+          "codexRealtimeUnsupported": "Codex 登入不能用於即時語音識別，請選擇受支援的 ASR 服務。",
+          "customAsrProviderUnavailable": "所選模型供應商無法使用或不支援 HTTP 批次轉寫，請重新選擇或改用獨立設定。"
         },
         "manageProviders": "前往模型供應商",
         "reset": "恢復預設",
@@ -9235,7 +9258,7 @@
       },
       "sections": {
         "defaults": "新任務預設",
-        "defaultsHint": "收到訊息開新任務時用這些設定。",
+        "defaultsHint": "收到訊息開新任務時用這些設定。更換模型後，已有任務從下一則訊息起也會跟著換。",
         "chats": "群組和私訊",
         "chatsHint": "點開某一行可以單獨設定專案、模型和權限，沒單獨設定的跟隨上面的預設。",
         "more": "更多設定",
@@ -9249,6 +9272,35 @@
         "emptyDescription": "選一種方式連上，之後還可以再加。",
         "addTitle": "新增機器人",
         "officialBadge": "官方"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} 個已有任務不跟隨這裡的模型",
+        "notFollowing_other": "{{count}} 個已有任務不跟隨這裡的模型",
+        "follow": "也換成這個模型",
+        "followed_one": "{{count}} 個任務從下一則訊息起使用這裡的模型",
+        "followed_other": "{{count}} 個任務從下一則訊息起使用這裡的模型",
+        "followFailed": "無法更換已有任務的模型，請再試一次。"
+      },
+      "changeAll": {
+        "title": "更換所有模型",
+        "hint": "把機器人、專案和已有任務一次換成同一個模型",
+        "model": "換成",
+        "bots": "機器人",
+        "none": "無",
+        "projects": "專案",
+        "projectsHint": "沒單獨選模型的專案跟隨預設，也會一起換",
+        "projectsValue_one": "{{count}} 個單獨選了模型",
+        "projectsValue_other": "{{count}} 個單獨選了模型",
+        "tasks": "已有任務",
+        "tasksHint": "從下一則訊息起使用新模型",
+        "tasksValue_one": "{{count}} 個",
+        "tasksValue_other": "{{count}} 個",
+        "unchanged": "群組和私訊裡單獨選的模型不變，所有權限也不變。",
+        "confirm": "全部更換",
+        "done_one": "已全部更換，{{count}} 個已有任務從下一則訊息起使用新模型",
+        "done_other": "已全部更換，{{count}} 個已有任務從下一則訊息起使用新模型",
+        "partial": "這些沒換成：{{names}}。已有任務還沒換，請再試一次。",
+        "unsupported": "{{names}} 不支援這個模型，保持不變。"
       }
     },
     "shortcuts": {
@@ -14815,7 +14867,10 @@
         "allBotsHint": "僅夥伴",
         "memberAction": "@ {{name}}",
         "openDirectChat": "開啟私聊",
-        "copyName": "複製名稱"
+        "copyName": "複製名稱",
+        "myBuddyTag": "我的夥伴",
+        "inThreadHint": "目前話題",
+        "recentHint": "最近相關"
       },
       "composer": {
         "label": "群聊訊息",
@@ -18150,6 +18205,7 @@
       "viewAvailableEngines": "檢視此模型可用的執行引擎…",
       "effortStatus": {
         "unknown": "此連線未提供檔位資訊",
+        "unknownManual": "可在該模型的「進階設定」中手動選擇推理強度。",
         "fixed": "固定",
         "none": "沒有可切換的檔位"
       },
@@ -19594,6 +19650,8 @@
       "sharedTurnBusy": "這則訊息未送出：執行 Agent 的電腦還在處理上一則訊息。請稍後重試。",
       "sharedTurnStopped": "這則訊息未送出：執行 Agent 的電腦在送出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
+      "acpInlineMediaLimit": "對話中的圖片等媒體總量已超出引擎上限。",
+      "continueWithText": "僅用文字繼續",
       "acpExecutorStepInterrupted": "插件引擎內部執行狀態異常，本輪回覆已中斷。在此任務中重試或繼續，Cindy 會自動重建引擎程序。",
       "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
@@ -21186,6 +21244,7 @@
     },
     "layout": {
       "new": "新建",
+      "newHint": "新建的是一般任務，不會自動分配給夥伴",
       "automations": "自動化",
       "markAllAsRead": "全部標記為已讀",
       "markedAsRead_one": "已將 {{count}} 筆執行記錄標為已讀",

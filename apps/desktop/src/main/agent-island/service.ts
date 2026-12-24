@@ -163,6 +163,7 @@ import {
   createAgentIslandUserPromptRollbackToken,
   createAgentIslandState,
   dismissAgentIslandActiveReveal,
+  dismissAgentIslandRollbackInteraction,
   getAgentIslandCompletionToken,
   getNextAgentIslandTimerAt,
   hasAgentIslandSessionAttention,
@@ -1531,6 +1532,11 @@ export class AgentIslandService {
     this.permissionRequests.delete(requestId);
     const now = Date.now();
     applyAgentIslandInteractionDismissed(this.state, sessionId, requestId, now);
+    for (const [key, snapshot] of this.userPromptRollbackTokens) {
+      if (key.startsWith(`${sessionId}:`)) {
+        dismissAgentIslandRollbackInteraction(this.state, snapshot.state, requestId, now);
+      }
+    }
     this.restorePendingPermissionRequest(sessionId, now);
     this.publish();
   }

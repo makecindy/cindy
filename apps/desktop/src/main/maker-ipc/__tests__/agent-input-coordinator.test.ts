@@ -7,6 +7,7 @@ import { HostTurnErrorReceipts } from '../../../../../host/src/agent/turn-error-
 import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud.js';
+import { resolveDispatchGroupOrigin } from '../../../shared/sessionOrigin.js';
 import {
   BotCapabilityRefreshDeferredError,
   createBotCompactRuntimeRefreshCoordinator,
@@ -22604,6 +22605,8 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
         getDbClient: () => ({ drizzle: db }), sessions: { id: 'id' }, eq: (_field: unknown, value: string) => value,
         maker: { getSession: () => undefined, getSessionMeta: async (id: string) => id === sid ? childRow : parent },
         parseSessionCreatedBy: () => null, buildSessionCreatedBy: () => null,
+        resolveDispatchGroupOrigin,
+        readGroupToolSource: () => undefined,
         permissionModeOrAsk: () => 'ask',
         activeModelGroupBinding: async () => ({ selection: { type: 'route', id: 'group' } }),
         recoveryContext: () => undefined,

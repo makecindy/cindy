@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { isDesktopOwnUserBubble } from '@/appearance/userBubblePreference';
@@ -70,7 +70,7 @@ export type BotDmThreadPanelState =
   | { kind: 'ready'; sessionId: string }
   | { kind: 'failed'; message: string };
 
-export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, replyCount, onRetry, onClose, resize, embedded = false, visible = true }: {
+export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, replyCount, onRetry, onClose, resize, embedded = false, visible = true }: {
   bot: BotChatIdentity;
   rootSessionId: string;
   sidebarSessionId?: string;
@@ -82,6 +82,8 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
   onClose: () => void;
   resize?: ThreadPanelResize;
   embedded?: boolean;
+  focusMessageId?: string;
+  focusNonce?: number;
   visible?: boolean;
 }) {
   const { t, i18n } = useTranslation();
@@ -89,14 +91,22 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
   const pluginUi = usePluginUiMessageCandidates();
   const { root, status: rootStatus, retry: retryRoot } = useRootMessage(rootSessionId, rootClientId, visible);
   const panelRef = useRef<HTMLElement>(null);
+  const threadSessionId = state.kind === 'ready' ? state.sessionId : null;
+  const jump = useMemo(() => threadSessionId && focusMessageId ? {
+    kind: 'conversation-search' as const, sessionId: threadSessionId,
+    messageId: focusMessageId, messageIdKind: 'clientId' as const, messageClientId: focusMessageId,
+  } : null, [threadSessionId, focusMessageId, focusNonce]);
+  const [consumed, setConsumed] = useState<typeof jump>(null);
+  const consumeJump = useCallback(() => setConsumed(jump), [jump]);
+  const pendingJump = visible && jump !== consumed ? jump : null;
+  const readableThreadId = visible && !pendingJump ? threadSessionId : null;
   const readOwner = useRef(getDataOwnerGeneration());
-  const threadSessionId = visible && state.kind === 'ready' ? state.sessionId : null;
   const activeThread = useRef<string | null>(null);
 
   useLayoutEffect(() => {
-    activeThread.current = threadSessionId;
+    activeThread.current = readableThreadId;
     return () => { activeThread.current = null; };
-  }, [threadSessionId]);
+  }, [readableThreadId]);
 
   const onReadThrough = useCallback((at: number) => {
     if (!threadSessionId || activeThread.current !== threadSessionId || !isDataOwnerGenerationCurrent(readOwner.current)) return;
@@ -174,13 +184,15 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
           <CCAgentSessionView
             key={state.sessionId}
             sessionIdProp={state.sessionId}
+            searchJumpProp={pendingJump}
+            onSearchJumpConsumed={consumeJump}
             messageStreamHeader={threadRoot}
             compact
             compactToolbar
             hideRuntimeControls={isSidebarWindow()}
             focusComposerOnOpen={visible}
             viewVisible={visible}
-            onBotReadThrough={threadSessionId ? onReadThrough : undefined}
+            onBotReadThrough={readableThreadId ? onReadThrough : undefined}
             navigationMode="sidebar-embedded"
             sidebarTargetSessionId={sidebarSessionId}
             botIdentity={{ ...bot, sessionId: state.sessionId }}
