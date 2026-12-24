@@ -6,7 +6,7 @@ const INLINE_DATE_SOURCE =
   '\\d{4}\\s*年\\s*\\d{1,2}\\s*月\\s*\\d{1,2}\\s*[日号]|\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}|\\d{1,2}\\s*月\\s*\\d{1,2}\\s*[日号]|今天|今日|当天|当日|明天|明日|次日|后天';
 
 const CHINESE_CLOCK_RETRY_RE = new RegExp(
-  `(?:(${ZONE_TOKEN_SOURCE})\\s*(?:的\\s*)?)?`
+  `(?:(${ZONE_TOKEN_SOURCE}|[（(][^）)]+[）)])\\s*(?:的\\s*)?)?`
     + `(?:(${INLINE_DATE_SOURCE})(?:T\\s*|\\s*(?:的|[，,、])?\\s*))?`
     + `(?:(\\d{1,2})\\s*[:：]\\s*(\\d{2})|(\\d{1,2})\\s*[点时](?:\\s*(\\d{1,2})\\s*分?)?)\\s*`
     + `(?:[（(]([^）)]+)[）)]\\s*)?`
@@ -246,14 +246,15 @@ export function parseChineseTimeOfDayResetAt(
   CHINESE_CLOCK_RETRY_RE.lastIndex = 0;
   for (const match of text.matchAll(CHINESE_CLOCK_RETRY_RE)) {
     const prefix = text.slice(0, match.index ?? 0);
-    if (/^\d/.test(match[0]) && /(?:\d$|(?:^|[^\d])\d{1,2}\s*[:：]\s*$)/.test(prefix)) continue;
+    if (/^\d/.test(match[0]) && /[\d０-９](?:\s*[:：]\s*)?$/.test(prefix)) continue;
     const hour = Number(match[3] ?? match[5]);
     const minute = Number(match[4] ?? match[6] ?? 0);
     if (!Number.isInteger(hour) || hour < 0 || hour > 23 || minute < 0 || minute > 59) continue;
     const direction = match[8];
     const before = direction === '前' || direction === '之前';
     if (before !== Boolean(match[10])) continue;
-    const zones = [match[1], match[7], match[9], match[11]]
+    const leadingZone = match[1]?.replace(/^[（(]([^）)]+)[）)]$/, '$1');
+    const zones = [leadingZone, match[7], match[9], match[11]]
       .filter((value) => value !== undefined)
       .map(resolveZone);
     const zone = zones[0];
