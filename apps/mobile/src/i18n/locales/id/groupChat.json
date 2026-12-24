@@ -72,7 +72,10 @@
     "avatarHint": "Membuka menu anggota. Tekan dan tahan untuk menyebut anggota ini.",
     "allBots": "Semua Rekan",
     "groupBuddyTag": "Rekan grup",
-    "allBotsHint": "Hanya Rekan"
+    "allBotsHint": "Hanya Rekan",
+    "myBuddyTag": "Rekan saya",
+    "inThreadHint": "Topik ini",
+    "recentHint": "Terbaru"
   },
   "composer": {
     "label": "Pesan obrolan grup",

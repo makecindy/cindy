@@ -70,6 +70,8 @@ afterEach(() => {
 const REMOTE_DAEMON_CLOSED_REASON = 'remote_daemon_closed';
 
 vi.mock('../../appSessionState', () => ({
+  activeOwnerScopeKey: () => 'test-owner',
+  isAppSessionBoundaryPending: () => false,
   getActiveAppSession: () => ({ dataOwnerId: 'test-owner', generation: 1, mode: 'local' }),
 }));
 
@@ -5270,6 +5272,38 @@ describe('AgentIslandService native publishing', () => {
 
       service.handleSessionInboxFactsChanged('policy-sync-1', null);
       expect(service.getSessionActivitySnapshot('policy-sync-1')?.turnInboxPolicy).toBeUndefined();
+    } finally {
+      service.resetRuntimeState();
+    }
+  });
+
+  it('refreshes the phone summary when an inbox policy changes while startup interruptions are pending', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish },
+    });
+    const overview = vi.fn();
+    service.subscribeTaskOverview(overview);
+    try {
+      service.setStartupInterruptedTasks([
+        { sessionId: 'lead-1', title: 'Lead', startedAt: 1, direct: true, interruptions: [['worker-1', 1]] },
+      ]);
+      overview.mockClear();
+      service.handleSessionInboxFactsChanged('lead-1', 'silent');
+      expect(overview).not.toHaveBeenCalled();
+
+      syncEnabledForTest(service, publish);
+      expect(overview).toHaveBeenCalled();
+
+      overview.mockClear();
+      service.handleSessionInboxFactsChanged('lead-1', 'notify');
+      expect(overview).toHaveBeenCalled();
+
+      overview.mockClear();
+      service.handleSessionInboxFactsChanged('lead-1');
+      expect(overview).toHaveBeenCalledTimes(1);
     } finally {
       service.resetRuntimeState();
     }

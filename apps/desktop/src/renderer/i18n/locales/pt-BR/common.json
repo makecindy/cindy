@@ -9810,6 +9810,10 @@
         "globalOccupied": "Já está em uso por outro app. Escolha outra combinação."
       },
       "items": {
+        "show-main-window": {
+          "label": "Mostrar janela principal",
+          "description": "Traga o {{appName}} para a frente a partir de qualquer aplicativo"
+        },
         "away-guard": {
           "label": "Abrir tela de privacidade",
           "description": "Cobre todas as telas na hora enquanto a IA continua trabalhando; pressionar uma tecla ou clicar bloqueia o Mac"
@@ -10342,6 +10346,7 @@
         "rerecord": "Gravar novamente"
       },
       "yielded": {
+        "savedVoice": "A entrada de voz desta conta usa esta combinação de teclas. Seu atalho voltará a funcionar quando a combinação estiver livre.",
         "shortcut": "O atalho padrão cedeu lugar à sua configuração “{{name}}”. Clique para atribuir outra tecla.",
         "voice": "O atalho padrão cedeu lugar ao atalho de entrada de voz. Clique para atribuir outra tecla."
       },
@@ -14995,7 +15000,10 @@
         "allBotsHint": "Apenas amigos",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Abrir conversa direta",
-        "copyName": "Copiar nome"
+        "copyName": "Copiar nome",
+        "myBuddyTag": "Meu amigo",
+        "inThreadHint": "Este tópico",
+        "recentHint": "Recente"
       },
       "composer": {
         "label": "Mensagem da conversa em grupo",

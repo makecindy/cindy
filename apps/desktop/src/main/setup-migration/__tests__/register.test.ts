@@ -551,22 +551,47 @@ describe('setup migration Skill scans', () => {
   });
 
   it('reads the switch of the same catalog Skill when another same-name copy is listed first', async () => {
-    const copy = (absolutePath: string, cindyEnabled: boolean, catalogScope?: 'market' | 'team') => ({
+    const copy = (
+      absolutePath: string,
+      cindyEnabled: boolean,
+      catalogScope?: 'market' | 'team',
+      origin?: 'installed' | 'published' | 'learned' | 'imported',
+    ) => ({
       scope: 'global', kind: 'skill', builtIn: false, managedByPlugin: false, name: 'notes', absolutePath, cindyEnabled,
-      ...(catalogScope ? { registrySkillName: 'notes', registryEntry: { version: '1.0.0', catalogScope } } : { registryEntry: null }),
+      ...(catalogScope || origin
+        ? { registrySkillName: 'notes', registryEntry: { version: '1.0.0', ...(catalogScope ? { catalogScope } : {}), ...(origin ? { origin } : {}) } }
+        : { registryEntry: null }),
     });
     const mine = copy('/tmp/mine/notes', false);
-    const market = copy('/tmp/market/notes', true, 'market');
-    const read = async (skills: object[], catalogScope: 'market' | 'team' | null, enabled = true) => {
+    const mineOn = copy('/tmp/mine/notes', true);
+    const market = copy('/tmp/market/notes', true, 'market', 'installed');
+    const team = copy('C:/Users/User/AppData/Local/Temp/team/notes', true, 'team', 'installed');
+    const imported = copy('C:/Users/User/AppData/Local/Temp/imported/notes', true, undefined, 'imported');
+    const legacy = copy('C:/Users/User/AppData/Local/Temp/legacy/notes', false, undefined, 'installed');
+    const read = async (
+      skills: object[],
+      catalogScope: 'market' | 'team' | null,
+      enabled = true,
+      origin?: 'installed' | 'published' | 'learned' | 'imported' | null,
+    ) => {
       h.scanAllSkills.mockResolvedValueOnce({ skills, sources: [] });
-      return (await deps().localSkills([{ name: 'notes', catalogScope, enabled }])).get('notes');
+      return (await deps().localSkills([{ name: 'notes', catalogScope, enabled, ...(origin !== undefined ? { origin } : {}) }])).get('notes');
     };
     expect(await read([mine, market], 'market')).toEqual({ enabled: true });
-    expect(await read([mine, market], 'team')).toEqual({ enabled: false });
+    expect(await read([mine, market], 'market', false)).toEqual({ enabled: true });
+    expect(await read([mineOn, { ...market, cindyEnabled: false }], 'market', true)).toEqual({ enabled: false });
+    expect(await read([mineOn, { ...market, cindyEnabled: false }], 'market', false)).toEqual({ enabled: false });
+    expect(await read([team], 'market', true)).toEqual({ conflict: true });
+    expect(await read([mineOn], 'market', true)).toEqual({ conflict: true });
+    expect(await read([mine, market], 'team')).toEqual({ conflict: true });
     expect(await read([mine, market], null)).toEqual({ enabled: false });
+    expect(await read([market], null, true, null)).toEqual({ conflict: true });
+    expect(await read([imported], null, true, null)).toEqual({ enabled: true });
+    expect(await read([legacy], null, true, 'installed')).toEqual({ enabled: false });
+    expect(await read([legacy], 'market', true, 'installed')).toEqual({ conflict: true });
     expect(await read([mine, { ...market, cindyEnabled: false }], 'market')).toEqual({ enabled: false });
-    expect(await read([mine, { ...market, scope: 'project' }], 'market')).toEqual({ enabled: false });
-    expect(await read([mine, { ...market, managedByPlugin: true }], 'market')).toEqual({ enabled: false });
+    expect(await read([mine, { ...market, scope: 'project' }], 'market')).toEqual({ conflict: true });
+    expect(await read([mine, { ...market, managedByPlugin: true }], 'market')).toEqual({ conflict: true });
     expect(await read([{ ...market, scope: 'project' }], 'market')).toBeUndefined();
   });
 

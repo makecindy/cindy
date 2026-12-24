@@ -90,6 +90,7 @@ import {
   botGroupErrorKey,
   isActiveBotGroupMember,
   type BotGroupComposerPlanState,
+  type BotGroupMentionContextInput,
 } from './botGroupPresentation';
 import { botGroupApi } from './botGroupStore';
 import { botGroupSendSignature, enqueueBotGroupSend, registerBotGroupComposer } from './botGroupOutbox';
@@ -191,6 +192,7 @@ export function BotGroupComposer({
   divisionSteps = false,
   allowMentionAll = true,
   allowMentionAllBots = false,
+  mentionContext = null,
   attachments: attachmentState = NO_ATTACHMENTS,
   attachmentScope = '',
   dragOver = false,
@@ -227,6 +229,7 @@ export function BotGroupComposer({
   divisionSteps?: boolean;
   allowMentionAll?: boolean;
   allowMentionAllBots?: boolean;
+  mentionContext?: BotGroupMentionContextInput | null;
   attachments?: BotGroupComposerAttachments;
   attachmentScope?: string;
   dragOver?: boolean;
@@ -330,6 +333,7 @@ export function BotGroupComposer({
     allLabels: thread ? threadAllLabels : undefined,
     allowMentionAll,
     allowMentionAllBots,
+    mentionContext,
   });
   const openTopicComposer = useCallback((focusTarget: 'title' | 'body' = 'body') => {
     setTopicComposerOpen(true);

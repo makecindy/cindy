@@ -91,6 +91,7 @@ import {
   hasActionableGroupThreads,
   isBotGroupThreadActionable,
   openBotGroupPlan,
+  type BotGroupMentionContextInput,
   type BotGroupThreadFilter,
   type BotGroupUnreadBoundary,
 } from '@cindy/maker-shared/botGroupPresentation';
@@ -133,6 +134,7 @@ import { CompanionEntering } from './CompanionEntering';
 import { BotGroupInlineFailureNote, BotGroupInlineFailureSheet } from './BotGroupFailureHint';
 import { BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
 import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupSendInput } from './BotGroupComposer';
+import { useMobileKeyboardState } from './useMobileKeyboardState';
 import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
 import { BotGroupAuthorAvatar } from './BotGroupAuthorAvatar';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
@@ -348,6 +350,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     props => <ComposerPullThroughScrollView {...props} bridge={composerPullThrough} />, [composerPullThrough]);
   const window = useAdaptiveWindow();
   const insets = window.insets;
+  const keyboard = useMobileKeyboardState(focused);
   const panePersistent = useSessionPaneLayout().persistent;
   const sidebarToggle = useSessionSidebarToggleControl();
   const systemBack = useSystemNavigationBack();
@@ -1363,6 +1366,20 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     viewerRole: selfMember?.role ?? null,
   });
   const threadRootMessage = threadRootId ? group?.messages.find(message => message.id === threadRootId) : undefined;
+  const mentionContext = useMemo<BotGroupMentionContextInput>(() => {
+    const activeSpeakerIds = (group?.round.speakers ?? [])
+      .filter(speaker => (threadRootId ? speaker.threadRootId === threadRootId : !speaker.threadRootId))
+      .map(speaker => speaker.botId);
+    return {
+      mode: threadRootId ? 'thread' : 'group',
+      messages: group?.messages ?? [],
+      rootMessage: threadRootMessage ?? null,
+      quoteMessageId: replyTo?.messageId ?? null,
+      quoteAuthorName: replyTo?.authorName ?? null,
+      activeSpeakerIds,
+      topicText: threadRootId ? null : [group?.name, group?.topic].filter(Boolean).join(' '),
+    };
+  }, [group?.messages, group?.name, group?.round.speakers, group?.topic, replyTo?.authorName, replyTo?.messageId, threadRootId, threadRootMessage]);
   const rootDeleted = Boolean(threadRootMessage?.deleted);
   const rootLocked = Boolean(threadRootMessage && !threadRootMessage.deleted && threadRootMessage.locked);
   const topicLockAvailable = chat.server || group?.supportsTopicLockManagement === true;
@@ -1468,7 +1485,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     stickToBottom.current = true;
     try {
       await chat.act('send', { text, clientId: randomUUID(),
-        mentions: botGroupRichAnswerMentions({ direct, authorKind: sourceMessage?.authorKind, authorBotId: sourceMessage?.authorBotId, members: group.members }) });
+        mentions: botGroupRichAnswerMentions({ direct, authorKind: sourceMessage?.authorKind, authorBotId: sourceMessage?.authorBotId, members: group.members }),
+        skipRootAuthorInference: true });
       return true;
     } catch { return false; }
   }, [group?.archived, group?.dissolvedAt, group?.members, direct, chat.online, chat.canQueue, chat.act, settleThreadEntry]);
@@ -2077,7 +2095,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
           ) : null}
         </View>
         : <View style={selectedImages ? styles.hiddenComposer : styles.composerContainer} testID="botGroup.composerContainer">
-        <BotGroupComposer resolveRemoteMedia={resolveMedia} resolveServerMedia={chat.media} ref={composerRef} screenFocused={focused} groupId={group.id} onDraftEditing={pauseMentionReading} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} topicMode={topicMode && !threadRootId} allowAlsoSend={!topicMode} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
+        <BotGroupComposer resolveRemoteMedia={resolveMedia} resolveServerMedia={chat.media} ref={composerRef} screenFocused={focused} groupId={group.id} onDraftEditing={pauseMentionReading} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} mentionContext={mentionContext} topChromeReserve={floatingHeader ? headerBlurHeight + HEADER_BLUR_FADE_OUTSIDE : headerHeight} key={`${viewportOwner}:composer`} topic={!!threadRootId} topicMode={topicMode && !threadRootId} allowAlsoSend={!topicMode} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
         postingNotice={postingRestricted ? <Text style={styles.offline} testID="botGroup.topicManagersOnly">{t('groupChat.composer.managersOnlyTopicNotice')}</Text> : undefined}
         slowmodeSeconds={composerSlowmodeSeconds}
         slowmodeScope={composerSlowmodeScope}
@@ -2097,7 +2115,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
 
   const screenInsets = {
     paddingTop: floatingHeader ? 0 : insets.top,
-    paddingBottom: Platform.OS === 'ios' && group ? 0 : insets.bottom,
+    paddingBottom: (Platform.OS === 'ios' && group) || (Platform.OS === 'android' && keyboard.visible) ? 0 : insets.bottom,
     paddingLeft: panePersistent ? 0 : insets.left,
     paddingRight: panePersistent ? 0 : insets.right,
   };
