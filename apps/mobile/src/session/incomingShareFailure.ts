@@ -11,8 +11,6 @@ function failureFromCode(code: string | undefined): IncomingShareFailure | undef
     case 'EAGAIN':
     case INCOMING_SHARE_BUSY:
       return 'busy';
-    case 'ENOENT':
-    case 'EINVAL':
     case INCOMING_SHARE_DATA_LOST:
       return 'dataLost';
     case 'ECANCELED':
