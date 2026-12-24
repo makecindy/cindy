@@ -4,6 +4,7 @@ import path from 'node:path';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { createLogger } from '../logger.js';
 import { HostSettingsError } from '../host-settings/operations.js';
+import { ShortcutReservationError } from './ShortcutReservationError.js';
 import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
 import {
   appShortcutCombosEqual,
@@ -286,6 +287,7 @@ export class AppShortcutStore {
       },
       applyPatch: async (select, assertWritable, publishLocked, reportWritten) => {
         const accepted: string[] = [];
+        let unavailable = false;
         const file = this.hostFile();
         file.onChanged(() => { this.applyPublishedOverrides(file.read().overrides); });
         await file.updateAtomic((state) => {
@@ -311,11 +313,17 @@ export class AppShortcutStore {
           preserveDefaults: true,
           assertWritable,
           publishLocked,
-          prepareWrite: (state, patch) => this.reserveForPublication(
-            normalizeAppShortcutOverrides(state.value.overrides, this.options.platform),
-            normalizeAppShortcutOverrides(patch.overrides, this.options.platform),
-          ),
+          prepareWrite: (state, patch) => {
+            const reservation = this.prepareGlobalShortcuts(
+              normalizeAppShortcutOverrides(state.value.overrides, this.options.platform),
+              normalizeAppShortcutOverrides(patch.overrides, this.options.platform),
+            );
+            if (typeof reservation !== 'object') return reservation;
+            unavailable = true;
+            return false;
+          },
         });
+        if (unavailable) throw new ShortcutReservationError();
         reportWritten?.(accepted);
         return accepted.length > 0;
       },

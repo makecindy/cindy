@@ -15,6 +15,7 @@ export interface OverrideSettingsMutation<T> {
 }
 type OverrideSettingsPatchOptions = { preserveDefaults?: boolean; repairMalformedFile?: boolean };
 type PrepareWrite = () => (() => void) | undefined;
+type UpdateReservation = ReturnType<PrepareWrite> | false;
 type LockedSettingsMutation<T> = OverrideSettingsMutation<T> & { prepareWrite?: PrepareWrite };
 type OverrideSettingsMutationFactory<T> = (current: OverrideSettingsState<T>, overrides: Readonly<Partial<T> & Record<string, unknown>>) => LockedSettingsMutation<T>;
 
@@ -54,12 +55,11 @@ type AtomicUpdateOptions<T> = {
   preserveDefaults?: boolean;
   assertWritable?: () => void;
   prepareLockedWrite?: () => void;
-  prepareWrite?: (current: OverrideSettingsState<T>, patch: Partial<T>) => ReturnType<PrepareWrite>;
+  prepareWrite?: (current: OverrideSettingsState<T>, patch: Partial<T>) => UpdateReservation;
   publishLocked?: LockedPublication;
 };
 
-function writeWithReservation(prepare: PrepareWrite | undefined, write: () => void): void {
-  const undo = prepare?.();
+function writeWithReservation(undo: ReturnType<PrepareWrite>, write: () => void): void {
   try {
     write();
   } catch (error) {
@@ -352,7 +352,7 @@ export function createOverrideSettingsFile<T>(options: {
           revision: createHmac('sha256', revisionKey).update(stableStringify({ file, scope, defaults: before.defaults, overrides })).digest('base64url') };
         const serialized = coordinate ? serializeOverrides(overrides, maxBytes, commitOptions.compactIfOversized) : undefined;
         if (commitOptions.beforePublish) await commitOptions.beforePublish();
-        const write = (guard: () => void) => writeWithReservation(change.prepareWrite, () => {
+        const write = (guard: () => void) => writeWithReservation(change.prepareWrite?.(), () => {
           writeOverrides(overrides, prepared, maxBytes, commitOptions.compactIfOversized, guard, serialized);
         });
         if (coordinate) {
@@ -390,7 +390,7 @@ export function createOverrideSettingsFile<T>(options: {
     patch: Partial<T>,
     writeOptions?: OverrideSettingsPatchOptions,
     beforePublish?: () => void,
-    prepareWrite?: PrepareWrite,
+    prepareWrite?: () => UpdateReservation,
   ): void {
     const repairOnWrite = options.preserveUnreadableFile === 'until-write' && !preserveUnreadableFilesByDefault;
     if (repairOnWrite || writeOptions?.repairMalformedFile) invalidateIfChanged();
@@ -431,8 +431,13 @@ export function createOverrideSettingsFile<T>(options: {
       beforePublish?.();
       return;
     }
-    const prepare = prepareWrite && Object.keys(patch).length > 0 ? prepareWrite : undefined;
-    writeWithReservation(prepare, () => writeOverrides(nextOverrides, undefined, undefined, false, beforePublish));
+    const reservation = prepareWrite && Object.keys(patch).length > 0 ? prepareWrite() : undefined;
+    if (reservation === false) {
+      options.assertWritable?.();
+      beforePublish?.();
+      return;
+    }
+    writeWithReservation(reservation, () => writeOverrides(nextOverrides, undefined, undefined, false, beforePublish));
   }
 
   async function writePatchAtomic(
