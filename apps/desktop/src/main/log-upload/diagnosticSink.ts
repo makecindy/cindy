@@ -60,7 +60,23 @@ const IPC_CAUSE_CODES = new Set<string>([
 
 const IPC_CAUSE_SCAN_CHARS = 160;
 
-function syncFailureCause(code: string, rawError?: string): string | undefined {
+function channelDenialCause(channel: string, message?: string): string {
+  const remote = `channel '${channel}' not allowed remotely`;
+  switch (message) {
+    case remote: return 'REMOTE_DENIAL';
+    case `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] ${remote}`: return 'TAGGED_REMOTE_DENIAL';
+    case `channel '${channel}' not allowed`: return 'CHANNEL_DENIAL';
+    case `channel '${channel}' not allowed for shared providers`: return 'SHARED_PROVIDER_DENIAL';
+    case 'An account-owned link is required': return 'ACCOUNT_LINK_REQUIRED';
+    case 'Encrypted transport required': return 'ENCRYPTION_REQUIRED';
+    case 'Untrusted transport mode': return 'UNTRUSTED_TRANSPORT';
+    case 'Transport disabled by current host policy': return 'TRANSPORT_DISABLED';
+    default: return 'OTHER';
+  }
+}
+
+function syncFailureCause(code: string, channel: string, rawError?: string): string | undefined {
+  if (code === 'CHANNEL_NOT_ALLOWED') return channelDenialCause(channel, rawError);
   if (code !== 'IPC_ERROR') return undefined;
   const text = rawError ?? '';
   const head = text.slice(0, IPC_CAUSE_SCAN_CHARS);
@@ -102,7 +118,7 @@ export function recordSyncDiagnostic(input: {
     && (code === 'SYNC_OFFLINE' || code === 'SYNC_NOT_CONNECTED')) return;
   if (input.operation === 'unsubscribe' && code === 'SYNC_LINK_CLOSED') return;
   const reason = syncFailureReason(input.code, input.rawError);
-  const cause = syncFailureCause(input.code, input.rawError);
+  const cause = syncFailureCause(input.code, input.channel, input.rawError);
   recordStructuredDiagnostic({
     level: 'warn',
     category: 'sync-error',
