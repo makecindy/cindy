@@ -153,6 +153,7 @@ import { agentHandoffPending } from './maker-ipc/agentHandoffPendingSingleton.js
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
 import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
 import { tryGetDbClient } from './localDb/client/current';
+import { ensureSessionFlagRegistryLoaded } from './localDb/sessionFlagRegistry.js';
 import {
   app,
   BaseWindow,
@@ -3971,7 +3972,7 @@ const lifecycleDbClientManager = createLifecycleDbClientManager({
 
 async function ensureLifecycleDbClient(userId: string) {
   const ownerStamp = getActiveDataOwnerPushStamp();
-  return lifecycleDbClientManager.ensure(userId, {
+  const result = await lifecycleDbClientManager.ensure(userId, {
     onCorruption: () => {
       const current = getActiveDataOwnerPushStamp();
       if (ownerStamp.dataOwnerId !== userId || current.dataOwnerId !== userId
@@ -3983,6 +3984,8 @@ async function ensureLifecycleDbClient(userId: string) {
     nativeBinding: resolveBetterSqliteNativeBinding() ?? undefined,
     betterSqliteModulePath: resolveBetterSqliteModuleEntry(),
   });
+  await ensureSessionFlagRegistryLoaded();
+  return result;
 }
 
 const AUTH_BOUNDARY_WAIT_TIMEOUT_MS = 10_000;
