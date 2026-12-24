@@ -9342,7 +9342,10 @@ describe('session-agent-switch handoff injection', () => {
       apply: vi.fn(async () => { throw new Error('must not change companion defaults'); }),
       applied: { get: async (id: string) => saved.get(id), set: async (id: string, key: string) => { saved.set(id, key); } } };
     const reconcile = createBotModelRouteReconciler(botDeps);
-    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [row],
+      orderBy: () => ({ limit: async () => [] }),
+    }) }) }) } };
     const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
     const selector = createHandleSetModel(() => ({
       maker: { getSession: () => runtime, listActiveSessions: () => [], getSessionMeta: async () => row, closeSession: vi.fn() },
