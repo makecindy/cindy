@@ -23,6 +23,7 @@ import { RemoteAttachmentPreview, attachmentDocumentPage } from "./RemoteAttachm
 import { pickLiveWorkPreview, projectWorkTimeline, type WorkTimelineNode, segmentTeammateWork, summarizeTeammateWork, teammateWorkSummaryText } from '@cindy/maker-shared/work-activity-projection';
 import { TeammateProcess, TeammateWorkSegment, useTeammateElapsedTitle } from './TeammateProcess';
 import { ProcessDisclosureViewport, useProcessDisclosureViewport } from './useProcessDisclosureViewport';
+import { SidebarReplyLayouts, useSidebarReadingPosition, useSidebarTextRuns } from './useSidebarReadingPosition';
 import { VideoSitePreview } from './VideoSitePreview';
 import { InlineVideoPlayer } from './InlineVideoPlayer';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
@@ -891,6 +892,7 @@ export function MessageRenderer({
   hasPendingInteraction = false,
   onUserScrollBegin,
   scrollResetKey,
+  sidebarCollapsed,
   isReadingPositionActive,
   onCompanionReadThrough,
   companionEntry,
@@ -942,6 +944,7 @@ export function MessageRenderer({
   hasPendingInteraction?: boolean;
   onUserScrollBegin?: () => void;
   scrollResetKey?: string;
+  sidebarCollapsed?: boolean;
   syncingWhileEmpty?: boolean;
   testID?: string;
   devRecycleItems?: boolean;
@@ -1021,7 +1024,7 @@ export function MessageRenderer({
   readingTailRef.current = readingTail;
   const canUseReadingTail = useMemo(() => readingTailCheck(readingTailFresh), [readingTailFresh]);
   const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(
-    readingPosition?.read(), canUseReadingTail() ? readingTailRef.current : undefined,
+    readingPosition?.read(), readingTailRef.current, canUseReadingTail(),
   );
   const entryBookmarkRef = useRef<MessageReadingPosition | typeof WAITING_FOR_ENTRY_BOOKMARK | null | undefined>(undefined);
   const focusRunKey = focusedItemKey
@@ -3774,7 +3777,28 @@ export function MessageRenderer({
     setIsAwayFromBottom,
   ]);
 
+  const { restore: restoreSidebarPosition, registry: sidebarReplies } = useSidebarReadingPosition({
+    collapsed: Platform.OS === 'android' && !companion && !detachedReading ? sidebarCollapsed : undefined,
+    viewportKey: historyViewportKey,
+    width: viewportLayout.contentWidth,
+    generation: programmaticScrollGenerationRef,
+    read: () => {
+      if (!historyActiveRef.current || !historyPositioningRef.current || !initialAnchorDoneRef.current
+        || !userScrollForOlderRef.current || nearBottomRef.current || readingOlderRef.current
+        || focusedItemKeyRef.current || reopeningAnchorRef.current || anchoredTurnTopKeyRef.current
+        || processViewport.inspecting.current || isUserControllingScroll() || inlineEditorCountRef.current
+        || readingPositionActiveRef.current?.() === false) return null;
+      const state = listRef.current?.getState();
+      return state && {
+        state, metrics: scrollMetricsRef.current, top: getCurrentHistoryTopOffsetAdjustment(),
+        topInset: topOverlayHeight ?? 0, bottomInset: bottomOverlayHeight ?? 0,
+      };
+    },
+    scroll: scrollToOffsetProgrammatically,
+  });
+
   const handleItemSizeChanged = useCallback(({ itemKey }: { itemKey: string }) => {
+    restoreSidebarPosition();
     noteAndroidNativeMvcpActivity();
     reconcileReopeningAnchor();
     if (followingDisclosureKeyRef.current !== itemKey) {
@@ -3824,6 +3848,7 @@ export function MessageRenderer({
     processViewport.inspecting,
     processViewport.resume,
     reconcileReopeningAnchor,
+    restoreSidebarPosition,
     runStickToLatestVerify,
     setIsAwayFromBottom,
   ]);
@@ -3929,10 +3954,8 @@ export function MessageRenderer({
     scheduleHistoryAnchorRestore,
   ]);
 
-  const seekReadingBookmark = useCallback((saved: MessageReadingPosition | undefined, tailUsable: boolean) => {
-    if (!saved?.anchor || !shouldRestoreMobileReadingPosition(
-      saved, tailUsable ? readingTailRef.current : undefined,
-    )) return 'ineligible';
+  const seekReadingBookmark = useCallback((saved: MessageReadingPosition | undefined, tailFresh: boolean) => {
+    if (!saved?.anchor || !shouldRestoreMobileReadingPosition(saved, readingTailRef.current, tailFresh)) return 'ineligible';
     const rows = listDataRef.current;
     for (const candidate of [saved.anchor, ...(saved.anchor.fallbacks ?? [])]) {
       const key = candidate.identityKey
@@ -4535,6 +4558,7 @@ export function MessageRenderer({
     >
       <View style={styles.messageList} accessibilityElementsHidden={!listRevealed}
         importantForAccessibility={listRevealed ? 'auto' : 'no-hide-descendants'}>
+      <SidebarReplyLayouts.Provider value={sidebarReplies}>
       <LegendList
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={inlineEditorCount > 0 ? 'none' : Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
@@ -4589,6 +4613,7 @@ export function MessageRenderer({
         onViewableItemsChanged={handleViewableItemsChanged}
         renderScrollComponent={renderScrollComponent}
       />
+      </SidebarReplyLayouts.Provider>
       {!listRevealed ? <Animated.View pointerEvents="none" accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants" testID="message.entryCover"
         style={[StyleSheet.absoluteFill, { backgroundColor: colors.surface, opacity: initialRevealCoverOpacity }]} /> : null}
@@ -8143,6 +8168,7 @@ function CompanionCardMarkdown({ text, actions, messageKey }: { text: string; ac
 }
 
 function MarkdownBodyBase({
+  renderRichAnswers,
   richNodeVisible = true,
   androidTableSelection = false,
   tableFallbackBackground,
@@ -8371,6 +8397,8 @@ function MarkdownBodyBase({
     () => groupMobileMarkdownSelectableBlocks(blocks, textRunGroupingOptions),
     [blocks, textRunGroupingOptions],
   );
+  const measureSidebarRun = useSidebarTextRuns(renderRichAnswers && !streaming && groups.length > 0
+    ? markdownImageCacheKey : undefined);
   const spanFor = useCallback((blockSelectable: boolean, paragraphLayout = false) =>
       (blockSelectable || paragraphLayout) && (allowIosUITextView || paragraphLayout) && Platform.OS === 'ios'
       ? MarkdownSelectableSpan
@@ -8422,6 +8450,7 @@ function MarkdownBodyBase({
         selectable={runSelectable}
         style={settledTextStyle}
         testID="message.markdownTextRun"
+        onLayout={measureSidebarRun ? event => measureSidebarRun(group.key, event) : undefined}
       >
         {group.blocks.map((block, index) => (
           <MarkdownBlockContent
@@ -9259,7 +9288,10 @@ function ToolMediaBlock({
         excludedUrls={[...item.tools.flatMap((tool) => extractPayloadToolResultMedia(tool.secondaryBody ?? '').map((entry) => entry.url)), ...files.map((file) => file.url)]} />))}
       {delivered.length > 0 && <DeliveredFiles key={JSON.stringify(delivered.map(file => file.url))} files={delivered}
         resolve={actions.onResolveRemoteMedia}
-        open={openPayload ? file => openPayload(buildFilePayload(file.name ?? file.title, file.url)) : undefined} />}
+        open={openPayload ? file => openPayload(buildFilePayload(file.name ?? file.title, file.url)) : undefined}
+        renderThumbnail={(file, size, fallback) => <MediaPreview label={file.title} layout={contentLayout}
+          media={{ kind: 'image', url: file.url, title: file.title, previewable: false }}
+          onResolveRemoteMedia={actions.onResolveRemoteMedia} thumbnail={{ size, fallback }} />} />}
       {files.filter(file => !file.delivery).map((file) => (
         <FileChip key={file.url} name={file.title} path={file.url} layout={contentLayout}
         onOpen={openPayload ? () => openPayload(buildFilePayload(file.title, file.url)) : undefined}
@@ -9406,6 +9438,7 @@ function MediaPreview({
   presentationOnly = false,
   localPreview,
   tileHeight,
+  thumbnail,
   usePreviewState = useRecyclingState,
 }: {
   layout: MessageContentLayout;
@@ -9420,6 +9453,7 @@ function MediaPreview({
   presentationOnly?: boolean;
   localPreview?: SentMessageImagePreview;
   tileHeight?: number;
+  thumbnail?: { size: number; fallback: ReactNode };
   usePreviewState?: MediaPreviewStateHook;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -9576,6 +9610,15 @@ function MediaPreview({
       <InlineVideoPlayer key={media.url} url={media.url} label={label}
       width={layout.markdownTableAvailableWidth} visible={visible} resolve={onResolveRemoteMedia} onOpen={onOpen} />
     );
+  }
+
+  if (thumbnail) {
+    if (phase.kind === 'fallback') return thumbnail.fallback;
+    const frame = [styles.deliveredThumbnail, { height: thumbnail.size, width: thumbnail.size }];
+    return thumbUri
+      ? <MessageLoadingImage contentFit="cover" recyclingKey={thumbUri} source={{ uri: thumbUri }}
+          onError={handleImageError} style={frame} />
+      : <MessageImagePlaceholder style={frame} />;
   }
 
   if (localUri) {
@@ -12020,6 +12063,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     width: 148,
   },
   imagePreview: { height: 96, width: 148 },
+  deliveredThumbnail: { borderRadius: radius.control },
   imagePreviewFallback: {
     gap: 2,
     justifyContent: 'center',
@@ -12555,7 +12599,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
   const withVisibility = (content: ReactNode, visible: boolean) => (
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible && visible}>{content}</MessageHeavyContentVisibilityContext.Provider>
   );
-  const nativeProps = { ...props, androidTableSelection: false };
+  const nativeProps = { ...props, androidTableSelection: false, renderRichAnswers: false };
   const gallery = useRef(new Map<string, NormalizedToolMedia>());
   const renderMedia = (node: RichNode, visible: boolean) => withVisibility(
     <RichAnswerMedia node={node} body={nativeProps} gallery={gallery.current} />, visible);

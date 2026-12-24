@@ -165,6 +165,7 @@
   "recovery": {
     "partial": "일부 항목을 불러오지 못했습니다",
     "listFailed": "목록을 불러오지 못했습니다",
+    "projectFolderRequired": "모바일에서는 이 폴더를 검색할 수 없어요. 추가한 프로젝트 폴더에서 작업을 열고 @를 입력하세요.",
     "checking": "재시도 상태 확인 중…",
     "followingPaused": "이후 메시지 전송 일시 중지",
     "retained": "미전송 · 메시지 보관됨",

@@ -178,6 +178,13 @@ const SCHEDULE_V2_CHANNELS = new Set([
 const STDIO_MCP_CHANNELS = new Set([
   'maker:mcp:custom:create', 'maker:mcp:custom:list', 'maker:mcp:custom:update',
 ]);
+
+const FEISHU_CHAT_SETTINGS = [
+  'maker:im-chat-settings:list',
+  'maker:im-chat-settings:set',
+  'maker:im-chat-settings:resume-members',
+];
+
 const PRICE_OVERRIDE_V2_CHANNELS = new Set([
   'maker:model-price-override:get',
   'maker:model-price-override:reset',
@@ -821,6 +828,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
       const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
       if (offered.has(extended.channel)) entry = extended;
+    }
+    if (args[0] === 'feishu' && FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
+      const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {
+        const extended = findHostIpcEntry(`${channel}:v2`);
+        return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
+      });
+      if (supportsVideo) {
+        entry = findHostIpcEntry(`${entry.channel}:v2`)!;
+      } else if (entry.channel === 'maker:im-chat-settings:set' &&
+        args[2] && typeof args[2] === 'object' && 'receiveTopicVideos' in args[2]) {
+        throw unsupported(entry);
+      }
     }
     if (entry.channel === 'plugin-market:reviews:v3' && !offered.has(entry.channel)) {
       entry = findHostIpcEntry('plugin-market:reviews:v2')!;
