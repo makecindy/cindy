@@ -69,7 +69,7 @@ export function createChatGroupSend(ports: {
   outboxReceipt?(): ((receipt: string, confirm: CommitChatSendReceipt) => void) | undefined;
 }) {
   const { api, current, changed, localBot, isCompanion, memberName, publicMemberName, markStartedHere, media, resolveGroup, quoteSnapshot, safe, runtime: deps } = ports;
-  const sendJournal = chatSendJournal<SavedChatSend>(ports.endpoint, current);
+  const sendJournal = chatSendJournal<SavedChatSend>(ports.endpoint, current, { preloadRooms: true });
   const planning = new Map<string, { botId: string; controller: AbortController; sourceMessageId: string; timelineAt: number }>();
   let nextIntentVersion = 0;
   const acceptedIntentVersions = new Map<string, number>();
