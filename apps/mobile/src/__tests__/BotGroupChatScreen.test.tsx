@@ -5343,6 +5343,25 @@ describe('mobile group threads', () => {
       expect(entry()).toMatchObject({ index: 9 });
     });
 
+    it('stays at the first new reply when the cached topic was still scrolling to its end', async () => {
+      const markRead = vi.fn();
+      Object.assign(h.chat, { server: true, verified: false, markRead, threadMeta: { shares: {}, readSeq: '13' } });
+      await render(data(), 'ready', rootId, '');
+      await act(async () => { h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } }); h.scroll.onContentSizeChange(390, 2400); });
+      expect(h.scrollToEnd).toHaveBeenCalled();
+      h.chat.verified = true;
+      await render(data(40), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 13 });
+      h.scrollToEnd.mockClear();
+      await act(async () => {
+        h.scroll.onLoad();
+        h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 2300 }, contentSize: { height: 8000 }, layoutMeasurement: { height: 600 } } });
+        h.scroll.onContentSizeChange(390, 8015);
+      });
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+      expect(markRead).not.toHaveBeenCalled();
+    });
+
     it('opens at the first unread capability notice when the unread replies are only notices', async () => {
       h.chat.server = true;
       h.chat.threadMeta = { shares: {}, readSeq: '6' };
@@ -6532,6 +6551,391 @@ describe('main group timeline unread divider', () => {
     await act(async () => complete(nextPage));
     expect(byId('botGroup.row.msg251')).toBeNull();
     expect(loadForward).toHaveBeenCalledTimes(2);
+  });
+
+  it('stays at the first unread when the cached latest page was still scrolling to its end', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const markRead = vi.fn();
+    Object.assign(h.chat, { server: true, verified: false, markRead, threadMeta: { shares: {}, readSeq: '6' },
+      loadReadingPage: vi.fn().mockResolvedValue({ messages: rows(7, 50), plans: [], next: '56' }) });
+    await render(group({ serverBacked: true, messages: rows(37, 100), hasMoreBefore: false }), 'ready', undefined, '');
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 800 } } });
+      h.scroll.onContentSizeChange(390, 18000);
+    });
+    expect(h.scrollToEnd).toHaveBeenCalled();
+
+    h.chat.verified = true;
+    await render(group({ serverBacked: true, messages: rows(37, 100), hasMoreBefore: true, pageOldestSequence: 37 }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg7')).not.toBeNull();
+    expect(byId('botGroup.row.msg136')).not.toBeNull();
+    h.scrollToEnd.mockClear();
+    const scroll = (y: number) => h.scroll.onScroll({ nativeEvent: { contentOffset: { y },
+      contentSize: { height: 23600 }, layoutMeasurement: { height: 800 } } });
+    await act(async () => {
+      h.scroll.onLoad();
+      scroll(56);
+      h.scroll.onContentSizeChange(390, 23615);
+    });
+    expect(h.scrollToEnd).not.toHaveBeenCalled();
+    expect(markRead).not.toHaveBeenCalled();
+  });
+
+  it.each([['topic', 'same'], ['standard', 'same'], ['standard', 'rebuilt']] as const)('returns from a topic to the unread message on screen after the cached latest page was measured first (%s mode, %s history)', async (chatMode, history) => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i), replyCount: 1 }));
+    const markRead = vi.fn();
+    Object.assign(h.chat, { server: true, verified: false, markRead, threadMeta: { shares: {}, readSeq: '6' },
+      loadReadingPage: vi.fn().mockResolvedValue({ messages: rows(7, 50), plans: [], next: '56' }) });
+    const place = async (id: string, y: number) => act(async () => {
+      (byId('botGroup.row.' + id) as unknown as HTMLElement & { nativeLayout: (event: unknown) => void })
+        .nativeLayout({ nativeEvent: { layout: { y, height: 200 } } });
+    });
+    await render(group({ chatMode, serverBacked: true, messages: rows(209, 100), hasMoreBefore: false }), 'ready', undefined, '');
+    await place('msg214', 113);
+
+    h.chat.verified = true;
+    const latest = group({ chatMode, serverBacked: true, messages: rows(209, 100), hasMoreBefore: true, pageOldestSequence: 209 });
+    await render(latest, 'ready', undefined, '');
+    expect(byId('botGroup.row.msg7')).not.toBeNull();
+    await place('msg7', 140);
+    await act(async () => {
+      h.scroll.onLoad();
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 800 } } });
+      h.scroll.onContentSizeChange(390, 20000);
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 86 }, contentSize: { height: 20000 }, layoutMeasurement: { height: 800 } } });
+    });
+    if (chatMode === 'topic') await act(async () => {
+      byId('botGroup.row.msg7')?.querySelector<HTMLButtonElement>('[data-testid="botGroup.topicCard.replyBar"]')?.click();
+    });
+    else await click('botGroup.thread.msg7');
+    expect(h.push).toHaveBeenCalled();
+    h.scrollTo.mockClear(); h.scrollToEnd.mockClear();
+    h.focused = false;
+    await render(latest, 'ready', undefined, '');
+    h.focused = true;
+    await render(history === 'rebuilt' ? { ...latest, historyRevision: 'next' } : latest, 'ready', undefined, '');
+    if (history === 'rebuilt') await place('msg7', 140);
+    expect(byId('botGroup.row.msg7')).not.toBeNull();
+    expect(h.scrollTo).toHaveBeenLastCalledWith({ y: 86, animated: false });
+    expect(h.scrollToEnd).not.toHaveBeenCalled();
+    expect(markRead).not.toHaveBeenCalled();
+  });
+
+  describe('entering with a cached page and returning from a topic', () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i), replyCount: 1 }));
+    const cached = () => group({ serverBacked: true, messages: rows(37, 100), hasMoreBefore: false });
+    const verified = (overrides: Partial<BotGroupRemoteChatData> = {}) =>
+      group({ serverBacked: true, messages: rows(37, 100), hasMoreBefore: true, pageOldestSequence: 37, ...overrides });
+    const show = (data: BotGroupRemoteChatData) => render(data, 'ready', undefined, '');
+    const scrollTo = async (y: number, height: number) => act(async () => h.scroll.onScroll({ nativeEvent: {
+      contentOffset: { y }, contentSize: { height }, layoutMeasurement: { height: 800 } } }));
+    const drag = async (y: number, height: number) => act(async () => {
+      const event = { nativeEvent: { contentOffset: { y }, contentSize: { height }, layoutMeasurement: { height: 800 } } };
+      h.scroll.onScrollBeginDrag();
+      h.scroll.onScroll(event);
+      h.scroll.onScrollEndDrag(event);
+    });
+    const settle = async (height: number) => act(async () => {
+      h.scroll.onLoad();
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 800 } } });
+      h.scroll.onContentSizeChange(390, height);
+    });
+    const verify = (readSeq: string) => Object.assign(h.chat, { verified: true, threadMeta: { shares: {}, readSeq } });
+    const openTopicAndLeave = async (data: BotGroupRemoteChatData) => {
+      if (data.chatMode === 'topic') await act(async () => {
+        byId('botGroup.row.msg7')?.querySelector<HTMLButtonElement>('[data-testid="botGroup.topicCard.replyBar"]')?.click();
+      });
+      else await click('botGroup.thread.msg7');
+      expect(h.push).toHaveBeenCalled();
+      h.scrollTo.mockClear(); h.scrollToEnd.mockClear();
+      h.focused = false;
+      await show(data);
+      h.focused = true;
+    };
+    let markRead: ReturnType<typeof vi.fn>;
+    beforeEach(() => {
+      markRead = vi.fn();
+      Object.assign(h.chat, { server: true, verified: false, markRead, threadMeta: { shares: {}, readSeq: '6' },
+        loadReadingPage: vi.fn().mockResolvedValue({ messages: rows(7, 50), plans: [], next: '56' }) });
+    });
+
+    it('stays at the first new unread when verification extends an all-read cached page', async () => {
+      h.chat.threadMeta = { shares: {}, readSeq: '136' };
+      await show(cached());
+      await settle(18000);
+      expect(h.scrollToEnd).toHaveBeenCalled();
+      verify('136');
+      await show(verified({ messages: rows(101, 100), pageOldestSequence: 101 }));
+      expect(h.scroll.initialScrollIndex).toMatchObject({ index: 36 });
+      h.scrollToEnd.mockClear();
+      await settle(18000);
+      await scrollTo(6400, 18000);
+      await act(async () => h.scroll.onContentSizeChange(390, 18015));
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+      expect(markRead).not.toHaveBeenCalled();
+    });
+
+    it('keeps unread messages unread when the reader touches the cached latest page before verification', async () => {
+      await show(cached());
+      await settle(18000);
+      await scrollTo(17200, 18000);
+      await drag(17180, 18000);
+      verify('6');
+      await show(verified());
+      expect(h.scroll.initialScrollIndex).toMatchObject({ index: 0 });
+      expect(byId('botGroup.row.msg7')).not.toBeNull();
+      h.scrollToEnd.mockClear();
+      await settle(23600);
+      await scrollTo(56, 23600);
+      await act(async () => h.scroll.onContentSizeChange(390, 23615));
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+      expect(markRead).not.toHaveBeenCalled();
+    });
+
+    it('does not move a reader who scrolled up before verification when the unread messages are on the same page', async () => {
+      h.chat.threadMeta = { shares: {}, readSeq: '136' };
+      await show(cached());
+      await settle(18000);
+      await scrollTo(17200, 18000);
+      await drag(9000, 18000);
+      const row = byId('botGroup.row.msg101');
+      verify('136');
+      h.scrollTo.mockClear(); h.scrollToEnd.mockClear();
+      await show(verified({ messages: rows(38, 100), pageOldestSequence: 38 }));
+      await act(async () => h.scroll.onContentSizeChange(390, 18200));
+      expect(byId('botGroup.row.msg101')).toBe(row);
+      expect(h.scrollTo).not.toHaveBeenCalled();
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+      expect(markRead).not.toHaveBeenCalled();
+    });
+
+    const send = async (value: string) => {
+      await act(async () => {
+        h.row.onFocus();
+        h.row.onChangeText(value);
+        h.row.onSelectionChange({ nativeEvent: { selection: { start: value.length, end: value.length } } });
+      });
+      await click('botGroup.composer.send');
+    };
+
+    it.each(['before', 'after'] as const)('follows the latest page when a message sent before verification is accepted %s it', async order => {
+      let accept = () => {};
+      h.chat.act = vi.fn(() => new Promise(resolve => { accept = () => resolve({}); }));
+      await show(cached());
+      await settle(18000);
+      await send('early reply');
+      expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'early reply' }));
+      if (order === 'before') await act(async () => accept());
+      verify('6');
+      await show(verified());
+      if (order === 'after') await act(async () => accept());
+      await show(verified());
+      expect(byId('botGroup.row.msg7')).toBeNull();
+      expect(h.scroll.initialScrollAtEnd).toBe(true);
+      h.scrollToEnd.mockClear();
+      await settle(18000);
+      expect(h.scrollToEnd).toHaveBeenCalled();
+      await scrollTo(17200, 18000);
+      expect(markRead).toHaveBeenCalled();
+    });
+
+    it.each(['before', 'after'] as const)('opens at the first unread when a message sent before verification fails %s it', async order => {
+      let fail = () => {};
+      h.chat.act = vi.fn(() => new Promise((_resolve, reject) => { fail = () => reject(new Error('CHAT_SEND_FAILED')); }));
+      await show(cached());
+      await settle(18000);
+      await send('early reply');
+      if (order === 'before') await act(async () => fail());
+      verify('6');
+      await show(verified());
+      if (order === 'after') await act(async () => fail());
+      expect(h.scroll.initialScrollIndex).toMatchObject({ index: 0 });
+      expect(byId('botGroup.row.msg7')).not.toBeNull();
+      h.scrollToEnd.mockClear();
+      await settle(23600);
+      await scrollTo(56, 23600);
+      await act(async () => h.scroll.onContentSizeChange(390, 23615));
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+      expect(markRead).not.toHaveBeenCalled();
+    });
+
+    it('opens the latest page when another device finished reading before verification', async () => {
+      await show(cached());
+      verify('136');
+      await show(verified());
+      expect(h.chat.loadReadingPage).not.toHaveBeenCalled();
+      expect(byId('botGroup.newMessagesDivider')).toBeNull();
+      await settle(18000);
+      expect(h.scrollToEnd).toHaveBeenCalled();
+    });
+
+    it.each(['scroll', 'button', 'send'] as const)('still marks the group read after the reader reaches the latest message by %s', async way => {
+      h.chat.act = vi.fn(async () => ({}));
+      await show(cached());
+      await settle(18000);
+      verify('6');
+      await show(verified());
+      await settle(23600);
+      await scrollTo(56, 23600);
+      expect(markRead).not.toHaveBeenCalled();
+      if (way === 'scroll') await drag(22800, 23600);
+      else if (way === 'button') {
+        h.scrollToEnd.mockClear();
+        await click('botGroup.jumpToLatest');
+        expect(h.scrollToEnd).toHaveBeenCalled();
+      } else {
+        await send('reply');
+        expect(h.scroll.initialScrollAtEnd).toBe(true);
+      }
+      await scrollTo(22800, 23600);
+      expect(markRead).toHaveBeenCalled();
+      expect(markRead.mock.lastCall?.[0]).toContain('msg136');
+    });
+
+    it.each(['standard', 'topic'] as const)('stays where the list is when the message on screen was deleted during a topic (%s mode)', async chatMode => {
+      await show(cached());
+      verify('6');
+      await show(verified({ chatMode }));
+      await settle(23600);
+      await scrollTo(86, 23600);
+      await openTopicAndLeave(verified({ chatMode }));
+      await show(verified({ chatMode, messageUpdates: [message('msg7', 7, { serverSequence: '7', deleted: true, content: '', replyCount: 1 })] }));
+      expect(byId('botGroup.row.msg8')).not.toBeNull();
+      expect(h.scrollTo).not.toHaveBeenCalled();
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+      expect(h.alert).not.toHaveBeenCalled();
+      expect(markRead).not.toHaveBeenCalled();
+    });
+
+    it('returns to a message on the cached latest page when verification moved the unread window during a topic', async () => {
+      const old = group({ serverBacked: true, messages: rows(209, 100), hasMoreBefore: false });
+      const fresh = verified({ messages: rows(209, 100), pageOldestSequence: 209 });
+      const place = async () => act(async () => {
+        (byId('botGroup.row.msg214') as unknown as HTMLElement & { nativeLayout: (event: unknown) => void })
+          .nativeLayout({ nativeEvent: { layout: { y: 17300, height: 200 } } });
+      });
+      await show(old);
+      await settle(18000);
+      await place();
+      await scrollTo(17200, 18000);
+      await click('botGroup.thread.msg214');
+      h.focused = false;
+      await show(old);
+      verify('6');
+      await show(fresh);
+      h.scrollTo.mockClear();
+      h.focused = true;
+      await show(fresh);
+      await place();
+      expect(byId('botGroup.row.msg214')).not.toBeNull();
+      expect(h.scrollTo).toHaveBeenLastCalledWith({ y: 17200, animated: false });
+      expect(markRead).not.toHaveBeenCalled();
+    });
+
+    it('stays with a sent message instead of returning to the earlier position once the rebuilt history arrives', async () => {
+      h.chat.act = vi.fn(async () => ({}));
+      await show(cached());
+      verify('6');
+      await show(verified());
+      await settle(23600);
+      await scrollTo(86, 23600);
+      await openTopicAndLeave(verified());
+      h.chat.loadReadingPage = vi.fn(() => new Promise(() => {}));
+      const rebuilt = verified({ historyRevision: 'next', messages: rows(1, 100), pageOldestSequence: 7 });
+      await show(rebuilt);
+      h.scrollTo.mockClear();
+      await send('reply');
+      await show(rebuilt);
+      await act(async () => {
+        (byId('botGroup.row.msg7') as unknown as HTMLElement & { nativeLayout: (event: unknown) => void })
+          .nativeLayout({ nativeEvent: { layout: { y: 1300, height: 200 } } });
+      });
+      expect(h.scrollTo).not.toHaveBeenCalled();
+      expect(h.scroll.initialScrollAtEnd).toBe(true);
+    });
+
+    it('keeps the reader where they scrolled when a message sent before verification is accepted later', async () => {
+      let accept = () => {};
+      h.chat.act = vi.fn(() => new Promise(resolve => { accept = () => resolve({}); }));
+      await show(cached());
+      await settle(18000);
+      await send('early reply');
+      verify('6');
+      await show(verified());
+      await settle(23600);
+      await drag(9000, 23600);
+      h.scrollToEnd.mockClear();
+      await act(async () => accept());
+      await show(verified());
+      await act(async () => h.scroll.onContentSizeChange(390, 23615));
+      expect(byId('botGroup.row.msg7')).not.toBeNull();
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+      expect(markRead).not.toHaveBeenCalled();
+    });
+
+    it('does not follow the bottom after a same-page message sent before verification fails', async () => {
+      h.chat.act = vi.fn(async () => { throw new Error('CHAT_SEND_FAILED'); });
+      h.chat.threadMeta = { shares: {}, readSeq: '80' };
+      await show(cached());
+      await settle(18000);
+      await scrollTo(8000, 18000);
+      await send('early reply');
+      verify('80');
+      await show(verified({ readSequence: '80' }));
+      h.scrollToEnd.mockClear();
+      await act(async () => h.scroll.onContentSizeChange(390, 18015));
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+      expect(markRead).not.toHaveBeenCalled();
+    });
+
+    it.each(['gone', 'deleted placeholder'] as const)('opens the latest page without marking read when the rebuilt reading page meets it and the target is %s', async state => {
+      await show(cached());
+      verify('6');
+      await show(verified());
+      await settle(23600);
+      await scrollTo(86, 23600);
+      await openTopicAndLeave(verified());
+      const rebuilt = verified({ historyRevision: 'next', messages: rows(37, 100), pageOldestSequence: 37 });
+      const page = state === 'gone' ? rows(8, 50) : rows(7, 51).map(row => row.id === 'msg7' ? { ...row, deleted: true } : row);
+      h.chat.loadReadingPage = vi.fn().mockResolvedValue({ messages: page, plans: [], next: '57' });
+      h.chat.loadOlder = vi.fn(async () => {});
+      await show(rebuilt);
+      for (let i = 0; i < 6; i += 1) await show(rebuilt);
+      expect(byId('botGroup.row.msg136')).not.toBeNull();
+      expect(byId('botGroup.row.msg8')).toBeNull();
+      expect(h.scroll.initialScrollAtEnd).toBe(true);
+      expect(h.alert).not.toHaveBeenCalled();
+      await settle(18000);
+      await scrollTo(17200, 18000);
+      expect(markRead).not.toHaveBeenCalled();
+      await drag(17200, 18000);
+      expect(markRead).toHaveBeenCalled();
+    });
+
+    it('waits for the reader before marking read when the message on screen is gone and the history was rebuilt during a topic', async () => {
+      await show(cached());
+      verify('6');
+      await show(verified());
+      await settle(23600);
+      await scrollTo(86, 23600);
+      await openTopicAndLeave(verified());
+      const rebuilt = verified({ historyRevision: 'next', messages: rows(209, 100), pageOldestSequence: 209 });
+      h.chat.loadReadingPage = vi.fn().mockResolvedValue({ messages: rows(8, 50), plans: [], next: '57' });
+      h.chat.loadOlder = vi.fn(async () => {});
+      await show(rebuilt);
+      for (let i = 0; i < 6; i += 1) await show(rebuilt);
+      expect(byId('botGroup.row.msg308')).not.toBeNull();
+      expect(h.scroll.initialScrollAtEnd).toBe(true);
+      expect(h.alert).not.toHaveBeenCalled();
+      await settle(18000);
+      await scrollTo(17200, 18000);
+      expect(markRead).not.toHaveBeenCalled();
+      await drag(17200, 18000);
+      expect(markRead).toHaveBeenCalled();
+    });
   });
 
   it('pre-warms the latest page in the background and reveals it without remounting on jump to bottom', async () => {
