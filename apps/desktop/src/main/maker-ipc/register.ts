@@ -187,7 +187,7 @@ import {
   updatePluginPageSession,
 } from './pluginTaskStore.js';
 import { requirePluginSessionView } from '../mcp-apps/pluginSession.js';
-import { markSessionNeedsAttention } from '../appBadgeService.js';
+import { clearSessionAttention, markSessionNeedsAttention } from '../appBadgeService.js';
 import { createPluginBackgroundTaskHandlers, revealAllPluginHiddenTasks } from './pluginHiddenTasks.js';
 import { setSessionHidden } from '../localDb/ipc/sessionHidden.js';
 import { isSessionHiddenSync, isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry.js';
@@ -1784,6 +1784,7 @@ import {
   refreshActiveCatalogFromSource,
   refreshActiveCatalogFromSourceWithChange,
   refreshCustomProvidersIntoCatalog,
+  refreshPiGoogleAiUltraModels,
   syncLocalCatalogOverridesIntoActiveCatalog,
 } from '../maker-host/createDesktopProviderService.js';
 import {
@@ -10355,7 +10356,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!result.ok) return result;
         return { ...result, afterCommit: async () => {
           await result.afterCommit?.();
-          if (isCurrent()) broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {});
+          await refreshPiGoogleAiUltraModels().catch((err) => {
+            log.warn('refreshPiGoogleAiUltraModels failed after login', { error: err });
+          });
+          if (isCurrent()) refreshSelectableModelsAndBroadcast({ providerId: PI_GOOGLE_AI_ULTRA_PROVIDER });
         } };
       }
       if (method === 'local') return { ok: false, reason: 'login_unsupported' };
@@ -16488,6 +16492,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             };
           }
         }
+        const queuePiModelGroupInput = Boolean(
+          dispatcherSessionId && preparedModelGroup && inherited.agentKind === 'pi' &&
+          !inheritedAgentDeviceId && !executionOverrides?.model &&
+          await isModelGroupAutoSwitchEnabledForSelection({ type: 'route', id: preparedModelGroup.groupId }),
+        );
         const titleOwner = getCurrentDbClientSnapshot();
         const newTitle = title?.trim() || normalizeAutoTitle(message);
         const createOpts = buildCreateOptsWithStderr({
@@ -16614,7 +16623,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!inheritedAgentDeviceId && !session.remoteHostId && params.beforeLocalTaskDispatch) {
           await params.beforeLocalTaskDispatch(session.id);
         }
-        if (verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || params.silent === true || params.peerInbox) {
+        if (queuePiModelGroupInput || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || params.silent === true || params.peerInbox) {
           const meta = await maker.getSessionMeta(session.id);
           const dbRow = await getSessionRowSnapshot(session.id);
           if (!meta || !dbRow) throw new Error('Created session metadata unavailable');
@@ -18252,6 +18261,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
     },
     isGroupInputLive: (sessionId, clientId) => agentInputCoordinatorHolder?.isInputLive(sessionId, clientId) ?? false,
+    onGroupAssistantReplyDelivered: (sessionId) => {
+      if (
+        isSessionInTurn(sessionId) ||
+        Boolean(maker.getSession(sessionId)?.isTurnRunning()) ||
+        hasPendingAgentInteractionForSession(sessionId) ||
+        Boolean(agentInputCoordinatorHolder?.hasQueuedItemWhere(sessionId, () => true, { includeRecovery: true }))
+      ) {
+        return;
+      }
+      clearSessionAttention(sessionId, 'explicit');
+      return recordSessionTurnInboxPolicy(sessionId, 'silent');
+    },
     readGroupTaskStatus: async (taskId, options) => {
       const [row] = await getDbClient().drizzle.select({ title: sessions.title, status: sessions.status, model: sessions.model })
         .from(sessions).where(eq(sessions.id, taskId)).limit(1);

@@ -463,8 +463,8 @@ export function BotSidebarNestedTasks({
 
   return (
     <div className="pl-2.5" data-testid="bot-nested-container">
-      <SectionCollapse collapsed={!expanded} innerClassName="flex flex-col gap-0.5 pt-1 pb-1">
-        <div data-testid="bot-nested-tasks" className="flex flex-col gap-0.5">
+      <SectionCollapse collapsed={!expanded}>
+        <div data-testid="bot-nested-tasks" className="flex flex-col gap-0.5 pt-1 pb-1">
           {visibleTasks.map((item) => (
             <NestedTaskRow
               key={`nested:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
@@ -689,7 +689,8 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
         </button>
       </Tip>
 
-      <SectionCollapse collapsed={!expanded} innerClassName="flex flex-col gap-0.5 pt-0.5">
+      <SectionCollapse collapsed={!expanded}>
+        <div className="flex flex-col gap-0.5 pt-0.5">
         {visibleEntries.map((entry) => {
           const { item, bot } = entry;
           const task = item.session;
@@ -740,6 +741,7 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
             </span>
           </button>
         ) : null}
+        </div>
       </SectionCollapse>
       <NestedTaskContextMenu
         state={contextMenu}
