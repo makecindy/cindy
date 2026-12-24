@@ -273,6 +273,7 @@ afterEach(async () => {
       });
     }
   }
+  vi.restoreAllMocks();
   sdkMock.forkSession.mockReset();
   sdkMock.query.mockReset();
   flagSettingsMock.wroteFile = false;
@@ -638,5 +639,96 @@ describe('concurrent multi-session managed skill projection reuse', () => {
     await vi.waitFor(async () => {
       await expect(fs.stat(path.dirname(other.root))).rejects.toMatchObject({ code: 'ENOENT' });
     });
+  });
+
+  it('applies disabled global skillOverrides on the next startup immediately after an overriding project skill is deleted', async () => {
+    const home = await makeTempDir();
+    vi.spyOn(os, 'homedir').mockReturnValue(home);
+    const workingDir = await makeTempDir();
+    await fs.mkdir(path.join(workingDir, '.git'), { recursive: true });
+
+    const globalSameDir = path.join(home, '.claude', 'skills', 'same');
+    await fs.mkdir(globalSameDir, { recursive: true });
+    await fs.writeFile(
+      path.join(globalSameDir, 'SKILL.md'),
+      '---\nname: same\ndescription: Global disabled copy\n---\nBody',
+    );
+    const projectSameDir = path.join(workingDir, '.claude', 'skills', 'same');
+    await fs.mkdir(projectSameDir, { recursive: true });
+    await fs.writeFile(
+      path.join(projectSameDir, 'SKILL.md'),
+      '---\nname: same\ndescription: Project enabled copy\n---\nBody',
+    );
+
+    const launchAndReadSkillOverrides = async (sessionId: string) => {
+      sdkMock.query.mockReturnValue(createFakeQuery());
+      const deps = createDeps();
+      deps.getDisabledSkillPaths = () => [globalSameDir];
+      const agent = new ClaudeCodeAgent(deps);
+      const handle = await agent.startSession({
+        sessionId,
+        model: 'claude-opus-4-6',
+        workingDir,
+        permissionMode: 'acceptEdits',
+      });
+      liveHandles.push(handle);
+      const call = sdkMock.query.mock.calls.at(-1)?.[0] as
+        | { options?: { settings?: { skillOverrides?: Record<string, string> } } }
+        | undefined;
+      if (!call?.options) throw new Error('expected sdk query options');
+      return call.options.settings?.skillOverrides;
+    };
+
+    const firstOverrides = await launchAndReadSkillOverrides('seq-delete-1');
+    expect(firstOverrides?.same).toBeUndefined();
+
+    await fs.rm(projectSameDir, { recursive: true, force: true });
+    const secondOverrides = await launchAndReadSkillOverrides('seq-delete-2');
+    expect(secondOverrides).toMatchObject({ same: 'off' });
+  });
+
+  it('clears disabled global skillOverrides on the next startup immediately after an enabled project skill is added', async () => {
+    const home = await makeTempDir();
+    vi.spyOn(os, 'homedir').mockReturnValue(home);
+    const workingDir = await makeTempDir();
+    await fs.mkdir(path.join(workingDir, '.git'), { recursive: true });
+
+    const globalSameDir = path.join(home, '.claude', 'skills', 'same');
+    await fs.mkdir(globalSameDir, { recursive: true });
+    await fs.writeFile(
+      path.join(globalSameDir, 'SKILL.md'),
+      '---\nname: same\ndescription: Global disabled copy\n---\nBody',
+    );
+
+    const launchAndReadSkillOverrides = async (sessionId: string) => {
+      sdkMock.query.mockReturnValue(createFakeQuery());
+      const deps = createDeps();
+      deps.getDisabledSkillPaths = () => [globalSameDir];
+      const agent = new ClaudeCodeAgent(deps);
+      const handle = await agent.startSession({
+        sessionId,
+        model: 'claude-opus-4-6',
+        workingDir,
+        permissionMode: 'acceptEdits',
+      });
+      liveHandles.push(handle);
+      const call = sdkMock.query.mock.calls.at(-1)?.[0] as
+        | { options?: { settings?: { skillOverrides?: Record<string, string> } } }
+        | undefined;
+      if (!call?.options) throw new Error('expected sdk query options');
+      return call.options.settings?.skillOverrides;
+    };
+
+    const firstOverrides = await launchAndReadSkillOverrides('seq-add-1');
+    expect(firstOverrides).toMatchObject({ same: 'off' });
+
+    const projectSameDir = path.join(workingDir, '.claude', 'skills', 'same');
+    await fs.mkdir(projectSameDir, { recursive: true });
+    await fs.writeFile(
+      path.join(projectSameDir, 'SKILL.md'),
+      '---\nname: same\ndescription: Newly added project copy\n---\nBody',
+    );
+    const secondOverrides = await launchAndReadSkillOverrides('seq-add-2');
+    expect(secondOverrides?.same).toBeUndefined();
   });
 });

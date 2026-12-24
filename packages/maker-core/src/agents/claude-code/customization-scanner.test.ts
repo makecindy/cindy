@@ -136,16 +136,14 @@ describe('scanClaudeRuntimeSkills', () => {
     expect(repoSkillReads).toHaveLength(1);
   });
 
-  it('serves within TTL without re-reading disk and refreshes after TTL expires', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-runtime-ttl-'));
+  it('re-reads disk on every new scan after an in-flight batch settles so added or deleted skills take effect immediately', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-runtime-fresh-'));
     roots.push(root);
     const isolatedConfig = path.join(root, 'claude-home');
     const repository = path.join(root, 'repository');
     fs.mkdirSync(path.join(repository, '.git'), { recursive: true });
-    writeSkill(path.join(repository, '.claude'), 'alpha');
+    const alphaDir = writeSkill(path.join(repository, '.claude'), 'alpha');
 
-    let clock = 2_000_000;
-    vi.spyOn(Date, 'now').mockImplementation(() => clock);
     const readdirSpy = vi.spyOn(fsp, 'readdir');
 
     const first = await scanClaudeRuntimeSkills(repository, isolatedConfig);
@@ -153,15 +151,13 @@ describe('scanClaudeRuntimeSkills', () => {
     const readsAfterFirst = readdirSpy.mock.calls.length;
 
     writeSkill(path.join(repository, '.claude'), 'beta');
-    clock += 2_000;
-    const withinTtl = await scanClaudeRuntimeSkills(repository, isolatedConfig);
-    expect(withinTtl.items.map((item) => item.name)).toEqual(['alpha']);
-    expect(readdirSpy.mock.calls.length).toBe(readsAfterFirst);
-
-    clock += 2_500;
-    const afterTtl = await scanClaudeRuntimeSkills(repository, isolatedConfig);
-    expect(afterTtl.items.map((item) => item.name)).toEqual(['alpha', 'beta']);
+    const afterAdd = await scanClaudeRuntimeSkills(repository, isolatedConfig);
+    expect(afterAdd.items.map((item) => item.name)).toEqual(['alpha', 'beta']);
     expect(readdirSpy.mock.calls.length).toBeGreaterThan(readsAfterFirst);
+
+    fs.rmSync(alphaDir, { recursive: true, force: true });
+    const afterRemove = await scanClaudeRuntimeSkills(repository, isolatedConfig);
+    expect(afterRemove.items.map((item) => item.name)).toEqual(['beta']);
   });
 
   it('invalidates cached runtime skills immediately when a git boundary is removed or created', async () => {
