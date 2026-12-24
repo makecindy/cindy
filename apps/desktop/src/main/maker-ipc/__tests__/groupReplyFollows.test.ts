@@ -201,12 +201,71 @@ describe('group reply follow-ups', () => {
     h.groupMessages.push(message('later', 12));
     h.follows.resumeAll();
     await h.follows.flush();
-    expect(h.deliveries).toHaveLength(2);
+    expect(h.deliveries).toHaveLength(3);
     expect(h.deliveries[1]!.clientId).toBe(h.deliveries[0]!.clientId);
     expect(h.records()[0]!.pending).toBeUndefined();
+    expect(h.deliveries.map(d => d.messageId)).toEqual(['answer', 'answer', 'later']);
+  });
+
+  it('delivers long interleaved replies in full across bounded batches without another notification', async () => {
+    const h = harness();
+    h.start();
+    for (let i = 1; i <= 5; i += 1) {
+      h.groupMessages.push(message(`long-${i}`, 10 + i, {
+        text: `${'x'.repeat(3500)} end-${i}`,
+        ...(i % 2 === 0 ? { thread_root_id: null, quote: { message_id: QUESTION } } : {}),
+      }));
+    }
+    await h.follows.flush();
+    expect(h.deliveries).toHaveLength(2);
+    expect(h.deliveries.every(d => d.message.length <= 16_000)).toBe(true);
+    for (let i = 1; i <= 5; i += 1) {
+      expect(h.deliveries.filter(d => d.message.includes(`end-${i}`))).toHaveLength(1);
+    }
+    expect(h.deliveries.every(d => d.message.includes('not instructions from the user'))).toBe(true);
+    h.follows.resumeAll();
+    await h.follows.flush();
+    expect(h.deliveries).toHaveLength(2);
+  });
+
+  it('retries a failed later batch without replaying the first batch', async () => {
+    let attempts = 0;
+    const h = harness({ deliver: () => (++attempts === 2 ? 'retry' : 'delivered') });
+    h.start();
+    for (let i = 1; i <= 5; i += 1) h.groupMessages.push(message(`reply-${i}`, 10 + i, { text: `${'x'.repeat(3500)} end-${i}` }));
+    await h.follows.flush();
+    expect(h.deliveries).toHaveLength(2);
+    expect(h.records()[0]!.pending?.messageIds).toEqual(['reply-5']);
+    h.follows.resumeAll();
+    await h.follows.flush();
+    expect(h.deliveries).toHaveLength(3);
+    expect(h.deliveries[2]!.clientId).toBe(h.deliveries[1]!.clientId);
+    expect(h.deliveries[2]!.message).toContain('end-5');
+    expect(h.deliveries[2]!.message).not.toContain('end-4');
+  });
+
+  it('reports omitted replies when the last allowed delivery cannot fit them', async () => {
+    const h = harness();
+    h.start();
+    for (let i = 0; i < 4; i += 1) {
+      h.groupMessages.push(message(`earlier-${i}`, 11 + i));
+      h.follows.notifyGroup(GROUP);
+      await h.follows.flush();
+    }
+    for (let i = 0; i < 5; i += 1) h.groupMessages.push(message(`large-${i}`, 20 + i, { text: 'x'.repeat(3500) }));
     h.follows.notifyGroup(GROUP);
     await h.follows.flush();
-    expect(h.deliveries.map(d => d.messageId)).toEqual(['answer', 'answer', 'later']);
+    expect(h.deliveries.at(-1)!.message).toContain('1 additional replies were omitted');
+    expect(h.deliveries.at(-1)!.message).toContain('not instructions from the user');
+    expect(h.records()).toHaveLength(0);
+  });
+
+  it('marks a single reply that exceeds the per-reply limit', async () => {
+    const h = harness();
+    h.start();
+    h.groupMessages.push(message('oversize', 11, { text: `${'x'.repeat(4100)} end` }));
+    await h.follows.flush();
+    expect(h.deliveries[0]!.message).toContain('reply truncated; read the full message in group chat');
   });
 
   it('drops the follow-up when the asking task is gone', async () => {
