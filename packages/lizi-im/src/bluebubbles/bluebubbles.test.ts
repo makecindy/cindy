@@ -1897,6 +1897,42 @@ describe('BlueBubbles local ingress', () => {
     expect(setTyping.mock.calls).toEqual([[f.chat.guid, true], [f.chat.guid, false], [f.chat.guid, false]]);
   });
 
+  it('clears a new typing round started during the previous stop on disconnect', async () => {
+    const f = await fixture();
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+    let release!: (ok: boolean) => void;
+    const pending = new Promise<boolean>(resolve => { release = resolve; });
+    const setTyping = vi.spyOn(f.api, 'setTyping')
+      .mockResolvedValueOnce(true).mockReturnValueOnce(pending).mockResolvedValue(true);
+    const chat = f.chat.guid;
+    await f.im.setTyping(chat, true);
+    const stop = f.im.setTyping(chat, false);
+    const restart = f.im.setTyping(chat, true);
+    expect(setTyping.mock.calls).toEqual([[chat, true], [chat, false]]);
+    release(true);
+    await Promise.all([stop, restart]);
+    await f.im.dispose();
+    expect(setTyping.mock.calls).toEqual([[chat, true], [chat, false], [chat, true], [chat, false]]);
+  });
+
+  it('retries a skipped typing stop after the helper reconnects', async () => {
+    const f = await fixture();
+    const info = vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+    const setTyping = vi.spyOn(f.api, 'setTyping').mockResolvedValueOnce(true);
+    const chat = f.chat.guid;
+    await f.im.setTyping(chat, true);
+    info.mockResolvedValueOnce({ private_api: true, helper_connected: false });
+    await f.im.reconcile();
+    await f.im.setTyping(chat, false);
+    await expect(setTyping.mock.results[1].value).resolves.toBe(false);
+    await f.im.reconcile();
+    setTyping.mockResolvedValue(true);
+    await f.im.dispose();
+    expect(setTyping.mock.calls).toEqual([[chat, true], [chat, false], [chat, false]]);
+  });
+
   it('clears typing on disconnect when Private API is available', async () => {
     const f = await fixture();
     vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });

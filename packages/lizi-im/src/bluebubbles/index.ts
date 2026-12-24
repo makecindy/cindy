@@ -1177,7 +1177,6 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     }
     const current = state;
     current.want = typing;
-    if (typing) this.typingChats.add(chatId);
     if (current.task) return current.task;
     const task = this.flushTyping(chatId, current).finally(() => {
       if (current.task !== task) return;
@@ -1190,6 +1189,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
   private async flushTyping(chatId: string, state: TypingState): Promise<void> {
     while (state.want !== state.on) {
       if (state.want) {
+        this.typingChats.add(chatId);
         state.on = true;
         try {
           if (!await state.api.setTyping(chatId, true)) {
@@ -1202,7 +1202,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
           if (state.want) return;
         }
       } else {
-        try { await state.api.setTyping(chatId, false); }
+        try { if (!await state.api.setTyping(chatId, false)) return; }
         catch {
           this.log.warn('iMessage typing indicator update failed');
           return;
