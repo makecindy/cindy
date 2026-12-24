@@ -143,9 +143,12 @@ function engineOptions<T extends Pick<StartSessionOptions, 'providerId' | 'devic
   if (guest && guest.providerId !== requested)
     throw new AgentStartupStoppedError(new Error('[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] this provider is not allowed for remote use on this computer'));
   const providerId = engineProviderId(requested, lease.accountId, alignLocalCodexAlias, kind === 'pi')!;
-  const account = lease.account && guest && kind === 'codex' && providerId === 'openai' && requested !== providerId
-    ? { ...lease.account, sharedProviderId: requested }
-    : lease.account;
+  let account = lease.account;
+  if (account && kind === 'codex' && providerId === 'openai' && requested !== providerId) {
+    if (guest) account = { ...account, sharedProviderId: requested };
+    else if (!options.deviceHosted && resolveSubscriptionPoolProviderRef(requested)?.created)
+      account = { ...account, contextProviderId: requested };
+  }
   return { ...options, providerId,
     [NATIVE_SUBSCRIPTION_ACCOUNT]: account,
     ...(guest && (providerId !== requested || lease.apiConnectionId && kind === 'pi') ? { deviceHosted: { ...options.deviceHosted!,
