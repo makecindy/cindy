@@ -77,34 +77,12 @@ export function regexpGroupHash(source: string, flags = ''): string {
   return stableHash(`${source}\u0000${flags}`);
 }
 
-function isSummaryWordCode(code: number): boolean {
-  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90)
-    || (code >= 97 && code <= 122) || code === 95 || code >= 0x80;
-}
-
 export function summarizeRegexpSource(source: string, maxChars = DEFAULT_REGEXP_DIAGNOSTICS_LIMITS.maxSummaryChars): string {
   const limit = Math.max(0, Math.floor(maxChars));
   const take = Math.min(limit, Math.max(0, source.length - 1));
   const prefix = source.slice(0, take);
-  const masked = new Uint8Array(prefix.length);
-  for (let start = 0; start < source.length;) {
-    if (!isSummaryWordCode(source.charCodeAt(start))) {
-      start += 1;
-      continue;
-    }
-    let end = start + 1;
-    while (end < source.length && isSummaryWordCode(source.charCodeAt(end))) end += 1;
-    if (end - start >= 2) {
-      for (let index = start; index < Math.min(end, prefix.length); index += 1) masked[index] = 1;
-    }
-    start = end;
-  }
   let summary = '';
   for (let index = 0; index < prefix.length; index += 1) {
-    if (masked[index]) {
-      summary += '*';
-      continue;
-    }
     const code = prefix.charCodeAt(index);
     const ch = prefix[index]!;
     if (ch === '\\') summary += '\\\\';
@@ -112,7 +90,7 @@ export function summarizeRegexpSource(source: string, maxChars = DEFAULT_REGEXP_
     else if (ch === '\r') summary += '\\r';
     else if (ch === '\t') summary += '\\t';
     else if (code < 0x20 || code === 0x7f) summary += `\\x${code.toString(16).padStart(2, '0')}`;
-    else summary += ch;
+    else summary += '*';
   }
   return take < source.length ? `${summary}…` : summary;
 }
@@ -544,32 +522,12 @@ async function collectInspectorGroups(
         }
         return value.toString(16).padStart(16, '0');
       }
-      function isWordCode(code) {
-        return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code >= 128;
-      }
       function summarize(source) {
         const limit = ${Math.max(0, Math.floor(limits.maxSummaryChars))};
         const take = Math.min(limit, Math.max(0, source.length - 1));
         const prefix = source.slice(0, take);
-        const masked = new Array(prefix.length).fill(false);
-        for (let start = 0; start < source.length;) {
-          if (!isWordCode(source.charCodeAt(start))) {
-            start += 1;
-            continue;
-          }
-          let end = start + 1;
-          while (end < source.length && isWordCode(source.charCodeAt(end))) end += 1;
-          if (end - start >= 2) {
-            for (let index = start; index < Math.min(end, prefix.length); index += 1) masked[index] = true;
-          }
-          start = end;
-        }
         let out = '';
         for (let index = 0; index < prefix.length; index += 1) {
-          if (masked[index]) {
-            out += '*';
-            continue;
-          }
           const code = prefix.charCodeAt(index);
           const ch = prefix[index];
           if (ch === '\\\\') out += '\\\\\\\\';
@@ -577,7 +535,7 @@ async function collectInspectorGroups(
           else if (ch === '\\r') out += '\\\\r';
           else if (ch === '\\t') out += '\\\\t';
           else if (code < 0x20 || code === 0x7f) out += '\\\\x' + code.toString(16).padStart(2, '0');
-          else out += ch;
+          else out += '*';
         }
         return take < source.length ? out + '…' : out;
       }

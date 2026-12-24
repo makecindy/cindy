@@ -62,7 +62,7 @@ describe('regexp diagnostics privacy and limits', () => {
     expect(regexpGroupHash(secret, 'gi')).not.toBe(regexpGroupHash(secret, 'g'));
     expect(regexpGroupHash(secret, 'gi')).toHaveLength(16);
     expect(stableHash('abc')).toMatch(/^[0-9a-f]{16}$/);
-    expect(summarizeRegexpSource('a\nb\tc\\d')).toBe('a\\nb\\tc\\\\…');
+    expect(summarizeRegexpSource('a\nb\tc\\d')).toBe('*\\n*\\t*\\\\…');
     expect(summarizeRegexpSource('line1\nline2', 5)).toBe('*****…');
 
     const report = groupRegexpObjects(samples, { maxGroups: 2, maxSummaryChars: 16 });
@@ -70,12 +70,18 @@ describe('regexp diagnostics privacy and limits', () => {
     expect(report.totalGroups).toBe(3);
     expect(report.groupsTruncated).toBe(true);
     expect(report.groups).toHaveLength(2);
-    expect(report.groups[0]).toMatchObject({ flags: '', count: 3, summary: 'a\\nb\\tc\\\\…', totalBytes: 120 });
+    expect(report.groups[0]).toMatchObject({ flags: '', count: 3, summary: '*\\n*\\t*\\\\…', totalBytes: 120 });
     expect(report.groups[1]).toMatchObject({ flags: 'gi', count: 2, totalBytes: 112 });
     expect(report.groups[1]!.summary.endsWith('…')).toBe(true);
     expect(report.groups[1]!.summary).not.toContain(secret);
     expect(JSON.stringify(report)).not.toContain('\n');
     expect(JSON.stringify(report)).not.toContain(secret);
+  });
+
+  it('masks single-character path components and separated digits', () => {
+    for (const source of [new RegExp('^/a/b/c$').source, '^1-2-3-4$']) {
+      expect(summarizeRegexpSource(source, 64)).not.toMatch(/[abc1-4]/);
+    }
   });
 
   it('never emits the full source and redacts literal runs and paths in summaries', () => {
@@ -156,13 +162,15 @@ describe('regexp diagnostics privacy and limits', () => {
     const secret = `regexp-private-${'k'.repeat(80)}`;
     const shortSecret = 'privateCustomer42';
     const pathSecret = '/Users/alice/secret.txt';
+    const segmented = new RegExp('^/a/b/c/1-2-3-4$', 'gu');
     const held = [
+      ...Array.from({ length: 200 }, () => new RegExp(segmented)),
       new RegExp(secret, 'gi'),
       /sample\nline/g,
       ...Array.from({ length: 200 }, () => new RegExp(shortSecret, 'g')),
       ...Array.from({ length: 200 }, () => new RegExp(pathSecret, 'gu')),
     ];
-    expect(held).toHaveLength(402);
+    expect(held).toHaveLength(602);
     const log = { info: vi.fn(), warn: vi.fn() };
     await runRegexpDiagnosticsSample({
       intervalMs: 60_000,
@@ -184,6 +192,9 @@ describe('regexp diagnostics privacy and limits', () => {
     expect(Number(payload.regexpTotalBytes)).toBeGreaterThan(0);
     expect(Array.isArray(payload.regexpGroups)).toBe(true);
     const groups = payload.regexpGroups as Array<Record<string, unknown>>;
+    const sampled = groups.find(group => group.hash === regexpGroupHash(segmented.source, segmented.flags).slice(0, 12));
+    expect(sampled?.summary).toEqual(expect.stringContaining('…'));
+    expect(sampled?.summary).not.toMatch(/[abc1-4]/);
     expect(groups.some(group => typeof group.flags === 'string')).toBe(true);
     expect(groups.find(group => group.hash === regexpGroupHash(shortSecret, 'g').slice(0, 12))).toBeDefined();
     expect(groups.find(group => group.hash === regexpGroupHash(new RegExp(pathSecret, 'gu').source, 'gu').slice(0, 12))).toBeDefined();
