@@ -93,6 +93,25 @@ function createFakePtyHarness() {
 
 const TEST_CWD = realpathSync(tmpdir());
 
+it('returns the connected PID when the PTY assigns it asynchronously', async () => {
+  const harness = createFakePtyHarness();
+  const service = new HostTerminalService({ spawn: (...args) => {
+    const pty = harness.spawn(...args);
+    const pid = pty.pid;
+    Object.assign(pty, { pid: 0 });
+    queueMicrotask(() => Object.assign(pty, { pid }));
+    return pty;
+  } });
+  try {
+    const job = await service.start({
+      key: 'delayed', revision: '1', defaultCwd: TEST_CWD, environment: {}, assertCurrent() {},
+    }, { program: { command: process.execPath, args: [] } });
+    expect(job.pid).toBe(2000);
+  } finally {
+    service.disposeScoped();
+  }
+});
+
 describe('RemoteTerminalHostService', () => {
   beforeEach(() => {
     vi.useFakeTimers();
