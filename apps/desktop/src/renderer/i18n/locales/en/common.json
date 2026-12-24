@@ -2301,6 +2301,9 @@
     }
   },
   "settings": {
+    "newBotDefaults": {
+      "title": "Default permission for new buddies"
+    },
     "newChatDefaults": {
       "followLast": "Use last selection",
       "title": "Default permission for new sessions"

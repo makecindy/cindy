@@ -57,6 +57,7 @@ export interface NewMakerDraftSnapshot {
   selectedOverlay?: AppDefaultModelOverlay;
   selectedModelGroup?: ModelGroupSelection;
   permissionMode?: string;
+  newBotDefaultPermissionMode?: 'auto' | 'bypassPermissions';
   selectedPluginEngine?: NewTaskPluginEngineSelection;
   lastByVendor: Partial<Record<VendorKey, VendorPrefsSnapshot>>;
   modelChosenByVendor?: Partial<Record<VendorKey, boolean>>;
@@ -138,6 +139,8 @@ export function syncNewMakerDraftCache(
     ...(selectedOverlay ? { selectedOverlay } : {}),
     selectedModelGroup: sanitizeModelGroupSelection(p.selectedModelGroup) ?? undefined,
     permissionMode: isSharedPermissionMode(p.permissionMode) ? p.permissionMode : undefined,
+    ...(p.newBotDefaultPermissionMode === 'auto' || p.newBotDefaultPermissionMode === 'bypassPermissions'
+      ? { newBotDefaultPermissionMode: p.newBotDefaultPermissionMode } : {}),
     ...(record(p.providerModelMemory) ? { providerModelMemory: p.providerModelMemory } : {}),
     ...(record(p.agentDeviceModelMemory) ? { agentDeviceModelMemory: p.agentDeviceModelMemory } : {}),
     lastByVendor: p.lastByVendor!,
@@ -468,6 +471,10 @@ export function getNewMakerRemoteModelTuning(
 
 export function getSelectedNewMakerPluginEngine(ownerScope: string): NewTaskPluginEngineSelection | undefined {
   return selectedRouteOwner === ownerScope ? cache?.selectedPluginEngine : undefined;
+}
+
+export function getNewBotDefaultPermissionMode(): 'auto' | 'bypassPermissions' {
+  return cache?.newBotDefaultPermissionMode === 'bypassPermissions' ? 'bypassPermissions' : 'auto';
 }
 
 export function getSelectedNewMakerPermissionMode(ownerScope: string): string | undefined {

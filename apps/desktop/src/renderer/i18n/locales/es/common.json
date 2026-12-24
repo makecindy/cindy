@@ -2349,6 +2349,9 @@
     }
   },
   "settings": {
+    "newBotDefaults": {
+      "title": "Permiso predeterminado para nuevos amigos"
+    },
     "newChatDefaults": {
       "followLast": "Usar la última selección",
       "title": "Permiso predeterminado para nuevas tareas"

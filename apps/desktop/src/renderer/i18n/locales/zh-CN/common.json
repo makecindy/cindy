@@ -2263,6 +2263,9 @@
     }
   },
   "settings": {
+    "newBotDefaults": {
+      "title": "新建伙伴默认权限"
+    },
     "newChatDefaults": {
       "followLast": "跟随上一次选择",
       "title": "新任务默认权限"

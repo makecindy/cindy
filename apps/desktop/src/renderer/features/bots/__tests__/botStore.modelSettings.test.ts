@@ -7,6 +7,7 @@ import * as owner from '@/contexts/dataOwnerGeneration';
 import { writeStoredLocale } from '@/lib/localePreference';
 
 vi.mock('@/state/newMakerDraft', () => ({
+  getNewBotDefaultPermissionPreference: () => 'auto',
   getDraft: () => ({ lastByVendor: { cc: {}, codex: {}, pi: {} } }),
   getDraftForPreferenceSync: () => ({ vendor: 'cc', lastByVendor: { cc: { model: '' } }, fastModeByModel: {} }),
   getPersistedVendorModel: () => '',

@@ -2263,6 +2263,9 @@
     }
   },
   "settings": {
+    "newBotDefaults": {
+      "title": "新しい仲間の既定の権限"
+    },
     "newChatDefaults": {
       "followLast": "前回の選択を使う",
       "title": "新しいタスクのデフォルト権限"

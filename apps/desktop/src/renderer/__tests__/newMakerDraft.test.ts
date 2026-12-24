@@ -3264,6 +3264,26 @@ it('persists the default, carries explicit permissions across harnesses, isolate
   expect(m.getDraft().lastByVendor.cc.permissionMode).toBe('acceptEdits');
 });
 
+it('persists the new-buddy default permission per owner and restores auto', async () => {
+  const m = await loadModule();
+  m.setNewMakerDraftOwner('bot-permission-owner');
+  expect(m.getNewBotDefaultPermissionPreference(m.getDraft())).toBe('auto');
+  m.setNewBotDefaultPermissionMode('bypassPermissions');
+  expect(m.getDraft().newBotDefaultPermissionMode).toBe('bypassPermissions');
+  expect(m.getNewBotDefaultPermissionPreference(m.getDraft())).toBe('bypassPermissions');
+  m.setNewMakerDraftOwner('another-bot-owner');
+  expect(m.getDraft().newBotDefaultPermissionMode).toBeNull();
+  m.setNewMakerDraftOwner('bot-permission-owner');
+  expect(m.getDraft().newBotDefaultPermissionMode).toBe('bypassPermissions');
+  m.patchDraft({ newBotDefaultPermissionMode: 'auto' });
+  expect(m.getDraft().newBotDefaultPermissionMode).toBe('bypassPermissions');
+  m.setNewBotDefaultPermissionMode('auto');
+  expect(m.getDraft().newBotDefaultPermissionMode).toBeNull();
+  expect(m.getNewBotDefaultPermissionPreference(m.getDraft())).toBe('auto');
+  const reloaded = await reloadModule();
+  expect(reloaded.getDraft().newBotDefaultPermissionMode).toBeNull();
+});
+
 describe('unified new-task permission across harnesses and plugin engines', () => {
   it('carries the last selected permission across built-in vendors, plugin engines and reload', async () => {
     const m1 = await loadModule();

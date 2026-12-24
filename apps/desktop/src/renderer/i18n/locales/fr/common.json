@@ -2349,6 +2349,9 @@
     }
   },
   "settings": {
+    "newBotDefaults": {
+      "title": "Autorisation par défaut des nouveaux amis"
+    },
     "newChatDefaults": {
       "followLast": "Reprendre le dernier choix",
       "title": "Autorisation par défaut des nouvelles tâches"

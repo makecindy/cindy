@@ -2263,6 +2263,9 @@
     }
   },
   "settings": {
+    "newBotDefaults": {
+      "title": "新建同伴預設權柄"
+    },
     "newChatDefaults": {
       "followLast": "沿用前選",
       "title": "新差事預設權柄"

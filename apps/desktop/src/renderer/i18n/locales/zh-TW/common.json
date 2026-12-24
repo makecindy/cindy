@@ -2263,6 +2263,9 @@
     }
   },
   "settings": {
+    "newBotDefaults": {
+      "title": "新建夥伴預設權限"
+    },
     "newChatDefaults": {
       "followLast": "沿用上次選擇",
       "title": "新任務預設權限"

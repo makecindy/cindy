@@ -126,6 +126,13 @@ export const generalSettings = defineSettings({
     titleKey: 'settings.newChatDefaults.title',
     sectionKey: 'settings.newChatDefaults.title',
   },
+  newBotPermission: {
+    id: 'general.newBotPermission',
+    tab: 'general',
+    targetId: 'settings-new-bot-default-permission',
+    titleKey: 'settings.newBotDefaults.title',
+    sectionKey: 'settings.newBotDefaults.title',
+  },
   agentResource: {
     id: 'general.agentResource',
     tab: 'general',
