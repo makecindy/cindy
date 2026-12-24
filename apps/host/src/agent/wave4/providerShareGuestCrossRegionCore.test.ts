@@ -97,7 +97,8 @@ test('the cross-region guest core and its assembly are dormant: nothing in produ
       else if (/\.(ts|mts|mjs)$/.test(entry.name) && !/\.test\.|\.fixture\./.test(entry.name)) {
         const text = fs.readFileSync(file, 'utf8');
         if ((text.includes('providerShareGuestCrossRegionCore') && !file.endsWith('provider-share-guest-cross-region.ts'))
-          || text.includes('provider-share-guest-cross-region')) importers.push(path.relative(src, file));
+          || (text.includes('provider-share-guest-cross-region') && !file.endsWith('provider-share-guest-cross-region-live.ts'))
+          || text.includes('provider-share-guest-cross-region-live')) importers.push(path.relative(src, file));
       }
     }
   };
