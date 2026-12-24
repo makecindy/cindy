@@ -468,6 +468,21 @@ export function withCommittedProjectScheduleRead<T>(read: CommittedScheduleRead,
   return projectInsertRead.run(read, work);
 }
 
+async function selectSidebarRunStats(db: SchedulerDrizzleDb) {
+  const [stats] = await db
+    .select({
+      n: sql<number>`count(*)`.mapWith(Number),
+      maxFired: sql<number>`coalesce(max(${scheduleRuns.firedAt}), 0)`.mapWith(Number),
+      maxRead: sql<number>`coalesce(max(${scheduleRuns.readAt}), 0)`.mapWith(Number),
+      maxFinished: sql<number>`coalesce(max(${scheduleRuns.finishedAt}), 0)`.mapWith(Number),
+      running: sql<number>`coalesce(sum(case when ${scheduleRuns.status} = 'running' then 1 else 0 end), 0)`.mapWith(Number),
+      successN: sql<number>`coalesce(sum(case when ${scheduleRuns.status} = 'success' then 1 else 0 end), 0)`.mapWith(Number),
+      failedN: sql<number>`coalesce(sum(case when ${scheduleRuns.status} in ('failed', 'interrupted') then 1 else 0 end), 0)`.mapWith(Number),
+    })
+    .from(scheduleRuns);
+  return stats;
+}
+
 export class DrizzleScheduleStorage implements ScheduleStorage {
   constructor(
     private readonly getDb: () => SchedulerDrizzleDb,
@@ -493,13 +508,26 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     promise: Promise<ScheduleSidebarIndexRun[]>;
   }>> = {};
 
+  private sidebarRunStatsInFlight?: { db: SchedulerDrizzleDb; promise: ReturnType<typeof selectSidebarRunStats> };
+
+  private readSidebarRunStats(db: SchedulerDrizzleDb, generation: number): ReturnType<typeof selectSidebarRunStats> {
+    if (generation !== this.sidebarIndexGeneration) return selectSidebarRunStats(db);
+    if (this.sidebarRunStatsInFlight?.db === db) return this.sidebarRunStatsInFlight.promise;
+    const promise = selectSidebarRunStats(db).finally(() => {
+      if (this.sidebarRunStatsInFlight?.promise === promise) this.sidebarRunStatsInFlight = undefined;
+    });
+    this.sidebarRunStatsInFlight = { db, promise };
+    return promise;
+  }
+
   private bumpSidebarIndexCache(): void {
     this.sidebarIndexGeneration += 1;
+    this.sidebarRunStatsInFlight = undefined;
     this.sidebarIndexCaches = {};
     this.sidebarIndexInFlights = {};
   }
 
-  private async readSidebarIndexRevision(compact = false): Promise<string> {
+  private async readSidebarIndexRevision(compact: boolean, generation: number): Promise<string> {
     const db = this.getDb();
     let latestRevision: string;
     if (compact) {
@@ -528,17 +556,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         .from(scheduleSessionLatestRuns);
       latestRevision = String(latest?.n ?? 0);
     }
-    const [runStats] = await db
-      .select({
-        n: sql<number>`count(*)`.mapWith(Number),
-        maxFired: sql<number>`coalesce(max(${scheduleRuns.firedAt}), 0)`.mapWith(Number),
-        maxRead: sql<number>`coalesce(max(${scheduleRuns.readAt}), 0)`.mapWith(Number),
-        maxFinished: sql<number>`coalesce(max(${scheduleRuns.finishedAt}), 0)`.mapWith(Number),
-        running: sql<number>`coalesce(sum(case when ${scheduleRuns.status} = 'running' then 1 else 0 end), 0)`.mapWith(Number),
-        successN: sql<number>`coalesce(sum(case when ${scheduleRuns.status} = 'success' then 1 else 0 end), 0)`.mapWith(Number),
-        failedN: sql<number>`coalesce(sum(case when ${scheduleRuns.status} in ('failed', 'interrupted') then 1 else 0 end), 0)`.mapWith(Number),
-      })
-      .from(scheduleRuns);
+    const runStats = await this.readSidebarRunStats(db, generation);
     const [scheduleStats] = await db
       .select({
         n: sql<number>`count(*)`.mapWith(Number),
@@ -1115,7 +1133,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const promise = runAsBackgroundDbRpc(async () => {
     const db = this.getDb();
     const compactLegacySessions = compact ? await selectLegacySidebarSessions(db, true) : undefined;
-    const revision = JSON.stringify([await this.readSidebarIndexRevision(compact), compactLegacySessions]);
+    const revision = JSON.stringify([await this.readSidebarIndexRevision(compact, generation), compactLegacySessions]);
     const cached = this.sidebarIndexCaches[mode];
     if (
       generation === this.sidebarIndexGeneration &&

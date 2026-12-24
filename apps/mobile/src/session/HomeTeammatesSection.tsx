@@ -404,11 +404,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     expanded: false,
   });
   const stripTasksExpanded = stripTasksState.owner === owner ? stripTasksState.expanded : false;
-  const [collapsedTasksState, setCollapsedTasksState] = useState<{ owner: string; expanded: boolean }>({
-    owner: '',
-    expanded: false,
-  });
-  const collapsedTasksExpanded = collapsedTasksState.owner === owner ? collapsedTasksState.expanded : false;
   const toggleTeammateTasks = useCallback((tmKey: string, currentExpanded: boolean) => {
     runDisclosure(() => {
       setNestedExpandState((prev) => ({
@@ -488,10 +483,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     const next = !stored;
     runDisclosure(() => {
       setLocal({ owner, collapsed: next });
-      if (next) {
-        setShowAll(false);
-        setCollapsedTasksState({ owner, expanded: false });
-      }
+      if (next) setShowAll(false);
     });
     void setTeammatesCollapsed(next);
   }, [stored, owner, runDisclosure, setTeammatesCollapsed, setShowAll, swipeRegistry]);
@@ -702,25 +694,17 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     next.sort((a, b) => comparePartnerActiveTasks(a.item, b.item));
     return next;
   }, [activeTasksByGroup, activeTasksByTeammate, entries, groups, i18n.language, onOpenTask, roster, teammateKeyForRow]);
-  const renderStripActiveTasks = (isCollapsedSection: boolean) =>
-    onOpenTask && stripTaskEntries.length > 0 ? (
-      <HomeTeammatesStripActiveTasks
-        entries={stripTaskEntries}
-        expanded={isCollapsedSection ? collapsedTasksExpanded : stripTasksExpanded}
-        onToggleExpand={() => runDisclosure(() => (
-          isCollapsedSection
-            ? setCollapsedTasksState((prev) => ({
-                owner,
-                expanded: !(prev.owner === owner ? prev.expanded : false),
-              }))
-            : setStripTasksState((prev) => ({
-                owner,
-                expanded: !(prev.owner === owner ? prev.expanded : false),
-              }))
-        ))}
-        onOpenTask={onOpenTask}
-      />
-    ) : null;
+  const stripActiveTasks = !collapsed && onOpenTask && stripTaskEntries.length > 0 ? (
+    <HomeTeammatesStripActiveTasks
+      entries={stripTaskEntries}
+      expanded={stripTasksExpanded}
+      onToggleExpand={() => runDisclosure(() => setStripTasksState((prev) => ({
+        owner,
+        expanded: !(prev.owner === owner ? prev.expanded : false),
+      })))}
+      onOpenTask={onOpenTask}
+    />
+  ) : null;
   useLayoutEffect(() => {
     onNestedTaskKeys?.(new Set(JSON.parse(reachableTaskKeys) as string[]));
   }, [onNestedTaskKeys, reachableTaskKeys]);
@@ -761,7 +745,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         </HomeReadingRow>)}
       </View>
     </SwipeableSectionHeader>
-    {headerOnly ? renderStripActiveTasks(true) : !entries.length ? null
+    {headerOnly || !entries.length ? null
       : showStrip ? <DisclosureItem exit>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip">
           {entries.map(entry => <StripCell key={`${entry.kind}:${entry.row.key}`} entry={entry}
@@ -786,7 +770,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             onBeforeMenuOpen={swipeRegistry ? () => { swipeRegistry.closeOpenRow(); } : undefined}
             onTogglePin={canTogglePin(entry) ? () => { void togglePin(entry); } : undefined} />)}
         </ScrollView>
-        {renderStripActiveTasks(collapsed)}
+        {stripActiveTasks}
       </DisclosureItem>
       : <DisclosureItem exit>
         {preview.map((entry, index) => renderRow(entry, !hasMore && index === preview.length - 1))}

@@ -50,7 +50,7 @@ import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome
 import { Stack, useRouter, useNavigation, useFocusEffect } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
-import { sessionPaneLayout } from './sessionPaneLayout';
+import { useSessionPaneLayout, useSessionSidebarToggleControl } from './ResidentHomeList';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
@@ -347,7 +347,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     props => <ComposerPullThroughScrollView {...props} bridge={composerPullThrough} />, [composerPullThrough]);
   const window = useAdaptiveWindow();
   const insets = window.insets;
-  const panePersistent = sessionPaneLayout(window).persistent;
+  const panePersistent = useSessionPaneLayout().persistent;
+  const sidebarToggle = useSessionSidebarToggleControl();
   const systemBack = useSystemNavigationBack();
   const nativeHeader = floatingHeader && window.barEdge === 'none' && !panePersistent;
   const nativeHeaderHeight = useHeaderHeight();
@@ -1535,7 +1536,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     <Stack.Screen options={{ headerShown: false }} />
     <ShareSelectAllButton busy={imageShareBusy} shareableIds={shareableIds} />
   </View> : systemBack ? <>
-    <SystemNavigationBack label={t('shared.back')} onPress={leave} />
+    <SystemNavigationBack label={t('shared.back')} onPress={leave} sidebarToggle={sidebarToggle} />
     {threadRootId ? threadFollow : direct ? null : <Stack.Toolbar placement="right">
       {canBrowseThreads ? <Stack.Toolbar.Button icon="bubble.left.and.bubble.right" accessibilityLabel={t('groupChat.thread.openIndex')} disabled={!group} onPress={() => openThreadsIndex()} /> : null}
       <Stack.Toolbar.Button icon="ellipsis" accessibilityLabel={t('groupChat.settings.open')} disabled={!group} onPress={() => setSettings(true)} />
@@ -1544,7 +1545,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       title={threadRootId ? t('groupChat.thread.title') : title} titleBadge={externalBadge} subtitle={threadRootId ? title : memberLine}
       identityLabel={[title, externalLabel, memberLine].filter(Boolean).join(', ')} onBack={leave}
       controlsReady={!!group} onOpenIdentity={direct || threadRootId ? undefined : () => setSettings(true)} />
-  </> : <><ChatIdentityHeader testIDPrefix="botGroup" settingsTestID="botGroup.settingsButton" routeOwnsBackdrop nativeHeader={nativeHeader}
+  </> : <><ChatIdentityHeader testIDPrefix="botGroup" settingsTestID="botGroup.settingsButton" routeOwnsBackdrop nativeHeader={nativeHeader} sidebarToggle={sidebarToggle}
     mark={threadRootId ? null : peer ? <BotGroupAvatar deviceId={deviceId} identity={identityFor(peer.botId, peer.name)} size={CHAT_HEADER_MARK_SIZE} online={chat.online} /> : <BotGroupDuoAvatar deviceId={deviceId} members={headerMembers} online={chat.online} variant="header"
       working={group?.round.status === 'running'} picture={{ name: title, url: group?.avatarUrl ?? null }} />}
     title={threadRootId ? t('groupChat.thread.title') : title}
