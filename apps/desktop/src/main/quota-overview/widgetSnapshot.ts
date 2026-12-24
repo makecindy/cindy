@@ -8,9 +8,10 @@ import type {
 import type { MenubarRouteNode, MenubarSourceCell, MenubarView } from '../../shared/menubarQuota.js';
 import { familyLogo, knownLogoForKind, MENUBAR_CINDY_LOGO, MENUBAR_ROUTE_LOGO } from '../menubar/logos.js';
 import { quotaOverview } from '../menubar/routing.js';
-import type { MenubarFamily, MenubarModelSeries, MenubarSourceInput } from '../menubar/snapshot.js';
+import type { MenubarFamily, MenubarModelSeries, MenubarSourceInput, MenubarUsageScopeInput } from '../menubar/snapshot.js';
 
 const WIDGET_DAYS = 30;
+const LOCAL_USAGE_DAYS = 7;
 const FAMILIES = ['claude', 'codex', 'grok', 'kimi'] as const satisfies readonly MenubarFamily[];
 
 const UI_KEYS = [
@@ -35,6 +36,7 @@ export function buildUsageWidgetSnapshot(
   series?: MenubarModelSeries,
   target: 'mobile' | 'desktop' = 'mobile',
   sourceInputs: readonly MenubarSourceInput[] = [],
+  localUsage?: MenubarUsageScopeInput,
 ): MobileUsageWidgetSnapshot | null {
   if (view.gate) return null;
   const logoOf = new Map<string, MobileUsageWidgetSource['logo']>(
@@ -158,6 +160,10 @@ export function buildUsageWidgetSnapshot(
     moneySymbol: view.moneySymbol,
     sources,
     ...(routing ? { routing } : {}),
+    ...(target === 'mobile' ? {
+      localTokens7d: localUsage?.monthAmounts ? localUsage.daily.slice(-LOCAL_USAGE_DAYS)
+        .reduce((total, day) => day.tokens.reduce<number>((sum, tokens) => sum + (tokens ?? 0), total), 0) : null,
+    } : {}),
     usage: {
       scope,
       days: count > 0 ? view.usage.days.slice(-count) : [],
@@ -167,6 +173,8 @@ export function buildUsageWidgetSnapshot(
         return { ...day, ...(models && modelTokens ? { models, modelTokens } : {}) };
       }) : [],
       ...(seriesDaily ? { models: series!.models } : {}),
+      ...(target === 'mobile' && seriesDaily && series?.otherModelTokens?.length
+        ? { otherModelTokens: series.otherModelTokens } : {}),
     },
     strings,
   };

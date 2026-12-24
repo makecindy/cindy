@@ -1,3 +1,7 @@
+import { stat } from 'node:fs/promises';
+
+import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
+import { listRecentWorkdirs } from '../../localDb/ipc/recentWorkdirsCore.js';
 import type { CatalogModel, Provider } from '@cindy/model-providers';
 import * as activeCatalog from '../../maker-host/active-catalog.js';
 import * as pluginEngines from '../../maker-ipc/pluginEnginesIpc.js';
@@ -10,6 +14,8 @@ import { LatestStatePushStage } from '../latestStatePushStage';
 import { ScheduleEventPushStage } from '../scheduleEventPushStage';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+  COMPANION_LIVE_CHANNEL,
+  COMPANION_LIVE_VERSION,
   DeviceLinkClient,
   createDirectRuntimeBridge,
   createDirectRuntimeHost,
@@ -46,6 +52,11 @@ import {
   type DirectRuntime,
   type DirectRuntimeEvents,
 } from '@cindy/device-link';
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, stat: vi.fn(fs.stat) };
+});
 
 vi.mock('electron', () => ({
   app: {
@@ -120,6 +131,9 @@ import {
 } from '../dispatch.desktop';
 import { __testing as invokeRegistry } from '../invoke-registry';
 import { getDeviceLinkInvokeContext } from '../invoke-context.js';
+import { setHostClientMode } from '../../host-client-mode.js';
+import { desktopCompanionReceiver } from '../../maker-ipc/companionLiveDeviceCore.js';
+import { createCompanionLiveReadCore } from '../../maker-ipc/companionLiveReadCore.js';
 import { memberWriter } from '../memberWriteFence.js';
 import { bumpDeviceAccessGeneration } from '../remoteControlAccess.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
@@ -339,6 +353,68 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
+
+it.each(['revoked', 'disabled', 'device epoch', 'database', 'attached', 'replaced link', 'unchanged'] as const)(
+  'rechecks standalone companion delivery at the actual device send after %s', async transition => {
+    vi.useRealTimers();
+    const db = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(db, 'companion-owner');
+    const relay = new DispatchTestRelay(true);
+    const route = vi.spyOn(relay, 'route');
+    const host = makeDispatchTestClient(relay, 'host');
+    const phone = makeDispatchTestClient(relay, 'phone');
+    const unwire = wireInboundDispatch(host);
+    const open = { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' };
+    const read = () => phone.invoke('host', {
+      channel: COMPANION_LIVE_CHANNEL, args: [{ version: COMPANION_LIVE_VERSION, kind: 'list' }],
+    }, 2000);
+    const marker = 'fixture-companion-conversation';
+    const serve = createCompanionLiveReadCore({
+      async localView(guard) {
+        guard();
+        return { companions: [], sessions: {}, conversations: { fixture: marker } };
+      },
+      async localHistory() { throw new Error('Unexpected history'); },
+      async localReply() { throw new Error('Unexpected reply'); },
+      invalid() { throw new Error('Unexpected request'); },
+    });
+    invokeRegistry.register(COMPANION_LIVE_CHANNEL, desktopCompanionReceiver(serve)!);
+    const original = host.sendInvokeResult.bind(host);
+    const ready = deferred<Parameters<typeof original>>();
+    const send = vi.spyOn(host, 'sendInvokeResult').mockImplementationOnce((...args) => ready.resolve(args));
+    try {
+      host.start();
+      phone.start();
+      await vi.waitFor(() => expect([host.getStatus(), phone.getStatus()]).toEqual(['online', 'online']));
+      await phone.openLink('host', open);
+      const pending = read().catch(error => ({ ok: false, error }));
+      const args = await ready.promise;
+      expect(args[2]).toMatchObject({ ok: true, result: { conversations: { fixture: marker } } });
+      if (transition === 'revoked') deviceLinkSettings.value.revokedControllers = ['phone'];
+      if (transition === 'disabled') deviceLinkSettings.value.remoteControlEnabled = false;
+      if (transition === 'device epoch') bumpDeviceAccessGeneration('phone');
+      if (transition === 'database') setCurrentDbClient(db, 'other-owner');
+      if (transition === 'attached') setHostClientMode(true);
+      if (transition === 'replaced link') await phone.openLink('host', open);
+      original(...args);
+      const reply = await pending;
+      const onWire = route.mock.calls.filter(([from]) => from === 'host').some(([, , frame]) => JSON.stringify(frame).includes(marker));
+      expect(onWire).toBe(transition === 'unchanged');
+      expect(reply.ok).toBe(transition === 'unchanged');
+      if (transition !== 'unchanged') expect(args[3]?.isAuthorized()).toBe(false);
+      if (transition === 'device epoch' || transition === 'replaced link')
+        await expect(read()).resolves.toMatchObject({ ok: true, result: { conversations: { fixture: marker } } });
+    } finally {
+      send.mockRestore();
+      unwire();
+      host.stop();
+      phone.stop();
+      invokeRegistry.reset();
+      clearCurrentDbClient(db);
+      setHostClientMode(false);
+    }
+  }, 10000,
+);
 
 it.each(['direct close', 'inbound replacement', 'revoked', 'disabled', 'revocation version', 'owner switch'] as const)(
   'preserves direct project access across a relay restart and fences an in-flight reply after %s', async (transition) => {
@@ -1927,6 +2003,56 @@ describe('[3] outbox 保留时长按 channel 收窄', () => {
 });
 
 describe('[5] orphan 截止时间按 channel 收窄', () => {
+  it('distinguishes recent directory queries from a stalled filesystem probe without logging paths', async () => {
+    const client = mkClient();
+    const channel = 'local-db:recent-workdirs:list';
+    const directories = deferred<unknown[][]>();
+    const sessions = deferred<unknown[][]>();
+    const probe = deferred<Awaited<ReturnType<typeof stat>>>();
+    vi.mocked(stat).mockReturnValueOnce(probe.promise);
+    const send = vi.fn().mockReturnValueOnce(directories.promise).mockReturnValueOnce(sessions.promise);
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected database operation'); };
+    const db = {
+      drizzle: createDrizzleProxy({ send }), vecAvailable: false,
+      query: unexpected, queryOne: unexpected, exec: unexpected, tx: unexpected, dispose: unexpected,
+    };
+    invokeRegistry.register(channel, () => listRecentWorkdirs(db, []));
+    const handling = __testing.handleInvoke(client as never, 'ctrl-a', 'fedcba98-1234', { channel, args: [] });
+    const path = '/private/project-name';
+    try {
+      await vi.advanceTimersByTimeAsync(125);
+      directories.resolve([[path, 1000]]);
+      await vi.advanceTimersByTimeAsync(250);
+      sessions.resolve([[path, null, 'pi']]);
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(stat).toHaveBeenCalledWith(path);
+      expect(client.sendInvokeResult).not.toHaveBeenCalled();
+      probe.resolve({ isDirectory: () => true } as Awaited<ReturnType<typeof stat>>);
+      await handling;
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(client.sendInvokeResult.mock.calls[0][2]).toEqual({ ok: true, result: [
+        { path, lastUsedAt: new Date(1000).toISOString(), exists: true, knownAgentKinds: ['pi'] },
+      ] });
+      const events = diagnosticLog.info.mock.calls
+        .filter(([message]) => typeof message === 'string' && message.startsWith('device-link diagnostic '))
+        .map(([message]) => JSON.parse(message.slice('device-link diagnostic '.length)))
+        .filter(event => event.stage === 'execution' && event.request === 'fedcba98');
+      expect(JSON.stringify(events)).not.toContain(path);
+      expect(events).toMatchObject([
+        { outcome: 'waiting', activeStage: 'workdirStat', stagesMs: { workdirRows: 125, workdirSessions: 250 } },
+        { outcome: 'settled', activeStage: null, stagesMs: {
+          workdirRows: 125, workdirSessions: 250, workdirStat: 31_000, handler: 31_375,
+        } },
+      ]);
+    } finally {
+      directories.resolve([]);
+      sessions.resolve([]);
+      probe.resolve({ isDirectory: () => false } as Awaited<ReturnType<typeof stat>>);
+      vi.mocked(stat).mockReset();
+      await handling;
+    }
+  });
+
   it('records execution completion only when the handler settles after the orphan deadline', async () => {
     const client = mkClient();
     const busy = vi.fn();
@@ -2677,6 +2803,29 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
       unreadSummary: true,
     });
     expect(projectScheduleEvent(sent[1]).runPatch.sessionId).toBe('sess-loop-602');
+  });
+
+  it('keeps the previously staged item when a newer one for the same key exceeds the byte cap', () => {
+    const stage = new LatestStatePushStage(
+      undefined,
+      () => false,
+      async () => {},
+      () => {},
+      () => true,
+      { maxBytes: 100 },
+    );
+    try {
+      stage.enqueue('k', { channel: 'c', payload: 'old', bytes: 40 });
+      stage.enqueue('k', { channel: 'c', payload: 'too-big', bytes: 101 });
+      expect(stage.size).toBe(1);
+      expect(stage.byteSize).toBe(40);
+      expect(stage.peek('k')?.payload).toBe('old');
+      stage.enqueue('k', { channel: 'c', payload: 'new', bytes: 60 });
+      expect(stage.peek('k')?.payload).toBe('new');
+      expect(stage.byteSize).toBe(60);
+    } finally {
+      stage.dispose();
+    }
   });
 
   it('delivers staged schedule events and latest-state snapshots on time during continuous 40ms ACK nudges without starvation', async () => {
@@ -3673,6 +3822,19 @@ it('negotiates installed enterprise plugin models only with a current same-accou
     await expect(invoke('new-phone', createChannel, request)).resolves.toMatchObject({
       ok: true, result: { providerId: routeProviderId, model: model.id, effort: 'high' },
     });
+    model.availability = 'requires_payment';
+    model.upstreamAccess = { state: 'requires_application', reason: 'revoked', applyUrl: 'https://apply.example.test/private' };
+    model.upstreamGuide = { description: 'Local application instructions' };
+    const lockedCatalog = await invoke('new-phone', 'maker:provider:list', { capabilities });
+    expect(lockedCatalog.result.providers[0].byokPluginModels).toEqual([]);
+    expect(lockedCatalog.result.mobileBoundByok.routes).toEqual([]);
+    expect(JSON.stringify(lockedCatalog)).not.toMatch(/applyUrl|upstreamGuide|Local application instructions/);
+    await expect(invoke('new-phone', createChannel, request)).resolves.toMatchObject({
+      ok: false, error: { message: expect.stringContaining('MODEL_SELECTION_UNAVAILABLE') },
+    });
+    delete model.availability;
+    delete model.upstreamAccess;
+    delete model.upstreamGuide;
     bound = false;
     await expect(invoke('new-phone', createChannel, request)).resolves.toMatchObject({
       ok: false, error: { message: expect.stringContaining('MODEL_SELECTION_UNAVAILABLE') },

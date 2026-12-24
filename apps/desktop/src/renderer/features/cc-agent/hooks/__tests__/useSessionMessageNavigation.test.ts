@@ -266,3 +266,36 @@ it('jumps directly to cold user and answered ask_user targets via openReadingWin
   expect(missingOk).toBe(false);
   expect(toastErrorSpy).toHaveBeenCalledTimes(1);
 });
+
+it('falls back to locateCloudMessage for cloud-history search hits missing from local SQLite', async () => {
+  const cloudSessionId = 'cloud-search-session';
+  const toastErrorSpy = vi.spyOn(toast, 'error').mockReturnValue('toast-id');
+  vi.spyOn(makerChatStore, 'loadAroundMessageClientId').mockResolvedValueOnce(null);
+  const locateCloudMessage = vi.fn(async (clientId: string) => clientId === 'cloud-history:m-pruned-1');
+  const consume = vi.fn();
+
+  const { result } = renderHook(() => useSessionMessageNavigation(
+    cloudSessionId,
+    null,
+    undefined,
+    true,
+    { locateCloudMessage },
+  ));
+
+  await act(async () => {
+    result.current.jumpToSearchHit({
+      kind: 'conversation-search',
+      sessionId: cloudSessionId,
+      messageId: 'cloud-history:m-pruned-1',
+      messageClientId: 'cloud-history:m-pruned-1',
+      messageIdKind: 'clientId',
+    }, consume);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(locateCloudMessage).toHaveBeenCalledWith('cloud-history:m-pruned-1');
+  expect(result.current.focusedMessageTarget?.clientId).toBe('cloud-history:m-pruned-1');
+  expect(toastErrorSpy).not.toHaveBeenCalled();
+  expect(consume).toHaveBeenCalledTimes(1);
+});

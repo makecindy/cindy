@@ -11,7 +11,8 @@ import { getSessionProvider, hasSessionProvider, normalizeSessionProviderId, set
 import { unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { resolveDeviceHandoffWindow, resolveRemoteProviderRoute, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { projectPendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
+import { remoteWindowFailureMessage } from './modelSelectionDiagnosticsCore.js';
+import { projectPendingAgentSwitchIntent, rememberExplicitAgentSelection, type PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 import {
   acceptSessionRuntimeMutation, deferSessionRuntimeAxisMutation, getPendingSessionRuntimeMutation,
   getSessionRuntimeControlSnapshot, recordSessionRuntimeRouteChange, recordUserSessionRuntimeMutation,
@@ -109,13 +110,14 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         ...(currentAgentDeviceId !== projectedAgentDeviceId ? { targetAgentDeviceId: currentAgentDeviceId } : {}),
         ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
       };
-      const remoteChoice = {
+      const remoteChoice: PendingAgentSwitchIntent = {
         ...intent,
         ...(runtimeStatus.agentDeviceId && (!isDeviceLinkInvoke() || deviceLinkModelSelectionOrigin === 'owner') &&
           !internalOptions.configStaged && !internalOptions.runtimeSource
           ? { targetAgentDeviceId: runtimeStatus.agentDeviceId, rememberRemoteSelection: true as const }
           : {}),
       };
+      rememberExplicitAgentSelection(agentSwitchPending, remoteChoice, currentAgentDeviceId);
       await agentSwitchPending.set(sessionId, remoteChoice, {
         beforeMutation: internalOptions.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,
       });
@@ -207,11 +209,13 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
     const verifyWindowOnSend = orcaSelectionOnSend || ownerWindowRebuild;
     let wireModelId: string | undefined;
     let verifiedCurrentWindow: number | undefined;
+    let remoteCatalogStale: boolean | undefined;
     const recheckExecutor = (verifyExecutionRouteOnApply || orcaSelectionOnSend || (ownerWindowRebuild && agentKind !== 'codex')) && runtimeStatus.agentDeviceId;
     if (recheckExecutor) {
       const catalog = await readUsableAgentDeviceCatalog(
         recheckExecutor, agentKind, model, targetProviderId,
       );
+      remoteCatalogStale = catalog.stale;
       if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
       assertRuntimeOwnerCurrent();
       if (startSelectedDeviceRuntime) {
@@ -240,7 +244,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       if (runtimeStatus.sdkSessionId && (!targetContextWindow || agentKind === 'pi')) {
         throwIpcError('PRECONDITION_FAILED', agentKind === 'pi'
           ? 'Pi final context window on the execution computer could not be verified; runtime selection was not changed'
-          : 'target context window could not be verified; runtime selection was not changed');
+          : remoteWindowFailureMessage(runtimeStatus.model, model, remoteCatalogStale));
       }
     }
     if (live && isSessionInTurn(sessionId)) {

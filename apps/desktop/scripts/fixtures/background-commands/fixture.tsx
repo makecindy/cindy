@@ -58,8 +58,16 @@ function StatusRow({ data }: { data: Record<string, unknown> }) {
 
 function DetailPanel({ data }: { data: Record<string, unknown> }) {
   const raw = data.item as SessionTaskItem;
-  const item: SessionTaskItem = typeof data.endedAgoMs === 'number' && raw.update
-    ? { ...raw, update: { ...raw.update, updatedAt: ago(data.endedAgoMs) } }
+  const now = Date.now();
+  const item: SessionTaskItem = typeof data.endedAgoMs === 'number' && typeof data.launchedAgoMs === 'number' && raw.update
+    ? {
+        ...raw,
+        update: {
+          ...raw.update,
+          createdAt: new Date(now - data.launchedAgoMs).toISOString(),
+          updatedAt: new Date(now - data.endedAgoMs).toISOString(),
+        },
+      }
     : raw;
   return (
     <main className="flex h-screen bg-content-area text-foreground">

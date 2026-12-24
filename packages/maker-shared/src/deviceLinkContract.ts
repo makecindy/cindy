@@ -97,11 +97,13 @@ export interface MobileUsageWidgetSnapshot {
   moneySymbol: string;
   sources: MobileUsageWidgetSource[];
   routing?: MobileUsageWidgetRouting;
+  localTokens7d?: number | null;
   usage: {
     scope: 'local' | 'all';
     days: string[];
     daily: MobileUsageWidgetDay[];
     models?: { name: string; harness: 'claude-code' | 'codex' | 'pi' | 'auxiliary' | 'acp' }[];
+    otherModelTokens?: { name: string; tokens: number }[];
   };
   strings: Record<string, string>;
 }
@@ -440,6 +442,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'local-db:messages:view-intent',
   'local-db:messages:around',
   'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'maker:send',
   'maker:list-active',
   'maker:set-model',

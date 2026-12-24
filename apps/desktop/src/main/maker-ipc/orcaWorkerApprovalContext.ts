@@ -13,7 +13,19 @@ type IsCurrent = () => boolean;
 const AGENTS: readonly AgentKind[] = ['codex', 'claude-code', 'pi'];
 const MAX_CATALOGS_PER_INPUT = 32;
 const MAX_ROUTES_PER_CATALOG = 512;
-const CREATE_WORKER_ACTION_PREFIX = '{"toolName":"mcp__cindy_orca__create_worker",';
+const CREATE_WORKER_ACTION_PREFIXES = [
+  '{"toolName":"mcp__cindy_orca__create_worker",',
+  '{"toolName":"mcp__cindy_orca__call_tool",',
+  '{"toolName":"mcp:cindy_orca:call_tool",',
+  '{"toolName":"mcp:cindy_orca",',
+] as const;
+const SEND_TO_WORKER_ACTION_PREFIXES = [
+  '{"toolName":"mcp__cindy_orca__send_to_worker",',
+  '{"toolName":"mcp:cindy_orca:send_to_worker",',
+  '{"toolName":"mcp__cindy_orca__call_tool",',
+  '{"toolName":"mcp:cindy_orca:call_tool",',
+  '{"toolName":"mcp:cindy_orca",',
+] as const;
 const SEND_TO_WORKER_TOOL_NAMES: ReadonlySet<string> = new Set([
   'mcp__cindy_orca__send_to_worker',
   'mcp:cindy_orca:send_to_worker',
@@ -90,17 +102,65 @@ function modelEntries(result: ModelCatalog, agent: AgentKind): Set<string> {
   return entries;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function unwrapOrcaCallToolArgs(envelope: unknown, expectedName: string): Record<string, unknown> | null {
+  if (!isPlainObject(envelope)) return null;
+  if (!Object.keys(envelope).every((key) => key === 'name' || key === 'args')) return null;
+  if (envelope.name !== expectedName) return null;
+  return isPlainObject(envelope.args) ? envelope.args : null;
+}
+
+function extractCreateWorkerArgs(toolName: unknown, input: unknown): Record<string, unknown> | null {
+  if (toolName === 'mcp__cindy_orca__create_worker') {
+    return isPlainObject(input) ? input : null;
+  }
+  if (toolName === 'mcp__cindy_orca__call_tool' || toolName === 'mcp:cindy_orca:call_tool') {
+    return unwrapOrcaCallToolArgs(input, 'create_worker');
+  }
+  if (toolName === 'mcp:cindy_orca') {
+    if (!isPlainObject(input)) return null;
+    if ('serverName' in input && input.serverName !== 'cindy_orca') return null;
+    if (input.toolName !== undefined && input.toolName !== 'call_tool') return null;
+    return unwrapOrcaCallToolArgs(input.toolParams, 'create_worker');
+  }
+  return null;
+}
+
+function extractSendToWorkerArgs(toolName: unknown, input: unknown): Record<string, unknown> | null {
+  if (typeof toolName === 'string' && SEND_TO_WORKER_TOOL_NAMES.has(toolName)) {
+    return isPlainObject(input) ? input : null;
+  }
+  if (toolName === 'mcp__cindy_orca__call_tool' || toolName === 'mcp:cindy_orca:call_tool') {
+    return unwrapOrcaCallToolArgs(input, 'send_to_worker');
+  }
+  if (toolName === 'mcp:cindy_orca') {
+    if (!isPlainObject(input)) return null;
+    if ('serverName' in input && input.serverName !== 'cindy_orca') return null;
+    if (input.toolName === 'send_to_worker') {
+      return isPlainObject(input.toolParams) ? input.toolParams : null;
+    }
+    if (input.toolName === undefined || input.toolName === 'call_tool') {
+      return unwrapOrcaCallToolArgs(input.toolParams, 'send_to_worker');
+    }
+  }
+  return null;
+}
+
 function readCreateWorkerRoute(action: AutoReviewRequest['action']) {
   if (action.kind !== 'other' || typeof action.description !== 'string' ||
       action.description.length > MAX_AUTO_REVIEW_ACTION_TEXT_CHARS ||
-      !action.description.startsWith(CREATE_WORKER_ACTION_PREFIX)) return null;
+      !CREATE_WORKER_ACTION_PREFIXES.some((prefix) => action.description!.startsWith(prefix))) return null;
   let value: unknown;
   try { value = JSON.parse(action.description); } catch { return null; }
-  if (!value || typeof value !== 'object' || !('toolName' in value) ||
-      value.toolName !== 'mcp__cindy_orca__create_worker' || !('input' in value)) return null;
-  const args = value.input;
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
-  const { execution_device_id: target, agent_device_id: source, agent, model, provider_id: provider } = args as Record<string, unknown>;
+  if (!value || typeof value !== 'object' || !('toolName' in value) || !('input' in value)) return null;
+  const args = extractCreateWorkerArgs(value.toolName, value.input);
+  if (!args) return null;
+  const { execution_device_id: target, agent_device_id: source, agent, model, provider_id: provider } = args;
   if (!remoteDeviceId(target) || (source !== 'local' && source !== target) ||
       !AGENTS.some(kind => kind === agent) || typeof model !== 'string' || !model ||
       typeof provider !== 'string' || !provider) return null;
@@ -110,24 +170,11 @@ function readCreateWorkerRoute(action: AutoReviewRequest['action']) {
 function readSendToWorkerTargetRef(action: AutoReviewRequest['action']): string | null {
   if (action.kind !== 'other' || typeof action.description !== 'string' ||
       action.description.length > MAX_AUTO_REVIEW_ACTION_TEXT_CHARS ||
-      !action.description.startsWith('{"toolName":"') ||
-      !action.description.includes('cindy_orca') ||
-      !action.description.includes('send_to_worker')) return null;
+      !SEND_TO_WORKER_ACTION_PREFIXES.some((prefix) => action.description!.startsWith(prefix))) return null;
   let value: unknown;
   try { value = JSON.parse(action.description); } catch { return null; }
   if (!value || typeof value !== 'object' || !('toolName' in value) || !('input' in value)) return null;
-  const { toolName, input: rawInput } = value;
-  if (typeof toolName !== 'string' || !rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return null;
-  let params: Record<string, unknown> | null = null;
-  if (SEND_TO_WORKER_TOOL_NAMES.has(toolName)) {
-    params = rawInput as Record<string, unknown>;
-  } else if (toolName === 'mcp:cindy_orca') {
-    const envelope = rawInput as Record<string, unknown>;
-    if (envelope.serverName === 'cindy_orca' && envelope.toolName === 'send_to_worker' &&
-        envelope.toolParams && typeof envelope.toolParams === 'object' && !Array.isArray(envelope.toolParams)) {
-      params = envelope.toolParams as Record<string, unknown>;
-    }
-  }
+  const params = extractSendToWorkerArgs(value.toolName, value.input);
   if (!params) return null;
   const targetRef = params.target_session_id;
   if (typeof targetRef !== 'string' || !targetRef || targetRef.length > MAX_TARGET_REF_CHARS ||

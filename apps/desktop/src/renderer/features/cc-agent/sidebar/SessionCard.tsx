@@ -57,6 +57,7 @@ import type { SessionPrRef } from '@/lib/gitContext.types';
 import { useTaskInfoFields } from '../hooks/useTaskInfoFields';
 import { highlightSegments } from '../lib/highlightSegments';
 import { useScrollActiveRowIntoView } from '../lib/scrollIntoNearestView';
+import { sessionRowKey } from './sessionRowKey';
 import { isAutomationGeneratedSession } from '../lib/scheduledSessionGrouping';
 import {
   canHighlightSessionDisplayTitle,
@@ -96,6 +97,7 @@ import { useRemoteLeadWorkerRunning } from '../lib/sessionLampAggregation';
 import { useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
 import {
   isSessionAutoContinueWaiting,
+  isSidebarRightStatusUnreadOrBusy,
   projectSidebarSessionActivity,
   resolveSessionRowRightStatus,
 } from './sidebarRightStatus';
@@ -105,7 +107,7 @@ import { BotFollowMark, useSessionFollowers } from '@/features/bots/BotFollowMar
 import { SidebarRightStatusIndicator } from './SidebarRightStatusIndicator';
 import { shouldPrefetchSessionOnPointerDown } from './sessionSwitchPrefetch';
 import { useCindyMakeActivity } from './useCindyMakeActivity';
-import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS } from './listRowStyle';
+import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS, SIDEBAR_LOCATED_ROW_CLASS } from './listRowStyle';
 import { CINDY_MAKE_SESSION_SOURCE } from '../../../../shared/cindyMakeSession';
 import {
   finishSessionDrag,
@@ -284,7 +286,9 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     hasQueuedInput,
     isSessionAutoContinueWaiting(session),
   );
+  const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(rightStatusKind);
   const isPinned = session.pinnedAt != null;
+  const inPinnedSection = isPinned || pinnedRow;
   const isEmpty = isEmptyDraftSession(session);
   const activityIso = inboxMode && session.status === 'archived'
     ? getSessionArchivedActivityAt(session)
@@ -398,6 +402,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             : awaitingKind === 'input_handoff'
               ? t('ccAgent.sidebar.card.awaitingInputHandoff')
               : t('ccAgent.sidebar.card.awaitingQuestion');
+  const previewNamesAwaitingDot =
+    awaitingKind == null && awaitingText != null && rightStatusKind === 'awaiting';
   const runningDetail =
     previewActivity?.phase === 'running' && previewActivity.compactDetail
       ? previewActivity.compactDetail
@@ -840,6 +846,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       suppressContent={menuPos !== null}
       cardRef={cardRef}
       data-session-id={session.id}
+      data-sidebar-session-key={navigationOnly ? undefined : sessionRowKey(session)}
       data-sidebar-session-row={navigationOnly ? undefined : 'true'}
       data-scroll-key={scrollAnchorKey ?? (navigationOnly ? undefined : `t:${session.id}`)}
       data-sidebar-navigation-row={navigationOnly ? 'true' : undefined}
@@ -919,6 +926,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 : 'border-sidebar-border [--task-tag-ring-bg:var(--surface-elevated)] hover:!bg-sidebar-item-hover',
             ),
         isSelected && 'ring-1 ring-inset ring-[var(--focus-ring-soft)]',
+        SIDEBAR_LOCATED_ROW_CLASS,
         isSettling && !isActive && 'session-card--settle',
       )}
       aria-current={isActive ? 'page' : undefined}
@@ -989,6 +997,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                     title={displayTitle}
                     className={cn(
                       'text-sm font-medium leading-[1.3]',
+                      emphasizeTitle && 'font-semibold',
                       isActive ? 'text-sidebar-item-active-foreground' : 'text-foreground',
                     )}
                   >
@@ -1311,6 +1320,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               hasAttentionNotification={rowHasAttentionNotification}
               isActive={isActive}
               size={11}
+              nameAttentionDot={inPinnedSection && !previewNamesAwaitingDot}
+              attentionToneOverride={
+                inPinnedSection && (rightStatusKind === 'error' || rightStatusKind === 'awaiting')
+                  ? rightStatusKind
+                  : undefined
+              }
             />
             {renderAutomationMeta(11)}
             {showTaskOriginMark && (
@@ -1393,12 +1408,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             openInNewWindowShortcut={t(getSidebarNewWindowShortcutKey())}
             showActiveTaskShortcuts={isActive}
             archiveShortcutEnabled={!inboxMode}
-            hasUnreadOrBusyState={
-              rightStatusKind === 'done' ||
-              rightStatusKind === 'awaiting' ||
-              rightStatusKind === 'error' ||
-              rightStatusKind === 'running'
-            }
+            hasUnreadOrBusyState={emphasizeTitle}
             move={moveToProjectSubmenu} tags={renderTagMenu} copy={renderCopySessionIdSubmenu} exportShare={exportShareMenuItem}
           />
         </DropdownMenu>

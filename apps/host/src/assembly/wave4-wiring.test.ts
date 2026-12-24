@@ -1,3 +1,4 @@
+import { acquireHostAdmission } from '../../../../packages/maker-core/src/handover-gate.js';
 import assert from 'node:assert/strict';
 import { realpathSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -5,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import type { HostPluginTaskExecutionPorts } from '../plugins/pluginTaskCreationCore.js';
 import { createWave4Wiring } from './wave4-wiring.js';
 
 function wiringServices(root: string) {
@@ -162,4 +164,43 @@ test('createWave4Wiring hands the deletion port with its own store to both signe
   const plain = createWave4Wiring(() => wiringServices(root), deps);
   assert.equal((await plain.signedOut()).deletion, undefined);
   assert.equal(plain.startupSources(startupInput).batch.account?.deletion, undefined);
+  const owner = wiringServices(root);
+  const bindings: HostPluginTaskExecutionPorts[] = [];
+  const runtime = { profileDir: root, bindTaskExecutionPorts: (ports: HostPluginTaskExecutionPorts) => { bindings.push(ports); } };
+  const created: string[] = [];
+  let current = true;
+  const bound = createWave4Wiring(() => owner, deps);
+  const startup = () => bound.startupSources({
+    ...startupInput,
+    current: () => current,
+    plugins: () => runtime as never,
+    sessionCreated: id => { created.push(id); },
+  });
+  startup();
+  assert.deepEqual([...bindings], []);
+  Object.assign(owner, {
+    inputQueue: {
+      sessionControls: () => ({}), isTurnRunning: () => false,
+      isTurnRecovering: () => false, hasPendingQueuedWork: () => false,
+    },
+  });
+  const legacy = bound.startupSources({ ...startupInput, plugins: () => ({}) as never });
+  assert.equal(legacy.batch.account?.store, startupStore);
+  assert.equal(bindings.length, 0);
+  startup();
+  assert.equal(bindings.length, 0);
+  const occupancy = await acquireHostAdmission(root, {
+    async verifyRetirement() {}, async fenceDatabases() {},
+  }, true);
+  try {
+    Object.assign(owner, { admission: occupancy.admission });
+    startup();
+    assert.equal(bindings.length, 1);
+    const admission = bindings[0]!.capture();
+    admission('new-task');
+    bindings[0]!.sessionCreated('new-task');
+    assert.deepEqual(created, ['new-task']);
+    current = false;
+    assert.throws(() => admission('new-task'), /owner changed/);
+  } finally { occupancy.release(); }
 });

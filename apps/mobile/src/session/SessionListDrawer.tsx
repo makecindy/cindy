@@ -1,23 +1,25 @@
 import { TaskDrawerPresentation, useTaskDrawerPresentation } from './TaskDrawerPresentation';
 import { SharedTaskListContent, useSharedTaskList } from './SharedTaskList';
+import { HomePopupsDismissedContext } from './homePopupState';
 import { useIsFocused } from 'expo-router/react-navigation';
 import type { ViewInstance } from 'react-native';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ComponentProps } from 'react';
 import { AccessibilityInfo, BackHandler, findNodeHandle, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
-  cancelAnimation, Easing, runOnJS, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming, type SharedValue,
+  cancelAnimation, Easing, runOnJS, runOnUI, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { Gesture, GestureDetector, GestureHandlerRootView } from '@/platform/gestureHandler';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { mobileDrawerSpring, motionDuration, motionEasing } from '@/theme/tokens';
 import type { RemoteSessionListItem } from './sessionList';
 import type { SidebarSessionRemovalBridge } from './sessionRemovalNavigation';
 import { MobileHome } from './HomeSurface';
-import { PaneEdgeInsetProvider, usePaneEdgeInset, useSessionPaneDivider } from './SessionPaneDivider';
+import { PANE_DIVIDER_BAND, PaneEdgeInsetProvider, usePaneEdgeInset, useSessionPaneDivider } from './SessionPaneDivider';
 import { NativeHistoryHost, NativeHistorySlot, NativeTaskDrawerHost, taskDrawerHandoffAvailable } from './NativeResidentHistory';
 import { HomePresentationFocus } from './HomePresentationFocus';
 import { LocalHomeList } from './ResidentHomeList';
@@ -57,9 +59,10 @@ export function useSessionListDrawerMotion(initialProgress = 0): SessionListDraw
   return useMemo(() => ({ progress, dragX, tracking, settling }), [progress, dragX, tracking, settling]);
 }
 
-export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen, onCancel, onSettle, onSwipeBack }: {
+export function useSessionListDrawerOpenGesture({ motion, enabled, overlayMounted, width, onOpen, onCancel, onSettle, onSwipeBack }: {
   motion: SessionListDrawerMotion;
   enabled: boolean;
+  overlayMounted: boolean;
   width: number;
   onOpen(): void;
   onCancel(): void;
@@ -71,6 +74,8 @@ export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen
   const reduceMotion = useReduceMotionEnabled();
   const startProgress = useSharedValue(0);
   const enabledShared = useSharedValue(enabled);
+  const mountedShared = useSharedValue(overlayMounted);
+  useLayoutEffect(() => { mountedShared.value = overlayMounted; }, [mountedShared, overlayMounted]);
   useLayoutEffect(() => { enabledShared.value = enabled; }, [enabled, enabledShared]);
   return useMemo(() => {
     const { progress, dragX, tracking, settling } = motion;
@@ -92,7 +97,7 @@ export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen
         cancelAnimation(progress);
         settling.value = false;
         dragX.value = 0;
-        startProgress.value = progress.value > 0 && progress.value < 1 ? progress.value : 0;
+        startProgress.value = mountedShared.value && progress.value > 0 && progress.value < 1 ? progress.value : 0;
         progress.value = Math.max(0, Math.min(1, startProgress.value + event.translationX / panelWidth));
         tracking.value = true;
         runOnJS(onOpen)();
@@ -102,9 +107,9 @@ export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen
         if (!tracking.value) return;
         progress.value = Math.max(0, Math.min(1, startProgress.value + event.translationX / panelWidth));
       })
-      .onEnd((event) => {
+      .onEnd((event, success) => {
         'worklet';
-        if (!tracking.value) return;
+        if (!tracking.value || success === false || !enabledShared.value) return;
         tracking.value = false;
         const released = Math.max(0, Math.min(1, startProgress.value + event.translationX / panelWidth));
         progress.value = released;
@@ -117,6 +122,7 @@ export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen
             })
             : 1;
         } else {
+          if (!mountedShared.value) progress.value = 0;
           runOnJS(onCancel)();
         }
         runOnJS(onSettle)(opened);
@@ -142,10 +148,11 @@ export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen
           runOnJS(onSettle)(true);
           return;
         }
+        if (!mountedShared.value) progress.value = 0;
         runOnJS(onCancel)();
         runOnJS(onSettle)(false);
       });
-  }, [enabled, enabledShared, motion, onCancel, onOpen, onSettle, onSwipeBack, panelWidth, reduceMotion, startProgress]);
+  }, [enabled, enabledShared, mountedShared, motion, onCancel, onOpen, onSettle, onSwipeBack, panelWidth, reduceMotion, startProgress]);
 }
 
 export function SessionListDrawer(props: ComponentProps<typeof SessionListDrawerSurface>) {
@@ -204,7 +211,9 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const shownWidth = homeWidth ?? Math.max(1, width);
   const panelWidth = Math.max(1, shownWidth + insets.left);
   const dismissingRef = useRef(false);
-  const [mounted, setMounted] = useState(open);
+  const [keepMounted, setMounted] = useState(open);
+  const mounted = open || keepMounted;
+  if (open && !keepMounted) setMounted(true);
   const retainedHeight = requestedRetainedHeight
     ?? (persistent && sharedList ? Math.max(1, window.height - (topInset ?? insets.top)) : undefined);
   const retainHome = !!NativeHistoryHost && !!NativeHistorySlot
@@ -217,7 +226,6 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
     const handle = requestIdleCallback(() => setPrepared(true));
     return () => cancelIdleCallback(handle);
   }, [retainHome, prepared]);
-  if (open && !mounted) setMounted(true);
   const mountedRef = useRef(mounted);
   mountedRef.current = mounted;
   const openRef = useRef(open);
@@ -289,22 +297,16 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
     if (openRef.current) return;
     onClosedRef.current?.();
   }, [mounted]);
-  const homeContentRef = useRef<ViewInstance>(null);
-  useEffect(() => {
-    if (!open || persistent) return;
-    const timer = setTimeout(() => {
-      const node = findNodeHandle(homeContentRef.current);
-      if (node != null) AccessibilityInfo.setAccessibilityFocus(node);
-    }, motionDuration.enter);
-    return () => clearTimeout(timer);
-  }, [open, persistent]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open) dismissingRef.current = false;
   }, [open]);
-  useEffect(() => {
-    const animate = reduceMotion === false && !persistent && !dismissingRef.current;
-    if (open) {
+  const openIntent = useSharedValue(open);
+  useLayoutEffect(() => {
+    openIntent.value = open;
+    if (!open) return;
+    runOnUI((animate: boolean) => {
+      'worklet';
+      if (!openIntent.value) return;
       closeVelocity.value = null;
       if (tracking.value || settling.value) return;
       const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
@@ -313,69 +315,72 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
       progress.value = animate && effective < 1
         ? withSpring(1, mobileDrawerSpring)
         : 1;
-      return;
-    }
-    if (!mountedRef.current) return;
-    const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
-    progress.value = effective;
-    dragX.value = 0;
+    })(reduceMotion === false && !persistent && !dismissingRef.current);
+  }, [closeVelocity, dragX, open, openIntent, panelWidth, persistent, progress, reduceMotion, settling, tracking]);
+
+  useEffect(() => {
+    if (open || !mountedRef.current) return;
     const floatingModalPendingShow = !persistent && aboveSystemBar && !handoff && !floatingModalShownRef.current;
-    if (!animate || effective === 0 || immediateExit || floatingModalPendingShow) {
+    if (reduceMotion !== false || persistent || dismissingRef.current || immediateExit || floatingModalPendingShow) {
       cancelAnimation(progress);
       progress.value = 0;
+      dragX.value = 0;
       finishClose();
       return;
     }
-    const releaseVel = closeVelocity.value;
-    if (releaseVel !== null) {
-      closeVelocity.value = 0;
-      let exitActive = true;
-      const completeExit = () => {
-        if (!exitActive || openRef.current) return;
-        exitActive = false;
-        clearTimeout(watchdog);
-        finishClose();
-      };
-      const watchdog = setTimeout(() => {
-        if (!exitActive || openRef.current) return;
-        progress.value = 0;
-        completeExit();
-      }, DRAWER_EXIT_SPRING_WATCHDOG_MS);
-      progress.value = withSpring(0, { ...mobileDrawerSpring, velocity: releaseVel }, (finished) => {
-        'worklet';
-        if (finished) runOnJS(completeExit)();
-      });
-      return () => {
-        exitActive = false;
-        clearTimeout(watchdog);
-      };
-    }
-    const remainingDuration = motionDuration.exit * effective;
     let exitActive = true;
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
     const completeExit = () => {
       if (!exitActive || openRef.current) return;
       exitActive = false;
-      clearTimeout(closeTimer);
+      clearTimeout(watchdog);
       finishClose();
     };
-    const closeTimer = setTimeout(() => {
-      if (!exitActive || openRef.current) return;
-      progress.value = 0;
-      completeExit();
-    }, remainingDuration);
-    progress.value = withTiming(
-      0,
-      { duration: remainingDuration, easing: Easing.bezier(...motionEasing.in) },
-      (finished) => {
-        'worklet';
-        if (finished) runOnJS(completeExit)();
-      },
-    );
+    const armWatchdog = (duration: number) => {
+      if (!exitActive) return;
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => {
+        if (!exitActive || openRef.current) return;
+        progress.value = 0;
+        completeExit();
+      }, duration);
+    };
+    runOnUI(() => {
+      'worklet';
+      if (openIntent.value) return;
+      const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
+      progress.value = effective;
+      dragX.value = 0;
+      if (effective === 0) {
+        runOnJS(finishClose)();
+        return;
+      }
+      const releaseVel = closeVelocity.value;
+      if (releaseVel !== null) {
+        closeVelocity.value = 0;
+        runOnJS(armWatchdog)(DRAWER_EXIT_SPRING_WATCHDOG_MS);
+        progress.value = withSpring(0, { ...mobileDrawerSpring, velocity: releaseVel }, (finished) => {
+          'worklet';
+          if (finished) runOnJS(completeExit)();
+        });
+        return;
+      }
+      const remainingDuration = motionDuration.exit * effective;
+      runOnJS(armWatchdog)(remainingDuration);
+      progress.value = withTiming(
+        0,
+        { duration: remainingDuration, easing: Easing.bezier(...motionEasing.in) },
+        (finished) => {
+          'worklet';
+          if (finished) runOnJS(completeExit)();
+        },
+      );
+    })();
     return () => {
       exitActive = false;
-      clearTimeout(closeTimer);
+      clearTimeout(watchdog);
     };
-  }, [aboveSystemBar, closeVelocity, dragX, finishClose, handoff, immediateExit, open, panelWidth, progress, reduceMotion, persistent, tracking, settling]);
+  }, [aboveSystemBar, closeVelocity, dragX, finishClose, handoff, immediateExit, open, openIntent, panelWidth, progress, reduceMotion, persistent]);
 
   useEffect(() => {
     if (!open || persistent) return;
@@ -386,14 +391,15 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
     return () => subscription.remove();
   }, [onClose, open, persistent]);
 
-  const closeFromGesture = useCallback(() => onClose(), [onClose]);
+  const closeFromGesture = useStableCallback(onClose);
   const home = resize?.home;
-  const enterHome = useCallback(() => {
+  const homeFullWidth = home?.width;
+  const enterHome = useStableCallback(() => {
     if (!home) return;
     dismissingRef.current = true;
     setHomeWidth(home.width - insets.left);
     home.open();
-  }, [home, insets.left]);
+  });
   const stretchTo = useCallback((overflow: number) => { stretch.value = rubberBand(overflow); }, [stretch]);
   const settleStretch = useCallback(() => {
     stretch.value = withSpring(0, mobileDrawerSpring);
@@ -460,7 +466,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         cancelAnimation(dragX);
         cancelAnimation(stretch);
         homeEntered.value = false;
-        const room = home ? home.width - (event.absoluteX - event.translationX) : 0;
+        const room = homeFullWidth === undefined ? 0 : homeFullWidth - (event.absoluteX - event.translationX);
         homeAt.value = Math.min(DRAWER_HOME_TRAVEL, Math.max(24, room * 0.6));
       })
       .onUpdate((event) => {
@@ -472,7 +478,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
           return;
         }
         dragX.value = 0;
-        if (home && event.translationX >= homeAt.value) {
+        if (homeFullWidth !== undefined && event.translationX >= homeAt.value) {
           homeEntered.value = true;
           runOnJS(enterHome)();
           return;
@@ -486,22 +492,22 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         settleSlide(event.translationX, event.velocityX);
       });
     return { panel, scrim };
-  }, [closeFromGesture, closeVelocity, dragX, edgeInset, enterHome, getEdgeLeft, home, homeAt, homeEntered, open, panelWidth, persistent, progress, stretch]);
+  }, [closeFromGesture, closeVelocity, dragX, edgeInset, enterHome, getEdgeLeft, homeAt, homeEntered, homeFullWidth, open, panelWidth, persistent, progress, stretch]);
 
   const scrimStyle = useAnimatedStyle(() => ({
     opacity: Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth)),
   }));
-  const panelStyle = useAnimatedStyle(() => ({
+  const panelSizeStyle = useAnimatedStyle(() => ({
     width: Math.max(1, panelWidth + stretch.value),
-    transform: [
-      {
-        translateX: panelOffset.value,
-      },
-    ],
+  }));
+  const panelSlideStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: panelOffset.value }],
   }));
 
 
   const residentEdgeInset = usePaneEdgeInset();
+  const rowSwipeInset = persistent ? residentEdgeInset
+    : retainHome && resize ? PANE_DIVIDER_BAND / 2 : edge.rowInset;
   const idleEdgeGesture = useMemo(() => Gesture.Pan().enabled(false), []);
 
   const homeHost = useRef({ onSelectSession, runNavigation });
@@ -510,19 +516,11 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const runHomeNavigation = useCallback((action: () => void) => homeHost.current.runNavigation(action), []);
   const selectsSession = !!onSelectSession;
   const highlightSidebarSelection = persistent && Platform.OS === 'ios' && Platform.isPad === true;
-  const homeContent = useMemo(() => <PaneEdgeInsetProvider value={persistent ? residentEdgeInset : edge.rowInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} currentSessionId={currentSessionId} currentDeviceId={currentDeviceId} currentBotId={currentBotId} currentGroupId={currentGroupId}
+  const homeContent = useMemo(() => <PaneEdgeInsetProvider value={rowSwipeInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} currentSessionId={currentSessionId} currentDeviceId={currentDeviceId} currentBotId={currentBotId} currentGroupId={currentGroupId}
     highlightSidebarSelection={highlightSidebarSelection} newSessionInSystemBar={newSessionInSystemBar} newSessionInHeader={!persistent}
     onSelectSession={selectsSession ? selectHomeSession : undefined} runNavigation={runHomeNavigation} /></PaneEdgeInsetProvider>,
-  [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, newSessionInSystemBar, persistent, residentEdgeInset, edge.rowInset, selectsSession, selectHomeSession, runHomeNavigation]);
-  const RetainedHost = NativeTaskDrawerHost ?? NativeHistoryHost;
-  const retainedHome = retainHome && (prepared || mounted) && RetainedHost ? sharedList
-    ? <SharedTaskListContent retainPresentation={retainPresentation} width={shownWidth} height={retainedHeight!} active={mounted && !collapsingColumn} onDock={persistent && handoff ? finishHandoff : undefined}>{homeContent}</SharedTaskListContent>
-    : <RetainedHost key="home" surfaceId={surfaceId}
-    testID="sessionDrawer.retainedHost" pointerEvents="none" accessibilityElementsHidden
-    style={{ position: 'absolute', width: shownWidth, height: retainedHeight }}>
-    <LocalHomeList><HomePresentationFocus active={mounted && !collapsingColumn}>{homeContent}</HomePresentationFocus></LocalHomeList>
-  </RetainedHost> : null;
-  const drawerStateConverged = (!open || mounted) && presentedPersistent === persistent && !(handoff && !retainHome);
+  [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, newSessionInSystemBar, persistent, rowSwipeInset, selectsSession, selectHomeSession, runHomeNavigation]);
+  const drawerStateConverged = presentedPersistent === persistent && !(handoff && !retainHome);
   const showSurface = mounted && !collapsingColumn && !(sharedList && retainHome && persistent && !handoff);
   const floatingModalVisible = showSurface && ((!persistent && aboveSystemBar) || !!handoff);
   const showColumnOverlay = showSurface && (persistent || !aboveSystemBar);
@@ -541,6 +539,36 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
       if (floatingModalPhase !== desiredPhase) setFloatingModalPhase(desiredPhase);
     }
   }
+  const listActive = mounted && !collapsingColumn
+    && (!coordinateIosFloatingModal || persistent || !aboveSystemBar || floatingModalPhase === 'presented');
+  const contentInteractive = open && (!sharedList || !retainHome || listActive);
+  const [popupHost, setPopupHost] = useState<'idle' | 'presenting' | 'column' | 'drawer' | null>(persistent ? 'column' : 'idle');
+  const nextPopupHost = persistent ? 'column'
+    : open ? (contentInteractive ? 'drawer' : popupHost === 'idle' ? 'presenting' : popupHost)
+      : popupHost === 'column' || popupHost === 'idle' ? popupHost : null;
+  if (popupHost !== nextPopupHost) setPopupHost(nextPopupHost);
+  const popupsDismissed = nextPopupHost === null;
+  const scopedHomeContent = useMemo(() => <HomePopupsDismissedContext.Provider value={popupsDismissed}>
+    {homeContent}
+  </HomePopupsDismissedContext.Provider>, [homeContent, popupsDismissed]);
+  const homeContentRef = useRef<ViewInstance>(null);
+  useEffect(() => {
+    if (!contentInteractive || persistent) return;
+    const timer = setTimeout(() => {
+      const node = findNodeHandle(homeContentRef.current);
+      if (node != null) AccessibilityInfo.setAccessibilityFocus(node);
+    }, motionDuration.enter);
+    return () => clearTimeout(timer);
+  }, [contentInteractive, persistent]);
+
+  const RetainedHost = NativeTaskDrawerHost ?? NativeHistoryHost;
+  const retainedHome = retainHome && (prepared || mounted) && RetainedHost ? sharedList
+    ? <SharedTaskListContent retainPresentation={retainPresentation} width={shownWidth} height={retainedHeight!} active={listActive} onDock={persistent && handoff ? finishHandoff : undefined}>{scopedHomeContent}</SharedTaskListContent>
+    : <RetainedHost key="home" surfaceId={surfaceId}
+    testID="sessionDrawer.retainedHost" pointerEvents="none" accessibilityElementsHidden
+    style={{ position: 'absolute', width: shownWidth, height: retainedHeight }}>
+    <LocalHomeList><HomePresentationFocus active={mounted && !collapsingColumn}>{scopedHomeContent}</HomePresentationFocus></LocalHomeList>
+  </RetainedHost> : null;
   const floatingModalPhaseRef = useRef<FloatingModalPhase>(floatingModalPhase);
   floatingModalPhaseRef.current = floatingModalPhase;
   const nativeModalVisible = coordinateIosFloatingModal
@@ -684,15 +712,16 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   }, [coordinateIosFloatingModal]);
   const panel = (handoffShell: boolean) => <Animated.View style={[styles.panel, { paddingLeft: insets.left, paddingTop: topInset ?? insets.top, width: panelWidth },
         persistent && wallpaper !== 'none' && { backgroundColor: 'transparent' },
-        (!persistent || handoffShell) && panelStyle,
+        (!persistent || handoffShell) && panelSizeStyle,
+        (!persistent || handoffShell) && panelSlideStyle,
         handoffShell && { width: handoff!.width, paddingTop: handoff!.top, backgroundColor: 'transparent', borderRightWidth: 0 },
       ]} testID="sessionDrawer.panel">
-        <View ref={homeContentRef} style={styles.content} pointerEvents={open ? 'auto' : 'none'}
-          accessibilityElementsHidden={!open} importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}>
+        <View ref={homeContentRef} style={styles.content} pointerEvents={contentInteractive ? 'auto' : 'none'}
+          accessibilityElementsHidden={!contentInteractive} importantForAccessibility={contentInteractive ? 'auto' : 'no-hide-descendants'}>
           {retainHome && NativeHistorySlot ? <NativeHistorySlot surfaceId={surfaceId} selected={!handoffShell && (!sharedList || (focused || retainPresentation) && !persistent)}
             onDock={persistent && !handoffShell && taskDrawerHandoffAvailable ? finishHandoff : undefined}
             testID="sessionDrawer.retainedSlot" style={styles.content} />
-            : Platform.OS === 'ios' ? <LocalHomeList>{homeContent}</LocalHomeList> : homeContent}
+            : Platform.OS === 'ios' ? <LocalHomeList>{scopedHomeContent}</LocalHomeList> : scopedHomeContent}
         </View>
 
       </Animated.View>;
@@ -707,7 +736,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
     </GestureDetector> : null}
     {persistent && retainHome && NativeTaskDrawerHost && !handoffShell ? panel(false)
       : <GestureDetector gesture={gestures.panel}>{panel(handoffShell)}</GestureDetector>}
-    {edge.edge && !handoffShell ? <Animated.View pointerEvents="box-none" style={[styles.edge, panelStyle]}>
+    {edge.edge && !handoffShell ? <Animated.View pointerEvents="box-none" style={[styles.edge, panelSizeStyle, panelSlideStyle]}>
       {edge.edge}
     </Animated.View> : null}
   </View>

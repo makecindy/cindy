@@ -27,6 +27,7 @@ import { createLiziMcpProviders } from '@cindy/mcps';
 import { handlePluginHostToolRequest } from '../../desktop/src/main/cindy-brain/hostToolSlot.ts';
 import { createHostToolRuntime, setHostToolProviders } from '../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
 import { HELP_KNOWLEDGE } from '../../desktop/src/main/maker-ipc/helpKnowledge.generated.ts';
+import { Scheduler } from '@cindy/maker-scheduler';
 
 test('plugin confirmations bind the reply to the selected authenticated controller', async () => {
   const confirmations = createHostConfirmations({ current: () => true });
@@ -141,11 +142,24 @@ test('Node history provider reads the current owner database and refuses a stale
     workspaceKind: 'project', model: 'fixture', status: 'active', source: 'desktop',
     orcaRole: null, parentSessionId: null, createdAt: 1, updatedAt: 1, userSendAt: null,
     hiddenAt: null, lastActivityAt: 1, companionJson: null }];
+  let rewoundInDatabase = 1;
+  const countReads = [];
+  const countResults = {
+    totalCount: () => [{ sessionId: rows[0].id, totalCount: 3 }],
+    rows: () => [{ rows: rewoundInDatabase }],
+    rewoundCount: () => [{ sessionId: rows[0].id, rewoundCount: 1 }],
+    activeCount: () => [{ sessionId: rows[0].id, activeCount: 2 }],
+  };
   const database = { drizzle: { select(fields) {
-    const result = fields.cnt ? [{ sessionId: rows[0].id, cnt: 2 }] : rows;
-    const all = () => { afterRead(); return result; };
+    const countKind = Object.keys(countResults).find(key => key in fields);
+    const all = () => {
+      afterRead();
+      if (!countKind) return rows;
+      countReads.push(countKind);
+      return countResults[countKind]();
+    };
     const query = { all, then: resolve => resolve(all()) };
-    for (const key of ['from', 'where', 'orderBy', 'groupBy', 'limit']) query[key] = () => query;
+    for (const key of ['from', 'where', 'orderBy', 'groupBy', 'limit', 'as']) query[key] = () => query;
     return query;
   } } };
   setCurrentDbClient(database, 'owner');
@@ -164,6 +178,10 @@ test('Node history provider reads the current owner database and refuses a stale
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.equal(result.sessions[0].id, 'existing-task');
     assert.equal(result.sessions[0].messageCount, 2);
+    assert.deepEqual(countReads.splice(0), ['totalCount', 'rows', 'rewoundCount']);
+    rewoundInDatabase = 4;
+    assert.equal(body(await call()).sessions[0].messageCount, 2);
+    assert.deepEqual(countReads.splice(0), ['totalCount', 'rows', 'activeCount']);
     afterRead = () => { ownerCurrent = false; };
     assert.equal(body(await call()).ok, false, 'an owner change during the read never returns the old account data');
     assert.equal(body(await call()).ok, false);
@@ -187,6 +205,137 @@ test('Node reports an unavailable scheduler as unsupported by the execution envi
     ghost.enabled = false;
     assert.equal(body(await call()).errorCode, 'PERMISSION_DENIED');
   } finally { service.close(); confirmations.close(); }
+});
+
+test('Node plugin scheduler calls keep the Desktop shell-command boundary and hand the checked definition to the engine', async () => {
+  const database = { drizzle: {} };
+  setCurrentDbClient(database, 'owner');
+  const command = 'node /fixture/project/run.mjs';
+  const ghost = { enabled: true, dir: '/fixture/automation', approvedHostToolGroups: ['scheduler'],
+    approval: { state: 'approved', revision: 'r1' }, manifest: { schemaVersion: 3, id: 'automation', name: 'Automation',
+      version: '1.0.0', kind: 'chip', entry: 'main.js', agent: { hostTools: ['scheduler'] } } };
+  const stored = { id: 'automation', name: 'Automation', prompt: 'run', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
+    recurring: true, manual: false, agentKind: 'codex', workingDir: '/fixture/project', workspaceKind: 'project',
+    useWorktree: false, executionMode: 'agent', notify: { desktop: false, feishu: false }, status: 'paused', createdAt: 1, updatedAt: 1 };
+  let schedule = structuredClone(stored);
+  const calls = [];
+  const record = (name, value) => async (...args) => { calls.push([name, ...args]); return value(); };
+  let scheduler = {
+    get: record('get', () => structuredClone(schedule)), create: record('create', () => schedule),
+    updateFromCurrent: record('update', () => schedule), runNow: record('runNow', () => 'run'),
+    resume: record('resume', () => schedule),
+  };
+  const install = record('install', () => { throw new Error('unexpected hook preparation'); });
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({ profileDir: '/fixture', ownerId: 'owner', current: () => true,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => ghost, getSession: () => undefined,
+    manager: {}, confirmations, t: key => key,
+    scheduler: { getScheduler: () => scheduler, hookScript: { install } } });
+  const call = (tool, args) => service.request('automation', { type: 'host-tool-request', server: 'cindy_scheduler', tool, args }, () => true);
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  const scriptCreate = { name: 'Automation', executionMode: 'script', workingDir: '/fixture/project', cronExpr: '0 9 * * *',
+    timezone: 'UTC', recurring: true, agentKind: 'codex', notify: { desktop: false, feishu: false }, scriptConfig: { command } };
+  try {
+    for (const [tool, args] of [
+      ['schedule_set_pre_run_hook', { script: 'process.exit(0)', workingDir: '/fixture/project' }],
+      ['schedule_create', scriptCreate],
+      ['schedule_update', { id: 'automation', preRunHook: { command } }],
+    ]) assert.equal(body(await call(tool, args)).errorCode, 'UNSUPPORTED_CAPABILITY', tool);
+    assert.deepEqual(calls.splice(0), []);
+
+    schedule = { ...stored, executionMode: 'script', scriptConfig: { command, capabilities: [] } };
+    for (const tool of ['schedule_update', 'schedule_run_now', 'schedule_resume'])
+      assert.equal(body(await call(tool, { id: 'automation', ...(tool === 'schedule_update' ? { recurring: true } : {}) })).errorCode,
+        'UNSUPPORTED_CAPABILITY', tool);
+    assert.deepEqual(calls.splice(0).map(([name]) => name), ['get', 'get', 'get']);
+
+    schedule = structuredClone(stored);
+    assert.equal(body(await call('schedule_run_now', { id: 'automation' })).ok, true);
+    assert.deepEqual(calls.splice(0).map(([name, ...args]) => [name, ...args]), [['get', 'automation'],
+      ['runNow', 'automation', { expectedSchedule: stored }]]);
+
+    ghost.manifest.node = { entry: 'node.cjs', protocol: 'json-rpc-stdio' };
+    assert.equal(body(await call('schedule_create', scriptCreate)).ok, true);
+    assert.deepEqual(calls.splice(0).map(([name]) => name), ['create']);
+    delete ghost.manifest.node;
+
+    let current = structuredClone(stored), reads = 0;
+    const fired = [];
+    scheduler = new Scheduler({ storage: {
+      get: async () => {
+        const snapshot = structuredClone(current);
+        if (++reads === 1) current = { ...current, executionMode: 'script', scriptConfig: { command, capabilities: [] } };
+        return snapshot;
+      },
+      update: async (_id, patch) => { fired.push('update'); return current = { ...current, ...patch }; },
+      insertRun: async () => { fired.push('insertRun'); }, updateRun: async () => {},
+    }, runner: { fire: async () => { fired.push('fire'); return { sessionId: 'result' }; } } });
+    const changed = body(await call('schedule_run_now', { id: 'automation' }));
+    assert.equal(changed.ok, false);
+    assert.match(changed.message, /Schedule changed/);
+    assert.deepEqual(fired, []);
+  } finally { service.close(); confirmations.close(); clearCurrentDbClient(database); }
+});
+
+test('Node plugin scheduler guard lets a deferred non-shell schedule be updated and run, and still rejects a schedule changed underneath', async () => {
+  const database = { drizzle: {} };
+  setCurrentDbClient(database, 'owner');
+  const ghost = { enabled: true, dir: '/fixture/automation', approvedHostToolGroups: ['scheduler'],
+    approval: { state: 'approved', revision: 'r1' }, manifest: { schemaVersion: 3, id: 'automation', name: 'Automation',
+      version: '1.0.0', kind: 'chip', entry: 'main.js', agent: { hostTools: ['scheduler'] } } };
+  let current = { id: 'automation', name: 'Automation', prompt: 'run', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
+    recurring: true, manual: true, agentKind: 'codex', workingDir: '/fixture/project', workspaceKind: 'project',
+    useWorktree: false, executionMode: 'agent', notify: { desktop: false, feishu: false }, status: 'active',
+    createdAt: 1, updatedAt: 1 };
+  const runs = new Map();
+  let changeAfterRead = false;
+  const fired = [];
+  const scheduler = new Scheduler({ storage: {
+    get: async () => {
+      const snapshot = structuredClone(current);
+      if (changeAfterRead) {
+        changeAfterRead = false;
+        current = { ...current, prompt: 'changed elsewhere', updatedAt: current.updatedAt + 1 };
+      }
+      return snapshot;
+    },
+    update: async (_id, patch) => current = { ...current, ...patch },
+    list: async () => [structuredClone(current)], listActive: async () => [structuredClone(current)],
+    insertRun: async run => { runs.set(run.id, run); return run; },
+    updateRun: async (id, patch) => { const run = { ...runs.get(id), ...patch }; runs.set(id, run); return run; },
+    deleteRun: async id => { const run = runs.get(id) ?? null; runs.delete(id); return run; },
+    listRuns: async () => [...runs.values()], hasRunningRuns: async () => false, hasFreshRunningRuns: async () => false,
+    hasUnfinishedRuns: async () => false, touchRunHeartbeats: async () => {}, markRunningAsInterrupted: async () => 0,
+  }, runner: { fire: async () => {
+    fired.push(current.prompt);
+    return { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'session-running' };
+  } } });
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({ profileDir: '/fixture', ownerId: 'owner', current: () => true,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => ghost, getSession: () => undefined,
+    manager: {}, confirmations, t: key => key,
+    scheduler: { getScheduler: () => scheduler, hookScript: { install: async () => { throw new Error('unexpected hook preparation'); } } } });
+  const call = (tool, args) => service.request('automation', { type: 'host-tool-request', server: 'cindy_scheduler', tool, args }, () => true);
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  try {
+    await scheduler.runNow('automation');
+    assert.equal(body(await call('schedule_get', { id: 'automation' })).data.deferral.count, 1);
+
+    changeAfterRead = true;
+    const changed = body(await call('schedule_update', { id: 'automation', name: 'Renamed' }));
+    assert.equal(changed.ok, false);
+    assert.match(changed.message, /Schedule changed/);
+    assert.equal(current.name, 'Automation');
+
+    const ran = body(await call('schedule_run_now', { id: 'automation' }));
+    assert.equal(ran.ok, true, JSON.stringify(ran));
+    assert.deepEqual(fired, ['run', 'changed elsewhere']);
+    assert.equal(body(await call('schedule_get', { id: 'automation' })).data.deferral.count, 2);
+
+    const updated = body(await call('schedule_update', { id: 'automation', name: 'Renamed' }));
+    assert.equal(updated.ok, true, JSON.stringify(updated));
+    assert.equal(current.name, 'Renamed');
+  } finally { service.close(); confirmations.close(); clearCurrentDbClient(database); }
 });
 
 test('Node plugins cannot create computer snapshots or execute, while Desktop plugins retain the provider', async () => {

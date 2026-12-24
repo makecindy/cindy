@@ -6,12 +6,13 @@ import {
 } from '@cindy/maker-shared/diagnostic-events';
 import type { StoredCrashDiagnosticsSnapshot } from './nativeCrashDiagnostics';
 import { AUTO_DIAGNOSTICS_PREFERENCE_KEY } from './autoDiagnosticsSettingsStore';
-import { buildMediaUploadFailureDiagnostic, buildJsErrorDiagnostic } from './structuredDiagnosticEvents';
+import { buildMediaUploadFailureDiagnostic, buildJsErrorDiagnostic, buildNativeCrashDiagnostic } from './structuredDiagnosticEvents';
 import {
   createMobileStructuredDiagnostics,
   formatMobileDiagnosticBuildVersion,
   type DiagnosticFetch,
   type DiagnosticFetchResponse,
+  type MobileStructuredDiagnosticsDeps,
 } from './structuredDiagnostics';
 
 const TARGET = JSON.stringify({
@@ -74,12 +75,14 @@ function response(status: number, retryAfter: string | null = null): DiagnosticF
 }
 
 function setup(options: {
+  platform?: 'ios' | 'android';
   channel?: Partial<{ isTestFlight: boolean; isBeta: boolean; isCanary: boolean; appVersion: string | null }>;
   preference?: boolean | null;
   failPreferenceRead?: boolean;
   rawTarget?: string;
   region?: string;
   permission?: DiagnosticUploadPermission;
+  readUploadPermission?: () => Promise<DiagnosticUploadPermission>;
   queue?: string;
   channelUnknown?: boolean;
   initialAppState?: string;
@@ -101,13 +104,13 @@ function setup(options: {
   let idCounter = 0;
   const fetchMock = vi.fn<DiagnosticFetch>(async () => response(200));
   const stopStall = vi.fn();
-  const startStallMonitor = vi.fn((_report: (stalledMs: number) => void) => stopStall);
+  const startStallMonitor = vi.fn((_report: Parameters<MobileStructuredDiagnosticsDeps['startStallMonitor']>[0]) => stopStall);
   const diagnostics = createMobileStructuredDiagnostics({
     queueStorage,
     preferenceStorage,
     rawTarget: options.rawTarget ?? TARGET,
     region: options.region ?? 'cn',
-    platform: 'ios',
+    platform: options.platform ?? 'ios',
     appVersion: channel.appVersion ?? '',
     nativeBuildVersion: options.nativeBuildVersion,
     osVersion: '18.2',
@@ -119,7 +122,7 @@ function setup(options: {
     getAppState: () => options.initialAppState ?? 'active',
     scheduleTimer: scheduler.schedule,
     readChannel: () => (channelState.known ? channel : null),
-    readUploadPermission: async () => permission,
+    readUploadPermission: options.readUploadPermission ?? (async () => permission),
     getLocale: () => 'zh-CN',
     readSnapshotCounters: () => ({ appState: 'active', networkType: 'wifi', status: 'online' }),
     startStallMonitor,
@@ -141,6 +144,7 @@ function setup(options: {
     },
     bodies: () => fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body) as {
       __topic__: string;
+      __source__: string;
       __tags__: Record<string, string>;
       __logs__: Array<Record<string, string>>;
     }),
@@ -349,6 +353,24 @@ describe('queue lifecycle', () => {
 });
 
 describe('sls transport', () => {
+  it('omits the reporting route from restored Android exits and preserves routes on ordinary events', async () => {
+    const accountScope = 'acct-1';
+    const entries = ['NATIVE_LOW_MEMORY', 'JS_UNCAUGHT_ERROR'].map((code, index) => ({
+      id: `old-${index}`, clientSessionId: 'old', buildVersion: '1.1.0', accountScope,
+      event: { level: 'error', category: 'runtime-error', code, message: 'error', ts: 1_699_999_999_000, route: '/settings' },
+    }));
+    const env = setup({ platform: 'android', preference: true, queue: JSON.stringify({ v: 1, entries }) });
+    env.diagnostics.setAuthScope(accountScope);
+    await env.diagnostics.start();
+    await flushPromises();
+    await env.diagnostics.sendSnapshot();
+    const logs = env.bodies().flatMap(body => body.__logs__);
+    const exit = logs.find(log => log.code === 'NATIVE_LOW_MEMORY')!;
+    expect(exit.route).toBe('');
+    expect(JSON.parse(exit.msg)).not.toHaveProperty('route');
+    expect(logs.find(log => log.code === 'JS_UNCAUGHT_ERROR')?.route).toBe('/settings');
+  });
+
   it('sends the batch to the cindy-diag-event topic with a region-matched upload code', async () => {
     const env = setup({ channel: { isBeta: true } });
     await env.diagnostics.start();
@@ -499,8 +521,8 @@ describe('manual upload', () => {
     expect(env.startStallMonitor).toHaveBeenCalledTimes(2);
   });
 
-  it('aborts an upload in flight when diagnostics are turned off or the user signs out', async () => {
-    for (const stop of ['disable', 'sign-out'] as const) {
+  it('aborts an upload in flight on disable, sign-out or privacy consent revocation', async () => {
+    for (const stop of ['disable', 'sign-out', 'revoke'] as const) {
       const env = setup({ channel: { isBeta: true } });
       await env.diagnostics.start();
       env.diagnostics.setAuthScope('acct-1');
@@ -514,9 +536,30 @@ describe('manual upload', () => {
       await flushPromises();
       expect(signal?.aborted).toBe(false);
       if (stop === 'disable') await env.diagnostics.setUserEnabled(false);
-      else env.diagnostics.setAuthScope(null);
+      else if (stop === 'sign-out') env.diagnostics.setAuthScope(null);
+      else {
+        env.setPermission('denied');
+        env.diagnostics.refreshCrashPermission(false);
+      }
       expect(signal?.aborted).toBe(true);
     }
+  });
+
+  it('ignores a pending upload permission result after privacy consent was revoked', async () => {
+    let finish!: (value: DiagnosticUploadPermission) => void;
+    const readUploadPermission = vi.fn(() => new Promise<DiagnosticUploadPermission>(resolve => { finish = resolve; }));
+    const env = setup({ preference: true, platform: 'android', readUploadPermission });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    env.diagnostics.record(runtimeError());
+    env.diagnostics.handleAppStateChange('background');
+    await flushPromises();
+    expect(readUploadPermission).toHaveBeenCalledOnce();
+    env.diagnostics.refreshCrashPermission(false);
+    finish('allowed');
+    await flushPromises();
+    expect(env.fetchMock).not.toHaveBeenCalled();
+    expect(env.diagnostics.getState().uploading).toBe(false);
   });
 
   it('returns the reference code of the batch that carries the snapshot', async () => {
@@ -558,11 +601,17 @@ describe('manual upload', () => {
     const report = env.startStallMonitor.mock.calls[0]![0];
     await env.scheduler.advance(50);
     env.diagnostics.handleAppStateChange('active');
-    report(7_500);
+    const context = {
+      heapMiBTotal: 1572, heapSizeMiBTotal: 1740, externalMiBTotal: 22, gcCount: 64,
+      historyConsumerCount: 3, storeSubscriberCount: 25, mountedWebViewCount: 1,
+    };
+    report(7_500, context);
     expect(env.diagnostics.getState().pendingCount).toBe(1);
     await env.diagnostics.sendSnapshot();
     const stall = env.bodies()[0]!.__logs__.find((log) => log.code === 'JS_STALL_SEVERE')!;
-    expect(JSON.parse(stall.msg)).toMatchObject({ route: '/sessions/[sessionId]', meta: { durationMs: 7500, appState: 'active', foregroundElapsedMs: 50 } });
+    expect(JSON.parse(stall.msg)).toMatchObject({
+      route: '/sessions/[sessionId]', meta: { durationMs: 7500, appState: 'active', foregroundElapsedMs: 50, ...context },
+    });
   });
 
   it('acknowledges unreported native and launch JS crashes only after upload confirms delivery, preserving them across consent denial and disable', async () => {
@@ -610,7 +659,8 @@ describe('manual upload', () => {
     env.diagnostics.setAuthScope('acct-1');
     await flushPromises();
     expect(acknowledge).not.toHaveBeenCalled();
-    expect(env.diagnostics.getState().pendingCount).toBe(2);
+    expect(env.diagnostics.getState().pendingCount).toBe(0);
+    expect(env.queueStorage.values.has(DIAGNOSTIC_QUEUE_STORAGE_KEY)).toBe(false);
 
     await env.scheduler.advance(2_000);
     await flushPromises();
@@ -709,6 +759,7 @@ describe('manual upload', () => {
       acknowledgeStoredCrashes: acknowledge,
     });
     await env.diagnostics.start();
+    await flushPromises();
     await env.diagnostics.setUserEnabled(false);
     resolveRead({
       nativeCrashes: [
@@ -729,4 +780,219 @@ describe('manual upload', () => {
     expect(env.diagnostics.getState().pendingCount).toBe(0);
     expect(acknowledge).not.toHaveBeenCalled();
   });
+});
+
+describe('Android process exit delivery', () => {
+  const timestampMs = 1_699_999_990_000;
+  const scene = 'active>background|home>session|heap=critical|age=4s';
+  function crash(pid: number): StoredCrashDiagnosticsSnapshot['nativeCrashes'][number] {
+    return {
+      id: `exit:${timestampMs}:${pid}`, timestampMs, pid, source: 'exit_info', reason: 'java_crash', status: 1,
+      foreground: false, scene, exceptionClass: 'java.lang.OutOfMemoryError', pssBucket: '512m-1g',
+      threadName: 'private-thread', autoReported: false,
+      detailTrace: 'private message\nAuthorization: Bearer private\nat app.cindy.Screen.draw(Screen.kt:42)\nat android.os.Looper.loop(Looper.java:22)',
+    };
+  }
+
+  it('reconciles restored events, keeps simultaneous exits distinct and only acknowledges delivered records', async () => {
+    const nativeCrashes = Array.from({ length: 20 }, (_, index) => crash(100 + index));
+    const readStoredCrashes = async () => ({ nativeCrashes, launchJsCrashes: [] });
+    const acknowledgeStoredCrashes = vi.fn(async (ids: { nativeIds?: string[] }) => {
+      for (const record of nativeCrashes) if (ids.nativeIds?.includes(record.id)) record.autoReported = true;
+    });
+    const options = { platform: 'android' as const, preference: true, readStoredCrashes, acknowledgeStoredCrashes };
+    const first = setup(options);
+    await first.diagnostics.start();
+    first.diagnostics.setAuthScope('acct-1');
+    await flushPromises();
+    expect(first.diagnostics.getState().pendingCount).toBe(20);
+    first.fetchMock.mockResolvedValueOnce(response(503));
+    await first.scheduler.advance(2000);
+    expect(acknowledgeStoredCrashes).not.toHaveBeenCalled();
+    const queue = first.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+    expect(queue).not.toMatch(/private|Screen\.kt|sessions/);
+    expect(JSON.parse(queue).entries.length).toBe(20);
+    first.diagnostics.dispose();
+    const second = setup({ ...options, queue });
+    await second.diagnostics.start();
+    second.diagnostics.setAuthScope('acct-1');
+    await flushPromises();
+    expect(second.diagnostics.getState().pendingCount).toBe(20);
+    await second.diagnostics.sendSnapshot();
+    expect(second.bodies()[0]!.__source__).toBe('android');
+    const exits = second.bodies().flatMap(body => body.__logs__).filter(log => log.code === 'NATIVE_JAVA_CRASH');
+    expect(exits).toHaveLength(20);
+    expect(new Set(exits.map(log => JSON.parse(log.msg).meta.code)).size).toBe(20);
+    const event = JSON.parse(exits[0]!.msg);
+    expect(event).toMatchObject({
+      ts: timestampMs,
+      stack: 'at app.cindy.Screen.draw(SourceFile:42)\nat android.os.Looper.loop(SourceFile:22)',
+      meta: { kind: 'java_frames', code: nativeCrashes[0]!.id, action: scene, foreground: false, errorName: 'java.lang.OutOfMemoryError' },
+    });
+    expect(event).not.toHaveProperty('route');
+    expect(event.meta).not.toHaveProperty('repeatCount');
+    expect(acknowledgeStoredCrashes).toHaveBeenCalledExactlyOnceWith({ nativeIds: nativeCrashes.map(item => item.id), jsIds: [] });
+    await second.diagnostics.sendSnapshot();
+    expect(second.bodies().flatMap(body => body.__logs__).filter(log => log.code === 'NATIVE_JAVA_CRASH')).toHaveLength(20);
+  });
+
+  it.each(['java_crash', 'anr'] as const)('preserves full %s evidence and the current send time after repeat, retry and restore', async reason => {
+    const version = '1.2.3(42)@12345678123412341234123456789abc|start=u|sample=u';
+    const action = 'active>background|home>session|heap=critical|age=u';
+    const stage = 'trace=available|timeout=input|wait=monitor|owner=matched';
+    const phase = 'cpu=100/1000|bg=1|svc=chat|link=online|win=1000|q=0/1|rc=0|retry=1|io=100|to=0';
+    const record = {
+      ...crash(42), reason, origin: version, scene: action, work: phase, summaryMs: timestampMs + 1000,
+      anr: reason === 'anr' ? stage : undefined,
+    };
+    const first = setup({ platform: 'android', preference: true });
+    first.diagnostics.setAuthScope('acct-1');
+    await first.diagnostics.start();
+    const input = buildNativeCrashDiagnostic(record);
+    first.diagnostics.record(input);
+    first.diagnostics.record(input);
+    first.fetchMock.mockResolvedValueOnce(response(503));
+    await first.scheduler.advance(2000);
+    const queue = first.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+    const storedMeta = JSON.parse(queue).entries[0].event.meta;
+    expect(Object.keys(storedMeta)).toHaveLength(12);
+    expect(storedMeta.repeatCount).toBe(2);
+    first.diagnostics.dispose();
+
+    const acknowledge = vi.fn();
+    const retry = setup({ platform: 'android', preference: true, queue, acknowledgeStoredCrashes: acknowledge,
+      readStoredCrashes: async () => ({ nativeCrashes: [record], launchJsCrashes: [] }) });
+    await retry.scheduler.advance(48 * 3600_000);
+    retry.diagnostics.setAuthScope('acct-1');
+    await retry.diagnostics.start();
+    await flushPromises();
+    await retry.diagnostics.sendSnapshot();
+    for (const env of [first, retry]) {
+      const logs = env.bodies().flatMap(body => body.__logs__).filter(log => log.code === input.code);
+      expect(logs).toHaveLength(1);
+      const event = JSON.parse(logs[0]!.msg);
+      expect(Object.keys(event.meta)).toHaveLength(12);
+      expect(event.meta).toMatchObject({
+        code: record.id, component: version + '|summary=' + record.summaryMs, reportMs: env.scheduler.now(),
+        repeatCount: 2, errorName: record.exceptionClass, reason, status: 1, foreground: false,
+        action, phase, kind: reason === 'anr' ? 'anr_frames' : 'java_frames',
+        ...(reason === 'anr' ? { stage } : { sizeBucket: record.pssBucket }),
+      });
+      expect(event.stack).toContain('at app.cindy.Screen.draw(SourceFile:42)');
+      expect(logs[0]!.repeatCount).toBe('2');
+      expect(event.meta).not.toHaveProperty('source');
+      expect(JSON.stringify(event)).not.toContain('private');
+    }
+    expect(acknowledge).toHaveBeenCalledExactlyOnceWith({ nativeIds: [record.id], jsIds: [] });
+    retry.diagnostics.dispose();
+  });
+
+  it('rechecks consent after reading native history for a one-shot upload', async () => {
+    const env = setup({
+      preference: false, platform: 'android',
+      readStoredCrashes: async (): Promise<StoredCrashDiagnosticsSnapshot> => {
+        env.setPermission('denied');
+        return { nativeCrashes: [crash(42)], launchJsCrashes: [] };
+      },
+    });
+    await env.diagnostics.start();
+    expect(await env.diagnostics.uploadRecord()).toEqual({ kind: 'consent-required' });
+    expect(env.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends only exit-time evidence for signal deaths, ANR and native crashes on one-shot upload', async () => {
+    const stack = 'native-fault: tid=71 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: 112233445566778899aabbccddeeff0011223344)';
+    const env = setup({
+      platform: 'android', preference: false,
+      readStoredCrashes: async () => ({ launchJsCrashes: [], nativeCrashes: [
+        { ...crash(10), reason: 'signaled', status: 9, exceptionClass: undefined },
+        { ...crash(11), reason: 'anr', anr: 'trace=available|timeout=unknown|wait=unknown|owner=unknown', scene: undefined },
+        { ...crash(12), reason: 'native_crash', detailTrace: 'native-tombstone-libs: libhermes.so\nprivate' },
+        { ...crash(13), reason: 'signaled', status: 11, detailTrace: stack + '\nprivate' },
+        { ...crash(14), reason: 'signaled', status: 11, detailTrace: undefined },
+        { ...crash(15), reason: 'native_crash', status: 0, detailTrace: stack },
+        { ...crash(16), reason: 'signaled', status: 11, detailTrace: 'native-trace: missing' },
+        { ...crash(17), reason: 'native_crash', status: 0, detailTrace: 'native-trace: truncated\nnative-tombstone-libs: libhermes.so' },
+      ] }),
+    });
+    await env.diagnostics.start();
+    expect((await env.diagnostics.uploadRecord()).kind).toBe('uploaded');
+    const logs = env.bodies()[0]!.__logs__.map(log => JSON.parse(log.msg));
+    expect(logs[0]).toMatchObject({ code: 'NATIVE_SIGNALED', meta: { status: 9, kind: 'unavailable', action: scene } });
+    expect(logs[0]).not.toHaveProperty('stack');
+    expect(logs[0].meta.stage).toBe('SIGKILL');
+    expect(logs[3]).toMatchObject({ code: 'NATIVE_SIGNALED', stack, meta: { stage: 'SIGSEGV', kind: 'native_frames' } });
+    expect(logs[4].meta).toMatchObject({ stage: 'SIGSEGV', kind: 'unavailable' });
+    expect(logs[5]).toMatchObject({ code: 'NATIVE_PROCESS_CRASH', stack, meta: { kind: 'native_frames' } });
+    expect(logs[6].meta).toMatchObject({ stage: 'SIGSEGV', kind: 'native_trace_missing' });
+    expect(logs[6]).not.toHaveProperty('stack');
+    expect(logs[7]).toMatchObject({ meta: { kind: 'native_trace_truncated' }, stack: 'native-tombstone-libs: libhermes.so' });
+    expect(logs[1].meta).not.toHaveProperty('action');
+    expect(logs[1].meta.kind).toBe('anr_frames');
+    expect(logs[2]).toMatchObject({ stack: 'native-tombstone-libs: libhermes.so', meta: { kind: 'native_tokens' } });
+    expect(JSON.stringify(logs)).not.toMatch(/private|Screen\.kt/);
+  });
+});
+
+it('encodes resource and ANR evidence from the old process across a two-day delayed upload', async () => {
+  const timestampMs = 1_700_000_000_000 - 172_800_000;
+  const summaryMs = timestampMs + 5000;
+  const origin = `1.2.3(1234)@12345678123412341234123456789abc|start=${timestampMs - 90_000}|sample=${timestampMs - 2000}`;
+  const work = 'cpu=1000/5000|bg=15000|svc=chat|link=online|win=5000|q=4/8|rc=2|retry=1|io=100|to=2';
+  const anr = 'trace=available|timeout=input|wait=monitor|owner=matched';
+  const scene = 'active>background|home>session|heap=low|age=2s';
+  const base = { source: 'exit_info' as const, timestampMs, status: 0, foreground: false, pssBucket: '1g+' as const,
+    origin, work, scene, summaryMs, autoReported: false };
+  const threaded = `${work}|thr=net|js=100|by=native`;
+  const resource = 'main|cpu=31%|win=300s|bg=601s|limit=25%';
+  const env = setup({
+    platform: 'android', preference: true, nativeBuildVersion: '9977',
+    readStoredCrashes: async () => ({ launchJsCrashes: [], nativeCrashes: [
+      { ...base, reason: 'excessive_resource', id: `exit:${timestampMs}:11`, pid: 11, work: threaded, resource },
+      { ...base, reason: 'anr', anr, id: `exit:${timestampMs}:12`, pid: 12, resource,
+        detailTrace: 'private description\nat app.cindy.Block.waitForWork(Block.kt:21)\nowner: at app.cindy.Work.run(Work.kt:42)\n/data/private' },
+      { ...base, reason: 'anr', id: `exit:${timestampMs}:13`, pid: 13, work: 'private', scene: 'private',
+        origin: 'private', anr: 'trace=failed|timeout=unknown|wait=unknown|owner=unknown' },
+    ] }),
+  });
+  await env.diagnostics.start();
+  env.diagnostics.setAuthScope('acct-1');
+  await env.diagnostics.sendSnapshot();
+  const logs = env.bodies()[0]!.__logs__.map(log => JSON.parse(log.msg)).filter(event => event.code.startsWith('NATIVE_'));
+  expect(logs).toHaveLength(3);
+  expect(logs[0]).toMatchObject({ ts: timestampMs, code: 'NATIVE_EXCESSIVE_RESOURCE', meta: {
+    phase: threaded, stage: resource, component: `${origin}|summary=${summaryMs}`, action: scene,
+    reportMs: env.scheduler.now(), kind: 'unavailable', reason: 'excessive_resource', status: 0, foreground: false,
+    code: `exit:${timestampMs}:11`, sizeBucket: '1g+', source: 'exit_info',
+  } });
+  expect(Object.keys(logs[0].meta)).toHaveLength(12);
+  expect(logs[0]).not.toHaveProperty('stack');
+  expect(logs[1]).toMatchObject({ code: 'NATIVE_ANR', ts: timestampMs,
+    stack: 'at app.cindy.Block.waitForWork(SourceFile:21)\nowner: at app.cindy.Work.run(SourceFile:42)',
+    meta: { stage: anr, phase: work, component: `${origin}|summary=${summaryMs}`, reportMs: env.scheduler.now() } });
+  expect(logs[2].meta.component).toBe(`unknown|summary=${summaryMs}`);
+  expect(logs[2].meta.stage).toContain('trace=failed');
+  expect(logs[2].meta).not.toHaveProperty('phase');
+  expect(logs[2]).not.toHaveProperty('stack');
+  expect(JSON.stringify(logs)).not.toMatch(/private|9977|1\.20\.0|sessions|elapsedMs/);
+});
+
+it('discards a crash read started under a previous account without queuing or acknowledging it', async () => {
+  let finish!: (stored: StoredCrashDiagnosticsSnapshot) => void;
+  const acknowledge = vi.fn();
+  const env = setup({
+    preference: true, readStoredCrashes: () => new Promise(resolve => { finish = resolve; }),
+    acknowledgeStoredCrashes: acknowledge,
+  });
+  env.diagnostics.setAuthScope('first');
+  await env.diagnostics.start();
+  await flushPromises();
+  env.diagnostics.setAuthScope('second');
+  finish({ launchJsCrashes: [], nativeCrashes: [{
+    id: 'exit:10:1', pid: 1, reason: 'low_memory', status: 9, timestampMs: 10, source: 'exit_info', autoReported: false,
+  }] });
+  await flushPromises();
+  expect(env.diagnostics.getState().pendingCount).toBe(0);
+  expect(acknowledge).not.toHaveBeenCalled();
+  expect(env.fetchMock).not.toHaveBeenCalled();
 });

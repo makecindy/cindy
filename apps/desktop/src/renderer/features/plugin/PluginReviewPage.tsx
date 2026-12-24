@@ -2,10 +2,13 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEventHan
 import { useTranslation } from 'react-i18next';
 import { useInRouterContext, useLocation, useNavigate, type Location, type NavigateFunction } from 'react-router-dom';
 import { cn } from '@/lib/utils';
+import type { PluginMarketItem } from '../../../shared/pluginMarket';
+import { usePluginRatingStatistics } from './lib/usePluginReviews';
 import { PluginReviewsSection } from './PluginReviewsSection';
 
 type ReviewNavigationProps = {
   identity: string;
+  marketItem?: PluginMarketItem | null;
   pluginId?: string;
   name: string;
   installedVersion?: string;
@@ -34,8 +37,12 @@ export function PluginDetailReviewNavigation(props: ReviewNavigationProps) {
     : props.children({});
 }
 
-function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, onShowDetails, children }: ReviewNavigationProps & { pluginId: string }) {
+function RoutedReviewNavigation({ pluginId, marketItem, name, installedVersion, onChanged, onShowDetails, children }: ReviewNavigationProps & { pluginId: string }) {
   const { t } = useTranslation();
+  const ratingCount = usePluginRatingStatistics(marketItem)?.count;
+  const reviewLabel = ratingCount
+    ? t('settings.ghosts.reviews.tabWithCount', { count: ratingCount })
+    : t('settings.ghosts.reviews.tab');
   const location = useLocation();
   const navigate = useNavigate();
   const id = useId();
@@ -133,7 +140,7 @@ function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, o
             selected ? 'border-[var(--text-primary)] font-medium text-[var(--text-primary)]'
               : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]')}
           onClick={reviews ? openReviews : showDetails}>
-          {t(reviews ? 'settings.ghosts.reviews.tab' : 'settings.ghosts.market.details')}
+          {reviews ? reviewLabel : t('settings.ghosts.market.details')}
         </button>;
       })}
     </div>

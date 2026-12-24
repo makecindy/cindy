@@ -150,6 +150,7 @@ export function ErrorMessageCard({
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(decoded) : null;
   const piRetryHistoryKey =
     i18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
+    || i18nKey === 'chat.errorBanner.piRetryContextUnavailable'
     || i18nKey === 'chat.errorBanner.piRetryHistoryTooLarge'
     || i18nKey === 'chat.errorBanner.acpImagePromptTooLarge'
       ? i18nKey
@@ -168,8 +169,9 @@ export function ErrorMessageCard({
   let showRetry = false;
   let explain: NoticeExplainContent | undefined;
   let fallbackText: string;
-  if (extractIpcError(new Error(message))?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN') {
-    fallbackText = t('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+  const code = extractIpcError(new Error(message))?.code;
+  if (code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' || code === 'MODEL_CONTEXT_USAGE_UNKNOWN') {
+    fallbackText = t(`ipcError.${code}`);
   } else if (isProviderSafetyRefusal) {
     fallbackText = localizeSafetyRefusal(t, decoded, externalProviderName);
     explain = buildChatErrorExplain('providerSafetyRefusal', t, { providerName: externalProviderName });

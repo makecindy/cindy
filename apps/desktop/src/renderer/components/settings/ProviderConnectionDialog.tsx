@@ -6,7 +6,7 @@ import { ProviderNameSearch } from './ProviderNameSearch';
 import { providerSearchChoices, type ProviderSearchTarget } from './providerSearch';
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeModelMetadata, type ProviderVideoApi } from '@cindy/model-providers';
+import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeDiscoveredModelMetadata, openRouterDiscoveryCatalogUrl, type ProviderVideoApi } from '@cindy/model-providers';
 import { matchOfficialProviders, bindDetectedProvider, isAgentSelectableModel, isLoopbackProviderUrl } from '@cindy/model-providers';
 import type { ProviderConnectionTestResult } from '../../../shared/providerConnectionTest';
 import type { DetectedProviderDraft, DetectionCatalog } from '../../../shared/providerDetection';
@@ -103,6 +103,7 @@ import {
 import {
   isProviderRequestPath,
   presetDisplayName,
+  resolvePiModelWireProtocol,
   sortPresetsForRegion,
 } from '@cindy/model-providers';
 import type {
@@ -277,6 +278,7 @@ function normalizeRuntimeImageGenerationCapability(
 interface TestState {
   status: 'idle' | 'testing' | 'ok' | 'fail';
   code?: string;
+  failureMessageKey?: 'settings.providers.custom.test.responsesNotFound';
   modelId?: string;
   latencyMs?: number;
   decision?: ProviderConnectionTestResult['decision'];
@@ -747,8 +749,8 @@ export function ProviderConnectionDialog({
     const previousCatalogModels = catalogModelsRef.current;
     catalogModelsRef.current = catalogModels;
     const changedAgents = AGENTS.filter(agent =>
-      firstProviderChatModel(rtRef.current[agent].models, previousCatalogModels?.[agent])?.id !==
-      firstProviderChatModel(rtRef.current[agent].models, catalogModels?.[agent])?.id);
+      firstProviderChatModel(rtRef.current[agent].models, previousCatalogModels?.[agent], rtRef.current[agent].baseUrl)?.id !==
+      firstProviderChatModel(rtRef.current[agent].models, catalogModels?.[agent], rtRef.current[agent].baseUrl)?.id);
     if (changedAgents.length) setTest(previous => {
       const next = { ...previous };
       for (const agent of changedAgents) next[agent] = IDLE_TEST;
@@ -863,6 +865,7 @@ export function ProviderConnectionDialog({
       if (!editing || !initial) return null;
       const rc = initial.runtimes[agent];
       if (!rc) return null;
+      const firstModel = firstProviderChatModel(rc.models, catalogModels?.[agent], rc.baseUrl);
       const savedAuthMode: CustomProviderAuthMode =
         initial.auth?.method === 'oauth'
           ? 'oauth'
@@ -877,10 +880,10 @@ export function ProviderConnectionDialog({
         authMode: savedAuthMode,
         apiKey: loadedKeyRef.current[agent] ?? '',
         ...(agent === 'pi'
-          ? { modelPiApi: firstProviderChatModel(rc.models, catalogModels?.[agent])?.piApi }
+          ? { modelPiApi: firstModel?.piApi }
           : {}),
-        modelRoute: firstProviderChatModel(rc.models, catalogModels?.[agent])?.route,
-        modelApi: firstProviderChatModel(rc.models, catalogModels?.[agent])?.api,
+        modelRoute: firstModel?.route,
+        modelApi: firstModel?.api,
         catalogPresetId: rc.catalogPresetId,
         headers:
           rc.headers && Object.keys(rc.headers).length > 0
@@ -1430,7 +1433,7 @@ export function ProviderConnectionDialog({
   );
 
   const f = rt[activeTab];
-  const mediaOnly = f.models.some(model => model.id.trim()) && !firstProviderChatModel(f.models, catalogModels?.[activeTab]);
+  const mediaOnly = f.models.some(model => model.id.trim()) && !firstProviderChatModel(f.models, catalogModels?.[activeTab], f.baseUrl);
   const boundPreset = presets.find(preset => preset.id === f.catalogPresetId);
   const templateBound = Boolean(f.catalogPresetId);
   const endpointTemplate = boundPreset?.runtimes[activeTab]?.baseUrl;
@@ -1477,7 +1480,7 @@ export function ProviderConnectionDialog({
     const rf = rt[agent];
     const probeFields = runtimeProbeFields(agent, rf, catalogModels?.[agent]);
     const defaultBaseUrl = rf.baseUrl.trim();
-    const firstModelConfig = firstProviderChatModel(rf.models, catalogModels?.[agent]);
+    const firstModelConfig = firstProviderChatModel(rf.models, catalogModels?.[agent], rf.baseUrl);
     const firstModel = firstModelConfig?.id.trim();
     if (!matchesEndpointTemplate(agent, rf)) {
       toast.error(t('settings.providers.custom.errors.baseUrlInvalid'));
@@ -1572,11 +1575,23 @@ export function ProviderConnectionDialog({
             ? { ...model, api, piApi: api } : model),
         } }));
       }
+      const testedModel = useSaved && agent === 'pi' && result.status === 404 && result.code === 'ENDPOINT_NOT_FOUND'
+        ? (catalogModels?.pi ?? probeFields.models).find(model => model.id === result.modelId)
+        : undefined;
+      const savedResponsesNotFound = testedModel
+        && resolvePiModelWireProtocol(testedModel, rf.wireProtocol) === 'openai-responses';
       setTest((prev) => ({
         ...prev,
         [agent]: result.ok
           ? { status: 'ok', latencyMs: result.latencyMs }
-          : { status: 'fail', code: result.code ?? 'UNKNOWN', modelId: result.modelId ?? firstModel, decision: result.decision, attempts: result.attempts },
+          : {
+              status: 'fail',
+              code: result.code ?? 'UNKNOWN',
+              failureMessageKey: savedResponsesNotFound ? 'settings.providers.custom.test.responsesNotFound' : undefined,
+              modelId: result.modelId ?? firstModel,
+              decision: result.decision,
+              attempts: result.attempts,
+            },
       }));
     } catch (e) {
       if (requestId && connectionTestRef.current?.id !== requestId) return;
@@ -1696,6 +1711,11 @@ export function ProviderConnectionDialog({
         const glmFlashUnavailable = 'glmFlashProbe' in result && result.glmFlashProbe === 'unavailable';
         const currentById = new Map(current.map((m) => [m.id, m]));
         const fetchedIds = new Set(result.models.map((m) => m.id));
+        const openRouterCatalog = !!openRouterDiscoveryCatalogUrl(
+          baseUrl, rf.modelsUrl.trim() || (reuseSaved && authMode === 'oauth' ? initialOAuth?.modelsDiscoveryUrl : undefined),
+        );
+        const sameCatalog = reuseSaved && openRouterCatalog &&
+          (authMode !== 'apiKey' || rf.apiKey.trim() === loadedKeyRef.current[agent].trim());
         const rows: ModelRow[] = [
           ...current
             .filter((m) => !fetchedIds.has(m.id))
@@ -1709,8 +1729,9 @@ export function ProviderConnectionDialog({
             return {
               id: m.id,
               name: cur?.name || m.name,
-              discoveredMetadata: mergeModelMetadata(cur?.discoveredMetadata,
-                m.discoveredMetadata ?? { contextWindow: m.contextWindow }),
+              discoveredMetadata: mergeDiscoveredModelMetadata(cur?.discoveredMetadata,
+                m.discoveredMetadata ?? { contextWindow: m.contextWindow },
+                { openRouterCatalog: sameCatalog, openRouterTextOnly: openRouterCatalog ? m.openRouterTextOnly : undefined }),
               discoveredCost: m.discoveredCost,
               discoveredSource: m.discoveredSource,
               discoverySnapshotId: m.discoverySnapshotId,
@@ -1763,7 +1784,7 @@ export function ProviderConnectionDialog({
       modelFetchInFlightRef.current = false;
       setFetchingModels((prev) => ({ ...prev, [agent]: false }));
     }
-  }, [activeTab, authMode, rt, fetchingModels, initial, picker, runtimeFill, savedBaselineFor, t, matchesEndpointTemplate, setRtSynced]);
+  }, [activeTab, authMode, rt, fetchingModels, initial, initialOAuth, picker, runtimeFill, savedBaselineFor, t, matchesEndpointTemplate, setRtSynced]);
 
   const applyPicker = useCallback(() => {
     if (!picker) return;
@@ -3227,7 +3248,7 @@ export function ProviderConnectionDialog({
                       ? t('settings.providers.custom.test.inconclusive')
                       : test[activeTab].decision === 'next'
                         ? t('settings.providers.custom.test.exhausted')
-                        : t(`providerError.${test[activeTab].code ?? 'UNKNOWN'}`)}
+                        : t(test[activeTab].failureMessageKey ?? `providerError.${test[activeTab].code ?? 'UNKNOWN'}`)}
                     {test[activeTab].modelId && (
                       <span className="block break-all text-[var(--text-secondary)]">
                         {t('settings.providers.custom.test.model', { model: test[activeTab].modelId })}

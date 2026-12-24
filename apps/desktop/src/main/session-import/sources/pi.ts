@@ -18,7 +18,8 @@ import type {
   SourceSession,
   VerifyOutcome,
 } from '../types.js';
-import { blocksText, hasCindyInjection, hasCindyToolCall, isRecord, makeTitle, str, toMs, walkFiles } from './common.js';
+import { peerEditionPiSessionRoots } from '../peerEditions.js';
+import { blocksText, cleanUserText, hasCindyInjection, hasCindyToolCall, isInjectedContextText, isRecord, makeTitle, str, toMs, walkFiles } from './common.js';
 
 interface PiLocator {
   file: string;
@@ -96,7 +97,9 @@ export function parsePiEntry(entry: PiEntry, sdkSessionId: string): NormalizedMe
   const createdAt = toMs(entry.raw.timestamp) || toMs(m.timestamp) || Date.now();
   const base = { uuid: entry.id, sdkSessionId };
   if (m.role === 'user') {
-    const text = piText(m.content).trim();
+    const cleaned = cleanUserText(piText(m.content)).trim();
+    const hasAgentsMarkdownBody = /^# AGENTS\.md instructions[ \t]*\r?\n\s*[^\s<]/.test(cleaned);
+    const text = !hasAgentsMarkdownBody && isInjectedContextText(cleaned) ? '' : cleaned;
     const images = piImages(m.content);
     if (!text && !images.length) return [];
     return [{ key: `${entry.id}-user`, role: 'user', content: text, images: images.length ? images : undefined, agentMeta: base, createdAt }];
@@ -134,14 +137,18 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
   const sessions: SourceSession[] = [];
   let unreadableCount = 0;
   const cindyHome = ctx.cindyUserDataDir ? path.resolve(ctx.cindyUserDataDir, 'pi-agent-home') : null;
-  for (const root of piSessionRoots(ctx.homeDir)) {
-    if (cindyHome && path.resolve(root).startsWith(cindyHome)) continue;
+  const ownRoot = cindyHome ? path.join(cindyHome, 'sessions') : null;
+  const peerRoots = new Set(peerEditionPiSessionRoots(ctx.peerEditionUserDataDirs ?? []).map((root) => path.resolve(root)));
+  for (const root of new Set([...piSessionRoots(ctx.homeDir).map((dir) => path.resolve(dir)), ...peerRoots, ...(ownRoot ? [ownRoot] : [])])) {
+    const ownEdition = root === ownRoot;
+    if (!ownEdition && cindyHome && root.startsWith(cindyHome)) continue;
+    const peerEdition = peerRoots.has(root);
     for (const f of await walkFiles(root, (name) => name.endsWith('.jsonl'), { maxDepth: 2 })) {
       if (f.size === 0) continue;
       const header = parseJsonLine((await readFirstLine(f.file)) ?? '');
       if (!header || header.type !== 'session' || !str(header.id)) { unreadableCount += 1; continue; }
       let title = '';
-      let ranByCindy = false;
+      let ranByCindy = ownEdition;
       for await (const line of readLines(f.file, { maxBytes: 256 * 1024 })) {
         const obj = parseJsonLine(line);
         if (obj?.type === 'session_info' && str(obj.name)) {
@@ -169,7 +176,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
         sizeBytes: f.size,
         locator: JSON.stringify({ file: f.file } satisfies PiLocator),
         ...(version > 3 ? { unsupportedVersion: `v${version}` } : {}),
-        ...(ranByCindy ? { ranByCindy: true } : {}),
+        ...(peerEdition ? { peerEdition: true } : ranByCindy ? { ranByCindy: true } : {}),
       });
     }
   }

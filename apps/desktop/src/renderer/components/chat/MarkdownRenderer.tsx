@@ -11,6 +11,8 @@ import { RichAnswer } from './RichAnswer';
 import { WorkspaceMediaSrc } from './useWorkspaceMediaPath';
 
 import { Tip } from '@/components/ui/tooltip';
+import { Spinner } from '@/components/ui/spinner';
+import { parseBotGroupAttachmentLinkHref } from '../../../shared/botGroupChat';
 import { useImageLoadFailure } from './useImageLoadFailure';
 import { ChatLoadingImage } from './ChatLoadingImage';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
@@ -132,6 +134,7 @@ import { SessionHandoffCard } from './SessionHandoffCard';
 import { SessionLinkChip } from './SessionLinkChip';
 import { ProjectLinkChip } from './ProjectLinkChip';
 import { ImageLightbox } from './ImageLightbox';
+import { MediaSidebarAction } from './MediaSidebarAction';
 import { splitQuestionReferences } from '@cindy/maker-shared/interaction';
 import { useImageClipboard } from './useImageClipboard';
 import { ImageHoverPreview } from './ImageHoverPreview';
@@ -287,6 +290,11 @@ const allowlistedImageUrlTransform: UrlTransform = (url, key) => {
   return defaultUrlTransform(url);
 };
 
+export interface MarkdownInlineAttachmentInfo {
+  name: string;
+  state?: 'loading' | 'unavailable';
+}
+
 interface MarkdownRendererProps {
   messageSnapshot?: object;
   groupMentionSegments?: BotGroupMentionSegments;
@@ -294,6 +302,7 @@ interface MarkdownRendererProps {
   renderRichAnswers?: boolean;
   galleryMessageKey?: string;
   gallerySection?: string;
+  imageCaption?: string;
   workingDir: string;
   content: string;
   isStreaming?: boolean;
@@ -304,6 +313,8 @@ interface MarkdownRendererProps {
   currentSessionTitle?: string | null;
   allowPrivilegedLinks?: boolean;
   resolveImageSrc?: (src: string) => string | null;
+  resolveInlineAttachment?: (attachmentId: string) => MarkdownInlineAttachmentInfo | null;
+  onOpenInlineAttachment?: (attachmentId: string, trigger: HTMLElement) => void;
   readableBareLinks?: boolean;
   emitSourceLines?: boolean;
   remoteMediaOrigin?: RemoteMediaOrigin;
@@ -609,7 +620,7 @@ function stripPrivilegedMarkdownTarget(target: MarkdownTarget): MarkdownTarget {
   return { kind: 'plain-text', href: target.href, reason: 'not-a-target' };
 }
 
-function InlineXdtAudioPlayer({ src }: { src: string }) {
+function InlineXdtAudioPlayer({ src, sessionId }: { src: string; sessionId?: string }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   useEffect(() => {
     const el = audioRef.current;
@@ -617,13 +628,16 @@ function InlineXdtAudioPlayer({ src }: { src: string }) {
     return registerMedia(el);
   }, []);
   return (
-    <audio
-      ref={audioRef}
-      controls
-      preload="metadata"
-      controlsList="nodownload"
-      src={src}
-    />
+    <span className="inline-flex max-w-full items-center gap-1">
+      <audio
+        ref={audioRef}
+        controls
+        preload="metadata"
+        controlsList="nodownload"
+        src={src}
+      />
+      <MediaSidebarAction kind="audio" src={src} sessionId={sessionId} mediaRef={audioRef} />
+    </span>
   );
 }
 
@@ -672,6 +686,7 @@ function imageFallbackName(src: string | undefined): string {
 function LightboxImage({
   src,
   alt,
+  sessionId,
   onZoom,
   streaming = false,
   allowLocalFileOpen = false,
@@ -681,6 +696,7 @@ function LightboxImage({
 }: {
   src?: string;
   alt?: string;
+  sessionId?: string;
   onZoom: (src: string) => void;
   streaming?: boolean;
   allowLocalFileOpen?: boolean;
@@ -785,6 +801,7 @@ function LightboxImage({
           <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
           <DropdownMenuContent align="start" sideOffset={2}>
             {src && <DownloadImageMenuItem src={src} />}
+            {src && <MediaSidebarAction menuItem kind="image" src={src} filename={alt} sessionId={sessionId} />}
             {canCopy && (
               <DropdownMenuItem onClick={handleCopyImage}>
                 <Copy className="mr-2 h-4 w-4" />
@@ -1331,7 +1348,7 @@ function MarkdownTargetLink({
   if (target.kind === 'audio') {
     const normalized = normalizeMarkdownImageSrc(target.href, workingDir, allowPrivilegedLinks,
       remoteMediaOrigin ?? (sessionId && fileCtx.localConfirmed !== true ? null : undefined));
-    return normalized ? <InlineXdtAudioPlayer src={rewriteToRemoteMediaOrigin(normalized, remoteMediaOrigin)} /> : null;
+    return normalized ? <InlineXdtAudioPlayer src={rewriteToRemoteMediaOrigin(normalized, remoteMediaOrigin)} sessionId={sessionId} /> : null;
   }
 
   if (target.kind === 'plain-text') {
@@ -1618,6 +1635,8 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   currentSessionTitle,
   allowPrivilegedLinks = true,
   resolveImageSrc,
+  resolveInlineAttachment,
+  onOpenInlineAttachment,
   readableBareLinks = false,
   emitSourceLines = false,
   remoteMediaOrigin: remoteMediaOriginProp,
@@ -1625,6 +1644,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   insideCarousel = false,
   svgPreview = true,
   gallerySection,
+  imageCaption,
   galleryMessageKey,
   onPreviewOpenChange,
 }: MarkdownRendererProps) {
@@ -1690,6 +1710,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
     src: string;
     galleryTarget?: string;
     galleryOccurrence?: GalleryOccurrence;
+    caption?: string;
   } | null>(null);
   const setLightboxSrc = useCallback((src: string | null) => setLightbox(src ? { src } : null), []);
   const occurrenceSourceRef = useRef({
@@ -1711,6 +1732,8 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   const sessionFileCtx = useChatSessionFile();
   const { t } = useTranslation();
   const remoteDeviceImageText = t('chat.imageMissing.remote');
+  const inlineAttachmentLoadingText = resolveInlineAttachment ? t('bots.groupChat.files.loading') : '';
+  const inlineAttachmentUnavailableText = resolveInlineAttachment ? t('bots.groupChat.files.unavailable') : '';
   const remoteMediaOrigin = useMemo(
     () =>
       remoteMediaOriginProp !== undefined
@@ -1822,6 +1845,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
           return resolved ? (
             <LightboxImage
               streaming={false}
+              sessionId={currentSessionId}
               src={resolved}
               alt={alt}
               onZoom={setLightboxSrc}
@@ -1869,6 +1893,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
               return (
                 <LightboxImage
                   streaming={isStreaming}
+                  sessionId={currentSessionId}
                   src={normalized ? rewriteToRemoteMediaOrigin(normalized, mediaOrigin) : normalized}
                   alt={alt}
                   onZoom={(clicked) =>
@@ -1876,6 +1901,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                       src: clicked,
                       galleryTarget,
                       galleryOccurrence: galleryTarget ? clickedOccurrence(galleryTarget, sourceOffset) : undefined,
+                      caption: imageCaption,
                     })}
                   documentPreview={enableDocumentGallery}
                   insideCarousel={insideCarousel}
@@ -1924,6 +1950,51 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         const safeProps = omitMarkdownInternalProps(rawProps);
         delete safeProps[BARE_PATH_ATTR];
         delete safeProps[RAW_LOCAL_LINK_HREF_PROP];
+        const inlineAttachmentId = resolveInlineAttachment ? parseBotGroupAttachmentLinkHref(href) : null;
+        if (inlineAttachmentId !== null) {
+          const info = resolveInlineAttachment?.(inlineAttachmentId);
+          if (!info) return <span>{children}</span>;
+          const hasLabel = nodeToText(children).trim().length > 0;
+          if (info.state === 'loading') {
+            return (
+              <span
+                role="status"
+                data-testid="markdown-inline-attachment"
+                data-attachment-id={inlineAttachmentId}
+                data-state="loading"
+                title={`${info.name} · ${inlineAttachmentLoadingText}`}
+                className="inline-flex items-baseline gap-1 text-[var(--text-tertiary)]"
+              >
+                <Spinner size={12} aria-hidden className="inline-block shrink-0 align-[-0.125em]" />
+                <span>{children}</span>
+              </span>
+            );
+          }
+          const unavailable = info.state === 'unavailable';
+          return (
+            <button
+              type="button"
+              data-testid="markdown-inline-attachment"
+              data-attachment-id={inlineAttachmentId}
+              data-state={unavailable ? 'unavailable' : 'ready'}
+              title={unavailable ? `${info.name} · ${inlineAttachmentUnavailableText}` : info.name}
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenInlineAttachment?.(inlineAttachmentId, event.currentTarget);
+              }}
+              className={cn(
+                'inline appearance-none rounded-sm border-0 bg-transparent p-0 text-left text-inherit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                MARKDOWN_LINK_CLASS,
+                unavailable && 'decoration-dashed text-[var(--text-secondary)]',
+              )}
+            >
+              {hasLabel && (
+                <FileTypeIcon name={info.name} size={14} className="mr-1 inline-block align-[-0.125em]" />
+              )}
+              {children}
+            </button>
+          );
+        }
         const targetHref =
           allowPrivilegedLinks && typeof rawLocalHref === 'string' ? rawLocalHref : href;
         if (allowPrivilegedLinks && href != null && hasDeepLinkPathPrefix(href, 'session-card/')) {
@@ -1989,11 +2060,16 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       currentSessionTitle,
       allowPrivilegedLinks,
       resolveImageSrc,
+      resolveInlineAttachment,
+      onOpenInlineAttachment,
+      inlineAttachmentLoadingText,
+      inlineAttachmentUnavailableText,
       readableBareLinks,
       remoteMediaOrigin,
       remoteMediaOriginProp,
       resolveMediaInWorkspace,
       embeddedMediaStreaming,
+      imageCaption,
       enableDocumentGallery,
       gallerySection,
       insideCarousel,
@@ -2010,9 +2086,16 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   useLayoutEffect(() => {
     if (isStreaming && markdownRootRef.current) assignStreamingHeadingIds(markdownRootRef.current);
   }, [isStreaming, renderedContent]);
-  const urlTransform = resolveImageSrc
+  const baseUrlTransform = resolveImageSrc
     ? allowlistedImageUrlTransform
     : allowPrivilegedLinks ? trustedUrlTransform : previewSafeUrlTransform;
+  const urlTransform = useMemo<UrlTransform>(() => {
+    if (!resolveInlineAttachment) return baseUrlTransform;
+    return (url, key, node) => {
+      if (key === 'href' && parseBotGroupAttachmentLinkHref(url)) return url.trim();
+      return baseUrlTransform(url, key, node);
+    };
+  }, [baseUrlTransform, resolveInlineAttachment]);
 
   return (
     <div ref={markdownRootRef} className="msg-markdown select-text">
@@ -2052,8 +2135,10 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       {lightbox && (
         <ImageLightbox
           src={lightbox.src}
+          sessionId={currentSessionId}
           galleryTarget={lightbox.galleryTarget}
           galleryOccurrence={lightbox.galleryOccurrence}
+          caption={lightbox.caption}
           enableGallery={lightbox.galleryTarget !== undefined}
           onClose={() => setLightbox(null)}
         />
@@ -2068,6 +2153,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       )}
       {modelLightboxPath && (
         <ModelLightbox
+          sessionId={currentSessionId}
           source={{ kind: 'local', absPath: modelLightboxPath }}
           onClose={() => setModelLightboxPath(null)}
         />
@@ -2112,12 +2198,12 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
     );
   };
   const renderMediaFor = (partKey: number) => (node: RichNode) => {
-    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} />;
+    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} imageCaption={richString(node, 'caption').trim()} />;
     const raw = richMediaSource(node);
     if (!raw) return null;
     if (node.kind === 'video' && youtubeVideo(raw)) return <VideoSitePreview src={raw} title={richString(node, 'alt', 'YouTube')} />;
     return resolveMediaFor(raw, node.kind === 'audio' ? 'audio' : 'video', (src, remote) =>
-      node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
+      node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} sessionId={props.currentSessionId} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
   };
   const parts = useMemo(() => props.renderRichAnswers ? splitRichAnswer(source) : [], [source, props.renderRichAnswers]);
   if (!parts.some(part => part.kind === 'rich')) return <MarkdownRendererBase {...props} content={source} gallerySection={section(0)} />;

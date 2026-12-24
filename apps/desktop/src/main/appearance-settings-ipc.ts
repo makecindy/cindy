@@ -15,6 +15,7 @@ import {
   clampAppearanceUiSize,
   clampAppearanceWindowZoom,
   isAppIcon,
+  normalizeAppearanceSettings,
   type AppearanceOverrides,
   type AppearanceSettings,
   type WallpaperId,
@@ -25,6 +26,7 @@ import {
 } from './appearance-settings-reader.js';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
 import { throwIpcError } from './utils/ipcValidate.js';
+import { isHostClientMode } from './host-client-mode.js';
 import { isAppContentWindow } from './windowFocusClassifier.js';
 import { refreshMacSidebarGeometry } from './macosDesktopBlur.js';
 import {
@@ -68,7 +70,32 @@ export { writeAppearanceSettingsPatch } from './appearance-settings-store.js';
 
 export const APPEARANCE_SETTINGS_CHANGED_CHANNEL = 'appearance-settings:changed';
 
+export interface WindowZoomUpdateOptions {
+  checkCaller?: () => void;
+  checkDelivery?: () => void;
+}
+
+type AttachedWindowZoomHandler = (
+  delta: number | null,
+  options?: WindowZoomUpdateOptions,
+) => Promise<AppearanceSettings>;
+
+type AttachedAppearancePushGate = (
+  rawValue: unknown,
+  deliver: (settings: AppearanceSettings) => void,
+) => void;
+
 let registered = false;
+let attachedWindowZoomHandler: AttachedWindowZoomHandler | null = null;
+let attachedAppearancePushGate: AttachedAppearancePushGate | null = null;
+
+export function setAttachedWindowZoomHandler(handler: AttachedWindowZoomHandler | null): void {
+  attachedWindowZoomHandler = handler;
+}
+
+export function setAttachedAppearancePushGate(gate: AttachedAppearancePushGate | null): void {
+  attachedAppearancePushGate = gate;
+}
 
 const wallpaperDocuments = new WeakMap<Electron.WebContents, object>();
 function wallpaperRequest(event: Electron.IpcMainInvokeEvent) {
@@ -331,10 +358,24 @@ export function getPersistedWindowZoom(): number {
   return readAppearanceSettings().windowZoom;
 }
 
-export async function updatePersistedWindowZoom(delta: number | null): Promise<AppearanceSettings> {
+export async function updatePersistedWindowZoom(
+  delta: number | null,
+  options?: WindowZoomUpdateOptions,
+): Promise<AppearanceSettings> {
+  if (delta !== null && (typeof delta !== 'number' || !Number.isFinite(delta))) {
+    throwIpcError('INVALID_PARAMS', 'windowZoom delta must be a finite number or null');
+  }
+  if (isHostClientMode()) {
+    if (!attachedWindowZoomHandler) {
+      throwIpcError('PRECONDITION_FAILED', 'Host window zoom delegate is unavailable');
+    }
+    return attachedWindowZoomHandler(delta, options);
+  }
+  options?.checkCaller?.();
   const settings = await updateAppearanceSettingsAtomic((current) => ({
     windowZoom: clampAppearanceWindowZoom(delta === null ? 1 : current.windowZoom + delta),
   }));
+  options?.checkDelivery?.();
   applyAppearanceToWindows(settings);
   broadcast(settings);
   return settings;
@@ -531,6 +572,15 @@ export function publishAppearanceFromOwner(settings: AppearanceSettings, check?:
   applyAppearanceToWindows(settings);
   applyDockIcon(settings);
   broadcast(settings, check);
+}
+
+export function publishHostAppearanceChanged(rawValue: unknown): void {
+  if (attachedAppearancePushGate) {
+    attachedAppearancePushGate(rawValue, (settings) => publishAppearanceFromOwner(settings));
+    return;
+  }
+  if (!rawValue || typeof rawValue !== 'object' || Array.isArray(rawValue)) return;
+  publishAppearanceFromOwner(normalizeAppearanceSettings(rawValue));
 }
 
 export function refreshAppearanceTheme(check?: () => void): Promise<AppearanceSettings> | undefined {

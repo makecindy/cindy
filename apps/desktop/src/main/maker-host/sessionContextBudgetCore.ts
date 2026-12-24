@@ -63,7 +63,8 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
       return;
     }
     const explicitBudget = normalizeContextWindowBudget(opts.contextWindowBudget);
-    const requestedBudget = explicitBudget ?? await readStoredSessionContextWindowBudget(sessionId);
+    const requestedBudget = explicitBudget
+      ?? normalizeContextWindowBudget(await readStoredSessionContextWindowBudget(sessionId));
     if (requestedBudget === null) {
       delete opts.contextWindowBudget;
       return;
@@ -72,11 +73,14 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
       delete opts.contextWindowBudget;
       return;
     }
+    if (contextWindowBudgetSettledElsewhere(opts)) {
+      opts.contextWindowBudget = requestedBudget;
+      return;
+    }
     const resolvedBudget = resolveConfiguredContextWindow(
       catalog, opts.agentKind, opts.providerId ?? null, opts.model, requestedBudget,
     );
     if (resolvedBudget !== null) opts.contextWindowBudget = resolvedBudget;
-    else if (contextWindowBudgetSettledElsewhere(opts)) opts.contextWindowBudget = requestedBudget;
     else delete opts.contextWindowBudget;
   }
 
@@ -123,9 +127,12 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
     next: number | null;
     settledElsewhere?: boolean;
   }): boolean {
+    if (input.settledElsewhere) {
+      return normalizeContextWindowBudget(input.previous) !== normalizeContextWindowBudget(input.next);
+    }
     const effective = (budget: number | null) => resolveConfiguredContextWindow(
       input.catalog, input.agent, input.providerId, input.modelId, budget,
-    ) ?? (input.settledElsewhere === true ? normalizeContextWindowBudget(budget) : null);
+    );
     return effective(input.previous) !== effective(input.next);
   }
 

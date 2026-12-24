@@ -5,6 +5,7 @@ import { getInstanceConfig } from '../instance-runtime/config.js';
 import { AuthorizationBrowser, launchAuthorizationBrowser } from '../instance-runtime/authorization-browser.js';
 import { HookAuthorizationWindows } from '../instance-runtime/hook-authorization-windows.js';
 import { onQuit } from '../lifecycle.js';
+import { resolveOutboundDispatcher } from '../maker-host/outbound-fetch.desktop.js';
 import { registerGroupImageReader, fetchOfficialGroupImage } from './groupImageBridge.js';
 
 import { requireXCompanion, resolveOfficialCompanionTarget } from './xCompanion.js';
@@ -121,6 +122,8 @@ import {
   addOfficialBinding,
   addOfficialProject,
   changeCompanionBinding,
+  listOfficialFeishuGroups,
+  setOfficialFeishuGroupSettings,
   parseProviderCompanionChange,
   rebindOfficialTeam,
   requireNeutralProvider,
@@ -214,6 +217,7 @@ export function readConfiguredOfficialImChannelsForSetup(): string[] {
   if (cfg.feishuEnabled) channels.push('feishu');
   if (cfg.discordEnabled) channels.push('discord');
   if (cfg.wecomEnabled) channels.push('wecom');
+  if (cfg.dingtalkEnabled) channels.push('dingtalk');
   if (cfg.xEnabled) channels.push('x');
   return channels;
 }
@@ -291,6 +295,16 @@ function disabledHookView(): SlackHookView {
     wecom: {
       enabled: false,
       url: getClientEndpoint('wecomHookWsUrl'),
+      status: 'disabled',
+      lastError: null,
+      available: false,
+      capabilityPending: false,
+      binding: null,
+      defaultWorkspace: null,
+    },
+    dingtalk: {
+      enabled: false,
+      url: getClientEndpoint('dingtalkHookWsUrl'),
       status: 'disabled',
       lastError: null,
       available: false,
@@ -662,6 +676,11 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
             url: getClientEndpoint('wecomHookWsUrl'),
             enabled: config.wecomEnabled,
           },
+          dingtalk: {
+            name: `${BRAND_NAME} DingTalk`,
+            url: getClientEndpoint('dingtalkHookWsUrl'),
+            enabled: config.dingtalkEnabled,
+          },
           slack: {
             name: `${BRAND_NAME} Slack`,
             url: store!.effectiveUrl(),
@@ -803,11 +822,13 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       store,
       isAvailable: hookControlAvailable,
       createTransport: createDesktopHookTransport,
+      resolveTelegramDispatcher: (url, options) => resolveOutboundDispatcher(url, options),
       getTelegramUrl: () => getClientEndpoint('telegramHookWsUrl'),
       getXUrl: () => getClientEndpoint('xHookWsUrl'),
       getFeishuUrl: () => getClientEndpoint('feishuHookWsUrl'),
       getDiscordUrl: () => getClientEndpoint('discordHookWsUrl'),
       getWecomUrl: () => getClientEndpoint('wecomHookWsUrl'),
+      getDingtalkUrl: () => getClientEndpoint('dingtalkHookWsUrl'),
       getAuthToken: async () => {
         if (!hookControlAvailable()) return null;
         const token = authManager.getAccessToken();
@@ -831,11 +852,14 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         persistUnsolicitedServerPrefs('slack', view.prefs);
       },
       notifyProviderPrefs: (view) => {
-        if (view.provider === 'slack' || view.provider === 'discord' || view.provider === 'wecom') return;
+        if (
+          view.provider === 'slack' || view.provider === 'discord' || view.provider === 'wecom' ||
+          view.provider === 'dingtalk'
+        ) return;
         persistUnsolicitedServerPrefs(view.provider, view.prefs);
       },
       onHookReadyForPrefsMirror: (provider) => {
-        if (provider === 'discord' || provider === 'wecom') return;
+        if (provider === 'discord' || provider === 'wecom' || provider === 'dingtalk') return;
         void mirrorWorkspacePrefs(provider);
       },
       notifyTelegramBehavior: broadcastTelegramBehavior,
@@ -922,6 +946,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
               feishu: { provider: 'feishu', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
               discord: { provider: 'discord', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
               wecom: { provider: 'wecom', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
+              dingtalk: { provider: 'dingtalk', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
             },
       callTool: (provider, tool, args) =>
         hookControlAvailable()
@@ -995,7 +1020,7 @@ export function clearOfficialCompanionAssignments(botId: string): void {
     const current = store.get().companionBotIds;
     if (!current) return;
     let changed = false;
-    for (const provider of ['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom'] as const) {
+    for (const provider of ['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom', 'dingtalk'] as const) {
       if (current[provider] === botId) {
         store.setCompanionBotId(provider, null);
         changed = true;
@@ -1034,6 +1059,7 @@ export function registerHookControlIpc(): void {
   setOfficialTelegramRemoteStatus(() => manager && hookControlAvailable()
     ? projectOfficialTelegramStatus(manager.snapshot().telegram) : undefined);
   setOrgImLaneSource('wecom', () => manager && hookControlAvailable() ? manager.snapshot().wecom : null);
+  setOrgImLaneSource('dingtalk', () => manager && hookControlAvailable() ? manager.snapshot().dingtalk : null);
   configureCloudHookManagement(() => { requireHookControl(); return ensureInstances().manager; });
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.GET, async () => {
     if (!hookControlAvailable()) {
@@ -1188,6 +1214,22 @@ export function registerHookControlIpc(): void {
     if (hookControlAvailable()) ensureInstances();
     writeSharedProjectPref(payload);
     return { prefs: { prefs: listSharedProjectPrefs() } satisfies SharedProjectPrefsView };
+  });
+
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.FEISHU_GROUPS_LIST, async (_e, payload) => {
+    requireHookControl();
+    const { store, manager } = ensureInstances();
+    return listOfficialFeishuGroups(store, manager, payload, captureChannelAccount());
+  });
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.FEISHU_GROUP_SETTINGS_SET, async (_e, payload) => {
+    requireHookControl();
+    const { store, manager } = ensureInstances();
+    const assertAccount = captureChannelAccount();
+    return setOfficialFeishuGroupSettings(store, manager, payload, () => {
+      assertAccount();
+      requireHookControl();
+      if (ensureInstances().manager !== manager) throwIpcError('PRECONDITION_FAILED', 'Official IM settings changed');
+    });
   });
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.TELEGRAM_BEHAVIOR_GET, async (_e, payload) => {

@@ -1,3 +1,4 @@
+import { botDmThreadActiveIdsSql } from '../botDmThreadAuthorityCore.js';
 import { ensureDmThread, listDmThreads, type EnsureBotDmThreadResult } from '../botDmThreadOperationsCore.js';
 import { emitSessionCreated } from './sessionCreatedBroadcast.js';
 import { readBotProfileSource } from '../../../shared/botProfileSources.js';
@@ -242,11 +243,13 @@ export async function ensureBotDmThreadSession(input: {
 }, onCreated?: (id: string, subject: string, initialTitle: string) => void, guard?: () => void): Promise<EnsureBotDmThreadResult> {
   const owner = captureBotOperationOwner(undefined, guard);
   const permission = guard ? scopedBotPermissionSync(guard) : { syncBotLanePermission, syncBotLinkedLanePermissions };
-  return ensureDmThread({
+  const result = await ensureDmThread({
     ...owner, ...permission, client: getDbClient(), guard, onCreated,
     assertDeliveryCurrent: owner.assertCurrent,
     readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
   }, input);
+  if (result.ok && result.created) emitSessionCreated(result.sessionId);
+  return result;
 }
 
 export async function listBotDmThreads(botId: string, rootSessionId: string, guard?: () => void): Promise<BotDmThreadSummary[]> {
@@ -394,15 +397,18 @@ async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botI
       or(ne(botSessionLinks.role, 'thread'), isNull(botSessionLinks.archivedAt)),
       ne(sessions.status, 'deleted'),
     )).orderBy(desc(sessions.updatedAt));
+  const activeTopics = new Set(personalSessions.some(session => session.role === 'thread' && session.status === 'active')
+    ? (await client.query<{ sessionId: string }>(botDmThreadActiveIdsSql, [botId])).map(topic => topic.sessionId) : []);
   owner.assertCurrent();
   const { hiddenAt: _hiddenAt, ...visibleProfile } = profile;
   return {
     ...visibleProfile,
     canonicalSessionId: canonicalResolution.canonicalSessionId ?? undefined,
     dmThreadsSupported: true,
-    sessions: personalSessions.map(({ routeKey, ...row }) => ({ ...row,
-      ...(row.role === 'thread' ? { threadRoot: parseBotDmThreadRouteKey(routeKey) } : {}),
-    })),
+    sessions: personalSessions.filter(session => session.role !== 'thread' || session.status !== 'active' || activeTopics.has(session.id))
+      .map(({ routeKey, ...row }) => ({ ...row,
+        ...(row.role === 'thread' ? { threadRoot: parseBotDmThreadRouteKey(routeKey) } : {}),
+      })),
   };
 }
 

@@ -303,7 +303,9 @@ import {
 } from '../mcp-integrations/mediaToolResultFallback.js';
 import {
   persistToolProcessMedia,
+  getHistoryToolName,
   onToolUseEvent,
+  markPiToolResultsUnconfirmed,
   onAgentTaskUpdateEvent,
   persistAcpPlanTerminal,
   persistCodexPlanOnDone,
@@ -321,6 +323,7 @@ import {
   getSessionTextSnapshot,
   onInteractionMessage,
   onInteractionResolved,
+  reconcileAsyncQuestionNotPending,
   onThinkingEvent,
   getSessionThinkingSnapshots,
   clearSessionThinkingSnapshots,
@@ -761,6 +764,33 @@ beforeEach(() => {
   ownerScopeState.current = true;
   noteSessionClearBoundary(SESSION, null);
   clearSessionPersistState(SESSION);
+});
+
+it('marks the original Pi tool row after cache eviction and keeps completed results', async () => {
+  noteSessionAgentKind(SESSION, 'pi');
+  const input = { command: 'printf fixture' };
+  const affected = onToolUseEvent(SESSION, { toolUseId: 'call-1', toolName: 'bash', input }, null);
+  onToolUseEvent(SESSION, { toolUseId: 'call-2', toolName: 'bash', input }, null);
+  onToolResultFullEvent(SESSION, { toolUseId: 'call-2', fullText: 'fixture result' }, null);
+  for (let index = 0; index < 2000; index += 1) {
+    onToolUseEvent(SESSION, { toolUseId: `filler-${index}`, toolName: 'bash', input }, null);
+  }
+  markPiToolResultsUnconfirmed(SESSION, ['call-1', 'call-2', 'unobserved', 'call-1']);
+  resetTurnPersistState(SESSION);
+  onToolUseEvent(SESSION, { toolUseId: 'call-1', toolName: 'bash', input }, null);
+  await drainPersistQueue();
+
+  expect(patchMessageAgentMetaWithResult).toHaveBeenCalledExactlyOnceWith(
+    SESSION, affected, { piToolResultUnconfirmed: true },
+  );
+  expect(broadcastMessageAgentMetaUpdate).toHaveBeenCalledExactlyOnceWith(
+    SESSION, affected, expect.anything(),
+  );
+  const results = vi.mocked(createMessage).mock.calls.map(([, row]) => row)
+    .filter(row => row.role === 'tool_result');
+  expect(results).toEqual([
+    expect.objectContaining({ toolUseId: 'call-2', content: 'fixture result' }),
+  ]);
 });
 
 it('persists the original rich answer for Cindy history', async () => {
@@ -2587,6 +2617,94 @@ describe('tool_result 顺序:先 tool_result_full(全文)后 tool_result(摘要)
 });
 
 describe('eager-create:tool_use 已到,tool_result_full 早于摘要', () => {
+  it('keeps an exact computer MCP failure with complete text from an older ACP worker', async () => {
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const { createComputerMcpServer } = await import('@cindy/mcps/computer');
+    const { createAcpMcpResultBackfiller, createMcpToolResultBucket } = await import('@cindy/maker-core');
+    const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+    const { projectMobileToolMessage, projectMobileToolPush } = await import('../device-link/mobileToolProjection.js');
+    const { createRemoteAgentHandle } = await import('../remote-agent/controller/proxyHandle.js');
+    const { ExecutorWorkspace } = await import('../remote-agent/executor/workspace.js');
+    const { projectHistoryWorkLines } = await import('@cindy/maker-shared/message-window');
+    const { summarizeToolRowPresentation } = await import('@cindy/maker-shared/message-presentation');
+    const persistence = await import('../messagePersistBroadcaster.desktop.js');
+    const deps = { persistence, orcaTeamServiceForEvents: null, log: { warn: vi.fn() }, broadcastSubagentRunsChanged: vi.fn() };
+    const session = { id: SESSION, agentKind: 'acp' } as Parameters<typeof persistSessionStreamEventCore>[1];
+    const callTool = vi.fn();
+    const server = createComputerMcpServer({ getStatus: vi.fn(), callTool });
+    const client = new Client({ name: 'antigravity-client', version: 'fixture' });
+    const [clientTx, hostTx] = InMemoryTransport.createLinkedPair();
+    await Promise.all([client.connect(clientTx), server.connect(hostTx)]);
+    const input = { name: 'run_steps', args: { pid: 17, window_id: 23, steps: [] } };
+    const bucket = createMcpToolResultBucket();
+    let text: string;
+    try {
+      const result = await client.callTool({ name: 'call_tool', arguments: input });
+      expect(result.isError).toBe(true);
+      text = (result.content as [{ text: string }])[0].text;
+      expect(JSON.parse(text)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(callTool).not.toHaveBeenCalled();
+      bucket.record({ serverName: 'cindy_computer', toolName: 'call_tool', input, fullText: text, isError: result.isError === true });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+    const proxy = createRemoteAgentHandle({
+      started: { id: 'remote-acp', agentKind: 'acp', model: 'test', shadowDir: '/remote', methods: [],
+        state: { turnRunning: true } },
+      link: { live: async () => null, ensure: vi.fn(), begin: () => () => {}, close: async () => {} },
+      workspace: new ExecutorWorkspace({ workingDir: process.cwd() }),
+      mapEvent: createAcpMcpResultBackfiller({ takeMcpToolResult: bucket.take, serverNames: ['cindy_computer'] }),
+      recordApproval: vi.fn(), newId: () => 'request', dispose: async () => {},
+    });
+    const id = 'old-remote-run-steps';
+    const toolData = { toolUseId: id, toolName: 'mcp_cindy_computer_call_tool', mcpToolName: 'mcp:cindy_computer:call_tool', input };
+    const iterator = proxy.handle.events()[Symbol.asyncIterator]();
+    const upstream = [
+      { type: 'tool_use', data: toolData },
+      { type: 'tool_result_full', data: { toolUseId: id, fullText: text, isError: false } },
+      { type: 'tool_result', data: { summary: 'done', toolUseIds: [id] } },
+    ];
+    const events = [];
+    try {
+      for (const event of upstream) {
+        proxy.onEvent(event);
+        const next = await iterator.next();
+        expect(next.done).toBe(false);
+        events.push(next.value!);
+      }
+    } finally {
+      await proxy.handle.close();
+    }
+    expect(events[1]?.data).toEqual({ toolUseId: id, fullText: text, isError: true });
+    expect(events[2]?.data).toEqual({ summary: 'failed', toolUseIds: [id] });
+    const live = events.map(event => persistSessionStreamEventCore(deps, session, { event, eventAgentMeta: null }));
+    expect(projectMobileToolPush('maker:event', { event: events[1], resolvedContent: live[1]?.resolvedContent }))
+      .toMatchObject({ event: { data: { fullText: text, isError: true } } });
+    await drainPersistQueue();
+    const wrapped = `<tool_use_error>${text}</tool_use_error>`;
+    expect(live[1]?.resolvedContent).toBe(wrapped);
+    expect(summarizeToolRowPresentation({
+      key: id, kind: 'tool', label: toolData.toolName, body: '', secondaryBody: wrapped,
+      source: { content: toolData }, createdAt: '',
+    }).hasError).toBe(true);
+    const rows = vi.mocked(createMessage).mock.calls.map(([, row]) => ({
+      ...row, id: row.clientId!, clientId: row.clientId!, createdAt: '',
+    }));
+    expect(rows.find(row => row.role === 'tool_result')?.content).toBe(wrapped);
+    const mobileRows = rows.map(row => {
+      const projected = projectMobileToolMessage(row) as typeof row;
+      expect(projectMobileToolPush('local-db:messages:created', { message: row })).toEqual({ message: projected });
+      return projected;
+    });
+    for (const history of [rows, mobileRows]) {
+      const lines = projectHistoryWorkLines(history, false);
+      expect(lines).toMatchObject([{ hasError: true }]);
+      expect(lines.filter(line => line.kind === 'tool' && line.hasError)).toHaveLength(1);
+    }
+  });
+
   it('直接建一条带全文的 tool_result(同源)', async () => {
     onToolUseEvent(SESSION, { toolUseId: 'tu_live', toolName: 'Edit', input: { file_path: '/tmp/a.ts' } }, null);
     vi.clearAllMocks();
@@ -5402,6 +5520,47 @@ it('persists empty ask_user closes as cancelled and saves skippedKeys and answer
   });
 });
 
+it('converges a stale async ask_user row after a not_pending result', async () => {
+  const request = {
+    kind: 'ask_user_question' as const,
+    requestId: 'ask-not-pending',
+    delivery: 'async' as const,
+    questions: [{ question: 'Still needed?' }],
+  };
+  const persistId = onInteractionMessage(SESSION, request);
+  expect(persistId).toBeTruthy();
+
+  reconcileAsyncQuestionNotPending(SESSION, request.requestId);
+  await drainPersistQueue();
+
+  const raw = vi.mocked(updateMessageContent).mock.calls.find(([, id]) => id === persistId)?.[2];
+  const payload = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Record<string, unknown>;
+  expect(payload.status).toBe('cancelled');
+  expect(payload.answers).toEqual({});
+});
+
+it('keeps an answered async ask_user row authoritative after a not_pending result', async () => {
+  const request = {
+    kind: 'ask_user_question' as const,
+    requestId: 'ask-answered-before-not-pending',
+    delivery: 'async' as const,
+    questions: [{ question: 'Which scope?' }],
+  };
+  const persistId = onInteractionMessage(SESSION, request);
+  expect(persistId).toBeTruthy();
+
+  onInteractionResolved(SESSION, persistId, 'ask_user_question', request, {
+    answers: { 'Which scope?': 'read-only' },
+  });
+  reconcileAsyncQuestionNotPending(SESSION, request.requestId);
+  await drainPersistQueue();
+
+  const raw = vi.mocked(updateMessageContent).mock.calls.find(([, id]) => id === persistId)?.[2];
+  const payload = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Record<string, unknown>;
+  expect(payload.status).toBe('answered');
+  expect(payload.answers).toEqual({ 'Which scope?': 'read-only' });
+});
+
 const { withAccountMessageEditAdmission } = await vi.importActual<typeof import('../localDb/ipc/messages.js')>('../localDb/ipc/messages.js');
 
 it('rejects attachment edits before submitting the account write and accepts plain text', async () => {
@@ -5431,4 +5590,101 @@ it('rechecks the writing lease after a restored image waits for the session medi
   await holding;
   await expect(pending).rejects.toThrow('retired image lease');
   expect(unused).not.toHaveBeenCalled();
+});
+
+it('preserves resolved cindy_orca call_tool history names across large payloads and result release while keeping malformed payloads raw', async () => {
+  const sessionId = 'orca-history-tool-name';
+  clearSessionPersistState(sessionId);
+
+  onToolUseEvent(
+    sessionId,
+    {
+      toolUseId: 'orca-20kb',
+      toolName: 'mcp:cindy_orca:call_tool',
+      input: { name: 'create_worker', args: { prompt: 'a'.repeat(20 * 1024) } },
+    },
+    null,
+  );
+  expect(getHistoryToolName(sessionId, 'orca-20kb')).toBe('mcp:cindy_orca:create_worker');
+  onToolResultFullEvent(sessionId, { toolUseId: 'orca-20kb', fullText: '{"ok":true}' }, null);
+  expect(getHistoryToolName(sessionId, 'orca-20kb')).toBe('mcp:cindy_orca:create_worker');
+
+  onToolUseEvent(
+    sessionId,
+    {
+      toolUseId: 'orca-oversized',
+      toolName: 'mcp:cindy_orca:call_tool',
+      input: { name: 'create_worker', args: { prompt: 'b'.repeat(70 * 1024) } },
+    },
+    null,
+  );
+  expect(getHistoryToolName(sessionId, 'orca-oversized')).toBe('mcp:cindy_orca:create_worker');
+  onToolResultEvent(sessionId, { toolUseIds: ['orca-oversized'], summary: 'done' }, null);
+  expect(getHistoryToolName(sessionId, 'orca-oversized')).toBe('mcp:cindy_orca:create_worker');
+
+  onToolUseEvent(
+    sessionId,
+    {
+      toolUseId: 'orca-codex-send',
+      toolName: 'mcp__cindy_orca__call_tool',
+      input: { name: 'send_to_worker', args: { target: 'w1', message: 'go' } },
+    },
+    null,
+  );
+  expect(getHistoryToolName(sessionId, 'orca-codex-send')).toBe('mcp:cindy_orca:send_to_worker');
+
+  onToolUseEvent(
+    sessionId,
+    {
+      toolUseId: 'orca-malformed-extra',
+      toolName: 'mcp:cindy_orca:call_tool',
+      input: { name: 'create_worker', args: {}, extra: 1 },
+    },
+    null,
+  );
+  expect(getHistoryToolName(sessionId, 'orca-malformed-extra')).toBe('mcp:cindy_orca:call_tool');
+
+  onToolUseEvent(
+    sessionId,
+    {
+      toolUseId: 'orca-non-protected',
+      toolName: 'mcp:cindy_orca:call_tool',
+      input: { name: 'list_workers', args: {} },
+    },
+    null,
+  );
+  expect(getHistoryToolName(sessionId, 'orca-non-protected')).toBe('mcp:cindy_orca:call_tool');
+
+  onToolUseEvent(
+    sessionId,
+    {
+      toolUseId: 'orca-acp-patch',
+      toolName: 'mcp:cindy_orca:call_tool',
+      input: {},
+    },
+    null,
+    'turn',
+    undefined,
+    undefined,
+    true,
+  );
+  expect(getHistoryToolName(sessionId, 'orca-acp-patch')).toBe('mcp:cindy_orca:call_tool');
+  onToolUseEvent(
+    sessionId,
+    {
+      toolUseId: 'orca-acp-patch',
+      toolName: 'mcp:cindy_orca:call_tool',
+      input: { name: 'create_workers', args: { workers: [] } },
+      acpInputPatch: true,
+    },
+    null,
+    'turn',
+    undefined,
+    undefined,
+    true,
+  );
+  expect(getHistoryToolName(sessionId, 'orca-acp-patch')).toBe('mcp:cindy_orca:create_workers');
+
+  await drainPersistQueue();
+  clearSessionPersistState(sessionId);
 });

@@ -3,16 +3,26 @@ import {
   canProbeModelCatalogTransport,
   invokeModelCatalog,
   isModelCatalogTargetDisconnected,
+  isModelCatalogTargetRevoked,
+  MODEL_CATALOG_TARGET_ACCESS_REVOKED,
   MODEL_CATALOG_TARGET_OFFLINE,
   modelCatalogTransportErrorMessage,
   probeModelCatalogTransportReady,
+  captureModelCatalogTransportProbeStamp,
+  isModelCatalogTransportProbeStampCurrent,
   type ModelCatalogLinkShape,
 } from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
-import { MetadataSnapshotExpiry } from '@cindy/device-link';
+import { MetadataSnapshotExpiry, readProviderMetadataContinuity } from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { cancelCatalogRecovery, trackCatalogRecovery } from '@/lib/catalogRecovery';
+import {
+  captureRoutedCatalogReadTicket,
+  noteRoutedCatalogRefusal,
+  noteRoutedCatalogSuccess,
+  retainRoutedCatalogConsumer,
+} from '@/lib/routedCatalogAvailability';
 import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { createLogger } from '@/lib/logger';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
@@ -204,7 +214,7 @@ function isNamedDescriptor(value: unknown): boolean {
   );
 }
 
-function parseAgentCapabilities(value: unknown): AgentCapabilities {
+export function parseAgentCapabilities(value: unknown): AgentCapabilities {
   if (!isRecord(value)) {
     throw new Error('Invalid agent capabilities response');
   }
@@ -272,6 +282,7 @@ function cacheKey(agentKind: AgentKind, deviceId?: string): CacheKey {
 
 const cache = new Map<CacheKey, AgentCapabilities>();
 const displayCache = new Map<CacheKey, AgentCapabilities>();
+const unchecked = new WeakSet<AgentCapabilities>();
 const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 const inflight = new Map<CacheKey, Promise<AgentCapabilities | null>>();
 let localGen = 0;
@@ -325,6 +336,14 @@ function notifyRemoteCapabilities(
   for (const listener of bucket) listener(event);
 }
 
+function recheckWhenRecovered(deviceId: string, agentKind: AgentKind): void {
+  const bucket = remoteListeners.get(cacheKey(agentKind, deviceId));
+  if (!bucket) return;
+  const generation = getDeviceCapabilitiesGeneration(deviceId);
+  trackCatalogRecovery(bucket, { status: 'stale' }, deviceId,
+    () => getDeviceCapabilitiesGeneration(deviceId) === generation, () => fetchCapabilities(agentKind, deviceId));
+}
+
 export function hasDeviceCapabilitiesInterest(deviceId: string): boolean {
   return getInterestedDeviceCapabilityTargets(deviceId).length > 0;
 }
@@ -351,12 +370,21 @@ export function subscribeDeviceCapabilities(
   const bucket = remoteListeners.get(key) ?? new Set<(event: DeviceCapabilitiesEvent) => void>();
   bucket.add(listener);
   remoteListeners.set(key, bucket);
+  const releaseConsumer = retainRoutedCatalogConsumer(deviceId);
+  if (bucket.size === 1) {
+    const cached = getCachedCapabilities(agentKind, deviceId);
+    if (cached && unchecked.has(cached)) void fetchCapabilities(agentKind, deviceId).catch(() => undefined);
+  }
+  let active = true;
   return () => {
+    if (!active) return;
+    active = false;
     bucket.delete(listener);
     if (bucket.size === 0) {
       cancelCatalogRecovery(bucket);
       remoteListeners.delete(key);
     }
+    releaseConsumer();
   };
 }
 
@@ -365,9 +393,22 @@ async function fetchCapabilities(
   deviceId?: string,
 ): Promise<AgentCapabilities | null> {
   const key = cacheKey(agentKind, deviceId);
+  if (deviceId && isModelCatalogTargetRevoked(deviceId)) {
+    cache.delete(key);
+    displayCache.delete(key);
+    expiry.forget(key);
+    inflight.delete(key);
+    notifyRemoteCapabilities(deviceId, agentKind, {
+      status: 'error',
+      error: MODEL_CATALOG_TARGET_ACCESS_REVOKED,
+      clearDisplay: true,
+    });
+    throw new Error(MODEL_CATALOG_TARGET_ACCESS_REVOKED);
+  }
   const cached = expiry.valid(key) ? cache.get(key) : undefined;
-  if (cached) return cached;
+  if (cached && !unchecked.has(cached)) return cached;
   if (deviceId && isModelCatalogTargetDisconnected(deviceId)) {
+    if (cached) return cached;
     notifyRemoteCapabilities(deviceId, agentKind, { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE });
     throw new Error(MODEL_CATALOG_TARGET_OFFLINE);
   }
@@ -383,29 +424,50 @@ async function fetchCapabilities(
       : localGen === startGen && localSnapshotRevision === startLocalSnapshotRevision;
 
   const requestedAt = deviceId ? { wall: Date.now(), mono: performance.now() } : null;
+  let availabilityTicket: ReturnType<typeof captureRoutedCatalogReadTicket> = null;
   let raw: Promise<AgentCapabilities>;
   if (deviceId) {
     const dl = getDeviceLink();
     if (!dl) throw new Error('device-link IPC not available');
     if (canProbeModelCatalogTransport(dl, deviceId)) {
       const startOwner = getDataOwnerGeneration();
+      const probeStamp = captureModelCatalogTransportProbeStamp(deviceId);
       const status = await probeModelCatalogTransportReady(dl, deviceId);
       if (!isDataOwnerGenerationCurrent(startOwner)) {
         return null;
       }
+      if (status === 'access-revoked' && !isModelCatalogTargetRevoked(deviceId)
+        && !isModelCatalogTransportProbeStampCurrent(probeStamp)) {
+        return fetchCapabilities(agentKind, deviceId);
+      }
       const refreshedCache = expiry.valid(key) ? cache.get(key) : undefined;
-      if (refreshedCache) return refreshedCache;
-      const activeInflight = inflight.get(key);
+      if (status !== 'access-revoked' && refreshedCache && refreshedCache !== cached) return refreshedCache;
+      const activeInflight = status === 'access-revoked' ? undefined : inflight.get(key);
       if (activeInflight) return activeInflight;
       if ((deviceGen.get(deviceId) ?? 0) !== startGen) {
         return null;
       }
       if (status !== 'ready') {
+        if (refreshedCache && (status === 'unavailable' || status === 'not-connected')) {
+          recheckWhenRecovered(deviceId, agentKind);
+          return refreshedCache;
+        }
         const message = modelCatalogTransportErrorMessage(status);
-        notifyRemoteCapabilities(deviceId, agentKind, { status: 'error', error: message });
+        if (status === 'access-revoked') {
+          cache.delete(key);
+          displayCache.delete(key);
+          expiry.forget(key);
+          inflight.delete(key);
+        }
+        notifyRemoteCapabilities(deviceId, agentKind, {
+          status: 'error',
+          error: message,
+          ...(status === 'access-revoked' ? { clearDisplay: true as const } : {}),
+        });
         throw new Error(message);
       }
     }
+    availabilityTicket = captureRoutedCatalogReadTicket(deviceId);
     raw = invokeModelCatalog(dl, deviceId, 'maker:get-capabilities', [agentKind]) as Promise<AgentCapabilities>;
   } else {
     const api = getMakerApi();
@@ -421,6 +483,7 @@ async function fetchCapabilities(
           const last = expiryRereadAt.get(key);
           if ((remoteListeners.get(key)?.size ?? 0) === 0 || inflight.has(key)
             || isModelCatalogTargetDisconnected(deviceId)
+            || isModelCatalogTargetRevoked(deviceId)
             || (last !== undefined && now - last < EXPIRY_REREAD_MIN_INTERVAL_MS)) {
             retireDeviceCapabilityKey(deviceId, agentKind, true);
             return;
@@ -442,11 +505,16 @@ async function fetchCapabilities(
           displayCache.delete(key);
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Agent capabilities snapshot expired');
         }
+        noteRoutedCatalogSuccess(availabilityTicket);
         cache.set(key, caps);
         if (deviceId) displayCache.set(key, caps);
         inflight.delete(key);
         if (deviceId) {
           notifyRemoteCapabilities(deviceId, agentKind, { status: 'ready', capabilities: caps });
+          if ((cached || parseModelCatalogKey(deviceId)) && readProviderMetadataContinuity(value)?.stale) {
+            unchecked.add(caps);
+            recheckWhenRecovered(deviceId, agentKind);
+          } else unchecked.delete(caps);
         } else {
           notifyLocalCapabilities(agentKind, caps);
         }
@@ -463,6 +531,7 @@ async function fetchCapabilities(
       return caps;
     })
     .catch((e) => {
+      if (deviceId) noteRoutedCatalogRefusal(availabilityTicket, e);
       if (isCurrent()) {
         inflight.delete(key);
         if (deviceId) {
@@ -470,6 +539,9 @@ async function fetchCapabilities(
           if (!isTemporaryCatalogFailure(message)) {
             cache.delete(key);
             displayCache.delete(key);
+          } else if (cached && getCachedCapabilities(agentKind, deviceId) === cached) {
+            recheckWhenRecovered(deviceId, agentKind);
+            return cached;
           }
           notifyRemoteCapabilities(deviceId, agentKind, {
             status: 'error',
@@ -661,11 +733,17 @@ export async function prefetchDeviceCapabilities(
   await Promise.allSettled(agents.map((agent) => fetchCapabilities(agent, deviceId)));
 }
 
-export function evictControlledDeviceCapabilities(taskDeviceId: string, recovered?: ReadonlySet<string>): void {
+export function evictControlledDeviceCapabilities(
+  taskDeviceId: string,
+  recovered?: ReadonlySet<string>,
+  options?: { keepIdle?: boolean; error?: string },
+): void {
   const devices = new Set([...cache.keys(), ...displayCache.keys(), ...inflight.keys(), ...remoteListeners.keys()]
     .map(key => key.slice(0, key.lastIndexOf(':'))));
   for (const key of devices) {
-    if (parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId && !recovered?.has(key)) evictDeviceCapabilities(key);
+    if (parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId && !recovered?.has(key)) {
+      evictDeviceCapabilities(key, options);
+    }
   }
 }
 
@@ -684,13 +762,32 @@ export function getCachedControlledDeviceCapabilityTargets(taskDeviceId: string)
   return [...devices];
 }
 
+export function hasDeviceCapabilitiesCachedOrInflight(deviceId: string): boolean {
+  return ALL_AGENT_KINDS.some((agentKind) => {
+    const k = cacheKey(agentKind, deviceId);
+    return inflight.has(k) || cache.has(k) || displayCache.has(k);
+  });
+}
+
 export function evictDeviceCapabilities(
   deviceId: string,
-  options?: { retainDisplaySnapshot?: boolean; directOnly?: boolean; keepIdle?: boolean },
+  options?: {
+    retainDisplaySnapshot?: boolean;
+    directOnly?: boolean;
+    keepIdle?: boolean;
+    keepCached?: ReadonlySet<string>;
+    skipRoutedKeys?: ReadonlySet<string>;
+    error?: string;
+    routedScope?: 'all' | 'task';
+  },
 ): void {
+  const routedScope = options?.routedScope ?? 'all';
   if (!options?.directOnly) {
     if (!parseModelCatalogKey(deviceId)) {
-      routedCapabilityGenerations.set(deviceId, getRoutedCapabilityGeneration(deviceId) + 1);
+      routedTaskCapabilityGenerations.set(deviceId, (routedTaskCapabilityGenerations.get(deviceId) ?? 0) + 1);
+      if (routedScope === 'all') {
+        routedAgentCapabilityGenerations.set(deviceId, (routedAgentCapabilityGenerations.get(deviceId) ?? 0) + 1);
+      }
     }
     const scopedDevices = new Set([
       ...cache.keys(),
@@ -700,15 +797,26 @@ export function evictDeviceCapabilities(
     ].map(key => key.slice(0, key.lastIndexOf(':'))));
     for (const key of scopedDevices) {
       const route = parseModelCatalogKey(key);
-      if (route && (route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)) {
+      if (
+        route
+        && (routedScope === 'task'
+          ? route.taskDeviceId === deviceId
+          : route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)
+      ) {
+        if (options?.skipRoutedKeys?.has(key)) continue;
         evictDeviceCapabilities(key, options);
       }
     }
   }
   const retainedKinds = new Set<AgentKind>();
+  const keptKinds = new Set<AgentKind>();
   for (const agentKind of ALL_AGENT_KINDS) {
     const k = cacheKey(agentKind, deviceId);
-    cache.delete(k);
+    const kept = options?.keepCached?.has(deviceId) ? getCachedCapabilities(agentKind, deviceId) : null;
+    if (kept) {
+      unchecked.add(kept);
+      keptKinds.add(agentKind);
+    } else cache.delete(k);
     inflight.delete(k);
     if (!options?.retainDisplaySnapshot) {
       displayCache.delete(k);
@@ -720,12 +828,13 @@ export function evictDeviceCapabilities(
   }
   deviceGen.set(deviceId, (deviceGen.get(deviceId) ?? 0) + 1);
   for (const agentKind of ALL_AGENT_KINDS) {
+    if (keptKinds.has(agentKind)) continue;
     const event: DeviceCapabilitiesEvent = options?.keepIdle
       ? retainedKinds.has(agentKind)
         ? { status: 'stale' }
         : {
             status: 'error',
-            error: MODEL_CATALOG_TARGET_OFFLINE,
+            error: options.error ?? MODEL_CATALOG_TARGET_OFFLINE,
             ...(!options.retainDisplaySnapshot ? { clearDisplay: true as const } : {}),
           }
       : {
@@ -736,10 +845,15 @@ export function evictDeviceCapabilities(
   }
 }
 
-const routedCapabilityGenerations = new Map<string, number>();
+const routedTaskCapabilityGenerations = new Map<string, number>();
+const routedAgentCapabilityGenerations = new Map<string, number>();
 
 export function getRoutedCapabilityGeneration(deviceId: string): number {
-  return routedCapabilityGenerations.get(deviceId) ?? 0;
+  return routedTaskCapabilityGenerations.get(deviceId) ?? 0;
+}
+
+export function getRoutedAgentCapabilityGeneration(deviceId: string): number {
+  return routedAgentCapabilityGenerations.get(deviceId) ?? 0;
 }
 
 export function evictAllRemoteCapabilities(options?: { keepIdle?: boolean }): void {

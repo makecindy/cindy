@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RemoteResource } from '@cindy/device-link';
-import { AppState } from 'react-native';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
@@ -15,6 +15,7 @@ import { forgetRemoteResource, markRemoteResourceRead } from '@/device-link/remo
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { rememberResolvedCompanionSession } from './companionHomeResolution';
 import { remoteSessionStore } from './remoteSessionStore';
+import { inheritSessionEntry } from './taskListNavigationPolicy';
 import type { RemoteSession } from './types';
 import { useCachedCompanionSession } from './useCachedCompanionSession';
 
@@ -22,7 +23,11 @@ export function useRemoteResourceSession(
   deviceId: string, deviceName: string, sessionId: string, canMarkRead: boolean, metadataVerified = false,
   onCanonicalRedirect?: (resource: RemoteResource['ref']) => void,
 ) {
-  const params = useLocalSearchParams<{ resourceCollectionId?: string; resourceId?: string; resourceKind?: string; openSearch?: string; resourceHistorySessionId?: string; resourceThreadRootSessionId?: string; resourceThreadRootClientId?: string }>();
+  const { sessionEntry, taskListEntry, ...params } = useLocalSearchParams<{
+    resourceCollectionId?: string; resourceId?: string; resourceKind?: string; openSearch?: string;
+    resourceHistorySessionId?: string; resourceThreadRootSessionId?: string; resourceThreadRootClientId?: string;
+    sessionEntry?: string; taskListEntry?: string;
+  }>();
   const savedCompanion = useCachedCompanionSession(deviceId, sessionId);
   const collectionId = typeof params.resourceCollectionId === 'string' ? params.resourceCollectionId : savedCompanion ? 'teammates' : '';
   const resourceId = typeof params.resourceId === 'string' ? params.resourceId : savedCompanion?.ref.id ?? '';
@@ -67,13 +72,13 @@ export function useRemoteResourceSession(
   const cachedTarget = resource?.links.find(link => link.rel === 'conversation')?.target;
   const canCompose = !transcriptEntry && (!threadEntry || verified === binding) && (!required || (!!resource && cachedTarget?.kind === 'session' && (threadEntry || cachedTarget.sessionId === sessionId)
     && (!stage || stage === 'ready') && (!failure || failure.binding !== binding || isAutoRecoveringRemoteError(failure.message))));
-  const ready = !transcriptEntry && (!threadEntry || (required && verified === binding)) && (!required || (focused && AppState.currentState === 'active' && online && verified === binding && metadataVerified));
+  const ready = !transcriptEntry && (!threadEntry || (required && verified === binding)) && (!required || (focused && getEffectiveAppState() === 'active' && online && verified === binding && metadataVerified));
   const readable = useMemo(() => ({ binding, resource, allowed: ready && canMarkRead }), [binding, resource, ready, canMarkRead]);
   const currentReadable = useRef(readable);
   currentReadable.current = readable;
   const reportedRead = useRef({ binding, at: 0 });
   const markReadThrough = useCallback((at: number) => {
-    if (transcriptEntry || currentReadable.current !== readable || !readable.allowed || AppState.currentState !== 'active'
+    if (transcriptEntry || currentReadable.current !== readable || !readable.allowed || getEffectiveAppState() !== 'active'
       || resourceKind !== 'bot' || !resource || !Number.isFinite(at) || at <= 0) return;
     if (!threadEntry) void markRemoteResourceRead(user?.id ?? '', deviceId, resourceId, at);
     const hostRead = resource.display.lastReadAt;
@@ -94,11 +99,15 @@ export function useRemoteResourceSession(
     let generation = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const recovery = createRemoteReadRecovery(() => { void coordinator.request({ reason: 'retry' }); },
-      () => !disposed && current.current === binding && AppState.currentState === 'active');
+      () => !disposed && current.current === binding && getEffectiveAppState() === 'active');
+    const openResourceResolver = () => router.replace(inheritSessionEntry({
+      pathname: '/resources/[collectionId]/[resourceId]',
+      params: { collectionId, resourceId, resourceKind, deviceId, deviceName },
+    }, { sessionEntry: threadEntry ? 'drillDown' : sessionEntry, taskListEntry }));
     const load = async (run: RemoteSyncRun) => {
-      if (AppState.currentState !== 'active') return;
+      if (getEffectiveAppState() !== 'active') return;
       const expected = ++generation;
-      const valid = () => !run.isStale() && !disposed && current.current === binding && generation === expected && AppState.currentState === 'active';
+      const valid = () => !run.isStale() && !disposed && current.current === binding && generation === expected && getEffectiveAppState() === 'active';
       try {
         const resource = await retryRemoteSyncRead(run, async () => {
           await openLink(deviceId);
@@ -143,9 +152,7 @@ export function useRemoteResourceSession(
         const invitationPending = !!stage && stage !== 'ready';
         if (invitationPending && !historyEntry) {
           setVerified(null);
-          router.replace({ pathname: '/resources/[collectionId]/[resourceId]', params: {
-            collectionId, resourceId, resourceKind, deviceId, deviceName,
-          } });
+          openResourceResolver();
           return;
         }
         const target = resource.links.find((link) => link.rel === 'conversation')?.target;
@@ -191,9 +198,7 @@ export function useRemoteResourceSession(
         if (denied.includes(String(code)) || denied.some(value => message.includes(`[${value}]`))) {
           setDisplay(null);
           if (user?.id) void forgetRemoteResource(user.id, resourceId);
-          router.replace({ pathname: '/resources/[collectionId]/[resourceId]', params: {
-            collectionId, resourceId, resourceKind, deviceId, deviceName,
-          } });
+          openResourceResolver();
         }
       }
     };
@@ -208,10 +213,10 @@ export function useRemoteResourceSession(
       timer = setTimeout(() => { timer = undefined; refresh(); }, 300);
     });
     const offTopic = startFocusedTopicSubscription({ deviceId, owner: `resource-session:${sessionId}`, topic: 'sessions', subscribe, unsubscribe });
-    const appState = AppState.addEventListener('change', (state) => { generation += 1; setVerified(null); if (state === 'active') { coordinator.setContext(binding); refresh(); } else coordinator.setContext('background'); });
+    const appState = subscribeAppForegroundState((state) => { generation += 1; setVerified(null); if (state === 'active') { coordinator.setContext(binding); refresh(); } else coordinator.setContext('background'); });
     refresh();
     return () => { disposed = true; recovery.dispose(); coordinator.setContext('disposed'); setVerified(null); offPush(); offTopic(); appState.remove(); if (timer) clearTimeout(timer); };
-  }, [attempt, binding, historyEntry, transcriptEntry, threadEntry, threadRootSessionId, threadRootClientId, collectionId, deviceId, deviceName, identity, invoke, openLink, i18n.language, onCanonicalRedirect, onRemoteResourceChanged, resourceId, resourceKind, router, sessionId, online, subscribe, t, unsubscribe, user?.id]));
+  }, [attempt, binding, historyEntry, transcriptEntry, threadEntry, threadRootSessionId, threadRootClientId, collectionId, deviceId, deviceName, identity, invoke, openLink, i18n.language, onCanonicalRedirect, onRemoteResourceChanged, resourceId, resourceKind, router, sessionEntry, sessionId, online, subscribe, t, taskListEntry, unsubscribe, user?.id]));
   const error = failure?.binding === binding && !failure.waitForDeleteReceipt ? failure.message : null;
   return { resource, ready, canCompose, threadRootSessionId, threadRootClientId, readOnly: transcriptEntry, markReadThrough, beginDeletion, error, retry };
 }

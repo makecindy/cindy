@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "Kilas balik tahunan",
+    "poster": "Poster",
+    "share": "Bagikan video",
+    "templates": "Templat",
+    "done": "Selesai",
+    "saved": "Disimpan ke Foto",
+    "connect": "Hubungkan komputer untuk sinkronisasi",
+    "partial": "Sinkronisasi sebagian",
+    "retry": "Coba lagi",
+    "failed": "Periksa izin atau coba tanpa musik.",
+    "hint": "Geser ke atas untuk templat, ke samping untuk bab. Tahan untuk menjeda.",
+    "single": "Komputer terpilih",
+    "invite": "Kilas balikmu di {{year}}",
+    "daysTogether": "{{days}} hari bersama Cindy",
+    "oneDay": "Sehari bersama Cindy",
+    "save": "Simpan video",
+    "empty": "Tanpa penggunaan",
+    "watch": "Kilas balik {{year}}"
+  },
   "widgetGuideAction": "Tambah widget",
   "widgetGuideIntro": "Widget adalah kartu kecil di Layar Utama. Lihat sisa kuota dan pemakaian token hari ini tanpa membuka Cindy.",
   "widgetGuideExample": "Widget Cindy di samping ikon aplikasi di Layar Utama ponsel.",
@@ -12,6 +32,7 @@
   "usageOther": "Lainnya",
   "usageTitle": "Ringkasan pemakaian",
   "usageAutomatic": "Otomatis",
+  "usageAutomaticAway": "{{name}} belum dapat dihubungi saat ini",
   "usageAllComputers": "Semua komputer",
   "usageAllWaitingNotice": "Menunggu data: {{names}}",
   "usageAllOutdatedNotice": "Perbarui Cindy di: {{names}}",
@@ -761,7 +782,9 @@
         "automations": "Tugas otomatisasi",
         "taskCreated": "Tugas dari Tugas lain",
         "teammates": "Tugas rekan",
-        "im": "Tugas IM"
+        "im": "Tugas IM",
+        "taskSuggestions": "Saran tugas",
+        "inboxClearedHint": "Pesan kotak masuk kosong"
       },
       "taskInfoSection": {
         "identity": "Penanda tugas",
@@ -834,6 +857,7 @@
     },
     "viewAllConversations": "Lihat semua {{count}} tugas",
     "viewAllRuns": "Lihat semua {{count}} eksekusi",
+    "viewAllRunsEntry": "Lihat semua eksekusi",
     "preview": {
       "needAttention": "{{count}} perlu perhatian",
       "waiting": "{{count}} menunggu",
@@ -1128,6 +1152,7 @@
     "artifacts": "Hasil",
     "direct": "Pesan Rekan",
     "settings": "Model & Izin",
+    "confirmToggleOff": "Nonaktifkan",
     "search": "Cari pesan",
     "models": "Rantai model kandidat",
     "permissions": "Izin tindakan",

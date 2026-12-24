@@ -1,6 +1,7 @@
 import type { ViewInstance } from 'react-native';
 import { createContext, memo, useCallback, useContext, useId, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AppState, Platform, StyleSheet, View } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 import { useGlobalSearchParams, useSegments } from 'expo-router';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { PaneViewportProvider, usePaneViewport } from '@/platform/AdaptiveWindowContext';
@@ -13,7 +14,10 @@ import { HomePresentationFocus } from './HomePresentationFocus';
 import { NativeHistoryHost, NativeHistorySlot, needsResidentHistoryUpgrade } from './NativeResidentHistory';
 import { useResidentHomeListContextBridge } from './ResidentHomeList';
 import { createHistoryPressureMonitor } from './historyMemoryPressure';
+import { observeAndroidHistoryPressure } from './androidHistoryPressure';
+import { runMemoryPressureReleasers } from './memoryPressureRegistry';
 import { remoteSessionStore, RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
+import { clearWebViewRuntimeCache } from './webviewRuntimeAssets';
 
 import { MessageHistoryActive, MessageHistoryPositioning } from './messageHistoryActivity';
 export { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
@@ -96,6 +100,31 @@ const ResidentHistoryItem = memo(function ResidentHistoryItem({
   </View>;
 });
 
+function clearExpoImageMemoryCache(): void {
+  try {
+    const clear = ExpoImage?.clearMemoryCache;
+    if (typeof clear !== 'function') return;
+    void Promise.resolve(clear.call(ExpoImage)).catch((error: unknown) => {
+      mobileDebugLog('warn', 'recovery', 'image memory cache clear failed', {
+        code: 'EXPO_IMAGE_CLEAR_MEMORY_CACHE_FAILED',
+        reason: error instanceof Error ? error.name : 'unknown',
+      });
+    });
+  } catch (error) {
+    mobileDebugLog('warn', 'recovery', 'image memory cache clear failed', {
+      code: 'EXPO_IMAGE_CLEAR_MEMORY_CACHE_FAILED',
+      reason: error instanceof Error ? error.name : 'unknown',
+    });
+  }
+}
+
+export function releaseAndroidIdleMemoryCaches(): void {
+  if (Platform.OS !== 'android') return;
+  clearExpoImageMemoryCache();
+  clearWebViewRuntimeCache();
+  runMemoryPressureReleasers();
+}
+
 export function RecentMessageHistoriesProvider({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
   const { selected, appearance } = useWallpaper();
@@ -106,11 +135,18 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   useEffect(() => {
     const release = () => {
       releaseDetachedRemoteHistoryViews();
+      releaseAndroidIdleMemoryCaches();
       return remoteSessionStore.releaseIdleMessageCaches();
     };
     const monitor = createHistoryPressureMonitor(release);
+    const unsubscribeTasks = subscribeRecentTasks(() => {
+      const task = getRecentTasks().at(-1);
+      if (task) monitor.taskOpened(recentTaskKey(task.params));
+    });
+    const pressure = observeAndroidHistoryPressure(monitor.trim);
     let timer: ReturnType<typeof setInterval> | undefined;
     const sync = (state: string | null | undefined) => {
+      pressure?.sync(state);
       setForeground(state === 'active');
       if (state !== 'active') {
         clearInterval(timer);
@@ -123,7 +159,7 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
     const subscription = AppState.addEventListener('change', sync);
     const warning = AppState.addEventListener('memoryWarning', release);
     sync(AppState.currentState);
-    return () => { clearInterval(timer); subscription.remove(); warning.remove(); };
+    return () => { clearInterval(timer); unsubscribeTasks(); subscription.remove(); warning.remove(); pressure?.remove(); };
   }, []);
   const [overlays, setOverlays] = useState<Map<string, ReactNode>>(() => new Map());
   const setOverlay = useCallback((owner: string, content: ReactNode) => {

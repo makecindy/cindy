@@ -42,6 +42,10 @@ import ts from 'typescript';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
+import {
+  evaluateMessageSourcePolicy,
+  resolveHostExecutionSubject,
+} from '@cindy/maker-shared/execution-policy';
 import { canRecoverDirectSessionOrigin, isKeyedScriptDelivery } from '../queuedInputOrigin.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
@@ -67,7 +71,10 @@ import { shouldPrependMobileClientPromptNote } from '../mobileClientPromptNote.j
 import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
 import { buildSessionCreatedBy, parseSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import Database from 'better-sqlite3';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { botSessionLinks } from '../../localDb/schema.js';
+import { botDmThreadAuthoritySql } from '../../localDb/botDmThreadAuthorityCore.js';
 import type { Schedule } from '@cindy/maker-scheduler';
 import { SchedulerScriptCapabilityBroker, type SchedulerScriptRuntime } from '../../scheduler-host/script-capability-broker.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
@@ -260,6 +267,11 @@ function botTaskDispatchHarness(
     limit: async () => [],
   };
   const dbClient = { drizzle: { select: () => dbChain } };
+  type SendLock = (id: string, run: () => Promise<unknown>) => Promise<unknown>;
+  const defaultSendLock: SendLock = (_id, run) => run();
+  const injectedSendLock: SendLock = typeof overrides.withSendToSessionLock === 'function'
+    ? overrides.withSendToSessionLock as SendLock
+    : defaultSendLock;
   const stubs: Record<string, unknown> = {
     INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
     UI_ACTION_TRIGGER_PREFIX,
@@ -315,6 +327,7 @@ function botTaskDispatchHarness(
         : null,
     getDbClient: () => dbClient,
     getCurrentDbClientSnapshot: () => dbClient,
+    assertBotDmThreadInputAllowed: asyncNoop,
     buildSessionCreatedBy,
     parseSessionCreatedBy,
     readGroupToolSource: () => undefined,
@@ -354,13 +367,15 @@ function botTaskDispatchHarness(
     modelChoiceStore: { read: async () => null },
     refreshBotCapabilityEpochBeforeSend: asyncNoop,
     assertSessionNotRestarting: noop,
-    withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(),
+    withSendToSessionLock: defaultSendLock,
+    withSendToSessionLockAndWake: (id: string, run: () => Promise<unknown>, onReleased: () => void) => injectedSendLock(id, run).finally(onReleased),
     handoffProvisioningHolder: null,
     inputCoordinator: {
       ensureQueueRestored: asyncNoop,
       shouldQueueNewTurn: () => false,
       getInputAbortSignal: () => new AbortController().signal,
       rememberDirectSessionInput: () => noop,
+      wakeSession: noop,
     },
     enqueueSendToSessionMessage: vi.fn(asyncNoop),
     BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
@@ -392,6 +407,7 @@ function botTaskDispatchHarness(
     AcceptedCallbackDispatchCancelled: class extends Error {},
     resolveSendToSessionCreateRoute,
     listPluginEngineViews: () => [],
+    listPluginEngineViewsForAdmission: async () => (stubs.listPluginEngineViews as () => unknown[])(),
     readModelDisableOverrides: () => ({}),
     readOfferedRemotePluginEngines: async () => [],
     isBotGroupInTaskClientId,
@@ -401,8 +417,15 @@ function botTaskDispatchHarness(
     getSelectedAppDefaultRoute, getSelectedNewMakerModelGroup, getSelectedNewMakerPermissionMode,
     refreshAutoModelGroupRoutes: asyncNoop,
     handoffSourceResolvers,
+    resolveHostExecutionSubject,
+    evaluateMessageSourcePolicy,
+    isSharedGuestTurnActive: () => false,
   };
   Object.assign(stubs, overrides);
+  const inputCoordinator = stubs.inputCoordinator as Record<string, unknown>;
+  if (typeof inputCoordinator.wakeSession !== 'function') {
+    stubs.inputCoordinator = { ...inputCoordinator, wakeSession: noop };
+  }
   const scope = new Proxy(stubs, {
     has: (target, key) => key in target || !(key in globalThis),
     get: (target, key) => {
@@ -461,7 +484,7 @@ describe('keyed script dispatch', () => {
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
       CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
         tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);
     `);
     const db = { drizzle: drizzle(sqlite) } as unknown as DbClient;
     onTestFinished(() => {
@@ -907,6 +930,133 @@ describe('scheduled session delegation', () => {
     });
 });
 
+describe('delivery to a private topic with an unavailable root', () => {
+  it('rejects delivery before model, permissions or queue changes', async () => {
+    const links = {};
+    const dbChain = { from: () => dbChain, where: () => dbChain,
+      limit: async () => [{ role: 'thread', botId: 'companion' }] };
+    const queryOne = vi.fn(async () => null);
+    const db = { drizzle: { select: () => dbChain }, queryOne };
+    const sync = vi.fn(async () => undefined);
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      getDbClient: () => db, botSessionLinks: links, botDmThreadAuthoritySql: 'private topic authority', syncBotLanePermission: sync,
+    });
+    expect(await h.sendToSessionInternal({ targetSessionId: 'child', message: 'Reply to failed output', dispatcherSessionId: 'lead' }))
+      .toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(queryOne).toHaveBeenCalledWith('private topic authority', ['child']);
+    expect(sync).not.toHaveBeenCalled();
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+    expect(h.sentTo).toEqual([]);
+  });
+});
+
+describe('private topic delivery ownership between bots', () => {
+  function privateTopicHarness() {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, cleared_at INTEGER);
+      CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, canonical_session_id TEXT);
+      CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT, session_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
+      CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
+    `);
+    const insertSession = sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?)');
+    const insertProfile = sqlite.prepare('INSERT INTO bot_profiles VALUES (?, ?, ?)');
+    const insertLink = sqlite.prepare('INSERT INTO bot_session_links VALUES (?, ?, ?, ?, ?, ?)');
+    const insertMessage = sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    const addBot = (botId: string, root: string, anchor: string) => {
+      insertSession.run(root, 'bot', 'active', null, null);
+      insertProfile.run(botId, 'active', root);
+      insertLink.run(`link:${root}`, botId, root, 'canonical', null, null);
+      insertMessage.run(anchor, anchor, root, 'assistant', '{"text":"topic"}', null, 1000, null);
+    };
+    const addThread = (botId: string, root: string, id: string, anchor: string) => {
+      insertSession.run(id, 'bot', 'active', null, null);
+      insertLink.run(`link:${id}`, botId, id, 'thread', `dm-thread:${root}:${anchor}`, null);
+    };
+    insertSession.run('task-plain', 'maker', 'active', null, null);
+    addBot('bot-a', 'a-root', 'anchor-a1');
+    addBot('bot-b', 'b-root', 'anchor-b1');
+    addThread('bot-a', 'a-root', 'a-thread-1', 'anchor-a1');
+    addThread('bot-a', 'a-root', 'a-thread-2', 'anchor-a1');
+    addThread('bot-b', 'b-root', 'b-thread-1', 'anchor-b1');
+    const queryOne = vi.fn(async (sql: string, params: unknown[] = []) =>
+      (sqlite.prepare(sql).get(...(params as Array<string | number>))));
+    const db = { drizzle: drizzle(sqlite), queryOne };
+    onTestFinished(() => { sqlite.close(); });
+    const sync = vi.fn(async () => undefined);
+    const rows = Object.fromEntries(['a-root', 'a-thread-1', 'a-thread-2', 'b-root', 'b-thread-1', 'task-plain']
+      .map(id => [id, { permissionMode: 'ask', planModeEnabled: false }]));
+    const harness = () => {
+      const h = botTaskDispatchHarness(rows, {}, {
+        getDbClient: () => db, getCurrentDbClientSnapshot: () => db,
+        botSessionLinks, eq, botDmThreadAuthoritySql, syncBotLanePermission: sync,
+      });
+      const deliveryGuard = () => {
+        const enqueue = vi.mocked(h.scope.enqueueSendToSessionMessage as unknown as ((input: {
+          authorizationGuard?: { validate(): Promise<void> };
+        }) => Promise<void>));
+        return enqueue.mock.calls[0][0].authorizationGuard!;
+      };
+      return { ...h, deliveryGuard };
+    };
+    return { sqlite, db, sync, harness };
+  }
+
+  it.each([
+    ['another bot canonical chat', 'a-root'],
+    ['another bot private topic', 'a-thread-1'],
+    ['a plain task', 'task-plain'],
+  ])('rejects delivery from %s into a bot private topic without queue or model changes', async (_label, dispatcherSessionId) => {
+    const { harness, db, sync } = privateTopicHarness();
+    const h = harness();
+    expect(await h.sendToSessionInternal({ targetSessionId: 'b-thread-1', message: 'Cross-bot delivery',
+      dispatcherSessionId })).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(db.queryOne).toHaveBeenCalledWith(botDmThreadAuthoritySql, ['b-thread-1']);
+    expect(db.queryOne).toHaveBeenCalledWith(botDmThreadAuthoritySql, [dispatcherSessionId]);
+    expect(sync).not.toHaveBeenCalled();
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+    expect(h.sentTo).toEqual([]);
+    expect(h.bootstrapped).toEqual([]);
+  });
+
+  it.each([
+    ['its canonical chat', 'a-root', 'a-thread-1'],
+    ['a sibling private topic', 'a-thread-1', 'a-thread-2'],
+    ['itself', 'a-thread-2', 'a-thread-2'],
+  ])('keeps delivery from the same bot %s into its own topic', async (_label, dispatcherSessionId, targetSessionId) => {
+    const { harness, sync } = privateTopicHarness();
+    const h = harness();
+    const result = await h.sendToSessionInternal({ targetSessionId, message: 'Same bot delivery', dispatcherSessionId });
+    expect(result).toMatchObject({ ok: true, targetSessionId, wakeKind: 'queued' });
+    expect(sync).toHaveBeenCalledWith(targetSessionId);
+    expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetSessionId, authorizationGuard: expect.objectContaining({ validate: expect.any(Function) }),
+    }));
+    await expect(h.deliveryGuard().validate()).resolves.toBeUndefined();
+  });
+
+  it('keeps target-only delivery for internal continuations without a dispatcher', async () => {
+    const { harness } = privateTopicHarness();
+    const h = harness();
+    expect(await h.sendToSessionInternal({ targetSessionId: 'b-thread-1', message: 'Task move continuation' }))
+      .toMatchObject({ ok: true, targetSessionId: 'b-thread-1', wakeKind: 'queued' });
+  });
+
+  it('rejects queue acceptance when the topic anchor or root changes after verification', async () => {
+    const { harness, sqlite } = privateTopicHarness();
+    const h = harness();
+    expect(await h.sendToSessionInternal({ targetSessionId: 'a-thread-2', message: 'Same bot delivery',
+      dispatcherSessionId: 'a-thread-1' })).toMatchObject({ ok: true, wakeKind: 'queued' });
+    const guard = h.deliveryGuard();
+    sqlite.prepare('UPDATE messages SET rewind_at = ? WHERE id = ?').run(1500, 'anchor-a1');
+    await expect(guard.validate()).rejects.toThrow('Private topic authority changed before delivery');
+    sqlite.prepare('UPDATE messages SET rewind_at = NULL WHERE id = ?').run('anchor-a1');
+    await expect(guard.validate()).resolves.toBeUndefined();
+    sqlite.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(2000, 'a-root');
+    await expect(guard.validate()).rejects.toThrow('Private topic authority changed before delivery');
+  });
+});
+
 describe('external handoff to hidden group lanes', () => {
   it('queues a verified card task return through the session tool without inheriting owner claims', async () => {
     const guard = { validate: vi.fn(async () => undefined), assertCurrent: vi.fn() };
@@ -1130,7 +1280,7 @@ describe('external handoff to hidden group lanes', () => {
       admitPluginEngineSwitchTarget(target, [engine as Parameters<typeof admitPluginEngineSwitchTarget>[1][number]]);
     const h = botTaskDispatchHarness({}, {}, {
       captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
-      getGroupAssistantPluginSelection, getSelectedNewMakerRoute, admitPluginEngineSwitchTarget,
+      getGroupAssistantPluginSelection, getSelectedNewMakerRoute, admitLocalPluginEngineSwitchTarget: admit,
       modelGroupSessionStart: { prepare: async () => ({ token: 't', route: {
         agentKind: 'acp', providerId, model: 'chosen', agentDeviceId: deviceId,
       } }), attach: vi.fn() },
@@ -1165,6 +1315,8 @@ describe('external handoff to hidden group lanes', () => {
     const h = botTaskDispatchHarness({ created: { permissionMode: 'plan', planModeEnabled: true } }, {}, {
       captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
       getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, admitPluginEngineSwitchTarget,
+      admitLocalPluginEngineSwitchTarget: (target: Parameters<typeof admitPluginEngineSwitchTarget>[0]) =>
+        admitPluginEngineSwitchTarget(target, [engine as Parameters<typeof admitPluginEngineSwitchTarget>[1][number]]),
       SessionModelUnavailableError, PLUGIN_ENGINE_DEFAULT_MODEL, isIpcError,
       listPluginEngineViews: () => [engine], openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), agentSwitchDeps: {},
       inspectAppDefaultModel, teammatePluginEngineModelChoices, getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }),
@@ -2063,7 +2215,7 @@ describe('idle forwarded request authorization', () => {
     ).outputText;
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
     const tagDirectSessionModelGroupInput = new Function(
-      'getSessionRowSnapshot', 'isModelGroupRecoverySource', 'activeModelGroupBinding',
+      'getSessionRowSnapshot', 'isModelGroupRecoverySource', 'recoveryModelGroupBinding',
       'modelGroupInputs', 'modelGroupAutoSwitchFor', 'readModelGroupsConfigForSelected',
       'findModelGroupRoute', 'refreshAutoModelGroupRoutes', compiledTag,
     )(

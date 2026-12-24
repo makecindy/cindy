@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "Resumen del año",
+    "poster": "Póster",
+    "share": "Compartir vídeo",
+    "templates": "Plantillas",
+    "done": "Listo",
+    "saved": "Guardado en Fotos",
+    "connect": "Conecta un ordenador para sincronizar el historial",
+    "partial": "Sincronización parcial",
+    "retry": "Reintentar",
+    "failed": "Revisa los permisos o prueba sin música.",
+    "hint": "Desliza arriba para ver plantillas y a los lados para cambiar de capítulo. Mantén pulsado para pausar.",
+    "single": "Equipo seleccionado",
+    "invite": "Tu resumen de {{year}}",
+    "daysTogether": "{{days}} días con Cindy",
+    "oneDay": "Un día con Cindy",
+    "save": "Guardar vídeo",
+    "empty": "Sin uso",
+    "watch": "Resumen de {{year}}"
+  },
   "widgetGuideAction": "Añadir widget",
   "widgetGuideIntro": "Los widgets son tarjetas en la pantalla de inicio. Puedes ver tu cuota restante y los tokens usados hoy sin abrir Cindy.",
   "widgetGuideExample": "Un widget de Cindy junto a los iconos de las apps en la pantalla de inicio.",
@@ -12,6 +32,7 @@
   "usageOther": "Otros",
   "usageTitle": "Resumen de uso",
   "usageAutomatic": "Automático",
+  "usageAutomaticAway": "No se puede conectar con {{name}} por ahora",
   "usageAllComputers": "Todas las computadoras",
   "usageAllWaitingNotice": "Esperando datos: {{names}}",
   "usageAllOutdatedNotice": "Actualiza Cindy en: {{names}}",
@@ -769,7 +790,9 @@
         "automations": "Tareas automatizadas",
         "taskCreated": "Tareas creadas por otras tareas",
         "teammates": "Tareas de amigos",
-        "im": "Tareas de IM"
+        "im": "Tareas de IM",
+        "taskSuggestions": "Sugerencias de tareas",
+        "inboxClearedHint": "Aviso de bandeja de entrada vacía"
       },
       "taskInfoSection": {
         "identity": "Identificadores de la tarea",
@@ -842,6 +865,7 @@
     },
     "viewAllConversations": "Ver las {{count}} tareas",
     "viewAllRuns": "Ver las {{count}} ejecuciones",
+    "viewAllRunsEntry": "Ver todas las ejecuciones",
     "preview": {
       "needAttention": "{{count}} necesitan atención",
       "waiting": "{{count}} esperando",
@@ -1140,6 +1164,7 @@
     "artifacts": "Artefactos",
     "direct": "Mensajes de amigos",
     "settings": "Modelos y permisos",
+    "confirmToggleOff": "Desactivar",
     "search": "Buscar mensajes",
     "models": "Cadena de modelos",
     "permissions": "Permisos de operación",

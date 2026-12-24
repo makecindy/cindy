@@ -9,6 +9,7 @@ vi.mock('../../logger', () => ({
 }));
 
 import {
+  clearLocalEntries,
   lookup,
   remoteMediaMemoryCounters,
   recordLocal,
@@ -20,6 +21,8 @@ import {
   __resetForTests,
   __testing,
 } from '../remoteMediaCacheStore';
+
+import { remoteMediaTraffic } from '../remoteMediaDrainCore';
 
 const D = 'dev-1';
 
@@ -215,4 +218,36 @@ describe('evictEntry', () => {
     releaseStream(entry);
     expect(evictEntry(D, 'xdt-image://s/big.png')).toBe(true);
   });
+});
+
+it('keeps an owner-bound empty local cache through the last concurrent pause without dropping streams', async () => {
+  recordStream(D, 'video', 'remote', 'video/mp4', 1024);
+  recordLocal(D, 'local', Buffer.from('123'), 'image/png');
+  const old = remoteMediaTraffic.capture();
+  const first = remoteMediaTraffic.pause(), last = remoteMediaTraffic.pause();
+  const add = () => recordLocal(D, 'later', Buffer.from('1'), 'image/png');
+  try {
+    expect(first.assertDrained).toThrow();
+    await Promise.all([first.drain(), last.drain()]);
+    const check = clearLocalEntries();
+    check();
+    expect(lookup(D, 'local')).toBeUndefined();
+    expect(lookup(D, 'video')?.kind).toBe('stream');
+    expect(add).toThrow('REMOTE_MEDIA_CACHE_CLEARED');
+    first();
+    first();
+    expect(first.assertDrained).toThrow();
+    last.assertDrained();
+    expect(add).toThrow('REMOTE_MEDIA_CACHE_CLEARED');
+    owner.key = 'owner:2';
+    expect(check).toThrow('REMOTE_MEDIA_CACHE_CHANGED');
+  } finally {
+    first();
+    last();
+  }
+  expect(old).toThrow();
+  const check = clearLocalEntries();
+  add();
+  expect(check).toThrow('REMOTE_MEDIA_CACHE_CHANGED');
+  expect(removeRemote).not.toHaveBeenCalled();
 });

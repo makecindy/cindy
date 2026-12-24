@@ -1,5 +1,5 @@
 import { PROVIDER_SHARE_GROUP_STATUS_REQUEST, scrubSharedProviderCatalog, type InvokeResultPayload } from '@cindy/device-link';
-import { isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { isAccessRevokedRemoteError, PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS } from '@cindy/maker-shared/device-link-contract';
 import { CONTROLLED_MODEL_CATALOG_RETRY_SHARE, MODEL_CATALOG_READ_CHANNELS, isLiveShareCatalogRead, type ControlledModelLocation } from '../../shared/controlledModelCatalog.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
@@ -13,17 +13,20 @@ export const CONTROLLED_SOURCE_READ_TIMEOUT_MS = 20_000;
 
 const TEMPORARY_SOURCE_FAILURES: Readonly<Record<string, IpcErrorCode>> = {
   TIMEOUT: 'DEVICE_LINK_TIMEOUT', INVOKE_TIMEOUT: 'DEVICE_LINK_TIMEOUT', DEVICE_LINK_TIMEOUT: 'DEVICE_LINK_TIMEOUT',
+  UPSTREAM_INVOKE_TIMEOUT: 'DEVICE_LINK_TIMEOUT', REQUEST_TIMEOUT: 'DEVICE_LINK_TIMEOUT',
   DEVICE_OFFLINE: 'DEVICE_LINK_DEVICE_OFFLINE', DEVICE_LINK_DEVICE_OFFLINE: 'DEVICE_LINK_DEVICE_OFFLINE',
   NOT_CONNECTED: 'DEVICE_LINK_NOT_CONNECTED', DEVICE_LINK_NOT_CONNECTED: 'DEVICE_LINK_NOT_CONNECTED',
   LINK_CLOSED: 'DEVICE_LINK_NOT_CONNECTED', LINK_NOT_OPEN: 'DEVICE_LINK_NOT_CONNECTED',
   PEER_RESET: 'DEVICE_LINK_NOT_CONNECTED', NETWORK_ERROR: 'DEVICE_LINK_NOT_CONNECTED',
+  ...Object.fromEntries(PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS.map((marker) => [marker, 'DEVICE_LINK_NOT_CONNECTED' as const])),
   BACKPRESSURE: 'DEVICE_LINK_BUSY', RATE_LIMITED: 'DEVICE_LINK_BUSY', SERVICE_UNAVAILABLE: 'DEVICE_LINK_BUSY',
   DEVICE_LINK_BUSY: 'DEVICE_LINK_BUSY',
   DEVICE_UNRESPONSIVE: 'DEVICE_LINK_DEVICE_UNRESPONSIVE', DEVICE_LINK_DEVICE_UNRESPONSIVE: 'DEVICE_LINK_DEVICE_UNRESPONSIVE',
 };
 
 function temporarySourceFailure(code: unknown, message: unknown): IpcErrorCode | undefined {
-  const fromMessage = typeof message === 'string' ? /^\[([A-Z_]+)\]/.exec(message)?.[1] : undefined;
+  const text = typeof message === 'string' ? message.trim() : '';
+  const fromMessage = /^\[([A-Z_]+)\]/.exec(text)?.[1] ?? /^(?:Error:\s*)?([A-Z][A-Z0-9_]{2,})(?:\b|$)/.exec(text)?.[1];
   const key = typeof code === 'string' && code !== 'IPC_ERROR' ? code : fromMessage;
   return key ? TEMPORARY_SOURCE_FAILURES[key] : undefined;
 }
@@ -201,11 +204,17 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
         const error = extractIpcError(new Error(result.error.message));
         if (error) throwIpcError(error.code, error.message);
       }
+      if (String(result.error.code) === 'MODEL_VISIBILITY_NOT_READY') {
+        throwIpcError('MODEL_VISIBILITY_NOT_READY', result.error.message);
+      }
       if (result.error.code === 'CHANNEL_NOT_ALLOWED') {
         throwIpcError('DEVICE_LINK_CHANNEL_NOT_ALLOWED', result.error.message);
       }
       const temporary = temporarySourceFailure(result.error.code, result.error.message);
       if (temporary) throwIpcError(temporary, 'Model source is temporarily unavailable');
+      if (result.error.code === 'ACCESS_REVOKED' || result.error.code === 'REMOTE_DISABLED') {
+        throwIpcError('PRECONDITION_FAILED', 'Model source refused access on the task computer');
+      }
       throwIpcError('PRECONDITION_FAILED', 'Model source is currently unavailable');
     }
     if (pluginEngineRead) {

@@ -1,5 +1,69 @@
+import type { ToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import type Database from 'better-sqlite3';
 import type { CompactSessionToolResultsResult } from '../../client/tx/types.js';
+
+export const ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES = 8 * 1024;
+
+type CompactCardResult = (
+  text: string, limit: number, diagnostics?: ToolResultDiagnostics, preservePresentation?: boolean,
+) => string | null;
+
+export function compactStoredToolResult(
+  content: string,
+  originalBytes: number,
+  compactedAt: number,
+  extractDiagnostics: (content: unknown) => ToolResultDiagnostics | undefined,
+  preservePresentation: boolean,
+  compactCardResult?: CompactCardResult,
+): string | null {
+  const diagnostics = extractDiagnostics(content);
+  const richMarker = /xdt_(?:card_id|anchor_card_id|card_turn_end|image_urls?|video_urls?|audio_urls?|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/;
+  if (preservePresentation) {
+    if (content.includes('cindy_process_media') || content.includes('xdt-file://')) return null;
+    if (content.includes('target_session_id') && content.includes('wake_kind')) {
+      try {
+        const parsed = JSON.parse(content) as Record<string, unknown> | null;
+        if (parsed && !Array.isArray(parsed) && parsed.ok === true
+          && typeof parsed.target_session_id === 'string' && typeof parsed.wake_kind === 'string') {
+          return null;
+        }
+      } catch {
+      }
+    }
+    const mediaUrls = content.includes('cindy-media://')
+      ? [...new Set(content.match(/cindy-media:\/\/[^\s"'<>\\)\]]+/g) ?? [])]
+      : [];
+    if (richMarker.test(content)) {
+      const projected = compactCardResult?.(content, ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES, diagnostics, true);
+      if (!projected || Buffer.byteLength(projected, 'utf8') >= originalBytes) return null;
+      if (mediaUrls.length > 0) {
+        try {
+          const parsedProjected = JSON.parse(projected) as Record<string, unknown>;
+          delete parsedProjected.preview;
+          const structuredProjected = JSON.stringify(parsedProjected);
+          if (mediaUrls.some(url => !structuredProjected.includes(url))) return null;
+        } catch {
+          return null;
+        }
+      }
+      return projected;
+    }
+    if (mediaUrls.length > 0) return null;
+    if (content.includes('\\u')) {
+      const hasPresentationKey = (value: unknown): boolean =>
+        value !== null && typeof value === 'object' && !Array.isArray(value)
+        && Object.keys(value).some(key => richMarker.exec(key)?.[0] === key);
+      try {
+        const first = JSON.parse(content);
+        const payload = typeof first === 'string' ? JSON.parse(first) : first;
+        if (hasPresentationKey(payload) || (payload?.ok === true && hasPresentationKey(payload.result))) return null;
+      } catch {
+      }
+    }
+  }
+  return JSON.stringify({ type: 'tool_result_compacted', version: 1, originalBytes, compactedAt,
+    ...(diagnostics ? { diagnostics } : {}) });
+}
 
 export interface CompactSessionToolResultsExtendedInput {
   sessionId: string;
@@ -10,6 +74,7 @@ export interface CompactSessionToolResultsExtendedInput {
   afterRowid: number;
   maxScanRows: number;
   maxCompactRows: number;
+  minBytes?: number;
   skipMessageScan: boolean;
   pruneSubagentTranscripts: boolean;
   maxDeleteTranscriptRows: number;
@@ -78,10 +143,14 @@ export function isBotGroupIdleArchiveEligible(
 export function runCompactSessionToolResultsExtended(
   db: Database.Database,
   input: CompactSessionToolResultsExtendedInput,
-  extractDiagnostics: (content: unknown) => unknown,
+  extractDiagnostics: (content: unknown) => ToolResultDiagnostics | undefined,
+  compactCardResult?: CompactCardResult,
 ): CompactSessionToolResultsResult {
   const hasTable = (name: string): boolean =>
     db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+  const effectiveMinBytes = input.minBytes !== undefined && Number.isFinite(input.minBytes)
+    ? Math.max(0, Math.floor(input.minBytes))
+    : (input.allowActive ? ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES : 0);
 
   const isAlreadyCompacted = (raw: string): boolean => {
     if (!raw.startsWith('{"type":"tool_result_compacted","version":1,')) return false;
@@ -146,7 +215,8 @@ export function runCompactSessionToolResultsExtended(
         ? []
         : input.beforeCreatedAt !== undefined
           ? db.prepare(`
-            SELECT rowid, created_at AS createdAt, role, content
+            SELECT rowid, created_at AS createdAt, role,
+                   CASE WHEN role = 'tool_result' THEN content ELSE '' END AS content
               FROM messages
              WHERE session_id = ?
                AND created_at >= ?
@@ -163,7 +233,8 @@ export function runCompactSessionToolResultsExtended(
               input.maxScanRows,
             )
           : db.prepare(`
-            SELECT rowid, created_at AS createdAt, role, content
+            SELECT rowid, created_at AS createdAt, role,
+                   CASE WHEN role = 'tool_result' THEN content ELSE '' END AS content
               FROM messages
              WHERE session_id = ?
                AND created_at >= ?
@@ -192,23 +263,11 @@ export function runCompactSessionToolResultsExtended(
       if (row.role !== 'tool_result') continue;
       if (isAlreadyCompacted(row.content)) continue;
       const rowBytes = Buffer.byteLength(row.content, 'utf8');
-      const diagnostics = extractDiagnostics(row.content);
-      const nextContent = JSON.stringify(
-        diagnostics
-          ? {
-              type: 'tool_result_compacted',
-              version: 1,
-              originalBytes: rowBytes,
-              compactedAt: input.now,
-              diagnostics,
-            }
-          : {
-              type: 'tool_result_compacted',
-              version: 1,
-              originalBytes: rowBytes,
-              compactedAt: input.now,
-            },
+      if (effectiveMinBytes > 0 && rowBytes < effectiveMinBytes) continue;
+      const nextContent = compactStoredToolResult(
+        row.content, rowBytes, input.now, extractDiagnostics, input.allowActive, compactCardResult,
       );
+      if (nextContent === null) continue;
       updateMessage.run(nextContent, row.rowid);
       compactedRows += 1;
       originalBytes += rowBytes;
@@ -264,4 +323,134 @@ export function runCompactSessionToolResultsExtended(
         : {}),
     };
   })();
+}
+
+export const BOT_CONTEXT_BOUNDARIES_CTE_SQL = `WITH bot_boundaries AS (
+  SELECT m.session_id, MAX(m.created_at) AS boundary_at
+    FROM messages m
+    JOIN sessions s ON s.id = m.session_id
+   WHERE s.status = 'active'
+     AND s.source = 'bot'
+     AND m.role IN ('context_rebuild', 'agent_switch')
+     AND m.role = 'context_rebuild'
+   GROUP BY m.session_id
+)`;
+
+export interface OfflineBotSlimmingResult {
+  compactedToolResultRows: number;
+  compactedToolResultOriginalBytes: number;
+  prunedSubagentTranscriptRows: number;
+}
+
+export function compactOfflineBotHistoryAndTranscripts(
+  db: Database.Database,
+  options: {
+    compactedAt: number;
+    toolResultMinBytes: number;
+    includeTempTargets?: boolean;
+    extractDiagnostics: (content: unknown) => ToolResultDiagnostics | undefined;
+    compactCardResult?: CompactCardResult;
+    batchSize?: number;
+  },
+): OfflineBotSlimmingResult {
+  const hasTable = (name: string): boolean =>
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+  const hasCol = (table: string, col: string): boolean => hasTable(table)
+    && (db.prepare(`PRAGMA table_info('${table}')`).all() as Array<{ name: string }>).some(c => c.name === col);
+  const hasBotBoundaryCols = hasCol('sessions', 'source') && hasCol('messages', 'created_at');
+  const batchLimit = Math.max(1, Math.min(200, Math.floor(options.batchSize ?? 50)));
+
+  let compactedToolResultRows = 0;
+  let compactedToolResultOriginalBytes = 0;
+  let prunedSubagentTranscriptRows = 0;
+  let createdTempBoundaries = false;
+
+  try {
+    let boundaries: Array<{ sessionId: string; boundaryAt: number }> = [];
+    if (hasBotBoundaryCols) {
+      db.exec('DROP TABLE IF EXISTS temp.db_slimming_bot_boundaries');
+      db.exec('CREATE TEMP TABLE db_slimming_bot_boundaries (session_id TEXT PRIMARY KEY, boundary_at INTEGER NOT NULL)');
+      createdTempBoundaries = true;
+      db.exec(
+        `${BOT_CONTEXT_BOUNDARIES_CTE_SQL}
+         INSERT INTO temp.db_slimming_bot_boundaries (session_id, boundary_at)
+         SELECT session_id, boundary_at FROM bot_boundaries WHERE boundary_at IS NOT NULL`,
+      );
+      boundaries = db.prepare(
+        'SELECT session_id AS sessionId, boundary_at AS boundaryAt FROM temp.db_slimming_bot_boundaries ORDER BY session_id ASC',
+      ).all() as Array<{ sessionId: string; boundaryAt: number }>;
+
+      if (boundaries.length > 0) {
+        const selectBatch = db.prepare(`
+          SELECT rowid, created_at AS createdAt, content
+            FROM messages
+           WHERE session_id = ?
+             AND created_at >= ?
+             AND created_at < ?
+             AND (created_at > ? OR rowid > ?)
+             AND role = 'tool_result'
+             AND length(CAST(content AS BLOB)) >= ?
+             AND content NOT GLOB '{"type":"tool_result_compacted","version":1,*'
+           ORDER BY created_at ASC, rowid ASC
+           LIMIT ?
+        `);
+        const updateToolResult = db.prepare('UPDATE messages SET content = ? WHERE rowid = ?');
+
+        for (const boundary of boundaries) {
+          let afterCreatedAt = -1;
+          let afterRowid = 0;
+          for (;;) {
+            const batch = selectBatch.all(
+              boundary.sessionId,
+              afterCreatedAt,
+              boundary.boundaryAt,
+              afterCreatedAt,
+              afterRowid,
+              options.toolResultMinBytes,
+              batchLimit,
+            ) as Array<{ rowid: number; createdAt: number; content: string }>;
+            if (batch.length === 0) break;
+
+            for (const row of batch) {
+              afterCreatedAt = row.createdAt;
+              afterRowid = row.rowid;
+              const originalBytes = Buffer.byteLength(row.content, 'utf8');
+              const nextContent = compactStoredToolResult(
+                row.content, originalBytes, options.compactedAt, options.extractDiagnostics, true, options.compactCardResult,
+              );
+              if (nextContent === null) continue;
+              updateToolResult.run(nextContent, row.rowid);
+              compactedToolResultRows += 1;
+              compactedToolResultOriginalBytes += originalBytes;
+            }
+            if (batch.length < batchLimit) break;
+          }
+        }
+      }
+    }
+
+    if (hasTable('subagent_transcript_entries') && hasTable('subagent_runs')) {
+      if (options.includeTempTargets) {
+        prunedSubagentTranscriptRows += db.prepare(
+          `DELETE FROM subagent_transcript_entries
+            WHERE run_id IN (SELECT r.id FROM subagent_runs r JOIN temp.db_slimming_targets t ON t.id = r.session_id)`,
+        ).run().changes;
+      }
+      if (createdTempBoundaries && boundaries.length > 0) {
+        prunedSubagentTranscriptRows += db.prepare(
+          `DELETE FROM subagent_transcript_entries
+            WHERE run_id IN (
+              SELECT r.id FROM subagent_runs r JOIN temp.db_slimming_bot_boundaries b ON b.session_id = r.session_id
+               WHERE r.status IN ('completed', 'failed', 'stopped') AND COALESCE(r.ended_at, r.updated_at) < b.boundary_at
+            )`,
+        ).run().changes;
+      }
+    }
+  } finally {
+    if (createdTempBoundaries) {
+      db.exec('DROP TABLE IF EXISTS temp.db_slimming_bot_boundaries');
+    }
+  }
+
+  return { compactedToolResultRows, compactedToolResultOriginalBytes, prunedSubagentTranscriptRows };
 }

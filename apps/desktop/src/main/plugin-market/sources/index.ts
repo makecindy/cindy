@@ -572,6 +572,7 @@ export class MarketSourceManager {
     const executor = this.deps.gitExecutor;
     const samples: Array<string | null> = [await resolveFetchUrl(source.url, executor)];
     let branchConditional = await hasBranchConditionalConfig(executor);
+    this.deps.assertCurrent?.();
     const revision = await cloneMarketplace(
       {
         url: source.url,

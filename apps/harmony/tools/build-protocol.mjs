@@ -148,6 +148,7 @@ const bundle = await build({
       export { isToolResultFailureLike } from './packages/maker-shared/src/messagePresentation.ts';
       export { tokenizeThinkingText } from './packages/maker-shared/src/thinkingText.ts';
       export { formatToolRowText, summarizeTodoCardPresentation } from './packages/maker-shared/src/messagePresentation.ts';
+      export { formatToolResultCompactionBytes, parseToolResultCompactionMarker } from './packages/maker-shared/src/toolResultCompaction.ts';
       export { TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY } from './apps/mobile/src/i18n/agentActionVerbKeys.ts';
       export { agentActionRow as englishTool } from './apps/mobile/src/i18n/locales/en/chat.json';
       export { normalizeAnnotationPoint, shouldAppendAnnotationPoint, drawAnnotationStrokes, summarizeAnnotationRegions, ANNOTATION_STROKE_COLOR } from './packages/maker-shared/src/imageAnnotation.ts';
@@ -252,7 +253,7 @@ const bundle = await build({
       export { resolveProviderSvgColorScheme } from './apps/mobile/src/session/resolveProviderSvgColorScheme.ts';
       export { PROTOCOL_VERSION, providerPickerListArgs, isScopedPeer, CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1, CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1 } from './packages/device-link/src/protocol.ts';
       export { readVoiceCallRecord } from './apps/desktop/src/shared/voiceConversation.ts';
-      export { dbToMakerEngineKind } from './apps/desktop/src/shared/agentKindConversion.ts';
+      export { dbToMakerAgentKind, dbToMakerEngineKind } from './apps/desktop/src/shared/agentKindConversion.ts';
       export { BOT_AVATAR_MAX_BYTES, isManagedBotAvatarUrl } from './apps/desktop/src/shared/botAvatarValue.ts';
       export { sniffMediaMime } from './apps/desktop/src/main/cindy-media/sniffMediaMime.ts';
       export { classifyChatPathLinkTarget, classifyInlineCodePathCandidate, findBareFilePathMatch, resolveChatAbsPath, toWorkdirRel } from './apps/mobile/src/session/chatPathCandidate.ts';
@@ -271,6 +272,7 @@ const bundle = await build({
       export { HTML_SNAPSHOT_MAX_ENTRIES, HTML_SNAPSHOT_MAX_BYTES } from './apps/mobile/src/session/htmlDirectorySnapshot.ts';
       export { publishGroupInvite } from './apps/mobile/src/chat/publishGroupInvite.ts';
       export { uploadPublicAvatar, GROUP_AVATAR_MAX_BYTES } from './apps/mobile/src/chat/publicAvatarUpload.ts';
+      export { shareableProviders } from './apps/mobile/src/provider-share/providerShareManagementPresentation.ts';
       export { authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl, shareBaseUrl, ossApiBaseUrl } from './config/endpoint.json';
     `,
   },
@@ -302,6 +304,8 @@ const bundle = await build({
         matchesImporter(importer, '/MobileVoiceCallController.ts') ? {path:resolve(root,'packages/voice-input-core/src/SpeakerGate.ts')} : undefined);
       b.onResolve({filter:/^\.\/pluginEngines$/}, ({importer}) =>
         matchesImporter(importer, '/providerModelSections.ts') ? {path:resolve(root,'apps/mobile/src/session/pluginEngineIdentity.ts')} : undefined);
+      b.onResolve({filter:/^@\/session\/pluginEngines$/}, ({importer}) =>
+        matchesImporter(importer, '/providerShareManagementPresentation.ts') ? {path:resolve(root,'apps/mobile/src/session/pluginEngineIdentity.ts')} : undefined);
       b.onResolve({filter:/^\.\/sourceRouteProviders$/}, ({importer}) =>
         matchesImporter(importer, '/mobileModelRowPresentation.ts') ? {path:resolve(root,'apps/mobile/src/session/pluginEngineIdentity.ts')} : undefined);
       b.onResolve({filter:/^@\/device-link\/remoteResources$/}, ({importer}) =>

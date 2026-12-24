@@ -249,7 +249,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     ? (await import('./mcp-apps-raw-fixture.mjs')).createRawAppServer
     : createMockAppServer;
   const instance = await startMockAppServer({ createServer });
-  console.log('MCP Apps mock HTTP: ' + instance.url + '\nMCP Apps mock SSE: ' + instance.sseUrl);
+  console.log('Interactive view mock HTTP: ' + instance.url + '\nInteractive view mock SSE: ' + instance.sseUrl);
   for (const signal of ['SIGINT', 'SIGTERM'])
     process.once(signal, () => {
       void instance.close().then(() => process.exit(0));

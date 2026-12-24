@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "botImConnection:wecom-registration-begin",
+  "row": "| `botImConnection:wecom-registration-begin` | invoke | contract | — | 0 | `im/shared/botImWecomRegistrationIpc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

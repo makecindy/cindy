@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { EngineKind, Maker } from '@cindy/maker-core';
+import {
+  evaluateMessageSourcePolicy,
+  resolveHostExecutionSubject,
+} from '@cindy/maker-shared/execution-policy';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { readSessionSenderMessageAnchor } from '../../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
@@ -20,7 +24,7 @@ import { createQueueReorderAdapter } from '../../../desktop/src/main/maker-ipc/s
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
 import { runSessionExecutionAction } from '../../../desktop/src/main/maker-ipc/sessionExecutionActions.js';
 import { getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
-import { hasSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
+import { sendToSessionLocks } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { bindTaskActionInput, type TaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { revokeTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.js';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
@@ -61,7 +65,7 @@ export function createHostSessionControl(ports: {
   const getLive = (id: string) => ports.getMaker()?.getSession(id) ?? null;
   const queueReorder = createQueueReorderAdapter({
     getLiveSession: getLive,
-    hasSendToSessionLock,
+    hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false,
     getCoordinator: coordinator,
   });
   function captureScope(write: boolean) {
@@ -195,7 +199,14 @@ export function createHostSessionControl(ports: {
       const live = getLive(callerSessionId);
       const planning = live?.stablePlanModeState?.enabled === true
         || live?.stablePermissionModeState?.mode === 'plan';
-      const ownerVerified = !planning && coordinator().isActiveInputOwnerContinuation(callerSessionId);
+      const senderSubject = resolveHostExecutionSubject({
+        accountScopeActive:
+          coordinator().isActiveInputOwnerContinuation(callerSessionId)
+          || coordinator().isActiveInputAccountScoped(callerSessionId),
+        outlet: 'session-handoff',
+        sessionId: callerSessionId,
+      });
+      const ownerVerified = !planning && evaluateMessageSourcePolicy(senderSubject).ownerVerified;
       const relayed = !planning && (accepted?.delegatedRequest?.ownerVerified === true
         || accepted?.delegatedRequest?.delegatedText !== undefined);
       const captured = await captureAgentRequest(callerSessionId, message, accepted,

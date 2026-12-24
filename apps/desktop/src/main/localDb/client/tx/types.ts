@@ -3,6 +3,10 @@ import type { ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import type { PluginUsageTransaction, PluginUsageHandle } from '../../../../shared/pluginUsage.js';
 import type { TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
 import type { ChatCacheTransaction, ChatCacheResult } from '../../worker/opHandlers/chatCacheTx.js';
+import type {
+  PruneCompanionHotWindowArgs,
+  PruneCompanionHotWindowResult,
+} from '../../worker/opHandlers/companionHotWindowPruneTx.js';
 
 export type DbTxName =
   | 'mcpApps.viewState.save'
@@ -54,6 +58,7 @@ export type DbTxName =
   | 'message.purgeRewoundSchedulerPrompts'
   | 'message.deleteTarget'
   | 'message.delete'
+  | 'messages.pruneCompanionHotWindow'
   | 'im.deleteBindings'
   | 'im.replaceBinding'
   | 'bots.createProfile'
@@ -498,6 +503,7 @@ export interface CompactSessionToolResultsArgs {
   afterRowid?: number;
   maxScanRows?: number;
   maxCompactRows?: number;
+  minBytes?: number;
   skipMessageScan?: boolean;
   pruneSubagentTranscripts?: boolean;
   maxDeleteTranscriptRows?: number;
@@ -523,6 +529,7 @@ export interface SessionImportShareSessionRow {
   permissionMode: string;
   providerId: string | null;
   status: string;
+  shareOriginId?: string;
   sdkSessionId: string | null;
   totalTokenUsage: number;
   totalCostUsd: number;
@@ -554,6 +561,7 @@ export interface SessionImportShareMessageRow {
 }
 
 export interface SessionImportShareArgs {
+  taskImages?: import('../../worker/opHandlers/taskImageRefsCore.js').TaskImageRef[];
   session: SessionImportShareSessionRow;
   messages: SessionImportShareMessageRow[];
   replaceSessions?: Array<{ id: string; status: 'active' | 'archived' }>;
@@ -827,6 +835,8 @@ export interface BotsCreateThreadLaneArgs {
   routeKey: string;
   rootSessionId: string;
   rootClientId: string;
+  caller?: { sessionId: string; clearedAt: number | null };
+  anchor?: { id: string; summary: string };
   session: BotsReplaceCanonicalSessionArgs['session'];
 }
 
@@ -1396,6 +1406,7 @@ export type DbTxArgsByName = {
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsArgs;
   'message.deleteTarget': { sessionId: string; clientId: string };
   'message.delete': MessageDeleteArgs;
+  'messages.pruneCompanionHotWindow': PruneCompanionHotWindowArgs;
   'im.deleteBindings': ImDeleteBindingsArgs;
   'im.replaceBinding': ImReplaceBindingArgs;
   'bots.createProfile': BotsCreateProfileArgs;
@@ -1522,6 +1533,7 @@ export type DbTxResultByName = {
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsResult;
   'message.deleteTarget': { role: 'user' | 'assistant'; deletedClientIds: string[] } | null;
   'message.delete': MessageDeleteResult;
+  'messages.pruneCompanionHotWindow': PruneCompanionHotWindowResult;
   'im.deleteBindings': undefined;
   'im.replaceBinding': undefined;
   'bots.createProfile': undefined;
@@ -1542,7 +1554,7 @@ export type DbTxResultByName = {
   'bots.persistSessionPermission': { updated: boolean };
   'bots.createGroupLane': BotGroupsCreateLaneResult;
   'bots.createChannelLane': BotGroupsCreateLaneResult;
-  'bots.createThreadLane': BotGroupsCreateLaneResult;
+  'bots.createThreadLane': BotGroupsCreateLaneResult & { anchorCreated?: boolean };
   'bots.archiveChannelLanes': { archivedSessionIds: string[] };
   'bots.pruneEmptyLegacyRoutineHistory': { removed: number; botIds: string[] };
   'botGroups.create': undefined;

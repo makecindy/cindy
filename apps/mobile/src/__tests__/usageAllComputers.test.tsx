@@ -17,6 +17,7 @@ const auth = vi.hoisted(() => ({
   accountGeneration: 1,
   user: { id: 'user-a', membershipKind: 'personal' },
 }));
+vi.mock('@/recap/RecapTicket', () => ({ RecapTicket: () => null }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
 
 const deviceLink = vi.hoisted(() => ({
@@ -576,6 +577,18 @@ describe('UsageScreen scope switching', () => {
     tap('scopeSwitcher');
     tap('scope.' + id);
   };
+
+  it('names the usual computer when the automatic choice is only standing in', () => {
+    const store = multipleComputers('pc');
+    const computers = store.computers.filter(({ id }) => id === 'pc');
+    setMockStore({ ...store, computers, automatic: { deviceId: 'mac', checkedOn: '2026-12-23', behindDays: 0 } });
+    act(() => { root.render(<UsageScreen />); });
+    expect(container.textContent).toContain('Office PC');
+    expect(container.textContent).toContain('usageAutomaticAway');
+    setMockStore({ ...store, automatic: { deviceId: 'pc', checkedOn: '2026-12-23', behindDays: 0 } });
+    act(() => { root.render(<UsageScreen />); });
+    expect(container.textContent).not.toContain('usageAutomaticAway');
+  });
 
   it('shows only the automatic computer until the user explicitly switches or requests all computers', () => {
     setMockStore(multipleComputers());

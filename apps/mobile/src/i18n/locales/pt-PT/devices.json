@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "Retrospetiva",
+    "poster": "Cartaz",
+    "share": "Partilhar vídeo",
+    "templates": "Modelos",
+    "done": "Concluir",
+    "saved": "Guardado em Fotografias",
+    "connect": "Ligue um computador para sincronizar o histórico",
+    "partial": "Sincronização parcial",
+    "retry": "Tentar de novo",
+    "failed": "Verifique as permissões ou tente sem música.",
+    "hint": "Deslize para cima para ver modelos e para os lados para mudar de capítulo. Prima sem soltar para pausar.",
+    "single": "Computador selecionado",
+    "invite": "A sua retrospetiva de {{year}}",
+    "daysTogether": "{{days}} dias com a Cindy",
+    "oneDay": "Um dia com a Cindy",
+    "save": "Guardar vídeo",
+    "empty": "Sem uso",
+    "watch": "Retrospetiva de {{year}}"
+  },
   "widgetGuideAction": "Adicionar widget",
   "widgetGuideIntro": "Os widgets são pequenos cartões no ecrã principal. Veja a quota restante e os tokens usados hoje sem abrir o Cindy.",
   "widgetGuideExample": "Um widget do Cindy junto aos ícones das aplicações no ecrã principal.",
@@ -12,6 +32,7 @@
   "usageOther": "Outros",
   "usageTitle": "Resumo de utilização",
   "usageAutomatic": "Automático",
+  "usageAutomaticAway": "De momento, não é possível aceder a {{name}}",
   "usageAllComputers": "Todos os computadores",
   "usageAllWaitingNotice": "A aguardar dados: {{names}}",
   "usageAllOutdatedNotice": "Atualize o Cindy em: {{names}}",
@@ -769,7 +790,9 @@
         "automations": "Tarefas automatizadas",
         "taskCreated": "Tarefas criadas por outras tarefas",
         "teammates": "Tarefas de amigos",
-        "im": "Tarefas de IM"
+        "im": "Tarefas de IM",
+        "taskSuggestions": "Sugestões de tarefas",
+        "inboxClearedHint": "Aviso de caixa de entrada vazia"
       },
       "taskInfoSection": {
         "identity": "Identificadores da tarefa",
@@ -842,6 +865,7 @@
     },
     "viewAllConversations": "Ver as {{count}} tarefas",
     "viewAllRuns": "Ver as {{count}} execuções",
+    "viewAllRunsEntry": "Ver todas as execuções",
     "preview": {
       "needAttention": "{{count}} precisam de atenção",
       "waiting": "{{count}} em espera",
@@ -1140,6 +1164,7 @@
     "artifacts": "Artefactos",
     "direct": "Mensagens de amigos",
     "settings": "Modelos e permissões",
+    "confirmToggleOff": "Desativar",
     "search": "Pesquisar mensagens",
     "models": "Cadeia de modelos",
     "permissions": "Permissões de operação",

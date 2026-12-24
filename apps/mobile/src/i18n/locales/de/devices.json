@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "Jahresrückblick",
+    "poster": "Poster",
+    "share": "Video teilen",
+    "templates": "Vorlagen",
+    "done": "Fertig",
+    "saved": "In Fotos gesichert",
+    "connect": "Computer zum Synchronisieren verbinden",
+    "partial": "Nur teilweise synchronisiert",
+    "retry": "Erneut versuchen",
+    "failed": "Berechtigungen prüfen oder ohne Musik versuchen.",
+    "hint": "Nach oben für Vorlagen, seitlich für Kapitel wischen. Zum Pausieren halten.",
+    "single": "Ausgewählter Computer",
+    "invite": "Dein Jahresrückblick {{year}}",
+    "daysTogether": "{{days}} Tage mit Cindy",
+    "oneDay": "Ein Tag mit Cindy",
+    "save": "Video speichern",
+    "empty": "Keine Nutzung",
+    "watch": "Jahresrückblick {{year}}"
+  },
   "widgetGuideAction": "Widget hinzufügen",
   "widgetGuideIntro": "Widgets sind kleine Karten auf deinem Startbildschirm. So siehst du dein restliches Kontingent und den heutigen Tokenverbrauch, ohne Cindy zu öffnen.",
   "widgetGuideExample": "Ein Cindy-Widget neben App-Symbolen auf dem Startbildschirm.",
@@ -12,6 +32,7 @@
   "usageOther": "Sonstige",
   "usageTitle": "Nutzungsübersicht",
   "usageAutomatic": "Automatisch",
+  "usageAutomaticAway": "{{name}} ist gerade nicht erreichbar",
   "usageAllComputers": "Alle Computer",
   "usageAllWaitingNotice": "Wartet auf Daten: {{names}}",
   "usageAllOutdatedNotice": "Cindy aktualisieren: {{names}}",
@@ -761,7 +782,9 @@
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
         "teammates": "Aufgaben von Freunden",
-        "im": "IM-Aufgaben"
+        "im": "IM-Aufgaben",
+        "taskSuggestions": "Aufgabenvorschläge",
+        "inboxClearedHint": "Hinweis bei leerem Posteingang"
       },
       "taskInfoSection": {
         "identity": "Aufgabenkennzeichen",
@@ -834,6 +857,7 @@
     },
     "viewAllConversations": "Alle {{count}} Aufgaben anzeigen",
     "viewAllRuns": "Alle {{count}} Ausführungen anzeigen",
+    "viewAllRunsEntry": "Alle Ausführungen anzeigen",
     "preview": {
       "needAttention": "{{count}} benötigen Aufmerksamkeit",
       "waiting": "{{count}} warten",
@@ -1128,6 +1152,7 @@
     "artifacts": "Artefakte",
     "direct": "Freund-Nachrichten",
     "settings": "Modelle & Berechtigungen",
+    "confirmToggleOff": "Deaktivieren",
     "search": "Nachrichten durchsuchen",
     "models": "Modellkette",
     "permissions": "Aktionsberechtigungen",

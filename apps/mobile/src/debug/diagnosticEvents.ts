@@ -1,5 +1,5 @@
 import { isSyncErrorCode } from "./syncErrorCode";
-import { redactMobileDebugText } from "./mobileDebugRecord";
+import { crashEvidence, safeCrashClass, safeCrashId, safeCrashScene, safeCrashThread, safeProcessEvidence } from "./androidCrashEvidence";
 
 export type DiagnosticEvent = {
   at: number;
@@ -63,6 +63,55 @@ export const JS_ERROR_FRAME_KEYS = [
   "line3",
   "column3",
 ] as const;
+export const JS_ERROR_COMPONENTS = [
+  "session-root",
+  "session-header",
+  "session-messages",
+  "session-tail",
+  "session-interaction",
+  "session-composer",
+  "session-sheets",
+  "session-share",
+  "session-drawer",
+  "session-overlay",
+] as const;
+export type JsErrorComponent = (typeof JS_ERROR_COMPONENTS)[number];
+export const JS_ERROR_REASONS = [
+  "react_hooks_mismatch",
+  "call_stack_exceeded",
+  "invalid_time_value",
+  "invalid_array_length",
+  "invalid_repeat_count",
+  "invalid_locale",
+  "invalid_currency",
+  "invalid_number_digits",
+  "out_of_bounds",
+] as const;
+export type JsErrorReason = (typeof JS_ERROR_REASONS)[number];
+
+const JS_ERROR_COMPONENT_SET = new Set<string>(JS_ERROR_COMPONENTS);
+const JS_ERROR_REASON_SET = new Set<string>(JS_ERROR_REASONS);
+const REACT_ERROR_REASON_RE = /^react_error_[1-9]\d{0,3}$/;
+const JS_BUNDLE_SOURCE_RE = /^(?:embedded|ota:[a-f0-9]{32})$/;
+
+export function safeJsErrorComponent(value: unknown): JsErrorComponent | undefined {
+  return typeof value === "string" && JS_ERROR_COMPONENT_SET.has(value)
+    ? (value as JsErrorComponent)
+    : undefined;
+}
+
+export function safeJsErrorReason(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  return JS_ERROR_REASON_SET.has(value) || REACT_ERROR_REASON_RE.test(value)
+    ? value
+    : undefined;
+}
+
+export function safeJsErrorBundleSource(value: unknown): string | undefined {
+  return typeof value === "string" && JS_BUNDLE_SOURCE_RE.test(value)
+    ? value
+    : undefined;
+}
 const outcomes = ["applied", "superseded", "failed"];
 const nativeCrashSources = ["exit_info", "uncaught_java"];
 const nativeCrashReasons = [
@@ -81,9 +130,6 @@ const nativeMemoryBuckets = [
   "512m-1g",
   "1g+",
 ];
-const safeClassRe = /^[A-Za-z0-9_.$]{1,120}$/;
-const safeThreadRe = /^[A-Za-z0-9_.\-:#]{1,48}$/;
-const MAX_UPLOAD_CRASH_TRACE_CHARS = 2000;
 function boundedNumber(value: unknown): value is number {
   return (
     typeof value === "number" &&
@@ -143,6 +189,12 @@ export function projectDiagnostic(
       const name = JS_ERROR_NAMES.find((value) => value === record.name);
       if (name) fields.name = name;
       if (record.stage === "launch") fields.stage = "launch";
+      const component = safeJsErrorComponent(record.component);
+      if (component) fields.component = component;
+      const reason = safeJsErrorReason(record.reason);
+      if (reason) fields.reason = reason;
+      const source = safeJsErrorBundleSource(record.source);
+      if (source) fields.source = source;
       for (const key of JS_ERROR_FRAME_KEYS)
         if (boundedNumber(record[key])) fields[key] = record[key];
     }
@@ -160,19 +212,25 @@ export function projectDiagnostic(
         fields.foreground = record.foreground;
       else if (typeof record.foreground === "boolean")
         fields.foreground = record.foreground ? "true" : "false";
-      if (typeof record.errorName === "string" && safeClassRe.test(record.errorName))
-        fields.errorName = record.errorName;
+      const errorName = safeCrashClass(record.errorName);
+      if (errorName) fields.errorName = errorName;
       if (typeof record.sizeBucket === "string" && nativeMemoryBuckets.includes(record.sizeBucket))
         fields.sizeBucket = record.sizeBucket;
-      if (typeof record.thread === "string" && safeThreadRe.test(record.thread))
-        fields.thread = record.thread;
-      if (typeof record.trace === "string" && record.trace.trim()) {
-        fields.trace = record.trace
-          .trim()
-          .split("\n")
-          .map((line) => redactMobileDebugText(line))
-          .join("\n")
-          .slice(0, MAX_UPLOAD_CRASH_TRACE_CHARS);
+      const thread = safeCrashThread(record.thread);
+      if (thread) fields.thread = thread;
+      const process = safeProcessEvidence(record);
+      Object.assign(fields, process);
+      const exitId = safeCrashId(record.exitId);
+      if (exitId) fields.exitId = exitId;
+      const scene = safeCrashScene(record.scene);
+      if (scene) fields.scene = scene;
+      const evidence = crashEvidence(fields.reason, record.trace, process.anr, fields.status);
+      const trace = evidence.kind.startsWith("native_trace_")
+        ? ["native-trace: " + evidence.kind.slice("native_trace_".length), evidence.stack].filter(Boolean).join("\n")
+        : evidence.stack;
+      if (trace) {
+        const header = typeof record.trace === "string" && /^(?:Authorization:|\[redacted credential header\])/i.test(record.trace);
+        fields.trace = header ? "[redacted credential header]\n" + trace : trace;
       }
     }
   }

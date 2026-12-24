@@ -1,5 +1,5 @@
 import { useRoutingPrivacy } from './routingPrivacy';
-import { sourceQuotaStatus, sourceUsesPoolCredits, sourceQuotaForDisplay, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
+import { isEffectiveSubscriptionAccount, sourceDisplayQuotaStatus, sourceQuotaStatus, sourceUsesPoolCredits, sourceQuotaForDisplay, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RotateCcw, Sparkles, X } from 'lucide-react';
 import { useInRouterContext } from 'react-router-dom';
@@ -24,8 +24,11 @@ import {
 import { providerShareAgentDeviceId } from '@/features/provider-share/providerShareFormat';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import type { StandaloneProvider } from '@/features/model-groups/relationGraph';
-import { remoteAccountPoolKey, useRemoteProviderAccountPools } from '@/features/model-groups/providerAccountPools';
+import { remoteAccountPoolKey, useRemoteProviderAccountPools, type RemoteAccountPoolTarget } from '@/features/model-groups/providerAccountPools';
 import { isSameAccountRemoteOpenAiSubscription } from '../../../shared/providerQuotaSource';
+import { remoteProviderGroupOf } from '@/lib/remoteProviderGroups';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { isOpenAiSubscriptionProvider } from '@cindy/model-providers';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { useDevicesPluginEngines } from '@/hooks/usePluginEngines';
 import type { useProviders } from '@/hooks/useProviders';
@@ -53,6 +56,7 @@ import { cn } from '@/lib/utils';
 import {
   isMergedRouteSource,
   DEFAULT_MODEL_GROUP_TIER,
+  MODEL_GROUP_EFFORTS,
   MODEL_GROUP_LIMITS,
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
@@ -60,6 +64,7 @@ import {
   modelGroupUsesAlignment,
   modelGroupWeight,
   sourceRouteModelShown,
+  type ModelGroupEffort,
   type ModelGroupException,
   type ModelGroupsConfig,
   type ModelGroupSource,
@@ -79,7 +84,7 @@ import {
 } from '../../../shared/providerGroup';
 import type { RouteStrategy } from '../../../shared/routeStrategy';
 import { routeStrategySelectGroups } from '@/features/model-groups/routeStrategyOptions';
-import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
+import { isUnusedDefaultAccount, type SubscriptionAccountView, type SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
 import {
   formatPluginEngineAccountLabel,
   formatProviderAccountLabel,
@@ -248,6 +253,9 @@ export interface SourceOption {
   fallbackOnly?: boolean;
   pool?: SubscriptionPoolView;
   remotePool?: SubscriptionPoolView;
+  remoteGroup?: ProviderGroupConfig;
+  remoteGroupAccounts?: readonly SubscriptionAccountView[];
+  confirmedAccountCount?: number;
   keyChecks?: LocalProviderKeyChecks['checks'];
   retained?: boolean;
   visibility?: Record<string, boolean>;
@@ -255,10 +263,33 @@ export interface SourceOption {
 
 const optionKey = (source: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId' | 'accountId'>) => modelGroupSourceKey(source);
 const usableProvider = (provider: Provider) => provider.connected && !provider.suspended && !provider.removed && !provider.subscriptionPoolAlias;
+const confirmedSubscriptionProvider = (provider: Provider) => usableProvider(provider)
+  && !provider.openAiAccount?.reconnectRequired && (!provider.access || provider.access.kind === 'subscription');
 const usableLocalPluginEngine = (engine: PluginEngineView) =>
   !engine.suspended && isPluginEngineSelectable(engine) && (engine.models.length > 0 || engine.defaultModelAllowed !== false);
 const usableRemotePluginEngine = (engine: PluginEngineView) =>
   isPluginEngineOfferedRemotely(engine) && (engine.models.length > 0 || engine.defaultModelAllowed !== false);
+
+function remoteGroupAccountCount(
+  members: readonly { target: RemoteAccountPoolTarget; pool: SubscriptionPoolView | undefined }[],
+): number | undefined {
+  const keys = new Set<string>();
+  const targets = new Set<string>();
+  for (const { target, pool } of members) {
+    const key = remoteAccountPoolKey(target);
+    if (targets.has(key)) continue;
+    targets.add(key);
+    if (!pool || pool.providerId !== target.providerId || !Array.isArray(pool.accounts)) return undefined;
+    for (const account of pool.accounts) {
+      if (!isEffectiveSubscriptionAccount(account)) continue;
+      const accountKey = account.accountKey?.trim();
+      keys.add(accountKey
+        ? JSON.stringify([accountKey])
+        : JSON.stringify([target.deviceId, target.providerId, account.id]));
+    }
+  }
+  return keys.size;
+}
 
 export function useSourceOptions(
   rememberedDeviceIds: readonly (string | null | undefined)[] = [],
@@ -272,13 +303,54 @@ export function useSourceOptions(
   const { devices } = useRouteDevices();
   const deviceIds = useMemo(() => (devices ?? []).map((device) => device.deviceId), [devices]);
   const catalogs = useRouteDevicesProviders(deviceIds, { retainDisplaySnapshot: true });
-  const remotePoolTargets = useMemo(() => configuredSources.flatMap(({ agentDeviceId, providerId }) => {
-    if (!agentDeviceId) return [];
-    const provider = catalogs.get(agentDeviceId)?.providers.find(item => item.id === providerId);
-    return provider && !provider.removed && provider.remoteInvocationEnabled !== false
-      && isSameAccountRemoteOpenAiSubscription(agentDeviceId, provider)
-      ? [{ deviceId: agentDeviceId, providerId }] : [];
-  }), [configuredSources, catalogs]);
+  const selfDeviceId = useCurrentAuthDeviceId();
+  const { remotePoolTargets, remoteGroups, localGroupPoolIds } = useMemo(() => {
+    const remotePoolTargets: RemoteAccountPoolTarget[] = [];
+    const remoteGroups = new Map<string, { group: ProviderGroupConfig; members: RemoteAccountPoolTarget[]; complete: boolean }>();
+    const localGroupPoolIds = new Set<string>();
+    const listedDevices = new Set(deviceIds);
+    const getProvider = (deviceId: string, providerId: string) => {
+      const catalog = listedDevices.has(deviceId) ? catalogs.get(deviceId) : undefined;
+      return catalog?.retained ? undefined : catalog?.providers.find(provider => provider.id === providerId);
+    };
+    for (const { agentDeviceId, providerId } of configuredSources) {
+      if (!agentDeviceId || agentDeviceId === selfDeviceId) continue;
+      const provider = getProvider(agentDeviceId, providerId);
+      if (!provider || provider.removed || provider.remoteInvocationEnabled === false) continue;
+      const group = remoteProviderGroupOf(provider);
+      if (!group) {
+        if (isSameAccountRemoteOpenAiSubscription(agentDeviceId, provider)) remotePoolTargets.push({ deviceId: agentDeviceId, providerId });
+        continue;
+      }
+      if (target || isProviderShareAgentDeviceId(agentDeviceId) || isSharedTaskPeer(agentDeviceId)) continue;
+      const key = remoteAccountPoolKey({ deviceId: agentDeviceId, providerId });
+      if (remoteGroups.has(key)) continue;
+      const members: RemoteAccountPoolTarget[] = [];
+      let complete = true;
+      for (const member of group.members) {
+        if (member.paused || member.kind === 'share') continue;
+        const deviceId = member.kind === 'local' ? agentDeviceId : member.agentDeviceId;
+        if (!deviceId) continue;
+        const entry = { deviceId, providerId: member.providerId };
+        if (deviceId === selfDeviceId) {
+          const local = providers.find(provider => provider.id === member.providerId);
+          if (!local || !usableProvider(local) || !isOpenAiSubscriptionProvider(local)) continue;
+          localGroupPoolIds.add(member.providerId);
+          complete &&= confirmedSubscriptionProvider(local) && !loading && !loadFailed && !error;
+        } else {
+          const remote = getProvider(deviceId, member.providerId);
+          if (!remote || remote.removed || remote.suspended || !isSameAccountRemoteOpenAiSubscription(deviceId, remote)) continue;
+          remotePoolTargets.push(entry);
+          const catalog = catalogs.get(deviceId);
+          complete &&= confirmedSubscriptionProvider(remote) && remote.remoteInvocationEnabled === true
+            && !catalog?.loading && !catalog?.error;
+        }
+        members.push(entry);
+      }
+      remoteGroups.set(key, { group, members, complete: complete && members.length === group.members.filter(member => !member.paused).length });
+    }
+    return { remotePoolTargets, remoteGroups, localGroupPoolIds };
+  }, [configuredSources, deviceIds, catalogs, providers, selfDeviceId, target, loading, loadFailed, error]);
   const remotePools = useRemoteProviderAccountPools(remotePoolTargets);
   const localPluginEngines = useRoutePluginEngines(true);
   const { devices: selectableDevices } = useSelectableDevices();
@@ -298,16 +370,17 @@ export function useSourceOptions(
     if (pluginDeviceIds.length > 0) readRemotePluginCatalogues();
   }, [pluginDeviceIds, readRemotePluginCatalogues]);
 
-  const poolProviderKey = useMemo(() => [
+  const poolProviderKey = useMemo(() => [...new Set([
+    ...localGroupPoolIds,
     ...providers
       .filter((provider) => !provider.removed && !provider.subscriptionPoolAlias && ((provider.subscriptionAccountKeys?.length ?? 0) >= 2 || Boolean(provider.subscriptionPool) || Boolean(provider.subscriptionAccountPool)))
       .map((provider) => provider.id),
     ...localPluginEngines
       .filter((engine) => !engine.suspended && Boolean(engine.accounts?.methods.length))
       .map((engine) => engine.providerId),
-  ]
+  ])]
     .sort()
-    .join('\n'), [providers, localPluginEngines]);
+    .join('\n'), [providers, localPluginEngines, localGroupPoolIds]);
   const [poolViews, setPoolViews] = useState<Record<string, SubscriptionPoolView>>({});
   useEffect(() => {
     const api = pageApi.subscriptionAccounts;
@@ -527,6 +600,14 @@ export function useSourceOptions(
             provider,
           };
         }
+        const poolKey = remoteAccountPoolKey({ deviceId: device.deviceId, providerId: provider.id });
+        const remoteGroup = remoteGroups.get(poolKey);
+        const memberPools = remoteGroup?.members.map(target => ({
+          target,
+          pool: target.deviceId === selfDeviceId ? poolViews[target.providerId] : remotePools.get(remoteAccountPoolKey(target)),
+        }));
+        const confirmedAccountCount = remoteGroup?.complete && memberPools
+          ? remoteGroupAccountCount(memberPools) : undefined;
         return {
           usable: usableProvider(provider),
           key: optionKey({ providerId: provider.id, agentDeviceId: device.deviceId }),
@@ -535,7 +616,11 @@ export function useSourceOptions(
           visibility: catalogs.get(device.deviceId)?.modelVisibilityOverrides,
           ...remoteProviderSourceDisplay(provider, device.name),
           provider,
-          remotePool: remotePools.get(remoteAccountPoolKey({ deviceId: device.deviceId, providerId: provider.id })),
+          ...(remoteGroup ? {
+            remoteGroup: remoteGroup.group,
+            remoteGroupAccounts: memberPools?.flatMap(({ pool }) => pool?.accounts ?? []),
+            confirmedAccountCount,
+          } : { remotePool: remotePools.get(poolKey) }),
         };
       })),
     ...pluginDeviceList.flatMap((device) => {
@@ -561,7 +646,7 @@ export function useSourceOptions(
         label: device.name ? `${baseName} · ${device.name}` : baseName,
       }];
     }),
-  ], [providers, poolViews, remotePools, keyChecks, localPluginEngines, devices, catalogs, pluginDeviceList, remotePluginCatalogues, receivedShares, t]);
+  ], [providers, poolViews, remoteGroups, remotePools, selfDeviceId, keyChecks, localPluginEngines, devices, catalogs, pluginDeviceList, remotePluginCatalogues, receivedShares, t]);
   return { options, localProvidersLoaded: loading === false && !loadFailed && !error };
 }
 
@@ -799,6 +884,7 @@ function SourceRouteDetailWithTasks(props: SourceRouteDetailProps & { taskRouteI
 }
 
 const EMPTY_PROVIDER_TASK_USAGE: ProviderTaskUsage = { rows: [], summary: providerTaskSummary([]) };
+const FOLLOW_AUTO_EFFORT = '__follow_model__';
 
 function SourceRouteProviderTasks({ name, usage, sourceGroups }: {
   name: string;
@@ -809,6 +895,18 @@ function SourceRouteProviderTasks({ name, usage, sourceGroups }: {
     providerName: name, routeScoped: true, sourceGroups,
   });
   return <span ref={rootRef} className="contents" data-route-tasks-total={sourceGroups ? true : undefined}>{usageStatus}{dialog}</span>;
+}
+
+function remoteSourceCountLabel(option: SourceOption | undefined, accounts: number, source: ModelGroupSource, t: ReturnType<typeof useTranslation>['t']) {
+  if (option?.remoteGroup) {
+    const computers = providerGroupDeviceCount(option.remoteGroup.members);
+    const count = option.confirmedAccountCount ?? 0;
+    return count > computers
+      ? `${t('modelGroups.auto.computers', { count: computers })} · ${t('modelGroups.auto.accounts', { count })}`
+      : t('modelGroups.auto.computers', { count: computers });
+  }
+  return accounts >= 2 && isSameAccountRemoteOpenAiSubscription(source.agentDeviceId, option?.provider)
+    ? t('modelGroups.auto.accounts', { count: accounts }) : undefined;
 }
 
 function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = false, taskRouteIndex, tasksBySource, routeTasks, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: SourceRouteDetailProps & {
@@ -831,6 +929,17 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
   const setStrategy = (strategy: RouteStrategy) => (route.auto
     ? void save((latest) => ({ ...latest, autoStrategy: { ...(latest.autoStrategy ?? {}), [route.id]: strategy } }))
     : patchOwn((current) => ({ ...current, strategy })));
+  const setEffort = (effort: ModelGroupEffort | undefined) => void save((latest) => {
+    const rest = Object.fromEntries(Object.entries(latest.autoEffort ?? {}).filter(([id]) => id !== route.id));
+    return { ...latest, autoEffort: effort !== undefined ? { ...rest, [route.id]: effort } : rest };
+  });
+  const autoEffortOptions = useMemo(
+    () => [
+      { value: FOLLOW_AUTO_EFFORT, label: t('modelGroups.settings.autoEffortFollow') },
+      ...MODEL_GROUP_EFFORTS.map((value) => ({ value, label: t(`effortLevels.${value}`) })),
+    ],
+    [t],
+  );
   const setAutoSwitch = (on: boolean) => (route.auto
     ? void save((latest) => {
       const rest = (latest.autoSwitchOff ?? []).filter((id) => id !== route.id);
@@ -992,6 +1101,23 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                 trailing={<StrategySelect label={t('modelGroups.settings.pick')} value={route.strategy}
                   strategies={MODEL_GROUP_STRATEGIES} onChange={setStrategy} />}
               />
+              {route.auto && (
+                <SettingsRow
+                  title={t('modelGroups.settings.effort')}
+                  hint={t('modelGroups.settings.effortHint')}
+                  wrap
+                  trailing={
+                    <Select
+                      data-settings-search-action="Sets the default reasoning effort for this automatic route"
+                      label={t('modelGroups.settings.effort')}
+                      value={route.effort ?? FOLLOW_AUTO_EFFORT}
+                      options={autoEffortOptions}
+                      width="sm"
+                      onValueChange={(value) => setEffort(value === FOLLOW_AUTO_EFFORT ? undefined : value as ModelGroupEffort)}
+                    />
+                  }
+                />
+              )}
               <SettingsRow
                 title={t('modelGroups.settings.autoSwitch.title')}
                 hint={t('modelGroups.settings.autoSwitch.hint')}
@@ -1027,7 +1153,12 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                 const { title: rowTitle, detail: rowDetailHint } = sourceDisplayOf(source);
                 const tier = source.tier ?? DEFAULT_MODEL_GROUP_TIER;
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
-                const quota = sourceQuotaForDisplay(sourceQuotaStatus(options, source), reason, t);
+                const quota = sourceQuotaForDisplay(sourceDisplayQuotaStatus(options, source), reason, t);
+                const accounts = Math.max(
+                  option?.remotePool?.accounts.filter(account => !account.paused && !isUnusedDefaultAccount(account)).length ?? 0,
+                  option?.provider?.subscriptionAccountKeys?.length ?? 0,
+                );
+                const remoteLabel = remoteSourceCountLabel(option, accounts, source, t);
                 const poolUsesCredits = sourceUsesPoolCredits(options, source);
                 const offHint = modelGroupUsesAlignment(route.strategy)
                   ? t('modelGroups.settings.sourceOffAlignmentHint') : !route.auto ? null
@@ -1061,7 +1192,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                     }
                     title={<ProviderLink source={source} name={rowTitle} ariaName={label} />}
                     hint={(() => {
-                      const detail = [rowDetailHint, sameHint, summary].filter(Boolean).join(' · ');
+                      const detail = [rowDetailHint, remoteLabel, sameHint, summary].filter(Boolean).join(' · ');
                       if (!quota && !poolUsesCredits) return sourceRowHint(detail, reason);
                       return <>
                         {sourceRowHint(detail, reason)}

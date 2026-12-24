@@ -30,6 +30,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Switch,
   View,
@@ -87,6 +88,7 @@ import { taskAutoArchive } from './taskAutoArchive';
 import { formatByteSize } from '@cindy/maker-shared/file-preview';
 import {
   GHOST_CARD_PENDING_LEGACY_MS,
+  GHOST_CARD_PENDING_UNCONFIRMED_MS,
   ghostCardPendingNotice,
   normalizeGhostCardPendingLabel,
   parseGhostCardPendingView,
@@ -152,11 +154,12 @@ function parsePrSettingsMeta(value: unknown): PrSettingsMeta | undefined {
     : [];
   return title || lines.length ? { ...(title ? { title } : {}), lines } : undefined;
 }
-function parse(value: unknown): {
+type ParsedCard = {
   pluginId: string;
   revision: string;
   items: Action[];
   form: GhostCardFormField[] | null;
+  formKey: string;
   changeAction?: string;
   mail?: MailCardData | null;
   legacyMail?: boolean;
@@ -167,8 +170,17 @@ function parse(value: unknown): {
   taskArchive?: TaskArchive;
   structured?: StructuredParts;
   pending?: GhostCardPendingView | null;
-} | null {
+};
+const parsedCards = new WeakMap<object, ParsedCard | null>();
+function parse(value: unknown): ParsedCard | null {
   if (!value || typeof value !== "object") return null;
+  const cached = parsedCards.get(value);
+  if (cached !== undefined) return cached;
+  const parsed = parseCard(value);
+  parsedCards.set(value, parsed);
+  return parsed;
+}
+function parseCard(value: unknown): ParsedCard | null {
   const data = value as Record<string, unknown>;
   if (
     typeof data.pluginId !== "string" ||
@@ -220,6 +232,9 @@ function parse(value: unknown): {
     });
   const prSettings = parsePrSettingsMeta(data.prSettings);
   const structured = parseStructuredParts(data.structured);
+  const form = parseGhostCardForm(data.form);
+  const changeAction =
+    typeof data.changeAction === "string" ? data.changeAction : undefined;
   return {
     mail: parseMailCard(data.mail),
     legacyMail: data.legacyMail === true,
@@ -227,9 +242,9 @@ function parse(value: unknown): {
     pluginId: data.pluginId,
     revision: data.revision,
     items,
-    form: parseGhostCardForm(data.form),
-    changeAction:
-      typeof data.changeAction === "string" ? data.changeAction : undefined,
+    form,
+    formKey: changeAction ?? JSON.stringify(form),
+    changeAction,
     live: typeof data.live === "string" && data.live.length <= 64 ? data.live : undefined,
     ...(prSettings ? { prSettings } : {}),
     prStatus: parsePrStatusSlots(data.prStatus),
@@ -248,12 +263,16 @@ export function PluginCardActions({
   callId,
   onOpenAttachment,
   onOpenSessionLink,
+  shortcutLabel,
+  onDismissShortcut,
   text,
 }: {
   data: unknown;
   deviceId?: string;
   sessionId: string;
   callId: string;
+  shortcutLabel?: string;
+  onDismissShortcut?: () => void;
   onOpenAttachment?: (url: string, name: string) => void;
   onOpenSessionLink?: (url: string) => void;
   text?: string;
@@ -263,6 +282,8 @@ export function PluginCardActions({
     <CardControls
       key={`${deviceId}:${sessionId}:${callId}:${parsed.pluginId}`}
       {...parsed}
+      shortcutLabel={shortcutLabel}
+      onDismissShortcut={onDismissShortcut}
       deviceId={deviceId}
       sessionId={sessionId}
       callId={callId}
@@ -275,6 +296,7 @@ export function PluginCardActions({
 function CardControls({
   form,
   changeAction,
+  formKey,
   mail,
   legacyMail,
   mailUpload,
@@ -292,6 +314,8 @@ function CardControls({
   callId,
   onOpenAttachment,
   onOpenSessionLink,
+  shortcutLabel,
+  onDismissShortcut,
   text,
 }: {
   structured?: StructuredParts;
@@ -303,6 +327,7 @@ function CardControls({
   taskArchive?: TaskArchive;
   form: GhostCardFormField[] | null;
   changeAction?: string;
+  formKey: string;
   mail?: MailCardData | null;
   legacyMail?: boolean;
   mailUpload?: boolean;
@@ -312,6 +337,8 @@ function CardControls({
   deviceId: string;
   sessionId: string;
   callId: string;
+  shortcutLabel?: string;
+  onDismissShortcut?: () => void;
   onOpenAttachment?: (url: string, name: string) => void;
   onOpenSessionLink?: (url: string) => void;
 }) {
@@ -411,7 +438,6 @@ function CardControls({
   const archiveHint = autoArchive && autoArchiveState !== "inactive" ? autoArchiveState : undefined;
   const [prompt, setPrompt] = useState<Action>();
   const [draft, setDraft] = useState("");
-  const formKey = changeAction ?? JSON.stringify(form);
   const formRetired = history || ['sent', 'deleted'].includes(mail?.state ?? '');
   useEffect(() => () => releaseGhostCardFormDelivery(JSON.stringify([deviceId, sessionId]), callId),
     [deviceId, sessionId, callId, formKey, formRetired]);
@@ -559,6 +585,7 @@ function CardControls({
             && page.current === lease) {
             page.current = undefined;
             setLease(undefined);
+            if (shortcutSent.current) setActionFailed(true);
             return;
           }
         }
@@ -759,6 +786,30 @@ function CardControls({
       if (clickNotice) clickNotice.phase = 'dispatched';
     }
   };
+  const shortcutSent = useRef(false);
+  const waitingForShortcut = !!onDismissShortcut && !previewIntent && !pluginNotice &&
+    !actionFailed && !unknown && !confirm && !modelRequest;
+  useEffect(() => {
+    if (!waitingForShortcut) return;
+    const timer = setTimeout(() => setUnknown(true), GHOST_CARD_PENDING_UNCONFIRMED_MS);
+    return () => clearTimeout(timer);
+  }, [waitingForShortcut]);
+  useEffect(() => {
+    if (!onDismissShortcut || shortcutSent.current) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || shortcutSent.current || !current()) return;
+      shortcutSent.current = true;
+      const action = items[0];
+      if (items.length !== 1 || !action || action.url !== undefined || action.prompt !== undefined ||
+          action.toggle || action.submit || form || mail || changeAction) {
+        setActionFailed(true);
+        return;
+      }
+      void submit(action).then(sent => { if (!sent && current()) setActionFailed(true); });
+    });
+    return () => { cancelled = true; };
+  }, [onDismissShortcut, items]);
   const choose = (action: Action) => {
     if (action.url) {
       if (ghostCardSessionLinkId(action.url)) {
@@ -858,7 +909,7 @@ function CardControls({
     </View>;
   }
   return (
-    <View style={[styles.root, mail && !history && styles.mailCard]}>
+    <View style={onDismissShortcut ? undefined : [styles.root, mail && !history && styles.mailCard]}>
       {modelRequest && lease && focused && foreground && status === 'online' && current() && !previewIntent && !confirm && !prompt ? (
         <PluginModelPicker key={modelRequest.requestId} request={modelRequest} deviceId={deviceId} pushRefreshActive={focused}
           onAnswer={async route => {
@@ -888,6 +939,7 @@ function CardControls({
             const intentId = previewIntent.id;
             dismissedPreviews.current.add(intentId);
             setPreviewIntent(undefined);
+            onDismissShortcut?.();
             void invokePlugin(invoke, deviceId, pluginId, 'intent:ack', { pageId: lease, intentId })
               .catch(() => { if (lifetime.current === token && current()) setUnknown(true); });
           }}
@@ -904,6 +956,24 @@ function CardControls({
           readMedia={() => Promise.reject(new Error('PLUGIN_PAGE_CLOSED'))}
         />
       ) : null}
+      {onDismissShortcut ? (!previewIntent && !confirm && !modelRequest ? (
+        <Modal transparent visible={focused && foreground} onRequestClose={onDismissShortcut}>
+          <View style={styles.scrim}>
+            <View style={[styles.dialog, styles.shortcutDialog]} accessibilityViewIsModal>
+              <ScrollView style={styles.shortcutScroll} contentContainerStyle={styles.shortcutContent}>
+                <Text style={styles.title}>{shortcutLabel}</Text>
+                {unknown || actionFailed || status !== 'online' ? (
+                  <Text style={styles.note}>{t(unknown ? 'plugins.pageUnconfirmed' : 'plugins.actionFailed')}</Text>
+                ) : pluginNotice ? <Text style={styles.note}>{pluginNotice}</Text> :
+                  <ActivityIndicator color={colors.textPrimary} />}
+              </ScrollView>
+              <Pressable accessibilityRole="button" style={styles.button} onPress={onDismissShortcut}>
+                <Text style={styles.label}>{t('plugins.cancel')}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal>
+      ) : null) : <>
       {structuredCard ? (
         <PluginStructuredCard
           lines={projectedLines}
@@ -1431,6 +1501,7 @@ function CardControls({
           {pluginNotice}
         </Text>
       ) : null}
+      </>}
       <Modal
         visible={Boolean(focused && foreground && (prompt || confirm))}
         transparent
@@ -1814,6 +1885,9 @@ const makeStyles = (c: ThemeColors) =>
       backgroundColor: c.surface,
     },
     danger: { color: c.destructive },
+    shortcutDialog: { maxHeight: '90%' },
+    shortcutScroll: { flexGrow: 0, flexShrink: 1 },
+    shortcutContent: { gap: spacing.md },
     scrim: {
       flex: 1,
       alignItems: "center",

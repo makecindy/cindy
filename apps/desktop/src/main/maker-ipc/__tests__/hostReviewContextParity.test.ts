@@ -441,7 +441,7 @@ it('gives both Auto reviewers the verified catalog for the exact remote Worker r
     const f = catalogFixture(launcher);
     await f.queryThroughMcp();
     const review = createAutoPermissionReviewer({
-      logger: { debug() {}, warn() {} },
+      logger: { debug() {}, info() {}, warn() {} },
       async requestText(_request, prompt) {
         const [instructions, evidence] = prompt.split('\n<review_input>\n');
         instructionsWithEvidence.push(instructions!);
@@ -499,6 +499,79 @@ it.each([
     modelSourceConfirmed: true, revision: 'untrusted' } } as AutoReviewRequest;
   expect((await f.prepareRequest(forged)).verifiedOrcaWorkerRoute).toBeUndefined();
   expect(f.catalogReads()).toBe(2);
+});
+
+it('recognizes strict cindy_orca call_tool envelopes across Claude, Pi, and Codex and rejects malformed envelopes', async () => {
+  const f = catalogFixture();
+  await f.queryCatalogs();
+
+  const validRequests: AutoReviewRequest[] = [
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: workerArgs }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp:cindy_orca:call_tool', { name: 'create_worker', args: workerArgs }) },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolName: 'call_tool',
+        toolParams: { name: 'create_worker', args: workerArgs },
+        message: 'Allow create_worker',
+      }),
+    },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolParams: { name: 'create_worker', args: workerArgs },
+        message: 'Allow create_worker',
+      }),
+    },
+  ];
+
+  for (const request of validRequests) {
+    const prepared = await f.prepareRequest(request);
+    expect(prepared.verifiedOrcaWorkerRoute).toEqual({
+      executionDeviceConfirmed: true,
+      modelSourceConfirmed: true,
+      revision: expect.any(String),
+    });
+  }
+
+  const invalidRequests: AutoReviewRequest[] = [
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: ' create_worker', args: workerArgs }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: workerArgs, extra: true }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_workers', args: workerArgs }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: [] }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker' }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__different_server__call_tool', { name: 'create_worker', args: workerArgs }) },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolName: 'list_workers',
+        toolParams: { name: 'create_worker', args: workerArgs },
+      }),
+    },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'other_server',
+        toolName: 'call_tool',
+        toolParams: { name: 'create_worker', args: workerArgs },
+      }),
+    },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolName: 'call_tool',
+        toolParams: { name: 'create_worker', args: workerArgs, extra: 1 },
+      }),
+    },
+  ];
+
+  for (const request of invalidRequests) {
+    expect((await f.prepareRequest(request)).verifiedOrcaWorkerRoute).toBeUndefined();
+  }
 });
 
 type CatalogFixture = ReturnType<typeof catalogFixture>;
@@ -710,6 +783,38 @@ describe('host-verified send_to_worker target context', () => {
     }));
     expect(codexPrepared.verifiedOrcaWorkerTarget).toEqual(acpPrepared.verifiedOrcaWorkerTarget);
 
+    for (const callToolRequest of [
+      f.sendRequest('worker-1', {
+        agentKind: 'claude-code',
+        toolName: 'mcp__cindy_orca__call_tool',
+        input: { name: 'send_to_worker', args: { target_session_id: 'worker-1', message: 'Apply edit.' } },
+      }),
+      f.sendRequest('worker-1', {
+        agentKind: 'pi',
+        toolName: 'mcp:cindy_orca:call_tool',
+        input: { name: 'send_to_worker', args: { target_session_id: 'worker-1', message: 'Apply edit.' } },
+      }),
+      f.sendRequest('worker-1', {
+        agentKind: 'codex',
+        toolName: 'mcp:cindy_orca',
+        input: {
+          serverName: 'cindy_orca',
+          toolName: 'call_tool',
+          toolParams: { name: 'send_to_worker', args: { target_session_id: 'worker-1', message: 'Apply edit.' } },
+        },
+      }),
+      f.sendRequest('worker-1', {
+        agentKind: 'codex',
+        toolName: 'mcp:cindy_orca',
+        input: {
+          serverName: 'cindy_orca',
+          toolParams: { name: 'send_to_worker', args: { target_session_id: 'worker-1', message: 'Apply edit.' } },
+        },
+      }),
+    ]) {
+      expect((await f.prepareRequest(callToolRequest)).verifiedOrcaWorkerTarget).toEqual(acpPrepared.verifiedOrcaWorkerTarget);
+    }
+
     f.runtime.liveWorker = { getStatus: () => 'active', stablePermissionModeState: { mode: 'bypassPermissions', generation: 2 } };
     expect((await f.prepareRequest(f.sendRequest('worker-1'))).verifiedOrcaWorkerTarget?.permissionMode).toBe('bypassPermissions');
 
@@ -736,6 +841,26 @@ describe('host-verified send_to_worker target context', () => {
       f.sendRequest('missing-worker'),
       f.sendRequest('worker-1', { toolName: 'mcp__different_server__send_to_worker' }),
       f.sendRequest('worker-1', { toolName: 'mcp__cindy_orca__evil__send_to_worker' }),
+      f.sendRequest('worker-1', {
+        toolName: 'mcp__cindy_orca__call_tool',
+        input: { name: 'send_to_worker', args: { target_session_id: 'worker-1', message: 'Apply edit.' }, extra: true },
+      }),
+      f.sendRequest('worker-1', {
+        toolName: 'mcp:cindy_orca',
+        input: {
+          serverName: 'other_server',
+          toolName: 'call_tool',
+          toolParams: { name: 'send_to_worker', args: { target_session_id: 'worker-1', message: 'Apply edit.' } },
+        },
+      }),
+      f.sendRequest('worker-1', {
+        toolName: 'mcp:cindy_orca',
+        input: {
+          serverName: 'cindy_orca',
+          toolName: 'list_workers',
+          toolParams: { name: 'send_to_worker', args: { target_session_id: 'worker-1', message: 'Apply edit.' } },
+        },
+      }),
       { ...f.sendRequest('worker-1'), authorizationContext: { requesterAuthority: 'guest', source: 'group' } },
       { ...f.sendRequest('worker-1'), subagentCall: true },
     ];

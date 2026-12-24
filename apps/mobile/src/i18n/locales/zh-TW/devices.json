@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "年度回顧",
+    "poster": "年度海報",
+    "share": "分享影片",
+    "templates": "範本",
+    "done": "完成",
+    "saved": "已儲存到相簿",
+    "connect": "連接電腦後即可同步用量記錄",
+    "partial": "部分電腦未同步",
+    "retry": "重試",
+    "failed": "儲存失敗，請檢查權限或關閉配樂後重試",
+    "hint": "上滑換範本，左右滑動切換章節，長按暫停",
+    "single": "所選電腦",
+    "invite": "你的 {{year}} 年度回顧",
+    "daysTogether": "和 Cindy 一起的 {{days}} 天",
+    "oneDay": "和 Cindy 的這一天",
+    "save": "儲存影片",
+    "empty": "暫無用量",
+    "watch": "{{year}} 年度回顧"
+  },
   "widgetGuideAction": "加入小工具",
   "widgetGuideIntro": "小工具是放在主畫面上的小卡片。不用打開 Cindy，就能查看訂閱餘量和今天的 Token 用量。",
   "widgetGuideExample": "主畫面上，Cindy 小工具和 App 圖示排在一起。",
@@ -12,6 +32,7 @@
   "usageOther": "其他",
   "usageTitle": "用量概覽",
   "usageAutomatic": "自動",
+  "usageAutomaticAway": "暫時連不上 {{name}}",
   "usageAllComputers": "全部電腦",
   "usageAllWaitingNotice": "尚未同步：{{names}}",
   "usageAllOutdatedNotice": "需更新 Cindy：{{names}}",
@@ -761,7 +782,9 @@
         "automations": "自動化任務",
         "taskCreated": "由其他任務建立的任務",
         "teammates": "夥伴的任務",
-        "im": "IM 任務"
+        "im": "IM 任務",
+        "taskSuggestions": "任務推薦",
+        "inboxClearedHint": "收件匣清空提示"
       },
       "taskInfoSection": {
         "identity": "任務標識",
@@ -834,6 +857,7 @@
     },
     "viewAllConversations": "檢視全部 {{count}} 條任務",
     "viewAllRuns": "檢視全部 {{count}} 次執行",
+    "viewAllRunsEntry": "檢視全部執行",
     "preview": {
       "needAttention": "{{count}} 個需關注",
       "waiting": "等待處理 {{count}} 個",
@@ -1128,6 +1152,7 @@
     "artifacts": "成果",
     "direct": "夥伴往來",
     "settings": "模型與權限",
+    "confirmToggleOff": "關閉",
     "search": "搜尋訊息",
     "models": "模型候選鏈",
     "permissions": "操作權限",

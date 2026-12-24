@@ -7,6 +7,8 @@ import {
   persistLaunchWindowJsCrash,
   readStoredCrashDiagnostics,
   setCrashDiagnosticsTestOverrides,
+  supportsCrashScene,
+  updateCrashScene,
   type LaunchCrashStorageAdapter,
 } from "./nativeCrashDiagnostics";
 
@@ -190,6 +192,61 @@ describe("native crash diagnostics parsing and storage", () => {
     await clearStoredCrashDiagnostics();
     expect(clearMock).toHaveBeenCalledTimes(1);
     expect(launchStorage.value).toBeNull();
+  });
+
+  it("keeps 24 unique native exits and validates the scene before use", () => {
+    const now = 1_750_000_000_000;
+    const rows = Array.from({ length: 30 }, (_, index) => ({
+      id: `exit:${now}:${index + 1}`, source: "exit_info", reason: "signaled", status: 9,
+      pid: index + 1, timestampMs: now, scene: index ? "active|session|heap=low|age=1s" : "private",
+    }));
+    const parsed = parseNativeCrashRecords([rows[0], ...rows], now);
+    expect(parsed).toHaveLength(24);
+    expect(parsed[0]!.scene).toBeUndefined();
+    expect(parsed[0]!.foreground).toBeUndefined();
+    expect(parsed[1]!.scene).toBe("active|session|heap=low|age=1s");
+  });
+
+  it("retains verified identity after a clock rollback and drops malformed evidence independently", () => {
+    const now = 1_750_000_000_000;
+    const origin = "1.2.3(42)@12345678123412341234123456789abc|start=u|sample=u";
+    const scene = "background|session|heap=low|age=u";
+    const row = { id: "exit:1:2", source: "exit_info", reason: "anr", timestampMs: now, origin, scene };
+    const parse = (extra: Partial<typeof row>) => parseNativeCrashRecords([{ ...row, ...extra }], now)[0]!;
+    expect(parse({})).toMatchObject({ origin, scene });
+    const invalidScene = parse({ scene: scene.replace("age=u", "age=private") });
+    expect(invalidScene.origin).toBe(origin);
+    expect(invalidScene.scene).toBeUndefined();
+    const invalidOrigin = parse({ origin: origin.replace("sample=u", "sample=/private") });
+    expect(invalidOrigin.scene).toBe(scene);
+    expect(invalidOrigin.origin).toBeUndefined();
+  });
+
+  it("keeps background CPU evidence only for validated excessive resource exits", () => {
+    const now = 1_750_000_000_000;
+    const work = "cpu=15000/60000|bg=300000|svc=none|link=online|win=u|q=u/u|rc=u|retry=u|io=u|to=u|thr=net|js=100|by=native";
+    const resource = "main|cpu=31%|win=300s|bg=601s|limit=25%";
+    const row = { id: "exit:1:2", source: "exit_info", reason: "excessive_resource", timestampMs: now, work, resource };
+    const parse = (extra: Record<string, unknown>) => parseNativeCrashRecords([{ ...row, ...extra }], now)[0]!;
+    expect(parse({})).toMatchObject({ work, resource });
+    expect(parse({ resource: "webview|cpu" }).resource).toBe("webview|cpu");
+    expect(parse({ resource: "main|Bearer private" }).resource).toBeUndefined();
+    expect(parse({ resource: `${resource}\nprivate` }).resource).toBeUndefined();
+    expect(parse({ reason: "low_memory" }).resource).toBeUndefined();
+    expect(parse({ work: work.replace("thr=net", "thr=private") }).work).toBeUndefined();
+    expect(parse({ work: work.replace("|by=native", "") }).work).toBeUndefined();
+    expect(parse({ work: work.slice(0, work.indexOf("|thr=")) }).work).toBe(work.slice(0, work.indexOf("|thr=")));
+  });
+
+  it("probes the bridge and tolerates old or failing native builds", () => {
+    setCrashDiagnosticsTestOverrides({ nativeModule: () => ({ readCrashRecords: async () => "[]" }) });
+    expect(supportsCrashScene()).toBe(false);
+    expect(() => updateCrashScene("active", "home")).not.toThrow();
+    const update = vi.fn(async () => { throw new Error("unavailable"); });
+    setCrashDiagnosticsTestOverrides({ nativeModule: () => ({ updateCrashScene: update }) });
+    expect(supportsCrashScene()).toBe(true);
+    updateCrashScene("active", "home");
+    expect(update).toHaveBeenCalledExactlyOnceWith("active", "home", "", "");
   });
 
   it("degrades smoothly when the native crash module is unavailable or fails", async () => {

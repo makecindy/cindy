@@ -1,0 +1,257 @@
+import fs from 'node:fs';
+import net from 'node:net';
+import * as nodeModule from 'node:module';
+import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
+import { isMainThread } from 'node:worker_threads';
+import { useSynchronousHooks } from '../loaders/hook-mode.mjs';
+
+type ResolveHookContext = { conditions?: string[]; importAttributes?: Record<string, string>; parentURL?: string };
+type ResolveHookResult = { url: string; shortCircuit?: boolean; format?: string };
+type NextResolve = (specifier: string, context?: ResolveHookContext) => ResolveHookResult;
+type LoadHookContext = { conditions?: string[]; format?: string | null; importAttributes?: Record<string, string> };
+type LoadHookResult = { format: string; shortCircuit?: boolean; source?: string | ArrayBufferView };
+type NextLoad = (url: string, context?: LoadHookContext) => LoadHookResult;
+
+const credentialsUrl = new URL('../credentials/store.mjs', import.meta.url).href;
+const authFetchUrl = new URL('../auth-fetch.mjs', import.meta.url).href;
+const barrierUrl = new URL('../agent/platform-startup-barrier.ts', import.meta.url).href;
+const barrierJsUrl = new URL('../agent/platform-startup-barrier.js', import.meta.url).href;
+const cutoverUrl = new URL('../agent/production-cutover.ts', import.meta.url).href;
+const cutoverJsUrl = new URL('../agent/production-cutover.js', import.meta.url).href;
+const VIRTUAL_CUTOVER = 'cindy:host-cutover-process-fixture';
+
+function eventsFile(): string | undefined {
+  const dir = process.env.CINDY_HOST_PROCESS_EVENTS_DIR;
+  return dir ? path.join(dir, 'host-process-events.jsonl') : undefined;
+}
+
+export function logHostProcessEvent(event: Record<string, unknown>): void {
+  const file = eventsFile();
+  if (!file) return;
+  fs.appendFileSync(file, `${JSON.stringify({ ts: Date.now(), pid: process.pid, ...event })}\n`, 'utf8');
+}
+
+export function readHostProcessEvents(dir: string): Array<Record<string, unknown>> {
+  const file = path.join(dir, 'host-process-events.jsonl');
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>);
+}
+
+function loopbackTarget(args: unknown[]): string | null {
+  const [first, second] = args;
+  if (typeof first === 'string' && !/^\d+$/.test(first)) return null;
+  const options = (first && typeof first === 'object' ? first : { port: first, host: second }) as { path?: string; host?: string };
+  if (options.path) return null;
+  const host = options.host ?? 'localhost';
+  return ['localhost', '127.0.0.1', '::1'].includes(host) ? null : host;
+}
+
+function installLoopbackOnlyNetwork(): void {
+  const connect = net.Socket.prototype.connect;
+  net.Socket.prototype.connect = function guardedConnect(this: net.Socket, ...args: unknown[]) {
+    const host = loopbackTarget(args);
+    if (host !== null) {
+      logHostProcessEvent({ type: 'blocked_connect', host });
+      process.nextTick(() => this.destroy(Object.assign(new Error(`fixture blocked outbound connection to ${host}`), { code: 'ECONNREFUSED' })));
+      return this;
+    }
+    return (connect as (...values: unknown[]) => net.Socket).apply(this, args);
+  } as typeof net.Socket.prototype.connect;
+}
+
+const COMPANION_OFFER = `${path.sep}bots${path.sep}.initial-companion`;
+const COMPANION_WORKSPACE = `${path.sep}bots${path.sep}cindy-default${path.sep}workspace`;
+
+async function waitForCompanionGate(gate: string): Promise<void> {
+  while (!fs.existsSync(gate)) {
+    // real-wait: the parent test opens this gate only after the Host acknowledged its stop request.
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+function observeDefaultCompanion(): void {
+  const promises = fs.promises as unknown as Record<'access' | 'lstat', (...args: unknown[]) => Promise<unknown>>;
+  const access = promises.access;
+  const lstat = promises.lstat;
+  const gate = process.env.CINDY_HOST_TEST_COMPANION_GATE;
+  let gated = false;
+  promises.access = function (this: unknown, ...args: unknown[]) {
+    if (String(args[0]).endsWith(COMPANION_OFFER)) logHostProcessEvent({ type: 'companion_offer_probe', at: Date.now() });
+    return access.apply(this, args);
+  };
+  promises.lstat = async function (this: unknown, ...args: unknown[]) {
+    if (gate && !gated && String(args[0]).endsWith(COMPANION_WORKSPACE)) {
+      gated = true;
+      logHostProcessEvent({ type: 'companion_gate_waiting', at: Date.now() });
+      await waitForCompanionGate(gate);
+      logHostProcessEvent({ type: 'companion_gate_released', at: Date.now() });
+    }
+    return lstat.apply(this, args);
+  };
+  syncBuiltinESMExports();
+}
+
+if (isMainThread && process.execArgv.some(arg => arg.includes('host-cutover-process'))) {
+  const slowFs = (globalThis as Record<symbol, unknown>)[Symbol.for('cindy.testSlowFs')] as { seed?: number } | undefined;
+  logHostProcessEvent({ type: 'process_boot', slowFsSeed: slowFs?.seed ?? null });
+  installLoopbackOnlyNetwork();
+  observeDefaultCompanion();
+  const registerHooks = (nodeModule as unknown as {
+    registerHooks?: (hooks: { resolve: typeof resolve; load: typeof load }) => void;
+  }).registerHooks;
+  if (useSynchronousHooks && registerHooks) registerHooks({ resolve, load });
+  else nodeModule.register(import.meta.url);
+}
+
+export function resolve(specifier: string, context: ResolveHookContext, next: NextResolve): ResolveHookResult {
+  if (context.parentURL && specifier.startsWith('.')) {
+    const requested = new URL(specifier, context.parentURL).href;
+    if (requested === credentialsUrl || requested === authFetchUrl || requested === barrierUrl || requested === barrierJsUrl)
+      return { url: import.meta.url, shortCircuit: true };
+    if ((requested === cutoverUrl || requested === cutoverJsUrl) && context.parentURL !== VIRTUAL_CUTOVER)
+      return { url: VIRTUAL_CUTOVER, shortCircuit: true };
+  }
+  return next(specifier, context);
+}
+
+export function load(url: string, context: LoadHookContext, next: NextLoad): LoadHookResult {
+  if (url !== VIRTUAL_CUTOVER) return next(url, context);
+  return {
+    format: 'module',
+    shortCircuit: true,
+    source: `
+      export * from ${JSON.stringify(cutoverUrl)};
+      import { captureCutoverStartup as realCapture, openProductionCutover as realOpen, listenForCutoverClient } from ${JSON.stringify(cutoverUrl)};
+      import { admitHostProfile } from ${JSON.stringify(new URL('../agent/handover-admission.ts', import.meta.url).href)};
+      import { CLIENT_REGISTRY_DIRECTORY } from ${JSON.stringify(new URL('../../../desktop/src/main/host-cutover-launch.ts', import.meta.url).href)};
+      import { join } from 'node:path';
+      export async function captureCutoverStartup(profile, requested, windows) {
+        const snapshot = await realCapture(profile, requested, windows);
+        if (snapshot && !('linux' in snapshot) && !('windows' in snapshot)) {
+          return { ...snapshot, before: new Map(), boot: { ...snapshot.boot, boot: process.env.CINDY_HOST_TEST_BOOT_ID || 'next-boot-for-test' }, quietSinceBoot: true };
+        }
+        return snapshot;
+      }
+      export async function startHostProfileCutover(profile, startup, drizzle, held, releaseServiceLease) {
+        const cutover = await realOpen(profile, startup, undefined, async () => new Map())
+          .catch(error => { releaseServiceLease(); throw error; });
+        const occupancy = await admitHostProfile(profile, drizzle, cutover?.cutover, held).catch(async error => {
+          try { await cutover?.release(); } finally { releaseServiceLease(); }
+          throw error;
+        });
+        const bind = cutover && 'bindSharedTaskRetirement' in cutover && cutover.bindSharedTaskRetirement;
+        const lease = occupancy.admission;
+        let opening;
+        return {
+          admission: lease,
+          bindSharedTaskRetirement: bind && lease ? (current) => bind(lease, current) : undefined,
+          signal: cutover?.signal,
+          clientRegistry(directory) { return occupancy.admission ? join(directory, CLIENT_REGISTRY_DIRECTORY) : directory; },
+          listen(endpoint, token, lost) {
+            opening = listenForCutoverClient(occupancy.admission, endpoint, token, async () => cutover.clientBarrier, lost);
+            return opening;
+          },
+          async drainClients(stopProxy) {
+            try { await stopProxy(); } finally { if (opening) await (await opening)(); }
+          },
+          async finishCleanShutdown(removeEndpoint) {
+            if (!cutover || !('checkpoint' in cutover) || cutover.signal.aborted) return;
+            removeEndpoint?.();
+            await cutover.checkpoint();
+            await cutover.finishClean(() => { try { occupancy.release(); } finally { releaseServiceLease(); } });
+          },
+          async closeAfterShutdown(release) {
+            try { await cutover?.release(); } finally { release(); }
+          },
+          release() {
+            try { void cutover?.release(); } finally { occupancy.release(); }
+          },
+        };
+      }
+    `,
+  };
+}
+
+export async function acquireDesktopStartupBarrier() {
+  const lifetime = new AbortController();
+  return {
+    signal: lifetime.signal,
+    assertCurrent() { if (lifetime.signal.aborted) throw new Error('Startup barrier released'); },
+    async release() { lifetime.abort(); },
+  };
+}
+
+export function captureSingletonLock(): () => boolean {
+  return () => true;
+}
+
+export class SafeStorageUnavailableError extends Error {}
+
+function credentialFile(dir: string): string {
+  return path.join(dir, 'fixture-credentials.json');
+}
+
+function readCredentials(dir: string): Record<string, string> {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(credentialFile(dir), 'utf8')) as unknown;
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, string> : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCredentials(dir: string, records: Record<string, string>): void {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(credentialFile(dir), JSON.stringify(records), 'utf8');
+}
+
+export async function createCredentialStore(options: { userDataDir?: string } = {}) {
+  const dir = options.userDataDir || process.env.CINDY_HOST_DATA_DIR || '';
+  const { serializeAuthSessionRecord } = await import('@cindy/auth-client');
+  const { AUTH_SESSION_KEY } = await import('../../../desktop/src/main/authCredentialKeys.ts');
+  const initial = readCredentials(dir);
+  if (!initial[AUTH_SESSION_KEY]) {
+    initial[AUTH_SESSION_KEY] = serializeAuthSessionRecord(process.env.CINDY_HOST_REGION === 'global' ? 'global' : 'cn', 'fixture-refresh');
+    writeCredentials(dir, initial);
+  }
+  return {
+    read(key: string): string | null {
+      const records = readCredentials(dir);
+      return Object.prototype.hasOwnProperty.call(records, key) ? records[key] : null;
+    },
+    write(key: string, value: string): void {
+      writeCredentials(dir, { ...readCredentials(dir), [key]: value });
+    },
+    remove(key: string): void {
+      const records = readCredentials(dir);
+      delete records[key];
+      writeCredentials(dir, records);
+    },
+    encrypt(value: string): string {
+      return `fixture-enc:${Buffer.from(String(value), 'utf8').toString('base64')}`;
+    },
+    decrypt(token: string): string {
+      if (typeof token !== 'string' || !token.startsWith('fixture-enc:')) throw new Error('Invalid fixture encrypted secret');
+      return Buffer.from(token.slice('fixture-enc:'.length), 'base64').toString('utf8');
+    },
+  };
+}
+
+export const createPreparedLinuxCredentialStore = (options: { userDataDir?: string } = {}) => createCredentialStore(options);
+
+export async function hostAuthFetch(input: string | URL | Request, _init?: RequestInit, beforeDispatch?: () => void): Promise<Response> {
+  const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+  const ownerId = process.env.CINDY_HOST_OWNER || 'host-process-owner';
+  const membership = { id: ownerId, kind: 'personal', role: 'owner', displayName: 'Host Fixture', email: null, orgId: null, orgName: null };
+  if (url.origin === 'https://fixture.invalid' && url.pathname === '/api/auth/refresh') {
+    beforeDispatch?.();
+    return Response.json({ accessToken: 'fixture-access-token', refreshToken: 'fixture-refresh', membership });
+  }
+  if (url.origin === 'https://fixture.invalid' && url.pathname === '/api/me') {
+    beforeDispatch?.();
+    return Response.json({ membership, passportId: 'fixture-passport', identities: [membership] });
+  }
+  logHostProcessEvent({ type: 'blocked_auth_request', origin: url.origin });
+  throw new Error(`Unexpected authentication request in Host process fixture: ${url.origin}`);
+}

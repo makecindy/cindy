@@ -18,6 +18,7 @@ import type { AudioGate } from './SpeakerGate';
 import { AdaptiveVoicedDetector } from './pcmActivity';
 import {
   DEFAULT_MAX_REFINE_CHUNK_CHARS,
+  endsWithSentenceBoundary,
   extractRecentRefinedContext,
   hasAdditionalSentence,
   joinRefinedSegments,
@@ -76,6 +77,7 @@ type VoiceInputControllerOptions = {
   callbacks: VoiceInputCallbacks;
   stableWaitMs?: number;
   pauseRefinementEnabled?: boolean;
+  prefetchShortSentence?: boolean;
   refineRequestBudget?: () => RefineRequestBudget | undefined;
   maxRefineChunkChars?: number;
   sessionRotation?: SessionRotationOptions;
@@ -106,6 +108,7 @@ export class VoiceInputController {
   private readonly callbacks: VoiceInputCallbacks;
   private readonly stableWaitMs: number;
   private readonly pauseRefinementEnabled: boolean;
+  private readonly prefetchShortSentence: boolean;
   private readonly refineRequestBudget?: () => RefineRequestBudget | undefined;
   private readonly maxRefineChunkChars: number;
   private readonly sessionRotation?: SessionRotationOptions;
@@ -119,6 +122,8 @@ export class VoiceInputController {
   private lastSoundAt = 0;
   private lastTranscriptChangeAt = 0;
   private pauseRefinement?: PendingRefinement;
+  private pauseTimer?: ReturnType<typeof setTimeout>;
+  private preparedStopRefinement?: PendingRefinement;
   private lastPauseAttemptRaw = '';
   private frozenSegments: FrozenRefinedSegment[] = [];
   private liveRefinementPreview?: { basedOnText: string; text: string };
@@ -159,6 +164,7 @@ export class VoiceInputController {
     this.callbacks = options.callbacks;
     this.stableWaitMs = options.stableWaitMs ?? 500;
     this.pauseRefinementEnabled = options.pauseRefinementEnabled ?? false;
+    this.prefetchShortSentence = options.prefetchShortSentence ?? false;
     this.refineRequestBudget = options.refineRequestBudget;
     this.maxRefineChunkChars = options.maxRefineChunkChars ?? DEFAULT_MAX_REFINE_CHUNK_CHARS;
     this.sessionRotation = options.sessionRotation;
@@ -275,6 +281,12 @@ export class VoiceInputController {
     this.asr.appendAudio(chunk, trace);
   }
 
+  prepareStopRefinement(): void {
+    if (this.state !== 'listening' || !this.asrStarted || this.latestTranscriptSource !== 'stable') return;
+    if (this.sessionRotationInFlight || this.networkRecoveryInFlight || this.preparedStopRefinement) return;
+    this.preparedStopRefinement = this.startOptimisticRefinement(this.runId);
+  }
+
   async stop(options?: VoiceInputStopOptions): Promise<void> {
     if (this.state !== 'listening') return;
     const runId = this.runId;
@@ -286,7 +298,9 @@ export class VoiceInputController {
     this.logger.record({ type: 'stop_clicked', runId, at: Date.now() });
     if (this.audioGate) await this.audioGate.finish().catch(() => undefined);
     if (runId !== this.runId || this.leftSubmittingState()) return;
-    const optimisticRefinement = skipRefinement ? undefined : this.startOptimisticRefinement(runId);
+    let optimisticRefinement = skipRefinement ? undefined
+      : this.preparedStopRefinement ?? this.startOptimisticRefinement(runId);
+    this.preparedStopRefinement = undefined;
     const interrupted = (): boolean => {
       if (runId !== this.runId) return true;
       if (!this.currentRunCancelled) return false;
@@ -315,6 +329,9 @@ export class VoiceInputController {
     if (interrupted()) return;
     const text = normalizeSubmittedText(stable || this.latestTranscript);
     const source = stable ? 'stable' : this.latestTranscriptSource;
+    if (!skipRefinement && text && optimisticRefinement?.text !== text && this.pauseRefinement?.text === text) {
+      optimisticRefinement = this.pauseRefinement;
+    }
 
     await this.asr.stop();
 
@@ -480,11 +497,12 @@ export class VoiceInputController {
           elapsedMs: performance.now() - this.startedAt,
         });
         break;
-      case 'partial':
+      case 'partial': {
         if (this.state !== 'listening' && this.state !== 'submitting') return;
-        if (event.text !== this.latestTranscript) this.lastTranscriptChangeAt = performance.now();
+        const submissionText = event.submissionText ?? event.text;
+        if (submissionText !== this.latestTranscript) this.lastTranscriptChangeAt = performance.now();
         this.latestPartial = event.text;
-        this.latestTranscript = event.text;
+        this.latestTranscript = submissionText;
         this.latestTranscriptSource = 'partial';
         this.resetStallCounters();
         if (this.state !== 'listening') return;
@@ -498,8 +516,9 @@ export class VoiceInputController {
             text: event.text,
           });
         }
-        this.publishDraft(event.text, 'partial');
+        this.publishDraft('partial');
         break;
+      }
       case 'stable':
         if (this.state !== 'listening' && this.state !== 'submitting') return;
         if (event.text !== this.latestTranscript) this.lastTranscriptChangeAt = performance.now();
@@ -514,7 +533,7 @@ export class VoiceInputController {
           text: event.text,
         });
         if (this.state === 'listening') {
-          this.publishDraft(event.text, 'stable');
+          this.publishDraft('stable');
         }
         this.pendingStableResolvers.splice(0).forEach((resolve) => resolve(event.text));
         break;
@@ -596,7 +615,8 @@ export class VoiceInputController {
     return joinRefinedSegments(frozen.cumulativeRefined, cleanTail, rawTail);
   }
 
-  private publishDraft(text: string, source: VoiceInputDraftSource): void {
+  private publishDraft(source: VoiceInputDraftSource): void {
+    const text = this.latestTranscriptSource === 'partial' ? this.latestPartial : this.latestStable;
     let normalized = text.trim();
     if (!normalized) return;
     const rawText = normalizeSubmittedText(text);
@@ -672,7 +692,22 @@ export class VoiceInputController {
   private maybeRefineDuringPause(): void {
     if (!this.pauseRefinementEnabled || !this.refiner || this.state !== 'listening') return;
     const now = performance.now();
-    if (now - this.lastSoundAt < 2_000 || now - this.lastTranscriptChangeAt < 2_000) return;
+    if (this.preparedStopRefinement || !this.latestTranscript) return;
+    const quietMs = now - Math.max(this.lastSoundAt, this.lastTranscriptChangeAt);
+    const prefetch = this.prefetchShortSentence && !this.lastPauseAttemptRaw && !this.pauseRefinement
+      && this.latestTranscriptSource === 'stable' && this.latestTranscript.length < 40
+      && endsWithSentenceBoundary(this.latestTranscript) && quietMs < 2_000;
+    const remaining = (prefetch ? 1_000 : 2_000) - quietMs;
+    if (remaining > 0) {
+      if (this.pauseTimer === undefined && remaining <= ASR_STALL_CHECK_INTERVAL_MS) {
+        this.pauseTimer = setTimeout(() => {
+          this.pauseTimer = undefined;
+          if (this.networkRecoveryInFlight || this.sessionRotationInFlight || !this.asrStarted) return;
+          this.maybeRefineDuringPause();
+        }, Math.ceil(remaining));
+      }
+      return;
+    }
     if (this.pauseRefinement && !this.pauseRefinement.settled) return;
     const fullRaw = normalizeSubmittedText(this.latestTranscript);
     if (!fullRaw || fullRaw === this.lastPauseAttemptRaw) return;
@@ -718,6 +753,12 @@ export class VoiceInputController {
       segmentIds: [createVoiceInputId()],
     });
     this.pauseRefinement = request;
+    if (prefetch) {
+      void request.promise.then(({ error }) => {
+        if (error && this.pauseRefinement === request) this.pauseRefinement = undefined;
+      });
+      return;
+    }
     void request.promise.then(({ result }) => {
       if (runId !== this.runId || this.currentRunCancelled) return;
       if (this.pauseRefinement !== request) return;
@@ -739,7 +780,7 @@ export class VoiceInputController {
         });
         if (this.state === 'listening') {
           this.liveRefinementPreview = { basedOnText: targetRawEnd, text: result.refinedText };
-          this.publishDraft(this.latestTranscript, 'refinement');
+          this.publishDraft('refinement');
         }
       } else if (result.rejectionReason === 'no_change' && frozenPrefixRefined) {
         const cumulative = joinRefinedSegments(frozenPrefixRefined, targetDelta, targetDelta);
@@ -751,7 +792,7 @@ export class VoiceInputController {
         });
         if (this.state === 'listening') {
           this.liveRefinementPreview = { basedOnText: targetRawEnd, text: cumulative };
-          this.publishDraft(this.latestTranscript, 'refinement');
+          this.publishDraft('refinement');
         }
       }
     });
@@ -967,7 +1008,7 @@ export class VoiceInputController {
     deadlineMs?: number,
   ): Promise<void> {
     const pending = request.settled ? request.promise : this.waitForRefinement(request, deadlineMs);
-    if (!request.settled) this.attachRefinementPreview(runId, segment, range, request);
+    if (!request.settled && this.callbacks.onRefinementPreview) this.attachRefinementPreview(runId, segment, range, request);
     const { result, error } = await pending;
     if (runId !== this.runId) {
       this.discardRefinement(runId, request, 'stale_run');
@@ -990,6 +1031,7 @@ export class VoiceInputController {
         reason: error instanceof Error ? error.message : String(error),
         elapsedMs: performance.now() - request.startedAt,
       });
+      if (!request.settled) this.callbacks.onRefinementOverdue?.(this.overdueRefinement(runId, request));
       this.setState('done');
       return;
     }
@@ -1034,6 +1076,20 @@ export class VoiceInputController {
       });
     }
     this.setState('done');
+  }
+
+  private async overdueRefinement(runId: string, request: PendingRefinement): Promise<string | undefined> {
+    const { result } = await request.promise;
+    if (runId !== this.runId || this.currentRunCancelled || !result?.accepted || !result.refinedText) return undefined;
+    this.logger.record({
+      type: 'refine_accepted',
+      runId,
+      at: Date.now(),
+      basedOnText: result.basedOnText,
+      refinedText: result.refinedText,
+      elapsedMs: result.elapsedMs,
+    });
+    return result.refinedText;
   }
 
   private async waitForRefinement(
@@ -1106,7 +1162,11 @@ export class VoiceInputController {
 
   private setState(state: VoiceInputState, outcome?: VoiceInputTerminalOutcome): void {
     this.state = state;
-    if (state === 'done' || state === 'error') this.cancelRefinementWait?.();
+    if (state === 'done' || state === 'error') {
+      this.discardRefinement(this.runId, this.preparedStopRefinement, this.currentRunCancelled ? 'cancelled' : 'run_failed');
+      this.preparedStopRefinement = undefined;
+      this.cancelRefinementWait?.();
+    }
     const terminalOutcome = outcome
       ?? (state === 'error' ? 'failed' : state === 'done' ? 'success' : undefined);
     this.callbacks.onStateChanged?.(state, terminalOutcome);
@@ -1169,6 +1229,8 @@ export class VoiceInputController {
   }
 
   private stopStallWatchdog(): void {
+    if (this.pauseTimer !== undefined) clearTimeout(this.pauseTimer);
+    this.pauseTimer = undefined;
     if (this.stallCheckTimer === undefined) return;
     clearInterval(this.stallCheckTimer);
     this.stallCheckTimer = undefined;

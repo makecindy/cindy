@@ -32,11 +32,17 @@ import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from 
 import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop } from './profileHandoverLauncher.js';
+import { createProfileStartupDiagnostics, type StartupDiagnostic } from './profileStartupDiagnostics.js';
+import { recoveryFailure, recoveryStage } from './handoverFailureCore.js';
 import { recoveryMessage, resolveRestart } from './profileHandoverRecovery.js';
 import { linuxDesktopLaunchPaths, linuxDesktopTarget, type LinuxPaths } from './linuxCutoverBinding.js';
 import { launchDesktop, showStartupErrorBox } from './desktopStartupLifecycle.js';
 import { createMainI18n } from './i18n.js';
 import { desktopRuntimeKind } from './hostDelegationEnv.js';
+import { usesDefaultDesktop } from './unattendedHostCore.js';
+import {
+  attachUnattendedDesktop, clearInheritedServiceAttachment, desktopServiceRelease, installedService, rejectDirectServiceOpen,
+} from './unattendedDesktop.js';
 import { ensureSystemBinPathForMachineId } from './deviceId.js';
 import { initializeInstanceConfig } from './instance-runtime/config.js';
 import { configureIsolatedDevDeviceName } from './device-link/deviceName.js';
@@ -75,6 +81,7 @@ if (isPackagedNativeAbiSmoke()) {
 }
 
 async function startDesktop(): Promise<void> {
+  clearInheritedServiceAttachment(process.env);
   registerGpuCompositingBroadcast();
   const instanceConfig = initializeInstanceConfig();
   if (instanceConfig) {
@@ -132,6 +139,15 @@ async function startDesktop(): Promise<void> {
   let linuxPaths: LinuxPaths | undefined;
   let earlyGpuPolicy: ReturnType<typeof configureGpu> | undefined;
   let attachedClientData: AttachedClientDataLayout | null = null;
+  const defaultDesktop = usesDefaultDesktop({
+    packaged: app.isPackaged, customInstance: !!instanceConfig, platform: process.platform,
+    region: CURRENT_CINDY_REGION, env: process.env, argv: process.argv,
+  });
+  const profileDiagnostics = createProfileStartupDiagnostics(line => { stderr.write(line); });
+  const handover = profileDiagnostics('handover', 'discovery', 'linux-target');
+  const findService = (diagnostic: StartupDiagnostic) => defaultDesktop
+    ? installedService(process.platform, CURRENT_CINDY_REGION, undefined, diagnostic) : null;
+  let service: ReturnType<typeof installedService> = null;
   try {
     const resetId = process.argv.find(value => value.startsWith('--reset-host-handover='))?.slice('--reset-host-handover='.length);
     let managedAttach = false;
@@ -146,40 +162,66 @@ async function startDesktop(): Promise<void> {
       platform: process.platform, arch: process.arch, region: CURRENT_CINDY_REGION, version: app.getVersion(),
       resources: process.resourcesPath, executable: process.execPath, packaged: app.isPackaged, custom: !!instanceConfig,
       reset: resetId !== undefined, api: !!process.env.CINDY_HOST_API, unused: !!unusedProfileDirAtLaunch, result,
-    });
+    }, handover.record);
+    handover.checking('service-registration-stat');
+    service = findService(handover.record);
     let expectedRelease: CutoverReleaseIdentity | undefined;
-    if (verify && CURRENT_CINDY_REGION !== 'dev') {
+    if (!service && verify && CURRENT_CINDY_REGION !== 'dev') {
+      handover.select('managed');
+      handover.checking('managed-route');
       const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
         appData: app.getPath('appData'), platform: process.platform }, process.resourcesPath, async () => {
         const check = await verify();
         expectedRelease = check.release;
         return check;
-      }, result);
+      }, result, handover.record);
       if (route === 'coordinate') exit(0);
       managedAttach = route === 'attach';
     }
+    handover.checking('linux-target');
     const linuxTarget = linuxPaths && linuxDesktopTarget(linuxPaths, source, resetId);
-    if (managedAttach && !isHostProfileAdopted(linuxTarget ?? source)) throw new AdmissionError('HANDOVER_UNVERIFIED');
-    if (linuxTarget || app.isPackaged && !instanceConfig && isHostProfileAdopted(source)) {
+    handover.checking('profile-route');
+    if (managedAttach && !isHostProfileAdopted(linuxTarget ?? source, handover.record)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    if (service || linuxTarget || app.isPackaged && !instanceConfig && isHostProfileAdopted(source, handover.record)) {
+      handover.select(service ? 'unattended' : linuxTarget ? 'linux-cutover' : 'adopted');
+      if (service && (linuxTarget || isHostProfileAdopted(source, handover.record) || isHostProfileAdopted(service.profile, handover.record)))
+        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      if (service && verify) {
+        try { expectedRelease = (await verify()).release; }
+        catch { throw recoveryFailure('VERIFY'); }
+      }
       if (!expectedRelease && app.isPackaged && !instanceConfig && CURRENT_CINDY_REGION !== 'dev') {
+        handover.checking('packaged-release');
         expectedRelease = readPackagedDesktopExpectedRelease(
-          originalFs, process.resourcesPath, app.getVersion(), CURRENT_CINDY_REGION,
+          originalFs, process.resourcesPath, app.getVersion(), CURRENT_CINDY_REGION, process.platform, handover.record,
         ) ?? undefined;
       }
-      earlyGpuPolicy = configureGpu(false, linuxTarget ?? source);
+      const businessProfile = service?.profile ?? linuxTarget ?? source;
+      earlyGpuPolicy = configureGpu(false, businessProfile);
       bufferCindyVersionOpenEvents();
-      await attachAdoptedDesktop(linuxTarget ?? source, process.env, expectedRelease);
+      let attachedScope: string | undefined;
+      if (service) {
+        const release = expectedRelease ?? desktopServiceRelease(process.resourcesPath, app.getVersion(), service.region, handover.record);
+        attachedScope = await attachUnattendedDesktop(service, release, process.env, undefined, handover.record);
+        app.setPath('userData', service.profile);
+      } else {
+        handover.checking('adopted-attachment');
+        await attachAdoptedDesktop(businessProfile, process.env, expectedRelease);
+      }
       if (linuxPaths && linuxTarget) {
+        handover.checking('linux-target');
         if (linuxDesktopTarget(linuxPaths, source) !== linuxTarget) throw new AdmissionError('HANDOVER_UNVERIFIED');
         app.setPath('userData', linuxTarget);
       } else {
+        handover.checking('attached-client-directory');
         attachedClientData = prepareAttachedClientDataDir({
           appDataDir: app.getPath('appData'),
-          profileDir: source,
+          profileDir: businessProfile,
           region: CURRENT_CINDY_REGION,
           platform: process.platform,
-          sameDirectoryCutover: true,
-          expectedScope: cutoverScope(source),
+          sameDirectoryCutover: !service,
+          ...(service ? { unattendedService: true } : {}),
+          expectedScope: attachedScope ?? cutoverScope(businessProfile),
         });
         if (attachedClientData && readPersistedGpuRenderingPolicy(attachedClientData.root, false)) {
           earlyGpuPolicy = configureGpu(false, attachedClientData.root);
@@ -188,21 +230,32 @@ async function startDesktop(): Promise<void> {
     }
   } catch (error) {
     if (!(error instanceof AdmissionError)) throw error;
+    handover.reject(error);
     const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
-    await showStartupErrorBox(app, dialog, recoveryMessage(await resolveRestart(error, linuxPaths), t));
+    const message = service && recoveryStage(error) === 'UPDATE'
+      ? t('profileHandover.SERVICE_UPDATE')
+      : recoveryMessage(await resolveRestart(error, linuxPaths), t);
+    await showStartupErrorBox(app, dialog, message);
     exit(1);
   }
   const occupied = new Set<string>();
   function acquireStartupProfile(directory: string): void {
+    const admission = profileDiagnostics('profile-admission', 'profile-selection', 'client-singleton');
     try {
-      authenticatedClientSingleton(directory, process.env);
+      const clientRegistry = authenticatedClientSingleton(directory, process.env);
+      admission.checking('direct-service-open');
+      if (!clientRegistry && (process.platform === 'linux' || process.platform === 'darwin')) rejectDirectServiceOpen(directory, admission.record);
       if (desktopRuntimeKind(process.env) !== 'embedded' || occupied.has(directory)) return;
-      const recovery = app.isPackaged ? acquirePendingBetaProfile(directory) : undefined;
-      const occupancy = recovery ?? enterLegacyWriter(directory);
+      admission.select('embedded');
+      admission.checking('beta-recovery');
+      const recovery = app.isPackaged ? acquirePendingBetaProfile(directory, admission.record) : undefined;
+      admission.checking('legacy-admission');
+      const occupancy = recovery ?? enterLegacyWriter(directory, admission.record);
       occupied.add(directory);
       process.once('exit', occupancy.release);
     } catch (error) {
       if (!(error instanceof AdmissionError)) throw error;
+      admission.reject(error);
       const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
       const message = recoveryMessage(error, t);
       stderr.write(`[cindy] ${message}\n`);
@@ -458,6 +511,18 @@ async function startDesktop(): Promise<void> {
     });
     process.once('exit', cleanupDevInstance);
     app.once('will-quit', cleanupDevInstance);
+    if (defaultDesktop) {
+      const recheck = profileDiagnostics('service-recheck', 'discovery', 'service-registration-changed');
+      try {
+        if (findService(recheck.record)?.profile !== service?.profile) throw recoveryFailure('BUSY');
+      } catch (error) {
+        if (!(error instanceof AdmissionError)) throw error;
+        recheck.reject(error);
+        const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+        await showStartupErrorBox(app, dialog, recoveryMessage(error, t));
+        exit(1);
+      }
+    }
     if (uiMockData) {
       const { startFreshProfileInLocalMode } = await import('./appSessionState.js');
       startFreshProfileInLocalMode();
