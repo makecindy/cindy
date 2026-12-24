@@ -385,7 +385,8 @@ export type CindyMediaCapability =
   | 'image.generate'
   | 'image.edit'
   | 'video.generate'
-  | 'video.image_to_video';
+  | 'video.image_to_video'
+  | 'audio.generate';
 
 export type CindyMediaToolRequest =
   | { action: 'list_models'; capability?: CindyMediaCapability }

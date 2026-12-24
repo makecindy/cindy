@@ -6,7 +6,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { release as getOsRelease } from 'node:os';
 import { TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
-import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
 import { keepInboxCountedTasks, projectHostTaskActivity } from '../device-link/taskActivity.js';
 import { readSessionInboxFacts, type SessionInboxFacts } from '../localDb/sessionInboxFacts.js';
 import { SESSION_ACTIVITY_CHANNEL, type SessionActivityPayload } from '@cindy/device-link';
@@ -1327,6 +1327,9 @@ export class AgentIslandService {
   }
 
   handleScheduleEvent(event: SchedulerEvent): void {
+    if (event.type === 'changed' || event.type === 'skipped') {
+      for (const sessionId of [...this.inboxFacts.keys()]) this.handleSessionInboxFactsChanged(sessionId);
+    }
     if (event.type === 'silenced') {
       this.markSilencedScheduleRun(event.runId, event.sessionId);
       return;
@@ -2302,8 +2305,7 @@ export class AgentIslandService {
     for (const row of rows) {
       const stamp = row.phase === 'running' ? 'running' : `${row.phase}:${row.lastActivityAt}`;
       const cached = this.inboxFacts.get(row.sessionId);
-      const until = cached?.facts ? taskSnoozeUntil(cached.facts) : 0;
-      if (until > now) wakeAt = Math.min(wakeAt, until);
+      if (cached?.facts) wakeAt = Math.min(wakeAt, taskInboxWakeAt(cached.facts, cached.facts.autoRuns, now));
       if (cached?.stamp === stamp || this.inboxFactsLoading.get(row.sessionId) === stamp) continue;
       this.inboxFactsLoading.set(row.sessionId, stamp);
       void readSessionInboxFacts(row.sessionId)

@@ -483,6 +483,7 @@ import {
   relocateGhostRecommendations,
 } from './ghostRecommendationStore.js';
 
+import { invalidateAgentSkillListCache } from '../maker-ipc/agentSkillListCacheCore.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
@@ -521,6 +522,7 @@ import {
   type GhostSetupAssessment,
   type GhostSetupReauthSuggest,
   type GhostVideoRefMode,
+  type DesktopInstalledGhost,
   type InstalledGhost,
   type GhostLibraryOverview,
   GHOST_HANDOFF_REF_RE,
@@ -1137,6 +1139,7 @@ import {
   registerByokImageChannels,
 } from './byokImageChannel.js';
 import { createCustomImageChannel, registerCustomImageChannels } from './customImageChannel.js';
+import { byokMediaModels, byokMediaOwnerScope, isByokMediaModelPaused, resolveByokMediaConnection } from '../model-access/byokMedia.js';
 import { readByokCredential, readByokInferenceBase, readByokPluginDirectory, boundByokModelsForRecord, hasUnidentifiedByokPluginBinding, matchesByokBindingId, setByokPluginInstallState } from '../model-access/byokCredentials.js';
 import type { AgentKind } from '@cindy/model-providers';
 import { resolveCustomMediaConnection, isCustomVideoProvider, customMediaAgents as declaredCustomMediaAgents, customMediaGuideProtocol, mediaGuideScope, mediaGuideTarget, isCustomMediaGuideProvider } from './customMediaConnection.js';
@@ -1605,6 +1608,12 @@ function availableGhosts(): InstalledGhost[] {
   return availableGhostsIn(getGhostManager);
 }
 
+function withGhostRestartState(ghost: InstalledGhost): DesktopInstalledGhost {
+  return pluginRetirement.hasFailed(installedGhostStoragePart(ghost))
+    ? { ...ghost, restartRequired: true }
+    : ghost;
+}
+
 function projectGhostForRenderer(
   ghost: InstalledGhost,
   timestamps?: GhostActivityTimestamps,
@@ -1870,6 +1879,7 @@ export function suspendCindyAccountGhosts(): void {
   for (const ghost of managerSingleton?.list() ?? []) {
     if (!ghostRequiresCindyAccount(ghost.manifest)) continue;
     const key = installedGhostStoragePart(ghost);
+    cancelCardActionPendingForGhost(key);
     runtimeSingleton.stop(key);
     getGhostNodeRuntimeBroker().stop(key);
   }
@@ -2923,10 +2933,18 @@ const pluginRetirement = new PluginRetirement({
     return { owner: JSON.stringify([activeOwnerScopeKey(), getActiveDataOwnerPushStamp().ownerGeneration]), revision: target.approval.revision };
   },
   invalidate: id => {
+    cancelCardActionPendingForGhost(id);
     getGhostGrantConfirmBridge()?.invalidate(id);
     getGhostConfirmDialogBridge()?.invalidate(id);
     getGhostFormDialogBridge()?.invalidate(id);
     mobilePluginPages?.invalidateConfirmations(id);
+  },
+  onFailed: id => {
+    try {
+      if (pluginRetirement.hasFailed(id)) republishGhostRoster({ projectionOnly: true });
+    } catch {
+      log.warn('could not publish plugin restart requirement');
+    }
   },
   revoke: async (id, reason, wait) => {
     runtimeSingleton?.stop(id);
@@ -2987,6 +3005,7 @@ export function getGhostRuntime(): GhostRuntime {
         getGhostIdleReaper().onRuntimeStateChanged(storagePart, state);
         if (state === 'running') noteGhostRuntimeActivity(storagePart);
         if (['off', 'stopping', 'crashed', 'fused'].includes(state)) {
+          cancelCardActionPendingForGhost(storagePart);
           hostToolPollGuardSingleton?.clearPlugin(storagePart);
           pluginDeviceSync.invalidate(storagePart);
           pluginLiveScreenViews.invalidate(storagePart);
@@ -3463,7 +3482,10 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
       authenticatedFetch: (ghostId, request, authorization, assertCurrent, signal) =>
         getGhostNetworkSlot().handleAuthenticatedNodeFetch(ghostId, request, authorization, assertCurrent, signal),
       hostToolRequest: requestPluginHostToolCall,
-      onStopped: (id) => disposePluginRuntimeHostServices(id),
+      onStopped: (id) => {
+        cancelCardActionPendingForGhost(id);
+        disposePluginRuntimeHostServices(id);
+      },
       networkRequest: (id, request) => request.op === 'fetch'
         ? getGhostNetworkSlot().handleFetchRequest(id, request)
         : getGhostNetworkSlot().handleNetworkRequest(id, request),
@@ -3575,6 +3597,12 @@ function clearCardActionPending(): void {
   const previous = cardActionPendingSingleton;
   cardActionPendingSingleton = null;
   previous?.tracker.clear();
+}
+
+function cancelCardActionPendingForGhost(ghostId: string): void {
+  const active = cardActionPendingSingleton;
+  if (!active || !isSameGhostMutationOwner(active.owner)) return;
+  active.tracker.cancelGhost(ghostId);
 }
 
 export function getCardActionPendingTracker(): CardActionPendingTracker {
@@ -6341,7 +6369,27 @@ function resolveImageChannelForModel(
 
 function customMediaAgents(provider: Provider, model: ProviderMediaModel, respectDisplaySwitch: boolean, capabilities: readonly MediaCapability[] = []): AgentKind[] {
   return declaredCustomMediaAgents(provider, model, capabilities).filter(agent => !respectDisplaySwitch ||
-    isCatalogMediaModelVisible(provider.id, model.id, provider.models[agent]?.find(member => member.id === model.id && member.mode === model.mode)?.defaultEnabled, agent, model.mode === 'video_generation' ? 'video' : 'image'));
+    isCatalogMediaModelVisible(provider.id, model.id, provider.models[agent]?.find(member => member.id === model.id && member.mode === model.mode)?.defaultEnabled, agent, model.mode === 'video_generation' ? 'video' : model.mode === 'audio_speech' ? 'audio' : 'image'));
+}
+
+function listGuideMediaModels(respectDisplaySwitch: boolean, capabilities: readonly MediaCapability[] = []): ProviderMediaRuntimeModel[] {
+  const access = readModelDisableOverrides();
+  return getActiveCatalog().providers.flatMap((provider): ProviderMediaRuntimeModel[] => {
+    if (isProviderDisabled(access, provider.id)) return [];
+    if (provider.source === 'organization') {
+      return byokMediaModels(provider).filter(model => !isModelDisabled(access, provider.id, model.id) &&
+        capabilities.every(capability => supportsMediaCapability(model.modalities, capability)));
+    }
+    if (!isCustomMediaGuideProvider(provider)) return [];
+    return (provider.audioModels ?? []).flatMap((model): ProviderMediaRuntimeModel[] => {
+      if (model.mode !== 'audio_speech' || model.disabled || isModelDisabled(access, provider.id, model.id)) return [];
+      const sourceAgents = customMediaAgents(provider, model, respectDisplaySwitch, capabilities)
+        .filter(agent => provider.models[agent]?.some(member => member.id === model.id && member.presetMedia));
+      if (!sourceAgents.length) return [];
+      return [{ providerId: provider.id, id: model.id, name: model.name, mode: 'audio_speech', guideDriven: true,
+        modalities: model.modalities ?? { input: ['text'], output: ['audio'] }, sourceAgent: sourceAgents[0], sourceAgents }];
+    });
+  });
 }
 
 function listLocalProviderMediaModels(respectDisplaySwitch = false, capabilities: readonly MediaCapability[] = []) {
@@ -6531,8 +6579,16 @@ configureProviderMediaRuntime({
     }
   },
   guideTarget: target => mediaGuideTarget(getActiveCatalog().providers.find(provider => provider.id === target.providerId), target),
+  guideOfficialOnly: target => getActiveCatalog().providers.some(provider => provider.source === 'organization' &&
+    provider.id === target.providerId && provider.byokMediaModels?.some(model => model.id === target.modelId)),
+  pausedModel: (providerId, modelId) => getActiveCatalog().providers.some(provider => provider.source === 'organization' &&
+    (providerId === undefined || provider.id === providerId) && isByokMediaModelPaused(provider.byokMediaModels, modelId)),
   guideProtocol: target => {
     const provider = getActiveCatalog().providers.find(provider => provider.id === target.providerId);
+    if (provider?.source === 'organization') {
+      const model = provider.byokMediaModels?.find(item => item.id === target.modelId);
+      if (model) return model.nativeApi;
+    }
     if (provider && isCustomMediaGuideProvider(provider)) return customMediaGuideProtocol(provider, target.modelId, target.agent);
     return customMediaGuideProtocol(provider, target.modelId, target.agent) ??
       (provider?.imageModels?.some(model => model.id === target.modelId)
@@ -6540,7 +6596,11 @@ configureProviderMediaRuntime({
         : target.providerId === 'xai' ? 'xai-videos' : undefined);
   },
   resolveHttpConnection: (providerId, modelId, capability, agent) => {
-    const kind = capability.startsWith('image.') ? 'image' : 'video';
+    if (getActiveCatalog().providers.some(provider => provider.id === providerId && provider.source === 'organization')) {
+      return resolveByokMediaConnection(providerId, modelId, capability, agent,
+        () => byokMediaOwnerScope(getActiveAppSession(), isGhostBoundaryPending()));
+    }
+    const kind = capability.startsWith('image.') ? 'image' : capability === 'audio.generate' ? 'audio' : 'video';
     const options = {
       getProvider: () => getActiveCatalog().providers.find(provider => provider.id === providerId),
       readApiKey: (runtime: AgentKind) => readCustomProviderKey(providerId, runtime),
@@ -6568,8 +6628,10 @@ configureProviderMediaRuntime({
     ? resolveNativeVideoConnection(providerId, modelId)
     : resolveCustomVideoConnection(providerId, modelId, agent),
   listModels: capabilities => listLocalProviderMediaModels(true, capabilities),
+  listGuideModels: capabilities => listGuideMediaModels(true, capabilities),
   listVideoModels: capabilities => listLocalProviderVideoModels(true, capabilities),
   listExecutableModels: () => listLocalProviderMediaModels(false),
+  listExecutableGuideModels: () => listGuideMediaModels(false),
   listExecutableVideoModels: () => listLocalProviderVideoModels(false),
   invoke: async (request) => {
     if (request.capability !== 'image.generate' && request.capability !== 'image.edit') {
@@ -8563,6 +8625,7 @@ async function updateLocalGhostPackageLocked(
     throwIpcError('PRECONDITION_FAILED', '本地文件不能更新企业插件实例，请安装 local 开发副本');
   }
   const instanceId = installedGhostStoragePart(previousGhost);
+  pluginRetirement.assertRestartNotRequired(instanceId);
   const approval = verifyGhostPackageApproval(consent, previousGhost, inspected.manifest, expectedPackageSha256);
   const { marketRecord, sourceChanged, authorizationOverrides } = readLocalGhostUpdateSource(
     manager, previousGhost, inspected, installOrigin,
@@ -9686,6 +9749,7 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       requireAvailable: requireGhostAvailableForActiveSession,
       notFound: message => throwIpcError('NOT_FOUND', message),
       acquire: storagePart => {
+        pluginRetirement.assertRestartNotRequired(storagePart);
         const releaseSync = pluginDeviceSync.beginMutation(storagePart);
         const releaseAdmission = enabled ? undefined : pluginRetirement.holdAdmission(storagePart);
         return () => { releaseAdmission?.(); releaseSync(); };
@@ -9693,10 +9757,16 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       stop: async storagePart => {
         pluginDownloads.revokeConfirmations(storagePart);
         clearPluginImPairingCandidates(storagePart);
+        cancelCardActionPendingForGhost(storagePart);
         modelPickerSingleton?.cancel(storagePart);
         getGhostRuntime().stop(storagePart);
         getGhostNodeRuntimeBroker().stop(storagePart);
-        await pluginRetirement.retire(storagePart);
+        try {
+          await pluginRetirement.retire(storagePart);
+        } catch (error) {
+          pluginRetirement.assertRestartNotRequired(storagePart, error);
+          throw error;
+        }
         getGhostSubscriptionGateway().dropGhost(storagePart);
         getGhostAgentSlot().clearGhost(storagePart);
         getGhostErrandSlot().clearGhost(storagePart);
@@ -11317,7 +11387,10 @@ export function registerGhostIpc(
     warn: () => log.warn('plugin display roster scan unavailable; retaining last owner projection'),
   });
   ipcMain.on('ghosts:list', (event) => {
-    event.returnValue = displayList();
+    const result = displayList();
+    event.returnValue = isTrustedAppRendererEvent(event)
+      ? { ghosts: result.ghosts.map(withGhostRestartState) }
+      : result;
   });
   ipcMain.handle(GHOST_COMPOSER_LIST_CHANNEL, withGhostComposerHostRead(createGhostComposerListHandler({
     list: availableGhosts,
@@ -11759,6 +11832,7 @@ export function registerGhostIpc(
     }
     const { inspected, existingForUpdate } = await inspectLocalPluginUpdate(packageInspection(mutationOwner), lizFilePath,
       expectedPackageSha256, expectedInstalledApproval, expectedInstalledInstanceId, releaseTarget);
+    pluginRetirement.assertRestartNotRequired(installedGhostStoragePart(existingForUpdate));
     const previousReceipt = releaseTarget && existingForUpdate.approval.state === 'approved'
       ? manager.readApprovedInstallReceipt(expectedInstalledInstanceId, existingForUpdate.approval.revision)
       : null;
@@ -12693,7 +12767,18 @@ function broadcastGhostsChanged(
   const visible = available.map((ghost) =>
     projectGhostForRenderer(ghost, timestampsById?.get(installedGhostStoragePart(ghost)), batch),
   );
-  broadcastGhostWindowPush('ghosts:changed', { ghosts: visible, rosterChanged: !opts?.projectionOnly });
+  invalidateAgentSkillListCache();
+  const rosterChanged = !opts?.projectionOnly;
+  const withRestartState = visible.map(withGhostRestartState);
+  if (withRestartState.some(ghost => ghost.restartRequired)) {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue;
+      const ghosts = isTrustedAppRendererWindow(window) ? withRestartState : visible;
+      sendGhostWindowPush(window, 'ghosts:changed', { ghosts, rosterChanged });
+    }
+  } else {
+    broadcastGhostWindowPush('ghosts:changed', { ghosts: visible, rosterChanged });
+  }
   notifyMobilePluginsChanged();
   if (ghostsChangedObserver) {
     try {

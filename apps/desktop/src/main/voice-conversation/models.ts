@@ -111,6 +111,7 @@ function bindings(deps: SpeechCatalogDeps, selection?: SpeechModelSelection): Bi
       if (selection && media.id !== selection.modelId) continue;
       if (
         media.mode !== 'audio_speech' ||
+        (media.sourceAgent && provider.models[media.sourceAgent]?.some(model => model.id === media.id && model.presetMedia)) ||
         media.disabled ||
         deps.disabled(provider.id, media.id) ||
         (media.availability !== undefined && media.availability !== 'available')

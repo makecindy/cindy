@@ -385,6 +385,30 @@ describe('mobile session-reference links', () => {
     );
   });
 
+  it.each([
+    ['a'.repeat(127) + '🍊后续', 'a'.repeat(127)],
+    ['中'.repeat(127) + '𠮷后续', '中'.repeat(127)],
+    ['a'.repeat(126) + '🍊后续', 'a'.repeat(126) + '🍊'],
+    ['中'.repeat(127) + '字尾', '中'.repeat(127) + '字'],
+    ['  已核对 🍊  ', '已核对 🍊'],
+    ['   ', undefined],
+  ])('keeps anchored task reference titles within the UTF-16 limit without splitting a character (%#)', async (title, expected) => {
+    const invoke = asInvoke(async (_deviceId, channel) => {
+      if (channel === DL_SESSION_REFERENCE_CAPABILITY_CHANNEL) return { supported: true, version: 1 };
+      if (channel === 'local-db:sessions:get') return { id: 'source', title };
+      if (channel === 'local-db:messages:around-client-id') return [message('source', '1', 'anchor', '正文')];
+      throw new Error(`unexpected channel ${channel}`);
+    });
+    const prepared = await prepareMobileQueuedSessionReferences<{
+      text: string;
+      trustedSessionReferenceContexts?: MobileSessionReferenceContext[];
+    }>({ text: 'cindy://session/source?message=anchor' }, invoke, () => 'source-device', 'target-device');
+    const contexts = prepared.trustedSessionReferenceContexts;
+    expect(contexts).toHaveLength(1);
+    expect(contexts?.[0]?.title).toBe(expected);
+    expect(contexts?.[0]?.messages[0]?.content).toBe('正文');
+  });
+
   it('probes a new target before resolving a raw anchor message without fetching neighbors', async () => {
     const channels: string[] = [];
     const invoke = asInvoke(async (_deviceId, channel, args) => {
