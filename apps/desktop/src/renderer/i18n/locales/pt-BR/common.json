@@ -20765,6 +20765,7 @@
       "addPrToHeader": "Adicionar ao cabeçalho",
       "prAlreadyInHeader": "Já está no cabeçalho",
       "prAddedToHeader": "Adicionado ao cabeçalho — o status acompanha esta tarefa.",
+      "prAssociated": "Vinculado a esta tarefa",
       "prAssociatedNotInHeader": "Vinculado, fora do cabeçalho",
       "prSaved": "Vínculo salvo.",
       "prSavedNotInHeader": "Vínculo salvo. Os três lugares do cabeçalho estão ocupados; fixe este PR no gerenciador de PRs no cabeçalho da tarefa.",

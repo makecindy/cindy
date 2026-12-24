@@ -20482,6 +20482,7 @@
       "addPrToHeader": "添加到顶栏",
       "prAlreadyInHeader": "已在顶栏",
       "prAddedToHeader": "已添加到顶栏，状态会跟着任务走",
+      "prAssociated": "已关联到任务",
       "prAssociatedNotInHeader": "已关联，未在顶栏",
       "prSaved": "已保存关联",
       "prSavedNotInHeader": "已保存关联；顶栏前三条已满，可在任务顶栏的 PR 管理里固定它",

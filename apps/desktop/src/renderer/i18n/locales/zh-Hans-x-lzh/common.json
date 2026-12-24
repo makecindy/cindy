@@ -20473,6 +20473,7 @@
       "addPrToHeader": "加入顶列",
       "prAlreadyInHeader": "已在顶列",
       "prAddedToHeader": "已入顶列，状态随差事而行",
+      "prAssociated": "已关联到差事",
       "prAssociatedNotInHeader": "已关联，未入顶列",
       "prSaved": "关联已存",
       "prSavedNotInHeader": "关联已存；顶列三席已满，可于差事顶列之 PR 管理中固定之",
