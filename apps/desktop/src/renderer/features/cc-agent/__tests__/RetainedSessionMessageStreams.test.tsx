@@ -180,6 +180,9 @@ describe('RetainedSessionMessageStreams', () => {
 
     const view = render(renderDraft('draft-session', false));
     const instanceId = view.getByTestId('stream-draft-session').dataset.instance;
+    expect(view.getByTestId('stream-draft-session').style.display).not.toBe('none');
+    expect(activeEffects.has('draft-session')).toBe(true);
+    expect(observedProps.get('draft-session')?.liveChatRealtime).toBe(true);
 
     storeState.sessions.set('persisted-session', { id: 'persisted-session', status: 'active' });
     view.rerender(renderDraft('persisted-session', true));
@@ -187,6 +190,28 @@ describe('RetainedSessionMessageStreams', () => {
     expect(view.getByTestId('stream-persisted-session').dataset.instance).toBe(instanceId);
     expect(mounts.get('persisted-session')).toBeUndefined();
     expect(mounts.get('draft-session')).toBe(1);
+  });
+
+  it('shows the current non-retainable remote stream while hiding retained local streams', () => {
+    storeState.sessions.set('local-session', { id: 'local-session', status: 'active' });
+    const makeView = (sessionId: string, retainable: boolean) => (
+      <RetainedSessionMessageStreams
+        activeKey={`key:${sessionId}`}
+        sessionId={sessionId}
+        retainable={retainable}
+        streamProps={{ sessionId, label: sessionId, liveChatRealtime: true }}
+        renderStream={(props) => <MockStream {...props} />}
+      />
+    );
+
+    const view = render(makeView('local-session', true));
+    view.rerender(makeView('remote-session', false));
+
+    expect(view.getByTestId('stream-local-session').style.display).toBe('none');
+    expect(view.getByTestId('stream-remote-session').style.display).not.toBe('none');
+    expect(activeEffects.has('local-session')).toBe(false);
+    expect(activeEffects.has('remote-session')).toBe(true);
+    expect(observedProps.get('remote-session')?.liveChatRealtime).toBe(true);
   });
 
   it('evicts background retained sessions on delete, clear, or status change', () => {

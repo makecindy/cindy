@@ -127,7 +127,7 @@ export function RetainedSessionMessageStreams<TProps extends RetainedStreamMetad
   return (
     <>
       {entriesToRender.map((entry) => {
-        const isActive = entry.key === activeKey && activeInPool;
+        const isActive = entry.key === activeKey;
         const effectiveProps: TProps = isActive
           ? streamProps
           : {
