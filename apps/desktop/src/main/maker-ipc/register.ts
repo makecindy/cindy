@@ -23219,11 +23219,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     runSessionAction: params => runSessionExecutionAction(params, {
       coordinator: inputCoordinator, persist: awaitAgentInputQueueSnapshotPersistence,
       interactions: sessionExecutionInteractions,
-      compact: async (id, instructions, beforeMutation, beforeDelivery) => {
+      compact: async (id, instructions, beforeMutation, beforeDelivery, assertCompactAuthority) => {
+        const assertCurrent = captureAcpCompactAuthority(assertCompactAuthority);
         const createOpts = await readSharedTaskTaskCreateOpts(id);
         await beforeMutation();
         if (createOpts.agentKind !== 'claude-code') {
-          return compactSessionFromHost(id, instructions, beforeMutation, beforeDelivery);
+          return compactSessionFromHost(id, instructions, beforeMutation, beforeDelivery, undefined, assertCurrent);
         }
         if (instructions !== undefined) throwIpcError('UNSUPPORTED_CAPABILITY', 'Claude compact control does not accept custom instructions');
         return inputCoordinator.compact(id, createOpts, { beforeMutation: beforeDelivery, ownerConfirmed: false });
@@ -29553,9 +29554,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (instructions !== undefined && typeof instructions !== 'string') {
         throwIpcError('INVALID_PARAMS', 'instructions must be a string when provided');
       }
-      return compactSessionFromHost(sessionId, instructions, undefined, undefined, { retryFailedClose: true });
+      return compactSessionFromHost(sessionId, instructions, undefined, undefined,
+        { retryFailedClose: true }, captureAcpCompactAuthority());
     },
   );
+
+  function captureAcpCompactAuthority(assertCompactAuthority?: () => void) {
+    const owner = captureDataOwnerBroadcastScope();
+    return () => {
+      if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(owner)) {
+        throwIpcError('PRECONDITION_FAILED', 'The session owner changed during compaction');
+      }
+      assertCompactAuthority?.();
+    };
+  }
 
   async function compactAcpSessionFromHost(
     sessionId: string,
@@ -29563,8 +29575,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     beforeMutation?: () => Promise<void>,
     beforeDelivery?: () => Promise<void>,
     closeOptions?: { retryFailedClose: boolean },
+    assertCurrent = captureAcpCompactAuthority(),
   ) {
-    const { native, failedRefresh } = await compactAcpSessionBeforeRebuild(sessionId, instructions, { beforeMutation, beforeDelivery }, {
+    assertCurrent();
+    const dispatch = Object.assign(async () => {
+      assertCurrent();
+      await beforeDelivery?.();
+      assertCurrent();
+    }, { assertCurrent });
+    const { native, failedRefresh } = await compactAcpSessionBeforeRebuild(sessionId, instructions, { beforeMutation, beforeDelivery, beforeRemoteDelivery: dispatch }, {
       readRow: async (id) => (await getDbClient().drizzle.select().from(sessions)
         .where(eq(sessions.id, id)).limit(1))[0],
       maker,
@@ -29575,12 +29594,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       log,
     });
     if (native) return native.result;
+    assertCurrent();
     const [row] = await getDbClient().drizzle.select().from(sessions)
       .where(eq(sessions.id, sessionId)).limit(1);
+    assertCurrent();
     if (!row) throwIpcError('NOT_FOUND', 'Task no longer exists');
     if (row.status !== 'active') throwIpcError('PRECONDITION_FAILED', 'Task is archived or deleted');
     if (row.remoteHostId || row.agentDeviceId) {
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'Manual compaction is only supported for local plugin engine tasks');
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'This remote task cannot be compacted in its original session');
     }
     return rebuildIdleAcpSession({
       failedRefresh,
@@ -29656,17 +29677,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     beforeMutation?: () => Promise<void>,
     beforeDelivery?: () => Promise<void>,
     closeOptions?: { retryFailedClose: boolean },
+    assertCompactAuthority?: () => void,
   ) {
     return withSendToSessionLock(sessionId, async () => {
       const liveKind = maker.getSession(sessionId)?.agentKind;
       if (liveKind === 'acp') {
-        return compactAcpSessionFromHost(sessionId, instructions, beforeMutation, beforeDelivery, closeOptions);
+        return compactAcpSessionFromHost(sessionId, instructions, beforeMutation, beforeDelivery, closeOptions, assertCompactAuthority);
       }
       if (!liveKind) {
         const [row] = await getDbClient().drizzle.select({ agentKind: sessions.agentKind })
           .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
         if (row?.agentKind === 'acp') {
-          return compactAcpSessionFromHost(sessionId, instructions, beforeMutation, beforeDelivery, closeOptions);
+          return compactAcpSessionFromHost(sessionId, instructions, beforeMutation, beforeDelivery, closeOptions, assertCompactAuthority);
         }
       }
       const recoveryOwner = captureDataOwnerBroadcastScope();

@@ -101,12 +101,19 @@ const bulkDeliveryGates = new WeakMap<RemoteAgentPoller, RemoteAgentDeliveryGate
 
 export class RemoteAgentRemoteError extends Error {
   readonly info: RemoteAgentErrorInfo;
+  readonly code?: 'UNSUPPORTED_CAPABILITY';
+  readonly capability?: 'manualCompact';
 
   constructor(raw: RemoteAgentErrorInfo, readonly phase?: 'start') {
     const info = readRemoteAgentErrorInfo(raw);
     super(info.message || info.code);
     this.info = info;
     this.name = info.name ?? 'RemoteAgentRemoteError';
+    if (info.code === 'UNSUPPORTED_CAPABILITY') this.code = info.code;
+    if (info.code === 'UNSUPPORTED_CAPABILITY' && info.name === 'NotSupportedError'
+      && info.message.startsWith("Capability 'manualCompact' not supported")) {
+      this.capability = 'manualCompact';
+    }
   }
 }
 
@@ -400,7 +407,7 @@ export class RemoteAgentRunClient implements PolledRun {
 
   async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal,
     onDispatch?: () => void, assertScheduledModelCurrent?: () => void, cancelBeforeWrite = false,
-    onRequestWritten?: () => void): Promise<unknown> {
+    onRequestWritten?: () => void, authorizeDispatch?: () => Promise<void>): Promise<unknown> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on the other computer.');
     if (method === 'abort' || method === 'requestGracefulStop') this.sendGeneration += 1;
     if (method === 'setModel') this.modelGeneration += 1;
@@ -442,16 +449,22 @@ export class RemoteAgentRunClient implements PolledRun {
     void result.catch(() => undefined);
     try {
       const payload = await this.payload(args, this.newId(), requireActive);
+      if (authorizeDispatch) await authorizeDispatch();
       requireActive();
       const schedule = method === 'setModel' ? currentScheduledModelDispatch() : undefined;
       const retrySignal = schedule?.signal && signal
         ? AbortSignal.any([schedule.signal, signal])
         : schedule?.signal ?? signal;
+      const compactPreSend = method === 'compactSession' && onDispatch ? () => {
+        requireActive();
+        onDispatch();
+      } : undefined;
       const dispatch = (retry: boolean) => this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
         ...(sendMethod || onRequestWritten ? { onRequestWritten: () => {
           requestWritten = true;
           onRequestWritten?.();
         } } : {}),
+        ...(compactPreSend && { preSend: compactPreSend }),
         ...((retry || cancelBeforeWrite) && retrySignal ? { cancelBeforeWrite: retrySignal } : {}),
         ...(assertScheduledModelCurrent && method === 'setModel' ? {
           assertScheduledModelCurrent: requireActive,
