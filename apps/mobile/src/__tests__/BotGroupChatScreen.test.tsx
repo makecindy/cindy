@@ -8163,6 +8163,44 @@ it('summarizes multiple inline failures under one source message without renderi
 });
 
 describe('Topic Mode interactive UI flows', () => {
+  it.each([
+    { platform: 'ios', saved: { start: 4, end: 4 } },
+    { platform: 'android', saved: { start: 4, end: 10 } },
+  ])('restores the body selection when reopening a folded new topic on $platform', async ({ platform, saved }) => {
+    h.platform.OS = platform;
+    h.chat.server = true;
+    await render(group({
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+    }), 'ready', undefined, '');
+
+    await click('botGroup.composer.newTopic');
+    expect(h.row.selection).toBeUndefined();
+    await act(async () => {
+      h.inputs['botGroup.composer.titleInput'].onChangeText('Unsent title');
+      h.row.onChangeText('Keep these draft words');
+      h.row.onSelectionChange({ nativeEvent: { selection: saved } });
+    });
+    const applyNativeSelection = h.row.onSelectionChange;
+    await click('botGroup.composer.titleClear');
+    expect(byId('composer-row')).toBeNull();
+    await act(async () => applyNativeSelection({ nativeEvent: { selection: { start: 0, end: 0 } } }));
+    await click('botGroup.composer.newTopic');
+
+    expect(h.inputs['botGroup.composer.titleInput'].value).toBe('Unsent title');
+    expect(h.row.value).toBe('Keep these draft words');
+    expect(h.row.selection).toEqual(saved);
+    const moved = { start: 14, end: 14 };
+    await act(async () => h.row.onSelectionChange({ nativeEvent: { selection: moved } }));
+    expect(h.row.selection).toBeUndefined();
+    await click('botGroup.composer.titleClear');
+    await click('botGroup.composer.newTopic');
+    expect(h.row.selection).toEqual(moved);
+    expect(h.chat.act).not.toHaveBeenCalled();
+  });
+
   it('renders optional topic titles and sends normalized title from composer', async () => {
     h.chat.server = true;
     await render(group({
