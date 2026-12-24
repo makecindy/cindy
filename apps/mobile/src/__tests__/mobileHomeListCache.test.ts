@@ -1214,6 +1214,58 @@ describe('cached Home display order', () => {
     expect((await getCachedHomeListState(USER_ID)).devices.map(({ deviceId }) => deviceId)).toEqual(['online-dev']);
   });
 
+  it.each(['committed', 'rejected', 'failed'] as const)(
+    'restores only accepted session changes after the write guard flips (%s)',
+    async outcome => {
+      const { cacheConfirmedHomeSessionStatus, clearCachedHomeListSnapshot, removeMissingHomeSession } =
+        await import('@/session/mobileHomeListCache');
+      const storage = (await import('@react-native-async-storage/async-storage')).default;
+      await clearCachedHomeListSnapshot();
+      const original = [makeSession('missing', 'mac'), makeSession('archive', 'mac')];
+      await cacheHomeListSnapshot(USER_ID, original);
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const getItem = vi.spyOn(storage, 'getItem');
+      const setItem = vi.spyOn(storage, 'setItem');
+      getItem.mockImplementationOnce(async key => {
+        const raw = store.get(key) ?? null;
+        started.resolve();
+        await release.promise;
+        return raw;
+      });
+      prefetchCachedHomeListState(USER_ID);
+      const restore = getCachedHomeListSnapshot(USER_ID);
+      let current = true;
+      const isCurrent = () => current;
+      const prepareWrite = () => {
+        current = true;
+        if (outcome === 'rejected') {
+          getItem.mockImplementationOnce(async key => {
+            current = false;
+            return store.get(key) ?? null;
+          });
+        }
+        if (outcome === 'failed') setItem.mockRejectedValueOnce(new Error('write failed'));
+      };
+      try {
+        await started.promise;
+        prepareWrite();
+        await removeMissingHomeSession(USER_ID, 'mac', 'missing', isCurrent);
+        prepareWrite();
+        await cacheConfirmedHomeSessionStatus(USER_ID, 'mac', 'archive', { status: 'archived' }, isCurrent);
+        current = outcome !== 'committed';
+      } finally {
+        release.resolve();
+        getItem.mockRestore();
+        setItem.mockRestore();
+      }
+      const expected = outcome === 'committed' ? { archive: 'archived' } : { missing: 'active', archive: 'active' };
+      for (const devices of [await restore, await getCachedHomeListSnapshot(USER_ID)]) {
+        expect(Object.fromEntries(devices[0].sessions.map(row => [row.id, row.status]))).toEqual(expected);
+      }
+    },
+  );
+
   it.each(['status', 'missing-session', 'deleted-device'] as const)(
     'keeps the offline computer and applies a %s write in a Home restore waiting on the prefetch',
     async kind => {
