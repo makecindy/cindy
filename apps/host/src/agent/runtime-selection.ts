@@ -471,6 +471,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     return key ? listPluginEngineViews().find((engine) => engine.key === key)?.name ?? null : null;
   };
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = explicitPorts<MakerSessionAgentSwitchHandlerDeps>({
+    enableFailedSwitchWithdrawal: false,
     resolveProviderGroupTarget: undefined,
     clearProviderGroupBinding: undefined,
     assertStoredLocalModelAvailable: undefined,
