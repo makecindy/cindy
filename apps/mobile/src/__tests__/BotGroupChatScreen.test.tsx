@@ -71,6 +71,7 @@ const h = vi.hoisted(() => ({
   rowWindow: null as null | [number, number],
   retainListCells: false,
   listAtEnd: false,
+  nativeRows: null as null | { height: number; gapBefore?: string },
   omitPinnedCells: false,
   scrollToItem: vi.fn(),
   scrolls: {} as Record<string, any>,
@@ -128,13 +129,24 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
   const state = useMemo(() => ({ data, get isAtEnd() { return h.listAtEnd; }, positionByKey: (key: string) => positions.get(key),
     listen: () => () => {}, listenToPosition: () => () => {}, }), [positions]);
   state.data = data;
+  const rowFrame = (index: number) => {
+    let y = 0;
+    for (let i = 0; i <= index; i++) {
+      if (data[i].value.id === h.nativeRows!.gapBefore) y += 40;
+      if (i < index) y += h.nativeRows!.height;
+    }
+    return { y, height: h.nativeRows!.height };
+  };
+  const nativeRows = { start: 0, elementAtIndex: (index: number) => ({ measureInWindow: (callback: any) => {
+    const frame = rowFrame(index); callback(0, 62 + frame.y, 400, frame.height);
+  } }) };
   const style = Object.assign({}, ...[props.contentContainerStyle].flat(Infinity).filter(Boolean));
   for (const [index, item] of data.entries()) if (item.kind === 'message') h.placeCell.set('botGroup.row.' + item.value.id,
     (y: number) => positions.set(props.keyExtractor(item, index), y - (style.paddingTop ?? style.paddingVertical ?? 0)));
   useImperativeHandle(ref, () => ({ getState: () => h.nativeMentionLayout ? { ...state, scroll: h.nativeMentionLayout.offset, scrollLength: h.nativeMentionLayout.viewportHeight, contentLength: h.nativeMentionLayout.contentLength ?? 1000,
       positionAtIndex: (index: number) => positions.get(props.keyExtractor(data[index], index)) ?? (data[index]?.value?.id === h.nativeMentionLayout?.id ? h.nativeMentionLayout?.contentY : undefined),
-      sizeAtIndex: (index: number) => h.nativeMentionLayout && data[index]?.value?.id === h.nativeMentionLayout.id ? h.nativeMentionLayout.height + 20 : NaN, } : state,
-    getNativeScrollRef: h.nativeMentionLayout ? () => ({
+      sizeAtIndex: (index: number) => h.nativeMentionLayout && data[index]?.value?.id === h.nativeMentionLayout.id ? h.nativeMentionLayout.height + 20 : NaN, } : h.nativeRows ? { ...state, ...nativeRows } : state,
+    getNativeScrollRef: h.nativeRows ? () => ({ measureInWindow: (callback: any) => callback(0, 62, 400, 600) }) : h.nativeMentionLayout ? () => ({
       measureInWindow: (callback: any) => callback(0, h.nativeMentionLayout!.viewportY, 400, h.nativeMentionLayout!.viewportHeight),
     }) : undefined,
     scrollToEnd: h.scrollToEnd,
@@ -385,9 +397,9 @@ vi.mock('@/session/BotGroupAvatars', () => {
 vi.mock('@/session/TeammateProcess', () => ({ useTeammateElapsedTitle: () => 'Working', TeammateWorkSegment: ({ title, children }: any) => el('div', null, title, children), TeammateProcessLink: ({ title, onPress }: any) => el('button', { onClick: onPress }, title), TeammateProcess: ({ title, children }: any) => el('section', null, title, children) }));
 vi.mock('@/session/InteractionPanel', () => ({ InteractionPanel: () => null }));
 vi.mock('@/session/BotGroupSpeakerRow', () => ({
-  BotGroupSpeakerRow: ({ identity, activity, sessionId, onStop, stopPending, footer, avatar }: any) => {
+  BotGroupSpeakerRow: ({ identity, activity, sessionId, onStop, stopPending, headerAction, footer, avatar }: any) => {
     const inspect = useContext(ProcessDisclosureViewport);
-    return el('div', { 'data-testid': `speaker.${identity.botId}.${activity}`, 'data-session': sessionId }, avatar, identity.name, footer,
+    return el('div', { 'data-testid': `speaker.${identity.botId}.${activity}`, 'data-session': sessionId }, avatar, identity.name, headerAction, footer,
       h.speakerDisclosure ? el('button', { 'data-testid': 'fixture.processCollapse', onClick: () => inspect?.(300) }, 'Collapse process') : null,
       onStop ? el('button', { 'data-testid': 'botGroup.work.stop', disabled: stopPending, onClick: onStop }, 'stop') : null);
   },
@@ -634,7 +646,7 @@ beforeEach(() => {
   h.holdInformationalAlert = false;
   h.translate = null; h.themeMode = 'light'; h.accountGeneration = 1;
   h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.omitPinnedCells = false; h.speakerDisclosure = false; h.nativeMentionLayout = null;
-  h.retainListCells = false; h.listAtEnd = false;
+  h.retainListCells = false; h.listAtEnd = false; h.nativeRows = null;
   h.nativeMenus = true;
   shareSelectionStore.exit();
   clearChatServerMediaCache();
@@ -4935,8 +4947,7 @@ describe('mobile group threads', () => {
     expect(summary?.textContent).not.toContain('lastMinutes');
     expect(summary?.textContent).not.toContain('lastHours');
     expect(summary?.textContent).not.toContain('15:15');
-    if (unread) expect(byId(`botGroup.thread.${rootId}.unread`)).not.toBeNull();
-    else expect(byId(`botGroup.thread.${rootId}.unread`)).toBeNull();
+    expect(byId(`botGroup.thread.${rootId}.unread`)).toBeNull();
     await click(`botGroup.thread.${rootId}`); expect(h.push).toHaveBeenCalledOnce();
     await openTopicMenu(rootId);
     await click(`botGroup.thread.context.${rootId}.action.quote`);
@@ -5497,6 +5508,94 @@ describe('mobile group threads', () => {
       await show();
       await act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); });
       expect(h.chat.markRead).toHaveBeenCalledWith(replies(6).map(reply => reply.id));
+    });
+
+    describe('when a fully visible thread changes without a size or scroll event', () => {
+      const frames = () => act(async () => {
+        for (let i = 0; i < 12; i++) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      });
+      const ids = (last: number) => replies(last).map(reply => reply.id);
+      const openAtTail = async (verified: boolean) => {
+        startReceipts('3');
+        h.chat.verified = verified;
+        h.nativeRows = { height: 70 };
+        await render(data(6), 'ready', rootId, '');
+        await clampAtTail();
+        await frames();
+      };
+
+      it('acknowledges the tail when verification publishes an equal page', async () => {
+        await openAtTail(false);
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        const before = entry();
+        h.chat.verified = true;
+        await render(data(6), 'ready', rootId, '');
+        await frames();
+        expect(entry()).toEqual(before);
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(6));
+      });
+
+      it('acknowledges an appended reply that still fits', async () => {
+        await openAtTail(true);
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(6));
+        await render(data(7), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(7));
+      });
+
+      it('waits for rows to settle and resumes from a later row layout', async () => {
+        await openAtTail(true);
+        h.chat.markRead.mockClear();
+        h.nativeRows = { height: 70, gapBefore: 'reply-8' };
+        await render(data(7), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        h.nativeRows = { height: 70 };
+        await act(async () => (byId('botGroup.row.reply-8') as any).nativeLayout({ nativeEvent: { layout: { y: 490, height: 70 } } }));
+        await frames();
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(7));
+      });
+
+      it('does not acknowledge an appended reply below the viewport', async () => {
+        await openAtTail(true);
+        h.chat.markRead.mockClear();
+        await render(data(10), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+      });
+
+      it('does not acknowledge after the reader scrolls up', async () => {
+        await openAtTail(true);
+        await act(async () => h.scroll.onScroll({ nativeEvent: {
+          contentOffset: { y: 100 }, contentSize: { height: 1400 }, layoutMeasurement: { height: 600 },
+        } }));
+        h.chat.markRead.mockClear();
+        await render(data(7), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+      });
+
+      it('acknowledges a reply received in the background only after returning', async () => {
+        await openAtTail(true);
+        h.chat.markRead.mockClear();
+        await act(async () => { h.appState = 'background'; h.appStateListeners.forEach(listener => listener(h.appState)); });
+        await render(data(7), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        await act(async () => { h.appState = 'active'; h.appStateListeners.forEach(listener => listener(h.appState)); });
+        await frames();
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(7));
+      });
+
+      it('does not reuse the measured tail for another thread', async () => {
+        await openAtTail(true);
+        h.chat.markRead.mockClear();
+        const other = 'other-root';
+        await render(threadGroup({ messages: [message(other, 20, { serverSequence: '20' }),
+          message('other-reply', 21, { threadRootId: other, serverSequence: '21', isSelf: false })] }), 'ready', other, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+      });
     });
 
     it('skips stale backfill when the verified first unread is already in the cached page', async () => {
@@ -7830,7 +7929,7 @@ it.each([false, true])('draws teammate task cards with their state and pull requ
   expect(h.linkingOpenURL).toHaveBeenCalledWith('https://github.com/makecindy/cindy/pull/14252');
 });
 
-it('keeps default BotGroupQuote plain for companion DM while group timeline quotes use the accent card', async () => {
+it('keeps default BotGroupQuote plain for companion DM while group timeline quotes render as quiet compact hairlines above prose', async () => {
   await act(async () => root.render(el(testThemeContext.Provider, { value: 'light' },
     el(BotGroupQuote, {
       display: { state: 'live', authorName: 'Cindy', excerpt: '私聊引用原文', attachmentCount: 0, attachmentName: null },
@@ -7853,13 +7952,34 @@ it('keeps default BotGroupQuote plain for companion DM while group timeline quot
         content: '收到',
         quote: { messageId: 'm1', authorName: 'Cindy', authorKind: 'bot', excerpt: '群聊原文', attachmentCount: 0, attachmentName: null, sequence: 1 },
       }),
+      message('m3', 3, {
+        authorBotId: 'mimi',
+        authorName: '咪咪',
+        content: '我来跟进',
+        quote: { messageId: 'm2', authorName: '我', authorKind: 'user', excerpt: '收到', attachmentCount: 0, attachmentName: null, sequence: 2 },
+      }),
     ],
   }), 'ready', undefined, '');
-  const groupQuote = byId('botGroup.quote')!;
-  const groupStyle = JSON.parse(groupQuote.getAttribute('data-style') || '{}');
-  expect(groupStyle.backgroundColor).toBe(`${palettes.light.botUnread}0A`);
-  const groupAuthor = [...groupQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === 'Cindy')!;
-  expect(JSON.parse(groupAuthor.getAttribute('data-style')!).color).toBe(palettes.light.textSecondary);
+  const quotes = [...node.querySelectorAll('[data-testid="botGroup.quote"]')];
+  expect(quotes).toHaveLength(2);
+  for (const groupQuote of quotes) {
+    const groupStyle = JSON.parse(groupQuote.getAttribute('data-style') || '{}');
+    expect(groupStyle.backgroundColor).toBeUndefined();
+    expect(groupStyle.flexDirection).toBe('row');
+    const slop = JSON.parse(groupQuote.getAttribute('data-hitslop') || '{}');
+    expect((groupStyle.minHeight ?? 0) + (slop.top ?? 0) + (slop.bottom ?? 0)).toBeGreaterThanOrEqual(44);
+  }
+  const [selfQuote, botQuote] = quotes;
+  const selfAuthor = [...selfQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === 'Cindy')!;
+  const selfExcerpt = [...selfQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === '群聊原文')!;
+  expect(JSON.parse(selfAuthor.getAttribute('data-style')!).color).toBe(palettes.light.textSecondary);
+  expect(JSON.parse(selfExcerpt.getAttribute('data-style')!).color).toBe(palettes.light.textTertiary);
+
+  const selfBubble = byId('botGroup.message.userBubble')!;
+  expect(selfBubble.textContent!.indexOf('群聊原文')).toBeLessThan(selfBubble.textContent!.indexOf('收到'));
+  const botRow = byId('botGroup.row.m3')!;
+  expect(botRow.textContent!.indexOf('收到')).toBeLessThan(botRow.textContent!.indexOf('我来跟进'));
+  expect(botQuote.textContent).toContain('我');
 });
 
 it.each([

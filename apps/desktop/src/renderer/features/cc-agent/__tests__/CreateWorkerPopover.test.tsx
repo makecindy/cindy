@@ -26,7 +26,7 @@ import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataO
 import { beginLocalCapabilitiesRefresh, commitLocalCapabilitiesSnapshot } from '@/hooks/useAgentCapabilities';
 import { createMemoryOrcaSavedTeamsIpc } from '../../../../test/orcaSavedTeamsMemory';
 import * as orcaTeamFavorites from '@/state/orcaTeamFavorites';
-import { listOrcaTeamFavorites, saveOrcaTeamFavorite } from '@/state/orcaTeamFavorites';
+import { listOrcaTeamFavorites, saveOrcaTeamFavorite, type OrcaTeamFavoriteMember } from '@/state/orcaTeamFavorites';
 import { ensureBotProfilesLoaded } from '@/features/bots/botStore';
 import { setRemoteBotsSnapshot } from '@/features/bots/remoteBotsSnapshot';
 import {
@@ -1846,11 +1846,23 @@ describe('CreateWorkerPopover', () => {
     expect(options.workerAgent).not.toBe('acp');
   });
 
-  it('keeps SSH Worker creation in single mode even when team creation is available', () => {
+  it('offers team creation for a local SSH Lead while keeping local-only choices closed', () => {
     render(<CreateWorkerPopover open sshRemote leadSessionId="ssh-lead" onClose={vi.fn()} onCreate={vi.fn()}
       teamEnable={{ leadName: 'Lead', onSubmit: vi.fn() }} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    expect(screen.queryByRole('button', { name: 'orca.createWorker.submit' })).toBeNull();
+    expect(screen.getByTestId('worker-team-local-device')).toBeTruthy();
+    expect(screen.queryByTestId('worker-execution-device')).toBeNull();
+    expect(mocks.pluginEngineCalls.some(call => call.enabled)).toBe(false);
+  });
+
+  it('keeps team mode closed when Device Link controls an SSH Lead on another computer', () => {
+    render(<CreateWorkerPopover open sshRemote deviceId="host-b" leadSessionId="ssh-lead"
+      onClose={vi.fn()} onCreate={vi.fn()} projectSelectionEnabled={false}
+      appendTeam={{ id: 'active-team', existingMembers: [] }} appendTeamLimits={{ activeCount: 1, hardLimit: 5 }}
+      teamEnable={{ leadName: 'Lead', onSubmit: vi.fn() }} />);
     expect(screen.queryByRole('radio', { name: 'orca.teamMode.team' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'orca.createWorker.submit' })).toBeTruthy();
+    expect(screen.queryByTestId('worker-team-canvas')).toBeNull();
   });
 
   it('applies a late Lead model to an unconfigured team member', async () => {
@@ -2966,6 +2978,128 @@ describe('CreateWorkerPopover', () => {
     expect(Object.values(onSubmit.mock.calls[0][2].members)).toEqual([
       expect.objectContaining({ name: 'orca.createWorker.templates.reviewer.name', followsCompanionModel: false }),
     ]);
+  });
+
+  it('applies SSH saved teams with draft-only fixes for incompatible members and never changes the saved template', async () => {
+    for (const sheet of [...document.styleSheets]) {
+      const owner = sheet.ownerNode;
+      if (owner instanceof HTMLStyleElement && !owner.isConnected) owner.textContent = '';
+    }
+    vi.stubEnv('DEV', true);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    const owner = 'ssh-team-favorites-entry';
+    setDataOwnerGeneration(owner);
+    vi.stubGlobal('navigator', {
+      locks: { request: async <T,>(_key: string, run: () => T) => run() },
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      setDataOwnerGeneration(null);
+    });
+    const projectContext = vi.fn(() => { throw new Error('local project context must not be read'); });
+    const worktreeListBranches = vi.fn(() => { throw new Error('local worktree branches must not be read'); });
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      workerPrefsOwnerScopeKey,
+      orcaSavedTeams: createMemoryOrcaSavedTeamsIpc(),
+      maker: { listAvailableAgents: async () => ['codex'] },
+      localDb: { orcaWorkflows: {
+        getCollaborationSettings: async () => ({ workerHardLimit: 10, workerSoftLimit: 8 }),
+        listWorkersByLeads: async () => ({ lead: [] }),
+        projectContext,
+      } },
+      worktreeListBranches,
+      getNewMakerWorktreeBranchPreference: vi.fn(async () => null),
+    };
+    const base = { agent: 'codex', model: 'codex/gpt-5.5', providerId: null, effort: 'high' } as const;
+    const members: OrcaTeamFavoriteMember[] = [
+      { ...base, role: 'reviewer' },
+      { ...base, role: 'developer', workingDir: '/repo' },
+      { ...base, role: 'tester', worktree: { sourceBranch: 'release' } },
+      { ...base, role: 'chat', workerDialogue: true },
+      { ...base, role: 'reviewer', botId: 'bot-1' },
+      { ...base, role: 'driver', executionDeviceId: 'other-pc' },
+      { ...base, role: 'route', modelGroup: 'route-aesthetic' },
+      { ...base, role: 'plugin', agent: 'acp', model: 'dsh-pro', providerId: 'acp-plugin:dsh-acp:dsh' },
+      { ...base, role: 'sub', model: 'chatgpt/gpt-5.5', providerId: 'chatgpt' },
+    ];
+    expect((await saveOrcaTeamFavorite(owner, { name: 'SSH mix', members })).ok).toBe(true);
+    const onSubmit = vi.fn<NonNullable<CreateWorkerPopoverProps['teamEnable']>['onSubmit']>().mockReturnValue(true);
+    render(<CreateWorkerPopover
+      leadSessionId="lead"
+      open
+      sshRemote
+      onClose={vi.fn()}
+      onCreate={vi.fn()}
+      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+      teamEnable={{ leadName: 'Task', onSubmit }}
+      favoritesContext={{ leadSessionId: 'lead', leadIsOnCurrentComputer: true, sshRemote: true, capabilities: null }}
+    />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const favorite = await screen.findByRole<HTMLButtonElement>('button', { name: 'SSH mix' });
+    await waitFor(() => expect(favorite.disabled).toBe(false));
+    await act(async () => fireEvent.click(favorite));
+    await waitFor(() => expect(favorite.getAttribute('aria-pressed')).toBe('true'));
+    expect(projectContext).not.toHaveBeenCalled();
+    expect(worktreeListBranches).not.toHaveBeenCalled();
+    const start = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start' });
+    const memberList = within(screen.getByRole('region', { name: 'orca.teamView.members' }));
+    const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    const card = (name: string) => memberList.getByRole('button', { name });
+    const warning = (name: string) => {
+      const described = card(name).getAttribute('aria-describedby')?.split(' ')
+        .map(id => document.getElementById(id)?.textContent).filter(Boolean).join(' ');
+      return described ?? '';
+    };
+    await waitFor(() => expect(start().disabled).toBe(true));
+    expect(warning('orca.createWorker.templates.developer.name')).toContain('orca.teamView.favorites.fix.project');
+    expect(warning('orca.createWorker.templates.tester.name')).toContain('orca.teamView.favorites.fix.worktree');
+    expect(warning('chat')).toContain('orca.teamView.favorites.fix.project');
+    expect(warning('driver')).toContain('orca.teamView.favorites.fix.executionDevice');
+    expect(warning('route')).toContain('orca.teamView.favorites.fix.model');
+    expect(warning('plugin')).toContain('orca.teamView.favorites.fix.model');
+    expect(warning('sub')).toContain('orca.teamView.favorites.fix.model');
+    fireEvent.click(start());
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    const fixProject = async (name: string) => {
+      fireEvent.click(card(name));
+      await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.workerProject.useDefault' })));
+    };
+    await fixProject('orca.createWorker.templates.developer.name');
+    await fixProject('orca.createWorker.templates.tester.name');
+    await fixProject('chat');
+
+    fireEvent.click(card('orca.teamView.companionUnavailable'));
+    await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.teamView.favorites.clearCompanion' })));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'orca.teamView.companionUnavailable' })).toBeNull());
+
+    fireEvent.click(card('driver'));
+    await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.teamView.favorites.clearExecutionDevice' })));
+
+    for (const name of ['route', 'plugin', 'sub']) {
+      fireEvent.click(card(name));
+      await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.createWorker.reselectModel' })));
+      await act(async () => fireEvent.click(await screen.findByTestId('pick-home-codex')));
+    }
+    await waitFor(() => expect(start().disabled).toBe(false));
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.click(start());
+    expect(onSubmit).toHaveBeenCalledOnce();
+    const [created, , canvas] = onSubmit.mock.calls[0]!;
+    expect(created.map(({ form }) => [form.role, form.agent, form.model, form.workingDir, form.projectPath, form.worktree, form.botId, form.executionDeviceId, form.modelGroup]))
+      .toEqual([
+        ['reviewer', 'codex', 'codex/gpt-5.5', undefined, undefined, undefined, undefined, undefined, undefined],
+        ['developer', 'codex', 'codex/gpt-5.5', undefined, undefined, undefined, undefined, undefined, undefined],
+        ['tester', 'codex', 'codex/gpt-5.5', undefined, undefined, undefined, undefined, undefined, undefined],
+        ['chat', 'codex', 'codex/gpt-5.5', undefined, undefined, undefined, undefined, undefined, undefined],
+        ['reviewer', 'codex', 'codex/gpt-5.5', undefined, undefined, undefined, undefined, undefined, undefined],
+        ['driver', 'codex', 'codex/gpt-5.5', undefined, undefined, undefined, undefined, undefined, undefined],
+        ['route', 'codex', 'codex/gpt-5.5', undefined, undefined, undefined, undefined, undefined, undefined],
+        ['plugin', 'codex', 'codex/gpt-5.5', undefined, undefined, undefined, undefined, undefined, undefined],
+        ['sub', 'codex', 'codex/gpt-5.5', undefined, undefined, undefined, undefined, undefined, undefined],
+      ]);
+    expect(canvas).toBeTruthy();
+    expect(listOrcaTeamFavorites(owner)[0]?.members).toEqual(members);
   });
 
   it.each(['sidebar', 'team panel', 'switch off', 'no active team'] as const)(
