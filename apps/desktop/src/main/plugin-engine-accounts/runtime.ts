@@ -1217,8 +1217,9 @@ function unpinnedSelectionError(candidates: SelectionMember[], now: number, repl
   }
   const reasons = [...new Set(candidates.flatMap(member => member.rejections))];
   if (replacingDisabledAccount) reasons.unshift('bound-disabled');
-  const quotaOnlyWithModelMismatch = hasModelMismatch && reasons.length === 1 && reasons[0] === 'quota';
-  if (!reasons.length || quotaOnlyWithModelMismatch) {
+  const quotaWithoutConsensus = reasons.length === 1 && reasons[0] === 'quota'
+    && candidates.some(member => !member.rejections.includes('quota'));
+  if (!reasons.length || quotaWithoutConsensus) {
     return new Error('No subscription account is available');
   }
   const times = candidates.filter(member => member.rejections.includes('quota') || member.rejections.includes('cooling'))

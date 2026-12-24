@@ -2308,6 +2308,16 @@ describe('plugin engine account pool', () => {
       },
     );
 
+    it('leaves quota generic when an account in cooldown does not support the model', async () => {
+      await arrange(['default', A, B], { [A]: 'quota', [B]: 'cooling' });
+      h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.test' }, models: [model] });
+      h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.test' }, models: ['other-model'] });
+      const message = await startMessage();
+      expect(decideProviderGroupFailure({ message }, 'start')).toMatchObject({ action: 'switch', cool: false });
+      expect(message).toBe(generic);
+      expect(await visible()).toEqual([A, B]);
+    });
+
     it('reports overlapping quota and cooling with the later reset', async () => {
       const { until } = await arrange(['default', A], { [A]: 'quota' });
       (h.cooling[ENGINE] ??= {})[A] = { [`model:${model}`]: until + 60_000 };
