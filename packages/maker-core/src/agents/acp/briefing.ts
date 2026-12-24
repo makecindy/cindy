@@ -9,6 +9,7 @@ const CINDY_SCHEDULER_TURN_GUIDANCE =
 
 export interface PluginEngineBriefingSkill {
   name: string;
+  aliases?: readonly string[];
   description?: string;
   path?: string;
   scope?: 'user' | 'repo';
@@ -118,11 +119,13 @@ export function isLeadingSlashCommand(text: string): boolean {
 export function collectPluginEngineSkillNames(skills: readonly PluginEngineBriefingSkill[]): string[] {
   const names = new Set<string>();
   for (const skill of skills) {
-    const name = oneLine(skill.name).replace(/^\/+/, '').toLowerCase();
-    if (!name) continue;
-    names.add(name);
-    const colon = name.indexOf(':');
-    if (colon > 0 && colon < name.length - 1) names.add(name.slice(colon + 1));
+    for (const raw of [skill.name, ...(skill.aliases ?? [])]) {
+      const name = oneLine(raw).replace(/^\/+/, '').toLowerCase();
+      if (!name) continue;
+      names.add(name);
+      const colon = name.indexOf(':');
+      if (colon > 0 && colon < name.length - 1) names.add(name.slice(colon + 1));
+    }
   }
   return [...names];
 }

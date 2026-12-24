@@ -7,6 +7,7 @@ import { HostTurnErrorReceipts } from '../../../../../host/src/agent/turn-error-
 import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud.js';
+import { resolveDispatchGroupOrigin } from '../../../shared/sessionOrigin.js';
 import {
   BotCapabilityRefreshDeferredError,
   createBotCompactRuntimeRefreshCoordinator,
@@ -22,6 +23,7 @@ import type { ChatMessage } from '../../../renderer/lib/makerChatStore.js';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { createSharedTaskDelivery } from '../../mcp-integrations/sharedTaskDelivery.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
+import { toRemoteInputInvokeArgs } from '../../../shared/remoteInputWire.js';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { buildTaskDeepLink } from '../../../shared/deepLinkSchemes.js';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
@@ -1302,6 +1304,37 @@ describe('new images for a text-only local Codex task', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(h.coordinator.getProjection(sid)).toMatchObject({ pendingQueue: [], error: null, recovery: null });
+  });
+});
+
+describe('INPUT_ENQUEUE from another computer for an ordinary plugin engine task', () => {
+  const pluginTaskEnqueue = (h: ReturnType<typeof createHarness>) => createInputEnqueueHarness(h.coordinator, {
+    controllerDeviceId: 'other-computer',
+    getInputSessionRow: async () => ({ clearedAt: null, agentKind: 'acp' }),
+  }).enqueue;
+  const pluginItem = () => {
+    const item = makeItem('plugin-input', 'Keep going');
+    item.createOpts.agentKind = 'acp';
+    return item;
+  };
+
+  it('accepts and runs the input the sending computer puts on the wire', async () => {
+    const h = createHarness();
+    const enqueue = pluginTaskEnqueue(h);
+    const [sid, wireItem] = toRemoteInputInvokeArgs('maker:input:enqueue', ['plugin-task', pluginItem()] as const);
+    await enqueue({}, sid, wireItem);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
+  it('still refuses a plugin engine value that bypasses the sending computer', async () => {
+    const h = createHarness();
+    const enqueue = pluginTaskEnqueue(h);
+    await expect(enqueue({}, 'plugin-task', pluginItem())).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+      message: expect.stringContaining('Plugin engine input requires the Worker Lead computer'),
+    });
+    expect(h.sendToAgent).not.toHaveBeenCalled();
   });
 });
 
@@ -22604,6 +22637,8 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
         getDbClient: () => ({ drizzle: db }), sessions: { id: 'id' }, eq: (_field: unknown, value: string) => value,
         maker: { getSession: () => undefined, getSessionMeta: async (id: string) => id === sid ? childRow : parent },
         parseSessionCreatedBy: () => null, buildSessionCreatedBy: () => null,
+        resolveDispatchGroupOrigin,
+        readGroupToolSource: () => undefined,
         permissionModeOrAsk: () => 'ask',
         activeModelGroupBinding: async () => ({ selection: { type: 'route', id: 'group' } }),
         recoveryContext: () => undefined,
@@ -29486,4 +29521,32 @@ describe('queued steer and original turn failure', () => {
     expect(latestProjection(t.h.projections).recovery).toMatchObject({ kind: 'active-turn' });
   });
 
+});
+
+it.each([false, true])('distinguishes a restore pause from an owner pause for queued continuation (%s)', async queuePausedByUser => {
+  const h = createHarness();
+  const sid = 'restored-interruption-continuation';
+  h.setLoadQueueSnapshot(async () => ({
+    items: [makeItem('continuation', CONTINUE_AFTER_APP_EXIT_PROMPT, { originalSyntheticTrigger: 'continue' })],
+    orcaReportsStopped: false,
+    queuePausedByUser,
+  }));
+  await h.coordinator.ensureQueueRestored(sid);
+  expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: true, pendingQueue: [expect.any(Object)] });
+  expect(h.coordinator.hasPendingInterruptionContinuation(sid)).toBe(!queuePausedByUser);
+});
+
+it('needs attention for a restore-paused Worker whose saved queue already contains a continuation', async () => {
+  const h = createHarness();
+  const sid = 'restored-worker-continuation';
+  h.setLoadQueueSnapshot(async () => ({
+    items: [makeItem('continuation', CONTINUE_AFTER_APP_EXIT_PROMPT, { originalSyntheticTrigger: 'continue' })],
+    orcaReportsStopped: false,
+    queuePausedByUser: false,
+  }));
+  await h.coordinator.ensureQueueRestored(sid);
+  expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: true, pendingQueue: [expect.any(Object)] });
+  expect(h.coordinator.canResumeStartupInterruptedTurn(sid)).toBe(true);
+  expect(h.coordinator.canResumeStartupInterruptedWorker(sid)).toBe(false);
+  expect(h.coordinator.hasPendingInterruptionContinuation(sid, true)).toBe(false);
 });

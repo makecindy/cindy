@@ -134,8 +134,8 @@ describe('plugin-engine Skill list', () => {
 
       const skills = await list({ workingDir: repoDir });
       expect(skills).toEqual([
-        { name: 'pr', description: 'Carry a PR', path: path.join(managedDir, 'SKILL.md'), scope: 'user', managed: true },
-        { name: 'project-flow', description: 'Current project flow', path: path.join(repoSkillDir, 'SKILL.md'), scope: 'repo' },
+        { name: 'pr', aliases: ['cindy-pr-link', 'pr-repo-alias'], description: 'Carry a PR', path: path.join(managedDir, 'SKILL.md'), scope: 'user', managed: true },
+        { name: 'project-flow', aliases: ['project-flow-alias'], description: 'Current project flow', path: path.join(repoSkillDir, 'SKILL.md'), scope: 'repo' },
       ]);
     } finally {
       fs.rmSync(tempRoot, { recursive: true, force: true });

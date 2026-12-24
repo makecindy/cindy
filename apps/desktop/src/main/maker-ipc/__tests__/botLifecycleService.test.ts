@@ -55,6 +55,9 @@ import { normalizeRecentWorkdirPath } from '../../localDb/ipc/recentWorkdirsCore
 import * as transientRetry from '../../utils/renameWithTransientRetry.js';
 import { tx as runWorkerTx } from '../../localDb/worker/opHandlers/tx.js';
 import { createHostCompanionRemoval } from '../../../../../host/src/agent/companion-removal.js';
+import { companionHomes, companionSnapshot } from '../../companion-cloud/homes.js';
+import { startCompanionCloud } from '../../companion-cloud/runtime.js';
+import { fakeApi, fakeLocal, memoryState } from '../../companion-cloud/__tests__/fakes.js';
 
 function createDatabase(): Database.Database {
   const sqlite = new Database(':memory:');
@@ -883,5 +886,83 @@ describe('Bot lifecycle coordinator', () => {
         .toEqual(keepTaskHistory ? ['canonical', 'neighbour', 'project-only'] : ['neighbour']);
       expect(sqlite.prepare('SELECT COUNT(*) FROM messages').pluck().get()).toBe(3);
     });
+  });
+
+  it.each([
+    { name: 'local-only teammate', home: null, demoted: false, skipCloudRetire: false, warnings: undefined },
+    { name: 'active teammate homed here', home: 'desk', demoted: false, skipCloudRetire: false, warnings: undefined },
+    { name: 'demoted teammate homed here', home: 'desk', demoted: true, skipCloudRetire: false, warnings: ['COMPANION_LOCAL_COPY_DELETED'] },
+    { name: 'copy homed elsewhere', home: 'laptop', demoted: false, skipCloudRetire: false, warnings: ['COMPANION_LOCAL_COPY_DELETED'] },
+    { name: 'silent convergence copy homed elsewhere', home: 'laptop', demoted: false, skipCloudRetire: true, warnings: undefined },
+  ])('reports the committed deletion scope for a $name', async ({ home, demoted, skipCloudRetire, warnings }) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-lifecycle-'));
+    vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockReturnValue(root);
+    const actors = home ? [{ id: 'fixture-actor', externalId: 'bot-1', kind: 'bot',
+      homeDeviceId: home, name: 'Helper', disabled: false }] : [];
+    const { state } = memoryState();
+    if (demoted) state.update('bot-1', 'fixture-actor', entry => { entry.demoted = true; });
+    const { api, calls } = fakeApi((route, method) => {
+      if (route === '/actors/fixture-actor' && method === 'PATCH') {
+        actors[0]!.disabled = true;
+        return { ...actors[0] };
+      }
+      if (route === '/actors/fixture-actor/preferences' && method === 'GET') return { items: [] };
+      if (route === '/rooms' && method === 'GET') return { rooms: [] };
+      return {};
+    });
+    const local = fakeLocal();
+    const runtime = startCompanionCloud({
+      api, endpoint: 'https://fixture.invalid', humanActorId: 'fixture-owner', selfDeviceId: 'desk',
+      current: () => true, bots: () => [], actors: () => actors, initialKick: false,
+      host: {
+        homes: companionHomes, openState: () => state, readValues: async () => [],
+        canonicalSession: async () => null, rowsAfter: async () => [], latestRows: async () => [],
+        deliverToCanonical: async () => ({ ok: true }),
+        materializer: local.host,
+      },
+    });
+    try {
+      companionHomes.update(companionSnapshot({
+        enabled: true, selfDeviceId: 'desk', humanActorId: 'fixture-owner',
+        actors, demotedBotIds: runtime.shadowIds(),
+      }));
+      const lifecycle = service({
+        deleteProfileAndDetachSessions: async (botId, sessionIds, keepTaskHistory, projectSessionIds) => {
+          await runWorkerTx(sqlite, { name: 'bots.deleteProfile', args: {
+            botId, sessionIds, keepTaskHistory, projectSessionIds, at: 10,
+          } });
+        },
+        onDeleted: (botId, assertOwnerCurrent, context) => {
+          assertOwnerCurrent();
+          if (!context?.skipCloudRetire) return runtime.retire(botId, { keepLocalProject: context?.keepLocalProject });
+          return undefined;
+        },
+      });
+      const result = await lifecycle.run(
+        { botId: 'bot-1', action: 'delete', confirmName: 'Helper', keepLocalProject: true, keepTaskHistory: true, worktreeDisposition: 'retain' },
+        undefined,
+        skipCloudRetire ? { skipCloudRetire: true } : undefined,
+      );
+      expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeUndefined();
+      expect(result.status).toBe('deleted');
+      expect(result.warnings).toEqual(warnings);
+      if (home === 'desk' && !demoted && !skipCloudRetire) {
+        expect(actors[0]!.disabled).toBe(true);
+      } else {
+        expect(calls).toEqual([]);
+        expect(actors.every(actor => !actor.disabled)).toBe(true);
+        expect(state.bot('bot-1')?.retirePending).toBeUndefined();
+      }
+      if (home === 'laptop' && !skipCloudRetire) {
+        await runtime.reconcile([]);
+        expect(actors[0]!.disabled).toBe(false);
+        expect(actors[0]!.homeDeviceId).toBe('laptop');
+        expect(local.host.createProfile).not.toHaveBeenCalled();
+      }
+    } finally {
+      runtime.dispose();
+      companionHomes.reset();
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

@@ -23,18 +23,17 @@ vi.mock('../useInstalledGhosts', () => ({ useInstalledGhosts: (enabled = true) =
 vi.mock('react-i18next', () => ({ useTranslation: translation.read }));
 vi.mock('../PluginUiView', async () => {
   const { useEffect } = await import('react');
-  return { PluginUiView: ({ context, input, composerAction, onPageReady, onUnavailable }: {
+  return { PluginUiView: ({ context, input, composerAction, petSurface, onUnavailable }: {
     context?: unknown; input?: unknown; composerAction?: (typeof page.bindings)[number];
-    onPageReady?(ready: boolean): void; onUnavailable?(): void;
+    petSurface?: unknown; onUnavailable?(): void;
   }) => {
     useEffect(() => {
       page.mounted(context);
       page.inputs.push(input);
       if (composerAction) page.bindings.push(composerAction);
-      onPageReady?.(true);
-      return () => { onPageReady?.(false); page.released(); };
+      return () => { page.released(); };
     }, []);
-    return <div>Local page{onPageReady && <button onClick={onUnavailable}>Fail</button>}</div>;
+    return <div>Local page{petSurface !== undefined && <button onClick={onUnavailable}>Fail</button>}</div>;
   } };
 });
 import { createRef, memo } from 'react';
@@ -837,7 +836,7 @@ it.each([100, 1000])('subscribes only visible native controls among %i mounted h
   expect(disconnect).toHaveBeenCalledTimes(1);
 });
 
-it('keeps one authorized pet across prompt changes, restores the fallback on failure and releases it on disable', async () => {
+it('keeps one authorized pet across prompt changes, offers a retry on failure and releases it on disable', async () => {
   const host = { views: [{ id: 'buddy', title: 'Buddy', resourceUri: 'ui://pet' }],
     composerPet: { view: 'buddy', width: 48, height: 60, overhang: 12 } };
   const ghost: InstalledGhost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
@@ -847,31 +846,27 @@ it('keeps one authorized pet across prompt changes, restores the fallback on fai
   const task = (waiting = false) => <PluginUiProvider><section data-pet-bounds="">
     {waiting && <div>Confirm</div>}
     <TaskComposerPet scope="task" activity={waiting ? 'waiting' : 'running'}>
-      {!waiting && <div ref={anchor}><TaskPetInput anchor={anchor} editor={null}>
-        {active => active ? null : 'Fallback'}
-      </TaskPetInput></div>}
+      {!waiting && <div ref={anchor}><TaskPetInput anchor={anchor} editor={null} /></div>}
     </TaskComposerPet>
   </section></PluginUiProvider>;
   installed.ghosts = [ghost];
   const view = render(task());
-  expect(screen.getByText('Fallback')).toBeTruthy();
   expect(page.mounted).not.toHaveBeenCalled();
   installed.ghosts = [{ ...ghost, approvedComposerPet: composerPetApproval(host) }];
   view.rerender(task());
   const content = await screen.findByText('Local page');
-  await waitFor(() => expect(screen.queryByText('Fallback')).toBeNull());
   view.rerender(task(true));
   expect(screen.getByText('Local page')).toBe(content);
   view.rerender(task());
   expect(page.mounted).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByText('Fail'));
   expect(screen.getByRole('alert').textContent).toContain('mcpApps.loadFailed');
-  expect(screen.getByText('Fallback')).toBeTruthy();
   fireEvent.click(screen.getByText('mcpApps.retry'));
-  await waitFor(() => expect(screen.queryByText('Fallback')).toBeNull());
+  expect(await screen.findByText('Local page')).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
   expect(page.mounted).toHaveBeenCalledTimes(2);
   installed.ghosts = [{ ...installed.ghosts[0], enabled: false }];
   view.rerender(task());
-  expect(screen.getByText('Fallback')).toBeTruthy();
+  expect(screen.queryByText('Local page')).toBeNull();
   expect(page.released).toHaveBeenCalledTimes(2);
 });

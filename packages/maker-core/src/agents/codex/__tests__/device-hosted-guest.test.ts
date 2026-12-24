@@ -696,7 +696,10 @@ describe('Codex device-hosted guest sessions', () => {
       .filter(([key]) => key.startsWith('mcp_servers.cindy_memory.')));
     expect(memoryConfig).toEqual(tunnelMemory ? {
       'mcp_servers.cindy_memory.url': 'http://127.0.0.1:4000/t/tok/mcp/cindy_memory',
+      'mcp_servers.cindy_memory.http_headers': { Authorization: 'Bearer tok' },
       'mcp_servers.cindy_memory.enabled': true,
+      'mcp_servers.cindy_memory.startup_timeout_sec': 600,
+      'mcp_servers.cindy_memory.tool_timeout_sec': 600,
     } : {});
     await handle.close();
   });
@@ -774,6 +777,26 @@ describe('Codex device-hosted guest sessions', () => {
     expect(fixture.request.mock.calls.some(([method]) => method === Method.ExperimentalFeatureList)).toBe(false);
     expect(config['features.image_generation']).toBeUndefined();
     expect(config['shell_environment_policy.set.CINDY_INPUT_HANDOFF_ROUTE']).toBeUndefined();
+    await handle.close();
+  });
+
+  it.each([false, true])('configures hosted MCP Authorization headers and remote timeouts (guest: %s)', async (guest) => {
+    const fixture = await startHosted({ guest, mcpServers: ['cindy_contacts', 'cindy_helper'] });
+    const handle = await fixture.started;
+    const config = threadParams(fixture.request, Method.ThreadStart).config as Record<string, unknown>;
+
+    expect(config).toMatchObject({
+      'mcp_servers.cindy_contacts.url': 'http://127.0.0.1:4000/t/tok/mcp/cindy_contacts',
+      'mcp_servers.cindy_contacts.http_headers': { Authorization: 'Bearer tok' },
+      'mcp_servers.cindy_contacts.enabled': true,
+      'mcp_servers.cindy_contacts.startup_timeout_sec': 600,
+      'mcp_servers.cindy_contacts.tool_timeout_sec': 600,
+      'mcp_servers.cindy_helper.url': 'http://127.0.0.1:4000/t/tok/mcp/cindy_helper',
+      'mcp_servers.cindy_helper.http_headers': { Authorization: 'Bearer tok' },
+      'mcp_servers.cindy_helper.enabled': true,
+      'mcp_servers.cindy_helper.startup_timeout_sec': 600,
+      'mcp_servers.cindy_helper.tool_timeout_sec': 3720,
+    });
     await handle.close();
   });
 
