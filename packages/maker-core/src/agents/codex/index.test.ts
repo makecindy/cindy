@@ -39632,13 +39632,89 @@ describe('Codex native manual compaction', () => {
     started();
     const error = { message: 'Error running remote compact task: invalid_encrypted_content' };
     handlers.error!({ threadId: handle.id, turnId: 'manual-turn', willRetry: false, error });
-    completed('failed', error);
     await failed;
+    expect(handle.hasPendingHostOperation?.()).toBe(false);
+    expect(handle.isTurnRunning?.()).toBe(false);
+    await waitForExpectation(() => expect(events.some(e => e.type === 'status' && e.data.isRunning === false)).toBe(true));
+    completed('failed', error);
+    await Promise.resolve();
     expect(events.some(e => e.type === 'error' || e.type === 'done')).toBe(false);
     expect(host.request.mock.calls.some(([m]) => m === Method.TurnStart || m === Method.ThreadFork)).toBe(false);
     await handle.send({ type: 'user', content: 'continue after failure' });
     expect(handle.isTurnRunning?.()).toBe(true);
     await handle.close();
+  });
+
+  it('clears running state on a non-transport terminal compact error without turn/completed', async () => {
+    const { handle, events, handlers } = await setup();
+    const result = handle.compactSession!();
+    const failed = expect(result).rejects.toThrow('compact stream broken');
+    handlers.error!({ threadId: handle.id, turnId: '', willRetry: false, error: { message: 'compact stream broken' } });
+    await failed;
+    expect(handle.hasPendingHostOperation?.()).toBe(false);
+    expect(handle.isTurnRunning?.()).toBe(false);
+    await waitForExpectation(() => expect(events.some(e => e.type === 'status' && e.data.status === 'Done' && e.data.isRunning === false)).toBe(true));
+    await handle.close();
+  });
+
+  it('keeps manual compaction active across retryable non-transport errors', async () => {
+    const { handle, handlers, started, completed } = await setup();
+    const result = handle.compactSession!();
+    started();
+    handlers.error!({ threadId: handle.id, turnId: 'manual-turn', willRetry: true, error: { message: 'transient compact error' } });
+    expect(handle.hasPendingHostOperation?.()).toBe(true);
+    expect(handle.isTurnRunning?.()).toBe(true);
+    completed();
+    await expect(result).resolves.toEqual({ noop: true });
+    expect(handle.isTurnRunning?.()).toBe(false);
+    await handle.close();
+  });
+
+  it('stops a manual compact via requestGracefulStop before and after its native turn id arrives', async () => {
+    const { agent, handle, host, started, completed } = await setup(undefined, false);
+    const session = new Session({ id: 'manual-compact-stop', agentKind: 'codex', workDir: '/repo',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    session.onEvent(() => {});
+    const result = session.compactSession();
+    const stopped = expect(result).rejects.toThrow('interrupted');
+    await expect(session.requestGracefulStop()).resolves.toMatchObject({ status: 'requested' });
+    expect(handle.isTurnRunning?.()).toBe(true);
+    started();
+    expect(host.request).toHaveBeenCalledWith(Method.TurnInterrupt, { threadId: handle.id, turnId: 'manual-turn' });
+    completed('interrupted');
+    await stopped;
+    expect(handle.isTurnRunning?.()).toBe(false);
+    await session.close();
+
+    const startedCase = await setup();
+    const startedResult = startedCase.handle.compactSession!();
+    const startedStopped = expect(startedResult).rejects.toThrow('interrupted');
+    startedCase.started();
+    await expect(startedCase.handle.requestGracefulStop?.()).resolves.toBeUndefined();
+    expect(startedCase.host.request).toHaveBeenCalledWith(Method.TurnInterrupt, { threadId: startedCase.handle.id, turnId: 'manual-turn' });
+    startedCase.completed('interrupted');
+    await startedStopped;
+    expect(startedCase.handle.isTurnRunning?.()).toBe(false);
+    await startedCase.handle.close();
+  });
+
+  it('delivers idle status when a session closes immediately after failed manual compaction', async () => {
+    const { agent, handle, handlers, started } = await setup(undefined, false);
+    const session = new Session({ id: 'manual-compact-close-flush', agentKind: 'codex', workDir: '/repo',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const seen: AgentEvent[] = [];
+    session.onEvent((event) => { seen.push(event); });
+    const result = session.compactSession();
+    await waitForExpectation(() => expect(seen.some(e => e.type === 'status' && e.data.isRunning === true && e.data.manualCompact === true)).toBe(true));
+    started();
+    const failed = expect(result).rejects.toThrow('compact failed');
+    handlers.error!({ threadId: handle.id, turnId: 'manual-turn', willRetry: false, error: { message: 'compact failed' } });
+    try {
+      await failed;
+    } finally {
+      await session.close();
+    }
+    expect(seen.filter(e => e.type === 'status' && e.source === 'codex' && e.data.status === 'Done' && e.data.isRunning === false)).toHaveLength(1);
   });
 
   it('interrupts a compact stopped before its native turn id arrives', async () => {

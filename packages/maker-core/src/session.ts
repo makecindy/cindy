@@ -531,6 +531,8 @@ export class Session {
   private providerTerminalObservedGeneration: number | null = null;
   private lastEventType: string | null = null;
   private turnControlState: TurnControlState | null = null;
+  private manualCompactInFlight = false;
+  private codexManualCompactStatusOpen = false;
   private readonly asyncUserQuestions: AsyncUserQuestions;
 
   private readonly beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
@@ -1349,6 +1351,14 @@ export class Session {
     if (reservation) return this.requestGracefulStopForReservation(reservation);
     const control = this.turnControlState;
     if (!control || control.generation !== this.turnGeneration || !this.isHandleTurnRunning()) {
+      if (
+        this.agentKind === 'codex'
+        && this.manualCompactInFlight
+        && this.handle.requestGracefulStop
+        && this.isHandleTurnRunning()
+      ) {
+        return this.issueGracefulStopForManualCompact();
+      }
       return { status: 'no-active-turn' };
     }
     if (!this.handle.requestGracefulStop) {
@@ -1754,6 +1764,14 @@ export class Session {
       }
       throw error;
     } finally {
+      if (this.codexManualCompactStatusOpen) {
+        this.codexManualCompactStatusOpen = false;
+        this.fanOutEvent({
+          type: 'status',
+          data: { status: 'Done', ...(this.handle.getUsageSnapshot?.() ?? {}), isRunning: false },
+          source: 'codex',
+        });
+      }
       this.sendReservation = null;
       this.unacceptedSendGeneration = null;
       this.currentTurnOrigin = null;
@@ -2246,6 +2264,12 @@ export class Session {
         throw this.createSessionRunningError();
       }
       this.cancelAbortRecovery();
+      this.manualCompactInFlight = true;
+      try {
+        return await this.handle.compactSession(instructions, beforeDispatch);
+      } finally {
+        this.manualCompactInFlight = false;
+      }
     }
     return this.handle.compactSession(instructions, beforeDispatch);
   }
@@ -2641,6 +2665,49 @@ export class Session {
     return result;
   }
 
+  private issueGracefulStopForManualCompact(): Promise<SessionGracefulStopResult> {
+    const turnGeneration = this.turnGeneration;
+    const abortController = new AbortController();
+    const request = Promise.resolve().then(() =>
+      this.handle.requestGracefulStop!({ signal: abortController.signal }),
+    );
+    return new Promise<SessionGracefulStopResult>((resolve) => {
+      let settled = false;
+      const timeout = setTimeout(() => {
+        settled = true;
+        abortController.abort();
+        resolve({
+          status: 'unconfirmed',
+          turnGeneration,
+          reason: 'provider-confirmation-timeout',
+        });
+      }, GRACEFUL_STOP_CONFIRMATION_TIMEOUT_MS);
+      (timeout as unknown as { unref?: () => void }).unref?.();
+      void request.then(
+        () => {
+          clearTimeout(timeout);
+          if (settled) return;
+          settled = true;
+          resolve({ status: 'requested', turnGeneration });
+        },
+        (error) => {
+          clearTimeout(timeout);
+          if (settled) return;
+          settled = true;
+          this.logger.warn('graceful stop request failed', {
+            turnGeneration,
+            error: String(error),
+          });
+          resolve({
+            status: 'unconfirmed',
+            turnGeneration,
+            reason: 'provider-request-failed',
+          });
+        },
+      );
+    });
+  }
+
   private observeTurnControl(event: AgentEvent, observedGeneration: number): void {
     const control = this.turnControlState;
     if (!control || control.generation !== observedGeneration || event.turnScope === 'background') return;
@@ -2922,6 +2989,14 @@ export class Session {
     queuedGeneration = observedGeneration,
     fromEventLoop = false,
   ): void {
+    if (event.type === 'status' && event.source === 'codex') {
+      const statusData = event.data as { isRunning?: unknown; manualCompact?: unknown } | null | undefined;
+      if (statusData?.isRunning === true && statusData?.manualCompact === true) {
+        this.codexManualCompactStatusOpen = true;
+      } else if (statusData?.isRunning === false) {
+        this.codexManualCompactStatusOpen = false;
+      }
+    }
     if (event.runtimeRecovery) {
       this.dispatchRuntimeRecovery(event);
       return;

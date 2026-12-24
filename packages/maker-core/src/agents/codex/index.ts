@@ -5031,6 +5031,7 @@ assertRouteCurrent();
       clearTimeout(operation.timer);
       if (operation.turnId) {
         completedTurnIds.add(operation.turnId);
+        if (error) terminalErroredTurnIds.add(operation.turnId);
         compactingTurnIds.delete(operation.turnId);
         finalizeCodexGenerationTurn(translatorRt, operation.turnId);
       }
@@ -13147,6 +13148,8 @@ assertRouteCurrent();
           if (params.scope === 'transport') {
             subscriptionInvalidatedByTransport = true;
             retireManualCompact(manualCompact.error);
+          } else if (params.willRetry !== true) {
+            finishManualCompact(manualCompact.error);
           }
           return;
         }
@@ -14363,6 +14366,46 @@ assertRouteCurrent();
       },
 
       async requestGracefulStop(stopOpts) {
+        const awaitInterruptRequest = (
+          interruptRequest: Promise<unknown>,
+          onAbort?: () => void,
+        ) => new Promise<void>((resolve, reject) => {
+          const handleAbort = () => {
+            cleanup();
+            onAbort?.();
+            reject(new Error('Codex graceful stop confirmation timed out'));
+          };
+          const cleanup = () => stopOpts?.signal?.removeEventListener('abort', handleAbort);
+          if (stopOpts?.signal?.aborted) {
+            handleAbort();
+            return;
+          }
+          stopOpts?.signal?.addEventListener('abort', handleAbort, { once: true });
+          interruptRequest.then(
+            () => {
+              cleanup();
+              resolve();
+            },
+            (error) => {
+              cleanup();
+              reject(error instanceof Error ? error : new Error(String(error)));
+            },
+          );
+        });
+        if (manualCompact) {
+          if (closed) throw new Error('No active Codex turn to stop');
+          if (skipIfStaleHost('turn/interrupt')) {
+            throw new Error('Codex host is stale');
+          }
+          const operation = manualCompact;
+          operation.cancelled = true;
+          const compactTurnId = operation.turnId;
+          if (!compactTurnId) return;
+          await awaitInterruptRequest(
+            host.request(Method.TurnInterrupt, { threadId, turnId: compactTurnId }),
+          );
+          return;
+        }
         if (!currentTurnId && interactionContinuation) {
           await handle.abort();
           return;
@@ -14441,30 +14484,7 @@ assertRouteCurrent();
         resetUpstreamIdleForTurnEnd();
         watchdogActivityVersionAtStop = watchdogActivityVersion;
         try {
-          const interruptRequest = requestUserInterrupt(turnId);
-          await new Promise<void>((resolve, reject) => {
-            const onAbort = () => {
-              cleanup();
-              restoreWatchdogsIfStillRunning();
-              reject(new Error('Codex graceful stop confirmation timed out'));
-            };
-            const cleanup = () => stopOpts?.signal?.removeEventListener('abort', onAbort);
-            if (stopOpts?.signal?.aborted) {
-              onAbort();
-              return;
-            }
-            stopOpts?.signal?.addEventListener('abort', onAbort, { once: true });
-            interruptRequest.then(
-              () => {
-                cleanup();
-                resolve();
-              },
-              (error) => {
-                cleanup();
-                reject(error instanceof Error ? error : new Error(String(error)));
-              },
-            );
-          });
+          await awaitInterruptRequest(requestUserInterrupt(turnId), restoreWatchdogsIfStillRunning);
         } catch (error) {
           restoreWatchdogsIfStillRunning();
           if (turnInterruptOrigins.get(turnId)?.source === 'user-stop') {
