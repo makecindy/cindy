@@ -2674,6 +2674,10 @@
         "sampleAssistant": "善，且与君一同理清思绪。",
         "hint": "深浅模式下自调明暗，以保文字清晰。仅存于此设备。"
       },
+      "assistantBubble": {
+        "label": "助手答语气泡",
+        "hint": "凡寻常任务，助手之答皆随主题着底色、加边框。"
+      },
       "chatLayout": {
         "label": "对谈布置",
         "standard": "常式",

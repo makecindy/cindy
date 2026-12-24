@@ -2709,6 +2709,10 @@
         "sampleAssistant": "Baik, ayo susun idenya bersama.",
         "hint": "Menyesuaikan terang-gelap untuk mode terang dan gelap agar teks tetap jelas. Hanya disimpan di perangkat ini."
       },
+      "assistantBubble": {
+        "label": "Gelembung balasan asisten",
+        "hint": "Tambahkan latar belakang dan bingkai sesuai tema pada balasan asisten dalam tugas biasa."
+      },
       "chatLayout": {
         "label": "Tata letak obrolan",
         "standard": "Standar",

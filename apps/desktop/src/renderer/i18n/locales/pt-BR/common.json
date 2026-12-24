@@ -2760,6 +2760,10 @@
         "sampleAssistant": "Claro, vamos organizar suas ideias juntos.",
         "hint": "Adapta-se aos modos claro e escuro para manter o texto legível. Salvo apenas neste dispositivo."
       },
+      "assistantBubble": {
+        "label": "Balões de resposta do assistente",
+        "hint": "Adiciona um fundo e uma borda de acordo com o tema às respostas do assistente em tarefas comuns."
+      },
       "chatLayout": {
         "label": "Layout do chat",
         "standard": "Padrão",

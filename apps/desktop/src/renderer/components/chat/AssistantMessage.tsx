@@ -122,6 +122,7 @@ interface AssistantMessageProps {
   forkBlocked?: boolean;
   sessionRunning?: boolean;
   showActionBar?: boolean;
+  taskBubble?: boolean;
   simplifiedBotConversation?: boolean;
   failedSamplingAttempt?: boolean;
   botLearning?: unknown;
@@ -162,6 +163,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   forkBlocked,
   sessionRunning,
   showActionBar = false,
+  taskBubble = false,
   simplifiedBotConversation = false,
   botTaskResults,
   botStartedTasks,
@@ -254,6 +256,8 @@ export const AssistantMessage = memo(function AssistantMessage({
 
   const botBubble = simplifiedBotConversation
     && Boolean(content.trim() || failedSamplingAttempt || ghostRenderCard);
+  const showTaskBubble =
+    taskBubble && (!ghostRenderCard || showOriginal) && /\S/.test(displayContent);
   const dmThread = useBotDmThreadForMessage(simplifiedBotConversation && !sharedGuest ? currentSessionId : undefined, messageClientId);
 
   const copyText = !isStreaming && showActionBar ? richAnswerText(content) : '';
@@ -300,9 +304,13 @@ export const AssistantMessage = memo(function AssistantMessage({
       <ChatBubble
         data-plugin-appearance-region
         data-plugin-appearance-speaker="assistant"
-        bare={!botBubble}
+        bare={!botBubble && !showTaskBubble}
         {...(botBubble ? { 'data-bot-reply-bubble': '' } : {})}
-        className={botBubble ? cn(CHAT_BUBBLE_COLUMN_CLASS, hasRichAnswer(content) ? 'w-full' : 'w-fit') : undefined}
+        className={cn(
+          botBubble && CHAT_BUBBLE_COLUMN_CLASS,
+          botBubble && (hasRichAnswer(content) ? 'w-full' : 'w-fit'),
+          showTaskBubble && 'w-full',
+        )}
       >
         {botBubble && botQuote && messageClientId ? (
           <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} context={botQuote} />

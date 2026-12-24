@@ -2712,6 +2712,10 @@
         "sampleAssistant": "Klar, lass uns deine Ideen gemeinsam durchgehen.",
         "hint": "Passt sich an den hellen und dunklen Modus an, damit der Text lesbar bleibt. Wird nur auf diesem Gerät gespeichert."
       },
+      "assistantBubble": {
+        "label": "Sprechblasen für Antworten",
+        "hint": "Antworten des Assistenten in normalen Aufgaben mit einem zum Design passenden Hintergrund und Rahmen anzeigen."
+      },
       "chatLayout": {
         "label": "Chat-Layout",
         "standard": "Standard",

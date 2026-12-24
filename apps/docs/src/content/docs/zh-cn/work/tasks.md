@@ -34,6 +34,8 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/settings/ChatLayoutSettings.tsx"
+  - "apps/desktop/src/renderer/components/chat/AssistantMessage.tsx"
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
   - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
@@ -66,8 +68,8 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-22
-verifiedRevision: 825d9da90b382f389a11fa93b36afd6b770a2179
+verified: 2026-12-23
+verifiedRevision: be5be70168d074131f0a1ef5b67acf2f34b7a497
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -148,6 +150,10 @@ verifiedRevision: 825d9da90b382f389a11fa93b36afd6b770a2179
 ## 回到之前的一轮提问
 
 在桌面端的任务或伙伴私聊中，当已加载至少四轮提问且左侧空间足够时，消息区左边会显示一列刻度。悬停可预览该轮内容，点击可跳到原消息。要对两类对话一起关闭刻度，请在设置中搜索「显示提问导航条」并关闭开关。
+
+## 给助手回复加上气泡
+
+在桌面端打开 **设置 → 外观 → 侧边栏与面板**，开启 **助手回复气泡**。普通任务中的回复会显示与主题一致的背景和边框，不影响伙伴聊天。这个开关默认关闭，关闭后即可恢复原来的样式。
 
 ## 查看消息从哪里发出
 

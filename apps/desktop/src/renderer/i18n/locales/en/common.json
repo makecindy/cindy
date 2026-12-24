@@ -2712,6 +2712,10 @@
         "sampleAssistant": "Sure, let’s work through your ideas together.",
         "hint": "Adjusts for light and dark mode so text stays readable. Saved on this device only."
       },
+      "assistantBubble": {
+        "label": "Assistant reply bubbles",
+        "hint": "Give assistant replies in regular sessions a background and border that match the theme."
+      },
       "chatLayout": {
         "label": "Chat layout",
         "standard": "Standard",

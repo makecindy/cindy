@@ -2760,6 +2760,10 @@
         "sampleAssistant": "Bien sûr, examinons vos idées ensemble.",
         "hint": "S’adapte aux modes clair et sombre pour que le texte reste lisible. Enregistré uniquement sur cet appareil."
       },
+      "assistantBubble": {
+        "label": "Bulles de réponse de l’assistant",
+        "hint": "Dans les tâches ordinaires, ajoute un fond et une bordure assortis au thème aux réponses de l’assistant."
+      },
       "chatLayout": {
         "label": "Disposition du chat",
         "standard": "Standard",

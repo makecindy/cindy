@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 
 export type ChatLayoutMode = 'standard' | 'wide';
 
@@ -6,10 +6,12 @@ export const CHAT_WIDTH_PERCENT = { min: 50, max: 100, step: 5, defaultValue: 75
 
 const MODE_KEY = 'chat.layoutMode';
 const WIDTH_KEY = 'chat.layoutWidthPercent';
+const ASSISTANT_BUBBLE_KEY = 'chat.assistantBubble';
 const CHANGE_EVENT = 'cindy-chat-layout-changed';
 
 let fallbackMode: string | null | undefined;
 let fallbackWidth: string | null | undefined;
+let fallbackAssistantBubble: string | null | undefined;
 let previewWidth: number | null = null;
 
 function read(key: string, fallback: string | null | undefined): string | null {
@@ -79,6 +81,35 @@ function getWideWidth(): number | null {
 
 export function useWideChatWidth(): number | null {
   return useSyncExternalStore(subscribe, getWideWidth);
+}
+
+function getAssistantBubble(): boolean {
+  return read(ASSISTANT_BUBBLE_KEY, fallbackAssistantBubble) === 'true';
+}
+
+export function useAssistantBubble(): boolean {
+  const [enabled, setEnabled] = useState(getAssistantBubble);
+  useEffect(() => {
+    const sync = () => setEnabled(getAssistantBubble());
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== ASSISTANT_BUBBLE_KEY) return;
+      fallbackAssistantBubble = undefined;
+      sync();
+    };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener(ASSISTANT_BUBBLE_KEY, sync);
+    sync();
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener(ASSISTANT_BUBBLE_KEY, sync);
+    };
+  }, []);
+  return enabled;
+}
+
+export function setAssistantBubble(enabled: boolean): void {
+  fallbackAssistantBubble = write(ASSISTANT_BUBBLE_KEY, enabled ? 'true' : null);
+  window.dispatchEvent(new Event(ASSISTANT_BUBBLE_KEY));
 }
 
 function setMode(mode: ChatLayoutMode): void {

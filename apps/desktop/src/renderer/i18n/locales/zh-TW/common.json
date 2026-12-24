@@ -2674,6 +2674,10 @@
         "sampleAssistant": "好的，我們一起把想法梳理清楚。",
         "hint": "深淺模式下自動調整明暗，確保文字清晰。僅儲存在此裝置。"
       },
+      "assistantBubble": {
+        "label": "助手回覆氣泡",
+        "hint": "為一般任務中的助手回覆加上隨佈景主題變化的背景和邊框。"
+      },
       "chatLayout": {
         "label": "對話版面",
         "standard": "標準",

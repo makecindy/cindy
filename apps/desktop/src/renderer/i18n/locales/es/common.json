@@ -2760,6 +2760,10 @@
         "sampleAssistant": "Claro, trabajemos juntos en tus ideas.",
         "hint": "Se ajusta al modo claro y oscuro para que el texto siga siendo legible. Guardado solo en este dispositivo."
       },
+      "assistantBubble": {
+        "label": "Burbujas de respuesta del asistente",
+        "hint": "Añade un fondo y un borde acordes con el tema a las respuestas del asistente en las tareas normales."
+      },
       "chatLayout": {
         "label": "Diseño del chat",
         "standard": "Estándar",
