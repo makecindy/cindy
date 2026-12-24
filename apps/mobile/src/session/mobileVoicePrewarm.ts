@@ -166,7 +166,7 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
     get activeProviderKind() { return provider.activeProviderKind; },
     get endpointing() { return provider.endpointing; },
     interrupt() { provider.interrupt?.(); },
-    start(signal?: AbortSignal): Promise<void> {
+    start({ signal } = {}): Promise<void> {
       if (!firstStartConsumed) {
         firstStartConsumed = true;
         const settledBeforeClaim = prewarmSettled;
@@ -181,7 +181,7 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
             if (stopped) throw new Error('Mobile prewarmed ASR provider stopped.');
             if (transportDroppedWhileParked) {
               transportDroppedWhileParked = false;
-              return provider.start(signal);
+              return provider.start({ signal });
             }
             if (connectedWhileParked !== null) {
               const at = connectedWhileParked;
@@ -194,12 +194,12 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
             if (stopped || isMobileVoiceAsrRateLimitOrConcurrencyError(error) || !settledBeforeClaim) {
               throw error;
             }
-            return provider.start(signal);
+            return provider.start({ signal });
           },
         ).finally(() => signal?.removeEventListener('abort', abort));
       }
       stopped = false;
-      return provider.start(signal);
+      return provider.start({ signal });
     },
     async stop(): Promise<void> {
       stopped = true;

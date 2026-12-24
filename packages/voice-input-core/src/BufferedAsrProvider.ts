@@ -89,7 +89,7 @@ export class BufferedAsrProvider implements AsrProvider {
           this.startSettled = true;
           return;
         }
-        await this.inner.start(startup.signal);
+        await this.inner.start({ signal: startup.signal });
       } catch (error) {
         if (token === this.runToken) {
           this.startSettled = true;

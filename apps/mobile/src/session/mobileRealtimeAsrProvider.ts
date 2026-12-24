@@ -184,7 +184,7 @@ class MobileFallbackAsrProvider implements AsrProvider {
     this.candidates = candidates;
   }
 
-  async start(parent?: AbortSignal): Promise<void> {
+  async start({ signal: parent }: { signal?: AbortSignal } = {}): Promise<void> {
     const signal = this.lifetime.begin(parent);
     this.activeProvider = '';
     this.active = null;
@@ -208,7 +208,7 @@ class MobileFallbackAsrProvider implements AsrProvider {
         }
       });
       try {
-        await provider.start(signal);
+        await provider.start({ signal });
       } catch (err) {
         if (this.pending === provider) this.pending = null;
         lastError = err;
@@ -369,7 +369,7 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
     if (this.recoveryPromise || this.rotationPromise) this.lifetime.stop();
   }
 
-  async start(parent?: AbortSignal): Promise<void> {
+  async start({ signal: parent }: { signal?: AbortSignal } = {}): Promise<void> {
     if (this.credential.asr.mode !== 'realtime-websocket') {
       throw new Error(i18n.t('composer.voice.realtimeUnsupported', { detail: this.credential.asr.mode }));
     }
@@ -1180,7 +1180,7 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
     if (this.recoveryPromise || this.rotationPromise) this.lifetime.stop();
   }
 
-  async start(parent?: AbortSignal): Promise<void> {
+  async start({ signal: parent }: { signal?: AbortSignal } = {}): Promise<void> {
     if (this.credential.asr.auth !== 'api-key') {
       throw new Error(i18n.t('composer.voice.volcengineAuthUnsupported', { auth: this.credential.asr.auth }));
     }

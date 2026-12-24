@@ -56,7 +56,7 @@ export interface AsrProvider {
   readonly retryCount?: number;
   finalizeInterruption?(): void;
   interrupt?(): void;
-  start(signal?: AbortSignal): Promise<void>;
+  start(options?: { signal?: AbortSignal; recovering?: boolean }): Promise<void>;
   stop(): Promise<void>;
   appendAudio(chunk: ArrayBuffer, trace?: AudioTrace): void;
   flushAudio(): Promise<void>;

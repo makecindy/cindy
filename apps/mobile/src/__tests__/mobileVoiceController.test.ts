@@ -1829,7 +1829,7 @@ describe('mobileVoiceController', () => {
       vi.useFakeTimers();
       let aborted = false;
       const asr = Object.assign(new EmptyTranscriptAsrProvider(), {
-        start: (signal?: AbortSignal) => new Promise<void>((_, reject) => {
+        start: ({ signal }: { signal?: AbortSignal } = {}) => new Promise<void>((_, reject) => {
           signal?.addEventListener('abort', () => {
             aborted = true;
             reject(new Error('stopped'));
