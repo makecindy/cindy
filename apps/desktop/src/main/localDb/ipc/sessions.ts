@@ -479,10 +479,11 @@ export function broadcastSessionPatched(
   sessionId: string,
   rawPatch: Record<string, unknown>,
   ownerScope?: OwnerScope,
+  titleRepeatsInput = false,
 ): void {
   invalidateSessionGetFlight(sessionId);
   if (ownerScope !== undefined && !isOwnerScopeCurrent(ownerScope)) return;
-  notifyGhostSessionChange(sessionId, { title: rawPatch.title }, ownerScope === undefined ? undefined : () => isOwnerScopeCurrent(ownerScope));
+  if (!titleRepeatsInput) notifyGhostSessionChange(sessionId, { title: rawPatch.title }, ownerScope === undefined ? undefined : () => isOwnerScopeCurrent(ownerScope));
   const normalizedPatch =
     typeof rawPatch.updatedAt === 'number' && Number.isFinite(rawPatch.updatedAt)
       ? { ...rawPatch, updatedAt: new Date(rawPatch.updatedAt).toISOString() }
@@ -943,6 +944,7 @@ export async function persistSessionTitleIfStillDraft(
   sessionId: string,
   title: string,
   expectedTitle: string = DEFAULT_DRAFT_SESSION_TITLE,
+  repeatsInput = false,
 ): Promise<boolean> {
   const ownerScope = captureOwnerScope();
   const cleanTitle = normalizeAutoTitle(title);
@@ -971,7 +973,7 @@ export async function persistSessionTitleIfStillDraft(
     workspaceKind: updated.workspaceKind,
   });
   if (isOwnerScopeCurrent(ownerScope)) {
-    broadcastSessionPatched(sessionId, { title: cleanTitle }, ownerScope);
+    broadcastSessionPatched(sessionId, { title: cleanTitle }, ownerScope, repeatsInput);
   }
   return true;
 }

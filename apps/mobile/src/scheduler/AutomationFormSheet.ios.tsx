@@ -665,33 +665,35 @@ export function AutomationFormSheet({
                 </Section>
               ) : null}
 
-              <Section
-                title={t('automations.form.options')}
-                footer={
-                  <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>
-                    {t('automations.form.optionsHint')}
-                  </Text>
-                }
-              >
-                <Toggle
-                  label={t('automations.form.persistentSession')}
-                  isOn={draft.persistentSession}
-                  onIsOnChange={(persistentSession) =>
-                    setDraft((prev) => ({ ...prev, persistentSession }))
+              {!isScriptMode ? (
+                <Section
+                  title={t('automations.form.options')}
+                  footer={
+                    <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>
+                      {t('automations.form.optionsHint')}
+                    </Text>
                   }
-                  modifiers={[tint(colors.inputCaret), disabled(saving)]}
-                  testID="automations.form.persistent"
-                />
-                <Toggle
-                  label={t('automations.form.silentWhenIdle')}
-                  isOn={draft.silentWhenIdle}
-                  onIsOnChange={(silentWhenIdle) =>
-                    setDraft((prev) => ({ ...prev, silentWhenIdle }))
-                  }
-                  modifiers={[tint(colors.inputCaret), disabled(saving)]}
-                  testID="automations.form.silentWhenIdle"
-                />
-              </Section>
+                >
+                  <Toggle
+                    label={t('automations.form.persistentSession')}
+                    isOn={draft.persistentSession}
+                    onIsOnChange={(persistentSession) =>
+                      setDraft((prev) => ({ ...prev, persistentSession }))
+                    }
+                    modifiers={[tint(colors.inputCaret), disabled(saving)]}
+                    testID="automations.form.persistent"
+                  />
+                  <Toggle
+                    label={t('automations.form.silentWhenIdle')}
+                    isOn={draft.silentWhenIdle}
+                    onIsOnChange={(silentWhenIdle) =>
+                      setDraft((prev) => ({ ...prev, silentWhenIdle }))
+                    }
+                    modifiers={[tint(colors.inputCaret), disabled(saving)]}
+                    testID="automations.form.silentWhenIdle"
+                  />
+                </Section>
+              ) : null}
             </Form>
           </VStack>
         </Group>
