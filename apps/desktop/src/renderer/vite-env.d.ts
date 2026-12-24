@@ -2018,6 +2018,7 @@ interface ElectronAPI {
 
   /** Plugin Protocol v2 市场；网络、下载与安装全部在 main 进程完成。 */
   pluginMarket: {
+    authorUsage: (pluginId: string) => Promise<import('@cindy/plugin-protocol').PluginAuthorUsage | null>;
     reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest) => Promise<import('../shared/pluginMarket').PluginReviewTarget>;
     reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor?: string | null, textOnly?: boolean) => Promise<import('@cindy/plugin-protocol').PluginReviewsPage>;
     myReview: (target: import('../shared/pluginMarket').PluginReviewTarget) => Promise<import('@cindy/plugin-protocol').MyPluginReviewResponse>;
