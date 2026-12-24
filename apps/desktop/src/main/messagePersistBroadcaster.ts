@@ -2217,8 +2217,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         prevMeta.fullLength === fullText.length &&
         prevMeta.fullHash === hashToolResultText(fullText));
     if (isSameContent) {
-      // The summary already stored this exact text, but the step's new images
-      // were only computed now: still report them so they get attached.
       return commandImages
         ? {
             persistId: target,

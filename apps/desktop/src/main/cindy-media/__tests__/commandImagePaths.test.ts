@@ -12,7 +12,6 @@ const PNG = Buffer.from(
 );
 const STARTED_AT = 1_800_000_000_000;
 
-// Windows resolves '/tmp/a.png' to 'D:\\tmp\\a.png'; compare the posix shape on every platform.
 const portable = (value: string) => value.replace(/\\/g, '/').replace(/^[A-Za-z]:(?=\/)/, '');
 
 function pathsFor(command: string, output = '', workdir = '/work', input: Record<string, unknown> = {}) {
