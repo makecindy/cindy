@@ -50,14 +50,20 @@ export function diagnosticOperation(payload: InvokePayload): string {
     }
   }
   const { channel } = payload;
-  if (channel !== 'maker:remote-resources:list' && channel !== 'maker:remote-resources:get'
-    && channel !== 'maker:remote-resources:invoke') return diagnosticChannel(channel);
-  const request = payload.args?.[0] as { ref?: { collectionId?: unknown }; collectionId?: unknown; actionId?: unknown } | undefined;
-  const id = channel === 'maker:remote-resources:get' ? request?.ref?.collectionId : request?.collectionId;
-  const collection = typeof id === 'string' && RESOURCE_COLLECTIONS.has(id) ? id : 'other';
+  const collection = diagnosticResourceCollection(payload);
+  if (!collection) return diagnosticChannel(channel);
   if (channel !== 'maker:remote-resources:invoke') return `${channel}:${collection}`;
-  const action = request?.actionId;
+  const action = (payload.args?.[0] as { actionId?: unknown } | undefined)?.actionId;
   return `${channel}:${collection}:${action === 'management:snapshot' || action === 'management:ui-consent' ? action : 'other'}`;
+}
+
+export function diagnosticResourceCollection(payload: InvokePayload): string | undefined {
+  const { channel } = payload;
+  if (channel !== 'maker:remote-resources:list' && channel !== 'maker:remote-resources:get'
+    && channel !== 'maker:remote-resources:invoke') return undefined;
+  const request = payload.args?.[0] as { ref?: { collectionId?: unknown }; collectionId?: unknown } | undefined;
+  const id = channel === 'maker:remote-resources:get' ? request?.ref?.collectionId : request?.collectionId;
+  return typeof id === 'string' && RESOURCE_COLLECTIONS.has(id) ? id : 'other';
 }
 
 type RelayTrafficCounts = { firstFrames: number; replayFrames: number; beforeWriteTimeouts: number };

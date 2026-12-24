@@ -68,7 +68,9 @@ describe('useReviewSource', () => {
     mocks.useReviewCommitDiff.mockReturnValue(loadState());
     mocks.useReviewBranchDiff.mockReturnValue(loadState());
     mocks.useReviewFileDiffs.mockReturnValue(loadState([]));
-    mocks.useLastTurnFilter.mockReturnValue({ paths: new Set<string>(), loading: false, partial: false, refresh: vi.fn() });
+    mocks.useLastTurnFilter.mockReturnValue({
+      paths: new Set<string>(), loading: false, partial: false, outsideWorkspace: false, refresh: vi.fn(),
+    });
     mocks.getTurnChangeSets.mockReset();
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
@@ -97,8 +99,30 @@ describe('useReviewSource', () => {
     expect(result.current.lastTurnCount).toBe(1);
     expect(result.current.diffs.map((file) => file.path)).toEqual(['captured.ts']);
     expect(result.current.isPartial).toBe(true);
+    expect(result.current.lastTurnOutsideWorkspace).toBe(false);
     act(() => result.current.refresh());
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('flags lastTurnOutsideWorkspace only when the last turn has no in-workspace paths', () => {
+    mocks.useReviewGitState.mockReturnValue(loadState({
+      scope: { repoRoot: '/repo' },
+      diffs: { unstaged: [], staged: [] },
+    }));
+    mocks.useLastTurnFilter.mockReturnValue({
+      paths: new Set<string>(), loading: false, partial: false, outsideWorkspace: true, refresh: vi.fn(),
+    });
+    const { result, rerender } = renderHook(() => useReviewSource(
+      { kind: 'last-turn' }, 'session-1',
+      { hideWhitespace: false, deviceLinkDeviceId: null, remoteHostId: null },
+    ));
+    expect(result.current.lastTurnOutsideWorkspace).toBe(true);
+
+    mocks.useLastTurnFilter.mockReturnValue({
+      paths: new Set(['inside.ts']), loading: false, partial: false, outsideWorkspace: true, refresh: vi.fn(),
+    });
+    rerender();
+    expect(result.current.lastTurnOutsideWorkspace).toBe(false);
   });
 
   it('loads a turn-set through the historical source and skips every git source hook', async () => {
@@ -109,12 +133,14 @@ describe('useReviewSource', () => {
         id: 'set-1',
         cwd: '/repo',
         state: 'partial',
+        incompleteReasons: ['outside-workspace'],
         diffs: [recordedDiff],
       },
       {
         id: 'set-2',
         cwd: '/worktree',
         state: 'complete',
+        incompleteReasons: [],
         diffs: [otherDiff],
       },
     ]);
@@ -135,6 +161,7 @@ describe('useReviewSource', () => {
       [otherDiff.id, '/worktree'],
     ]));
     expect(result.current.isPartial).toBe(true);
+    expect(result.current.partialReasons).toEqual(['outside-workspace']);
     expect(mocks.useReviewGitState).toHaveBeenCalledWith(null, false, null, null);
     expect(mocks.useReviewCommitDiff).toHaveBeenCalledWith(null, null, false, null, null);
     expect(mocks.useReviewBranchDiff).toHaveBeenCalledWith(null, null, false, false, null, null);

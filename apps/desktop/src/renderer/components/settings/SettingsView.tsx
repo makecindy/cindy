@@ -222,11 +222,11 @@ function SettingsViewContent() {
     && location.state?.settingsReturnKey === openedReturn.key);
   const savedReturn = sameEntry ? openedReturn : readReturn();
   if (!sameEntry) setOpenedReturn(savedReturn);
-  const latestReturn = useRef<typeof savedReturn | null>(null);
+  const latestLocationKey = useRef<string | null>(null);
   useLayoutEffect(() => {
-    latestReturn.current = savedReturn;
-    return () => { latestReturn.current = null; };
-  }, [savedReturn]);
+    latestLocationKey.current = location.key;
+    return () => { latestLocationKey.current = null; };
+  }, [location.key]);
   const replaceSettingsSearch = useCallback((next: URLSearchParams) => {
     setSearchParams(next, savedReturn.to ? {
       replace: true, state: { ...location.state, settingsReturnKey: savedReturn.key },
@@ -304,11 +304,11 @@ function SettingsViewContent() {
   const memoryPanelEntry = useMemo(() => readMemoryEntriesEntry(searchParams), [searchParams]);
   const memoryBackRef = useRef<(() => Promise<boolean>) | null>(null);
   const memoryLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
-  const afterMemoryPanelLeave = useCallback((run: () => void) => {
+  const afterMemoryPanelLeave = useCallback(async (run: () => void) => {
     const leave = memoryLeaveRef.current;
-    if (!leave) run();
-    else void leave().then((ok) => { if (ok) run(); });
-  }, []);
+    if (leave && !(await leave())) return;
+    if (latestLocationKey.current === location.key) run();
+  }, [location.key]);
 
   useEffect(() => {
     if (rawTab !== 'billing' || canAccessBilling) return;
@@ -347,6 +347,11 @@ function SettingsViewContent() {
     startTransition(() => replaceSettingsSearch(next));
   }, [searchParams, replaceSettingsSearch]);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
+  const [contentScrollEl, setContentScrollEl] = useState<HTMLDivElement | null>(null);
+  const attachContentScrollRef = useCallback((node: HTMLDivElement | null) => {
+    contentScrollRef.current = node;
+    setContentScrollEl(node);
+  }, []);
   useLayoutEffect(() => {
     if (contentScrollRef.current) contentScrollRef.current.scrollTop = 0;
   }, [activeTab, memoryPanelOpen, selectedPluginPage?.id]);
@@ -447,17 +452,25 @@ function SettingsViewContent() {
     startTransition(() => replaceSettingsSearch(next));
   }, [searchParams, replaceSettingsSearch]);
 
-  const handleMemoryPanelBack = useCallback(async () => {
-    if (await memoryBackRef.current?.()) return;
+  const handleOpenMemoryPanel = useCallback(() => {
     const next = new URLSearchParams(searchParams);
-    next.delete('openPanel');
+    next.set('tab', 'personalization');
+    next.set('openPanel', MEMORY_ENTRIES_PANEL);
+    next.delete('section');
     for (const key of MEMORY_ENTRIES_PARAMS) next.delete(key);
     startTransition(() => replaceSettingsSearch(next));
   }, [searchParams, replaceSettingsSearch]);
 
+  const handleMemoryPanelBack = useCallback(async () => {
+    if (await memoryBackRef.current?.() || latestLocationKey.current !== location.key) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('openPanel');
+    for (const key of MEMORY_ENTRIES_PARAMS) next.delete(key);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [location.key, searchParams, replaceSettingsSearch]);
+
   const exitSettings = useCallback(
     () => afterMemoryPanelLeave(() => {
-      if (latestReturn.current !== savedReturn) return;
       if (savedReturn.to && isDataOwnerGenerationCurrent(savedReturn.owner)) {
         navigate(savedReturn.to, { replace: true, state: savedReturn.state });
       } else {
@@ -559,7 +572,7 @@ function SettingsViewContent() {
   const searchEntry = piExtensionsPanelOpen || memoryPanelOpen || (requestedEntry?.isVisible && !requestedEntry.isVisible(searchContext))
     ? null : requestedEntry;
   const searchNavigation = useMemo(() => ({ entry: searchEntry, activation: searchActivation }), [searchEntry, searchActivation]);
-  useSettingsSectionTarget(searchEntry?.targetId ?? null, contentScrollRef, searchParams.toString() + ':' + searchActivation, searchEntry?.fallbackTargetId);
+  useSettingsSectionTarget(searchEntry?.targetId ?? null, contentScrollEl, searchParams.toString() + ':' + searchActivation, searchEntry?.fallbackTargetId);
 
   if (shouldRedirectLegacyPluginTabs) {
     return <Navigate to="/settings?tab=ghosts" replace />;
@@ -594,7 +607,7 @@ function SettingsViewContent() {
         <Suspense fallback={<div role="status" className="px-4 py-6 text-sm text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
         <Activity mode={piExtensionsPanelOpen ? 'hidden' : 'visible'}>
         <div
-          ref={contentScrollRef}
+          ref={attachContentScrollRef}
           className={cn(
             settingsViewportClass,
             activeTab === 'import' || activeTab === 'ghosts' && !selectedPluginFields || activeTab === 'providers' || activeTab === 'model-groups'
@@ -789,7 +802,7 @@ function SettingsViewContent() {
                     <UserPromptSection />
                   </section>
                   <section id={personalizationDetailsSettings.memoryMakerLabel.targetId} aria-label={t(personalizationSettings.memory.titleKey)}>
-                    <MemorySection />
+                    <MemorySection openEntries={handleOpenMemoryPanel} />
                   </section>
                   <section id={personalizationSettings.codexCompaction.targetId} aria-label={t(personalizationSettings.codexCompaction.titleKey)}>
                     <CompactionSection key={`codex-compaction:${mode}:${dataOwnerId ?? 'none'}`} />

@@ -57,6 +57,9 @@ overrides:
   ws@^8.0.0: ^8.23.0
   browserslist: ^4.28.7
   image-size: ^2.0.3
+  parse5@<8.1.1: ^8.1.1
+  http-cache-semantics@^4.0.0: ^4.3.0
+  plist@^3.0.0: 5.0.1
 
 patchedDependencies:
   '@discordjs/ws@1.2.3': f731540319fbe939d0246a95c0fee75540b9a87476f8941c7d7db42470dbbb44
@@ -71,6 +74,7 @@ patchedDependencies:
   expo-router@58.0.30: 611a9b0644099d0a9725be517184f1b9e7d96ad5058c8445d90cc106012afebe
   expo-sharing@58.0.22: 32999a88a87e381fa541d1428444f2c47b24d95ffe92f536869713e19e0192c8
   harmonyos-sans-sc-webfont-splitted: 272e3ded46880ee2f9eaff39327b8465de6df4072271de03caf73950e6e57822
+  prosemirror-view@1.42.9: f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc
   react-native-gesture-handler@3.3.0: 39510e7ffb1eb4c4bac3104f55f7df20a870df790af35c9773f309e3308dca63
   react-native-reanimated@4.7.1: 81fdffadb21c9752dabcd5cec71659252b005b501f60d4eb92b564d6e32da38e
   react-native-screens@4.30.1: e8daa36a60cb9ebaaddefaf5e3d0f564d8b87f9014a8e972f0d9ef1306f786b2
@@ -975,6 +979,9 @@ importers:
       expo-web-browser:
         specifier: ~58.0.7
         version: 58.0.7(expo@58.0.23)(react-native@0.88.1(patch_hash=aca83ebeb5ba829e519af3a4fcd729282e87f76751e2d37da4772c35a0c1c0c4)(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))
+      fflate:
+        specifier: 0.8.4
+        version: 0.8.4
       i18next:
         specifier: ^26.3.6
         version: 26.3.6(typescript@6.0.3)
@@ -1776,8 +1783,8 @@ importers:
         specifier: ^16.4.2
         version: 16.4.2
       parse5:
-        specifier: 8.0.1
-        version: 8.0.1
+        specifier: 8.1.1
+        version: 8.1.1
       pinyin-pro:
         specifier: 3.29.5
         version: 3.29.5
@@ -7827,8 +7834,8 @@ packages:
     resolution: {integrity: sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==}
     engines: {node: '>=0.12'}
 
-  entities@8.0.0:
-    resolution: {integrity: sha512-zwfzJecQ/Uej6tusMqwAqU/6KL2XaB2VZ2Jg54Je6ahNBGNH6Ek6g3jjNCF0fG9EWQKGZNddNjU5F1ZQn/sBnA==}
+  entities@9.0.0:
+    resolution: {integrity: sha512-oJFNDJg3kTPwAD1cNn2+WmUq4wFoo09npc3Ydf1D7ED4smRiWrsKnaLxykrTWgyGEcusc87P5dxlAleol9kpkg==}
     engines: {node: '>=20.19.0'}
 
   env-paths@2.2.1:
@@ -8920,8 +8927,8 @@ packages:
   html-url-attributes@3.0.1:
     resolution: {integrity: sha512-ol6UPyBWqsrO6EJySPz2O7ZSr856WDrEzM5zMqp+FJJLGMW35cLYmmZnl0vztAZxRUoNZJFTCohfjuIJ8I4QBQ==}
 
-  http-cache-semantics@4.2.0:
-    resolution: {integrity: sha512-dTxcvPXqPvXBQpq5dUr6mEMJX4oIEFv6bwom3FDwKRDsuIjjJGANqhBuoAn9c1RQJIdAKav33ED65E2ys+87QQ==}
+  http-cache-semantics@4.3.0:
+    resolution: {integrity: sha512-M5t5LlJpS1UHMjvwRQVdFHvPISGeLAxNcrWuJkeGh0KxsqCHZ1O3NXZU/8x7cD0BDcGW8kapxMKTvwlqrNkHkA==}
 
   http-errors@2.0.1:
     resolution: {integrity: sha512-4FbRdAX+bSdmo4AUFuS0WNiPz8NgFt+r8ThgNWmlrjQjt1Q7ZR9+zTlce2859x4KSXrwIsaeTqDoKQmtP8pLmQ==}
@@ -10488,11 +10495,8 @@ packages:
     resolution: {integrity: sha512-Nt/a5SfCLiTnQAjx3fHlqp8hRgTL3z7kTQZzvIMS9uCAepnCyjpdEc6M/sz69WqMBdaDBw9sF1F1UaHROYzGkQ==}
     engines: {node: '>=10'}
 
-  parse5@7.3.0:
-    resolution: {integrity: sha512-IInvU7fabl34qmi9gY8XOVxhYyMyuH2xUNpb2q8/Y+7552KlejkRvqvD19nMoUW/uQGGbqNpA6Tufu5FL5BZgw==}
-
-  parse5@8.0.1:
-    resolution: {integrity: sha512-z1e/HMG90obSGeidlli3hj7cbocou0/wa5HacvI3ASx34PecNjNQeaHNo5WIZpWofN9kgkqV1q5YvXe3F0FoPw==}
+  parse5@8.1.1:
+    resolution: {integrity: sha512-EcR/6WDcU7b2N3vQSxKALCk9lXGtUMQxXio008OEMBE0kavu/7JLfBEeFPzi43nMqVDSbEn3QCK+BMCc9zO//w==}
 
   parseurl@1.3.3:
     resolution: {integrity: sha512-CiyeOxFT/JZyN5m0z9PfXw4SCBJ6Sygz1Dpl0wqjlhDEGGBP1GnsUVEL0p63hoG1fcj3fHynXi9NYO4nWOL+qQ==}
@@ -10608,9 +10612,9 @@ packages:
     engines: {node: '>=20'}
     hasBin: true
 
-  plist@3.1.1:
-    resolution: {integrity: sha512-ZIfcLJC+7E7FBFnDxm9MPmt7D+DidyQ26lewieO75AdhA2ayMtsJSES0iWzqJQbcVRSrTufQoy0DR94xHue0oA==}
-    engines: {node: '>=10.4.0'}
+  plist@5.0.1:
+    resolution: {integrity: sha512-glEmKqNrWpLJAf7VSUxAUTCQ1eh3R4lm6uOYyiSx/eLSlzh+X/Zw59cJCB5IXVTb7AAr3QKNHo1RF+ZK58MdtA==}
+    engines: {node: '>=18'}
 
   pngjs@3.4.0:
     resolution: {integrity: sha512-NCrCHhWmnQklfH4MtJMRjZ2a8c80qXeMlQMv2uVp9ISJMTt562SbGd6n2oq0PaPgKm7Z6pL9E2UlLIhC+SHL3w==}
@@ -14095,7 +14099,7 @@ snapshots:
       fs-extra: 10.1.0
       isbinaryfile: 4.0.10
       minimist: 1.2.8
-      plist: 3.1.1
+      plist: 5.0.1
     transitivePeerDependencies:
       - supports-color
 
@@ -14106,7 +14110,7 @@ snapshots:
       fs-extra: 10.1.0
       isbinaryfile: 4.0.10
       minimist: 1.2.8
-      plist: 3.1.1
+      plist: 5.0.1
     transitivePeerDependencies:
       - supports-color
 
@@ -14127,7 +14131,7 @@ snapshots:
       get-package-info: 1.0.0(supports-color@8.1.1)
       junk: 3.1.0
       parse-author: 2.0.0
-      plist: 3.1.1
+      plist: 5.0.1
       prettier: 3.9.5
       resedit: 2.0.3
       resolve: 1.22.12
@@ -14155,7 +14159,7 @@ snapshots:
       dir-compare: 3.3.0
       fs-extra: 9.1.0
       minimatch: 3.1.5
-      plist: 3.1.1
+      plist: 5.0.1
     transitivePeerDependencies:
       - supports-color
 
@@ -14167,7 +14171,7 @@ snapshots:
       dir-compare: 4.2.0
       fs-extra: 11.3.6
       minimatch: 11.0.13
-      plist: 3.1.1
+      plist: 5.0.1
     transitivePeerDependencies:
       - supports-color
 
@@ -16937,7 +16941,7 @@ snapshots:
       prosemirror-state: 1.4.4
       prosemirror-tables: 1.8.5
       prosemirror-transform: 1.13.0
-      prosemirror-view: 1.42.9
+      prosemirror-view: 1.42.9(patch_hash=f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc)
 
   '@tiptap/react@3.35.2(@floating-ui/dom@1.8.0)(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2)(@types/react-dom@19.2.3(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)':
     dependencies:
@@ -18247,7 +18251,7 @@ snapshots:
     dependencies:
       clone-response: 1.0.3
       get-stream: 5.2.0
-      http-cache-semantics: 4.2.0
+      http-cache-semantics: 4.3.0
       keyv: 4.5.4
       lowercase-keys: 2.0.0
       normalize-url: 6.1.0
@@ -19021,7 +19025,7 @@ snapshots:
       ajv: 6.15.0
       crc: 3.8.0
       iconv-corefoundation: 1.1.7
-      plist: 3.1.1
+      plist: 5.0.1
       smart-buffer: 4.2.0
       verror: 1.10.1
     optional: true
@@ -19234,7 +19238,7 @@ snapshots:
 
   entities@6.0.1: {}
 
-  entities@8.0.0: {}
+  entities@9.0.0: {}
 
   env-paths@2.2.1: {}
 
@@ -20571,7 +20575,7 @@ snapshots:
       '@types/hast': 3.0.5
       devlop: 1.1.0
       hast-util-from-parse5: 8.0.3
-      parse5: 7.3.0
+      parse5: 8.1.1
       vfile: 6.0.3
       vfile-message: 4.0.3
 
@@ -20679,7 +20683,7 @@ snapshots:
 
   html-url-attributes@3.0.1: {}
 
-  http-cache-semantics@4.2.0: {}
+  http-cache-semantics@4.3.0: {}
 
   http-errors@2.0.1:
     dependencies:
@@ -20983,7 +20987,7 @@ snapshots:
       html-encoding-sniffer: 6.0.0(@noble/hashes@1.8.0)
       is-potential-custom-element-name: 1.0.1
       lru-cache: 11.5.2
-      parse5: 8.0.1
+      parse5: 8.1.1
       saxes: 6.0.0
       symbol-tree: 3.2.4
       tough-cookie: 6.0.2
@@ -22566,13 +22570,9 @@ snapshots:
     dependencies:
       pngjs: 3.4.0
 
-  parse5@7.3.0:
+  parse5@8.1.1:
     dependencies:
-      entities: 6.0.1
-
-  parse5@8.0.1:
-    dependencies:
-      entities: 8.0.0
+      entities: 9.0.0
 
   parseurl@1.3.3: {}
 
@@ -22658,10 +22658,9 @@ snapshots:
 
   playwright-core@1.64.0: {}
 
-  plist@3.1.1:
+  plist@5.0.1:
     dependencies:
       '@xmldom/xmldom': 0.9.12
-      base64-js: 1.5.1
       xmlbuilder: 15.1.1
 
   pngjs@3.4.0: {}
@@ -22817,20 +22816,20 @@ snapshots:
     dependencies:
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.13.0
-      prosemirror-view: 1.42.9
+      prosemirror-view: 1.42.9(patch_hash=f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc)
 
   prosemirror-gapcursor@1.4.1:
     dependencies:
       prosemirror-keymap: 1.2.3
       prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
-      prosemirror-view: 1.42.9
+      prosemirror-view: 1.42.9(patch_hash=f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc)
 
   prosemirror-history@1.5.3:
     dependencies:
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.13.0
-      prosemirror-view: 1.42.9
+      prosemirror-view: 1.42.9(patch_hash=f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc)
       rope-sequence: 1.3.4
 
   prosemirror-inputrules@1.5.1:
@@ -22857,7 +22856,7 @@ snapshots:
     dependencies:
       prosemirror-model: 1.25.13
       prosemirror-transform: 1.13.0
-      prosemirror-view: 1.42.9
+      prosemirror-view: 1.42.9(patch_hash=f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc)
 
   prosemirror-tables@1.8.5:
     dependencies:
@@ -22865,13 +22864,13 @@ snapshots:
       prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.13.0
-      prosemirror-view: 1.42.9
+      prosemirror-view: 1.42.9(patch_hash=f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc)
 
   prosemirror-transform@1.13.0:
     dependencies:
       prosemirror-model: 1.25.13
 
-  prosemirror-view@1.42.9:
+  prosemirror-view@1.42.9(patch_hash=f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc):
     dependencies:
       prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
@@ -23804,7 +23803,7 @@ snapshots:
     dependencies:
       bplist-creator: 0.1.0
       bplist-parser: 0.3.1
-      plist: 3.1.1
+      plist: 5.0.1
 
   simple-swizzle@0.2.4:
     dependencies:

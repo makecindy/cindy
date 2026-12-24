@@ -1,5 +1,7 @@
 import { closeIdleDesktopSessionForMove } from '../sessionWorkingDirMove.desktop.js';
 import { notifyGhostSessionEvent } from '../../../cindy-brain/index.js';
+import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
+import { createSessionAutoTitleCore } from '../../../maker-ipc/sessionAutoTitleCore.js';
 import { maybeGenerateSessionTaskSummary, setPinnedSectionCardMode } from '../../../sessionTaskSummary.js';
 import { configureUserDataDir } from '../../../userDataPath.js';
 import { configureOwnerContext } from '../../../ownerContext.js';
@@ -236,7 +238,11 @@ import { tryBeginSessionWrite } from '../../../maker-ipc/clearSessionBoundary.js
 
 import {
   applyAgentSwitchToSessionRow,
+  getOverwritableAutoTitle,
+  isUntitledSessionAwaitingAutoTitle,
+  persistSessionTitleIfStillDraft,
   broadcastSessionPatched,
+  clearSessionContextInDb,
   deleteBotProfileAndDetachSessionsInDb,
   patchSessionMetaInDb,
   promoteSideChatLeadInDb,
@@ -791,6 +797,17 @@ it('archives only still-eligible project members from a complete project preview
 });
 
 describe('local-db:sessions:update handler wiring', () => {
+  it('drops the cached list count on every clear so rows removed by the clear trigger are recounted', async () => {
+    const seed = h.sqlite!.prepare("UPDATE sessions SET list_preview = 'old', list_message_count = 4 WHERE id = ?");
+    const read = h.sqlite!.prepare('SELECT cleared_at, list_preview, list_message_count FROM sessions WHERE id = ?');
+    seed.run('codex-local');
+    await updateSessionInDb('codex-local', { clearedAt: new Date(500).toISOString(), sdkSessionId: null });
+    expect(read.get('codex-local')).toEqual({ cleared_at: 500, list_preview: null, list_message_count: null });
+    seed.run('cc-local');
+    await clearSessionContextInDb('cc-local', 700);
+    expect(read.get('cc-local')).toEqual({ cleared_at: 700, list_preview: null, list_message_count: null });
+  });
+
   it('blocks the renderer fallback clear during handover without changing the stored boundary', async () => {
     const release = tryBeginSessionWrite('codex-local', 'handover');
     const patch = { clearedAt: new Date(500).toISOString(), sdkSessionId: null };
@@ -1079,6 +1096,161 @@ describe('local-db:sessions:update handler wiring', () => {
     await rename('Renamed');
     await vi.dynamicImportSettled();
     expect(notifyGhostSessionEvent).toHaveBeenCalledWith('updated', { sessionId: 'codex-local', changes: { title: 'Renamed' } });
+  });
+
+  describe('automatic titles copied from the first message', () => {
+    const long = '0123456789ABCDEFGHIJ0123456789KLMNOPQRST tail';
+    const longWord = 'a'.repeat(48);
+    const opening = 'Celadon lighthouse seven and more words beyond forty';
+    const pluginTitles = () => vi.mocked(notifyGhostSessionEvent).mock.calls
+      .filter(([kind]) => kind === 'updated').map(([, data]) => data.changes?.title);
+    const windowTitles = () => h.tapWindowBroadcast.mock.calls
+      .filter(([channel]) => channel === 'local-db:sessions:patched')
+      .map(([, payload]) => (payload as { patch: { title?: string } }).patch.title);
+    const storedTitle = () => (h.sqlite!.prepare("SELECT title FROM sessions WHERE id = 'codex-local'").get() as { title: string }).title;
+    const autoTitle = (generated: string | null) => createSessionAutoTitleCore({
+      getDefaultDeps: () => ({
+        resolveOverwritableTitle: getOverwritableAutoTitle,
+        generateTitle: async () => generated,
+        persistTitle: persistSessionTitleIfStillDraft,
+      }),
+      isUntitledSessionAwaitingAutoTitle,
+    });
+    beforeEach(() => {
+      h.sqlite!.prepare("UPDATE sessions SET title = 'New Maker' WHERE id = 'codex-local'").run();
+      vi.mocked(notifyGhostSessionEvent).mockClear();
+      h.tapWindowBroadcast.mockClear();
+    });
+
+    it.each([
+      { name: 'short text', text: 'Celadon lighthouse seven', isUserText: true },
+      { name: 'long text', text: long, isUserText: true },
+      { name: 'an attachment name', text: 'private-plan.pdf', isUserText: false },
+    ])('shows $name in the app without sending it to plugins', async ({ text, isUserText }) => {
+      await autoTitle(null).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex', isUserText });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(text.slice(0, 40));
+      expect(windowTitles()).toEqual([text.slice(0, 40)]);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it('sends only the generated title to plugins', async () => {
+      await autoTitle('Release notes').runSessionAutoTitle({ sessionId: 'codex-local', text: long, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(windowTitles()).toEqual([long.slice(0, 40), 'Release notes']);
+      expect(pluginTitles()).toEqual(['Release notes']);
+    });
+
+    it.each([
+      { text: long, generated: '0123456789abcdefghij' },
+      { text: 'Hello there', generated: 'Reply: Hello there' },
+      { text: 'hi', generated: 'Shipping reply: Hi' },
+      { text: 'fix', generated: 'Prefix (fix) cleanup' },
+      { text: 'fix', generated: '登录fix记录' },
+      { text: 'Login page fail', generated: 'Login page failure' },
+      { text: '修复', generated: '登录修复记录' },
+      { text: '1', generated: 'Option 1 selected' },
+    ])('withholds the generated title $generated when it repeats the message', async ({ text, generated }) => {
+      await autoTitle(generated).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(generated);
+      expect(windowTitles()).toEqual([text.slice(0, 40), generated]);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it.each([
+      { text: 'hi', generated: 'Shipping checklist' },
+      { text: 'fix', generated: 'Prefix cleanup' },
+      { text: 'a', generated: 'Greeting and planning' },
+    ])('sends $generated when $text only matches letters inside its words', async ({ text, generated }) => {
+      await autoTitle(generated).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(generated);
+      expect(windowTitles()).toEqual([text, generated]);
+      expect(pluginTitles()).toEqual([generated]);
+    });
+
+    it('withholds the formatted placeholder of a created task', async () => {
+      await autoTitle('Release notes').refineCreatedTaskTitle('codex-local', long, {
+        initialTitle: 'New Maker', format: topic => `Chat · ${topic}`,
+      });
+      await vi.dynamicImportSettled();
+      expect(windowTitles()).toEqual([`Chat · ${long}`.slice(0, 40), 'Chat · Release notes']);
+      expect(pluginTitles()).toEqual(['Chat · Release notes']);
+    });
+
+    it.each([
+      { text: opening, generated: 'Reply: Celadon lighthouse seven' },
+      { text: opening, generated: 'Reply:celadon lighthouse seven' },
+      { text: opening, generated: '[Topic] Celadon lighthouse sev' },
+      { text: opening, generated: 'Chat - Reply: “Celadon lighthouse…”' },
+      { text: opening, generated: 'A longer label: Celadon lighthouse seven and more words' },
+      { text: longWord, generated: normalizeAutoTitle(`Reply: ${longWord}`) },
+      { text: longWord, generated: normalizeAutoTitle(`📌 Re: ${longWord.toUpperCase()}`) },
+      { text: '登录失败，请排查原因并整理后续步骤', generated: '回复：登录失败' },
+      { text: '登录失败，请排查原因并整理后续步骤', generated: '回复「登录失败，请排查」' },
+    ])('withholds $generated as a labeled excerpt of the message opening', async ({ text, generated }) => {
+      await autoTitle(generated).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(normalizeAutoTitle(generated));
+      expect(windowTitles()).toEqual([normalizeAutoTitle(text), normalizeAutoTitle(generated)]);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it.each([
+      { text: opening, generated: 'Reply: Coastal beacon plan' },
+      { text: 'Login page fails after update', generated: 'Bug: Login failure triage' },
+      { text: 'Fix login redirect loop', generated: 'How to fix login redirect' },
+      { text: 'About the launch plan', generated: 'Grade: A' },
+      { text: longWord, generated: 'Review of the launch checklist: Grade: A' },
+      { text: longWord, generated: `Reply: ${'a'.repeat(32)}b` },
+      { text: 'CustomerNotificationPreferenceTests', generated: '📌 Notes: CustomerNotificationPreference' },
+      { text: 'up next we plan the launch', generated: 'Launch follow-up' },
+      { text: '登录失败，请排查原因', generated: '排查：账号登录异常' },
+    ])('sends $generated when it is not a labeled excerpt of $text', async ({ text, generated }) => {
+      await autoTitle(generated).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(generated);
+      expect(pluginTitles()).toEqual([generated]);
+    });
+
+    it.each([
+      { topic: 'Celadon lighthouse seven', naming: { format: (topic: string) => `Chat · ${topic} · Team` }, title: 'Chat · Celadon lighthouse seven · Team' },
+      { topic: 'Re: Celadon lighthouse', naming: { compose: async (topic: string) => `${topic} (Team)` }, title: 'Re: Celadon lighthouse (Team)' },
+      { topic: 'Celadon lighthouse seven overview', naming: { compose: async (topic: string) => `Chat · ${topic}`.slice(0, 31) }, title: 'Chat · Celadon lighthouse seven' },
+    ])('withholds the wrapped excerpt $title of a created task', async ({ topic, naming, title }) => {
+      await autoTitle(topic).refineCreatedTaskTitle('codex-local', opening, { initialTitle: 'New Maker', ...naming });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(title);
+      expect(windowTitles().at(-1)).toBe(title);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it.each([
+      { text: opening, topic: 'Release notes' },
+      { text: 'hi', topic: 'Shipping checklist' },
+      { text: 'fix', topic: 'Prefix cleanup' },
+    ])('sends the composed title of $topic for $text', async ({ text, topic }) => {
+      await autoTitle(topic).refineCreatedTaskTitle('codex-local', text, {
+        initialTitle: 'New Maker', compose: async value => `Chat · ${value} · Team`,
+      });
+      await vi.dynamicImportSettled();
+      expect(pluginTitles()).toEqual([`Chat · ${topic} · Team`]);
+    });
+
+    it('still reports a manual rename to a labeled excerpt', async () => {
+      await autoTitle('Reply: Celadon lighthouse seven').runSessionAutoTitle({ sessionId: 'codex-local', text: opening, agentKind: 'codex' });
+      await patchSessionMetaInDb('codex-local', { title: 'Reply: Celadon lighthouse' });
+      await vi.dynamicImportSettled();
+      expect(pluginTitles()).toEqual(['Reply: Celadon lighthouse']);
+    });
+
+    it('still reports a manual rename to the same words', async () => {
+      await autoTitle(null).runSessionAutoTitle({ sessionId: 'codex-local', text: 'Hello there', agentKind: 'codex' });
+      await patchSessionMetaInDb('codex-local', { title: 'Hello there' });
+      await vi.dynamicImportSettled();
+      expect(pluginTitles()).toEqual(['Hello there']);
+    });
   });
 
   it('does not notify plugins of a title change after its owner is retired', async () => {
@@ -3735,6 +3907,62 @@ describe('task snooze persistence', () => {
         sessionId,
         patch: { modelGroupBinding: null, modelGroupCurrentBinding: null },
       });
+    } finally {
+      setSessionRuntimeProjector(null);
+    }
+  });
+
+  it('passes sdkSessionId to projectModelGroupBinding for both broadcast and row projection', async () => {
+    const acpId = 'acp-legacy-native';
+    const unstartedId = 'acp-unstarted';
+    const ccId = 'cc-mapped-native';
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, model, provider_id, sdk_session_id, created_at, updated_at)
+       VALUES (?, 'ACP legacy', 'active', 'acp', 'default', 'acp-plugin:echo:echo', 'legacy-native', 1, 1),
+              (?, 'ACP unstarted', 'active', 'acp', 'default', 'acp-plugin:echo:echo', NULL, 1, 1),
+              (?, 'CC mapped', 'active', 'cc', 'claude-sonnet-5', 'openai', 'cc-native', 1, 1)`,
+    ).run(acpId, unstartedId, ccId);
+    const seen = new Map<string, string | null | undefined>();
+    const projectModelGroupBinding = vi.fn(
+      (id: string, target: { sdkSessionId?: string | null }) => {
+        seen.set(id, target.sdkSessionId);
+        return {
+          modelGroupBinding: {
+            selection: { type: 'route' as const, id: 'r-source' },
+            routeName: 'Source',
+            autoSwitch: true,
+            currentAccountId: target.sdkSessionId ? 'default' : 'manual-b',
+          },
+          modelGroupCurrentBinding: null,
+        };
+      },
+    );
+    const projection = createSessionRuntimeProjection({
+      broadcastSessionPatched,
+      projectModelGroupBinding,
+    });
+    const projector = createSessionRuntimeProjector({
+      projectScheduledPreferences: projection.projectScheduledPreferences,
+      runtimePluginsSelected: () => false,
+      projectModelGroupBinding,
+    });
+    setSessionRuntimeProjector(projector);
+    try {
+      await projection.broadcastSessionRuntimeProjection(acpId);
+      expect(seen.get(acpId)).toBe('legacy-native');
+      await projection.broadcastSessionRuntimeProjection(unstartedId);
+      expect(seen.get(unstartedId)).toBeNull();
+      await projection.broadcastSessionRuntimeProjection(ccId);
+      expect(seen.get(ccId)).toBe('cc-native');
+
+      seen.clear();
+      const acpRow = await sessionQueries.selectSessionWithCount(getDbClient().drizzle, acpId);
+      const unstartedRow = await sessionQueries.selectSessionWithCount(getDbClient().drizzle, unstartedId);
+      const ccRow = await sessionQueries.selectSessionWithCount(getDbClient().drizzle, ccId);
+      expect(sessionToCamel(acpRow!).modelGroupBinding?.currentAccountId).toBe('default');
+      expect(sessionToCamel(unstartedRow!).modelGroupBinding?.currentAccountId).toBe('manual-b');
+      sessionToCamel(ccRow!);
+      expect(seen.get(ccId)).toBe('cc-native');
     } finally {
       setSessionRuntimeProjector(null);
     }

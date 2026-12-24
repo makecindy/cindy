@@ -1,3 +1,4 @@
+import type { MobileNavIndexPageOptions } from '../session/mobileNavIndex';
 import type { DeviceLinkContextValue } from './DeviceLinkContext';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { ComposerSlashCommand } from '@cindy/maker-shared/composer-palette';
@@ -528,6 +529,7 @@ export interface MobileMakerTransport {
     sessionId: string,
     opts?: MessageListOptions,
   ): Promise<RemoteMessage[]>;
+  readNavIndex(sessionId: string, opts?: MobileNavIndexPageOptions, cancelWhileQueued?: AbortSignal): Promise<unknown>;
   readHistoryView(
     sessionId: string,
     before?: string,
@@ -752,7 +754,7 @@ export interface MobileMakerTransport {
       filter?: ScheduleListFilter,
       options?: { sessionBindings?: boolean; summaryOnly?: boolean },
     ): Promise<RemoteSchedule[]>;
-    get(id: string): Promise<RemoteSchedule>;
+    get(id: string, options?: { background?: boolean }): Promise<RemoteSchedule | null>;
     listTemplates(): Promise<RemoteScheduleTemplate[]>;
     createFromTemplate(
       input: RemoteScheduleCreateFromTemplateInput,
@@ -969,6 +971,7 @@ export type SessionMetaPatch = Partial<
   Pick<RemoteSession, "status" | "title" | "pinnedAt" | "snoozedUntil">
 >;
 
+const MOBILE_NAV_INDEX_CHANNEL = "local-db:messages:nav-index";
 export const MOBILE_MAKER_CHANNELS = MOBILE_REMOTE_INVOKE_CHANNELS;
 const fileReferences = new Map<string, string>();
 let fileReferencesOwner = '';
@@ -1082,13 +1085,20 @@ export function createMobileMakerTransport({
       if (complete) return complete;
       if (peerStreamTransport(deviceId)) return cache.lookupVideoStart(deviceId, cacheUrl);
     }).catch(() => undefined);
+    const canPrepareThumbnailMetadata = () => {
+      try {
+        return !new URLSearchParams(url.match(/^[^?#]*\?([^#]*)/)?.[1]).has("maxBytes");
+      } catch {
+        return false;
+      }
+    };
     const fetch = async (prepareOnly: boolean, metadataOnly = false, thumbnail = opts?.thumbnail, cacheValidation = false) => {
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       await opts?.beforeFetch?.();
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       const mediaStart = prepareOnly && metadataOnly && !cacheValidation && !peerPreview && !thumbnail && !isScopedPeer(deviceId)
         && peerStreamTransport(deviceId)
-        ? opts?.playback ? 'video' : opts?.originalImage && !opts.skipCache ? 'image' : undefined
+        ? opts?.playback ? 'video' : opts?.originalImage && !opts.skipCache && !opts.revalidate ? 'image' : undefined
         : undefined;
       const inlineOriginal = mediaStart === 'image' && !isSharedTaskPeer(deviceId) && peerStreamPath(deviceId) === 'relay';
       const playbackPreview = mediaStart === 'video' && opts?.adaptivePlayback && !videoCompat && !isSharedTaskPeer(deviceId)
@@ -1249,7 +1259,9 @@ export function createMobileMakerTransport({
           prepare: async cacheValidation => {
             const hit = await cachedVideo;
             const prepare = (validate?: boolean) => stage("prepare", () =>
-              fetch(!opts?.thumbnail || (!stream && !isSharedTaskPeer(deviceId)), !opts?.thumbnail, opts?.thumbnail, validate), describeResult);
+              !stream && opts?.thumbnail && opts?.revalidate && !isSharedTaskPeer(deviceId) && canPrepareThumbnailMetadata()
+                ? fetch(true, true, false, validate)
+                : fetch(!opts?.thumbnail || (!stream && !isSharedTaskPeer(deviceId)), !opts?.thumbnail, opts?.thumbnail, validate), describeResult);
             const metadata = await prepare(cacheValidation || !!hit);
             if (hit && metadata.transferRequired && (metadata.version !== hit.version || metadata.size !== hit.size) &&
               peerStreamTransport(deviceId)) return prepare(false);
@@ -1398,6 +1410,10 @@ export function createMobileMakerTransport({
       call("maker:regenerate-title", [{ sessionId }]),
     listMessages: (sessionId, opts) =>
       call("local-db:messages:list", [sessionId, opts]),
+    readNavIndex: (sessionId, opts, cancelWhileQueued) => {
+      const hasOpts = opts && (opts.before !== undefined || opts.clearedAtMs !== undefined || opts.limit !== undefined);
+      return call(MOBILE_NAV_INDEX_CHANNEL, hasOpts ? [sessionId, opts] : [sessionId], cancelWhileQueued);
+    },
     readHistoryView: (sessionId, before, cancelWhileQueued) =>
       call("local-db:messages:view", [sessionId, { before, lazyDetails: true, workLines: true }], cancelWhileQueued),
     readWorkDetails: (sessionId, ref, after) =>
@@ -1691,7 +1707,7 @@ export function createMobileMakerTransport({
           "maker:schedule:list",
           options ? [filter ?? null, options] : filter ? [filter] : [],
         ),
-      get: (id) => call("maker:schedule:get", [id]),
+      get: (id, options) => call("maker:schedule:get", [id], undefined, options?.background),
       listTemplates: () => call("maker:schedule:list-templates"),
       createFromTemplate: (input) => {
         if (input.overrides?.preRunHook !== null) return call("maker:schedule:create-from-template", [input]);

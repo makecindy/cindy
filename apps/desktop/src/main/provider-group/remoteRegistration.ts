@@ -1,6 +1,7 @@
 import { runDesktopProviderWork } from './writeBarrierCore.js';
 import { withDesktopSubscriptionWriter } from '../subscription-accounts/quotaWriterCore.js';
 import { setProviderGroupRemoteHandler } from '../device-link/dispatch.desktop.js';
+import { receiveRemoteProviderShare } from '../device-link/providerShareGuest.js';
 import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import { currentProviderPartyUsageStore } from '../usage/providerPartyUsageStore.js';
 import {
@@ -50,8 +51,14 @@ export function registerProviderGroupRemoteHandler(options: { onGroupChanged?: (
     rebalancePreference: (...args) => withDesktopSubscriptionWriter(() => setProviderGroupRebalancePreference(...args)),
   };
   setProviderGroupRemoteHandler({
-    handle: (controller, raw) => runDesktopProviderWork(async () => isGroupContinuityRequest(raw) ? continuity.handle(controller, raw) : isProviderManagementRequest(raw)
-      ? handleProviderManagementRequest(raw, options) : handleProviderGroupRemote(deps, controller, raw)),
+    handle: (controller, raw) => runDesktopProviderWork(async () => {
+      if (isGroupContinuityRequest(raw)) return continuity.handle(controller, raw);
+      if (isProviderManagementRequest(raw)) return handleProviderManagementRequest(raw, options);
+      if (raw && typeof raw === 'object' && 'action' in raw && raw.action === 'receive-share') {
+        return receiveRemoteProviderShare(raw as { operation?: unknown; link?: unknown; requestId?: unknown }, controller);
+      }
+      return handleProviderGroupRemote(deps, controller, raw);
+    }),
     decorateProviderList: async (result) =>
       decorateProviderListWithGroups(result, readProviderGroup, await readProviderRunningTurnsByProvider()),
     sharedGroupSize: (providerId) => sharedProviderGroupSize(deps, providerId),

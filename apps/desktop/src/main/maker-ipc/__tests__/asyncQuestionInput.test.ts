@@ -1,6 +1,7 @@
 import {
   persistAskUserQuestionAttachments,
   sanitizeAskUserDecisionForBroadcast,
+  validateAskUserQuestionAttachments,
 } from '../askUserQuestionAttachments';
 import {
   channelQuestionAnswerOrigin,
@@ -162,6 +163,33 @@ it('forwards question image attachments as files with attachment-aware clientId 
   expect(h.build.mock.calls[1][0]).toMatchObject({ files: [imgB] });
   expect(isAnsweredAsyncQuestionClientId(h.coordinator.enqueue.mock.calls[0][1].clientId)).toBe(true);
   expect(h.coordinator.enqueue.mock.calls[0][1].clientId).not.toBe(h.coordinator.enqueue.mock.calls[1][1].clientId);
+});
+
+it('keeps shapes and the crop on question images, in the fields each client version can read', () => {
+  const image = {
+    id: 'marked', name: 'marked.png', path: 'clipboard://1', ext: '.png', size: 4, category: 'image',
+    mimeType: 'image/png', url: `cindy-media://blobs/${'a'.repeat(64)}.png`, annotated: true,
+    annotationSourceUrl: `cindy-media://blobs/${'b'.repeat(64)}.png`,
+  };
+  const pen = { points: [{ x: 0.1, y: 0.1 }, { x: 0.2, y: 0.2 }] };
+  const arrow = { kind: 'arrow', points: pen.points };
+  const annotationCrop = { x0: 0.1, y0: 0.1, x1: 0.6, y1: 0.6 };
+  const [shapes, strokes, broken] = validateAskUserQuestionAttachments([
+    { ...image, annotationMarks: [pen, arrow], annotationCrop },
+    { ...image, annotationStrokes: [pen] },
+    { ...image, annotationMarks: [{ kind: 'sticker', points: pen.points }], annotationCrop: 'all' },
+  ]);
+  expect(shapes).toMatchObject({ annotationMarks: [pen, arrow], annotationCrop });
+  expect(shapes).not.toHaveProperty('annotationStrokes');
+  expect(strokes).toMatchObject({ annotationStrokes: [pen] });
+  expect(broken).not.toHaveProperty('annotationMarks');
+  expect(broken).not.toHaveProperty('annotationCrop');
+
+  const { images } = sanitizeAskUserDecisionForBroadcast({
+    kind: 'ask_user_question', answers: {}, attachments: [shapes, broken],
+  }) as { images: Array<Record<string, unknown>> };
+  expect(images[0]).toMatchObject({ annotationMarks: [pen, arrow] });
+  expect(images[1]).not.toHaveProperty('annotationSourceUrl');
 });
 
 it('strips caller images in broadcast sanitizer and promotes base64 fallback to durable URL before acceptance', async () => {

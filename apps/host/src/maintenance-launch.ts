@@ -30,15 +30,51 @@ export type BoundReceipt = { target: MaintenanceTarget; stamp: MaintenanceGenera
 export type MaintenanceColdStartOwner = Pick<MaintenanceTarget['receipt'], 'profileIdentity' | 'ownerId'>;
 type PersistedReceipt = Parameters<WorkspaceMaintenanceCheck>[0];
 
+export interface ColdStartLeftoverReceipt {
+  readonly id: string;
+  readonly botId: string;
+  readonly pid: number;
+  readonly processIdentity: { readonly startedAtMs: number; readonly executablePath: string };
+}
+
+export type ColdStartLeftoverLookup =
+  | { readonly state: 'active'; readonly receipt: ColdStartLeftoverReceipt }
+  | { readonly state: 'absent' }
+  | { readonly state: 'unknown' };
+
+export type LookupColdStartLeftover = (
+  leftover: Pick<LeftoverMaintenanceRecord, 'receiptId' | 'botId'>,
+  owner: MaintenanceColdStartOwner,
+) => ColdStartLeftoverLookup;
+
+function lookupOtherKind(
+  lookup: LookupColdStartLeftover | undefined,
+  owner: () => MaintenanceColdStartOwner,
+  leftover: LeftoverMaintenanceRecord,
+): ColdStartLeftoverLookup {
+  if (!lookup) return { state: 'unknown' };
+  try {
+    return lookup({ receiptId: leftover.receiptId, botId: leftover.botId }, owner());
+  } catch {
+    return { state: 'unknown' };
+  }
+}
+
 export function classifyLeftoverReceipt(
   receipts: ReadonlyArray<PersistedReceipt>,
   settled: ReadonlySet<string>,
   owner: () => MaintenanceColdStartOwner,
   hostExecutables: readonly string[],
   leftover: LeftoverMaintenanceRecord,
+  lookupLeftover?: LookupColdStartLeftover,
 ): LeftoverReceiptState {
-  const receipt = receipts.find(item => item.id === leftover.receiptId);
-  if (!receipt) return settled.has(leftover.receiptId) ? { state: 'absent' } : { state: 'unknown' };
+  let receipt: PersistedReceipt | ColdStartLeftoverReceipt | undefined = receipts.find(item => item.id === leftover.receiptId);
+  if (!receipt) {
+    if (settled.has(leftover.receiptId)) return { state: 'absent' };
+    const other = lookupOtherKind(lookupLeftover, owner, leftover);
+    if (other.state !== 'active') return other;
+    receipt = other.receipt;
+  }
   const identity = receipt.processIdentity;
   if (receipt.botId !== leftover.botId || !identity) return { state: 'unknown' };
   let resolved: MaintenanceColdStartOwner;
@@ -72,6 +108,7 @@ export function createMaintenanceSpawn(options: {
   coldStart?: MaintenanceColdStart & {
     owner: () => MaintenanceColdStartOwner;
     hostExecutables: readonly string[];
+    lookupLeftover?: LookupColdStartLeftover;
   };
 }) {
   const { store, prior, machine } = options;
@@ -129,7 +166,8 @@ export function createMaintenanceSpawn(options: {
           recovered: receipts => coldStart.recovered(receipts),
           held: receipts => coldStart.held(receipts),
           machine,
-          classify: leftover => classifyLeftoverReceipt(receipts, settled, coldStart.owner, coldStart.hostExecutables, leftover),
+          classify: leftover => classifyLeftoverReceipt(receipts, settled, coldStart.owner, coldStart.hostExecutables, leftover,
+            coldStart.lookupLeftover),
         });
       } else {
         await store.launchSuccessors(prior, machine, bind => launchObservedGeneration(platform, async (tree, observation) => {

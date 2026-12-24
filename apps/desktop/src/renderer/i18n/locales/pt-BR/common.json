@@ -171,6 +171,14 @@
       "throttled": "O saldo acabou de ser atualizado. Tente novamente daqui a pouco.",
       "unknown": "O Cindy não consegue carregar o saldo do provedor. Tente novamente mais tarde."
     },
+    "vercel": {
+      "balance": "Saldo de API da equipe {{amount}}",
+      "passRemaining": "Token Pass restante {{amount}}",
+      "passUnreadable": "Não é possível ler o saldo do Token Pass no momento",
+      "passResetsAt": "Token Pass renova em {{at}}",
+      "windowUsed": "Janela de 5 horas: {{used}} / {{limit}} usados",
+      "windowResetsAt": "A janela de 5 horas renova em {{at}}"
+    },
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} créditos restantes"
     },
@@ -416,7 +424,10 @@
       "MIGRATION_EXTERNAL_LINK": "O projeto contém links para fora deste diretório ou cadeias de links não compatíveis. Os arquivos de origem não foram alterados.",
       "MIGRATION_REQUIRES_REPOSITORY_ROOT": "Para projetos Git, o diretório da tarefa deve ser a raiz do repositório.",
       "MIGRATION_SUBMODULE_UNSUPPORTED": "Projetos com submódulos do Git ainda não podem ser movidos.",
-      "MIGRATION_NO_SPACE": "Espaço insuficiente no computador de destino.",
+      "MIGRATION_NO_SPACE": "Não há espaço suficiente no computador de destino. Libere espaço nele e tente novamente.",
+      "MIGRATION_PEER_REJECTED": "O outro computador recusou a tarefa. Verifique as permissões de controle remoto nele e tente novamente.",
+      "MIGRATION_RELAY_BLOCKED": "As configurações do relay auto-hospedado bloqueiam os anexos da tarefa. Verifique as configurações e use uma conexão que aceite anexos.",
+      "MIGRATION_OUTCOME_UNKNOWN": "A entrega ainda não foi confirmada. Procure a tarefa no outro computador antes de tentar novamente.",
       "MIGRATION_TARGET_MODEL_UNAVAILABLE": "O destino não tem um modelo disponível para o mecanismo desta tarefa. Conecte um provedor nele primeiro.",
       "MIGRATION_UNSUPPORTED": "Atualize o Cindy nos dois computadores para mover tarefas entre eles.",
       "MIGRATION_TASK_QUEUED": "Esta tarefa tem mensagens na fila. Conclua ou remova essas mensagens antes de movê-la.",
@@ -432,8 +443,12 @@
       "MIGRATION_TASK_MOVED": "Esta tarefa já continua em outro computador.",
       "MIGRATION_FEISHU_TASK": "Tarefas de uma conversa do Feishu / Lark ainda não podem ser movidas: as mensagens continuariam chegando a este computador.",
       "MIGRATION_KEPT_HERE": "Você enviou uma nova mensagem antes de a rodada terminar, então a tarefa ficou aqui.",
-      "MIGRATION_TARGET_UNREACHABLE": "Não foi possível acessar o outro computador para confirmar se ele tem a tarefa. Tente de novo quando ele estiver online.",
-      "MIGRATION_HOST_NOT_READY": "O Cindy ainda está iniciando. Tente novamente em instantes.",
+      "MIGRATION_TARGET_UNREACHABLE": "Não foi possível acessar o outro computador. Tente de novo quando ele estiver online.",
+      "MIGRATION_HOST_NOT_READY": "O Cindy está iniciando ou em manutenção. Tente novamente em instantes.",
+      "MIGRATION_ACCESS_REVOKED": "Você perdeu a permissão para controlar o outro computador. Restabeleça o acesso antes de mover a tarefa novamente.",
+      "MIGRATION_TARGET_UNKNOWN": "Não foi possível verificar o destino. Confira se o outro computador está disponível e tente novamente.",
+      "MIGRATION_TASK_BOUND": "Alguns itens vinculados à tarefa não podem ser movidos com ela. Confira as automações e a meta e tente novamente.",
+      "MIGRATION_TRANSFER_FAILED": "A transferência foi interrompida. Confira a conexão dos dois computadores e tente novamente.",
       "MIGRATION_TARGET_NOT_READY": "A tarefa ainda não está pronta nesse computador. Tente novamente em instantes."
     },
     "skippedMore_one": "Mais {{count}} não listados.",
@@ -716,7 +731,7 @@
         "usageHint": "Se você concordar, as tarefas de {{name}} poderão ser executadas neste computador, e o uso será contabilizado em nome de {{owner}}",
         "approve": "Aceitar",
         "reject": "Recusar",
-        "summaryUsing_one": "{{count}} pessoa usa pelo grupo de provedores de {{owner}}",
+        "summaryUsing_one": "{{count}} pessoa usa pelo grupo de computadores de {{owner}}",
         "summaryUsing_other": "{{count}} pessoas usam pelo grupo de computadores de {{owner}}",
         "summaryOwner": "Pelo grupo de computadores de {{owner}}",
         "summaryDeclined_one": "{{count}} recusou",
@@ -730,7 +745,7 @@
         "toastRejected": "Solicitação de {{name}} recusada",
         "toastRevoked": "Autorização de {{name}} revogada. As tarefas em execução foram interrompidas.",
         "listTitle": "Em uso pelo grupo de computadores de {{owner}}",
-        "summaryUsing_many": "{{count}} pessoas usam pelo grupo de provedores de {{owner}}",
+        "summaryUsing_many": "{{count}} pessoas usam pelo grupo de computadores de {{owner}}",
         "summaryDeclined_many": "{{count}} recusaram"
       },
       "memberNote": {
@@ -1198,14 +1213,14 @@
       "pasteLink": "Colar link de compartilhamento"
     },
     "toast": {
-      "added_one": "{{count}} computador adicionado ao grupo de provedores {{provider}}",
+      "added_one": "{{count}} computador adicionado ao grupo de computadores {{provider}}",
       "added_other": "{{count}} computadores adicionados ao grupo de computadores {{provider}}",
-      "addedAccounts_one": "{{count}} conta adicionada ao grupo de provedores {{provider}}",
+      "addedAccounts_one": "{{count}} conta adicionada ao grupo de contas {{provider}}",
       "addedAccounts_other": "{{count}} contas adicionadas ao grupo de contas {{provider}}",
       "removed": "{{name}} removido do grupo de computadores",
       "deleted": "Grupo de computadores {{provider}} excluído",
-      "added_many": "{{count}} computadores adicionados ao grupo de provedores {{provider}}",
-      "addedAccounts_many": "{{count}} contas adicionadas ao grupo de provedores {{provider}}"
+      "added_many": "{{count}} computadores adicionados ao grupo de computadores {{provider}}",
+      "addedAccounts_many": "{{count}} contas adicionadas ao grupo de contas {{provider}}"
     }
   },
   "regionScreenshot": {
@@ -1451,6 +1466,7 @@
     "fit": "Ajustar à janela",
     "display": "Tela",
     "displayNumber": "Tela {{number}}",
+    "displayNamed": "Tela {{number}} ({{name}})",
     "followWindow": "Seguir a janela ativa",
     "moveWindowHere": "Mover a janela ativa para cá",
     "windowOnDisplay": "Janela em {{display}} · Alternar",
@@ -1557,7 +1573,43 @@
       "fixedHint": "Redimensionar a janela só altera o zoom. A resolução original será restaurada ao desconectar.",
       "applyResolution": "Aplicar resolução",
       "windowResolutionHint": "Redimensione a janela para ajustar a resolução e a proporção da tela remota. Ao desconectar, a resolução original é restaurada.",
-      "resolutionHint": "As alterações de resolução afetam o monitor físico remoto."
+      "resolutionHint": "As alterações de resolução afetam o monitor físico remoto.",
+      "displayWindowOpen": "Aberta",
+      "openInNewWindow": "Nova janela",
+      "openAllDisplays": "Abrir todas as telas",
+      "openDisplayFailed": "Não foi possível abrir a janela da tela",
+      "audioInOtherWindow": "O áudio toca em outra janela deste computador",
+      "detachDisplayWindow": "Separar {{display}} em nova janela",
+      "mergeAllDisplays": "Juntar todas nesta janela",
+      "mergeIntoWindow": "Juntar",
+      "dragToDetachHint": "Solte para abrir {{display}} em uma nova janela",
+      "confirmDisconnectAllHint": "Todas as janelas de tela separadas serão fechadas e a conexão da área de trabalho remota será encerrada. Os apps no computador continuarão em execução.",
+      "returnToMainWindow": "Voltar à janela principal",
+      "detachToNewWindow": "Separar em nova janela",
+      "dropToMergeSlot": "Solte para juntar aqui",
+      "dragToMergeHint": "Solte para juntar {{display}} na janela de destino",
+      "dragChildToMergeHint": "Arraste {{display}} para outra barra de abas para juntar",
+      "keyboardPanel": "Teclado",
+      "smartKeyMapping": "Mapeamento inteligente de Cmd/Ctrl",
+      "smartKeyMappingMacHint": "Troca Cmd e Ctrl para usar atalhos do Mac no computador remoto. Desative para enviar as teclas físicas diretamente.",
+      "smartKeyMappingWinHint": "Troca Ctrl e Cmd para usar seus atalhos no Mac remoto. Desative para enviar as teclas físicas diretamente.",
+      "captureSystemShortcuts": "Capturar atalhos do sistema em tela cheia",
+      "captureSystemShortcutsHint": "Envia Alt+Tab, Cmd+Tab, Spotlight e combinações com Win ao computador remoto quando a tela cheia está em foco. Pressione Ctrl+Alt+Esc para liberar o foco do teclado.",
+      "shortcutPermissionHint": "Permita o acesso de Acessibilidade neste Mac para repassar atalhos do sistema em tela cheia.",
+      "openAccessibilitySettings": "Abrir configurações de Acessibilidade",
+      "systemShortcuts": "Atalhos do sistema",
+      "shortcutCtrlAltDel": "Segurança do Windows",
+      "shortcutLockScreen": "Bloquear tela",
+      "shortcutTaskManager": "Gerenciador de Tarefas",
+      "shortcutSwitchWindow": "Alternar janela",
+      "shortcutStartMenu": "Menu Iniciar",
+      "shortcutSpotlight": "Busca do Spotlight",
+      "shortcutSwitchApp": "Alternar app",
+      "shortcutForceQuit": "Forçar encerramento",
+      "shortcutOverview": "Visão geral de atividades",
+      "switchInputSource": "Alternar método de entrada remoto",
+      "localIme": "Usar método de entrada local",
+      "localImeHint": "Por padrão, usa o método de entrada do computador remoto. Ative esta opção quando o computador remoto não tiver um método de entrada compatível."
     },
     "settingUnsupported": "Este computador ainda não oferece suporte a esta configuração",
     "privacyScreen": "Tela de privacidade durante a conexão",
@@ -1668,7 +1720,7 @@
     "PROVIDER_GROUP_CHANGED": "O grupo de computadores foi alterado em outro lugar, então esta ação não foi aplicada. Revise as configurações mais recentes e tente novamente.",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar quanto contexto esta tarefa usa. Mantenha o modelo atual ou inicie uma nova tarefa.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo atual. Verifique a configuração da janela de um modelo personalizado. Se não for possível alterá-la, mantenha o modelo atual ou inicie uma nova tarefa.",
-    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo de destino. Verifique a configuração da janela de um modelo personalizado. Se não for possível alterá-la, escolha outro modelo ou inicie uma nova tarefa.",
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo de destino. Se for um modelo personalizado, no computador onde a conexão está configurada, acesse “Configurações → Provedores”, selecione a conexão, abra “Configurações avançadas” do modelo e informe a janela real em “Limite de contexto”. Depois, selecione o modelo novamente. Se não for possível alterá-la, escolha outro modelo ou inicie uma nova tarefa.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modelo não alterado: esta tarefa remota não consegue preparar seu contexto com segurança para a janela menor. Mantenha o modelo atual ou escolha o modelo de destino em uma nova tarefa.",
     "MODEL_WINDOW_PROTECTION_UNAVAILABLE": "Modelo não alterado: a proteção de contexto está temporariamente indisponível. Mantenha o modelo atual ou tente novamente em uma nova tarefa.",
     "MODEL_SWITCH_TASK_RUNNING": "Modelo não alterado: esta tarefa ainda está em execução. Aguarde a conclusão da resposta atual e tente novamente.",
@@ -2438,7 +2490,8 @@
         "manageKeysTip": "Explore, gere ou desbloqueie chaves SSH sem precisar de um host específico",
         "pickKey": "Escolher entre chaves locais",
         "autoConnect": "Conectar automaticamente",
-        "autoConnectTip": "Quando ativado, {{appName}} se conectará a este host ao iniciar."
+        "autoConnectTip": "Quando ativado, {{appName}} se conectará a este host ao iniciar.",
+        "autoConnectClientModeTip": "A conexão automática só pode ser configurada no aplicativo para desktop da {{appName}} rodando sozinho."
       },
       "edit": {
         "title": "Editar {{id}}",
@@ -3047,7 +3100,7 @@
       "macRestartNote": "No macOS, reinicie o app para aplicar as alterações.",
       "awayGuard": {
         "label": "Usar tela de privacidade em vez de bloquear",
-        "hint": "O sistema deixa de desligar e bloquear a tela por conta própria. Quando você sai, uma tela de privacidade a cobre para a IA continuar trabalhando; pressionar uma tecla ou clicar bloqueia.",
+        "hint": "Impede que o computador entre em suspensão por inatividade. A tela permanece ligada enquanto tarefas deste computador estão em execução ou prestes a começar. Sem tarefas, ela ainda pode desligar ou bloquear. Quando você sai, uma tela de privacidade cobre a tela e a IA pode continuar trabalhando enquanto ela não estiver bloqueada; pressionar uma tecla ou clicar bloqueia.",
         "permission": "Permita o Cindy em Ajustes do Sistema > Privacidade e Segurança > Acessibilidade para que ele bloqueie a tela assim que alguém tocar neste Mac. Até lá, a tela apaga e é bloqueada normalmente.",
         "preview": "Testar agora",
         "previewStarting": "Abrindo a tela de privacidade. Quando a tela estiver coberta, pressione qualquer tecla para testar o bloqueio.",
@@ -3061,7 +3114,7 @@
           "hint": "Tempo sem tocar no teclado ou no mouse antes de mostrar a tela de privacidade. Por padrão, o tempo em que o sistema desliga a tela.",
           "system": "Tempo de desligar a tela"
         },
-        "hintWindows": "O sistema deixa de desligar e bloquear a tela por conta própria. Quando você sai, uma tela de privacidade a cobre para a IA continuar trabalhando; pressionar uma tecla ou clicar bloqueia.",
+        "hintWindows": "Impede que o computador entre em suspensão por inatividade. A tela permanece ligada enquanto tarefas deste computador estão em execução ou prestes a começar. Sem tarefas, ela ainda pode desligar ou bloquear. Quando você sai, uma tela de privacidade cobre a tela e a IA pode continuar trabalhando enquanto ela não estiver bloqueada; pressionar uma tecla ou clicar bloqueia.",
         "hintLinux": "O sistema deixa de desligar e bloquear a tela por conta própria. Quando você sai, uma tela de privacidade a cobre para a IA continuar trabalhando; pressionar uma tecla ou clicar bloqueia.",
         "permissionMissing": "A tela de privacidade está desativada. A Cindy precisa de permissão para bloquear o Mac quando alguém clicar ou pressionar uma tecla.",
         "checkFailed": "O Cindy não conseguiu verificar as permissões da tela de privacidade neste computador.",
@@ -3585,13 +3638,13 @@
         "remoteMediaClearTitle": "Limpar cache de imagens remotas?",
         "remoteMediaClearDescription": "Libere {{size}} neste computador. As imagens serão baixadas novamente ao serem abertas; os arquivos originais e os anexos salvos serão mantidos.",
         "legacyImagesLabel": "Diretório do cache de imagens",
-        "legacyImagesDescription": "O Cindy não verifica nem limpa este diretório automaticamente. Excluir arquivos pode tornar indisponíveis as imagens no histórico de mensagens; revise-os antes de excluir.",
+        "legacyImagesDescription": "Todo o diretório é esvaziado somente depois que você clicar e confirmar. Excluir tarefas ou remover anexos ainda pode apagar anexos específicos. Esvaziá-lo afeta todas as contas deste computador que compartilham o mesmo diretório de dados. Ele pode conter imagens, arquivos e pastas anexadas. Essa ação não pode ser desfeita. Talvez o conteúdo relacionado não possa mais ser aberto. Antes, faça backup do que precisar.",
         "legacyImagesOpenButton": "Abrir diretório",
         "legacyImagesClearButton": "Limpar cache de imagens",
         "legacyImagesDirectoryMissing": "O diretório do cache de imagens não foi encontrado",
         "legacyImagesOpenFailed": "Não foi possível abrir o diretório do cache de imagens. Tente novamente.",
         "legacyImagesClearConfirmTitle": "Limpar o cache de imagens?",
-        "legacyImagesClearConfirmDescription": "Somente os arquivos no diretório do cache de imagens serão excluídos; o banco de dados de mensagens não será consultado. As imagens no histórico de mensagens podem ficar indisponíveis, e essa ação não pode ser desfeita.",
+        "legacyImagesClearConfirmDescription": "Todo o diretório do cache de imagens será esvaziado. Esvaziá-lo afeta todas as contas deste computador que compartilham o mesmo diretório de dados. Ele pode conter imagens, arquivos e pastas anexadas. Essa ação não pode ser desfeita. Talvez o conteúdo relacionado não possa mais ser aberto. Antes, faça backup do que precisar. O banco de dados de mensagens não será consultado.",
         "legacyImagesClearConfirmButton": "Limpar cache de imagens",
         "legacyImagesCleared": "Cache de imagens limpo",
         "legacyImagesClearFailed": "Não foi possível limpar o cache de imagens. Tente novamente.",
@@ -3631,6 +3684,7 @@
         "dbSlimmingBackupDirectoryFailed": "Não foi possível escolher uma pasta de backup. Tente novamente.",
         "dbSlimmingScanFailed": "Não foi possível verificar o banco de dados. Tente novamente.",
         "dbSlimmingScheduleFailed": "Não foi possível agendar a limpeza do banco de dados. Faça uma nova verificação e tente novamente.",
+        "dbSlimmingRestartRefused": "O Cindy não conseguiu reiniciar para limpar o banco de dados. Nada foi alterado. Tente de novo mais tarde",
         "dbSlimmingBackupMissing": "Não foi possível encontrar o backup de limpeza mais recente.",
         "dbSlimmingBackupOpenFailed": "Não foi possível abrir o local do backup de limpeza. Tente novamente.",
         "dbSlimmingReportTasks": "Serão limpas {{deleted}} tarefas marcadas como excluídas e {{archived}} tarefas arquivadas",
@@ -3671,6 +3725,11 @@
         "cancelButton": "Cancelar",
         "confirmCleanup": "Limpar {{size}}",
         "confirmCleanupNoSize": "Limpar",
+        "cleanupProtectionUnavailable": "A Cindy não conseguiu verificar quais arquivos ainda estão em uso. Tente fazer a limpeza mais tarde.",
+        "cleanupInterrupted": "Limpeza interrompida. A Cindy não conseguiu verificar quais arquivos ainda estão em uso. Espaço liberado: {{size}}. Itens ignorados: {{skipped}}. Tente novamente mais tarde.",
+        "cleanupTmpDone": "Arquivos temporários removidos: {{removed}}.",
+        "cleanupTmpIncomplete": "Arquivos temporários removidos: {{removed}}. Não foi possível remover {{skipped}}. Tente novamente mais tarde.",
+        "cleanupPartial": "Espaço liberado: {{size}}. Itens não removidos: {{skipped}}. Tente novamente mais tarde.",
         "cleanupDoneToast": "{{size}} liberados",
         "cleanupFailed": "Falha na limpeza",
         "cleanupResult": "Limpeza concluída, {{size}} liberados; {{skipped}} itens foram ignorados com segurança porque seu estado mudou",
@@ -3792,7 +3851,7 @@
           "failure": {
             "credentialsMissing": "Faltam credenciais obrigatórias. Conclua a configuração primeiro.",
             "authenticationFailed": "Falha na autenticação. Verifique as credenciais deste serviço.",
-            "routeUnavailable": "O gateway de IA não oferece suporte a esta rota ASR em tempo real ou não a habilitou.",
+            "routeUnavailable": "O serviço de voz não oferece suporte a esta rota ASR em tempo real ou não a habilitou.",
             "timeout": "O tempo de conexão esgotou. Verifique a rede e o status do serviço e tente novamente.",
             "network": "Não foi possível conectar. Verifique a rede, o endereço e as configurações de certificado.",
             "serviceError": "A negociação inicial com o serviço falhou. Tente novamente mais tarde ou verifique a configuração do serviço.",
@@ -3823,7 +3882,7 @@
             "label": "WebSocket URL",
             "hint": "Uma URL wss:// completa. Serviços de loopback local podem usar ws://.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Insira uma URL wss:// válida sem credenciais embutidas. Somente serviços de loopback local podem usar ws://."
+            "invalid": "Insira uma URL wss:// válida (ws:// apenas para loopback local), sem credenciais, #fragmento ou parâmetros de consulta não suportados."
           },
           "model": {
             "label": "Modelo ASR",
@@ -4450,6 +4509,8 @@
         "modelFilterAll": "Todos os modelos",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Próximo turno → {{target}}",
+        "nextTurnDisabledSource": "Fonte desativada · Troca automática no próximo turno",
+        "nextTurnDisabledModel": "Modelo desativado · Troca automática no próximo turno",
         "count": {
           "running_many": "{{count}} em execução",
           "running_one": "{{count}} em execução",
@@ -4534,6 +4595,11 @@
         "unsupported": "A instalação automática está indisponível nesta plataforma. Use uma conexão com o llama.cpp configurada manualmente.",
         "failed": "Não foi possível concluir a operação. Verifique sua rede e o espaço disponível em disco e tente novamente.",
         "invalid": "Informe um repositório no formato owner/model-GGUF e selecione um arquivo GGUF.",
+        "downloadError": {
+          "incomplete": "Faltam partes deste modelo no repositório. Escolha outra versão ou outro modelo.",
+          "checksum": "O arquivo do modelo baixado não passou na verificação. Tente novamente ou escolha outra versão se continuar falhando.",
+          "unavailable": "Não foi possível obter as informações dos arquivos deste modelo. Tente novamente mais tarde ou escolha outro modelo."
+        },
         "progress": {
           "install": "Instalando llama.cpp…",
           "download": "Baixando modelo…",
@@ -4929,6 +4995,7 @@
           "inconclusive": "Não foi possível confirmar a conexão. Verifique o endereço ou a rede antes de tentar novamente; a requisição anterior pode ter sido executada.",
           "exhausted": "Todas as interfaces candidatas foram testadas. Nenhuma conexão funcional foi encontrada.",
           "model": "Modelo testado: {{model}}",
+          "responsesNotFound": "O teste de conexão recebeu uma resposta HTTP 404.",
           "costHint": "O teste envia requisições curtas de geração e pode gerar uma pequena cobrança.",
           "details": "Ver tentativas",
           "stop": "Parar teste"
@@ -5115,8 +5182,15 @@
           "close": "Fechar",
           "saved": "Estimativa de preço da API salva",
           "invalid": "Insira preços de entrada e saída válidos e não negativos",
+          "invalidFields": "{{fields}}: insira um preço válido e não negativo",
+          "invalidSeparator": "{{fields}}: use ponto decimal no preço, por exemplo 0.8",
           "loadFailed": "Não foi possível carregar a estimativa de preço. Tente novamente.",
-          "saveFailed": "Não foi possível salvar a estimativa de preço. Tente novamente."
+          "saveFailed": "Não foi possível salvar a estimativa de preço. Tente novamente.",
+          "timeOfUse": "Tarifação por horário (pico/fora de pico)",
+          "peakRates": "Tarifas de horário de pico",
+          "offPeakRates": "Tarifas fora de pico",
+          "deepseekScheduleNote": "No horário de Pequim (UTC+8): seg–sex 09:00–12:00 e 14:00–18:00 são horário de pico (exceto feriados oficiais da China); demais horários são fora de pico. Apenas estimativa local; a cobrança real segue a fatura do provedor.",
+          "invalidTimeOfUse": "Informe preços de entrada e saída válidos e não negativos para pico e fora de pico"
         },
         "advanced": {
           "open": "Configurações avançadas",
@@ -5158,6 +5232,7 @@
           "pricing": "Preços",
           "pricingLabel": "Preços",
           "noPricing": "Sem dados de preços para esta rota",
+          "mediaPrice": "{{price}} por milhão de tokens, conforme o uso real",
           "perMtok": "/ milhão de tokens",
           "discount": "Desconto",
           "reasoningToggle": "Auto · Pensar sim/não",
@@ -5272,12 +5347,12 @@
         "modelsTitle": "Modelos disponíveis",
         "modelsEmpty": "Este provedor ainda não tem modelos disponíveis nesse computador.",
         "rowLabelGroup": "{{provider}} · {{device}} · Grupo de computadores",
-        "groupBadge_one": "Grupo de provedores · {{count}} computador",
+        "groupBadge_one": "Grupo de computadores · {{count}} computador",
         "groupBadge_other": "Grupo de computadores · {{count}} computadores",
         "groupNote": "{{device}} transformou este provedor em um grupo de computadores. Ao iniciar uma tarefa com ele, {{device}} atribui a tarefa a um dos computadores abaixo conforme a estratégia do grupo e a transfere para outro se esse computador tiver algum problema. Enquanto {{device}} estiver online, use Acesso remoto e compartilhamento aqui para gerenciar o grupo e seus compartilhamentos.",
         "groupMembersTitle": "Computadores do grupo",
         "groupMembersFailed": "Não foi possível obter o status dos computadores do grupo agora.",
-        "groupBadge_many": "Grupo de provedores · {{count}} computadores",
+        "groupBadge_many": "Grupo de computadores · {{count}} computadores",
         "hiddenBanner": "Oculto do seletor de modelos neste computador. Os favoritos e as tarefas que o usam não são afetados."
       },
       "genericOAuth": {
@@ -5671,6 +5746,8 @@
         "codexResetCredits": "{{count}} créditos de redefinição de limite"
       },
       "localAccount": {
+        "usePi": "Usar o login local do Pi",
+        "piUnavailable": "O login local do Pi não está mais disponível. Entre com o Google.",
         "useClaude": "Entrar com Claude Code",
         "unavailable": "O Claude Code integrado ainda não está pronto. Tente novamente em instantes."
       },
@@ -5713,7 +5790,8 @@
         "fetchFailed": "O catálogo de modelos está indisponível. Você ainda pode adicionar modelos de referência.",
         "saveFailed": "Não foi possível adicionar os modelos. Reabra esta página e tente novamente.",
         "manualSource": "Manual",
-        "manualHint": "Insira o ID do modelo de fala informado pelo seu provedor."
+        "manualHint": "Insira o ID do modelo de fala informado pelo seu provedor.",
+        "openAiSpeechRetirementNotice": "A OpenAI planeja descontinuar este modelo em 2027-01-06. O substituto sugerido, gpt-realtime-2.1-mini, requer a API Realtime e não funciona com /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Insira sua chave de API para continuar.",
@@ -6575,6 +6653,7 @@
       "saveFailed": "Falha ao salvar as configurações de modelos auxiliares",
       "testFailed": "Falha no teste de conexão de {{model}}",
       "save": "Salvar modelos auxiliares",
+      "retestAndSave": "Testar novamente e salvar",
       "saving": "Salvando e testando…",
       "saveSuccess": "Teste de conexão aprovado, modelos auxiliares ativados",
       "retrySave": "Falha no teste de conexão. Corrija a conexão e tente salvar novamente.",
@@ -6597,6 +6676,7 @@
       "healthRecent": "{{model}} teve taxa de sucesso recente de {{rate}}% · status: {{status}}.",
       "lastError": "Último erro",
       "healthPaused": "pausado",
+      "healthPausedRetry": "Ignorado por enquanto. Cerca de 1 minuto após a pausa, a próxima solicitação auxiliar que chegar a este modelo vai tentá-lo novamente uma vez.",
       "healthMonitoring": "em monitoramento",
       "healthWarning": "{{model}} falhou {{count}} vezes recentemente ({{reason}}).",
       "healthIsolated": "{{model}} foi pausado temporariamente ({{reason}}). {{switched}}",
@@ -6789,6 +6869,15 @@
       "options": {
         "sidebar": "Navegador integrado",
         "external": "Navegador padrão do sistema"
+      },
+      "preview": {
+        "label": "Mídia e arquivos",
+        "description": "Visualização padrão para imagens, vídeos, áudio, documentos, planilhas, PDFs, diagramas e modelos 3D.",
+        "ariaLabel": "Escolher visualização padrão para mídia e arquivos",
+        "options": {
+          "modal": "Prévia pop-up",
+          "sidebar": "Barra lateral"
+        }
       }
     },
     "streamFade": {
@@ -8117,7 +8206,7 @@
             "requireMention": "Exigir @menções em grupos",
             "requireMentionHint": "Quando essa opção está ativada, Cindy só responde a mensagens de grupo que a mencionam com @, incluindo mensagens em tópicos e respostas diretas à Cindy. As conversas privadas não são afetadas.",
             "alwaysUseThread": "Sempre responder em um tópico",
-            "alwaysUseThreadHint": "Quando ativado, Cindy usa um tópico em cada resposta. Quando desativado, responde onde a mensagem foi enviada, sem abrir um novo tópico.",
+            "alwaysUseThreadHint": "Quando ativado, Cindy usa um tópico em cada resposta. Quando desativado, responde por padrão onde a mensagem foi enviada, sem exigir um tópico.",
             "overrides": "Respostas em tópicos por grupo",
             "overrideCount_many": "{{count}} grupos configurados",
             "overrideCount_one": "{{count}} grupo configurado",
@@ -8503,7 +8592,7 @@
           "clearFilter": "Limpar filtro",
           "expand": "Expandir",
           "collapse": "Recolher",
-          "groupTitle": "Grupo de provedores {{provider}}",
+          "groupTitle": "Grupo de computadores {{provider}}",
           "groupCount": "{{count}} no total",
           "groupIdleSummary": "{{count}} outros membros: {{online}} online · {{offline}} offline",
           "filter": {
@@ -8591,10 +8680,22 @@
           "interopNote": "Aplica-se apenas a este computador. Quando dois dispositivos usam protocolos diferentes, eles negociam automaticamente um protocolo em comum."
         },
         "refused": "A identidade Agent-Net deste dispositivo foi recusada e ele voltou para o Device Link. Outros dispositivos que usam Agent-Net não conseguirão se conectar a ele.",
-        "refusedNeedsApproval": "A identidade Agent-Net deste dispositivo não corresponde ao registro na nuvem e ele voltou para o Device Link. Tente entrar novamente abaixo ou remova primeiro este dispositivo em Meus dispositivos em outro dispositivo.",
+        "refusedNeedsApproval": "A identidade do Agent-Net deste computador difere do registro na nuvem. A conexão passou para o Device Link.",
         "refusedRejoin": "Entrar novamente no Agent-Net",
         "refusedRejoining": "Entrando novamente…",
-        "refusedRejoinRequiresRemoval": "Uma identidade Agent-Net anterior deste dispositivo ainda está ativa. Remova este dispositivo em Meus dispositivos em outro dispositivo primeiro e depois selecione Entrar novamente no Agent-Net aqui.",
+        "refusedRejoinRequiresRemoval": "Não foi possível verificar a lista de dispositivos. Abra “Meus dispositivos” em outro computador da mesma conta e organização com o Agent-Net funcionando. Espere este computador ficar offline. Exclua o registro antigo dele apenas se tiver certeza e permissão. Depois selecione “Entrar novamente no Agent-Net” aqui.",
+        "rejoinGuide": {
+          "reason": "A identidade anterior do Agent-Net deste computador ainda está na nuvem",
+          "denied": "Sem acesso à lista. Confira a conta e as permissões.",
+          "ambiguous": "O registro antigo não foi encontrado ou é ambíguo. Atualize a lista. Na dúvida, não exclua nada.",
+          "phone": "Em um celular como {{names}}, abra “Gerenciamento de dispositivos” e deslize o registro para a esquerda.",
+          "computer": "Em um computador como {{names}}, abra “Meus dispositivos”. Espere este computador ficar offline antes de excluir.",
+          "unknown": "Não foi possível confirmar o nome ou a conexão de outros dispositivos.",
+          "offline": "Nenhum dispositivo adequado encontrado online.",
+          "target": "Use a mesma conta e organização com o Agent-Net funcionando. Exclua apenas o registro antigo “{{name}}” deste computador se o nome for único e tiver permissão. Depois selecione “Entrar novamente no Agent-Net” aqui.",
+          "connect": "Conecte outro computador, abra “Meus dispositivos” e espere este computador aparecer offline.",
+          "steps": "Abra “Meus dispositivos” em outro computador da mesma conta e organização com o Agent-Net funcionando. Espere este computador ficar offline. Exclua o registro antigo dele apenas se tiver certeza e permissão. Depois selecione “Entrar novamente no Agent-Net” aqui."
+        },
         "unreadableCredentials": {
           "bannerMessage": "Não é possível descriptografar as credenciais locais do Agent-Net neste computador. Os provedores compartilhados comuns continuam pelo Device Link, enquanto os recursos criptografados do Agent-Net ficam pausados.",
           "bannerMessageOnlyEncrypted": "Não é possível descriptografar as credenciais locais do Agent-Net neste computador. Conexões e compartilhamentos somente criptografados permanecem pausados até redefinir as credenciais locais.",
@@ -8741,7 +8842,7 @@
       "title": "Vinculação de dispositivos",
       "description": "Dispositivos conectados à mesma conta do Feishu podem se descobrir. Quando “Permitir controle” estiver ativado, seus outros dispositivos poderão controlar remotamente o {{appName}} nesta máquina.",
       "allowControl": "Permitir que dispositivos da mesma conta controlem esta máquina",
-      "allowControlHint": "Quando ativado, outros dispositivos conectados à mesma conta podem controlar esta máquina sem aprovação por conexão. Um indicador visível é exibido durante o controle, e você pode desconectar a qualquer momento.",
+      "allowControlHint": "Esta configuração é salva nesta máquina e permanece igual ao trocar de conta. Quando ativada, outros dispositivos da conta atual podem controlar esta máquina sem aprovação por conexão. Um indicador visível é exibido durante o controle, e você pode desconectar a qualquer momento.",
       "keepAwake": "Manter computador ativo",
       "linkStatus": {
         "stopped": "Não conectado",
@@ -9190,6 +9291,19 @@
           "hint": "Ativado, os outros membros que mencionarem o bot também recebem resposta, com o projeto e o modelo deste grupo. As perguntas deles rodam no máximo com revisão automática, então ações ainda precisam da sua aprovação; suas perguntas usam as permissões do grupo.",
           "guard": "Se você não escrever no grupo, os membros são pausados após {{limit}} perguntas seguidas até você mencionar o bot lá ou clicar em Retomar. Comandos só valem para você.",
           "paused": "Pausado para membros: perguntaram {{limit}} vezes seguidas enquanto você não estava.",
+          "guardUnlimited": "Sem limite: os membros continuam recebendo respostas na sua ausência, o que consome continuamente sua cota do modelo. Comandos só valem para você.",
+          "limit": {
+            "label": "Perguntas seguidas na sua ausência",
+            "times": "{{limit}} perguntas",
+            "default": "{{limit}} perguntas (padrão)",
+            "unlimited": "Sem limite"
+          },
+          "unlimitedConfirm": {
+            "title": "Remover o limite de perguntas dos membros em {{name}}?",
+            "description": "O bot continuará respondendo aos membros na sua ausência, sem pausar, e consumirá continuamente sua cota do modelo.",
+            "confirm": "Remover limite",
+            "cancel": "Cancelar"
+          },
           "resume": "Retomar",
           "chip": "Membros podem perguntar",
           "pausedChip": "Membros pausados",
@@ -10721,8 +10835,8 @@
         "hostTools_controlDetail": "Usar as ferramentas da Cindy para editar, arquivar, restaurar e controlar tarefas e projetos existentes, e importar arquivos de tarefas em formato nativo neste computador.",
         "hostTools_handoff": "Mensagens para tarefas",
         "hostTools_handoffDetail": "Usar as ferramentas da Cindy para enviar mensagens para tarefas existentes. Operações que precisam da tarefa atual exigem um destino explícito.",
-        "hostTools_usage": "Ler o uso e o status dos grupos de fornecedores",
-        "hostTools_usageDetail": "Lê os identificadores, planos, períodos de cota e horários de atualização das contas locais de Claude/Codex conectadas à sua conta Cindy. Lê o uso registrado por dia e modelo, os custos estimados, a configuração e o status dos grupos de fornecedores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou em outros computadores autorizados da mesma conta. Não permite ler e-mails de login das assinaturas, diretórios de contas, impressões de identidade internas, credenciais ou arquivos, nem alterar contas ou configurações. Também lê a cota de tarefas acessíveis, inclusive em outro computador autorizado da mesma conta ou em um provedor compartilhado que permita ver a cota.",
+        "hostTools_usage": "Ler o uso e o status dos grupos de computadores",
+        "hostTools_usageDetail": "Lê os identificadores, planos, períodos de cota e horários de atualização das contas locais de Claude/Codex conectadas à sua conta Cindy. Lê o uso registrado por dia e modelo, os custos estimados, a configuração e o status dos grupos de computadores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou em outros computadores autorizados da mesma conta. Não permite ler e-mails de login das assinaturas, diretórios de contas, impressões de identidade internas, credenciais ou arquivos, nem alterar contas ou configurações. Também lê a cota de tarefas acessíveis, inclusive em outro computador autorizado da mesma conta ou em um provedor compartilhado que permita ver a cota.",
         "hostTools_github": "PRs do GitHub e vínculos com tarefas",
         "hostTools_githubDetail": "Neste computador ou em outros computadores conectados à mesma conta Cindy, lê o status, as alterações e os detalhes dos pull requests do GitHub e busca ou gerencia os vínculos com tarefas.",
         "hostTools_settings": "Configurações do aplicativo",
@@ -11493,7 +11607,19 @@
         "stars_many": "{{count}} estrelas",
         "textOptional": "Texto da avaliação (opcional)",
         "howWasIt": "Como foi a experiência?",
-        "experiencePrompt": "Para que você usou o plugin? O que ajudou ou atrapalhou? (opcional)",
+        "addExperience": "Conte um pouco da sua experiência…",
+        "experiencePrompt": "Demorei um pouco pra configurar, mas agora tá fácil.",
+        "sharePrompt": "Antes eu ficava trocando de janela o tempo todo.",
+        "uninstallPrompt": "Queria fazer tudo de uma vez, mas só dá pra fazer um por um.",
+        "quick": "Avaliar",
+        "writeOne": "Escrever algo",
+        "pickStars": "Escolha uma nota",
+        "publicNote": "Texto público após análise",
+        "uninstallNote": "Enviada ao desinstalar. Comentários sobre plugins públicos passam por moderação.",
+        "submitFailed": "Não foi possível enviar sua avaliação.",
+        "sent": "Enviado",
+        "tabWithCount": "Avaliações ({{count}})",
+        "textOnly": "Apenas avaliações com texto ({{count}})",
         "submit": "Enviar avaliação",
         "update": "Atualizar avaliação",
         "cancel": "Cancelar",
@@ -12389,7 +12515,39 @@
     "title": "Não foi possível abrir os dados locais",
     "description": "Tente novamente ou volte às opções de login e selecione um modo novamente.",
     "retry": "Tentar novamente",
-    "backToLogin": "Voltar ao login"
+    "backToLogin": "Voltar ao login",
+    "guestAdoption": {
+      "title": "Trazer o conteúdo criado sem login?",
+      "description": "Uma cópia vai para esta conta. Nada é removido do estado sem login.",
+      "items": {
+        "tasks": "Tarefas",
+        "projects": "Projetos",
+        "schedules": "Tarefas agendadas",
+        "memory": "Memória",
+        "partners": "Amigos",
+        "customProviders": "Provedores personalizados",
+        "nativeSubscriptions": "Assinaturas Claude / Codex"
+      },
+      "transferNote": "Passa para esta conta",
+      "hint": "Plugins, conexões MCP, conversas em grupo com amigos e conversas entre amigos não são trazidos · Se escolher “Agora não”, não perguntaremos de novo",
+      "accept": "Trazer",
+      "decline": "Agora não",
+      "adoptingTitle": "Trazendo conteúdo…",
+      "resumingTitle": "Retomando…",
+      "adoptingDescription": "Pode levar alguns minutos. Se você sair, nada se perde; continua na próxima vez.",
+      "progressLabel": "Progresso",
+      "phase": {
+        "copying": "Copiando dados",
+        "pruning": "Preparando a seleção",
+        "files": "Copiando projetos e memória",
+        "finishing": "Finalizando"
+      },
+      "failedTitle": "Não foi possível concluir",
+      "failedDescription": "O conteúdo sem login não mudou. Você pode tentar novamente.",
+      "skip": "Não trazer",
+      "retry": "Tentar novamente",
+      "done": "Conteúdo criado sem login trazido"
+    }
   },
   "login": {
     "networkResponseHint": "O serviço de login retornou uma resposta inesperada. Um intermediário de rede ou proxy pode estar bloqueando a solicitação. Verifique as configurações de rede e proxy.",
@@ -12592,7 +12750,7 @@
     "confirm": "Continuar",
     "migrating": "Migrando dados, aguarde…",
     "failedTitle": "Migração incompleta",
-    "failedDescription": "Não foi possível concluir a migração de dados desta vez. Você pode continuar usando o {{appName}} — ele tentará novamente de forma automática na próxima vez que você entrar.",
+    "failedDescription": "Não foi possível concluir a migração de dados desta vez. Você pode continuar usando o {{appName}}.",
     "continueUsing": "Continuar usando",
     "stage": {
       "db": "Migrando o banco de dados…",
@@ -12714,6 +12872,8 @@
     "monthlyLimitLabel": "Ciclo {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tarefa {{cost}}",
+    "sessionEstimateLabel": "Custo estimado da tarefa {{cost}}",
+    "sessionValueEstimateLabel": "Valor estimado {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12801,6 +12961,7 @@
     "extraUsageEnabled": "Uso extra ativado",
     "costLine": "Custo desta mensagem: {{cost}}",
     "valueLine": "Valor dos tokens desta mensagem: {{cost}}",
+    "estimateLine": "Custo estimado desta mensagem: {{cost}}",
     "noBilledCost": "Custo indisponível para esta mensagem; exibindo apenas o uso",
     "latestMessageTitle": "Última mensagem",
     "turnCostUnavailable": "Custo indisponível para esta mensagem",
@@ -13795,6 +13956,7 @@
     "backgroundTasks": {
       "running": "Em execução",
       "completed": "Concluído",
+      "unconfirmed": "Status não confirmado",
       "empty": "Ainda não há tarefas em segundo plano nesta tarefa",
       "stop": "Parar",
       "stopping": "Parando…",
@@ -14010,6 +14172,9 @@
     "backToSessions": "Voltar às tarefas",
     "taskAttentionCount": "Tarefas que precisam de atenção: {{count}}",
     "teammateUnreadCount": "Conversas não lidas: {{count}}",
+    "teammateUnreadMessageCount_one": "{{count}} mensagem não lida",
+    "teammateUnreadMessageCount_other": "{{count}} mensagens não lidas",
+    "teammateUnreadMessageCount_many": "{{count}} mensagens não lidas",
     "vendorReadiness": {
       "loading": "Verificando disponibilidade",
       "ready": "Pronto",
@@ -14079,6 +14244,15 @@
       "runningTaskTitle": "Parar as tarefas em execução e trocar de conta?",
       "runningTaskDescription": "Há tarefas em execução. A troca de conta vai interrompê-las primeiro, e o trabalho não concluído não continuará.",
       "runningTaskConfirm": "Parar tarefas e trocar",
+      "scheduleTitle": "Trocar de conta?",
+      "scheduleDescription_one": "{{count}} tarefa agendada desta conta será pausada e continuará quando você voltar.",
+      "scheduleDescription_other": "{{count}} tarefas agendadas desta conta serão pausadas e continuarão quando você voltar.",
+      "scheduleDescription_many": "{{count}} tarefas agendadas desta conta serão pausadas e continuarão quando você voltar.",
+      "scheduleConfirm": "Trocar",
+      "scheduleContinue": "Continuar",
+      "runningTaskWithSchedulesDescription_one": "Há tarefas em execução. Trocar vai interrompê-las, e {{count}} tarefa agendada ficará pausada até você voltar.",
+      "runningTaskWithSchedulesDescription_other": "Há tarefas em execução. Trocar vai interrompê-las, e {{count}} tarefas agendadas ficarão pausadas até você voltar.",
+      "runningTaskWithSchedulesDescription_many": "Há tarefas em execução. Trocar vai interrompê-las, e {{count}} tarefas agendadas ficarão pausadas até você voltar.",
       "startFailed": "Não foi possível abrir a página de login. Tente novamente mais tarde",
       "addAccount": "Entrar em outra conta",
       "back": "Voltar",
@@ -14290,6 +14464,10 @@
       "avatarFailed": "Não foi possível alterar o avatar. Escolha uma imagem PNG, JPEG ou WebP com menos de 5 MB.",
       "summary": "Apresentação pessoal",
       "summaryPlaceholder": "Por exemplo: um romancista que adora ficção em série, tem um humor seco e é fascinado pelo que motiva os personagens.",
+      "keepAnimation": "Manter animação",
+      "avatarOriginal": "A animação completa será salva sem recorte e sem os metadados EXIF e XMP.",
+      "avatarStaticCrop": "O recorte mantém só um quadro e o avatar fica sem animação.",
+      "avatarAnimationTooLarge": "A animação excede 5 MB. Só é possível recortar uma imagem estática.",
       "avatarSelectionFailed": "Não foi possível ler a imagem. Escolha uma imagem PNG, JPEG ou WebP de até 5 MB.",
       "personality": "Personalidade e conversa",
       "sourceLength": "{{length}} / {{limit}} unidades UTF-16 (sem espaços no início e no fim).",
@@ -14480,7 +14658,15 @@
       "title": "Amigos",
       "rosterNote": "A lista incluída cresce a cada versão.",
       "showReplyTarget": "Mostrar a qual mensagem uma resposta se refere",
-      "showReplyTargetHint": "Acima da resposta de um amigo, mostre a qual das suas mensagens ele está respondendo. Respostas antigas não mostram isso."
+      "showReplyTargetHint": "Acima da resposta de um amigo, mostre a qual das suas mensagens ele está respondendo. Respostas antigas não mostram isso.",
+      "pendingTaskOpenTarget": {
+        "label": "Abertura padrão de tarefas pendentes",
+        "hint": "Escolha se clicar em uma tarefa pendente abaixo de um amigo na barra lateral abre no painel direito ou direto na tela principal.",
+        "options": {
+          "split": "Painel direito",
+          "main": "Tela principal"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Aberta por {{name}}",
@@ -14760,7 +14946,8 @@
         "sending": "Enviando…",
         "failed": "Não enviado",
         "edit": "Editar",
-        "editBlocked": "Envie ou limpe o conteúdo do campo de entrada antes de editar esta mensagem."
+        "editBlocked": "Envie ou limpe o conteúdo do campo de entrada antes de editar esta mensagem.",
+        "waitingForFailed": "Não foi possível enviar uma mensagem anterior. Esta mensagem está aguardando."
       },
       "quote": {
         "replyingTo": "Citando {{name}}",
@@ -14829,7 +15016,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "Se você enviou a solicitação, confira nas configurações do grupo o computador escolhido para o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente em um novo tópico.",
-          "buddy": "Escolha um modelo conectado e disponível nas configurações do amigo e envie sua mensagem novamente.",
+          "buddy": "Peça ao proprietário do amigo para verificar as configurações do modelo. Se um modelo foi escolhido para este grupo em “Configurações de execução do grupo”, altere-o ali. Caso contrário, escolha um modelo disponível em “Provedores → Roteamento inteligente → Modelos dos amigos” e envie sua mensagem novamente.",
           "unknown": "Verifique qual membro ia responder e se o modelo dele está disponível. Depois, reenvie a mensagem."
         },
         "runtimeFailure": {
@@ -15024,8 +15211,8 @@
         "replyingTo": "Em resposta a “{{name}}”: {{text}}",
         "filesUnavailable": "Alguns links apontam para pastas ou arquivos vazios ou que já não existem. Esses itens não foram anexados.",
         "filesOutsideWorkingDir": "Os arquivos fora do diretório de trabalho não foram anexados.",
-        "modelFallback": "O modelo selecionado não está neste computador, então esta resposta usa {{model}}.",
-        "modelFallbackUnnamed": "O modelo selecionado não está neste computador, então esta resposta usa um modelo disponível aqui.",
+        "modelFallback": "O modelo padrão não está definido ou não pode ser usado, então foi substituído por {{model}} no computador de execução.",
+        "modelFallbackUnnamed": "O modelo padrão não está definido ou não pode ser usado, então foi substituído por um modelo disponível no computador de execução.",
         "earlierOmitted": "(Mensagens anteriores omitidas)",
         "checkout": {
           "preparing": "(Cindy) O projeto {{repo}} deste grupo está sendo baixado para esta pasta neste computador e deve ficar pronto em alguns minutos. Até lá a pasta pode estar vazia: responda na hora se for só conversa; para trabalho que precise do código, espere os arquivos do projeto aparecerem.",
@@ -15702,6 +15889,7 @@
       },
       "learned": {
         "group": "Skills aprendidas",
+        "loadFailed": "Não foi possível carregar as Skills aprendidas.",
         "empty": "Ainda não há Skills aprendidas. O aprendizado noturno transforma em Skills os métodos que se repetem, ou você pode pedir na conversa que ele lembre de um.",
         "meta": "Aprendida · Atualizada em {{date}}",
         "metaUndated": "Aprendida",
@@ -15742,6 +15930,7 @@
       "generate": "Criar amigo",
       "modelRequired": "Escolha um modelo disponível acima para continuar.",
       "remoteDefaultModelRequired": "Defina um modelo padrão disponível para os amigos em {{device}} e tente novamente.",
+      "remoteModelSyncRequired": "As configurações de modelo de {{device}} ainda não foram sincronizadas. Conecte o aplicativo para computador e tente novamente após a sincronização.",
       "remoteCreateUnconfirmed": "A criação em {{device}} não foi confirmada. Tente novamente para abrir o mesmo amigo.",
       "modelFollowsDefault": "Segue o modelo padrão de amigos.",
       "modelForThisBot": "Esta seleção vale apenas para este amigo.",
@@ -16064,7 +16253,7 @@
         "reactions": "Reações com emoji",
         "reactionsHint": "Reagir automaticamente às mensagens recebidas com um emoji.",
         "progressCard": "Cartão de progresso",
-        "progressCardHint": "Desative para ocultar o progresso e receber o resultado em uma nova mensagem quando a tarefa terminar.",
+        "progressCardHint": "Desative para ocultar o progresso. A resposta geralmente chega em uma nova mensagem quando a tarefa termina. Antes de fazer uma pergunta ou pedir confirmação, parte do texto da resposta ainda pode ser enviada.",
         "saveFailed": "Não foi possível salvar. Tente novamente."
       },
       "externalNote": "Após a vinculação, Telegram e Feishu/Lark só aceitam mensagens privadas do proprietário. Os grupos seguem as configurações de participação de cada plataforma e as permissões de ferramentas de {{name}}. Tarefas separadas compartilham arquivos e memória.",
@@ -16505,6 +16694,7 @@
       "canContinue": "Pode continuar",
       "prevTask": "Tarefa anterior",
       "nextTask": "Próxima tarefa",
+      "openInSplit": "Abrir no painel direito",
       "summaryNeedsYou_one": "{{count}} precisa de você",
       "summaryNeedsYou_other": "{{count}} precisam de você",
       "summaryNeedsYou_many": "{{count}} precisam de você",
@@ -17024,7 +17214,7 @@
           "autoReviewQuotaExhausted": "A cota de um modelo de revisão automática se esgotou. Confira o uso ou a cobrança, ou personalize os modelos auxiliares nas configurações do computador que executa o Agent. As ações que precisam de revisão ainda exigem sua confirmação.",
           "autoReviewNoAvailableModel": "Nenhum modelo de revisão automática está disponível. No computador que executa o Agente, ative e conecte um provedor de revisão em Provedores de modelos ou personalize os modelos auxiliares nas configurações. As ações que precisam de revisão continuam exigindo sua confirmação.",
           "autoReviewUnavailable": "A revisão automática não chegou a uma decisão, então as ações que exigem revisão agora precisam da sua confirmação. Mude esta tarefa para Acesso total se preferir não ser interrompido. Esse modo apresenta maior risco.",
-          "autoReviewUnavailableWechat": "A revisão automática não chegou a uma decisão, então as ações que exigem revisão agora precisam da sua confirmação. O WeChat pessoal não pode usar Acesso total. Confirme esta ação diretamente.",
+          "autoReviewUnavailableWechat": "A revisão automática está indisponível no momento, então as ações que exigem revisão agora precisam da sua confirmação. As tarefas do WeChat pessoal podem não ser compatíveis com Acesso total. Se houver uma solicitação pendente, decida diretamente se vai permitir esta ação.",
           "autoReviewConfirmUndelivered": "A revisão automática não terminou e a confirmação não foi entregue ou não foi respondida. Esta recusa não foi feita por você.",
           "rateLimitRetrying": "Limite de solicitações atingido. Tentando novamente de forma automática ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "O serviço do modelo está ocupado. Tentando novamente de forma automática ({{attempt}}/{{maxAttempts}})…",
@@ -18429,6 +18619,7 @@
       "waitingForDevice": "Não enviada · Será enviada quando o outro computador se reconectar",
       "stopping": "Parando",
       "queued": "Na fila",
+      "workdirMissing": "Não enviada, pasta de trabalho não encontrada",
       "editingInComposer": "Editando na caixa de entrada abaixo…",
       "moveUp": "Mover para antes",
       "moveDown": "Mover para depois",
@@ -18564,7 +18755,7 @@
       "remoteSwitchFailed": "Falha ao alterar configuração remota; não aplicada",
       "switchFailed": "Falha ao alterar configuração; não aplicada",
       "modelWindowUnknown": {
-        "custom": "Modelo não alterado: o modelo de destino “{{model}}” não tem informações sobre a janela de contexto. Adicione-as nas configurações de modelos de {{provider}} e tente novamente.",
+        "custom": "Modelo não alterado: a janela de contexto de “{{model}}” não está confirmada. No computador onde a conexão está configurada, acesse {{provider}}, abra “Configurações avançadas” do modelo, informe a janela real em “Limite de contexto” e selecione o modelo novamente.",
         "builtin": "Modelo não alterado: Cindy não consegue verificar a janela de contexto de “{{model}}”. Atualize a lista de modelos de {{provider}}; se ainda falhar, reconecte o provedor.",
         "openSettings": "Abrir configurações"
       },
@@ -18701,6 +18892,7 @@
       "titleFileWrite": "Permitir a alteração de arquivos?",
       "titleBrowser": "Permitir esta etapa no navegador?",
       "titlePlugin": "Permitir o plugin {{plugin}}?",
+      "titlePluginRemote": "Permitir o plugin {{plugin}} em {{device}}?",
       "ruleSeparator": ", ",
       "submitting": "Enviando sua decisão…",
       "submissionFailed": "Nenhuma confirmação foi recebida. Verifique sua conexão e tente novamente se a solicitação ainda estiver aberta.",
@@ -18992,6 +19184,10 @@
       "onDemandHint": "Comece a conversar agora. Um espaço separado será criado quando a tarefa precisar do projeto.",
       "immediateHint": "Prepare um espaço separado antes de iniciar a tarefa.",
       "slowProjectHint": "Este projeto demora para ficar pronto. Recomendamos a criação sob demanda.",
+      "globalDefault": "Padrão global",
+      "followsDefault": "Este projeto usa o padrão global",
+      "projectOverride": "Configuração do projeto",
+      "followDefault": "Usar padrão global",
       "perProjectScopeHint": "Salvo por projeto",
       "compareExistingTitle": "Worktree existente",
       "compareExistingNote": "Continua na cópia existente mantendo alterações não commitadas",
@@ -19372,6 +19568,7 @@
       "subagentStarted": "Subagent {{name}} iniciado",
       "showDetails": "Mostrar detalhes do Subagent",
       "hideDetails": "Ocultar detalhes do Subagent",
+      "noDetailsAvailable": "Não há detalhes disponíveis. Confira as respostas na conversa.",
       "showFullResult": "Mostrar resultado completo",
       "hideFullResult": "Recolher resultado",
       "provider": {
@@ -19394,6 +19591,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "{{count}} uso de ferramenta",
       "toolUses_other": "{{count}} usos de ferramentas",
+      "requestedCount": "Solicitadas: {{count}}",
       "lastTool": "Última ferramenta: {{tool}}",
       "outputFile": "Saída: {{path}}",
       "runningFor": "Em execução há {{duration}}",
@@ -19512,6 +19710,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Configurações → Provedores de modelos → Roteamento inteligente no computador principal. Depois, tente enviar a mensagem original novamente.",
+      "companionDefaultModelHint": "{{message}} Se você acabou de alterar o modelo padrão dos amigos, pode voltar ao anterior em Provedores → Roteamento inteligente.",
       "codexHelperUnavailable": "cindy_helper está ativado, mas não está disponível nesta tarefa. Talvez não seja possível comunicar o resultado da tarefa.",
       "codexHelperUnverified": "Não foi possível verificar se cindy_helper está disponível nesta tarefa. Talvez não seja possível comunicar o resultado da tarefa.",
       "requestFormatError": "O aplicativo enviou uma solicitação inválida, por isso não foi possível concluir esta resposta.",
@@ -19634,8 +19833,15 @@
       "piManagerUnavailable": "O gerenciador remoto do Pi não está pronto. Tente novamente em breve; se o problema persistir, reinstale o Pi em Configurações → Máquinas remotas.",
       "piBundledNodeMissing": "O host remoto não tem o ambiente de execução necessário (Node.js). Expanda o host em Configurações → Máquinas remotas e clique em Instalar no Claude Code ou Codex primeiro (eles incluem o Node.js). Depois, inicie uma tarefa do Pi.",
       "remoteCompactEncryptedContent": "A compactação do contexto falhou porque o modelo não conseguiu ler o histórico criptografado. A continuação automática não foi concluída. Tente novamente para recuperar.",
+      "inputItemLimit": "A solicitação tem muitos itens de entrada. Crie uma tarefa só com as informações necessárias para continuar.",
       "contextOverflow": "Esta solicitação excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os em partes.",
       "attachmentAccessDeniedTitle": "O Cindy não consegue ler o anexo original; a mensagem não foi enviada.",
+      "attachmentSourceUnavailableNamed": "O anexo “{{name}}” não está mais disponível",
+      "attachmentSourceUnavailable": "Um anexo não está mais disponível",
+      "attachmentSourceUnavailableRecovery": "Remova o anexo ou adicione-o novamente antes de enviar a mensagem.",
+      "workdirMissing": "O diretório de trabalho desta tarefa não existe mais, então sua mensagem não foi enviada.",
+      "workdirMissingQueuedRecovery": "Sua mensagem continua salva. Restaure o diretório e selecione “Tentar novamente” para enviá-la sem alterações, ou inicie uma nova tarefa para continuar.",
+      "workdirMissingRecovery": "Restaure o diretório antes de tentar novamente ou inicie uma nova tarefa para continuar.",
       "attachmentAccessDeniedRecovery": "Salve uma cópia em Downloads ou em outra pasta acessível, remova o anexo original e adicione a cópia usando o botão de anexo antes de enviar novamente.",
       "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajuste sua solicitação ou troque de modelo para tentar novamente.",
       "overloadRetryingWithProvider": "{{provider}} está temporariamente sobrecarregado. Tentando novamente ({{attempt}}/{{maxAttempts}})…",
@@ -19792,6 +19998,7 @@
       "revealImage": "Mostrar imagem na pasta",
       "revealImageSidebar": "Mostrar no gerenciador de arquivos",
       "openInBrowser": "Abrir no navegador",
+      "openWithPlugin": "Abrir com {{name}}",
       "openWithApp": "Abrir com o aplicativo padrão",
       "openWithAppFailed": "Falha ao abrir",
       "saveAs": "Salvar como…",
@@ -19801,11 +20008,26 @@
       "sentToChat": "Adicionado ao campo de mensagem",
       "sendToChatFailed": "Falha ao enviar para a conversa",
       "annotate": "Anotar",
-      "annotateUndo": "Desfazer último traço",
+      "annotateUndo": "Desfazer",
       "annotateDiscard": "Descartar anotações",
       "annotateSave": "Salvar anotações",
       "annotateSaveFailed": "Falha ao salvar anotações",
       "annotateRedo": "Refazer",
+      "annotateTools": "Ferramentas de anotação",
+      "annotateSelect": "Selecionar",
+      "annotatePolygon": "Polígono",
+      "annotateFill": "Preenchimento translúcido",
+      "annotateHide": "Ocultar anotações",
+      "annotateShow": "Mostrar anotações",
+      "annotateClear": "Limpar todas as anotações",
+      "annotateDelete": "Excluir anotação",
+      "annotateCrop": "Enviar só a área marcada",
+      "annotateCropHint": "Envia só a parte dentro da moldura, com detalhes mais nítidos",
+      "annotateCropEmpty": "Anote a imagem primeiro e depois envie só essa parte",
+      "annotateCropFull": "As anotações já cobrem a imagem inteira",
+      "annotatePolygonHint": "Clique no ponto inicial ou pressione Enter para concluir",
+      "annotateSelectHint": "Selecione uma anotação para mover, mudar a cor ou excluir",
+      "annotateTextPlaceholder": "Digite o texto",
       "annotateDiscardConfirmTitle": "Descartar alterações nas anotações?",
       "annotateDiscardConfirmDescription": "As anotações voltarão ao estado em que estavam quando você abriu esta imagem.",
       "annotateDiscardConfirmAction": "Descartar",
@@ -20066,6 +20288,7 @@
         "ghApiCall": "Chamar API do GitHub"
       },
       "status": {
+        "resultUnknown": "Resultado desconhecido",
         "running": "Em execução",
         "done": "Concluído",
         "failed": "Falhou"
@@ -20316,6 +20539,10 @@
       "openLink": "Abrir link",
       "anchorNotFound": "Título não encontrado",
       "openInSidebarBrowser": "Abrir na barra lateral",
+      "openInPopupPreview": "Abrir em pop-up",
+      "openInSidebarBrowserTip": "Abrir na barra lateral (alterável nas Configurações)",
+      "sidebarPreviewSettingHint": "Defina a barra lateral como padrão para mídia e arquivos nas Configurações",
+      "openPreviewSettings": "Abrir Configurações",
       "openInSidebarFileBrowser": "Localizar na lista de arquivos",
       "openInSidebarFileBrowserFailed": "Falha ao abrir no explorador de arquivos da barra lateral",
       "openInSidebarFileBrowserOutsideWorkdir": "Este arquivo está fora do diretório de trabalho da tarefa atual e não pode ser localizado no explorador de arquivos da barra lateral",
@@ -20512,7 +20739,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "A cota de um modelo de revisão automática se esgotou. Confira o uso ou a cobrança, ou personalize os modelos auxiliares nas configurações do computador que executa o Agent. As ações que precisam de revisão ainda exigem sua confirmação.",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "Nenhum modelo de revisão automática está disponível. No computador que executa o Agente, ative e conecte um provedor de revisão em Provedores de modelos ou personalize os modelos auxiliares nas configurações. As ações que precisam de revisão continuam exigindo sua confirmação.",
       "AUTO_REVIEW_UNAVAILABLE": "A revisão automática não chegou a uma decisão, então as ações que exigem revisão agora precisam da sua confirmação. Mude esta tarefa para Acesso total se preferir não ser interrompido. Esse modo apresenta maior risco.",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "A revisão automática não chegou a uma decisão, então as ações que exigem revisão agora precisam da sua confirmação. O WeChat pessoal não pode usar Acesso total. Confirme esta ação diretamente.",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "A revisão automática está indisponível no momento, então as ações que exigem revisão agora precisam da sua confirmação. As tarefas do WeChat pessoal podem não ser compatíveis com Acesso total. Se houver uma solicitação pendente, decida diretamente se vai permitir esta ação.",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "A revisão automática estava indisponível, e a solicitação de confirmação não foi concluída. Isso não é uma rejeição do usuário.",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "Tarefas remotas não podem usar a rota de compatibilidade deste computador. Mude para Cindy AI ou continue em uma tarefa local.",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "As credenciais do Cindy AI ainda não estão prontas (emitidas automaticamente após o login). Tente novamente em breve; se o problema persistir, verifique o status do Cindy AI em Configurações → Provedores de modelos.",
@@ -20559,6 +20786,7 @@
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Este mecanismo de plug-in não consegue usar as ferramentas do computador em que a tarefa está, então ainda não pode executá-la a partir de outro computador. Escolha outro mecanismo ou modelo.",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "Este mecanismo de plug-in só pode executar tarefas deste computador. Outros computadores ainda não podem usá-lo.",
       "REMOTE_AGENT_RESUME_REJECTED": "O computador que executa o modelo não consegue retomar esta tarefa. Crie uma nova tarefa pela lista de tarefas e copie o conteúdo necessário para continuar. A tarefa original e as mensagens na fila são mantidas.",
+      "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "O limite de uso de 30 dias deste provedor pausou as solicitações remotas. Confira o uso em Acesso remoto e compartilhamento, aumente ou desative o limite e reenvie a mensagem.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Este modelo atingiu o limite de compartilhamento definido pelo proprietário. Escolha outro modelo disponível para continuar.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Esse computador não liberou para você este provedor ou o modelo selecionado. Se for seu próprio computador, ative “Permitir uso remoto” neste provedor lá. Se alguém compartilhou com você, peça ao proprietário para ajustar o acesso em Acesso remoto e compartilhamento. Você também pode escolher outro modelo.",
       "REMOTE_AGENT_FORK_FAILED": "O computador que executa o Agent não conseguiu iniciar uma nova tarefa a partir daqui. Tente novamente ou tente outra mensagem.",
@@ -20785,6 +21013,7 @@
       "unsupported": "O Agent desta tarefa é executado em outro ambiente de execução. A conversa paralela ainda não está disponível aqui.",
       "updateHost": "Atualize o computador que executa esta tarefa para abrir uma conversa paralela.",
       "failed": "Não foi possível abrir a conversa paralela. Tente novamente.",
+      "historyUnavailable": "O estado do histórico desta tarefa não está disponível, então não é possível abrir uma conversa paralela a partir daqui. Conclua uma nova resposta na tarefa principal primeiro ou inicie uma nova tarefa.",
       "mainTaskOnly": "Abra uma conversa paralela a partir da tarefa principal.",
       "sharedTaskUnavailable": "Conversas paralelas não estão disponíveis em tarefas compartilhadas.",
       "archivedTask": "Desarquive esta tarefa para abrir uma conversa paralela.",
@@ -21039,8 +21268,8 @@
       "breakdownCategoryTools": "Ferramentas",
       "breakdownCategoryMedia": "Mídia",
       "breakdownCategoryUnattributed": "Não atribuído",
-      "breakdownTruncatedBadge": "Truncado",
-      "breakdownTruncatedNote": "Algumas saídas de ferramentas salvas foram truncadas e são estimadas parcialmente; o uso restante em execução é exibido em Não atribuído.",
+      "breakdownTruncatedBadge": "Parcial",
+      "breakdownTruncatedNote": "Alguns resultados de ferramentas estão incompletos. O uso correspondente é estimado.",
       "breakdownJumpHint": "Ir para a mensagem no chat"
     },
     "contextWindowBudget": {
@@ -21273,10 +21502,10 @@
       "savedModel": {
         "loading": "Conectando ao modelo selecionado…",
         "checkFailed": "Não foi possível verificar o modelo selecionado",
-        "engine": "O mecanismo selecionado não está disponível. Escolha um modelo para esta tarefa.",
-        "source": "A origem selecionada não está disponível. Escolha um modelo para esta tarefa.",
-        "model": "O modelo selecionado não está disponível. Escolha um modelo para esta tarefa.",
-        "thisTaskOnly": "O modelo selecionado se aplica somente a esta tarefa"
+        "engine": "O mecanismo selecionado não está disponível. Escolha outro modelo.",
+        "source": "A origem selecionada não está disponível. Escolha outro modelo.",
+        "model": "O modelo selecionado não está disponível. Escolha outro modelo.",
+        "recentEffortOnly": "O nível de raciocínio anterior se aplica somente a esta tarefa"
       },
       "deviceStillLoading": "O dispositivo remoto ainda está carregando. Aguarde",
       "remoteDefaultsLoadFailed": "Não foi possível carregar as configurações do dispositivo remoto. Verifique a conexão; o Cindy está tentando novamente.",
@@ -21560,6 +21789,7 @@
       "confirmDelete": {
         "title": "Excluir tarefa",
         "description": "Excluir esta tarefa? Esta ação não pode ser desfeita.",
+        "collaborationHint": "Excluir uma tarefa de colaboração não interrompe automaticamente a colaboração. Se a colaboração ainda estiver em andamento, verifique primeiro se é necessário interrompê-la.",
         "dirtyWorktreeWarning": "O worktree desta tarefa tem alterações sem commit; elas serão salvas como um snapshot do git antes da exclusão (a branch será mantida e poderá ser recuperada pelo git).",
         "gitOperationWorktreeWarning": "O Worktree desta tarefa tem uma operação do Git em andamento ou conflitos não resolvidos; esse estado será salvo como snapshot do git antes da exclusão (o branch é mantido e pode ser recuperado via git).",
         "unknownWorktreeWarning": "Não foi possível verificar o status do Worktree desta tarefa; quaisquer alterações não confirmadas serão protegidas antes da exclusão.",
@@ -21781,6 +22011,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Adicionar pasta como projeto",
         "menu": "Menu do projeto {{name}}",
         "previewFailed": "Não foi possível carregar as tarefas deste projeto. Tente novamente.",
         "remotePreviewFailed": "Não foi possível ler as tarefas do projeto remoto. Verifique a conexão e a versão do Cindy no computador remoto.",
@@ -22525,6 +22756,11 @@
       "noResults": "Nenhuma tarefa correspondente",
       "jumpFailed": "A tarefa foi aberta, mas não foi possível ir até a mensagem correspondente",
       "moreHits": "Mais {{count}} relacionados",
+      "dateFrom": "Data inicial",
+      "dateTo": "Data final",
+      "clearDates": "Limpar datas",
+      "dateRangeInvalid": "A data inicial não pode ser posterior à data final.",
+      "dateIncomplete": "Insira uma data completa e válida.",
       "kind": {
         "title": "Título",
         "content": "Conteúdo",
@@ -23079,7 +23315,7 @@
           "sessions_dispatch": "Despachar tarefas",
           "feishu_read": "Ler mensagens do Feishu",
           "settings_read": "Ler membros dos compartilhamentos",
-          "usage_read": "Ler o uso e o status dos grupos de fornecedores"
+          "usage_read": "Ler o uso e o status dos grupos de computadores"
         },
         "project": "Diretório do projeto",
         "capabilitiesLabel": "Recursos permitidos",
@@ -23093,7 +23329,7 @@
           "sessions_dispatch": "Criar ou reativar tarefas do {{appName}} e entregar mensagens",
           "feishu_read": "Listar conversas ativas recentemente; buscar mensagens recentes de uma conversa (grupo ou mensagem direta)",
           "settings_read": "Lê os membros dos seus compartilhamentos e os modelos permitidos neste computador ou em outros computadores autorizados da mesma conta; não faz alterações",
-          "usage_read": "Lê os identificadores, planos, períodos de cota e horários de atualização das contas locais de Claude/Codex conectadas à sua conta Cindy. Lê o uso registrado por dia e modelo, os custos estimados, a configuração e o status dos grupos de fornecedores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou em outros computadores autorizados da mesma conta. Não permite ler e-mails de login das assinaturas, diretórios de contas, impressões de identidade internas, credenciais ou arquivos, nem alterar contas ou configurações."
+          "usage_read": "Lê os identificadores, planos, períodos de cota e horários de atualização das contas locais de Claude/Codex conectadas à sua conta Cindy. Lê o uso registrado por dia e modelo, os custos estimados, a configuração e o status dos grupos de computadores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou em outros computadores autorizados da mesma conta. Não permite ler e-mails de login das assinaturas, diretórios de contas, impressões de identidade internas, credenciais ou arquivos, nem alterar contas ou configurações."
         },
         "capabilityWarn": {
           "ghostMissing": "Requer o plugin “{{name}}”, que não está instalado — este recurso falhará durante a execução",
@@ -23110,7 +23346,7 @@
         "manually": "Manualmente",
         "session": "Tarefa",
         "silentRun": "Execução silenciosa",
-        "silentRunTooltip": "Quando ativada, execuções bem-sucedidas não notificam por padrão. Se o prompt da tarefa pedir aviso em condições específicas, a IA avisará quando elas forem atendidas. Falhas e erros continuam sendo notificados.",
+        "silentRunTooltip": "Em execuções silenciosas, por padrão os resultados bem-sucedidos não geram notificação nem são enviados automaticamente ao Feishu, WeCom ou grupos. Se o prompt da tarefa pedir aviso em condições específicas, a IA pode solicitar uma notificação. Falhas continuam sendo notificadas conforme as configurações de notificação; o mesmo erro pode não ser notificado novamente até ser resolvido.",
         "finishSendToFeishu": "Enviar ao FeishuBot ao concluir",
         "finishSendToWecomGroup": "Enviar resultado ao grupo do WeCom",
         "configWecomGroup": "Configurar notificações do grupo do WeCom",
@@ -23118,7 +23354,8 @@
         "finishSendToGroup": "Enviar ao grupo da Cindy",
         "groupPickerPlaceholder": "Selecionar grupo",
         "groupSenderAssistant": "@Cindy",
-        "device": "Computador"
+        "device": "Computador",
+        "timezone": "Fuso horário"
       },
       "runSession": {
         "label": "Tarefa de execução",
@@ -23437,7 +23674,13 @@
       },
       "runSettings": "Configurações de execução",
       "deviceOfflineWarning": "{{device}} está offline. O rascunho foi mantido e poderá ser salvo quando ele reconectar.",
-      "remoteWorkingDirPlaceholder": "Digite o caminho da pasta no computador de destino"
+      "remoteWorkingDirPlaceholder": "Digite o caminho da pasta no computador de destino",
+      "timezone": {
+        "common": "Fusos horários comuns",
+        "all": "Todos os fusos horários",
+        "searchPlaceholder": "Buscar fusos horários…",
+        "noResults": "Nenhum fuso horário correspondente"
+      }
     },
     "chips": {
       "selectProject": "Selecionar projeto",
@@ -23648,6 +23891,7 @@
       }
     },
     "deadline": {
+      "retention": "Esta automação e seu histórico são excluídos 7 dias após a expiração. Falhas não lidas adiam a limpeza. As tarefas vinculadas são mantidas.",
       "label": "Data e hora de término",
       "clear": "Limpar",
       "hint": "Deixe vazio para não limitar. Fuso horário: {{timezone}}. Após essa data e hora, novas execuções automáticas não serão iniciadas; as já iniciadas poderão terminar.",
@@ -25066,6 +25310,7 @@
       "qrExpired": "O código QR expirou. Comece novamente",
       "registrationFailed": "Falha na criação. Tente novamente mais tarde",
       "silentStopExhausted": "Foi detectada uma resposta vazia. A continuação automática foi pausada.",
+      "piToolResultUnknown": "O Pi foi encerrado antes de a ferramenta retornar um resultado. O resultado é desconhecido.",
       "executionResultUnavailable": "Não foi possível obter o resultado da execução. A continuação automática foi interrompida. Peça ao assistente para verificar o resultado da execução existente.",
       "malformedToolMarkup": "O modelo retornou uma chamada de ferramenta malformada, então nenhuma ferramenta foi executada neste turno. Reenvie sua mensagem para tentar novamente.",
       "worktreeReservationConflict": "Arquivos ou pastas extras impediram o checkout. Tudo foi mantido. Só se o checkout deste espaço de trabalho ainda estiver pendente, confira os itens ocultos no computador que executa a tarefa. Deixe .git no lugar, mova apenas os itens extras confirmados e tente novamente.",
@@ -25106,6 +25351,9 @@
     "confirm": {
       "logoutTitle": "Sair",
       "logoutDescription": "Sair da conta atual?",
+      "logoutScheduleDescription_one": "{{count}} tarefa agendada será pausada e continuará quando você entrar de novo.",
+      "logoutScheduleDescription_other": "{{count}} tarefas agendadas serão pausadas e continuarão quando você entrar de novo.",
+      "logoutScheduleDescription_many": "{{count}} tarefas agendadas serão pausadas e continuarão quando você entrar de novo.",
       "logoutConfirm": "Sair",
       "cancel": "Cancelar",
       "sessionExpiredTitle": "Login expirado",
@@ -25503,6 +25751,7 @@
       "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um amigo ou Worker.",
       "companionLeadDefaultTitle": "{{name}} · Colaboração",
       "companionGoalLabel": "No que vamos trabalhar juntos?",
+      "companionGoalRequired": "Informe o que vocês querem fazer juntos.",
       "carrySourceContext": "Incluir conversa recente com {{name}} ({{count}} msgs)",
       "companionGoalPlaceholderWithContext": "Descreva o objetivo ou tarefa (deixe em branco para continuar a conversa recente com {{name}})",
       "companionGoalPlaceholderNoContext": "Descreva o que deseja fazer em conjunto ou delegar…",
@@ -28347,6 +28596,7 @@
     "additional": "Custos adicionais",
     "unknownModel": "Modelo não registrado",
     "estimate": "Valor estimado",
+    "estimatedCost": "Custo estimado",
     "charged": "Custo de uso",
     "loading": "Carregando detalhes…",
     "unavailable": "Os detalhes deste registro não estão disponíveis.",
@@ -28519,6 +28769,7 @@
     "boundUnavailable": "Conta indisponível",
     "codexLoginUnconfirmed": "Não foi possível confirmar o login do ChatGPT no Codex. Verifique se você entrou no Codex com uma conta do ChatGPT e tente novamente.",
     "providerManagedAuth": "O provedor atual do Codex não disponibiliza informações da conta do ChatGPT. Ao adicionar o provedor, selecione “$t(subscriptionAccounts.signIn.anotherAccount)” para usar uma pasta separada.",
+    "providerManagedAuthRow": "O provedor atual do Codex não disponibiliza informações da conta do ChatGPT. Depois de voltar a uma configuração que entra com o ChatGPT, você poderá entrar novamente.",
     "signIn": {
       "checking": "Verificando a conta local…",
       "useAccount": "Usar a conta do {{cli}} neste computador",
@@ -28727,7 +28978,7 @@
     "strategy": {
       "expiring": {
         "title": "Automático",
-        "hint": "Usa primeiro a cota de assinatura que está sobrando e prestes a ser redefinida, para que nada seja desperdiçado. As fontes sem cota legível vêm depois."
+        "hint": "Prioriza assinaturas com mais cota restante e redefinição mais próxima, considerando também a carga atual. Alguns grupos também podem escolher fontes com cota desconhecida."
       },
       "order": {
         "title": "Em ordem",
@@ -28876,6 +29127,7 @@
       "retiredStrategies": "Não é mais oferecido",
       "effort": "Esforço de raciocínio",
       "effortHint": "Padrão para fontes que seguem a rota; se o modelo não oferecer suporte ao nível, usa o nível compatível mais próximo.",
+      "autoEffortFollow": "Seguir o modelo",
       "weight": "Peso",
       "weightAria": "Peso de “{{name}}”",
       "invalidKey": "Chave de API inválida",
@@ -29060,8 +29312,10 @@
     "turnSwitch": {
       "alignment": "Mudou de {{from}} para {{to}} para ajustar a proporção da rota",
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",
-      "sourceDisabled": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente",
-      "sourceDisabledCredits": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente. Desta vez, foram usados créditos",
+      "sourceDisabled": "{{source}} está desativada. A fonte foi trocada automaticamente",
+      "sourceDisabledCredits": "{{source}} está desativada. A fonte foi trocada automaticamente. Desta vez, foram usados créditos",
+      "modelDisabled": "O modelo {{source}} está desativado. A fonte foi trocada automaticamente",
+      "modelDisabledCredits": "O modelo {{source}} está desativado. A fonte foi trocada automaticamente. Desta vez, foram usados créditos",
       "imageInput": "A mensagem tem imagens; trocado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reescolhida pela rota"
     },
@@ -29603,7 +29857,8 @@
       "markDone": "Marcar como resolvida",
       "markOpen": "Marcar como pendente",
       "openTask": "Abrir tarefa",
-      "recalled": "O remetente retirou esta mensagem."
+      "recalled": "O remetente retirou esta mensagem.",
+      "handleHere": "Tratar neste computador"
     },
     "note": {
       "person": "O Cindy vai tratar na tarefa de {{name}}.",
@@ -29628,7 +29883,7 @@
       "minutes": "{{n}} min",
       "cap": "Limite automático por pessoa",
       "capValue": "{{n}} por hora",
-      "hint": "Só este computador trata as mensagens, e isso só muda quando você troca. Você pode definir o que acontece ao chegar para cada pessoa."
+      "hint": "As respostas voltam automaticamente para o computador e a tarefa que enviaram a mensagem."
     },
     "mode": {
       "person": "Uma tarefa por pessoa",
@@ -29674,6 +29929,7 @@
       "request": "Enviar solicitação",
       "requested": "Solicitação enviada. Aguardando a pessoa aceitar",
       "already": "Vocês já podem trocar mensagens",
+      "incoming": "A pessoa enviou uma solicitação. Aceite em Mensagens.",
       "self": "Este é o seu próprio código do cartão",
       "notFound": "Ninguém tem este código do cartão",
       "hint": "Envie este código para alguém. Depois da solicitação, aceite em Mensagens."
@@ -29688,5 +29944,54 @@
       "OFFLINE": "Não foi possível conectar. Tente de novo mais tarde",
       "FAILED": "Não deu certo. Tente de novo mais tarde"
     }
+  },
+  "remotePluginCall": {
+    "peerOffline": "The target computer is offline. Make sure it is turned on and signed in to the same account, then try again.",
+    "peerControlDisabled": "Remote control is turned off on the target computer. Enable “Allow remote control” in Cindy Settings on that computer first.",
+    "peerRevoked": "The target computer has revoked remote access for this device.",
+    "peerUnsupportedPlatform": "The target device does not support running cross-device plugins (desktop computers only).",
+    "peerSyncing": "Still connecting to the target computer for cross-device plugins. Try again in a moment.",
+    "peerVersionUnsupported": "The target computer’s Cindy version does not support cross-device plugin calls yet. Update Cindy on that computer first.",
+    "peerUnsupportedOrOffline": "The target computer is offline, has remote control disabled, or runs an older version that does not support cross-device plugin calls.",
+    "transportTimeout": "Timed out reaching the target computer before delivery was confirmed. Check the network and try again.",
+    "transportBackpressure": "The connection queue is busy and the request was not sent yet. Try again shortly.",
+    "transportUnavailable": "Temporarily unable to reach the target computer. Check that both computers are online and connected to Cindy.",
+    "transportFailed": "Failed to communicate with the target computer. Try again later.",
+    "invalidParams": "The target computer rejected the remote plugin request parameters.",
+    "inboundDenied": "The target computer has remote control disabled or has revoked access for this device.",
+    "pluginNotFound": "No ready plugin with that ID was found on the target computer.",
+    "ambiguousPlugin": "Multiple plugins with the same ID exist on the target computer. Pass namespace to disambiguate.",
+    "infoUnavailable": "Could not fetch plugin details from the target computer.",
+    "stateChanged": "The target computer’s connection or account state changed. Try again.",
+    "manualInvalidResponse": "The target computer did not return a valid plugin manual response.",
+    "approvalChanged": "The plugin version, instance, or approval policy on the target computer changed. Query plugin info and confirm again.",
+    "payloadTooLarge": "The remote plugin response exceeded the cross-device transfer limit (2 MiB). Narrow the query or run it locally on the plugin’s computer.",
+    "busyGlobal": "The target computer has reached its concurrent remote plugin call limit. Try again shortly.",
+    "busyPerCaller": "Too many concurrent remote plugin calls from this device to the target computer. Wait for earlier calls to finish.",
+    "cancelled": "The remote plugin call was cancelled.",
+    "cancelledBeforeSend": "The remote plugin call was cancelled before sending.",
+    "cancelledAfterSend": "The call was cancelled after being authorized or sent, so its outcome cannot be confirmed. Check the actual state before retrying any write.",
+    "sendTimeoutUnwritten": "Timed out before sending the remote plugin call. The request was not sent.",
+    "submitRejected": "The target computer rejected this remote plugin call.",
+    "settledBeforeSend": "The pending call wait expired, so the stale request was prevented from being sent.",
+    "resultUnknownPeerDisconnected": "The target computer disconnected or disabled remote control, so the remote plugin call outcome cannot be confirmed. Check the actual state before retrying any write.",
+    "resultUnknownBoundaryChanged": "The account or session boundary changed, so the remote plugin call outcome cannot be confirmed. Check the actual state before retrying any write.",
+    "resultUnknownTransportDisconnected": "This computer disconnected from the device-link relay, so in-flight remote plugin call outcomes cannot be confirmed. Check the actual state before retrying any write.",
+    "resultUnknownAckLost": "The request was sent without receiving an acknowledgment from the target computer, so the outcome cannot be confirmed. Check the actual state before retrying any write.",
+    "resultUnknownTimeout": "Timed out waiting for a receipt from the target computer, so the remote plugin call outcome cannot be confirmed. Check the actual state before retrying any write.",
+    "hopLimitExceeded": "Reached the maximum hop limit for cross-device plugin calls. Nested cross-device calls are not allowed.",
+    "setupUnsupported": "Remote sign-in or plugin setup across devices is not supported yet. Complete setup on the computer where the plugin is installed.",
+    "localResourceUnsupported": "Cross-device plugin calls do not support passing local attachments or workspace directory parameters yet.",
+    "sessionAccessDenied": "This session is not allowed to access plugins on other computers under your account.",
+    "sessionManualDenied": "This session is not allowed to read plugin manuals on other computers under your account.",
+    "sessionCallDenied": "This session is not allowed to invoke plugins on other computers under your account.",
+    "serviceNotEnabled": "Cross-device plugin calls are not enabled in this environment yet.",
+    "manualGhostIdRequired": "ghost_id is required when reading a plugin manual from another computer.",
+    "setupRequired": "The plugin “{{plugin}}” is not ready or its sign-in expired on the computer where it is installed. Complete setup or sign-in there and try again.",
+    "confirmUiUnsupported": "Remote plugin calls cannot show confirmation dialogs on the plugin’s computer. Perform this action directly on that computer.",
+    "formUiUnsupported": "Remote plugin calls cannot show forms on the plugin’s computer. Perform this action directly on that computer.",
+    "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
+    "localControlDisabled": "Este computador desativou o controle remoto para o computador de destino. Reative-o nas configurações da Cindy neste dispositivo.",
+    "localRevoked": "Este computador revogou o acesso remoto para o computador de destino. Autorize novamente nas configurações da Cindy neste dispositivo."
   }
 }

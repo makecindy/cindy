@@ -65,6 +65,7 @@ const state = await import('../../appSessionState.js');
 const db = await import('../../localDb/client/current.js');
 const { withCrossProcessLock } = await import('../../device-link/crossProcessLock.js');
 const { readCollaborationSettingsState } = await import('../../maker-host/collaboration-settings-store.js');
+const { configureUserDataDir } = await import('../../userDataPath.js');
 const { isPassiveSharedUserDataInstance } = await import('../../authManager.js');
 const { PluginWriteAccessGate } = await import('../pluginWriteAccessGate.js');
 const { withChatServer } = await import('../chatServer.js');
@@ -509,6 +510,7 @@ describe.each(Array.from({ length: process.env.H1B_STRESS === '1' ? 20 : 1 }, (_
   function settings() {
     const profile = mkdtempSync(join(root, 'profile-'));
     vi.spyOn(app, 'getPath').mockReturnValue(profile);
+    configureUserDataDir(profile);
     vi.spyOn(state, 'getActiveDataOwnerPushStamp').mockReturnValue({ dataOwnerId: 'alice', ownerGeneration: 1 });
     vi.mocked(isPassiveSharedUserDataInstance).mockReturnValue(false);
     const { event, documents, navigate } = documentFixture();
@@ -536,6 +538,7 @@ describe.each(Array.from({ length: process.env.H1B_STRESS === '1' ? 20 : 1 }, (_
         if (change === 'owner') owner += ':next';
         if (change === 'profile') {
           vi.mocked(app.getPath).mockReturnValue(successor);
+          configureUserDataDir(successor);
           expect(readCollaborationSettingsState().value.workerIdleReleaseMinutes).toBe(37);
         }
         if (change === 'navigation') navigate();

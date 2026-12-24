@@ -1,5 +1,5 @@
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
-import type { RemoteRunReadCheckpoint } from '../controller/readRecovery.js';
+import type { RemoteRunEndedClaim, RemoteRunReadCheckpoint } from '../controller/readRecovery.js';
 import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting } from '../../provider-group/pluginGroupSessionRouting.js';
 import { createProviderGroupDirectory } from '../../provider-group/directory.js';
 import { createProviderGroupRouter } from '../../provider-group/router.js';
@@ -68,6 +68,7 @@ import { relayKeyFor, relaySessionIdFor } from '../host/groupRelay';
 import { createNativeHistoryTransfer, NATIVE_HISTORY_CHECKPOINT } from '../nativeHistoryTransfer';
 import { hostedAttachmentPreservation } from '../../maker-host/attachmentPreservation';
 import { hostedStartOptions } from '../host/service';
+import * as modelGroupBindings from '../../model-groups/sessionBindings.js';
 import { mcpTargets } from '../controller/localEnvironment';
 import { createProviderGroupService, type ProviderGroupServiceDeps } from '../../provider-group/service';
 import { decideProviderGroupFailure, providerGroupFailureSignals, ProviderGroupUsageLimitError,
@@ -2155,6 +2156,36 @@ describe('remote agent round trip', () => {
         expect(settle).toHaveBeenLastCalledWith('pi', 'bound-route', 'm', 500_000);
       }
     } finally {
+      await handle.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
+
+  it('forwards runtimeSelectionDeviceId so own-computer remote dispatches include subscriptionReservePercent', async () => {
+    const hostInputs: HostedStartInput[] = [];
+    const host = createRemoteAgentHost({
+      readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        hostInputs.push(input);
+        return fakeHostedAgent(input);
+      },
+      isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: hostRoot,
+    });
+    const reserveSpy = vi.spyOn(modelGroupBindings, 'readModelGroupReserveForDispatch').mockResolvedValue(15);
+    const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await makeDeps(host).invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      ghostRosterPrompt: () => '', captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: log,
+    });
+    const handle = await start({ agentKind: 'codex', deviceId: 'agent-computer', options: {
+      sessionId: 'reserve-open-session', workingDir: project, model: 'gpt-6.2-sol', providerId: 'openai',
+    } });
+    try {
+      expect(reserveSpy).toHaveBeenCalledWith('reserve-open-session', 'openai', 'gpt-6.2-sol', 'agent-computer');
+      expect(hostInputs.at(-1)!.options.subscriptionReservePercent).toBe(15);
+    } finally {
+      reserveSpy.mockRestore();
       await handle.close({ reason: 'navigation' });
       await host.dispose();
     }
@@ -5167,7 +5198,7 @@ describe('shared startup lease budget', () => {
     const promise = new Promise<void>(done => { resolve = done; });
     return { promise, resolve };
   };
-  function fixture(onRemoteRunEnded?: (sessionId: string, run: RemoteRunReadCheckpoint) => boolean) {
+  function fixture(onRemoteRunEnded?: (sessionId: string, run: RemoteRunReadCheckpoint) => RemoteRunEndedClaim) {
     const owner = 'share:startup-budget';
     const target = providerShareHostPeer('startup-budget', 'executor-m');
     const generation = '11111111-1111-4111-8111-111111111111';
@@ -5348,8 +5379,11 @@ describe('shared startup lease budget', () => {
     { afterWake: 'confirmed removal with the old entry still cached', eligible: false },
     { afterWake: 'changed member', eligible: false },
     { afterWake: 'changed host', eligible: false },
-  ])('classifies a shared Claude Code run missing after 14 minutes of sleep: $afterWake', async ({ afterWake, eligible }) => {
-    const onRemoteRunEnded = vi.fn(() => true);
+    { afterWake: 'same active share with no recovery owner', eligible: true, claim: 'unclaimed' as const },
+    { afterWake: 'paused', eligible: false, claim: 'unclaimed' as const },
+    { afterWake: 'left', eligible: false, claim: 'unclaimed' as const },
+  ])('classifies a shared Claude Code run missing after 14 minutes of sleep: $afterWake ($claim)', async ({ afterWake, eligible, claim }) => {
+    const onRemoteRunEnded = vi.fn((): RemoteRunEndedClaim => claim ?? true);
     const recoveryLog = vi.spyOn(historyLogger, 'info');
     const f = fixture(onRemoteRunEnded);
     f.state.ready = true;
@@ -5374,7 +5408,8 @@ describe('shared startup lease budget', () => {
       const events = handle.events()[Symbol.asyncIterator]();
       expect((await events.next()).value).toMatchObject({
         type: 'error',
-        data: { reason: eligible ? REMOTE_RUN_ENDED_REASON : REMOTE_RUN_MANUAL_RECOVERY_REASON },
+        data: { reason: !eligible ? REMOTE_RUN_MANUAL_RECOVERY_REASON
+          : claim === 'unclaimed' ? 'remote_agent_restarted' : REMOTE_RUN_ENDED_REASON },
       });
       if (afterWake === 'same active share and host after epoch changed') {
         expect(recoveryLog).toHaveBeenCalledWith('remote run recovery checking share after access epoch changed',
@@ -5402,9 +5437,10 @@ describe('shared startup lease budget', () => {
     }
   });
 
-  it('coalesces periodic direct task status for an owner that advertises batching', async () => {
+  it('coalesces direct status but staggers renewals within each lease window', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 360_000; f.state.directStatusBatch = true;
     const ids = Array.from({ length: 24 }, (_, index) => 'status-' + index);
+    const startedAt = Date.now();
     const handles = await Promise.all(ids.map(id => f.open(id)));
     try {
       await vi.advanceTimersByTimeAsync(30_100);
@@ -5415,9 +5451,24 @@ describe('shared startup lease budget', () => {
       expect(f.calls.filter(call => call.op === 'call' && call.method === 'send')).toHaveLength(ids.length);
       await Promise.all(handles.map(handle => handle.abort()));
       expect(f.calls.filter(call => call.op === 'call' && call.method === 'abort')).toHaveLength(ids.length);
+      f.state.duration = 115_000;
       await vi.advanceTimersByTimeAsync(270_000);
       expect(f.renewals.size).toBe(ids.length);
-      expect(new Set(f.renewals.values()).size).toBeGreaterThan(1);
+      const first = new Map(f.renewals);
+      const offsets = [...first.values()].map(at => at - startedAt);
+      expect(Math.min(...offsets)).toBeGreaterThanOrEqual(240_000);
+      expect(Math.max(...offsets)).toBeLessThanOrEqual(300_000);
+      expect(new Set(offsets.map(ms => Math.floor(ms / 5_000))).size).toBeGreaterThanOrEqual(10);
+
+      f.state.duration = 360_000;
+      f.renewals.clear();
+      await vi.advanceTimersByTimeAsync(97_000);
+      expect(f.renewals.size).toBe(ids.length);
+      const intervals = ids.map(id => f.renewals.get(id)! - first.get(id)!);
+      expect(Math.min(...intervals)).toBeGreaterThanOrEqual(115_000 * 2 / 3);
+      expect(Math.max(...intervals)).toBeLessThanOrEqual(Math.ceil(115_000 * 5 / 6));
+      expect(new Set(intervals).size).toBeGreaterThan(1);
+      expect(f.disposed).toEqual([]);
     } finally {
       await Promise.all(handles.map(handle => handle.close()));
     }
@@ -5674,6 +5725,26 @@ describe('shared startup lease budget', () => {
       f.state.ownerOffline = false;
       await handle.close({ reason: 'account-boundary' });
       await outcome;
+    }
+  });
+
+  it('renews before a lease deadline when the renewal window falls between ticks', async () => {
+    const f = fixture(); f.state.ready = true; f.state.duration = 180_000;
+    const handle = await f.open();
+    try {
+      f.state.duration = 115_000;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+
+      f.state.duration = 1_800_000;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(17_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(3);
+      expect(f.disposed).toEqual([]);
+    } finally {
+      await handle.close({ reason: 'account-boundary' });
     }
   });
 

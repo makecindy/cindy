@@ -7,15 +7,21 @@ import { throwIpcError } from '../../utils/ipcValidate.js';
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.desktop.js';
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from '../makerSendTransaction.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
-import { isAutomaticInputOriginKind, shouldTouchInputActivity, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import type { CatalogModel, ModelInterfaceSnapshot } from '@cindy/model-providers';
+import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
+import { isTextOnlyCodexRoute } from '../../maker-host/sessionImageInputCore.js';
+import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../../maker-host/session-model-interface.js';
+import { getAgentInputAttachmentBlockType, isAutomaticInputOriginKind, shouldTouchInputActivity, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.js';
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
 import { classifyNetworkRecoveryReason, isHardOfflineFailure } from '../networkRecoveryAutoResume.js';
+import { readStructuredUsageResetAt } from '../../goal-host/usageLimit.js';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines.js';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
+import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
 import { applySessionExecutionPause } from '../sessionExecutionActions.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
@@ -25,7 +31,18 @@ const enqueueChannel = source.indexOf('    MAKER_INVOKE.INPUT_ENQUEUE,');
 const enqueueStart = source.lastIndexOf('  ipcMain.handle(', enqueueChannel);
 const enqueueEnd = source.indexOf('\n  );', enqueueChannel);
 if (enqueueChannel < 0 || enqueueStart < 0 || enqueueEnd < enqueueChannel) throw new Error('INPUT_ENQUEUE registration not found');
-const compiled = transpileModule(source.slice(enqueueStart, enqueueEnd + '\n  );'.length), {
+const imageGateStart = source.indexOf('  async function assertLocalCodexImageInput(');
+const imageGateEnd = source.indexOf('\n  }\n', imageGateStart);
+if (imageGateStart < 0 || imageGateEnd < imageGateStart) throw new Error('Local Codex image input check not found');
+const imageGate = source.slice(imageGateStart, imageGateEnd + '\n  }\n'.length);
+const directSendStart = source.indexOf('      sendToAgentAccepted: async (sessionId, message, createOpts, sendOpts) => {');
+const directSendEnd = source.indexOf('\n      },\n', directSendStart);
+if (directSendStart < 0 || directSendEnd < directSendStart) throw new Error('Direct send handler not found');
+const compiledDirectSend = transpileModule(
+  `${imageGate}\nreturn ({${source.slice(directSendStart, directSendEnd)}\n}}).sendToAgentAccepted;`,
+  { compilerOptions: { target: ScriptTarget.ES2022 } },
+).outputText;
+const compiled = transpileModule(imageGate + source.slice(enqueueStart, enqueueEnd + '\n  );'.length), {
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;
 
@@ -88,6 +105,7 @@ export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unkn
     mixedProviderCanRetryTurn: () => true,
     workerInputs: new WeakSet<object>(),
     modelGroupInputs: new WeakMap<object, string>(),
+    readStructuredUsageResetAt,
     ...bindings,
     waitForUsageLimitAfterGroup: fallback,
   };
@@ -250,6 +268,81 @@ export function createRemoteCompactHarness(
   return (sid: string, opts: AgentInputCreateOpts) => handler({}, sid, opts);
 }
 
+export interface CodexImageRoute {
+  model: Partial<CatalogModel> & { id: string };
+  pinnedImageInput?: boolean;
+  beforeRead?: () => Promise<void>;
+  row?: Record<string, unknown>;
+  switching?: 'control' | 'agent' | 'restored-agent' | 'during-check';
+  modelGroupBound?: boolean;
+}
+
+function createImageGateBindings(route: CodexImageRoute | undefined) {
+  let generation = 0;
+  const providerId = 'fixture-codex';
+  const pendingSwitches = new Map<string, object>(route?.switching === 'agent' ? [['local-codex', {}]] : []);
+  configureSessionModelInterfaceStorage(() => null);
+  if (route?.pinnedImageInput !== undefined) {
+    const selection: ModelInterfaceSnapshot = {
+      profileId: 'pinned', providerId, revision: 'fixture', api: 'openai-responses',
+      wireModelId: route.model.id, compatibility: [], preferred: true,
+      route: { baseUrl: 'https://fixture.invalid/v1', wireProtocol: 'openai-responses' },
+      defaults: { supportsImageInput: route.pinnedImageInput },
+    };
+    sessionModelInterface('local-codex', providerId, 'codex',
+      { ...route.model, selectedInterface: selection } as CatalogModel);
+  }
+  return {
+    getSessionRowSnapshot: async () => {
+      await route?.beforeRead?.();
+      return route
+        ? { source: 'desktop', status: 'active', agentKind: 'codex', providerId, model: route.model.id, ...route.row }
+        : null;
+    },
+    getSessionRuntimeControlSnapshot: () => ({ generation, pending: route?.switching === 'control' }),
+    agentSwitchPending: {
+      get: (id: string) => pendingSwitches.get(id),
+      restore: async (id: string) => {
+        if (route?.switching === 'restored-agent' && id === 'local-codex') pendingSwitches.set(id, {});
+      },
+    },
+    parseScheduledModelBaseline,
+    maker: { getSession: () => null },
+    hasSessionProvider: () => false,
+    getSessionProvider: () => null,
+    isSessionSharedTaskActive: () => false,
+    activeModelGroupBinding: async () => {
+      if (route?.switching === 'during-check') generation += 1;
+      return route?.modelGroupBound ? { selection: { type: 'route', id: 'fixture-route' } } : null;
+    },
+    getActiveCatalog: () => ({ providers: [{ id: providerId, models: { codex: route ? [route.model] : [] } }] }),
+    isTextOnlyCodexRoute,
+    createModelImageInputUnsupportedError,
+  };
+}
+
+const throwCodedError = (code: string, message: string) => { throw Object.assign(new Error(message), { code }); };
+
+export function createDirectSendHarness(route: CodexImageRoute, options: {
+  remote?: boolean;
+  send: (sessionId: string, message: unknown) => Promise<unknown>;
+}) {
+  const owner = {};
+  const bindings = {
+    ...createImageGateBindings(route),
+    handoffProvisioningHolder: null,
+    getCurrentDbClientSnapshot: () => owner,
+    withSessionPermissionChange: async () => undefined,
+    isDeviceLinkInvoke: () => options.remote ?? false,
+    sendToAgentAccepted: options.send,
+    stampDirectDeviceInput: () => undefined,
+    attachTrustedDesktopSendContext: () => undefined,
+    throwIpcError: throwCodedError,
+  };
+  return new Function(...Object.keys(bindings), compiledDirectSend)(...Object.values(bindings)) as
+    (sessionId: string, message: unknown, createOpts?: unknown) => Promise<unknown>;
+}
+
 export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, options: {
   remote?: boolean;
   mobile?: boolean;
@@ -257,10 +350,13 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
   assertBotDmThreadInputAllowed?: (sid: string) => Promise<void>;
+  noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
+  wasPersisted?: (sid: string, clientId: string) => boolean;
   prepareAutoTitle?: (sid: string) => Promise<() => void>;
   getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
+  codexImageRoute?: CodexImageRoute;
 } = {}) {
   const { remote = true, mobile = false, resumeInterruptedScheduleRun = async () => null } = options;
   const noop = () => undefined;
@@ -316,7 +412,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(),
     getMakerIfReady: () => null,
     beginRemoteSendTrace: noop,
-    remoteInputClientIdWasPersisted: () => false,
+    remoteInputClientIdWasPersisted: options.wasPersisted ?? (() => false),
     hasInputDeliveryCancellation: () => false,
     awaitAgentInputQueueSnapshotPersistence: options.awaitQueuePersistence ?? noop,
     materializeQueuedOssAttachmentsDeferred: (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
@@ -326,6 +422,9 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     stampTrustedDeviceLinkQueuedOrigin,
     stampMobileClientOrigin,
     isAutomaticInputOriginKind,
+    noteStartupUserInput: options.noteStartupUserInput ?? noop,
+    getAgentInputAttachmentBlockType,
+    ...createImageGateBindings(options.codexImageRoute),
     prepareDeviceLinkAutoTitle: options.prepareAutoTitle ?? (async () => noop),
     queuedAttachmentOwnership: { activateCurrentOwner: noop },
     throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },

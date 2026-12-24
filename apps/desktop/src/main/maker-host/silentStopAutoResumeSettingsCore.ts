@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createOverrideSettingsFile } from './override-settings-file.js';
 
 export interface SilentStopAutoResumeSettings {
   enabled: boolean;
@@ -29,6 +30,19 @@ export function readSilentStopAutoResumeSettingsFrom(userDataDir: string): Silen
   } catch {
   }
   return { ...DEFAULTS };
+}
+
+export function createSilentStopAutoResumeSettingsFile(
+  userDataDir: () => string,
+  log: Parameters<typeof createOverrideSettingsFile>[0]['log'],
+) {
+  return createOverrideSettingsFile<SilentStopAutoResumeSettings>({
+    filePath: () => path.join(userDataDir(), SILENT_STOP_AUTO_RESUME_SETTINGS_FILE),
+    defaults: DEFAULTS,
+    normalize,
+    log,
+    label: 'silent stop auto resume',
+  });
 }
 
 export { DEFAULTS as SILENT_STOP_AUTO_RESUME_DEFAULTS, normalize as normalizeSilentStopAutoResumeSettings };

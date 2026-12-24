@@ -12,7 +12,7 @@ import { isIpcError } from '../../shared/ipc-errors.js';
 import type { CommitChatSendReceipt } from './chatSendJournal.js';
 import type { BotGroupSendInput, BotGroupSendResult } from '../../shared/botGroupChat.js';
 import {
-  BOT_GROUP_OUTBOX_DELIVERY_UNCONFIRMED, isExplicitBotGroupOutboxSubmission, requiresBotGroupOutboxManualRetry,
+  BOT_GROUP_OUTBOX_DELIVERY_UNCONFIRMED, BOT_GROUP_OUTBOX_SEND_FAILED, isBotGroupOutboxSendPending, isExplicitBotGroupOutboxSubmission,
 } from '../../shared/botGroupOutboxStorage.js';
 import type {
   BotGroupOutboxChanged, BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult,
@@ -170,8 +170,8 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
   const awaitingReceipt = (row: BotGroupOutboxStoredEntry) => row.deliveryPending === true
     && row.status !== 'sent' && !row.editHold && !requiresSubmit(row);
   const waitsForSend = (row: BotGroupOutboxStoredEntry) =>
-    row.status !== 'sent' && (!preserveLegacy || row.status === 'sending') && !requiresSubmit(row)
-    && !awaitingReceipt(row) && !requiresBotGroupOutboxManualRetry(row);
+    isBotGroupOutboxSendPending(row) && (!preserveLegacy || row.status === 'sending') && !requiresSubmit(row)
+    && !awaitingReceipt(row);
   let chain = Promise.resolve<unknown>(undefined);
   let lastOwner: BotGroupOutboxOwner | undefined;
   const serial = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -564,7 +564,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
             : result.errorCode === 'INVALID_PARAMS' && (row.prepared as unknown[] | undefined)?.length
             ? 'bots.groupChat.composer.attachmentsFailed'
             : botGroupErrorVariant(result.errorCode)
-              ? `bots.groupChat.errors.${botGroupErrorVariant(result.errorCode)}` : 'bots.groupChat.composer.sendFailed',
+              ? `bots.groupChat.errors.${botGroupErrorVariant(result.errorCode)}` : BOT_GROUP_OUTBOX_SEND_FAILED,
           baseline: undefined };
       }
       try {

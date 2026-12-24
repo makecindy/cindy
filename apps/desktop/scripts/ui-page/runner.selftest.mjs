@@ -464,6 +464,43 @@ test('late ad-hoc case discovery preserves the theme after a failed start', asyn
   assert.equal(summary.variants[1].screenshots[0], `${dark}/initial.png`);
 });
 
+test('Electron uses an isolated home alongside its profile until the run finishes', async (t) => {
+  const file = await entry('isolated-home', 'mountPage({ render: () => <div>Ready</div> });');
+  const options = parseOptions(['--entry', file, '--engine', 'electron', '--output', dir]);
+  const definition = adhocPage(file);
+  const launch = _electron.launch.bind(_electron);
+  let runtime, home, profile;
+  t.mock.method(_electron, 'launch', async (launchOptions) => {
+    const { env } = launchOptions;
+    home = env.HOME;
+    profile = env.CINDY_UI_PROFILE;
+    assert.equal(home, path.join(path.dirname(profile), 'home'));
+    assert.deepEqual(await readdir(home), []);
+    assert.equal(existsSync(profile), false);
+    assert.equal(existsSync(env.CINDY_UI_BUNDLE_DIR), false);
+    runtime = await launch(launchOptions);
+    return runtime;
+  });
+  definition.check = async () => {
+    const paths = await runtime.evaluate(({ app }) => ({
+      home: process.env.HOME,
+      userData: app.getPath('userData'),
+      sessionData: app.getPath('sessionData'),
+    }));
+    assert.deepEqual(paths, { home, userData: profile, sessionData: profile });
+    await writeFile(path.join(home, 'sentinel'), 'child', { flag: 'wx' });
+  };
+  const summary = await runPlan(
+    { pages: [{ definition, variants: variantsFor(definition, options) }] },
+    options,
+  );
+  assert.equal(summary.status, 'passed', JSON.stringify([summary.errors, summary.variants]));
+  assert.equal(summary.cleanup.runtimeClosed, true);
+  assert.equal(summary.cleanup.scratchRemoved, true);
+  assert.equal(existsSync(home), false);
+  assert.equal(existsSync(profile), false);
+});
+
 test('captures exact viewports and overviews in a hidden Electron window', async (t) => {
   const shutdowns = [];
   const launch = _electron.launch.bind(_electron);

@@ -1,5 +1,5 @@
 import { ORCA_REMOTE_WORKER_WORKTREE_CHANNEL } from '../orcaRemoteWorker.js';
-import { diagnosticOperation } from '../stallDiagnostics.js';
+import { diagnosticOperation, diagnosticResourceCollection } from '../stallDiagnostics.js';
 import { createHash } from 'node:crypto';
 import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-protocol';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -60,7 +60,7 @@ import { resolveRemoteInvokeTimeoutMs } from '../invokePolicy.js';
 import { InvokeScheduler } from '../invokeScheduler.js';
 import { RemoteListingReadCoalescer } from '../listingReadCoalescer.js';
 import { parseRemoteActionInvokeRequest } from '../remoteResources.js';
-import { SESSION_ACTIVITY_CHANNEL } from '../topics.js';
+import { MAKER_EVENT_BATCH_CHANNEL, SESSION_ACTIVITY_CHANNEL } from '../topics.js';
 import { resolveDesktopIceServers, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS } from '../remoteDesktopIceConfig.js';
 import { REMOTE_DESKTOP_ICE_SERVERS } from '../remoteDesktopIce.js';
 import { nodeRelayAuthCrypto } from '../nodeRelayCrypto.js';
@@ -345,6 +345,16 @@ describe('outbound invoke admission', () => {
   ] as const)('projects resource %s to a static collection', (op, input, collection) => {
     const channel = `maker:remote-resources:${op}`;
     expect(diagnosticOperation({ channel, args: [input] })).toBe(`${channel}:${collection}`);
+    expect(diagnosticResourceCollection({ channel, args: [input] })).toBe(collection);
+  });
+
+  it.each([
+    ['local-db:sessions:list', [{ collectionId: 'teammates' }], undefined],
+    ['maker:remote-resources:list', [], 'other'],
+    ['maker:remote-resources:list', [null], 'other'],
+    ['maker:remote-resources:invoke', ['PRIVATE_STRING'], 'other'],
+  ] as const)('keeps the resource collection of %s static', (channel, args, collection) => {
+    expect(diagnosticResourceCollection({ channel, args: [...args] })).toBe(collection);
   });
 
   it.each(['management:snapshot', 'management:ui-consent', 'PRIVATE_ACTION'])(
@@ -512,6 +522,81 @@ describe('outbound invoke admission', () => {
       expect(h.client.needsLinkRecovery('peer-b')).toBe(false);
     } finally { h.client.stop(); }
   });
+
+  it('never treats a previously written operation as an unwritten skip after interruption and expiry', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack();
+      const opening = establishInboundReliableLink(h, 'stream-a', 1, 'peer-a');
+      await vi.advanceTimersByTimeAsync(1);
+      await opening;
+      const written = vi.fn();
+      const result = h.client.invoke('peer-a', { channel: 'maker:send', args: ['synthetic'] }, 1000,
+        { onRequestWritten: written }).catch(error => error);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(written).toHaveBeenCalledTimes(1);
+      h.client.restartConnection('system-resume');
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack();
+      await vi.advanceTimersByTimeAsync(1001);
+      await expect(result).resolves.toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
+      expect(h.client.needsLinkRecovery('peer-a')).toBe(true);
+      expect(h.client.getReliableSendQueueDepth('peer-a')).toBe(1);
+      expect(h.client.hasOnlyUnwrittenInvokeSkips('peer-a')).toBe(false);
+      expect(written).toHaveBeenCalledTimes(1);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it.each(['written', 'uncached', 'message', 'closed', 'changed'] as const)(
+    'keeps mixed or superseded catalog handoffs off the new session when %s', async mode => {
+      vi.useFakeTimers();
+      const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+      const pending: Promise<unknown>[] = [];
+      try {
+        h.client.start();
+        await vi.advanceTimersByTimeAsync(1);
+        h.current().ack();
+        const opening = establishInboundReliableLink(h, 'stream-a', 1, 'peer-a');
+        await vi.advanceTimersByTimeAsync(1);
+        await opening;
+        const list = { channel: 'maker:provider:list', args: [] };
+        if (mode === 'written') {
+          pending.push(h.client.invoke('peer-a', list, 10_000).catch(error => error));
+          await vi.advanceTimersByTimeAsync(1);
+          expect(h.current().sent.filter(frame => frame.kind === 'invoke')).toHaveLength(1);
+        }
+        h.client.restartConnection('system-resume');
+        await vi.advanceTimersByTimeAsync(1);
+        h.current().ack();
+        pending.push(h.client.invoke('peer-a', { channel: 'maker:get-capabilities', args: ['codex'] },
+          10_000).catch(error => error));
+        if (mode === 'uncached' || mode === 'message') {
+          const request = mode === 'uncached' ? list : { channel: 'maker:send', args: ['synthetic'] };
+          pending.push(h.client.invoke('peer-a', request, 10_000, { noResultCache: mode === 'uncached' })
+            .catch(error => error));
+        }
+        await vi.advanceTimersByTimeAsync(1);
+        expect(h.client.needsLinkRecovery('peer-a')).toBe(true);
+        expect(h.client.getReliableSendQueueDepth('peer-a')).toBe(pending.length);
+        const move = h.client.prepareCatalogHandoff('peer-a');
+        if (mode === 'closed' || mode === 'changed') {
+          expect(move).toBeTypeOf('function');
+          if (mode === 'closed') h.client.closeLink('peer-a', 'user');
+          else h.client.restartConnection('system-resume');
+          const resume = vi.fn();
+          move!(resume);
+          await vi.advanceTimersByTimeAsync(10);
+          expect(resume).not.toHaveBeenCalled();
+        } else expect(move).toBeUndefined();
+      } finally {
+        h.client.stop();
+        await Promise.allSettled(pending);
+        vi.useRealTimers();
+      }
+    });
 
   it('uses actual socket pressure to serialize background reads without blocking foreground work', async () => {
     vi.useFakeTimers();
@@ -5886,7 +5971,7 @@ describe('DeviceLinkClient', () => {
     const p = h.client.invoke('dev-b', { channel: 'maker:list-active', args: [] }, 5_000);
     p.catch(() => {});
     for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES - 1; i++) {
-      h.client.sendPush('dev-b', 'maker:event', { i });
+      h.client.sendInvokeResult('dev-b', `existing-${i}`, { ok: true, result: i });
     }
 
     expect(() => h.client.sendInvokeResult('dev-b', 'r1', { ok: true, result: [] })).toThrow(
@@ -6006,7 +6091,7 @@ describe('DeviceLinkClient', () => {
     h.client.stop();
   });
 
-  it('单 FIFO 固有极限：live invoke 卡在中段时，result 只跨过其前的可丢弃前缀，语义一致不死锁', async () => {
+  it('单 FIFO 固有极限：live invoke 卡在中段时，result 跨过前置与未写尾推，全不可丢弃满窗仍背压且不死锁', async () => {
     const warn = vi.fn();
     const h = makeHarness({
       timing: { pingIntervalMs: 10_000, transportRetryIntervalMs: 60_000 },
@@ -6027,24 +6112,29 @@ describe('DeviceLinkClient', () => {
     expect(() =>
       h.client.sendInvokeResult('dev-b', 'queued-result', { ok: true, result: [] }),
     ).not.toThrow();
-    expect(h.current().sent.find(
+    const queuedResultFrame = h.current().sent.find(
       (env) => env.kind === 'invoke-result' && env.id === 'queued-result',
-    )).toBeUndefined();
+    )!;
+    expect(queuedResultFrame).toBeDefined();
+    expect(parseTransportPayload(queuedResultFrame.payload)!.meta.seq).toBe(MAX_TRANSPORT_REASSEMBLIES + 1);
+    expect(parseTransportPayload(queuedResultFrame.payload)!.meta.baseSeq).toBe(2);
 
+    for (let i = h.client.getReliableSendQueueDepth('dev-b'); i < MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+      h.client.sendInvokeResult('dev-b', `fill-${i}`, { ok: true, result: i });
+    }
     expect(() => h.client.sendInvokeResult('dev-b', 'r2', { ok: true, result: [] })).toThrow(
       expect.objectContaining({ code: 'BACKPRESSURE' }),
     );
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 64 && h.client.getReliableSendQueueDepth('dev-b') > 0; i++) {
       const last = h.current().sent.filter(e => parseTransportPayload(e.payload)).at(-1)!;
       const meta = parseTransportPayload(last.payload)!.meta;
       h.current().push({ v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b', payload: {
         channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
         payload: { streamId: meta.streamId, ackSeq: meta.seq },
       } });
+      if (h.client.getReliableSendQueueDepth('dev-b') > 0) await tick();
     }
-    await vi.waitFor(() => expect(h.current().sent.find(e => e.id === 'queued-result')).toBeDefined());
-    const resultFrame = h.current().sent.find(e => e.id === 'queued-result')!;
-    expect(parseTransportPayload(resultFrame.payload)!.meta.seq).toBe(MAX_TRANSPORT_PENDING_MESSAGES + 1);
+    expect(h.client.getReliableSendQueueDepth('dev-b')).toBe(0);
     h.client.stop();
   });
 
@@ -19373,6 +19463,217 @@ describe('superseded inbound peer retirement and cancel logging', () => {
       offHost();
       controller.stop();
       host.stop();
+    }
+  });
+
+  it('reclaims unwritten discardable pushes behind a non-discardable head so critical invoke-result succeeds without BACKPRESSURE', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({
+      timing: { pingIntervalMs: 60_000, transportRetryIntervalMs: 60_000 },
+      logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
+    });
+    h.client.start();
+    try {
+      await tick();
+      const ws = h.current();
+      ws.ack();
+      await establishInboundReliableLink(h, 'stalled-head-b', 1, 'dev-b');
+      await establishInboundReliableLink(h, 'healthy-c', 1, 'dev-c');
+
+      h.client.sendInvokeResult('dev-b', 'head-reply', { ok: true, result: { first: true } });
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES - 1; i++) {
+        h.client.sendPush('dev-b', 'local-db:sessions:patched', { sessionId: `s-${i}`, patch: { updatedAt: i } });
+      }
+      expect(h.client.getReliableSendQueueDepth('dev-b')).toBe(MAX_TRANSPORT_PENDING_MESSAGES);
+
+      expect(() =>
+        h.client.sendInvokeResult('dev-b', 'critical-list', { ok: true, result: { rows: 'x'.repeat(180_000) } }),
+      ).not.toThrow();
+
+      expect(h.client.getReliableSendQueueDepth('dev-b')).toBeLessThan(MAX_TRANSPORT_PENDING_MESSAGES);
+      expect(h.client.hasPendingInvokeResult('dev-b', 'head-reply')).toBe(true);
+      expect(h.client.hasPendingInvokeResult('dev-b', 'critical-list')).toBe(true);
+
+      const headFrame = ws.sent.find((env) => env.dst === 'dev-b' && env.id === 'head-reply')!;
+      const streamId = parseTransportPayload(headFrame.payload)!.meta.streamId;
+      for (let ackSeq = 1; ackSeq <= 32; ackSeq++) {
+        ws.push({
+          v: PROTOCOL_VERSION,
+          kind: 'push',
+          src: 'dev-b',
+          payload: { channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId, ackSeq } },
+        });
+      }
+      await tick();
+      const criticalFrames = ws.sent.filter((env) => env.dst === 'dev-b' && env.id === 'critical-list');
+      expect(criticalFrames.length).toBeGreaterThan(0);
+      const criticalSeq = parseTransportPayload(criticalFrames[0]!.payload)!.meta.seq;
+      expect(criticalSeq).toBeLessThanOrEqual(MAX_TRANSPORT_REASSEMBLIES + 1);
+      expect(h.client.isLinkReady('dev-c')).toBe(true);
+      expect(ws.closed).toBeNull();
+    } finally {
+      h.client.stop();
+    }
+  });
+
+  it('reclaims unwritten pushes while sendPhase=down without regressing nextSeq below awaiting-confirm minimumAckSeq', async () => {
+    const h = makeHarness({
+      timing: { pingIntervalMs: 60_000, transportRetryIntervalMs: 60_000, stalledLinkPendingMaxAgeMs: 600_000 },
+    });
+    h.client.start();
+    try {
+      await tick();
+      const ws = h.current();
+      ws.ack();
+      await establishInboundReliableLink(h, 'confirm-stream', 1, 'dev-b');
+
+      for (let i = 0; i < 4; i++) {
+        h.client.sendPush('dev-b', 'maker:event', { i });
+      }
+      const internals = h.client as unknown as {
+        peerTransport: Map<string, { sendPhase: string; pendingLinkConfirmation: { requestId: string; minimumAckSeq: number; timer: ReturnType<typeof setTimeout> | null; resume: boolean; previousSendPhase: string } | null }>;
+      };
+      const peer = internals.peerTransport.get('dev-b')!;
+      peer.sendPhase = 'down';
+      h.client.sendInvokeResult('dev-b', 'queued-reply', { ok: true, result: { ok: 1 } });
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES - 5; i++) {
+        h.client.sendPush('dev-b', 'local-db:sessions:patched', { sessionId: `p-${i}`, patch: { updatedAt: i } });
+      }
+      expect(h.client.getReliableSendQueueDepth('dev-b')).toBe(MAX_TRANSPORT_PENDING_MESSAGES);
+
+      peer.sendPhase = 'awaiting-confirm';
+      peer.pendingLinkConfirmation = {
+        requestId: 'confirm-req',
+        minimumAckSeq: 4,
+        timer: null,
+        resume: false,
+        previousSendPhase: 'down',
+      };
+
+      expect(() =>
+        h.client.sendInvokeResult('dev-b', 'subscribe-reply', { ok: true, result: { ok: true } }),
+      ).not.toThrow();
+
+      expect(h.client.hasPendingInvokeResult('dev-b', 'queued-reply')).toBe(true);
+      expect(h.client.hasPendingInvokeResult('dev-b', 'subscribe-reply')).toBe(true);
+
+      const firstSent = ws.sent.find((env) => env.dst === 'dev-b' && env.kind === 'push' && parseTransportPayload(env.payload))!;
+      const streamId = parseTransportPayload(firstSent.payload)!.meta.streamId;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'dev-b',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId, ackSeq: 4, linkRequestId: 'confirm-req' },
+        },
+      });
+      await tick();
+      expect(peer.sendPhase).toBe('ready');
+      expect(ws.sent.some((env) => env.dst === 'dev-b' && env.id === 'subscribe-reply')).toBe(true);
+    } finally {
+      h.client.stop();
+    }
+  });
+
+  it('labels built-in protocol push channels in stalled queue warnings instead of push:unknown', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({
+      logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
+      timing: { pingIntervalMs: 600_000, transportRetryIntervalMs: 600_000, stalledLinkPendingMaxAgeMs: 60_000 },
+    });
+    let nowMs = 1_000_000;
+    const clock = vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow')
+      .mockImplementation(() => nowMs);
+    h.client.start();
+    try {
+      await tick();
+      const ws = h.current();
+      ws.ack();
+      await establishInboundReliableLink(h, 'label-stream', 1, 'dev-b');
+      const internals = h.client as unknown as { peerTransport: Map<string, { sendPhase: string }> };
+      internals.peerTransport.get('dev-b')!.sendPhase = 'down';
+      h.client.sendPush('dev-b', MAKER_EVENT_BATCH_CHANNEL, { sessionId: 's1', events: [] });
+      nowMs += 60_001;
+      h.client.sendPush('dev-b', MAKER_EVENT_BATCH_CHANNEL, { sessionId: 's1', events: [] });
+      const warnings = warn.mock.calls.map(([line]) => String(line)).join('\n');
+      expect(warnings).toContain(`trigger=push:${MAKER_EVENT_BATCH_CHANNEL} sendPhase=down`);
+      expect(warnings).toContain(`push:${MAKER_EVENT_BATCH_CHANNEL}=1`);
+    } finally {
+      h.client.stop();
+      clock.mockRestore();
+    }
+  });
+
+  it('preserves stalled-window bypass delivery after reclaiming unwritten pushes behind a stalled head', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const sockets = vi.spyOn(relay, 'makeWebSocket');
+    const host = makeRelayClient(relay, 'desktop', { transportRetryIntervalMs: 2_000 });
+    const viewer = makeRelayClient(relay, 'viewer-a');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const route = relay.route.bind(relay);
+    const routing = vi.spyOn(relay, 'route').mockImplementation((sender, ws, env) => {
+      if (sender === 'desktop' && env.dst === 'viewer-a' && parseTransportPayload(env.payload)) return;
+      route(sender, ws, env);
+    });
+    const requests: Envelope[] = [];
+    host.onFrame((env) => {
+      if (env.kind === 'link-open') host.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
+      if (env.kind === 'invoke') requests.push(env);
+    });
+    try {
+      for (const client of [host, viewer]) client.start();
+      await pump();
+      const opening = viewer.openLink('desktop', { controllerName: 'Viewer', protocolVersion: 1, appVersion: '1' });
+      await pump();
+      await opening;
+
+      host.sendInvokeResult('viewer-a', 'stalled-head', { ok: true, result: 'head' });
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES - 1; i++) {
+        host.sendPush('viewer-a', 'local-db:sessions:patched', { sessionId: `s-${i}`, patch: { updatedAt: i } });
+      }
+      expect(host.getReliableSendQueueDepth('viewer-a')).toBe(MAX_TRANSPORT_PENDING_MESSAGES);
+
+      await vi.advanceTimersByTimeAsync(2_001);
+      await pump();
+
+      const pending = viewer.invoke('desktop', { channel: 'local-db:sessions:list', args: [] });
+      void pending.catch(() => {});
+      await pump();
+      const req = requests[0];
+      expect(req).toBeDefined();
+
+      expect(() => host.sendInvokeResult(req.src!, req.id!, { ok: true, result: ['recovered'] })).not.toThrow();
+      await pump();
+      await expect(pending).resolves.toEqual({ ok: true, result: ['recovered'] });
+      expect(host.getReliableSendQueueDepth('viewer-a')).toBe(MAX_TRANSPORT_REASSEMBLIES);
+
+      const secondPending = viewer.invoke('desktop', { channel: 'local-db:messages:view', args: ['s1'] });
+      void secondPending.catch(() => {});
+      await pump();
+      const secondReq = requests[1];
+      expect(secondReq).toBeDefined();
+      expect(() => host.sendInvokeResult(secondReq.src!, secondReq.id!, { ok: true, result: ['second'] })).not.toThrow();
+      await pump();
+      await expect(secondPending).resolves.toEqual({ ok: true, result: ['second'] });
+      expect(host.getReliableSendQueueDepth('viewer-a')).toBe(MAX_TRANSPORT_REASSEMBLIES);
+
+      const hostSocket = sockets.mock.results.find((entry) => entry.value.ownerId === 'desktop')!.value;
+      expect(hostSocket.sent.find((env: Envelope) => env.id === req.id)?.payload).toEqual({
+        ok: true,
+        result: ['recovered'],
+      });
+      expect(hostSocket.sent.find((env: Envelope) => env.id === secondReq.id)?.payload).toEqual({
+        ok: true,
+        result: ['second'],
+      });
+    } finally {
+      routing.mockRestore();
+      sockets.mockRestore();
+      host.stop();
+      viewer.stop();
+      vi.useRealTimers();
     }
   });
 });

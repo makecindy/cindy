@@ -169,3 +169,18 @@ it('drops arbitrary names, paths and query strings and caps known frames', () =>
     errorName: 'Error', code: 'REACT_185', componentStack: ['PopperAnchor', ...Array(15).fill('MessageStream')],
   });
 });
+
+it('keeps known components beyond a deep run of host frames in stack order', () => {
+  const error = new Error('Minified React error #185');
+  captureRouteError(error, { componentStack: [
+    '    at button',
+    ...Array(15).fill('    at div'),
+    '    at TooltipTrigger',
+    '    at PrivateName (/private/path)',
+    '    at MessageStream',
+    '    at span',
+  ].join('\n') });
+  expect(routeDepthTrace(error)?.componentStack).toEqual([
+    'button', ...Array(13).fill('div'), 'TooltipTrigger', 'MessageStream',
+  ]);
+});

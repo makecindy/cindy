@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import type { ProviderView } from '@cindy/model-providers';
 
 import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelection';
+import { selfDeviceName } from '@/components/settings/deviceLabels';
 import type { PluginModelRouteNote } from '@/lib/ccAgent.types';
 import {
   getDataOwnerGeneration,
@@ -422,26 +423,32 @@ export interface ModelGroupLocationNameOptions {
   remoteLocations?: readonly { deviceId: string; name?: string | null }[];
 }
 
+export function routeSourceNameForSelf(taskDeviceId?: string | null) {
+  return (device: DeviceLinkDeviceView) =>
+    taskDeviceId && taskDeviceId !== device.deviceId ? selfDeviceName(device) : device.selfName || device.name;
+}
+
 export function deviceLinkNameSources(
   list: readonly DeviceLinkDeviceView[] | null | undefined,
+  nameForSelf = routeSourceNameForSelf(),
 ): { deviceId: string; name: string }[] {
   if (!list) return [];
   return list
     .filter((device) => !isMobilePlatform(device.platform))
     .map((device) => ({
       deviceId: device.deviceId,
-      name: device.isSelf ? device.selfName || device.name : device.name,
+      name: device.isSelf ? nameForSelf(device) : device.name,
     }));
 }
 
 export function modelGroupLocationNameFrom(
   devices: readonly { deviceId: string; name?: string | null }[],
   shareNameOrOptions?: ((agentDeviceId: string) => string | null) | ModelGroupLocationNameOptions,
-): ModelGroupLocationName {
+): (agentDeviceId: string, fallbackName?: string | null) => string {
   const options: ModelGroupLocationNameOptions = typeof shareNameOrOptions === 'function'
     ? { shareName: shareNameOrOptions }
     : (shareNameOrOptions ?? {});
-  return (agentDeviceId) => {
+  return (agentDeviceId, fallbackName) => {
     const received = options.isReceivedShare?.(agentDeviceId);
     if (received !== false) {
       const shared = options.shareName?.(agentDeviceId);
@@ -461,7 +468,7 @@ export function modelGroupLocationNameFrom(
       const fallbackShare = options.shareName?.(agentDeviceId);
       if (fallbackShare) return fallbackShare;
     }
-    return deviceDisplayName(agentDeviceId, undefined, []);
+    return deviceDisplayName(agentDeviceId, fallbackName);
   };
 }
 

@@ -8,6 +8,7 @@ import type { RegionalLink } from '../../host-ipc-proxy.js';
 import { createRegionalClientGate, type RegionalClientPorts } from '../regionalClientHandoff.js';
 import {
   createDesktopRegionalClientCoordinator,
+  isRegionalClientCall,
   isRegionalClientChannel,
 } from '../regionalClientProduction.js';
 import { createRegionalTeammateDrain } from '../regionalTeammateDrainCore.js';
@@ -57,6 +58,19 @@ describe('regionalClientProduction', () => {
     expect(isRegionalClientChannel('wecomGroupNotification:get-state')).toBe(true);
     expect(isRegionalClientChannel('feishuBot:registration-begin')).toBe(false);
     expect(isRegionalClientChannel('maker:hook-control:provider-open-action')).toBe(false);
+  });
+
+  it('hands WeCom and DingTalk chat settings to the regional client and leaves the other channels on the plain proxy', () => {
+    for (const channel of ['maker:im-chat-settings:list', 'maker:im-chat-settings:set', 'maker:im-chat-settings:resume-members']) {
+      expect(isRegionalClientCall(channel, ['wecom', 'chat']), channel).toBe(true);
+      expect(isRegionalClientCall(channel, ['dingtalk', 'chat']), channel).toBe(true);
+      for (const personal of ['feishu', 'telegram', 'discord', undefined]) {
+        expect(isRegionalClientCall(channel, [personal, 'chat']), `${channel} ${personal}`).toBe(false);
+      }
+      expect(isRegionalClientChannel(channel)).toBe(false);
+    }
+    expect(isRegionalClientCall('wecomBot:get-status', [])).toBe(true);
+    expect(isRegionalClientCall('maker:im-default-settings:get', ['wecom'])).toBe(false);
   });
 
   it('arms attached gate immediately, refuses before Host calls when handover endpoint is missing, and blocks push delivery before remote phase', async () => {

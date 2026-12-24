@@ -169,7 +169,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
                 ? await agentSwitchDeps.admitRemotePluginEngineTarget(profile.agentDeviceId, target)
                 : throwIpcError('UNSUPPORTED_CAPABILITY', 'Remote plugin engines are unavailable on this host'))
             : (agentSwitchDeps.admitPluginEngineTarget
-                ? agentSwitchDeps.admitPluginEngineTarget(target)
+                ? await agentSwitchDeps.admitPluginEngineTarget(target)
                 : throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engines are unavailable on this host'));
           return {
             ...profile,

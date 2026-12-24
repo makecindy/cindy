@@ -12,6 +12,7 @@ import {
   formatMobileDiagnosticBuildVersion,
   type DiagnosticFetch,
   type DiagnosticFetchResponse,
+  type MobileStructuredDiagnosticsDeps,
 } from './structuredDiagnostics';
 
 const TARGET = JSON.stringify({
@@ -103,7 +104,7 @@ function setup(options: {
   let idCounter = 0;
   const fetchMock = vi.fn<DiagnosticFetch>(async () => response(200));
   const stopStall = vi.fn();
-  const startStallMonitor = vi.fn((_report: (stalledMs: number) => void) => stopStall);
+  const startStallMonitor = vi.fn((_report: Parameters<MobileStructuredDiagnosticsDeps['startStallMonitor']>[0]) => stopStall);
   const diagnostics = createMobileStructuredDiagnostics({
     queueStorage,
     preferenceStorage,
@@ -600,11 +601,17 @@ describe('manual upload', () => {
     const report = env.startStallMonitor.mock.calls[0]![0];
     await env.scheduler.advance(50);
     env.diagnostics.handleAppStateChange('active');
-    report(7_500);
+    const context = {
+      heapMiBTotal: 1572, heapSizeMiBTotal: 1740, externalMiBTotal: 22, gcCount: 64,
+      historyConsumerCount: 3, storeSubscriberCount: 25, mountedWebViewCount: 1,
+    };
+    report(7_500, context);
     expect(env.diagnostics.getState().pendingCount).toBe(1);
     await env.diagnostics.sendSnapshot();
     const stall = env.bodies()[0]!.__logs__.find((log) => log.code === 'JS_STALL_SEVERE')!;
-    expect(JSON.parse(stall.msg)).toMatchObject({ route: '/sessions/[sessionId]', meta: { durationMs: 7500, appState: 'active', foregroundElapsedMs: 50 } });
+    expect(JSON.parse(stall.msg)).toMatchObject({
+      route: '/sessions/[sessionId]', meta: { durationMs: 7500, appState: 'active', foregroundElapsedMs: 50, ...context },
+    });
   });
 
   it('acknowledges unreported native and launch JS crashes only after upload confirms delivery, preserving them across consent denial and disable', async () => {
@@ -894,12 +901,18 @@ describe('Android process exit delivery', () => {
   });
 
   it('sends only exit-time evidence for signal deaths, ANR and native crashes on one-shot upload', async () => {
+    const stack = 'native-fault: tid=71 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: 112233445566778899aabbccddeeff0011223344)';
     const env = setup({
       platform: 'android', preference: false,
       readStoredCrashes: async () => ({ launchJsCrashes: [], nativeCrashes: [
         { ...crash(10), reason: 'signaled', status: 9, exceptionClass: undefined },
         { ...crash(11), reason: 'anr', anr: 'trace=available|timeout=unknown|wait=unknown|owner=unknown', scene: undefined },
         { ...crash(12), reason: 'native_crash', detailTrace: 'native-tombstone-libs: libhermes.so\nprivate' },
+        { ...crash(13), reason: 'signaled', status: 11, detailTrace: stack + '\nprivate' },
+        { ...crash(14), reason: 'signaled', status: 11, detailTrace: undefined },
+        { ...crash(15), reason: 'native_crash', status: 0, detailTrace: stack },
+        { ...crash(16), reason: 'signaled', status: 11, detailTrace: 'native-trace: missing' },
+        { ...crash(17), reason: 'native_crash', status: 0, detailTrace: 'native-trace: truncated\nnative-tombstone-libs: libhermes.so' },
       ] }),
     });
     await env.diagnostics.start();
@@ -907,6 +920,13 @@ describe('Android process exit delivery', () => {
     const logs = env.bodies()[0]!.__logs__.map(log => JSON.parse(log.msg));
     expect(logs[0]).toMatchObject({ code: 'NATIVE_SIGNALED', meta: { status: 9, kind: 'unavailable', action: scene } });
     expect(logs[0]).not.toHaveProperty('stack');
+    expect(logs[0].meta.stage).toBe('SIGKILL');
+    expect(logs[3]).toMatchObject({ code: 'NATIVE_SIGNALED', stack, meta: { stage: 'SIGSEGV', kind: 'native_frames' } });
+    expect(logs[4].meta).toMatchObject({ stage: 'SIGSEGV', kind: 'unavailable' });
+    expect(logs[5]).toMatchObject({ code: 'NATIVE_PROCESS_CRASH', stack, meta: { kind: 'native_frames' } });
+    expect(logs[6].meta).toMatchObject({ stage: 'SIGSEGV', kind: 'native_trace_missing' });
+    expect(logs[6]).not.toHaveProperty('stack');
+    expect(logs[7]).toMatchObject({ meta: { kind: 'native_trace_truncated' }, stack: 'native-tombstone-libs: libhermes.so' });
     expect(logs[1].meta).not.toHaveProperty('action');
     expect(logs[1].meta.kind).toBe('anr_frames');
     expect(logs[2]).toMatchObject({ stack: 'native-tombstone-libs: libhermes.so', meta: { kind: 'native_tokens' } });
@@ -923,11 +943,13 @@ it('encodes resource and ANR evidence from the old process across a two-day dela
   const scene = 'active>background|home>session|heap=low|age=2s';
   const base = { source: 'exit_info' as const, timestampMs, status: 0, foreground: false, pssBucket: '1g+' as const,
     origin, work, scene, summaryMs, autoReported: false };
+  const threaded = `${work}|thr=net|js=100|by=native`;
+  const resource = 'main|cpu=31%|win=300s|bg=601s|limit=25%';
   const env = setup({
     platform: 'android', preference: true, nativeBuildVersion: '9977',
     readStoredCrashes: async () => ({ launchJsCrashes: [], nativeCrashes: [
-      { ...base, reason: 'excessive_resource', id: `exit:${timestampMs}:11`, pid: 11 },
-      { ...base, reason: 'anr', anr, id: `exit:${timestampMs}:12`, pid: 12,
+      { ...base, reason: 'excessive_resource', id: `exit:${timestampMs}:11`, pid: 11, work: threaded, resource },
+      { ...base, reason: 'anr', anr, id: `exit:${timestampMs}:12`, pid: 12, resource,
         detailTrace: 'private description\nat app.cindy.Block.waitForWork(Block.kt:21)\nowner: at app.cindy.Work.run(Work.kt:42)\n/data/private' },
       { ...base, reason: 'anr', id: `exit:${timestampMs}:13`, pid: 13, work: 'private', scene: 'private',
         origin: 'private', anr: 'trace=failed|timeout=unknown|wait=unknown|owner=unknown' },
@@ -939,8 +961,11 @@ it('encodes resource and ANR evidence from the old process across a two-day dela
   const logs = env.bodies()[0]!.__logs__.map(log => JSON.parse(log.msg)).filter(event => event.code.startsWith('NATIVE_'));
   expect(logs).toHaveLength(3);
   expect(logs[0]).toMatchObject({ ts: timestampMs, code: 'NATIVE_EXCESSIVE_RESOURCE', meta: {
-    phase: work, component: `${origin}|summary=${summaryMs}`, action: scene, reportMs: env.scheduler.now(), kind: 'unavailable',
+    phase: threaded, stage: resource, component: `${origin}|summary=${summaryMs}`, action: scene,
+    reportMs: env.scheduler.now(), kind: 'unavailable', reason: 'excessive_resource', status: 0, foreground: false,
+    code: `exit:${timestampMs}:11`, sizeBucket: '1g+', source: 'exit_info',
   } });
+  expect(Object.keys(logs[0].meta)).toHaveLength(12);
   expect(logs[0]).not.toHaveProperty('stack');
   expect(logs[1]).toMatchObject({ code: 'NATIVE_ANR', ts: timestampMs,
     stack: 'at app.cindy.Block.waitForWork(SourceFile:21)\nowner: at app.cindy.Work.run(SourceFile:42)',

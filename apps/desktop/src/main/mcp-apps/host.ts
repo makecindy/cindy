@@ -1526,15 +1526,25 @@ export class McpAppsHost {
     if (!view.caller.startsWith('device:') || !view.files || view.closing) throw new Error('MCP_APP_FILE_NOT_AUTHORIZED');
     const end = offset + MCP_APP_FILE_BLOCK_BYTES - 1;
     const response = await view.files.read(token, new Request('https://cindy.invalid/', { headers: { range: `bytes=${offset}-${end}` } }));
-    const total = /^bytes \d+-\d+\/(\d+)$/.exec(response.headers.get('content-range') ?? '')?.[1];
-    const size = response.status === 206 && total ? Number(total) : Number(response.headers.get('content-length'));
-    if ((response.status !== 206 && !(response.status === 200 && offset === 0)) || !Number.isSafeInteger(size)) {
+    const range = response.headers.get('content-range');
+    let size: number;
+    let data: string;
+    if (response.status === 416) {
       await response.body?.cancel();
-      throw new Error(response.status === 416 ? 'MCP_APP_INVALID_REQUEST' : 'MCP_APP_FILE_NOT_AUTHORIZED');
+      if (offset !== 0 || range !== 'bytes */0') throw new Error('MCP_APP_INVALID_REQUEST');
+      size = 0;
+      data = '';
+    } else {
+      const total = /^bytes \d+-\d+\/(\d+)$/.exec(range ?? '')?.[1];
+      size = response.status === 206 && total ? Number(total) : Number(response.headers.get('content-length'));
+      if ((response.status !== 206 && !(response.status === 200 && offset === 0)) || !Number.isSafeInteger(size)) {
+        await response.body?.cancel();
+        throw new Error('MCP_APP_FILE_NOT_AUTHORIZED');
+      }
+      data = Buffer.from(await response.arrayBuffer()).subarray(0, MCP_APP_FILE_BLOCK_BYTES).toString('base64');
     }
-    const bytes = Buffer.from(await response.arrayBuffer()).subarray(0, MCP_APP_FILE_BLOCK_BYTES);
     if (this.view(caller, sessionId, id) !== view || view.closing) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
-    return { offset, size, mimeType: response.headers.get('content-type') ?? 'application/octet-stream', data: bytes.toString('base64') };
+    return { offset, size, mimeType: response.headers.get('content-type') ?? 'application/octet-stream', data };
   }
 
   async readPluginFile(viewId: string, token: string, request: Request): Promise<Response> {

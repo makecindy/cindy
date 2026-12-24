@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   WorkspaceMigrationChooseTargetResult,
@@ -101,6 +101,54 @@ afterEach(() => {
 });
 
 describe('BotWorkspaceLocationSettings', () => {
+  it('keeps the card on a failed read and only offers workspace actions after a successful retry', async () => {
+    const { api } = installApi();
+    api.getStatus.mockRejectedValueOnce(new Error('private workspace details'));
+    render(<BotWorkspaceLocationSettings botId="bot-1" />);
+
+    const failure = await screen.findByRole('alert');
+    expect(screen.getByRole('heading', { name: 'bots.homeFolder.workspaceLocation.title' })).toBeTruthy();
+    expect(failure.textContent).toContain('bots.remoteSettings.loadFailed');
+    expect(failure.textContent).not.toContain('private workspace details');
+    const retry = within(failure).getByRole('button', { name: 'bots.retry' });
+    expect(screen.getAllByRole('button')).toEqual([retry]);
+    expect(api.getStatus).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(retry);
+    expect(await screen.findByText('bots.homeFolder.workspaceLocation.status.default')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'bots.homeFolder.workspaceLocation.moveAction' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(api.getStatus.mock.calls).toEqual([['bot-1'], ['bot-1']]);
+    expect(api.chooseTarget).not.toHaveBeenCalled();
+    expect(api.schedule).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late retry when another buddy cannot load its workspace', async () => {
+    const { api } = installApi();
+    const retry = Promise.withResolvers<WorkspaceMigrationStatus>();
+    api.getStatus
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockImplementationOnce(() => retry.promise)
+      .mockRejectedValueOnce(new Error('account changed'));
+    const view = render(<BotWorkspaceLocationSettings botId="bot-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.retry' }));
+    expect(screen.queryByRole('button')).toBeNull();
+    view.rerender(<BotWorkspaceLocationSettings botId="bot-2" />);
+    await screen.findByRole('alert');
+
+    await act(async () => {
+      retry.resolve({
+        botId: 'bot-1',
+        source: '/old/workspace',
+        workspaceAvailable: true,
+        phase: 'none',
+        canSchedule: true,
+      });
+    });
+    expect(api.getStatus.mock.calls).toEqual([['bot-1'], ['bot-1'], ['bot-2']]);
+    expect(screen.getAllByRole('button')).toEqual([screen.getByRole('button', { name: 'bots.retry' })]);
+  });
+
   it('previews a chosen folder and schedules workspace migration for the next restart', async () => {
     const request = Promise.withResolvers<WorkspaceMigrationScheduleResult>();
     const { api } = installApi({ schedule: () => request.promise });
@@ -212,6 +260,29 @@ describe('BotWorkspaceLocationSettings', () => {
     };
     const restartButton = () =>
       screen.getByRole('button', { name: 'bots.homeFolder.workspaceLocation.restartNow' }) as HTMLButtonElement;
+
+    it('retries only the status read if refreshing a pending move after refusal fails', async () => {
+      const { api } = installApi({
+        status: pendingStatus,
+        restart: async () => ({ relaunching: true, restartAttempt: 'attempt-1' }),
+        restartOutcome: async () => ({ outcome: 'refused' }),
+      });
+      render(<BotWorkspaceLocationSettings botId="bot-1" />);
+      await screen.findByTestId('workspace-migration-pending');
+      api.getStatus.mockRejectedValueOnce(new Error('unavailable'));
+      fireEvent.click(restartButton());
+
+      const retry = await screen.findByRole('button', { name: 'bots.retry' });
+      expect(screen.queryByTestId('workspace-migration-pending')).toBeNull();
+      expect(screen.getAllByRole('button')).toEqual([retry]);
+      fireEvent.click(retry);
+
+      expect(await screen.findByTestId('workspace-migration-pending')).toBeTruthy();
+      expect(restartButton().disabled).toBe(false);
+      expect(api.restart).toHaveBeenCalledTimes(1);
+      expect(api.cancel).not.toHaveBeenCalled();
+      expect(api.schedule).not.toHaveBeenCalled();
+    });
 
     it('stops waiting only after an explicit refusal, keeps the move pending and lets the user retry once', async () => {
       const refusal = Promise.withResolvers<{ outcome: 'accepted' | 'refused' }>();
