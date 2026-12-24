@@ -7,6 +7,10 @@ import {
   MARKET_REMOVAL_NOTICE_PUSH_CHANNEL,
   MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL,
 } from '../../../../../packages/maker-shared/src/hostMarketInstallProtocol';
+import { ORCA_SAVED_TEAMS_CHANGED } from '@cindy/maker-shared/host-ipc-registry';
+import { PROJECT_IMPORTS_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
+import { PEER_INBOX_CHANGED_CHANNEL } from '../../shared/peerInbox';
+import { MAKER_PUSH } from '../maker-ipc/channels';
 import { deliverHostPluginPush, deliverHostPreferencePush, deliverHostSkillhubRefresh, isHostActiveOwnerPush, type HostPluginPushWindow } from '../hostPluginPushDelivery';
 
 const activeOwner = { dataOwnerId: 'account-a', ownerGeneration: 7 };
@@ -310,6 +314,33 @@ describe('deliverHostPluginPush', () => {
     expect(deliver(windows, event)).toBe(1);
     expect(windows[0].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
     expect(windows[1].webContents.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [MAKER_PUSH.BOT_WORKBENCH_CHANGED, { botId: 'bot-fixture' }],
+    [PEER_INBOX_CHANGED_CHANNEL, null],
+    [PROJECT_IMPORTS_CHANGED_CHANNEL, { jobs: [] }],
+    [ORCA_SAVED_TEAMS_CHANGED, 3],
+  ])('forwards host live push %s only to trusted windows in the active account generation', (channel, payload) => {
+    expect(isHostActiveOwnerPush(channel)).toBe(true);
+    expect(isHostActiveOwnerPush(channel + ':other')).toBe(false);
+    const main = windowFixture(true);
+    const secondary = windowFixture(true);
+    const untrusted = windowFixture(false);
+    const windows = [main, secondary, untrusted];
+    const signedOut = { ...activeOwner, dataOwnerId: null };
+    for (const overrides of [
+      { ownerStamp: undefined },
+      { ownerStamp: { ...activeOwner, dataOwnerId: 'account-b' } },
+      { ownerStamp: { ...activeOwner, ownerGeneration: 6 } },
+      { activeOwner: signedOut, ownerStamp: signedOut },
+      { boundaryPending: true },
+    ]) expect(deliver(windows, { channel, payload, ...overrides })).toBe(0);
+    expect(deliver(windows, { channel, payload })).toBe(2);
+    for (const window of [main, secondary]) {
+      expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channel, payload, activeOwner);
+    }
+    expect(untrusted.webContents.send).not.toHaveBeenCalled();
   });
 });
 

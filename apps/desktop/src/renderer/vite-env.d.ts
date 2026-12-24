@@ -321,9 +321,10 @@ type VoiceInputModelSelectionResultData = {
     asrProviderChain: VoiceInputProviderKindData[];
     asrProviderChainSource: 'default' | 'configured';
     customAsr?: {
-      protocol: 'openai-realtime' | 'qwen-realtime';
+      protocol: 'openai-realtime' | 'qwen-realtime' | 'openai-http-batch';
       websocketUrl: string;
       model: string;
+      providerId?: string;
     };
     refinerProvider: VoiceInputRefinerProviderKindData;
     refinerModel?: string;
@@ -356,9 +357,21 @@ type VoiceInputModelSelectionResultData = {
     settingsTab: 'api-keys' | 'connections' | 'providers';
     error?: string;
     failureReason?:
-      'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+      | 'custom-asr-config-missing'
+      | 'custom-asr-key-missing'
+      | 'custom-asr-provider-unavailable'
+      | 'codex-realtime-unsupported';
   };
   customAsrApiKeyConfigured: boolean;
+  customAsrReusableProviders?: Array<{
+    id: string;
+    name: string;
+    baseUrl: string;
+    authMethod: 'apiKey' | 'none';
+    credentialConfigured: boolean;
+    supported: boolean;
+    unsupportedReason?: 'missing-credential' | 'invalid-url' | 'disabled';
+  }>;
 };
 type LocalThemeOpenDirResult = import('../shared/local-themes').LocalThemeOpenDirResult;
 type LocalThemesResult = import('../shared/local-themes').LocalThemesResult;
@@ -1327,7 +1340,6 @@ interface ElectronAPI {
   windowBackdropMaterial: import('../shared/windowBackdrop').WindowsBackdropMaterial;
   /** 硬件加速回退(软件渲染)模式标记：渲染进程据此关闭昂贵的 CSS backdrop-filter。 */
   gpuFallback?: boolean;
-  onSoftwareCompositingChanged?: (listener: (software: boolean) => void) => () => void;
   onWindowBackdropMaterialChanged?: (
     cb: (material: import('../shared/windowBackdrop').WindowsBackdropMaterial) => void,
   ) => () => void;
@@ -2144,7 +2156,10 @@ interface ElectronAPI {
       error?: string;
       authErrorReason?: string;
       failureReason?:
-        'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+        | 'custom-asr-config-missing'
+        | 'custom-asr-key-missing'
+        | 'custom-asr-provider-unavailable'
+        | 'codex-realtime-unsupported';
     }>;
     getReadinessCached: () => {
       ok: boolean;
@@ -2156,7 +2171,10 @@ interface ElectronAPI {
       error?: string;
       authErrorReason?: string;
       failureReason?:
-        'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+        | 'custom-asr-config-missing'
+        | 'custom-asr-key-missing'
+        | 'custom-asr-provider-unavailable'
+        | 'codex-realtime-unsupported';
     } | null;
     getModelSelection: () => Promise<VoiceInputModelSelectionResultData>;
     getOverlayStartChecks?: () => Promise<{
@@ -2169,9 +2187,10 @@ interface ElectronAPI {
       refinerProvider?: string | null;
       refinerModel?: string | null;
       customAsr?: {
-        protocol: 'openai-realtime' | 'qwen-realtime';
+        protocol: 'openai-realtime' | 'qwen-realtime' | 'openai-http-batch';
         websocketUrl: string;
         model: string;
+        providerId?: string;
       } | null;
       customAsrApiKey?: string | null;
       /** BYOK fallback tail; null clears the override (primary runs alone). */
@@ -2317,6 +2336,9 @@ interface ElectronAPI {
     setAwayGuardEnabled: (enabled: boolean) => Promise<import('../shared/awayGuard').AwayGuardState>;
     setAwayGuardDelay: (
       delaySeconds: import('../shared/awayGuard').AwayGuardDelaySeconds | null,
+    ) => Promise<import('../shared/awayGuard').AwayGuardState>;
+    setAwayGuardAppearance: (
+      appearance: import('../shared/awayGuard').AwayGuardAppearance,
     ) => Promise<import('../shared/awayGuard').AwayGuardState>;
     previewAwayGuard: () => Promise<import('../shared/awayGuard').AwayGuardPreviewResult>;
     setSwallowActivationClick: (enabled: boolean) => Promise<{ ok: true }>;
@@ -3781,7 +3803,7 @@ interface ElectronAPI {
    */
   listFileOpeners: (filePath: string) => Promise<import('../shared/openPathResult').PluginFileOpener[]>;
   openWithPlugin: (filePath: string, instanceId: string) => Promise<boolean>;
-  openPath: (filePath: string) => Promise<import('../shared/openPathResult').OpenPathResult>;
+  openPath: (filePath: string, editor?: import('../shared/openPathResult').TaskEditor) => Promise<import('../shared/openPathResult').OpenPathResult>;
 
   /**
    * 文件 chip 右键「打开方式」:枚举可打开该文件的应用(Windows 注册表;
@@ -6950,6 +6972,7 @@ interface ElectronAPI {
     deleteCustomMcpServer: (mcpId: string) => Promise<{ ok: true }>;
     /** token-only 后置刷新：safeStorage write/remove 完成后调用，消除竞态窗口。 */
     refreshCustomMcpCodex: () => Promise<{ ok: true }>;
+    authorizeCustomMcp: (config: Pick<import('../shared/customMcp').CustomMcpConfig, 'id' | 'url' | 'transport'>) => Promise<boolean>;
     listMcpDuplicates: () => Promise<import('../shared/customMcp').McpDuplicateReport>;
     chooseMcpDuplicate: (input: { id: string; choice: import('../shared/customMcp').McpDuplicateChoice | null }) => Promise<{ ok: true }>;
     /** 自定义 MCP 变更广播订阅（返回 off）。 */
@@ -7958,6 +7981,10 @@ interface ElectronAPI {
       chatId: string,
       name: string | null,
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsView>;
+    imExistingTasksList: () => Promise<import('../shared/imExistingTasks').ImExistingTasksView>;
+    imExistingTasksFollowDefault: (
+      sessionIds: string[],
+    ) => Promise<import('../shared/imExistingTasks').ImExistingTasksFollowResult>;
 
     /** 子代理模型覆盖。null 表示不注入覆盖，仅对新建 agent 会话生效。 */
     subagentModelSettingsGet: () => Promise<SubagentModelSettingsState>;
