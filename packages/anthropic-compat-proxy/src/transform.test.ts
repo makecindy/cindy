@@ -41,6 +41,8 @@ import {
   shortenResponsesItemId,
   stripToolUseProviderSpecificFields,
   stripToolUseProviderSpecificFieldsFromBody,
+  stripUnparsedToolInput,
+  stripUnparsedToolInputFromBody,
 } from './transform.js';
 import type { RequestTransformCtx } from './types.js';
 
@@ -2452,5 +2454,99 @@ describe('Anthropic context management recovery (#7041)', () => {
     }
     expect(rule.applyOnUnmatchedRetry).toBe(false);
     expect(rule.allowExtraRules).toBe(false);
+  });
+});
+
+describe('stripUnparsedToolInputFromBody', () => {
+  const parseFailure = '<tool_use_error>InputValidationError: Bash was called with input that could not be parsed as JSON.\n'
+    + 'You sent (first 19 of 19 bytes): {"command":"echo hi\nRetry with valid JSON.</tool_use_error>';
+  const schemaFailure = '<tool_use_error>InputValidationError: Bash failed due to the following issue:\n'
+    + 'The parameter `command` type is expected as `string` but provided as `number`</tool_use_error>';
+
+  it('removes the unparsed tool_use and its paired parse-failure result while keeping valid calls and schema errors', () => {
+    const body = buf({
+      model: 'claude-test',
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'run it' }] },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'checking' },
+            { type: 'tool_use', id: 'toolu_bad', name: 'Bash', input: { __unparsedToolInput: { raw: '{"command":"echo hi', len: 19 } } },
+            { type: 'tool_use', id: 'toolu_schema', name: 'Bash', input: { command: 123 } },
+          ],
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id: 'toolu_bad', is_error: true, content: parseFailure },
+            { type: 'tool_result', tool_use_id: 'toolu_schema', is_error: true, content: schemaFailure },
+          ],
+        },
+      ],
+    });
+    const out = stripUnparsedToolInputFromBody(body);
+    expect(out).not.toBeNull();
+    const parsed = JSON.parse(out!.toString()) as { messages: Array<{ role: string; content: unknown[] }> };
+    expect(parsed.messages).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'run it' }] },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'checking' },
+          { type: 'tool_use', id: 'toolu_schema', name: 'Bash', input: { command: 123 } },
+        ],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'toolu_schema', is_error: true, content: schemaFailure }],
+      },
+    ]);
+    expect(stripUnparsedToolInputFromBody(out!)).toBeNull();
+  });
+
+  it('drops messages that become empty and leaves clean or unrelated requests untouched', () => {
+    const target = buf({
+      model: 'claude-test',
+      messages: [
+        { role: 'user', content: 'run it' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_bad', name: 'Bash', input: { __unparsedToolInput: { raw: '{', len: 1 } } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_bad', is_error: true, content: parseFailure }] },
+      ],
+    });
+    const parsed = JSON.parse(stripUnparsedToolInputFromBody(target)!.toString()) as { messages: unknown[] };
+    expect(parsed.messages).toEqual([{ role: 'user', content: 'run it' }]);
+
+    const clean = buf({
+      model: 'claude-test',
+      messages: [
+        { role: 'user', content: 'run it' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_ok', name: 'Bash', input: { command: 'echo hi' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_ok', is_error: false, content: 'hi' }] },
+      ],
+    });
+    expect(stripUnparsedToolInputFromBody(clean)).toBeNull();
+    expect(stripUnparsedToolInputFromBody(buf({ messages: [{ role: 'assistant', content: [{ type: 'tool_use', id: 'x', input: { command: 123 } }] }] }))).toBeNull();
+    expect(stripUnparsedToolInputFromBody(Buffer.from('invalid'))).toBeNull();
+    expect(stripUnparsedToolInputFromBody(buf({ input: [] }))).toBeNull();
+  });
+
+  it('keeps a parse-failure result whose tool_use is not unparsed and supports the parsed-object transform', () => {
+    const body = {
+      messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_schema', name: 'Bash', input: { command: 123 } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_schema', is_error: true, content: parseFailure }] },
+      ],
+    };
+    expect(stripUnparsedToolInputFromBody(buf(body))).toBeNull();
+    expect(stripUnparsedToolInput(body, ctx)).toBeNull();
+
+    const unparsed = {
+      messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_bad', name: 'Bash', input: { __unparsedToolInput: { raw: '{', len: 1 } } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_bad', is_error: true, content: parseFailure }] },
+      ],
+    };
+    expect(stripUnparsedToolInput(unparsed, ctx)).toEqual({ messages: [] });
   });
 });
