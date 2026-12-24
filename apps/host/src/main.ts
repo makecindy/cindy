@@ -201,7 +201,7 @@ import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-ho
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
 import { hasClaudeNativeLogin } from '../../desktop/src/main/maker-host/claude-native-auth.js';
-import { peekClaudeCliLoginStatus } from '../../desktop/src/main/maker-host/claude-native-cli-status.js';
+import { peekClaudeCliLoginStatus, peekClaudeCliLoginStatusRevision } from '../../desktop/src/main/maker-host/claude-native-cli-status.js';
 import { createXaiSubscriptionUsageReader } from '../../desktop/src/main/usage/xaiSubscriptionUsageRefresh.js';
 import {
   fetchXaiSubscriptionUsageSnapshot,
@@ -5745,6 +5745,7 @@ function initHostUsageRuntime(ownerScope: string): void {
       ? currentClaudeAccountFingerprint() ?? ''
       : null),
     canFetchSnapshot: () => providerConfig?.claudeNative.claudeCliPlanUsageReadable() ?? true,
+    readLoginRevision: () => peekClaudeCliLoginStatusRevision(),
     fetchSnapshot: async () => {
       if (inputQueue.isHeldForDesktop()) throw new Error('Profile held by Desktop');
       const usage = await providerConfig?.claudeNative.readClaudeCliPlanUsage();

@@ -69,7 +69,7 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionS
 import { isCodexAccountProvider } from '../maker-host/codex-account-auth.desktop.js';
 import { desktopCodexAuthAdapter } from '../maker-host/auth-adapters.js';
 import { hasClaudeNativeLogin } from '../maker-host/claude-native-auth.js';
-import { peekClaudeCliLoginStatus } from '../maker-host/claude-native-cli-status.js';
+import { peekClaudeCliLoginStatus, peekClaudeCliLoginStatusRevision } from '../maker-host/claude-native-cli-status.js';
 import { claudeCliPlanUsageReadable, readClaudeCliPlanUsage } from '../maker-host/claude-native-cli.desktop.js';
 import {
   codexPoolResetAccountGone,
@@ -120,6 +120,7 @@ function currentClaudeAccountFingerprint(): string | null {
 const claudeSubscriptionUsageReader = createClaudeSubscriptionUsageReader({
   readAccount: () => (hasClaudeNativeLogin() ? currentClaudeAccountFingerprint() ?? '' : null),
   canFetchSnapshot: () => claudeCliPlanUsageReadable(),
+  readLoginRevision: () => peekClaudeCliLoginStatusRevision(),
   fetchSnapshot: async () => {
     const usage = await readClaudeCliPlanUsage();
     if (!usage) return 'empty';

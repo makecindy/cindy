@@ -17,10 +17,12 @@ function setup(options: { account?: string | null; cached?: ClaudeSubscriptionUs
     cached: options.cached ?? null,
     now: 1_000_000,
     readable: true,
+    revision: 0,
   };
   const deps = {
     readAccount: vi.fn(() => state.account),
     canFetchSnapshot: () => state.readable,
+    readLoginRevision: () => state.revision,
     fetchSnapshot: vi.fn(async (): Promise<ClaudeSubscriptionUsageSnapshot | 'empty'> => SNAPSHOT),
     recordSnapshot: vi.fn(async (snapshot: ClaudeSubscriptionUsageSnapshot) => {
       state.cached = snapshot;
@@ -43,16 +45,13 @@ function setup(options: { account?: string | null; cached?: ClaudeSubscriptionUs
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 describe('createClaudeSubscriptionUsageReader', () => {
-  it('在途读取期间登录先变得不可读又恢复，这次读取失败不再留下退避，下一轮立即重读', async () => {
+  it('在途读取期间登录掉线又恢复但读取器没看到，这次失败不留退避，下一轮立即重读', async () => {
     const { deps, reader, state } = setup();
     let fail!: (err: Error) => void;
     deps.fetchSnapshot.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
     const pending = reader.read({ fresh: true });
     await flush();
-    state.readable = false;
-    reader.triggerRefresh({ activity: false });
-    state.readable = true;
-    reader.triggerRefresh({ activity: false });
+    state.revision += 2;
     fail(new Error('claude stored login unavailable'));
     await pending;
     expect(deps.onRefreshError).toHaveBeenCalledOnce();
@@ -60,6 +59,16 @@ describe('createClaudeSubscriptionUsageReader', () => {
     reader.triggerRefresh({ activity: false });
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('登录没变时读取失败照常退避', async () => {
+    const { deps, reader } = setup();
+    deps.fetchSnapshot.mockRejectedValueOnce(new Error('timeout'));
+    await reader.read({ fresh: true });
+    reader.triggerRefresh({ activity: false });
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledOnce();
+    expect(deps.onRefreshError).toHaveBeenCalledOnce();
   });
 
   it('awaits a fresh exact reset snapshot for recovery while sharing the existing refresh', async () => {
@@ -221,6 +230,7 @@ describe('createClaudeSubscriptionUsageReader', () => {
     const deps = {
       readAccount: vi.fn(() => 'acct-a'),
       canFetchSnapshot: () => true,
+      readLoginRevision: () => 0,
       fetchSnapshot: vi.fn(async (): Promise<ClaudeSubscriptionUsageSnapshot> => ({
         ...SNAPSHOT,
         fiveHour: { utilization: 40, resetsAt: resetSec },

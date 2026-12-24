@@ -12,6 +12,7 @@ import {
 interface ClaudeSubscriptionUsageRefreshDeps {
   readAccount(): string | null;
   canFetchSnapshot(): boolean;
+  readLoginRevision(): number;
   fetchSnapshot(): Promise<ClaudeSubscriptionUsageSnapshot | 'empty'>;
   recordSnapshot(snapshot: ClaudeSubscriptionUsageSnapshot): Promise<void>;
   clearSnapshot(): Promise<void>;
@@ -87,17 +88,17 @@ export function createClaudeSubscriptionUsageReader(
   let backoffMs = 0;
   let backoffUntil = 0;
   let readable = true;
-  let readableEpoch = 0;
+
+  function clearReadTiming(): void {
+    lastRefreshAt = 0;
+    lastAttemptAt = 0;
+    backoffMs = 0;
+    backoffUntil = 0;
+  }
 
   function observeReadable(): boolean {
     const next = deps.canFetchSnapshot();
-    if (next && !readable) {
-      readableEpoch += 1;
-      lastRefreshAt = 0;
-      lastAttemptAt = 0;
-      backoffMs = 0;
-      backoffUntil = 0;
-    }
+    if (next && !readable) clearReadTiming();
     readable = next;
     return next;
   }
@@ -175,7 +176,7 @@ export function createClaudeSubscriptionUsageReader(
     }
 
     const attemptSeq = activitySeq;
-    const attemptEpoch = readableEpoch;
+    const attemptLoginRevision = deps.readLoginRevision();
     const prevLastRefreshAt = lastRefreshAt;
     lastRefreshAt = now;
     lastAttemptAt = now;
@@ -198,7 +199,9 @@ export function createClaudeSubscriptionUsageReader(
           ...(account ? { accountFingerprint: account } : {}),
         });
       } catch (err) {
-        if (attemptEpoch === readableEpoch) {
+        if (deps.readLoginRevision() !== attemptLoginRevision) {
+          clearReadTiming();
+        } else {
           backoffMs = nextExponentialBackoffMs(backoffMs, timing);
           backoffUntil = deps.now() + backoffMs;
           if (backoffMs > 0) lastRefreshAt = prevLastRefreshAt;

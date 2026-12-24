@@ -68,7 +68,7 @@ import {
   resetClaudeNativeCliForTest,
   runClaudeCliLogin,
 } from '../claude-native-cli.desktop.js';
-import { publishClaudeCliLoginStatus } from '../claude-native-cli-status.js';
+import { peekClaudeCliLoginStatusRevision, publishClaudeCliLoginStatus } from '../claude-native-cli-status.js';
 import { claudeCliPlanUsageStartedAt } from '../claude-native-cli.js';
 import { createClaudeSubscriptionUsageReader } from '../../usage/claudeSubscriptionUsageRefresh.js';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../shared/claudeSubscriptionUsage.js';
@@ -865,6 +865,7 @@ describe('默认账号用量刷新遇到只剩长期令牌的登录', () => {
     const deps = {
       readAccount: vi.fn(() => peekClaudeCliLoginStatus()?.email ?? ''),
       canFetchSnapshot: claudeCliPlanUsageReadable,
+      readLoginRevision: peekClaudeCliLoginStatusRevision,
       fetchSnapshot: async () => ((await fetches()) ? LIVE : 'empty' as const),
       recordSnapshot: vi.fn(async (snapshot: ClaudeSubscriptionUsageSnapshot) => { state.cached = snapshot; }),
       clearSnapshot: vi.fn(async () => { state.cached = null; }),
@@ -925,6 +926,32 @@ describe('默认账号用量刷新遇到只剩长期令牌的登录', () => {
     reader.triggerRefresh({ activity: false });
     await vi.waitFor(() => expect(deps.recordSnapshot).toHaveBeenCalledTimes(2));
     expect(deps.clearSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('排队读取时普通登录掉线、读取器没看到就又恢复，这次失败不挡住恢复后的下一次读取', async () => {
+    const { state, fetches, deps, reader } = usageReader({});
+    publishClaudeCliLoginStatus(STORED);
+    const first = fakeSdkChild((id) => ({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: id, response: { rate_limits_available: true, rate_limits: RATE_LIMITS } },
+    }), false);
+    h.spawn.mockReturnValueOnce(first);
+    await reader.read({ fresh: true });
+    expect(deps.recordSnapshot).toHaveBeenCalledOnce();
+
+    state.now += 20_000;
+    reader.triggerRefresh({ manual: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    publishClaudeCliLoginStatus(TOKEN_ONLY);
+    first.emit('close', 0);
+    await vi.waitFor(() => expect(deps.onRefreshError).toHaveBeenCalledOnce());
+
+    publishClaudeCliLoginStatus(STORED);
+    h.spawn.mockReturnValueOnce(usageChild());
+    state.now += 1;
+    reader.triggerRefresh({ activity: false });
+    await vi.waitFor(() => expect(deps.recordSnapshot).toHaveBeenCalledTimes(2));
+    expect(fetches).toHaveBeenCalledTimes(3);
   });
 
   it('冷启动就只剩长期令牌时，重复的轮询不读账号绑定、不发起读取', async () => {
