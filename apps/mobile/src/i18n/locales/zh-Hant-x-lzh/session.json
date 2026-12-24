@@ -165,7 +165,7 @@
   "recovery": {
     "partial": "部分選項未能載入",
     "listFailed": "列表未能載入",
-    "projectFolderRequired": "手機不可搜此目錄。請於已添之專案目錄中啟任務，再鍵入 @。",
+    "projectFolderRequired": "手機不可搜此目錄。請於已添之專案目錄中啟差事，再鍵入 @。",
     "checking": "正核重試之況…",
     "followingPaused": "後續訊息暫緩傳送",
     "retained": "未發，訊息已留",

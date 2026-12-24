@@ -165,7 +165,7 @@
   "recovery": {
     "partial": "部分选项未能载入",
     "listFailed": "列表未能载入",
-    "projectFolderRequired": "手机不可搜此目录。请于已添之项目目录中启任务，再键入 @。",
+    "projectFolderRequired": "手机不可搜此目录。请于已添之项目目录中启差事，再键入 @。",
     "checking": "正核重试之况…",
     "followingPaused": "后续消息暂缓发送",
     "retained": "未发，消息已留",

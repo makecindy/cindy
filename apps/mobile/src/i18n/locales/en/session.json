@@ -165,7 +165,7 @@
   "recovery": {
     "partial": "Some options couldn’t load",
     "listFailed": "Couldn’t load the list",
-    "projectFolderRequired": "You can’t search this folder on mobile. Open a task in an existing project folder and type @.",
+    "projectFolderRequired": "You can’t search this folder on mobile. Open a session in an existing project folder and type @.",
     "checking": "Checking retry status…",
     "followingPaused": "Later messages are paused",
     "retained": "Not sent · Message kept",

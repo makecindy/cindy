@@ -132,7 +132,7 @@ To use another model, tap **Change Model**, choose an available model, then tap 
 On your phone, if a route switch fails, expand the error in the picker to see why each source was unavailable. If later messages are paused while the current session waits for an automatic retry, you can resume the queue separately.
 
 - If creating a session or sending a message fails, follow the prompt to retry, change models, or edit the message. You can delete a saved message from its More menu. After a brief disconnection, Cindy tries to recover automatically. If delivery is still unconfirmed, tap **Retry** once. Cindy checks the delivery status and resends the original message if needed.
-- When a `/` or `@` list loads only partly, you can still select available items. For a temporary failure, tap **Retry**. If your phone says it can’t search the folder, open a task in a project folder you’ve already added and type `@` there.
+- When a `/` or `@` list loads only partly, you can still select available items. For a temporary failure, tap **Retry**. If your phone says it can’t search the folder, open a session in a project folder you’ve already added and type `@` there.
 - If an attachment preview fails, check the computer connection, file location, or access permissions and try fetching it again.
 - Tap **View automation** on a failure notice to check recent runs. If you didn’t receive confirmation after tapping **Run now**, check whether the automation started before running it again.
 
