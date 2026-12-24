@@ -107,6 +107,7 @@ import { observeOfficialFeishuReply } from '../../hook-control/taskCards';
 import { TELEGRAM_QUESTION_ORIGIN, channelQuestionAnswerOrigin, telegramQuestionOrigin, stampTelegramQuestionAnswer, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
 import { FORWARDED_REQUEST_RECEIPT, formatForwardedRequest } from '../../../shared/forwardedRequest.js';
 import { appMessageInput, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
+import * as sendToSessionLock from '../sendToSessionLock.js';
 import {
   attachSessionReferenceReadNoteToWireMessage,
   createMakerSendTransaction,
@@ -9493,7 +9494,10 @@ describe('session-agent-switch handoff injection', () => {
       apply: vi.fn(async () => { throw new Error('must not change companion defaults'); }),
       applied: { get: async (id: string) => saved.get(id), set: async (id: string, key: string) => { saved.set(id, key); } } };
     const reconcile = createBotModelRouteReconciler(botDeps);
-    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [row],
+      orderBy: () => ({ limit: async () => [] }),
+    }) }) }) } };
     const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
     const selector = createHandleSetModel(() => ({
       maker: { getSession: () => runtime, listActiveSessions: () => [], getSessionMeta: async () => row, closeSession: vi.fn() },
@@ -10539,6 +10543,94 @@ describe('Agent prewarm', () => {
   });
 });
 
+describe('inline media continuation', () => {
+  const trigger = {
+    clientId: 'continue-ui', content: CONTINUE_AFTER_ERROR_PROMPT, delivery: 'turn',
+    [FORWARDED_REQUEST_RECEIPT]: { kind: 'delegated-continuation', interrupted: true } as const,
+  };
+
+  it('opens without the queued native id and attaches the handoff only to the outgoing continuation', async () => {
+    const session = createSession({ agentKind: 'acp' });
+    let pending: string | null = null;
+    const { deps } = createDeps({
+      prepareUnhealthySession: async (_id, _retry, _fresh, _userInitiated, manual) => {
+        if (manual) pending = 'Page one is complete';
+        return !!manual;
+      },
+      getSession: () => undefined,
+      reconcileCreateOptsWithDb: async (_id, opts) => { if (pending) opts.resumeSessionId = undefined; },
+      bootstrapSession: vi.fn(async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+      peekPendingHandoff: async () => pending,
+      consumePendingHandoff: () => { pending = null; },
+    });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', CONTINUE_AFTER_ERROR_PROMPT, {
+      agentKind: 'acp', workingDir: '/repo', resumeSessionId: 'over-limit',
+    }, { persistUserMessage: trigger });
+    expect(deps.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ resumeSessionId: undefined }));
+    expect(session.send).toHaveBeenCalledOnce();
+    const sent = vi.mocked(session.send).mock.calls[0][0];
+    const wire = typeof sent === 'string' ? sent : sent.content;
+    expect(wire).toContain('Page one is complete');
+    expect(wire).toContain(CONTINUE_AFTER_ERROR_PROMPT);
+    expect(pending).toBeNull();
+  });
+
+  it.each(['owner', 'guest', 'device', 'mobile', 'ordinary'] as const)(
+    'allows only the local owner to request manual recovery on an active shared task (%s)', async scenario => {
+      const shared = await import('../../device-link/sharedTaskDispatch.js');
+      const lanes = await import('../../im/shared/channelSessionLanes.js');
+      const sessionId = 'active-shared-media';
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-shared-media-'));
+      const ownerPath = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((...parts) => path.join(dir, ...parts));
+      const active = vi.spyOn(shared, 'isSessionSharedTaskActive').mockImplementation(id => id === sessionId);
+      const prepareUnhealthySession = vi.fn(async () => {
+        expect(lanes.isSharedChannelSession(sessionId)).toBe(true);
+        return false;
+      });
+      const { deps } = createDeps({ prepareUnhealthySession }, createSession({ id: sessionId, agentKind: 'acp' }));
+      const content = scenario === 'ordinary' ? 'next question' : CONTINUE_AFTER_ERROR_PROMPT;
+      try {
+        await createMakerSendTransaction(deps).sendToAgentAccepted(sessionId, content, undefined, {
+          fromDeviceLinkClient: scenario === 'device', fromMobileClient: scenario === 'mobile',
+          persistUserMessage: scenario === 'ordinary' ? { clientId: 'ordinary', content } : {
+            ...trigger,
+            ...(scenario === 'guest' ? {
+              sharedTaskAuthor: { memberId: 'm1', displayName: 'Guest', accountId: 'guest', sharedTaskId: 'shared', sessionId },
+            } : {}),
+          },
+        });
+        if (scenario === 'owner') {
+          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false, true);
+        } else {
+          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false);
+        }
+      } finally {
+        active.mockRestore();
+        ownerPath.mockRestore();
+        lanes.forgetNotedChannelSessionsForTest();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(['automatic', 'device', 'mobile', 'unmarked', 'schedule', 'app exit'] as const)(
+    'does not mark %s as a manual desktop error continuation', async scenario => {
+      const prepareUnhealthySession = vi.fn(async () => false);
+      const { deps } = createDeps({ prepareUnhealthySession });
+      const content = scenario === 'app exit' ? CONTINUE_AFTER_APP_EXIT_PROMPT : CONTINUE_AFTER_ERROR_PROMPT;
+      await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', content, undefined, {
+        fromDeviceLinkClient: scenario === 'device', fromMobileClient: scenario === 'mobile',
+        persistUserMessage: {
+          ...trigger, content, autoResume: scenario === 'automatic',
+          [FORWARDED_REQUEST_RECEIPT]: scenario === 'unmarked' ? undefined : trigger[FORWARDED_REQUEST_RECEIPT],
+          ...(scenario === 'schedule' ? { origin: { kind: 'scheduler', scheduleId: 's', runId: 'r' } } : {}),
+        },
+      });
+      expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, false);
+    },
+  );
+});
+
 describe('shared ownership rejection during lazy send', () => {
   it.each([false, true])('sends once with durable history after fresh open (restart=%s)', async restart => {
     const { session } = createDeps();
@@ -10817,5 +10909,72 @@ describe('Orca roster notes at new turn dispatch', () => {
     expect(prepareCleanSafetyRebuild).toHaveBeenCalledWith('session-1', {
       onlyIfTrailingRefusal: true,
     });
+  });
+});
+
+describe('sendToAgentAccepted lock stage reporting', () => {
+  it('advances the lock stage from remote preparation through sending a lazily created session', async () => {
+    const stages: string[] = [];
+    const stageSpy = vi.spyOn(sendToSessionLock, 'setSendToSessionLockStage').mockImplementation((_sid, stage) => {
+      stages.push(stage);
+    });
+    try {
+      const { deps } = createDeps();
+      let remoteStageAtCall: string | undefined;
+      let workdirStageAtCall: string | undefined;
+      let reconcileStageAtCall: string | undefined;
+      let bootstrapStageAtCall: string | undefined;
+      let sendStageAtCall: string | undefined;
+      let lazyLogSeenBeforeBootstrap = false;
+      const lazySession = createSession({
+        send: vi.fn(async () => {
+          expect(sendToSessionLock.isSendToSessionLockHeldByCurrentCall('session-1')).toBe(true);
+          sendStageAtCall = stages.at(-1);
+          return { accepted: true } satisfies SessionSendResult;
+        }),
+      });
+      deps.getSession = vi.fn(() => undefined);
+      deps.ensureRemoteReadyForSessionStart = vi.fn(async () => {
+        remoteStageAtCall = stages.at(-1);
+      });
+      deps.checkWorkDirExists = vi.fn(async () => {
+        workdirStageAtCall = stages.at(-1);
+        return true;
+      });
+      deps.reconcileCreateOptsWithDb = vi.fn(async () => {
+        reconcileStageAtCall = stages.at(-1);
+      });
+      const origInfo = deps.log.info;
+      deps.log.info = vi.fn((message: string, meta?: Record<string, unknown>) => {
+        if (message === 'send: lazy create-session') lazyLogSeenBeforeBootstrap = true;
+        origInfo(message, meta);
+      });
+      deps.bootstrapSession = vi.fn(async () => {
+        expect(lazyLogSeenBeforeBootstrap).toBe(false);
+        bootstrapStageAtCall = stages.at(-1);
+        return {
+          session: lazySession,
+          didCreateSessionRow: true,
+          didInjectOrcaInstructions: false,
+          didInjectProjectContext: false,
+        };
+      });
+
+      const transaction = createMakerSendTransaction(deps);
+      await sendToSessionLock.withSendToSessionLock('session-1', () =>
+        transaction.sendToAgentAccepted('session-1', 'hello', {
+          agentKind: 'codex',
+          workingDir: '/tmp/work',
+        }),
+      );
+
+      expect(remoteStageAtCall).toBe('ensure-remote-ready');
+      expect(workdirStageAtCall).toBe('lazy-create-workdir-probe');
+      expect(reconcileStageAtCall).toBe('reconcile-create-opts');
+      expect(bootstrapStageAtCall).toBe('lazy-create-bootstrap-session');
+      expect(sendStageAtCall).toBe('send-to-provider');
+    } finally {
+      stageSpy.mockRestore();
+    }
   });
 });

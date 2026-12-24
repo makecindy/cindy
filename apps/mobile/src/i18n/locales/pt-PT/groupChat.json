@@ -74,7 +74,10 @@
     "avatarHint": "Abre o menu do membro. Mantenha premido para o mencionar.",
     "allBots": "Todos os amigos",
     "groupBuddyTag": "Amigo do grupo",
-    "allBotsHint": "Apenas amigos"
+    "allBotsHint": "Apenas amigos",
+    "myBuddyTag": "O meu amigo",
+    "inThreadHint": "Este tópico",
+    "recentHint": "Recente"
   },
   "composer": {
     "label": "Mensagem da conversa de grupo",
@@ -467,7 +470,7 @@
     "attachmentFailed": "Não foi possível abrir o anexo. Tente novamente.",
     "attachmentPreviewLoading": "A carregar anexo…",
     "attachmentPreviewFailed": "Não foi possível pré-visualizar este anexo. Tente novamente.",
-    "attachmentPreviewTooLarge": "Este ficheiro tem mais de 10 MB e não pode ser pré-visualizado aqui.",
+    "attachmentPreviewNoSpace": "Não há espaço livre suficiente no dispositivo para pré-visualizar o anexo.",
     "attachmentPreviewBinary": "Este anexo não contém texto legível e não pode ser pré-visualizado aqui.",
     "attachmentPreviewTruncated": "Pré-visualização limitada a 10 000 linhas e 100 000 carateres.",
     "attachmentPreviewEmpty": "Este ficheiro está vazio.",
@@ -753,6 +756,11 @@
     "accessChatHint": "Responde apenas com base nas mensagens do grupo. Sem acesso à sua memória ou informações privadas, nem a ferramentas.",
     "accessToolsTitle": "Ferramentas e informações",
     "accessToolsHint": "Pode usar as ferramentas existentes de {{name}} e as suas informações privadas. Os resultados são visíveis para todos os membros. As aprovações continuam a aplicar-se; revogar o acesso não permite anular ações já concluídas.",
+    "ownedMemberAccessChatHint": "Quando outros membros perguntam, responde apenas com base nas mensagens do grupo. Sem acesso à sua memória ou informações privadas, nem a ferramentas.",
+    "ownedMemberAccessToolsHint": "Quando outros membros perguntam, pode usar as ferramentas existentes de {{name}} e as suas informações privadas. Os resultados são visíveis para todos os membros. As aprovações continuam a aplicar-se; revogar o acesso não permite anular ações já concluídas.",
+    "memberAccessNoneHint": "Apenas o proprietário pode pedir-lhe que responda aqui.",
+    "memberAccessChatHint": "Quando outros membros perguntam, responde apenas com base nas mensagens do grupo. Sem acesso à memória nem às informações privadas do proprietário, nem a ferramentas.",
+    "memberAccessToolsHint": "Quando outros membros perguntam, pode usar as suas ferramentas existentes e as informações privadas do proprietário. Os resultados são visíveis para todos os membros. As regras de aprovação existentes continuam a aplicar-se.",
     "capabilitiesRow": "Ferramentas e acesso de {{name}}",
     "capabilityScope": "Estas são as ferramentas e o acesso próprios de {{name}}, não definições exclusivas deste grupo.",
     "accessMenu": "Permissões neste grupo",

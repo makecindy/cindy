@@ -26,7 +26,7 @@ import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGrou
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { botGroupWorkPreview, BotGroupProcessNotes } from '../BotGroupLivePreview';
 import { addSessionAttention, clearSessionAttention, getSessionAttentionKind } from '@/lib/sessionAttentionStore';
-import { makerChatStore } from '@/lib/makerChatStore';
+import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { acquirePageTextAccess } from '@/lib/pageTextAccess';
@@ -2518,7 +2518,7 @@ describe('BotGroupChatView', () => {
     expect(names.filter(name => name?.includes('咪咪') || name?.includes('小满'))).toEqual(['咪咪', '小满']);
   });
 
-  it.each(['root', 'reply'])('keeps both pickers stable when a mention appears in the topic %s', async source => {
+  it.each(['root', 'reply'])('recommends the mentioned member inside the topic %s without leaking into the empty main chat', async source => {
     const rootId = `40000000-0000-4000-8000-00000000010${source === 'root' ? 1 : 2}`;
     const replyId = '40000000-0000-4000-8000-000000000103';
     const mention = { isSelf: true, content: '@小满 帮忙', mentions: { all: false, botIds: ['xiaoman'] } };
@@ -2533,13 +2533,25 @@ describe('BotGroupChatView', () => {
     await within(panel).findByText(/帮忙/);
     const topicInput = within(panel).getByRole('textbox');
     const mainInput = screen.getAllByRole('textbox').find(input => !panel.contains(input))!;
-    for (const input of [topicInput, mainInput]) {
-      fireEvent.focus(input);
-      fireEvent.change(input, { target: { value: '@', selectionStart: 1, selectionEnd: 1 } });
-      const options = await screen.findAllByRole('option');
-      expect(options.map(option => option.textContent).filter(name => name === '咪咪' || name === '小满')).toEqual(['咪咪', '小满']);
-      fireEvent.keyDown(input, { key: 'Escape' });
-    }
+    fireEvent.focus(topicInput);
+    fireEvent.change(topicInput, { target: { value: '@', selectionStart: 1, selectionEnd: 1 } });
+    const topicOptions = await screen.findAllByRole('option');
+    expect(topicOptions.map(option => option.textContent)).toEqual([
+      '小满bots.groupChat.mention.inThreadHint',
+      'bots.groupChat.mention.allbots.groupChat.mention.allHint',
+      '咪咪',
+    ]);
+    fireEvent.keyDown(topicInput, { key: 'Escape' });
+
+    fireEvent.focus(mainInput);
+    fireEvent.change(mainInput, { target: { value: '@', selectionStart: 1, selectionEnd: 1 } });
+    const mainOptions = await screen.findAllByRole('option');
+    expect(mainOptions.map(option => option.textContent)).toEqual([
+      'bots.groupChat.mention.allbots.groupChat.mention.allHint',
+      '咪咪',
+      '小满',
+    ]);
+    fireEvent.keyDown(mainInput, { key: 'Escape' });
   });
 
   it.each([false, true])('syncs an accepted quote after reopening a thread (replaced: %s)', replaced => {
@@ -3100,7 +3112,7 @@ describe('BotGroupChatView', () => {
     }
   });
 
-  it('lists local buddies before Everyone and inserts the chosen buddy', async () => {
+  it('lists local buddies before Everyone with recent speaker first and inserts the chosen buddy', async () => {
     const members = detail().members.map(member => ({ ...member, actorKind: 'bot' as const }));
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ members }) });
     renderView();
@@ -3109,14 +3121,52 @@ describe('BotGroupChatView', () => {
     fireEvent.change(input, { target: { value: '查一下 @', selectionStart: 5 } });
     const options = await screen.findAllByRole('option');
     expect(options.map((option) => option.textContent)).toEqual([
-      '咪咪bots.groupChat.server.settings.teammateTag',
-      '小满bots.groupChat.server.settings.teammateTag',
+      '小满bots.groupChat.mention.myBuddyTag',
+      '咪咪bots.groupChat.mention.myBuddyTag',
       'bots.groupChat.mention.allbots.groupChat.mention.allHint',
     ]);
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     fireEvent.keyDown(input, { key: 'Enter' });
-    expect(input.value).toBe('查一下 @小满 ');
+    expect(input.value).toBe('查一下 @咪咪 ');
     expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+  });
+
+  it('prioritizes group Cindy and own Cindy ahead of other peers Cindys on @cin and recommends main topic subjects', async () => {
+    const members = [
+      { botId: 'self', actorId: 'self', actorKind: 'human' as const, isSelf: true, role: 'owner' as const, name: 'Chris', avatar: '', avatarColor: '', status: 'active' as const },
+      { botId: 'alice', actorId: 'alice', actorKind: 'human' as const, role: 'member' as const, name: '王明', avatar: '', avatarColor: '', status: 'active' as const },
+      { botId: 'peer-1', actorId: 'peer-1', actorKind: 'bot' as const, isOwned: false, ownerName: 'Ann', displayName: 'Cindy', name: 'Cindy (Ann)', avatar: '', avatarColor: '', status: 'active' as const },
+      { botId: 'peer-2', actorId: 'peer-2', actorKind: 'bot' as const, isOwned: false, ownerName: 'Bob', displayName: 'Cindy', name: 'Cindy (Bob)', avatar: '', avatarColor: '', status: 'active' as const },
+      { botId: 'mine', actorId: 'mine', actorKind: 'bot' as const, isOwned: true, ownerName: 'Chris', displayName: 'Cindy', name: 'Chris的Cindy', avatar: '', avatarColor: '', status: 'active' as const },
+      { botId: 'cindy', actorId: 'cindy', actorKind: 'bot' as const, assistant: true, name: 'Cindy', avatar: '', avatarColor: '', status: 'active' as const },
+    ];
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: detail({
+        serverBacked: true,
+        assistantEnabled: true,
+        topic: '和王明评审本周计划',
+        members,
+        messages: [msg({ id: 'm1', authorKind: 'user', authorBotId: 'self', isSelf: true, content: '开始讨论' })],
+      }),
+    });
+    renderView();
+    const input = (await screen.findByRole('textbox')) as HTMLTextAreaElement;
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: '@', selectionStart: 1 } });
+    const initialOptions = await screen.findAllByRole('option');
+    expect(initialOptions[0]?.textContent).toBe('王明bots.groupChat.mention.recentHint');
+    const listbox = screen.getByRole('listbox');
+    listbox.scrollTop = 120;
+    fireEvent.change(input, { target: { value: '@cin', selectionStart: 4 } });
+    const filtered = await screen.findAllByRole('option');
+    expect(filtered.map(option => option.textContent)).toEqual([
+      'Cindybots.groupChat.mention.groupBuddyTag',
+      'Chris的Cindybots.groupChat.mention.myBuddyTag',
+      'Cindy (Ann)bots.groupChat.server.settings.teammateTag',
+      'Cindy (Bob)bots.groupChat.server.settings.teammateTag',
+    ]);
+    expect(listbox.scrollTop).toBe(0);
   });
 
   it.each([false, true])('picks a member by name during IME composition (topic %s)', async inTopic => {
@@ -7675,6 +7725,55 @@ it('keeps completed process and expansion across collapse and remount with group
   expect(heading().getAttribute('aria-expanded')).toBe('true');
 });
 
+it('keeps explicit tool result status in reopened group process history', async () => {
+  const process = { groupId: 'g1', executionId: 'tool-status', sessionId: 'status-lane', clientId: 'source', deviceId: 'original-mac' };
+  const literal = 'prose containing <tool_use_error>example</tool_use_error>';
+  const call = (id: string) => ({ clientId: id, role: 'tool_use', content: { toolName: 'collab:wait', input: { targets: ['worker-1'] }, toolUseId: id } });
+  mocks.remoteInvoke.mockResolvedValue([{ clientId: 'source', role: 'user', content: 'Request' },
+    call('wait-1'), { clientId: 'wait-1-result', role: 'tool_result', content: literal, toolUseId: 'wait-1', agentMeta: { toolResultIsError: false } },
+    call('wait-2'), { clientId: 'wait-2-result', role: 'tool_result', content: literal, toolUseId: 'wait-2', agentMeta: { toolResultIsError: false } },
+    { clientId: 'final', role: 'assistant', content: 'Answer', agentMeta: { turnCompleted: true } }]);
+  const view = render(<Tooltip.Provider><BotGroupProcess process={process}
+    member={{ ...detail().members[0]!, isOwned: true, homeDeviceId: 'original-mac' }} /></Tooltip.Provider>);
+  const heading = () => view.container.querySelector('[data-teammate-process] > button');
+  await waitFor(() => expect(heading()).not.toBeNull());
+  fireEvent.click(heading()!);
+  const segment = await waitFor(() => {
+    const button = view.container.querySelector('[data-teammate-segment] > button');
+    expect(button).not.toBeNull();
+    return button!;
+  });
+  fireEvent.click(segment);
+  await waitFor(() => expect(view.container.querySelector('[data-agent-action-repeat-count="2"]')).not.toBeNull());
+  expect(view.container.querySelectorAll('[data-live-work-activity="tool"]')).toHaveLength(1);
+});
+
+it('keeps explicit tool result status in live group process notes', async () => {
+  const sessionId = 'live-status-lane';
+  const literal = 'prose containing <tool_use_error>example</tool_use_error>';
+  const original = makerChatStore.getSnapshot(sessionId);
+  const tool = (id: string, index: number): ChatMessage => ({ clientId: id, role: 'tool_use', content: '',
+    toolName: 'collab:wait', toolInput: { targets: ['worker-1'] }, toolUseId: id, createdAt: new Date(1000 * index).toISOString() } as ChatMessage);
+  const snapshot: typeof original = { ...original, messages: [
+    tool('wait-1', 1),
+    { clientId: 'wait-1-result', role: 'tool_result', content: literal, toolUseId: 'wait-1', toolResultIsError: false, createdAt: new Date(2000).toISOString() },
+    tool('wait-2', 3),
+    { clientId: 'wait-2-result', role: 'tool_result', content: literal, toolUseId: 'wait-2', toolResultIsError: false, createdAt: new Date(4000).toISOString() },
+  ] };
+  const read = vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue(snapshot);
+  try {
+    const view = render(<Tooltip.Provider><BotGroupProcessNotes sessionId={sessionId} executionId="live-status" since={0} /></Tooltip.Provider>);
+    const segment = await waitFor(() => {
+      const button = view.container.querySelector('[data-teammate-segment] > button');
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    fireEvent.click(segment);
+    await waitFor(() => expect(view.container.querySelector('[data-agent-action-repeat-count="2"]')).not.toBeNull());
+    expect(view.container.querySelectorAll('[data-live-work-activity="tool"]')).toHaveLength(1);
+  } finally { read.mockRestore(); }
+});
+
 it('keeps unavailable history retryable instead of treating it as an empty process', async () => {
   const process = { groupId: 'g1', executionId: 'retry-process', sessionId: 'lane', clientId: 'source', deviceId: 'original-mac' };
   mocks.remoteInvoke.mockResolvedValueOnce([]);
@@ -7994,10 +8093,25 @@ it('sends a rich control only to its thread and keeps the thread draft and main-
   const alsoSend = within(panel).getByRole('checkbox');
   fireEvent.click(alsoSend);
   fireEvent.click(button);
-  await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', rootId: 'u1', text: 'Reply from the card', mentions: { all: false, botIds: ['mimi'] } })));
+  await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', rootId: 'u1', text: 'Reply from the card', mentions: { all: false, botIds: ['mimi'] }, skipRootAuthorInference: true })));
   expect(mocks.shareToMain).not.toHaveBeenCalled();
   expect(composer.value).toBe('Thread draft');
   expect((alsoSend as HTMLInputElement).checked).toBe(true);
+});
+
+it('sends a rich thread control without a mention when its author has left the group', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Departed thread submit', send: 'Pick A' } }) + '\n```';
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true }) });
+  mocks.thread.mockResolvedValue({ ok: true, root: msg({ id: 'u1', content: 'Thread root' }), hasMore: false,
+    replies: [msg({ id: 'rich-thread-departed', authorKind: 'bot', authorBotId: 'gone-bot', content })] });
+  mocks.reply.mockResolvedValue({ ok: true, messageId: 'rich-thread-sent' });
+  renderView();
+  fireEvent.click((await screen.findAllByRole('button', { name: 'bots.groupChat.server.startTopic' }))[0]!);
+  const panel = screen.getByRole('complementary');
+  fireEvent.click(await within(panel).findByRole('button', { name: 'Departed thread submit' }));
+  await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', rootId: 'u1', text: 'Pick A',
+    mentions: { all: false, botIds: [] }, skipRootAuthorInference: true })));
 });
 
 it.each(['archived', 'dissolved'])('disables rich answer submissions in %s group history', async state => {
