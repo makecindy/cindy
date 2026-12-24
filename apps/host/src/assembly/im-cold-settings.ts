@@ -85,6 +85,7 @@ const chatViewTables = (at: string): Record<string, Readonly<Record<string, type
     members: required,
     membersPaused: required,
     memberLimit: optional,
+    receiveTopicVideos: optional,
   } satisfies ResultFields<ChatView>,
   [`${at}.project`]: {
     token: required,

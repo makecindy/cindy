@@ -77,6 +77,7 @@ const chatSettingsView = object({
   members: flag,
   membersPaused: flag,
   memberLimit: optional(integer),
+  receiveTopicVideos: optional(flag),
 });
 
 const chatSettingsList = object({
@@ -95,6 +96,7 @@ const chatSettingsPatch = object({
   permissionMode: optional(nullablePermission),
   members: optional(flag),
   memberLimit: optional(integer),
+  receiveTopicVideos: optional(flag),
 });
 
 const lanesPayload = object({

@@ -98,6 +98,22 @@ afterEach(async () => {
 });
 
 describe('im chat settings service', () => {
+  it('stores quoted video opt-in for one Feishu group without changing member access', async () => {
+    fakeIm(async () => ({ items: [] }));
+    expect(() => parseImChatSettingsPatch({ receiveTopicVideos: 'true' })).toThrow('IM_CHAT_SETTINGS_INVALID');
+    const patch = parseImChatSettingsPatch({ receiveTopicVideos: true });
+    await expect(saveImChatSettings('feishu', '@dm', patch, null)).rejects.toThrow('IM_CHAT_SETTINGS_INVALID');
+    await saveImChatSettings('feishu', 'oc_a', patch, null);
+    await saveImChatSettings('feishu', 'oc_b', { members: true }, null);
+    storeTesting.resetCache();
+    const groups = groupsOf(await listImChatSettingsForUi('feishu'));
+    expect(groups.find(g => g.chatId === 'oc_a')).toMatchObject({ receiveTopicVideos: true, members: false });
+    expect(groups.find(g => g.chatId === 'oc_b')?.receiveTopicVideos).toBeUndefined();
+    await saveImChatSettings('feishu', 'oc_a', { receiveTopicVideos: false }, null);
+    storeTesting.resetCache();
+    expect(groupsOf(await listImChatSettingsForUi('feishu')).map(g => g.chatId)).toEqual(['oc_b']);
+  });
+
   it('keeps companion approval and guest access scoped to the selected companion and chat', async () => {
     fakeIm(async () => ({ items: [] }));
     await saveImChatSettings('feishu', 'oc_a', { permissionMode: 'bypassPermissions', members: true }, '群 A');

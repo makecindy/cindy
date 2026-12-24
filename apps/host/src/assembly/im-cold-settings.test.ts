@@ -1066,6 +1066,19 @@ test('Host lists, saves and reads back chat settings on all five channels and re
   assert.equal(invalid.body.error?.code, 'INVALID_PARAMS');
 });
 
+test('Feishu quoted video setting round-trips over Host without changing guest access', async context => {
+  const f = await createFixture(context);
+  context.after(registerHostImChatSource('feishu', chatSource('feishu'), () => {}));
+  const saved = await f.primaryDoc.call('maker:im-chat-settings:set', ['feishu', CHATS.feishu, { receiveTopicVideos: true }, null]);
+  assert.equal(saved.status, 200);
+  assert.equal((saved.body.result as { receiveTopicVideos: boolean }).receiveTopicVideos, true);
+  const list = await f.primaryDoc.call('maker:im-chat-settings:list', ['feishu', { refresh: false, summary: false }]);
+  const group = (list.body.result as { chats: { chatId: string; receiveTopicVideos?: boolean; members: boolean }[] }).chats
+    .find(chat => chat.chatId === CHATS.feishu);
+  assert.equal(group?.receiveTopicVideos, true);
+  assert.equal(group?.members, false);
+});
+
 test('resuming members on Host resets the guest streak counted by the Host guest gate', async context => {
   const f = await createFixture(context);
   context.after(registerHostImChatSource('feishu', chatSource('feishu'), () => {}));

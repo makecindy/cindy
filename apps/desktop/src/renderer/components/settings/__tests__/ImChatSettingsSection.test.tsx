@@ -123,6 +123,7 @@ beforeEach(() => {
     avatarUrl: null,
     route: (patch.route as ImChatSettingsView['route']) ?? null,
     permissionMode: (patch.permissionMode as ImChatSettingsView['permissionMode']) ?? null,
+    receiveTopicVideos: patch.receiveTopicVideos === true,
     members: patch.members === true,
   }));
   state.resume.mockImplementation(async (_channel: string, chatId: string) => ({ ...FOLLOWING, chatId, members: true }));
@@ -344,9 +345,20 @@ it('绑定会放宽群里新任务权限的项目前先确认, 取消不保存; 
   expect(state.confirm).toHaveBeenCalledTimes(1);
 });
 
+it('话题引用视频默认关闭，只保存当前飞书群的选择', async () => {
+  await openGroup();
+  const toggle = () => screen.getByRole('checkbox', { name: /topicVideos.label/ }) as HTMLInputElement;
+  expect(toggle().checked).toBe(false);
+  fireEvent.click(toggle());
+  await waitFor(() => expect(toggle().checked).toBe(true));
+  expect(state.set).toHaveBeenCalledExactlyOnceWith('feishu', 'oc_group1', { receiveTopicVideos: true }, '项目群');
+  fireEvent.click(toggle());
+  await waitFor(() => expect(toggle().checked).toBe(false));
+});
+
 it('勾「群成员也能提问」就保存这个群; 暂停时行上标出, 点「恢复」解除', async () => {
   await openGroup();
-  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('checkbox', { name: /members.label/ }));
   await waitFor(() => expect(state.set).toHaveBeenCalledExactlyOnceWith('feishu', 'oc_group1', { members: true }, '项目群'));
 
   cleanup();
