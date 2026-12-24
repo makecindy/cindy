@@ -1468,7 +1468,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     stickToBottom.current = true;
     try {
       await chat.act('send', { text, clientId: randomUUID(),
-        mentions: botGroupRichAnswerMentions({ direct, authorKind: sourceMessage?.authorKind, authorBotId: sourceMessage?.authorBotId, members: group.members }) });
+        mentions: botGroupRichAnswerMentions({ direct, authorKind: sourceMessage?.authorKind, authorBotId: sourceMessage?.authorBotId, members: group.members }),
+        skipRootAuthorInference: true });
       return true;
     } catch { return false; }
   }, [group?.archived, group?.dissolvedAt, group?.members, direct, chat.online, chat.canQueue, chat.act, settleThreadEntry]);
