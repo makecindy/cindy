@@ -1,5 +1,5 @@
 import {
-  isPrivateCandidateAddress,
+  isPrivateCandidateAddress, isVpnCandidate,
   type DirectConnectBlocker,
   type PathPreference,
   type PeerPathMetrics,
@@ -75,6 +75,10 @@ export function isPathPreference(value: unknown): value is PathPreference {
 }
 
 export interface DirectAddress { address: string; port: number }
+export function prioritizeVpn(candidates: DirectAddress[]): DirectAddress[] {
+  // Preserve sender order for interface hints that are local to the peer.
+  return [...candidates].sort((a, b) => Number(isVpnCandidate(b.address)) - Number(isVpnCandidate(a.address)));
+}
 const sameAddress = (a: DirectAddress | null, b: DirectAddress | null): boolean =>
   a !== null && b !== null && a.address === b.address && a.port === b.port;
 
@@ -88,6 +92,7 @@ export interface PathRoutePort<R> {
   measure(address: DirectAddress | R): void;
   setPreferRelay(prefer: boolean): void;
   writeControl(line: string): void;
+  onRelayReprobe?(): void;
   localRelayVia?(): RelayRoute['via'] | null;
   onRelayDiagnostics?(info: {
     reason: DirectConnectBlocker;
@@ -256,6 +261,7 @@ export class PathRouter<R> {
           this.reprobeStep = Math.min(this.reprobeStep + 1, REPROBE_BACKOFF_MULTIPLIERS.length - 1);
         }
         if (current === 'relay') {
+          this.port.onRelayReprobe?.();
           this.relayReprobeTicks += 1;
           this.maybeReportRelayBlocker();
         }
@@ -319,8 +325,15 @@ export class PathRouter<R> {
     return true;
   }
 
+  appendCandidates(candidates: DirectAddress[]): void {
+    if (!candidates.length) return;
+    // A wrapped cursor has already visited the entire previous batch.
+    if (this.nextCandidate === 0) this.nextCandidate = this.candidates.length;
+    this.candidates.push(...candidates);
+  }
+
   setCandidates(candidates: DirectAddress[]): void {
-    this.candidates = candidates;
+    this.candidates = prioritizeVpn(candidates);
     this.nextCandidate = 0;
     this.probeRoundsAttempted = 0;
     this.directProbeAnswered = false;
