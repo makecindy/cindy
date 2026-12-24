@@ -10006,7 +10006,7 @@ test('real send transaction: settleUndispatchedMarker still closes marker when p
   await settle();
   assert.ok(markEndedCalls > 0, 'settleUndispatchedMarker must run markOrdinaryTurnEnded before close()');
   assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
-  await executor.close(id, () => true);
+  await assert.rejects(executor.close(id, () => true), /simulated onTerminal failure inside finish settlement/);
   assert.equal(await task.restartContinuations(), 0);
 });
 
@@ -10102,6 +10102,153 @@ test('real send transaction: stop-time marker pre-close refuses writes after own
   assert.equal(markEndedCalls, 0, 'stop pre-close must not write after owner change');
   assert.equal(isMarkerOpen(await task.marker()), true, JSON.stringify(await task.marker()));
   await assertOwnerChangedDisposal(h.queue.dispose());
+});
+
+test('real send transaction: drainLearnRevision waits for provider terminal after abort pre-closes the ordinary marker', async t => {
+  const id = 'real-tx-drain-learn-waits-after-abort-preclose';
+  const markEndedDone = Promise.withResolvers();
+  const task = await undispatchedMarkerTask(id, {
+    markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+      const result = await markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+      markEndedDone.resolve();
+      return result;
+    },
+  });
+  const { maker, handles } = createRealMarkerMaker(t, {
+    abort: async () => {},
+    send: async handle => {
+      handle.running = true;
+      handle.isTurnRunning = () => handle.running;
+    },
+  });
+  const executor = createTurnExecutor({
+    ...task.deps,
+    getMaker: () => maker,
+    hub: createEventHub(),
+    isCurrent: () => true,
+    assertCurrent() {},
+    isStoppingRuntime: () => false,
+    isCoordinatorErrorCurrent: () => true,
+    publishCoordinatorProjection() {},
+    statDirectory: async () => ({ isDirectory: () => true }),
+    admitLocalRoute: async () => {},
+    persistMessage: async () => {},
+    onPersistenceError() {},
+    onTurnDone() {},
+    onTerminal() {},
+  });
+  t.after(() => executor.close(id, () => true).catch(() => {}));
+  const outcome = await executor.send(id, 'revise skill', { agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp', providerId: 'xd', permissionMode: 'ask', planMode: false }, {});
+  assert.equal(outcome?.dispatched, true);
+  const session = maker.getSession(id);
+  const handle = handles[0];
+  assert.ok(session && handle);
+  assert.equal(session.isTurnRunning(), true);
+  let drainSettled = false;
+  let drainError = null;
+  const draining = executor.drainLearnRevision(session, new AbortController().signal, () => {}).then(
+    () => { drainSettled = true; },
+    err => { drainSettled = true; drainError = err; },
+  );
+  await markEndedDone.promise;
+  await settle();
+  assert.equal(drainSettled, false, `drainLearnRevision settled prematurely: ${drainError?.stack ?? drainError}`);
+  assert.equal(await executor.learnRevisionSettled(session, {}), false);
+  handle.running = false;
+  handle.emit({ type: 'done', data: { result: 'stopped cleanly' } });
+  await draining;
+  assert.equal(drainError, null, `drainLearnRevision failed: ${drainError?.stack ?? drainError}`);
+  assert.equal(session.isTurnRunning(), false);
+  assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
+});
+
+test('real send transaction: non-shutdown undispatched rejection under Desktop hold or shutdown race never closes marker without an error row', async t => {
+  const holdId = 'real-tx-undispatched-under-desktop-hold';
+  const holdTask = await undispatchedMarkerTask(holdId);
+  const enteredHold = Promise.withResolvers();
+  const rejectHold = Promise.withResolvers();
+  const settledHold = Promise.withResolvers();
+  const { maker: holdMaker } = createRealMarkerMaker(t, {
+    send: async () => {
+      enteredHold.resolve();
+      try {
+        await rejectHold.promise;
+        throw new TurnDispatchRejectedError('provider rejected during desktop hold');
+      } finally {
+        settledHold.resolve();
+      }
+    },
+  });
+  const h = createHarness({ ...holdTask.deps, getMaker: () => holdMaker });
+  t.after(() => h.queue.dispose());
+  await h.queue.enqueue(holdId, { clientId: 'u-hold', text: 'held message' });
+  await enteredHold.promise;
+  h.queue.holdForDesktop('Desktop is using the profile');
+  rejectHold.resolve();
+  await settledHold.promise;
+  await settle();
+  assert.equal(h.persisted.filter(row => row.role === 'error').length, 0);
+  assert.equal(isMarkerOpen(await holdTask.marker()), true, JSON.stringify(await holdTask.marker()));
+  const released = await h.queue.releaseDesktopHold();
+  assert.equal(released, true);
+  await settle();
+  assert.equal(h.persisted.filter(row => row.role === 'error').length, 0);
+  assert.equal(isMarkerOpen(await holdTask.marker()), true, 'marker must stay open when no error row could be written under Desktop hold');
+  assert.equal(await holdTask.restartContinuations(), 1);
+
+  const raceId = 'real-tx-undispatched-shutdown-race-mid-mark-end';
+  let stopping = false;
+  let markEndedAttempts = 0;
+  const raceErrors = [];
+  const raceTask = await undispatchedMarkerTask(raceId, {
+    markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+      markEndedAttempts += 1;
+      if (markEndedAttempts === 1) stopping = true;
+      return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+    },
+  });
+  const { maker: raceMaker } = createRealMarkerMaker(t, {
+    send: async () => {
+      throw new TurnDispatchRejectedError('rejected with secret sk-ant-api03-secretvalue1234567890');
+    },
+  });
+  const raceExecutor = createTurnExecutor({
+    ...raceTask.deps,
+    getMaker: () => raceMaker,
+    getAutoResume: () => ({
+      createUserMessage: async (_sessionId, msg) => ({ id: 'm-race', clientId: msg.clientId }),
+    }),
+    hub: createEventHub(),
+    isCurrent: () => true,
+    assertCurrent() {},
+    isStoppingRuntime: () => stopping,
+    isCoordinatorErrorCurrent: () => true,
+    publishCoordinatorProjection() {},
+    statDirectory: async () => ({ isDirectory: () => true }),
+    admitLocalRoute: async () => {},
+    persistMessage: async (sessionId, row, opts) => {
+      opts?.assertCommit?.();
+      raceErrors.push({ sessionId, row });
+    },
+    onPersistenceError() {},
+    onTurnDone() {},
+    onTerminal() {},
+  });
+  t.after(() => raceExecutor.close(raceId, () => true).catch(() => {}));
+  const raceOutcome = await raceExecutor.send(
+    raceId,
+    'race message',
+    { agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp', providerId: 'xd', permissionMode: 'ask', planMode: false },
+    { persistUserMessage: { clientId: 'u-race', content: { text: 'race message' }, autoResume: false } },
+  );
+  assert.equal(raceOutcome?.dispatched, false);
+  assert.equal(markEndedAttempts, 2, 'first non-shutdown markEnded must abort on shutdown race and retry only after persisting shutdown error row');
+  assert.equal(raceErrors.length, 1);
+  assert.equal(raceErrors[0].row.role, 'error');
+  assert.equal(typeof raceErrors[0].row.content.occurredAtMs, 'number');
+  assert.doesNotMatch(raceErrors[0].row.content.message, /sk-ant-api03-secretvalue/);
+  assert.equal(isMarkerOpen(await raceTask.marker()), false, JSON.stringify(await raceTask.marker()));
+  assert.equal(await raceTask.restartContinuations(), 0);
 });
 
 test('real send transaction: replay settles undispatched failures, preserves unknown/interrupted markers, and closes after delivery', async t => {

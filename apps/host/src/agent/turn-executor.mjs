@@ -263,10 +263,11 @@ export function createTurnExecutor(deps) {
     }
   }
 
-  async function markOrdinaryTurnEnded(id, turn, canRetryPersistence) {
+  async function markOrdinaryTurnEnded(id, turn, canRetryPersistence, { requireNotStopping = false } = {}) {
     if (turn.endDurable) return;
     const canWriteUndispatched = () => deps.isCurrent() && turns.get(id) === turn
-      && (!deps.isProfileHeld?.() || canRetryPersistence?.() === true);
+      && (!deps.isProfileHeld?.() || canRetryPersistence?.() === true)
+      && (!requireNotStopping || turn.shutdownFailurePersisted || (!deps.isStoppingRuntime() && !turn.interruptedByShutdown));
     if (turn.undispatchedMarkerCleanup && !canWriteUndispatched()) return;
     deps.assertCurrent();
     const assertUndispatchedCurrent = turn.undispatchedMarkerCleanup ? () => {
@@ -277,7 +278,10 @@ export function createTurnExecutor(deps) {
     if (turn.endDurable) turn.learnEnd?.resolve(true);
   }
 
-  function closeOrdinaryMarkerWithoutFinish(id, turn, onFailure, beforeClose) {
+  function closeOrdinaryMarkerWithoutFinish(id, turn, onFailure, beforeClose, {
+    requireNotStopping = false,
+    onStopOrHoldAbort,
+  } = {}) {
     if (!beforeClose) {
       turn.undispatchedMarkerCleanup = true;
       turn.endedAt ??= Date.now();
@@ -288,10 +292,16 @@ export function createTurnExecutor(deps) {
         turn.undispatchedMarkerCleanup = true;
         turn.endedAt ??= Date.now();
       }
-      await markOrdinaryTurnEnded(id, turn);
+      try {
+        await markOrdinaryTurnEnded(id, turn, undefined, { requireNotStopping });
+      } catch (failure) {
+        if (onStopOrHoldAbort && await onStopOrHoldAbort()) return;
+        throw failure;
+      }
+      if (onStopOrHoldAbort && !turn.endDurable) await onStopOrHoldAbort();
     };
-    const next = Promise.resolve(turn.settlement).then(run, run).catch(onFailure);
-    turn.settlement = next;
+    const next = Promise.allSettled([turn.settlement, turn.markerClose]).then(run).catch(onFailure);
+    turn.markerClose = next;
     return next;
   }
 
@@ -438,7 +448,8 @@ export function createTurnExecutor(deps) {
     else if (event) history.persistCodexPlanOnDone(sessionId, event.data);
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
-    turn.settlement = history.drain().then(async () => {
+    const priorMarkerClose = turn.markerClose;
+    turn.settlement = Promise.resolve(priorMarkerClose).catch(() => {}).then(() => history.drain()).then(async () => {
       if (!history.hasFailedWrites() && !turn.persistenceError && !turn.interruptedByShutdown
         && !turn.withdrawnOnBoundary && deps.isCurrent()
         && (!turn.assertMarkerCurrent || !deps.isProfileHeld?.())) {
@@ -1502,9 +1513,10 @@ export function createTurnExecutor(deps) {
       || isUndispatchedRemoteInput(error);
     if (turns.get(sessionId) !== turn || (turn.terminal && !turn.interruptedByShutdown) || !turn.markerWritten || !confirmedUndispatched
       || error instanceof TurnDispatchUnconfirmedError || turn.reopensInterruptedTurn) return;
-    const needsShutdownFailureRow = (deps.isStoppingRuntime() || turn.interruptedByShutdown)
-      && turn.userMessagePersisted && !turn.userAbortSettled && !turn.shutdownFailurePersisted;
-    const persistShutdownFailureRow = needsShutdownFailureRow ? async () => {
+    const isShutdown = () => deps.isStoppingRuntime() || turn.interruptedByShutdown;
+    const needsErrorRowOnShutdownOrHold = turn.userMessagePersisted && !turn.userAbortSettled && !turn.shutdownFailurePersisted;
+    if (needsErrorRowOnShutdownOrHold && !isShutdown() && deps.isProfileHeld?.()) return;
+    const persistShutdownFailureRow = async () => {
       const canWriteFailure = () => deps.isCurrent() && turns.get(sessionId) === turn && !deps.isProfileHeld?.();
       if (!deps.persistMessage || !canWriteFailure()) return false;
       const rawMessage = error
@@ -1536,10 +1548,38 @@ export function createTurnExecutor(deps) {
         });
         return false;
       }
+    };
+    const beforeClose = needsErrorRowOnShutdownOrHold
+      ? (isShutdown()
+        ? persistShutdownFailureRow
+        : async () => {
+          if (deps.isProfileHeld?.()) return false;
+          if (isShutdown()) return await persistShutdownFailureRow();
+          return true;
+        })
+      : undefined;
+    const onStopOrHoldAbort = needsErrorRowOnShutdownOrHold && !isShutdown() ? async () => {
+      if (turn.endDurable || turn.shutdownFailurePersisted) return false;
+      if (deps.isProfileHeld?.()) {
+        turn.undispatchedMarkerCleanup = false;
+        return true;
+      }
+      if (isShutdown()) {
+        turn.undispatchedMarkerCleanup = false;
+        if (!(await persistShutdownFailureRow())) return true;
+        turn.undispatchedMarkerCleanup = true;
+        turn.endedAt ??= Date.now();
+        await markOrdinaryTurnEnded(sessionId, turn);
+        return true;
+      }
+      return false;
     } : undefined;
     await closeOrdinaryMarkerWithoutFinish(sessionId, turn, failure => {
       log.warn('undispatched turn marker end failed', { sessionId, error: errorText(failure) });
-    }, persistShutdownFailureRow);
+    }, beforeClose, {
+      requireNotStopping: needsErrorRowOnShutdownOrHold && !isShutdown(),
+      onStopOrHoldAbort,
+    });
   }
 
   function send(sessionId, message, createOpts, sendOpts, lockSignal, checkNew) {
@@ -1868,7 +1908,11 @@ export function createTurnExecutor(deps) {
     },
     persistTerminalSendError(id, message, inputClientId, actionRequired) {
       const turn = turns.get(id);
-      if (deps.isStoppingRuntime?.() || deps.isProfileHeld?.() || turn?.interruptedByShutdown || turn?.shutdownFailurePersisted) return;
+      if (deps.isProfileHeld?.() || turn?.shutdownFailurePersisted) return;
+      const alreadyClosedUndispatched = Boolean(
+        turn?.undispatchedMarkerCleanup && turn.endDurable && turn.userMessagePersisted && !turn.userAbortSettled,
+      );
+      if ((deps.isStoppingRuntime?.() || turn?.interruptedByShutdown) && !alreadyClosedUndispatched) return;
       const history = historyFor(id);
       const data = actionRequired
         ? { message, reason: ACP_ACTION_REQUIRED_REASON, actionRequired }
@@ -2056,7 +2100,9 @@ export function createTurnExecutor(deps) {
       const turn = turns.get(id);
       const history = histories.get(id);
       if (!deleted) {
-        await turn?.settlement;
+        let settlementError;
+        await turn?.settlement?.catch?.(error => { settlementError = error; });
+        await turn?.markerClose;
         await history?.drain();
         if (history && (history.hasFailedWrites() || (canRetryPersistence && turn?.persistenceError))) {
           if (!canRetryPersistence?.()) throw new Error(turn?.persistenceError || 'Reply persistence is incomplete');
@@ -2071,6 +2117,7 @@ export function createTurnExecutor(deps) {
         if (turn?.undispatchedMarkerCleanup) {
           await markOrdinaryTurnEnded(id, turn, canRetryUndispatchedMarker);
         }
+        if (settlementError !== undefined) throw settlementError;
       }
       releaseBinding(id);
       bindings.get(id)?.unsubscribe();
