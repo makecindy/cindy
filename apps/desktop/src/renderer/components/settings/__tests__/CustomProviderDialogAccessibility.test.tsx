@@ -3364,6 +3364,38 @@ describe('manual model context window', () => {
     expect(saved.runtimes.pi?.models[0]?.contextWindow).toBe(128_000);
   });
 
+  it.each(['evaluation', 'rerank', 'image_edit'])('excludes inherited %s from manual context limits', async (mode) => {
+    const initial: CustomProviderConfig = {
+      id: 'mixed-conn',
+      name: 'Mixed',
+      auth: { method: 'none' },
+      runtimes: {
+        pi: {
+          baseUrl: 'http://127.0.0.1:1234/v1',
+          models: [{ id: 'special', name: 'Special', discoveredMetadata: { mode } }],
+        },
+      },
+    };
+    render(<ProviderConnectionDialog initial={initial} focusAgent="pi" onSaved={vi.fn()} onClose={vi.fn()} />);
+    await waitForInitialDialogFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    const input = screen.getByLabelText('settings.providers.connection.manualModel');
+    fireEvent.change(input, { target: { value: 'special' } });
+    expect(screen.queryByText('settings.providers.connection.manualContextWindowUnverifiedHint')).toBeNull();
+    expect(screen.queryByLabelText('settings.providers.connection.manualContextWindow')).toBeNull();
+
+    fireEvent.change(input, { target: { value: 'special,custom-chat' } });
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualContextWindow'), {
+      target: { value: '128K' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+    await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+    const saved = customProviderMocks.updateCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    expect(saved.runtimes.pi?.models[0].contextWindow).toBeUndefined();
+    expect(saved.runtimes.pi?.models[1]).toMatchObject({ id: 'custom-chat', contextWindow: 128_000 });
+  });
+
   it('hides the unverified warning and context limit input for non-chat model types', async () => {
     const user = userEvent.setup();
     render(<ProviderConnectionDialog focusAgent="pi" onSaved={vi.fn()} onClose={vi.fn()} />);

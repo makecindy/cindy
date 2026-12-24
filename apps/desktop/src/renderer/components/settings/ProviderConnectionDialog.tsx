@@ -7,7 +7,7 @@ import { providerSearchChoices, type ProviderSearchTarget } from './providerSear
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeDiscoveredModelMetadata, openRouterDiscoveryCatalogUrl, type ProviderVideoApi } from '@cindy/model-providers';
-import { matchOfficialProviders, bindDetectedProvider, isAgentSelectableModel, isLoopbackProviderUrl } from '@cindy/model-providers';
+import { matchOfficialProviders, bindDetectedProvider, isAgentSelectableModel, isChatEligible, isLoopbackProviderUrl } from '@cindy/model-providers';
 import type { ProviderConnectionTestResult } from '../../../shared/providerConnectionTest';
 import type { DetectedProviderDraft, DetectionCatalog } from '../../../shared/providerDetection';
 import { OFFICIAL_API_PRESETS } from './AddProviderWizard';
@@ -162,18 +162,8 @@ function defaultWireFor(agent: DialogAgentKind): ProviderWireProtocol {
   return 'openai-responses';
 }
 
-const NON_CHAT_MODEL_MODES = new Set([
-  'image_generation',
-  'video_generation',
-  'audio_speech',
-  'audio_transcription',
-  'audio_generation',
-  'realtime',
-  'embedding',
-]);
-
-function isNonChatModelMode(mode: string | undefined): boolean {
-  return mode !== undefined && NON_CHAT_MODEL_MODES.has(mode);
+function acceptsManualContextWindow(id: string, mode: string | undefined): boolean {
+  return !mode || isChatEligible({ id, mode });
 }
 
 function hasPositiveContextWindow(value: unknown): value is number {
@@ -2800,27 +2790,26 @@ export function ProviderConnectionDialog({
                     </button>
                   {manualOpen && (() => {
                     const manualModelIds = [...new Set(manualModel.split(/[,\n]/).map((id) => id.trim()).filter(Boolean))];
-                    const showManualContextWindow = !isNonChatModelMode(manualModelMode);
                     const catalogForTab = catalogModels?.[activeTab];
-                    const manualMissingTrustedWindow = showManualContextWindow && (
-                      manualModelIds.length === 0
-                        ? true
-                        : manualModelIds.some((id) => {
-                            const existing = f.models.find((model) => model.id === id);
-                            const catalogModel = catalogForTab?.find((model) => model.id === id);
-                            const effectiveMode = manualModelMode === 'inherit'
-                              ? (existing?.mode ?? existing?.discoveredMetadata?.mode ?? catalogModel?.mode)
-                              : manualModelMode;
-                            if (isNonChatModelMode(effectiveMode)) return false;
-                            return !hasTrustedContextWindow(existing, catalogModel);
-                          })
-                    );
+                    const contextModelIds = new Set<string>();
+                    let manualMissingTrustedWindow = false;
+                    for (const id of manualModelIds.length ? manualModelIds : ['']) {
+                      const existing = f.models.find((model) => model.id === id);
+                      const catalogModel = catalogForTab?.find((model) => model.id === id);
+                      const effectiveMode = manualModelMode === 'inherit'
+                        ? (existing?.mode ?? existing?.discoveredMetadata?.mode ?? catalogModel?.mode)
+                        : manualModelMode;
+                      if (!acceptsManualContextWindow(id, effectiveMode)) continue;
+                      contextModelIds.add(id);
+                      if (!hasTrustedContextWindow(existing, catalogModel)) manualMissingTrustedWindow = true;
+                    }
+                    const showManualContextWindow = contextModelIds.size > 0;
                     return (
                   <div id={fieldId('manual-fields')} className="flex flex-col gap-3 pl-5">
                   {simpleAdding && f.models.filter(model => model.id.trim()).map(model => {
                     const catalogModel = catalogForTab?.find((entry) => entry.id === model.id);
                     const effectiveMode = model.mode ?? model.discoveredMetadata?.mode ?? catalogModel?.mode;
-                    const isNonChat = isNonChatModelMode(effectiveMode);
+                    const isNonChat = !acceptsManualContextWindow(model.id, effectiveMode);
                     const needsContextWindow = !isNonChat && !hasTrustedContextWindow(model, catalogModel);
                     return (
                     <div key={model.id} className="flex flex-col gap-1 border-b border-[var(--border-default)] py-2">
@@ -2954,7 +2943,7 @@ export function ProviderConnectionDialog({
                           ? {
                               ...model,
                               mode: manualModelMode === 'inherit' ? undefined : manualModelMode,
-                              ...(parsedContextWindow !== undefined
+                              ...(parsedContextWindow !== undefined && contextModelIds.has(model.id)
                                 ? { contextWindow: parsedContextWindow }
                                 : {}),
                             }
@@ -2964,7 +2953,7 @@ export function ProviderConnectionDialog({
                           id,
                           name: id,
                           ...(manualModelMode === 'inherit' ? {} : { mode: manualModelMode }),
-                          ...(parsedContextWindow !== undefined
+                          ...(parsedContextWindow !== undefined && contextModelIds.has(id)
                             ? { contextWindow: parsedContextWindow }
                             : {}),
                         })),
