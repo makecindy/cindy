@@ -1,6 +1,6 @@
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { composerSlashInvocationName, leadingSlashInvocation } from '@cindy/maker-shared/composer-palette';
-import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
+import { isSharedPermissionMode, resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import { buildComposerPaletteCacheKey } from './composerPaletteCache';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { isSharedTaskPeer, type PresenceSnapshot } from '@cindy/device-link';
@@ -868,6 +868,16 @@ export function hostDraftModelGroupFromDefaults(
   if (item.type !== 'route' || (item.deviceId !== undefined && item.deviceId !== null)) return undefined;
   const id = sanitizeCustomModelGroupId(item.id);
   return id ? { type: 'route', id } : undefined;
+}
+
+export function hostDraftPermissionModeFromDefaults(
+  defaults: unknown,
+  agentKind: NewSessionAgentKind,
+): string | undefined {
+  if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) return undefined;
+  const raw = (defaults as { permissionMode?: unknown }).permissionMode;
+  if (!isSharedPermissionMode(raw) || raw === 'plan') return undefined;
+  return resolvePermissionModeForNewSessionAgent(agentKind, raw);
 }
 
 export function hostDraftRuntimeFromDefaults(

@@ -46,7 +46,8 @@ function usePageDefaults(bindings: Parameters<typeof useNewSessionHostDefaults>[
     settled: defaults.hostDefaultsSettled, runtime: defaults.hostRuntimeFor('codex'),
     liveModelGroup: defaults.hostLiveModelGroup,
     writeModelGroup: defaults.writeHostModelGroupChoice,
-    runtimeFor: defaults.hostRuntimeFor, draft, wait: defaults.waitHostDraftDefaults,
+    runtimeFor: defaults.hostRuntimeFor, permissionFor: defaults.hostPermissionModeFor,
+    draft, wait: defaults.waitHostDraftDefaults,
     pending: isNewSessionRuntimePending({
       settled: settledDeviceId === bindings.selectedDeviceId,
       selectedDeviceId: bindings.selectedDeviceId, userTouched: userTouchedRuntimeRef.current,
@@ -235,6 +236,17 @@ it('caches a confirmed empty default but retries an unready host without discard
   expect(second.bindings.maker.getNewMakerDefaults).toHaveBeenCalledTimes(9);
   expect(mount().state.settled).toBe(true);
   await act(async () => {});
+});
+
+it('caches the host new-task default permission per agent and exposes it', async () => {
+  const page = mount('permission-desktop', 'claude-code');
+  await act(async () => page.read.resolve({
+    ...defaults('host-model'),
+    permissionMode: 'bypassPermissions',
+  }));
+  expect(getNewSessionHostDefaults('permission-desktop')?.permissionModeByAgent?.['claude-code'])
+    .toBe('bypassPermissions');
+  expect(page.state.permissionFor('claude-code')).toBe('bypassPermissions');
 });
 
 it('does not substitute Grok while restoring a saved engine from an xAI-only startup catalog', async () => {

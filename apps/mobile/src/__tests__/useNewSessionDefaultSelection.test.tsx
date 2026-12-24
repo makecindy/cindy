@@ -124,7 +124,11 @@ function Probe({
     modelSections: { connected: [provider], activeSourceId: 'anthropic' } as any,
   });
 
-  return createElement('span', { 'data-model': draft.model, 'data-agent': draft.agentKind });
+  return createElement('span', {
+    'data-model': draft.model,
+    'data-agent': draft.agentKind,
+    'data-permission': draft.permissionMode,
+  });
 }
 
 describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () => {
@@ -316,6 +320,79 @@ describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () =>
     expect(settleRuntime).toHaveBeenCalledWith('stored-agent', 'pc-a');
     expect(container.querySelector('span')?.getAttribute('data-agent')).toBe('claude-code');
     expect(container.querySelector('span')?.getAttribute('data-model')).toBe('claude-opus-4');
+  });
+
+  it('applies the host new-task default permission without prompting to enable full access', async () => {
+    const settleRuntime = vi.fn();
+    await act(async () => {
+      root.render(createElement(Probe, {
+        hostDraftDefaults: {
+          deviceId: 'pc-a',
+          byAgent: { 'claude-code': claudeRuntime },
+          permissionModeByAgent: { 'claude-code': 'bypassPermissions' },
+        },
+        settleRuntime,
+      }));
+    });
+    expect(container.querySelector('span')?.getAttribute('data-permission')).toBe('bypassPermissions');
+    expect(confirmFullAccessChange).toHaveBeenCalledWith('auto', 'bypassPermissions', {
+      restoringRememberedChoice: true,
+    });
+  });
+
+  it('lets the host new-task default permission override a stale local remembered choice', async () => {
+    const settleRuntime = vi.fn();
+    const prefs: NewSessionStoredPreferences = {
+      agentKind: null,
+      device: null,
+      workspaceKind: null,
+      lastPermissionMode: 'auto',
+      permissionModeByAgent: { 'claude-code': 'auto' },
+      workingDirByDevice: {},
+      workspaceKindByDevice: {},
+      remoteAgentByDevice: {},
+    };
+    await act(async () => {
+      root.render(createElement(Probe, {
+        newSessionPreferences: prefs,
+        hostDraftDefaults: {
+          deviceId: 'pc-a',
+          byAgent: { 'claude-code': claudeRuntime },
+          permissionModeByAgent: { 'claude-code': 'bypassPermissions' },
+        },
+        settleRuntime,
+      }));
+    });
+    expect(container.querySelector('span')?.getAttribute('data-permission')).toBe('bypassPermissions');
+  });
+
+  it('uses host permissionMode during stored-agent restore too', async () => {
+    const settleRuntime = vi.fn();
+    const prefs: NewSessionStoredPreferences = {
+      agentKind: 'claude-code',
+      device: null,
+      workspaceKind: null,
+      lastPermissionMode: 'auto',
+      permissionModeByAgent: { 'claude-code': 'auto' },
+      workingDirByDevice: {},
+      workspaceKindByDevice: {},
+      remoteAgentByDevice: {},
+    };
+    await act(async () => {
+      root.render(createElement(Probe, {
+        agentKind: 'codex',
+        preferredDefaultDevice: { deviceId: 'pc-a' },
+        newSessionPreferences: prefs,
+        hostDraftDefaults: {
+          deviceId: 'pc-a',
+          byAgent: { 'claude-code': claudeRuntime },
+          permissionModeByAgent: { 'claude-code': 'bypassPermissions' },
+        },
+        settleRuntime,
+      }));
+    });
+    expect(container.querySelector('span')?.getAttribute('data-agent')).toBe('claude-code');
+    expect(container.querySelector('span')?.getAttribute('data-permission')).toBe('bypassPermissions');
   });
 
   it('cancels a pending confirmation when switching devices so stale confirmation cannot settle the new device', async () => {

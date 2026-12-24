@@ -41,6 +41,7 @@ import {
   parseExtraDirsInput,
   pickAgentDefaultRuntime,
   pickInitialNewSessionWorkspace,
+  hostDraftPermissionModeFromDefaults,
   hostDraftRuntimeFromDefaults,
   isHostDraftDefaultsReady,
   pickNewSessionDefaultDevice,
@@ -205,6 +206,23 @@ describe('hostDraftRuntimeFromDefaults', () => {
     expect(hostDraftRuntimeFromDefaults({ model: 'seed', modelChosenByUser: false, providerId: null }, 'pi')).toBeNull();
     expect(hostDraftRuntimeFromDefaults({ model: 'seed', modelChosenByUser: false, providerId: 'xd' }, 'pi'))
       .toEqual({ agentKind: 'pi', model: 'seed', effort: '', providerId: 'xd' });
+  });
+});
+
+describe('hostDraftPermissionModeFromDefaults', () => {
+  it('uses the host new-task default permission for the active agent', () => {
+    expect(hostDraftPermissionModeFromDefaults({ permissionMode: 'bypassPermissions' }, 'claude-code'))
+      .toBe('bypassPermissions');
+    expect(hostDraftPermissionModeFromDefaults({ permissionMode: 'bypassPermissions' }, 'codex'))
+      .toBe('bypassPermissions');
+    expect(hostDraftPermissionModeFromDefaults({ permissionMode: 'default' }, 'pi')).toBe('ask');
+  });
+
+  it('falls back for old hosts and does not default a fresh chat into plan mode', () => {
+    expect(hostDraftPermissionModeFromDefaults({ worktreeEnabled: false }, 'claude-code')).toBeUndefined();
+    expect(hostDraftPermissionModeFromDefaults({ permissionMode: 'plan' }, 'claude-code')).toBeUndefined();
+    expect(hostDraftPermissionModeFromDefaults({ permissionMode: 'bogus' }, 'claude-code')).toBeUndefined();
+    expect(hostDraftPermissionModeFromDefaults(null, 'claude-code')).toBeUndefined();
   });
 });
 
