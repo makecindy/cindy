@@ -122,7 +122,8 @@ export function groupThreadListTopicKey(groupId: string): string {
   return `group-thread-list:${groupId}`;
 }
 
-export function dmThreadTopicKey(rootSessionId: string, rootClientId: string): string {
+export function dmThreadTopicKey(rootSessionId: string, rootClientId: string, deviceId?: string): string {
+  if (deviceId) return `remote-dm-thread:${JSON.stringify([deviceId, rootSessionId, rootClientId])}`;
   return `dm-thread:${rootSessionId}:${rootClientId}`;
 }
 
@@ -144,7 +145,7 @@ export function topicKeyForTab(
     const state = hydrateDmThreadTabState(tab.state);
     const rootSessionId = state.rootSessionId || (typeof sessionId === 'string' ? sessionId : '');
     return rootSessionId && state.rootClientId
-      ? dmThreadTopicKey(rootSessionId, state.rootClientId)
+      ? dmThreadTopicKey(rootSessionId, state.rootClientId, state.deviceId)
       : undefined;
   }
   return undefined;

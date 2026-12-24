@@ -122,6 +122,7 @@ import {
   groupThreadTopicKey,
   hydrateDmThreadTabState,
   hydrateGroupThreadTabState,
+  topicKeyForTab,
 } from '@/features/bots/botGroupSidebarSession';
 import type { BotGroupMemberView, BotGroupMessageView, BotGroupThreadSummary } from '../../../../shared/botGroupChat';
 import type { TFunction } from 'i18next';
@@ -521,6 +522,37 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       deviceName: 'Other',
       threadSessionId: 'thread-remote-2',
     });
+  });
+
+  it.each([
+    [true, 'other'],
+    [true, undefined],
+    [false, 'other'],
+    [false, undefined],
+  ] as const)('routes matching DM roots across devices (popup %s, target %s)', async (popup, deviceId) => {
+    const root = { rootSessionId: 'shared', rootClientId: 'msg', botId: 'bot' };
+    const home = { ...root, deviceId: 'home', deviceName: 'Home', botName: 'Writer', threadSessionId: 'old' };
+    const first = await openDmThreadTab(home);
+    const bucket = () => getBucket(root.rootSessionId);
+    if (popup) {
+      mocks.poppedOutIds.add(first);
+      mocks.poppedOutByTopicKey.set(topicKeyForTab(bucket().tabs[0]!)!, first);
+    }
+    const target = await openDmThreadTab({ ...root, deviceId, threadSessionId: 'new', focusMessageId: 'reply' });
+    expect(mocks.focusTabWindow).not.toHaveBeenCalled();
+    expect(bucket().activeTabId).toBe(target);
+    const state = hydrateDmThreadTabState(bucket().tabs.find(tab => tab.id === target)!.state);
+    expect(state).toMatchObject({ threadSessionId: 'new', focusMessageId: 'reply' });
+    expect(state.deviceId).toBe(deviceId);
+    expect(state.deviceName).toBeUndefined();
+    expect(state.botName).toBeUndefined();
+    if (popup) {
+      expect(target).not.toBe(first);
+      expect(await openDmThreadTab(home)).toBe(first);
+      expect(mocks.focusTabWindow).toHaveBeenCalledWith(first, { userInitiated: true });
+    } else {
+      expect(target).toBe(first);
+    }
   });
 
   it('filters the "+" tab creation menu for group buckets vs task buckets', () => {
