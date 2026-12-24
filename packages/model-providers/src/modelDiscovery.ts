@@ -335,7 +335,7 @@ export function parseModelsListResponse(
     const goEfforts = goReasoning?.supported === false ? []
       : goReasoning?.supported === true && Array.isArray(goReasoning.effort) &&
         goReasoning.effort.every((level: unknown) => typeof level === "string")
-        ? declaredReasoningEfforts(goReasoning.effort, "effort") : undefined;
+        ? declaredReasoningEfforts(goReasoning.effort, "effort") ?? undefined : undefined;
     const architecture = record.architecture as
       { input_modalities?: unknown; output_modalities?: unknown } | undefined;
     const reasoning = record.reasoning as
