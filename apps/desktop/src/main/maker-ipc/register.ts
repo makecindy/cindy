@@ -108,7 +108,7 @@ import { ghostToolDeclaresHandoff } from '../../shared/ghost.js';
 import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { createPluginPageColdRestorer } from './pluginPageColdRestore.js';
-import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
+import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, hasRunningScheduleRunForSession, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
 import { archiveQuietSilentTask } from '../scheduler-host/quietRunArchive.desktop.js';
 import {
   createTurnNotificationRegistry,
@@ -1725,7 +1725,7 @@ import {
 } from './networkRecoveryAutoResume.js';
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME, type SavedNetworkRecoveryWait } from './networkRecoveryStore.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
-import { listInterruptedResumeCandidateRows } from '../localDb/interruptedResumeCandidates.js';
+import { findInterruptedAwaitingAnswerCards, listInterruptedResumeCandidateRows } from '../localDb/interruptedResumeCandidates.js';
 import { readHostAutoContinueInterruption } from '../localDb/sessionInterruptionBoot.js';
 import { readCompanionFailoverSnapshot as readCompanionFailoverSnapshotFor } from '../localDb/companionFailoverSnapshot.js';
 import { hasStartupAutoResumeStoppedIn, OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS, startupContinueQueuedItem } from './startupResumeRules.js';
@@ -3530,7 +3530,8 @@ async function resumeStartupInterruptedSessionNow(
   isAttemptCurrent: () => boolean = () => true,
   assertWaitingLeadCurrent?: () => Promise<void>,
   onWorkerEnqueued?: () => void,
-): Promise<boolean> {
+  scheduledOnly = false,
+): Promise<boolean | 'deferred'> {
   const coordinator = agentInputCoordinatorHolder;
   if (!coordinator) return false;
   const scope = activeOwnerScopeKey();
@@ -3541,10 +3542,17 @@ async function resumeStartupInterruptedSessionNow(
   if (!row || row.status !== 'active' || !row.workingDir || scope !== activeOwnerScopeKey()) {
     return false;
   }
+  if (scheduledOnly && typeof row.activeTurnStartedAt === 'number'
+    && (await findInterruptedAwaitingAnswerCards([{ sessionId, startedAt: row.activeTurnStartedAt }])).size > 0) {
+    return false;
+  }
+  if (scope !== activeOwnerScopeKey()) return false;
   const generation = coordinator.getGeneration(sessionId);
   const isOwnerCurrent = () => coordinator === agentInputCoordinatorHolder && scope === activeOwnerScopeKey()
     && coordinator.getGeneration(sessionId) === generation;
-  const isCurrent = () => isAttemptCurrent() && isOwnerCurrent() && (row.orcaRole === 'worker'
+  const isCurrent = () => isAttemptCurrent() && isOwnerCurrent()
+    && (!scheduledOnly || isStartupInterruptedAutoResumeEnabled())
+    && (row.orcaRole === 'worker'
     ? coordinator.canResumeStartupInterruptedWorker(sessionId)
     : coordinator.canResumeStartupInterruptedTurn(sessionId));
   const noteDispatchStarting = (...worker: [clientId?: string]) => {
@@ -3556,6 +3564,7 @@ async function resumeStartupInterruptedSessionNow(
     if (startedAt !== null) startupAutoContinuePending.noteDispatchStarting(sessionId, startedAt, ...worker);
   };
   if (row.orcaRole === 'worker') {
+    if (scheduledOnly) return false;
     const continueWorker = startupOrcaWorkerContinuationHolder;
     if (!continueWorker || !isCurrent()) return false;
     return continueWorker(sessionId, async () => {
@@ -3579,6 +3588,13 @@ async function resumeStartupInterruptedSessionNow(
       throw new Error('Startup continuation was superseded');
     }
   };
+  if (!isCurrent()) return false;
+  if (await hasRunningScheduleRunForSession(sessionId)) {
+    if (!isCurrent()) return false;
+    noteDispatchStarting();
+    return 'deferred';
+  }
+  if (!isCurrent()) return false;
   const resumedScheduled = await resumeStartupScheduledContinuation(sessionId, queued, isCurrent, enqueue);
   if (resumedScheduled) {
     void resumedScheduled.completion.catch((error) =>
@@ -3587,6 +3603,12 @@ async function resumeStartupInterruptedSessionNow(
     return true;
   }
   if (!isCurrent()) return false;
+  if (await hasRunningScheduleRunForSession(sessionId)) {
+    if (!isCurrent()) return false;
+    noteDispatchStarting();
+    return 'deferred';
+  }
+  if (scheduledOnly || !isCurrent()) return false;
   enqueue(queued);
   return true;
 }
@@ -3632,12 +3654,15 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     return fallback;
   }
   const settingsEnabledAtStartup = readInterruptedTurnAutoResumeSettings().enabled;
+  const isAutoResumeEnabled = () => settingsEnabledAtStartup
+    ? readInterruptedTurnAutoResumeSettings().enabled
+    : isStartupInterruptedAutoResumeEnabled();
   let isWorkerProviderReachable = createStartupRunWorkerProviderReachability();
   const leadAuthorities = new Map<string, { leadSessionId: string; assertCurrent: () => Promise<void> }>();
-  const checkWithWorkerProvider = async (
+  const checkWithWorkerProvider = async <T extends boolean | 'deferred'>(
     sessionId: string,
-    check: (isReachable: StartupWorkerRouteReachability) => Promise<boolean>,
-  ): Promise<StartupInterruptedEligibility> => {
+    check: (isReachable: StartupWorkerRouteReachability) => Promise<T>,
+  ): Promise<T | StartupInterruptedEligibility> => {
     let providerUnavailable = false;
     const eligible = await check(async (agentDeviceId, leadSessionId) => {
       const saved = leadAuthorities.get(sessionId);
@@ -3654,9 +3679,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     return eligible || (providerUnavailable ? 'provider-unreachable' : false);
   };
   const runner: StartupInterruptedAutoResumeRunner = new StartupInterruptedAutoResumeRunner({
-    isAutoResumeEnabled: () => settingsEnabledAtStartup
-      ? readInterruptedTurnAutoResumeSettings().enabled
-      : isStartupInterruptedAutoResumeEnabled(),
+    isAutoResumeEnabled,
     listCandidates: () =>
       listInterruptedResumeCandidateRows(
         ({ botId, role, profileStatus }) =>
@@ -3685,6 +3708,13 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
         sessionId, isReachable, () => runner.isCovering(sessionId) && (isAttemptCurrent?.() ?? true),
         leadAuthorities.get(sessionId)?.assertCurrent,
         () => runner.noteWorkerEnqueued(sessionId),
+      )),
+    retryScheduledRun: (sessionId, isAttemptCurrent) => checkWithWorkerProvider(sessionId, isReachable =>
+      resumeStartupInterruptedSessionNow(
+        sessionId, isReachable, () => runner.isCovering(sessionId) && isAutoResumeEnabled() && (isAttemptCurrent?.() ?? true),
+        leadAuthorities.get(sessionId)?.assertCurrent,
+        () => runner.noteWorkerEnqueued(sessionId),
+        true,
       )),
     onNetworkWaiting: (sessionId) => {
       void listInterruptedPendingRows({ sessionId }).then(([row]) => {

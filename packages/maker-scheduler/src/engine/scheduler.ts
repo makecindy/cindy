@@ -2298,6 +2298,11 @@ export class Scheduler extends EventEmitter {
     }
   }
 
+  async hasRunningRunForSession(sessionId: string): Promise<boolean> {
+    return this.started && (this.manualContinuations.has(sessionId)
+      || Boolean(await this.storage.hasRunningRunForSession?.(sessionId)));
+  }
+
   async resumeInterruptedRun(
     sessionId: string,
     runner: ScheduleRunner = this.runner,

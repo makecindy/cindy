@@ -3055,6 +3055,7 @@ const inputQueue = createInputQueue({
   assertLearnRevisionSendAvailable: (id: string) => hostLearn.assertRevisionSendAvailable(id),
   supportsScheduledDeviceAgent: true,
   isWorktreeProvisioningBlocked: (id: string) => hostWorktreeProvisioning?.isBlocked(id) ?? false,
+  hasRunningScheduleRun: (id: string) => hostScheduler.hasRunningScheduleRunForSession(id),
   resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>
     hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
   getOrca: () => orca,

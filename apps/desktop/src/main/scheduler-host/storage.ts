@@ -1807,6 +1807,12 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return Boolean(row);
   }
 
+  async hasRunningRunForSession(sessionId: string): Promise<boolean> {
+    const [row] = await this.getDb().select({ id: scheduleRuns.id }).from(scheduleRuns)
+      .where(and(eq(scheduleRuns.sessionId, sessionId), eq(scheduleRuns.status, 'running'))).limit(1);
+    return Boolean(row);
+  }
+
   async listRunningRunSessionIds(): Promise<Array<string | null>> {
     const db = this.getDb();
     const rows = await db

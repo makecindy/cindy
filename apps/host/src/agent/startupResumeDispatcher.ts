@@ -1,5 +1,6 @@
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
+import { findInterruptedAwaitingAnswerCards } from '../../../desktop/src/main/localDb/interruptedResumeCandidates.ts';
 import type { SessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import {
@@ -47,7 +48,7 @@ export interface StartupResumeDispatcherPorts {
     item: AgentInputQueuedMessage,
     isCurrent: () => boolean,
     enqueue: (item: AgentInputQueuedMessage) => Promise<void>,
-  ): Promise<StartupScheduledResume | null>;
+  ): Promise<StartupScheduledResume | 'deferred' | null>;
   enqueue(sessionId: string, item: AgentInputQueuedMessage, isCurrent: () => boolean): Promise<boolean>;
   releaseRestored(sessionId: string): Promise<boolean>;
   probeUrl(): string | null;
@@ -168,7 +169,7 @@ export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPort
       }
     },
 
-    async resume(sessionId, itemId, isCurrentBatch, onAbandoned) {
+    async resume(sessionId, itemId, isCurrentBatch, onAbandoned, scheduledOnly) {
       const coordinator = ports.coordinator();
       if (!coordinator) return 'rejected';
       const scope = ports.scope();
@@ -179,6 +180,11 @@ export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPort
       if (!row || row.status !== 'active' || !row.workingDir || scope !== ports.scope()) {
         return settle(false, isCurrentBatch);
       }
+      if (scheduledOnly && typeof row.activeTurnStartedAt === 'number'
+        && (await findInterruptedAwaitingAnswerCards([{ sessionId, startedAt: row.activeTurnStartedAt }])).size > 0) {
+        return settle(false, isCurrentBatch);
+      }
+      if (scope !== ports.scope() || !isCurrentBatch()) return settle(false, isCurrentBatch);
       const generation = coordinator.getGeneration(sessionId);
       const isCurrent = () => isCurrentBatch() && ports.coordinator() === coordinator && scope === ports.scope()
         && coordinator.getGeneration(sessionId) === generation && !ports.isBoundaryPending()
@@ -193,6 +199,7 @@ export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPort
       };
       if (!isCurrent()) return settle(false, isCurrentBatch);
       const scheduled = await ports.resumeScheduled(sessionId, item, isCurrent, enqueue);
+      if (scheduled === 'deferred') return 'deferred';
       if (scheduled) {
         void scheduled.completion.then(() => {
           if (!enqueued) onAbandoned?.();
@@ -205,7 +212,7 @@ export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPort
         });
         return 'accepted';
       }
-      if (!isCurrent()) return settle(false, isCurrentBatch);
+      if (scheduledOnly || !isCurrent()) return settle(false, isCurrentBatch);
       return settle(await ports.enqueue(sessionId, item, isCurrent), isCurrentBatch);
     },
 

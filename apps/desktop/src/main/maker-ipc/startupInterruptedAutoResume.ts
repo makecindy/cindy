@@ -7,7 +7,10 @@ import {
 } from './networkRecoveryAutoResume.js';
 
 export const STARTUP_WORKER_PROVIDER_MAX_WAIT_MS = 120_000;
+const RUNNING_SCHEDULE_RETRY_MS = 15_000;
+const RUNNING_SCHEDULE_MAX_RETRIES = 8;
 export type StartupInterruptedEligibility = boolean | 'provider-unreachable';
+export type StartupInterruptedResumeResult = StartupInterruptedEligibility | 'deferred';
 
 export interface StartupInterruptedAutoResumeSummary {
   mode: 'resumed' | 'waiting-network' | 'disabled' | 'none';
@@ -26,7 +29,8 @@ export interface StartupInterruptedAutoResumeDeps {
   isAutoResumeStopped(sessionId: string): Promise<boolean>;
   probeConnectivity(): Promise<boolean>;
   isStillEligible(sessionId: string): Promise<StartupInterruptedEligibility>;
-  resumeSessionNow(sessionId: string, isAttemptCurrent?: () => boolean): Promise<StartupInterruptedEligibility>;
+  resumeSessionNow(sessionId: string, isAttemptCurrent?: () => boolean): Promise<StartupInterruptedResumeResult>;
+  retryScheduledRun?(sessionId: string, isAttemptCurrent?: () => boolean): Promise<StartupInterruptedResumeResult>;
   parkForNetworkRecovery(sessionId: string): Promise<boolean>;
   onBatchScheduled?(sessionIds: readonly string[]): void;
   onDispatchSettled?(sessionId: string, continued: boolean): void;
@@ -44,6 +48,7 @@ export class StartupInterruptedAutoResumeRunner {
   private readonly covering = new Set<string>();
   private readonly waitingWorkers = new Set<string>();
   private readonly pendingWorkers = new Set<string>();
+  private readonly deferred = new Set<string>();
   private earlyUserInputs: Set<string> | null = new Set();
   private networkTimer: unknown = null;
   private networkProbePending = false;
@@ -65,6 +70,7 @@ export class StartupInterruptedAutoResumeRunner {
     this.timers.clear();
     this.waitingWorkers.clear();
     this.pendingWorkers.clear();
+    this.deferred.clear();
     this.earlyUserInputs = null;
     this.covering.clear();
     this.clearNetworkTimer();
@@ -338,30 +344,55 @@ export class StartupInterruptedAutoResumeRunner {
     });
   }
 
-  private async dispatchStaggeredResume(sessionId: string, isAttemptCurrent?: () => boolean): Promise<void> {
-    let continued = false;
+  private async dispatchStaggeredResume(
+    sessionId: string,
+    isAttemptCurrent?: () => boolean,
+    retries = 0,
+  ): Promise<void> {
+    let result: StartupInterruptedResumeResult = false;
     let waiting = false;
     try {
-      const canDispatch = () => !this.cancelled && !this.stopped.has(sessionId) && (isAttemptCurrent?.() ?? true);
+      const canDispatch = () => !this.cancelled && !this.stopped.has(sessionId)
+        && (isAttemptCurrent?.() ?? true)
+        && (retries === 0 || this.deps.isAutoResumeEnabled());
       if (!canDispatch()) return;
       const eligible = await this.deps.isStillEligible(sessionId);
       if (!canDispatch()) return;
       if (eligible !== true) {
-        waiting = eligible === 'provider-unreachable' && this.waitForProvider(sessionId);
+        waiting = retries === 0 && eligible === 'provider-unreachable' && this.waitForProvider(sessionId);
         return;
       }
-      const result = isAttemptCurrent
-        ? await this.deps.resumeSessionNow(sessionId, isAttemptCurrent)
-        : await this.deps.resumeSessionNow(sessionId);
-      continued = result === true;
-      waiting = result === 'provider-unreachable' && this.waitForProvider(sessionId);
+      if (retries > 0) {
+        result = isAttemptCurrent
+          ? await this.deps.retryScheduledRun!(sessionId, isAttemptCurrent)
+          : await this.deps.retryScheduledRun!(sessionId);
+      } else {
+        result = isAttemptCurrent
+          ? await this.deps.resumeSessionNow(sessionId, isAttemptCurrent)
+          : await this.deps.resumeSessionNow(sessionId);
+      }
+      waiting = retries === 0 && result === 'provider-unreachable' && this.waitForProvider(sessionId);
     } catch (error) {
       this.deps.log('startup interrupted auto-resume dispatch failed', {
         sessionId,
         error: error instanceof Error ? error.message : String(error),
       });
     } finally {
-      this.settle(sessionId, continued && !this.stopped.has(sessionId), waiting);
+      if (result === 'deferred' && this.deps.retryScheduledRun && retries < RUNNING_SCHEDULE_MAX_RETRIES
+        && !this.cancelled && !this.stopped.has(sessionId)
+        && (isAttemptCurrent?.() ?? true) && this.deps.isAutoResumeEnabled()) {
+        if (!this.deferred.has(sessionId)) {
+          this.deferred.add(sessionId);
+          this.finishDispatch();
+        }
+        this.timers.set(sessionId, this.deps.setTimer(() => {
+          if (this.timers.delete(sessionId)) {
+            void this.dispatchStaggeredResume(sessionId, isAttemptCurrent, retries + 1);
+          }
+        }, RUNNING_SCHEDULE_RETRY_MS));
+        return;
+      }
+      this.settle(sessionId, result === true && !this.stopped.has(sessionId), waiting);
     }
   }
 
@@ -372,6 +403,10 @@ export class StartupInterruptedAutoResumeRunner {
       this.pendingWorkers.delete(sessionId);
       this.deps.onDispatchSettled?.(sessionId, continued);
     }
+    if (!this.deferred.delete(sessionId)) this.finishDispatch();
+  }
+
+  private finishDispatch(): void {
     if (--this.pendingDispatches === 0) this.flushSettledWaiters();
   }
 }

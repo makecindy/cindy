@@ -38,6 +38,8 @@ export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): 
   ).outputText;
   const ports = {
     getDeviceLinkInvokeContext, isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText,
+    hasRunningScheduleRunForSession: async () => false,
+    findInterruptedAwaitingAnswerCards: async () => new Set<string>(),
     ...bindings,
   };
   return new Function(...Object.keys(ports), program)(...Object.values(ports)) as StartupInterruptedEntry;

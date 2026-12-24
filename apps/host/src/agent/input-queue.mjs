@@ -2781,7 +2781,11 @@ export function createInputQueue(deps) {
       resumeRestoredQueueForStartup: id => !ownerStopping && !closing && profileHold === null && coordinator.resumeRestoredQueueForStartup(id),
       async resumeStartupScheduledContinuation(id, item, isCurrent, enqueue) {
         if (!deps.resumeInterruptedScheduleRun) return null;
-        return deps.resumeInterruptedScheduleRun(id, async req => {
+        if (deps.hasRunningScheduleRun) {
+          if (await deps.hasRunningScheduleRun(id)) return isCurrent() ? 'deferred' : null;
+          if (!isCurrent()) return null;
+        }
+        const resumed = await deps.resumeInterruptedScheduleRun(id, async req => {
           if (req.sessionId !== id) throw new Error('Interrupted schedule target changed');
           const stored = req.inheritTargetPlanMode ? await deps.readSession(id) : null;
           req.signal?.throwIfAborted();
@@ -2806,6 +2810,8 @@ export function createInputQueue(deps) {
             throw error;
           }
         });
+        if (resumed || !deps.hasRunningScheduleRun || !isCurrent()) return resumed ?? null;
+        return (await deps.hasRunningScheduleRun(id)) && isCurrent() ? 'deferred' : null;
       },
       async enqueueStartupContinuation(id, item, isCurrent) {
         try {

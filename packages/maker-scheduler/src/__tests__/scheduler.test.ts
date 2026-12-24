@@ -90,6 +90,9 @@ class InMemoryStorage implements ScheduleStorage {
       (r) => r.status === 'running' && (scheduleId === undefined || r.scheduleId === scheduleId),
     );
   }
+  async hasRunningRunForSession(sessionId: string): Promise<boolean> {
+    return [...this.runs.values()].some((r) => r.status === 'running' && r.sessionId === sessionId);
+  }
   async hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean> {
     return [...this.runs.values()].some((r) => r.scheduleId === scheduleId && r.status === 'running' &&
       (r.heartbeatAt ?? r.firedAt) >= staleBefore);
@@ -12106,5 +12109,35 @@ describe('persistent pre-run hook failure bounded exponential backoff', () => {
       process.off('unhandledRejection', onUnhandled);
       await scheduler.stop();
     }
+  });
+
+  it('hasRunningRunForSession reports storage running runs only while scheduler is started', async () => {
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    const scheduler = new Scheduler({
+      storage,
+      runner: { fire: async () => ({ sessionId: 'sess-run', resultText: 'ok' }) },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+    });
+    await storage.insertRun({
+      id: 'run-active',
+      scheduleId: 'sch-1',
+      sessionId: 'sess-run',
+      firedAt: clock.now() - 5_000,
+      heartbeatAt: clock.now() - 2_000,
+      status: 'running',
+    });
+
+    expect(await scheduler.hasRunningRunForSession('sess-run')).toBe(false);
+    await scheduler.start();
+    try {
+      expect(await scheduler.hasRunningRunForSession('sess-run')).toBe(true);
+      expect(await scheduler.hasRunningRunForSession('sess-other')).toBe(false);
+    } finally {
+      await scheduler.stop({ interrupted: true });
+    }
+    expect(await scheduler.hasRunningRunForSession('sess-run')).toBe(false);
   });
 });
