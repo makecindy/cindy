@@ -1186,8 +1186,8 @@ function normalizeFamilyKey(raw: string | null | undefined): string {
   const lower = (raw ?? '').trim().toLowerCase();
   if (!lower) return 'unknown';
   const head = lower.split(':')[0]!;
-  if (head === 'anthropic' || /^anthropic-sub-[a-f0-9]{8}$/.test(head) || head.startsWith('claude')) return 'claude';
-  if (head === 'openai' || /^openai-sub-[a-f0-9]{8}$/.test(head) || head === 'codex' || head.startsWith('chatgpt')) return 'codex';
+  if (head === 'anthropic' || /^anthropic-(?:sub-)?[a-f0-9]{8}$/.test(head) || head.startsWith('claude')) return 'claude';
+  if (head === 'openai' || /^openai-(?:sub-)?[a-f0-9]{8}$/.test(head) || head === 'codex' || head.startsWith('chatgpt')) return 'codex';
   if (head === 'xai' || head === 'grok') return 'grok';
   if (lower === 'zhipu' || lower === 'glm' || lower.includes('zhipu') || lower.includes('zai')) return 'zhipu';
   if (lower === 'kimi' || lower.includes('kimi')) return 'kimi';
@@ -1214,7 +1214,7 @@ export function normalizeCapacityPlanTier(
     if (/\b5x\b|max[_\s-]*5/i.test(plan)) {
       return { family, tierKey: 'max-5x', multiplier: 5, defaultWeeklyUsd: 1000 };
     }
-    if (/\bmax\b/i.test(plan)) {
+    if (/\bmax\b|(?:^|[^a-z])premium\b/i.test(plan)) {
       return { family, tierKey: 'max-5x', multiplier: 5, defaultWeeklyUsd: 1000 };
     }
     if (/\b(team|enterprise)\b/i.test(plan)) {
@@ -1305,9 +1305,19 @@ export function capacityPlanLabel(family: string | null | undefined, account: {
     ...(tierNamedByDisplay ? [account?.planDisplayName] : []),
     account?.planTier, account?.planType, account?.planDisplayName, account?.plan,
   ];
-  return labels.find((label): label is string =>
-    typeof label === 'string' && normalizeCapacityPlanTier(family, label) !== null,
+  const label = labels.find((entry): entry is string =>
+    typeof entry === 'string' && normalizeCapacityPlanTier(family, entry) !== null,
   )?.trim() ?? null;
+  const planTier = typeof account?.planTier === 'string' ? account.planTier.trim() : '';
+  const seatTier = normalizeFamilyKey(family) === 'claude' && normalizeCapacityPlanTier(family, label)?.tierKey === 'team'
+    ? normalizeCapacityPlanTier(family, planTier)?.tierKey : undefined;
+  return seatTier?.startsWith('max-') ? planTier : label;
+}
+
+export function capacityPlanTierKey(
+  family: string | null | undefined, account: Parameters<typeof capacityPlanLabel>[1],
+): string | null {
+  return normalizeCapacityPlanTier(family, capacityPlanLabel(family, account))?.tierKey ?? null;
 }
 
 export const ANTIGRAVITY_SHARED_POOL_PRIOR_RATIO = 1 / 40;

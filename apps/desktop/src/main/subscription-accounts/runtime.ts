@@ -3160,7 +3160,10 @@ export async function readSubscriptionPoolResetAt(
 }
 export async function readSubscriptionPoolAccountUsages(
   providerId: string,
-): Promise<Array<{ kind: SubscriptionProvider; usage: Usage | undefined }> | undefined> {
+): Promise<Array<{
+  kind: SubscriptionProvider; usage: Usage | undefined;
+  account?: Pick<AccountSnapshot['auth'], 'plan' | 'planTier' | 'planDisplayName' | 'planType'>;
+}> | undefined> {
   const found = poolFor(providerId);
   if (!found || found.off || found.ref.apiKey) return undefined;
   const { kind: provider } = found;
@@ -3177,13 +3180,14 @@ export async function readSubscriptionPoolAccountUsages(
   );
   const available = accounts.flatMap((account, index) =>
     latestServing.has(account.id) && infos[index].auth.authenticated
-      ? [{ id: account.id, usage: infos[index].usage,
+      ? [{ id: account.id, usage: infos[index].usage, auth: infos[index].auth,
         accountKey: !infos[index].unavailable ? infos[index].accountKey : undefined }]
       : [],
   );
-  return accountProfileGroups(state, provider, available, account => account.accountKey).map(group => ({
+  return accountProfileGroups(state, provider, available, account => account.accountKey).map(([{ usage, auth }]) => ({
     kind: provider,
-    usage: group[0].usage,
+    usage,
+    account: { plan: auth.plan, planTier: auth.planTier, planDisplayName: auth.planDisplayName, planType: auth.planType },
   }));
 }
 function accountUsage(usage: Usage | undefined): { usage?: SubscriptionAccountUsage } {
