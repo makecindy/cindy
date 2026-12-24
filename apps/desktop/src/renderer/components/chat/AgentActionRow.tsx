@@ -1,5 +1,5 @@
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
-import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
 import type { WorkStepState } from '@cindy/maker-shared/work-activity-projection';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
@@ -692,7 +692,7 @@ export function AgentActionRow({
   const resultUnconfirmed = message.piToolResultUnconfirmed === true && toolResult === undefined;
   const generatedImagesShownOutside = useContext(GeneratedImagesShownOutsideContext);
   const processMedia = useMemo(() => {
-    const media = readToolProcessMedia(toolResult);
+    const media = toolStepPreviewMedia(message.toolName, toolResult);
     if (!generatedImagesShownOutside) return media;
     const shownOutside = new Set(generatedImageStepImages(message.toolName, toolResult).map((image) => image.url));
     return shownOutside.size ? media.filter((item) => !shownOutside.has(item.url)) : media;

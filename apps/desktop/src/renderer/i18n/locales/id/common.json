@@ -917,7 +917,12 @@
       "modelsEmpty": "Pemilik belum membuka model yang bisa dipakai.",
       "pausedNote": "Pemilik menjeda berbagi ini. Bisa dipakai lagi setelah dilanjutkan.",
       "offlineNote": "Komputer pemilik offline. Bisa dipakai lagi setelah online.",
-      "needsUpdateNote": "Pemilik perlu memperbarui Cindy sebelum berbagi ini bisa dipakai."
+      "needsUpdateNote": "Pemilik perlu memperbarui Cindy sebelum berbagi ini bisa dipakai.",
+      "modelSettings": {
+        "configureAction": "Pengaturan model",
+        "contextLimitHint": "Atur batas jendela konteks default dan ambang pemadatan otomatis pilihan Anda untuk model bersama ini di komputer ini.",
+        "localOnlyNote": "Hanya berlaku untuk tugas yang dimulai dari komputer ini menggunakan penyedia bersama ini; tidak mengubah pengaturan pemilik."
+      }
     },
     "picker": {
       "unavailable": "Berbagi yang sudah tidak tersedia",
@@ -937,7 +942,8 @@
     },
     "runLimits": {
       "title": "Batas tugas jarak jauh",
-      "description": "Berlaku untuk semua penyedia di komputer ini, termasuk komputer lain milikmu dan perangkat yang memakai penyedia yang dibagikan. Tugas yang sudah selesai menjawab tetap dihitung sampai diambil kembali. Tugas yang berjalan langsung di komputer ini tidak dihitung.",
+      "description": "Berlaku untuk semua penyedia di komputer ini. Selama belum ada batas terpisah untuk tugas yang terhubung langsung dengan akunmu sendiri, komputer lain milikmu, perangkat yang diundang, dan tugas yang diteruskan lewat grup berbagi batas ini. Tugas yang sudah selesai menjawab tetap dihitung sampai diambil kembali. Tugas yang berjalan langsung di komputer ini tidak dihitung.",
+      "descriptionOwner": "Tugas yang terhubung langsung dengan akunmu sendiri punya batas terpisah. Batas default kini hanya berlaku untuk perangkat yang diundang dan tugas yang diteruskan lewat grup; tugas yang terhubung langsung dengan akunmu sendiri dihitung dengan batas terpisah tersebut. Tugas yang sudah selesai menjawab tetap dihitung sampai diambil kembali. Tugas yang berjalan langsung di komputer ini tidak dihitung.",
       "perDevice": "Jumlah tugas maksimum per perangkat yang terhubung",
       "total": "Jumlah tugas maksimum untuk semua perangkat yang terhubung",
       "invalid": "Masukkan bilangan bulat 1 sampai {{max}}. Batas per perangkat tidak boleh melebihi batas total.",
@@ -3892,7 +3898,7 @@
       "shortcut": {
         "label": "Pintasan",
         "hint": "Mendukung kombinasi tombol, tombol tunggal F1-F24, serta menahan Command, Option, Control, atau Fn kiri/kanan.",
-        "linuxUnsupported": "Rilis pertama Linux belum mendukung pintasan input suara global. Pakai tombol input suara di dalam aplikasi.",
+        "linuxUnsupported": "Di Wayland, gunakan pintasan ini di kolom input Cindy. Penggunaan lintas aplikasi memerlukan sesi X11 (Xorg).",
         "ariaLabel": "Atur pintasan",
         "recording": "Tekan pintasan baru",
         "none": "Belum diatur",
@@ -5160,11 +5166,12 @@
           "contextLimitAria": "Batas konteks (token, K, atau M)",
           "compaction": {
             "title": "Pemadatan otomatis",
-            "hint": "Padatkan konteks ketika pemakaian mencapai persentase yang dipilih. Semakin rendah nilainya, semakin awal pemadatan; waktu sebenarnya tetap dibatasi engine.",
+            "hint": "Secara default mengikuti ambang pemadatan bawaan mesin tanpa pembatasan tambahan. Geser untuk menetapkan persentase khusus.",
             "defaultBadge": "Default",
             "sliderAria": "Sesuaikan ambang pemadatan otomatis",
             "restoreAria": "Pulihkan rasio pemadatan otomatis default",
-            "timing": "Berlaku untuk semua engine yang tersedia untuk model dan sumber ini pada pemakaian berikutnya, tanpa menghentikan balasan yang sedang berjalan."
+            "timing": "Berlaku untuk semua engine yang tersedia untuk model dan sumber ini pada pemakaian berikutnya, tanpa menghentikan balasan yang sedang berjalan.",
+            "nativeValue": "Bawaan mesin"
           },
           "antigravityHydrogenDescription": "Dirancang untuk pengkodean sehari-hari dan eksekusi cepat.",
           "contextLimitRoute": "Sekarang {{tokens}} token",
@@ -11002,6 +11009,7 @@
       "errors": {
         "fileInvalid": "Bukan berkas Plugin .cindy yang valid",
         "hostUnsupported": "Versi Cindy ini tidak dapat membaca format manifes Plugin ini.",
+        "restartRequired": "Plugin diaktifkan, tetapi saat ini tidak tersedia. Mulai ulang Cindy untuk menggunakannya kembali.",
         "reinstallCleanupPending": "Uninstal sebelumnya belum selesai. Coba pasang plugin lagi nanti.",
         "reinstallStartupCleanupPending": "Uninstal sebelumnya belum selesai. Cindy akan melanjutkan pembersihan saat berikutnya dijalankan. Kamu bisa memasang ulang plugin setelah pembersihan selesai.",
         "alreadyInstalled": "Plugin ini sudah terpasang",
@@ -11583,6 +11591,27 @@
         "versionUnknown": "Versi tidak diketahui",
         "noPendingVersion": "Tidak ada versi yang menunggu tinjauan",
         "versionFacts": "Status versi",
+        "viewPlugin": "Lihat plugin",
+        "previewMarket": "Pratinjau pasar",
+        "updatedOn": "Diperbarui {{date}}",
+        "viewSubmission": "Lihat pengajuan",
+        "trend": "Ringkasan",
+        "trendHelp": "Operasi berhasil yang dilaporkan per hari UTC. Instalasi baru dikenali oleh perangkat, tanpa pembaruan, instalasi ulang, pemulihan, dan perubahan sumber.",
+        "weekChange": "{{metric}} 7 hari terakhir dibandingkan 7 hari sebelumnya",
+        "statsUnavailable": "Data untuk sementara tidak tersedia.",
+        "noOperations": "Tidak ada catatan untuk “{{metric}}” dalam 7 hari terakhir.",
+        "allRatings": "Semua",
+        "currentRatings": "Saat ini v{{release}}",
+        "lowRatings": "1–2 bintang",
+        "noMatchingReviews": "Belum ada ulasan yang sesuai",
+        "trendPeriod": "{{days}} hari terakhir",
+        "installs": "Instalasi baru",
+        "updates": "Pembaruan",
+        "uninstalls": "Penghapusan",
+        "missingDays": "Tanda pisah (—) berarti data tidak tersedia.",
+        "feedback": "Ulasan pengguna",
+        "invite": "Undang untuk mencoba",
+        "viewChanges": "Lihat perubahan",
         "publishing": "Pengelolaan publikasi",
         "latestSubmission": "Pengajuan terakhir",
         "noSubmission": "Belum ada pengajuan",
@@ -11736,8 +11765,8 @@
         "keepReview": "Pertahankan tinjauan",
         "cancelledAt": "Waktu pembatalan",
         "cancelled": "Dibatalkan",
-        "cancelReviewCompleted": "Tinjauan ini dibatalkan. Versi yang sedang tayang tidak terpengaruh.",
-        "cancelReviewAlreadyFinal": "Tinjauan sudah selesai, jadi tidak dibatalkan. Hasil sebenarnya ditampilkan di bawah.",
+        "cancelReviewCompleted": "Tinjauan v{{version}} dibatalkan.",
+        "cancelReviewAlreadyFinal": "Tinjauan v{{version}} sudah selesai dan tidak dapat dibatalkan.",
         "submitFailed": "Pengajuan gagal",
         "viewDetails": "Lihat detail",
         "publishTo": "Publikasikan ke",
@@ -12100,6 +12129,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (saat tersambung ke daya)",
+      "keepAwakeOnBattery": "Tetap aktif saat menggunakan baterai",
+      "batteryHint": "Nonaktifkan opsi ini untuk mengikuti pengaturan tidur sistem saat menggunakan baterai.",
+      "batteryPrivacyHint": "Layar privasi menjaga komputer tetap aktif saat menggunakan baterai.",
       "title": "Saat kamu pergi",
       "mode": {
         "system": {
