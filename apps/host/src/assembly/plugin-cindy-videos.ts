@@ -18,6 +18,7 @@ import {
 } from '../../../desktop/src/main/model-access/mediaModelsCore.js';
 import { broadcastSessionSpend } from '../../../desktop/src/main/sessionSpendBroadcasterCore.js';
 import { broadcastTurnCostPayload } from '../../../desktop/src/main/turnCostBroadcasterCore.js';
+import { rebroadcastTodaySpend } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { fetchGatewayVideoSettlementWith } from '../../../desktop/src/main/usage/gatewayVideoSettlementPollCore.js';
 import {
   createGatewayVideoSettlementService,
@@ -104,7 +105,7 @@ export function createHostPluginCindyVideoPorts(sources: HostPluginCindyVideoSou
     broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
     broadcastSchedulerChanged: scheduleId => notifyHostScheduleChanged(scheduleId),
     broadcastSessionSpend: (payload, scope) => broadcastSessionSpend(payload, scope),
-    rebroadcastTodaySpend: () => {},
+    rebroadcastTodaySpend: scope => rebroadcastTodaySpend(scope),
     log,
   });
 
