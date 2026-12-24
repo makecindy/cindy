@@ -1091,7 +1091,11 @@ function ExpandedView({
   const confirmTaskArchive = useConfirmTaskArchive();
   const handleScheduleDeleted = useStableCallback(
     async ({ disposition, affectedSessionIds }: DeletedScheduleGeneratedSessionResult) => {
-      await refreshSessions();
+      try {
+        await refreshSessions();
+      } catch (err) {
+        log.error('[schedule delete] refresh sessions failed', err);
+      }
       if (
         disposition !== 'keep' &&
         viewedSessionId &&
