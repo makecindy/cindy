@@ -9,7 +9,6 @@ const mobile = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const desktop = path.resolve(mobile, '../desktop/native/agent-island');
 const helperSource = path.join(desktop, 'macos-agent-island-helper.swift');
 const widgetSource = path.join(desktop, 'live-activity/CindyAgentActivityWidget.swift');
-const palette = fs.readFileSync(widgetSource, 'utf8');
 const skin = 'cindy';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const sourceHashes = Object.fromEntries([helperSource, widgetSource,
@@ -49,14 +48,9 @@ try {
     const image = `Assets.xcassets/${name}.imageset`;
     write(`${image}/${name}.png`, fs.readFileSync(path.join(work, `${skin}-${status}.png`)));
     write(`${image}/Contents.json`, json({ images: [{ filename: `${name}.png`, idiom: 'universal' }], info: { author: 'xcode', version: 1 } }));
-    const match = palette.match(new RegExp(`static let ${status} = Color\\(red: ([\\d.]+), green: ([\\d.]+), blue: ([\\d.]+)\\)`));
-    if (!match) throw new Error(`Desktop ${status} palette declaration changed; update the exporter.`);
-    write(`Assets.xcassets/${name}.colorset/Contents.json`, json({ colors: [{ idiom: 'universal', color: {
-      'color-space': 'srgb', components: { red: match[1], green: match[2], blue: match[3], alpha: '1.0' },
-    } }], info: { author: 'xcode', version: 1 } }));
   }
   fs.writeFileSync(manifestPath, json({ defaultMascot: skin, sources: sourceHashes, files }));
-  console.log(`Exported desktop ${skin} artwork and status colors for iPhone.`);
+  console.log(`Exported desktop ${skin} artwork for iPhone.`);
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }
