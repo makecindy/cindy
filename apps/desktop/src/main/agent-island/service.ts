@@ -8,6 +8,7 @@ import { release as getOsRelease } from 'node:os';
 import { TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { keepInboxCountedTasks, projectHostTaskActivity, type StartupInterruptedTask } from '../device-link/taskActivity.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { readSessionInboxFacts, type SessionInboxFacts } from '../localDb/sessionInboxFacts.js';
 import { SESSION_ACTIVITY_CHANNEL, type SessionActivityPayload } from '@cindy/device-link';
 import {
@@ -2269,12 +2270,14 @@ export class AgentIslandService {
     return count;
   }
 
-  private startupInterrupted: { scope: string; tasks: readonly StartupInterruptedTask[] } | undefined;
+  private startupInterrupted: { scope: string; epoch: number | undefined; tasks: readonly StartupInterruptedTask[] } | undefined;
 
   setStartupInterruptedTasks(tasks: readonly StartupInterruptedTask[]): void {
     const scope = activeOwnerScopeKey();
-    if (this.startupInterrupted?.scope === scope && JSON.stringify(this.startupInterrupted.tasks) === JSON.stringify(tasks)) return;
-    this.startupInterrupted = { scope, tasks };
+    const epoch = getCurrentDbClientSnapshot()?.clientEpoch;
+    if (this.startupInterrupted?.scope === scope && this.startupInterrupted.epoch === epoch
+      && JSON.stringify(this.startupInterrupted.tasks) === JSON.stringify(tasks)) return;
+    this.startupInterrupted = { scope, epoch, tasks };
     this.notifyTaskOverview();
   }
 
@@ -2283,7 +2286,7 @@ export class AgentIslandService {
 
   getForegroundTaskActivity() {
     const interrupted = !isAppSessionBoundaryPending() && this.startupInterrupted?.scope === activeOwnerScopeKey()
-      ? this.startupInterrupted.tasks : undefined;
+      && this.startupInterrupted.epoch === getCurrentDbClientSnapshot()?.clientEpoch ? this.startupInterrupted.tasks : undefined;
     const summary = projectHostTaskActivity(this.getLocalTaskOverview(), { includeCompanion: true, interrupted });
     const key = JSON.stringify(summary);
     if (key !== this.foregroundSummaryKey) {

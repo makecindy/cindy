@@ -128,3 +128,15 @@ it('does not send late failures when the database cannot be read at the deadline
   notice.update(activity([task('late', 'late:1')]), allowed);
   expect(send).not.toHaveBeenCalled();
 });
+
+it('allows one notification for each account, without resetting when returning to the same account', () => {
+  const { send, make } = harness();
+  const notice = make();
+  notice.online('account-a');
+  notice.update(activity([task('a', 'a:1')]), allowed, 'account-a');
+  notice.online('account-b');
+  notice.update(activity([task('b', 'b:1')]), allowed, 'account-b');
+  notice.online('account-a');
+  notice.update(activity([task('another', 'another:1')]), allowed, 'account-a');
+  expect(send.mock.calls.map(([, tasks]) => tasks[0].sessionId)).toEqual(['a', 'b']);
+});

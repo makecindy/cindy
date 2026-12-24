@@ -3800,8 +3800,10 @@ const STARTUP_AUTO_RESUME_DISPATCH_SETTLE_TIMEOUT_MS = 45_000;
 export async function readStartupInterruptedActivity(): Promise<StartupInterruptedActivity> {
   const scope = activeOwnerScopeKey();
   const startup = startupAutoResumeState;
+  const db = getCurrentDbClientSnapshot();
   const pending = { waiting: true, unresolved: null, tasks: [] };
-  const current = () => startup === startupAutoResumeState && scope === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
+  const current = () => db !== null && db === getCurrentDbClientSnapshot() && startup === startupAutoResumeState
+    && scope === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
   if (!current() || startup?.scope !== scope || !startup.decided) return pending;
   const rows = await listInterruptedPendingRows({ includeBotTasks: true });
   const questions = await findInterruptedAwaitingAnswerCards(rows);

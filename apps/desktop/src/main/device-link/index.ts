@@ -25,7 +25,7 @@ import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalServi
 import os from 'node:os';
 import { isCindyApp } from '@cindy/maker-shared/device-list';
 import type { AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
-import { createTaskActivityPublisher, projectHostTaskActivity, type StartupInterruptedActivity } from './taskActivity.js';
+import { createStartupInterruptedActivityReader, createTaskActivityPublisher, projectHostTaskActivity, type StartupInterruptedActivity } from './taskActivity.js';
 import { createStartupInterruptedNotice } from './startupInterruptedNotice.js';
 import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop.js';
 import { tryPeerInvoke, stopFilePeers, stopFilePeerStreams, setFilePeerStreamTransport } from './filePeer';
@@ -143,7 +143,7 @@ import { createLogger } from '../logger';
 import { markStartupMilestone } from '../startupTimeline';
 import { onQuit } from '../lifecycle';
 import { captureMemberPolicy, pendingMemberConfirmation, settlePublishedMemberPolicy } from './memberWriteFence.js';
-import { getCurrentDbClientUserId } from '../localDb/client/current';
+import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, onCurrentDbClientInstalled } from '../localDb/client/current';
 import { isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
 import { currentLinkTraffic, flushLinkTraffic } from './linkTraffic.desktop';
 import { openLinkWebSocket } from './linkWebSocket.desktop';
@@ -1687,7 +1687,32 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   let activityEndpointUnsupportedScope: string | null = null;
   let activityRejectedAuthToken: string | null = null;
   let lastActivityUpload: { key: string; at: number } | undefined;
-  const startupNotice = options.readStartupInterruptedActivity ? createStartupInterruptedNotice((id, tasks) => {
+  const noticeAccount = () => {
+    const user = authManager.getCurrentUserId();
+    return user ? JSON.stringify([authManager.getActiveAuthRealm(), user]) : null;
+  };
+  let startupNotice: ReturnType<typeof createStartupInterruptedNotice> | undefined;
+  const startupReader: ReturnType<typeof createStartupInterruptedActivityReader> | undefined =
+    options.readStartupInterruptedActivity && createStartupInterruptedActivityReader(
+      () => {
+        const db = getCurrentDbClientSnapshot();
+        return db && !isAppSessionBoundaryPending() ? JSON.stringify([activeOwnerScopeKey(), db.clientEpoch]) : null;
+      },
+      options.readStartupInterruptedActivity,
+      activity => {
+        const account = noticeAccount();
+        if (!account || getDeviceLinkStatus() !== 'online') return;
+        const enabled = readDeviceLinkSettings().remoteControlEnabled;
+        if (activity.unresolved !== null) options.taskActivity?.setStartupInterruptedTasks?.(enabled ? activity.tasks : []);
+        try {
+          startupNotice?.update(activity, task => enabled && options.isDesktopFocused?.() !== true
+            && !isSessionNotificationsMutedSync(task.sessionId) && getControllersForTopic(`session:${task.sessionId}`).length === 0, account);
+        } catch {
+          log.warn('Startup interruption notification could not be processed');
+        }
+      },
+    );
+  if (startupReader) startupNotice = createStartupInterruptedNotice((id, tasks) => {
     const target = tasks[0];
     const deviceId = getSelfDeviceId();
     const recipientId = authManager.getCurrentUserId();
@@ -1700,27 +1725,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     const notice = { ...payload, notificationId: id, collapseId: id, recipientId };
     if (isDelegatedToLiveDaemon()) sendNotifyViaRemoteDaemon(notice);
     else if (client) sendNotifyToPhones(client, notice);
-  }, () => readStartupTasks().then(refreshDeviceLinkTaskActivity)) : undefined;
-  let startupRead = 0;
-  async function readStartupTasks(signal?: AbortSignal) {
-    if (!options.readStartupInterruptedActivity || getDeviceLinkStatus() !== 'online'
-      || activeSelfHostedRelay() || isAppSessionBoundaryPending()) return undefined;
-    const owner = activeOwnerScopeKey();
-    const revision = ++startupRead;
-    const startup = await options.readStartupInterruptedActivity();
-    if (revision !== startupRead || signal?.aborted || owner !== activeOwnerScopeKey()
-      || isAppSessionBoundaryPending() || getDeviceLinkStatus() !== 'online') return undefined;
-    const enabled = readDeviceLinkSettings().remoteControlEnabled;
-    const interrupted = enabled ? startup.tasks : [];
-    options.taskActivity?.setStartupInterruptedTasks?.(interrupted);
-    try {
-      startupNotice?.update(startup, task => enabled && options.isDesktopFocused?.() !== true
-        && !isSessionNotificationsMutedSync(task.sessionId) && getControllersForTopic(`session:${task.sessionId}`).length === 0);
-    } catch {
-      log.warn('Startup interruption notification could not be processed');
-    }
-    return interrupted;
-  }
+  }, async account => {
+    if (account === noticeAccount() && getDeviceLinkStatus() === 'online') await startupReader.refresh(true);
+  });
   const taskActivityPublisher = createTaskActivityPublisher(async signal => {
     if (activeSelfHostedRelay() || isAppSessionBoundaryPending()) return;
     const island = options.taskActivity;
@@ -1729,11 +1736,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (!island || !token || !userId) return;
     const baseUrl = officialDeviceLinkApiBase();
     const scope = `${baseUrl}:${userId}:${authManager.getDeviceId() ?? ''}`;
-    const interrupted = await readStartupTasks(signal);
+    startupNotice?.online(noticeAccount());
+    void startupReader?.refresh().catch(() => undefined);
     if (signal.aborted || userId !== authManager.getCurrentUserId() || isAppSessionBoundaryPending()
       || activityEndpointUnsupportedScope === scope || activityRejectedAuthToken === token) return;
-    if (options.readStartupInterruptedActivity && interrupted === undefined) return;
     const remoteControlEnabled = readDeviceLinkSettings().remoteControlEnabled;
+    const interrupted = remoteControlEnabled ? startupReader?.cached()?.tasks : undefined;
     const body = projectHostTaskActivity(remoteControlEnabled ? island.getLocalTaskOverview() : [], { interrupted });
     const key = JSON.stringify([baseUrl, userId, body]);
     if (lastActivityUpload?.key === key && Date.now() - lastActivityUpload.at < 55_000) return;
@@ -1754,15 +1762,17 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   }, () => lastActivityUpload?.at);
   const unsubscribeTaskActivity = options.taskActivity?.subscribeTaskOverview(taskActivityPublisher.changed);
   taskActivityShareChanged = taskActivityPublisher.changed;
+  const stopDbActivity = startupReader && onCurrentDbClientInstalled(taskActivityPublisher.changed);
   const setTaskActivityOnline = (online: boolean) => {
-    if (!online) startupRead++;
+    if (!online) startupReader?.invalidate();
     taskActivityPublisher.setOnline(online);
-    if (online) startupNotice?.online();
+    if (online) startupNotice?.online(noticeAccount());
   };
   taskActivityOnlineChanged = startupNotice ? setTaskActivityOnline : null;
   onQuit('task-activity-push', () => {
     taskActivityOnlineChanged = taskActivityShareChanged = null;
-    startupRead++;
+    startupReader?.invalidate();
+    stopDbActivity?.();
     unsubscribeTaskActivity?.();
     taskActivityPublisher.dispose();
     startupNotice?.dispose();

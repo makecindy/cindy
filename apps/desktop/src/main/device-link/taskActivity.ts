@@ -43,6 +43,40 @@ export interface StartupInterruptedActivity {
   tasks: StartupInterruptedTask[];
 }
 
+export function createStartupInterruptedActivityReader(
+  scope: () => string | null,
+  read: () => Promise<StartupInterruptedActivity>,
+  changed: (activity: StartupInterruptedActivity) => void,
+) {
+  let entry: { key: string; cached?: StartupInterruptedActivity; reading?: object } | undefined;
+  const current = () => {
+    const key = scope();
+    if (key !== entry?.key) entry = key === null ? undefined : { key };
+    return entry;
+  };
+  return {
+    cached: () => current()?.cached,
+    invalidate() {
+      if (entry) entry.reading = undefined;
+    },
+    async refresh(replace = false) {
+      const state = current();
+      if (!state || (state.cached?.waiting === false && state.cached.unresolved?.length === 0)
+        || (state.reading && !replace)) return;
+      const request = {};
+      state.reading = request;
+      try {
+        const activity = await read();
+        if (state !== current() || state.reading !== request) return;
+        if (activity.unresolved !== null) state.cached = activity;
+        changed(activity);
+      } finally {
+        if (state.reading === request) state.reading = undefined;
+      }
+    },
+  };
+}
+
 export function projectHostTaskActivity(
   snapshots: readonly AgentIslandSessionSnapshot[],
   options: { includeCompanion?: boolean; interrupted?: readonly StartupInterruptedTask[] } = {},

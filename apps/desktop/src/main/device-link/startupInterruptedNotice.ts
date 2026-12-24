@@ -6,6 +6,7 @@ import { retireMobileNotification } from './notificationDismissalHost.js';
 import type { StartupInterruptedActivity, StartupInterruptedTask } from './taskActivity.js';
 
 const NOTICE_WINDOW_MS = 180_000;
+const NOTICE_READ_TIMEOUT_MS = 2_000;
 const RETENTION_MS = 30 * 86_400_000;
 
 interface Notice {
@@ -32,26 +33,33 @@ const storage = createOverrideSettingsFile<{ notices: Notice[] }>({
 
 export function createStartupInterruptedNotice(
   send: (id: string, tasks: readonly StartupInterruptedTask[]) => void,
-  refresh: () => void | Promise<void>,
+  refresh: (account: string) => void | Promise<void>,
   read = () => storage.read().notices,
   save = (notices: Notice[]) => storage.writePatch({ notices }),
   retire = retireMobileNotification,
 ) {
-  let deadline = 0;
-  let closed = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const boots = new Map<string, { deadline: number; closed: boolean; timer?: ReturnType<typeof setTimeout> }>();
   return {
-    online() {
-      if (deadline) return;
-      deadline = Date.now() + NOTICE_WINDOW_MS;
-      timer = setTimeout(() => {
-        void Promise.resolve().then(refresh).catch(() => { closed = true; });
+    online(account: string | null = '') {
+      if (account === null || boots.has(account)) return;
+      const boot = { deadline: Date.now() + NOTICE_WINDOW_MS, closed: false };
+      const timer = setTimeout(() => {
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        const limit = new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('Startup notice read timed out')), NOTICE_READ_TIMEOUT_MS);
+          timeout.unref?.();
+        });
+        void Promise.race([Promise.resolve().then(() => refresh(account)), limit])
+          .catch(() => { boot.closed = true; })
+          .finally(() => clearTimeout(timeout));
       }, NOTICE_WINDOW_MS);
       timer.unref?.();
+      boots.set(account, Object.assign(boot, { timer }));
     },
-    dispose() { clearTimeout(timer); },
-    update(activity: StartupInterruptedActivity, eligible: (task: StartupInterruptedTask) => boolean) {
-      if (!deadline) return;
+    dispose() { for (const boot of boots.values()) clearTimeout(boot.timer); },
+    update(activity: StartupInterruptedActivity, eligible: (task: StartupInterruptedTask) => boolean, account = '') {
+      const boot = boots.get(account);
+      if (!boot) return;
       const now = Date.now();
       const unresolved = activity.unresolved && new Set(activity.unresolved);
       let dirty = false;
@@ -63,9 +71,9 @@ export function createStartupInterruptedNotice(
         return { ...notice, retired: true };
       });
       if (dirty || notices.length !== stored.length) save(notices);
-      if (closed || (activity.waiting && now < deadline)) return;
-      closed = true;
-      clearTimeout(timer);
+      if (boot.closed || (activity.waiting && now < boot.deadline)) return;
+      boot.closed = true;
+      clearTimeout(boot.timer);
       const seen = new Set(notices.flatMap(notice => notice.interruptions));
       const tasks = activity.tasks.filter(task => eligible(task) && task.interruptions.some(key => !seen.has(key)));
       if (!tasks.length) return;

@@ -3559,8 +3559,10 @@ it('projects only settled startup interruptions, with Worker turns grouped under
     orcaRole: /^(worker|reported|missing-lead|invisible)/.test(sessionId) ? 'worker' : null,
   }]));
   const getSessionRowSnapshotStrict = vi.fn(async (id: string) => rowsById.get(id));
+  const database = {};
   const entry = loadStartupInterruptedEntry({
     activeOwnerScopeKey: () => 'owner',
+    getCurrentDbClientSnapshot: () => database,
     isAppSessionBoundaryPending: () => false,
     startupAutoResumeState: { scope: 'owner', get decided() { return decided; } },
     listInterruptedPendingRows: async () => rows,

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AgentIslandSessionSnapshot } from '../../../shared/agentIsland.js';
 import type { SessionInboxFacts } from '../../localDb/sessionInboxFacts.js';
-import { createTaskActivityPublisher, keepInboxCountedTasks, projectHostTaskActivity } from '../taskActivity';
+import { createStartupInterruptedActivityReader, createTaskActivityPublisher, keepInboxCountedTasks, projectHostTaskActivity, type StartupInterruptedActivity } from '../taskActivity';
 
 afterEach(() => vi.useRealTimers());
 const row = (sessionId: string, phase: AgentIslandSessionSnapshot['phase'], attention = false) =>
@@ -134,4 +134,75 @@ it('projects startup interruptions as waiting without counting a Lead twice', ()
   expect(projectHostTaskActivity([row('lead', 'needs-interaction')], { interrupted }).waitingCount).toBe(1);
   expect(projectHostTaskActivity([row('lead', 'needs-interaction')]).waitingCount).toBe(1);
   expect(projectHostTaskActivity([])).toMatchObject({ waitingCount: 0, unreadCount: 0, selected: null });
+});
+
+const startupActivity = (sessionId: string): StartupInterruptedActivity => ({
+  waiting: false,
+  unresolved: [sessionId],
+  tasks: [{ sessionId, title: sessionId, startedAt: 1, direct: true, interruptions: [sessionId] }],
+});
+
+it.each(['rejected', 'hung', 'superseded'] as const)(
+  'uploads ordinary activity without waiting for a %s startup read',
+  async failure => {
+    vi.useFakeTimers();
+    let finishOld!: (activity: StartupInterruptedActivity) => void;
+    const stalled = new Promise<StartupInterruptedActivity>(resolve => { finishOld = resolve; });
+    const load = vi.fn<() => Promise<StartupInterruptedActivity>>()
+      .mockResolvedValueOnce(startupActivity('kept'))
+      .mockImplementationOnce(() => failure === 'rejected' ? Promise.reject(new Error('db')) : stalled)
+      .mockResolvedValue(startupActivity('replacement'));
+    const changed = vi.fn();
+    const cache = createStartupInterruptedActivityReader(() => 'account:db', load, changed);
+    await cache.refresh();
+    const uploads: ReturnType<typeof projectHostTaskActivity>[] = [];
+    let lastUpload: number | undefined;
+    let ordinary = row('regular', 'running');
+    const publisher = createTaskActivityPublisher(async () => {
+      void cache.refresh().catch(() => undefined);
+      uploads.push(projectHostTaskActivity([ordinary], { interrupted: cache.cached()?.tasks }));
+      lastUpload = Date.now();
+    }, () => lastUpload);
+    publisher.setOnline(true);
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(uploads).toEqual([expect.objectContaining({ runningCount: 1, waitingCount: 1 })]);
+      expect(changed).toHaveBeenCalledTimes(1);
+      if (failure === 'superseded') {
+        await cache.refresh(true);
+        finishOld(startupActivity('obsolete'));
+        await Promise.resolve();
+      }
+      ordinary = row('regular', 'completed', true);
+      publisher.changed();
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(uploads[1]).toMatchObject({ runningCount: 0, unreadCount: 1, waitingCount: 1 });
+      expect(uploads[1].selected?.sessionId).toBe(failure === 'superseded' ? 'replacement' : 'kept');
+      expect(changed.mock.calls.flat().some(activity => activity.tasks[0]?.sessionId === 'obsolete')).toBe(false);
+    } finally {
+      publisher.dispose();
+    }
+  },
+);
+
+it('skips all later reads for a settled empty database and starts fresh after replacement', async () => {
+  let key = 'account-a:db-1';
+  const load = vi.fn<() => Promise<StartupInterruptedActivity>>()
+    .mockResolvedValueOnce({ waiting: true, unresolved: null, tasks: [] })
+    .mockResolvedValueOnce({ waiting: false, unresolved: [], tasks: [] })
+    .mockResolvedValue(startupActivity('new'));
+  const reader = createStartupInterruptedActivityReader(() => key, load, vi.fn());
+  await reader.refresh();
+  await reader.refresh();
+  await reader.refresh();
+  await reader.refresh(true);
+  expect(load).toHaveBeenCalledTimes(2);
+  key = 'account-a:db-2';
+  expect(reader.cached()).toBeUndefined();
+  await reader.refresh();
+  expect(load).toHaveBeenCalledTimes(3);
+  key = 'account-b:db-1';
+  expect(reader.cached()).toBeUndefined();
+  await reader.refresh();
+  expect(load).toHaveBeenCalledTimes(4);
 });
