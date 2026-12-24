@@ -181,9 +181,13 @@ export interface CleanupWindowsDeps {
   runTool?: (file: string, args: string[], timeoutMs: number) => Promise<string>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  isChildRunning?: () => boolean;
 }
 
-export async function cleanupWindowsMsysGroup(child: ChildProcess, file: ScriptFile, shell: ExecutorShell, budgetMs = 1_500, deps: CleanupWindowsDeps = {}): Promise<boolean> {
+export async function cleanupWindowsMsysGroup(
+  child: { pid?: number | undefined; exitCode?: number | null; signalCode?: NodeJS.Signals | null },
+  file: ScriptFile, shell: ExecutorShell, budgetMs = 1_500, deps: CleanupWindowsDeps = {},
+): Promise<boolean> {
   if (process.platform !== 'win32' || shell.dialect !== 'bash') return false;
   const now = deps.now ?? Date.now;
   const deadline = now() + budgetMs;
@@ -193,6 +197,7 @@ export async function cleanupWindowsMsysGroup(child: ChildProcess, file: ScriptF
   };
   const resolveTool = deps.resolveTool ?? ((name: string) => siblingGitTool(shell.file, name));
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const childRunning = (): boolean => (deps.isChildRunning ? deps.isChildRunning() : child.exitCode === null && child.signalCode === null);
   const remaining = (): number => Math.max(0, deadline - now());
   const childPid = child.pid;
   let pgid: number | undefined;
@@ -204,10 +209,10 @@ export async function cleanupWindowsMsysGroup(child: ChildProcess, file: ScriptF
     } catch {}
   };
   await readPgid();
-  if ((pgid === undefined || bashWinPid === undefined) && child.exitCode === null && child.signalCode === null && remaining() > 0) {
+  if ((pgid === undefined || bashWinPid === undefined) && childRunning() && remaining() > 0) {
     const waitUntil = Math.min(deadline, now() + 300);
     while (pgid === undefined || bashWinPid === undefined) {
-      if (child.exitCode !== null || child.signalCode !== null || now() >= waitUntil || remaining() <= 0) break;
+      if (!childRunning() || now() >= waitUntil || remaining() <= 0) break;
       await sleep(Math.min(30, waitUntil - now(), remaining()));
       await readPgid();
     }
@@ -225,7 +230,7 @@ export async function cleanupWindowsMsysGroup(child: ChildProcess, file: ScriptF
     }
   }
   const pids: number[] = [];
-  if (childPid !== undefined && child.exitCode === null && child.signalCode === null) pids.push(childPid);
+  if (childPid !== undefined && childRunning()) pids.push(childPid);
   if (groupValidated) for (const pid of winPids) if (!pids.includes(pid)) pids.push(pid);
   if (pids.length && remaining() > 0) await runTool('taskkill', ['/T', '/F', ...pids.flatMap((pid) => ['/pid', String(pid)])], remaining());
   const kill = resolveTool('kill.exe');
@@ -335,8 +340,6 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
       let timedOut = false;
       let aborted = false;
       let settled = false;
-      let timer: NodeJS.Timeout | undefined;
-      let onAbort: () => void;
       const onChunk = (chunk: Buffer) => {
         if (settled) return;
         buffer.push(chunk);
@@ -364,7 +367,7 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
       const windowsMsysBash = process.platform === 'win32' && shell.dialect === 'bash';
       const releaseScope = () => (termination ??= (async () => {
         const msys = windowsMsysBash
-          ? cleanupWindowsMsysGroup(child, file, shell, completionBudget).catch(() => false)
+          ? cleanupWindowsMsysGroup(child, file, shell, completionBudget, { isChildRunning: () => !observation.exit && !observation.spawnFailed }).catch(() => false)
           : undefined;
         const scoped = await observation.terminate(completionBudget);
         await msys;
