@@ -18777,6 +18777,7 @@
       "taskInactive": "Esta tarea no puede recibir mensajes en este momento.",
       "inputNotSupported": "Este ordenador no permite enviar este tipo de mensaje a la tarea.",
       "taskClearedBeforeSend": "La tarea se ha vaciado o se está vaciando. El mensaje sigue guardado en este dispositivo.",
+      "pluginEngineLeadOnly": "El otro equipo solo acepta mensajes para esta tarea con motor de plugin desde el equipo del Lead.",
       "invalidInput": "El ordenador ha rechazado el mensaje porque contiene datos no válidos.",
       "maintenanceRetry": "El equipo se está preparando para el mantenimiento. Se ha conservado tu borrador. Vuelve a intentarlo más tarde.",
       "profileInUseByDesktop": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos. Ciérrala y vuelve a enviar.",
@@ -20001,6 +20002,7 @@
       "networkReconnecting": "Conexión interrumpida: reconectando ({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "El proveedor de modelos está ocupado temporalmente. Reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "Límite de solicitudes alcanzado: reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "Límite de solicitudes alcanzado: reintentando automáticamente ({{attempt}}/{{maxAttempts}})… Se espera poder reintentar después de {{resetAt}}.",
       "overloadBusy": "El proveedor de modelos está ocupado temporalmente y sin capacidad disponible. Pulsa «Reintentar» o cambia de modelo.",
       "overloadBusyNoRetry": "El proveedor de modelos está ocupado temporalmente y sin capacidad disponible. Vuelve a intentarlo más tarde o cambia de modelo.",
       "streamInterrupted": "La respuesta del proveedor de modelos se interrumpió a mitad de transmisión. Pulsa «Reintentar».",
@@ -29039,6 +29041,10 @@
   "crashDiagnosis": {
     "title": "Cindy se cerró inesperadamente",
     "description": "¿Quieres diagnosticar la causa? Prepararemos un borrador de tarea con los detalles del cierre y registros sin datos sensibles para que lo revises antes de enviarlo. También puede deberse a un cierre forzado o un corte de energía.",
+    "windowProcessKilled": {
+      "title": "El proceso de ventana de Cindy fue terminado externamente",
+      "description": "Otro programa o el sistema finalizó por la fuerza el proceso de ventana, lo que cerró Cindy. ¿Quieres diagnosticar la causa? Prepararemos un borrador de tarea con los detalles del cierre y registros sin datos sensibles para que lo revises antes de enviarlo."
+    },
     "diagnose": "Diagnosticar problema",
     "later": "Ahora no",
     "logExcerpt": "Registros relevantes (extracto, puede estar incompleto)",
