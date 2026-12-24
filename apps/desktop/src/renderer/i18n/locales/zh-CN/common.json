@@ -171,6 +171,14 @@
       "throttled": "刚刚刷新过余额，请稍后重试。",
       "unknown": "Cindy 无法加载供应商余额，请稍后重试。"
     },
+    "vercel": {
+      "balance": "团队 API 余额 {{amount}}",
+      "passRemaining": "Token Pass 剩余 {{amount}}",
+      "passUnreadable": "Token Pass 余额暂时无法读取",
+      "passResetsAt": "Token Pass 恢复时间 {{at}}",
+      "windowUsed": "5 小时窗口已用 {{used}} / {{limit}}",
+      "windowResetsAt": "5 小时窗口恢复时间 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "剩余 {{remaining}} / {{total}} credits"
     },
@@ -3006,7 +3014,7 @@
       "macRestartNote": "macOS 上需要重启应用才能生效。",
       "awayGuard": {
         "label": "用隐私屏代替锁屏",
-        "hint": "系统不再自动熄屏和锁屏，离开后改由隐私屏遮住屏幕，AI 可以继续操作；有人按键或点按才会锁屏。",
+        "hint": "开启后阻止电脑空闲休眠。本机任务运行或即将开始时保持屏幕常亮。没有任务时，屏幕仍可能熄灭或锁定。离开后改由隐私屏遮住屏幕，屏幕未锁定时 AI 可以继续操作；有人按键或点按会锁屏。",
         "permission": "需要在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Cindy，才能在有人碰电脑时立即锁屏。允许之前，电脑会照常熄屏、锁屏。",
         "preview": "立即试一下",
         "previewStarting": "正在打开隐私屏。遮住后按任意键，即可测试锁屏。",
@@ -3020,7 +3028,7 @@
           "hint": "键盘鼠标没人碰这么久后，盖上隐私屏。默认与系统熄屏时间一致。",
           "system": "按系统熄屏时间"
         },
-        "hintWindows": "系统不再自动熄屏和锁定，离开后改由隐私屏遮住屏幕，AI 可以继续操作；有人按键或点按才会锁定。",
+        "hintWindows": "开启后阻止电脑空闲休眠。本机任务运行或即将开始时保持屏幕常亮。没有任务时，屏幕仍可能熄灭或锁定。离开后改由隐私屏遮住屏幕，屏幕未锁定时 AI 可以继续操作；有人按键或点按会锁定。",
         "hintLinux": "系统不再自动熄屏和锁定，离开后改由隐私屏遮住屏幕，AI 可以继续操作；有人按键或点按才会锁定。",
         "permissionMissing": "隐私屏未开启。Cindy 需要系统授权，才能在有人按键或点击时锁定 Mac。",
         "checkFailed": "暂时无法确认这台电脑的隐私屏权限。",
@@ -4393,6 +4401,8 @@
         "modelFilterAll": "全部模型",
         "modelFilterTotal": "{{shown}} / {{total}} 个",
         "nextTurnTarget": "下一轮 → {{target}}",
+        "nextTurnDisabledSource": "来源已停用 · 下一轮将自动换源",
+        "nextTurnDisabledModel": "模型已停用 · 下一轮将自动换源",
         "count": {
           "running_other": "{{count}} 个运行中",
           "awaiting_other": "{{count}} 个等你处理",
@@ -5084,6 +5094,7 @@
           "pricing": "报价",
           "pricingLabel": "报价",
           "noPricing": "该路由没有报价数据",
+          "mediaPrice": "每百万 tokens {{price}}，按实际用量计费",
           "perMtok": "/ 百万 tokens",
           "discount": "折扣",
           "reasoningToggle": "自动 · 思考开关",
@@ -5638,7 +5649,8 @@
         "fetchFailed": "模型目录暂时无法获取，仍可选择参考型号添加。",
         "saveFailed": "添加失败，请重新打开此页面后重试。",
         "manualSource": "手动添加",
-        "manualHint": "输入供应商提供的语音模型 ID。"
+        "manualHint": "输入供应商提供的语音模型 ID。",
+        "openAiSpeechRetirementNotice": "OpenAI 计划于 2027-01-06 下线此模型。推荐替代型号 gpt-realtime-2.1-mini 需要 Realtime 接口，不支持 /v1/audio/speech。"
       },
       "detection": {
         "keyRequired": "填写 API 密钥后继续。",
@@ -6680,6 +6692,15 @@
       "options": {
         "sidebar": "内置浏览器",
         "external": "系统默认浏览器"
+      },
+      "preview": {
+        "label": "媒体与文件",
+        "description": "图片、视频、音频、文档、表格、PDF、流程图与 3D 模型的默认打开方式。",
+        "ariaLabel": "选择媒体与文件的默认打开方式",
+        "options": {
+          "modal": "弹窗预览",
+          "sidebar": "侧边栏"
+        }
       }
     },
     "streamFade": {
@@ -11418,7 +11439,19 @@
         "stars_other": "{{count}} 星",
         "textOptional": "评价文字（选填）",
         "howWasIt": "用起来怎么样？",
-        "experiencePrompt": "用它做了什么？哪一步顺手，或遇到了什么困难？（选填）",
+        "addExperience": "补一句使用感受…",
+        "experiencePrompt": "刚开始没弄明白，配好以后还挺顺手的",
+        "sharePrompt": "以前得开好几个窗口来回切，现在这儿就能搞定",
+        "uninstallPrompt": "本来想一次弄完，结果还得一个个来",
+        "quick": "评价插件（选填）",
+        "writeOne": "写一句",
+        "pickStars": "先选个星级吧",
+        "publicNote": "短评审核后公开",
+        "uninstallNote": "卸载时一并提交，公开插件的短评需审核",
+        "submitFailed": "评价未能提交。",
+        "sent": "已提交",
+        "tabWithCount": "评价（{{count}}）",
+        "textOnly": "只看有内容的评价（{{count}}）",
         "submit": "提交评价",
         "update": "更新评价",
         "cancel": "取消",
@@ -12675,6 +12708,7 @@
     "monthlyLimitLabel": "本周期 {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "本任务 {{cost}}",
+    "sessionEstimateLabel": "本任务估算费用 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12762,6 +12796,7 @@
     "extraUsageEnabled": "额外用量已启用",
     "costLine": "本轮消耗：{{cost}}",
     "valueLine": "本轮 token 价值：{{cost}}",
+    "estimateLine": "本轮估算费用：{{cost}}",
     "noBilledCost": "本轮费用暂不可用，仅显示用量",
     "latestMessageTitle": "最近一轮",
     "turnCostUnavailable": "本轮费用暂无法估算",
@@ -13739,6 +13774,7 @@
     "backgroundTasks": {
       "running": "运行中",
       "completed": "已完成",
+      "unconfirmed": "状态未确认",
       "empty": "本任务暂无后台作业",
       "stop": "停止",
       "stopping": "正在停止…",
@@ -14237,6 +14273,10 @@
       "avatarFailed": "无法更换头像，请选择小于 5 MB 的 PNG、JPEG 或 WebP 图片。",
       "summary": "自我介绍",
       "summaryPlaceholder": "例如：一个热爱写网文的小说家，有点幽默，喜欢琢磨人物的小心思。",
+      "keepAnimation": "保留动图",
+      "avatarOriginal": "动图将完整保存，不做裁剪，并移除 EXIF 和 XMP 附带信息。",
+      "avatarStaticCrop": "裁剪后只保留一帧，头像将不再播放。",
+      "avatarAnimationTooLarge": "动图超过 5 MB，只能裁剪为静态头像。",
       "avatarSelectionFailed": "头像未能读取，请选择 5 MB 以内的 PNG、JPEG 或 WebP 图片",
       "personality": "性格与说话习惯",
       "sourceLength": "{{length}} / {{limit}} 个 UTF-16 单元（不计首尾空白）。",
@@ -14427,7 +14467,15 @@
       "title": "伙伴",
       "rosterNote": "预置阵容会随版本更新。",
       "showReplyTarget": "显示回复对应的消息",
-      "showReplyTargetHint": "伙伴回复上方标出它回的是你哪条消息。较早的回复不显示。"
+      "showReplyTargetHint": "伙伴回复上方标出它回的是你哪条消息。较早的回复不显示。",
+      "pendingTaskOpenTarget": {
+        "label": "待处理任务默认打开方式",
+        "hint": "在左侧栏点击伙伴下方的待处理任务时，默认在右侧分栏展开还是直接切入主区。",
+        "options": {
+          "split": "右侧分栏",
+          "main": "主区"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 开的",
@@ -15981,7 +16029,7 @@
         "reactions": "表情回应",
         "reactionsHint": "收到消息时，自动用表情回应。",
         "progressCard": "工作进度卡",
-        "progressCardHint": "关闭后，不显示工作进度，任务完成时用新消息发送结果。",
+        "progressCardHint": "关闭后不显示工作进度。通常等任务完成后以新消息发送回复。在提问或请求确认前，仍可能先发出部分回复文字。",
         "saveFailed": "没有保存成功，请重试。"
       },
       "externalNote": "Telegram 和飞书/Lark 绑定后只接收绑定用户的私聊。群聊按各平台的参与设置接收消息，工具沿用 {{name}} 的权限。独立任务共享资料与记忆。",
@@ -16429,6 +16477,7 @@
       "canContinue": "可继续",
       "prevTask": "上一个任务",
       "nextTask": "下一个任务",
+      "openInSplit": "在右侧分栏打开",
       "summaryNeedsYou_other": "{{count}} 个待处理",
       "summaryInProgress_other": "{{count}} 个进行中",
       "summaryTotal_other": "{{count}} 个近期任务",
@@ -16920,7 +16969,7 @@
           "autoReviewQuotaExhausted": "自动审批模型的配额已耗尽。在运行 Agent 的电脑上检查用量或计费，或在设置中自定义辅助模型。需要审批的操作仍需由你确认。",
           "autoReviewNoAvailableModel": "没有可用的自动审批模型。请在运行 Agent 的电脑上，前往「模型供应商」启用并连接审批供应商，或在设置中自定义「辅助模型」。需要审批的操作仍由你确认。",
           "autoReviewUnavailable": "自动审批暂时无法给出判断，需要审批的操作已改为由你确认。想少被打断，可以把任务切到「完全访问」，但风险更高。",
-          "autoReviewUnavailableWechat": "自动审批暂时无法给出判断，需要审批的操作已改为由你确认。个人微信不能使用「完全访问」，请直接确认这次操作。",
+          "autoReviewUnavailableWechat": "当前无法自动审批，需要审批的操作改为由你确认。个人微信任务不一定支持「完全访问」。如有待处理的请求，请直接确认是否允许该操作。",
           "autoReviewConfirmUndelivered": "自动审批没完成，确认也没有送到或没有被点。这次拒绝不是你点的。",
           "rateLimitRetrying": "请求受到限流，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "模型服务繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
@@ -18313,6 +18362,7 @@
       "waitingForDevice": "尚未发送，等另一台电脑恢复连接后发送",
       "stopping": "停止处理中",
       "queued": "排队中",
+      "workdirMissing": "未发送，找不到工作目录",
       "editingInComposer": "正在下方输入框编辑…",
       "moveUp": "提前一位",
       "moveDown": "延后一位",
@@ -19292,6 +19342,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "{{count}} 次工具调用",
       "toolUses_other": "{{count}} 次工具调用",
+      "requestedCount": "请求 {{count}} 项",
       "lastTool": "最近工具：{{tool}}",
       "outputFile": "输出：{{path}}",
       "runningFor": "已运行 {{duration}}",
@@ -19687,11 +19738,26 @@
       "sentToChat": "已添加到输入框",
       "sendToChatFailed": "发送到对话失败",
       "annotate": "标注",
-      "annotateUndo": "撤销上一笔",
+      "annotateUndo": "撤销",
       "annotateDiscard": "放弃标注",
       "annotateSave": "保存标注",
       "annotateSaveFailed": "保存标注失败",
       "annotateRedo": "重做",
+      "annotateTools": "标注工具",
+      "annotateSelect": "选择",
+      "annotatePolygon": "多边形",
+      "annotateFill": "半透明填充",
+      "annotateHide": "隐藏标注",
+      "annotateShow": "显示标注",
+      "annotateClear": "清空标注",
+      "annotateDelete": "删除这处标注",
+      "annotateCrop": "只发标注区域",
+      "annotateCropHint": "发送时只保留框内的部分，细节更清楚",
+      "annotateCropEmpty": "先画出标注，再选择只发这部分",
+      "annotateCropFull": "标注已占满整张图，直接发送即可",
+      "annotatePolygonHint": "点击起点或按回车完成",
+      "annotateSelectHint": "点选标注后，可移动、改色或删除",
+      "annotateTextPlaceholder": "输入文字",
       "annotateDiscardConfirmTitle": "放弃本次标注？",
       "annotateDiscardConfirmDescription": "将恢复到打开时的标注。",
       "annotateDiscardConfirmAction": "放弃",
@@ -20194,6 +20260,10 @@
       "openLink": "打开链接",
       "anchorNotFound": "未找到对应标题",
       "openInSidebarBrowser": "在侧边栏打开",
+      "openInPopupPreview": "在弹窗中预览",
+      "openInSidebarBrowserTip": "在侧边栏打开（可在设置中切换默认）",
+      "sidebarPreviewSettingHint": "可在设置中将媒体与文件设为默认侧边栏打开",
+      "openPreviewSettings": "前往设置",
       "openInSidebarFileBrowser": "在文件列表中定位",
       "openInSidebarFileBrowserFailed": "在侧边栏文件浏览器中打开失败",
       "openInSidebarFileBrowserOutsideWorkdir": "该文件不在当前任务工作目录内，无法在侧边栏文件浏览器中定位",
@@ -20390,7 +20460,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "自动审批模型的配额已耗尽。在运行 Agent 的电脑上检查用量或计费，或在设置中自定义辅助模型。需要审批的操作仍需由你确认。",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "没有可用的自动审批模型。请在运行 Agent 的电脑上，前往「模型供应商」启用并连接审批供应商，或在设置中自定义「辅助模型」。需要审批的操作仍由你确认。",
       "AUTO_REVIEW_UNAVAILABLE": "自动审批暂时无法给出判断，需要审批的操作已改为由你确认。想少被打断，可以把任务切到「完全访问」，但风险更高。",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "自动审批暂时无法给出判断，需要审批的操作已改为由你确认。个人微信不能使用「完全访问」，请直接确认这次操作。",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "当前无法自动审批，需要审批的操作改为由你确认。个人微信任务不一定支持「完全访问」。如有待处理的请求，请直接确认是否允许该操作。",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "自动审批不可用，确认请求也未完成。这不是你手动拒绝的。",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "远端任务不能使用本机兼容通道。请改用 Cindy AI，或在本机任务里继续。",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI 凭据尚未就绪（登录后由服务端自动下发）。请稍候重试；若持续出现，请到「设置 → 模型供应商」检查 Cindy AI 连接状态。",
@@ -21378,6 +21448,7 @@
       "confirmDelete": {
         "title": "删除任务",
         "description": "确定要删除这个任务吗？删除后无法恢复。",
+        "collaborationHint": "删除协同任务不会自动结束协同。若协同仍在进行，请先确认是否需要结束协同。",
         "dirtyWorktreeWarning": "该任务的 worktree 有未提交的更改；删除前会自动保存为 git 快照（分支保留，可用 git 找回）。",
         "gitOperationWorktreeWarning": "该任务的 worktree 有进行中的 Git 操作或未解决的冲突；删除前会自动保存为 git 快照（分支保留，可用 git 找回）。",
         "unknownWorktreeWarning": "未能确认该任务的 worktree 状态；删除前会自动保护其中可能存在的未提交更改。",
@@ -22870,7 +22941,7 @@
         "manually": "手动",
         "session": "任务",
         "silentRun": "静默运行",
-        "silentRunTooltip": "开启后，任务成功完成时默认不提醒。若任务说明中要求在特定情况提醒，AI 会在满足条件时主动上报；失败和异常仍会提醒。",
+        "silentRunTooltip": "静默运行时，成功结果默认不提醒，也不自动发到飞书、企业微信或群聊。任务说明要求在特定情况提醒时，AI 可申请通知。失败仍按通知设置提醒，相同错误未恢复前可能不再提醒。",
         "finishSendToFeishu": "完成时发送到飞书机器人",
         "finishSendToWecomGroup": "完成时发送到企业微信群",
         "configWecomGroup": "配置企业微信群通知",
@@ -25239,6 +25310,7 @@
       "enableBotCollabDescription": "开启一条由 {{name}} 统筹的独立协同任务，并选一位伙伴或 Worker 加入。",
       "companionLeadDefaultTitle": "{{name}} · 协同",
       "companionGoalLabel": "这次协同要做什么",
+      "companionGoalRequired": "请填写「这次协同要做什么」。",
       "carrySourceContext": "带上与 {{name}} 最近的对话上下文（{{count}} 条）",
       "companionGoalPlaceholderWithContext": "说明本次目标或分工（留空则沿用与 {{name}} 最近的对话继续）",
       "companionGoalPlaceholderNoContext": "描述这次想一起完成的任务或交给对方做的事…",
@@ -28023,6 +28095,7 @@
     "additional": "附加费用",
     "unknownModel": "未记录模型",
     "estimate": "估算价值",
+    "estimatedCost": "估算费用",
     "charged": "按量费用",
     "loading": "正在读取明细…",
     "unavailable": "这条记录暂无明细。",
@@ -28703,8 +28776,10 @@
     "turnSwitch": {
       "alignment": "按路由比例调整，从 {{from}} 换到 {{to}}",
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",
-      "sourceDisabled": "你在智能路由里关掉了 {{source}}，已自动换来源",
-      "sourceDisabledCredits": "你在智能路由里关掉了 {{source}}，已自动换来源，这次用的是 credits",
+      "sourceDisabled": "{{source}} 已停用，已自动换来源",
+      "sourceDisabledCredits": "{{source}} 已停用，已自动换来源，这次用的是 credits",
+      "modelDisabled": "模型 {{source}} 已停用，已自动换来源",
+      "modelDisabledCredits": "模型 {{source}} 已停用，已自动换来源，这次用的是 credits",
       "imageInput": "本轮包含图片，自动切换到支持视觉的来源",
       "cacheExpired": "任务隔了较久才继续，按路由重新挑选来源"
     },

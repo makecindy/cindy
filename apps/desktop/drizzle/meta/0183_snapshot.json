@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "952b25ee-c3df-4081-80cb-f11a22bc224b",
+  "id": "471f1b23-2b30-4658-b94a-ea145517bb9a",
   "prevId": "3118f0f0-e6b6-44aa-91f1-ace4d392e622",
   "tables": {
     "account_usage_snapshots": {
@@ -2110,13 +2110,6 @@
           "autoincrement": false,
           "default": "'{}'"
         },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "sort_order": {
           "name": "sort_order",
           "type": "integer",
@@ -3704,6 +3697,15 @@
           ],
           "isUnique": false,
           "where": "\"messages\".\"role\" IN ('user', 'assistant') AND \"messages\".\"rewind_at\" IS NULL"
+        },
+        "idx_messages_session_authority": {
+          "name": "idx_messages_session_authority",
+          "columns": [
+            "session_id",
+            "created_at"
+          ],
+          "isUnique": false,
+          "where": "\"messages\".\"role\" IN ('user', 'ask_user', 'plan_review') AND \"messages\".\"rewind_at\" IS NULL"
         }
       },
       "foreignKeys": {

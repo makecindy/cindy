@@ -271,6 +271,21 @@ async function handleInvoke(controllerId, channel, args) {
     case 'device-link:unsubscribe':
       untrackTopics(controllerId, args[0]?.topics);
       return { ok: true };
+    case 'local-db:conversations:search': {
+      if (scenario !== 'visual' || state.realDb) throw mockIpcError('UNSUPPORTED_CAPABILITY', 'Visual fixture only');
+      const request = args[0];
+      const query = request.query.trim();
+      const status = request.filters?.status ?? (request.includeArchived === false ? 'active' : 'all');
+      const results = listSessions(status)
+        .filter(session => session.title?.toLowerCase().includes(query.toLowerCase())
+          && (!request.filters?.workingDirs?.length || request.filters.workingDirs.includes(session.workingDir)))
+        .map((session, index) => ({
+          session: { ...session, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: deviceName },
+          matchKind: 'title', titleMatchIndices: [], titleScore: null,
+          contentHit: null, contentHits: [], rankScore: 100 - index,
+        }));
+      return { query, results, vectorUsed: false, vectorSkipReason: null, poolCapped: false };
+    }
     case 'local-db:sessions:list':
       return listSessions(args[1], args[0]);
     case 'local-db:sessions:get': {
