@@ -30,6 +30,7 @@ export interface SheetModalProps {
   backdropTestID?: string;
   keyboardAvoiding?: boolean;
   keyboardAvoidingBehavior?: 'height' | 'padding' | undefined;
+  androidFoldMinContentWidth?: number;
   onClosed?: () => void;
   onShow?: () => void;
   children: ReactNode;
@@ -56,6 +57,7 @@ function CompatibleSheetModal({
   backdropTestID,
   keyboardAvoiding = false,
   keyboardAvoidingBehavior,
+  androidFoldMinContentWidth,
   onClosed,
   onShow,
   children,
@@ -78,7 +80,8 @@ function CompatibleSheetModal({
     awaitDismiss: Platform.OS === 'ios',
   });
   const keyboard = useMobileKeyboardState(keyboardAvoiding && (visible || mounted) && Platform.OS !== 'android');
-  const { region, floating } = modalLayout(geometry, keyboard.height);
+  const { region, floating } = modalLayout(geometry, keyboard.height,
+    Platform.OS === 'android' ? androidFoldMinContentWidth : 0);
   const displaced = floating || geometry.regions.length > 0 || geometry.barEdge !== 'none'
     || geometry.insets.left > 0 || geometry.insets.right > 0;
 

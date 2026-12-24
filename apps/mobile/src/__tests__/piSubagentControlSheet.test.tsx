@@ -2,14 +2,19 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { WindowGeometry } from '@/platform/windowGeometry';
 import type { SubagentRunDetail } from '@cindy/maker-shared/subagent-workspace';
 
 const state = vi.hoisted(() => ({
   invoke: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   appState: 'active',
+  geometry: null as WindowGeometry | null,
+  platform: 'android',
+  frame: null as { left: number; width: number; top: number; height: number } | null,
+  paneWidth: 0,
   appStateListeners: new Set<(next: string) => void>(),
 }));
-vi.mock('lucide-react-native', () => ({ Check: () => null, ChevronDown: () => null, ChevronRight: () => null, CircleAlert: () => null, LoaderCircle: () => null }));
+vi.mock('lucide-react-native', () => ({ Check: () => null, ChevronDown: () => null, ChevronRight: () => null, CircleAlert: () => null, LoaderCircle: () => null, X: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
@@ -26,7 +31,15 @@ vi.mock('@/components/AppText', async () => {
 });
 vi.mock('react-native', async () => {
   const React = await import('react');
+  const box = ({ children }: { children?: React.ReactNode }) => React.createElement('div', null, children);
   return {
+    Platform: { get OS() { return state.platform; } },
+    useWindowDimensions: () => state.geometry ?? { width: 390, height: 844 },
+    Modal: ({ visible, children }: { visible: boolean; children: React.ReactNode }) => visible ? box({ children }) : null,
+    Animated: { View: box },
+    KeyboardAvoidingView: box,
+    ScrollView: ({ children, testID }: { children: React.ReactNode; testID?: string }) =>
+      React.createElement('div', { 'data-testid': testID }, children),
     AccessibilityInfo: {
       isReduceMotionEnabled: async () => true,
       addEventListener: () => ({ remove() {} }),
@@ -38,8 +51,13 @@ vi.mock('react-native', async () => {
         return { remove: () => state.appStateListeners.delete(listener) };
       },
     },
-    StyleSheet: { create: (styles: unknown) => styles },
-    View: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
+    StyleSheet: { create: (styles: unknown) => styles, absoluteFill: {} },
+    View: ({ children, style }: { children: React.ReactNode; style?: { position?: string; left?: number; width?: number; top?: number; height?: number } }) => {
+      if (style?.position === 'absolute' && style.left !== undefined && style.width !== undefined && style.top !== undefined && style.height !== undefined) {
+        state.frame = { left: style.left, width: style.width, top: style.top, height: style.height };
+      }
+      return box({ children });
+    },
     Pressable: ({ children, onPress, testID }: { children: React.ReactNode; onPress(): void; testID?: string }) =>
       React.createElement('button', { 'data-testid': testID, onClick: onPress }, children),
   };
@@ -58,11 +76,46 @@ vi.mock('@/components/MobilePrimitives', async () => {
       React.createElement('button', { 'data-testid': testID, 'aria-selected': selected, onClick: onPress }, label),
   };
 });
-vi.mock('../session/CompanionSheet', async () => {
+vi.mock('../session/CompanionSheet', async importOriginal => {
   const React = await import('react');
-  return { CompanionSheet: ({ visible, children, preventDismiss }: { visible: boolean; children: React.ReactNode; preventDismiss?: boolean }) =>
-    visible ? React.createElement('div', { 'data-prevent-dismiss': Boolean(preventDismiss) }, children) : null };
+  const { CompanionSheet } = await importOriginal<typeof import('../session/CompanionSheet')>();
+  return { CompanionSheet: (props: React.ComponentProps<typeof CompanionSheet>) =>
+    state.geometry ? React.createElement(CompanionSheet, props)
+      : props.visible ? React.createElement('div', { 'data-prevent-dismiss': Boolean(props.preventDismiss) }, props.children) : null };
 });
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => state.geometry?.insets ?? { top: 0, left: 0, right: 0, bottom: 0 } }));
+vi.mock('@/platform/AdaptiveWindowContext', async () => {
+  const { createContext, createElement, useContext } = await import('react');
+  const Viewport = createContext({ width: 0, height: 0 });
+  return {
+    useAdaptiveWindow: () => state.geometry,
+    FloatingSheetContext: createContext(false),
+    usePaneViewport: () => useContext(Viewport),
+    PaneViewportProvider: ({ value, children }: { value: React.ContextType<typeof Viewport>; children: React.ReactNode }) => {
+      state.paneWidth = value.width;
+      return createElement(Viewport.Provider, { value }, children);
+    },
+  };
+});
+vi.mock('@/platform/gestureHandler', () => ({
+  GestureHandlerRootView: ({ children }: { children: React.ReactNode }) => children,
+  GestureDetector: ({ children }: { children: React.ReactNode }) => children,
+}));
+vi.mock('react-native-reanimated', () => ({ default: { View: ({ children, testID }: { children: React.ReactNode; testID?: string }) =>
+  <div data-testid={testID}>{children}</div> } }));
+vi.mock('@/session/useContextSheetDrag', () => ({
+  useContextSheetDrag: () => ({ gesture: { enabled: () => ({}) } }),
+}));
+vi.mock('@/session/BlurBackdrop', () => ({ BlurBackdrop: () => null }));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
+vi.mock('@/session/NativeBottomSheet', () => ({ NativeBottomSheet: () => null }));
+vi.mock('@/session/useMobileKeyboardState', () => ({ useMobileKeyboardState: () => ({ height: 0 }) }));
+vi.mock('@/session/useModalFadeLifecycle', () => ({ useModalFadeLifecycle: (visible: boolean) => ({
+  mounted: visible, progress: { interpolate: () => 0 }, onShowStartIn() {},
+}) }));
+vi.mock('@/session/nativeModalPresentation', () => ({ useNativeSheetPresentation: () => ({
+  markDismissed() {}, markShown() {},
+}) }));
 vi.mock('@/theme', () => {
   const colors = { textSecondary: '#444', textPrimary: '#111', border: '#aaa', surfaceElevated: '#fff', surfaceChip: '#eee' };
   return {
@@ -94,6 +147,10 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   host = document.createElement('div');
   root = createRoot(host);
+  state.geometry = null;
+  state.platform = 'android';
+  state.frame = null;
+  state.paneWidth = 0;
   state.appState = 'active';
   state.appStateListeners.clear();
   state.invoke.mockReset();
@@ -124,7 +181,7 @@ it('expands command output and reads the next page of child dialogue', async () 
   await act(async () => root.render(<PiSubagentControlSheet target={{ ...target, provider: 'codex' }}
     visible parentIsPi={false} onClose={() => {}} onClosed={() => {}} />));
   const press = async (text: string) => {
-    const control = [...host.querySelectorAll('button')].find(node => node.textContent?.includes(text));
+    const control = Array.from(host.querySelectorAll('button')).find(node => node.textContent?.includes(text));
     expect(control).toBeTruthy();
     await act(async () => control!.click());
   };
@@ -328,11 +385,64 @@ it('coalesces retries while a detail read is still in flight', async () => {
     return { supported: true, run };
   });
   await mount();
-  const retry = [...host.querySelectorAll('button')].find(item => item.textContent === 'chat.retry');
+  const retry = Array.from(host.querySelectorAll('button')).find(item => item.textContent === 'chat.retry');
   expect(retry).toBeTruthy();
   await act(async () => { retry?.click(); retry?.click(); });
   expect(detailReads()).toBe(2);
   await act(async () => { releaseSlowRead?.({ supported: true, run }); });
   await vi.waitFor(() => expect(detailReads()).toBe(3));
   expect(host.textContent).toContain('message.renderer.statusRunning');
+});
+
+function transcriptWindow(width: number, hinge?: number, height = 670): WindowGeometry {
+  return { width, height, insets: { left: 4, right: 8, top: 20, bottom: 26 }, barEdge: 'none',
+    regularWidth: width >= 600, regularHeight: height >= 600, reservedRegionsSupported: true,
+    regions: hinge === undefined ? [] : [{ kind: 'division', x: hinge, y: 0, width: 24, height }] };
+}
+it('keeps an expanded child transcript visible when a trailing pane collapses against a hinge', async () => {
+  state.geometry = transcriptWindow(1100, 535);
+  const codex = { ...target, provider: 'codex' as const };
+  state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
+    ? { supported: true, run: { ...run, provider: 'codex', status: 'completed', children: [] } }
+    : { supported: true, tailCursor: '1', entries: [{ id: 'exec', sequence: 1, role: 'tool', toolName: 'exec', toolPhase: 'end', content: 'Retained tool output', toolInputJson: JSON.stringify(['echo fixture']) }] });
+  const render = () => act(async () => root.render(<PiSubagentControlSheet target={codex} visible parentIsPi={false}
+    onClose={() => {}} onClosed={() => {}} />));
+  await render();
+  expect(state.frame).toMatchObject({ left: 579, width: 493 });
+  const sheet = host.querySelector('[data-testid="piSubagent.sheet"]')!;
+  const logScroll = sheet.querySelector('[data-testid="piSubagent.sheet.scroll"]')!;
+  const tool = Array.from(host.querySelectorAll('button')).find(node => node.textContent?.includes('chat.agentActionRow.verb.ranCommand'))!;
+  await act(async () => tool.click());
+  expect(host.textContent).toContain('Retained tool output');
+  const reads = detailReads();
+  state.geometry = transcriptWindow(760, 700);
+  await render();
+  const moved = state.frame!;
+  expect(moved.width).toBeGreaterThan(240);
+  expect(moved.left + moved.width).toBeLessThanOrEqual(700);
+  expect(state.paneWidth).toBe(moved.width);
+  expect(host.querySelector('[data-testid="piSubagent.sheet"]')).toBe(sheet);
+  expect(sheet.querySelector('[data-testid="piSubagent.sheet.scroll"]')).toBe(logScroll);
+  expect(logScroll.textContent).toContain('Retained tool output');
+  expect(logScroll.contains(tool)).toBe(true);
+  expect(detailReads()).toBe(reads);
+  state.geometry = transcriptWindow(760, 65);
+  await render();
+  expect(state.frame!.left).toBeGreaterThanOrEqual(89);
+  expect(host.contains(tool)).toBe(true);
+});
+
+it.each(['android', 'ios'])('keeps the ordinary %s phone presentation for subagent details', async platform => {
+  state.platform = platform;
+  state.geometry = { ...transcriptWindow(390, undefined, 844), insets: { left: 0, right: 0, top: 20, bottom: 26 } };
+  await mount();
+  expect(state.frame).toBeNull();
+  expect(state.paneWidth).toBe(390);
+});
+
+it('does not apply Android fold placement to the iOS subagent sheet', async () => {
+  state.platform = 'ios';
+  state.geometry = transcriptWindow(760, 700);
+  await mount();
+  expect(state.frame).toMatchObject({ left: 738, width: 0 });
 });
