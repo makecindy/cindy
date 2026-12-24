@@ -3150,6 +3150,8 @@ describe('Chat Server result delivery and refresh', () => {
     expect(blocks.filter(b => b.namespace === 'cindy.task').map(b => (b.data as { taskId: string }).taskId)).toEqual(['task-a', 'task-b']);
     const processBlock = blocks.find(b => b.namespace === 'cindy.work-record') as { data?: { startedTasks?: Array<{ taskId: string }> } } | undefined;
     expect(processBlock?.data?.startedTasks?.map(t => t.taskId)).toEqual(['task-silent', 'already-carded']);
+    expect(Object.values(taskCardStore.value)).toContainEqual(expect.objectContaining({
+      taskId: 'task-b', openerTaskId: 'lane', allowsTaskReturn: false, returnAuthorized: true }));
   });
 
   it('lets a silent local task return to its Desktop opener without tracking a public card', async () => {
@@ -6280,7 +6282,7 @@ describe('Chat Server result delivery and refresh', () => {
     const userIntent = createAutoReviewIntentProjection().restore([{ clientId: input.clientId, role: 'user',
       content: input.persistedContent, agentMeta: { autoReviewUserText: input.autoReviewUserText, delivery: 'turn' } }]);
     const requestText = vi.fn<AutoPermissionReviewerDeps['requestText']>(async () => '{"verdict":"allow","reason":"Read requested repository history"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     await expect(reviewer({ sessionId: 'lane', agentKind: 'pi', model: 'test-model', userIntent,
       action: { kind: 'exec', command: 'git log -1' }, workspaceRoots: [], platform: 'darwin' }))
       .resolves.toMatchObject({ verdict: 'allow' });

@@ -459,6 +459,63 @@ describe('remote agent round trip', () => {
     }
   });
 
+  it.each(['codex', 'pi'] as const)('runs a hard read-only project query through cindy_exec without sending read-only options to the host: %s', async kind => {
+    const query = { requested: false, imLazyWorktree: true };
+    const scratch = path.join(root, 'scratch');
+    fs.mkdirSync(scratch);
+    const host = createHost();
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession(kind, {
+        sessionId: 'readonly-query', workingDir: scratch, extraDirs: [project], model: 'm',
+        permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery: query, projectDir: project,
+      }, makeDeps(host));
+      expect(hostInputs[0].mcpServers).toContain('cindy_exec');
+      expect(hostInputs[0].options).not.toHaveProperty('readOnlyTools');
+      expect(hostInputs[0].options).not.toHaveProperty('imProjectQuery');
+      const tunnel = hostInputs[0].tunnel;
+      const rpc = async (method: string, params: Record<string, unknown> = {}) => {
+        const response = await fetch(`${tunnel.url}/mcp/cindy_exec`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        });
+        expect(response.status).toBe(200);
+        return JSON.parse(await response.text()) as any;
+      };
+      await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+      const listed = await rpc('tools/list');
+      const names = (listed.result.tools as Array<{ name: string }>).map((tool) => tool.name);
+      expect(names).toEqual(expect.arrayContaining(['Read', 'Glob', 'Grep', 'ReadDir', 'cindy_request_worktree']));
+      expect(names).not.toEqual(expect.arrayContaining(['Bash', 'BashOutput', 'KillShell', 'Write', 'Edit', 'NotebookEdit']));
+
+      const write = await rpc('tools/call', {
+        name: 'Write', arguments: { file_path: path.join(project, 'hello.txt'), content: 'changed' },
+      });
+      expect(write.result.isError).toBe(true);
+      expect(fs.readFileSync(path.join(project, 'hello.txt'), 'utf8')).toBe('from-controller');
+
+      const read = await rpc('tools/call', {
+        name: 'Read', arguments: { file_path: path.join(project, 'hello.txt') },
+      });
+      expect(read.result.isError).not.toBe(true);
+      expect(read.result.content[0].text).toContain('from-controller');
+
+      const grep = await rpc('tools/call', {
+        name: 'Grep', arguments: { pattern: 'from-controller', path: project },
+      });
+      expect(grep.result.isError).not.toBe(true);
+      expect(grep.result.content[0].text).toContain('from-controller');
+
+      const request = await rpc('tools/call', { name: 'cindy_request_worktree', arguments: {} });
+      expect(request.result.isError).not.toBe(true);
+      expect(query.requested).toBe(true);
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
   it.each(['account', 'link', 'memory'] as const)('stops before mounting project memory when %s changes during admission', async change => {
     const previous = getActiveAppSession();
     const memory = new MakerMemoryManager({
@@ -1016,7 +1073,7 @@ describe('remote agent round trip', () => {
       remoteInvoke: historyInvoke, rgPath: () => RG, mcpProviders: () => [],
       prepareMcpBridge: async (_providers, _logger, ctx) => ({ disposeSessionCtx: () => { disposed.push(ctx.sessionId!); } }),
       makerMemory: () => undefined, captureKnownFileBefore: async () => undefined, noteOpaqueTurnChange() {},
-      logger: historyLogger, renewSharedProviderLink: async () => undefined,
+      logger: historyLogger, ...(mode === 'expired' ? {} : { renewSharedProviderLink: async () => undefined }),
     });
     let handle: AgentSessionHandle | undefined;
     let events: Promise<void> | undefined;
@@ -1123,6 +1180,7 @@ describe('remote agent round trip', () => {
     let allowRenewal!: () => void;
     const renewalReady = new Promise<void>(resolve => { allowRenewal = resolve; });
     let lateGrantActive = false;
+    let m2Renewed = false;
     const disposed: string[] = [];
     const member = createRemoteAgentHost({
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
@@ -1135,6 +1193,10 @@ describe('remote agent round trip', () => {
       if (device === ownerRoute) {
         if (request.op === 'allocate') {
           if (mode === 'late-renewal' && request.model === 'm2') { await renewalReady; lateGrantActive = true; }
+          if (mode !== 'late-renewal' && request.preferredExecutorDeviceId && !(mode === 'renewed' && request.model === 'm2' && !m2Renewed)) {
+            return { ok: false, error: { code: 'TIMEOUT', message: 'renewal unavailable' } };
+          }
+          if (mode === 'renewed' && request.model === 'm2') m2Renewed = true;
           return { ok: true, result: { deviceId: 'executor-m',
             generation: request.model === 'm2' ? '22222222-2222-4222-8222-222222222222' : '11111111-1111-4111-8111-111111111111',
             leaseDurationMs: request.sessionId === 'sibling-task' ? 20_000 : 2_000 } };
@@ -5748,6 +5810,45 @@ describe('shared startup lease budget', () => {
     }
   });
 
+  it('renews a short initial lease before expiry without direct status batching or standby', async () => {
+    const f = fixture();
+    f.state.ready = true;
+    f.state.directStatusBatch = false;
+    f.state.agentNetStandby = false;
+    f.state.duration = 45_000;
+    const handle = await f.open('short-initial-lease');
+    try {
+      f.state.duration = 1_800_000;
+      await vi.advanceTimersByTimeAsync(46_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      expect(liveSharedTaskTarget('short-initial-lease', f.owner)).toBe(f.target);
+      expect(f.disposed).toEqual([]);
+    } finally {
+      await handle.close({ reason: 'account-boundary' });
+    }
+  });
+
+  it('reschedules renewal when a model change shortens the lease inside an active timer window', async () => {
+    const f = fixture();
+    f.state.ready = true;
+    f.state.directStatusBatch = false;
+    f.state.agentNetStandby = false;
+    f.state.duration = 180_000;
+    const handle = await f.open('shortened-by-set-model');
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      f.state.duration = 45_000;
+      await handle.setModel!('m2');
+      f.state.duration = 1_800_000;
+      await vi.advanceTimersByTimeAsync(46_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(3);
+      expect(liveSharedTaskTarget('shortened-by-set-model', f.owner)).toBe(f.target);
+      expect(f.disposed).toEqual([]);
+    } finally {
+      await handle.close({ reason: 'account-boundary' });
+    }
+  });
+
   it('keeps the changing model grant until its RPC settles before renewing again', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 360_000; f.state.holdModel = true;
     const handle = await f.open();
@@ -6093,7 +6194,10 @@ describe('shared startup lease budget', () => {
       f.emit(run, { t: 'state', state: { turnRunning: true } });
       if (mode === 'aborted') await session.abort();
       if (mode === 'completed') f.emit(run, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
-      if (mode === 'expired') await vi.advanceTimersByTimeAsync(2001);
+      if (mode === 'expired') {
+        f.state.ownerOffline = true;
+        await vi.advanceTimersByTimeAsync(2001);
+      }
       else {
         guestPermission.epoch++;
         for (const listener of guestPermission.listeners) listener();
@@ -7327,6 +7431,7 @@ describe('shared startup lease budget', () => {
     } else {
       await vi.advanceTimersByTimeAsync(1000);
       await handle.setModel!('m2');
+      f.state.ownerOffline = true;
       await vi.advanceTimersByTimeAsync(1001);
       expect(f.disposed).not.toContain('pending');
       await vi.advanceTimersByTimeAsync(1000);

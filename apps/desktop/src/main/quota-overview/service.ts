@@ -551,11 +551,13 @@ export class QuotaOverviewService {
     const notes = providerShareReceivedNotes.read();
     return shared.sources.map((source) => ({
       ...source,
-      plan: t(source.shared?.highestWeekly ? 'shared.highestWeekly' : 'shared.label'),
+      plan: source.sharedAccounts
+        ? t('routing.accounts', { count: source.sharedAccounts.length, n: source.sharedAccounts.length })
+        : t(source.shared?.highestWeekly ? 'shared.highestWeekly' : 'shared.label'),
       shared: {
         ...source.shared,
         label: notes[providerShareIdOfAgentDeviceId(source.id) ?? ''] || source.shared?.label || source.brand,
-        note: t(source.shared?.highestWeekly ? 'shared.highestWeeklyNote' : 'shared.note'),
+        note: t(!source.sharedAccounts && source.shared?.highestWeekly ? 'shared.highestWeeklyNote' : 'shared.note'),
       },
     }));
   }
@@ -1109,7 +1111,7 @@ export async function readUsageWidgetSnapshot(): Promise<MobileUsageWidgetSnapsh
   if (!build) return { ok: false, reason: 'unavailable' };
   const locale = getResolvedMainLocale();
   const series = build.usage.scopes[build.view.settings.scope]?.modelSeries;
-  const snapshot = buildUsageWidgetSnapshot(build.view, Date.now(), key => rawMainString(key, locale), series, 'mobile', build.input.sources);
+  const snapshot = buildUsageWidgetSnapshot(build.view, Date.now(), key => rawMainString(key, locale), series, 'mobile', build.input.sources, build.usage.scopes.local);
   return snapshot ? { ok: true, snapshot } : { ok: false, reason: 'unavailable' };
 }
 

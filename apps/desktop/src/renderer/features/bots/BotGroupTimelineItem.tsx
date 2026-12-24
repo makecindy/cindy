@@ -134,8 +134,9 @@ function ReadTailRow() {
   return <div aria-hidden {...{ [SHARE_EXCLUDE_ATTR]: '' }} className="h-5 shrink-0" />;
 }
 
-function BotGroupMessageText({ authorName, content: source, mentionLabels, members, mentions, serverBacked, authorKind, messageKey, onRichSend, sharing, self, selfActorId, readTail = false, readableLinks = false, resolveInlineAttachment, onOpenInlineAttachment }: {
+function BotGroupMessageText({ authorName, content: source, mentionLabels, members, mentions, serverBacked, authorKind, messageKey, sidebarSessionId, onRichSend, sharing, self, selfActorId, readTail = false, readableLinks = false, resolveInlineAttachment, onOpenInlineAttachment }: {
   messageKey?: string;
+  sidebarSessionId?: string;
   readableLinks?: boolean;
   onRichSend?: (text: string) => Promise<boolean>;
   readTail?: boolean;
@@ -220,7 +221,7 @@ function BotGroupMessageText({ authorName, content: source, mentionLabels, membe
       {content ? <SessionQuickSendProvider value={authorKind === 'bot' ? sender : null}>
         <div data-selection-quote-body={folded ? undefined : ''} data-selection-quote-author={folded || !authorName ? undefined : authorName}>
         {folded ? <InlineReferenceChip icon={<FileText aria-hidden />} label={t('newChat.pastedText.chipLabel', { lines: countPasteLines(content) })}
-          onClick={() => setTextPreview(true)} /> : <MarkdownRenderer workingDir="" content={content} allowPrivilegedLinks={false} readableBareLinks={readableLinks}
+          onClick={() => setTextPreview(true)} /> : <MarkdownRenderer workingDir="" content={content} currentSessionId={sidebarSessionId} allowPrivilegedLinks={false} readableBareLinks={readableLinks}
           resolveInlineAttachment={resolveInlineAttachment} onOpenInlineAttachment={onOpenInlineAttachment}
           groupMentionSegments={groupMentionSegments} preserveGroupMessageLines={authorKind === 'user'} renderRichAnswers={authorKind === 'bot'} streamFadeKey={messageKey} />}
         </div>
@@ -293,6 +294,7 @@ export interface BotGroupTimelineItemProps {
   selfActorId?: string;
   locale: string;
   shareScope: string;
+  sidebarSessionId?: string;
   sharing: boolean;
   ownBubble?: boolean;
   showActions?: boolean;
@@ -649,7 +651,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const shareBody = share ? <>
     <p className="flex select-none items-center gap-1 text-12 text-[var(--text-tertiary)]">
       <CornerDownRight size={12} aria-hidden />{sending ? t('bots.groupChat.timeline.sending') : botGroupThreadShareLabel(share, t)}</p>
-    <BotGroupThreadShareQuote corner={self && !thread ? reactions : undefined} share={share} members={members} inset={!self && !thread} richScope={props.reactionGroupId ?? shareScope}
+    <BotGroupThreadShareQuote corner={self && !thread ? reactions : undefined} share={share} members={members} inset={!self && !thread} richScope={props.reactionGroupId ?? shareScope} sidebarSessionId={props.sidebarSessionId}
       resolveInlineAttachment={inlineAttachments.resolveInlineAttachment}
       onOpenInlineAttachment={inlineAttachments.openInlineAttachment}
       attachments={<BotGroupMessageAttachments attachments={share.attachments} align="start" onRetryAttachment={retryAttachment} />}
@@ -765,7 +767,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       <>
         {quote}
         {message.title ? <p className="text-15 font-semibold leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">{message.title}</p> : null}
-        {hasText ? <BotGroupMessageText self={self} selfActorId={props.selfActorId} authorKind={message.authorKind} authorName={message.authorName} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} readTail={hasReadMark && !hasAttachments && !showEdited} resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} /> : null}
+        {hasText ? <BotGroupMessageText self={self} selfActorId={props.selfActorId} authorKind={message.authorKind} authorName={message.authorName} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} sidebarSessionId={props.sidebarSessionId} readTail={hasReadMark && !hasAttachments && !showEdited} resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} /> : null}
         <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />
         {taskEntries}
         {showEdited ? (
@@ -1057,6 +1059,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                           <BotGroupMessageText
                             self={self} selfActorId={props.selfActorId}
                             sharing={sharing}
+                            sidebarSessionId={props.sidebarSessionId}
                             authorKind={message.authorKind}
                             authorName={message.authorName}
                             readableLinks={!self}
@@ -1184,7 +1187,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                     {!share && message.title ? <p className="text-15 font-semibold leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">{message.title}</p> : null}
                     {!share && hasText ? (
                       <div className="min-w-0">
-                        <BotGroupMessageText self={self} selfActorId={props.selfActorId} sharing={sharing} authorKind={message.authorKind} authorName={message.authorName} readableLinks={!self} messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
+                        <BotGroupMessageText self={self} selfActorId={props.selfActorId} sharing={sharing} sidebarSessionId={props.sidebarSessionId} authorKind={message.authorKind} authorName={message.authorName} readableLinks={!self} messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
                           onRichSend={!props.readOnly && !sharing ? props.onRichSend : undefined} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)}
                           resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} />
                       </div>

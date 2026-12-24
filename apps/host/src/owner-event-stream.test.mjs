@@ -57,6 +57,43 @@ test('owner event stream synchronizes before opening, hides payloads, and reconn
   assert.deepEqual(observed, ['first', 'second']);
 });
 
+test('automation events reach only connections of their own account, live and on replay', { timeout: 10_000 }, async t => {
+  const events = createEventHub();
+  const ownerA = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  const ownerB = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
+  let current = ownerA;
+  const token = 'fixture-bearer';
+  const instanceId = 'fixture-host';
+  const server = createHostServer({ token, instanceId, events, requiresNativeOwnerEvent, readSessionOwnerStamp: () => current });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const changed = (ownerStamp, scheduleId) => events.publish({ type: 'schedule_event', event: { type: 'changed', scheduleId }, ownerStamp });
+  const received = async owner => {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/events?since=0', {
+      headers: { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId,
+        'x-cindy-host-owner': owner.dataOwnerId, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) },
+      signal: AbortSignal.timeout(8_000),
+    });
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (!buffer.includes('"channel":"fixture:public"')) {
+      const chunk = await reader.read();
+      assert.equal(chunk.done, false);
+      buffer += decoder.decode(chunk.value, { stream: true });
+    }
+    await reader.cancel();
+    return buffer.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)))
+      .filter(event => event.type === 'schedule_event').map(event => event.event.scheduleId);
+  };
+  changed(ownerA, 'schedule-a');
+  current = ownerB;
+  changed(ownerB, 'schedule-b');
+  events.publish({ type: 'plugin_push', channel: 'fixture:public' });
+  assert.deepEqual(await received(ownerB), ['schedule-b']);
+  assert.deepEqual(await received(ownerA), []);
+});
+
 test('the Host shares one native owner filter for GitHub and window terminal events', { timeout: 5000 }, async t => {
   const events = createEventHub();
   const ownerStamp = { dataOwnerId: 'fixture-owner', ownerGeneration: 3 };

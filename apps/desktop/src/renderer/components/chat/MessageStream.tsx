@@ -94,7 +94,7 @@ import {
   extractRenderedMarkdownImageTargets,
   type MarkdownImageTargetCache,
 } from './markdownImageTargets';
-import { isAgentTaskToolCall } from '@cindy/maker-shared/message-normalize';
+import { isAgentTaskToolCall, isToolResultOfAnotherTool } from '@cindy/maker-shared/message-normalize';
 import {
   lookupSubagentRunStatus,
   type SubagentRunStatusIndex,
@@ -1639,7 +1639,12 @@ export function buildRenderItems(
   const resultByToolUseId = new Map<string, string>();
   const resultTsByToolUseId = new Map<string, number>();
   const settledCardIds = new Set<string>();
+  const toolNameByUseId = new Map<string, string>();
+  const resultOfAnotherTool = (tool: ChatMessage, result: ChatMessage) => isToolResultOfAnotherTool(
+    { toolUseId: tool.toolUseId ?? undefined, toolName: tool.toolName ?? '' }, result, toolNameByUseId,
+  );
   for (const m of messages) {
+    if (m.role === 'tool_use' && m.toolUseId) toolNameByUseId.set(m.toolUseId, m.toolName ?? '');
     if (m.role === 'tool_result' && typeof m.toolUseId === 'string' && m.toolUseId.length > 0) {
       resultByToolUseId.set(m.toolUseId, m.content);
       const resultMs = Date.parse(m.createdAt ?? '');
@@ -2039,6 +2044,10 @@ export function buildRenderItems(
             : undefined;
         let j = i + 1;
         while (j < messages.length && messages[j].role === 'tool_result') {
+          if (resultOfAnotherTool(msg, messages[j])) {
+            j++;
+            continue;
+          }
           if (result === undefined && !shouldHideToolResult(toolName, messages[j].content)) {
             result = messages[j].content;
           }
@@ -2245,7 +2254,7 @@ export function buildRenderItems(
       }
       let j = i + 1;
       while (j < messages.length && messages[j].role === 'tool_result') {
-        if (!hideRowForCard) {
+        if (!hideRowForCard && !resultOfAnotherTool(msg, messages[j])) {
           pendingSettledIds.add(msg.clientId);
           const adjacencyTs = Date.parse(messages[j].createdAt ?? '');
           if (Number.isFinite(adjacencyTs)) {
