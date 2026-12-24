@@ -5262,6 +5262,7 @@
             "defaultBadge": "Predeterminado",
             "sliderAria": "Ajustar el umbral de compactación automática",
             "restoreAria": "Restaurar la proporción de compactación automática predeterminada",
+            "codexCeiling": "Codex limita el umbral de compactación automática al {{max}} % de la ventana de contexto total.",
             "nativeValue": "Nativo del motor"
           },
           "antigravityHydrogenDescription": "Diseñado para la programación diaria y la ejecución rápida.",
@@ -9349,6 +9350,10 @@
         "searchPlaceholderChannels": "Buscar por nombre de canal",
         "emptyLocal": "Aún no hay grupos registrados. Menciona al bot una vez en un grupo y aparecerá aquí.",
         "emptyChannels": "Aún no hay canales abiertos. Activa primero en Canales del servidor los canales donde trabaja el bot.",
+        "topicVideos": {
+          "label": "Recibir vídeos citados en hilos",
+          "hint": "Responde a un vídeo en un hilo de este grupo y menciona al bot con @ para darle prioridad como adjunto (hasta 30 MB). Un vídeo por sí solo no inicia una tarea."
+        },
         "members": {
           "label": "Los miembros también pueden preguntar",
           "hint": "Si está activado, los demás miembros que mencionen al bot también reciben respuesta, con el proyecto y el modelo de este grupo. Sus preguntas se ejecutan como máximo con revisión automática, así que las acciones siguen necesitando tu aprobación; tus preguntas usan los permisos del grupo.",
@@ -14681,6 +14686,7 @@
       "working": "Actualizando…",
       "actionFailed": "La acción no se completó. Inténtalo de nuevo en unos momentos.",
       "deleteFailed": "El amigo no fue eliminado.",
+      "localCopyDeleted": "Solo se eliminó la copia del amigo en este equipo.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Detén la ejecución actual y prepara un nuevo inicio. Se conservan el historial de conversaciones, los recuerdos y los archivos.",
       "restarting": "Reiniciando…",
@@ -19927,6 +19933,7 @@
       "overloadBusy": "El proveedor de modelos está ocupado temporalmente y sin capacidad disponible. Pulsa «Reintentar» o cambia de modelo.",
       "overloadBusyNoRetry": "El proveedor de modelos está ocupado temporalmente y sin capacidad disponible. Vuelve a intentarlo más tarde o cambia de modelo.",
       "streamInterrupted": "La respuesta del proveedor de modelos se interrumpió a mitad de transmisión. Pulsa «Reintentar».",
+      "streamInterruptedSavedReply": "La respuesta se interrumpió. Se ha guardado el texto recibido hasta ahora.",
       "streamInterruptedNoRetry": "La respuesta del proveedor de modelos se interrumpió a mitad de transmisión. Inténtalo de nuevo más tarde.",
       "networkShowRaw": "Detalles del error",
       "networkHideRaw": "Ocultar detalles",
@@ -21888,6 +21895,7 @@
       },
       "renameFailed": "Error al cambiar el nombre",
       "pinFailed": "Operación fallida",
+      "projectPinSaveFailed": "No se pudo guardar el estado de fijación del proyecto. Si vuelve a ocurrir, carga los registros en Configuración → Acerca de.",
       "muteNotificationsFailed": "No se pudo actualizar la configuración de notificaciones",
       "deleteFailed": "No se pudo eliminar. Vuelve a intentarlo",
       "deleteUnconfirmed": "Aún no se ha confirmado la eliminación. Actualiza la lista de tareas más tarde para comprobarlo.",
@@ -28105,6 +28113,8 @@
     "reading": "Leyendo los ajustes de «{{name}}»…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "Cindy en «{{name}}» es demasiado antiguo para transferir. Actualiza Cindy en esa computadora y vuelve a intentarlo",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "No se pudo leer la configuración. Comprueba la conexión de este equipo e inténtalo de nuevo.",
+      "SETUP_READ_FAILED": "No se pudo leer la configuración de «{{name}}». Inténtalo de nuevo.",
       "SETUP_SOURCE_UNAVAILABLE": "No se pudieron leer los ajustes de «{{name}}». Esa computadora debe estar en línea y tener activado «Permitir que los dispositivos de la misma cuenta controlen este equipo»",
       "SETUP_SNAPSHOT_INVALID": "No se pudieron leer los ajustes de «{{name}}». Esto ocurre cuando las dos computadoras usan versiones distintas de Cindy; actualiza ambas a la misma versión y vuelve a intentarlo",
       "SETUP_PLAN_EXPIRED": "Esta lista ha caducado. Vuelve a leer los ajustes de «{{name}}»",
