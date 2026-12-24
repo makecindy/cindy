@@ -2691,19 +2691,6 @@
       },
       "title": "外觀",
       "modeLabel": "顯示模式",
-      "limitedAppearance": {
-        "label": "介面特效",
-        "mascot": "節日貓咪",
-        "options": {
-          "off": "無",
-          "christmas": "聖誕白雪"
-        },
-        "menu": {
-          "hideMascot": "隱藏貓咪",
-          "closeAll": "關閉所有",
-          "openSettings": "前往外觀設定"
-        }
-      },
       "appIcon": {
         "label": "Dock 圖示",
         "description": "選擇應用程式在 Dock 中使用的圖示",
@@ -3035,6 +3022,12 @@
           "label": "離開多久後開啟隱私畫面",
           "hint": "鍵盤滑鼠無人操作這麼久後，蓋上隱私畫面。預設與系統關閉螢幕的時間一致。",
           "system": "依系統關螢幕時間"
+        },
+        "appearance": {
+          "label": "隱私畫面外觀",
+          "hint": "預設顯示插畫、標誌與狀態提示，純黑只顯示黑畫面。",
+          "default": "預設畫面",
+          "black": "純黑"
         },
         "hintWindows": "開啟後阻止電腦閒置休眠。本機任務執行中或即將開始時保持螢幕常亮。沒有任務時，螢幕仍可能熄滅或鎖定。離開後改由隱私畫面遮住螢幕，螢幕未鎖定時 AI 可以繼續操作；有人按鍵或點按會鎖定。",
         "hintLinux": "系統不再自動關閉螢幕和鎖定，離開後改由隱私畫面遮住螢幕，AI 可以繼續操作；有人按鍵或點按才會鎖定。",
@@ -5656,7 +5649,13 @@
         "manualAdd": "手動新增模型",
         "manualId": "模型 ID",
         "saveProvider": "儲存供應商",
-        "removeModel": "移除模型"
+        "removeModel": "移除模型",
+        "manualContextWindow": "上下文上限（選填）",
+        "manualContextWindowHint": "依模型實際支援的容量填寫 token 數，或使用 K、M、萬；未知可留空。",
+        "manualContextWindowUnverified": "上下文視窗未核實",
+        "manualContextWindowUnverifiedHint": "上下文視窗未核實。可在此選填，也可儲存後在模型的「進階設定」中填寫。",
+        "editContextWindow": "填寫上限",
+        "manualContextWindowValue": "上下文上限：{{tokens}} tokens"
       },
       "byok": {
         "managed": "由企業管理連線與模型",
@@ -11954,6 +11953,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "儲存並用 OAuth 登入",
+      "oauthSignIn": "OAuth 登入",
+      "oauthConnected": "OAuth 已連線",
+      "oauthFailed": "已儲存。OAuth 登入失敗，請核對網址後重試。",
+      "oauthRemote": "如需 OAuth，請在這台電腦的設定 → 外部工具中登入。",
       "title": "外部工具",
       "subtitle": "接入你自己的遠端 MCP 伺服器。HTTP / Streamable HTTP 伺服器 Claude 和 Codex 均可呼叫；SSE 僅支援 Claude。",
       "cancel": "取消",
@@ -21451,6 +21455,7 @@
         "acp": "插件引擎"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "專案",
         "flat": "平鋪",
         "device": "裝置",
@@ -21459,6 +21464,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "專案內依 worktree 分組",
         "device": "最外層",
         "dialogue": "沒有專案的任務",
         "automation": "自動化執行的任務",
@@ -21907,6 +21913,7 @@
       },
       "railNavCount": "{{count}} 個任務",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "專案",
         "dialogue": "對話",
         "automation": "自動化",
@@ -25733,6 +25740,7 @@
       "cleared": "目標已清除"
     },
     "wake": "喚醒目標",
+    "wakeByMessage": "傳送一則訊息即可繼續。",
     "networkResumeNotice": "網路已恢復，繼續推進目標"
   },
   "review": {

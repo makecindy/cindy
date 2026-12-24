@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { autoRunHoldUntil, INDEFINITE_SNOOZE_UNTIL, isTimedAutoRun, taskInboxWakeAt, isTeammateOwnInboxTask, taskSnoozeUntil, LIVE_TASK_PRIORITY, liveTaskPriorityRank, taskInboxSection } from '../liveTaskPriority';
+import { autoRunHoldUntil, INDEFINITE_SNOOZE_UNTIL, isTimedAutoRun, isHandledCompletedTask, taskInboxWakeAt, isTeammateOwnInboxTask, taskSnoozeUntil, LIVE_TASK_PRIORITY, liveTaskPriorityRank, taskInboxSection } from '../liveTaskPriority';
 
 describe('liveTaskPriorityRank', () => {
   it('puts waiting (including error) ahead of unread, then running, then rest', () => {
@@ -239,7 +239,13 @@ it('lists a handled worktree task under archived only when explicitly marked sil
   expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent', lastActivityAt: at(15) }, idle, now)).toBeNull();
   expect(taskInboxSection({ ...base, lastTurnInboxPolicy: null, lastActivityAt: at(15) }, idle, now)).toBe('inbox');
   expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent', inboxHandledAt: null }, idle, now)).toBeNull();
-  expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent', pinnedAt: at(1) }, idle, now)).toBeNull();
+  const handled = { ...base, lastTurnInboxPolicy: 'silent' as const };
+  expect(taskInboxSection({ ...handled, pinnedAt: at(1) }, idle, now)).toBe('archived');
+  expect(taskInboxSection({ ...handled, pinnedAt: null }, idle, now)).toBe('archived');
+  expect(taskInboxSection({ ...handled, pinnedAt: at(1), lastActivityAt: at(15) }, idle, now)).toBeNull();
+  expect(isHandledCompletedTask(handled)).toBe(true);
+  expect(isHandledCompletedTask({ ...handled, pinnedAt: at(1) })).toBe(true);
+  expect(isHandledCompletedTask({ ...handled, pinnedAt: at(1), lastActivityAt: at(15) })).toBe(false);
   expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent' }, { ...idle, following: true }, now)).toBeNull();
   expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent' }, { ...idle, waiting: true }, now)).toBe('inbox');
   expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent' }, { ...idle, running: true }, now)).toBe('working');

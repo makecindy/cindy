@@ -1340,7 +1340,6 @@ interface ElectronAPI {
   windowBackdropMaterial: import('../shared/windowBackdrop').WindowsBackdropMaterial;
   /** 硬件加速回退(软件渲染)模式标记：渲染进程据此关闭昂贵的 CSS backdrop-filter。 */
   gpuFallback?: boolean;
-  onSoftwareCompositingChanged?: (listener: (software: boolean) => void) => () => void;
   onWindowBackdropMaterialChanged?: (
     cb: (material: import('../shared/windowBackdrop').WindowsBackdropMaterial) => void,
   ) => () => void;
@@ -2337,6 +2336,9 @@ interface ElectronAPI {
     setAwayGuardEnabled: (enabled: boolean) => Promise<import('../shared/awayGuard').AwayGuardState>;
     setAwayGuardDelay: (
       delaySeconds: import('../shared/awayGuard').AwayGuardDelaySeconds | null,
+    ) => Promise<import('../shared/awayGuard').AwayGuardState>;
+    setAwayGuardAppearance: (
+      appearance: import('../shared/awayGuard').AwayGuardAppearance,
     ) => Promise<import('../shared/awayGuard').AwayGuardState>;
     previewAwayGuard: () => Promise<import('../shared/awayGuard').AwayGuardPreviewResult>;
     setSwallowActivationClick: (enabled: boolean) => Promise<{ ok: true }>;
@@ -6970,6 +6972,7 @@ interface ElectronAPI {
     deleteCustomMcpServer: (mcpId: string) => Promise<{ ok: true }>;
     /** token-only 后置刷新：safeStorage write/remove 完成后调用，消除竞态窗口。 */
     refreshCustomMcpCodex: () => Promise<{ ok: true }>;
+    authorizeCustomMcp: (config: Pick<import('../shared/customMcp').CustomMcpConfig, 'id' | 'url' | 'transport'>) => Promise<boolean>;
     listMcpDuplicates: () => Promise<import('../shared/customMcp').McpDuplicateReport>;
     chooseMcpDuplicate: (input: { id: string; choice: import('../shared/customMcp').McpDuplicateChoice | null }) => Promise<{ ok: true }>;
     /** 自定义 MCP 变更广播订阅（返回 off）。 */

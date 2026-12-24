@@ -2691,19 +2691,6 @@
       },
       "title": "外观",
       "modeLabel": "显示模式",
-      "limitedAppearance": {
-        "label": "界面特效",
-        "mascot": "节日猫咪",
-        "options": {
-          "off": "无",
-          "christmas": "圣诞白雪"
-        },
-        "menu": {
-          "hideMascot": "隐藏猫咪",
-          "closeAll": "关闭所有",
-          "openSettings": "前往外观设置"
-        }
-      },
       "appIcon": {
         "label": "Dock 图标",
         "description": "选择应用在 Dock 中使用的图标",
@@ -3035,6 +3022,12 @@
           "label": "离开多久后打开隐私屏",
           "hint": "键盘鼠标没人碰这么久后，盖上隐私屏。默认与系统熄屏时间一致。",
           "system": "按系统熄屏时间"
+        },
+        "appearance": {
+          "label": "隐私屏外观",
+          "hint": "默认显示插画、标志和状态提示，纯黑只显示黑屏。",
+          "default": "默认画面",
+          "black": "纯黑"
         },
         "hintWindows": "开启后阻止电脑空闲休眠。本机任务运行或即将开始时保持屏幕常亮。没有任务时，屏幕仍可能熄灭或锁定。离开后改由隐私屏遮住屏幕，屏幕未锁定时 AI 可以继续操作；有人按键或点按会锁定。",
         "hintLinux": "系统不再自动熄屏和锁定，离开后改由隐私屏遮住屏幕，AI 可以继续操作；有人按键或点按才会锁定。",
@@ -5656,7 +5649,13 @@
         "manualAdd": "手动添加模型",
         "manualId": "模型 ID",
         "saveProvider": "保存供应商",
-        "removeModel": "移除模型"
+        "removeModel": "移除模型",
+        "manualContextWindow": "上下文上限（选填）",
+        "manualContextWindowHint": "按模型实际支持的容量填写 token 数，或使用 K、M、万；未知可留空。",
+        "manualContextWindowUnverified": "上下文窗口未核实",
+        "manualContextWindowUnverifiedHint": "上下文窗口未核实。可在此选填，也可保存后在模型的「高级设置」中填写。",
+        "editContextWindow": "填写上限",
+        "manualContextWindowValue": "上下文上限：{{tokens}} tokens"
       },
       "byok": {
         "managed": "由企业管理连接与模型",
@@ -11954,6 +11953,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "保存并用 OAuth 登录",
+      "oauthSignIn": "OAuth 登录",
+      "oauthConnected": "OAuth 已连接",
+      "oauthFailed": "已保存。OAuth 登录失败，请核对地址后重试。",
+      "oauthRemote": "如需 OAuth，请在这台电脑的设置 → 外部工具中登录。",
       "title": "外部工具",
       "subtitle": "接入你自己的远程 MCP 服务器。HTTP / Streamable HTTP 服务器 Claude 和 Codex 均可调用；SSE 仅支持 Claude。",
       "cancel": "取消",
@@ -21451,6 +21455,7 @@
         "acp": "插件引擎"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "项目",
         "flat": "平铺",
         "device": "设备",
@@ -21459,6 +21464,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "项目内按 worktree 分组",
         "device": "最外层",
         "dialogue": "没有项目的任务",
         "automation": "自动化运行的任务",
@@ -21907,6 +21913,7 @@
       },
       "railNavCount": "{{count}} 个任务",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "项目",
         "dialogue": "对话",
         "automation": "自动化",
@@ -25736,6 +25743,7 @@
       "cleared": "目标已清除"
     },
     "wake": "唤醒目标",
+    "wakeByMessage": "发送一条消息即可继续。",
     "networkResumeNotice": "网络已恢复，继续推进目标"
   },
   "review": {

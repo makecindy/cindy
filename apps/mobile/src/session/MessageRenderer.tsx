@@ -412,7 +412,7 @@ import {
   PendingSendBubble,
   type PendingSendBubbleActions,
 } from '@/session/PendingSendBubble';
-import { buildMobileMessageListExtraData } from '@/session/pendingSendItems';
+import { buildMobileMessageListExtraData, type MobilePendingSendItem } from '@/session/pendingSendItems';
 import { dedupeToolMediaByUrl } from '@cindy/maker-shared/message-render';
 import { tokenizeThinkingText } from '@cindy/maker-shared/thinking-text';
 import {
@@ -4084,25 +4084,29 @@ export function MessageRenderer({
     const generation = initialRevealGenerationRef.current + 1;
     initialRevealGenerationRef.current = generation;
     initialRevealAnimationRef.current?.stop();
-    initialRevealProgress.setValue(0);
-    setListRevealed(false);
-    const finish = () => {
-      if (initialRevealGenerationRef.current === generation) setListRevealed(true);
-    };
+    const onlyJustSent = !companion && !focusedItemKeyRef.current
+      && listData.every((item) => item.type === 'pending_send');
+    initialRevealProgress.setValue(onlyJustSent ? 1 : 0);
+    setListRevealed(onlyJustSent);
+    if (!onlyJustSent) {
+      const finish = () => {
+        if (initialRevealGenerationRef.current === generation) setListRevealed(true);
+      };
 
-    const revealAnimation = Animated.timing(initialRevealProgress, {
-      duration: MOBILE_INITIAL_REVEAL_MAX_MS,
-      easing: Easing.step1,
-      toValue: 1,
-      useNativeDriver: true,
-    });
-    initialRevealAnimationRef.current = revealAnimation;
-    revealAnimation.start(() => {
-      if (initialRevealAnimationRef.current === revealAnimation) {
-        initialRevealAnimationRef.current = null;
-      }
-      finish();
-    });
+      const revealAnimation = Animated.timing(initialRevealProgress, {
+        duration: MOBILE_INITIAL_REVEAL_MAX_MS,
+        easing: Easing.step1,
+        toValue: 1,
+        useNativeDriver: true,
+      });
+      initialRevealAnimationRef.current = revealAnimation;
+      revealAnimation.start(() => {
+        if (initialRevealAnimationRef.current === revealAnimation) {
+          initialRevealAnimationRef.current = null;
+        }
+        finish();
+      });
+    }
 
     if (focusedItemKeyRef.current) {
       nearBottomRef.current = false;
@@ -4923,6 +4927,22 @@ const RenderItemView = memo(function RenderItemView({
     </View>
   );
 });
+
+const PREVIEW_PENDING_SEND_ACTIONS: PendingSendBubbleActions = {
+  selectedClientId: null,
+  onSelect: () => undefined,
+  onRemove: () => undefined,
+  onBeginEdit: () => undefined,
+  onSteer: () => undefined,
+  onMove: () => undefined,
+  onRetryOutbox: () => undefined,
+  onRemoveOutbox: () => undefined,
+};
+
+export function PendingSendMessage({ item, screenWidth }: { item: MobilePendingSendItem; screenWidth: number }) {
+  const previewActions = useMemo(() => ({ pendingSend: PREVIEW_PENDING_SEND_ACTIONS, screenWidth }), [screenWidth]);
+  return <RenderItemView actions={previewActions} item={item} />;
+}
 
 const RenderListItemView = memo(function RenderListItemView({
   item,
