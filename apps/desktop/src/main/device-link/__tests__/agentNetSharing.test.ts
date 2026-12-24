@@ -4465,6 +4465,10 @@ it('keeps parked provider shares in 30m->60m cooldown across hostOnline flicker 
 it.each([
   { scenario: 'same member', memberId: 'first', wait: true },
   { scenario: 'new member', memberId: 'second', wait: true },
+  { scenario: 'one hour Retry-After', memberId: 'second', wait: true },
+  { scenario: 'clock rollback before rejoin', memberId: 'first', wait: true },
+  { scenario: 'clock rollback after rejoin', memberId: 'first', wait: true },
+  { scenario: 'wall clock reached deadline', memberId: 'first', wait: false },
   { scenario: 'expired deadline', memberId: 'first', wait: false },
   { scenario: 'no Retry-After', memberId: 'first', wait: false },
   { scenario: 'local backoff', memberId: 'first', wait: false },
@@ -4472,12 +4476,14 @@ it.each([
 ])('honors only active server deadlines after leaving and rejoining a shared task ($scenario)', async ({ scenario, memberId, wait }) => {
   vi.useFakeTimers();
   const owner = generateIdentity('task-host'), { bootstrap } = createPrivateNetwork('Shared tasks', owner);
+  vi.setSystemTime(Date.now() + 3_600_000);
   const receipt = { v: 2 as const, kind: 'shared-task' as const, resourceId: 'task', invitation: 'Q'.repeat(43),
     networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: owner.deviceId, region: 'global' as const };
   const link = buildAgentNetSharingInvitation(receipt, 'https://friend.example.test');
   const peer = sharedTaskHostPeer(receipt.resourceId, owner.deviceId);
   const history = [{ id: 'previous-message', sessionId: 'session', content: 'Before leaving' }];
-  const deadline = Date.now() + 180_000;
+  const longWait = scenario === 'one hour Retry-After';
+  const deadline = performance.now() + (longWait ? 600_000 : 180_000);
   let admitted = 'first';
   const attempts: string[] = [];
   state.http.mockImplementation(async (url: string, init: RequestInit) => {
@@ -4488,7 +4494,7 @@ it.each([
     if (!url.endsWith('/sharing/transport')) throw new Error('Unexpected request');
     attempts.push(body.resourceId);
     if (attempts.length === 1 && scenario !== 'local backoff') {
-      const headers = scenario === 'no Retry-After' ? undefined : { 'Retry-After': '180' };
+      const headers = scenario === 'no Retry-After' ? undefined : { 'Retry-After': longWait ? '3600' : '180' };
       return Response.json({ error: { code: 'TOO_MANY_REQUESTS' } }, { status: 429, headers });
     }
     if (attempts.length === 1 || body.resourceId === 'other') return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
@@ -4541,6 +4547,8 @@ it.each([
       stop = bindAgentNetSharing(primary, options);
     }
     admitted = memberId;
+    if (scenario === 'clock rollback before rejoin') vi.setSystemTime(Date.now() - 3_600_000);
+    if (scenario === 'wall clock reached deadline') vi.setSystemTime(Date.now() + 180_000);
     await sharedTaskApi.join(link, 'Guest');
     const current = agentNetSharingRoute('shared-task', 'task')!;
     expect(current).toMatchObject({ memberId, retired: false });
@@ -4549,12 +4557,13 @@ it.each([
     await vi.advanceTimersByTimeAsync(10);
     if (wait) {
       expect(attempts).toEqual(['task']);
+      if (scenario === 'clock rollback after rejoin') vi.setSystemTime(Date.now() - 3_600_000);
       await sharedTaskApi.join(buildAgentNetSharingInvitation({ ...receipt, resourceId: 'other', invitation: 'A'.repeat(43) },
         'https://friend.example.test'), 'Guest');
       await vi.advanceTimersByTimeAsync(10);
       expect(attempts).toEqual(['task', 'other']);
       await sharedTaskApi.leave('other');
-      await vi.advanceTimersByTimeAsync(deadline - Date.now() - 1);
+      await vi.advanceTimersByTimeAsync(deadline - performance.now() - 1);
       expect(attempts).toEqual(['task', 'other']);
       await vi.advanceTimersByTimeAsync(2_000);
     }
@@ -4568,7 +4577,7 @@ it.each([
   }
 });
 
-it('preserves server 429 Retry-After from an in-flight Desktop renewal settling after a 4410 close across list revival and explicit re-join', async () => {
+it.each([false, true])('preserves a renewal Retry-After after 4410 across list revival and re-join (leave first: %s)', async leaveFirst => {
   vi.useFakeTimers();
   let primary: RoutedDeviceLinkClient | undefined;
   let stop: (() => void) | undefined;
@@ -4585,6 +4594,7 @@ it('preserves server 429 Retry-After from an in-flight Desktop renewal settling 
     state.http.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.endsWith('/sharing-origins')) return Response.json({ origins: [] });
       if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'member-renew', status: 'joined', created: false });
+      if (url.endsWith('/leave')) return Response.json({ memberId: 'member-renew', status: 'left' });
       if (isFriendSharingOrigin(url) && url.endsWith('/shared-tasks')) return Response.json({ sharedTasks: [guestRow] });
       if (url.endsWith('/sharing/transport')) {
         transportCalls += 1;
@@ -4661,6 +4671,7 @@ it('preserves server 429 Retry-After from an in-flight Desktop renewal settling 
     expect(primary.connectionFor(peer)).toBe(dead);
     expect(transportCalls).toBe(2);
 
+    if (leaveFirst) await sharedTaskApi.leave(receipt.resourceId);
     await joinAgentNetSharedTask(taskLink, 'Guest');
     await vi.advanceTimersByTimeAsync(10);
     expect(transportCalls).toBe(2);
