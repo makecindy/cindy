@@ -77,6 +77,11 @@ it('only exposes a signal to request an isolated worktree in the IM project quer
     content: [{ type: 'text', text: 'history' }],
   });
   expect(input).toHaveBeenCalledWith('cindy:project-query:instance', JSON.stringify(args));
+  const blockedUrl = 'This read-only snapshot does not support reading that URL. The request was not sent to the website.';
+  input.mockResolvedValueOnce(JSON.stringify({ text: blockedUrl, isError: true }));
+  await expect(query.execute('id', {
+    operation: 'browser_read', arguments_json: '{"url":"https://example.org/"}',
+  }, undefined, undefined, { ui: { input } })).rejects.toThrow(blockedUrl);
   expect(context.registerCindyPlanTool).not.toHaveBeenCalled();
   expect(context.registerCindyQuestionTool).not.toHaveBeenCalled();
   registerTool.mockClear();
@@ -776,6 +781,8 @@ it('inspects input item limits in the registered Pi retry command', async () => 
     ['cindy API error (400): 400 ' + limit, true, 'cindy'],
     ['cindy API error (400): ' + JSON.stringify({ message: limit }), false, 'other'],
     ['cindy API error (400): ' + JSON.stringify({ message: limit }), false],
+    ['400 {"error":{"message":"[invalid_request_error] decoded body exceeds 50331648 bytes"}}', true],
+    ['502 {"error":{"message":"decoded body exceeds 50331648 bytes"}}', false],
   ] as [string, boolean, string?][]) {
     const notify = vi.fn();
     await inspect(encodeURIComponent(JSON.stringify({ nonce, entryId: 'u' })), {
@@ -793,6 +800,22 @@ it('inspects input item limits in the registered Pi retry command', async () => 
     expect(text.startsWith(prefix)).toBe(true);
     expect(JSON.parse(text.slice(prefix.length)).branch).toEqual({ parentId: null, requestTooLarge });
   }
+  const notifyBoth = vi.fn();
+  await inspect(encodeURIComponent(JSON.stringify({ nonce, entryId: 'u' })), {
+    sessionManager: {
+      getLeafId: () => 'f2',
+      getBranch: () => [
+        { id: 'u', type: 'message', message: { role: 'user', content: 'draft' } },
+        { id: 'f1', type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'cindy', errorMessage: 'cindy API error (400): ' + JSON.stringify({ message: limit }) } },
+        { id: 'f2', type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'cindy', errorMessage: '400 {"error":{"message":"[invalid_request_error] decoded body exceeds 50331648 bytes"}}' } },
+      ],
+    },
+    ui: { notify: notifyBoth },
+  });
+  expect(notifyBoth).toHaveBeenCalledOnce();
+  const bothText = notifyBoth.mock.calls[0]![0] as string;
+  expect(bothText.startsWith(prefix)).toBe(true);
+  expect(JSON.parse(bothText.slice(prefix.length)).branch).toEqual({ parentId: null, requestTooLarge: true });
 });
 
 it.each([

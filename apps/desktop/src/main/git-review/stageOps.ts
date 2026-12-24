@@ -142,6 +142,9 @@ public static class GitReviewDirectory {
   [DllImport("kernel32.dll", SetLastError=true)]
   public static extern bool SetFileInformationByHandle(SafeFileHandle handle, int infoClass,
     ref byte deleteFile, uint size);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  public static extern bool SetFileInformationByHandle(SafeFileHandle handle, int infoClass,
+    ref uint flags, uint size);
 }
 '@
 $pins = @()
@@ -163,12 +166,25 @@ try {
   if ([Console]::ReadLine() -ne 'discard') { exit 1 }
   $target = [IO.Path]::Combine($path, $env:CINDY_GIT_REVIEW_LEAF)
   $leaf = [GitReviewDirectory]::CreateFileW($target, 0x10080, 1, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
-  if ($leaf.IsInvalid) { throw 'file unavailable' }
+  if ($leaf.IsInvalid) {
+    $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    if ($err -in 5, 32, 33) { exit 2 }
+    throw 'file unavailable'
+  }
   $pins += $leaf
   $attrs = [IO.File]::GetAttributes($target)
   if (($attrs -band 0x10) -and -not ($attrs -band 0x400)) { throw 'refusing to discard a directory' }
-  [byte]$delete = 1
-  if (-not [GitReviewDirectory]::SetFileInformationByHandle($leaf, 4, [ref]$delete, 1)) { throw 'unlink failed' }
+  [uint32]$flags = 0x13
+  if (-not [GitReviewDirectory]::SetFileInformationByHandle($leaf, 21, [ref]$flags, 4)) {
+    $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    if ($err -in 1, 50, 87) {
+      [byte]$delete = 1
+      if ([GitReviewDirectory]::SetFileInformationByHandle($leaf, 4, [ref]$delete, 1)) { exit 0 }
+      $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    }
+    if ($err -in 5, 32, 33) { exit 2 }
+    throw 'unlink failed'
+  }
 } finally { foreach ($pin in $pins) { $pin.Dispose() } }
 `;
 
@@ -224,7 +240,11 @@ async function discardUntracked(repoRoot: string, gitPath: string): Promise<void
       PATH: process.env.PATH, CINDY_GIT_REVIEW_PARENT: parent, CINDY_GIT_REVIEW_LEAF: parts.at(-1) } : { PATH: '/usr/bin:/bin' } });
   const closed = new Promise<void>((resolve, reject) => {
     child.once('error', reject);
-    child.once('close', code => code === 0 ? resolve() : reject(new GitReviewStageError('refusing to discard path outside repository or changed parent')));
+    child.once('close', code => code === 0 ? resolve() : reject(new GitReviewStageError(
+      windows && code === 2
+        ? 'cannot discard file: it is in use, read-only, or you do not have permission to delete it'
+        : 'refusing to discard path outside repository or changed parent',
+    )));
   });
   child.stdin.on('error', () => {});
   try {
