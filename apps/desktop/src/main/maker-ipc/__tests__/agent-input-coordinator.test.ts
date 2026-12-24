@@ -29226,3 +29226,18 @@ it.each([false, true])('distinguishes a restore pause from an owner pause for qu
   expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: true, pendingQueue: [expect.any(Object)] });
   expect(h.coordinator.hasPendingInterruptionContinuation(sid)).toBe(!queuePausedByUser);
 });
+
+it('needs attention for a restore-paused Worker whose saved queue already contains a continuation', async () => {
+  const h = createHarness();
+  const sid = 'restored-worker-continuation';
+  h.setLoadQueueSnapshot(async () => ({
+    items: [makeItem('continuation', CONTINUE_AFTER_APP_EXIT_PROMPT, { originalSyntheticTrigger: 'continue' })],
+    orcaReportsStopped: false,
+    queuePausedByUser: false,
+  }));
+  await h.coordinator.ensureQueueRestored(sid);
+  expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: true, pendingQueue: [expect.any(Object)] });
+  expect(h.coordinator.canResumeStartupInterruptedTurn(sid)).toBe(true);
+  expect(h.coordinator.canResumeStartupInterruptedWorker(sid)).toBe(false);
+  expect(h.coordinator.hasPendingInterruptionContinuation(sid, true)).toBe(false);
+});

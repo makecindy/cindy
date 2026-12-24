@@ -13,8 +13,7 @@ const MAX_NOTICES = 256;
 interface Notice {
   id: string;
   interruptions: string[];
-  createdAt: number;
-  retired?: boolean;
+  retiredAt?: number;
 }
 
 const storage = createOverrideSettingsFile<{ notices: Notice[] }>({
@@ -23,7 +22,7 @@ const storage = createOverrideSettingsFile<{ notices: Notice[] }>({
   defaults: () => ({ notices: [] }),
   normalize: value => ({ notices: Array.isArray((value as { notices?: unknown } | null)?.notices)
     ? (value as { notices: Notice[] }).notices.filter(item => item && typeof item.id === 'string'
-      && Number.isFinite(item.createdAt) && Array.isArray(item.interruptions)) : [] }),
+      && (item.retiredAt === undefined || Number.isFinite(item.retiredAt)) && Array.isArray(item.interruptions)) : [] }),
   preserveUnreadableFile: true,
   maxBytes: 2 * 1024 * 1024,
   log: createLogger('startup-interrupted-notice'),
@@ -47,11 +46,11 @@ export function createStartupInterruptedNotice(
     const unresolved = activity.unresolved && new Set(activity.unresolved);
     const stored = read();
     let dirty = false;
-    const notices = stored.filter(notice => !notice.retired || now - notice.createdAt < RETENTION_MS).map(notice => {
-      if (!unresolved || notice.retired || notice.interruptions.some(key => unresolved.has(key))) return notice;
+    const notices = stored.filter(notice => notice.retiredAt === undefined || now - notice.retiredAt < RETENTION_MS).map(notice => {
+      if (!unresolved || notice.retiredAt !== undefined || notice.interruptions.some(key => unresolved.has(key))) return notice;
       retire(notice.id);
       dirty = true;
-      return { ...notice, retired: true };
+      return { ...notice, retiredAt: now };
     });
     if (dirty || notices.length !== stored.length) save(notices);
     if (!eligible || notices.length >= MAX_NOTICES) return;
@@ -60,7 +59,7 @@ export function createStartupInterruptedNotice(
     const tasks = activity.tasks.filter(task => eligible(task) && unseen(task).length);
     if (!tasks.length) return;
     const id = randomUUID();
-    save([...notices, { id, interruptions: tasks.flatMap(unseen), createdAt: now }]);
+    save([...notices, { id, interruptions: tasks.flatMap(unseen) }]);
     send(id, tasks);
   }
   return {

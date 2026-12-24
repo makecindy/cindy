@@ -186,3 +186,25 @@ it('ignores a cutoff read that returns after its own timeout', async () => {
   respond();
   expect(send).not.toHaveBeenCalled();
 });
+
+it('keeps deduplication for 30 days from retirement of an old notice', () => {
+  const { send, retire, make } = harness();
+  const original = task('original', 'original:1');
+  const before = make();
+  before.online();
+  before.update(activity([original]), allowed);
+  const day = 86_400_000;
+  vi.setSystemTime(Date.now() + 31 * day);
+  before.update(activity([]), allowed);
+  expect(retire).toHaveBeenCalledExactlyOnceWith(send.mock.calls[0][0]);
+  vi.setSystemTime(Date.now() + 29 * day);
+  const after = make();
+  after.online();
+  after.update(activity([original]), allowed);
+  expect(send).toHaveBeenCalledTimes(1);
+  vi.setSystemTime(Date.now() + day);
+  const expired = make();
+  expired.online();
+  expired.update(activity([original]), allowed);
+  expect(send).toHaveBeenCalledTimes(2);
+});

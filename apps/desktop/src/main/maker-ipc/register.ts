@@ -3829,7 +3829,7 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
     if (startupAutoContinuePending.hasResponsibility(sessionId) || activeStartupAutoResumeRunner?.isWaitingForNetwork(sessionId)
       || hasSavedOrActiveNetworkRecoveryWait(sessionId) || hasSavedOrActiveUsageLimitWait(sessionId)
       || goalStartupResumeObserver?.isCovering(sessionId)
-      || agentInputCoordinatorHolder?.hasPendingInterruptionContinuation(sessionId)) {
+      || agentInputCoordinatorHolder?.hasPendingInterruptionContinuation(sessionId, row.orcaRole === 'worker')) {
       waiting = true;
       continue;
     }
