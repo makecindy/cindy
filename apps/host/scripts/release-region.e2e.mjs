@@ -78,8 +78,13 @@ async function checkRelease(region, release) {
     const token = fs.readFileSync(path.join(profile, 'host-api-token'), 'utf8').trim();
     const page = await fetch(readHostEndpoint(profile).baseUrl + '/', { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) });
     assert.equal(page.status, 200);
-    const boot = /window\.__cindyBoot=(\{.*?\});<\/script>/s.exec(await page.text());
-    assert.ok(boot, 'the web client page carries its boot values');
+    assert.match(page.headers.get('content-security-policy') ?? '', /script-src 'self'/);
+    assert.match(await page.text(), /<script src="\/boot\.js"><\/script>/);
+    const bootScript = await fetch(readHostEndpoint(profile).baseUrl + '/boot.js', { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) });
+    assert.equal(bootScript.status, 200);
+    assert.match(bootScript.headers.get('content-type') ?? '', /javascript/);
+    const boot = /window\.__cindyBoot=(\{.*\});/s.exec(await bootScript.text());
+    assert.ok(boot, 'the boot script carries its boot values');
     assert.equal(JSON.parse(boot[1]).voiceInput.settings.language, VOICE_LANGUAGE[region], 'voice input default language');
     const shim = await fetch(readHostEndpoint(profile).baseUrl + '/shim.js', { signal: AbortSignal.timeout(10_000) });
     assert.equal(shim.status, 200);

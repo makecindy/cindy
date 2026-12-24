@@ -131,6 +131,7 @@ export interface WorkerTeamViewProps {
   changeRole: (draft: WorkerDraftValues, role: string) => WorkerDraftValues;
   validateMember: (draft: WorkerDraftValues, id: string) => boolean;
   memberWarning?: (id: string) => string | undefined;
+  memberNeedsGoal?: (id: string) => boolean;
   memberError?: (id: string) => string | undefined;
   memberNotice?: (id: string) => string | undefined;
   modelLabel: (draft: WorkerDraftValues, id: string) => string | undefined;
@@ -165,6 +166,7 @@ interface TeamMemberCard {
   followsCompanionModel?: boolean;
   permission?: WorkerTeamMemberPermission;
   favoriteIssues: readonly FavoriteMemberField[];
+  goalWarning?: string;
   valid: boolean;
   warning?: string;
   error?: string;
@@ -205,7 +207,7 @@ function AppendTeamSubtitle({ lead, existing, pending }: { lead: string; existin
 
 export function WorkerTeamView({
   open, onClose, lead, draft, existingMembers, existingTeamId, onSaveExistingMember, existingMemberRuntime, identityReadOnlyReason, occupiedLabels = [], existingMemberHostId, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, limits, onOpenLimitSettings,
-  restoreMember, changeRole, validateMember, memberWarning, memberError, memberNotice, modelLabel, projectName, worktreeBranch, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
+  restoreMember, changeRole, validateMember, memberWarning, memberNeedsGoal, memberError, memberNotice, modelLabel, projectName, worktreeBranch, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
   onArchiveExistingMember, archivingExistingMember = false, prepareAllMembers = false, submitLabel, submitHint, onCancelEmpty, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
@@ -302,8 +304,10 @@ export function WorkerTeamView({
     };
   });
   const { names, existingNames } = planWorkerTeamNames(memberIdentities, existingWorkerTeamIdentities(existingMembers), occupiedLabels, t);
+  const sshFavorites = favoritesContext?.sshRemote === true;
   const localFavoritesHost = favoritesContext?.leadIsOnCurrentComputer ?? (lead.computer?.isCurrent === true);
-  const needsLocalCapabilities = localFavoritesHost && favoritesContext?.capabilities?.supportsOrcaWorkerProject === undefined;
+  const needsLocalCapabilities = localFavoritesHost && !sshFavorites
+    && favoritesContext?.capabilities?.supportsOrcaWorkerProject === undefined;
   const cachedHostCapabilities = useCachedLocalWorkerHostCapabilities(open && needsLocalCapabilities);
   const effectiveFavoritesContext = localFavoritesHost ? {
     ...favoritesContext,
@@ -323,7 +327,7 @@ export function WorkerTeamView({
     setupName: (members) => members.map(memberName).join(' + '),
     companionByKey,
     validateMember: ({ id, values }) => validateMember(values, id),
-    memberAvailable: ({ values }) => unavailableFavoriteMemberFields(values, devices, companions).length === 0,
+    memberAvailable: ({ values }) => unavailableFavoriteMemberFields(values, devices, companions, { sshRemote: sshFavorites }).length === 0,
     deviceAvailable: (deviceId) => {
       const device = deviceById.get(deviceId);
       return device?.online === true && device.supported;
@@ -350,10 +354,13 @@ export function WorkerTeamView({
     const validDraft = !missingRole && validateMember(values, member.id);
     const projectIssues = favorites.getIssues(member);
     const issuesFor = (computers: readonly WorkerTeamDevice[], choices: readonly SelectableCompanion[]) => favorites.available
-      ? [...projectIssues, ...unavailableFavoriteMemberFields(values, computers, choices)]
+      ? [...projectIssues, ...unavailableFavoriteMemberFields(values, computers, choices, { sshRemote: sshFavorites })]
       : [...projectIssues];
     const favoriteIssues = issuesFor(devices, companions);
-    if ((favorites.changed || favorites.matched) && !missingRole && !values.awaitingRolePreferences && !validDraft && !favoriteIssues.length) favoriteIssues.push('model');
+    const unclassifiedIssue = !missingRole && !values.awaitingRolePreferences && !validDraft && !favoriteIssues.length;
+    const goalWarning = unclassifiedIssue && deviceAvailable && companionAvailable && memberNeedsGoal?.(member.id)
+      ? t('orca.createWorker.companionGoalRequired') : undefined;
+    if ((favorites.changed || favorites.matched) && unclassifiedIssue && !goalWarning) favoriteIssues.push('model');
     const valid = validDraft && deviceAvailable && companionAvailable && !favoriteIssues.length;
     const display = previousMember(member);
     let warning = valid ? undefined : memberIssue(favoriteIssues);
@@ -367,7 +374,7 @@ export function WorkerTeamView({
     const pendingRoleWarning = values.awaitingRolePreferences && deviceAvailable && companionAvailable && !favoriteIssues.length;
     if (!display && !favoriteIssues.length) {
       if (pendingRoleWarning) warning = undefined;
-      else if (!valid) warning = memberWarning?.(member.id) ?? warning;
+      else if (!valid) warning = goalWarning ?? memberWarning?.(member.id) ?? warning;
     }
     return {
       member,
@@ -378,6 +385,7 @@ export function WorkerTeamView({
       worktreeBranch: worktreeBranch?.(member.id),
       companion,
       favoriteIssues,
+      goalWarning,
       valid,
       warning,
       error: missingRole ? t('orca.teamView.chooseRole') : memberError?.(member.id),
@@ -632,7 +640,7 @@ export function WorkerTeamView({
     : undefined;
   const capacityWarning = activeMembersAtLimit || draftExceedsLimit ? capacityMessage : undefined;
   const preparationWarning = favoriteWarning ?? (!limits ? t('orca.teamView.limitsUnavailable')
-    : invalidMember && !loadingDevices ? t('orca.teamView.invalidMember') : undefined);
+    : invalidMember && !loadingDevices ? cards[0]?.goalWarning ?? t('orca.teamView.invalidMember') : undefined);
   const softLimitWarning = !reachesLimit && aboveSoftLimit ? t('orca.rolePill.softLimitHint', { count: softLimit }) : undefined;
   const footerWarning = dirtyMemberHint ?? capacityWarning ?? preparationWarning ?? softLimitWarning
     ?? (favorites.readFailure ? t('orca.teamView.favorites.unavailable') + (import.meta.env.DEV ? ` (${favorites.readFailure})` : '') : undefined);
@@ -909,11 +917,13 @@ export function WorkerTeamView({
     const isDraftCurrent = () => latestView.current.open
       && latestView.current.draftMemoryScope?.key === draftMemoryScope?.key
       && isDataOwnerGenerationCurrent(owner);
-    void afterVoiceSettles(() => {
-      if (replaceTeam([])) {
-        latestView.current.favorites.clearSelection();
-        setTemplateSelection('blank');
-      }
+    void afterVoiceSettles((stopped) => {
+      const latest = latestView.current;
+      const cleared = updateStoppedTask(latest.draft.members, stopped);
+      if (!replaceTeam([])) return;
+      latest.favorites.parkUnsaved(cleared);
+      latestView.current.favorites.clearSelection();
+      setTemplateSelection('blank');
     }, { isCurrent: isDraftCurrent, isDraftCurrent });
   };
 
@@ -996,7 +1006,7 @@ export function WorkerTeamView({
       if (favorites.matched?.id === favorite.id) return cards.some((card) => !card.valid);
       const parked = favorites.parkedFavorite(favorite.id);
       const values = parked?.map((member) => member.values) ?? favorite.members.map(restoreWorkerTeamFavoriteMember);
-      return values.some((member) => unavailableFavoriteMemberFields(member, devices, companions).length > 0);
+      return values.some((member) => unavailableFavoriteMemberFields(member, devices, companions, { sshRemote: sshFavorites }).length > 0);
     }}
     onApply={(favorite) => void afterVoiceSettles((stopped) => {
       void favorites.apply(favorite, updateStoppedTask(latestView.current.draft.members, stopped), createMemberId, replaceTeam);
@@ -1569,7 +1579,11 @@ export function WorkerTeamView({
                         <p className="mb-4 shrink-0 truncate text-12 text-[var(--text-secondary)]" title={loadingDevices && selectedExecutionId ? undefined : selectedDeviceName}>
                           {loadingDevices && selectedExecutionId ? t('bots.cloud.loadingDevices') : selectedDeviceSubtitle}
                         </p>
-                        {!loadingDevices && selected.favoriteIssues.length > 0 && <p role="status" className="mb-3 text-12 text-[var(--warning-fg)]">{memberIssue(selected.favoriteIssues)}</p>}
+                        {!loadingDevices && (selected.goalWarning || selected.favoriteIssues.length > 0) && (
+                          <p role="status" className="mb-3 text-12 text-[var(--warning-fg)]">
+                            {selected.goalWarning ?? memberIssue(selected.favoriteIssues)}
+                          </p>
+                        )}
                         {!prepareAllMembers && <Editor key={selected.member.id} member={selected.member} singleDevice={singleDevice}
                           companionPending={companionPending}
                           companionChoices={companionsForDevice(selected.member.values.executionDeviceId, selected.member.values.selectedBotKey)} onChange={updateSelectedMember} voiceRef={voiceRef} settlingVoice={settlingVoice} />}

@@ -153,6 +153,7 @@ import { agentHandoffPending } from './maker-ipc/agentHandoffPendingSingleton.js
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
 import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
 import { tryGetDbClient } from './localDb/client/current';
+import { ensureSessionFlagRegistryLoaded } from './localDb/sessionFlagRegistry.js';
 import {
   app,
   BaseWindow,
@@ -200,6 +201,7 @@ import {
 } from './window-theme-mode-store';
 import {
   createGpuFallbackArgument,
+  createAttachedThemeModeArgument,
   createWindowBackdropMaterialArgument,
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
 } from '../shared/windowBackdrop.js';
@@ -1947,6 +1949,7 @@ export function openRegionalClientWindow(sender: Electron.WebContents) {
   });
 }
 
+let scanHostSkillsForSetup: RegisterSetupMigrationOptions['scanHostSkills'];
 let setHostPluginEnabledForImport: RegisterSetupMigrationOptions['setHostPluginEnabled'];
 
 const ownerLocationPickerTitles = {
@@ -2172,6 +2175,28 @@ function installHostClientMode(): boolean {
     },
     log: (message, meta) => hostIpcLog.warn(message, meta ?? {}),
   });
+  scanHostSkillsForSetup = async () => {
+    const entry = findHostIpcEntry('skillhub:scan');
+    const window = mainWindowRef;
+    if (!entry || !window || !isTrustedAppRendererWindow(window)) {
+      throwIpcError('PRECONDITION_FAILED', 'Migration skill scan requires an active window');
+    }
+    const document = capturePickerDocument?.(window.webContents);
+    if (!document) throwIpcError('PRECONDITION_FAILED', 'Migration skill scan requires an active document');
+    const owner = projectWindowOwnerStamp();
+    const check = () => {
+      document.signal.throwIfAborted();
+      if (!owner.dataOwnerId || isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ||
+        !matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp())) {
+        throwIpcError('OWNER_CHANGED', 'Migration skill scan account changed');
+      }
+    };
+    check();
+    const migrationScanDocument = { ...document, id: document.id + '-setup' };
+    const result = await ipcProxy.invoke(entry, [{ projects: [] }], migrationScanDocument);
+    check();
+    return result;
+  };
   hostManagementIpcProxy = ipcProxy;
   const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
   const pinnedCardMode = createPinnedCardModeRelay({
@@ -3970,7 +3995,7 @@ const lifecycleDbClientManager = createLifecycleDbClientManager({
 
 async function ensureLifecycleDbClient(userId: string) {
   const ownerStamp = getActiveDataOwnerPushStamp();
-  return lifecycleDbClientManager.ensure(userId, {
+  const result = await lifecycleDbClientManager.ensure(userId, {
     onCorruption: () => {
       const current = getActiveDataOwnerPushStamp();
       if (ownerStamp.dataOwnerId !== userId || current.dataOwnerId !== userId
@@ -3982,6 +4007,8 @@ async function ensureLifecycleDbClient(userId: string) {
     nativeBinding: resolveBetterSqliteNativeBinding() ?? undefined,
     betterSqliteModulePath: resolveBetterSqliteModuleEntry(),
   });
+  await ensureSessionFlagRegistryLoaded();
+  return result;
 }
 
 const AUTH_BOUNDARY_WAIT_TIMEOUT_MS = 10_000;
@@ -6337,6 +6364,7 @@ const createWindow = () => {
       preload: path.join(__dirname, 'preload.js'),
       additionalArguments: [
         createWindowBackdropMaterialArgument(winBackdropConfig.backgroundMaterial ?? 'none'),
+        ...(persistedTheme?.attachedMode ? [createAttachedThemeModeArgument(persistedTheme.attachedMode)] : []),
         createVoiceGlobalShortcutSupportedArgument(
           supportsGlobalVoiceShortcut(process.platform, process.env),
         ),
@@ -9223,6 +9251,7 @@ const registerIpcHandlers = () => {
   });
   registerSetupMigration({
     hostClient: hostClientMode, setHostPluginEnabled: setHostPluginEnabledForImport,
+    scanHostSkills: scanHostSkillsForSetup,
     getMaker: getMakerCore,
     getManagedSkillRoots: () => getGhostManager().managedRootDirs(),
     getBuiltInSkills: () => builtInSkillDescriptors(
@@ -11453,7 +11482,7 @@ async function initializeReadyDesktop(): Promise<void> {
     const owner = localDbGetCurrentUserId();
     return owner && owner === authManager.getAuthState().dataOwnerId ? localDbGetCurrentDbPath() : null;
   });
-  setGuestAdoptionOwnerDbProbe((ownerId) => localDbGetCurrentUserId() === ownerId);
+  setGuestAdoptionOwnerDbProbe((ownerId) => localDbGetCurrentUserId() === ownerId || getCurrentDbClientUserId() === ownerId);
   registerLocalDbIpc({
     reopenVideoSettlementForSession,
     isSessionTurnPendingCompletion,

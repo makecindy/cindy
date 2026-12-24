@@ -677,7 +677,14 @@ export function useSessionListActions(options?: {
     if (action === 'delete') {
       const title = projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle')).trim()
         || t('devices.list.untitled');
-      Alert.alert(t('devices.list.alert.deleteTitle'), t('devices.list.alert.deleteMessage', { title }), [
+      const message = t('devices.list.alert.deleteMessage', { title });
+      const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
+      const { orcaRole } = (
+        devices
+          ? remoteSessionStore.getDeviceSessions(devices.rpcDeviceId).find((row) => row.id === session.id)
+          : undefined
+      ) ?? session;
+      Alert.alert(t('devices.list.alert.deleteTitle'), orcaRole === 'lead' ? `${message}\n\n${t('session.menu.deleteCollabHint')}` : message, [
         { style: 'cancel', text: t('devices.common.cancel') },
         { onPress: () => runSwipeAction(session, 'delete'), style: 'destructive', text: t('devices.common.delete') },
       ]);
@@ -716,7 +723,10 @@ export function useSessionListActions(options?: {
       return;
     }
     runSwipeAction(session, action, action === 'pin' || action === 'unpin' ? { hapticOnSuccess: 'selection' } : undefined);
-  }, [applyOfflineInboxAction, discardRenameDraft, generateTitle, isSessionHostOffline, patchSession, runSwipeAction, t]);
+  }, [applyOfflineInboxAction, discardRenameDraft, generateTitle, isSessionHostOffline, patchSession, preferredRpcDeviceId, runSwipeAction, t]);
+
+  const applySessionSheetActionRef = useRef(applySessionSheetAction);
+  applySessionSheetActionRef.current = applySessionSheetAction;
 
   const handleSessionSheetAction = useCallback((action: SessionSwipeAction) => {
     const session = actionSheetSession;
@@ -822,18 +832,19 @@ export function useSessionListActions(options?: {
   const showSessionOptions = useCallback((session: RemoteSession, context?: SessionOptionsContext) => {
     const device = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     const owner = device && !isSharedTaskPeer(device.rpcDeviceId) && captureMobileRemoteControlScope(device.rpcDeviceId);
-    const current = (): boolean => forkMenuScope.current === current && forkViewRef.current === forkView
+    const view = forkViewRef.current;
+    const current = (): boolean => forkMenuScope.current === current && view !== null && forkViewRef.current === view
       && !!owner && owner() && !getMobileAuthOwner().switching;
     forkMenuScope.current = owner && forkNavigationRef.current ? current : null;
     setActionSheetContext(context);
     setActionSheetSession(session);
-  }, [forkView, preferredRpcDeviceId]);
+  }, [preferredRpcDeviceId]);
 
   const snoozeSession = useCallback((session: RemoteSession) => {
     swipeRegistry.closeOpenRow();
     const until = taskSnoozeUntil(session);
-    applySessionSheetAction(session, until > Date.now() ? 'wake' : 'snooze');
-  }, [applySessionSheetAction, swipeRegistry]);
+    applySessionSheetActionRef.current(session, until > Date.now() ? 'wake' : 'snooze');
+  }, [swipeRegistry]);
 
   const confirmSnooze = useCallback((until: string) => {
     const session = snoozeSessionTarget;
