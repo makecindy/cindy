@@ -34,8 +34,9 @@ import {
   computerResultOutcome, computerPointerTargetError, getComputerTool, isDesktopComputerTarget,
   isTextEntryStep, isUnavailableDesktopObservation, isUnavailableWindowObservation, SECURE_FIELD_MESSAGES,
 } from '@cindy/mcps/computer';
-import { probeWindowsInputTarget } from './windowsSecureInput.js';
+import { probeWindowsInputTarget, type WindowsInputRefusalReason } from './windowsSecureInput.js';
 import { callComputerToolWithOutputValidation } from './computer-output.js';
+import { resolveCuaMcpArgs } from './computer-mcp-args.js';
 import { getPluginHostToolCaller } from './hostToolCaller.js';
 import {
   isLinuxX11EwmhSession,
@@ -70,7 +71,6 @@ interface DaemonStatus {
 interface CuaMcpSessionEntry {
   logicalSessionId: string;
   client: Client;
-  transport: StdioClientTransport;
   ready: Promise<void>;
   driverSessionId: string;
   toolSchemas: Map<string, ComputerDriverToolSchema>;
@@ -228,6 +228,7 @@ function withStandardDriverProgress(
 }
 export interface ComputerRuntimePorts {
   downloadEdition: 'cn' | 'global' | 'dev';
+  separateWindowsMcpProbeTimeout?: boolean;
   assertAvailable?(): void;
   assertInputAvailable?(): void;
   beforeCall?(): Promise<void>;
@@ -260,6 +261,7 @@ const WINDOWS_WIN32_FALLBACK_TIMEOUT_MS = 4_000;
 const AT_MENTION_WINDOW_CACHE_MS = 3_000;
 const INSTALL_IDLE_TIMEOUT_MS = 180_000;
 const INSTALL_HARD_TIMEOUT_MS = 1_800_000;
+const BACKGROUND_INSTALL_HARD_TIMEOUT_MS = 600_000;
 const INSTALL_ACTIVITY_POLL_MS = 15_000;
 const PERMISSIONS_GRANT_TIMEOUT_MS = 210_000;
 const PERMISSIONS_GRANT_SETTLE_WAIT_MS = 750;
@@ -498,6 +500,8 @@ class ComputerDriverError extends Error {
   }
 }
 
+class ComputerDriverTimeoutError extends ComputerDriverError {}
+
 let permissionGrantInFlight: Promise<ExecResult> | null = null;
 let permissionGrantStartedAt = 0;
 let permissionGrantChild: ChildProcess | null = null;
@@ -590,14 +594,18 @@ const cuaMcpSessionCloseVersions = new Map<string, number>();
 
 const INSTALL_SCRIPT_FETCH_FAILED = 75;
 
-function getInstallCommand(useUpstream = false): string {
+function getInstallCommand(useUpstream = false, skipWindowsAutostart = false): string {
   if (process.platform === 'win32') {
     const url = useUpstream ? `${upstreamScripts}/install.ps1` : windowsInstallUrl;
     const download = `Invoke-RestMethod -ErrorAction Stop -Uri '${url}'`;
     const fallback = mirrorBase && !useUpstream
       ? `try { $cuaScript = ${download} } catch { $cuaScript = Invoke-RestMethod -ErrorAction Stop -Uri '${upstreamScripts}/install.ps1' }`
       : `$cuaScript = ${download}`;
-    return `$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1'; ${fallback}; & ([ScriptBlock]::Create($cuaScript))`;
+    const autostartBypass = skipWindowsAutostart
+      ? `if (-not $env:CUA_DRIVER_RS_INSTALL_DIR) { $env:CUA_DRIVER_RS_INSTALL_DIR = Join-Path $env:LOCALAPPDATA 'Programs\\Cua\\cua-driver\\bin' }; `
+        + `if (-not $env:CUA_DRIVER_RS_HOME) { $env:CUA_DRIVER_RS_HOME = Join-Path $env:USERPROFILE '.cua-driver' }; `
+      : '';
+    return `$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1'; ${autostartBypass}${fallback}; & ([ScriptBlock]::Create($cuaScript))`;
   }
   const url = useUpstream ? `${upstreamScripts}/install.sh` : unixInstallUrl;
   const download = `curl -fsSL '${url}'`;
@@ -937,6 +945,10 @@ function installIdleTimeoutForPlatform(platform: NodeJS.Platform = process.platf
   return platform === 'win32' ? INSTALL_HARD_TIMEOUT_MS : INSTALL_IDLE_TIMEOUT_MS;
 }
 
+function installHardTimeoutForPlatform(platform: NodeJS.Platform = process.platform, background = false): number {
+  return platform === 'win32' && background ? BACKGROUND_INSTALL_HARD_TIMEOUT_MS : INSTALL_HARD_TIMEOUT_MS;
+}
+
 function buildCuaInstallerProxyEnv(
   proxyUrl: string | null | undefined,
 ): Record<string, string> | undefined {
@@ -971,13 +983,15 @@ async function resolveCuaInstallerProxyEnv(
 async function runInstallCommand(
   onSpawn?: (pid: number | undefined) => void,
   targetVersion?: string,
+  options: { background?: boolean } = {},
 ): Promise<ExecResult> {
   clearStaleCuaInstallLock();
   const useUpstream = Boolean(targetVersion && targetVersion === upstreamFallbackVersion);
   const versionEnv: Record<string, string> = targetVersion ? { CUA_DRIVER_RS_VERSION: targetVersion } : {};
+  const hardTimeoutMs = installHardTimeoutForPlatform(process.platform, options.background === true);
   const activityOptions: ActivityTimeoutOptions = {
     idleTimeoutMs: installIdleTimeoutForPlatform(),
-    hardTimeoutMs: INSTALL_HARD_TIMEOUT_MS,
+    hardTimeoutMs,
     pollIntervalMs: INSTALL_ACTIVITY_POLL_MS,
     onSpawn,
     extraEnv: versionEnv,
@@ -990,12 +1004,12 @@ async function runInstallCommand(
         '-ExecutionPolicy',
         'Bypass',
         '-Command',
-        getInstallCommand(useUpstream),
+        getInstallCommand(useUpstream, options.background === true),
       ],
       activityOptions,
     );
   }
-  const deadline = Date.now() + INSTALL_HARD_TIMEOUT_MS;
+  const deadline = Date.now() + hardTimeoutMs;
   const runFrom = async (url: string) => {
     const proxyEnv = await resolveCuaInstallerProxyEnv(url);
     const command = `cua_script="$(curl -fsSL '${url}')" || exit ${INSTALL_SCRIPT_FETCH_FAILED}
@@ -1217,7 +1231,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): 
   let timer: NodeJS.Timeout | null = null;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new ComputerDriverError(`${label} timed out after ${timeoutMs}ms`));
+      reject(new ComputerDriverTimeoutError(`${label} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
   });
   return Promise.race([promise, timeout]).finally(() => {
@@ -2406,18 +2420,7 @@ function logCuaMcpStderr(sessionId: string, stream: Stream): void {
 }
 
 function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
-  const invocation = resolveDriverInvocation(['mcp']);
-  const transport = new StdioClientTransport({
-    command: invocation.command,
-    args: invocation.args,
-    env: {
-      ...inheritedProcessEnv(),
-      ...(invocation.env ?? {}),
-    },
-    stderr: 'pipe',
-  });
-  const stderr = transport.stderr;
-  if (stderr) logCuaMcpStderr(sessionId, stderr);
+  let transport: StdioClientTransport | undefined;
   const jsonSchemaValidator = getSharedMcpJsonSchemaValidator();
   const client = new Client(
     {
@@ -2429,19 +2432,33 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
     },
   );
   const capabilities = cuaMcpSessionCursorCapabilities.get(sessionId);
-  const entry: CuaMcpSessionEntry = {
-    logicalSessionId: sessionId,
-    client,
-    transport,
-    driverSessionId: getDriverSessionId(sessionId),
-    toolSchemas: new Map(),
-    outputValidators: new Map(),
-    cursorSetup: {
-      motion: capabilities?.motion === 'unavailable' ? 'unavailable' : 'pending',
-      style: capabilities?.style === 'unavailable' ? 'unavailable' : 'pending',
-    },
-    ready: withTimeout(
-      client.connect(transport).then(async () => {
+  async function start(): Promise<void> {
+    const invocation = resolveDriverInvocation(['mcp']);
+    let probeFailed = false;
+    const probe = resolveCuaMcpArgs(invocation.command, () => { probeFailed = true; });
+    function connect(args: string[]): Promise<void> {
+      if (cuaMcpSessions.get(sessionId) !== entry) {
+        throw new ComputerDriverError('Computer Use session closed during startup.', 'REQUEST_CANCELLED');
+      }
+      transport = new StdioClientTransport({
+        command: invocation.command,
+        args,
+        env: {
+          ...inheritedProcessEnv(),
+          ...(invocation.env ?? {}),
+        },
+        stderr: 'pipe',
+      });
+      const stderr = transport.stderr;
+      if (stderr) logCuaMcpStderr(sessionId, stderr);
+      return client.connect(transport);
+    }
+    const startupLabel = `cua-driver mcp session ${sessionId} startup`;
+    const connected = ports.separateWindowsMcpProbeTimeout && process.platform === 'win32'
+      ? connect(await withTimeout(probe, MCP_STARTUP_TIMEOUT_MS, startupLabel))
+      : probe.then(connect);
+    return withTimeout(
+      connected.then(async () => {
         let cursor: string | undefined;
         const seen = new Set<string>();
         do {
@@ -2460,16 +2477,33 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
             throw new ComputerDriverError('Driver tools/list pagination did not terminate.');
           if (cursor) seen.add(cursor);
         } while (cursor);
+        if (process.platform === 'win32' && probeFailed
+          && entry.toolSchemas.has('apps') && entry.toolSchemas.has('computer')
+          && !Array.from(entry.toolSchemas.keys()).some((name) => getComputerTool(name))) {
+          throw new ComputerContractError('Installed driver advertises only packed MCP tools after its help probe failed. Check the driver installation/version.');
+        }
       }),
       MCP_STARTUP_TIMEOUT_MS,
-      `cua-driver mcp session ${sessionId} startup`,
-    ).catch(async (err) => {
+      startupLabel,
+    );
+  }
+  const entry: CuaMcpSessionEntry = {
+    logicalSessionId: sessionId,
+    client,
+    driverSessionId: getDriverSessionId(sessionId),
+    toolSchemas: new Map(),
+    outputValidators: new Map(),
+    cursorSetup: {
+      motion: capabilities?.motion === 'unavailable' ? 'unavailable' : 'pending',
+      style: capabilities?.style === 'unavailable' ? 'unavailable' : 'pending',
+    },
+    ready: start().catch(async (err) => {
       if (cuaMcpSessions.get(sessionId) === entry) cuaMcpSessions.delete(sessionId);
       try {
         await client.close();
       } catch {
         try {
-          await transport.close();
+          await transport?.close();
         } catch {
         }
       }
@@ -2647,9 +2681,16 @@ function isWindowsTextEntry(name: ComputerMcpToolName, args: Record<string, unkn
   return isTextEntryStep('press_key', { key, modifiers });
 }
 
-function windowsInputRefusal(code: keyof typeof SECURE_FIELD_MESSAGES) {
+const WINDOWS_INPUT_REFUSAL_DETAILS: Record<WindowsInputRefusalReason, string> = {
+  'focus-unconfirmed': ' Keyboard focus could not be confirmed on a single control in the target window.',
+  'password-property-unsupported': ' The focused control does not report whether it is a password field.',
+  'control-type-unsupported': ' The focused control does not identify itself as a text field or document.',
+  unavailable: '',
+};
+
+function windowsInputRefusal(code: keyof typeof SECURE_FIELD_MESSAGES, reason: WindowsInputRefusalReason = 'unavailable') {
   return {
-    ok: false, code, message: SECURE_FIELD_MESSAGES[code],
+    ok: false, code, message: `${SECURE_FIELD_MESSAGES[code]}${WINDOWS_INPUT_REFUSAL_DETAILS[reason]}`,
     hint: 'Leave this window as it is and ask the user to enter the text manually.',
   };
 }
@@ -2702,7 +2743,7 @@ async function callCuaMcpToolWithTypeTextChunks(
       const verdict = await probeWindowsInputTarget(target.pid, target.windowId, signal);
       signal?.throwIfAborted();
       if (verdict === 'password') return windowsInputRefusal('SECURE_FIELD');
-      if (verdict !== 'ordinary') return windowsInputRefusal('SECURE_FIELD_CHECK_UNAVAILABLE');
+      if (verdict !== 'ordinary') return windowsInputRefusal('SECURE_FIELD_CHECK_UNAVAILABLE', verdict);
     }
     const dispatchActive = assertActive();
     if (dispatchActive) await dispatchActive;
@@ -3154,10 +3195,11 @@ async function readDriverStatusAfterInstall(): Promise<ComputerDriverStatus> {
 async function installComputerDriver(
   onSpawn?: (pid: number | undefined) => void,
   targetVersion?: string,
+  options: { background?: boolean } = {},
 ): Promise<ComputerDriverInstallResult> {
   driverInstallInFlightCount += 1;
   try {
-    const res = await runInstallCommand(onSpawn, targetVersion);
+    const res = await runInstallCommand(onSpawn, targetVersion, options);
     const status = res.exitCode === 0 ? await readDriverStatusAfterInstall() : await getComputerDriverStatus();
     if (res.exitCode !== 0 || !status.installed) {
       logger.warn('cua-driver install did not complete cleanly', {
@@ -3669,7 +3711,7 @@ function startDriverUpdateInstall(
       const result = await installComputerDriver((pid) => {
         stopSampler();
         if (report) stopSampler = startInstallProgressSampler(pid, report);
-      }, targetVersion);
+      }, targetVersion, { background });
       const installedVersion = extractDriverSemver(result.status.version);
       if (!installedVersion || compareSemver(installedVersion, targetVersion) < 0) {
         throw new ComputerDriverError(
@@ -4197,12 +4239,21 @@ async function callComputerDriverToolImpl(
       forgetAndUnlinkWindowScreenshot(sessionId, managedWindowScreenshotPath);
     }
   };
+  const handleSessionStartFailure = async (error: unknown) => {
+    cleanupManagedWindowScreenshot();
+    if (process.platform !== 'win32' || name !== 'list_windows' || !(error instanceof ComputerDriverTimeoutError)) {
+      throw error;
+    }
+    assertActiveSync();
+    const result = await waitForCuaSession(tryWindowsWin32Fallback(name, rawArgs, error), signal);
+    assertActiveSync();
+    return result;
+  };
   let entry: CuaMcpSessionEntry;
   try {
     entry = await getCuaMcpSession(sessionId, signal);
   } catch (err) {
-    cleanupManagedWindowScreenshot();
-    throw err;
+    return handleSessionStartFailure(err);
   }
   let driverArgs: Record<string, unknown>;
   try {
@@ -4302,8 +4353,7 @@ async function callComputerDriverToolImpl(
         try {
           freshEntry = await getCuaMcpSession(sessionId, signal);
         } catch (freshErr) {
-          cleanupManagedWindowScreenshot();
-          throw freshErr;
+          return handleSessionStartFailure(freshErr);
         }
         let retryResult: unknown;
         try {
@@ -4478,5 +4528,5 @@ async function dispose(): Promise<void> {
   powerMonitorHooked = false;
   await cleanupAllComputerDriverSessions();
 }
-return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, autoUpdateComputerDriver, isComputerDriverBackgroundUpdateInstalling, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, hasActiveComputerDriverOperations, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
+return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, installHardTimeoutForPlatform, getInstallCommand, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, autoUpdateComputerDriver, isComputerDriverBackgroundUpdateInstalling, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, hasActiveComputerDriverOperations, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
 }

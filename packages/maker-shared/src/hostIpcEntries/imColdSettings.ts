@@ -15,6 +15,7 @@ const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object',
 const string = { type: 'string' } as const;
 const nullable = { ...string, nullable: true } as const;
 const flag = { type: 'boolean' } as const;
+const integer = { type: 'number', integer: true } as const;
 const choice = (...values: string[]) => ({ type: 'string', enum: values } as const);
 const list = (items: HostIpcSchema) => ({ type: 'array', items } as const);
 const optional = (schema: HostIpcSchema): HostIpcSchema => ({ ...schema, optional: true });
@@ -39,6 +40,67 @@ const telegramPersonaSetResult = object({
   persona: object({ botName: string, soul: string }),
   profileSynced: optional(flag),
 });
+
+const imChannel = choice('feishu', 'telegram', 'discord', 'dingtalk', 'wecom');
+const imChatKey = { type: 'string', nonBlank: true, maxLength: 256 } as const;
+const permissionMode = choice('ask', 'default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions');
+const agentKind = choice('claude-code', 'codex', 'pi', 'acp');
+const nullablePermission = { ...permissionMode, nullable: true } as const;
+
+const chatRoute = object({
+  agentKind,
+  model: string,
+  providerId: nullable,
+  agentDeviceId: nullable,
+  effort: string,
+  modelGroup: optional(nullable),
+});
+const chatRouteInput = object({
+  agentKind,
+  model: string,
+  providerId: optional(nullable),
+  agentDeviceId: optional(nullable),
+  effort: string,
+  modelGroup: optional(nullable),
+});
+const nullableRoute = { ...chatRoute, nullable: true } as const;
+const projectConfig = { ...object({ route: nullableRoute, permissionMode: nullablePermission }), nullable: true } as const;
+
+const chatSettingsView = object({
+  chatId: string,
+  kind: choice('group', 'channel', 'dm'),
+  name: nullable,
+  avatarUrl: nullable,
+  project: { ...object({ token: string, name: string, available: flag, config: projectConfig }), nullable: true },
+  route: nullableRoute,
+  permissionMode: nullablePermission,
+  members: flag,
+  membersPaused: flag,
+  memberLimit: optional(integer),
+});
+
+const chatSettingsList = object({
+  'channel': imChannel,
+  connected: flag,
+  source: choice('remote', 'local'),
+  listError: { ...choice('permission', 'unavailable'), nullable: true },
+  chats: list(chatSettingsView),
+  projects: list(object({ token: string, name: string, permissionMode: nullablePermission })),
+  channelProject: { ...object({ name: string, available: flag, config: projectConfig }), nullable: true },
+});
+
+const chatSettingsPatch = object({
+  projectToken: optional(nullable),
+  route: optional({ ...chatRouteInput, nullable: true }),
+  permissionMode: optional(nullablePermission),
+  members: optional(flag),
+  memberLimit: optional(integer),
+});
+
+const feishuChannel = choice('feishu');
+const feishuChatView = object({ ...chatSettingsView.properties, receiveTopicVideos: optional(flag) });
+const feishuChatList = object({ ...chatSettingsList.properties, chats: list(feishuChatView) });
+const feishuChatPatch = object({ ...chatSettingsPatch.properties, receiveTopicVideos: optional(flag) });
 
 const lanesPayload = object({
   connectionId: string,
@@ -85,6 +147,42 @@ export const IM_COLD_SETTINGS_IPC = [
     channel: 'feishuBot:set-lifecycle-announcement',
     params: [object({ enabled: flag })],
     result: object({ ok: { ...flag, literal: true } }),
+  },
+  {
+    ...read,
+    channel: 'maker:im-chat-settings:list',
+    params: [imChannel, object({ refresh: optional(flag), summary: optional(flag) })],
+    result: chatSettingsList,
+  },
+  {
+    ...read,
+    channel: 'maker:im-chat-settings:list:v2',
+    params: [feishuChannel, object({ refresh: optional(flag), summary: optional(flag) })],
+    result: feishuChatList,
+  },
+  {
+    ...write,
+    channel: 'maker:im-chat-settings:resume-members',
+    params: [imChannel, imChatKey, nullable],
+    result: chatSettingsView,
+  },
+  {
+    ...write,
+    channel: 'maker:im-chat-settings:resume-members:v2',
+    params: [feishuChannel, imChatKey, nullable],
+    result: feishuChatView,
+  },
+  {
+    ...write,
+    channel: 'maker:im-chat-settings:set',
+    params: [imChannel, imChatKey, chatSettingsPatch, nullable],
+    result: chatSettingsView,
+  },
+  {
+    ...write,
+    channel: 'maker:im-chat-settings:set:v2',
+    params: [feishuChannel, imChatKey, feishuChatPatch, nullable],
+    result: feishuChatView,
   },
   {
     ...write,

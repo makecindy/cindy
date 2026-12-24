@@ -404,7 +404,7 @@ export function startHostEventStream(input: {
           const isPublisherConfirm = channel === 'plugin-publisher:confirm';
           const isPublisherProgress = channel === 'plugin-publisher:progress';
           const isWindowOpen = channel === 'ghosts:schedule-draft' || channel === 'ghosts:task-view-open'
-            || channel === 'ghosts:preview-open';
+            || channel === 'ghosts:preview-open' || channel === 'ghosts:live-screen-view';
           const validPayload = !!payload && (
             (isRequestOrDismissChannel && typeof payload.requestId === 'string')
             || (isPublisherConfirm && (typeof payload.requestId === 'string' || typeof payload.dismissed === 'string'))

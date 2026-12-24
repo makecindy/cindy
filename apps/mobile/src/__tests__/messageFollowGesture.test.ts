@@ -77,6 +77,8 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     programmaticScrollGenerationRef: ref(0), programmaticScrollTimerRef: ref<unknown>(null),
     programmaticScrollInFlightRef: ref(false), programmaticAnimatedScrollInFlightRef: ref(false),
     programmaticScrollSettleAtRef: ref(0), mvcpSettleAtRef: ref(0),
+    legendListScrollPendingRef: ref(false),
+    historyPrependNativeMvcpDisabledRef: ref(false),
     tailFollowerRef: ref(null),
     initialAnchorDoneRef: ref(true),
     reopeningAnchorRef: ref<{ anchor: { key: string; viewportOffset: number }; expires: number; corrections: number } | null>(null),
@@ -89,7 +91,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     messageListVisibility: { viewportChanged() {} },
     shareSelectionActiveRef: ref(false),
     itemsForStructureRef: ref([]),
-    entryBookmarkRef: ref(null),
+    entryBookmarkRef: ref(null), companionEntryReleasedRef: ref(false),
     readingTailRef: ref<{ clientId: string } | undefined>(undefined),
     scrollMetricsRef: ref({ contentHeight: 2000, offsetY: 1200, viewportHeight: 800 }),
   };
@@ -113,6 +115,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     resolveMobileMessageHistoryAnchorOffset: vi.fn(() => 600),
     ...scrollModel, ...state, createMobileTailFollower, mobileDebugEnabled, mobileDebugLog,
     Platform: { OS: 'android' }, spacing,
+    CANCEL_LEGEND_LIST_SCROLL_SENTINEL: {},
     sampleScrollDebug: createScrollDebugSampler(),
     initialRevealProgress: { setValue: vi.fn() }, setListRevealed: vi.fn(),
     listRef: ref({
@@ -130,8 +133,9 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     listData: [{ key: 'saved', type: 'message', message: { role: 'user', content: 'Question' } }],
     attemptAutoLoadEarlier: vi.fn(), handoffHistoryPrependToUser: vi.fn(),
     scheduleHistoryPrependUserHandoffSettle: vi.fn(), scheduleQueuedLoadEarlierFlush: vi.fn(),
+    scheduleAndroidHistoryPrependCommitCheck: vi.fn(), noteAndroidNativeMvcpActivity: vi.fn(),
     refreshPreviousUserTarget: vi.fn(), scheduleStickyShareCheck: vi.fn(),
-    scheduleHistoryAnchorRestore: vi.fn(), restoreHistoryAnchorOnce: vi.fn(),
+    scheduleHistoryAnchorRestore: vi.fn(),
     cancelHistoryPrependTransaction: vi.fn(),
     setIsAwayFromBottom: vi.fn(), setHasNewMessages: vi.fn(), setPreviousUserTarget: vi.fn(),
   };

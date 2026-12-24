@@ -26,7 +26,7 @@ export function createRemoteSessionExecutionResolver(deps: {
   resolveLocal(input: RemoteSessionCreation): Promise<Execution>;
   readDefault(): SessionExecutionSelection | undefined;
   readRemoteRouting(deviceId: string, agent: AgentKind): Promise<Parameters<typeof resolveSessionExecutionSelection>[0]['providerRouting']>;
-  readLocalPluginEngines?: () => readonly PluginEngineView[];
+  readLocalPluginEngines?: (providerId?: string | null) => readonly PluginEngineView[] | Promise<readonly PluginEngineView[]>;
   readRemotePluginEngines?: (deviceId: string) => Promise<readonly PluginEngineView[]>;
 }) {
   return async (input: RemoteSessionCreation): Promise<Execution> => {
@@ -40,7 +40,7 @@ export function createRemoteSessionExecutionResolver(deps: {
         if (!deps.readLocalPluginEngines) {
           throw Object.assign(new Error('Plugin engines are not supported on this computer'), { code: 'UNSUPPORTED_CAPABILITY' });
         }
-        engines = deps.readLocalPluginEngines();
+        engines = await deps.readLocalPluginEngines(input.providerId?.trim());
       } else {
         if (!deps.readRemotePluginEngines) {
           throw Object.assign(new Error(`Cannot read plugin engines of provider_device_id "${deviceId}"`), { code: 'PROVIDER_ROUTE_UNAVAILABLE' });

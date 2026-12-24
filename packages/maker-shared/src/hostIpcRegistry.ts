@@ -3,6 +3,8 @@ import { createHostIpcDocumentPolicy, type HostIpcDocumentScope } from './hostIp
 
 export { BOT_RESOURCES_IPC } from './hostIpcEntries/botResources.js';
 export { isCompanionCloudChannel, isCompanionCloudReadChannel } from './hostIpcEntries/companionCloud.js';
+export { DEVICE_LINK_SETTINGS_OBSERVATION_CHANNEL, DEVICE_LINK_SETTINGS_OBSERVATION_IPC } from './hostIpcEntries/deviceLinkSettingsObservation.js';
+export { LIVE_SCREEN_REPLY_IPC, VIEWER_RELAY_IPC } from './hostIpcEntries/liveScreen.js';
 export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.js';
 export { ORCA_SAVED_TEAMS_CHANGED } from './hostIpcEntries/orcaSavedTeams.js';
 export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';

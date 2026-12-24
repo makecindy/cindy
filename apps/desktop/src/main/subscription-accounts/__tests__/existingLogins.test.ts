@@ -6,6 +6,9 @@ const h = vi.hoisted(() => ({
   home: process.cwd(), owner: 'owner-a', identity: 'person@example.test', workspace: 'personal',
   pool: null as SubscriptionPoolConfig | null, attach: vi.fn(), read: vi.fn(),
 }));
+vi.mock('../../subscription-accounts/quotaWriterCore.js', () => ({
+  withDesktopSubscriptionWriter: <T>(work: () => Promise<T>) => work(),
+}));
 vi.mock('node:os', () => ({ homedir: () => h.home, hostname: () => 'fixture' }));
 vi.mock('node:fs/promises', () => ({
   realpath: async (dir: string) => dir, stat: async () => ({ isDirectory: () => true }),

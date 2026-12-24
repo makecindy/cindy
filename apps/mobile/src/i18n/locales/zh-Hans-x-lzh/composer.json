@@ -15,6 +15,10 @@
     "removeFailed": "除未成之附件 {{name}}",
     "cancelUpload": "罢上传 {{name}}",
     "uploadFailed": "{{name}} · 上传未成",
+    "preparing": "正备…",
+    "uploadingPercent": "方上传 {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "方理…",
     "collapsedBadge": "{{count}} 个附件，点之展开",
     "imageNotAnnotatable": "此图暂不支持标注或转发。",
     "downloadOriginalFailed": "原图取下未成，请稍后再试（HTTP {{status}}）。",
@@ -71,7 +75,8 @@
     "simulatorNoCamera": "模拟器无相机。请由「照片与视频」择取。",
     "cameraPermission": "相机权限未开，请于系统设置中允许 {{appName}} 使用相机。",
     "photoPermission": "照片权限未开，请于系统设置中允许 {{appName}} 访问照片。",
-    "noFileRead": "未读得可上传之卷。"
+    "noFileRead": "未读得可上传之卷。",
+    "copyFailed": "附件复制未成，请重选文件后再试。"
   },
   "voice": {
     "cancelled": "声之输入已罢。",
@@ -144,7 +149,6 @@
     "preparing": "正备语音之辨…",
     "accessibilityAction": "按住而言",
     "notice": {
-      "notHeard": "未闻其详，请复言之",
       "micDenied": "须先许用麦克风",
       "unsupported": "此器暂不能于本机辨语音",
       "failed": "未能始听，请复按住"

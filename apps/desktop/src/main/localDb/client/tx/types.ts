@@ -529,6 +529,7 @@ export interface SessionImportShareSessionRow {
   permissionMode: string;
   providerId: string | null;
   status: string;
+  shareOriginId?: string;
   sdkSessionId: string | null;
   totalTokenUsage: number;
   totalCostUsd: number;
@@ -560,6 +561,7 @@ export interface SessionImportShareMessageRow {
 }
 
 export interface SessionImportShareArgs {
+  taskImages?: import('../../worker/opHandlers/taskImageRefsCore.js').TaskImageRef[];
   session: SessionImportShareSessionRow;
   messages: SessionImportShareMessageRow[];
   replaceSessions?: Array<{ id: string; status: 'active' | 'archived' }>;
@@ -1216,12 +1218,14 @@ export interface WechatRecordOutboxFailureArgs {
   nextRetryAt: number;
   terminal: boolean;
   errorCode: string;
+  terminalIfBlocking?: { now: number; contextNonce?: string };
 }
 
 export interface WechatRecordOutboxFailureResult {
   changed: boolean;
   taskId: string | null;
   taskFailed: boolean;
+  retryWithFreshContext?: boolean;
 }
 
 export interface WechatStopAllArgs {

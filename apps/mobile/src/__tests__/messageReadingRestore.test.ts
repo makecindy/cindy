@@ -40,7 +40,7 @@ function restore(
   const scrollToEndProgrammatically = vi.fn();
   const listData = options?.listData ?? [{ key: 'message' }];
   const bindings = {
-    historyPositioning: true,
+    historyPositioning: true, companion: false,
     initialAnchorDoneRef: { current: false },
     listData, listDataRef: { current: listData },
     initialRevealProgress: { setValue: vi.fn() },
@@ -146,6 +146,23 @@ describe('reading position after real row measurements', () => {
     r.reopeningAnchorRef.current = { anchor: { key: 'saved' }, expires: Date.now() - 1, corrections: 0 };
     r.run(); r.flush(); expect(r.scrollToOffset).not.toHaveBeenCalled();
     expect(r.reopeningAnchorRef.current).toBeNull();
+  });
+  it('converges focus anchors even before the target row itself measures and clamps near the bottom', () => {
+    const r = setup();
+    const listWithContent = r.list as typeof r.list & { contentLength?: number };
+    listWithContent.contentLength = 1400;
+    r.reopeningAnchorRef.current = {
+      anchor: { key: 'saved', viewportOffset: 120 },
+      expires: Date.now() + 1500,
+      corrections: 0,
+      source: 'focus',
+    } as typeof r.reopeningAnchorRef.current;
+    r.resolveMobileMessageHistoryAnchorOffset.mockReturnValue(950);
+    r.run(); r.flush();
+    expect(r.scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 800, animated: false });
+    r.list.scroll = 800;
+    r.run(); r.flush();
+    expect(r.scrollToOffset).toHaveBeenCalledTimes(1);
   });
 });
 

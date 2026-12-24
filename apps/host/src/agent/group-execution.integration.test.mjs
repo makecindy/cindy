@@ -30,6 +30,7 @@ import { chatServerTaskCards, chatServerWorkspaces } from '../../../desktop/src/
 import { createChatExecutionCore } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { readHostDeviceName } from '../platform/machine-status.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostMessageStore } from '../message-store.ts';
 import { inspectWaitingGroupSession } from './group-handoff-inspection.ts';
@@ -86,7 +87,7 @@ async function until(predicate, label) {
 }
 
 async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0,
-  loopback = false, roomKind = 'group', upload, decidePlan, beforeRequest, native, dropEditReceipt = false } = {}) {
+  loopback = false, roomKind = 'group', upload, decidePlan, beforeRequest, native, dropEditReceipt = false, teammateMentions = false } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -128,7 +129,8 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const waiting = new Set();
   const sockets = [];
   const sendCaps = { companionHome: true, workAvailabilityVersion: 1, workNotificationsVersion: 1,
-    groupAssistant: 1, groupAssistantDevice: 1, executionExecutor: 1, groupSingleSpeaker: 1, groupDiscussionParity: 1 };
+    groupAssistant: 1, groupAssistantDevice: 1, executionExecutor: 1, groupSingleSpeaker: 1, groupDiscussionParity: 1,
+    ...(teammateMentions ? { groupTeammateMentions: 1 } : {}) };
   let cursor = 0;
   let authority = true;
   const lostReceipts = new Map(Object.entries(startupLosses ?? {}));
@@ -1105,6 +1107,28 @@ test('outbox recovers only durable group receipts across hold boundaries', async
   }
 });
 
+for (const { scenario, humanNamesake, expectedMention } of [
+  { scenario: 'unique short name', humanNamesake: false, expectedMention: true },
+  { scenario: 'human full name takes priority', humanNamesake: true, expectedMention: false },
+]) {
+  test(`routes Host group reply mentions: ${scenario}`, async t => {
+    const f = await fixture(t, { teammateMentions: true });
+    const owner = f.members.find(member => member.id === f.guest.id);
+    owner.name = 'Alice';
+    const peer = f.members.find(member => member.id === f.peerActor);
+    Object.assign(peer, { name: 'Luna', displayName: humanNamesake ? 'Luna' : undefined, ownerActorId: owner.id });
+    if (humanNamesake) f.members.push({ ...owner, id: randomUUID(), name: 'Luna' });
+
+    const row = f.enqueue(f.say(f.human, 'Ask the other teammate'));
+    await f.advance();
+    const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the Host group input');
+    done(session, '@Luna please take over');
+    await until(() => row.status === 'succeeded', 'the Host group reply');
+    const complete = f.requests.find(request => request.body?.action === 'complete' && request.route.includes(row.id));
+    assert.deepEqual(complete.body.mentions, expectedMention ? [peer.id] : undefined);
+  });
+}
+
 test('uses the account socket and same claim and result receipts on loss and reconnect', async t => {
   const f = await fixture(t);
   const group = (await f.get()).blocks[0];
@@ -1178,6 +1202,28 @@ test('retries the directory and availability after reconnect with no new work no
   assert.equal(reads('/actors') - beforeDirectory, 2);
   assert.equal(reads('/executions/availability') - beforeAvailability, 3);
   assert.equal(reads('/executions/claim'), 1);
+});
+
+test('refreshes group assistant availability while the Host stays idle', async t => {
+  const f = await fixture(t);
+  const probes = () => f.requests.filter(request => request.route === '/executions/availability');
+  await until(() => probes().length >= 1, 'the initial availability probe');
+  const initial = probes().length;
+  for (let cycle = 1; cycle <= 3; cycle++) {
+    await f.advance(30_000);
+    await f.advance();
+    await until(() => probes().length >= initial + cycle, `availability probe ${cycle} while idle`);
+  }
+  const idle = probes().slice(initial);
+  for (const probe of idle) {
+    assert.equal(probe.method, 'POST');
+    assert.ok(probe.body.botIds.includes(f.assistantId), 'availability includes the bound group assistant');
+    assert.equal(probe.body.deviceName, readHostDeviceName(), 'availability includes the Host device name');
+  }
+  f.stopExecution();
+  const stopped = probes().length;
+  await f.advance(90_000);
+  assert.equal(probes().length, stopped, 'a disposed executor stops probing availability');
 });
 
 test('recovers group executor startup after identity and directory failures', async t => {
@@ -1467,7 +1513,7 @@ test('runs an authorized group handoff and retries task card updates after the l
     .map(warning => warning.fields.code);
   assert.deepEqual(cardWarnings(), ['REQUEST_TIMEOUT']);
   await f.advance(1_000);
-  f.loss('profile-generation', 2);
+  f.loss('profile-generation', 3);
   for (let attempt = 0; attempt < 2; attempt++) {
     await f.advance(15_000);
     assert.equal(edits().length, 0);

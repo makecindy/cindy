@@ -149,9 +149,11 @@ import { startIdleWorktreeMaintenance } from './mcp-integrations/idleImWorktrees
 import { broadcastBotProfileChanged } from './localDb/ipc/bots.js';
 import { scheduleReplyOrigins } from './scheduler-host/replyOriginFilesCore.js';
 import { startBotCanonicalRotationMaintenance } from './localDb/ipc/botCanonicalRotationCore.js';
+import { agentHandoffPending } from './maker-ipc/agentHandoffPendingSingleton.js';
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
 import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
 import { tryGetDbClient } from './localDb/client/current';
+import { ensureSessionFlagRegistryLoaded } from './localDb/sessionFlagRegistry.js';
 import {
   app,
   BaseWindow,
@@ -199,6 +201,7 @@ import {
 } from './window-theme-mode-store';
 import {
   createGpuFallbackArgument,
+  createAttachedThemeModeArgument,
   createWindowBackdropMaterialArgument,
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
 } from '../shared/windowBackdrop.js';
@@ -376,6 +379,8 @@ import {
   prepareImDefaultSettingsChange,
   registerBotImConnectionIpc,
   registerTelegramBotConfigIpc,
+  enableRegionalClientHandoff,
+  startRegionalLocal,
   startImOrchestrators,
   startImConnection,
   stopImConnection,
@@ -585,16 +590,22 @@ import { createNativeInstallProgress } from './skillhub/nativeInstallProgress.js
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { runOwnerLocationPicker } from './owner-location-picker.js';
-import { REGIONAL_PUSH_CHANNELS } from './im/regionalPushDelivery.js';
+import { openManagementAuthorization } from './host-settings/managementAuthorization.js';
+import { REGIONAL_PUSH_CHANNELS, WECHAT_AUTHORIZATION_PUSH_CHANNEL } from './im/regionalPushDelivery.js';
 import { createFeishuRegistrationPushDelivery, isDocumentScopedImPushChannel } from './im/feishuRegistrationPushDelivery.js';
+import { createHostWechatAuthorizationDelivery } from './im/hostWechatAuthorization.js';
 import { assertTrustedOfficialActionSender, openHostOfficialProviderAction } from './im/hostOfficialActionOpen.js';
 import { regionalClientGate } from './im/regionalClientHandoff.js';
+import { createDesktopRegionalClientCoordinator, isRegionalClientCall } from './im/regionalClientProduction.js';
+import { createRegionalClientKeeper } from './im/regionalClientKeeperCore.js';
 import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsService.js';
 import { isConsentChannel } from './privacyConsentCore.js';
-import { createHostWindowRoles, type CaptureTrafficWindowInput } from './hostWindowRoleCore.js';
+import { createHostWindowRoles, nativeWindowPublicKey, type CaptureTrafficWindowInput } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
 import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostPluginWindowOpenRelay } from './host-window-adapters/hostPluginWindowOpenCore.js';
+import { createHostPluginPickDialog } from './host-window-adapters/hostPluginPickDialogCore.js';
+import { createHostPluginTaskFocus } from './host-window-adapters/hostPluginTaskFocusCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createSetupHostApplyPort } from './setup-migration/setupHostApplyPort';
 import { installSetupHostApply } from './setup-migration/setupWindowCore';
@@ -618,6 +629,7 @@ import {
   createProductionLocalProfileDataMigrationDeps,
   inspectPassiveLocalProfileAdoption,
 } from './localProfileDataMigration';
+import { resolveGuestAdoptionBeforeEnsure, setGuestAdoptionOwnerDbProbe } from './guestAdoption';
 import { acquireWindowsPackagedInstanceBarrier } from './windowsPackagedInstanceBarrier';
 import { openSystemPreview } from './file-browser/system-preview';
 import { registerFsBrowseIpc } from './fsBrowse/ipc';
@@ -660,6 +672,10 @@ import {
 } from './host-window-adapters/cloudLoginWindow.desktop.js';
 import { runDbSlimmingScanInWorker } from './localDb/dbSlimmingWorkerClient';
 import { createDbMaintenanceCommands } from './localDb/ipc/maintenance';
+import {
+  registerAttachedMaintenancePickerGuard,
+  registerAttachedMaintenanceWriteGuard,
+} from './localDb/maintenanceAttachedGuard.js';
 import {
   createDialogueWorkspaceHandlers,
   checkDialogueDirectoryWritable,
@@ -771,6 +787,12 @@ import {
   refreshWindowsAppBadge,
 } from './appBadgeService';
 import { initNotificationService, showDeviceSessionDesktopEvent, showPrivacyScreenNotification, showSettingsNotification } from './notificationService';
+import {
+  configureSessionNotificationPreviewHostReader,
+  type HostNotificationBotSnapshot,
+  type HostNotificationMessageSnapshot,
+  type HostNotificationSessionSnapshot,
+} from './localDb/sessionNotificationPreview.js';
 import { initWecomGroupNotificationIpc } from './wecomGroupNotification';
 import { getAgentIslandService, initAgentIslandService } from './agent-island/service.js';
 import { startAgentIslandQuota } from './agent-island/quota.js';
@@ -934,7 +956,8 @@ import {
 } from './device-link';
 import { findReceivedShare, getReceivedShares, wakeReceivedShareRefresh } from './device-link/providerShareGuest.js';
 import { getPeerAccessRevision, isAccessRevokedByPeer, getSelfDeviceId, getPeerControlState, hasOfflineDirectPath } from './device-link/index.js';
-import { onDeviceLinkSettingChanged, readDeviceLinkSettings, writeDeviceLinkSetting } from './device-link/settings-store.desktop.js';
+import { observeDesktopDeviceControl, onDeviceLinkSettingChanged, readDeviceLinkSettings, writeDeviceLinkSetting } from './device-link/settings-store.desktop.js';
+import { createDesktopSettingsObservationSource } from './device-link/settingsObservationSourceCore.js';
 import { agentNetIdentityRefused, agentNetReenrollmentApprovalRequired, agentNetSelectionKey } from './device-link/agentNetRuntime.js';
 import { createDesktopTurnProvisioner } from './remote-daemon-bridge/desktopTurn.js';
 import { consumeDesktopStop, startDesktopStandby } from './remote-daemon-bridge/standby.js';
@@ -1135,6 +1158,8 @@ import { broadcastRsbWindowState, RsbWindowController } from './right-sidebar-wi
 import { resolveRsbHostContextFromSession } from './right-sidebar-window/resolveHostContext.js';
 import { createRightSidebarWindow } from './right-sidebar-window/window.js';
 import { registerRsbWindowIpc } from './right-sidebar-window/ipc.js';
+import { createPluginScreenRelay } from './remote-desktop-viewer/pluginHostRelayCore.js';
+import { createViewerRelay } from './remote-desktop-viewer/hostRelayCore.js';
 import { RemoteDesktopViewerWindows } from './remote-desktop-viewer/windows.js';
 import { DeviceTerminalWindows } from './device-terminal-window/windows.js';
 import { ResourceUsageWindowController } from './resource-usage-window/controller.js';
@@ -1427,6 +1452,7 @@ import {
   redactConsumedDeepLinkInArgv,
   setDeepLinkMainWindow,
   openMainWindowSettingsNavigation,
+  openMainWindowSession,
   focusMainWindow as activateMainWindow,
   takePendingDeepLinkFromRenderer,
 } from './deepLink.js';
@@ -1616,6 +1642,7 @@ import {
   getGhostLastAutonomousActivityAt,
   getGhostLastUpgradeActivityAt,
   pluginLiveScreenViews,
+  listPluginFileOpeners,
   openFileWithPluginFileOpener,
   peekLivePluginHarnessPids,
   resolveWindowGhostInstallConsent,
@@ -1704,9 +1731,8 @@ import {
   getGoalTeardownGeneration,
 } from './goal-host/index.js';
 import { startLearnHost, getLearnController, resetLearnController } from './learn-host/index.js';
-import { admitPluginEngineSwitchTarget } from './maker-ipc/pluginEngineSessionAdmission.js';
+import { admitLocalPluginEngineSwitchTarget } from './maker-ipc/pluginEngineLocalAdmission.js';
 import { readModelDisableOverrides } from './maker-host/model-disable-store.js';
-import { listPluginEngineViews } from './maker-ipc/pluginEnginesIpc.js';
 import { fetchHubSkillReference } from './learn-host/hubReference.js';
 import { registerLearnIpc, broadcastLearnEvent } from './learn-host/registerIpc.js';
 import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
@@ -1716,6 +1742,7 @@ import { EventEmitter, once } from 'node:events';
 import { bindDelegatedMigrationAttachmentAuth, delegatedHostAuth, isRepeatedSignedOutAttachment, readDelegatedMigrationScope, readDelegatedWorkspaceMigrationScope, refreshDelegatedMigrationAuth, shouldResetMigrationAttachment } from './delegatedHostAuth.js';
 import { registerMigrationWindow } from './localDb/migrationWindow.js';
 import { registerWorkspaceMigrationWindow } from './workspace-migration/startupWindow.js';
+import { registerDbSlimmingStartupWindow, type DbSlimmingStartupWindow } from './localDb/dbSlimmingStartupWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createSessionPreferenceWindow } from './host-platform/session-model-preference.desktop.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
@@ -1723,6 +1750,7 @@ import { connectHostPlatformClient } from './host-platform/client.desktop.js';
 import {
   createMaintenanceWindowPickerBridge,
   isMaintenanceDirectoryPickerChannel,
+  maintenanceDirectoryPickerPurpose,
 } from './localDb/maintenanceWindowPickerAdapterCore.js';
 import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.js';
 
@@ -1755,6 +1783,7 @@ const serviceSetupAvailable = serviceAttached || (!hostClientMode && usesDefault
 announceHostWindowKey(hostDelegation());
 let terminalStream: import('@cindy/maker-shared/host-event-stream').HostWallpaperStream | undefined;
 let capturePickerDocument: ((sender: Electron.WebContents, event?: Electron.IpcMainInvokeEvent) => { id: string; signal: AbortSignal }) | undefined;
+let dbSlimmingStartupWindow: DbSlimmingStartupWindow | undefined;
 let localModeHost: LocalModeHost & {
   apply(auth: authManager.AuthState): Promise<void>;
 } | undefined;
@@ -1920,6 +1949,7 @@ export function openRegionalClientWindow(sender: Electron.WebContents) {
   });
 }
 
+let scanHostSkillsForSetup: RegisterSetupMigrationOptions['scanHostSkills'];
 let setHostPluginEnabledForImport: RegisterSetupMigrationOptions['setHostPluginEnabled'];
 
 const ownerLocationPickerTitles = {
@@ -1959,6 +1989,20 @@ function installHostClientMode(): boolean {
   const imControl = createClientImControl(hostClient, readImOwner);
   configureClientImControl(imControl);
   configureClientImBindingReader(createClientImBindingReader(hostClient, readImOwner));
+  configureSessionNotificationPreviewHostReader({
+    async readSession(sessionId) {
+      const result = await hostClient.request('/api/sessions/get', { sessionId }, AbortSignal.timeout(2_000));
+      return result && typeof result === 'object' ? result as HostNotificationSessionSnapshot : null;
+    },
+    async listBots() {
+      const result = await hostClient.request('/api/bots/list', {}, AbortSignal.timeout(2_000));
+      return Array.isArray(result) ? result as HostNotificationBotSnapshot[] : [];
+    },
+    async listMessages(sessionId, limit) {
+      const result = await hostClient.request('/api/messages/list', { sessionId, limit }, AbortSignal.timeout(2_000));
+      return Array.isArray(result) ? result as HostNotificationMessageSnapshot[] : [];
+    },
+  });
   const notifyImStatus = createClientImStatusRelay(imControl, readImOwner, (channel, snapshot) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, snapshot);
@@ -2020,6 +2064,8 @@ function installHostClientMode(): boolean {
     },
   });
   const dismissAllPluginConfirmations = () => hostPluginConfirmations.dismissAll();
+  const relayLiveScreen = createPluginScreenRelay(pluginLiveScreenViews,
+    sender => capturePickerDocument?.(sender), () => hostManagementIpcProxy);
   const relayPluginWindowOpen = createHostPluginWindowOpenRelay<BrowserWindow>({
     readStream: () => modelConnection,
     readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
@@ -2032,7 +2078,13 @@ function installHostClientMode(): boolean {
     isTrustedWindow: (win): win is BrowserWindow => isTrustedAppRendererWindow(win ?? null),
     isWindowDestroyed: win => win.isDestroyed() || win.webContents.isDestroyed(),
     isMainShellWindow: win => isMainShellWindowUrl(win.webContents.getURL()),
-    sendToWindow: (win, channel, payload, ownerStamp) => { win.webContents.send(channel, payload, ownerStamp); },
+    sendToWindow: (win, channel, payload, ownerStamp) => {
+      if (channel === 'ghosts:live-screen-view') {
+        void relayLiveScreen(win.webContents, payload, modelConnection?.signal).catch(() => {});
+        return;
+      }
+      win.webContents.send(channel, payload, ownerStamp);
+    },
   });
   const relayPluginUiState = createHostPluginUiWindowRelay<BrowserWindow>({
     readStream: () => modelConnection,
@@ -2093,8 +2145,15 @@ function installHostClientMode(): boolean {
   };
   const installed = registerHostDelegatedIpc(delegatedIpcDeps);
   const hostIpcLog = createLogger('host-ipc');
+  const settingsObservation = createDesktopSettingsObservationSource({
+    enabled: true,
+    profile: () => resolveAttachedServiceProfile(app.getPath('userData')),
+    observe: observeDesktopDeviceControl,
+  });
+  app.once('will-quit', settingsObservation.dispose);
   const ipcProxy = createHostIpcProxy({
     windows: hostWindowRoles,
+    settingsObservation,
     contributionHandoff: contributionHandoffClient,
     documentPolicy: HOST_IPC_ROUTE_DOCUMENT_POLICY,
     waitForGuideConnection: signal => once(migrationConfirmations, 'guide-ready', { signal }).then(([stream]) => stream),
@@ -2116,6 +2175,28 @@ function installHostClientMode(): boolean {
     },
     log: (message, meta) => hostIpcLog.warn(message, meta ?? {}),
   });
+  scanHostSkillsForSetup = async () => {
+    const entry = findHostIpcEntry('skillhub:scan');
+    const window = mainWindowRef;
+    if (!entry || !window || !isTrustedAppRendererWindow(window)) {
+      throwIpcError('PRECONDITION_FAILED', 'Migration skill scan requires an active window');
+    }
+    const document = capturePickerDocument?.(window.webContents);
+    if (!document) throwIpcError('PRECONDITION_FAILED', 'Migration skill scan requires an active document');
+    const owner = projectWindowOwnerStamp();
+    const check = () => {
+      document.signal.throwIfAborted();
+      if (!owner.dataOwnerId || isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ||
+        !matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp())) {
+        throwIpcError('OWNER_CHANGED', 'Migration skill scan account changed');
+      }
+    };
+    check();
+    const migrationScanDocument = { ...document, id: document.id + '-setup' };
+    const result = await ipcProxy.invoke(entry, [{ projects: [] }], migrationScanDocument);
+    check();
+    return result;
+  };
   hostManagementIpcProxy = ipcProxy;
   const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
   const pinnedCardMode = createPinnedCardModeRelay({
@@ -2188,12 +2269,72 @@ function installHostClientMode(): boolean {
       return Boolean(win && isTrustedAppRendererWindow(win));
     },
   });
+  const hostWechatAuthorization = createHostWechatAuthorizationDelivery({
+    currentStream: () => modelConnection,
+    boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+    owner: readMemberOwner,
+    isTrustedWindow: contents => {
+      const win = BrowserWindow.fromWebContents(contents as Electron.WebContents);
+      return Boolean(win && isTrustedAppRendererWindow(win));
+    },
+    openExternal: url => openManagementAuthorization(url, target => shell.openExternal(target)),
+  });
+  const regionalClient = createDesktopRegionalClientCoordinator({
+    gate: regionalClientGate,
+    profileDir: () => app.getPath('userData'),
+    publicKey: nativeWindowPublicKey,
+    readOwner: () => ({ ...projectWindowOwnerStamp(), canEnterApp: authManager.getAuthState().canEnterApp }),
+    readRealm: () => authManager.getActiveAuthRealm(),
+    isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+    currentStream: () => modelConnection ?? null,
+    captureDocument: sender => capturePickerDocument?.(sender as Electron.WebContents) ?? null,
+    openWindow: sender => openRegionalClientWindow(sender as Electron.WebContents),
+    isTrusted: sender => {
+      const contents = sender as Electron.WebContents;
+      const win = BrowserWindow.fromWebContents(contents);
+      return !contents.isDestroyed() && Boolean(win && isTrustedAppRendererWindow(win));
+    },
+    frameOf: sender => (sender as Electron.WebContents).mainFrame ?? null,
+    wechatAuthorization: hostWechatAuthorization,
+    invokeHost: (channel, args, document) => {
+      const target = findHostIpcEntry(channel);
+      if (!target) throwIpcError('UNSUPPORTED_CAPABILITY', `Unknown Host IPC channel: ${channel}`);
+      return ipcProxy.invoke(target, args, document);
+    },
+    receiveRegionalPush: (channel, payload, ownerStamp) => ipcProxy.receiveRegional?.(channel, payload, ownerStamp) === true,
+    enableHandoff: enableRegionalClientHandoff,
+    startLocal: startRegionalLocal,
+  });
   const selectMainShellWindow = () => {
     const windows = BrowserWindow.getAllWindows().filter(
       win => !win.isDestroyed() && isMainShellWindowUrl(win.webContents.getURL()),
     );
     return windows.find(win => win.isFocused()) ?? windows[0] ?? null;
   };
+  const regionalKeeper = createRegionalClientKeeper({
+    ready: () => Boolean(modelConnection && !modelConnection.signal.aborted) && authManager.getAuthState().canEnterApp
+      && !isAppSessionBoundaryPending() && authManager.getAuthState().ownerBoundaryPending !== true,
+    driver: () => {
+      const win = selectMainShellWindow();
+      if (!win || !isTrustedAppRendererWindow(win)) return null;
+      const document = capturePickerDocument?.(win.webContents);
+      return document ? { sender: win.webContents, document } : null;
+    },
+    isHostServing: () => regionalClient.isHostServing(),
+    hostSignal: () => regionalClient.hostSignal(),
+    probeHost: () => regionalClient.probeHost(),
+    ensureServed: ({ sender, document }) => regionalClient.ensureServed(sender, document),
+    serveWithoutDriver: () => regionalClient.serveLocally(),
+    schedule: (run, delayMs) => {
+      const timer = setTimeout(run, delayMs);
+      timer.unref?.();
+      return () => clearTimeout(timer);
+    },
+    warn: message => console.warn(`[host] ${message}`),
+  });
+  app.on('browser-window-created', (_event, win) => {
+    win.webContents.on('did-finish-load', () => regionalKeeper.kick());
+  });
   let captureTrafficDocument:
     | ((event: Electron.IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => { id: string; signal: AbortSignal })
     | undefined;
@@ -2212,7 +2353,38 @@ function installHostClientMode(): boolean {
     isMainShellUrl: isMainShellWindowUrl,
     windowFromSender: (sender) => BrowserWindow.fromWebContents(sender),
     showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
-    resolveTitle: () => t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
+    resolveTitle: purpose => purpose === 'database-backup'
+      ? t('settings.about.storage.dbSlimmingBackupDirectoryDialogTitle')
+      : t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
+  });
+  const pluginWindowAccess = {
+    readOwner: () => {
+      const stamp = projectWindowOwnerStamp();
+      return stamp.dataOwnerId ? { ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration } : null;
+    },
+    isBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+    findDocumentWindow: (documentId: string) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!isTrustedAppRendererWindow(win) || win.isDestroyed() || win.webContents.isDestroyed()) continue;
+        const doc = capturePickerDocument?.(win.webContents);
+        if (doc && !doc.signal.aborted && doc.id === documentId) return { window: win, signal: doc.signal };
+      }
+      return undefined;
+    },
+    isMainWindow: (win: BrowserWindow) => win === mainWindowRef && !isSecondaryAppWindow(win) && !win.isDestroyed()
+      && !win.webContents.isDestroyed() && isMainShellWindowUrl(win.webContents.getURL()),
+  };
+  const pluginPickDialog = createHostPluginPickDialog<BrowserWindow>({
+    ...pluginWindowAccess,
+    dialogText: ({ fileAccess, lane }) => lane === 'workspace'
+      ? { title: t('settings.ghosts.workspace.dialogTitle'), message: t('settings.ghosts.workspace.dialogMessage') }
+      : { title: t('settings.ghosts.pick.dialogTitle'),
+          message: t(fileAccess ? 'settings.ghosts.perm.filesPickMessage' : 'settings.ghosts.pick.dialogMessage') },
+    showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
+  });
+  const pluginTaskFocus = createHostPluginTaskFocus<BrowserWindow>({
+    ...pluginWindowAccess,
+    openSession: (_win, sessionId) => openMainWindowSession(sessionId, { focus: 'if-active' }),
   });
   attachConsentWriter();
   const captureLibraryPickerCaller = createFileCallerCapture(() => {
@@ -2267,10 +2439,13 @@ function installHostClientMode(): boolean {
         return nativeOAuthWindow(ipcProxy, document, captureWindowAction(event), entry.channel, args);
       }
       if (isSshKeyAction(entry.channel)) return sshKeyActionWindow(event, entry, args, document);
+      if (entry.channel === 'local-db:maintenance:cancel-startup' && dbSlimmingStartupWindow) {
+        return dbSlimmingStartupWindow.cancel(event, () => ipcProxy.invoke(entry, args, document));
+      }
       if (isMaintenanceDirectoryPickerChannel(entry.channel)) {
         return maintenanceDirectoryPicker.withDocumentWindow(event, document, () =>
           ipcProxy.invoke(entry, args, document),
-        );
+        maintenanceDirectoryPickerPurpose(entry.channel));
       }
       if (isConsentChannel(entry.channel)) {
         const accept = hostWindowRoles.consent(event, document, entry.channel, {
@@ -2287,11 +2462,8 @@ function installHostClientMode(): boolean {
         return invokeHostCloudLoginWindow(event, entry.channel, args, document, (key, body, caller) =>
           ipcProxy.invoke(findHostIpcEntry(key)!, [body], caller));
       }
-      if (/^(?:(?:wecomBot|wechatBot|dingtalkBot):|botImConnection:wecom-registration-)/.test(entry.channel)
-        && regionalClientGate.phase() === 'remote') {
-        const origin = await openRegionalClientWindow(event.sender);
-        document.signal.throwIfAborted();
-        origin.control.assertCurrent();
+      if (isRegionalClientCall(entry.channel, args)) {
+        return regionalClient.invokeWindowCall(event, entry.channel, args, document);
       }
       if (isCloudDirectoryRead(entry.channel)) {
         return deliverCloudDirectoryRead(document.signal, readMemberOwner, () => authManager.getActiveAuthRealm(),
@@ -2934,6 +3106,8 @@ function installHostClientMode(): boolean {
           applySessionPreference,
           (request, ownerStamp, signal) =>
             maintenanceDirectoryPicker.handlePlatformRequest(request, ownerStamp, signal),
+          pluginPickDialog,
+          pluginTaskFocus,
         ); platformOwner = owner;
       }
     });
@@ -2947,6 +3121,8 @@ function installHostClientMode(): boolean {
     eventBridge.refreshOwner();
     if (!matchesHostIpcOwnerStamp(previousOwner, projectWindowOwnerStamp())) {
       resetHostAppearanceProjection();
+      regionalClient.onOwnerChanged();
+      regionalKeeper.reset();
       refreshWindowBindings();
     }
     const ownerChanged = ghostMirrors?.updateOwner(auth) ?? (nextOwner !== lastHostAuthOwner);
@@ -2971,6 +3147,7 @@ function installHostClientMode(): boolean {
     onModelConnection: stream => {
       modelConnection = stream;
       if (stream) migrationConfirmations.emit('guide-ready', stream);
+      if (stream) regionalKeeper.reset();
     },
     onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
     onProjectSearch: projectSearch.forward,
@@ -3028,6 +3205,7 @@ function installHostClientMode(): boolean {
         hostTerminalClient.recover();
       }
       if (state.status !== 'connected') {
+        regionalClient.onConnectionDisconnected();
         if (wasConnected) refreshWindowBindings(true);
         dismissAllPluginConfirmations();
       } else if (!wasConnected) {
@@ -3046,8 +3224,15 @@ function installHostClientMode(): boolean {
         feishuRegistrationPush.receive(channel, payload, ownerStamp);
         return;
       }
+      if (channel === WECHAT_AUTHORIZATION_PUSH_CHANNEL) {
+        if (regionalClient.isRemoteActive()) hostWechatAuthorization.receive(channel, payload, ownerStamp);
+        return;
+      }
       if (REGIONAL_PUSH_CHANNELS.has(channel)) {
-        if (regionalClientGate.enabled()) ipcProxy.receiveRegional?.(channel, payload, ownerStamp);
+        if (regionalClient.isRemoteActive()) {
+          if (channel === 'wechatBot:state-changed') hostWechatAuthorization.observeState(payload, ownerStamp);
+          regionalClient.receivePush(channel, payload, ownerStamp);
+        }
         return;
       }
       const currentOwner = () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
@@ -3293,6 +3478,9 @@ function installHostClientMode(): boolean {
       sendToAllWindows('local-db:project-aliases:changed', {});
       if (event.catalogChanged) sendToAllWindows('local-db:recent-workdirs:changed', {});
     },
+    onTaskTagsChanged: (payload, ownerStamp) => {
+      sendStampedSessionEvent('local-db:task-tags:changed', payload, ownerStamp);
+    },
     onError: (error) => {
       console.warn(
         '[bootstrap-electron] host event bridge disconnected:',
@@ -3504,11 +3692,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     startLearnHost({
       maker,
       broadcast: broadcastLearnEvent,
-      admitPluginEngine: (target) => admitPluginEngineSwitchTarget(
-        target as Parameters<typeof admitPluginEngineSwitchTarget>[0],
-        listPluginEngineViews(),
-        readModelDisableOverrides(),
-      ),
+      admitPluginEngine: admitLocalPluginEngineSwitchTarget,
       fetchHubSkill: (slug, catalogScope) =>
         fetchHubSkillReference(learnMarketService, slug, catalogScope),
       ...automationGitBaselineHooks,
@@ -3811,7 +3995,7 @@ const lifecycleDbClientManager = createLifecycleDbClientManager({
 
 async function ensureLifecycleDbClient(userId: string) {
   const ownerStamp = getActiveDataOwnerPushStamp();
-  return lifecycleDbClientManager.ensure(userId, {
+  const result = await lifecycleDbClientManager.ensure(userId, {
     onCorruption: () => {
       const current = getActiveDataOwnerPushStamp();
       if (ownerStamp.dataOwnerId !== userId || current.dataOwnerId !== userId
@@ -3823,6 +4007,8 @@ async function ensureLifecycleDbClient(userId: string) {
     nativeBinding: resolveBetterSqliteNativeBinding() ?? undefined,
     betterSqliteModulePath: resolveBetterSqliteModuleEntry(),
   });
+  await ensureSessionFlagRegistryLoaded();
+  return result;
 }
 
 const AUTH_BOUNDARY_WAIT_TIMEOUT_MS = 10_000;
@@ -4324,6 +4510,9 @@ const resourceUsageWindowController = new ResourceUsageWindowController({
   },
 });
 registerResourceUsageWindowIpc({ controller: resourceUsageWindowController });
+const viewerRelay = hostClientMode
+  ? createViewerRelay(() => hostManagementIpcProxy, sender => capturePickerDocument?.(sender))
+  : undefined;
 const remoteDesktopViewerWindows = new RemoteDesktopViewerWindows(
   (sender) =>
     isResourceUsageOpenSender({
@@ -4335,6 +4524,7 @@ const remoteDesktopViewerWindows = new RemoteDesktopViewerWindows(
   (sender) => !!mainWindowRef && !mainWindowRef.isDestroyed() && mainWindowRef.webContents === sender,
   undefined,
   false,
+  viewerRelay,
 );
 remoteDesktopViewerWindows.register(pluginLiveScreenViews);
 function readViewerResumeOwnerKey(): string | null {
@@ -4515,14 +4705,16 @@ setRemotePluginManagementServices({
     write: async (id, visible, assertCurrent) => { await setLocalMainViewHidden(id, !visible, assertCurrent); },
   },
   market: {
+    captureInstallationReporter: () => getPluginMarketService().captureInstallationReporter(),
     snapshot: legacyCatalog => getPluginMarketService().snapshot({ discoveryOnly: true, legacyCatalog }),
     query: input => getPluginMarketService().query(input),
     recommendations: publishers => getPluginMarketService().recommendations(undefined, publishers),
     detail: id => getPluginMarketService().detail(id),
-    install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
+    install: (id, options, prompt, assertCurrent, assertScope, remoteOperation, statistics) =>
       getPluginMarketService().install(id, options, {
         consent: { prompt, initiator: 'user' }, assertCurrent, assertScope,
         ...(remoteOperation ? { remoteOperation } : {}),
+        ...statistics,
       }),
     installedOperations: (items, controller, live) => getPluginMarketService().withInstalledOperationIds(items, controller, live),
   },
@@ -6172,6 +6364,7 @@ const createWindow = () => {
       preload: path.join(__dirname, 'preload.js'),
       additionalArguments: [
         createWindowBackdropMaterialArgument(winBackdropConfig.backgroundMaterial ?? 'none'),
+        ...(persistedTheme?.attachedMode ? [createAttachedThemeModeArgument(persistedTheme.attachedMode)] : []),
         createVoiceGlobalShortcutSupportedArgument(
           supportsGlobalVoiceShortcut(process.platform, process.env),
         ),
@@ -9058,6 +9251,7 @@ const registerIpcHandlers = () => {
   });
   registerSetupMigration({
     hostClient: hostClientMode, setHostPluginEnabled: setHostPluginEnabledForImport,
+    scanHostSkills: scanHostSkillsForSetup,
     getMaker: getMakerCore,
     getManagedSkillRoots: () => getGhostManager().managedRootDirs(),
     getBuiltInSkills: () => builtInSkillDescriptors(
@@ -9602,6 +9796,36 @@ const registerIpcHandlers = () => {
       return result;
     },
   );
+
+  async function resolvePluginMenuTarget(input: unknown) {
+    const generation = getActiveAppSession().generation;
+    const isCurrent = () =>
+      !isAppSessionBoundaryPending() && getActiveAppSession().generation === generation;
+    const raw = requireString(input, 'filePath');
+    if (!isCurrent() || raw.startsWith('cindy-media://')) return null;
+    const filePath = resolveShellOpenPathTarget(raw);
+    if (!filePath || isCindyPackageFilePath(filePath) || !isPathAllowed(filePath)) return null;
+    const target = await resolveLocalOriginalForPluginOpen(
+      raw, filePath, [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()], isPathAllowed,
+    );
+    if (!target || isCindyPackageFilePath(target) || !isCurrent()) return null;
+    return { target, isCurrent };
+  }
+
+  ipcMain.handle('shell:list-file-openers', async (event, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const file = await resolvePluginMenuTarget(input);
+    return file?.isCurrent() ? listPluginFileOpeners(file.target) : [];
+  });
+
+  ipcMain.handle('shell:open-with-plugin', async (event, input: unknown, selection: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const instanceId = requireString(selection, 'instanceId');
+    const file = await resolvePluginMenuTarget(input);
+    if (!file?.isCurrent()) return false;
+    const result = await openFileWithPluginFileOpener(file.target, file.isCurrent, instanceId);
+    return result.handled && file.isCurrent();
+  });
 
   ipcMain.handle(
     'shell:open-path',
@@ -10838,20 +11062,26 @@ const registerIpcHandlers = () => {
         localDbMaintenanceHandlers.openLastBackupDirectory(),
       );
     });
-    ipcMain.handle('local-db:maintenance:startup-progress', (event) => {
-      assertTrustedAppRendererEvent(event);
-      return getDbSlimmingStartupProgress();
-    });
     ipcMain.handle('local-db:maintenance:cancel-startup', (event) => {
       assertTrustedAppRendererEvent(event);
       return localDbMaintenanceHandlers.cancelStartup();
     });
-    subscribeDbSlimmingStartupProgress((progress) => {
-      const target = mainWindowRef;
-      if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
-      target.webContents.send(DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
-    });
     const migrationDelegation = hostDelegation();
+    if (migrationDelegation) dbSlimmingStartupWindow = registerDbSlimmingStartupWindow(ipcMain,
+      { ...migrationDelegation, confirmedInstance: () => confirmedMigrationClient?.()?.instanceId, attachmentSignal: () => migrationAttachment.signal,
+        waitForAttachment: signal => once(migrationConfirmations, 'confirmed', { signal }) }, () => mainWindowRef,
+      readDelegatedWorkspaceMigrationScope, assertTrustedAppRendererEvent);
+    else {
+      ipcMain.handle('local-db:maintenance:startup-progress', (event) => {
+        assertTrustedAppRendererEvent(event);
+        return getDbSlimmingStartupProgress();
+      });
+      subscribeDbSlimmingStartupProgress((progress) => {
+        const target = mainWindowRef;
+        if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
+        target.webContents.send(DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
+      });
+    }
     if (migrationDelegation) registerMigrationWindow(ipcMain,
       { ...migrationDelegation, confirmedInstance: () => confirmedMigrationClient?.()?.instanceId, attachmentSignal: () => migrationAttachment.signal,
         waitForAttachment: signal => once(migrationConfirmations, 'confirmed', { signal }) }, () => mainWindowRef,
@@ -10943,28 +11173,34 @@ const registerIpcHandlers = () => {
         workspaceMigrationHandlers.getStatus(botId),
       );
     });
-    ipcMain.handle('local-db:bots:workspace-migration:choose-target', (event, botId, useDefault) => {
-      assertTrustedAppRendererEvent(event);
-      return invokeWorkspaceMigrationIpc('choose-target', () =>
-        workspaceMigrationHandlers.chooseTarget(botId, useDefault),
-      );
+    registerAttachedMaintenancePickerGuard(ipcMain, {
+      hostAttached: hostClientMode,
+      assertTrustedSender: assertTrustedAppRendererEvent,
+      handlers: {
+        chooseWorkspaceMigrationTarget: (botId, useDefault) =>
+          invokeWorkspaceMigrationIpc('choose-target', () =>
+            workspaceMigrationHandlers.chooseTarget(botId as string, useDefault as boolean | undefined),
+          ),
+      },
     });
-    ipcMain.handle('local-db:bots:workspace-migration:schedule', (event, input) => {
-      assertTrustedAppRendererEvent(event);
-      return invokeWorkspaceMigrationIpc('schedule', () =>
-        workspaceMigrationHandlers.schedule(input),
-      );
+    registerAttachedMaintenanceWriteGuard(ipcMain, {
+      hostAttached: hostClientMode,
+      assertTrustedSender: assertTrustedAppRendererEvent,
+      handlers: {
+        scheduleWorkspaceMigration: (input) =>
+          invokeWorkspaceMigrationIpc('schedule', () =>
+            workspaceMigrationHandlers.schedule(input as Parameters<typeof workspaceMigrationHandlers.schedule>[0]),
+          ),
+        restartWorkspaceMigration: (botId) =>
+          invokeWorkspaceMigrationIpc('restart', () =>
+            workspaceMigrationHandlers.restartForPending(botId as string),
+          ),
+      },
     });
     ipcMain.handle('local-db:bots:workspace-migration:cancel', (event, botId) => {
       assertTrustedAppRendererEvent(event);
       return invokeWorkspaceMigrationIpc('cancel', () =>
         workspaceMigrationHandlers.cancel(botId),
-      );
-    });
-    ipcMain.handle('local-db:bots:workspace-migration:restart', (event, botId) => {
-      assertTrustedAppRendererEvent(event);
-      return invokeWorkspaceMigrationIpc('restart', () =>
-        workspaceMigrationHandlers.restartForPending(botId),
       );
     });
     if (migrationDelegation) registerWorkspaceMigrationWindow(ipcMain,
@@ -11246,6 +11482,7 @@ async function initializeReadyDesktop(): Promise<void> {
     const owner = localDbGetCurrentUserId();
     return owner && owner === authManager.getAuthState().dataOwnerId ? localDbGetCurrentDbPath() : null;
   });
+  setGuestAdoptionOwnerDbProbe((ownerId) => localDbGetCurrentUserId() === ownerId || getCurrentDbClientUserId() === ownerId);
   registerLocalDbIpc({
     reopenVideoSettlementForSession,
     isSessionTurnPendingCompletion,
@@ -11288,7 +11525,7 @@ async function initializeReadyDesktop(): Promise<void> {
     },
     discardStaleOwner: (userId) =>
       lifecycleDbClientManager.dispose(`stale-owner-after-ready:${userId}`),
-    beforeEnsureReady: async (userId, recovery) => {
+    beforeEnsureReady: async (userId, recovery, request) => {
       if (hostClientMode) return;
       await lifecycleDbClientManager.prepareForEnsure(userId, recovery !== undefined, () => {
         const current = getActiveDataOwnerPushStamp();
@@ -11329,21 +11566,31 @@ async function initializeReadyDesktop(): Promise<void> {
         return;
       }
       await runLegacyUserDataMigrationForUser(user.id);
-      const localProfileMigration = await adoptLocalProfileDatabase(
-        user.id,
-        createProductionLocalProfileDataMigrationDeps(
-          app.getPath('userData'),
-          BRAND_IDENTITY.dbFilePrefix,
-          () => hasExclusiveSharedLegacyUserDataAccess(),
-          process.platform === 'win32'
-            ? () =>
-                acquireWindowsPackagedInstanceBarrier({
-                  userDataDir: app.getPath('userData'),
-                  programName: BRAND_IDENTITY.executableName,
-                })
-            : undefined,
-        ),
+      const localProfileMigrationDeps = createProductionLocalProfileDataMigrationDeps(
+        app.getPath('userData'),
+        BRAND_IDENTITY.dbFilePrefix,
+        () => hasExclusiveSharedLegacyUserDataAccess(),
+        process.platform === 'win32'
+          ? () =>
+              acquireWindowsPackagedInstanceBarrier({
+                userDataDir: app.getPath('userData'),
+                programName: BRAND_IDENTITY.executableName,
+              })
+          : undefined,
       );
+      const guestAdoption = await resolveGuestAdoptionBeforeEnsure(
+        user.id,
+        localProfileMigrationDeps,
+        request?.guestAdoption,
+        (progress) =>
+          localDbHostUi().broadcast('local-db:guest-adoption-progress', {
+            ...getActiveDataOwnerPushStamp(),
+            ...progress,
+          }),
+      );
+      if (guestAdoption.kind === 'blocked') return guestAdoption.result;
+      if (guestAdoption.kind === 'handled') return;
+      const localProfileMigration = await adoptLocalProfileDatabase(user.id, localProfileMigrationDeps);
       if (localProfileMigration.status === 'failed') {
         dbClientLog.error('local profile database adoption failed; blocking cloud database open', {
           userId,
@@ -11912,7 +12159,7 @@ async function initializeReadyDesktop(): Promise<void> {
   const startupPurgeDrain = drainPurgeQueue();
   setMirrorCacheReadGate(startupPurgeDrain);
   registerSettingsNavigationIpc();
-  registerDeviceLinkIpc();
+  registerDeviceLinkIpc(undefined, viewerRelay);
   registerTaskMigrationIpc((sessionId, workingDir, assertAuthority) =>
     moveSessionProjectFromHost(isSessionInTurn, sessionId, workingDir, assertAuthority),
     {
@@ -12352,6 +12599,7 @@ onQuit('git-context', () => disposeGitContext(), 'async');
 const stopPiUsageRecovery = onUsagePricingChanged(() => { void retryPendingPiUsageReceipts(); });
 onQuit('pi-usage-recovery', stopPiUsageRecovery, 'sync');
 onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');
+onQuit('message-persistence', drainPersistQueue, 'post-async');
 onQuit('db-client', async () => {
   await flushPluginTaskLifecycle();
   await flushPluginUsageLifecycle({ quitting: true });
@@ -12537,6 +12785,7 @@ function startReadyWorktreeMaintenance(): void {
     if (!client || !isReady()) return null;
     const ownerScope = captureDataOwnerBroadcastScope();
     return {
+      pendingHandoff: agentHandoffPending,
       ensureQueueRestored: id => ensureSchedulerQueueRestored(id),
       hasPendingInput: id => hasPendingSchedulerTargetInput(id),
       getScheduleReplyOrigins: () => scheduleReplyOrigins,

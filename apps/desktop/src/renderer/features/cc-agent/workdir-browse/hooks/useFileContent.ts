@@ -114,9 +114,13 @@ export function useFileContent(
   visible = true,
 ): UseFileContentReturn {
   const contentCacheScope = fileContentScope(workdir, remoteHostId, deviceId);
+  const getWatchedContent = useCallback(() => {
+    if (!relPath || !hasFileTreeWatcher(workdir, remoteHostId, deviceId)) return null;
+    return getCachedFileContent(contentCacheScope, relPath);
+  }, [workdir, remoteHostId, deviceId, contentCacheScope, relPath]);
   const [state, setState] = useState<FileContentState>(() => {
     if (visible && workdir && relPath) {
-      const cached = getCachedFileContent(contentCacheScope, relPath);
+      const cached = getWatchedContent();
       if (cached) return { workdir, relPath, content: cached };
     }
     return {
@@ -131,7 +135,7 @@ export function useFileContent(
   const readEpoch = useRef(0);
   const [awaitingVerification, setAwaitingVerification] = useState(() => {
     if (visible && workdir && relPath) {
-      const cached = getCachedFileContent(contentCacheScope, relPath);
+      const cached = getWatchedContent();
       if (cached) return cached.kind !== 'text' || cached.truncated;
     }
     return false;
@@ -200,7 +204,7 @@ export function useFileContent(
     if (!visible) {
       setAwaitingVerification(true);
       preserveViewOnRead.current = true;
-      if (relPath && !hasFileTreeWatcher(workdir, remoteHostId, deviceId)) invalidateCachedFile(contentCacheScope, relPath);
+      if (relPath && !hasFileTreeWatcher(workdir, remoteHostId, deviceId)) invalidateWorkdirCache(contentCacheScope);
       return;
     }
     const resumeInPlace = preserveViewOnRead.current && lastReadScope.current === contentCacheScope;
@@ -210,7 +214,7 @@ export function useFileContent(
       setState({ workdir, relPath: null, content: { kind: 'empty' } });
       return;
     }
-    const cached = getCachedFileContent(contentCacheScope, relPath);
+    const cached = getWatchedContent();
     if (cached) {
       setState({ workdir, relPath, content: cached });
       setAwaitingVerification(cached.kind !== 'text' || cached.truncated);
@@ -361,7 +365,7 @@ export function useFileContent(
     return () => {
       cancelled = true;
     };
-  }, [workdir, relPath, remoteHostId, deviceId, contentCacheScope, refreshTick, visible, fetchRemotePreview]);
+  }, [workdir, relPath, remoteHostId, deviceId, contentCacheScope, refreshTick, visible, fetchRemotePreview, getWatchedContent]);
 
   useEffect(() => {
     if (!workdir) return;
@@ -503,7 +507,7 @@ export function useFileContent(
 
   let content = getVisibleFileContentState(state, workdir, relPath);
   if (content.kind === 'loading' && visible && workdir && relPath) {
-    const cached = getCachedFileContent(contentCacheScope, relPath);
+    const cached = getWatchedContent();
     if (cached) content = cached;
   }
   if (visible && transfer?.scope === contentCacheScope && transfer.relPath === relPath

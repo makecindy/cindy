@@ -330,6 +330,34 @@ describe('session list projection backfill SQL', () => {
     db.close();
   });
 
+  it('refreshes an emptied preview without recounting the history and counts only when the count was dropped', () => {
+    const db = openPreviewDb();
+    db.prepare(
+      `INSERT INTO sessions (id, list_preview, list_preview_role, list_message_count)
+       VALUES ('edited', NULL, NULL, 5), ('dropped', NULL, NULL, NULL)`,
+    ).run();
+    const insert = db.prepare(
+      'INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
+    );
+    insert.run('e1', 'edited', 'user', JSON.stringify({ text: 'question' }), 1);
+    insert.run('e2', 'edited', 'assistant', JSON.stringify('answer'), 2);
+    insert.run('d1', 'dropped', 'user', JSON.stringify({ text: 'question' }), 1);
+    insert.run('d2', 'dropped', 'message_tombstone', 'null', 2);
+    insert.run('d3', 'dropped', 'assistant', JSON.stringify('answer'), 3);
+
+    db.prepare(SESSION_LIST_PROJECTION_BACKFILL_SQL).run(
+      JSON.stringify([{ id: 'edited' }, { id: 'dropped' }]),
+    );
+
+    expect(
+      db.prepare('SELECT id, list_preview, list_message_count FROM sessions ORDER BY id').all(),
+    ).toEqual([
+      { id: 'dropped', list_preview: 'answer', list_message_count: 3 },
+      { id: 'edited', list_preview: 'answer', list_message_count: 5 },
+    ]);
+    db.close();
+  });
+
   it('replaces a stored empty preview and never stores an empty one again', () => {
     const db = openPreviewDb();
     db.prepare(

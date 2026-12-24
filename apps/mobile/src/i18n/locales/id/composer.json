@@ -15,6 +15,10 @@
     "removeFailed": "Hapus lampiran yang gagal {{name}}",
     "cancelUpload": "Batalkan unggah {{name}}",
     "uploadFailed": "{{name}} · Gagal mengunggah",
+    "preparing": "Menyiapkan…",
+    "uploadingPercent": "Mengunggah {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "Memproses…",
     "collapsedBadge": "{{count}} lampiran, ketuk untuk membuka",
     "imageNotAnnotatable": "Gambar ini belum mendukung anotasi atau penerusan.",
     "downloadOriginalFailed": "Gagal mengunduh gambar asli. Coba lagi nanti (HTTP {{status}}).",
@@ -71,7 +75,8 @@
     "simulatorNoCamera": "Simulator tidak punya kamera. Pakai “Foto dan video” untuk memilih dari galeri.",
     "cameraPermission": "Izin kamera belum aktif. Izinkan {{appName}} memakai kamera di pengaturan sistem.",
     "photoPermission": "Izin foto belum aktif. Izinkan {{appName}} mengakses foto di pengaturan sistem.",
-    "noFileRead": "Tidak ada berkas yang terbaca untuk diunggah."
+    "noFileRead": "Tidak ada berkas yang terbaca untuk diunggah.",
+    "copyFailed": "Gagal menyalin lampiran. Pilih ulang file lalu coba lagi."
   },
   "voice": {
     "cancelled": "Input suara dibatalkan.",
@@ -144,7 +149,6 @@
     "preparing": "Menyiapkan pengenalan suara…",
     "accessibilityAction": "Tahan untuk bicara",
     "notice": {
-      "notHeard": "Kurang jelas. Coba lagi",
       "micDenied": "Izinkan akses mikrofon dulu",
       "unsupported": "Pengenalan suara di perangkat tidak tersedia di sini",
       "failed": "Tidak bisa mulai mendengarkan. Tahan lagi"

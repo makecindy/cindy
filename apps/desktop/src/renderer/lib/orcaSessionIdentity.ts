@@ -1,3 +1,5 @@
+import { isTaskListSession as taskListSession, isSearchableSession as searchableSession, type SessionSearchScope } from '@cindy/maker-shared/session-identity';
+import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker';
 import type { OrcaRole, Session } from '@/lib/ccAgent.types';
 import { getSessionFor, orcaWorkflowsFor } from '@/lib/makerTransport';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
@@ -11,16 +13,27 @@ export function isOrcaWorkerSession(session: { orcaRole?: OrcaRole | null }): bo
   return session.orcaRole === 'worker';
 }
 
-export function isArchivedOrcaWorkerSession(session: { orcaRole?: OrcaRole | null; status?: string }): boolean {
-  return isOrcaWorkerSession(session) && session.status === 'archived';
+export function isArchivedOrcaWorkerSession(session: {
+  orcaRole?: OrcaRole | null;
+  orcaRemoteLead?: OrcaRemoteLead | null;
+  status?: string;
+}): boolean {
+  return session.status === 'archived' && (isOrcaWorkerSession(session) || session.orcaRemoteLead != null);
 }
 
-export function isTaskListSession(session: { orcaRole?: OrcaRole | null }): boolean {
-  return !isOrcaWorkerSession(session);
+export function isOrcaWorkerHistory(session: Pick<Session, 'orcaRole' | 'status' | 'orcaRemoteLead'>): boolean {
+  return isArchivedOrcaWorkerSession(session) || session.orcaRemoteLead?.releasedAt != null;
 }
 
-export function isSearchableSession(session: { orcaRole?: OrcaRole | null; status?: string }): boolean {
-  return !isOrcaWorkerSession(session) || isArchivedOrcaWorkerSession(session);
+export function isTaskListSession(session: { orcaRole?: OrcaRole | null; orcaRemoteLead?: OrcaRemoteLead | null }): boolean {
+  return taskListSession(session);
+}
+
+export function isSearchableSession(
+  session: { orcaRole?: OrcaRole | null; orcaRemoteLead?: OrcaRemoteLead | null; status?: string },
+  scope: SessionSearchScope = 'all',
+): boolean {
+  return searchableSession(session, scope);
 }
 
 export function formatOrcaLeadTitle(title: string | null | undefined): string {

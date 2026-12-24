@@ -8,6 +8,7 @@ import type { CompanionProfileIpcPorts } from '../../ipc-bindings/companion-prof
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { waitForModelVisibilityMirror } from '../../../../desktop/src/main/maker-host/model-visibility-mirror.js';
 import { modelGroupCandidateRoute } from '../../../../desktop/src/main/model-groups/botRoutes.js';
+import { isExpandedModelGroupId } from '../../../../desktop/src/shared/modelGroups.js';
 import { connectedProvidersForAgent } from '@cindy/model-providers';
 import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
@@ -41,6 +42,7 @@ export function wireGroupChat(ports: GroupChatServices) {
           await waitForModelVisibilityMirror();
           const picked = await ports.hostModelGroups.pickModelGroupRoute(route.modelGroup, {
             dryRun: true, readOnlyLocal: true, acceptLocalModel: ports.isHostCompanionModelVisible,
+            ...(route.effort && isExpandedModelGroupId(route.modelGroup) ? { context: { effort: route.effort } } : {}),
           });
           if (picked) return modelGroupCandidateRoute(picked.route, route.modelGroup, picked.route.effort);
         }

@@ -345,6 +345,11 @@ export function WatchVoiceBridge({
     let watchWristState: WatchWristState = 'raised';
     let lastPublishedCallSig = '';
     let lastPublishedTranscriptSig = '';
+    let lastTranscriptSource: {
+      callId: string;
+      transcript: string;
+      callRecord: MobileVoiceCallSnapshot['callRecord'];
+    } | null = null;
     let lastPublishedSessionsSig = '';
     let lastPublishedApprovalsSig = '';
     let lastPublishedQuestionsSig = '';
@@ -711,16 +716,29 @@ export function WatchVoiceBridge({
       const live = Boolean(storeState.target && isLivePhase(storeState.snapshot.phase));
       const callId = storeState.snapshot.callId;
       if (live && callId && watchWristState === 'raised') {
-        const transcript = buildWatchTranscriptItems(storeState.snapshot, true);
-        const transcriptSig = JSON.stringify({ callId, ...transcript });
-        if (force || transcriptSig !== lastPublishedTranscriptSig) {
-          lastPublishedTranscriptSig = transcriptSig;
-          void sendEvent({
-            type: 'transcript',
+        const transcriptUnchanged =
+          !force &&
+          lastTranscriptSource !== null &&
+          lastTranscriptSource.callId === callId &&
+          lastTranscriptSource.transcript === storeState.snapshot.transcript &&
+          lastTranscriptSource.callRecord === storeState.snapshot.callRecord;
+        if (!transcriptUnchanged) {
+          lastTranscriptSource = {
             callId,
-            liveDraft: transcript.liveDraft,
-            items: transcript.items,
-          });
+            transcript: storeState.snapshot.transcript,
+            callRecord: storeState.snapshot.callRecord,
+          };
+          const transcript = buildWatchTranscriptItems(storeState.snapshot, true);
+          const transcriptSig = JSON.stringify({ callId, ...transcript });
+          if (force || transcriptSig !== lastPublishedTranscriptSig) {
+            lastPublishedTranscriptSig = transcriptSig;
+            void sendEvent({
+              type: 'transcript',
+              callId,
+              liveDraft: transcript.liveDraft,
+              items: transcript.items,
+            });
+          }
         }
       }
     };
@@ -1078,7 +1096,7 @@ export function WatchVoiceBridge({
       const session = await latestLink.current.invoke<RemoteSession | null>(
         deviceId, 'local-db:sessions:get', [sessionId], { background: true, noResultCache: true },
       );
-      if (!active() || !reachable || session?.id !== sessionId || !session.workingDir || !session.model ||
+      if (!active() || session?.id !== sessionId || !session.workingDir || !session.model ||
         session.status === 'archived' || session.status === 'deleted' ||
         (session.agentKind !== 'cc' && session.agentKind !== 'codex' && session.agentKind !== 'pi')) {
         throw new Error('session_unavailable');
@@ -1152,7 +1170,7 @@ export function WatchVoiceBridge({
           }
           const route = agentKind === 'claude-code' ? defaults : await readDefaults(agentKind);
           if (!active()) throw new Error('dispatch_cancelled');
-          if (!reachable || typeof route?.model !== 'string' || !route.model.trim() ||
+          if (typeof route?.model !== 'string' || !route.model.trim() ||
             (route.selectedAgentKind && route.selectedAgentKind !== agentKind)) throw new Error('model_unavailable');
           const sessionId = stable ? clientRequestId : 'watch-' + randomUUID();
           const created = await latestLink.current.invoke<{ id?: string; sessionId?: string; title?: string }>(

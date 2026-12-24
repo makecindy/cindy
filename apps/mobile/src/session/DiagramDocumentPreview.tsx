@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { useWebViewLifetime } from "@/session/useWebViewLifetime";
+import { isAndroidLargeHtmlAllowedUrl } from "@/session/htmlNavigationPolicy";
+import { useAndroidLargeHtmlSource } from "@/session/androidLargeHtmlSource";
 import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
 import { spacing, textStyles, useTheme } from "@/theme";
@@ -23,14 +25,18 @@ export function DiagramDocumentPreview({
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const drawio = /\.(drawio(?:\.svg)?|dio)$/i.test(name);
-  const cachedDrawio = drawio ? getCachedDrawioRuntime() : null;
-  const [loadedDrawio, setLoadedDrawio] = useState<string | null>(null);
-  const drawioJs = cachedDrawio ?? loadedDrawio;
+  const [loadedDrawio, setLoadedDrawio] = useState<string | null>(() => (drawio ? getCachedDrawioRuntime() : null));
+  const cachedDrawio = drawio && loadedDrawio === null ? getCachedDrawioRuntime() : null;
+  const drawioJs = loadedDrawio ?? cachedDrawio;
   useEffect(() => {
     setFailed(false);
   }, [name, source]);
   useEffect(() => {
-    if (!drawio || drawioJs !== null) return;
+    if (!drawio || loadedDrawio !== null) return;
+    if (cachedDrawio !== null) {
+      setLoadedDrawio(cachedDrawio);
+      return;
+    }
     let cancelled = false;
     void loadDrawioRuntime()
       .then((runtimeJs) => {
@@ -45,7 +51,7 @@ export function DiagramDocumentPreview({
     return () => {
       cancelled = true;
     };
-  }, [drawio, drawioJs, name, source, retry]);
+  }, [drawio, loadedDrawio, cachedDrawio, name, source, retry]);
   const html = useMemo(() => {
     if (!drawio || drawioJs === null) return "";
     const options = JSON.stringify({
@@ -62,6 +68,28 @@ export function DiagramDocumentPreview({
   const fail = () => {
     if (renderer.finish()) setFailed(true);
   };
+  const largeHtml = useAndroidLargeHtmlSource(failed ? "" : html, {
+    csp: DRAWIO_PREVIEW_CSP,
+    reloadKey: `${name}:${mode}:${retry}`,
+    isCurrent: renderer.isCurrent,
+    onFailure: fail,
+  });
+  const documentSettledRef = useRef(false);
+  const lastSourceKeyRef = useRef<{ html: string; bootstrapUrl: string | undefined }>({
+    html,
+    bootstrapUrl: largeHtml.bootstrapUrl,
+  });
+  if (
+    lastSourceKeyRef.current.html !== html
+    || lastSourceKeyRef.current.bootstrapUrl !== largeHtml.bootstrapUrl
+  ) {
+    lastSourceKeyRef.current = { html, bootstrapUrl: largeHtml.bootstrapUrl };
+    documentSettledRef.current = false;
+  }
+  const originWhitelist = useMemo(
+    () => (largeHtml.origin ? ["about:*", largeHtml.origin] : ["about:*"]),
+    [largeHtml.origin],
+  );
   if (!drawio)
     return (
       <View style={styles.fill}>
@@ -93,7 +121,7 @@ export function DiagramDocumentPreview({
         </Pressable>
       </View>
     );
-  if (!html)
+  if (!html || !largeHtml.source)
     return (
       <View style={[styles.center, { backgroundColor: colors.surface }]}>
         <ActivityIndicator color={colors.textSecondary} />
@@ -102,13 +130,23 @@ export function DiagramDocumentPreview({
   return (
     <WebView
       key={`${name}:${mode}`}
-      source={{ html }}
-      originWhitelist={["about:*"]}
-      onShouldStartLoadWithRequest={(request) => request.url === "about:blank"}
+      source={largeHtml.source}
+      originWhitelist={originWhitelist}
+      onShouldStartLoadWithRequest={(request) =>
+        request.url === "about:blank"
+        || (Boolean(largeHtml.bootstrapUrl)
+          && isAndroidLargeHtmlAllowedUrl(request.url ?? "", largeHtml.bootstrapUrl!, documentSettledRef.current))
+      }
+      onLoadEnd={(event) => {
+        largeHtml.handleLoadEnd(event, () => {
+          documentSettledRef.current = true;
+        });
+      }}
       onMessage={(event) => {
         if (event.nativeEvent.data === "error") fail();
       }}
-      onError={fail}
+      onError={(event) => largeHtml.handleError(event, fail)}
+      onHttpError={largeHtml.handleHttpError}
       onRenderProcessGone={fail}
       allowFileAccess={false}
       allowUniversalAccessFromFileURLs={false}
@@ -118,6 +156,8 @@ export function DiagramDocumentPreview({
     />
   );
 }
+
+const DRAWIO_PREVIEW_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:";
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },

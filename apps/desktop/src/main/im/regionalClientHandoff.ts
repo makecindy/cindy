@@ -371,6 +371,28 @@ export function createRegionalClientGate() {
       ports = { ...ports, control };
     },
     currentEpoch: () => lease?.epoch ?? null,
+    ledgerTail(): RegionalReceipt | null {
+      const { ownership: o } = required();
+      return o.tail();
+    },
+    async abandonHandover(): Promise<RegionalReceipt | null> {
+      required();
+      if (!pending || pending.finish !== 'drained') refuse('REGIONAL_HANDOFF_BUSY');
+      const job = pending;
+      if (job.job) await job.job.catch(() => undefined);
+      if (pending !== job) return null;
+      job.finish = 'retire';
+      job.resume = 'idle';
+      return retry(job);
+    },
+    abortDrained(op: string, epoch: number): RegionalReceipt | null {
+      const { ownership: o } = required();
+      if ((phase !== 'idle' && phase !== 'remote') || pending || inflight.size > 0
+        || [...entries].some(entry => entry.live || entry.claims.size || entry.closing)) {
+        refuse('REGIONAL_HANDOFF_BUSY');
+      }
+      return o.abortDrained(op, epoch);
+    },
     inspectBootEpoch(): number {
       const { ports: p, ownership: o } = required();
       if (phase !== 'idle' || pending || [...entries].some(entry => entry.live || entry.claims.size || entry.closing)) {

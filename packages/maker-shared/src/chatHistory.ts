@@ -750,6 +750,16 @@ export function createChatHistory(input: {
     cursor(room: string) { return states.get(room)?.cursor; },
     generation(room: string) { return states.get(room)?.generation; },
     cachedRooms: (): string[] => [...states.keys()],
+    releaseIdle(keepRooms?: ReadonlySet<string>): number {
+      let evicted = 0;
+      for (const room of [...states.keys()]) {
+        if (keepRooms?.has(room) || chains.has(room) || unsaved.has(room)) continue;
+        states.delete(room);
+        pendingDeltas.delete(room);
+        evicted += 1;
+      }
+      return evicted;
+    },
     cachedMessages: <M extends ChatHistoryMessage>(room: string): M[] => {
       assertCurrent();
       const state = states.get(room);

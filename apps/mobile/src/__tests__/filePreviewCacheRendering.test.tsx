@@ -24,6 +24,7 @@ vi.mock('react-native', async () => {
     createElement('div', { 'data-testid': testID }, children);
   return {
     View, Text: View, ActivityIndicator: () => null, Alert: {}, Platform: { OS: 'ios' },
+    AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
     Pressable: ({ children, disabled, onPress, accessibilityLabel, testID }: {
       children?: ReactNode; disabled?: boolean; onPress?: () => void; accessibilityLabel?: string; testID?: string;
     }) => createElement('div', { 'aria-label': accessibilityLabel, 'data-testid': testID,
@@ -136,6 +137,7 @@ vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({
 const entries = ['a.txt', 'b.txt', 'README.md', 's.txt', 't.txt', 'z.txt'].map(name => ({
   name, relPath: name, type: 'file' as const, size: 12200, mtimeMs: 1,
 }));
+const previewLines = Array.from({ length: 3000 }, (_, index) => `line-${String(index).padStart(4, '0')}-${'x'.repeat(40)}`);
 let root: Root;
 let host: HTMLDivElement;
 let resolveListing: (value: unknown) => void;
@@ -229,6 +231,16 @@ describe('cached file preview presentation', () => {
     await act(async () => resolveListing({ entries: entries.map(entry => ({ ...entry, [field]: 99 })) }));
     expect(host.querySelector('[data-source]')).toBeNull();
     expect(host.querySelector('[data-testid="filePreview.unsupported"]')).not.toBeNull();
+  });
+
+  it('passes the parent-capped lines and full joined text to the text viewer', async () => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    state.readFile.mockResolvedValue({ ok: true, data: { content: previewLines.join('\n'), mtimeMs: 1 } });
+    await open();
+    const viewer = host.querySelector('[data-source]');
+    expect(viewer?.getAttribute('data-lines-count')).toBe('3000');
+    expect(viewer?.textContent).toContain('line-2999-');
   });
 
   it('restarts an interrupted read and ignores a late response from before blur', async () => {
@@ -474,7 +486,7 @@ describe('cached file preview presentation', () => {
 });
 
 vi.mock('expo-file-system', () => ({ File: class {} }));
-vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ text }: { text: string }) => <span data-source>{text}</span> }));
+vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ text, lines }: { text?: string; lines?: readonly string[] }) => <span data-source data-lines-count={lines ? String(lines.length) : undefined}>{text}</span> }));
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));

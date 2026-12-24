@@ -19,7 +19,8 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     didSet { canvas.backgroundColor = backgroundColor?.cgColor }
   }
   private let backdrop = CALayer()
-  private let backdropContext = CIContext(options: [.cacheIntermediates: false])
+  private let backdropRenderer = RemoteDesktopBackdropRenderer()
+  private weak var lastProjectedFrame: RTCVideoFrame?
   private var backdropActive = false
   private var backdropFillHeight = false
   private var backdropTime: CFTimeInterval = 0
@@ -36,7 +37,10 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
   var inlineVisible = true {
     didSet {
       updateInlineVisibility()
-      if !inlineVisible { inlineFrameReady = false }
+      if !inlineVisible {
+        inlineFrameReady = false
+        backdropRenderer.invalidate()
+      }
       if inlineVisible && !oldValue {
         if let latestFrame { render(latestFrame) }
         refreshBackdrop()
@@ -102,6 +106,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     }
     backgroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
       guard let self else { return }
+      self.backdropRenderer.invalidate()
       self.backgroundGeneration += 1
       let generation = self.backgroundGeneration
       self.reportPresentationState("didEnterBackground")
@@ -180,6 +185,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       retriesExhausted = false
       connect()
     case "displayGeometry":
+      backdropRenderer.invalidate()
       receiver?.resetStats()
     case "nativeViewport":
       guard let x = message["x"] as? Double, let y = message["y"] as? Double,
@@ -211,6 +217,8 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     }
   }
   private func connect() {
+    backdropRenderer.invalidate()
+    lastProjectedFrame = nil
     playbackReady = false
     inlineFrameReady = false
     retryTimer?.invalidate()
@@ -262,6 +270,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       if event["type"] as? String == "fallback" {
         self.playbackReady = false
         self.presentationAuthorized = false
+        self.backdropRenderer.invalidate()
         self.backdropActive = false
         self.backdrop.contents = nil
         self.backdropTime = 0
@@ -339,6 +348,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     CATransaction.setDisableActions(true)
     display.flushAndRemoveImage()
     presentationDisplay.flushAndRemoveImage()
+    lastProjectedFrame = nil
     if privacyActive && latestFrame != nil {
       let previous = display
       display = AVSampleBufferDisplayLayer()
@@ -347,6 +357,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       layer.replaceSublayer(previous, with: display)
     }
     inlineFrameReady = false
+    backdropRenderer.invalidate()
     backdropActive = false
     backdrop.contents = nil
     CATransaction.commit()
@@ -391,12 +402,18 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     guard let buffer = pixelBuffer(frame), let sample = sampleBuffer(buffer, format: &inlineFormat) else { return false }
     if presentationDisplay.status == .failed {
       playbackReady = false
+      lastProjectedFrame = nil
       presentationDisplay.flush()
     }
-    let projected = !privacyActive && presentationDisplay.isReadyForMoreMediaData
-    if projected {
+    let alreadyProjected = liveFrame && lastProjectedFrame === frame
+    let projected = !privacyActive && (alreadyProjected || presentationDisplay.isReadyForMoreMediaData)
+    if projected && !alreadyProjected {
       presentationDisplay.enqueue(presentationSample(buffer, inline: sample))
-      if liveFrame { playbackReady = true; renderedFrames += 1 }
+      if liveFrame {
+        lastProjectedFrame = frame
+        playbackReady = true
+        renderedFrames += 1
+      }
     }
     let needsInline = inlineVisible && UIApplication.shared.applicationState == .active
     var renderedInline = false
@@ -409,9 +426,10 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
         renderedInline = true
       }
     }
+    guard needsInline ? renderedInline : projected else { return false }
     if liveFrame { backdropActive = true }
     renderBackdrop(buffer)
-    return needsInline ? renderedInline : projected
+    return true
   }
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -438,12 +456,15 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     let now = CACurrentMediaTime()
     guard now - backdropTime >= 1.0 / 15 else { return }
     backdropTime = now
-    let image = RemoteDesktopBackdrop.image(source: CIImage(cvPixelBuffer: buffer),
-      size: bounds.size, fillHeight: backdropFillHeight, context: backdropContext)
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    backdrop.contents = image
-    CATransaction.commit()
+    let size = bounds.size, fill = backdropFillHeight
+    backdropRenderer.render(source: CIImage(cvPixelBuffer: buffer), size: size, fillHeight: fill) { [weak self] image in
+      guard let self, self.backdropActive, self.inlineVisible, UIApplication.shared.applicationState == .active,
+            self.bounds.size == size, self.backdropFillHeight == fill else { return }
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      self.backdrop.contents = image
+      CATransaction.commit()
+    }
   }
 
   private func pixelBuffer(_ frame: RTCVideoFrame) -> CVPixelBuffer? {
