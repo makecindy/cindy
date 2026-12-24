@@ -1,7 +1,8 @@
 export type WorkdirReadStage = 'workdirRows' | 'workdirSessions' | 'workdirStat';
+export type GroupListReadStage = 'groupListSync' | 'groupListRooms' | 'groupListSummaries';
 
 export class RemoteInvokeTiming {
-  readonly stages: Partial<Record<'authorizeBefore' | 'handler' | 'authorizeAfter' | 'persist' | 'project' | 'decorate' | WorkdirReadStage, number>> = {};
+  readonly stages: Partial<Record<'authorizeBefore' | 'handler' | 'authorizeAfter' | 'persist' | 'project' | 'decorate' | WorkdirReadStage | GroupListReadStage, number>> = {};
 
   activeStage: keyof RemoteInvokeTiming['stages'] | undefined;
 
@@ -15,7 +16,7 @@ export class RemoteInvokeTiming {
       return await work();
     } finally {
       this.activeStage = previous;
-      this.stages[stage] = Math.round(Math.max(0, this.now() - started));
+      this.stages[stage] = (this.stages[stage] ?? 0) + Math.round(Math.max(0, this.now() - started));
     }
   }
 }

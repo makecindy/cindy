@@ -8191,6 +8191,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         controllerDeviceId: src,
         channel: payload.channel,
         ...(payload.channel === 'local-db:recent-workdirs:list' ? { workdirTiming: timing } : {}),
+        ...(payload.channel === 'maker:remote-resources:list'
+          && (args[0] as { collectionId?: unknown } | undefined)?.collectionId === 'bot-groups' ? { groupListTiming: timing } : {}),
         ...(listingCapabilities.includes(CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1) && isSameAccountController(src)
           ? { providerPicker: providerPickerRequest(payload) } : {}),
         sharedTask: getDeviceLinkInvokeContext()?.sharedTask,

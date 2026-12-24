@@ -42,3 +42,10 @@ it('does not report a long poll that stays within its intended hold', async () =
     expect(report.mock.calls.map(([fields]) => fields.outcome)).toEqual(['waiting', 'settled']);
   } finally { vi.useRealTimers(); }
 });
+
+it('adds repeated measurements of one stage so paged reads report their total', async () => {
+  let now = 0;
+  const timing = new RemoteInvokeTiming(() => now);
+  for (const step of [40, 60, 25]) await timing.measure('groupListRooms', async () => { now += step; });
+  expect(timing.stages).toEqual({ groupListRooms: 125 });
+});

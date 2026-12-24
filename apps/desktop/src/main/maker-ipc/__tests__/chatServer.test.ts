@@ -4,6 +4,8 @@ import * as groupSettingsStore from '../groupBotSettingsStore.js';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
 import { createChatExecutionCore, type ChatExecutionCorePorts } from '../chatExecutionCore.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { RemoteInvokeTiming } from '../../device-link/remoteInvokeTiming.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import { setTimeout as yieldToIo } from 'node:timers/promises';
@@ -506,6 +508,20 @@ describe('Chat Server result delivery and refresh', () => {
     expect(offWindowFetches).toBe(0);
     expect((await service.chatServer!.manage({ groupId: roomId, action: { type: 'read', messageId: onWindowMsgId, failureReadAt: Date.parse('2026-10-03T00:02:00Z') } })).ok).toBe(true);
     expect(mainRead).toBe('1');
+  });
+
+  it('splits a remote group list into sync, room page and summary time without changing the result', async () => {
+    fixture.handle.mockImplementation(route => route === '/conversations?limit=100' ? { body: [room(roomId)] } : response(route));
+    const plain = await service.listGroups();
+    const timing = new RemoteInvokeTiming();
+    vi.setSystemTime(new Date('2026-10-03T00:05:00Z'));
+    const listed = await runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'phone', channel: 'maker:remote-resources:list', groupListTiming: timing },
+      () => service.listGroups(),
+    );
+    expect(listed).toEqual(plain);
+    expect(listed).toMatchObject({ ok: true, groups: [{ id: roomId }] });
+    expect(Object.keys(timing.stages).sort()).toEqual(['groupListRooms', 'groupListSummaries', 'groupListSync']);
   });
 
   it('keeps the displayed talk execution identity across a refreshed plan revision', async () => {

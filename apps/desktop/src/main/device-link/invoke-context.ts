@@ -21,6 +21,7 @@ export interface DeviceLinkInvokeContext {
   controllerDeviceId: string;
   channel: string;
   workdirTiming?: RemoteInvokeTiming;
+  groupListTiming?: RemoteInvokeTiming;
   providerPicker?: 'available' | ProviderPickerModel;
   assertMobileBoundByokSelection?: () => void;
   admitMobileBoundByokSelection?: (target: MobileBoundByokSelection) => 'low' | 'medium' | 'high' | 'xhigh' | 'max' | '' | undefined;

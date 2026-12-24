@@ -35,6 +35,8 @@ import { getAccessToken, refresh } from '../authManager.js';
 import { retryAfterDeadline } from '@cindy/auth-client';
 import { createGroupListReads } from './chatGroupListReads.js';
 import { parseChatInvitationShareId, parseGroupPublicAddress } from '@cindy/device-link';
+import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import type { GroupListReadStage } from '../device-link/remoteInvokeTiming.js';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { promises as fsp } from 'node:fs';
 import { MIRROR_ATTACHMENT_MAX_BYTES } from '../companion-cloud/mirror.js';
@@ -3848,10 +3850,15 @@ function createChatServer(
     agentTools,
     refreshPendingInteraction: local.refreshPendingInteraction,
     listGroups: () => groupListReads.run(`${canWriteRoom()}:${optimisticReads.getVersion()}`, () => safe(async () => {
+      const timing = getDeviceLinkInvokeContext()?.groupListTiming;
+      const measure = <T>(stage: GroupListReadStage, read: () => Promise<T>) => timing ? timing.measure(stage, read) : read();
       backgroundGate.check();
-      if (!selfId) await register('foreground', backgroundApi);
-      else await ensureRegistered();
-      await syncPersonalList(false, backgroundApi); if (canWriteRoom()) beginUpgrade();
+      await measure('groupListSync', async () => {
+        if (!selfId) await register('foreground', backgroundApi);
+        else await ensureRegistered();
+        await syncPersonalList(false, backgroundApi);
+      });
+      if (canWriteRoom()) beginUpgrade();
       if (optimisticReads.hasPending()) void flushOptimisticReads();
       return withRoomListCandidates(async (candidates, untouched) => {
         const groups: BotGroupDetail[] = [];
@@ -3862,7 +3869,7 @@ function createChatServer(
         const cursors = new Set<string>();
         let after: string | undefined;
         do {
-          const page = await readChatRooms(backgroundApi, after);
+          const page = await measure('groupListRooms', () => readChatRooms(backgroundApi, after));
           const next = page.length === 100 ? page.at(-1)!.id : undefined;
           if (next) {
             if (cursors.has(next)) throw new Error('INVALID_CHAT_RESPONSE');
@@ -3887,14 +3894,14 @@ function createChatServer(
           }
           if (active.length) {
             let transportFailure: unknown;
-            const results = await settleBounded(active, SUMMARY_CONCURRENCY, async room => {
+            const results = await measure('groupListSummaries', () => settleBounded(active, SUMMARY_CONCURRENCY, async room => {
               if (transportFailure) throw transportFailure;
               try { return await summary(room, readAssistantSessionIds); }
               catch (error) {
                 if (isListTransportFailure(error)) transportFailure = error;
                 throw error;
               }
-            });
+            }));
             groups.push(...settledValues(results));
           }
           groups.push(...inactive.map(inactiveRoomSummary));
