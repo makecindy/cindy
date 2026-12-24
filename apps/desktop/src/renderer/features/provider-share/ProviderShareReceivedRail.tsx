@@ -139,7 +139,7 @@ export function ProviderShareReceivedRailGroup({
   );
 }
 
-function useCredentialConsent(shareId: string) {
+function useCredentialConsent(shareId: string, leaving: boolean) {
   const { t } = useTranslation();
   const [skip, setSkip] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
@@ -149,6 +149,7 @@ function useCredentialConsent(shareId: string) {
   const command: Window['electronAPI']['providerShare']['command'] = (value) =>
     (source.current?.command ?? window.electronAPI.providerShare.command)(value);
   useEffect(() => {
+    if (leaving) return;
     savingRef.current = false;
     setSkip(null);
     setSaving(false);
@@ -174,7 +175,7 @@ function useCredentialConsent(shareId: string) {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [shareId]);
+  }, [shareId, leaving]);
   const update = (next: boolean) => {
     const currentRevision = ++revision.current;
     savingRef.current = true;
@@ -228,7 +229,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
   const { confirm } = useConfirmDialog();
   const [leaving, setLeaving] = useState(false);
   const [configuringModel, setConfiguringModel] = useState<{ id: string; name: string } | null>(null);
-  const credentialConsent = useCredentialConsent(share.shareId);
+  const credentialConsent = useCredentialConsent(share.shareId, leaving);
   const source = useProviderShareSource();
   const status = receivedStatus(share);
   const isPluginEngine = pluginEngineKeyFromProviderId(share.providerId) !== null;
@@ -398,7 +399,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
         <div className="ml-auto flex shrink-0 items-center">
           <Switch
             checked={credentialConsent.skip === true}
-            disabled={!(source?.allows?.('set-credential-consent') ?? !source?.readOnly) || credentialConsent.skip === null || credentialConsent.saving}
+            disabled={leaving || !(source?.allows?.('set-credential-consent') ?? !source?.readOnly) || credentialConsent.skip === null || credentialConsent.saving}
             aria-label={t('providerShare.received.credentialConsent.ariaLabel', {
               name: share.owner.displayName,
               provider: share.providerLabel,

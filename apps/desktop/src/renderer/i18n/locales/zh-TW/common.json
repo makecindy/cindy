@@ -5051,6 +5051,8 @@
           "close": "關閉",
           "saved": "API 估價已儲存",
           "invalid": "請輸入有效且不小於 0 的輸入、輸出價格",
+          "invalidFields": "{{fields}}：請填寫有效且不小於 0 的價格",
+          "invalidSeparator": "{{fields}}：請用小數點填寫價格，例如 0.8",
           "loadFailed": "API 估價載入失敗，請重試",
           "saveFailed": "API 估價儲存失敗，請重試",
           "timeOfUse": "分時計價（峰谷單價）",
@@ -12710,6 +12712,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "本任務 {{cost}}",
     "sessionEstimateLabel": "本任務估算費用 {{cost}}",
+    "sessionValueEstimateLabel": "本任務估值 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19579,6 +19582,9 @@
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已無法使用",
       "attachmentSourceUnavailable": "有附件已無法使用",
       "attachmentSourceUnavailableRecovery": "請移除或重新加入該附件後再傳送。",
+      "workdirMissing": "該任務的工作目錄已不存在，這則訊息未送出。",
+      "workdirMissingQueuedRecovery": "原訊息已保留。恢復原目錄後點選「重試」可原樣傳送，也可以新建任務繼續。",
+      "workdirMissingRecovery": "恢復原目錄後再重試，或新建任務繼續。",
       "attachmentAccessDeniedRecovery": "請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全政策攔截了本次回覆。請調整請求內容，或換其他模型重試",
       "overloadRetryingWithProvider": "{{provider}} 暫時繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
@@ -21662,6 +21668,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "將此資料夾新增為專案",
         "menu": "「{{name}}」專案選單",
         "previewFailed": "無法讀取這個專案的任務。請重試。",
         "remotePreviewFailed": "無法讀取遠端專案的任務。請檢查連線，並確認遠端電腦上的 Cindy 已更新。",
@@ -22950,7 +22957,8 @@
         "finishSendToGroup": "發到群組",
         "groupPickerPlaceholder": "選擇群組",
         "groupSenderAssistant": "@Cindy",
-        "device": "執行裝置"
+        "device": "執行裝置",
+        "timezone": "時區"
       },
       "runSession": {
         "label": "執行任務",
@@ -23269,7 +23277,13 @@
       },
       "runSettings": "執行設定",
       "deviceOfflineWarning": "{{device}} 目前離線，草稿已保留，裝置上線後可儲存。",
-      "remoteWorkingDirPlaceholder": "輸入或貼上目標裝置上的目錄路徑"
+      "remoteWorkingDirPlaceholder": "輸入或貼上目標裝置上的目錄路徑",
+      "timezone": {
+        "common": "常用時區",
+        "all": "全部時區",
+        "searchPlaceholder": "搜尋城市或時區…",
+        "noResults": "沒有符合的時區"
+      }
     },
     "chips": {
       "selectProject": "選擇專案",
@@ -28602,6 +28616,7 @@
       "retiredStrategies": "不再提供",
       "effort": "推理強度",
       "effortHint": "未單獨設定來源的預設檔位；選中的模型不支援目標檔位時，自動匹配最接近的檔位。",
+      "autoEffortFollow": "跟隨模型",
       "weight": "權重",
       "weightAria": "「{{name}}」的權重",
       "invalidKey": "金鑰失效",
