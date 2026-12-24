@@ -837,7 +837,8 @@ import {
   subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
 import { loadMobileAgentCapabilities } from '@/session/loadMobileAgentCapabilities';
-import { useModelPickerCapabilities, type ModelSelectionCapabilities } from '@/session/useModelPickerCapabilities';
+import { modelSelectionCapabilityReader, type ModelSelectionCapabilities } from '@/session/modelSelectionCapabilities';
+import { useModelPickerCapabilities } from '@/session/useModelPickerCapabilities';
 import {
   getCachedHostCapabilitiesForDevice,
   loadHostCapabilitiesWithFallback,
@@ -3100,6 +3101,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerPickerCapabilities = useModelPickerCapabilities(
     modelSheetOpen && canConfigureSessionModel, deviceId, loadComposerAgentCapabilities,
   );
+  const modelPickerAbortRef = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    if (!modelSheetOpen || !canConfigureSessionModel) return;
+    const controller = new AbortController();
+    modelPickerAbortRef.current = controller;
+    return () => {
+      modelPickerAbortRef.current = null;
+      controller.abort();
+    };
+  }, [modelSheetOpen, canConfigureSessionModel, deviceId, loadComposerAgentCapabilities]);
   const currentProviderId = currentSession?.providerId ?? null;
   const sessionProviderGroup = useSessionProviderGroup({
     enabled: agentLocationMovable && modelSheetOpen && !intentChangesAgentLocation(agentSwitchIntent),
@@ -3578,6 +3589,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     companionChat,
     Boolean(companionEntry.threadRootSessionId),
   );
+  const companionHeaderSingleLevelHome = Platform.OS === 'ios'
+    && companionChat
+    && !companionEntry.threadRootSessionId
+    && !companionEntry.threadRootClientId
+    && returnsToTaskList
+    && params.taskListEntry !== 'sidebar';
+  const companionHeaderBack = useTaskListBack({
+    singleLevelHomeBack: companionHeaderSingleLevelHome ? goBackOneLevel : undefined,
+  });
   const goBackToHome = returnsToTaskList ? backToTaskList : goBackOneLevel;
   const { beginSendHandoff, deferSendNavigation } = useSessionSendNavigation(
     JSON.stringify([auth.accountGeneration, sessionId]),
@@ -3589,8 +3609,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     };
   }, [deferSendNavigation, deferSendNavigationRef]);
   const deferredGoBackToHome = useCallback(() => {
-    if (!deferSendNavigation(goBackToHome)) goBackToHome();
-  }, [deferSendNavigation, goBackToHome]);
+    const back = companionHeaderSingleLevelHome ? companionHeaderBack : goBackToHome;
+    if (!deferSendNavigation(back)) back();
+  }, [companionHeaderBack, companionHeaderSingleLevelHome, deferSendNavigation, goBackToHome]);
   useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -11336,6 +11357,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const deviceAtStart = deviceId;
       const owner = getMobileAuthOwner();
       const isCurrent = () => deviceIdRef.current === deviceAtStart && isMobileAuthOwnerCurrent(owner);
+      const modelPickerSignal = modelPickerAbortRef.current?.signal;
       const group = sessionHostModelGroups?.find((item) => item.id === id);
       const sshHostId = currentSession.remoteHostId || undefined;
       const location = sshHostId
@@ -11374,7 +11396,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (!result || result.outcome !== 'routed') {
         throw new ModelSwitchFailure(
           t('models.modelGroups.picker.switchUnavailable', { name: result?.groupName || routeName }),
-          hostModelGroupUnavailableText(result, routeName, t, sourceDeviceName, true),
+          hostModelGroupUnavailableText(result, routeName, t, sourceDeviceName, i18nInstance.resolvedLanguage ?? i18nInstance.language, true),
         );
       }
       const currentRoute = {
@@ -11428,6 +11450,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               fast: route.fastMode ?? overrides?.fast ?? false,
             },
             { deviceId: route.agentDeviceId ?? null, preserveModelGroupBinding: true },
+            modelSelectionCapabilityReader(deviceAtStart, loadComposerAgentCapabilities, modelPickerSignal),
           );
       if (!applied || !isCurrent()) return false;
       const bindOptions = overrides?.taskEffort && overrides.effort
@@ -11451,7 +11474,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSafetySwitchSettledSeq((n) => n + 1);
     }
   }, [currentSession, canUseRemoteSessionControls, controlBusy, sessionHostModelGroups, deviceId, maker, refreshSessionGroupBinding, nextAgentDeviceId,
-    agentLocationMovable, currentPluginEngineIsRemote, noteSafetyRefusalModelSwitched, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t,
+    agentLocationMovable, currentPluginEngineIsRemote, loadComposerAgentCapabilities, noteSafetyRefusalModelSwitched, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t, i18nInstance,
     remoteAgentCatalogs, knownDevices, remotePluginEngines.engines]);
   const detachSessionModelGroup = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !deviceId || !canUseRemoteSessionControls || controlBusy) return false;

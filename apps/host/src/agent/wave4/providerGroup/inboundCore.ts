@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { ProviderGroupRemoteHandler } from '../../../../../desktop/src/main/device-link/dispatch.js';
@@ -14,16 +15,18 @@ import {
   type ProviderGroupConfig, type ProviderGroupRebalanceSuggestion, type ProviderGroupRemoteUsageRow, type ProviderGroupSessionGroup,
   type ProviderGroupView,
 } from '../../../../../desktop/src/shared/providerGroup.js';
-import { isGroupContinuityRequest } from '../../../../../desktop/src/shared/providerGroupContinuity.js';
+import { GROUP_CONTINUITY_MS, isGroupContinuityRequest } from '../../../../../desktop/src/shared/providerGroupContinuity.js';
 import { isProviderManagementRequest, type ProviderGroupManagementCommand, type ProviderManagementReply } from '../../../../../desktop/src/shared/providerManagement.js';
 import type { ProviderGroupLinkedAccountSource } from './accountActions.js';
 import type { ProviderGroupLinkedWriteSource } from './configWrites.js';
+import type { ProviderGroupContinuityGate, ProviderGroupContinuityOffer, ProviderGroupContinuityPrepare } from './continuityGrantCore.js';
 
 export const PROVIDER_GROUP_INBOUND_NOTES = {
   scope: '分组对端设备入站：同账号电脑经 Device Link 发来的分组读写、改道、冷却、租约、挑选、查看和快速策略绑定。休眠，不登记处理器，不改 device-link.ts。',
   gates: '每个请求先核对真实的链接上下文（频道、控制端设备、同账号、不是本机），再捕获属主代次；每个 await 之后和每次提交前重新核对，断线、失权、换属主、hold、写权失效一律拒绝。',
   writes: '只有两条持久化写路径：分组配置的条件写走 configWrites.captureLinked，改道选择走 accountActions.executeLinked。两者与窗口路径共用同一个写者，窗口路径照旧拒绝一切 Device Link 上下文。',
   refusals: '白名单之外、分享生命周期、插件分组和缺少端口的动作都明确拒绝，不返回假成功。',
+  continuity: '续接授权：pick 只在本次请求过 assertBeforeCommit 时才去准备，并把同一道门禁交给准备端口，端口在每次真正写出前现核；回来后再核，不过就不带续接信息。continuity-prepare / admit 前后都过 assertBeforeCommit，revoke / inspect 只要求链接当前。bound-reserve 只读本次控制端的会话，前后核链接，非布尔结果按未知处理。交出去的门禁在本次请求的异步上下文快照里执行，传输把写出排队到别的上下文时，核的仍是这次请求的链接，失权照样拒绝。',
 } as const;
 
 const MANAGEMENT_READS = new Set(['get', 'candidates']);
@@ -67,8 +70,8 @@ export interface ProviderGroupInboundSources {
   management: ProviderGroupInboundManagement;
   bindFastPolicy?(input: { group: string; deviceId?: string | null; sessionId: string; controllerDeviceId?: string }, link: ProviderGroupInboundLink): Promise<void>;
   readBoundReserve?: ProviderGroupRemoteHandlerDeps['readBoundReserve'];
-  prepareContinuity?: ProviderGroupRemoteHandlerDeps['prepareContinuity'];
-  continuity?: { handle(controller: string, raw: unknown, link: ProviderGroupInboundLink): Promise<unknown> };
+  prepareContinuity?: ProviderGroupContinuityPrepare;
+  continuity?: { handle(controller: string, raw: unknown, gate: ProviderGroupContinuityGate): Promise<unknown> };
   warn?(code: 'PROVIDER_GROUP_INBOUND_REFUSED', detail: { action: string; reason: string }): void;
 }
 
@@ -77,6 +80,22 @@ const stale = (message = 'Provider group request is no longer current'): never =
 const unsupported = (message: string): never => throwIpcError('UNSUPPORTED_CAPABILITY', message);
 
 const sameStamp = (a: HostIpcOwnerStamp, b: HostIpcOwnerStamp | null) => !!b && matchesHostIpcOwnerStamp(a, b);
+function gateOf(link: ProviderGroupInboundLink): ProviderGroupContinuityGate {
+  const inRequest = AsyncLocalStorage.snapshot();
+  return Object.freeze({
+    signal: link.signal,
+    assertCurrent: () => inRequest(link.assertCurrent),
+    assertBeforeSend: () => inRequest(link.assertBeforeCommit),
+  });
+}
+const CONTINUITY_READS = new Set(['continuity-revoke', 'continuity-inspect']);
+
+function continuityOffer(value: ProviderGroupContinuityOffer): ProviderGroupContinuityOffer {
+  if (!value || typeof value !== 'object') return undefined;
+  const { id, remainingMs, config } = value;
+  return typeof id === 'string' && id.length > 0 && id.length <= 128 && Number.isFinite(remainingMs) && remainingMs > 0
+    && remainingMs <= GROUP_CONTINUITY_MS && !!config && typeof config === 'object' ? { id, remainingMs, config } : undefined;
+}
 
 export function createProviderGroupInbound(sources: ProviderGroupInboundSources) {
   let closed = false;
@@ -189,8 +208,23 @@ export function createProviderGroupInbound(sources: ProviderGroupInboundSources)
         bindFastPolicy: (input: Parameters<NonNullable<ProviderGroupRemoteHandlerDeps['bindFastPolicy']>>[0]) =>
           sources.bindFastPolicy ? run(() => sources.bindFastPolicy!(input, link))() : unsupported('Host cannot bind the fast policy for linked computers yet'),
       } : {}),
-      ...(sources.readBoundReserve ? { readBoundReserve: sources.readBoundReserve } : {}),
-      ...(sources.prepareContinuity ? { prepareContinuity: sources.prepareContinuity } : {}),
+      ...(sources.readBoundReserve ? {
+        readBoundReserve: async (controller: string, request: Parameters<NonNullable<ProviderGroupRemoteHandlerDeps['readBoundReserve']>>[1]) => {
+          if (controller !== link.controller) denied('Bound reserve belongs to the requesting computer');
+          link.assertCurrent();
+          const belowReserve = await sources.readBoundReserve!(controller, request);
+          return typeof belowReserve === 'boolean' ? belowReserve : undefined;
+        },
+      } : {}),
+      ...(action === 'pick' && sources.prepareContinuity ? {
+        prepareContinuity: async (controller: string, request: Parameters<ProviderGroupContinuityPrepare>[1], member: Parameters<ProviderGroupContinuityPrepare>[2]) => {
+          if (controller !== link.controller) return undefined;
+          link.assertBeforeCommit();
+          const offer = continuityOffer(await sources.prepareContinuity!(controller, request, member, gateOf(link)));
+          link.assertBeforeCommit();
+          return offer;
+        },
+      } : {}),
     };
   }
 
@@ -216,9 +250,10 @@ export function createProviderGroupInbound(sources: ProviderGroupInboundSources)
     const link = captureLink(controller);
     if (isGroupContinuityRequest(raw)) {
       if (!sources.continuity) return refuse('continuity', 'no-port', 'UNSUPPORTED_CAPABILITY', 'Host cannot continue group sessions for linked computers yet');
-      link.assertBeforeCommit();
-      const reply = await sources.continuity.handle(controller, raw, link);
-      link.assertCurrent();
+      const check = CONTINUITY_READS.has(raw.action) ? link.assertCurrent : link.assertBeforeCommit;
+      check();
+      const reply = await sources.continuity.handle(controller, raw, gateOf(link));
+      check();
       return reply;
     }
     if (isProviderManagementRequest(raw)) return manage(link, raw);

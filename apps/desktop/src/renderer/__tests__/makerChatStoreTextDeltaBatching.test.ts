@@ -6211,7 +6211,11 @@ describe('makerChatStore text delta batching', () => {
     expect(sent).toEqual(['first', 'manual retry']);
   });
 
-  it('keeps a definitive rejection with its reason ahead of the next remote message', async () => {
+  it.each([
+    ['session is not active', { state: 'failed', refusal: 'taskInactive' }],
+    ['[PERMISSION_DENIED] Plugin engine input requires the Worker Lead computer', { state: 'failed', refusal: 'inputNotSupported' }],
+    ['[PERMISSION_DENIED] The Host refused this window', { state: 'unconfirmed' }],
+  ] as const)('keeps the next remote message waiting after %s', async (reason, expected) => {
     const sent: string[] = [];
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     deviceLinkInvoke.mockImplementation(async (_device, channel, args) => {
@@ -6219,7 +6223,7 @@ describe('makerChatStore text delta batching', () => {
       if (channel === 'maker:input:enqueue') {
         const text = (args[1] as AgentInputQueuedMessage).text;
         sent.push(text);
-        if (text === 'first') throw new Error("Error invoking remote method 'device-link:invoke': Error: session is not active");
+        if (text === 'first') throw new Error(`Error invoking remote method 'device-link:invoke': Error: ${reason}`);
         return projection(SESSION_ID);
       }
       throw new Error(`unexpected remote channel: ${channel}`);
@@ -6229,7 +6233,7 @@ describe('makerChatStore text delta batching', () => {
     await flushPromises();
     await send('second');
     const [head, tail] = makerChatStore.getSnapshot(SESSION_ID).pendingQueue;
-    expect(head?.remoteDelivery).toEqual({ state: 'failed', refusal: 'taskInactive' });
+    expect(head?.remoteDelivery).toEqual(expected);
     expect(tail?.remoteDelivery).toEqual({ state: 'waiting' });
     expect(sent).toEqual(['first']);
   });

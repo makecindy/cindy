@@ -497,6 +497,7 @@ it('skips cooling flat local accounts and treats credits-only custom-route pools
     { id: 'second', label: 'Second subscription', paused: false, usable: true, running: 0 },
   ];
   host.coolingAccounts.add('openai:default');
+  host.coolingAccountScopes.set('openai:default', { 'model:gpt-6': Date.now() + 3 * 3_600_000 });
   host.route = {
     ...route,
     id: 'flat-cooling-test',
@@ -509,8 +510,14 @@ it('skips cooling flat local accounts and treats credits-only custom-route pools
   };
   const flatResolved = await resolver.resolve({ selection: { type: 'route', id: 'flat-cooling-test' }, dryRun: true });
   expect(flatResolved).toMatchObject({ outcome: 'routed', route: { providerId: 'openai', accountId: 'second' } });
-  expect(flatResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'unavailable' });
+  expect(flatResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'limited' });
+  expect(flatResolved.trace[0]).toHaveProperty('limitedUntilMs');
 
+  host.coolingAccountScopes.set('openai:default', { '': Date.now() + 2 * 60_000 });
+  const failureResolved = await resolver.resolve({ selection: { type: 'route', id: 'flat-cooling-test' }, dryRun: true });
+  expect(failureResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'unavailable' });
+
+  host.coolingAccountScopes.delete('openai:default');
   host.coolingAccounts.clear();
   host.poolScheduling.mockImplementation(async (_providerId: unknown, _model: unknown, opts?: unknown) => {
     const excludeCredits = Boolean(opts && typeof opts === 'object' && (opts as { excludeCreditsFallback?: boolean }).excludeCreditsFallback);

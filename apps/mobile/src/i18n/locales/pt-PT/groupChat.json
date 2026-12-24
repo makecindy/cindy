@@ -74,7 +74,10 @@
     "avatarHint": "Abre o menu do membro. Mantenha premido para o mencionar.",
     "allBots": "Todos os amigos",
     "groupBuddyTag": "Amigo do grupo",
-    "allBotsHint": "Apenas amigos"
+    "allBotsHint": "Apenas amigos",
+    "myBuddyTag": "O meu amigo",
+    "inThreadHint": "Este tópico",
+    "recentHint": "Recente"
   },
   "composer": {
     "label": "Mensagem da conversa de grupo",
@@ -467,7 +470,7 @@
     "attachmentFailed": "Não foi possível abrir o anexo. Tente novamente.",
     "attachmentPreviewLoading": "A carregar anexo…",
     "attachmentPreviewFailed": "Não foi possível pré-visualizar este anexo. Tente novamente.",
-    "attachmentPreviewTooLarge": "Este ficheiro tem mais de 10 MB e não pode ser pré-visualizado aqui.",
+    "attachmentPreviewNoSpace": "Não há espaço livre suficiente no dispositivo para pré-visualizar o anexo.",
     "attachmentPreviewBinary": "Este anexo não contém texto legível e não pode ser pré-visualizado aqui.",
     "attachmentPreviewTruncated": "Pré-visualização limitada a 10 000 linhas e 100 000 carateres.",
     "attachmentPreviewEmpty": "Este ficheiro está vazio.",
@@ -691,6 +694,9 @@
     "edit": "Editar",
     "add": "Adicionar",
     "aboutEmpty": "Adicione um tópico e uma descrição para que os novos membros saibam para que serve este grupo.",
+    "info": "Informações do grupo",
+    "infoEmpty": "Pode editar o nome, o tema e a descrição do grupo.",
+    "infoTopicHint": "Apresentado primeiro na secção Informações do grupo",
     "me": "Eu neste grupo",
     "myProfile": "O meu perfil neste grupo",
     "maskHint": "O seu amigo responde quando alguém o @menciona",

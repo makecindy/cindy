@@ -2229,6 +2229,8 @@
       "tasks": "Tarefas",
       "tokenUnit": "tokens",
       "noTasksToday": "Nenhuma tarefa hoje ainda",
+      "pinPanel": "Fixar cartão",
+      "unpinPanel": "Desafixar cartão",
       "tabUnread": "Não lido",
       "tabOngoing": "Em andamento",
       "tabUsage": "Uso de hoje",
@@ -3884,7 +3886,8 @@
             "hint": "Escolha o formato de mensagem implementado pelo serviço ASR.",
             "ariaLabel": "Protocolo ASR em tempo real personalizado",
             "openai": "Transcrição OpenAI",
-            "qwen": "ASR em tempo real Qwen"
+            "qwen": "ASR em tempo real Qwen",
+            "openaiHttpBatch": "Lote HTTP compatível com OpenAI"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3895,7 +3898,8 @@
           "model": {
             "label": "Modelo ASR",
             "hint": "O modelo exato de reconhecimento de fala aceito por este serviço.",
-            "placeholder": "ID do modelo de reconhecimento de fala"
+            "placeholder": "ID do modelo de reconhecimento de fala",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "Chave de API do ASR",
@@ -3906,7 +3910,25 @@
             "savedPlaceholder": "Chave salva — insira um novo valor para substituí-la",
             "clear": "Remover chave"
           },
-          "save": "Salvar serviço de voz"
+          "save": "Salvar serviço de voz",
+          "httpBatchNotice": "Chama um endpoint compatível com OpenAI POST /v1/audio/transcriptions ao parar a gravação. Você pode informar uma URL e chave dedicadas ou reutilizar um provedor compatível já configurado.",
+          "providerSource": {
+            "label": "Origem da conexão",
+            "hint": "Informe uma URL HTTP e chave dedicadas ou reutilize um provedor compatível com OpenAI configurado.",
+            "ariaLabel": "Origem da conexão de ASR em lote HTTP personalizada",
+            "standalone": "URL e chave API próprias",
+            "standaloneHint": "Usa a URL e a chave API criptografada localmente abaixo",
+            "unsupported": "Este provedor de modelos não oferece suporte à transcrição em lote HTTP.",
+            "missingKey": "Nenhuma chave API salva para este provedor de modelos.",
+            "unavailable": "O provedor selecionado não está disponível ou não está mais configurado.",
+            "activeEndpoint": "Reutilizando credenciais e endereço do provedor selecionado: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "URL base ou URL do endpoint",
+            "hint": "Informe uma URL base https:// (http:// apenas para loopback local) ou a URL completa /v1/audio/transcriptions. /v1 não é duplicado.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Informe uma URL https:// válida (http:// apenas para loopback local) sem credenciais, #fragmento ou parâmetros de consulta não suportados."
+          }
         },
         "credential": {
           "gatewayKey": "Requer que seu gateway de IA ofereça suporte a esta rota ASR em tempo real",
@@ -3920,7 +3942,8 @@
           "elevenlabsMissing": "Nenhuma chave do ElevenLabs configurada (variável de ambiente); este modelo está indisponível.",
           "customAsrConfigMissing": "Conclua e salve as configurações do serviço ASR em tempo real antes de iniciar a entrada por voz.",
           "customAsrKeyMissing": "Adicione e salve uma chave de API para o serviço ASR em tempo real personalizado.",
-          "codexRealtimeUnsupported": "O login do Codex não pode ser usado para reconhecimento de fala em tempo real. Escolha um serviço ASR compatível."
+          "codexRealtimeUnsupported": "O login do Codex não pode ser usado para reconhecimento de fala em tempo real. Escolha um serviço ASR compatível.",
+          "customAsrProviderUnavailable": "O provedor de modelos selecionado não está disponível ou não oferece suporte à transcrição em lote HTTP."
         },
         "manageProviders": "Abrir provedores de modelos",
         "reset": "Restaurar padrão",
@@ -5772,7 +5795,13 @@
         "manualAdd": "Adicionar um modelo manualmente",
         "manualId": "ID do modelo",
         "saveProvider": "Salvar provedor",
-        "removeModel": "Remover modelo"
+        "removeModel": "Remover modelo",
+        "manualContextWindow": "Limite de contexto (opcional)",
+        "manualContextWindowHint": "Informe tokens, K ou M conforme a capacidade real do modelo. Deixe em branco se não souber.",
+        "manualContextWindowUnverified": "Janela de contexto não verificada",
+        "manualContextWindowUnverifiedHint": "A janela de contexto não está verificada. Opcional aqui — você também pode defini-la depois em “Configurações avançadas” do modelo.",
+        "editContextWindow": "Definir limite",
+        "manualContextWindowValue": "Limite de contexto: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Gerenciado pela sua organização",
@@ -9394,7 +9423,7 @@
       },
       "sections": {
         "defaults": "Padrões de novas tarefas",
-        "defaultsHint": "Usados quando uma mensagem inicia uma nova tarefa.",
+        "defaultsHint": "Usados quando uma mensagem inicia uma nova tarefa. Se você trocar o modelo, as tarefas existentes também trocam a partir da próxima mensagem.",
         "chats": "Grupos e mensagens diretas",
         "chatsHint": "Abra uma linha para dar a ela projeto, modelo e permissões próprios. O resto segue os padrões acima.",
         "more": "Mais configurações",
@@ -9408,6 +9437,40 @@
         "emptyDescription": "Conecte um agora. Você pode adicionar mais depois.",
         "addTitle": "Adicionar bot",
         "officialBadge": "Oficial"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} tarefa existente não segue este modelo",
+        "notFollowing_other": "{{count}} tarefas existentes não seguem este modelo",
+        "notFollowing_many": "{{count}} tarefas existentes não seguem este modelo",
+        "follow": "Trocar também para este modelo",
+        "followed_one": "{{count}} tarefa usará este modelo a partir da próxima mensagem",
+        "followed_other": "{{count}} tarefas usarão este modelo a partir da próxima mensagem",
+        "followed_many": "{{count}} tarefas usarão este modelo a partir da próxima mensagem",
+        "followFailed": "Não foi possível trocar o modelo das tarefas existentes. Tente novamente."
+      },
+      "changeAll": {
+        "title": "Trocar todos os modelos",
+        "hint": "Mude bots, projetos e tarefas existentes para um só modelo",
+        "model": "Novo modelo",
+        "bots": "Bots",
+        "none": "Nenhum",
+        "projects": "Projetos",
+        "projectsHint": "Projetos sem modelo próprio seguem o padrão e também trocam",
+        "projectsValue_one": "{{count}} com modelo próprio",
+        "projectsValue_other": "{{count}} com modelo próprio",
+        "projectsValue_many": "{{count}} com modelo próprio",
+        "tasks": "Tarefas existentes",
+        "tasksHint": "Usam o novo modelo a partir da próxima mensagem",
+        "tasksValue_one": "{{count}} tarefa",
+        "tasksValue_other": "{{count}} tarefas",
+        "tasksValue_many": "{{count}} tarefas",
+        "unchanged": "Os modelos escolhidos para um grupo ou conversa privada específica não mudam, nem as permissões.",
+        "confirm": "Trocar tudo",
+        "done_one": "Tudo trocado. {{count}} tarefa existente usará o novo modelo a partir da próxima mensagem.",
+        "done_other": "Tudo trocado. {{count}} tarefas existentes usarão o novo modelo a partir da próxima mensagem.",
+        "done_many": "Tudo trocado. {{count}} tarefas existentes usarão o novo modelo a partir da próxima mensagem.",
+        "partial": "Não foi possível trocar: {{names}}. As tarefas existentes ainda não mudaram. Tente novamente.",
+        "unsupported": "{{names}} não aceita este modelo e continua como estava."
       }
     },
     "shortcuts": {
@@ -9823,6 +9886,10 @@
         "globalOccupied": "Já está em uso por outro app. Escolha outra combinação."
       },
       "items": {
+        "show-main-window": {
+          "label": "Mostrar janela principal",
+          "description": "Traga o {{appName}} para a frente a partir de qualquer aplicativo"
+        },
         "away-guard": {
           "label": "Abrir tela de privacidade",
           "description": "Cobre todas as telas na hora enquanto a IA continua trabalhando; pressionar uma tecla ou clicar bloqueia o Mac"
@@ -10355,6 +10422,7 @@
         "rerecord": "Gravar novamente"
       },
       "yielded": {
+        "savedVoice": "A entrada de voz desta conta usa esta combinação de teclas. Seu atalho voltará a funcionar quando a combinação estiver livre.",
         "shortcut": "O atalho padrão cedeu lugar à sua configuração “{{name}}”. Clique para atribuir outra tecla.",
         "voice": "O atalho padrão cedeu lugar ao atalho de entrada de voz. Clique para atribuir outra tecla."
       },
@@ -12064,6 +12132,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Salvar e entrar com OAuth",
+      "oauthSignIn": "Entrar com OAuth",
+      "oauthConnected": "OAuth conectado",
+      "oauthFailed": "Configuração salva. Falha ao entrar com OAuth. Confira o endereço e tente novamente.",
+      "oauthRemote": "Para OAuth, entre neste computador em Configurações → Ferramentas externas.",
       "title": "Ferramentas externas",
       "subtitle": "Conecte seus próprios servidores MCP remotos. Servidores HTTP/Streamable HTTP funcionam com Claude e Codex; SSE funciona apenas com Claude.",
       "cancel": "Cancelar",
@@ -15008,7 +15081,10 @@
         "allBotsHint": "Apenas amigos",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Abrir conversa direta",
-        "copyName": "Copiar nome"
+        "copyName": "Copiar nome",
+        "myBuddyTag": "Meu amigo",
+        "inThreadHint": "Este tópico",
+        "recentHint": "Recente"
       },
       "composer": {
         "label": "Mensagem da conversa em grupo",
@@ -15562,10 +15638,9 @@
           "noTeammates": "Você ainda não tem nenhum amigo",
           "createTeammate": "Criar amigo",
           "back": "Voltar às configurações do grupo",
-          "about": "Sobre",
+          "about": "Informações do grupo",
           "edit": "Editar",
-          "add": "Adicionar",
-          "aboutEmpty": "Adicione um assunto e uma descrição para que novos membros saibam a finalidade deste grupo.",
+          "aboutEmpty": "Você pode editar o nome, o assunto e a descrição do grupo.",
           "showMore": "Mostrar mais",
           "showLess": "Mostrar menos",
           "you": "Você",
@@ -15619,7 +15694,7 @@
           "unarchiveRowHint": "Retomar mensagens e o trabalho dos amigos",
           "dissolveRowHint": "Não pode ser desfeito; ninguém poderá enviar mensagens",
           "editTitle": "Editar informações do grupo",
-          "topicHint": "Exibido primeiro na seção Sobre",
+          "topicHint": "Exibido primeiro na seção Informações do grupo",
           "descriptionHint": "Os amigos leem a descrição mais recente sempre que respondem.",
           "companionTitle": "{{name}} neste grupo",
           "yourTeammate": "Seu amigo",
@@ -18406,6 +18481,7 @@
       "viewAvailableEngines": "Ver mecanismos disponíveis para este modelo…",
       "effortStatus": {
         "unknown": "Esta conexão não informou os níveis de esforço.",
+        "unknownManual": "Você pode escolher manualmente o nível de esforço nas configurações avançadas deste modelo.",
         "fixed": "Fixo",
         "none": "Sem níveis ajustáveis"
       },
@@ -19853,6 +19929,8 @@
       "sharedTurnBusy": "A mensagem não foi enviada. O computador que executa o Agent ainda está processando a mensagem anterior. Tente novamente em instantes.",
       "sharedTurnStopped": "A mensagem não foi enviada. O computador que executa o Agent a interrompeu antes do envio.",
       "acpPluginUpdateInterrupted": "O plugin do mecanismo foi interrompido para uma atualização, interrompendo esta resposta. Você pode continuar nesta tarefa após a reinicialização.",
+      "acpInlineMediaLimit": "O tamanho total das imagens e outras mídias desta conversa excede o limite do mecanismo.",
+      "continueWithText": "Continuar só com texto",
       "acpExecutorStepInterrupted": "O mecanismo do plugin encontrou um erro interno de estado de execução, interrompendo esta resposta. Tente novamente ou continue nesta tarefa para iniciar um novo processo do mecanismo.",
       "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este mecanismo de plugin para o modelo. Escolha outro modelo para continuar.",
@@ -21517,6 +21595,7 @@
     },
     "layout": {
       "new": "Novo",
+      "newHint": "As novas tarefas são tarefas comuns e não são atribuídas automaticamente a um amigo",
       "automations": "Automações",
       "markAllAsRead": "Marcar todas como lidas",
       "markedAsRead_one": "{{count}} execução marcada como lida",
@@ -21728,6 +21807,7 @@
         "acp": "Mecanismo de plugin"
       },
       "filterGroupBy": {
+        "worktree": "Worktree",
         "project": "Projeto",
         "flat": "Lista simples",
         "device": "Dispositivo",
@@ -21736,6 +21816,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Dentro de cada projeto por worktree",
         "device": "Nível externo",
         "dialogue": "Tarefas sem projeto",
         "automation": "Execuções de automações",
@@ -22193,6 +22274,7 @@
       },
       "railNavCount": "{{count}} tarefas",
       "groupSummary": {
+        "worktree": "Worktree",
         "project": "Projeto",
         "dialogue": "Conversa",
         "automation": "Automação",

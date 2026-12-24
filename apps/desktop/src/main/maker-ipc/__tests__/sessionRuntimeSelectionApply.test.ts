@@ -228,6 +228,30 @@ describe('Pi model changes under the session lock', () => {
 });
 
 describe('remembering a local model', () => {
+  it.each(['explicit', 'fallback'] as const)('remembers a same-provider Claude model only for an applied tool choice (%s)', async reason => {
+    const f = await selectPoolModel('hot', 'local');
+    const { id } = f.row;
+    const providerId = 'anthropic';
+    const before = 'claude-sonnet-4-6';
+    const after = 'claude-opus-4-6';
+    const provider: ProviderView = Object.assign(f.catalog.providers.find(item => item.id === providerId)!, { connected: true });
+    provider.models['claude-code'] = [before, after].map(model => ({
+      id: model, name: model, contextWindow: 250_000, contextWindowVerified: true,
+      efforts: ['high'], defaultEffort: 'high',
+    }));
+    Object.assign(f.row, { agentKind: 'cc', providerId, model: before, effort: 'high' });
+    Object.assign(f.live, { agentKind: 'claude-code', model: before });
+    setSessionProvider(id, providerId);
+    const result = await f.select(id, after, providerId, undefined, { effort: 'high', fastMode: false }, {
+      source: 'agent', routeExplicit: true, routeChangeAttribution: { by: 'agent', reason },
+    });
+    expect(result).toMatchObject({ deferred: false, superseded: false });
+    expect(f.live.model).toBe(after);
+    clearSessionRuntimeControlState(id);
+    clearSessionProvider(id);
+    expect(f.row).toMatchObject({ providerId, model: reason === 'explicit' ? after : before });
+  });
+
   it.each([false, true])('persists only an explicit choice (configStaged: %s)', async configStaged => {
     const fixture = await selectPoolModel('hot');
     await expect(fixture.stage(configStaged)).resolves.toMatchObject({ deferred: true });

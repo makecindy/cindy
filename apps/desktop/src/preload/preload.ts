@@ -288,6 +288,7 @@ import type {
   ImChatSettingsPatch,
   ImChatSettingsView,
 } from '../shared/imChatSettings';
+import type { ImExistingTasksFollowResult, ImExistingTasksView } from '../shared/imExistingTasks';
 import type {
   SubagentModelSettingsPatch,
   SubagentModelSettingsState,
@@ -7217,6 +7218,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       context === undefined
         ? ipcRenderer.invoke('maker:mcp:custom:list')
         : ipcRenderer.invoke('maker:mcp:custom:list', context),
+    authorizeCustomMcp: (config: Pick<import('../shared/customMcp').CustomMcpConfig, 'id' | 'url' | 'transport'>): Promise<boolean> =>
+      ipcRenderer.invoke('desktop:mcp:authorize', config),
     listMcpDuplicates: (): Promise<import('../shared/customMcp').McpDuplicateReport> =>
       ipcRenderer.invoke('maker:mcp:duplicates:list'),
     chooseMcpDuplicate: (input: { id: string; choice: import('../shared/customMcp').McpDuplicateChoice | null }): Promise<{ ok: true }> =>
@@ -8145,6 +8148,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       name: string | null,
     ): Promise<ImChatSettingsView> =>
       ipcRenderer.invoke('maker:im-chat-settings:resume-members', channel, chatId, name),
+    imExistingTasksList: (): Promise<ImExistingTasksView> =>
+      ipcRenderer.invoke('maker:im-existing-tasks:list'),
+    imExistingTasksFollowDefault: (sessionIds: string[]): Promise<ImExistingTasksFollowResult> =>
+      ipcRenderer.invoke('maker:im-existing-tasks:follow-default', { sessionIds }),
 
     subagentModelSettingsGet: (): Promise<SubagentModelSettingsState> =>
       ipcRenderer.invoke('maker:subagent-model-settings:get'),

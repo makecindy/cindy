@@ -1,4 +1,5 @@
 import type {
+  MobileUsageWidgetProviderBalance,
   MobileUsageWidgetRoute,
   MobileUsageWidgetRouting,
   MobileUsageWidgetSnapshot,
@@ -37,6 +38,7 @@ export function buildUsageWidgetSnapshot(
   target: 'mobile' | 'desktop' = 'mobile',
   sourceInputs: readonly MenubarSourceInput[] = [],
   localUsage?: MenubarUsageScopeInput,
+  providerBalances?: MobileUsageWidgetProviderBalance[],
 ): MobileUsageWidgetSnapshot | null {
   if (view.gate) return null;
   const logoOf = new Map<string, MobileUsageWidgetSource['logo']>(
@@ -161,6 +163,7 @@ export function buildUsageWidgetSnapshot(
     sources,
     ...(routing ? { routing } : {}),
     ...(target === 'mobile' ? {
+      ...(providerBalances?.length ? { providerBalances } : {}),
       localTokens7d: localUsage?.monthAmounts ? localUsage.daily.slice(-LOCAL_USAGE_DAYS)
         .reduce((total, day) => day.tokens.reduce<number>((sum, tokens) => sum + (tokens ?? 0), total), 0) : null,
     } : {}),
