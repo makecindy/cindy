@@ -3880,7 +3880,8 @@
         "ariaLabel": "Sprachauswahl",
         "options": {
           "auto": "Automatisch",
-          "es": "Español"
+          "es": "Español",
+          "th": "ไทย"
         },
         "optionDescriptions": {
           "auto": "Vom Erkennungsdienst erkennen lassen",
@@ -3889,7 +3890,8 @@
           "en": "Englisch",
           "ja": "Japanisch",
           "ko": "Koreanisch",
-          "es": "Spanisch"
+          "es": "Spanisch",
+          "th": "Thailändisch"
         }
       },
       "shortcut": {

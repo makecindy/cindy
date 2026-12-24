@@ -184,12 +184,14 @@ import { runSerializedVoiceInputConnectionTest } from './voiceInputConnectionTes
 import { getSpeakerFilterService, registerVoiceSpeakerFilterIpc } from './speaker/index.js';
 import { getLocalAsrService, registerVoiceLocalAsrIpc } from './local-asr/index.js';
 import { LocalSherpaAsrProvider } from './local-asr/LocalSherpaAsrProvider.js';
+import { senseVoiceRecognizesLanguage } from './local-asr/localAsrWorkerProtocol.js';
 import { createDesktopHybridLocalAsrProvider } from './desktopHybridAsr.js';
 import {
   recordDesktopObservedSpokenText,
   resolveDesktopOnDeviceSpeechLocale,
 } from './desktopSpokenLocaleStore.js';
 import {
+  createMacOnDeviceAsrProvider,
   shutdownMacOnDeviceSpeechHelper,
   warmMacOnDeviceSpeechAssets,
   warmMacOnDeviceSpeechHelper,
@@ -1731,6 +1733,7 @@ function resolveDesktopSpeechLocaleContext(explicitLanguage?: string): {
 }
 
 function createDesktopHybridSherpaProvider(language: string | undefined): AsrProvider | null {
+  if (!senseVoiceRecognizesLanguage(language)) return null;
   const localAsr = getLocalAsrService();
   if (!localAsr.isReady() || typeof localAsr.getEngine !== 'function') return null;
   return new LocalSherpaAsrProvider({
@@ -2099,6 +2102,10 @@ async function createVoiceInputProvider(
 ): Promise<AsrProvider> {
   const profile = getVoiceInputAsrProfile(provider);
   if (profile.mode === 'local-offline') {
+    const macSpeech = senseVoiceRecognizesLanguage(sourceLanguage)
+      ? null
+      : createMacOnDeviceAsrProvider({ locale: sourceLanguage ?? '' });
+    if (macSpeech) return macSpeech;
     const localAsr = getLocalAsrService();
     if (!localAsr.isReady()) throw new Error(profile.missingCredentialMessage);
     return new LocalSherpaAsrProvider({

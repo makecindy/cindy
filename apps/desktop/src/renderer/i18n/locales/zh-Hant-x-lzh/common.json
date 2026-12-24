@@ -3842,7 +3842,8 @@
         "ariaLabel": "擇語言",
         "options": {
           "auto": "自擇",
-          "es": "Español"
+          "es": "Español",
+          "th": "ไทย"
         },
         "optionDescriptions": {
           "auto": "由識別服務自判",
@@ -3851,7 +3852,8 @@
           "en": "English",
           "ja": "日本語",
           "ko": "한국어",
-          "es": "西班牙語"
+          "es": "西班牙語",
+          "th": "泰語"
         }
       },
       "shortcut": {

@@ -3877,7 +3877,8 @@
         "ariaLabel": "Pilihan bahasa",
         "options": {
           "auto": "Otomatis",
-          "es": "Español"
+          "es": "Español",
+          "th": "ไทย"
         },
         "optionDescriptions": {
           "auto": "Biarkan layanan pengenalan yang menentukan",
@@ -3886,7 +3887,8 @@
           "en": "Inggris",
           "ja": "Jepang",
           "ko": "Korea",
-          "es": "Spanyol"
+          "es": "Spanyol",
+          "th": "Thai"
         }
       },
       "shortcut": {

@@ -8,7 +8,7 @@ import { AUTH_REGION } from '@/config/env';
 
 const STORAGE_KEY = 'xdt-maker.mobile.spoken-locale-samples.v1';
 const MAX_STORED_SAMPLES = 8;
-const VALID_SAMPLES: ReadonlySet<string> = new Set(['zh-CN', 'zh-TW', 'ja-JP', 'ko-KR', 'en-US']);
+const VALID_SAMPLES: ReadonlySet<string> = new Set(['zh-CN', 'zh-TW', 'ja-JP', 'ko-KR', 'th-TH', 'en-US']);
 
 let hydrated = false;
 let hydrating: Promise<void> | null = null;

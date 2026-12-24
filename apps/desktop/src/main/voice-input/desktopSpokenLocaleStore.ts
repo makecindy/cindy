@@ -16,6 +16,7 @@ const VALID_SPOKEN_LOCALES = new Set<InferredSpokenLocale>([
   'zh-TW',
   'ja-JP',
   'ko-KR',
+  'th-TH',
   'en-US',
 ]);
 

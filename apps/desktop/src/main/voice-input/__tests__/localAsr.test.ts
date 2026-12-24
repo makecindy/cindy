@@ -241,6 +241,14 @@ describe('LocalAsrModelStore', () => {
   });
 });
 
+describe('SenseVoice language support', () => {
+  it('hands only languages SenseVoice knows, or auto, to the offline model', async () => {
+    const { senseVoiceRecognizesLanguage } = await import('../local-asr/localAsrWorkerProtocol.js');
+    for (const language of [undefined, 'auto', 'zh-CN', 'en', 'ja', 'ko-KR', 'yue']) expect(senseVoiceRecognizesLanguage(language)).toBe(true);
+    for (const language of ['th', 'th-TH', 'es']) expect(senseVoiceRecognizesLanguage(language)).toBe(false);
+  });
+});
+
 describe('local ASR decode segments', () => {
   it('cuts long recordings at the quietest moment before the 28-second limit', () => {
     const sampleRate = 100;
