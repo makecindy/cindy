@@ -3,6 +3,7 @@ import { act, cleanup, render } from '@testing-library/react';
 import { useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
+import { useSessionMessageNavigation } from '../hooks/useSessionMessageNavigation';
 import {
   MAX_RETAINED_SESSION_STREAMS,
   RetainedSessionMessageStreams,
@@ -31,11 +32,13 @@ vi.mock('@/lib/sessionsStore', () => ({
 interface MockStreamProps extends RetainedStreamMetadata {
   sessionId: string;
   label: string;
+  focusMessageClientId?: string | null;
 }
 
 const mounts = new Map<string, number>();
 const activeEffects = new Set<string>();
 const observedProps = new Map<string, MockStreamProps>();
+const renderedNavigationTargets: Array<{ sessionId: string; clientId: string | null }> = [];
 let nextInstanceId = 0;
 
 function MockStream(props: MockStreamProps) {
@@ -59,6 +62,37 @@ function MockStream(props: MockStreamProps) {
   );
 }
 
+type NavigationState = ReturnType<typeof useSessionMessageNavigation>;
+
+function RetainedNavigationHarness({
+  activeSessionId,
+  onNavigation,
+}: {
+  activeSessionId: string;
+  onNavigation: (navigation: NavigationState) => void;
+}) {
+  const navigation = useSessionMessageNavigation(activeSessionId, null, undefined, false);
+  renderedNavigationTargets.push({
+    sessionId: activeSessionId,
+    clientId: navigation.focusedMessageTarget?.clientId ?? null,
+  });
+  onNavigation(navigation);
+  const streamProps: MockStreamProps = {
+    sessionId: activeSessionId,
+    label: activeSessionId,
+    focusMessageClientId: navigation.focusedMessageTarget?.clientId ?? null,
+  };
+  return (
+    <RetainedSessionMessageStreams<MockStreamProps>
+      activeKey={`k:${activeSessionId}`}
+      sessionId={activeSessionId}
+      retainable
+      streamProps={streamProps}
+      renderStream={(props) => <MockStream {...props} />}
+    />
+  );
+}
+
 function emitStoreChange() {
   for (const listener of storeState.listeners) listener();
 }
@@ -67,6 +101,7 @@ beforeEach(() => {
   mounts.clear();
   activeEffects.clear();
   observedProps.clear();
+  renderedNavigationTargets.length = 0;
   nextInstanceId = 0;
   storeState.sessions.clear();
   storeState.listeners.clear();
@@ -77,6 +112,39 @@ afterEach(() => {
 });
 
 describe('RetainedSessionMessageStreams', () => {
+  it('does not pass another session focus to the first retained render and keeps its own focus', () => {
+    storeState.sessions.set('session-a', { id: 'session-a', status: 'active' });
+    storeState.sessions.set('session-b', { id: 'session-b', status: 'active' });
+    const navigationRef: { current?: NavigationState } = {};
+    let requestFocusFromSessionB: NavigationState['requestFocusMessage'] | null = null;
+    const onNavigation = (next: NavigationState) => { navigationRef.current = next; };
+
+    const view = render(
+      <RetainedNavigationHarness activeSessionId="session-a" onNavigation={onNavigation} />,
+    );
+    const sessionAInstance = view.getByTestId('stream-session-a').dataset.instance;
+
+    view.rerender(
+      <RetainedNavigationHarness activeSessionId="session-b" onNavigation={onNavigation} />,
+    );
+    act(() => navigationRef.current!.requestFocusMessage('message-b'));
+    requestFocusFromSessionB = navigationRef.current!.requestFocusMessage;
+
+    renderedNavigationTargets.length = 0;
+    view.rerender(
+      <RetainedNavigationHarness activeSessionId="session-a" onNavigation={onNavigation} />,
+    );
+
+    expect(renderedNavigationTargets[0]).toEqual({ sessionId: 'session-a', clientId: null });
+    expect(view.getByTestId('stream-session-a').dataset.instance).toBe(sessionAInstance);
+    expect(observedProps.get('session-a')?.focusMessageClientId).toBeNull();
+    act(() => requestFocusFromSessionB?.('late-message-b'));
+    expect(observedProps.get('session-a')?.focusMessageClientId).toBeNull();
+
+    act(() => navigationRef.current!.requestFocusMessage('message-a'));
+    expect(observedProps.get('session-a')?.focusMessageClientId).toBe('message-a');
+  });
+
   it('keeps recent sessions mounted in hidden Activity and pauses realtime/readThrough while hidden', () => {
     storeState.sessions.set('s1', { id: 's1', status: 'active' });
     storeState.sessions.set('s2', { id: 's2', status: 'active' });
