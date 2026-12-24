@@ -1016,6 +1016,32 @@ describe('unified local and remote slash command cache', () => {
     expect(peekCachedCommands('claude-code', '/alpha', { sessionId: 'lru-64' })).not.toBeNull();
   });
 
+  it('does not let an invalidated in-flight response repopulate the cache or queue a stale flight', async () => {
+    const s = setupCacheStubs();
+    let resolveOld!: (value: { success: boolean; skills: UnifiedCommand[] }) => void;
+    s.listAgentSkills.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveOld = resolve;
+    }));
+
+    const oldLoad = loadAllCommands('claude-code', '/alpha', { sessionId: 'stale-flight' });
+    await Promise.resolve();
+    invalidateSlashCommandCache();
+    s.listAgentSkills.mockResolvedValueOnce({ success: true, skills: [skill({ name: 'fresh-skill' })] });
+    const freshLoad = loadAllCommands('claude-code', '/alpha', {
+      sessionId: 'stale-flight',
+      forceReload: true,
+    });
+
+    expect(s.listAgentSkills).toHaveBeenCalledTimes(2);
+    await freshLoad;
+    resolveOld({ success: true, skills: [skill({ name: 'stale-skill' })] });
+    await oldLoad;
+
+    const cached = peekCachedCommands('claude-code', '/alpha', { sessionId: 'stale-flight' });
+    expect(cached?.commands.map((command) => command.name)).toContain('fresh-skill');
+    expect(cached?.commands.map((command) => command.name)).not.toContain('stale-skill');
+  });
+
   it('never caches partial failures or pending Pi runtime status, and replays loaded Pi status on warm hit', async () => {
     const s = setupCacheStubs();
     s.listAgentSkills.mockResolvedValueOnce({ success: false, skills: [] });

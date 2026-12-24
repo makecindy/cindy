@@ -296,6 +296,33 @@ describe('ChatInput local slash command cache, SWR disk refresh, and IME safety'
     expect(rosterNames).not.toContain('alpha-a2-only');
   });
 
+  it('reloads a warm revisit after its cache TTL instead of reusing the prior roster state', async () => {
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const view = render(renderComposer({ sessionId: 'sess-a1', initialWorkingDir: '/proj/alpha' }).element);
+    await waitFor(() => expect(getSlashCommandRoster(h.editor!.state).some((c) => c.name === 'alpha-deploy')).toBe(true));
+
+    view.rerender(renderComposer({ sessionId: 'sess-b1', initialWorkingDir: '/proj/beta' }).element);
+    await waitFor(() => expect(getSlashCommandRoster(h.editor!.state).some((c) => c.name === 'beta-lint')).toBe(true));
+
+    h.listDesktopCommands.mockClear();
+    h.listAgentCommands.mockClear();
+    h.listAgentSkills.mockClear();
+    view.rerender(renderComposer({ sessionId: 'sess-a1', initialWorkingDir: '/proj/alpha' }).element);
+    await act(async () => {});
+    expect(h.listDesktopCommands).not.toHaveBeenCalled();
+    expect(h.listAgentCommands).not.toHaveBeenCalled();
+    expect(h.listAgentSkills).not.toHaveBeenCalled();
+
+    now += 30_000;
+    view.rerender(renderComposer({ sessionId: 'sess-b1', initialWorkingDir: '/proj/beta' }).element);
+    await waitFor(() => expect(h.listAgentSkills).toHaveBeenCalledTimes(1));
+    expect(h.listAgentSkills).toHaveBeenCalledWith('claude-code', {
+      workingDir: '/proj/beta',
+      sessionId: 'sess-b1',
+    });
+  });
+
   it('keeps cached commands visible and performs live SWR disk refresh when typing slash after an external disk edit', async () => {
     let diskSkills: UnifiedCommand[] = [makeSkill('alpha-deploy')];
     h.listAgentSkills.mockImplementation(async () => ({ success: true, skills: diskSkills }));

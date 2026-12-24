@@ -546,6 +546,7 @@ interface StoredSlashCommandsCacheEntry extends CachedSlashCommandsEntry {
 }
 
 const slashCommandCacheByApi = new WeakMap<object, Map<string, StoredSlashCommandsCacheEntry>>();
+const slashCommandInvalidationEpochByApi = new WeakMap<object, number>();
 
 function getSlashCommandCache(): Map<string, StoredSlashCommandsCacheEntry> | null {
   const owner = typeof window !== 'undefined' ? window.electronAPI : undefined;
@@ -556,6 +557,18 @@ function getSlashCommandCache(): Map<string, StoredSlashCommandsCacheEntry> | nu
     slashCommandCacheByApi.set(owner, cache);
   }
   return cache;
+}
+
+function getSlashCommandInvalidationEpoch(): number {
+  const owner = typeof window !== 'undefined' ? window.electronAPI : undefined;
+  if (!owner || typeof owner !== 'object') return 0;
+  return slashCommandInvalidationEpochByApi.get(owner) ?? 0;
+}
+
+function advanceSlashCommandInvalidationEpoch(): void {
+  const owner = typeof window !== 'undefined' ? window.electronAPI : undefined;
+  if (!owner || typeof owner !== 'object') return;
+  slashCommandInvalidationEpochByApi.set(owner, getSlashCommandInvalidationEpoch() + 1);
 }
 
 export interface SlashCommandCacheLookupOpts {
@@ -622,6 +635,7 @@ export function peekCachedCommands(
 }
 
 export function invalidateSlashCommandCache(scope?: { deviceId?: string | null }): void {
+  advanceSlashCommandInvalidationEpoch();
   const cache = getSlashCommandCache();
   if (!cache) return;
   if (!scope || scope.deviceId === undefined) {
@@ -648,6 +662,7 @@ export async function loadAllCommands(
   const skillAgentKind: AgentKind | 'acp' = opts?.pluginEngineSkills ? 'acp' : agentKind;
   const { maker: api, hostClientMode } = window.electronAPI;
   const ownerGen = getDataOwnerGeneration();
+  const invalidationEpoch = getSlashCommandInvalidationEpoch();
   const cacheKey = buildSlashCommandCacheKey(
     ownerGen,
     Boolean(hostClientMode),
@@ -675,7 +690,7 @@ export async function loadAllCommands(
     ? api.listDesktopCommands(deviceId ? { deviceId } : undefined).catch(() => ({ success: false }))
     : loadPendingIpc(
         pendingDesktopCommands,
-        JSON.stringify([ownerGen, deviceId || null]),
+        JSON.stringify([ownerGen, deviceId || null, invalidationEpoch]),
         opts?.forceReload === true,
         () => api.listDesktopCommands(deviceId ? { deviceId } : undefined),
       );
@@ -689,6 +704,7 @@ export async function loadAllCommands(
           deviceId || null,
           opts?.sessionId ?? null,
           opts?.allowManagedPiPackagePreview !== false,
+          invalidationEpoch,
         ]),
         opts?.forceReload === true,
         () => deviceId
@@ -723,7 +739,14 @@ export async function loadAllCommands(
   const skillP: Promise<SkillListResult> = shouldLoadSkills
     ? loadPendingIpc(
         pendingSkillLists,
-        JSON.stringify([getDataOwnerGeneration(), skillAgentKind, deviceId || null, workingDir || null, opts?.sessionId ?? null]),
+        JSON.stringify([
+          getDataOwnerGeneration(),
+          skillAgentKind,
+          deviceId || null,
+          workingDir || null,
+          opts?.sessionId ?? null,
+          invalidationEpoch,
+        ]),
         opts?.forceReload === true,
         () => deviceId
           ? (window.electronAPI.deviceLink.invoke(deviceId, 'maker:list-agent-skills', [
@@ -757,6 +780,7 @@ export async function loadAllCommands(
   if (!skillRes.success) rostersWithUnreadSkills.add(merged);
   if (
     isDataOwnerGenerationCurrent(ownerGen)
+    && getSlashCommandInvalidationEpoch() === invalidationEpoch
     && desktopRes.success
     && builtinRes.success
     && skillRes.success
