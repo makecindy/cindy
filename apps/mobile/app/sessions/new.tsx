@@ -27,6 +27,7 @@ import {
   reconcileNewSessionCatalogDraft,
   reconcileNewSessionSubmitDraft,
   revalidateNewSessionDraftAfterAuth,
+  restoreNewSessionEffortPreference,
   restoreNewSessionFastPreference,
 } from '@/session/newSessionRuntimeReconciliation';
 import { useNewSessionWorktreeSync } from '@/session/useNewSessionWorktreeSync';
@@ -137,7 +138,8 @@ import {
   releaseCreatedSessionEditorState,
   replaceCreatedSessionRoute,
 } from '@/session/sessionDrawerNavigation';
-import { useSessionPaneLayout } from '@/session/ResidentHomeList';
+import { useSessionPaneLayout, useSessionSidebarToggleControl } from '@/session/ResidentHomeList';
+import { SessionSidebarToggleButton } from '@/session/SessionSidebarToggleButton';
 import { readComposerEntry, useComposerDock } from '@/session/composerMorph';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { getLocales } from 'expo-localization';
@@ -598,8 +600,8 @@ import {
 } from '@/session/remoteRecentWorkdirs';
 import { mobileAgentLabel, mobileAgentVendor } from '@/session/sessionAgentSwitch';
 import { MobileModelIconMark } from '@/session/MobileProviderMark';
-import { draftModelMemoryFor, hydrateDraftModelMemory } from '@/session/draftModelMemory';
-import { rememberModelChoice, type ModelChoice, type ModelSource } from '@/session/mergedModelMemory';
+import { draftModelMemoryFor, hydrateDraftModelMemory, useDraftModelMemoryVersion } from '@/session/draftModelMemory';
+import { mergedModelMemory, rememberModelChoice, routeContainsModel, type ModelChoice, type ModelSource } from '@/session/mergedModelMemory';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
 import { isModelCatalogPending, recordModelDisplayName, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import { useRemoteAgentCatalogs, useRemoteAgentCatalogsWithStatus } from '@/session/useRemoteAgentCatalogs';
@@ -673,6 +675,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const { colors } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const paneLayout = useSessionPaneLayout();
+  const sidebarToggle = useSessionSidebarToggleControl();
   const wallpaper = useWallpaper();
   const readingSurface = useWallpaperReadingSurface(wallpaper);
   const headerHeight = useOptionalHeaderHeight();
@@ -1567,6 +1570,22 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     getCapabilities: (kind) => collabForm.maker.getCapabilities(kind as AgentKind),
   }), [collabForm.maker, collabWorkerDeviceId, openLink]);
   const draftMemory = useMemo(() => draftModelMemoryFor(selectedDeviceId), [selectedDeviceId]);
+  const draftMemoryVersion = useDraftModelMemoryVersion();
+  const rememberedDraftEffortFor = useCallback((
+    agentKind: NewSessionAgentKind,
+    providerId: string | null,
+    model: string,
+  ): string | undefined => {
+    if (!providerId || !model) return undefined;
+    const source = { agent: agentKind, providerId, modelId: model, agentDeviceId: null };
+    if (!activeDraftSourceRoute || !routeContainsModel(activeDraftSourceRoute, source)) {
+      return draftMemory.getEffort(agentKind, providerId, model);
+    }
+    return mergedModelMemory((agent) => agent === 'acp' ? null : {
+      current: { ...source, agent, agentDeviceId: null },
+      route: activeDraftSourceRoute,
+    }, (agentDeviceId) => agentDeviceId ? remoteAgentModelMemoryFor(agentDeviceId) : draftMemory).getEffort(agentKind, providerId, model);
+  }, [activeDraftSourceRoute, draftMemory]);
   const rememberDraftChoice = useCallback((source: ModelSource, choice: ModelChoice) => {
     rememberModelChoice(
       source,
@@ -1834,6 +1853,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     flatModelsForUnsupportedHost,
     targetAgentHasFast,
     draftMemory,
+    getRememberedEffort: rememberedDraftEffortFor,
     autoDefaultDeviceRef,
     setDraft,
     settleRuntime,
@@ -2767,6 +2787,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [capabilities, draft.agentKind, draft.model, draft.providerId, draft.fastMode, selectedDeviceId, draftMemory, modelRows, deviceProviders.ready]);
+
+  useEffect(() => {
+    restoreNewSessionEffortPreference({
+      selectedDeviceId, draft, activeSourceId: activeSourceIdRef.current,
+      modelRows: modelRowsRef.current, availableModels: capabilities?.availableModels, draftMemory,
+      getRememberedEffort: rememberedDraftEffortFor,
+      userTouched: userTouchedRuntimeRef.current,
+      setDraft,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.agentKind, draft.model, draft.providerId, draft.effort, selectedDeviceId, draftMemory, draftMemoryVersion, modelRows, deviceProviders.ready, rememberedDraftEffortFor, capabilities?.availableModels]);
 
   useEffect(() => {
     if (!selectedDeviceId) {
@@ -4829,6 +4860,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           catalogReady: catalogReadyRef.current,
           visibilityOverrides: deviceProvidersRef.current.modelVisibilityOverrides,
           flatModels: flatModelsForUnsupportedHost(selectedDeviceId, nextKind, deviceProvidersRef.current.unsupported),
+          getRememberedEffort: rememberedDraftEffortFor,
         });
         const rememberedFast = next.providerId
           ? (draftMemory.getFast(next.agentKind, next.providerId, next.model) ?? false)
@@ -7011,7 +7043,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ? composerDock.enabled ? ['top'] : ['top', 'bottom']
           : composerDock.enabled ? ['left', 'right'] : simpleScreenSafeAreaEdges()} style={styles.safeArea} testID="newSession.screen">
       {Platform.OS === 'ios' && paneLayout.persistent ? (
-        <SystemNavigationBack label={t('shared.back')} onPress={handleBack} />
+        <SystemNavigationBack label={t('shared.back')} onPress={handleBack} sidebarToggle={sidebarToggle} />
       ) : Platform.OS === 'ios' ? (
         <>
           <Stack.Screen options={{ headerShown: true, headerBackVisible: false, headerShadowVisible: false, title: '',
@@ -7034,6 +7066,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         <View style={[styles.screen, paneHeader && styles.paneScreen, composerDock.enabled && { paddingHorizontal: composerGeometry.horizontalInset }]}>
           {Platform.OS !== 'ios' || paneHeader || buildLabel ? (
             <View style={[styles.topBar, paneHeader && styles.paneTopBar]}>
+            <View style={styles.topBarLeading}>
             {paneHeader ? (
                 <NativeChromeBackButton
               label={t('shared.back')} onPress={handleBack} testID="newSession.backButton"
@@ -7046,6 +7079,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               testID="newSession.backButton"
             />
               ) : null}
+            {sidebarToggle && !systemBack ? (
+              <SessionSidebarToggleButton
+                collapsed={sidebarToggle.collapsed}
+                onPress={sidebarToggle.onToggle}
+                testID="newSession.sidebarToggle"
+              />
+            ) : null}
+            </View>
             {buildLabel ? (
               <Text numberOfLines={1} style={styles.buildLabel}><Text style={readingSurface}>{buildLabel}</Text></Text>
             ) : null}
@@ -9081,6 +9122,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     minHeight: 62,
+  },
+  topBarLeading: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: spacing.xs,
   },
   paneScreen: {
     paddingTop: spacing.lg,

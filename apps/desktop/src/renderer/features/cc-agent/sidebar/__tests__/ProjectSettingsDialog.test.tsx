@@ -225,6 +225,47 @@ describe('ProjectSettingsDialog', () => {
     })));
   });
 
+  it('creates a prefilled local folder with the picker proof it was opened with and its saved name', async () => {
+    vi.mocked(window.electronAPI.localDb.projectAliases.snapshot).mockResolvedValue(
+      makeSnapshot([{ projectKey: 'local:/work/imported', alias: 'Imported work' }]),
+    );
+    Object.assign(window.electronAPI.localDb.projectAliases, { autoIcon: vi.fn().mockResolvedValue(null) });
+    updateLocalInfo.mockResolvedValue({ createdProjectKey: 'local:/work/imported' });
+    const onCreated = vi.fn();
+    const view = render(
+      <ProjectSettingsDialog
+        project={makeProject({
+          projectKey: 'local:/work/imported',
+          scope: 'local',
+          deviceLinkDeviceId: null,
+          deviceLinkDeviceName: null,
+          deviceLinkConnectionStatus: null,
+          workingDir: '/work/imported',
+          displayName: '',
+        })}
+        create
+        navigate={vi.fn()}
+        projectGrantScope="picked-scope"
+        onClose={vi.fn()}
+        onCreated={onCreated}
+      />,
+    );
+    const input = view.getByLabelText('projectSettings.name') as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('Imported work'));
+    expect(view.getByText('/work/imported')).toBeTruthy();
+    expect(updateLocalInfo).not.toHaveBeenCalled();
+
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createAction' }));
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('/work/imported'));
+    expect(updateLocalInfo).toHaveBeenCalledTimes(1);
+    expect(updateLocalInfo).toHaveBeenCalledWith(expect.objectContaining({
+      create: true,
+      projectKey: 'local:/work/imported',
+      projectGrantScope: 'picked-scope',
+    }));
+  });
+
   it('previews the target location and opens the actual directory from the remote creation receipt', async () => {
     const snap = { ...makeSnapshot(), platform: 'win32', settingsVersion: 8, creationRoot: 'D:\\Projects\\' };
     const candidate = 'D:\\Projects\\Demo-3';

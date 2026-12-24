@@ -43,6 +43,7 @@ import { isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup 
 import {
   attachedSourceRouteForPluginEngine,
   implicitSourceRouteSelection,
+  isLocalCustomModelGroupSelection,
   resolveDraftPluginSourceRoute,
   userDefinedModelGroupRoutes,
 } from '../model-groups/sourceRouteProviders';
@@ -1903,6 +1904,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const activeModelGroup = useMemo(() => {
     const selection = activeDraftModelGroupSelection;
     if (!modelGroupsAllowed || activePluginModel || !selection) return null;
+    if (isLocalCustomModelGroupSelection(modelGroupsConfig, selection, isDeviceLinkDraft)) {
+      return selection;
+    }
     if (unresolvedDraftPluginEngine) return null;
     if (activePluginEngine) {
       return sourceRoutesImplicit
@@ -6846,7 +6850,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         toast.warning(localModelIssueText);
         return false;
       }
-      const pluginSourceRoute = resolveDraftPluginSourceRoute(modelGroupsConfig, {
+      const activeCustomModelGroup = isLocalCustomModelGroupSelection(modelGroupsConfig, activeModelGroup, isDeviceLinkDraft);
+      const pluginSourceRoute = activeCustomModelGroup ? null : resolveDraftPluginSourceRoute(modelGroupsConfig, {
         activeModelGroup,
         sourceRoutesImplicit,
         pluginEngine: activePluginEngine
@@ -6862,10 +6867,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setCreateWorkerOpen(true);
         return false;
       }
-      if (activePluginEngine && !pluginSourceRoute && !effectiveCollab.enabled) {
+      if (activePluginEngine && !pluginSourceRoute && !activeCustomModelGroup && !effectiveCollab.enabled) {
         return sendWithPluginEngine(activePluginEngine, message, permissionMode, files, mentions, opts);
       }
-      if (!activePluginEngine && !pluginSourceRoute && (rememberedPluginEngineDeviceId || dlPluginEngine)) {
+      if (!activePluginEngine && !pluginSourceRoute && !activeCustomModelGroup && (rememberedPluginEngineDeviceId || dlPluginEngine)) {
         toast.warning(t('newChat.pluginEngines.unavailable'));
         return false;
       }
@@ -6901,7 +6906,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const collabRequested = effectiveCollab.enabled && collabPolicyEligible && policyEnabled;
       const pluginModelAtSend = collabRequested ? null : activePluginModel;
-      const chosenModelGroupAtSend = pluginModelAtSend ? null : pluginSourceRoute ?? (activePluginEngine ? null : activeModelGroup);
+      const chosenModelGroupAtSend = pluginModelAtSend
+        ? null
+        : activeCustomModelGroup
+          ? activeModelGroup
+          : pluginSourceRoute ?? (activePluginEngine ? null : activeModelGroup);
       const draftCatalogReady = () => {
         if (usesDeviceCatalog && remoteModelListStatus !== 'ready') {
           if (remoteModelListStatus === 'error') {
@@ -7150,7 +7159,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 })
               : null;
           if (modelGroupAtSend && !isCurrentDataOwner()) return;
-          const keptPluginRoute: ModelGroupResolvedRoute | null = activePluginEngine ? {
+          const keptPluginRoute: ModelGroupResolvedRoute | null = activePluginEngine && !activeCustomModelGroup ? {
             agentKind: 'acp',
             providerId: activePluginEngine.engine.providerId,
             model: activePluginEngine.modelId,
@@ -7168,6 +7177,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             (modelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
             || (!modelGroupOwner && isExcludedDraftFallback(providers, { ...sendBaseRoute, agentDeviceId: catalogDeviceId }, modelGroupRoute))
           )) {
+            toast.error(t('newChat.modelSelector.source.emptyTitle'));
+            return;
+          }
+          if (activeCustomModelGroup && draft.pluginEngine && !effectiveRemoteHostId && modelGroupAtSend && !routedTo) {
             toast.error(t('newChat.modelSelector.source.emptyTitle'));
             return;
           }
@@ -8634,6 +8647,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       localAlternate,
       rememberedPluginEngineDeviceId,
       sendWithPluginEngine,
+      draft.pluginEngine,
       resolveDetectedProjectWorktreeMode,
       sourceRoutesImplicit,
       modelGroupsConfig,
@@ -8710,7 +8724,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         throw new Error(t('settings.remote.startSession.modelCatalogLoading'));
       }
       if (localModelIssueText) throw new Error(localModelIssueText);
-      if (rememberedPluginEngineDeviceId) {
+      const activeCustomModelGroup = isLocalCustomModelGroupSelection(modelGroupsConfig, activeModelGroup, isDeviceLinkDraft);
+      if (rememberedPluginEngineDeviceId && !activeCustomModelGroup) {
         throw new Error(t('newChat.pluginEngines.unavailable'));
       }
       const goalBaseRoute = {
@@ -8927,6 +8942,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           (goalModelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
           || (!goalModelGroupOwner && isExcludedDraftFallback(providers, { ...goalBaseRoute, agentDeviceId: catalogDeviceId }, modelGroupRoute))
         )) {
+          throw new Error(t('newChat.modelSelector.source.emptyTitle'));
+        }
+        if (activeCustomModelGroup && draft.pluginEngine && !effectiveRemoteHostId && goalModelGroup && !routedTo) {
           throw new Error(t('newChat.modelSelector.source.emptyTitle'));
         }
         if ((activeModelGroup || activePluginModel) && !routedTo) {
@@ -9559,6 +9577,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       isDeviceLinkDraft,
       NEW_MAKER_DRAFT_KEY,
       rememberedPluginEngineDeviceId,
+      draft.pluginEngine,
       usesDeviceCatalog,
       isAgentDeviceDraft,
       catalogDeviceId,

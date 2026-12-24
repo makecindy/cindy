@@ -171,6 +171,14 @@
       "throttled": "餘資方纔已重察，請稍後再試。",
       "unknown": "Cindy 不能載供方餘資，請稍後再試。"
     },
+    "vercel": {
+      "balance": "團隊 API 餘資 {{amount}}",
+      "passRemaining": "Token Pass 餘 {{amount}}",
+      "passUnreadable": "Token Pass 餘資暫不可讀",
+      "passResetsAt": "Token Pass 復期 {{at}}",
+      "windowUsed": "5 小時之限已用 {{used}} / {{limit}}",
+      "windowResetsAt": "5 小時之限復期 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "餘籌 {{remaining}} / {{total}}"
     },
@@ -4393,6 +4401,8 @@
         "modelFilterAll": "諸模型",
         "modelFilterTotal": "{{shown}} / {{total}} 項",
         "nextTurnTarget": "次輪 → {{target}}",
+        "nextTurnDisabledSource": "所出已停 · 次輪自易其源",
+        "nextTurnDisabledModel": "模型已停 · 次輪自易其源",
         "count": {
           "running_other": "{{count}} 件方行",
           "awaiting_other": "{{count}} 件待君",
@@ -5036,6 +5046,8 @@
           "close": "闔",
           "saved": "API 估價已存",
           "invalid": "請輸有效且不小於 0 之輸入、輸出價",
+          "invalidFields": "{{fields}}：請填有效且不小於 0 之價",
+          "invalidSeparator": "{{fields}}：請以小數點填價，如 0.8",
           "loadFailed": "API 估價載入未成，請再試",
           "saveFailed": "API 估價存之未成，請再試",
           "timeOfUse": "分時計價（峰谷單價）",
@@ -6681,6 +6693,15 @@
       "options": {
         "sidebar": "內置瀏覽器",
         "external": "系統常例瀏覽器"
+      },
+      "preview": {
+        "label": "圖影與文卷",
+        "description": "畫圖、影像、音聲、文書、表冊、PDF、圖譜與三維模型之常啟方式。",
+        "ariaLabel": "擇圖影與文卷之常啟方式",
+        "options": {
+          "modal": "浮窗閱覽",
+          "sidebar": "側欄"
+        }
       }
     },
     "streamFade": {
@@ -11405,7 +11426,19 @@
         "stars_other": "{{count}} 星",
         "textOptional": "評語（可略）",
         "howWasIt": "用之如何？",
-        "experiencePrompt": "用以何事？何處順手，何處有礙？（可略）",
+        "addExperience": "補一言所感…",
+        "experiencePrompt": "初用頗費解，既設則便",
+        "sharePrompt": "昔須屢易其窗，今免矣",
+        "uninstallPrompt": "欲一舉而畢，猶須逐一為之",
+        "quick": "隨手一評",
+        "writeOne": "留一言",
+        "pickStars": "請先擇星",
+        "publicNote": "短評審畢乃公示",
+        "uninstallNote": "卸時併呈，公用法器之短評須審",
+        "submitFailed": "評價未能呈送。",
+        "sent": "已呈",
+        "tabWithCount": "評（{{count}}）",
+        "textOnly": "僅觀有文者（{{count}}）",
         "submit": "呈評",
         "update": "更評",
         "cancel": "取消",
@@ -12672,6 +12705,8 @@
     "monthlyLimitLabel": "本期 {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "此差事 {{cost}}",
+    "sessionEstimateLabel": "此差事估算費用 {{cost}}",
+    "sessionValueEstimateLabel": "此差事估值 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12759,6 +12794,7 @@
     "extraUsageEnabled": "額外耗用已啟",
     "costLine": "本輪所耗：{{cost}}",
     "valueLine": "此輪 token 之值：{{cost}}",
+    "estimateLine": "本輪估算費用：{{cost}}",
     "noBilledCost": "本輪費用暫不可得，僅示耗用",
     "latestMessageTitle": "近一輪",
     "turnCostUnavailable": "本輪費用暫無從估算",
@@ -16000,7 +16036,7 @@
         "reactions": "表情回應",
         "reactionsHint": "收訊即以表情應之。",
         "progressCard": "工作進度卡",
-        "progressCardHint": "關之則不示進度，事畢另發新訊以告其果。",
+        "progressCardHint": "關之則不示進度。常俟事畢，另發新訊以覆。發問或請確認之前，猶或先發覆文之一部。",
         "saveFailed": "未能存之，請再試。"
       },
       "externalNote": "Telegram 與飛書/Lark 既綁定，私訊惟受已繫使用者。群訊依各平台參與之設，工具循 {{name}} 之權柄。差事雖分，資料與記憶共用。",
@@ -18324,6 +18360,7 @@
       "waitingForDevice": "尚未發，俟彼機復通乃發",
       "stopping": "方止",
       "queued": "方候",
+      "workdirMissing": "工作目錄不存，未發",
       "editingInComposer": "方於下方輸入框修之…",
       "moveUp": "前移一位",
       "moveDown": "後移一位",
@@ -19294,6 +19331,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "呼叫器具 {{count}} 次",
       "toolUses_other": "呼叫器具 {{count}} 次",
+      "requestedCount": "請 {{count}} 項",
       "lastTool": "近用器具：{{tool}}",
       "outputFile": "所出：{{path}}",
       "runningFor": "已行 {{duration}}",
@@ -19530,6 +19568,9 @@
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
       "attachmentSourceUnavailableRecovery": "移除此件或重加，而後遣訊。",
+      "workdirMissing": "此差事之工作目錄已亡，此信未發。",
+      "workdirMissingQueuedRecovery": "原訊尚存。復原目錄後點「再試」可依原樣遣發，亦可另開新差事以續之。",
+      "workdirMissingRecovery": "復原目錄後再試，或另開新差事以續之。",
       "attachmentAccessDeniedRecovery": "請將卷另存至「下載」或他可存取之卷匣，移除原附件，再以附件鈕加入副本後遣之。",
       "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。可修所請，或易他模型復試",
       "overloadRetryingWithProvider": "{{provider}} 暫繁，方自重試（{{attempt}}/{{maxAttempts}}）…",
@@ -20211,6 +20252,10 @@
       "openLink": "開連結",
       "anchorNotFound": "不見對應之標題",
       "openInSidebarBrowser": "於側欄開",
+      "openInPopupPreview": "於浮窗閱覽",
+      "openInSidebarBrowserTip": "啟於側欄（可於設定改常制）",
+      "sidebarPreviewSettingHint": "可於設定以側欄為媒體與文卷常啟之法",
+      "openPreviewSettings": "往設定",
       "openInSidebarFileBrowser": "於卷列中定位",
       "openInSidebarFileBrowserFailed": "於側欄卷瀏覽器中開之未成",
       "openInSidebarFileBrowserOutsideWorkdir": "此卷不在今差事之工作目錄內，不能於側欄卷瀏覽器中定位",
@@ -21404,6 +21449,7 @@
       "confirmDelete": {
         "title": "刪除差事",
         "description": "確欲刪此差事乎？刪之則不可復原。",
+        "collaborationHint": "刪協同差事，不自止其協同。若協同猶在，請先審當止與否。",
         "dirtyWorktreeWarning": "此差事之 worktree 有未提交之改動；刪除前將自存為 git 快照（分支留存，可以 git 尋回）。",
         "gitOperationWorktreeWarning": "此差事之 worktree 有行中之 Git 事或未解之衝突；刪除前將自存為 git 快照（分支留存，可以 git 尋回）。",
         "unknownWorktreeWarning": "未能核定此差事之 worktree 狀態；刪除前將自護其中或有之未提交改動。",
@@ -21616,6 +21662,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "將此目錄添為專案",
         "menu": "「{{name}}」專案之目",
         "previewFailed": "未能讀取此專案諸務，請再試。",
         "remotePreviewFailed": "遠機專案之差事未得讀取。請察連線，並核遠機 Cindy 是否為新版。",
@@ -22896,7 +22943,7 @@
         "manually": "手發",
         "session": "差事",
         "silentRun": "默行",
-        "silentRunTooltip": "啟之，則事成默不告。若任務所述有當告之情，AI 遇之自報；敗與異常仍告。",
+        "silentRunTooltip": "默行之時，事成默不告，亦不自遣至飛書、企業微信、群聊。任務所述有當告之情，AI 可請告。敗仍依通知之設而告；同一之誤未復，或不再告。",
         "finishSendToFeishu": "畢則遣至飛書機器人",
         "finishSendToWecomGroup": "畢則遣至企業微信群",
         "configWecomGroup": "設企微群之告",
@@ -22904,7 +22951,8 @@
         "finishSendToGroup": "發到群組",
         "groupPickerPlaceholder": "選擇群組",
         "groupSenderAssistant": "@Cindy",
-        "device": "行機"
+        "device": "行機",
+        "timezone": "時區"
       },
       "runSession": {
         "label": "行之差事",
@@ -23223,7 +23271,13 @@
       },
       "runSettings": "運行設定",
       "deviceOfflineWarning": "{{device}} 今方離席，草稿已存，俟復聯即可落定。",
-      "remoteWorkingDirPlaceholder": "書或貼彼機目錄之徑"
+      "remoteWorkingDirPlaceholder": "書或貼彼機目錄之徑",
+      "timezone": {
+        "common": "常用時區",
+        "all": "諸方時區",
+        "searchPlaceholder": "尋城邑或時區…",
+        "noResults": "未得相合時區"
+      }
     },
     "chips": {
       "selectProject": "擇案",
@@ -25262,6 +25316,7 @@
       "enableBotCollabDescription": "立一由 {{name}} 統籌之獨立協同差事，擇一同伴或Worker 與事。",
       "companionLeadDefaultTitle": "{{name}} · 協同",
       "companionGoalLabel": "此番協同所謀何事",
+      "companionGoalRequired": "請填「此番協同所謀何事」。",
       "carrySourceContext": "攜與{{name}}近語脈絡（{{count}}則）",
       "companionGoalPlaceholderWithContext": "述此番所謀或所託（留白則承與{{name}}近語續之）",
       "companionGoalPlaceholderNoContext": "述欲共成之事或所託之務…",
@@ -27495,6 +27550,7 @@
     "additional": "額外之費",
     "unknownModel": "未記模型",
     "estimate": "估算之值",
+    "estimatedCost": "估算費用",
     "charged": "按量計費",
     "loading": "方讀明細…",
     "unavailable": "此錄暫無明細。",
@@ -28555,6 +28611,7 @@
       "retiredStrategies": "今已不設",
       "effort": "思之深淺",
       "effortHint": "未別設之源皆從此檔；所擇模型不支此檔時，自動就近配檔而行。",
+      "autoEffortFollow": "從模",
       "weight": "權",
       "weightAria": "「{{name}}」之權",
       "invalidKey": "密鑰已失效",
@@ -28731,8 +28788,10 @@
     "turnSwitch": {
       "alignment": "依路由之比，自 {{from}} 易至 {{to}}",
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",
-      "sourceDisabled": "君於智慧路由閉 {{source}}，已自易他源",
-      "sourceDisabledCredits": "君於智慧路由閉 {{source}}，已自易他源，今用 credits",
+      "sourceDisabled": "{{source}} 已停，遂自易其源",
+      "sourceDisabledCredits": "{{source}} 已停，遂自易其源，今用 credits",
+      "modelDisabled": "模型 {{source}} 已停，遂自易其源",
+      "modelDisabledCredits": "模型 {{source}} 已停，遂自易其源，今用 credits",
       "imageInput": "此輪夾圖，自易善觀圖之源",
       "cacheExpired": "久置復續，依路法重擇其源"
     },
