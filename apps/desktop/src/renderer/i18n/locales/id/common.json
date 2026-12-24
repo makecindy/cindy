@@ -15760,7 +15760,7 @@
       "learned": {
         "group": "Skill yang dipelajari",
         "loadFailed": "Skill yang dipelajari gagal dimuat.",
-        "empty": "Belum ada Skill yang dipelajari. Pembelajaran malam merangkum cara yang sering muncul menjadi Skill, atau kamu bisa memintanya mengingat satu hal di obrolan.",
+        "empty": "Belum ada Skill yang dipelajari. Kamu bisa memintanya di obrolan untuk mengingat sebuah cara sebagai Skill.",
         "meta": "Dipelajari sendiri · Diperbarui {{date}}",
         "metaUndated": "Dipelajari sendiri",
         "missing": "Skill ini sudah tidak ada.",
