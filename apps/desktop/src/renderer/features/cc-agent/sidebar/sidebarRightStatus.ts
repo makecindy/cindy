@@ -94,3 +94,7 @@ export function resolveSessionRowRightStatus(
   if (autoContinueWaiting) return 'auto-continue';
   return hasQueuedInput ? 'queued' : kind;
 }
+
+export function isSidebarRightStatusUnreadOrBusy(kind: SidebarRightStatusKind): boolean {
+  return kind === 'running' || kind === 'done' || kind === 'awaiting' || kind === 'error';
+}

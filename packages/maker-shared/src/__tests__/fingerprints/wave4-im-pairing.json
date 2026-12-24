@@ -9,6 +9,7 @@
   "botImConnection:list-groups": "587d1e835186d708",
   "botImConnection:remove": "b592d559c2bf3c41",
   "botImConnection:set-discord-channel-access": "ebc25b77427ee186",
+  "botImConnection:set-group-activation": "3681ca388b5e3567",
   "botImConnection:update-imessage-config": "fcc4c424a4c1fd9f",
   "discordBot:check-session-auth": "cf4837a1d9d9d12b",
   "imPersonalChannel:get": "58fa309d12b16d38",

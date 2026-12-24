@@ -1,5 +1,5 @@
 import type { MessageImageOpen } from './messageImageOpen';
-import type { FilePeerPreview, FilePeerVideoCompat } from "@cindy/device-link";
+import { validFileVersion, type FilePeerPreview, type FilePeerVideoCompat } from "@cindy/device-link";
 import { peerMediaUri, peerMediaExpiry, releasePeerMedia } from "@/device-link/peerFileRegistry";
 import { peerMediaPlayback } from '@/device-link/peerFileRegistry';
 import { isLocalAgentNetMediaReceipt } from '@/device-link/agentNetLocalMediaReceipt';
@@ -62,6 +62,7 @@ export interface MobileResolvedRemoteMedia {
   size: number;
   expiresAt: string;
   previewable: boolean;
+  sourceVersion?: string;
   inlineBase64?: string;
   preview?: boolean;
 }
@@ -318,6 +319,9 @@ export async function resolveMobileRemoteMedia(
     };
     return source;
   }
+  const sourceVersion = media.kind === 'image' && !fetched.preview && validFileVersion(fetched.version)
+    ? fetched.version
+    : undefined;
   const local = peerMediaUri(fetched);
   if (local)
     return retain({
@@ -327,6 +331,7 @@ export async function resolveMobileRemoteMedia(
       mimeType: fetched.mimeType,
       expiresAt: peerMediaExpiry(fetched)!,
       previewable: canPreviewResolvedRemoteMedia(media.kind, fetched.mimeType),
+      ...(sourceVersion ? { sourceVersion } : {}),
       ...(fetched.preview ? { preview: true } : {}),
     });
   if (isValidInlineResult(fetched)) {
@@ -337,6 +342,7 @@ export async function resolveMobileRemoteMedia(
       size: fetched.size,
       expiresAt: REMOTE_MEDIA_NEVER_EXPIRES,
       previewable: canPreviewResolvedRemoteMedia(media.kind, fetched.mimeType),
+      ...(sourceVersion ? { sourceVersion } : {}),
       inlineBase64: fetched.inlineBase64,
     };
   }
@@ -367,13 +373,15 @@ export async function resolveMobileRemoteMedia(
     size: fetched.size,
     expiresAt: signed.expiresAt,
     previewable: canPreviewResolvedRemoteMedia(media.kind, fetched.mimeType),
+    ...(sourceVersion ? { sourceVersion } : {}),
   };
   const downloaded = await fetched.cacheDownload?.(signed.getUrl);
   const downloadedUri = downloaded && peerMediaUri(downloaded);
   if (downloadedUri) return retain({
     url: downloadedUri, ossKey: fetched.ossKey, mimeType: fetched.mimeType, size: fetched.size,
     expiresAt: peerMediaExpiry(downloaded!)!,
-    previewable: canPreviewResolvedRemoteMedia(media.kind, fetched.mimeType),
+    previewable: signedMedia.previewable,
+    ...(sourceVersion ? { sourceVersion } : {}),
   }, signedMedia);
   if (media.kind !== "image")
     mobileDebugLog("debug", "files", "remote media presigned", {

@@ -375,3 +375,51 @@ test('noSignedBigintInodeComparison blocks relational comparisons of bigint inod
   );
   assert.equal(good.filter((h) => h.rule === 'noSignedBigintInodeComparison').length, 0);
 });
+
+test('noAdHocExecutionPolicyGates blocks scattered forceConfirmToolCall, destructiveGuard imports, and SUBJECT_SEAL forgery', () => {
+  const bad = scanFileSource(
+    'apps/desktop/src/main/im/custom/adapter.ts',
+    `import { channelForceConfirmToolCall, checkChannelDestructiveToolCall } from '../shared/channelToolPolicy.js';
+    const forged = { [SUBJECT_SEAL]: true, zone: 'self' };
+    export function makePolicy() {
+      return {
+        forceConfirmToolCall: channelForceConfirmToolCall,
+        check: checkChannelDestructiveToolCall,
+        forged,
+      };
+    }`,
+  );
+  assert.equal(bad.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 4);
+
+  const evasionAttempts = scanFileSource(
+    'apps/desktop/src/main/im/custom/evasion.ts',
+    `export { channelForceConfirmToolCall } from '../shared/channelToolPolicy.js';
+    export { checkDestructiveToolCall } from '../../destructiveGuard.js';
+    import * as toolPolicy from '../shared/channelToolPolicy.js';
+    import * as guard from '../../destructiveGuard.js';
+    export function sneaky() {
+      const fn = toolPolicy.channelForceConfirmMutatingToolCall;
+      const check = guard.checkChannelDestructiveToolCall;
+      return { ['forceConfirmToolCall']: fn, check };
+    }`,
+  );
+  assert.equal(evasionAttempts.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 5);
+
+  const allowlistedBridge = scanFileSource(
+    'apps/desktop/src/main/policy/executionPolicyBridgeCore.ts',
+    `import { channelForceConfirmToolCall } from '../im/shared/channelToolPolicy.js';
+    export function build() {
+      return { forceConfirmToolCall: channelForceConfirmToolCall };
+    }`,
+  );
+  assert.equal(allowlistedBridge.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 0);
+
+  const goodAdapter = scanFileSource(
+    'apps/desktop/src/main/im/custom/adapter.ts',
+    `import { resolveImBotTurnPermissionPolicy } from '../../policy/executionPolicyBridgeCore.js';
+    export function policyFor(id: string) {
+      return resolveImBotTurnPermissionPolicy({ channel: 'generic', isOwner: false, chatKind: 'group', origin: { kind: 'im', channel: 'slack', taskId: id } });
+    }`,
+  );
+  assert.equal(goodAdapter.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 0);
+});

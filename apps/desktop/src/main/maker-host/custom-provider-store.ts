@@ -1,6 +1,7 @@
 import { pickModelMetadata, MODEL_METADATA_FIELDS, PROVIDER_VIDEO_APIS, isProviderVideoApi, validDiscoveredModelSource } from '@cindy/model-providers';
 import {
   mergeDiscoveredRuntimeModels,
+  openRouterDiscoveryCatalogUrl,
   validModelMetadata,
   type DiscoveredModel,
 } from '@cindy/model-providers';
@@ -773,7 +774,8 @@ export function mergeDiscoveredModelsIntoConfig(
 ): CustomProviderConfig | null {
   const rt = config.runtimes[agent];
   if (!rt) return null;
-  const models = mergeDiscoveredRuntimeModels(rt.models, discovered);
+  const catalog = openRouterDiscoveryCatalogUrl(rt.baseUrl, config.auth?.oauth?.modelsDiscoveryUrl);
+  const models = mergeDiscoveredRuntimeModels(rt.models, discovered, false, !!catalog);
   return JSON.stringify(models) === JSON.stringify(rt.models)
     ? null
     : {

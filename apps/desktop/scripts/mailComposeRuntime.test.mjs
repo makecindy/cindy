@@ -6,7 +6,7 @@ import { createContext, runInContext } from "node:vm";
 import { test } from "vitest";
 import { JSDOM } from 'jsdom';
 import { isSyntheticTriggerText, syntheticTriggerKind } from "@cindy/maker-shared/synthetic-trigger";
-import { parseMailCard } from "@cindy/maker-shared/ghost-card-form";
+import { parseMailCard, removeMailAttachment } from "@cindy/maker-shared/ghost-card-form";
 import { MailCardService, renderMailCard } from "../src/main/cindy-brain/mailCards.ts";
 import { GhostCardService } from "../src/main/cindy-brain/cardService.ts";
 import { sanitizeGhostCardHtml } from "../src/main/cindy-brain/cardSanitizer.ts";
@@ -272,7 +272,12 @@ function fixture({
           quote: request.fields.quote,
           ...(richText ? { bodyHtml: request.fields.bodyHtml, quoteHtml: request.fields.quoteHtml } : {}),
         },
-        ...(richText ? { attachments: JSON.parse(request.fields.attachmentItems) } : {}),
+        ...(richText ? { attachments: [
+          ...JSON.parse(request.fields.attachmentItems),
+          ...request.attachments.map(({ filename, bytes, contentId }, index) => ({
+            key: `part-${revision}-${index}`, filename, bytes, contentId,
+          })),
+        ] } : {}),
       };
       return { ok: true, data: { readBack: copy(current) } };
     },
@@ -303,6 +308,7 @@ function fixture({
     reads,
     deletes,
     values,
+    cardValues: () => Object.fromEntries(cards.findLast(c => c.draft).draft.fields.map(f => [f.name, f.value])),
     action,
     restart,
     current: () => copy(current),
@@ -974,6 +980,172 @@ test('identical concurrent edits converge without rewriting; overlapping replace
     assert.equal(f.writes.length, 1);
     assert.equal(f.cards.at(-1).draft.state, remote === 'Same change' ? 'draft' : 'error');
   }
+});
+
+test('removing the last saved attachment persists across a local draft restart after typing', async () => {
+  const f = fixture({ richText: true, draftStorage: 'local' });
+  await f.present();
+  const typed = { ...f.cardValues(), subject: 'Updated meeting' };
+  await f.card('change', typed);
+  await f.card('attach', typed, { mailAttachment: { filename: 'notes.txt', bytes: 12 } });
+  await f.advance(2000);
+  const saved = f.cardValues();
+  const [file] = JSON.parse(saved.attachmentItems);
+  assert.equal(file.filename, 'notes.txt');
+  await f.card('change', removeMailAttachment(saved, 'attachmentItems', file.key));
+  await f.advance(2000);
+  assert.deepEqual(f.writes.map(w => [w.send, w.attachments.length, w.fields.attachmentItems]), [
+    [false, 1, '[]'], [false, 0, '[]'],
+  ]);
+  assert.ok(f.writes.every(w => !('attachmentBase' in w.fields)));
+  f.restart();
+  const { readBack } = (await f.tool('get')).data;
+  assert.deepEqual(readBack.attachments, []);
+  assert.equal(readBack.headers.subject, typed.subject);
+  assert.equal(readBack.headers.to, typed.to);
+  assert.equal(readBack.editor.bodyHtml, typed.bodyHtml);
+  assert.equal(f.cardValues().attachmentItems, '[]');
+  assert.equal(f.writes.length, 2);
+});
+
+test('an older form cannot remove a saved file or restore a deleted file while typing', async () => {
+  const f = fixture({ richText: true });
+  await f.present();
+  const before = { ...f.cardValues(), subject: 'Edited' };
+  await f.card('change', before);
+  await f.card('attach', before, { mailAttachment: { filename: 'one.txt', bytes: 4 } });
+  await f.flush();
+  const withFile = f.cardValues();
+  await f.card('change', { ...before, subject: 'From another view' });
+  await f.flush();
+  assert.equal(f.current().attachments[0].filename, 'one.txt');
+  assert.equal(f.current().headers.subject, 'From another view');
+  const [file] = JSON.parse(withFile.attachmentItems);
+  await f.card('change', removeMailAttachment(f.cardValues(), 'attachmentItems', file.key));
+  await f.flush();
+  assert.deepEqual(f.current().attachments, []);
+  await f.card('change', { ...withFile, subject: 'Later typing' });
+  await f.flush();
+  assert.deepEqual(f.current().attachments, []);
+  assert.equal(f.current().headers.subject, 'Later typing');
+});
+
+test('removing an added file keeps the earlier attachments, inline image and typing during save', async () => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const f = fixture({ richText: true, write: async (_, number) => {
+    if (number === 1) { started.resolve(); await release.promise; }
+  } });
+  const image = { key: 'logo', filename: 'logo.png', bytes: 10, contentId: 'image@test' };
+  const original = { key: 'old', filename: 'first.txt', bytes: 20 };
+  const bodyHtml = '<p>Original<img src="cid:image@test"></p>';
+  f.externalEdit({ attachments: [image, original], bodyHtml });
+  await f.present();
+  await f.card('attach', f.cardValues(), { mailAttachment: { filename: 'second.txt', bytes: 30 } });
+  const saving = f.advance(2000);
+  await started.promise;
+  await f.card('change', { ...f.cardValues(), subject: 'Typing during save' });
+  release.resolve();
+  await saving;
+  const saved = f.cardValues();
+  const added = JSON.parse(saved.attachmentItems).find(a => a.filename === 'second.txt');
+  await f.card('change', removeMailAttachment(saved, 'attachmentItems', added.key));
+  await f.advance(2000);
+  assert.deepEqual(f.current().attachments, [image, original]);
+  assert.equal(f.current().headers.subject, 'Typing during save');
+  assert.equal(f.current().editor.bodyHtml, bodyHtml);
+  assert.equal(f.writes.length, 2);
+});
+
+for (const rekeyed of [false, true]) test('a removal during upload protects new files with ' +
+    (rekeyed ? 'reassigned' : 'stable') + ' provider keys', async () => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const original = { key: 'old', filename: 'old.txt', bytes: 1 };
+  const added = { filename: 'new.txt', bytes: 2 };
+  const f = fixture({ richText: true, write: async (_, number) => {
+    if (number !== 1) return;
+    started.resolve();
+    await release.promise;
+    if (rekeyed) {
+      f.externalEdit({ attachments: [{ ...original, key: 'replacement' }, { ...added, key: 'new' }] });
+      return { ok: true, data: { readBack: f.current() } };
+    }
+  } });
+  f.externalEdit({ attachments: [original] });
+  await f.present();
+  await f.card('attach', f.cardValues(), { mailAttachment: added });
+  const saving = f.advance(2000);
+  await started.promise;
+  await f.card('change', removeMailAttachment(f.cardValues(), 'attachmentItems', 'old'));
+  release.resolve();
+  await saving;
+  await f.advance(2000);
+  if (rekeyed) {
+    assert.equal(f.cards.at(-1).draft.state, 'error');
+    assert.equal(f.writes.length, 1);
+    f.restart();
+    const result = await f.tool('get');
+    assert.deepEqual(copy(result.data.conflicts), ['attachmentItems']);
+    assert.deepEqual(f.current().attachments.map(file => file.filename), ['old.txt', 'new.txt']);
+  } else {
+    assert.deepEqual(f.current().attachments.map(file => file.filename), ['new.txt']);
+    assert.deepEqual(f.writes.map(w => w.attachments.length), [1, 0]);
+  }
+});
+
+test('a legacy card restores without a snapshot and uses the refreshed form after adding a file', async () => {
+  const f = fixture({ richText: true });
+  await f.present();
+  const legacy = f.cards.at(-1).draft;
+  legacy.fields = legacy.fields.filter(field => field.name !== 'attachmentBase');
+  const prior = f.cardValues();
+  f.restart();
+  await f.card('attach', prior, { mailAttachment: { filename: 'restored.txt', bytes: 9 } });
+  await f.flush();
+  const saved = f.cardValues();
+  const [file] = JSON.parse(saved.attachmentItems);
+  assert.equal(file.filename, 'restored.txt');
+  await f.card('change', removeMailAttachment(saved, 'attachmentItems', file.key));
+  await f.flush();
+  assert.deepEqual(f.current().attachments, []);
+  assert.equal(f.writes.length, 2);
+});
+
+test('rapid removals can continue but conflicting removals cannot restore a pending deletion', async () => {
+  for (const consecutive of [true, false]) {
+    const f = fixture({ richText: true });
+    f.externalEdit({ attachments: [{ key: 'a', filename: 'a.txt' }, { key: 'b', filename: 'b.txt' }] });
+    await f.present();
+    const both = f.cardValues();
+    const first = removeMailAttachment(both, 'attachmentItems', 'a');
+    await f.card('change', first);
+    await f.card('change', removeMailAttachment(consecutive ? first : both, 'attachmentItems', 'b'));
+    await f.flush();
+    if (consecutive) {
+      assert.equal(f.writes.length, 1);
+      assert.deepEqual(f.current().attachments, []);
+    } else {
+      assert.equal(f.cards.at(-1).draft.state, 'error');
+      assert.equal(f.writes.length, 0);
+    }
+  }
+});
+
+test('a concurrent mailbox attachment change conflicts with removing a saved addition', async () => {
+  const f = fixture({ richText: true });
+  await f.present();
+  await f.card('change', { ...f.cardValues(), subject: 'Edited' });
+  await f.card('attach', f.cardValues(), { mailAttachment: { filename: 'one.txt', bytes: 4 } });
+  await f.flush();
+  const saved = f.cardValues();
+  const [file] = JSON.parse(saved.attachmentItems);
+  await f.card('change', removeMailAttachment(saved, 'attachmentItems', file.key));
+  const remote = [file, { key: 'new', filename: 'remote.txt', bytes: 6 }];
+  f.externalEdit({ attachments: remote });
+  await f.flush();
+  assert.equal(f.cards.at(-1).draft.state, 'error');
+  assert.deepEqual(f.current().attachments, remote);
+  assert.equal(f.cardValues().attachmentItems, '[]');
+  assert.equal(f.writes.length, 2);
 });
 
 test('HTML style and typing changes merge while preview-only attachment changes do not conflict', async () => {

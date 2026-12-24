@@ -1,9 +1,10 @@
-import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { readImRuntimePorts } from '../../../../desktop/src/main/im/shared/runtimePorts.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import type { RegionalReceipt } from '../../../../desktop/src/main/im/regionalOwnershipCore.js';
 import type { ImTeammateAdoption } from '../../assembly/im-teammate-stage5.js';
+import type { DocumentRegistration } from '../../assembly/request-document.js';
 import { captureRegionalConnection, type runRegionalControl } from '../../ipc/document-lifetime.js';
 import type { createHostImSources } from '../im-host-sources.js';
 import type { createHostTeammateRuntime } from '../im-teammate-runtime.js';
@@ -15,6 +16,7 @@ import {
 } from './imAccountBoundaryOwners.js';
 import { createImRegionalControllers, type RegionalControllerPorts } from './imRegionalControllers.js';
 import { createImRegionalHandover } from './imRegionalHandover.js';
+import { sanitizeRegistrationPayload } from './imRegionalPush.js';
 import { createImRegionalWechat } from './imRegionalWechat.js';
 import type { ImTeammateTransportPorts } from './imTeammateTransportBridge.js';
 
@@ -32,6 +34,8 @@ export interface RegionalTerm {
   assertCurrent(): void;
   assertDeliveryCurrent(): void;
   onDrain(close: () => Promise<void>): void;
+  canDeliverTeamRegistration?(registration: DocumentRegistration): boolean;
+  sendTeamRegistrationStatus?(registration: DocumentRegistration, payload: unknown): boolean;
 }
 export interface RegionalInputs {
   bindStartup?(start: (term: RegionalTerm, input: RegionalTeamInputs) => Promise<void>): void;
@@ -53,7 +57,7 @@ export interface RegionalOffer {
   team: Omit<RegionalInputs, 'captureTerm' | 'transports' | 'bindStartup'> & { transports: Omit<RegionalInputs['transports'], 'wechat'> };
 }
 export type ImRegionalRuntimePorts = Pick<Owner, 'admission' | 'holdGeneration' | 'instance'> &
-  Pick<RegionalControllerPorts, 'credentials' | 'captureDocument' | 'sendToDocument' | 'assertWritable'> & {
+  Pick<RegionalControllerPorts, 'credentials' | 'captureDocument' | 'sendToDocument' | 'canSendToDocument' | 'assertWritable'> & {
     realm(): string | null;
     current(): boolean;
     register(owner: HostIpcOwnerStamp, lease: OwnerLease, extra: { regional?: RegionalInputs }): unknown;
@@ -115,7 +119,8 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       evidence: {
         preflight,
         assertRecovery(last) {
-          if (!previous || last?.phase !== 'active' || previous.operationId !== last.operationId ||
+          const released = last?.phase === 'active' || (previousConnectionLost && last?.phase === 'abort' && last.holder === 'host');
+          if (!previous || !released || previous.operationId !== last?.operationId ||
               previous.epoch !== last.epoch || last.target !== instance) deny();
         },
         assertActive(row) {
@@ -145,6 +150,28 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
         if (!heldReceipt) { signal.throwIfAborted(); lease.assertDeliveryCurrent(); }
       },
       onDrain(fn: () => Promise<void>) { if (retireTeam && retireTeam !== fn) deny(); retireTeam = fn; },
+      canDeliverTeamRegistration(registration: DocumentRegistration) {
+        if (registration.signal.aborted || !matchesHostIpcOwnerStamp(registration.owner, owner)) return false;
+        if (ports.canSendToDocument) {
+          return ports.canSendToDocument(registration, 'botImConnection:wecom-registration-status');
+        }
+        return true;
+      },
+      sendTeamRegistrationStatus(registration: DocumentRegistration, payload: unknown) {
+        const clean = sanitizeRegistrationPayload(payload);
+        if (!clean || registration.signal.aborted || !matchesHostIpcOwnerStamp(registration.owner, owner)) return false;
+        try { term.assertDeliveryCurrent(); } catch { return false; }
+        return sendToDocument(registration, {
+          type: 'plugin_push',
+          channel: 'botImConnection:wecom-registration-status',
+          payload: clean,
+          document: registration.document,
+          ownerStamp: {
+            dataOwnerId: registration.owner.dataOwnerId,
+            ownerGeneration: registration.owner.ownerGeneration,
+          },
+        }) === true;
+      },
     };
     const dispatchRegional: RegionalImChannelDispatcher = (request, channel) => {
       if (!active || stopping || session?.term !== term) return null;
@@ -171,12 +198,13 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
         controllers = createImRegionalControllers({ ...pair, identity, lease, profileDir: profile, credentials,
           readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
           profileHoldGeneration: ports.holdGeneration, assertProfileCurrent: current, assertWritable: check,
-          captureDocument, sendToDocument });
+          captureDocument, sendToDocument, canSendToDocument: ports.canSendToDocument });
         check();
         wx = createImRegionalWechat({ ...wechat, providers: controllers.providers, desktopProfile: profile,
           partition: { credentials, owner, profile, realm: identity.realm, assertCurrent: current },
           readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
-          readRealm: ports.realm, admission: ports.admission, holdGeneration: ports.holdGeneration });
+          readRealm: ports.realm, admission: ports.admission, holdGeneration: ports.holdGeneration,
+          captureDocument, sendToDocument, canSendToDocument: ports.canSendToDocument });
         const results = await Promise.allSettled([controllers.start(), wx.start(lease, check)]);
         for (const r of results) if (r.status === 'rejected') throw r.reason;
         check();
@@ -208,6 +236,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
           if (session?.term === term && !stopping) {
             failedStartup = error;
             await drain().catch(() => {});
+            releaseFailedStartup();
           }
           throw error;
         });
@@ -351,6 +380,17 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       }
     },
   };
+  function releaseFailedStartup() {
+    if (session || stopping || closing || closed || holdPaused || connectionDraining) return;
+    previous = undefined;
+    previousConnectionLost = false;
+    try {
+      if (!host.retireCleanly()) host.releaseRetired();
+    } catch {
+      host.releaseRetired();
+    }
+    host = handover();
+  }
   async function handleConnectionLost() {
     if (closing || closed || !session?.term) return;
     connectionDraining = true;
@@ -361,7 +401,11 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       session?.preserveReply();
     }
     await drain();
-    host.releaseRetired();
+    try {
+      if (!host.retireCleanly()) host.releaseRetired();
+    } catch {
+      host.releaseRetired();
+    }
     if (!session && !stopping) {
       hostReleased = true;
       if (!holdPaused && !closing && !closed) {

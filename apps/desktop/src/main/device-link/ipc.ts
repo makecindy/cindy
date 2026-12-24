@@ -1,3 +1,5 @@
+import { REMOTE_DESKTOP_CHANNEL, parseRemoteDesktopRequest } from '@cindy/device-link';
+import type { ViewerRelay } from '../remote-desktop-viewer/hostRelayCore.js';
 import { onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { cachedProjectAliases, type CachedProjectAliases } from '@cindy/maker-shared/project-alias-sync';
 import { promises as pluginFileFs } from 'node:fs';
@@ -29,6 +31,7 @@ import { isGithubPluginWriteInvoke } from '../../shared/githubReadInvoke.js';
 import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
 import { currentOauthIdentityScope, trustOauthPeer } from '../plugin-oauth/desktopIdentity.js';
 import { RemotePluginOauthUnsupportedError, resolveOauthPeerIdentity } from '../plugin-oauth/identityResolver.js';
+import { deviceRejoinHints } from './rejoinHints.js';
 import { getDeviceId } from '../authManager.js';
 import { markStartupMilestone } from '../startupTimeline.js';
 import { copyPrivateDeviceCode } from '../plugin-oauth/deviceCodeClipboard.js';
@@ -88,7 +91,7 @@ import {
   type WolAccountDirectorySnapshot,
 } from './wolService.desktop';
 import { resolveWolExplicitlyDisabledOnline } from './controllerPresenceDirectory.js';
-import type { AgentNetRejoinOutcome } from './deviceRejoin.js';
+import { AgentNetRejoinError, type AgentNetRejoinOutcome } from './deviceRejoin.js';
 import {
   getDeviceLinkStatus,
   getDirectDataDeviceIds,
@@ -594,6 +597,9 @@ export async function handleRejoin(deps: DeviceLinkIpcDeps): Promise<{ agentNet:
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     if (message === 'DEVICE_REJOIN_UNSUPPORTED') throwIpcError('NOT_FOUND', message);
+    if (error instanceof AgentNetRejoinError && error.outcome === 'requires-approval') {
+      throwIpcError('AGENT_NET_REJOIN_REQUIRES_APPROVAL', message);
+    }
     if (message === 'AGENT_NET_REJOIN_FAILED') throwIpcError('PRECONDITION_FAILED', message);
     log.warn('rejoin failed', error);
     throwIpcError('INTERNAL', 'rejoin failed');
@@ -627,6 +633,7 @@ export async function handleSetDeviceControlEnabled(
 }
 
 type DeviceListResult = {
+  rejoinHints?: import('../../shared/deviceLinkIpc.js').DeviceRejoinHints;
   devices: DeviceLinkDeviceView[];
   accountDirectory?: true;
   stale?: true;
@@ -806,7 +813,7 @@ export function handleListDevices(
       const wolDirectoryScope = wolRowAuthoritative ? result.wolDirectoryScope : undefined;
       const wolPruneAuthoritative = Boolean(wolDirectoryScope);
       const wolDevices: WolAccountDevice[] = [];
-      const projected = {
+      const projected: DeviceListResult = {
         devices: reconciled.devices.map(device => {
           const deviceId = device.deviceId;
           const nonMobile = !isMobilePlatform(device.platform);
@@ -913,6 +920,10 @@ export function handleListDevices(
         displayBudget: { remainingMs: Math.max(0, remainingMs) },
         ...(retryDeadlineMs > 0 ? { retryAtMs: retryDeadlineMs } : {}),
       };
+      if (authoritative && isLatestDirectorySnapshot && result.accountDirectory && remainingMs > 0
+        && projected.devices.some(row => row.isSelf) && activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending()) {
+        projected.rejoinHints = deviceRejoinHints(result.devices, projected.devices);
+      }
       wolDevicesByListResult.set(projected, {
         devices: wolDevices,
         authoritative: wolAccountAuthoritative,
@@ -2193,7 +2204,7 @@ export async function retryUnsubscribeAfterWindowGone(
   log.debug(`unsubscribe after window-gone gave up: ${deviceId} topics=${topics.join(',')}`);
 }
 
-export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): void {
+export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), viewerRelay?: ViewerRelay): void {
   registerSshAccessIpc();
   registerRemoteControlConsentIpc();
   const diagnosticsLog = createLogger('device-link:ipc-diagnostics');
@@ -2551,6 +2562,18 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
   ipcMain.handle(DEVICE_LINK_INVOKE.INVOKE, (e, payload: unknown) => {
     requireDeviceLinkCapability();
     const p = (payload ?? {}) as { deviceId?: unknown; channel?: unknown; args?: unknown; scheduling?: unknown };
+    if (viewerRelay && p.channel === REMOTE_DESKTOP_CHANNEL) {
+      assertTrustedAppRendererEvent(e);
+      if (!Array.isArray(p.args) || p.args.length !== 1) throwIpcError('INVALID_PARAMS', 'Invalid viewer probe');
+      const probe = parseRemoteDesktopRequest(p.args[0]);
+      if (probe.op !== 'capabilities' && probe.op !== 'screens') throwIpcError('PERMISSION_DENIED', 'Viewer window required');
+      const scoped = invokeDepsForWindow(e.sender);
+      return handleInvoke({ ...scoped, invoke: (peer, _channel, _args, options) =>
+        viewerRelay(e.sender, peer, probe, () => {
+          requireDeviceLinkCapability();
+          options?.preSend?.();
+        }) }, p.deviceId, p.channel, [probe], p.scheduling);
+    }
     if (isRemoteSkillApproval(p.channel, p.args)) throwIpcError('PERMISSION_DENIED', 'Skill approval requires the native confirmation');
     if (typeof p.deviceId === 'string' && parseProviderShareAgentDeviceId(p.deviceId)) {
       assertTrustedAppRendererEvent(e);

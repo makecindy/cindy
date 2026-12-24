@@ -208,6 +208,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     item: AgentInputQueuedMessage,
     expectedTurn: { session: object; turnGeneration: number },
   ) => Promise<ControlSteerOutcome>;
+  shouldDeferRemoteAutoBridge?: (route: OrcaInterAgentSessionRowSnapshot) => boolean;
   shouldQueueNewTurn: (sessionId: string, orcaReport?: boolean) => boolean;
   hasSendToSessionLock: (sessionId: string) => boolean;
   withSendToSessionLock?: <T>(sessionId: string, task: () => Promise<T>) => Promise<T>;
@@ -517,7 +518,8 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         agentMessageText: await buildAgentMessageText(),
         persistedContent,
         origin: await resolveOrigin(),
-        createOpts,
+        createOpts: params.autoBridge === true && dbRow.agentDeviceId
+          ? { ...createOpts, agentDeviceId: dbRow.agentDeviceId } : createOpts,
         ...(imageFiles.length ? { files: imageFiles } : {}),
         ...(params.silent === true ? { silent: true } : {}),
       });
@@ -569,6 +571,8 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     if (params.hostContinuation) return enqueueQueuedMessage('orca startup continuation queued');
     if (params.queueNoticeIfCurrent) return enqueueQueuedMessage('orca blocked input notice queued');
 
+    const deferAutoBridge = () => params.autoBridge === true && deps.shouldDeferRemoteAutoBridge?.(dbRow) === true;
+    if (deferAutoBridge()) return enqueueQueuedMessage('orca automatic report queued until wake');
     const liveTurn = deps.getLiveSession(params.targetSessionId);
     if (params.delivery === 'steer' && liveTurn?.isTurnRunning?.() === true) {
       if (params.silent === true) {
@@ -658,6 +662,8 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       const sendToInternal = async (): Promise<DispatchOrcaInterAgentMessageResult> => {
         const message = await buildAgentMessageText();
         const origin = await resolveOrigin();
+        const userMessage = deps.useHostSendTransaction ? await agentMessageTextWithImages() : undefined;
+        if (deferAutoBridge()) return enqueueQueuedMessage('orca automatic report queued until wake');
         deliveryAttempt.started = true;
         const result = await deps.sendToSessionInternal({
           autoReviewUserText: { kind: 'delegated-continuation' },
@@ -669,7 +675,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           onAcceptedRollback: params.onAcceptedRollback,
           onAcceptedCommit: params.onAcceptedCommit,
           origin,
-          ...(deps.useHostSendTransaction ? { userMessage: await agentMessageTextWithImages() } : {}),
+          ...(userMessage !== undefined ? { userMessage } : {}),
         });
         if (result.ok) {
           if (result.wakeKind === 'queued') {
@@ -717,7 +723,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         });
       };
       const dispatchLive = async (): Promise<DispatchOrcaInterAgentMessageResult | null> => {
-        if (params.source === 'worker' && deps.shouldQueueNewTurn(params.targetSessionId, true)) {
+        if (deferAutoBridge() || (params.source === 'worker' && deps.shouldQueueNewTurn(params.targetSessionId, true))) {
           return enqueueQueuedMessage('orca report queued after input boundary changed');
         }
         if ((params.source === 'lead' && deps.hasPendingSameAgentSelection?.(params.targetSessionId))
@@ -792,7 +798,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           context: params.meta.context,
           origin,
           shouldDefer: params.source === 'worker'
-            ? () => deps.shouldQueueNewTurn(params.targetSessionId, true) : undefined,
+            ? () => deferAutoBridge() || deps.shouldQueueNewTurn(params.targetSessionId, true) : undefined,
           onSendAttempt: () => { deliveryAttempt.started = true; },
           onAccepted: () => runAccepted(true),
         });

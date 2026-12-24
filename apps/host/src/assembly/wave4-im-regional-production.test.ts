@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostWindowKeyBinding } from '../agent/wave4/runtimeOwners.js';
 import type { HostAssemblyContext } from './context.js';
 import { imRegionalProductionFor } from './im-regional-production.js';
@@ -93,4 +97,40 @@ test('Host main refuses to start without the wired regional production lifecycle
     () => imRegionalProductionFor({ imRegionalProduction: undefined } as unknown as HostAssemblyContext),
     /PRECONDITION_FAILED/,
   );
+});
+
+test('production WeCom registration source stays lazy, refuses standalone Host work once the server attaches without a regional take, and is disposed by the production close', async t => {
+  const f = fakeServices();
+  const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'regional-registration-source-')));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  let captures = 0;
+  Object.assign(f.services, {
+    profileDir: profile,
+    captureWave4: () => { captures += 1; return null; },
+    captureOwnerCredentials: () => null,
+  });
+  Object.assign(f.services.taskWriteAdmission, {
+    readOwnerStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
+    isOwnerBoundaryPending: () => false,
+  });
+  const wired = wireWave4ImRegionalProduction(f.services);
+  assert.deepEqual(Object.keys(wired).sort(), ['captureRegionalRegistration', 'imRegionalProduction']);
+  assert.deepEqual([f.holds.length, f.ownerStops.length], [0, 0]);
+  const request = (): HostIpcHandlerContext => ({
+    owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 }, caller: 'local', callerDocument: 'doc-a',
+    nativeHostInstance: 'host-instance', signal: new AbortController().signal,
+    assertCallerAuthorized() {}, registerReplyCheck() {}, onReplyFinished() {},
+  });
+
+  assert.throws(() => wired.captureRegionalRegistration(request(), 'wecomBot:get-status'), { code: 'PERMISSION_DENIED' });
+  assert.equal(captures, 1);
+  assert.deepEqual([f.holds.length, f.ownerStops.length], [1, 1]);
+
+  wired.imRegionalProduction.attachServer('host-instance', createHostWindowKeyBinding());
+  for (const channel of ['wecomBot:set-config', 'botImConnection:wecom-registration-begin'] as const) {
+    assert.throws(() => wired.captureRegionalRegistration(request(), channel), /IM_REGIONAL_HANDOVER_REQUIRED/);
+  }
+  assert.equal(captures, 1);
+  await wired.imRegionalProduction.close();
+  assert.deepEqual([f.holds.length, f.ownerStops.length], [0, 0]);
 });

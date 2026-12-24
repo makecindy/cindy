@@ -18,6 +18,16 @@ import { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteCont
 import { readDeviceAccessEpoch } from './deviceAccessFence.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { selectSessionWithCount } from '../localDb/sessionQueries.js';
+import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { listPluginEngineViews, listPluginEngineViewsForAdmission } from '../maker-ipc/pluginEnginesIpc.js';
+import type { ProviderView } from '@cindy/model-providers';
+import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import {
+  enrichSharedGuestSessionPush,
+  enrichSharedGuestSessionRow,
+  type SharedTaskPluginEngineDisplayDeps,
+} from './sharedTaskPluginEngineDisplayCore.js';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { requestPluginOauth, invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import { dispatchLocalInvoke } from './invoke-registry';
@@ -57,6 +67,42 @@ let usageWidgetReader: typeof readUsageWidgetSnapshot | undefined;
 export function setUsageWidgetSnapshotReader(reader: typeof readUsageWidgetSnapshot): void {
   usageWidgetReader = reader;
 }
+
+let sharedGuestRemotePluginEnginesReader: {
+  listRemotePluginEngines: (deviceId: string) => Promise<readonly PluginEngineView[]>;
+  listRemoteProviders?: (deviceId: string) => Promise<readonly ProviderView[]>;
+  selfDeviceId: () => string | null;
+} | null = null;
+export function setSharedGuestRemotePluginEnginesReader(
+  reader: typeof sharedGuestRemotePluginEnginesReader,
+): void {
+  sharedGuestRemotePluginEnginesReader = reader;
+}
+
+const sharedGuestPluginEngineDisplayDeps: SharedTaskPluginEngineDisplayDeps = {
+  listLocalPluginEngines: (providerId) =>
+    listPluginEngineViewsForAdmission(providerId).catch(() => listPluginEngineViews()),
+  listRemotePluginEngines: (deviceId) =>
+    sharedGuestRemotePluginEnginesReader?.listRemotePluginEngines(deviceId) ?? Promise.resolve([]),
+  listRemoteProviders: (deviceId) =>
+    sharedGuestRemotePluginEnginesReader?.listRemoteProviders?.(deviceId) ?? Promise.resolve([]),
+  findHostProvider: (providerId) =>
+    getActiveCatalog().providers.find((provider) => provider.id === providerId),
+  readSessionRoute: async (sessionId) => {
+    const snapshot = getCurrentDbClientSnapshot();
+    if (!snapshot) return null;
+    const row = await selectSessionWithCount(snapshot.client.drizzle, sessionId).catch(() => null);
+    if (!row) return null;
+    return {
+      agentKind: row.agentKind,
+      providerId: row.providerId,
+      model: row.model,
+      effort: row.effort,
+      agentDeviceId: row.agentDeviceId,
+    };
+  },
+  selfDeviceId: () => sharedGuestRemotePluginEnginesReader?.selfDeviceId() ?? null,
+};
 
 export const {
   dispatchDaemonBusinessInvoke,
@@ -132,6 +178,11 @@ export const {
   remoteAgentLimitUsage
 } = createInboundDispatch({
   mobileBoundByok: { project: projectMobileBoundByokCatalog, admit: admitMobileBoundByokSelection },
+  sharedGuestPluginEngineDisplay: {
+    enrichSessionRow: (session) => enrichSharedGuestSessionRow(session, sharedGuestPluginEngineDisplayDeps),
+    enrichSessionPush: (channel, payload) =>
+      enrichSharedGuestSessionPush(channel, payload, sharedGuestPluginEngineDisplayDeps),
+  },
   supportsOwnedWorkerWorktree: true,
   captureMemberNotification() {
     const db = getCurrentDbClientSnapshot();

@@ -1,5 +1,6 @@
 import { normalizeVideoSettlementDisplays, type VideoSettlementDisplay } from '../../../shared/videoSettlementDisplay.js';
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
+import { historyViewFailure, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { sumUsageAmounts, supplementalConversationAmounts } from '@cindy/maker-shared/usage-cost-details';
 import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from './historyViewOutline';
 import { getDbClient, getCurrentDbClientSnapshot } from '../client/current';
@@ -26,6 +27,9 @@ import type { Message } from '../../../renderer/lib/ccAgent.types';
 import { createHistoryViewReader } from './historyViewReader';
 import { HISTORY_SESSION_WRITES_TABLE } from '../historySessionWrites';
 import { measureTraceOperation } from '../../performance-trace/measure';
+import { createLogger } from '../../logger';
+
+const log = createLogger('localDb/historyView');
 
 type MessageRow = typeof messages.$inferSelect;
 type MessageRowWithRowid = MessageRow & { rowid: number };
@@ -43,6 +47,8 @@ export interface LocalHistoryViewReaderPorts extends LocalHistoryReadPorts {
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
+const UNAVAILABLE_LOG_INTERVAL_MS = 60_000;
+const UNAVAILABLE_LOG_MAX_KEYS = 64;
 
 function notAutoResumeAgentMetaSql() {
   return sql`(${messages.agentMeta} IS NULL OR CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.autoResume') END IS NOT 1)`;
@@ -194,11 +200,25 @@ export async function readHistorySessionRevision(sessionId: string): Promise<str
   return `${current.clientEpoch}:${version.version}:s${session?.version ?? 0}`;
 }
 
+function createUnavailablePageLog() {
+  const loggedAt = new Map<string, number>();
+  return (sessionId: string, read: 'latest' | 'older', error: unknown): void => {
+    const key = `${read}:${sessionId}`;
+    const now = Date.now();
+    if (now - (loggedAt.get(key) ?? -Infinity) < UNAVAILABLE_LOG_INTERVAL_MS) return;
+    loggedAt.delete(key);
+    loggedAt.set(key, now);
+    if (loggedAt.size > UNAVAILABLE_LOG_MAX_KEYS) loggedAt.delete(loggedAt.keys().next().value!);
+    log.warn('history page unavailable', { sessionRef: sessionId.slice(0, 8), ...historyViewFailure(read, error) });
+  };
+}
+
 export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts) {
   const readMessagesList = createReadMessagesList(ports);
   const readRunning = (sessionId: string) => ports.running(sessionId);
   const readLive = (sessionId: string) => ports.live(sessionId);
-  return createHistoryViewReader({
+  const logUnavailablePage = createUnavailablePageLog();
+  const reader = createHistoryViewReader({
     list: readMessagesList,
     shareScope: () => (ports.isDeviceLinkCaller?.() ? 'device-link' : 'local'),
     isVolatileItemId: (id: string) => id.startsWith('history-live:'),
@@ -265,6 +285,13 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
       return outline ? withHistoryArtifacts(message) : message;
     },
   });
+  return {
+    ...reader,
+    page: (...args: Parameters<typeof reader.page>) => reader.page(...args).catch((error: unknown) => {
+      if (isHistoryViewUnavailable(error)) logUnavailablePage(args[0], args[1] ? 'older' : 'latest', error);
+      throw error;
+    }),
+  };
 }
 
 function clampLimit(raw: unknown): number {
@@ -508,7 +535,7 @@ export async function hydrateLegacyUserTurnCosts(
     hasEstimatedValue ||= meta?.turnCostIsEstimate === true;
     if (legacyClientIds.has(row.clientId)) {
       totalsByClientId.set(row.clientId, {
-        money: legacyUsdMoney(costUsd),
+        money: legacyUsdMoney(costUsd, roundValues.every(value => value.kind === 'value-estimate')),
         costUsd,
         hasEstimatedValue,
       });
@@ -531,7 +558,7 @@ export async function hydrateLegacyUserTurnCosts(
           userTurnCostUsd: round.money.currency === 'USD' ? round.money.amount : undefined,
           userTurnCostIsEstimate: round.isEstimate,
         } : {}),
-        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails), additionalCosts: additional, userTurnAmounts, videoSettlements }) ?? undefined,
+        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails, agentMeta?.turnCostIsEstimate === true), additionalCosts: additional, userTurnAmounts, videoSettlements }) ?? undefined,
       } };
       continue;
     }

@@ -29,6 +29,7 @@ describe('WorkerThreadTransport', () => {
       });
       transport = db;
       const reconcile = (sessionId: string) => db.send('tx', { name: 'bots.reconcileLanePermission', args: { sessionId } });
+      const pluginHash = 'a'.repeat(64);
       for (const sql of [
         `CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, permission_mode TEXT, updated_at INTEGER, scheduled_model_baseline TEXT)`,
         `CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, current_version INTEGER)`,
@@ -37,22 +38,46 @@ describe('WorkerThreadTransport', () => {
         `INSERT INTO sessions VALUES
           ('ordinary', 'desktop', 'active', 'ask', 0, NULL),
           ('main', 'bot', 'active', 'bypassPermissions', 0, '{"scopeId":"s","agentKind":"claude-code","model":"m","providerId":null,"effort":null,"fastMode":false,"permissionMode":"ask"}'),
-          ('group', 'bot', 'active', 'bypassPermissions', 0, NULL)`,
+          ('group', 'bot', 'active', 'bypassPermissions', 0, NULL),
+          ('group-mask-ro', 'bot', 'active', 'bypassPermissions', 0, NULL),
+          ('group-mask-auto', 'bot', 'active', 'bypassPermissions', 0, NULL),
+          ('group-mask-full', 'bot', 'active', 'ask', 0, NULL),
+          ('plugin-guest', 'bot', 'active', 'bypassPermissions', 0, NULL),
+          ('plugin-owner-auto', 'bot', 'active', 'bypassPermissions', 0, NULL),
+          ('plugin-owner-full', 'bot', 'active', 'ask', 0, NULL)`,
         `INSERT INTO bot_profiles VALUES ('b', 'active', 1)`,
         `INSERT INTO bot_profile_versions VALUES ('b', 1, '{"permissions":"ask"}')`,
         `INSERT INTO bot_session_links VALUES
           ('main', 'b', 'canonical', NULL, NULL),
-          ('group', 'b', 'group', 'group:g:access:tools:1:policy:ro', NULL)`,
+          ('group', 'b', 'group', 'group:g:access:tools:1:policy:ro', NULL),
+          ('group-mask-ro', 'b', 'group', 'group:g:access:tools:1:mask:owner1:policy:ro', NULL),
+          ('group-mask-auto', 'b', 'group', 'group:g:access:tools:2:mask:owner1:policy:auto:talk:m1', NULL),
+          ('group-mask-full', 'b', 'group', 'group:g:access:tools:2:mask:owner1:policy:full:personal-digest', NULL),
+          ('plugin-guest', 'b', 'channel', 'im:plugin:0123456789ab:guest:${pluginHash}', NULL),
+          ('plugin-owner-auto', 'b', 'channel', 'im:plugin:0123456789ab:owner:${pluginHash}:auto', NULL),
+          ('plugin-owner-full', 'b', 'channel', 'im:plugin:0123456789ab:owner:${pluginHash}', NULL)`,
       ]) await db.send('exec', { sql });
       await expect(reconcile('ordinary')).resolves.toEqual({ mode: null, changed: false });
       await expect(reconcile('group')).resolves.toEqual({ mode: 'ask', changed: true, canonicalSessionId: 'main' });
       await expect(reconcile('group')).resolves.toEqual({ mode: 'ask', changed: false });
+      await expect(reconcile('group-mask-ro')).resolves.toEqual({ mode: 'ask', changed: false });
+      await expect(reconcile('group-mask-auto')).resolves.toEqual({ mode: 'auto', changed: false });
+      await expect(reconcile('group-mask-full')).resolves.toEqual({ mode: 'bypassPermissions', changed: false });
+      await expect(reconcile('plugin-guest')).resolves.toEqual({ mode: 'ask', changed: false });
+      await expect(reconcile('plugin-owner-auto')).resolves.toEqual({ mode: 'auto', changed: false });
+      await expect(reconcile('plugin-owner-full')).resolves.toEqual({ mode: 'bypassPermissions', changed: false });
       await expect(db.send('query', {
-        sql: `SELECT permission_mode, json_extract(scheduled_model_baseline, '$.permissionMode') AS baseline FROM sessions ORDER BY id`,
+        sql: `SELECT id, permission_mode, json_extract(scheduled_model_baseline, '$.permissionMode') AS baseline FROM sessions ORDER BY id`,
       })).resolves.toEqual([
-        { permission_mode: 'ask', baseline: null },
-        { permission_mode: 'bypassPermissions', baseline: 'bypassPermissions' },
-        { permission_mode: 'ask', baseline: null },
+        { id: 'group', permission_mode: 'ask', baseline: null },
+        { id: 'group-mask-auto', permission_mode: 'auto', baseline: null },
+        { id: 'group-mask-full', permission_mode: 'bypassPermissions', baseline: null },
+        { id: 'group-mask-ro', permission_mode: 'ask', baseline: null },
+        { id: 'main', permission_mode: 'bypassPermissions', baseline: 'bypassPermissions' },
+        { id: 'ordinary', permission_mode: 'ask', baseline: null },
+        { id: 'plugin-guest', permission_mode: 'ask', baseline: null },
+        { id: 'plugin-owner-auto', permission_mode: 'auto', baseline: null },
+        { id: 'plugin-owner-full', permission_mode: 'bypassPermissions', baseline: null },
       ]);
       await db.send('exec', { sql: "UPDATE bot_profile_versions SET capabilities_json = 'invalid'" });
       await expect(reconcile('group')).rejects.toThrow('Bot profile capabilities are unreadable');
@@ -103,6 +128,45 @@ describe('WorkerThreadTransport', () => {
       fs.unlinkSync(placeholder + '-wal');
       fs.writeFileSync(placeholder, 'unrecognized database contents');
       await expect(transport.send('worktreeReferences')).rejects.toThrow(/not a database/i);
+    } finally {
+      if (transport) await transport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['file', 'inline'])('reads a lease-shaped account database and skips a verified lease through the %s worker', async (worker) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-lease-'));
+    const drizzleDir = path.join(dir, 'drizzle');
+    const dbPath = path.join(dir, 'xdt-inline.db');
+    let transport: WorkerThreadTransport | undefined;
+    try {
+      fs.mkdirSync(drizzleDir);
+      fs.writeFileSync(path.join(drizzleDir, '0000_init.sql'), 'CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);', 'utf8');
+      createMigratedSmokeDb(dbPath);
+      const Database = (await import('better-sqlite3')).default;
+      const db = new Database(dbPath);
+      db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, working_dir TEXT, worktree_path TEXT, source TEXT, remote_host_id TEXT)');
+      db.close();
+      const peer = new Database(path.join(dir, 'cindy-host-runtime-inactive-fixture.lock.db'));
+      try {
+        peer.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, working_dir TEXT, worktree_path TEXT, source TEXT, remote_host_id TEXT)');
+        peer.prepare('INSERT INTO sessions (id, status, working_dir, worktree_path, source, remote_host_id) VALUES (?, ?, ?, ?, ?, NULL)')
+          .run('peer-task', 'archived', '/peer/repo/.cindy-worktrees/two', '/peer/repo/.cindy-worktrees/two', 'desktop');
+      } finally { peer.close(); }
+      const lease = new Database(path.join(dir, 'cindy-host-service.lock.db'));
+      try { lease.exec('CREATE TABLE ownership_lock (id INTEGER PRIMARY KEY NOT NULL)'); } finally { lease.close(); }
+      transport = new WorkerThreadTransport({
+        ...(worker === 'inline' ? { useInlineWorker: true } : { workerScriptPath: await buildDbWorkerBundle(path.join(dir, 'build')) }),
+        dbPath,
+        drizzleDir,
+        betterSqliteModulePath: require.resolve('better-sqlite3'),
+      });
+      const rows = await transport.send('worktreeReferences') as Array<{ id: string }>;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toEqual({
+        id: 'peer-task', status: 'archived', source: 'desktop',
+        workingDir: '/peer/repo/.cindy-worktrees/two', worktreePath: '/peer/repo/.cindy-worktrees/two', currentDatabase: false,
+      });
     } finally {
       if (transport) await transport.close();
       fs.rmSync(dir, { recursive: true, force: true });

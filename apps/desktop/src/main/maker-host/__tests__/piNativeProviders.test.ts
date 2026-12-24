@@ -59,7 +59,7 @@ import {
 import * as gatewayModelCatalog from '../pi-gateway-model-catalog.js';
 import { getActiveCatalog, setActiveCatalog, setCustomProviderConfigs, setCustomProviders, setDiscoveredCodexModels, setXdGatewayModels, setXaiDiscoveredModels, setLocalCatalogOverrides } from '../active-catalog.js';
 import { buildEmptyManagedOllamaProvider, toPlainRuntimeModel, toQwenRuntimeModel } from '../../local-model-runtime/managedOllamaProvider.js';
-import { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
+import { EMPTY_MODEL_CATALOG_OVERRIDES, applyExistingModelLocalPatch, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
 import { deriveAvailableModels, resolvePiRuntimeModelDescriptor } from '../catalog-to-descriptors.js';
 
 it('projects manual levels, automatic levels and a binary Pi toggle from the active catalog', () => {
@@ -871,6 +871,79 @@ describe('resolvePiCindyGatewayModelApi', () => {
 });
 
 describe('buildPiNativeProvidersFromConfigs', () => {
+  it('adds session affinity compat only for confirmed Magpie Chat and Messages routes', () => {
+    const magpieSource = { kind: 'magpie' as const, providerId: 'magpie-fixture', label: 'Magpie' };
+    const configs: Cfg[] = [
+      {
+        id: 'magpie-chat', name: 'Magpie Chat', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'openai-chat',
+          models: [{ id: 'magpie-chat-model', name: 'Magpie Chat Model' }],
+        }) },
+      },
+      {
+        id: 'magpie-messages', name: 'Magpie Messages', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'anthropic-messages',
+          models: [{ id: 'magpie-messages-model', name: 'Magpie Messages Model' }],
+        }) },
+      },
+      {
+        id: 'magpie-responses', name: 'Magpie Responses', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'openai-responses',
+          models: [{ id: 'magpie-responses-model', name: 'Magpie Responses Model' }],
+        }) },
+      },
+      {
+        id: 'plain-relay', name: 'Plain Relay', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'openai-chat',
+          models: [{ id: 'plain-relay-model', name: 'Plain Relay Model' }],
+        }) },
+      },
+    ];
+    const buildCatalogProvider = (config: Cfg) => buildUserProvider({
+      id: config.id,
+      name: config.name,
+      auth: { method: 'apiKey' },
+      runtimes: { pi: {
+        baseUrl: config.runtimes.pi!.baseUrl,
+        wireProtocol: config.runtimes.pi!.wireProtocol,
+        models: config.runtimes.pi!.models.map(model => ({
+          id: model.id,
+          name: model.name ?? model.id,
+          ...(config.id.startsWith('magpie-') ? { discoveredSource: magpieSource } : {}),
+        })),
+      } },
+    });
+    const catalog = {
+      ...BUNDLED_CATALOG,
+      providers: [...BUNDLED_CATALOG.providers, ...configs.map(buildCatalogProvider)],
+    };
+    const { providers } = buildPiNativeProvidersFromConfigs(
+      configs,
+      () => 'fixture-key',
+      undefined,
+      new Map([['fixture', new Map([
+        ['magpie-chat-model', piBundledModel('magpie-chat-model', 'openai-completions', {
+          baseUrl: 'http://127.0.0.1:3425/v1',
+          compat: { supportsDeveloperRole: false, thinkingFormat: 'openai' },
+        })],
+      ])]]),
+      catalog,
+    );
+
+    expect(providers[0].models[0].compat).toEqual({
+      supportsDeveloperRole: false,
+      thinkingFormat: 'openai',
+      sendSessionAffinityHeaders: true,
+    });
+    expect(providers[1].models[0].compat).toEqual({ sendSessionAffinityHeaders: true });
+    expect(providers[2].models[0].compat).toBeUndefined();
+    expect(providers[3].models[0].compat).toEqual({ supportsDeveloperRole: false });
+  });
+
   it('gives a Messages model its own root when an OpenAI /v1 provider also serves Chat models', () => {
     const { providers } = buildPiNativeProvidersFromConfigs([{
       id: 'mixed-gateway', name: 'Mixed Gateway', auth: { method: 'none' },
@@ -1019,6 +1092,30 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     },
   );
 
+  it.each(['anthropic-messages', 'openai-completions', 'openai-responses'] as const)(
+    'launches Kimi K3.2 Flash through the selected V6 %s interface with official efforts', (api) => {
+      const config = { id: 'kimi-k32-v6', name: 'Kimi', runtimes: { pi: {
+        catalogPresetId: 'moonshot-kimi-code', baseUrl: 'https://api.kimi.com/coding',
+        wireProtocol: 'anthropic-messages' as const,
+        models: [{ id: 'k3.2-flash', name: 'Kimi K3.2 Flash', interfaceId: `moonshot-kimi-code-${api}` }],
+      } } };
+      const provider = buildUserProvider(config);
+      const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+      const result = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined, catalog);
+      const projected = result.providers[0].models[0];
+      expect(projected.api ?? result.providers[0].api).toBe(api);
+      expect(projected.baseUrl ?? result.providers[0].baseUrl).toBe(api === 'anthropic-messages' ? 'https://api.kimi.com/coding' : 'https://api.kimi.com/coding/v1');
+      expect(projected).toMatchObject({
+        wireId: 'k3.2-flash',
+        contextWindow: 1_048_576,
+        maxTokens: 1_048_576,
+        input: ['text', 'image'],
+        reasoning: true,
+        thinkingLevelMap: { minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
+      });
+    },
+  );
+
   it.each(['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'])(
     'sends the Google Gemini API preset %s to the native /v1beta root', (id) => {
       const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'google-gemini-api')!;
@@ -1040,6 +1137,28 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       pi: piRuntime({ baseUrl, wireProtocol: 'openai-chat', models: [{ id: 'gemini-3.6-flash', name: 'Gemini', piApi: 'google-generative-ai' }] }),
     } }], () => 'fixture-key');
     expect(providers[0].models[0].baseUrl ?? providers[0].baseUrl).toBe(baseUrl);
+  });
+
+  it.each([
+    { wireProtocol: 'openai-chat', api: 'openai-completions' },
+    { wireProtocol: 'openai-responses', api: 'openai-responses' },
+  ] as const)('projects Pi long cache retention compatibility onto $api models', ({ wireProtocol, api }) => {
+    const config = { id: 'long-cache-fixture', name: 'Long cache fixture', runtimes: { pi: {
+      baseUrl: 'https://cache.example/v1', wireProtocol,
+      models: [{ id: 'cache-model', name: 'Cache model' }],
+    } } };
+    const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const { overrides, invalid } = sanitizeModelCatalogOverrides({ patches: {
+      [`${config.id}:cache-model`]: { perAgent: { pi: { supportsLongCacheRetention: false } } },
+    } });
+    expect(invalid).toEqual([]);
+    provider.models.pi = provider.models.pi!.map(model =>
+      applyExistingModelLocalPatch(provider.id, 'pi', model, overrides));
+    const nativeProvider = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined,
+      { ...BUNDLED_CATALOG, providers: [provider] }).providers[0];
+    const native = nativeProvider.models[0];
+    expect(native.api ?? nativeProvider.api).toBe(api);
+    expect(native.compat?.supportsLongCacheRetention).toBe(false);
   });
 
   it.each([

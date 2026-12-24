@@ -13,7 +13,7 @@ import {
 import type { AutoResumeAgentSwitchCause } from '../../shared/agentInputQueue.js';
 import { providerGroupCoolingMessage, readProviderGroupCoolingInfo, type ProviderGroupCoolingInfo, type ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
-import { isProviderSpendLimitError } from '../../shared/usageLimitRecovery.js';
+import { isGatewayBudgetRejection, isProviderSpendLimitError } from '../../shared/usageLimitRecovery.js';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../goal-host/usageLimit.js';
 import { isContextOverflowErrorData, isOversizedHistoryErrorData } from '../maker-ipc/contextOverflowRollover.js';
 import type { InterruptedTurnErrorSignals } from '../maker-ipc/interruptedTurnAutoResume.js';
@@ -44,7 +44,8 @@ export type ProviderGroupStayReason =
   | 'user'
   | 'local'
   | 'task-state'
-  | 'group-unavailable';
+  | 'group-unavailable'
+  | 'budget-exhausted';
 
 export const PROVIDER_GROUP_SUPERSEDED_ERROR = 'provider group: superseded by user action';
 
@@ -283,6 +284,7 @@ export function decideProviderGroupFailure(
   }
 
   if (reason === 'account_access_denied' || signals.sdkError === 'account_on_hold') return switchTo('auth', null);
+  if (isGatewayBudgetRejection(signals)) return { action: 'stay', why: 'budget-exhausted' };
   if (isProviderSpendLimitError(signals)) return switchTo('usage-limit', null);
   if (reason === 'acp-auth-required' || isAcpSourceUnavailableError(message, reason)) return switchTo('auth', null);
   if (classifyTurnOverload(signals)) return switchTo('overload', null);

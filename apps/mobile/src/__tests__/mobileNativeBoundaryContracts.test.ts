@@ -3,6 +3,9 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
+import { resolveThemeColors } from '@/theme/tokens';
+import { contrastRatio } from './wallpaperContrast';
+
 it('invokes the composer attach bridge inline inside the worklet', () => {
   const source = readFileSync(
     resolve(process.cwd(), 'src/session/composerPullThrough.tsx'), 'utf8',
@@ -523,6 +526,17 @@ expect(settings).toContain("t('settings.version.googlePlayUpdateManaged')");
 });
 
 describe('persistent native history ownership', () => {
+  const hostParent = (node: ts.Node, source: ts.SourceFile): ts.Node | undefined => {
+    let parent: ts.Node | undefined = node.parent;
+    while (
+      parent
+      && ts.isJsxElement(parent)
+      && parent.openingElement.tagName.getText(source) === 'RenderDiagnosticBoundary'
+    ) {
+      parent = parent.parent;
+    }
+    return parent;
+  };
   it('hosts transient route notices above the resident message surface', () => {
     const source = ts.createSourceFile('session.tsx', readFileSync(
       resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
@@ -534,9 +548,9 @@ describe('persistent native history ownership', () => {
     };
     visit(source);
     expect(notices).toHaveLength(1);
-    const parent = notices[0]!.parent;
-    expect(ts.isJsxElement(parent)).toBe(true);
-    if (!ts.isJsxElement(parent)) return;
+    const parent = hostParent(notices[0]!, source);
+    expect(parent && ts.isJsxElement(parent)).toBe(true);
+    if (!parent || !ts.isJsxElement(parent)) return;
     expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
     expect(parent.openingElement.attributes.properties).toHaveLength(0);
   });
@@ -550,9 +564,9 @@ describe('persistent native history ownership', () => {
     };
     visit(source);
     expect(overlays).toHaveLength(1);
-    const parent = overlays[0]!.parent;
-    expect(ts.isJsxElement(parent)).toBe(true);
-    if (!ts.isJsxElement(parent)) return;
+    const parent = hostParent(overlays[0]!, source);
+    expect(parent && ts.isJsxElement(parent)).toBe(true);
+    if (!parent || !ts.isJsxElement(parent)) return;
     expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
     expect(parent.openingElement.attributes.properties).toHaveLength(0);
     expect(overlays[0]!.getStart(source)).toBeGreaterThan(raw.indexOf('testID="session.mainLayer"'));
@@ -607,5 +621,119 @@ describe('android on-device speech pipe lifecycle', () => {
     expect(source).toContain('readFd = pipe[0]');
     expect(source).toContain('private fun closeReadEnd()');
     expect(source).toContain('override fun onReadyForSpeech(params: Bundle?) {\n      closeReadEnd()');
+  });
+});
+
+describe('mobile file open-with native boundary contracts', () => {
+  it('declares Android ACTION_VIEW only for content/file schemes and whitelisted MIME types', () => {
+    const manifest = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-incoming-share/android/src/main/AndroidManifest.xml'),
+      'utf8',
+    );
+    const viewFilter = manifest
+      .match(/<intent-filter>[\s\S]*?<\/intent-filter>/g)
+      ?.find((block) => block.includes('android.intent.action.VIEW'));
+    expect(viewFilter).toBeDefined();
+    const filter = viewFilter!;
+    expect(filter).toContain('android.intent.category.DEFAULT');
+    expect(filter).toContain('android.intent.category.BROWSABLE');
+    expect(filter).toContain('android:scheme="content"');
+    expect(filter).toContain('android:scheme="file"');
+    expect(filter).not.toContain('android:scheme="http"');
+    expect(filter).not.toContain('android:scheme="https"');
+    expect(filter).toContain('android:mimeType="application/pdf"');
+    expect(filter).toContain('android:mimeType="text/*"');
+    expect(filter).toContain('android:mimeType="image/*"');
+    expect(filter).toContain('android:mimeType="application/json"');
+    expect(filter).toContain('android:mimeType="application/zip"');
+    expect(filter).toContain(
+      'android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"',
+    );
+    expect(filter).not.toContain('android:mimeType="*/*"');
+    expect(filter).not.toContain('android:mimeType="application/octet-stream"');
+    expect(filter).not.toContain('android:mimeType="audio/*"');
+    expect(filter).not.toContain('android:mimeType="video/*"');
+    expect(filter).not.toContain('android:mimeType="application/vnd.android.package-archive"');
+  });
+
+  it('registers the iOS AppDelegate subscriber and gates file:// open handling cleanly', () => {
+    const moduleConfig = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'modules/cindy-incoming-share/expo-module.config.json'), 'utf8'),
+    );
+    expect(moduleConfig.apple?.appDelegateSubscribers).toContain('CindyIncomingShareAppDelegateSubscriber');
+
+    const swift = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-incoming-share/ios/CindyIncomingShareModule.swift'),
+      'utf8',
+    );
+    expect(swift).toContain('Events("onIncomingShareUpdated")');
+    expect(swift).toContain('class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubscriber');
+    expect(swift).toContain('guard url.isFileURL else { return false }');
+    expect(swift).toContain('url.startAccessingSecurityScopedResource()');
+    expect(swift).toContain('beginBackgroundTask(withName: "CindyIncomingShareOpenFile")');
+    expect(swift).toContain('lifetime.expire(on: app)');
+    expect(swift).toContain('activeCoordinator?.cancel()');
+    expect(swift).toContain('app.endBackgroundTask(activeTaskId)');
+    expect(swift).toContain('CindyIncomingShareUpdateBridge.shared.notifyUpdated()');
+    expect(swift).toContain('IncomingShareOpenFileIntake.importFile(');
+
+    const activity = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-incoming-share/android/src/main/java/app/cindy/incomingshare/IncomingShareActivity.kt',
+      ),
+      'utf8',
+    );
+    expect(activity).toContain('IncomingShareIntake.isOwnContentAuthority(');
+    expect(activity).toContain('!fileTarget.isFile');
+  });
+});
+
+describe('iOS Live Activity lock screen banner colors', () => {
+  const widgets = resolve(process.cwd(), 'plugins/usage-widgets');
+  const activity = readFileSync(resolve(widgets, 'CindyAgentActivityWidget.swift'), 'utf8').replace(/\r\n/g, '\n');
+  const palette = readFileSync(resolve(widgets, 'WidgetPalette.swift'), 'utf8');
+  const between = (start: string, end: string) => {
+    const from = activity.indexOf(start);
+    const to = activity.indexOf(end, from);
+    expect(from, start).toBeGreaterThan(-1);
+    expect(to, end).toBeGreaterThan(from);
+    return activity.slice(from, to);
+  };
+
+  it.each(['running', 'attention', 'completed'])('keeps %s text legible on light and unchanged on dark', (status) => {
+    const background = palette.match(/static let background = dynamic\(rgb\(0x([0-9A-F]{6})\), rgb\(0x([0-9A-F]{6})\)\)/);
+    const ink = activity.match(new RegExp(`${status}: bannerInk\\(0x([0-9A-F]{6}), dark: standard\\.${status}\\)`));
+    expect(ink, `${status} banner ink`).not.toBeNull();
+    expect(contrastRatio(`#${ink![1]}`, `#${background![1]}`)).toBeGreaterThanOrEqual(4.5);
+    if (status === 'attention') {
+      expect(`#${ink![1]}`).toBe(resolveThemeColors('light', true).statusAwaiting);
+    }
+
+    expect(activity).toContain(`static let ${status} = Color("agent-island-${status}")`);
+    const { components } = JSON.parse(readFileSync(
+      resolve(widgets, `Assets.xcassets/agent-island-${status}.colorset/Contents.json`), 'utf8',
+    )).colors[0].color;
+    const dark = '#' + [components.red, components.green, components.blue]
+      .map((value) => Math.round(Number(value) * 255).toString(16).padStart(2, '0')).join('');
+    expect(contrastRatio(dark, `#${background![2]}`)).toBeGreaterThanOrEqual(4.5);
+    expect(activity).toContain('UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : light }');
+  });
+
+  it('applies banner inks only to lock screen status text and counts', () => {
+    const banner = between('private struct AgentActivityBanner: View', '\n}\n');
+    expect(banner).toContain('.foregroundStyle(state.tint(in: .banner))');
+    expect(banner).toContain('AgentActivityCounts(state: state, size: 18, tints: .banner)');
+    expect(banner).toContain('AgentActivityMascot(state: state, size: 38, showBadge: true)');
+    expect(activity.match(/: \.banner\)|in: \.banner\)/g)).toHaveLength(2);
+    expect(activity).toContain('var tint: Color { tint(in: .standard) }');
+    expect(activity).toContain('var tints = AgentActivityTints.standard');
+    expect(activity).toContain('static let standard = Self(running: AgentActivityPalette.running, attention: AgentActivityPalette.attention, completed: AgentActivityPalette.completed)');
+
+    const island = between('} dynamicIsland: { context in', '.keylineTint(state.tint)');
+    expect(island).toContain('AgentActivityCounts(state: state, size: 20, showLabels: true)');
+    expect(island).toContain('AgentActivityCounts(state: state, size: 13)');
+    expect(island).not.toContain('tints:');
+    expect(between('struct AgentActivityGlance: View', '\n}\n')).not.toContain('.banner');
   });
 });

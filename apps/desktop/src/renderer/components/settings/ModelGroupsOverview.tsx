@@ -133,14 +133,16 @@ function unapprovedCreditsAccounts(
     accountsWithOptIn.has(id) || pooledProviders.has(provider) ? [] : [id]));
 }
 
-function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedByPool, active, off, reason, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
+function MapNodeButton({ node, left, exhausted, credits, creditsIsolated, creditsUnapproved, creditsManagedByPool, active, off, reason, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
   node: MapNode;
   credits?: CreditsBackup | null;
+  creditsIsolated: boolean;
   creditsUnapproved: boolean;
   creditsManagedByPool: boolean;
   fold?: { collapsed: boolean; count: number };
   onToggleFold(id: string): void;
   left: number | null | undefined;
+  exhausted?: boolean;
   paygLabel: string;
   active: boolean;
   off: boolean;
@@ -154,7 +156,8 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedB
   const { t } = useTranslation();
   const names = node.candidate ? providers(node.candidate) : null;
   const remoteCredits = node.remoteCredits;
-  const backup = remoteCredits ?? node.subscriptionQuota?.credits ?? node.credits ?? (left != null && left <= 0 ? credits : null);
+  const backup = creditsIsolated ? null
+    : remoteCredits ?? node.subscriptionQuota?.credits ?? node.credits ?? (left != null && left <= 0 ? credits : null);
   const showCredits = !!backup && node.kind !== 'route';
   const creditsDisabled = showCredits && !remoteCredits && creditsUnapproved && !creditsManagedByPool && !off;
   const creditsHint = creditsDisabled ? t('modelGroups.overview.balance.creditsDisabledHint')
@@ -216,7 +219,7 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedB
               className={cn(balanceClassName, stackedBalance && 'max-w-full whitespace-normal [overflow-wrap:anywhere]')}>
               {resetReason && <><span className="text-[var(--text-secondary)]">{resetReason}</span>{showCredits && ' · '}</>}
               {(!resetReason || showCredits) && <SourceQuotaBalance left={resetReason ? null : left ?? null} credits={backup ?? null} creditsDisabled={creditsDisabled}
-                usingCredits={showCredits && (node.subscriptionQuota?.exhausted ?? left === 0) && !off && !reason && !creditsDisabled} />}
+                usingCredits={showCredits && (exhausted ?? left === 0) && !off && !reason && !creditsDisabled} />}
             </span>
           ) : left != null ? (
             <span data-model-group-node-left className={cn(balanceClassName,
@@ -350,7 +353,7 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
   };
 
   const folds = useModelGroupMapFolds();
-  const { groups, accounts, edges, enabledNodes, reasons, creditsAt, poolCreditAccounts, foldOf, foldableRoutes } = useMemo(() => {
+  const { groups, accounts, edges, enabledNodes, reasons, creditsAt, poolCreditAccounts, localAccountCreditsUnapproved, foldOf, foldableRoutes } = useMemo(() => {
     const everyNode = [...allGroups.flatMap((group) => [...group.routes, ...group.sources]), ...allAccounts];
     const kindOf = new Map(everyNode.map((node) => [node.id, node.kind]));
     const next = new Map<string, MapEdge[]>();
@@ -368,7 +371,16 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
       }
     };
     for (const group of allGroups) for (const route of group.routes) visitEnabled(route.id);
-    const creditsReach = reachableCredits(allEdges, new Map(everyNode.map((node) => [node.id, node])));
+    const nodesById = new Map(everyNode.map((node) => [node.id, node]));
+    const localAccountCreditsUnapproved = new Map<string, boolean>();
+    for (const edge of allEdges) {
+      if (edge.displayOnly !== 'localAccount' || edge.off || edge.unavailable || !enabledNodes.has(edge.from)) continue;
+      const candidate = nodesById.get(edge.from)?.candidate;
+      const accountId = candidate && creditsAccountNodeId(candidate, pools);
+      if (accountId) localAccountCreditsUnapproved.set(edge.to,
+        (localAccountCreditsUnapproved.get(edge.to) ?? true) && creditsUnapproved.has(accountId));
+    }
+    const creditsReach = reachableCredits(allEdges, nodesById);
     const creditsAt = (id: string): CreditsBackup | null => (enabledNodes.has(id) ? creditsReach(id) : null);
     const behind = (id: string, seen = new Set<string>()): Set<string> => {
       for (const edge of next.get(id) ?? []) {
@@ -405,11 +417,11 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
       groups: allGroups.map((group) => ({ ...group, sources: group.sources.filter(keep), sourcesEmpty: group.sources.length === 0 })),
       accounts: allAccounts.filter(keep),
       edges: shownEdges,
-      enabledNodes, reasons, creditsAt, poolCreditAccounts,
+      enabledNodes, reasons, creditsAt, poolCreditAccounts, localAccountCreditsUnapproved,
       foldOf,
       foldableRoutes: allGroups.flatMap((group) => group.routes).filter((route) => foldOf.has(route.id)).map((route) => route.id),
     };
-  }, [allGroups, allAccounts, allEdges, folds.collapsed]);
+  }, [allGroups, allAccounts, allEdges, folds.collapsed, creditsUnapproved, pools]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const nodeRefs = useRef(new Map<string, HTMLElement>());
@@ -449,7 +461,13 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
     return createRelationGraphTraversal(edges, nodes);
   }, [edges, groups, accounts]);
   const related = useMemo(() => (hovered ? traversal.related(hovered) : null), [hovered, traversal]);
-  const scoped = useMemo(() => (hovered ? traversal.accountLeft(hovered) : null), [hovered, traversal]);
+  const scoped = useMemo(() => (hovered ? traversal.accountBalance(hovered) : null), [hovered, traversal]);
+  const groupAccounts = new Set<string>();
+  const otherAccounts = new Set<string>();
+  if (related) for (const edge of edges) {
+    if (!related.edges.has(mapEdgeKey(edge)) || !edge.to.startsWith('account:')) continue;
+    (edge.displayOnly === 'remoteGroup' ? groupAccounts : otherAccounts).add(edge.to);
+  }
   const edgeEnabled = (edge: MapEdge) => !edge.off && !edge.unavailable && enabledNodes.has(edge.from);
   const paths = edges
     .map((edge) => {
@@ -490,10 +508,12 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
           <MapNodeButton
             key={node.id}
             node={displayNode(node)}
-            left={scoped?.has(node.id) ? scoped.get(node.id) : node.subscriptionQuota?.left ?? node.left}
+            left={scoped?.has(node.id) ? scoped.get(node.id)?.left : node.subscriptionQuota?.left ?? node.left}
+            exhausted={scoped?.get(node.id)?.exhausted ?? node.subscriptionQuota?.exhausted}
             credits={creditsAt(node.id)}
+            creditsIsolated={groupAccounts.has(node.id) && !otherAccounts.has(node.id)}
             creditsManagedByPool={poolCreditAccounts.has(node.id)}
-            creditsUnapproved={node.kind === 'account' ? !!node.credits && creditsUnapproved.has(node.id)
+            creditsUnapproved={node.kind === 'account' ? !!node.credits && (localAccountCreditsUnapproved.get(node.id) ?? creditsUnapproved.has(node.id))
               : node.kind === 'source' && !!node.candidate && !node.candidate.agentDeviceId
                 && creditsUnapproved.has(creditsAccountNodeId(node.candidate, pools) ?? '')}
             active={!!related?.nodes.has(node.id)}

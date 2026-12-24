@@ -293,6 +293,7 @@ test('personal controls share the Host transports and return only the desktop vi
   assert.equal(linked.status.kind, 'connected');
   assert.equal(linked.status.appId, f.discord.appId);
   assert.equal(linked.ownerUserId, f.discord.ownerUserId);
+  assert.equal(linked.lifecycleAnnouncement, false);
   assert.ok(!('connectionId' in linked));
   const releaseGuild = f.discord.holdNextGuildCreate();
   try {
@@ -306,7 +307,10 @@ test('personal controls share the Host transports and return only the desktop vi
   const discord = f.telegram.discordRemote()!;
   await until(() => discord.readStatus().status.kind === 'connected');
   assert.equal(discord.readStatus().appId, f.discord.appId);
-  assert.equal((await b.run('discordBot:disconnect')).status.kind, 'idle');
+  assert.deepEqual(await discord.control({ action: 'set-lifecycle-announcement', enabled: true }), { ok: true, lifecycleAnnouncement: true });
+  const removed = await b.run('discordBot:disconnect');
+  assert.equal(removed.status.kind, 'idle');
+  assert.equal(removed.lifecycleAnnouncement, true);
 });
 
 test('only live native documents may enter any IM operation', async t => {

@@ -1,5 +1,10 @@
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import {
+  adaptImBotToExecutionSubject,
+  type ImBotAdapterChannel,
+} from '@cindy/maker-shared/execution-policy';
 import { AcpActionRequiredError, AgentStartupStoppedError, AgentStartupCleanupPendingError } from '@cindy/maker-core';
+import { shouldHardDenyChannelDestructive } from '../../policy/executionPolicyBridgeCore.js';
 import { readTopicBindingCreatedAt } from '../feishu/topicBinding.js';
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 
@@ -282,6 +287,7 @@ interface TurnState {
   outboundTurnToken: string | null;
   presenter: TurnPresenter;
   mediaAbsPaths: string[];
+  unsentImagesReported: boolean;
   allowedFileRoots: string[];
   done: boolean;
   hadOutput: boolean;
@@ -314,6 +320,7 @@ interface TurnState {
   commitChunkedFinal?: ChannelToolScope['commitChunkedFinal'];
   queueMode: 'internal' | 'external';
   followAuthRoute: ImDefaultRoute | null;
+  authenticatedRoute?: ImDefaultRoute;
   deferAuthToModelGroup?: boolean;
   preWireSourceSwitchNotice?: string | null;
   terminalPromise: Promise<ImTurnTerminal>;
@@ -327,6 +334,7 @@ interface QueuedSend {
   contextSnapshot?: ImContextSnapshot;
   wecomDirectReply?: ImMessageSource['wecomDirectReply'];
   telegramDirectReply?: ImMessageSource['telegramDirectReply'];
+  imessageDirectReply?: ImMessageSource['imessageDirectReply'];
   messageOrigin?: ImMessageOrigin;
   autoReviewReferences?: AutoReviewUserReferences;
   turn: TurnState;
@@ -339,6 +347,7 @@ interface QueuedSend {
   beforeProviderStart?: () => Promise<void>;
   onRouteResolved?: (sessionId: string) => void | Promise<void>;
   turnPermissionPolicy?: TurnPermissionPolicy;
+  onInteractionStateChange?: TurnPermissionPolicy['onInteractionStateChange'];
   requesterIsOwner?: boolean;
   protectedContent?: boolean;
   groupHistoryAccess?: GroupHistoryAccessScope;
@@ -480,6 +489,7 @@ export interface ImRunAgentTurnArgs {
   onRouteResolved?: (sessionId: string) => void | Promise<void>;
   trackBackgroundTask?: (operation: () => Promise<void>) => void;
   turnPermissionPolicy?: TurnPermissionPolicy;
+  onInteractionStateChange?: TurnPermissionPolicy['onInteractionStateChange'];
   inheritCompanionOwnerPermissions?: boolean;
   requesterIsOwner?: boolean;
   questionRespondentId?: string;
@@ -601,6 +611,7 @@ export interface ImTurnRunnerDeps {
   channelDefaultRoute?: Pick<ImChannelDefaultRouteSync, 'previewSwitchTarget' | 'syncBeforeWiring'>;
   companion?: ImCompanionRouteDeps;
   canSwitchAccount?: (sessionId: string) => Promise<boolean>;
+  isChannelBoundSourceDisabled?: (sessionId: string) => Promise<boolean>;
   canUseModelGroupOverloadFallback?: (sessionId: string) => Promise<boolean>;
   canUseBotRuntimeFallback?: (sessionId: string) => Promise<boolean>;
   tryModelGroupOverloadFallback?: (
@@ -998,8 +1009,36 @@ export function createTurnRunner(
     return dispatchAgentTurnInternal(args);
   }
 
-  function isPersonalGuest(args: Pick<ImRunAgentTurnArgs, 'botContextId' | 'userId' | 'requesterIsOwner' | 'notificationSessionId'>): boolean {
-    if (!deps.personalGuests || args.requesterIsOwner === true || args.notificationSessionId) return false;
+  function resolveTurnRequesterIsOwner(
+    requesterIsOwner: boolean | undefined,
+    channelToolScope: ChannelToolScope | undefined,
+  ): boolean {
+    if (channelToolScope !== undefined) {
+      return channelToolScope.requesterIsOwner === true && requesterIsOwner !== false;
+    }
+    return requesterIsOwner === true;
+  }
+
+  function resolveLiveTurnRequesterIsOwner(
+    item: Pick<QueuedSend, 'requesterIsOwner' | 'channelToolScope'>,
+  ): boolean {
+    if (!resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {
+      return false;
+    }
+    if (item.channelToolScope?.assertCurrent) {
+      try {
+        item.channelToolScope.assertCurrent();
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function isPersonalGuest(
+    args: Pick<ImRunAgentTurnArgs, 'botContextId' | 'userId' | 'requesterIsOwner' | 'channelToolScope' | 'notificationSessionId'>,
+  ): boolean {
+    if (!deps.personalGuests || resolveTurnRequesterIsOwner(args.requesterIsOwner, args.channelToolScope) || args.notificationSessionId) return false;
     return !companionBotIdFor(args.botContextId, args.userId) ||
       (isImChatSettingsChannel(channel) && imChatIdOfLane(channel, args.userId) !== null);
   }
@@ -1277,6 +1316,7 @@ export function createTurnRunner(
     const cold = Boolean(preWire.row);
     let activeRow = preWire.row ?? row;
     let routeRow = effectiveRuntimeAuthRow(activeRow);
+    let authenticatedRoute = target.authChecked ? routeOfRow(routeRow) : undefined;
     const coldCompanion = target.botOwned && (!!cold || (!sessionStates.has(row.id)
       && !wiringInFlight.has(row.id) && !getMaker().getSession(row.id)));
     const allowedFileRoots = resolveTurnFileRoots(row.workingDir, row.remoteHostId);
@@ -1363,7 +1403,10 @@ export function createTurnRunner(
           : routeRow;
         const auth = await checkImRouteAuthDetailed(authRow, undefined, authCheckDeps());
         if (!preWire.isCurrent()) return abortBeforeWiring();
-        if (auth.ok) break;
+        if (auth.ok) {
+          authenticatedRoute = routeOfRow(authRow);
+          break;
+        }
         if (auth.remoteError && !followTarget) {
           const refreshed = await recoverPreWire(auth.remoteError, 'remote-auth');
           if (!preWire.isCurrent()) return abortBeforeWiring();
@@ -1377,7 +1420,8 @@ export function createTurnRunner(
           !cold &&
           !followTarget &&
           Boolean(deps.acquirePendingAgentSwitch) &&
-          (await deps.canUseModelGroupOverloadFallback?.(row.id).catch(() => false)) === true;
+          ((await deps.canUseModelGroupOverloadFallback?.(row.id).catch(() => false)) === true
+            || (await deps.isChannelBoundSourceDisabled?.(row.id).catch(() => false)) === true);
         if (canDeferToModelGroup) {
           deferAuthToModelGroup = true;
           break;
@@ -1474,6 +1518,7 @@ export function createTurnRunner(
       streamingOutputInvalidated: false,
       presenter: createTurnPresenter({ mode: 'buffer-replace', channel }),
       mediaAbsPaths: [],
+      unsentImagesReported: false,
       allowedFileRoots,
       done: false,
       hadOutput: false,
@@ -1509,6 +1554,7 @@ export function createTurnRunner(
         : undefined,
       queueMode: args.queueMode,
       followAuthRoute: followTarget ?? null,
+      ...(authenticatedRoute ? { authenticatedRoute } : {}),
       ...(deferAuthToModelGroup ? { deferAuthToModelGroup: true } : {}),
       terminalPromise,
       resolveTerminal,
@@ -1555,6 +1601,7 @@ export function createTurnRunner(
             await completeTurnCallbackAfterAck(turn);
             return { kind: 'rejected', reason: 'missing_auth' };
           }
+          turn.authenticatedRoute = routeOfRow(effectiveRuntimeAuthRow(refreshed));
           if (deferAuthToModelGroup) turn.deferAuthToModelGroup = false;
         }
         wireTarget = {
@@ -1672,10 +1719,14 @@ export function createTurnRunner(
       contextAttachments: args.contextAttachments,
       replyContext: args.replyContext,
     });
+    const effectiveRequesterIsOwner = resolveTurnRequesterIsOwner(
+      args.requesterIsOwner,
+      args.channelToolScope,
+    );
     const item: QueuedSend = {
       checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
-      ...directReplySourceFor(target, botContextId, userId, args.requesterIsOwner),
+      ...directReplySourceFor(target, botContextId, userId, effectiveRequesterIsOwner),
       ...(args.messageOrigin ? { messageOrigin: args.messageOrigin } : {}),
       ...(autoReviewReferences ? { autoReviewReferences } : {}),
       turn,
@@ -1694,13 +1745,18 @@ export function createTurnRunner(
       queueMode: args.queueMode,
       ...(args.beforeProviderStart ? { beforeProviderStart: args.beforeProviderStart } : {}),
       ...(args.onRouteResolved ? { onRouteResolved: args.onRouteResolved } : {}),
-      ...(args.turnPermissionPolicy && !(args.inheritCompanionOwnerPermissions === true
-        && args.requesterIsOwner === true && target.botOwned)
+      ...(args.onInteractionStateChange ?? args.turnPermissionPolicy?.onInteractionStateChange
+        ? {
+            onInteractionStateChange:
+              args.onInteractionStateChange ?? args.turnPermissionPolicy?.onInteractionStateChange,
+          }
+        : {}),
+      ...(args.turnPermissionPolicy && !effectiveRequesterIsOwner
         ? {
             turnPermissionPolicy: withGuestMemoryConfirmation(args.turnPermissionPolicy),
           }
         : {}),
-      ...(args.requesterIsOwner === true ? { requesterIsOwner: true } : {}),
+      ...(effectiveRequesterIsOwner ? { requesterIsOwner: true } : {}),
       ...(guestCapped ? { guestCapped: true } : {}),
       ...(companionChatId && target.botOwned ? {
         companionGroup: { botId: botContextId, companionId: target.botOwned.botId, chatId: companionChatId },
@@ -1819,13 +1875,26 @@ export function createTurnRunner(
     botContextId: string,
     userId: string,
     requesterIsOwner: boolean | undefined,
-  ): Pick<ImMessageSource, 'wecomDirectReply' | 'telegramDirectReply'> {
+  ): Pick<ImMessageSource, 'wecomDirectReply' | 'telegramDirectReply' | 'imessageDirectReply'> {
     if (target.botOwned?.lane !== 'canonical' || requesterIsOwner !== true) return {};
     if (channel === 'wecom') {
       return { wecomDirectReply: { botContextId, companionId: target.botOwned.botId, userId } };
     }
     if (channel === 'telegram') {
       return { telegramDirectReply: { botContextId, companionId: target.botOwned.botId, userId } };
+    }
+    if (channel === 'imessage') {
+      const origin = 'connectedOrigin' in im && typeof im.connectedOrigin === 'string' && im.connectedOrigin
+        ? im.connectedOrigin
+        : undefined;
+      return {
+        imessageDirectReply: {
+          botContextId,
+          companionId: target.botOwned.botId,
+          userId,
+          ...(origin ? { origin } : {}),
+        },
+      };
     }
     return {};
   }
@@ -1847,6 +1916,7 @@ export function createTurnRunner(
             item.messageOrigin,
           ), ...(item.wecomDirectReply ? { wecomDirectReply: item.wecomDirectReply } : {}),
           ...(item.telegramDirectReply ? { telegramDirectReply: item.telegramDirectReply } : {}),
+          ...(item.imessageDirectReply ? { imessageDirectReply: item.imessageDirectReply } : {}),
           ...(item.channelToolScope?.channel === 'feishu' && item.channelToolScope.requesterIsOwner
             && item.turn.scopeKey?.startsWith('feishu-topic:') && item.channelToolScope.im.getOwnerOpenId()
             ? { feishuReply: { botContextId: item.channelToolScope.botId,
@@ -1877,7 +1947,7 @@ export function createTurnRunner(
     };
     markSeededIfAccepted?: () => void;
   } {
-    if (item.requesterIsOwner !== true) return { sendOptions: {} };
+    if (!resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) return { sendOptions: {} };
     const hadOutput = options?.hadOutput === true;
     const sameLiveSession = liveUnpersistedMakerSessions.has(makerSession);
     const restoreIncomplete = () => {
@@ -2186,18 +2256,23 @@ export function createTurnRunner(
         );
       }
       const followAuthRoute = item.turn.followAuthRoute;
-      if (followAuthRoute || state.botLane || item.turn.deferAuthToModelGroup) {
+      const authenticated = deps.acquirePendingAgentSwitch && deps.isChannelBoundSourceDisabled
+        ? item.turn.authenticatedRoute : undefined;
+      if (followAuthRoute || state.botLane || item.turn.deferAuthToModelGroup || authenticated) {
         const landed = await repo.peekSessionById(rowId);
         if (state.botLane && !landed) {
           throw new Error(`companion session ${rowId} missing before route authentication`);
         }
+        const landedAuthRow = landed ? effectiveRuntimeAuthRow(landed) : undefined;
+        const changedAuthRoute = authenticated && landedAuthRow
+          && !sameImDefaultRoute({ ...routeOfRow(landedAuthRow), effort: null }, { ...authenticated, effort: null });
         if (
-          landed &&
+          landed && landedAuthRow &&
           (state.botLane ||
-            item.turn.deferAuthToModelGroup ||
+            item.turn.deferAuthToModelGroup || changedAuthRoute ||
             (followAuthRoute && !sameImDefaultRoute(routeOfRow(landed), followAuthRoute)))
         ) {
-          const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(landed), undefined, authCheckDeps());
+          const auth = await checkImRouteAuthDetailed(landedAuthRow, undefined, authCheckDeps());
           if (!auth.ok) {
             const attached = state.attached || !!state.botLane;
             const authStatus = { ...auth, agentKind: landed.agentKind as AgentKind, model: landed.model };
@@ -2413,6 +2488,19 @@ export function createTurnRunner(
               });
             },
           } : {};
+          const liveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
+          const shouldHardDenyDestructive = () =>
+            shouldHardDenyChannelDestructive(
+              adaptImBotToExecutionSubject({
+                channel: channel as ImBotAdapterChannel,
+                isOwner: resolveLiveTurnRequesterIsOwner(item),
+                chatKind: item.channelToolScope?.chatKind ?? 'group',
+                companion: Boolean(item.companionGroup),
+                guestCapped: item.guestCapped === true,
+              }),
+            );
+          const interactionStateChange =
+            item.onInteractionStateChange ?? effectiveTurnPolicy?.onInteractionStateChange;
           item.turn.interactionRouteLease =
             effectiveTurnPolicy?.confirmationSurface === 'desktop'
               ? beginInteractionRoute(state.makerSession, {
@@ -2422,15 +2510,15 @@ export function createTurnRunner(
                     ...questionPresentation,
                     origin: effectiveTurnPolicy.origin,
                     interactionSurface: 'desktop',
-                    requesterAuthority: item.requesterIsOwner === true ? 'owner' : 'unknown',
+                    requesterAuthority: liveRequesterIsOwner ? 'owner' : 'unknown',
                     ...(effectiveTurnPolicy.confirmationTimeoutMs
                       ? {
                           timeoutMs: effectiveTurnPolicy.confirmationTimeoutMs,
                         }
                       : {}),
-                    ...(effectiveTurnPolicy.onInteractionStateChange
+                    ...(interactionStateChange
                       ? {
-                          onStateChange: effectiveTurnPolicy.onInteractionStateChange,
+                          onStateChange: interactionStateChange,
                         }
                       : {}),
                   },
@@ -2443,12 +2531,12 @@ export function createTurnRunner(
                     origin: effectiveTurnPolicy?.origin ?? { kind: 'im', channel },
                     interactionSurface: 'channel-card',
                     sourceDescription: item.turn.sourceDescription,
-                    requesterAuthority: item.requesterIsOwner === true ? 'owner' : 'unknown',
+                    requesterAuthority: liveRequesterIsOwner ? 'owner' : 'unknown',
                     ...(effectiveTurnPolicy?.confirmationTimeoutMs
                       ? { timeoutMs: effectiveTurnPolicy.confirmationTimeoutMs }
                       : {}),
-                    ...(effectiveTurnPolicy?.onInteractionStateChange
-                      ? { onStateChange: effectiveTurnPolicy.onInteractionStateChange }
+                    ...(interactionStateChange
+                      ? { onStateChange: interactionStateChange }
                       : {}),
                   },
                   handle: handleInteractionFor(
@@ -2456,11 +2544,21 @@ export function createTurnRunner(
                     userId,
                     item.turn.scopeKey,
                     effectiveTurnPolicy?.confirmationTimeoutMs,
+                    shouldHardDenyDestructive,
                   ),
                   permissionGuard: (request) => {
-                    const guard = checkChannelDestructiveToolCall(request.toolName, request.input, request.metadata);
+                    if (!shouldHardDenyDestructive()) return null;
+                    const guard = checkChannelDestructiveToolCall(
+                      request.toolName,
+                      request.input,
+                      request.metadata,
+                    );
                     return guard.destructive
-                      ? { kind: 'permission', behavior: 'deny', reason: `[destructiveGuard] ${guard.reason}` }
+                      ? {
+                          kind: 'permission',
+                          behavior: 'deny',
+                          reason: `[destructiveGuard] ${guard.reason}`,
+                        }
                       : null;
                   },
                   onCancel: (requestId, decision) =>
@@ -2969,9 +3067,10 @@ export function createTurnRunner(
     notificationReply: boolean | undefined,
     policy?: TurnPermissionPolicy,
   ): { kind: 'user'; surface: 'im' } {
-    const turnRequesterIsOwner = item.channelToolScope
-      ? item.channelToolScope.requesterIsOwner
-      : item.requesterIsOwner === true;
+    const turnRequesterIsOwner = resolveTurnRequesterIsOwner(
+      item.requesterIsOwner,
+      item.channelToolScope,
+    );
     if (channel === 'telegram' && ownsChannelOutput(state) && !notificationReply) {
       return telegramOriginForTurn(state, userId, scopeKey, turnRequesterIsOwner, policy) as { kind: 'user'; surface: 'im' };
     }
@@ -4244,14 +4343,22 @@ export function createTurnRunner(
         }
       }
       const projectedBody = composeOutboundBody(t.buffer, true);
+      let unsentTextImages = 0;
+      const unsentTextPaths = new Set<string>();
       if (output.kind === 'chunked-text' && !state.makerSession.remoteHostId && projectedBody.includes('![')) {
         const materialized = await materializeLocalMarkdownImages({
           text: projectedBody, workingDir: state.workingDir, sessionId: state.makerSession.id,
-          maxImages: 4, existingAbsPaths: t.mediaAbsPaths,
+          maxImages: 4, existingAbsPaths: t.mediaAbsPaths, separateUnsentCount: true,
         });
         t.buffer = materialized.text;
         for (const absPath of materialized.absPaths) {
           if (!t.mediaAbsPaths.includes(absPath)) t.mediaAbsPaths.push(absPath);
+        }
+        unsentTextImages = materialized.unsentImages ?? 0;
+        for (const absPath of materialized.unsentAbsPaths ?? []) unsentTextPaths.add(absPath);
+        if (unsentTextImages > 0 && t.mediaAbsPaths.length === 0) {
+          t.buffer = withUnsentImagesNotice(t.buffer, unsentTextImages);
+          unsentTextImages = 0;
         }
       } else if (output.kind === 'rich-card' && !state.makerSession.remoteHostId && projectedBody.includes('![')) {
         t.buffer = await materializeLocalMarkdownImageRefs({ text: projectedBody, sessionId: state.makerSession.id })
@@ -4259,7 +4366,7 @@ export function createTurnRunner(
       }
       if (sessionStates.get(state.makerSession.id) !== state) return;
       const fallbackPlan =
-        errMsg || aborted || !t.buffer.trim() ? buildPlanSnapshot(t.activity) : null;
+        errMsg || aborted || (!t.buffer.trim() && unsentTextImages === 0) ? buildPlanSnapshot(t.activity) : null;
       const structuredTranspondPlan =
         fallbackPlan && channel === 'feishu' ? fallbackPlan : null;
       const planMarkdown =
@@ -4271,17 +4378,40 @@ export function createTurnRunner(
         planMarkdown ? { planMarkdown } : undefined,
       );
       const body = errMsg ? [base, ui.agent.runtimeError(errMsg)].filter(Boolean).join('\n\n') : base;
+      const routeStillCurrent = async (): Promise<boolean> => {
+        if (sessionStates.get(state.makerSession.id) !== state) return false;
+        if (!t.finalRouteCurrent) return true;
+        return await t.finalRouteCurrent() && sessionStates.get(state.makerSession.id) === state;
+      };
+      if (!await routeStillCurrent()) return;
       if (output.kind === 'chunked-text') {
-        if (body) {
-          await im.sendMarkdownText(state.userId, body, { threadTs: state.scopeKey });
+        const trimmedBody = body.trim();
+        if (trimmedBody && !(channel === 'imessage' && trimmedBody === 'NO_REPLY')) {
+          const sent = await im.sendMarkdownText(state.userId, body, { threadTs: state.scopeKey });
+          if (sent && typeof sent === 'object' && 'ok' in sent && sent.ok === false) return;
         }
-        for (const absPath of t.mediaAbsPaths.slice(0, 4)) {
-          if (sessionStates.get(state.makerSession.id) !== state) return;
-          await im.sendFile(state.userId, absPath, undefined, { threadTs: state.scopeKey });
+        let unsentImages = unsentTextImages + t.mediaAbsPaths.slice(4).filter((absPath) => !unsentTextPaths.has(absPath)).length;
+        const reportUnsentImages = async () => {
+          if (unsentImages > 0 && await routeStillCurrent()) {
+            await im.sendMarkdownText(state.userId, imText('imBot.text.shared.images.notSent', { count: unsentImages }), {
+              threadTs: state.scopeKey,
+            });
+          }
+        };
+        try {
+          for (const absPath of t.mediaAbsPaths.slice(0, 4)) {
+            if (!await routeStillCurrent()) return;
+            const sent = await im.sendFile(state.userId, absPath, undefined, { threadTs: state.scopeKey });
+            if (!sent.ok && channel === 'imessage' && t.finalRouteCurrent) return;
+            if (!sent.ok && sent.reason !== 'SEND_FAIL' && !unsentTextPaths.has(absPath)) unsentImages += 1;
+          }
+        } catch (error) {
+          await reportUnsentImages().catch(() => log.warn('unsent image notice failed'));
+          throw error;
         }
+        await reportUnsentImages();
         return;
       }
-      if (t.finalRouteCurrent && (!await t.finalRouteCurrent() || sessionStates.get(state.makerSession.id) !== state)) return;
       const handle = await ensureTranspondHandle(state, t);
       if (sessionStates.get(state.makerSession.id) !== state) return;
       if (t.held) for (const absPath of t.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
@@ -4981,6 +5111,7 @@ export function createTurnRunner(
             terminal: turn.terminalKind,
             threadTs: turn.scopeKey,
             ...(turn.mediaAbsPaths.length > 0 ? { mediaAbsPaths: turn.mediaAbsPaths } : {}),
+            ...(turn.unsentImagesReported ? { unsentImagesReported: true } : {}),
             allowedFileRoots: turn.allowedFileRoots,
             ...(turn.terminalErrorCode ? { errorCode: turn.terminalErrorCode } : {}),
           });
@@ -5384,6 +5515,19 @@ export function createTurnRunner(
               scope: item.channelToolScope,
             });
           }
+          const retryLiveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
+          const shouldRetryHardDenyDestructive = () =>
+            shouldHardDenyChannelDestructive(
+              adaptImBotToExecutionSubject({
+                channel: channel as ImBotAdapterChannel,
+                isOwner: resolveLiveTurnRequesterIsOwner(item),
+                chatKind: item.channelToolScope?.chatKind ?? 'group',
+                companion: Boolean(item.companionGroup),
+                guestCapped: item.guestCapped === true,
+              }),
+            );
+          const retryInteractionStateChange =
+            item.onInteractionStateChange ?? effectiveTurnPolicy?.onInteractionStateChange;
           turn.interactionRouteLease =
             effectiveTurnPolicy?.confirmationSurface === 'desktop'
               ? beginInteractionRoute(state.makerSession, {
@@ -5392,12 +5536,12 @@ export function createTurnRunner(
                     turnId: turn.turnId,
                     origin: effectiveTurnPolicy.origin,
                     interactionSurface: 'desktop',
-                    requesterAuthority: item.requesterIsOwner === true ? 'owner' : 'unknown',
+                    requesterAuthority: retryLiveRequesterIsOwner ? 'owner' : 'unknown',
                     ...(effectiveTurnPolicy.confirmationTimeoutMs
                       ? { timeoutMs: effectiveTurnPolicy.confirmationTimeoutMs }
                       : {}),
-                    ...(effectiveTurnPolicy.onInteractionStateChange
-                      ? { onStateChange: effectiveTurnPolicy.onInteractionStateChange }
+                    ...(retryInteractionStateChange
+                      ? { onStateChange: retryInteractionStateChange }
                       : {}),
                   },
                 })
@@ -5408,12 +5552,12 @@ export function createTurnRunner(
                     origin: effectiveTurnPolicy?.origin ?? { kind: 'im', channel },
                     interactionSurface: 'channel-card',
                     sourceDescription: turn.sourceDescription,
-                    requesterAuthority: item.requesterIsOwner === true ? 'owner' : 'unknown',
+                    requesterAuthority: retryLiveRequesterIsOwner ? 'owner' : 'unknown',
                     ...(effectiveTurnPolicy?.confirmationTimeoutMs
                       ? { timeoutMs: effectiveTurnPolicy.confirmationTimeoutMs }
                       : {}),
-                    ...(effectiveTurnPolicy?.onInteractionStateChange
-                      ? { onStateChange: effectiveTurnPolicy.onInteractionStateChange }
+                    ...(retryInteractionStateChange
+                      ? { onStateChange: retryInteractionStateChange }
                       : {}),
                   },
                   handle: handleInteractionFor(
@@ -5421,11 +5565,21 @@ export function createTurnRunner(
                     userId,
                     turn.scopeKey,
                     effectiveTurnPolicy?.confirmationTimeoutMs,
+                    shouldRetryHardDenyDestructive,
                   ),
                   permissionGuard: (request) => {
-                    const guard = checkChannelDestructiveToolCall(request.toolName, request.input, request.metadata);
+                    if (!shouldRetryHardDenyDestructive()) return null;
+                    const guard = checkChannelDestructiveToolCall(
+                      request.toolName,
+                      request.input,
+                      request.metadata,
+                    );
                     return guard.destructive
-                      ? { kind: 'permission', behavior: 'deny', reason: `[destructiveGuard] ${guard.reason}` }
+                      ? {
+                          kind: 'permission',
+                          behavior: 'deny',
+                          reason: `[destructiveGuard] ${guard.reason}`,
+                        }
                       : null;
                   },
                   onCancel: (requestId, decision) =>
@@ -5685,6 +5839,7 @@ export function createTurnRunner(
             terminal: turn.terminalKind,
             threadTs: turn.scopeKey,
             ...(turn.mediaAbsPaths.length > 0 ? { mediaAbsPaths: turn.mediaAbsPaths } : {}),
+            ...(turn.unsentImagesReported ? { unsentImagesReported: true } : {}),
           });
         } else {
           if (fallbackText.trim()) {
@@ -5813,6 +5968,10 @@ export function createTurnRunner(
     maybeDispatchNextQueued(state, userId);
   }
 
+  function withUnsentImagesNotice(text: string, count: number): string {
+    return `${text.trimEnd()}\n\n${imText('imBot.text.shared.images.notSent', { count })}`;
+  }
+
   async function materializeTurnLocalImages(state: SessionState, turn: TurnState): Promise<void> {
     if (turn.allowedFileRoots.length === 0) return;
     const projectedBody = composeOutboundBody(turn.presenter.wholeText(), true);
@@ -5830,11 +5989,18 @@ export function createTurnRunner(
         sessionId: state.makerSession.id,
         maxImages: 4,
         existingAbsPaths: [...turn.mediaAbsPaths],
+        ...(output.maxReplyImages !== undefined ? { separateUnsentCount: true } : {}),
       });
-      turn.presenter.replaceBody(materialized.text);
       for (const absPath of materialized.absPaths) {
         if (!turn.mediaAbsPaths.includes(absPath)) turn.mediaAbsPaths.push(absPath);
       }
+      const unsentTextImages = materialized.unsentImages ?? 0;
+      const unsentAttachments = turn.mediaAbsPaths.slice(output.maxReplyImages ?? Infinity)
+        .filter((absPath) => !materialized.unsentAbsPaths?.includes(absPath)).length;
+      turn.unsentImagesReported = unsentTextImages > 0;
+      turn.presenter.replaceBody(unsentTextImages > 0
+        ? withUnsentImagesNotice(materialized.text, unsentTextImages + unsentAttachments)
+        : materialized.text);
     } catch (err) {
       log.warn(
         `local markdown image materialization failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
@@ -5847,8 +6013,13 @@ export function createTurnRunner(
     userId: string,
     scopeKey?: string,
     confirmationTimeoutMs?: number,
+    shouldHardDenyDestructive: boolean | (() => boolean) = true,
   ) {
     return async (rawReq: InteractionRequest, sharedPermission?: SharedPermission): Promise<InteractionDecision> => {
+      const hardDenyDestructive =
+        typeof shouldHardDenyDestructive === 'function'
+          ? shouldHardDenyDestructive()
+          : shouldHardDenyDestructive;
       const req: InteractionRequest =
         rawReq.kind === 'permission'
           ? {
@@ -5865,7 +6036,7 @@ export function createTurnRunner(
 
       if (output.kind === 'chunked-text') {
         if (adapter.handleTextInteraction) {
-          if (req.kind === 'permission') {
+          if (hardDenyDestructive && req.kind === 'permission') {
             const guard = checkChannelDestructiveToolCall(req.toolName, req.input, req.metadata);
             if (guard.destructive) {
               log.warn(`destructive tool blocked: ${req.toolName} (${guard.reason})`);
@@ -5899,7 +6070,7 @@ export function createTurnRunner(
         };
       }
 
-      if (req.kind === 'permission') {
+      if (hardDenyDestructive && req.kind === 'permission') {
         const guard = checkChannelDestructiveToolCall(req.toolName, req.input, req.metadata);
         if (guard.destructive) {
           log.warn(`destructive tool blocked: ${req.toolName} (${guard.reason})`);

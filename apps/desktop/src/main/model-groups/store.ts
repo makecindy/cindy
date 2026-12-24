@@ -22,7 +22,7 @@ import { ownerScopedPath } from '../ownerContext.js';
 
 const log = desktopMakerLogger.child('model-groups-store');
 
-const STORED_KEYS = ['routes', 'sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoReservePercent', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
+const STORED_KEYS = ['routes', 'sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoReservePercent', 'autoEffort', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
 
 function storedOverrides(next: ModelGroupsConfig): Partial<ModelGroupsConfig> {
   return {
@@ -33,6 +33,7 @@ function storedOverrides(next: ModelGroupsConfig): Partial<ModelGroupsConfig> {
     ...(next.autoStrategy && Object.keys(next.autoStrategy).length > 0 ? { autoStrategy: next.autoStrategy } : {}),
     ...(next.autoSwitchOff?.length ? { autoSwitchOff: next.autoSwitchOff } : {}),
     ...(next.autoReservePercent && Object.keys(next.autoReservePercent).length > 0 ? { autoReservePercent: next.autoReservePercent } : {}),
+    ...(next.autoEffort && Object.keys(next.autoEffort).length > 0 ? { autoEffort: next.autoEffort } : {}),
     ...(next.autoSources && Object.keys(next.autoSources).length > 0 ? { autoSources: next.autoSources } : {}),
     ...(next.autoExceptions && Object.keys(next.autoExceptions).length > 0 ? { autoExceptions: next.autoExceptions } : {}),
     ...(next.autoModelShown && Object.keys(next.autoModelShown).length > 0 ? { autoModelShown: next.autoModelShown } : {}),
@@ -76,6 +77,10 @@ export function setModelGroupSourceCatalog(value: SourceCatalog, retryOnDisplay 
   for (const listener of remoteCatalogListeners) listener();
 }
 
+export function readModelGroupSourceCatalog(): SourceCatalog | null {
+  return catalog?.scope === ownerScope() ? catalog.value : null;
+}
+
 export function onModelGroupsStoredChanged(listener: () => void): () => void {
   return store.onChanged(listener);
 }
@@ -107,7 +112,7 @@ export function hasModelGroup(groupId: string): boolean {
   return findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: groupId }) !== null;
 }
 
-export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoReservePercent', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
+export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoReservePercent', 'autoEffort', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
 export type ModelGroupsKeptField = typeof MODEL_GROUPS_KEPT_FIELDS[number];
 
 function applySourceRowEdit(
@@ -210,6 +215,7 @@ function modelGroupsPatch(
     autoStrategy: pick('autoStrategy') ?? {},
     autoSwitchOff: pick('autoSwitchOff') ?? [],
     autoReservePercent: pick('autoReservePercent') ?? {},
+    autoEffort: pick('autoEffort') ?? {},
     autoSources: pick('autoSources') ?? {},
     autoExceptions: pick('autoExceptions') ?? {},
     autoModelShown: pick('autoModelShown') ?? {},

@@ -1,7 +1,9 @@
 const frame = /^at ((?:[A-Za-z_$][\w$]*\.){1,32}(?:[\w$-]+|<init>|<clinit>))\((Native Method|Unknown Source|[\w$-]+\.(?:java|kt)(?::\d{1,8})?|SourceFile(?::\d{1,8})?)\)$/;
 const cause = /^Caused by: (?:[A-Za-z_$][\w$]*\.){1,32}[\w$]+(?:Exception|Error)$/;
+const faultHeader = /^native-fault: tid=[1-9]\d{0,9} signal=([1-9]|[1-5]\d|6[0-4]) code=-?\d{1,10}$/;
+const faultFrame = /^#(?:\d|1\d|2[0-3]) pc [1-9a-f][0-9a-f]{0,15} (unknown|lib[\w.+-]{1,70}\.so) \(BuildId: (-|(?:[0-9a-f]{2}){4,64})\)$/;
 const nativeHeader = /^(native-tombstone(?:-signals|-libs|-system|-symbols)?|backtrace)(?:: | )(.+)$/;
-const nativeToken = /^(?:SIG(?:SEGV|BUS|ABRT|FPE|ILL|TRAP|KILL|SYS|PIPE)|(?:SEGV|BUS|FPE|ILL|SI)_[A-Z0-9_]{1,20}|lib(?:hermes|react|jsi|fabric|turbomodule|reanimated|worklets|cindy|onnx|webrtc|yoga|fbjni)[\w.-]{0,48}\.so|lib(?:c|art|android_runtime|log|utils|c\+\+_shared|hwui|GLESv2|EGL|binder|m|dl)\.so|_Z[NKTSV]?\d[\w$.]{3,116}|Java_(?:com_facebook|app_cindy|android|expo)_[\w]{2,100})$/;
+const nativeToken = /^(?:SIG(?:SEGV|BUS|ABRT|FPE|ILL|TRAP|KILL|SYS|PIPE)|(?:SEGV|BUS|FPE|ILL|SI)_[A-Z0-9_]{1,20}|lib(?:hermes|react|jsi|fabric|turbomodule|reanimated|worklets|cindy|onnx|webrtc|yoga|fbjni)[\w.-]{0,48}\.so|lib(?:appmodules|expo-modules-(?:core|jsi|v2|worklets)|expo-updates|gesturehandler|rnscreens|c|art|android_runtime|log|utils|c\+\+_shared|hwui|GLESv[23]|EGL|binder|m|dl|vulkan|gui|ui|webviewchromium|monochrome(?:_64|_32|_64_32|_32_64|_trichrome)?|skia|android|nativewindow|surfaceflinger|renderengine)\.so|_Z[NKTSV]?\d[\w$.]{3,116}|Java_(?:com_facebook|app_cindy|android|expo)_[\w]{2,100})$/;
 const credential = /(?:gh[pousr]_|github_pat_|sk-|eyJ[\w-]+\.|AKIA|AIza|Bearer_|xox[baprs]-)/i;
 const state = '(?:active|inactive|background|unknown)';
 const action = '(?:home|auth|settings|plugins|session|desktop|resource|companion|other)';
@@ -25,11 +27,16 @@ export function safeCrashClass(value: unknown): string | undefined {
     && /^(?:[A-Za-z_$][\w$]*\.){0,32}[A-Za-z_$][\w$]*$/.test(value) ? value : undefined;
 }
 
-export function crashEvidence(reason: unknown, raw: unknown, anr?: string) {
+export function crashEvidence(reason: unknown, raw: unknown, anr?: string, status?: unknown) {
   if (reason === 'anr' && (!anr || !anrPattern.test(anr) || !/^trace=(available|truncated)\|/.test(anr))) {
     return { stack: undefined, kind: 'unavailable' };
   }
+  const native = reason === 'native_crash';
+  const segv = reason === 'signaled' && status === 11;
+  const traceState = (native || segv) && typeof raw === 'string'
+    ? /^native-trace: (missing|failed|truncated|invalid|mismatch|no_frames)(?:\n|$)/.exec(raw)?.[1] : undefined;
   const lines: string[] = [];
+  let fault = false;
   let size = 0;
   let truncated = false;
   if (typeof raw === 'string') {
@@ -45,12 +52,23 @@ export function crashEvidence(reason: unknown, raw: unknown, anr?: string) {
         } else if (reason === 'java_crash' && cause.test(line)) {
           accepted = line;
         }
-      } else if (reason === 'native_crash') {
-        const match = nativeHeader.exec(line);
-        if (match) {
-          const tokens = match[2]!.split(', ').filter(token => nativeToken.test(token));
-          if (tokens.length) {
-            accepted = match[1] + (match[1] === 'backtrace' ? ' ' : ': ') + tokens.join(', ');
+      } else if (native || segv) {
+        const header = faultHeader.exec(line);
+        if (!traceState && !lines.length && header && (!segv || header[1] === '11')) {
+          fault = true;
+          accepted = line;
+        } else if (fault) {
+          const match = faultFrame.exec(line);
+          if (match && (match[1] === 'unknown' ? match[2] !== '-' : nativeToken.test(match[1]!))) {
+            accepted = line;
+          }
+        } else if (native) {
+          const match = nativeHeader.exec(line);
+          if (match) {
+            const tokens = match[2]!.split(', ').filter(token => nativeToken.test(token));
+            if (tokens.length) {
+              accepted = match[1] + (match[1] === 'backtrace' ? ' ' : ': ') + tokens.join(', ');
+            }
           }
         }
       }
@@ -63,8 +81,10 @@ export function crashEvidence(reason: unknown, raw: unknown, anr?: string) {
       size += accepted.length + 1;
     }
   }
+  if (fault && lines.length < 2) return { stack: undefined, kind: 'unavailable' };
   const stack = lines.some(line => !line.startsWith('Caused by:')) ? lines.join('\n') : undefined;
-  const kind = !stack ? 'unavailable' : reason === 'native_crash' ? 'native_tokens'
+  if (traceState) return { stack, kind: 'native_trace_' + traceState };
+  const kind = !stack ? 'unavailable' : fault ? 'native_frames' : native ? 'native_tokens'
     : reason === 'anr' ? 'anr_frames' : 'java_frames';
   return { stack, kind: truncated && stack ? kind + '_truncated' : kind };
 }
@@ -75,16 +95,22 @@ const count = '(?:u|0|1|2|4|8|16|32|64|128|256)';
 const workPattern = new RegExp(
   `^cpu=${duration}/${duration}\\|bg=${duration}\\|svc=(?:none|chat|work|upload|multiple|unknown)` +
   `\\|link=(?:stopped|connecting|online|unknown)\\|win=${duration}\\|q=${count}/${count}` +
-  `\\|rc=${count}\\|retry=${count}\\|io=${duration}\\|to=${count}$`,
+  `\\|rc=${count}\\|retry=${count}\\|io=${duration}\\|to=${count}` +
+  `(?:\\|thr=(?:idle|js|modules|ui|render|gc|net|webview|media|binder|other|u)\\|js=${duration}\\|by=(?:js|native))?$`,
 );
+const resourcePattern = /^(?:main|webview|other|unknown)\|(?:cpu=\d{1,3}%\|win=\d{1,9}s\|bg=\d{1,9}s\|limit=\d{1,3}%|cpu|binder|other|none)$/;
 const anrPattern = /^trace=(?:available|missing|failed|truncated)\|timeout=(?:input|service|broadcast|provider|unknown)\|wait=(?:monitor|object|park|binder|unknown)\|owner=(?:matched|unknown)$/;
 
-export function safeProcessEvidence(data: { origin?: unknown; work?: unknown; anr?: unknown; summaryMs?: unknown; reason?: unknown }) {
-  const { origin, work, anr, summaryMs } = data;
+export function safeProcessEvidence(data: {
+  origin?: unknown; work?: unknown; anr?: unknown; summaryMs?: unknown; reason?: unknown; resource?: unknown;
+}) {
+  const { origin, work, anr, summaryMs, resource } = data;
   return {
     ...(typeof origin === 'string' && origin.length <= 120 && originPattern.test(origin) ? { origin } : {}),
     ...(typeof work === 'string' && work.length <= 160 && workPattern.test(work) ? { work } : {}),
     ...(data.reason === 'anr' && typeof anr === 'string' && anr.length <= 96 && anrPattern.test(anr) ? { anr } : {}),
+    ...(data.reason === 'excessive_resource' && typeof resource === 'string' && resource.length <= 64
+      && resourcePattern.test(resource) ? { resource } : {}),
     ...(typeof summaryMs === 'number' && Number.isSafeInteger(summaryMs) && summaryMs > 0 && summaryMs < 1e14 ? { summaryMs } : {}),
   };
 }

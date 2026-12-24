@@ -54,6 +54,7 @@ export interface HostPromptDocumentTarget {
 
 export function createHostConfirmations(options: {
   current(): boolean;
+  canDeliverRegional?(channel: string): boolean;
   onRegistered?(registration: DocumentRegistration, endorsement: HostWindowEndorsement): void;
   onCaptureTrafficRegistered?(registration: DocumentRegistration, endorsement: HostCaptureTrafficEndorsement): void;
 }) {
@@ -276,6 +277,22 @@ export function createHostConfirmations(options: {
     return send.regional?.(frame) === true;
   };
 
+  function canSendToDocument(registration: DocumentRegistration, channel: string): boolean {
+    const target = targets.get(registration);
+    if (!target || !current() || registration.signal.aborted) return false;
+    const connection = connections.get(target.id);
+    if (connection?.document !== registration) return false;
+    const send = connection.send as {
+      regional?(frame: RegionalPushFrame): boolean;
+      canDeliverRegional?(channel: string, document: string, ownerStamp: HostIpcOwnerStamp): boolean;
+    };
+    if (typeof send.canDeliverRegional === 'function') {
+      return send.canDeliverRegional(channel, registration.document, registration.owner) === true;
+    }
+    if (typeof send.regional !== 'function') return false;
+    return options.canDeliverRegional ? options.canDeliverRegional(channel) === true : true;
+  }
+
   function sendPromptToDocument(registration: DocumentRegistration, channel: string, payload: unknown): boolean {
     const target = targets.get(registration);
     if (!target || !current() || registration.signal.aborted) return false;
@@ -304,6 +321,17 @@ export function createHostConfirmations(options: {
     return connection?.document === registration && !connection.isCaptureTraffic ? target.id : null;
   }
 
+  function documentWindowRole(document: string): HostWindowEndorsement['windowRole'] | undefined {
+    if (!current() || !document) return undefined;
+    for (const [id, connection] of connections) {
+      const registration = connection.document;
+      if (!registration || registration.signal.aborted || registration.document !== document) continue;
+      if (targets.get(registration)?.id !== id) continue;
+      return connection.windowRole;
+    }
+    return undefined;
+  }
+
   function selectPromptDocument(mainOnly = false): HostPromptDocumentTarget | null {
     if (!current()) return null;
     let fallback: HostPromptDocumentTarget | null = null;
@@ -325,6 +353,7 @@ export function createHostConfirmations(options: {
 
   return {
     sendToDocument,
+    canSendToDocument,
     sendPromptToDocument,
     sendPluginUiToDocument,
     acceptsPluginUi: (registration: DocumentRegistration) => pluginUiConnection(registration) !== null,
@@ -333,6 +362,7 @@ export function createHostConfirmations(options: {
       const id = documentConnectionId(registration);
       if (id === null || !connections.get(id)?.windowRole) throw new Error('PERMISSION_DENIED');
     },
+    documentWindowRole,
     selectPromptDocument: () => selectPromptDocument(),
     selectMainPromptDocument: () => selectPromptDocument(true),
     captureDocument: documents.capture,

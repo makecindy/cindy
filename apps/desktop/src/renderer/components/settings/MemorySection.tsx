@@ -5,7 +5,6 @@ import { useAppSettingsRevision } from '@/hooks/useAppSettingsRevision';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Eraser, RefreshCw, Sparkles } from 'lucide-react';
-import { useSearchParams } from 'react-router-dom';
 import { localizeSubscriptionAccountError, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 
 import { cn } from '@/lib/utils';
@@ -22,7 +21,6 @@ import { CodexMark } from '@/components/icons/CodexMark';
 import { createLogger } from '@/lib/logger';
 import { useMemorySettings } from '@/hooks/useMemorySettings';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
-import { MEMORY_ENTRIES_PANEL, MEMORY_ENTRIES_PARAMS } from './memoryEntriesRoute';
 
 const log = createLogger('MemorySection');
 
@@ -61,29 +59,19 @@ interface MemoryTidyControl {
   onRunNow: () => Promise<void>;
 }
 
-export function MemorySection() {
-  const ownerGeneration = useOptionalDataOwnerGeneration();
-  return <MemorySectionForOwner key={ownerGeneration} />;
+interface MemorySectionProps {
+  openEntries: () => void;
 }
 
-function MemorySectionForOwner() {
+export function MemorySection(props: MemorySectionProps) {
+  const ownerGeneration = useOptionalDataOwnerGeneration();
+  return <MemorySectionForOwner key={ownerGeneration} {...props} />;
+}
+
+function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
   const settingsRevision = useAppSettingsRevision('memory');
   const { confirm } = useConfirmDialog();
   const { t, i18n } = useTranslation();
-  const [, setSearchParams] = useSearchParams();
-  const openEntries = useCallback(() => {
-    setSearchParams(
-      (current) => {
-        const next = new URLSearchParams(current);
-        next.set('tab', 'personalization');
-        next.set('openPanel', MEMORY_ENTRIES_PANEL);
-        next.delete('section');
-        for (const key of MEMORY_ENTRIES_PARAMS) next.delete(key);
-        return next;
-      },
-      { replace: true },
-    );
-  }, [setSearchParams]);
   const { makerEnabled } = useMemorySettings();
   const [settingsCustomized, setSettingsCustomized] = useState(false);
   const [settingsRead, setSettingsRead] = useState<'loading' | 'ready' | 'pending' | 'failed'>('loading');

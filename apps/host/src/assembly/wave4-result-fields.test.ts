@@ -20,7 +20,8 @@ test('personal IM receipts distinguish redacted status, save errors and clear ac
     contract('telegramBot:' + op, telegram, { ...telegram, status: { kind: 'idle' } }, { ...telegram, ownerUserId: undefined });
   }
   for (const op of ['disconnect', 'set-config', 'reconnect']) {
-    contract('discordBot:' + op, discord, { ...discord, status: { kind: 'error' } }, { ...discord, lifecycleAnnouncement: true });
+    contract('discordBot:' + op, discord, { ...discord, status: { kind: 'error' } }, { ...discord, lifecycleAnnouncement: 'on' });
+    contract('discordBot:' + op, { ...discord, lifecycleAnnouncement: true }, { ...discord, lifecycleAnnouncement: undefined });
   }
   contract('telegramBot:set-config', { ...telegram, saveTimedOut: true,
     saveErrorStatus: { kind: 'error', appId: null, code: 'network' } }, { ...telegram, saveErrorStatus: error });

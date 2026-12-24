@@ -18,7 +18,7 @@ vi.mock('../localDb/schema', () => ({ sessions: {} }));
 vi.mock('../localDb/dialogueWorkspace', () => ({ ensureDialogueWorkspaceDir: mocks.workspace }));
 vi.mock('../git-snapshot/projectGitBootstrap', () => ({ ensureProjectGitInitialized: mocks.bootstrap }));
 vi.mock('../maker-host/git-safety-settings-store', () => ({ readGitSafetySettings: () => ({ mode: 'all-projects', autoSnapshotEnabled: true, autoInitProjectGit: true }) }));
-vi.mock('../localDb/ipc/recentWorkdirs', () => ({ touchRecentWorkdir: mocks.recent }));
+vi.mock('../localDb/ipc/recentWorkdirsCore.js', () => ({ touchRecentWorkdir: mocks.recent }));
 vi.mock('../localDb/pluginWorkspaceDedupe', () => ({ pickSessionForWorkdir: vi.fn() }));
 vi.mock('../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
 

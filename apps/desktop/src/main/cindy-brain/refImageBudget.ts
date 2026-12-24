@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 
 import {
   GHOST_VIDEO_REF_IMAGE_MAX_TOTAL_BYTES_BY_REF_MODE,
@@ -14,6 +15,21 @@ export type RefImageBudgetOptions = {
 
 const defaultStatSize: StatSizeFn = async (absPath) =>
   (await fs.promises.stat(absPath)).size;
+
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+
+export async function readImageFileAsDataUri(absPath: string): Promise<string> {
+  const mime = IMAGE_MIME_BY_EXT[path.extname(absPath).toLowerCase()];
+  if (!mime) throw new Error(`参考图格式不支持:${path.extname(absPath) || '(无扩展名)'}`);
+  const bytes = await fs.promises.readFile(absPath);
+  return `data:${mime};base64,${bytes.toString('base64')}`;
+}
 
 function toMb(bytes: number): string {
   return (bytes / 1024 / 1024).toFixed(1);

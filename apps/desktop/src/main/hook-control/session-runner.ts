@@ -262,6 +262,21 @@ function mainOwnedChannelOrigin(value: string | undefined): TurnPermissionOrigin
   }
 }
 
+const SHARED_ACP_START_FAILURE_CODES = {
+  'read-session': 'SESSION_SNAPSHOT_FAILED',
+  'resolve-route': 'ROUTE_RESOLUTION_FAILED',
+} as const;
+const SHARED_ACP_START_WARNING_INTERVAL_MS = 60_000;
+
+function isSharedAcpStartRejection(error: unknown): boolean {
+  if (!(error instanceof Error) || ('dispatched' in error && error.dispatched !== false)
+    || ('accepted' in error && error.accepted !== false)) return false;
+  if ('phase' in error) {
+    return error.phase === 'start' && (error.name === 'AgentStartupStoppedError' || error.name === 'AgentNotAuthenticatedError');
+  }
+  return error.name === 'Error' && subscriptionAccountErrorNotice(error) !== null;
+}
+
 function routeReselectHint(): string {
   return imText('imBot.text.hook.run.routeReselectHint');
 }
@@ -373,7 +388,12 @@ async function resolveNewSessionConfig(
   providerSnapshot?: ProviderView[],
   sharedProject = false,
   options?: ImDefaultResolutionOptions,
-): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroup?: string; modelGroupStart?: string }> {
+): Promise<ResolvedHookSessionConfig & {
+  fingerprint: string;
+  modelGroup?: string;
+  modelGroupStart?: string;
+  inheritedEffort?: string;
+}> {
   const inputs = hookDefaultInputs(overrides, sourceIm, workspaceCtx, sharedProject);
   const fingerprint = hookDefaultsFingerprint(inputs);
   let providers: ProviderView[] | null = null;
@@ -434,6 +454,7 @@ async function resolveNewSessionConfig(
           fingerprint,
           modelGroup: activeModelGroupId,
           ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
+          ...(options?.newTask && mergedOverrides.effort !== null ? { inheritedEffort: mergedOverrides.effort } : {}),
         };
       }
       const agentKind: 'claude-code' | 'codex' | 'pi' = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
@@ -1032,6 +1053,15 @@ export function createMakerHookSessionRunner(
   ports: HookSessionRunnerPorts & { log: { info(msg: string): void; warn(msg: string): void } },
 ): HookSessionRunner {
   const { log } = ports;
+  const lastStartupWarning = new Map<keyof typeof SHARED_ACP_START_FAILURE_CODES, number>();
+  const warnStartupFailure = (stage: keyof typeof SHARED_ACP_START_FAILURE_CODES, error: unknown) => {
+    if ((error instanceof Error && error.name === 'AbortError') || isImAccountScopeClosedError(error)) return;
+    const now = performance.now();
+    const last = lastStartupWarning.get(stage);
+    if (last !== undefined && now - last < SHARED_ACP_START_WARNING_INTERVAL_MS) return;
+    lastStartupWarning.set(stage, now);
+    log.warn(`hook shared ACP startup fallback failed stage=${stage} code=${SHARED_ACP_START_FAILURE_CODES[stage]}`);
+  };
   const attachmentWriteReceipts = new WeakMap<object, {
     sessionId: string;
     attachments: HookRunRequest['attachments'];
@@ -1559,6 +1589,69 @@ export function createMakerHookSessionRunner(
           }
         }
       };
+      const startNewSession = async () => {
+        const token = resolved?.modelGroupStart;
+        const bridge = token ? getModelGroupStartBridge() : null;
+        const shared = token && bridge && effectiveAgentKind === 'acp' && isProviderShareAgentDeviceId(agentDeviceId);
+        let lastRejection: unknown;
+        const attempted = new Set<string>();
+        const current = () => !req.cancelSignal?.aborted && !req.isCancelRequested?.() && accountStillCurrent();
+        const canRetry = async () => {
+          if (!current() || initialSessionCreated) return false;
+          const absent = await getSessionRowSnapshotStrict(req.sessionId).then(row => row === null, error => {
+            warnStartupFailure('read-session', error);
+            return false;
+          });
+          return absent && current() && !maker.getSession(req.sessionId) && !runtime.sessionControl.isSessionInTurn(req.sessionId);
+        };
+        try {
+          while (true) {
+            const result = await openChannelSession(req.sessionId, newSessionRoute, async admitted => {
+              sessionProviderId = admitted.providerId;
+              createOpts.model = admitted.model;
+              if (admitted.providerId !== null) createOpts.providerId = admitted.providerId;
+              if (admitted.effort !== undefined) createOpts.effort = admitted.effort || undefined;
+              if (token && bridge && !shared && accountStillCurrent()) bridge.attach(req.sessionId, token);
+              if (attempted.size && !await canRetry()) throw lastRejection;
+              try {
+                return { session: await startSession({ ...createOpts }) };
+              } catch (error) {
+                if (!shared || !isSharedAcpStartRejection(error)) throw error;
+                return { error };
+              }
+            }, assertAccount);
+            if (result.session) {
+              if (token && bridge && shared && accountStillCurrent()) bridge.attach(req.sessionId, token);
+              return result.session;
+            }
+            const { error } = result;
+            if (!shared || !agentDeviceId || !current()) throw error;
+            lastRejection = error;
+            const recovery = decideChannelFallbackRecovery({
+              errorData: error, sameSourceAttempt: 0, totalAttempt: startupFallbackAttempts, hasOutput: false,
+              hadInTurnOverloadRetry: false, canSwitchAccount: false, modelGroupAutoSwitch: true, fromStartupFailure: true,
+            });
+            if (recovery.action !== 'switch-model-group' || !recovery.accountUnavailable || !await canRetry()) throw error;
+            attempted.add(agentDeviceId);
+            const next = await bridge.retrySharedAcp(token, attempted, hookReqHasImages).catch(routeError => {
+              warnStartupFailure('resolve-route', routeError);
+              return null;
+            });
+            if (!next?.route.agentDeviceId || !current()) throw error;
+            startupFallbackAttempts += 1;
+            startupSourceSwitchState.current = { cause: recovery.cause };
+            agentDeviceId = next.route.agentDeviceId;
+            const route = {
+              agentDeviceId, providerId: next.route.providerId,
+              effort: (next.route.effort ?? resolved?.inheritedEffort) as Effort | undefined,
+            };
+            Object.assign(newSessionRoute, route);
+            Object.assign(createOpts, route);
+          }
+        } finally {
+          if (token && shared) bridge?.discard(token);
+        }
+      };
       if (req.createOnly) {
         if (!req.isNew) return fail('create-only requires a new task');
         try {
@@ -1653,21 +1746,7 @@ export function createMakerHookSessionRunner(
           }
         }
         session = req.isNew
-          ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
-              sessionProviderId = admitted.providerId;
-              createOpts.model = admitted.model;
-              if (admitted.providerId !== null) createOpts.providerId = admitted.providerId;
-              if (admitted.effort !== undefined) createOpts.effort = admitted.effort || undefined;
-              if (resolved?.modelGroupStart && accountStillCurrent()) {
-                getModelGroupStartBridge()?.attach(req.sessionId, resolved.modelGroupStart);
-              }
-              return startSession({
-                ...createOpts,
-                model: admitted.model,
-                ...(admitted.providerId !== null ? { providerId: admitted.providerId } : {}),
-                ...(admitted.effort ? { effort: admitted.effort } : {}),
-              });
-            }, assertAccount)
+          ? await startNewSession()
           : await startReusedSessionWithFallback();
       } catch (err) {
         if (req.isNew && ports.getWorktree(req.sessionId)) {

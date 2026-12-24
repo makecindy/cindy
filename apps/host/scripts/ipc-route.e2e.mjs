@@ -12,6 +12,7 @@ import {
   HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_DOCUMENT_POLICY, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL,
   checkHostIpcArgs, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_NATIVE_INTERNAL_ENTRIES, HOST_IPC_ROUTE_ENTRIES } from '@cindy/maker-shared/host-ipc-native-internal';
 import { readHostEndpoint, requestHostStop } from '../src/control.mjs';
 import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
 import { installSessionShareWindow, invokeSessionShareImport } from '../../desktop/src/main/session-share/sessionShareWindowCore.ts';
@@ -106,8 +107,17 @@ try {
 
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH, { 'x-cindy-host-instance': endpoint.instanceId }), { status: 200, body: {
     protocol: HOST_IPC_PROTOCOL, instanceId: endpoint.instanceId, focusConfirmation: true,
-    entries: HOST_IPC_ENTRIES.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
+    entries: HOST_IPC_ROUTE_ENTRIES.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
   } });
+  for (const entry of HOST_IPC_NATIVE_INTERNAL_ENTRIES) {
+    assert.ok(!HOST_IPC_ENTRIES.includes(entry) && entry.nativeOnly === true, entry.channel);
+    assert.deepEqual(entry.audience, ['local'], entry.channel);
+    const unattached = await post(hostIpcPath(entry.channel), {
+      'x-cindy-host-instance': endpoint.instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
+    }, { args: [{ ticket: 'e2e', planId: 'e2e', deviceId: 'e2e' }] });
+    assert.equal(unattached.status, 409, entry.channel);
+    assert.equal(unattached.body.error, 'owner_runtime_unavailable', entry.channel);
+  }
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH), { status: 428, body: { error: 'host_instance_required' } });
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH, { 'x-cindy-host-instance': 'host-old' }),
     { status: 409, body: { error: 'host_instance_changed' } });
@@ -324,14 +334,15 @@ try {
     assert.deepEqual(forwarded, []);
     assert.equal(sent.length, requestsBefore);
   }
-  const upgradedScheduleChannels = new Set([
+  const upgradedV2Channels = new Set([
+    'maker:model-price-override:get', 'maker:model-price-override:reset', 'maker:model-price-override:set',
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
     'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',
   ]);
   assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
     { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
     ...forwardedEntries.map(entry => {
-      const channel = upgradedScheduleChannels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
+      const channel = upgradedV2Channels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
       return { path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)) };
     }),
   ]);
@@ -350,7 +361,7 @@ try {
   assert.equal(sent.length, requestsBeforeRefresh, 'provider refresh waits for a native window connection');
 
   sent.length = 0;
-  const legacyScheduleProxy = createHostIpcProxy({
+  const legacyV2Proxy = createHostIpcProxy({
     baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, readOwner: signedOut,
     applyAuthState: () => undefined,
     fetch: async (url, init) => {
@@ -359,19 +370,19 @@ try {
       const manifest = await response.json();
       return Response.json({
         ...manifest,
-        entries: manifest.entries.filter(entry => !upgradedScheduleChannels.has(entry.channel.replace(/:v2$/, ''))
+        entries: manifest.entries.filter(entry => !upgradedV2Channels.has(entry.channel.replace(/:v2$/, ''))
           || !entry.channel.endsWith(':v2')),
       });
     },
   });
-  for (const channel of upgradedScheduleChannels) {
-    await assert.rejects(legacyScheduleProxy.invoke(registry.get(channel), ['e2e-session']), {
+  for (const channel of upgradedV2Channels) {
+    await assert.rejects(legacyV2Proxy.invoke(registry.get(channel), ['e2e-session']), {
       code: 'PRECONDITION_FAILED',
     }, channel);
   }
   assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
     { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
-    ...[...upgradedScheduleChannels].map(channel => ({
+    ...[...upgradedV2Channels].map(channel => ({
       path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)),
     })),
   ]);

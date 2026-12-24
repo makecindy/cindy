@@ -32,6 +32,7 @@ import { makeSourceRoot } from '../cindy-make/sourcePaths.js';
 import { captureHostPersonalization } from '../host-settings/startup.js';
 import { currentPersonalizationRevision } from '../host-settings/personalization.js';
 import { clearCodexAccountUsageSnapshot, peekClaudeSubscriptionUsageSnapshot } from '../usageBroadcaster.js';
+import { reconcileAsyncQuestionNotPending } from '../messagePersistBroadcaster.desktop.js';
 
 import { createMediaDownloadContext } from '../cindy-media/mediaDownloadApproval.js';
 import { setPluginModelPickerAgentProvider, setPluginRouteAgentStatusProvider } from '../cindy-brain/ghostModelPicker.js';
@@ -72,6 +73,7 @@ import {
   configureDefaultImageResizer,
   startReadsLocalStartupUserPrompt,
   type AgentKind,
+  type ClaudeCommandGateAdapter,
   type EngineKind,
   type InteractionRequest,
   type AutoReviewDelegate,
@@ -168,6 +170,7 @@ import {
   recordRemoteReadInterrupted,
   recordRemoteRunEnded,
   clearRemoteReadInterruption,
+  reconcilePendingAsyncQuestionNotPending,
 } from '../maker-ipc/register.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
@@ -176,6 +179,7 @@ import { readModelGroupSessionBinding } from '../model-groups/sessionBindings.js
 import { verifiedPluginGroupMember } from '../provider-group/pluginGroupSessionEligibility.js';
 import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import { createSubscriptionFastPolicy } from './subscription-fast-policy.js';
+import { isSharedGuestTurnActive } from './sharedGuestTurnRegistry.js';
 import { getProviderGroupGuestSwitch } from '../provider-group/guestSwitch.js';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { notifyLocalProvidersChanged } from '../provider-sync/localProviderChanges.js';
@@ -225,7 +229,7 @@ import { captureCodexLocalAuthPolicy, needsClaudeMidConversationSystemFallback, 
 import { resolveSessionCcDebugFile, trackSessionCcDebugFile } from '../logger.js';
 import { resetProviderModelAutoRefreshCooldowns } from './provider-model-auto-refresh.js';
 import { getThinkingEnabledFromMemory } from './newMakerDefaultsCache.js';
-import { registerUsagePricing, clearUsagePricing } from './model-usage-pricing.js';
+import { registerUsagePricing, registerClaudeRequestStartedAt, clearUsagePricing } from './model-usage-pricing.js';
 import { getSessionFastMode } from './session-effort-store.js';
 import { createSshDaemonTransport } from './codex-remote-transport.js';
 import { getRemoteSshPool, broadcastSilentInstallStatus, ensureRemoteAgentInstalledOrInstall } from '../remote-ssh/index.js';
@@ -251,8 +255,8 @@ import {
   mergeClaudeHooks,
 } from './claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from './claude-hooks/read-image-hook.js';
-import { createDesktopInputShellGuardHooks } from './claude-hooks/desktop-input-shell-guard-hook.js';
-import { createMacosHeadlessChromeShellGuardHooks } from './claude-hooks/macos-headless-chrome-shell-guard-hook.js';
+import { createDesktopInputShellGuardEvaluator } from './claude-hooks/desktop-input-shell-guard-hook.js';
+import { createMacosHeadlessChromeShellGuardEvaluator } from './claude-hooks/macos-headless-chrome-shell-guard-hook.js';
 import { readAgentResourceSettings } from './agent-resource-settings-store.js';
 import { createCommandConcurrencyGate } from './command-concurrency-gate.js';
 import {
@@ -328,7 +332,7 @@ import { isSharedChannelSession, noteSessionStartAccountIndex } from '../im/shar
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { withholdAccountMemoryIndexInSharedConversation } from './shared-conversation-memory.js';
 import {
-  getCodexBudgetRequestId,
+  getCodexBudgetResponse,
   hasCodexUpstreamServerError,
   getRejectedCodexDownshiftModel,
   getObservedCodexUpstreamCapacity,
@@ -359,11 +363,13 @@ import {
 } from './codex-proxy-host.desktop.js';
 import { createDesktopMcpProviders } from '../mcp-integrations/mcp-providers.js';
 import { clearHostToolProviders } from '../mcp-integrations/hostToolCaller.js';
-import { appendPluginMarketDiscoveryPolicy, getGhostRosterPrompt } from '../mcp-integrations/ghost.desktop.js';
+import { appendPluginMarketDiscoveryPolicy, getGhostRosterSnapshot } from '../mcp-integrations/ghost.desktop.js';
 
-const getEngineGhostRosterPrompt = (ctx: { workingDir?: string }): string => (
-  ctx.workingDir?.trim() ? appendPluginMarketDiscoveryPolicy(getGhostRosterPrompt(ctx)) : ''
-);
+const getEngineGhostRosterSnapshot = (ctx: { workingDir?: string }): { prompt: string; visibleCount: number | null } => {
+  const snapshot = getGhostRosterSnapshot(ctx);
+  return ctx.workingDir?.trim() ? { ...snapshot, prompt: appendPluginMarketDiscoveryPolicy(snapshot.prompt) } : snapshot;
+};
+const getEngineGhostRosterPrompt = (ctx: { workingDir?: string }): string => getEngineGhostRosterSnapshot(ctx).prompt;
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../cindy-brain/startupGhostTool.js';
 import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { isManagedDialogueWorkspace } from '../localDb/dialogueWorkspace.js';
@@ -910,7 +916,9 @@ function createDesktopBotCapabilityService() {
       agentKind: companionToolAgentKind(input.agentKind),
     }),
     markOfficialSkills: markCindyOfficialSkills,
-    isOwnerInput: isActiveInputOwnerAuthored,
+    isOwnerInput: (sessionId: string) =>
+      !isSharedGuestTurnActive(sessionId)
+      && (isActiveInputOwnerAuthored(sessionId) || isActiveInputAccountScoped(sessionId)),
     confirmGroupAccess: (sessionId, input) => confirmTaskAction(sessionId, 'configure_teammate_imessage_group', input),
     iMessageGroup: async (...args) => {
       if (!_iMessageGroup) throw new Error('HOST_NOT_READY');
@@ -1079,7 +1087,16 @@ export function getMaker(): Maker {
         if (!session || session.instanceId !== context.sessionInstanceId || isAppSessionBoundaryPending()) {
           throw new Error('Question caller is no longer active');
         }
-        return session.manageAsyncUserQuestions(input);
+        const result = session.manageAsyncUserQuestions(input);
+        if (input.action === 'withdraw' && result.results) {
+          for (const item of result.results) {
+            if (item.status === 'not_pending') {
+              reconcilePendingAsyncQuestionNotPending(session.id, item.request_id);
+              reconcileAsyncQuestionNotPending(session.id, item.request_id);
+            }
+          }
+        }
+        return result;
       },
       askUserQuestionAsync: (
         context: import('@cindy/mcps').LiziMcpSessionContext,
@@ -1148,7 +1165,9 @@ export function getMaker(): Maker {
           turnRunning: session.isTurnRunning(),
           turnOrigin: session.getCurrentTurnOrigin(),
           route: getActiveInteractionRoute(session),
-          ownerAuthoredInput: () => isActiveInputOwnerAuthored(sessionId),
+          ownerAuthoredInput: () =>
+            !isSharedGuestTurnActive(sessionId)
+            && (isActiveInputOwnerAuthored(sessionId) || isActiveInputAccountScoped(sessionId)),
         }) ? 'owner' : 'not-owner';
       },
       countOtherRunningTasks: (callerSessionId) => (_maker?.listActiveSessions() ?? [])
@@ -1371,6 +1390,34 @@ export function getMaker(): Maker {
       readMaxConcurrent: () => readAgentResourceSettings().maxConcurrentCommands,
       log: desktopMakerLogger.child('command-gate'),
     });
+    const claudeCommandGate: ClaudeCommandGateAdapter = {
+      bindQuery: (queryScope) => ({
+        hooks: mergeClaudeHooks(
+          {
+            PreToolUse: [
+              {
+                matcher: 'Read',
+                hooks: [createReadImageHook(desktopMakerLogger)],
+              },
+            ],
+          },
+          createBashConcurrencyHooks(commandConcurrencyGate, desktopMakerLogger, {
+            beforeAcquireGuards: [
+              createDesktopInputShellGuardEvaluator(
+                () => getPluginRegistry().isEnabled('computer'),
+                desktopMakerLogger,
+              ),
+              createMacosHeadlessChromeShellGuardEvaluator(desktopMakerLogger),
+            ],
+            queryScope,
+          }),
+        ),
+        releaseTool: (toolUseId, reason) =>
+          commandConcurrencyGate.release(toolUseId, reason, queryScope.scopeId),
+        releaseScope: (reason, options) =>
+          commandConcurrencyGate.releaseSession(queryScope.scopeId, reason, options),
+      }),
+    };
     const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
     const desktopPluginEngineSkillLister = createPluginEngineSkillLister({
       listManagedSkills: listCindyManagedSkills,
@@ -1430,22 +1477,7 @@ export function getMaker(): Maker {
         getCatalog: getDesktopSelectableCatalog,
         resolveContextProviderId: resolveDesktopModelContextProviderId,
       }),
-      claudeHooks: mergeClaudeHooks(
-        {
-          PreToolUse: [
-            {
-              matcher: 'Read',
-              hooks: [createReadImageHook(desktopMakerLogger)],
-            },
-          ],
-        },
-        createBashConcurrencyHooks(commandConcurrencyGate, desktopMakerLogger),
-        createDesktopInputShellGuardHooks(
-          () => getPluginRegistry().isEnabled('computer'),
-          desktopMakerLogger,
-        ),
-        createMacosHeadlessChromeShellGuardHooks(desktopMakerLogger),
-      ),
+      claudeCommandGate,
       registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),
       getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),
       resolveRemoteClaudeRoute,
@@ -1793,7 +1825,7 @@ export function getMaker(): Maker {
         }),
       getCodexSubagentIdentity: ({ childThreadId }) =>
         getObservedCodexSubagentIdentity(childThreadId),
-      getCodexBudgetRequestId,
+      getCodexBudgetResponse,
       hasCodexUpstreamServerError,
       getRejectedCodexDownshiftModel,
       getObservedCodexUpstreamCapacity,
@@ -2012,6 +2044,7 @@ export function getMaker(): Maker {
         await settleLocalPiPackageRuntimeSnapshot(maker, snapshot, callerSessionId, publishOutcome, createRetirementFailureEvent);
       },
       getGhostRosterPrompt: getEngineGhostRosterPrompt,
+      getGhostRosterSnapshot: getEngineGhostRosterSnapshot,
       probeRemotePiProviderEndpoint: async (remoteHostId, baseUrl) => {
         const host = getRemoteSshPool().get(remoteHostId);
         if (!host || host.getStatus() !== 'ready') return false;
@@ -2444,6 +2477,9 @@ export function getMaker(): Maker {
           if (opts.agentKind === 'codex' || opts.agentKind === 'pi') {
             opts.resolveUsagePriceVariant = registerUsagePricing(sessionId, true);
           }
+          if (opts.agentKind === 'claude-code') {
+            opts.resolveRequestStartedAt = registerClaudeRequestStartedAt(sessionId);
+          }
           if (opts.agentKind === 'pi') {
             opts.getPriceVariant = () => (getSessionFastMode(sessionId) ? 'priority' : 'standard');
           }
@@ -2713,7 +2749,7 @@ export function getMaker(): Maker {
       canUseRemote: (id) => getRemoteSshPool().get(id)?.getStatus() === 'ready',
       sync: (input) => codexAgent.syncThreadArchiveState(input),
       release: () => codexAgent.releaseArchiveHosts(),
-      warn: (failures) => desktopMakerLogger.warn('native archive sync deferred', { failures }),
+      warn: (failures, reasons) => desktopMakerLogger.warn('native archive sync deferred', { failures, reasons }),
     });
     const archiveSync = _sessionArchiveSync;
     setSessionArchiveSyncRequester(() => { void archiveSync.request(); });
