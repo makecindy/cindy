@@ -1839,6 +1839,14 @@ export function buildLocalAgentIslandTaskOverview(
     .map(toSnapshot);
 }
 
+export function buildRestoredUnreadTaskOverview(state: AgentIslandState, now: number): AgentIslandSessionSnapshot[] {
+  return Array.from(state.remoteUnreadTerminals.values())
+    .filter((unread) => !state.sessions.has(unread.sessionId) && (unread.phase === 'completed'
+      ? unread.lastActivityAt + AGENT_ISLAND_COMPLETED_RETENTION_MS > now
+      : !isExpiredErrorUnreadTerminal(unread, now)))
+    .map(toRemoteUnreadSnapshot);
+}
+
 function visibleOverviewSessions(
   state: AgentIslandState,
   now: number,

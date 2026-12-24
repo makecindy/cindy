@@ -215,6 +215,31 @@ export interface ObservedMcpToolCallResult {
   processMedia?: NativeToolMedia[];
 }
 
+export interface AntigravityCatalogClientDiagnostic {
+  clientNameExactMatch: boolean;
+  catalogTransportSelected: boolean;
+}
+
+export interface AntigravityCatalogProjectionDiagnostic {
+  budgetBytes: number;
+  hiddenToolCount: number;
+  originalToolCount: number;
+  projectedToolCount: number;
+  originalBytes: number;
+  projectedBytes: number;
+  compressed: boolean;
+  projectionSkipped: boolean;
+}
+
+export interface AntigravityCatalogDiagnostics {
+  onClientMatch?: (diagnostic: AntigravityCatalogClientDiagnostic) => void;
+  onToolsListProjection?: (diagnostic: AntigravityCatalogProjectionDiagnostic) => void;
+}
+
+function serializedToolListBytes(tools: Tool[]): number {
+  return Buffer.byteLength(JSON.stringify(tools), 'utf8');
+}
+
 const MAX_IN_FLIGHT_OBSERVED_CALLS = 256;
 
 function extractMcpToolResponse(
@@ -351,6 +376,7 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
     private readonly serverName: string,
     private readonly budgetBytes: number,
     onToolCallResult?: (receipt: ObservedMcpToolCallResult) => void,
+    private readonly diagnostics?: AntigravityCatalogDiagnostics,
   ) {
     super(options, serverName, onToolCallResult);
   }
@@ -577,7 +603,8 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
       const original = message.result.tools as Tool[];
       this.definitions.clear();
       for (const { name, description, inputSchema } of original) this.definitions.set(name, { name, description, inputSchema });
-      const projection = original.some(tool => tool.name === DESCRIBE_TOOL || tool.name === RUN_TOOL)
+      const projectionSkipped = original.some(tool => tool.name === DESCRIBE_TOOL || tool.name === RUN_TOOL);
+      const projection = projectionSkipped
         ? { tools: original, hidden: [] }
         : projectAntigravityCatalog(this.serverName, original, this.budgetBytes);
       this.hidden = new Set(projection.hidden);
@@ -589,6 +616,21 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
       this.helpers = projection.tools !== original && projection.tools.some(tool => tool.name === DESCRIBE_TOOL);
       if (startVersion === undefined || this.catalogVersion === startVersion) {
         this.definitionsStale = false;
+      }
+      const onToolsListProjection = this.diagnostics?.onToolsListProjection;
+      if (onToolsListProjection) {
+        const originalBytes = serializedToolListBytes(original);
+        const projectedBytes = serializedToolListBytes(projection.tools);
+        onToolsListProjection({
+          budgetBytes: this.budgetBytes,
+          hiddenToolCount: projection.hidden.length,
+          originalToolCount: original.length,
+          projectedToolCount: projection.tools.length,
+          originalBytes,
+          projectedBytes,
+          compressed: projectedBytes < originalBytes,
+          projectionSkipped,
+        });
       }
       return super.send({ ...message, result: { ...message.result, tools: projection.tools } }, options);
     }
@@ -623,13 +665,20 @@ export function createCatalogTransport(
   serverNames: readonly string[],
   options: StreamableHTTPServerTransportOptions,
   onToolCallResult?: (receipt: ObservedMcpToolCallResult) => void,
+  diagnostics?: AntigravityCatalogDiagnostics,
 ): StreamableHTTPServerTransport {
-  if (clientName === ANTIGRAVITY_CLIENT_NAME) {
+  const clientNameExactMatch = clientName === ANTIGRAVITY_CLIENT_NAME;
+  diagnostics?.onClientMatch?.({
+    clientNameExactMatch,
+    catalogTransportSelected: clientNameExactMatch,
+  });
+  if (clientNameExactMatch) {
     return new AntigravityCatalogTransport(
       options,
       serverName,
       antigravityServerBudget(serverName, serverNames),
       onToolCallResult,
+      diagnostics,
     );
   }
   return onToolCallResult

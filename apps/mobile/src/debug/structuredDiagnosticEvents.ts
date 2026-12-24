@@ -459,6 +459,7 @@ type MobileHealthSignal = (RuntimeHealthSignal & JsStallContext)
   | {
     code: 'MOBILE_VOICE_CALL_DROPPED' | 'MOBILE_VOICE_INPUT_FAILED' | 'MOBILE_VOICE_RESULT_LOST';
     action: string; phase: string; durationMs: number;
+    engine?: string; retryCount?: number; capturedAudioMs?: number;
   }
   | { code: 'MOBILE_LINK_TIMEOUT' | 'MOBILE_VIDEO_START_SLOW'; durationMs: number };
 
@@ -479,6 +480,16 @@ const HEALTH_EVENTS: Record<MobileHealthSignal['code'], { category: 'runtime-err
 function healthLabel(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   return typeof value === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(value) ? value : 'other';
+}
+
+function voiceEngine(kind: unknown): string | undefined {
+  switch (kind) {
+    case undefined: return undefined;
+    case 'litellm-volcengine-sauc-asr': return 'volcengine';
+    case 'litellm-qwen3-asr-flash-realtime': return 'qwen';
+    case 'litellm-gpt-realtime-whisper': return 'whisper';
+    default: return 'unknown';
+  }
 }
 
 const healthThrottle = new Map<string, number>();
@@ -506,6 +517,11 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
         appState: code.startsWith('MOBILE_VOICE_') ? undefined : 'active',
         action: healthLabel(fields.action),
         phase: healthLabel(fields.phase),
+        ...(code === 'MOBILE_VOICE_INPUT_FAILED' || code === 'MOBILE_VOICE_RESULT_LOST' ? {
+          engine: voiceEngine(fields.engine),
+          retryCount: boundedCount(fields.retryCount),
+          capturedAudioMs: boundedCount(fields.capturedAudioMs),
+        } : {}),
         ...healthMeasurements(fields),
       }),
     };
