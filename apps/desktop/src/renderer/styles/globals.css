@@ -428,30 +428,60 @@ html:lang(ko) {
   margin: 0;
 }
 
-.ProseMirror .composer-list-block-indent {
+.ProseMirror .composer-list-quote:not(.composer-list-fallback-prefix),
+.ProseMirror .composer-list-fallback-container.composer-list-quote-container {
+  --composer-list-gutter: 0em;
+}
+.ProseMirror :is(
+  .composer-list-block-indent,
+  .composer-list-line-indent,
+  .composer-list-long-run-marker,
+  .composer-list-long-run-body
+) {
+  --composer-list-offset: min(
+    50%,
+    var(--composer-list-gutter, 1em) + var(--composer-list-hang, 1.25em)
+  );
+}
+.ProseMirror .composer-list-block-indent,
+.ProseMirror .composer-list-line-indent {
   display: block;
   box-sizing: border-box;
   width: 100%;
-  padding-left: calc(1em + var(--composer-list-hang, 1.25em));
-  text-indent: var(--composer-list-hang-negative, -1.25em);
+  padding-inline-start: var(--composer-list-offset);
+  text-indent: max(
+    var(--composer-list-gutter, 1em) - 100%,
+    var(--composer-list-hang-negative, -1.25em)
+  );
   overflow-wrap: anywhere;
+}
+.ProseMirror .composer-list-line-indent {
+  display: inline-block;
+  vertical-align: top;
 }
 .ProseMirror .composer-list-prefix-indent {
   padding-left: 1em;
 }
 .ProseMirror .composer-list-fallback-container {
+  --composer-list-fallback-offset: calc(
+    var(--composer-list-gutter, 1em) + var(--composer-list-fallback-indent, 1.25em)
+  );
   display: block;
   box-sizing: border-box;
   width: 100%;
-  padding-left: calc(1em + var(--composer-list-fallback-indent, 1.25em));
+  padding-inline-start: min(50%, var(--composer-list-fallback-offset));
   overflow-wrap: anywhere;
 }
 .ProseMirror .composer-list-fallback-prefix {
+  --composer-list-prefix-width: min(
+    100% - var(--composer-list-gutter, 1em),
+    var(--composer-list-fallback-indent, 1.25em)
+  );
   display: inline-block;
   box-sizing: border-box;
-  width: var(--composer-list-fallback-indent, 1.25em);
-  margin-left: calc(0px - var(--composer-list-fallback-indent, 1.25em));
-  white-space: pre;
+  width: var(--composer-list-prefix-width);
+  margin-inline-start: calc(0px - var(--composer-list-prefix-width));
+  white-space: pre-wrap;
   vertical-align: top;
 }
 .ProseMirror .composer-list-fallback-long-run-body {
@@ -461,44 +491,16 @@ html:lang(ko) {
 .ProseMirror .composer-list-fallback-unindented {
   display: inline-block;
   box-sizing: border-box;
-  width: calc(100% + 1em + var(--composer-list-fallback-indent, 1.25em));
-  margin-left: calc(-1em - var(--composer-list-fallback-indent, 1.25em));
+  width: calc(100% + min(100%, var(--composer-list-fallback-offset)));
+  margin-inline-start: calc(0px - min(100%, var(--composer-list-fallback-offset)));
   vertical-align: top;
   overflow-wrap: anywhere;
 }
 .ProseMirror .composer-list-fallback-break {
   display: inline;
 }
-.ProseMirror .composer-list-line-indent {
-  display: inline-block;
-  box-sizing: border-box;
-  width: 100%;
-  padding-left: calc(1em + var(--composer-list-hang, 1.25em));
-  text-indent: var(--composer-list-hang-negative, -1.25em);
-  vertical-align: top;
-  overflow-wrap: anywhere;
-}
 .ProseMirror .composer-list-quote {
   color: var(--text-secondary);
-}
-.ProseMirror .composer-list-block-indent.composer-list-quote,
-.ProseMirror .composer-list-line-indent.composer-list-quote {
-  padding-left: var(--composer-list-hang, 1.25em);
-}
-.ProseMirror .composer-list-long-run-marker.composer-list-quote {
-  width: var(--composer-list-hang, 1.25em);
-  padding-left: 0;
-}
-.ProseMirror .composer-list-long-run-body.composer-list-quote {
-  width: calc(100% - var(--composer-list-hang, 1.25em));
-  max-width: calc(100% - var(--composer-list-hang, 1.25em));
-}
-.ProseMirror .composer-list-fallback-container.composer-list-quote-container {
-  padding-left: var(--composer-list-fallback-indent, 1.25em);
-}
-.ProseMirror .composer-list-quote-container .composer-list-fallback-unindented {
-  width: calc(100% + var(--composer-list-fallback-indent, 1.25em));
-  margin-left: calc(0px - var(--composer-list-fallback-indent, 1.25em));
 }
 .ProseMirror .composer-list-tab-indent {
   tab-size: 8ch;
@@ -569,17 +571,18 @@ html:lang(ko) {
 .ProseMirror .composer-list-long-run-marker {
   display: inline-block;
   box-sizing: border-box;
-  width: calc(1em + var(--composer-list-hang, 1.25em));
-  padding-left: 1em;
+  width: var(--composer-list-offset);
+  padding-inline-start: var(--composer-list-gutter, 1em);
   overflow: visible;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   vertical-align: top;
 }
 .ProseMirror .composer-list-long-run-body {
   display: inline-block;
   box-sizing: border-box;
-  width: calc(100% - 1em - var(--composer-list-hang, 1.25em));
-  max-width: calc(100% - 1em - var(--composer-list-hang, 1.25em));
+  width: calc(100% - var(--composer-list-offset));
+  max-width: calc(100% - var(--composer-list-offset));
   overflow-wrap: anywhere;
   word-break: break-all;
   vertical-align: top;
