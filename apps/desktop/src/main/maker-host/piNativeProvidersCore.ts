@@ -284,9 +284,9 @@ async function readPiAvailableModels(
         const seenUltraIds = new Set<string>();
         for (const rawModel of message.data.models) {
           if (!isRecord(rawModel) || typeof rawModel.provider !== 'string') continue;
-          const ultraModel = parsePiBundledGoogleAiUltraModel(rawModel);
-          if (ultraModel) {
-            if (!seenUltraIds.has(ultraModel.id)) {
+          if (rawModel.provider === PI_GOOGLE_AI_ULTRA_PROVIDER) {
+            const ultraModel = parsePiBundledGoogleAiUltraModel(rawModel);
+            if (ultraModel && !seenUltraIds.has(ultraModel.id)) {
               seenUltraIds.add(ultraModel.id);
               ultraModels.push(ultraModel);
             }

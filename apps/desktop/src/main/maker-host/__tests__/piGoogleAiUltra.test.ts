@@ -400,6 +400,22 @@ describe('Pi Google AI Ultra', () => {
       'gemini-4-hydrogen',
       'gemini-4-neon',
     ]);
+
+    const optionalThinkingNative = buildPiGoogleAiUltraProvider(
+      { file: '/fixture/auth.json', assertCurrent: () => undefined },
+      [
+        {
+          id: 'gemini-5-optional',
+          name: 'Gemini 5 Optional',
+          reasoning: true,
+          input: ['text', 'image'],
+          contextWindow: 1_048_576,
+          maxTokens: 65_536,
+        },
+      ],
+    );
+    expect(optionalThinkingNative.models[0]).not.toHaveProperty('thinkingLevelMap');
+    expect(optionalThinkingNative.models[0]).not.toHaveProperty('requiredThinkingDefault');
   });
 
   it('applies thinking efforts and model switches for Google AI Ultra models in PiAgent', async () => {

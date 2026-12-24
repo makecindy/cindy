@@ -80,11 +80,7 @@ function resolveUltraModels(
     const name = fallbackNames.get(model.id) ?? model.name ?? model.id;
     const efforts = piSupportedEfforts(model) as PiReasoningEffort[];
     const defaultEffort: PiReasoningEffort | undefined = efforts.includes('medium') ? 'medium' : efforts[0];
-    const thinkingLevelMap = model.thinkingLevelMap
-      ? { ...model.thinkingLevelMap }
-      : model.reasoning && efforts.length > 0
-        ? { ...catalogThinkingLevelMap(efforts, undefined), off: null }
-        : undefined;
+    const thinkingLevelMap = model.thinkingLevelMap ? { ...model.thinkingLevelMap } : undefined;
     const requiredThinkingDefault = model.reasoning && thinkingLevelMap?.off === null ? defaultEffort : undefined;
     const contextWindow = model.contextWindow > 0 ? model.contextWindow : 1_048_576;
     const maxOutput = model.maxTokens > 0 ? model.maxTokens : 65_536;
