@@ -9198,6 +9198,10 @@
         "searchPlaceholderChannels": "以频道名索之",
         "emptyLocal": "尚未记机器人所在之群。于群中 @ 机器人一言，此处乃列其群。",
         "emptyChannels": "尚无所开之频道。先于「服务器频道」中开机器人所事之频道。",
+        "topicVideos": {
+          "label": "收话题中所引视频",
+          "hint": "于本群话题中回复视频并 @ 机器人，则优先附此视频（至多 30 MB）。仅发视频不启任务。"
+        },
         "members": {
           "label": "群众亦可发问",
           "hint": "开之，则群中他人 @ 机器人亦得其答，用此群之项目与模型。其问至多以「自审」行之，有所作为者仍待汝许；汝自问者从此群之权柄。",
@@ -15780,7 +15784,7 @@
       "learned": {
         "group": "所习技艺",
         "loadFailed": "所习技艺未能载入。",
-        "empty": "尚无所习之技艺。夜习将屡用之法辑为技艺，君亦可于言谈中令其记之。",
+        "empty": "尚无所习之技艺。君可于言谈中令其将一法记为技艺。",
         "meta": "自习而得 · 更于 {{date}}",
         "metaUndated": "自习而得",
         "missing": "此技艺已不存。",
@@ -18299,6 +18303,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "唯读快照",
+      "readOnlySnapshotDescription": "浏览器惟可阅指定文档网站，桌面操作之具暂不可用。检出隔离副本后，所择权限始生效。",
       "triggerAria": "择权柄模式：{{label}}",
       "listAria": "权柄模式",
       "autoFallback": "自动审批暂不可用，已切换为预设权柄；需时将询问君。",
@@ -18689,7 +18695,20 @@
       "approve": "准此谋而始编码",
       "feedbackPlaceholder": "告 Agent 当如何为之",
       "cancel": "罢此谋",
-      "submitFeedbackAria": "遣回馈"
+      "submitFeedbackAria": "遣回馈",
+      "selectionCommentRegion": "为选文加评",
+      "addComment": "加评",
+      "dismissSelection": "罢选",
+      "commentPlaceholder": "就选文作评",
+      "commentInputAria": "评选文",
+      "saveComment": "存评",
+      "cancelComment": "罢",
+      "commentsLabel": "选文之评",
+      "editComment": "修评",
+      "deleteComment": "删评",
+      "editCommentPlaceholder": "修评",
+      "feedbackQuoteLabel": "所引原文",
+      "feedbackCommentLabel": "己见"
     },
     "pastedText": {
       "pluginContextLabel": "所附资料",

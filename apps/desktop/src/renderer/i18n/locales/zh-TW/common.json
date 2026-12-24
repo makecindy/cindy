@@ -9198,6 +9198,10 @@
         "searchPlaceholderChannels": "依頻道名稱搜尋",
         "emptyLocal": "還沒有記錄到機器人所在的群組。在群組裡 @ 機器人說一句話後，這裡就會列出這個群組。",
         "emptyChannels": "還沒有開放的頻道。請先在「伺服器頻道」裡開啟機器人要工作的頻道。",
+        "topicVideos": {
+          "label": "接收話題中引用的影片",
+          "hint": "在本群組話題裡回覆影片並 @ 機器人，Cindy 會優先附上該影片（最多 30 MB）。單獨傳送影片不會觸發任務。"
+        },
         "members": {
           "label": "群組成員也能提問",
           "hint": "開啟後，群組裡其他成員 @ 機器人也會得到回答，使用這個群組的專案與模型。他們的提問最高以「自動審批」執行，需要動手的操作仍要你確認；你自己的提問照這個群組的權限。",
@@ -15780,7 +15784,7 @@
       "learned": {
         "group": "學會的技能",
         "loadFailed": "無法載入學會的技能。",
-        "empty": "還沒有學會的技能。夜間學習會把反覆用到的做法整理成技能，你也可以在對話裡請它記下來。",
+        "empty": "還沒有學會的技能。你可以在對話裡請它把一套做法記成技能。",
         "meta": "自己學會的 · 更新於 {{date}}",
         "metaUndated": "自己學會的",
         "missing": "這個技能已不存在。",
@@ -18299,6 +18303,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "唯讀快照",
+      "readOnlySnapshotDescription": "瀏覽器只能讀取指定的文件網站，桌面操作工具暫時無法使用。檢出隔離副本後，所選權限模式即生效。",
       "triggerAria": "選擇權限模式：{{label}}",
       "listAria": "權限模式",
       "autoFallback": "自動審核暫時不可用，已切換為預設權限；需要時會詢問你。",
@@ -18689,7 +18695,20 @@
       "approve": "批准計劃並開始編碼",
       "feedbackPlaceholder": "告訴 Agent 應該怎麼做",
       "cancel": "取消本次計劃",
-      "submitFeedbackAria": "傳送回饋"
+      "submitFeedbackAria": "傳送回饋",
+      "selectionCommentRegion": "為選取文字加上評論",
+      "addComment": "新增評論",
+      "dismissSelection": "取消選取",
+      "commentPlaceholder": "針對選取的文字寫一則評論",
+      "commentInputAria": "對選取文字發表評論",
+      "saveComment": "儲存評論",
+      "cancelComment": "取消",
+      "commentsLabel": "選取文字評論",
+      "editComment": "編輯評論",
+      "deleteComment": "刪除評論",
+      "editCommentPlaceholder": "編輯評論",
+      "feedbackQuoteLabel": "引用原文",
+      "feedbackCommentLabel": "意見"
     },
     "pastedText": {
       "pluginContextLabel": "附帶資料",

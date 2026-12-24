@@ -140,7 +140,6 @@ import { canDeferScheduledFire, skippedInvalidatedProjectFire } from './fireAdmi
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
 import {
   isCwdIndependentPrGateCommand,
-  isInstalledGithubPrGateCommand,
   remapMissingPluginSkillProjection,
   type PluginSkillProjectionRemapTarget,
 } from './hookCommandCore';
@@ -693,7 +692,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       expectedWorkingDir === undefined &&
       isCwdIndependentPrGateCommand(effectiveHookCommand, hookEnv ?? process.env),
     );
-    return { effectiveHookCommand, hookEnv, decoupledPrHook, projection };
+    return { effectiveHookCommand, hookEnv, decoupledPrHook };
   }
 
   private canPrecheckBusyWorker(schedule: Schedule, decoupledPrHook: boolean, target: SessionRowSnapshot | null): boolean {
@@ -1437,9 +1436,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throw new Error(errMsg);
     }
 
-    const { effectiveHookCommand, hookEnv, decoupledPrHook, projection } = this.readPreRunHook(schedule, ctx.expectedPreRunWorkingDir);
-    holder.installedPrGate = Boolean(ctx.tryQuietPrGateDispatchFailure && effectiveHookCommand
-      && schedulePrTriggers(schedule).length > 0 && isInstalledGithubPrGateCommand(effectiveHookCommand, hookEnv, projection));
+    const { effectiveHookCommand, hookEnv, decoupledPrHook } = this.readPreRunHook(schedule, ctx.expectedPreRunWorkingDir);
 
     let confirmedBoundSessionId: string | undefined;
     let boundTarget: SessionRowSnapshot | null = null;
@@ -5712,8 +5709,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const resolvedSessionId = typeof sessionId === 'function' ? await sessionId() : sessionId;
       if (ctx.signal.aborted || !this.isFireOwnerStillCurrent(ctx, holder)) return;
       const errMsg = error instanceof Error ? error.message : String(error);
-      if (holder.installedPrGate && error instanceof RemoteCatalogBeforeDispatchTimeout && resolvedSessionId
-        && await ctx.tryQuietPrGateDispatchFailure?.(resolvedSessionId, errMsg)) return;
+      if (holder.preRunHookResult?.recheckPending === true && error instanceof RemoteCatalogBeforeDispatchTimeout && resolvedSessionId
+        && await ctx.tryQuietRecheckDispatchFailure?.(resolvedSessionId, errMsg)) return;
       if (ctx.signal.aborted || !this.isFireOwnerStillCurrent(ctx, holder)) return;
       await this.notifyFailureSilent(
         schedule,
@@ -5900,7 +5897,6 @@ async function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal, stage
 }
 
 interface EphemeralSessionHolder {
-  installedPrGate?: boolean;
   feishuDelivery?: Awaited<ReturnType<NonNullable<SchedulerRunnerRuntime['beginFeishuDelivery']>>>;
   closeGroupOutput?: () => void;
   cindyGroupDelivery?: Awaited<ReturnType<NonNullable<SchedulerRunnerRuntime['beginCindyGroupDelivery']>>>;
