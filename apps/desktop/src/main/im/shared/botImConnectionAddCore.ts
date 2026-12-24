@@ -291,7 +291,11 @@ export function createBotImConnectionAdd(ports: BotImConnectionAddPorts) {
         runOutsideDeviceLinkInvokeContext(() => ports.instantiate(record)));
       if (live.kind !== 'imessage') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
       assertCurrent();
-      try { await live.im.updateCredentials({ ...config, password: p.password as string | undefined }, assertCurrent); }
+      try {
+        await runOutsideTaskActionContext(() =>
+          runOutsideDeviceLinkInvokeContext(() =>
+            live.im.updateCredentials({ ...config, password: p.password as string | undefined }, assertCurrent)));
+      }
       catch {
         if (live.im.getStatus().kind === 'idle' && held(assertCurrent)) {
           await runOutsideTaskActionContext(() =>
