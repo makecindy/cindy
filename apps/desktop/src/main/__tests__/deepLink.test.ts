@@ -262,6 +262,36 @@ describe('shared task invitation handoff', () => {
 });
 
 describe('user-initiated main-window focus', () => {
+  it.each([false, true])('routes Windows tray links once with main frame loading=%s', mainLoading => {
+    const win = {
+      isDestroyed: () => false, isVisible: () => false, isMinimized: () => true,
+      show: vi.fn(), restore: vi.fn(), focus: vi.fn(), moveTop: vi.fn(), setAlwaysOnTop: vi.fn(),
+      webContents: { isLoading: () => true, isLoadingMainFrame: () => mainLoading, send: vi.fn() },
+    };
+    setDeepLinkMainWindow(win as unknown as BrowserWindow);
+    try {
+      const action = resolveDesktopLaunchAction([
+        'C:\\Program Files\\Cindy\\Cindy.exe', '--', 'cindy://session/task-1?device=pc&message=m%20%26%202',
+      ]);
+      if (action?.type !== 'deep-link') throw new Error('Expected a deep link');
+      handleIncomingDeepLink(action.url, 'second-instance');
+      const target = { type: 'session', id: 'task-1', deviceId: 'pc', messageClientId: 'm & 2' };
+      expect(win.show).toHaveBeenCalledOnce();
+      expect(win.restore).toHaveBeenCalledOnce();
+      expect(win.focus).toHaveBeenCalledOnce();
+      if (mainLoading) {
+        expect(win.webContents.send).not.toHaveBeenCalled();
+        expect(takePendingDeepLink()).toEqual(target);
+      } else {
+        expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith('deep-link:navigate', target);
+      }
+      expect(takePendingDeepLink()).toBeNull();
+    } finally {
+      setDeepLinkMainWindow(null);
+      takePendingDeepLink();
+    }
+  });
+
   it('activates and raises the target window before focusing on Windows', () => {
     const calls: string[] = [];
     const mainWindow = {
@@ -1166,5 +1196,35 @@ describe('ask deep links', () => {
     const argv = ['cindy', url];
     redactConsumedDeepLinkInArgv(argv);
     expect(argv[1]).toBe('cindy://consumed');
+  });
+});
+
+describe('topic reply links', () => {
+  const [groupId, threadRootId, messageId] = [1, 2, 3].map(n => `12345678-1234-4234-8234-12345678900${n}`);
+  const url = `cindy://group-thread/${groupId}/${threadRootId}/${messageId}`;
+  it('dispatches the exact group reply from an authorized app and drops stale navigation', () => {
+    const target = { type: 'chat-message', groupId, threadRootId, messageId };
+    expect(parseDeepLink(url)).toEqual(target);
+    const link = parseMcpAppCindyLink(url);
+    expect(link).toEqual({ target, url });
+    setDeepLinkMainWindow(null);
+    openMcpAppCindyLink(link!);
+    expect(takePendingDeepLink()).toEqual(target);
+    openMcpAppCindyLink(link!);
+    owner.generation++;
+    expect(takePendingDeepLink()).toBeNull();
+  });
+
+  it.each([url + '?device=x', url + '#fragment', url + '/', url.replace(groupId!, 'bad'),
+    url.replace(threadRootId!, 'bad'), url.replace(messageId!, threadRootId!), url.slice(0, -1)])('rejects %s', value => {
+    expect(parseDeepLink(value)).toBeNull();
+    expect(parseMcpAppCindyLink(value)).toBeNull();
+  });
+
+  it('preserves app session message and device', () => {
+    const link = parseMcpAppCindyLink('cindy://session/topic?message=second&device=desk');
+    setDeepLinkMainWindow(null);
+    openMcpAppCindyLink(link!, 'other');
+    expect(takePendingDeepLink()).toEqual({ type: 'session', id: 'topic', messageClientId: 'second', deviceId: 'desk' });
   });
 });

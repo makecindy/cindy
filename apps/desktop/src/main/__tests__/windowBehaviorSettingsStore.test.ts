@@ -1,8 +1,13 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+
+const userData = vi.hoisted(() => ({ dir: '' }));
 
 vi.mock('electron', () => ({
   app: {
-    getPath: vi.fn(() => ''),
+    getPath: vi.fn(() => userData.dir),
   },
 }));
 
@@ -41,5 +46,24 @@ describe('window behavior settings store', () => {
   it('rejects invalid persisted close behaviors', () => {
     expect(__testing.normalize({ windowsCloseBehavior: 'hide' }).windowsCloseBehavior).toBeNull();
     expect(__testing.normalize({ linuxCloseBehavior: 'tray' }).linuxCloseBehavior).toBeNull();
+  });
+
+  it('defaults the away guard appearance to the original screen and persists a chosen appearance', async () => {
+    expect(__testing.normalize(undefined).awayGuardAppearance).toBe('default');
+    expect(__testing.normalize({}).awayGuardAppearance).toBe('default');
+    expect(__testing.normalize({ awayGuardAppearance: 'black' }).awayGuardAppearance).toBe('black');
+    expect(__testing.normalize({ awayGuardAppearance: 'default' }).awayGuardAppearance).toBe('default');
+    expect(__testing.normalize({ awayGuardAppearance: 'custom' }).awayGuardAppearance).toBe('default');
+    userData.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-window-behavior-'));
+    try {
+      const store = await import('../window-behavior-settings-store');
+      expect(store.readWindowBehaviorSettings().awayGuardAppearance).toBe('default');
+      store.writeAwayGuardAppearance('black');
+      expect(store.readWindowBehaviorSettings().awayGuardAppearance).toBe('black');
+      store.writeAwayGuardAppearance('default');
+      expect(store.readWindowBehaviorSettings().awayGuardAppearance).toBe('default');
+    } finally {
+      fs.rmSync(userData.dir, { recursive: true, force: true });
+    }
   });
 });
