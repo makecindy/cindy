@@ -917,6 +917,7 @@ async function mountInlineTap(capability: 'native' | 'fallback') {
       availability: vi.fn(async () => 'ready'),
     };
   }
+  // reset-modules: native capability flags are read once at module load
   vi.resetModules();
   const { useComposerHoldToTalk } = await import('@/session/useComposerHoldToTalk.ios');
   const store = await import('@/session/mobileVoiceOverlayStore');
@@ -1012,6 +1013,7 @@ it('cancels an inline recording without sending', async () => {
 
 it('keeps the Android tap overlay when tapStartsMinimized is passed', async () => {
   bridge.platform = 'android';
+  // reset-modules: the platform hook module is selected once at import
   vi.resetModules();
   const { useComposerHoldToTalk } = await import('@/session/useComposerHoldToTalk');
   const store = await import('@/session/mobileVoiceOverlayStore');
