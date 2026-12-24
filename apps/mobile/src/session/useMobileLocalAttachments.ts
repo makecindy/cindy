@@ -8,7 +8,7 @@ import { retainComposerAttachmentFile } from './durableOutboxFiles';
 import * as ImagePicker from 'expo-image-picker';
 import { isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
-import { AttachmentRetentionError, attachmentFailureDiagnostic, attachmentFailureMessage } from '@/session/attachmentUploadFailure';
+import { AttachmentCopyError, attachmentFailureDiagnostic, attachmentFailureMessage } from '@/session/attachmentUploadFailure';
 import { pickDeferredLibraryPhotos } from '@/session/deferredPhotoLibrary';
 import {
   MOBILE_MAX_ATTACHMENTS,
@@ -235,7 +235,7 @@ export function useMobileLocalAttachments(
         return;
       }
       const stageUri = await retainComposerAttachmentFile(stagingOwnerRef.current, attachment.id, uploadedUri, attachment.size)
-        .catch((cause: unknown) => { throw new AttachmentRetentionError(cause); });
+        .catch((cause: unknown) => { throw new AttachmentCopyError(i18n.t('composer.upload.copyFailed'), { cause }); });
       stagingUrisRef.current.add(stageUri);
       if (!isActive()) {
         await FileSystem.deleteAsync(stageUri, { idempotent: true });

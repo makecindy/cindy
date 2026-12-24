@@ -11,10 +11,8 @@ const FAILURE_KEYS: ReadonlyArray<readonly [marker: string, key: string]> = [
 
 const PEER_FAMILY_MARKER = 'FILE_PEER_';
 
-export class AttachmentRetentionError extends Error {
-  constructor(cause: unknown) {
-    super('OUTBOX_FILE_COPY_FAILED', { cause });
-  }
+export class AttachmentCopyError extends Error {
+  readonly code = 'E_FILE_NOT_COPIED';
 }
 
 function failureText(error: unknown): string {
@@ -57,7 +55,7 @@ export function attachmentFailureDiagnostic(
   translate: (key: string) => string,
 ): AttachmentFailureDiagnostic {
   try {
-    if (error instanceof AttachmentRetentionError) error = error.cause;
+    if (error instanceof AttachmentCopyError) error = error.cause;
     if (error && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError') return { report: false };
     const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
     if (message) {
