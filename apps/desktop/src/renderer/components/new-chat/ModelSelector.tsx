@@ -1164,17 +1164,21 @@ function ModelSelectorContentView({
   const homeDeviceId = remoteAgent?.homeDeviceId;
   const rememberView = recordRecentUsage && !homeDeviceId && !deviceIdProp;
   const remoteAgentDevices = remoteAgent?.devices;
+  const currentProviderIsPluginEngine = pluginEngineKeyFromProviderId(currentProviderIdProp) !== null;
   const remoteProviderAgentDevices = useMemo(
     () => remoteAgentDevices?.filter((device) => !isPluginEngineShareDevice(device, receivedShares, pluginEngines?.engines)),
     [remoteAgentDevices, receivedShares, pluginEngines?.engines],
   );
-  const remoteAgentDeviceIsPluginShare = !!remoteAgentDeviceId && !!remoteAgentDevices?.some(
-    (device) => device.deviceId === remoteAgentDeviceId
-      && isPluginEngineShareDevice(device, receivedShares, pluginEngines?.engines),
+  const remoteAgentDeviceIsPluginShare = !!remoteAgentDeviceId && (
+    (isProviderShareAgentDeviceId(remoteAgentDeviceId) && currentProviderIsPluginEngine)
+    || !!remoteAgentDevices?.some(
+      (device) => device.deviceId === remoteAgentDeviceId
+        && isPluginEngineShareDevice(device, receivedShares, pluginEngines?.engines),
+    )
   );
   const selectionCatalogDeviceId = activeSourceRouteAtOpen || customModelGroupActiveAtOpen ? null : remoteAgentDeviceId;
   const preferredBrowseDeviceId =
-    pluginEngines?.active || remoteAgentDeviceIsPluginShare || activeSourceRouteAtOpen || customModelGroupActiveAtOpen
+    followSession?.active || pluginEngines?.active || remoteAgentDeviceIsPluginShare || activeSourceRouteAtOpen || customModelGroupActiveAtOpen
       ? null
       : remoteAgentDeviceId;
   const [remoteBrowse, setRemoteBrowse] = useState<{
@@ -4204,13 +4208,15 @@ export function useTailCollapse(
     if (!enabled || typeof ResizeObserver === 'undefined') return;
     const initialComposer = composerRef?.current ?? null;
     const initialLabel = labelRef.current;
-    composerWidthRef.current = initialComposer ? initialComposer.clientWidth : 0;
+    composerWidthRef.current = 0;
     const observer = new ResizeObserver(() => {
       const label = labelRef.current;
       if (!label) return;
       const composer = observedComposerRef.current;
       const nextWidth = composer ? composer.clientWidth : composerWidthRef.current;
-      const widened = composer ? nextWidth - composerWidthRef.current >= TAIL_RETRY_WIDTH_DELTA : false;
+      const widened = composer && composerWidthRef.current > 0
+        ? nextWidth - composerWidthRef.current >= TAIL_RETRY_WIDTH_DELTA
+        : false;
       composerWidthRef.current = nextWidth;
       if (collapsedRef.current) {
         if (widened) setCollapsed(false);
@@ -4908,11 +4914,8 @@ export function ModelSelector({
   const pendingRouteModelId = pendingMergedRoute?.candidates.some((candidate) => !candidate.off && candidate.agentKind !== 'acp')
     ? pendingMergedRoute.parent?.model : undefined;
   const pendingRouteModelName = pendingRouteModelId ? sourceRouteCatalogName(pendingRouteModelId) : undefined;
-  const triggerRouteName = purpose === 'task-config' && currentSelection && !modelGroups?.active?.deviceId
-    && pendingMergedRoute?.candidates.every(candidate => candidate.off)
-    ? modelGroups?.managedMeta?.routeName : shownModelGroupRow?.name;
   const shownModelGroupName = pendingRouteModelName
-    ? localizedModelName(pendingRouteModelName, t) : triggerRouteName;
+    ? localizedModelName(pendingRouteModelName, t) : shownModelGroupRow?.name;
   const routeCatalogHostId = remoteAgent?.catalogHostDeviceId ?? remoteAgent?.homeDeviceId ?? deviceId;
   const pendingRouteCatalogKeys = [...new Set((pendingMergedRoute?.candidates ?? []).flatMap((candidate) => {
     if (candidate.off || candidate.agentKind === 'acp' || !candidate.agentDeviceId) return [];
@@ -5989,7 +5992,7 @@ export function ModelSelector({
       ) : shownModelGroupRow ? (
         <>
           {engineIconOnly ? (
-            <span className="inline-flex shrink-0" role="img" aria-label={triggerRouteName} title={triggerRouteName}>
+            <span className="inline-flex shrink-0" role="img" aria-label={shownModelGroupRow.name} title={shownModelGroupRow.name}>
               <PluginEngineIcon size={14} className="text-current" />
             </span>
           ) : (() => {

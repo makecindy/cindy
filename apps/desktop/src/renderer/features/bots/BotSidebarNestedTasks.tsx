@@ -139,6 +139,23 @@ function NestedTaskRow({
   const statusLabelKey = botTaskStatusLabelKey(item.status, item.unreadDone);
   const statusLabel = statusLabelKey ? t(statusLabelKey) : undefined;
 
+  const groupName = task.createdBySession?.botId ? task.createdBySession.groupName?.trim() : undefined;
+  const taskTitle = (
+    <span
+      title={title}
+      className={cn(
+        'block min-w-0 flex-1 truncate text-13 leading-[1.38]',
+        isActive
+          ? 'font-medium text-[var(--text-primary)]'
+          : isDone
+            ? 'text-[var(--sidebar-list-muted)]'
+            : 'text-[var(--sidebar-nav-text)]',
+      )}
+    >
+      {title}
+    </span>
+  );
+
   return (
     <div
       data-testid={rowTestId}
@@ -159,6 +176,7 @@ function NestedTaskRow({
       onDragEnd={(event) => finishSessionDrag(event, task.id, task.deviceLinkDeviceId)}
       className={cn(
         'group/nested relative flex min-w-0 items-center rounded-lg transition-colors',
+        groupName && '[container-type:inline-size]',
         isActive
           ? SIDEBAR_LIST_ROW_ACTIVE_CLASS
           : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover',
@@ -190,7 +208,7 @@ function NestedTaskRow({
           onOpenMain(true);
         }}
         className={cn(
-          'flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+          'flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
           buttonPaddingClass,
         )}
       >
@@ -200,19 +218,18 @@ function NestedTaskRow({
           </span>
         </Tip>
         {leading}
-        <span
-          title={title}
-          className={cn(
-            'min-w-0 flex-1 truncate text-13 leading-[1.38]',
-            isActive
-              ? 'font-medium text-[var(--text-primary)]'
-              : isDone
-                ? 'text-[var(--sidebar-list-muted)]'
-                : 'text-[var(--sidebar-nav-text)]',
-          )}
-        >
-          {title}
-        </span>
+        {groupName ? (
+          <span className="flex min-w-0 flex-1 items-center gap-2 [@container(max-width:216px)]:block [@container(max-width:216px)]:py-1">
+            {taskTitle}
+            <span
+              title={groupName}
+              className="flex min-w-0 max-w-[45%] items-center gap-1 text-11 text-[var(--sidebar-list-muted)] [@container(max-width:216px)]:max-w-full"
+            >
+              <Users size={11} className="shrink-0" aria-hidden />
+              <span className="truncate">{groupName}</span>
+            </span>
+          </span>
+        ) : taskTitle}
         <span className="flex shrink-0 items-center gap-1">
           <BotRelativeTimestamp
             timestampAt={item.activityAt}
@@ -463,8 +480,8 @@ export function BotSidebarNestedTasks({
 
   return (
     <div className="pl-2.5" data-testid="bot-nested-container">
-      <SectionCollapse collapsed={!expanded} innerClassName="flex flex-col gap-0.5 pt-1 pb-1">
-        <div data-testid="bot-nested-tasks" className="flex flex-col gap-0.5">
+      <SectionCollapse collapsed={!expanded}>
+        <div data-testid="bot-nested-tasks" className="flex flex-col gap-0.5 pt-1 pb-1">
           {visibleTasks.map((item) => (
             <NestedTaskRow
               key={`nested:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
@@ -689,7 +706,8 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
         </button>
       </Tip>
 
-      <SectionCollapse collapsed={!expanded} innerClassName="flex flex-col gap-0.5 pt-0.5">
+      <SectionCollapse collapsed={!expanded}>
+        <div className="flex flex-col gap-0.5 pt-0.5">
         {visibleEntries.map((entry) => {
           const { item, bot } = entry;
           const task = item.session;
@@ -740,6 +758,7 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
             </span>
           </button>
         ) : null}
+        </div>
       </SectionCollapse>
       <NestedTaskContextMenu
         state={contextMenu}

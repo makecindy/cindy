@@ -12,7 +12,9 @@ import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import * as sync from '@/session/homeDeviceSync';
 import { HomeDeviceRosterPublisher } from '@/session/homeDeviceRosterPublisher';
 import { collectHomeListSnapshot, HOME_SCHEDULE_INDEX_KEY } from '@/session/homeListSnapshot';
-import { buildHomeSections } from '@/session/homeSections';
+import { applyHomeContentFilters } from '@/session/homeContentFilters';
+import { EMPTY_HOME_PRIORITY_CONTEXT } from '@/session/homeListPriority';
+import { buildHomeSections, buildInboxHomeSections } from '@/session/homeSections';
 import { getHomeViewSession } from '@/session/homeViewSession';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import * as cache from '@/session/mobileHomeListCache';
@@ -280,6 +282,32 @@ it.each(['before', 'after'])('restores what grouping needs for the offline compu
     scheduleIndex: { 'old-b': followUp },
     inboxSignals: { 'old-b': { running: true } },
   });
+});
+
+it('shows the same Needs attention count before and after an unchanged computer answers', async () => {
+  const at = (index: number) => new Date(Date.UTC(2026, 9, 1, 0, index)).toISOString();
+  const sessions = Array.from({ length: 200 }, (_, index) => ({
+    ...row(`task-${index}`, 'a'), lastActivityAt: at(index), updatedAt: at(index),
+    ...(index % 5 ? { createdBySession: { kind: 'session' as const, sessionId: 'parent' } } : {}),
+    ...(index === 1 ? { activeTurnStartedAt: 9, interruptedTurnStartedAt: 9 } : {}),
+  }));
+  const counts = () => ([true, false] as const).map((hideTaskCreated) => {
+    const home = applyHomeContentFilters(
+      buildMobileHomePresentation({ sessions: remoteSessionStore.getHomeSessions(), inboxMode: true, statusFilter: 'all' }),
+      { hideTaskCreated, lastActivity: 'all', projects: 'all', vendor: 'all' }, Date.now(),
+    );
+    return buildInboxHomeSections(home, new Set(), EMPTY_HOME_PRIORITY_CONTEXT, Date.now())
+      .find(section => section.key === 'inbox-inbox')?.data.length;
+  });
+  const app = await boot(true, { sessions });
+  app.deliver();
+  await advance();
+  const restored = counts();
+  await advance(2000);
+  app.finish(sessions);
+  await advance();
+  expect(counts()).toEqual([41, 200]);
+  expect(restored).toEqual([41, 200]);
 });
 
 it('keeps a successful empty RPC authoritative while restoring the offline computer', async () => {
