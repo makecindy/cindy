@@ -8,7 +8,7 @@ import { retainComposerAttachmentFile } from './durableOutboxFiles';
 import * as ImagePicker from 'expo-image-picker';
 import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
-import { attachmentFailureDiagnostic, attachmentUploadFailureKey } from '@/session/attachmentUploadFailure';
+import { AttachmentRetentionError, attachmentFailureDiagnostic, attachmentUploadFailureKey } from '@/session/attachmentUploadFailure';
 import { pickDeferredLibraryPhotos } from '@/session/deferredPhotoLibrary';
 import {
   MOBILE_MAX_ATTACHMENTS,
@@ -234,7 +234,8 @@ export function useMobileLocalAttachments(
         if (candidate.cleanupLocalUris) void candidate.cleanupLocalUris(localUris).catch(() => undefined);
         return;
       }
-      const stageUri = await retainComposerAttachmentFile(stagingOwnerRef.current, attachment.id, uploadedUri, attachment.size);
+      const stageUri = await retainComposerAttachmentFile(stagingOwnerRef.current, attachment.id, uploadedUri, attachment.size)
+        .catch((cause: unknown) => { throw new AttachmentRetentionError(cause); });
       stagingUrisRef.current.add(stageUri);
       if (!isActive()) {
         await FileSystem.deleteAsync(stageUri, { idempotent: true });
@@ -522,8 +523,13 @@ export function useMobileLocalAttachments(
       }], { token: optionsRef.current.getAccessToken() });
       unclaimedPickerUris = unclaimedPickerUris.slice(1);
       optionsRef.current.onPicked?.();
-    } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
+    } catch (error) {
+      if (!isAttachmentScopeActive()) return;
+      const diagnostic = attachmentFailureDiagnostic(error, key => i18n.t(key));
+      if (diagnostic.report) {
+        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'file', stage: 'composer' });
+      }
+      optionsRef.current.onError(t('composer.upload.noFileRead'));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'DocumentPicker');
       endPick();

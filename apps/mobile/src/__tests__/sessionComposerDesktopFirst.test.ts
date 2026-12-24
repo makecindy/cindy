@@ -88,6 +88,15 @@ describe('mobile session composer desktop-first surface', () => {
     expect(composer.slice(input)).toMatch(/toolbar=\{holdToTalk\.minimized[\s\S]*?<MinimizedVoiceToolbar[\s\S]*?: controls\.toolbar\}/);
   });
 
+  it('bounds collapsed attachment errors and measures expanded ones inside the scrollable body', () => {
+    const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    const composer = source.slice(source.indexOf('function SessionComposerInput('), source.indexOf('function SessionSearchSheet('));
+    expect(composer).toMatch(/numberOfLines=\{composerCardActive \? 2 : 1\}[^>]*testID="session\.attachmentStatus"/);
+    expect(composer).toContain('{!composerCardActive && attachmentStatus}');
+    expect(composer).toMatch(/accessoryAbove=\{<>\{controls\.attachmentTray\}\{attachmentStatus\}<\/>\}\s+onAccessoryAboveHeightChange=\{setComposerAttachmentTrayHeight\}/);
+    expect(composer).toMatch(/const composerShellScrolls = [^\n]*\|\| !!attachmentError/);
+  });
+
   it('keeps minimized speech inside the task and new-task composer card', () => {
     for (const path of ['app/sessions/[sessionId].tsx', 'app/sessions/new.tsx']) {
       const source = readTextLf(resolve(process.cwd(), path), 'utf8');

@@ -4,6 +4,8 @@ import { attachmentFailureDiagnostic, attachmentUploadFailureKey } from "@/sessi
 
 describe("attachment upload failure copy", () => {
   it.each([
+    ["E_FILE_NOT_COPIED", "composer.upload.snapshotFailed"],
+    ["OUTBOX_FILE_COPY_FAILED", "composer.upload.snapshotFailed"],
     ["FILE_PEER_CANCELLED", "composer.upload.interrupted"],
     ["FILE_PEER_TIMEOUT", "composer.upload.timeout"],
     ["FILE_PEER_UNAVAILABLE", "composer.upload.peerUnavailable"],
@@ -20,6 +22,14 @@ describe("attachment upload failure copy", () => {
       code: "FILE_PEER_TIMEOUT",
     });
     expect(attachmentUploadFailureKey(error)).toBe("composer.upload.timeout");
+  });
+
+  it("keeps local copy paths in the original diagnostic only", () => {
+    const error = Object.assign(new Error("file:///cache/DocumentPicker/report.xlsx"), {
+      code: "E_FILE_NOT_COPIED",
+    });
+    expect(attachmentUploadFailureKey(error)).toBe("composer.upload.snapshotFailed");
+    expect(attachmentFailureDiagnostic(error, key => key)).toEqual({ report: true, error });
   });
 
   it("leaves unrelated failures to the generic humanized copy", () => {
