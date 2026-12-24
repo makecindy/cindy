@@ -20189,6 +20189,7 @@
       "enablePlugin": "Activar complemento",
       "dismissTitle": "Cerrar aviso de error anterior"
     },
+    "worktreeCheckoutPending": "Extracción pendiente. La rama reservada {{branch}} se creará al extraer el espacio de trabajo de la tarea. Hasta entonces, las llamadas a complementos y el acceso externo son limitados. La ausencia de una herramienta en este estado no permite diagnosticar la instalación, la autorización ni el estado de la puerta de enlace.",
     "worktreeRestoreBanner": {
       "text": "Se eliminó el worktree «{{name}}» de esta tarea (falta el directorio).",
       "textAutoRestoreFailed": "No se pudo restaurar automáticamente el worktree «{{name}}» al enviar el mensaje: {{message}}.",

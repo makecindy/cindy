@@ -19912,6 +19912,7 @@
       "enablePlugin": "啟用插件",
       "dismissTitle": "關閉歷史失敗提示"
     },
+    "worktreeCheckoutPending": "工作區等待簽出。正式簽出時才會建立預留分支 {{branch}}。簽出前，插件呼叫和外部存取受限。此時缺少工具入口，無法據此判斷插件是否已安裝、是否已獲授權或閘道是否正常。",
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
       "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",

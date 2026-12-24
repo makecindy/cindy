@@ -16,7 +16,7 @@ import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import type { UseFieldVoiceInputOptions } from '@/voice-input/useFieldVoiceInput';
 import { MODEL_GROUPS_DEFAULTS } from '../../../../shared/modelGroups';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../../shared/orca-worker-project';
-import { OrcaTeamEngineMark } from '../OrcaTeamEngineMark';
+import { WorkerModelSourceMark } from '../WorkerModelSourceMark';
 import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from '../WorkerTeamMemberFields';
 import { WorkerTeamView } from '../WorkerTeamView';
 import { workerTeamAppendDraftScope } from '../workerTeamDraftMemory';
@@ -37,6 +37,9 @@ const localFavoriteContext = {
   capabilities: { supportsOrcaWorkerProject: true, supportsOrcaWorkerDialogue: true },
 } satisfies WorkerTeamFavoritesContext;
 
+vi.mock('@/components/new-chat/ModelIconMark', () => ({
+  ModelIconMark: ({ providerId }: { providerId: string }) => <span data-model-icon={providerId} />,
+}));
 vi.mock('../../../../shared/brandRegion', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../../shared/brandRegion')>(),
   CURRENT_CINDY_REGION: 'cn',
@@ -118,7 +121,7 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} identity={null} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], companions = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, leadName = 'Lead', firstMemberValues, engineName, memberStatus, memberPermission, memberWarning, memberError, existingMembers, onSaveExistingMember, onArchiveExistingMember, existingMemberRuntime, archivingExistingMember, onClose, submitHint, onOpenLimitSettings, validateMember = () => true, restoreMember = () => createWorkerDraft(false) }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], companions = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, leadName = 'Lead', leadSource, firstMemberValues, engineName, memberStatus, memberPermission, memberWarning, memberError, existingMembers, onSaveExistingMember, onArchiveExistingMember, existingMemberRuntime, archivingExistingMember, onClose, submitHint, onOpenLimitSettings, validateMember = () => true, restoreMember = () => createWorkerDraft(false) }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
@@ -141,6 +144,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], companions 
   activeCreationDeviceIds?: ReadonlySet<string | null>;
   leadComputer?: React.ComponentProps<typeof WorkerTeamView>['lead']['computer'];
   leadName?: string;
+  leadSource?: Partial<React.ComponentProps<typeof WorkerTeamView>['lead']>;
   firstMemberValues?: Partial<WorkerMemberDraft['values']>;
   engineName?: (id: string) => string | undefined;
   submitHint?: string;
@@ -175,7 +179,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], companions 
       <WorkerTeamView
         open={open}
         onClose={() => { onClose?.(); setOpen(false); }}
-        lead={{ name: leadName, computer: leadComputer }}
+        lead={{ name: leadName, computer: leadComputer, ...leadSource }}
         draft={draft}
         existingMembers={existingMembers}
         onSaveExistingMember={onSaveExistingMember}
@@ -1430,7 +1434,7 @@ describe('team planner device layout', () => {
   });
 
   it('labels an unrecognized engine with its full name on the generic icon', () => {
-    render(<OrcaTeamEngineMark kind="acp" name="Studio Engine" />);
+    render(<WorkerModelSourceMark agent="acp" label="Studio Engine" />);
     const mark = screen.getByRole('img', { name: 'Studio Engine' });
     expect(mark.getAttribute('title')).toBe('Studio Engine');
     expect(mark.querySelector('svg.lucide-puzzle')).toBeTruthy();
@@ -1862,6 +1866,11 @@ describe('team planner device layout', () => {
   });
 });
 
+
+function statPathOnly(statPath: ReturnType<typeof vi.fn>) {
+  return (deviceId: string, channel: string, args: unknown[]) => channel === 'fs:stat-path'
+    ? statPath(deviceId, channel, args) : Promise.resolve({ providers: [] });
+}
 
 function setUpFavoriteStorage() {
   setDataOwnerGeneration(ownerId);
@@ -2523,8 +2532,8 @@ describe('team favorites', () => {
 
   it('keeps the restored remote directory blocked after reconnecting until it is checked successfully', async () => {
     setUpFavoriteStorage();
-    const invoke = vi.fn().mockResolvedValueOnce({ kind: 'missing' }).mockResolvedValueOnce({ kind: 'dir' });
-    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const statPath = vi.fn().mockResolvedValueOnce({ kind: 'missing' }).mockResolvedValueOnce({ kind: 'dir' });
+    Object.assign(window.electronAPI, { deviceLink: { invoke: statPathOnly(statPath) } });
     const directory = '/remote/project';
     const device = { deviceId: 'remote', name: 'Remote', platform: null, supported: true, online: false };
     await makeFavorite('Remote setup', directory, { executionDeviceId: device.deviceId });
@@ -2537,7 +2546,7 @@ describe('team favorites', () => {
     };
     await act(async () => apply());
     expect(error()).toContain('orca.teamView.favorites.fix.directoryUnchecked');
-    expect(invoke).not.toHaveBeenCalled();
+    expect(statPath).not.toHaveBeenCalled();
 
     const online = { ...device, online: true };
     const show = (current: WorkerTeamDevice | null, warning: string) => {
@@ -2556,14 +2565,14 @@ describe('team favorites', () => {
     show(null, unavailable);
     show({ ...online, supported: false }, unavailable);
     show(online, unchecked);
-    expect(invoke).not.toHaveBeenCalled();
+    expect(statPath).not.toHaveBeenCalled();
 
     await act(async () => apply());
     expect(start().disabled).toBe(true);
     expect(error()).toBe('orca.teamView.favorites.fix.project');
     await act(async () => apply());
-    expect(invoke).toHaveBeenCalledTimes(2);
-    expect(invoke).toHaveBeenLastCalledWith(device.deviceId, 'fs:stat-path', [{ path: directory, canonicalDirectory: true }]);
+    expect(statPath).toHaveBeenCalledTimes(2);
+    expect(statPath).toHaveBeenLastCalledWith(device.deviceId, 'fs:stat-path', [{ path: directory, canonicalDirectory: true }]);
     expect(start().disabled).toBe(false);
     fireEvent.click(start());
     expect(submit.mock.calls[0][0][0].values).toMatchObject({ executionDeviceId: 'remote', remoteDir: directory });
@@ -2571,8 +2580,8 @@ describe('team favorites', () => {
 
   it.each(['capabilities', 'closed panel'])('keeps an unchecked remote directory on the same draft after resetting %s', async (reset) => {
     setUpFavoriteStorage();
-    const invoke = vi.fn().mockResolvedValue({ kind: 'missing' });
-    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const statPath = vi.fn().mockResolvedValue({ kind: 'missing' });
+    Object.assign(window.electronAPI, { deviceLink: { invoke: statPathOnly(statPath) } });
     const device = { deviceId: 'remote', name: 'Remote', platform: null, supported: true, online: false };
     await makeFavorite('Remote setup', '/missing', { executionDeviceId: device.deviceId });
     const { result, submit } = openFavorites(localFavoriteContext, { devices: [device] });
@@ -2598,7 +2607,7 @@ describe('team favorites', () => {
       .toBe('orca.teamView.favorites.fix.directoryUnchecked');
     expect(start().disabled).toBe(true);
     fireEvent.click(start());
-    expect(invoke).not.toHaveBeenCalled();
+    expect(statPath).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
   });
 
@@ -3574,4 +3583,24 @@ describe('team favorites', () => {
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 2' }));
     expect(submit).toHaveBeenCalledTimes(1);
   });
+});
+
+it('shows the provider of the lead, an existing member and a new member with their remote and route badges', () => {
+  const existing: WorkerTeamExistingMember = {
+    id: 'routed', name: 'Routed reviewer', executionDeviceId: null, agent: 'claude-code',
+    providerId: 'anthropic', modelId: 'claude-sonnet-4-6', modelGroupRouteName: 'Fast route',
+  };
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[existing]}
+    devices={[{ deviceId: 'office', name: 'Office', platform: null, supported: true, online: false }]}
+    leadSource={{ agent: 'codex', providerId: 'openai', modelId: 'gpt-5.5', agentDeviceId: 'share:studio' }}
+    firstMemberValues={{ agent: 'claude-code', providerSource: 'anthropic', model: 'claude-sonnet-4-6', executionDeviceId: 'office' }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+  const leadMark = within(document.querySelector<HTMLElement>('.worker-team-lead')!).getByRole('img', { name: 'Codex' });
+  expect(leadMark.querySelector('[data-remote-source-mark] [data-model-icon="openai"]')).toBeTruthy();
+  const existingMark = within(screen.getByRole('group', { name: 'Routed reviewer' })).getByRole('img', { name: 'Claude Code' });
+  expect(existingMark.querySelector('[data-route-source-mark] [data-model-icon="anthropic"]')).toBeTruthy();
+  expect(existingMark.querySelector('[data-remote-source-mark]')).toBeNull();
+  const member = screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
+  const memberMark = within(member).getByRole('img', { name: 'Claude Code' });
+  expect(memberMark.querySelector('[data-remote-source-mark] [data-model-icon="anthropic"]')).toBeTruthy();
 });

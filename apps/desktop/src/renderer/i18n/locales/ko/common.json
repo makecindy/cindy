@@ -19913,6 +19913,7 @@
       "enablePlugin": "플러그인 켜기",
       "dismissTitle": "이전 실패 알림 닫기"
     },
+    "worktreeCheckoutPending": "체크아웃 대기 중입니다. 예약된 브랜치 {{branch}}는 작업 공간을 체크아웃할 때 생성됩니다. 그 전에는 플러그인 호출과 외부 접근이 제한됩니다. 이 상태에서 도구가 보이지 않아도 플러그인 설치, 권한 또는 게이트웨이 상태를 판단할 수 없습니다.",
     "worktreeRestoreBanner": {
       "text": "이 작업의 worktree({{name}})가 정리되었습니다(디렉터리가 존재하지 않음).",
       "textAutoRestoreFailed": "메시지를 보낼 때 worktree({{name}})를 자동으로 복원하지 못했습니다: {{message}}.",

@@ -26,12 +26,14 @@ import { ExistingWorkerEditor } from './ExistingWorkerEditor';
 import { validateWorkerIdentityDraft, workerIdentityDraftFields, type SaveWorkerIdentity, type WorkerIdentityDraft } from './workerIdentityEdit';
 import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel';
 import { formatWorkerModelName, selectedWorkerModelId, useWorkerModelName } from './workerModelName';
+import { isExpandedModelGroupId } from '../../../shared/modelGroups';
 import { pathBasename } from './sidebar/sessionWorktreeInfo';
 import './worker-team-view.css';
 import { cn } from '@/lib/utils';
 import { TeamCreationSpinner, type WorkerTeamCreationProgress } from './OrcaTeamEnableProgress';
 import { WorkerMemberField, WorkerRoleField, type SelectableCompanion } from './WorkerFormFields';
-import { OrcaTeamEngineMark, orcaTeamEngineName } from './OrcaTeamEngineMark';
+import { orcaTeamEngineName } from './OrcaTeamEngineMark';
+import { WorkerModelSourceMark } from './WorkerModelSourceMark';
 import { useWorkerTeamDeviceMotion } from './useWorkerTeamDeviceMotion';
 import type { WorkerTeamEditorProps, WorkerTeamTaskVoice } from './WorkerTeamMemberFields';
 import { FavoriteStar, TeamFavoriteRows, useWorkerTeamFavorites } from './WorkerTeamFavorites';
@@ -1084,6 +1086,10 @@ export function WorkerTeamView({
     const warning = !progress ? card.error ?? card.warning : undefined;
     const hasTitleDetails = Boolean(permission || status || warning);
     const engineDescription = followsCompanion ? undefined : orcaTeamEngineName(kind, t('newChat.pluginEngines.genericName'), name);
+    const sourceAgent = values.pluginEngine || (values.modelGroup && !isExpandedModelGroupId(values.modelGroup)) ? 'acp' : values.agent;
+    const sourceDeviceId = values.pluginEngine ? values.pluginEngine.deviceId : values.agentDeviceId;
+    const sourceDevice = values.executionDeviceId ? deviceById.get(values.executionDeviceId) : undefined;
+    const sourceReadable = !values.executionDeviceId || !!(sourceDevice?.online && sourceDevice.supported);
 
     return (
       <div key={id} className="group/member relative flex min-w-0 flex-col">
@@ -1134,7 +1140,12 @@ export function WorkerTeamView({
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
             {followsCompanion ? <Bot size={13} className="shrink-0" aria-hidden /> : (
-              <OrcaTeamEngineMark kind={kind} name={name} />
+              <WorkerModelSourceMark label={engineDescription} agent={sourceAgent}
+                providerId={values.pluginEngine?.providerId ?? (sourceAgent === 'acp' ? null : values.providerSource)}
+                modelId={values.pluginEngine?.modelId ?? values.model} agentDeviceId={sourceDeviceId}
+                taskDeviceId={values.executionDeviceId ?? existingMemberHostId} routed={!!values.modelGroup}
+                readRemote={sourceReadable}
+                remote={!!sourceDeviceId || !!values.executionDeviceId} />
             )}
             <span title={model} className="truncate">{model}</span>
           </span>
@@ -1455,7 +1466,11 @@ export function WorkerTeamView({
                       <div className="min-w-0">
                         <div className="truncate text-14 font-semibold" title={leadName}>{t('orca.teamView.lead', { name: leadName })}</div>
                         <div className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
-                          {lead.agent && <OrcaTeamEngineMark kind={lead.agent} name={lead.engineName} />}
+                          {lead.agent && <WorkerModelSourceMark
+                            label={orcaTeamEngineName(lead.agent, t('newChat.pluginEngines.genericName'), lead.engineName)}
+                            agent={lead.agent} providerId={lead.providerId} modelId={lead.modelId}
+                            agentDeviceId={lead.agentDeviceId} taskDeviceId={existingMemberHostId}
+                            routed={!!lead.modelGroup} remote={!!lead.agentDeviceId} />}
                           <span className="truncate" title={leadSubtitle}>{leadSubtitle}</span>
                         </div>
                       </div>
@@ -1759,7 +1774,11 @@ function ExistingMemberModel({ member, leadDeviceId }: { member: WorkerTeamExist
     member.effort && t(`effortLevels.${member.effort}`, { defaultValue: member.effort })].filter(Boolean).join(' · ');
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-12">
-      {member.agent && <OrcaTeamEngineMark kind={member.agent} />}
+      {member.agent && <WorkerModelSourceMark
+        label={orcaTeamEngineName(member.agent, t('newChat.pluginEngines.genericName'))}
+        agent={member.agent} providerId={member.providerId} modelId={member.modelId}
+        agentDeviceId={member.agentDeviceId} taskDeviceId={member.executionDeviceId ?? leadDeviceId}
+        routed={!!member.modelGroupRouteName} remote={!!member.agentDeviceId || !!member.executionDeviceId} />}
       <span title={label} className="relative truncate">{label}</span>
     </span>
   );
