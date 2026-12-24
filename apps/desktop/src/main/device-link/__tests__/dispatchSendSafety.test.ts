@@ -1341,6 +1341,29 @@ describe('[13] forwardPush — 转发失败 best-effort,不冒泡', () => {
     );
   });
 
+  it('replaces a remembered legacy wildcard after a modern controller reconnects and subscribes', () => {
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+    subscriptions.subscribe('phone', ['*']);
+    subscriptions.clearController('phone');
+    __testing.handleLinkOpen(client as never, 'phone', 'open-1', {
+      controllerName: 'Phone', protocolVersion: 1, appVersion: '1.0.0',
+      capabilities: [CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1],
+    });
+    expect(subscriptions.__testing.topicsOf('phone')).toEqual([]);
+    expect(subscriptions.getRemoteArchiveProtection().remoteUnknown).toBe(true);
+    const relaxed = vi.fn();
+    const off = subscriptions.onRemoteArchiveProtectionRelaxed(relaxed);
+    try {
+      const result = __testing.handleSubscriptionFrame('phone', {
+        channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['session:s1'] }],
+      });
+      expect(result).toEqual({ ok: true, result: { ok: true } });
+      expect(subscriptions.getRemoteArchiveProtection()).toEqual({ viewed: new Set(['s1']), remoteUnknown: false });
+      expect(relaxed).toHaveBeenCalledTimes(1);
+    } finally { off(); }
+  });
+
   it('remembered modern link-open waits for an explicit subscribe frame', () => {
     const client = mkClient();
     __testing.setActiveClient(client as never);
