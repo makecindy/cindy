@@ -128,9 +128,15 @@ export async function ensureBotGroupLane(
       .limit(1);
     if (!profileVersion) return { ok: false, errorCode: 'MEMBER_UNAVAILABLE', message: '伙伴资料版本不存在' };
     const config = parseJson(profileVersion.capabilitiesJson);
-    const primaryRoute = overrideRoute ?? await ports.readPrimaryRoute(config, undefined, {
-      localOnly: isReadOnlyProjectGroupLane(routeKey), ignoreSavedEffort: forExisting,
-    });
+    const primaryRoute = overrideRoute
+      ? (overrideRoute.modelGroup
+          ? (await ports.readPrimaryRoute({ ...config, modelChainOverride: [overrideRoute] }, undefined, {
+              localOnly: isReadOnlyProjectGroupLane(routeKey), ignoreSavedEffort: forExisting,
+            })) ?? overrideRoute
+          : overrideRoute)
+      : await ports.readPrimaryRoute(config, undefined, {
+          localOnly: isReadOnlyProjectGroupLane(routeKey), ignoreSavedEffort: forExisting,
+        });
     if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
     loadedConfig = config;
     loadedPrimaryRoute = primaryRoute;
@@ -140,13 +146,17 @@ export async function ensureBotGroupLane(
 
   let modelChanged = false;
   if (existing && overrideRoute) {
+    const resolvedOverride = overrideRoute.modelGroup
+      ? ((await loadProfileRoute(true)).ok ? loadedPrimaryRoute ?? overrideRoute : overrideRoute)
+      : overrideRoute;
+    owner.assertCurrent();
     modelChanged = (
-      existing.model !== overrideRoute.model
-      || existing.agentKind !== botSessionAgentKind(overrideRoute)
-      || (existing.agentDeviceId ?? null) !== (overrideRoute.agentDeviceId ?? null)
-      || (overrideRoute.providerId !== null && existing.providerId !== overrideRoute.providerId)
-      || (input.modelRoute?.effort != null && existing.effort !== overrideRoute.effort)
-      || existing.fastMode !== Boolean(overrideRoute.fastMode)
+      existing.model !== resolvedOverride.model
+      || existing.agentKind !== botSessionAgentKind(resolvedOverride)
+      || (existing.agentDeviceId ?? null) !== (resolvedOverride.agentDeviceId ?? null)
+      || (resolvedOverride.providerId !== null && existing.providerId !== resolvedOverride.providerId)
+      || (input.modelRoute?.effort != null && existing.effort !== resolvedOverride.effort)
+      || existing.fastMode !== Boolean(resolvedOverride.fastMode)
     );
   } else if (existing && input.modelRoute === null) {
     const loaded = await loadProfileRoute(true);
@@ -156,8 +166,10 @@ export async function ensureBotGroupLane(
       modelChanged = (
         existing.model !== expected.model
         || existing.agentKind !== expected.agentKind
+        || (existing.agentDeviceId ?? null) !== (expected.agentDeviceId ?? null)
         || (expected.providerId !== undefined && existing.providerId !== expected.providerId)
         || (expected.effort !== undefined && existing.effort !== expected.effort)
+        || existing.fastMode !== Boolean(expected.fastMode)
       );
     }
   }

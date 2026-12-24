@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   forgetProviderShareGuestPrefs,
+  withProviderShareGuestLeave,
   dropProviderShareGuestPrefsReadCache,
   isProviderShareCredentialConsentSkipped,
   retryProviderShareGuestPrefsRemovals,
@@ -123,6 +124,7 @@ export function createHostProviderShareGuestLocal(deps: HostProviderShareGuestLo
     };
   };
   const prefs: ProviderShareGuestLocalPrefs = {
+    withLeave: withProviderShareGuestLeave,
     forget: (shareId, guard) => forgetProviderShareGuestPrefs(shareId, () => { deps.writable(); guard(); }),
     setCredentialConsent: (shareId, region, skip, guard) =>
       setProviderShareCredentialConsent(shareId, region, skip, () => { deps.writable(); guard(); }),

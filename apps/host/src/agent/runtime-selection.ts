@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import type { AgentKind, Effort, EngineKind, Maker, Session } from '@cindy/maker-core';
-import type { ProviderView } from '@cindy/model-providers';
+import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import { captureMessageDispatchRoute } from '@cindy/maker-shared/message-source';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
@@ -41,6 +41,7 @@ import {
   type SessionRuntimeSelectionPorts,
 } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.ts';
 import { createAgentDeviceRuntimeSelection } from '../../../desktop/src/main/maker-ipc/agentDeviceRuntimeSelection.js';
+import { resolveProviderShareClientBudget } from '../../../desktop/src/main/maker-host/sessionContextBudgetCore.js';
 import { resolveDeviceHandoffWindow } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { isScheduledDeviceAgentTask } from './send-preflight.js';
 import { storedSessionOptions } from './input-queue.mjs';
@@ -652,8 +653,19 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     agentSwitchDeps, wakeSessionInputAfterCredentialSwitch: wakeAfterSelection,
     markRemoteSettingPersistedInsideHandler: () => {},
     isSessionInTurn, contextOverflowRolloverHolder: deps.inputQueue.contextRecoveryRollover(),
-    resolveHandoffWindow: async (_id, route) => route.agentDeviceId && route.model && route.agentKind !== 'acp'
-      ? assertAgentDeviceRouteUsable(route.agentDeviceId, route.agentKind, route.model, route.providerId) : null,
+    resolveHandoffWindow: async (sessionId, route) => {
+      if (!route.agentDeviceId || !route.model || route.agentKind === 'acp') return null;
+      const catalog = await readUsableAgentDeviceCatalog(route.agentDeviceId, route.agentKind, route.model, route.providerId);
+      const effectiveProviderId = route.providerId ?? effectiveSourceIdForModel(catalog.views, null, route.model, route.agentKind);
+      const shareBudget = resolveProviderShareClientBudget({
+        agentDeviceId: route.agentDeviceId,
+        agentKind: route.agentKind,
+        providerId: effectiveProviderId,
+        model: route.model,
+        sessionBudget: await deps.readStoredSessionContextWindowBudget(sessionId),
+      });
+      return resolveDeviceHandoffWindow(catalog, route.agentDeviceId, route.agentKind, route.model, route.providerId, shareBudget);
+    },
     persistSessionFields, updateScheduledPreference, reconcileBotModelRoute,
     broadcastSessionPatched, broadcastSessionRuntimeProjection, log: deps.log, verifyExecutionRouteOnApply: true,
     async startSelectedDeviceRuntime(sessionId, profile, assertCurrent, wireModelId) {
