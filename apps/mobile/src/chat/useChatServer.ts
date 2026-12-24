@@ -550,6 +550,7 @@ export function useChatServerRoster(enabled: boolean) {
           && projected.chatUnread?.mentioned === row.chatUnread?.mentioned
           && projected.chatUnread?.threadCount === row.chatUnread?.threadCount
           && projected.chatUnread?.threadMentioned === row.chatUnread?.threadMentioned
+          && projected.notificationMode === row.notificationMode
         ) {
           return row;
         }

@@ -310,6 +310,21 @@ describe('group list activity', () => {
     });
   });
 
+  it('propagates effective notificationMode on group rows from room default and main read state', () => {
+    const base = snapshot();
+    expect(chatRoomRow(base.room, { ...base, reads: [{ thread_key: 'main', read_seq: '0' }] }, id(11)).notificationMode).toBe('all');
+    expect(chatRoomRow(
+      { ...base.room, default_notification_scope: 'mentions' },
+      { ...base, room: { ...base.room, default_notification_scope: 'mentions' }, reads: [{ thread_key: 'main', read_seq: '0', notification_scope: null }] },
+      id(11),
+    ).notificationMode).toBe('mentions');
+    expect(chatRoomRow(
+      base.room,
+      { ...base, reads: [{ thread_key: 'main', read_seq: '0', muted: true }] },
+      id(11),
+    ).notificationMode).toBe('none');
+  });
+
   it('keeps in-progress executions idle outside the group while surfacing needs_input and tolerating an older server', async () => {
     const request = vi.fn().mockResolvedValueOnce([{ status: 'running' }]).mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ status: 'needs_input' }]).mockResolvedValueOnce([])

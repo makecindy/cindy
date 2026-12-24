@@ -19,6 +19,7 @@ import type { HostedRemoteCollectionItem, RemoteResourceHostTarget } from '@/dev
 import { iconSize, iconStroke, spacing, useTheme } from '@/theme';
 import { useWallpaper } from '@/theme/wallpaper';
 import { BotGroupListRow, OFFLINE_AVATAR_OPACITY } from './BotGroupList';
+import { resolveMobileBotGroupOuterState } from './botGroupOuterStatus';
 import { orderedBotGroups } from './botGroupRemote';
 import { CompanionListRow, COMPANION_ROW_AVATAR_SIZE } from './CompanionListRow';
 import {
@@ -218,27 +219,11 @@ export function useTeammateRowRenderer({
     const groupTasksExpanded = expandedTasksByKey?.[groupTaskKey] ?? false;
     const groupTitle = resolveRemoteText(entry.row.item.display.title, i18n.language);
     const groupOnline = groups.isOnline(entry.row.host);
-    const groupMainUnread = isRemoteResourceUnread(
-      user?.id ?? '',
-      entry.row.host.deviceId,
-      groupId,
-      entry.row.item.display.lastReplyAt,
-      entry.row.lastReplySequence,
+    const groupStatus = mergeTeammateTaskStatus(
+      resolveMobileBotGroupOuterState(entry.row, user?.id ?? '', groupOnline).status,
+      groupSummary,
+      'group',
     );
-    const groupUnreadCount = entry.row.chatUnread
-      ? (groupMainUnread ? entry.row.chatUnread.count : entry.row.chatUnread.threadCount)
-      : undefined;
-    const groupUnread = groupUnreadCount !== undefined ? groupUnreadCount > 0 : groupMainUnread;
-    const groupActivity =
-      entry.row.item.display.teammateActivity?.phase === 'needs-interaction'
-        ? entry.row.item.display.teammateActivity
-        : undefined;
-    const groupBaseStatus = resolveTeammateStatus({
-      online: groupOnline,
-      unread: groupUnread,
-      activities: [groupActivity],
-    });
-    const groupStatus = mergeTeammateTaskStatus(groupBaseStatus, groupSummary, 'group');
     const groupActive = activeSelection.highlightSidebarSelection ? isBotGroupRowActive(activeSelection, {
       groupId,
       deviceId: entry.row.host.deviceId,
