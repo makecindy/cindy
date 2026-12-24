@@ -75,8 +75,10 @@ describe('shared provider discovery', () => {
   it.each([
     ['https://opencode.ai/zen/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/inference/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
+    ['https://opencode.ai/inference/go/openai/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/zen/v1/models', 'deepseek-v4.1-flash-free', 200_000],
     ['https://opencode.ai/inference/v1/models', 'deepseek-v4.1-flash-free', 200_000],
+    ['https://opencode.ai/inference/openai/v1/models', 'deepseek-v4.1-flash-free', 200_000],
   ])('restores OpenCode MIME image input on refresh without changing user denials: %s', (sourceUrl, id, context) => {
     const discovered = parseModelsListResponse({ data: [
       { id, limit: { context, output: 32_000 },
@@ -109,8 +111,10 @@ describe('shared provider discovery', () => {
   it.each([
     ['https://opencode.ai/zen/v1/models', false],
     ['https://opencode.ai/inference/v1/models', false],
+    ['https://opencode.ai/inference/openai/v1/models', false],
     ['https://opencode.ai/zen/go/v1/models', false],
     ['https://opencode.ai/inference/go/v1/models', false],
+    ['https://opencode.ai/inference/go/openai/v1/models', false],
     ['https://proxy.example/zen/go/v1/models', true],
   ])('classifies OpenCode discovery without replacing model capabilities: %s', (sourceUrl, nonChatSelectable) => {
     const specialized = [
@@ -220,6 +224,105 @@ describe('shared provider discovery', () => {
         modalities: { input: ['text', 'audio'], output: ['text', 'image'] } });
     }
   });
+
+  it.each([
+    'https://opencode.ai/zen/go/v1/models',
+    'https://opencode.ai/inference/go/v1/models',
+    'https://opencode.ai/inference/go/openai/v1/models',
+    'https://opencode.ai/zen/v1/models',
+    'https://opencode.ai/inference/v1/models',
+    'https://opencode.ai/inference/openai/v1/models',
+  ])('folds OpenCode MIME lists longer than 16 items before applying coarse modality limits: %s', sourceUrl => {
+    const kimiInput = [
+      'text',
+      'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp', 'image/heic', 'image/heif',
+      'video/mp4', 'video/mpeg', 'video/mov', 'video/avi', 'video/x-flv', 'video/mpg',
+      'video/webm', 'video/wmv', 'video/3gpp',
+    ];
+    const geminiInput = [
+      ...kimiInput,
+      'application/pdf',
+      'audio/aac', 'audio/aiff', 'audio/alaw', 'audio/flac', 'audio/l16',
+      'audio/m4a', 'audio/mp3', 'audio/mp4', 'audio/mpeg', 'audio/ogg', 'audio/wav',
+    ];
+    const mediaOutput = [
+      'text',
+      'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp', 'image/heic', 'image/heif',
+      'audio/aac', 'audio/flac', 'audio/mp3', 'audio/mpeg', 'audio/ogg', 'audio/opus',
+      'audio/wav', 'audio/webm', 'video/mp4',
+    ];
+    expect(kimiInput.length).toBeGreaterThan(16);
+    expect(geminiInput.length).toBeGreaterThan(16);
+    expect(mediaOutput.length).toBeGreaterThan(16);
+    const discovered = parseModelsListResponse({ data: [
+      { id: 'kimi-k3.2-flash', limit: { context: 1_048_576, output: 1_048_576 },
+        modalities: { input: kimiInput, output: ['text'] } },
+      { id: 'gemini-4-argon', limit: { context: 1_048_576, output: 65_536 },
+        modalities: { input: geminiInput, output: mediaOutput } },
+    ] }, sourceUrl)!;
+    expect(discovered[0]?.discoveredMetadata).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: false,
+      modalities: { input: ['text', 'image', 'video'], output: ['text'] },
+    });
+    expect(discovered[1]?.discoveredMetadata).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: true,
+      modalities: { input: ['text', 'image', 'video', 'audio'], output: ['text', 'image', 'audio', 'video'] },
+    });
+    const stale = [
+      { id: 'kimi-k3.2-flash', name: 'Kimi K3.2 Flash', discoveredMetadata: { supportsImageInput: false } },
+      { id: 'gemini-4-argon', name: 'Gemini 4 Argon',
+        discoveredMetadata: { supportsImageInput: false, supportsAudioInput: false } },
+    ];
+    const models = JSON.parse(JSON.stringify(mergeDiscoveredRuntimeModels(stale, discovered)));
+    const runtime = { baseUrl: sourceUrl.replace(/\/models$/, ''), models };
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const provider = buildUserProvider({ id: 'opencode', name: 'OpenCode', runtimes: { [agent]: runtime } });
+      expect(provider.models[agent]?.find(model => model.id === 'kimi-k3.2-flash')).toMatchObject({
+        supportsImageInput: true,
+        supportsAudioInput: false,
+        modalities: { input: ['text', 'image', 'video'], output: ['text'] },
+      });
+      expect(provider.models[agent]?.find(model => model.id === 'gemini-4-argon')).toMatchObject({
+        supportsImageInput: true,
+        supportsAudioInput: true,
+        modalities: { input: ['text', 'image', 'video', 'audio'], output: ['text', 'image', 'audio', 'video'] },
+      });
+    }
+  });
+
+  it('leaves OpenCode image and audio capabilities unknown when modality lists exceed safe bounds', () => {
+    const oversizedRaw = Array.from({ length: 129 }, (_, index) => `image/fmt-${index}`);
+    const oversizedCoarse = Array.from({ length: 17 }, (_, index) => `modality_${index}`);
+    for (const sourceUrl of ['https://opencode.ai/zen/go/v1/models', 'https://opencode.ai/zen/v1/models']) {
+      const [rawModel, coarseModel] = parseModelsListResponse({ data: [
+        { id: 'raw-overflow', modalities: { input: oversizedRaw, output: ['text'] }, input_modalities: ['text'] },
+        { id: 'coarse-overflow', modalities: { input: oversizedCoarse, output: ['text'] } },
+      ] }, sourceUrl)!;
+      for (const model of [rawModel, coarseModel]) {
+        expect(model?.discoveredMetadata?.supportsImageInput).toBeUndefined();
+        expect(model?.discoveredMetadata?.supportsAudioInput).toBeUndefined();
+        expect(model?.discoveredMetadata?.modalities).toBeUndefined();
+      }
+    }
+  });
+
+  it.each([{ supports_audio_input: false }, { model_info: { supports_audio_input: false } }])(
+    'keeps explicit OpenCode audio denials ahead of MIME: %j',
+    fields => {
+      for (const sourceUrl of ['https://opencode.ai/zen/go/v1/models', 'https://opencode.ai/zen/v1/models']) {
+        const [model] = parseModelsListResponse({ data: [{ id: 'private-model', ...fields,
+          modalities: { input: ['text', 'image/jpeg', 'audio/wav'], output: ['text'] },
+        }] }, sourceUrl)!;
+        expect(model.discoveredMetadata).toMatchObject({
+          supportsImageInput: true,
+          supportsAudioInput: false,
+          modalities: { input: ['text', 'image'], output: ['text'] },
+        });
+      }
+    },
+  );
 
   it.each([
     { context_length: '1000000' },
