@@ -204,6 +204,8 @@
     "modelUnavailableReselect": "{{model}} はこのコンピューターでは利用できなくなりました。送信する前に、別のモデルを選んでください。",
     "cancel": "キャンセル",
     "stopRun": "停止",
+    "expandRecommendation": "おすすめを展開",
+    "collapseRecommendation": "おすすめを折りたたむ",
     "dismissRecommendation": "おすすめを閉じる",
     "delete": "削除",
     "openContextPanel": "コンテキストパネルを開く",

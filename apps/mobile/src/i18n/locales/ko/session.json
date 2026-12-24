@@ -204,6 +204,8 @@
     "modelUnavailableReselect": "{{model}} 모델은 이 컴퓨터에서 더 이상 사용할 수 없습니다. 보내기 전에 다른 모델을 선택하세요.",
     "cancel": "취소",
     "stopRun": "중지",
+    "expandRecommendation": "추천 펼치기",
+    "collapseRecommendation": "추천 접기",
     "dismissRecommendation": "추천 닫기",
     "delete": "삭제",
     "openContextPanel": "컨텍스트 패널 열기",

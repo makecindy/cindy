@@ -16657,14 +16657,15 @@ function SessionComposerInput({
   const visibleRecommendation = promptRecommendation && recommendationPresentation.visible
     && !composerQuoteCount && !attachmentCount && !pendingUploadCount
     && canUseComposer && !canStopComposer && !sending && !queueBusy
-    && !voiceIsBusy && !voiceStartPending && !modelSheetOpen && !permissionSheetOpen
+    && !voiceIsBusy && !voiceStartPending && !composerVoiceHoldActive && holdToTalk.minimized === null
+    && !modelSheetOpen && !permissionSheetOpen
     ? promptRecommendation : null;
-  const acceptRecommendation = useCallback(() => {
+  const acceptRecommendation = useStableCallback(() => {
     if (!visibleRecommendation || source.getSnapshot().document !== composerDocument) return;
     recommendationPresentation.hide();
     setComposerDraft(visibleRecommendation);
     composerInputRef.current?.focus();
-  }, [visibleRecommendation, source, composerDocument, recommendationPresentation.hide, setComposerDraft, composerInputRef]);
+  });
   const [prSheetActive, setPrSheetActive] = useState(false);
   const prRows = useSessionPrStrip(prDeviceId, sessionId, prEnabled && !!prDeviceId, prRefreshKey);
   const prSummary = useMemo(() => prCapsuleSummary(prRows), [prRows]);
@@ -16676,6 +16677,14 @@ function SessionComposerInput({
   const stopInHeader = !!renderActivity && composerCardActive && !showPr && !voiceIsBusy && !voiceStartPending
     && (composerSendSlotIsStop || composerShowInlineStop);
   const headerHeight = showHeader ? MOBILE_COMPOSER_MIN_TOUCH_TARGET + spacing.xs : 0;
+  const recommendationPreviewMaxHeight = Math.min(
+    nativeShellLayout.landscape ? 64 : 120,
+    Math.floor(nativeShellLayout.composerMaxHeight / 2),
+  );
+  const recommendationPreviewAllowance =
+    split && visibleRecommendation && !renderActivity
+      ? recommendationPreviewMaxHeight + spacing.xs
+      : 0;
   useComposerCardTransition(composerCardActive, keyboardState, modelSheetOpen || permissionSheetOpen, showHeader);
   const composerChromeHeight = useMemo(() => {
     const statusReserve = voiceStatusVisible
@@ -16753,7 +16762,8 @@ function SessionComposerInput({
   const expandedMaxHeight = composerResize.maxFrameHeight + composerChromeHeight;
   const autoMaxHeight = nativeShellLayout.composerMaxHeight;
   const composerContainerStyle = useAnimatedStyle(() => ({
-    maxHeight: resizeActive.value || manualResize ? expandedMaxHeight : autoMaxHeight,
+    maxHeight: (resizeActive.value || manualResize ? expandedMaxHeight : autoMaxHeight)
+      + recommendationPreviewAllowance,
   }));
   const handleComposerInputContentSizeChange = useCallback((event: TextInputContentSizeChangeEvent) => {
     const nextHeight = Math.max(
@@ -16866,6 +16876,7 @@ function SessionComposerInput({
     <PromptRecommendation
       key={`${sessionId}:${visibleRecommendation}`}
       inline={split}
+      previewMaxHeight={recommendationPreviewMaxHeight}
       relatedNumber={showPr && prSummary && 'number' in prSummary.headline ? prSummary.headline.number : undefined}
       prompt={visibleRecommendation}
       onAccept={acceptRecommendation}
@@ -16924,7 +16935,10 @@ function SessionComposerInput({
                 {mountHeader ? (
                   <View
                     pointerEvents="box-none"
-                    style={showHeader ? styles.composerHeader : styles.composerHeaderHidden}
+                    style={showHeader ? [
+                      styles.composerHeader,
+                      suggestion && !renderActivity && styles.composerRecommendationHeader,
+                    ] : styles.composerHeaderHidden}
                     testID="session.composerHeader"
                   >
                     {showHeader ? (
@@ -16962,7 +16976,7 @@ function SessionComposerInput({
                     unframed={!nativeComposerFrameAvailable}
                     style={split ? styles.composerSplitInput : styles.composerScrollFrame}
                   >
-                    <View onTouchStart={recommendationPresentation.hide} style={[
+                    <View style={[
                       styles.composerSurface,
                       compactComposer && !composerCardActive && styles.composerSurfaceCompact,
                     ]}>
@@ -18126,7 +18140,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     alignItems: 'center',
     gap: spacing.sm,
     marginHorizontal: spacing.md,
-    height: MOBILE_COMPOSER_MIN_TOUCH_TARGET,
+    minHeight: MOBILE_COMPOSER_MIN_TOUCH_TARGET,
+  },
+  composerRecommendationHeader: {
+    alignItems: 'flex-end',
   },
   composerHeaderHidden: {
     height: 0,

@@ -7,6 +7,8 @@ import { PromptRecommendation } from '@/session/PromptRecommendation';
 const mocks = vi.hoisted(() => ({
   handlers: {} as Record<string, (...args: any[]) => void>,
   button: {} as Record<string, any>,
+  onLayout: null as ((event: { nativeEvent: { layout: { width: number } } }) => void) | null,
+  onTextLayout: null as ((event: { nativeEvent: { lines: unknown[] } }) => void) | null,
   reduceMotion: false as boolean | null,
   timings: [] as Array<{ duration: number }>,
   x: null as { value: number } | null,
@@ -16,19 +18,42 @@ const mocks = vi.hoisted(() => ({
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
   return {
-    Pressable: (props: any) => { mocks.button = props; return createElement('button', { onClick: props.onPress }, props.children); },
-    View: (props: any) => createElement('div', {}, props.children),
+    Pressable: (props: any) => {
+      if (props.testID === 'session.promptRecommendationAction') mocks.button = props;
+      return createElement('button', { onClick: props.onPress, 'data-testid': props.testID }, props.children);
+    },
+    View: (props: any) => {
+      if (props.onLayout) mocks.onLayout = props.onLayout;
+      return createElement('div', {}, props.children);
+    },
+    ScrollView: (props: any) => createElement('div', {
+      'data-testid': props.testID,
+      'data-scroll-view': true,
+      'data-keyboard-dismiss-mode': props.keyboardDismissMode,
+      'data-keyboard-persist-taps': props.keyboardShouldPersistTaps,
+      'data-nested-scroll': props.nestedScrollEnabled,
+    }, props.children),
     StyleSheet: { create: (value: any) => value, hairlineWidth: 1 },
     useWindowDimensions: () => ({ width: 390 }),
   };
 });
 vi.mock('@/components/AppText', async () => {
   const { createElement } = await import('react');
-  return { Text: (props: any) => createElement('span', {}, props.children) };
+  return {
+    Text: (props: any) => {
+      if (props.accessibilityElementsHidden) mocks.onTextLayout = props.onTextLayout;
+      return createElement('span', {
+        'aria-hidden': props.accessibilityElementsHidden,
+        'data-lines': props.numberOfLines,
+      }, props.children);
+    },
+  };
 });
 vi.mock('lucide-react-native', () => ({
   Sparkles: () => createElement('i', { 'data-icon': 'sparkles' }),
   ArrowDownRight: () => createElement('i', { 'data-icon': 'arrow-down-right' }),
+  ChevronDown: () => createElement('i', { 'data-icon': 'chevron-down' }),
+  ChevronUp: () => createElement('i', { 'data-icon': 'chevron-up' }),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('expo-glass-effect', async () => {
@@ -88,6 +113,7 @@ async function render() {
 beforeEach(() => {
   vi.clearAllMocks(); mocks.x = null; mocks.timings = []; mocks.reduceMotion = false;
   mocks.deferAnimation = false; mocks.pendingAnimation = null;
+  mocks.onLayout = null; mocks.onTextLayout = null;
   container = document.createElement('div'); root = createRoot(container);
 });
 afterEach(async () => { await act(async () => root.unmount()); });
@@ -106,7 +132,8 @@ it.each([
 ])('only shortens the visible suggestion for a matching adjacent reference (%s, %s)', async (prompt, relatedNumber, preview) => {
   await act(async () => root.render(createElement(PromptRecommendation, { prompt, inline: true, relatedNumber, onAccept, onDismiss })));
   expect(container.querySelector('button [data-icon="arrow-down-right"]')).not.toBeNull();
-  expect(container.querySelector('button')?.textContent).toBe(preview);
+  const action = container.querySelector('button[data-testid="session.promptRecommendationAction"]');
+  expect(action?.querySelector('span:not([aria-hidden="true"])')?.textContent).toBe(preview);
   expect(mocks.button.accessibilityLabel).toBe(prompt);
   await act(async () => container.querySelector('button')!.click());
   expect(onAccept).toHaveBeenCalledOnce();
@@ -151,3 +178,61 @@ it.each([true, null])('does not animate dismissal when reduced motion is %s', as
   expect(onDismiss).toHaveBeenCalledOnce();
   expect(mocks.timings.at(-1)?.duration).toBe(0);
 });
+
+it.each([false, true])('previews long suggestions without accepting or dismissing them (inline=%s)', async (inline) => {
+  const prompt = 'Review the latest changes, summarize the remaining risks, and suggest the next concrete step before starting work on the next task.';
+  const show = (text: string) => act(async () => {
+    root.render(createElement(PromptRecommendation, { prompt: text, inline, onAccept, onDismiss }));
+  });
+  const control = (id: string) => container.querySelector<HTMLButtonElement>(`button[data-testid="session.promptRecommendation${id}"]`);
+  const compact = () => control('Action')?.querySelector('span[data-lines="1"]:not([aria-hidden="true"])');
+  const fullPreview = () => container.querySelector('[data-testid="session.promptRecommendationPreview"][data-scroll-view="true"]');
+
+  await show(prompt);
+  expect(compact()?.textContent).toBe(prompt);
+  expect(control('Expand')).not.toBeNull();
+  await act(async () => control('Expand')!.click());
+  const scrollView = fullPreview();
+  expect(scrollView?.querySelector('span:not([aria-hidden="true"])')?.textContent).toBe(prompt);
+  expect(scrollView?.querySelector('span[data-lines]')).toBeNull();
+  expect(scrollView?.getAttribute('data-keyboard-dismiss-mode')).toBe('none');
+  expect(scrollView?.getAttribute('data-keyboard-persist-taps')).toBe('always');
+  expect(scrollView?.getAttribute('data-nested-scroll')).toBe('true');
+  expect(onAccept).not.toHaveBeenCalled();
+  expect(onDismiss).not.toHaveBeenCalled();
+
+  await act(async () => control('Expand')!.click());
+  expect(compact()?.textContent).toBe(prompt);
+  expect(fullPreview()).toBeNull();
+  const visibleText = container.querySelectorAll('span:not([aria-hidden="true"])');
+  expect(Array.from(visibleText, (text) => text.textContent)).toEqual([prompt]);
+  expect(onAccept).not.toHaveBeenCalled();
+  expect(onDismiss).not.toHaveBeenCalled();
+  await act(async () => control('Expand')!.click());
+  await show('Continue with the next task');
+  expect(compact()?.textContent).toBe('Continue with the next task');
+  expect(fullPreview()).toBeNull();
+  expect(container.textContent).not.toContain(prompt);
+  expect(onAccept).not.toHaveBeenCalled();
+  await act(async () => control('Action')!.click());
+  expect(onAccept).toHaveBeenCalledOnce();
+});
+
+it.each([[1, false], [2, true]] as const)(
+  'offers a short suggestion preview when measured text wraps (%i lines)',
+  async (lineCount, canExpand) => {
+    await render();
+    const expand = () => container.querySelector('[data-testid="session.promptRecommendationExpand"]');
+    expect(expand()).toBeNull();
+    expect(mocks.onTextLayout).toBeNull();
+    expect(mocks.onLayout).toBeTypeOf('function');
+    await act(async () => {
+      mocks.onLayout!({ nativeEvent: { layout: { width: 180 } } });
+    });
+    expect(mocks.onTextLayout).toBeTypeOf('function');
+    await act(async () => {
+      mocks.onTextLayout!({ nativeEvent: { lines: Array.from({ length: lineCount }, () => ({})) } });
+    });
+    expect(expand() !== null).toBe(canExpand);
+  },
+);

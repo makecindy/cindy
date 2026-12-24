@@ -204,6 +204,8 @@
     "modelUnavailableReselect": "{{model}} is no longer available on this computer. Choose another model before sending.",
     "cancel": "Cancel",
     "stopRun": "Stop",
+    "expandRecommendation": "Expand recommendation",
+    "collapseRecommendation": "Collapse recommendation",
     "dismissRecommendation": "Dismiss recommendation",
     "delete": "Delete",
     "openContextPanel": "Open context panel",

@@ -204,6 +204,8 @@
     "modelUnavailableReselect": "{{model}} 於此機已不可用，請另擇模型再遣。",
     "cancel": "罷",
     "stopRun": "止",
+    "expandRecommendation": "展推薦",
+    "collapseRecommendation": "斂推薦",
     "dismissRecommendation": "闔推薦",
     "delete": "刪",
     "openContextPanel": "啟上下文面板",
