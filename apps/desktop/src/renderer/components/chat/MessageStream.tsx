@@ -4933,12 +4933,9 @@ export function MessageStream({
       if (el) {
         const followRequested = readFollowLatestRequestKey(sessionId) !== prevFollowLatestRequestKeyRef.current;
         if (followRequested) {
-          prevFollowLatestRequestKeyRef.current = readFollowLatestRequestKey(sessionId);
-          isNearBottomRef.current = true;
-          setIsNearBottom(true);
-          pinnedOnActivityRestoreRef.current = true;
-          pinToBottomRef.current(true);
-        } else if (isNearBottomRef.current) {
+          return;
+        }
+        if (isNearBottomRef.current) {
           pinnedOnActivityRestoreRef.current = true;
           pinToBottomRef.current(true);
         } else {

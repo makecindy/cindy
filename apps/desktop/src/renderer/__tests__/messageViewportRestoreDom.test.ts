@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { Provider as TooltipProvider } from '@radix-ui/react-tooltip';
 import ts from 'typescript';
 import { act, fireEvent, renderHook } from '@testing-library/react';
-import { createElement, useLayoutEffect, useState } from 'react';
+import { Activity, createElement, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { MemoryRouter } from 'react-router-dom';
@@ -306,9 +306,11 @@ describe('MessageStream follow-latest lifecycle', () => {
 
   function mountStream(sessionId: string, focusMessageClientId?: string,
     initialReadSource?: makerChatModule.HistoryReadSource, initialMessages = [recent],
-    searchProps: Pick<React.ComponentProps<typeof MessageStream>, 'readingLocation' | 'onResumeTimeline' | 'onExitReadingLocation' | 'historyVisibleAfter'> = {}) {
+    searchProps: Pick<React.ComponentProps<typeof MessageStream>, 'readingLocation' | 'onResumeTimeline' | 'onExitReadingLocation' | 'historyVisibleAfter'> = {},
+    retainInActivity = false) {
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
+    let activityMode: 'visible' | 'hidden' = 'visible';
     const renderStream = (messages: ChatMessage[], historyReadSource = initialReadSource,
       navigation?: ReturnType<typeof useSessionMessageNavigation>) => {
       const stream = createElement(MessageStream, {
@@ -318,10 +320,14 @@ describe('MessageStream follow-latest lifecycle', () => {
         focusMessageClientId: navigation?.focusedMessageTarget?.clientId ?? focusMessageClientId,
         focusMessageRequestId: navigation?.focusedMessageTarget?.requestId,
       });
+      const content = retainInActivity
+        ? createElement(Activity, { mode: activityMode, children: stream })
+        : stream;
       root.render(createElement(MemoryRouter, null,
-        createElement(ConfirmDialogProvider, { children: createElement(TooltipProvider, null, stream) }),
+        createElement(ConfirmDialogProvider, { children: createElement(TooltipProvider, null, content) }),
       ));
     };
+    const setActivityMode = (mode: 'visible' | 'hidden') => { activityMode = mode; };
     vi.stubGlobal('electronAPI', { onSelectionContextMenuAddToChat: () => () => {} });
     const contentObservers = new Set<() => void>();
     vi.stubGlobal('ResizeObserver', class {
@@ -375,7 +381,7 @@ describe('MessageStream follow-latest lifecycle', () => {
         contentHeight = height;
       };
       const notifyResize = () => act(() => { for (const notify of contentObservers) notify(); });
-      return { root, viewport: scrollContainer, renderStream, dispose, resizeContent, notifyResize };
+      return { root, viewport: scrollContainer, renderStream, setActivityMode, dispose, resizeContent, notifyResize };
     } catch (error) {
       dispose();
       throw error;
@@ -829,6 +835,46 @@ describe('MessageStream follow-latest lifecycle', () => {
       act(() => view.renderStream([older, recent]));
       act(() => view.root.render(null));
 
+      expect(readSessionScroll(sessionId)).toMatchObject({ isNearBottom: true });
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('applies a follow-latest request made while retained in hidden Activity on reveal', async () => {
+    const sessionId = 'follow-latest-while-retained-hidden';
+    const messages = Array.from({ length: 220 }, (_, index): ChatMessage => ({
+      clientId: `message-${index}`,
+      role: 'user',
+      content: `Message ${index}`,
+    }));
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-message-100',
+      restoreClientId: 'message-100',
+      offset: 20,
+      isNearBottom: false,
+    });
+    const view = mountStream(sessionId, undefined, undefined, messages, {}, true);
+    try {
+      expect(view.viewport.querySelector('[data-message-client-id="message-219"]:not([data-message-placeholder])')).toBeNull();
+      act(() => {
+        view.setActivityMode('hidden');
+        view.renderStream(messages);
+      });
+      act(() => {
+        resetSessionScrollToLatest(sessionId);
+        requestFollowLatest(sessionId);
+      });
+      act(() => {
+        view.setActivityMode('visible');
+        view.renderStream(messages);
+      });
+      await act(async () => {
+        await new Promise<void>((resolveFrame) => requestAnimationFrame(() => requestAnimationFrame(() => resolveFrame())));
+      });
+
+      expect(view.viewport.querySelector('[data-message-client-id="message-219"]:not([data-message-placeholder])')).not.toBeNull();
       expect(readSessionScroll(sessionId)).toMatchObject({ isNearBottom: true });
     } finally {
       view.dispose();
