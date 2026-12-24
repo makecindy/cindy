@@ -2159,6 +2159,8 @@
       "tasks": "差事",
       "tokenUnit": "token",
       "noTasksToday": "今日尚無差事",
+      "pinPanel": "固此卡",
+      "unpinPanel": "解固",
       "tabUnread": "未閱",
       "tabOngoing": "進行",
       "tabUsage": "今日耗",
@@ -3798,7 +3800,8 @@
             "hint": "請擇 ASR 服務實所行之訊格式。",
             "ariaLabel": "自定即時 ASR 協議",
             "openai": "OpenAI 轉寫協議",
-            "qwen": "Qwen 即時 ASR"
+            "qwen": "Qwen 即時 ASR",
+            "openaiHttpBatch": "OpenAI 相容 HTTP 批次轉寫"
           },
           "websocketUrl": {
             "label": "WebSocket 地址",
@@ -3809,7 +3812,8 @@
           "model": {
             "label": "ASR 模型",
             "hint": "填此服務實所受之語音識別模型 ID。",
-            "placeholder": "語音識別模型 ID"
+            "placeholder": "語音識別模型 ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API Key",
@@ -3820,7 +3824,25 @@
             "savedPlaceholder": "Key 已存；輸新值可替之",
             "clear": "除 Key"
           },
-          "save": "存語音服務"
+          "save": "存語音服務",
+          "httpBatchNotice": "錄畢則呼叫 OpenAI 相容之 POST /v1/audio/transcriptions 介面轉寫。可填獨立位址與 Key，或複用已設之 OpenAI 相容模型供應商。",
+          "providerSource": {
+            "label": "連線來源",
+            "hint": "可填獨立 HTTP 位址與 Key，或複用已設之 OpenAI 相容模型供應商。",
+            "ariaLabel": "自訂 HTTP 批次 ASR 連線來源",
+            "standalone": "獨立位址與 API Key",
+            "standaloneHint": "用下方所填位址與本機加密之 API Key",
+            "unsupported": "此模型供應商不支援 HTTP 批次轉寫。",
+            "missingKey": "此模型供應商尚未存可用之 API Key。",
+            "unavailable": "所選模型供應商已失效或未設定。",
+            "activeEndpoint": "複用所選模型供應商之憑證與位址：{{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "Base URL 或完整介面位址",
+            "hint": "填 https:// 基礎位址（本機迴圈可用 http://）或完整 /v1/audio/transcriptions 位址，自會規範化而不複拼 /v1。",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "請輸入有效之 https:// 位址（唯本機迴圈許用 http://），勿含內嵌憑證、#片段或不支援之查詢參數。"
+          }
         },
         "credential": {
           "gatewayKey": "須 AI 閘道器支援所擇即時 ASR 路由",
@@ -3834,7 +3856,8 @@
           "elevenlabsMissing": "未設 ElevenLabs Key（環境變數），今模型不可用。",
           "customAsrConfigMissing": "請先完填並存即時 ASR 服務之設，再始語音輸入。",
           "customAsrKeyMissing": "請為自定即時 ASR 服務填並存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登門不可用於即時語音識別，請擇受支援之 ASR 服務。"
+          "codexRealtimeUnsupported": "Codex 登門不可用於即時語音識別，請擇受支援之 ASR 服務。",
+          "customAsrProviderUnavailable": "所選模型供應商不可用或不支援 HTTP 批次轉寫，請重選或改用獨立設定。"
         },
         "manageProviders": "往模型供方",
         "reset": "復預設",
@@ -5633,7 +5656,13 @@
         "manualAdd": "親增模型",
         "manualId": "模型 ID",
         "saveProvider": "存供方",
-        "removeModel": "除模型"
+        "removeModel": "除模型",
+        "manualContextWindow": "上下文上限（選填）",
+        "manualContextWindowHint": "依模型實容填 token 數，亦可用 K、M、萬；未明可留白。",
+        "manualContextWindowUnverified": "上下文視窗未核實",
+        "manualContextWindowUnverifiedHint": "上下文視窗未核實。可於此選填，亦可存後於該模型「進階之設」填之。",
+        "editContextWindow": "填上限",
+        "manualContextWindowValue": "上下文上限：{{tokens}} tokens"
       },
       "byok": {
         "managed": "連線與模型由企業掌管",
@@ -9235,7 +9264,7 @@
       },
       "sections": {
         "defaults": "新任務之預設",
-        "defaultsHint": "收訊而開新任務時用此諸設。",
+        "defaultsHint": "收訊而開新任務時用此諸設。既易模型，舊有差事自下一訊起亦隨之而易。",
         "chats": "群議與私語",
         "chatsHint": "啟一行可別設項目、模型與權限，未別設者隨上之預設。",
         "more": "更多設定",
@@ -9249,6 +9278,35 @@
         "emptyDescription": "擇一法連之，後可更添。",
         "addTitle": "添機器人",
         "officialBadge": "官方"
+      },
+      "existing": {
+        "notFollowing_one": "舊有差事 {{count}} 件，未從此處之模型",
+        "notFollowing_other": "舊有差事 {{count}} 件，未從此處之模型",
+        "follow": "亦易為此模型",
+        "followed_one": "差事 {{count}} 件，自下一訊起用此模型",
+        "followed_other": "差事 {{count}} 件，自下一訊起用此模型",
+        "followFailed": "舊有差事之模型未能易，請再試之。"
+      },
+      "changeAll": {
+        "title": "盡易模型",
+        "hint": "機器人、項目與舊有差事，一舉易為同一模型",
+        "model": "易為",
+        "bots": "機器人",
+        "none": "無",
+        "projects": "項目",
+        "projectsHint": "未另擇模型之項目從其預設，亦同易",
+        "projectsValue_one": "另擇模型者 {{count}}",
+        "projectsValue_other": "另擇模型者 {{count}}",
+        "tasks": "舊有差事",
+        "tasksHint": "自下一訊起用新模型",
+        "tasksValue_one": "{{count}} 件",
+        "tasksValue_other": "{{count}} 件",
+        "unchanged": "群聊與私聊中另擇之模型不變，諸權柄亦不變。",
+        "confirm": "盡易之",
+        "done_one": "皆已易，舊有差事 {{count}} 件自下一訊起用新模型",
+        "done_other": "皆已易，舊有差事 {{count}} 件自下一訊起用新模型",
+        "partial": "此數者未能易：{{names}}。舊有差事尚未易，請再試之。",
+        "unsupported": "{{names}} 不容此模型，仍其舊。"
       }
     },
     "shortcuts": {
@@ -9664,6 +9722,10 @@
         "globalOccupied": "已為他應用程式所佔，請另擇組合鍵"
       },
       "items": {
+        "show-main-window": {
+          "label": "顯主窗",
+          "description": "雖用他器，亦可使 {{appName}} 主窗居前"
+        },
         "away-guard": {
           "label": "啟隱私畫面",
           "description": "即蔽諸屏，AI 續作；有人按鍵或點按則鎖屏"
@@ -10196,6 +10258,7 @@
         "rerecord": "重錄"
       },
       "yielded": {
+        "savedVoice": "此號以此鍵作聲入。聲入釋鍵，則原設自復。",
         "shortcut": "預設之鍵與「{{name}}」相衝而避讓，點右可另定",
         "voice": "預設之鍵與聲入捷徑相衝而避讓，點右可另定"
       },
@@ -11897,6 +11960,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "存之並以 OAuth 登入",
+      "oauthSignIn": "以 OAuth 登入",
+      "oauthConnected": "OAuth 已連",
+      "oauthFailed": "已存。OAuth 登入未成，請核址再試。",
+      "oauthRemote": "若需 OAuth，請於此機設定 → 外器登入。",
       "title": "外器",
       "subtitle": "接君自有之遠端 MCP 伺服器。HTTP / Streamable HTTP 伺服器，Claude 與 Codex 皆可呼叫；SSE 僅支援 Claude。",
       "cancel": "罷",
@@ -14810,7 +14878,10 @@
         "allBotsHint": "僅同伴",
         "memberAction": "@ {{name}}",
         "openDirectChat": "啟私談",
-        "copyName": "錄其名"
+        "copyName": "錄其名",
+        "myBuddyTag": "吾之同伴",
+        "inThreadHint": "此話題",
+        "recentHint": "近來相關"
       },
       "composer": {
         "label": "群議之訊",
@@ -18145,6 +18216,7 @@
       "viewAvailableEngines": "觀此模可用引擎…",
       "effortStatus": {
         "unknown": "此連未載檔位之訊",
+        "unknownManual": "可於此模型之「進階之設」中手擇推理強度。",
         "fixed": "定",
         "none": "無檔可易"
       },
@@ -19581,6 +19653,8 @@
       "sharedTurnBusy": "此信未發：行 Agent 之機尚理前信。請稍候再試。",
       "sharedTurnStopped": "此信未發：行 Agent 之機於發前止之。",
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
+      "acpInlineMediaLimit": "所談圖像諸物，合計已逾引擎之限。",
+      "continueWithText": "僅以文字續行",
       "acpExecutorStepInterrupted": "法器引擎內部執行狀態有異，本輪回覆中斷。於此差事重試或續行，Cindy 自當重建引擎程序。",
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
       "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
@@ -21181,6 +21255,7 @@
     },
     "layout": {
       "new": "新開",
+      "newHint": "新開者尋常差事，不自動派與同伴",
       "automations": "自運",
       "markAllAsRead": "盡標已讀",
       "markedAsRead_one": "已標 {{count}} 次運行為已讀",
@@ -21387,6 +21462,7 @@
         "acp": "法器引擎"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "案",
         "flat": "平列",
         "device": "機",
@@ -21395,6 +21471,7 @@
         "im": "即時通訊"
       },
       "filterGroupByHint": {
+        "worktree": "案內按 worktree 分組",
         "device": "最外之層",
         "dialogue": "無案之差事",
         "automation": "自運所行之差事",
@@ -21843,6 +21920,7 @@
       },
       "railNavCount": "{{count}} 個差事",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "案",
         "dialogue": "言談",
         "automation": "自運",

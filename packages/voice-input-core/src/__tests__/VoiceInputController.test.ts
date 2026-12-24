@@ -1454,7 +1454,7 @@ describe('VoiceInputController', () => {
     }
   });
 
-  it('caps network recover attempts per run', async () => {
+  it('caps network recover attempts in a short burst', async () => {
     const asr = new FakeAsrProvider();
     let recoverCalls = 0;
     asr.recover = async () => {
@@ -1483,6 +1483,38 @@ describe('VoiceInputController', () => {
     expect(recoverCalls).toBe(3);
     expect(controller.currentState).toBe('error');
     expect(errors).toEqual(['Voice input connection was interrupted. Please try again.']);
+  });
+
+  it('keeps recovering a long recording whose connection drops every few minutes', async () => {
+    vi.useFakeTimers();
+    try {
+      const asr = new FakeAsrProvider();
+      const recover = vi.fn(async () => {});
+      asr.recover = recover;
+      const errors: string[] = [];
+      const controller = new VoiceInputController({
+        asr,
+        logger: new VoiceTimelineLogger(),
+        callbacks: {
+          onDraftChanged: () => {},
+          onSubmitted: acceptSubmission,
+          onError: (message) => errors.push(message),
+        },
+      });
+
+      await controller.start();
+      for (let drop = 1; drop <= 20; drop += 1) {
+        await vi.advanceTimersByTimeAsync(3 * 60_000);
+        asr.emit({ type: 'disconnected', at: Date.now() });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(recover).toHaveBeenCalledTimes(drop);
+      }
+      expect(controller.currentState).toBe('listening');
+      expect(errors).toEqual([]);
+      await controller.cancel();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('falls through to fail when recover throws after disconnect', async () => {

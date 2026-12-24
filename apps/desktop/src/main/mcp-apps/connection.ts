@@ -1,3 +1,5 @@
+import { extractWWWAuthenticateParams } from '@modelcontextprotocol/sdk/client/auth.js';
+import type { McpOAuth } from './oauth.js';
 import type { FetchLike, Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
@@ -85,6 +87,7 @@ export interface AppServerConfig {
     createTransport(): Transport;
   };
   headers?: Record<string, string>;
+  oauth?: McpOAuth;
 }
 
 function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
@@ -242,6 +245,28 @@ export class AppConnection {
     return client.getServerCapabilities?.()?.tools?.listChanged === true;
   }
 
+  private challenge?: ReturnType<typeof extractWWWAuthenticateParams>;
+
+  async authorize(): Promise<void> {
+    const { oauth, url, plugin, headers } = this.config;
+    if (!oauth || plugin || Object.keys(headers ?? {}).length) throw new Error('MCP_OAUTH_UNAVAILABLE');
+    let canRetryAfterGrantCleared = !this.challenge && Boolean(oauth.read());
+    while (!this.challenge) {
+      try {
+        await this.getClient();
+        return;
+      } catch {
+        if (this.challenge) break;
+        if (!canRetryAfterGrantCleared || oauth.read()) throw new Error('MCP_OAUTH_UNAVAILABLE');
+        canRetryAfterGrantCleared = false;
+      }
+    }
+    const challenge = this.challenge;
+    this.challenge = undefined;
+    await oauth.login(new URL(url), oauth, challenge);
+    await this.getClient();
+  }
+
   private isExpiredSessionError(session: ClientSession | undefined, error: unknown): boolean {
     return Boolean(session?.streamableHttp && session.hadSessionId && isStreamableHttpNotFoundError(error));
   }
@@ -308,7 +333,11 @@ export class AppConnection {
     let initializePending = true;
     const trackedFetch: FetchLike = async (input, init) => {
       try {
-        const response = await fetch(input, init);
+        const oauth = !this.config.plugin && !Object.keys(this.config.headers ?? {}).length && this.config.oauth;
+        const response = oauth && url ? await oauth.fetch(url, oauth, input, init) : await fetch(input, init);
+        if (oauth && response.status === 401 && !response.redirected) {
+          this.challenge = extractWWWAuthenticateParams(response);
+        }
         if (initializePending) {
           const method = init?.method?.toUpperCase() ?? 'GET';
           const tolerated405 = this.config.transport === 'http' && method === 'GET' && response.status === 405;
