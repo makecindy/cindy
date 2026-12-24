@@ -825,6 +825,7 @@ const fanOutDeviceLinkKeepAwakeChanged = createIpcFanOut('device-link:keep-awake
 const fanOutDeviceLinkRemotePowerControlChanged = createIpcFanOut('device-link:remote-power-control-changed');
 const fanOutLocalNetworkChanged = createIpcFanOut(LOCAL_NETWORK_LOCAL.CHANGED);
 const fanOutRemoteDesktopGuideChanged = createIpcFanOut(DESKTOP_LOCAL.GUIDE_CHANGED);
+const fanOutRemoteViewerActiveTargetsChanged = createIpcFanOut(REMOTE_VIEWER.ACTIVE_TARGETS_CHANGED);
 const fanOutAiVirtualDisplayChanged = createIpcFanOut(AI_VIRTUAL_DISPLAY_LOCAL.CHANGED);
 const fanOutProviderShareOwnedChanged = createIpcFanOut(PROVIDER_SHARE_IPC.OWNED_CHANGED);
 const fanOutProviderGroupChanged = createIpcFanOut(PROVIDER_GROUP_IPC.CHANGED);
@@ -5080,6 +5081,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   openRemoteDesktop: (target: { deviceId: string; name: string; handoff?: string }): Promise<void> =>
     ipcRenderer.invoke(REMOTE_VIEWER.OPEN, target),
+  getActiveRemoteDesktopTargets: (): Promise<string[]> =>
+    ipcRenderer.invoke(REMOTE_VIEWER.ACTIVE_TARGETS),
+  onActiveRemoteDesktopTargetsChanged: (cb: (deviceIds: string[]) => void): (() => void) =>
+    fanOutRemoteViewerActiveTargetsChanged((payload) => {
+      const ids = Array.isArray(payload)
+        ? payload.filter((id): id is string => typeof id === 'string')
+        : [];
+      cb(ids);
+    }),
   openDeviceTerminal: (target: { deviceId: string; name: string }): Promise<void> =>
     ipcRenderer.invoke(DEVICE_TERMINAL.OPEN, target),
   remoteDesktop: {

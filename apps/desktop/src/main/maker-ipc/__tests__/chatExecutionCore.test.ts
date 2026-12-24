@@ -146,6 +146,34 @@ describe('group task card refresh', () => {
     expect(journal.readPendingCards()).toEqual({});
   });
 
+  it('authorizes return for a resumed ordinary task without auto-posting its answers', async () => {
+    let stored: Record<string, ChatLiveTaskCardRecord> = {};
+    const journal = taskCardJournal();
+    const cards = createGroupTaskCards({
+      current: () => true, store: () => ({ ...journal, read: () => ({ ...stored }), save: value => { stored = value; } }),
+      deviceId: () => 'desktop', post: async () => ({ id: 'posted' }), edit: async () => ({ revision: 2 }),
+      competingMentionLabels: async () => [], refusal: () => ({ final: false, gone: false }),
+      inputSender: async () => 'child', storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+    const target = { roomId: 'room', botId: 'bot', requesterId: 'user' };
+    const reply = { ...target, taskId: 'child', deviceId: 'desktop', title: 'Fix', requesterName: 'User', botName: 'Buddy',
+      state: 'running' as const, threadRootId: null, executionId: 'resume-turn', epoch: 1 };
+    expect(cards.hasTaskReturnAuthorization('child')).toBe(false);
+    cards.trackPending('child', 'resumer', 'desktop', target, reply, { allowsTaskReturn: false });
+    expect(cards.hasTaskReturnAuthorization('child')).toBe(true);
+    expect(cards.taskReturnTarget('child', 'resumer')).toEqual(target);
+    await cards.attach({ ...target, messageId: 'resumed', revision: 1, threadRootId: null, openerTaskId: 'resumer',
+      execution: { executionId: 'resume-turn', epoch: 1 },
+      tasks: [{ taskId: 'child', deviceId: 'desktop', title: 'Fix', requesterName: 'User', botName: 'Buddy', state: 'running' }] });
+    expect(cards.taskReturnTarget('child', 'resumer')).toMatchObject(target);
+    expect(stored['resumed:child']).toMatchObject({ allowsTaskReturn: false, returnAuthorized: true });
+    expect(cards.hasTaskReturnAuthorization('child')).toBe(true);
+    await cards.noteTurn({ sessionId: 'resumer', activeInputClientId: 'return', outcome: 'done', resultText: 'Answer text' }, false);
+    expect(stored['resumed:child']?.outbox ?? []).toEqual([]);
+  });
+
   it.each([null, 'desktop', 'another-device'])('keeps the return relationship scoped to its creating device (%s)', async deviceId => {
     let current = true;
     let stored: Record<string, ChatLiveTaskCardRecord> = {};

@@ -442,7 +442,7 @@ import {
   refreshCodexSubscriptionAccountAfterReset,
   hasRestoredPooledCodexQuota,
 } from '../runtime.js';
-import { AccountServiceUnreachableError, runCodexAccountReadRetry } from '../accountServiceError.js';
+import { AccountServiceUnreachableError, CodexAccountReadClosedError, runCodexAccountReadRetry } from '../accountServiceError.js';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity.js';
 import { createCodexRateLimitResetService } from '../../usage/codexRateLimitReset.js';
 import { CodexResetAutoUse, DEFAULT_CODEX_RESET_AUTO_USE } from '../../usage/codexResetAutoUse.js';
@@ -5903,6 +5903,35 @@ describe('native account assignment on the executing computer', () => {
     });
     await expect(acquireSubscriptionAccount('anthropic', undefined, ['task:existing']))
       .rejects.toThrow(state === 'signed-out' ? '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED]' : '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  });
+
+  it('exposes fixed Codex read reasons in account rows without exposing unknown errors', async () => {
+    h.bound = true;
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('second'), account('third')] };
+    h.read.mockImplementation(async (_provider, directory: string) => {
+      if (directory === 'openai/default') throw new Error('codex_config_invalid');
+      if (directory === 'openai/second') return { authenticated: false, errorReason: 'codex_auth_mode_apikey' };
+      throw new Error('private fixture detail');
+    });
+    const { accounts } = await runSubscriptionAccountCommand({ action: 'read', providerId: 'openai' });
+    expect(accounts).toMatchObject([
+      { id: 'default', status: 'unavailable', codexErrorReason: 'codex_config_invalid' },
+      { id: 'second', status: 'signed-out', codexErrorReason: 'codex_auth_mode_apikey' },
+      { id: 'third', status: 'unavailable' },
+    ]);
+    expect(accounts[2]).not.toHaveProperty('codexErrorReason');
+    expect(JSON.stringify(accounts)).not.toContain('private fixture detail');
+  });
+
+  it('preserves confirmed sign-in when a quota read fails with a fixed Codex error', async () => {
+    h.bound = true;
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+    h.read.mockResolvedValue({ authenticated: true, identity: 'signed-in@example.test' });
+    h.usage.mockRejectedValue(new Error('codex_rpc_error'));
+    const { accounts } = await runSubscriptionAccountCommand({ action: 'read', providerId: 'openai' });
+    expect(accounts[0]).toMatchObject({
+      status: 'ready', identity: 'signed-in@example.test', codexErrorReason: 'codex_rpc_error',
+    });
   });
 
   it('re-reads a failed account snapshot instead of serving it for the whole success window', async () => {
@@ -11994,6 +12023,18 @@ describe('unreachable account service', () => {
     expect(h.login).toHaveBeenCalledWith('openai', 'openai/second', expect.any(AbortSignal));
     expect((await readSubscriptionPool('openai')).accounts.find((entry) => entry.id === 'second')?.status).toBe('unavailable');
   });
+
+  it.each(['codex_cli_exited', 'codex_config_invalid'])(
+    'runs login for a known Codex account when the preliminary account read closes with %s',
+    async (reason) => {
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('second')] };
+      h.read.mockRejectedValue(new CodexAccountReadClosedError(reason));
+      await expect(runSubscriptionAccountCommand({
+        action: 'login', providerId: 'openai', accountId: 'second', loginKey: 'closed',
+      })).rejects.toThrow(reason);
+      expect(h.login).toHaveBeenCalledExactlyOnceWith('openai', 'openai/second', expect.any(AbortSignal));
+    },
+  );
 
   it('keeps the last identity while unreadable and announces the change both ways', async () => {
     h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };

@@ -103,6 +103,7 @@ import {
   prefillErrorDiagnosisDraft,
   type ErrorDiagnosisSource,
 } from '@/lib/errorDiagnosisPrompt';
+import { compactAndRecoverCompanionSession } from './companionRequestTooLargeRecovery';
 import {
   formatModelRecoveryAction,
   formatModelSourceSwitch,
@@ -232,8 +233,7 @@ import { toAskQuestionContextMessages } from '@/components/chat/AskUserQuestionB
 import { findAskQuestionContextTarget } from '@cindy/maker-shared/interaction';
 import type { VoiceQuestionTarget } from '@/components/new-chat/voiceQuestionSelection';
 import { PluginSetupPrompt } from '@/components/new-chat/PluginSetupPrompt';
-import { PlanViewerCard } from '@/components/new-chat/PlanViewerCard';
-import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
+import { PlanReviewCards } from '@/components/new-chat/PlanReviewCards';
 import { InteractionPromptHost } from '@/components/interaction-portal';
 import { BrandLoadingMark } from '@/components/branding/BrandLoadingMark';
 import { useInitialPaint } from '@/hooks/useInitialPaint';
@@ -2318,6 +2318,8 @@ function CCAgentSessionContent({
   compactChannelRef.current = compactChannel;
   const sessionRef = useRef(session);
   sessionRef.current = session;
+  const errorRef = useRef(error);
+  errorRef.current = error;
   const isRunningRef = useRef(agentStatus.isRunning);
   isRunningRef.current = agentStatus.isRunning;
   useSessionRebalancePrefetch(sessionId, remoteDeviceId, !pluginEngineTask && !awaitingCreation && !agentStatus.isRunning && !readOnly);
@@ -4021,7 +4023,7 @@ function CCAgentSessionContent({
   });
   const teamEnableEligible = collabEnableEligible && isOrcaTeamModeEnabled()
     && (remoteTeamDeviceId ? collabPolicy.enabled && !collabPolicy.loading && !collabPolicy.unavailable
-      : !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode);
+      : !remoteDeviceId && !session?.deviceLinkDeviceId && !window.electronAPI?.hostClientMode);
   const mountedTeamLead = useRef(collabSessionId);
   mountedTeamLead.current = collabSessionId;
   useEffect(() => {
@@ -5927,6 +5929,32 @@ function CCAgentSessionContent({
     t,
   ]);
 
+  const handleCompactAndRecover = useCallback((source: 'live' | 'tail') =>
+    compactAndRecoverCompanionSession({
+      source,
+      session: sessionRef.current,
+      remoteDeviceId,
+      isRunning: isRunningRef.current,
+      liveError: errorRef.current,
+      tailErrorClientId: errorTailMsg?.clientId,
+      guard: compactRequestGuard,
+      compactSession: (id) => makerApiForSticky(id).compactSession(id),
+      getCurrentLiveError: () => errorRef.current,
+      clearLiveError: async () => { await clearError(); },
+      hideTailError: setErrorTailBannerHiddenFor,
+      toast,
+      log,
+      t,
+    }), [clearError, compactRequestGuard, errorTailMsg?.clientId, remoteDeviceId, t]);
+  const handleLiveCompactAndRecover = useCallback(
+    () => handleCompactAndRecover('live'),
+    [handleCompactAndRecover],
+  );
+  const handleTailCompactAndRecover = useCallback(
+    () => handleCompactAndRecover('tail'),
+    [handleCompactAndRecover],
+  );
+
   const handleBeforeVoiceInputStart = useCallback(async () => {
     if (cindyMakeInputLocked) return false;
     const { proceed } = await vendorAuthGate.checkAndConfirm('codex', { purpose: 'voice-input' });
@@ -6958,6 +6986,7 @@ function CCAgentSessionContent({
                   outputLimit={errorTailMsg?.outputLimit}
                   actionRequired={errorTailMsg?.actionRequired}
                   onContinue={handleErrorTailContinue}
+                  onCompactAndRecover={handleTailCompactAndRecover}
                   onDismiss={handleErrorTailDismiss}
                   onSilentStopContinue={handleSilentStopContinue}
                   agentKind={session?.agentKind}
@@ -7045,6 +7074,7 @@ function CCAgentSessionContent({
                 inputNotDispatched={inputNotDispatched}
                 failedLocalCodexProviderId={failedLocalCodexProviderId}
                 onRetry={handleRetry}
+                onCompactAndRecover={handleLiveCompactAndRecover}
                 getRecoveryClientId={getCurrentRecoveryClientId}
                 onContinueAfterError={canContinueError ? handleContinueAfterError : undefined}
                 onSilentStopContinue={handleSilentStopContinue}
@@ -7703,23 +7733,17 @@ function CCAgentSessionContent({
                     <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-13">{JSON.stringify(pendingPluginSetup ?? pendingIssueConfirm ?? pendingRenameSessionsConfirm ?? pendingGhostGrantConfirm ?? pendingRemoteDesktopConfirmation, null, 2)}</pre>
                   </div>
                 ) : pendingPlanReview ? (
-                  <>
-                    <PlanViewerCard
-                      pending={pendingPlanReview}
-                      viewerState={planViewerState}
-                      workingDir={session?.workingDir ?? ''}
-                      lastExpandedState={lastExpandedPlanViewerState}
-                      onStateChange={setPlanViewerState}
-                      onPlanContentChange={updatePlanContent}
-                      onCancel={() => cancelPlanReview(pendingPlanReview.requestId)}
-                    />
-                    <PlanActionCard
-                      keyboardShortcutsEnabled={ownsHardwareTaskActions}
-                      requestId={pendingPlanReview.requestId}
-                      onRespond={respondToPlanReview}
-                      onCancel={cancelPlanReview}
-                    />
-                  </>
+                  <PlanReviewCards
+                    pending={pendingPlanReview}
+                    viewerState={planViewerState}
+                    workingDir={session?.workingDir ?? ''}
+                    lastExpandedState={lastExpandedPlanViewerState}
+                    onStateChange={setPlanViewerState}
+                    onPlanContentChange={updatePlanContent}
+                    onCancel={cancelPlanReview}
+                    onRespond={respondToPlanReview}
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
+                  />
                 ) : pendingPermission ? (
                   <PermissionPrompt
                     permission={pendingPermission}
@@ -7980,6 +8004,7 @@ function CCAgentSessionContent({
                       leadSessionId={collabSessionId}
                       leadTitle={session?.title || leadPaneLabel}
                       deviceId={rightSidebarDeviceLinkDeviceId}
+                      sshRemote={!!session?.remoteHostId}
                       roster={collabWorkerProjection}
                       leadModel={leadModelDefaultFromSession(session)}
                       leadPermissionMode={session?.permissionMode}
@@ -8340,7 +8365,8 @@ function CCAgentSessionContent({
         favoritesContext={session && session.id === collabSessionId ? {
           leadSessionId: session.id,
           leadHostDeviceId: remoteDeviceId ?? session.deviceLinkDeviceId ?? undefined,
-          leadIsOnCurrentComputer: !remoteDeviceId && !session.deviceLinkDeviceId && !session.remoteHostId,
+          leadIsOnCurrentComputer: !remoteDeviceId && !session.deviceLinkDeviceId,
+          sshRemote: !!session.remoteHostId,
         } : undefined}
         open={Boolean(createWorkerOpen)}
         openInSingleMode={createWorkerOpen === 'single'}
@@ -8372,7 +8398,7 @@ function CCAgentSessionContent({
           !!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId)
           && !session.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')
         }
-        projectSelectionEnabled={!!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId)}
+        projectSelectionEnabled={!!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId) && !session.remoteHostId}
         leadAgentDeviceId={agentDeviceId ?? controlledAgentDeviceId ?? null}
         actualLeadAgentDeviceId={session ? (session.remoteHostId ? null : (session.agentDeviceId ?? null)) : 'unknown'}
         remoteAgentDevices={remoteAgentDevices}

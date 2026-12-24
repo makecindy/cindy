@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { collectScheduleChanges, scheduleChangesSent } from '../test-support/schedule-changes.js';
 
 import type { OwnDecisionModel } from '../../../desktop/src/main/cindy-evaluate/ownModelsCore.js';
 import type { UtilityTextResult } from '../../../desktop/src/shared/utilityTextResult.js';
@@ -157,6 +158,16 @@ test('a hold that Desktop releases again mid-call still writes no spend from the
   assert.equal(result.outcomeKnown, false);
   assert.equal(f.a.sessionCost('task-1'), 0);
   assert.equal(f.a.charged(), 0);
+});
+
+test('a paid plugin decision in an automation announces that automation once', async t => {
+  const f = await textModelFixture(t);
+  const changes = collectScheduleChanges(cleanup => t.after(cleanup));
+  f.a.db.prepare("UPDATE messages SET agent_meta = ? WHERE id = 'message-1'")
+    .run(JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'schedule-1', runId: 'run-1' } }));
+  assert.equal((await f.send(decide)).ok, true);
+  await scheduleChangesSent();
+  assert.deepEqual(changes.map(change => change.scheduleId), ['schedule-1']);
 });
 
 test('task billing refreshes the reply turn cost through the captured writer and keeps the caller guard', async t => {
