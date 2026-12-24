@@ -36,6 +36,7 @@ import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostComposerDraftPush.js';
+import { deliverHostDeviceLinkPush, isHostDeviceLinkPush } from './hostDeviceLinkPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_ROUTE_DOCUMENT_POLICY } from '@cindy/maker-shared/host-ipc-native-internal';
 import { findHostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -550,6 +551,7 @@ import { resolveExistingLocalPathWithPercentFallback } from './percentEncodedPat
 import { readFileThumbnail } from './fileThumbnail';
 import { createOpenWithHandlers, decodeRegOutput, parseChcpCodepage } from './openWithApps';
 import {
+  openTaskDirectoryInEditor,
   resolveLocalCindyPackageForOpen,
   resolveLocalOriginalForPluginOpen,
   resolveShellOpenPathTarget,
@@ -3247,6 +3249,10 @@ function installHostClientMode(): boolean {
       }
       if (isHostComposerDraftPush(channel)) {
         deliverHostComposerDraftPush(payload, ownerStamp, BrowserWindow.getAllWindows(), isTrustedAppRendererWindow, currentOwner);
+        return;
+      }
+      if (isHostDeviceLinkPush(channel)) {
+        deliverHostDeviceLinkPush(channel, payload, ownerStamp, BrowserWindow.getAllWindows(), isTrustedAppRendererWindow, currentOwner);
         return;
       }
       if (channel === COMPANION_WALLPAPERS_CHANGED_CHANNEL) {
@@ -9850,6 +9856,7 @@ const registerIpcHandlers = () => {
     async (
       event: Electron.IpcMainInvokeEvent,
       filePathOrUrl: string,
+      editor?: unknown,
     ): Promise<{ success: boolean; error?: string }> => {
       try {
         assertTrustedAppRendererEvent(event);
@@ -9857,6 +9864,10 @@ const registerIpcHandlers = () => {
         const requestIsCurrent = () =>
           !isAppSessionBoundaryPending() && getActiveAppSession().generation === generation;
         if (!requestIsCurrent()) return { success: false, error: 'App session changed' };
+        if (editor !== undefined) {
+          if (hostClientMode) return { success: false };
+          return openTaskDirectoryInEditor(filePathOrUrl, editor, { isPathAllowed, requestIsCurrent });
+        }
         const filePath = resolveShellOpenPathTarget(filePathOrUrl);
         if (filePath === null) {
           return { success: false, error: 'Path must be absolute' };

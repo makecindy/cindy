@@ -39,6 +39,10 @@ sources:
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
+  - "apps/mobile/plugins/with-carplay.js"
+  - "apps/mobile/modules/cindy-carplay/**"
+  - "apps/mobile/src/carplay/**"
+  - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-22
@@ -55,6 +59,15 @@ verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 用手机控制 Windows 电脑时，轻点普通输入框，Cindy 识别到它可以编辑后会自动打开键盘面板。如果点的是密码框，或键盘没有出现，先确认光标在要输入的位置，再点远程桌面工具栏的键盘图标。
 
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
+
+## 在 CarPlay 上继续语音对话
+
+此功能需要 iOS 26.4 或更新版本、支持 CarPlay 的车辆和已启用该功能的 Cindy 版本。出发前，请在 iPhone 登录、连接电脑、允许麦克风访问，并试着与伙伴通话。
+
+- 在车上打开 Cindy，点语音按钮开始连续对话。Cindy 会用语音回答。要换伙伴，先挂断，再点 **伙伴** 选择。
+- 点 **最近会话**，选一条任务或会话。如果看到 **继续聊**，点按即可回到原电脑上的原会话。部分任务只支持播报。任务结束后，点 **听结论** 可收听一句简短回复，麦克风保持关闭。
+- 车屏不显示对话正文，也不能批准操作。如果需要确认发邮件、付款或删除等操作，请在安全停车后用 iPhone 查看。乘客也能听见播报，请留意隐私。
+- 离开 Cindy 车载页面或断开 CarPlay 会结束从车屏发起的通话和播报，返回时需要重新点按。
 
 ## 在 iPhone 上继续对话
 
