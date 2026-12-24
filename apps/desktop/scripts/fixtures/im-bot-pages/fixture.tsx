@@ -86,7 +86,7 @@ void mountPage({
       chat('-1002', '周末徒步群', { members: true, membersPaused: true }),
       chat('-1003', '家里人'),
     ];
-    const feishuChats = [telegramChats[0], chat('oc_demo', '视频测试群')];
+    const feishuChats = [telegramChats[0], chat('oc_demo', '视频测试群', { receiveTopicVideos: false })];
     const wecomChats = [telegramChats[0], chat('wrk-fixture-120456', null), chat('wrk-fixture-987654', null)];
     const chatsFor = (channel: string) => channel === 'feishu' ? feishuChats : channel === 'wecom' ? wecomChats : telegramChats;
     function updateChat(channel: string, chatId: string, patch: Partial<ReturnType<typeof chat>>) {

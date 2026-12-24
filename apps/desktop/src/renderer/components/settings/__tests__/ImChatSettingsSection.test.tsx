@@ -345,7 +345,15 @@ it('绑定会放宽群里新任务权限的项目前先确认, 取消不保存; 
   expect(state.confirm).toHaveBeenCalledTimes(1);
 });
 
+it('旧 Host 未返回视频选项时隐藏开关，群成员设置仍可用', async () => {
+  await openGroup();
+  expect(screen.queryByRole('checkbox', { name: /topicVideos.label/ })).toBeNull();
+  fireEvent.click(screen.getByRole('checkbox', { name: /members.label/ }));
+  await waitFor(() => expect(state.set).toHaveBeenCalledExactlyOnceWith('feishu', 'oc_group1', { members: true }, '项目群'));
+});
+
 it('话题引用视频默认关闭，只保存当前飞书群的选择', async () => {
+  state.list.mockResolvedValue(listOf([{ ...FOLLOWING, receiveTopicVideos: false }]));
   await openGroup();
   const toggle = () => screen.getByRole('checkbox', { name: /topicVideos.label/ }) as HTMLInputElement;
   expect(toggle().checked).toBe(false);

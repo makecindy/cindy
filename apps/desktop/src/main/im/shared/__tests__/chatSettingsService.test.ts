@@ -108,7 +108,7 @@ describe('im chat settings service', () => {
     storeTesting.resetCache();
     const groups = groupsOf(await listImChatSettingsForUi('feishu'));
     expect(groups.find(g => g.chatId === 'oc_a')).toMatchObject({ receiveTopicVideos: true, members: false });
-    expect(groups.find(g => g.chatId === 'oc_b')?.receiveTopicVideos).toBeUndefined();
+    expect(groups.find(g => g.chatId === 'oc_b')?.receiveTopicVideos).toBe(false);
     await saveImChatSettings('feishu', 'oc_a', { receiveTopicVideos: false }, null);
     storeTesting.resetCache();
     expect(groupsOf(await listImChatSettingsForUi('feishu')).map(g => g.chatId)).toEqual(['oc_b']);

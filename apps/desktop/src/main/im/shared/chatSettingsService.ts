@@ -112,7 +112,7 @@ function viewOf(
     route: stored?.route ?? null,
     permissionMode: (companionBotId === botId ? stored : readImChatSettings(channel, companionBotId, chat.chatId))?.permissionMode ?? null,
     members,
-    ...(channel === 'feishu' && !dm && companionBotId === botId && stored?.receiveTopicVideos ? { receiveTopicVideos: true } : {}),
+    ...(channel === 'feishu' && !dm && companionBotId === botId ? { receiveTopicVideos: stored?.receiveTopicVideos === true } : {}),
     membersPaused: members && memberSettings?.membersPaused === true,
     memberLimit: memberSettings?.memberLimit ?? IM_CHAT_MEMBER_BREAKER_LIMIT,
   };

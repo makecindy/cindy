@@ -424,7 +424,7 @@ function ChatRow({
                 <ChatMembersField channel={channel} chat={chat} name={name} disabled={disabled} permissionOnly={permissionOnly}
                   onSave={onSave} onResume={onResume} />
               )}
-              {!permissionOnly && channel === 'feishu' && chat.kind === 'group' && (
+              {!permissionOnly && channel === 'feishu' && chat.kind === 'group' && typeof chat.receiveTopicVideos === 'boolean' && (
                 <label className="col-span-full grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2 py-0.5">
                   <Checkbox data-setting-id={imBotSettings.feishuGroups.id} className="mt-0.5"
                     checked={chat.receiveTopicVideos === true} disabled={disabled}
