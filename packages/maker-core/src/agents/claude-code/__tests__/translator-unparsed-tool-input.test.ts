@@ -307,6 +307,7 @@ describe('Claude Code translator unparsed tool input handling', () => {
     expect(toolUses[0]?.data).toMatchObject({ toolUseId: 'toolu_child_ok', toolName: 'Read' });
     expect(toolUses[0]?.agentMeta).toMatchObject({ parentUuid: 'toolu_parent' });
     expect(ctx.turn.toolUses).toBe(1);
+    expect(ctx.turn.sawUnparsedToolInput).toBeUndefined();
     expect(onToolUseStart).toHaveBeenCalledTimes(1);
     expect(onToolUseStart).toHaveBeenCalledWith(
       'toolu_child_ok',
@@ -331,6 +332,14 @@ describe('Claude Code translator unparsed tool input handling', () => {
     const ctx = createCtx();
     const queue = createAsyncQueue<AgentEvent>();
 
+    translateSdkMessage(
+      {
+        type: 'stream_event',
+        event: { type: 'message_start', message: { id: 'msg_bad', model: 'claude-opus-4-6' } },
+      },
+      queue,
+      ctx,
+    );
     translateSdkMessage(
       {
         type: 'assistant',
@@ -368,6 +377,80 @@ describe('Claude Code translator unparsed tool input handling', () => {
       reason: 'upstream-stream-interrupted',
       isTerminal: true,
     });
+  });
+
+  it('does not attribute a later request failure to an earlier unparsed tool block', async () => {
+    const ctx = createCtx();
+    const queue = createAsyncQueue<AgentEvent>();
+
+    translateSdkMessage(
+      {
+        type: 'stream_event',
+        event: { type: 'message_start', message: { id: 'msg_bad', model: 'claude-opus-4-6' } },
+      },
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', id: 'toolu_bad', name: 'Bash', input: UNPARSED_INPUT }] },
+      },
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'user',
+        message: {
+          content: [
+            { type: 'tool_result', tool_use_id: 'toolu_bad', is_error: true, content: PARSE_FAILURE_RESULT },
+          ],
+        },
+      },
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: 'RECOVERED' }] },
+      },
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'stream_event',
+        event: { type: 'message_start', message: { id: 'msg_next', model: 'claude-opus-4-6' } },
+      },
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        error: 'api_error',
+        message: { content: [{ type: 'text', text: 'HTTP 500 Internal Server Error' }] },
+      },
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'result',
+        is_error: true,
+        result: 'API Error: 500 Internal Server Error',
+        stop_reason: 'stop_sequence',
+      },
+      queue,
+      ctx,
+    );
+
+    const events = await drain(queue);
+    const error = events.find((event) => event.type === 'error');
+    expect(error?.data).toMatchObject({ isTerminal: true });
+    expect(error?.data).not.toMatchObject({ reason: 'upstream-stream-interrupted' });
   });
 
   it('does not emit a stream interruption error when the runtime continues and answers', async () => {

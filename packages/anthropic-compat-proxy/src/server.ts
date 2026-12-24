@@ -32,6 +32,7 @@ import {
 import { Socks5HttpAgent, Socks5HttpsAgent } from './socks5.js';
 import { describeUpstreamRequestFailure } from './upstream-failure.js';
 import { stripNonAnthropicFields, stripToolUseProviderSpecificFields, stripUnparsedToolInput } from './transform.js';
+import { createUnparsedToolInputStreamSanitizer } from './unparsed-tool-input-stream.js';
 import {
   collectToolUseIdsForResponseRewrite,
   ToolUseIdDedupeRewriter,
@@ -885,6 +886,14 @@ function forward(
   const queryIndex = routedPath.indexOf('?');
   const routedPathname = queryIndex === -1 ? routedPath : routedPath.slice(0, queryIndex);
   const routedQuery = queryIndex === -1 ? '' : routedPath.slice(queryIndex + 1);
+  const sanitizeToolInputStream = requestDeclaredStream && /(?:^|\/)messages\/?$/.test(routedPathname);
+  if (sanitizeToolInputStream) {
+    if (actualHeaders === headers) actualHeaders = { ...headers };
+    for (const key of Object.keys(actualHeaders)) {
+      if (key.toLowerCase() === 'accept-encoding') delete actualHeaders[key];
+    }
+    actualHeaders['accept-encoding'] = 'identity';
+  }
   const upstreamBasePath =
     routedPathname === '/v1' || routedPathname.startsWith('/v1/')
       ? actualTarget.basePath.replace(/\/v1$/, '')
@@ -1551,13 +1560,19 @@ function forward(
           return;
         }
       }
+      let toolInputSanitizer: Transform | null = null;
+      if (sanitizeToolInputStream && status >= 200 && status < 300 && (isSse || canInferSse) && !isCompressed) {
+        toolInputSanitizer = createUnparsedToolInputStreamSanitizer();
+        delete respHeaders['content-length'];
+        toolInputSanitizer.on('error', (err) => failStreamingResponse('error', err));
+      }
       if (responseBodyTransform) {
         delete respHeaders['content-length'];
         responseBodyTransform.on('error', (err) => failStreamingResponse('error', err));
       }
       streamGateCommitted = true;
       clientRes.writeHead(status, upstreamRes.statusMessage, respHeaders);
-      const responseTransforms = [responseBodyTransform, toolUseIdRewrite]
+      const responseTransforms = [responseBodyTransform, toolInputSanitizer, toolUseIdRewrite]
         .filter((value): value is Transform => value !== null);
       for (const transform of responseTransforms) {
         pendingResponseTransforms.add(transform);

@@ -102,6 +102,14 @@ async function waitForDone(seen: AgentEvent[], timeout = 30_000): Promise<void> 
   throw new Error(`Timed out waiting for done; events: ${JSON.stringify(seen.map((event) => event.type))}`);
 }
 
+async function readSessionTranscript(configDir: string): Promise<string> {
+  const transcriptDir = path.join(configDir, 'projects');
+  const entries = await fs.readdir(transcriptDir, { recursive: true });
+  const jsonlName = entries.find((name) => String(name).endsWith('.jsonl'));
+  expect(jsonlName).toBeDefined();
+  return await fs.readFile(path.join(transcriptDir, String(jsonlName)), 'utf8');
+}
+
 async function runScenario(
   scenario: Scenario,
 ): Promise<{
@@ -136,13 +144,20 @@ async function runScenario(
       const index = ++upstreamRequestCount;
       const model = typeof body.model === 'string' ? body.model : 'claude-opus-4-6';
       if (body.stream === false) {
+        const fallbackText = scenario === 'target' || scenario === 'resume'
+          ? 'RECOVERED_AFTER_STREAM'
+          : scenario === 'normal'
+            ? 'NORMAL_DONE'
+            : scenario === 'disconnect'
+              ? 'CONTROL_DISCONNECT_OK'
+              : 'CONTROL_STREAM_ERROR_OK';
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({
           id: 'msg_control',
           type: 'message',
           role: 'assistant',
           model,
-          content: [{ type: 'text', text: 'CONTROL_STREAM_ERROR_OK' }],
+          content: [{ type: 'text', text: fallbackText }],
           stop_reason: 'end_turn',
           stop_sequence: null,
           usage: { input_tokens: 10, output_tokens: 3 },
@@ -275,14 +290,9 @@ async function runScenario(
   if (scenario === 'resume') {
     await session.close();
     await handle.close();
-    const firstTranscriptDir = path.join(configDir, 'projects');
-    const beforeResumeEntries = await fs.readdir(firstTranscriptDir, { recursive: true });
-    const jsonlName = beforeResumeEntries.find((name) => String(name).endsWith('.jsonl'));
-    expect(jsonlName).toBeDefined();
-    const transcriptPath = path.join(firstTranscriptDir, String(jsonlName));
-    const polluted = await fs.readFile(transcriptPath, 'utf8');
-    expect(polluted).toContain('__unparsedToolInput');
-    expect(polluted).toContain('could not be parsed as JSON');
+    const transcriptAfterFirstTurn = await readSessionTranscript(configDir);
+    expect(transcriptAfterFirstTurn).not.toContain('__unparsedToolInput');
+    expect(transcriptAfterFirstTurn).not.toContain('could not be parsed as JSON');
 
     seen.length = 0;
     const resumedAgent = makeAgent();
@@ -310,17 +320,17 @@ async function runScenario(
     await resumedSession.send('CONTINUE', { messageUuid: 'resume-turn' });
     await waitForDone(seen);
     await new Promise((resolve) => setTimeout(resolve, 150));
-    const cleaned = await fs.readFile(transcriptPath, 'utf8');
-    expect(cleaned).not.toContain('__unparsedToolInput');
-    expect(cleaned).not.toContain('could not be parsed as JSON');
+    const transcriptAfterResume = await readSessionTranscript(configDir);
+    expect(transcriptAfterResume).not.toContain('__unparsedToolInput');
+    expect(transcriptAfterResume).not.toContain('could not be parsed as JSON');
   }
 
   return { seen, bodies, rawBodies, configDir, workingDir, sdkSessionId };
 }
 
 describe.skipIf(!existsSync(binary))('Claude Code unparsed tool input replay through compat proxy', () => {
-  it('cleans the next main request after an unclosed tool input plus tool_use stop and error frame', { timeout: 60_000 }, async () => {
-    const { seen, bodies } = await runScenario('target');
+  it('keeps the first-turn transcript free of unparsed tool blocks after an unclosed tool input plus tool_use stop and error frame', { timeout: 60_000 }, async () => {
+    const { seen, bodies, configDir } = await runScenario('target');
     expect(bodies.length).toBeGreaterThanOrEqual(2);
     for (const body of bodies) {
       const messages = JSON.stringify(body.messages);
@@ -334,6 +344,9 @@ describe.skipIf(!existsSync(binary))('Claude Code unparsed tool input replay thr
         expect(JSON.stringify(result.content)).not.toContain('InputValidationError');
       }
     }
+    const transcript = await readSessionTranscript(configDir);
+    expect(transcript).not.toContain('__unparsedToolInput');
+    expect(transcript).not.toContain('could not be parsed as JSON');
     expect(seen.some((event) => event.type === 'tool_use')).toBe(false);
     expect(
       seen.some((event) => event.type === 'tool_result_full' && (event.data as { toolUseId?: string }).toolUseId === 'toolu_bad'),
@@ -383,7 +396,7 @@ describe.skipIf(!existsSync(binary))('Claude Code unparsed tool input replay thr
       .toContain('CONTROL_DISCONNECT_OK');
   });
 
-  it('removes the residual pair from the session JSONL before resuming', { timeout: 60_000 }, async () => {
+  it('keeps the resumed session transcript clean after the interrupted first turn', { timeout: 60_000 }, async () => {
     const { seen, bodies, sdkSessionId } = await runScenario('resume');
     expect(sdkSessionId).toBeTruthy();
     expect(bodies.length).toBeGreaterThanOrEqual(3);

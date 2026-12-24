@@ -1849,6 +1849,7 @@ function handleAssistant(
   const content = msg.message?.content ?? [];
   if (!parentToolUseId) {
     ctx.turn.lastAssistantMsgHadSubstance = content.some(assistantBlockHasSubstance);
+    ctx.turn.sawUnparsedToolInput = undefined;
   }
   for (const blockRaw of content) {
     const block = blockRaw as { type?: string; text?: string; name?: string; id?: string; input?: unknown; thinking?: string; signature?: string };
@@ -1872,7 +1873,7 @@ function handleAssistant(
       }
     } else if (block.type === 'tool_use') {
       if (isUnparsedToolInput(block.input)) {
-        ctx.turn.sawUnparsedToolInput = true;
+        if (!parentToolUseId) ctx.turn.sawUnparsedToolInput = true;
         const unparsedId = typeof block.id === 'string' && block.id.length > 0 ? block.id : undefined;
         if (unparsedId) {
           (ctx.turn.unparsedToolUseIds ??= new Set()).add(unparsedId);
@@ -2210,6 +2211,7 @@ function handleStreamEvent(
     }
     ctx.rt.currentThinking = null;
     ctx.rt.pendingStreamingToolStarts.clear();
+    if (!parentToolUseId) ctx.turn.sawUnparsedToolInput = undefined;
     ctx.log.debug('SDK ▷ API call start (message_start)', {
       model: event.message?.model ?? ctx.getModel(),
     });
