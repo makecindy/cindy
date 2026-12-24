@@ -22,7 +22,7 @@ import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-ho
 import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
 import { isMobileControllerInvoke } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
-import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { setSendToSessionLockStage, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
@@ -1434,7 +1434,7 @@ export function createTurnExecutor(deps) {
       checkNew?.();
       return sendUnlocked(sessionId, message, createOpts, sendOpts);
     },
-      undefined, lockSignal);
+      () => 'host-send-prepare', lockSignal);
   }
 
   async function sendUnlocked(sessionId, message, createOpts, sendOpts) {
@@ -1448,8 +1448,10 @@ export function createTurnExecutor(deps) {
     turn.preparing = (async () => {
       await sendOpts[MCP_APP_MESSAGE_GUARD]?.();
       check();
+      setSendToSessionLockStage(sessionId, 'host-read-execution-session');
       const stored = await readExecutionSession(sessionId);
       const queuedPlan = createOpts.planMode;
+      setSendToSessionLockStage(sessionId, 'host-reconcile-create-opts');
       await reconcileCreateOptsWithDb(sessionId, createOpts);
       createOpts.planMode = queuedPlan;
       createOpts.workingDir = stored.workingDir || '';
@@ -1466,12 +1468,14 @@ export function createTurnExecutor(deps) {
       }
       if (session) {
         if (stored.remoteHostId || session.remoteHostId) assertHostTaskExecutionSupported(session, stored);
+        setSendToSessionLockStage(sessionId, 'host-apply-queued-settings');
         await applyQueuedSessionSettings(session, createOpts, stored);
         check();
         bindTurnSession(sessionId, session);
       }
       setSessionProvider(sessionId, createOpts.providerId ?? null);
     })();
+    setSendToSessionLockStage(sessionId, 'host-dispatch-turn');
     const result = await dispatchTurn(sessionId, turn, message,
       (...args) => transaction.sendToAgentAccepted(...args));
     try {
