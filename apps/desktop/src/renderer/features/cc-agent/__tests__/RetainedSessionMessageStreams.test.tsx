@@ -36,8 +36,10 @@ interface MockStreamProps extends RetainedStreamMetadata {
 const mounts = new Map<string, number>();
 const activeEffects = new Set<string>();
 const observedProps = new Map<string, MockStreamProps>();
+let nextInstanceId = 0;
 
 function MockStream(props: MockStreamProps) {
+  const [instanceId] = useState(() => ++nextInstanceId);
   const [counter] = useState(() => {
     const next = (mounts.get(props.sessionId) ?? 0) + 1;
     mounts.set(props.sessionId, next);
@@ -51,7 +53,7 @@ function MockStream(props: MockStreamProps) {
     };
   }, [props.sessionId]);
   return (
-    <div data-testid={`stream-${props.sessionId}`} data-mount={counter}>
+    <div data-testid={`stream-${props.sessionId}`} data-mount={counter} data-instance={instanceId}>
       {props.label}
     </div>
   );
@@ -65,6 +67,7 @@ beforeEach(() => {
   mounts.clear();
   activeEffects.clear();
   observedProps.clear();
+  nextInstanceId = 0;
   storeState.sessions.clear();
   storeState.listeners.clear();
 });
@@ -162,6 +165,28 @@ describe('RetainedSessionMessageStreams', () => {
 
     view.rerender(renderId('s1'));
     expect(mounts.get('s1')).toBe(2);
+  });
+
+  it('preserves a draft stream instance when it becomes a retained session', () => {
+    const renderDraft = (sessionId: string, retainable: boolean) => (
+      <RetainedSessionMessageStreams
+        activeKey="stable-draft-key"
+        sessionId={sessionId}
+        retainable={retainable}
+        streamProps={{ sessionId, label: sessionId, liveChatRealtime: true }}
+        renderStream={(props) => <MockStream {...props} />}
+      />
+    );
+
+    const view = render(renderDraft('draft-session', false));
+    const instanceId = view.getByTestId('stream-draft-session').dataset.instance;
+
+    storeState.sessions.set('persisted-session', { id: 'persisted-session', status: 'active' });
+    view.rerender(renderDraft('persisted-session', true));
+
+    expect(view.getByTestId('stream-persisted-session').dataset.instance).toBe(instanceId);
+    expect(mounts.get('persisted-session')).toBeUndefined();
+    expect(mounts.get('draft-session')).toBe(1);
   });
 
   it('evicts background retained sessions on delete, clear, or status change', () => {

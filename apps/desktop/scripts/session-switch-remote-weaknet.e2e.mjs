@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { scanProcessTable } from '../../../scripts/desktop-whoami.mjs';
 import { defaultIsolatedUserDataDir } from '../../../scripts/restart-desktop-remote.mjs';
+import { createIsolatedProfile } from './isolated-profile.mjs';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const region = 'global';
@@ -581,7 +582,7 @@ async function main() {
   const getStats = async () => (await fetch(`http://127.0.0.1:${ctrlPort}/stats`)).json();
 
   try {
-    await mkdir(profile, { recursive: true, mode: 0o700 });
+    await createIsolatedProfile(profile);
     ownsSandbox = true;
     await mkdir(workdir, { recursive: true });
     await writeFile(path.join(profile, 'native-provider-auth.json'), JSON.stringify({

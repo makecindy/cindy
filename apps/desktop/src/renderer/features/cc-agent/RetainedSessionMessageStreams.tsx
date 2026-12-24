@@ -110,10 +110,23 @@ export function RetainedSessionMessageStreams<TProps extends RetainedStreamMetad
   }, [activeKey]);
 
   const activeInPool = canRetain && entriesRef.current.some((entry) => entry.key === activeKey);
+  const entriesToRender = activeInPool
+    ? entriesRef.current
+    : [
+        ...entriesRef.current.filter((entry) => entry.key !== activeKey),
+        {
+          key: activeKey,
+          sessionId: sessionId ?? '',
+          clearedAtMs: streamProps.historyClearedAtMs ?? null,
+          seenInStore: false,
+          seenStatus: null,
+          props: streamProps,
+        },
+      ];
 
   return (
     <>
-      {entriesRef.current.map((entry) => {
+      {entriesToRender.map((entry) => {
         const isActive = entry.key === activeKey && activeInPool;
         const effectiveProps: TProps = isActive
           ? streamProps
@@ -128,11 +141,6 @@ export function RetainedSessionMessageStreams<TProps extends RetainedStreamMetad
           </Activity>
         );
       })}
-      {!activeInPool ? (
-        <Activity key={activeKey} mode="visible">
-          {renderStream(streamProps)}
-        </Activity>
-      ) : null}
     </>
   );
 }

@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
 import { scanProcessTable } from '../../../scripts/desktop-whoami.mjs';
 import { defaultIsolatedUserDataDir } from '../../../scripts/restart-desktop-remote.mjs';
+import { createIsolatedProfile } from './isolated-profile.mjs';
 import { resolvePnpmInvocation, usablePnpmExecPath } from '../../../scripts/shared/pnpm-invocation.mjs';
 
 const run = promisify(execFile);
@@ -599,7 +600,7 @@ async function main() {
   const consoleErrors = [];
 
   try {
-    await mkdir(profile, { recursive: true, mode: 0o700 });
+    await createIsolatedProfile(profile);
     ownsSandbox = true;
     await writeFile(path.join(profile, 'native-provider-auth.json'), JSON.stringify({
       revoked: { anthropic: 'switch-verify-e2e', openai: 'switch-verify-e2e', xai: 'switch-verify-e2e' },
