@@ -1055,7 +1055,7 @@ import { groupTaskName } from './groupTaskNaming.desktop.js';
 import { markGroupCindyTask } from './groupCollaborationSkill.js';
 import { listPrRefs } from '../git-context/prRefsStore.js';
 import { gitExec } from '../worktree/gitExec.js';
-import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupAllLanesRouteKeyPrefix, botGroupLaneRouteKey, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId, isReadOnlyProjectGroupLane, parseBotGroupIdFromRouteKey } from '../../shared/botGroupChat.js';
+import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupAllLanesRouteKeyPrefix, botGroupLaneRouteKey, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId, isReadOnlyProjectGroupLane, parseBotGroupIdFromRouteKey, parseBotGroupThreadRouteKey } from '../../shared/botGroupChat.js';
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from './botPermissionSync.js';
 import { ensureBotGroupLaneSession, sendBotProfileChangedToWindows } from '../localDb/ipc/bots.js';
 import {
@@ -1637,7 +1637,7 @@ import {
   prependHandoffToUserMessage,
   type HandoffWireMessage,
 } from './agentHandoff.js';
-import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceMessageClientId, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
+import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceMessageClientId, sanitizeSourceName, type MessageSourceGroupThread, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
 import { readSessionSenderMessageAnchor, setSessionSenderAnchorCandidateReader } from './senderMessageAnchor.js';
 import { canRecoverDirectSessionOrigin, isIndependentSchedulerOrigin, isKeyedScriptDelivery } from './queuedInputOrigin.js';
 import { deliverRemotePluginTaskReturn } from './remotePluginTaskReturn.js';
@@ -14096,7 +14096,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     persistReviewerPrompt: async ({ reviewerSessionId, sourceSessionId, sourceCardClientId, runId, prompt, sourceAgentKind }) => {
       const origin = sessionQueueOriginForDispatcher({
         dispatcherSessionId: sourceSessionId,
-        ...(await readSenderIdentity(sourceSessionId, sourceCardClientId)),
+        ...(await readSenderIdentity(sourceSessionId, sourceCardClientId, reviewerSessionId)),
         message: prompt,
       });
       await createDbMessage(reviewerSessionId, {
@@ -15721,10 +15721,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function readSenderIdentity(
     sessionId: string | undefined,
     explicitMessageClientId?: string,
+    targetSessionId?: string,
   ): Promise<{
     dispatcherSessionTitle?: string | null;
     dispatcherBot?: { id: string; name: string } | null;
     dispatcherMessageClientId?: string;
+    dispatcherGroupThread?: MessageSourceGroupThread;
+    dispatcherGroupReplyUnavailable?: true;
   }> {
     if (!sessionId) return {};
     try {
@@ -15734,6 +15737,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           title: sessions.title,
           botId: botSessionLinks.botId,
           botName: botProfiles.displayName,
+          botRole: botSessionLinks.role,
+          botRouteKey: botSessionLinks.routeKey,
+          botLinkArchivedAt: botSessionLinks.archivedAt,
         })
           .from(sessions)
           .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
@@ -15746,10 +15752,62 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }),
       ]);
       if (!row) return {};
+      let dispatcherGroupThread: MessageSourceGroupThread | undefined;
+      let dispatcherGroupReplyUnavailable: true | undefined;
+      if (row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null) {
+        const parsed = parseBotGroupThreadRouteKey(row.botRouteKey);
+        const sourceGroup = readGroupToolSource(sessionId);
+        if (parsed && sourceGroup && sourceGroup.groupId === parsed.groupId && sourceGroup.threadRootId === parsed.threadRootId) {
+          try {
+            const resolved = await botGroupChatServiceHolder?.agentTools?.resolveGroupActorTarget({
+              groupId: parsed.groupId,
+              threadRootId: parsed.threadRootId,
+              sender: 'bot',
+              botId: row.botId,
+            });
+            if (resolved?.ok) {
+              let replyAsTeammate = false;
+              if (targetSessionId) {
+                try {
+                  const [targetBot] = await db.select({ id: botSessionLinks.botId })
+                    .from(botSessionLinks)
+                    .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+                    .where(and(
+                      eq(botSessionLinks.sessionId, targetSessionId),
+                      isNull(botSessionLinks.archivedAt),
+                      eq(botProfiles.status, 'active'),
+                    ))
+                    .limit(1);
+                  replyAsTeammate = Boolean(targetBot);
+                } catch {
+                  replyAsTeammate = false;
+                }
+              }
+              const groupName = sourceGroup.name ?? resolved.groupName;
+              dispatcherGroupThread = {
+                groupId: parsed.groupId,
+                ...(groupName ? { groupName } : {}),
+                speakerId: resolved.actorId,
+                ...(resolved.actorName ? { speakerName: resolved.actorName } : {}),
+                threadRootId: parsed.threadRootId,
+                ...(replyAsTeammate ? { replyAsTeammate: true as const } : {}),
+              };
+            } else {
+              dispatcherGroupReplyUnavailable = true;
+            }
+          } catch {
+            dispatcherGroupReplyUnavailable = true;
+          }
+        } else {
+          dispatcherGroupReplyUnavailable = true;
+        }
+      }
       return {
         dispatcherSessionTitle: row.title,
         dispatcherBot: row.botId ? { id: row.botId, name: row.botName || row.botId } : null,
         ...(dispatcherMessageClientId ? { dispatcherMessageClientId } : {}),
+        ...(dispatcherGroupThread ? { dispatcherGroupThread } : {}),
+        ...(dispatcherGroupReplyUnavailable ? { dispatcherGroupReplyUnavailable } : {}),
       };
     } catch {
       return {};
@@ -15849,7 +15907,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const dispatchReceipt = readTaskActionDispatchReceipt(targetSessionId, dispatcherSessionId);
     const queuedOrigin = sessionQueueOriginForDispatcher({
       dispatcherSessionId,
-      ...(await readSenderIdentity(origin ? undefined : dispatcherSessionId)),
+      ...(await readSenderIdentity(origin ? undefined : dispatcherSessionId, undefined, targetSessionId)),
       message,
       explicitOrigin: origin,
       ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
@@ -17547,7 +17605,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(params.toolsDisabled === true ? { toolsDisabled: true } : {}),
         origin: sessionQueueOriginForDispatcher({
           dispatcherSessionId: params.dispatcherSessionId,
-          ...(await readSenderIdentity(params.dispatcherSessionId)),
+          ...(await readSenderIdentity(params.dispatcherSessionId, undefined, params.targetSessionId)),
           message: params.message,
           explicitOrigin: params.origin,
         }),
@@ -23652,7 +23710,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         meta,
         origin: callerSessionId ? sessionQueueOriginForDispatcher({
           dispatcherSessionId: callerSessionId,
-          ...(await readSenderIdentity(callerSessionId)),
+          ...(await readSenderIdentity(callerSessionId, undefined, targetSessionId)),
           message,
           dispatchReceipt: readTaskActionDispatchReceipt(targetSessionId, callerSessionId),
         }) : undefined,
