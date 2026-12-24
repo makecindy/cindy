@@ -1,7 +1,7 @@
 ---
 id: feishu-bot
 title: Setting up the Feishu / Lark bot
-summary: Connect your own Feishu or Lark bot, choose Cindy or a buddy, get session DMs, and check why group settings are hidden or other members cannot ask questions.
+summary: Connect your own Feishu or Lark bot, choose Cindy or a buddy, get session DMs, and manage group access and troubleshoot why other members cannot ask questions.
 tab: im-bot
 ---
 Cindy can take requests and send you DMs through a Feishu or Lark bot that you authorize. (This is unrelated to signing into Cindy — Feishu is not a sign-in method.)
@@ -19,7 +19,7 @@ Cindy can take requests and send you DMs through a Feishu or Lark bot that you a
 
 **Binding the bot to you:**
 
-- The bot has one **Owner** (the bound user). It ignores DMs from anyone else. You can allow other members to ask questions in specific groups when Cindy replies.
+- The bot has one **Owner** (the bound user). It ignores DMs from anyone else. You can allow other members to ask questions in specific groups whether Cindy or a buddy replies.
 - If you bound it by **scanning the authorization code**, the account that completed the authorization becomes the Owner right away, before any message is sent (if the platform does not report that account, the card keeps waiting as below).
 - If you entered the **App ID / App Secret** yourself (cloud accounts), send the bot any private message once — the first person to DM the bot becomes the **Owner**; until then the card shows "Waiting for first private-message bind".
 - The connection row shows the service, the end of the App ID, and the status, with a reconnect button; **Unbind this bot** is below it. Unbinding disconnects the bot and removes the saved App ID / App Secret / owner from this computer. Binding the same bot again as a different account hands the Owner over to that account.
@@ -27,7 +27,7 @@ Cindy can take requests and send you DMs through a Feishu or Lark bot that you a
 **Choosing who replies**
 
 - Under **When messages arrive** (收到消息后), choose **Start new sessions** (开新任务) for Cindy or hand the bot to a buddy. Wait for queued messages and running sessions to finish before switching.
-- When a buddy replies, **Defaults for new sessions** and **Groups and DMs** are hidden. Open **{buddy}’s memory and settings** to change its model, permissions and memory.
+- When a buddy replies, **Defaults for new sessions** is hidden. Open **{buddy}’s memory and settings** to change its model, permissions and memory.
 - **Project** puts new sessions into one of your sidebar projects. They then use that project's model and permissions from **Projects and models** (on the IM bots list). Choose **Chat (no project)** to use the bot's own model instead. Groups can still have their own project under **Groups and DMs**.
 - **Model** (shown when no project is chosen) picks the Agent and model for new Feishu conversations (or **Automatic**, which uses an available recommended model). Existing chats switch on their next message unless their model was changed manually.
 - **More settings > Permissions for group sessions** sets the permission mode for every session created in a group chat (@-ing the bot, `/new`, `/ctr`). It defaults to **Auto-review**. Group messages can come from other members, so choose **Full access** only for groups you trust. Use `/permission` in the group to change an existing one.
@@ -66,8 +66,8 @@ Cindy can take requests and send you DMs through a Feishu or Lark bot that you a
 **Letting other group members ask questions**
 
 1. Open **Settings > IM bots > Feishu / Lark > Your own bot** (你自己的机器人). A buddy's separate connection on the same page has no **Members can ask too** switch.
-2. Set **When messages arrive** to **Start new sessions**. When a buddy replies through your bot, only the bound user can ask questions, even if you previously allowed other members. Changing Feishu permissions won't reveal **Groups and DMs** in this mode.
-3. Under **Groups and DMs** (群聊和私聊), open the group and turn on **Members can ask too** (群成员也能提问). You can also choose the group's project, model and permissions here.
+2. Under **When messages arrive**, choose **Start new sessions** for Cindy or hand the bot to a buddy. When a buddy replies, the **Groups and DMs** section stays visible under the label **Group**, and member access is saved separately for each buddy.
+3. Under **Groups and DMs** (群聊和私聊) for Cindy or **Group** (群聊) for a buddy, open the group and turn on **Members can ask too** (群成员也能提问). When Cindy replies, you can also choose the group's project, model and permissions.
 
 With the switch off, other members who @mention the bot may get a brief notice, and no session starts. With it on, their questions run at Auto review at most. After 10 questions in a row while you're away, member questions pause until you @mention the bot there or click **Resume**.
 
