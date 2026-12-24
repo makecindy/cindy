@@ -11960,6 +11960,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "저장 후 OAuth 로그인",
+      "oauthSignIn": "OAuth 로그인",
+      "oauthConnected": "OAuth 연결됨",
+      "oauthFailed": "저장했습니다. OAuth 로그인에 실패했습니다. 주소를 확인하고 다시 시도하세요.",
+      "oauthRemote": "OAuth가 필요하면 이 컴퓨터의 설정 → 외부 도구에서 로그인하세요.",
       "title": "외부 도구",
       "subtitle": "직접 만든 원격 MCP 서버를 연결합니다. HTTP / Streamable HTTP 서버는 Claude와 Codex 모두에서 사용 가능하며, SSE는 Claude 전용입니다.",
       "cancel": "취소",

@@ -11960,6 +11960,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "存之并以 OAuth 登录",
+      "oauthSignIn": "以 OAuth 登录",
+      "oauthConnected": "OAuth 已连",
+      "oauthFailed": "已存。OAuth 登录未成，请核址再试。",
+      "oauthRemote": "若需 OAuth，请于此机设置 → 外器登录。",
       "title": "外器",
       "subtitle": "接君自有之远程 MCP 服务器。HTTP / Streamable HTTP 服务器，Claude 与 Codex 皆可调用；SSE 仅支持 Claude。",
       "cancel": "罢",
