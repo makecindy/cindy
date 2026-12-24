@@ -11,6 +11,7 @@ export function markdownToBlueBubblesText(markdown: string): string {
   const parts: string[] = [];
   const omittedLines = new Set<number>();
   const code = new Set<number>();
+  const possibleTableMarkers = new Set<number>();
   let collapsedLines = 0;
   let resourceEnd = 0;
   let cursor = 0;
@@ -56,7 +57,9 @@ export function markdownToBlueBubblesText(markdown: string): string {
         if (source[end] !== '|') replace();
         break;
       case 'listItemMarker':
-        if (/[-+*]/.test(source[start]!)) replace('•');
+        if (source[start] === '-' && /^[ \t]*\|/.test(source.slice(end))) {
+          possibleTableMarkers.add(token.start.line - 1 - collapsedLines);
+        } else if (/[-+*]/.test(source[start]!)) replace('•');
         break;
       case 'resource':
         collapsedLines += token.end.line - token.start.line;
@@ -80,11 +83,11 @@ export function markdownToBlueBubblesText(markdown: string): string {
       result.push(line);
       continue;
     }
-    const header = isGfmTableStart(lines, i);
+    const header: boolean = !table && isGfmTableStart(lines, i);
     table = header || (table && isGfmTableBodyLine(line));
     const row = table
       ? line.trim().replace(/^\||(?<!\\)\|$/g, '').split(/(?<!\\)\|/).map(cell => cell.trim()).join(' · ')
-      : line;
+      : possibleTableMarkers.has(i) ? line.replace(/-(?=[ \t]*\|)/, '•') : line;
     result.push(row.replace(/\\\|/g, '|'));
     if (header) i++;
   }

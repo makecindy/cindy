@@ -75,6 +75,19 @@ describe('BlueBubbles local ingress', () => {
     ].join('\n'));
   });
 
+  it('keeps rows of missing values in a table body', async () => {
+    const f = await fixture();
+    await f.im.sendMarkdownText(f.chat.guid, '| A | B |\n| --- | --- |\n| 1 | 2 |\n| - | - |\n| 3 | 4 |');
+    expect(f.send.mock.calls[0]![1]).toBe('A · B\n1 · 2\n- · -\n3 · 4');
+  });
+
+  it('distinguishes short table delimiters and missing values from list markers', async () => {
+    const f = await fixture();
+    const text = 'A | B\n- | -\na | b\n- | -\n\n- next';
+    await f.im.commitFinal({ userId: f.chat.guid, terminal: 'done', text });
+    expect(f.send.mock.calls[0]![1]).toBe('A · B\na · b\n- · -\n\n• next');
+  });
+
   it('preserves every fenced line after a multiline link', async () => {
     const f = await fixture();
     await f.im.sendMarkdownText(f.chat.guid, '[详情](\nhttps://example.org\n)\n```js\nfirst\nlast\n```\nend');
