@@ -7175,6 +7175,7 @@
           "noAuthDb": "Aucune donnée de connexion du navigateur à copier n'a été trouvée. Connectez-vous d'abord dans votre navigateur habituel, ou désactivez « Utiliser mes connexions du navigateur » et connectez-vous dans le navigateur de l'Agent.",
           "copyFailed": "Impossible de copier vos connexions du navigateur. Quittez complètement votre navigateur habituel et réessayez, ou désactivez « Utiliser mes connexions du navigateur ».",
           "headlessForbidden": "Vos connexions du navigateur ne peuvent pas être utilisées lorsque le navigateur de l'Agent s'exécute en mode headless.",
+          "statusUnavailable": "Le service du navigateur est indisponible. Réessayez.",
           "stopFailed": "Fermez complètement le navigateur de l'Agent, puis réessayez.",
           "appBoundEncryptionUnsupported": "Windows protège ces connexions du navigateur par le chiffrement App-Bound Encryption : Cindy ne peut donc pas les copier. Désactivez « Utiliser mes connexions du navigateur », ouvrez le navigateur de l'Agent et connectez-vous-y une fois."
         },
@@ -19496,6 +19497,7 @@
     "cindyServiceUnavailable": "Le service vocal Cindy est indisponible. Vérifiez votre réseau ou changez de source de service.",
     "asrServiceUnavailable": "Impossible de se connecter au service de reconnaissance vocale. Vérifiez votre réseau et réessayez.",
     "emptyTranscript": "Une voix a été détectée, mais aucun texte n'a été reconnu. Veuillez réessayer.",
+    "noSoundDetectedCheckMicrophone": "Aucun son n'a été détecté. Vérifiez que votre microphone est activé et que le bon microphone est sélectionné, puis réessayez.",
     "speakerFiltered": "Voix d'une autre personne ignorée",
     "connectionInterrupted": "La connexion vocale a été interrompue. Vérifiez votre réseau et réessayez.",
     "recognitionStalled": "La reconnaissance vocale ne renvoie plus de résultats. Réessayez.",

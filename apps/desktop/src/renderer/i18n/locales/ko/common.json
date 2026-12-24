@@ -7034,6 +7034,7 @@
           "noAuthDb": "복사할 브라우저 로그인 데이터가 없습니다. 일반 브라우저에서 먼저 로그인하거나 ‘내 브라우저 로그인 사용’을 끈 뒤 Agent 전용 브라우저에서 로그인하세요.",
           "copyFailed": "브라우저 로그인을 복사하지 못했습니다. 일반 브라우저를 완전히 종료한 뒤 다시 시도하거나 ‘내 브라우저 로그인 사용’을 끄세요.",
           "headlessForbidden": "Agent 전용 브라우저가 헤드리스 모드로 실행 중일 때는 브라우저 로그인을 사용할 수 없습니다.",
+          "statusUnavailable": "브라우저 서비스를 사용할 수 없습니다. 다시 시도하세요.",
           "stopFailed": "Agent 전용 브라우저를 완전히 종료한 뒤 다시 시도하세요.",
           "appBoundEncryptionUnsupported": "Windows 앱 바운드 암호화로 보호되어 Cindy가 이 브라우저 로그인을 복사할 수 없습니다. ‘내 브라우저 로그인 사용’을 끄고 Agent 전용 브라우저를 열어 한 번 로그인하세요."
         },
@@ -19214,6 +19215,7 @@
     "cindyServiceUnavailable": "Cindy 음성 서비스를 사용할 수 없습니다. 네트워크를 확인하거나 서비스 소스를 전환하세요.",
     "asrServiceUnavailable": "음성 인식 서비스에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도하세요.",
     "emptyTranscript": "음성이 감지되었지만 텍스트를 인식하지 못했습니다. 다시 시도하세요.",
+    "noSoundDetectedCheckMicrophone": "소리가 감지되지 않았습니다. 마이크가 켜져 있고 올바른 마이크가 선택되었는지 확인한 후 다시 시도하세요.",
     "speakerFiltered": "다른 사람의 목소리를 제외했습니다",
     "connectionInterrupted": "음성 연결이 중단되었습니다. 네트워크를 확인한 뒤 다시 시도하세요.",
     "recognitionStalled": "음성 인식 결과가 더 이상 오지 않습니다. 다시 시도하세요.",
