@@ -18183,6 +18183,7 @@
       "viewAvailableEngines": "このモデルで使えるエンジンを見る…",
       "effortStatus": {
         "unknown": "この接続では強度段階の情報が提供されていません",
+        "unknownManual": "このモデルの詳細設定で、強度段階を手動で選択できます。",
         "fixed": "固定",
         "none": "切替可能な段階なし"
       },

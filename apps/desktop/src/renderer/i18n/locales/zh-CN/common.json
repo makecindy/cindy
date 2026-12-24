@@ -18183,6 +18183,7 @@
       "viewAvailableEngines": "查看此模型可用的执行引擎…",
       "effortStatus": {
         "unknown": "此连接未提供档位信息",
+        "unknownManual": "可在该模型的「高级设置」中手动选择推理强度。",
         "fixed": "固定",
         "none": "没有可切换的档位"
       },

@@ -18447,6 +18447,7 @@
       "viewAvailableEngines": "Ver motores disponíveis para este modelo…",
       "effortStatus": {
         "unknown": "Esta ligação não forneceu níveis de esforço.",
+        "unknownManual": "Pode escolher manualmente o nível de esforço nas definições avançadas deste modelo.",
         "fixed": "Fixo",
         "none": "Sem níveis ajustáveis"
       },

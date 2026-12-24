@@ -18182,6 +18182,7 @@
       "viewAvailableEngines": "觀此模可用引擎…",
       "effortStatus": {
         "unknown": "此連未載檔位之訊",
+        "unknownManual": "可於此模型之「進階之設」中手擇推理強度。",
         "fixed": "定",
         "none": "無檔可易"
       },

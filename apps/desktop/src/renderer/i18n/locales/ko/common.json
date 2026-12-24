@@ -18183,6 +18183,7 @@
       "viewAvailableEngines": "이 모델에서 사용 가능한 엔진 보기…",
       "effortStatus": {
         "unknown": "이 연결에서는 강도 단계 정보를 제공하지 않았습니다",
+        "unknownManual": "이 모델의 고급 설정에서 강도 단계를 수동으로 선택할 수 있습니다.",
         "fixed": "고정",
         "none": "조절 가능한 단계 없음"
       },
