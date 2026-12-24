@@ -1802,10 +1802,15 @@ it('falls back to the default screen when the chosen custom image is missing or 
     expect(picked.appearance).toBe('custom');
     expect(fs.existsSync(stored)).toBe(true);
 
-    fs.writeFileSync(stored, 'not a webp image');
-    const damaged = await getState(event);
-    expect(damaged).toMatchObject({ appearance: 'default' });
-    expect(damaged.customImageDataUrl).toBeUndefined();
+    const original = fs.readFileSync(stored);
+    expect(original.length).toBeGreaterThan(30);
+    const damaged = Buffer.alloc(original.length, 0xff);
+    original.copy(damaged, 0, 0, 30);
+    fs.writeFileSync(stored, damaged);
+    await expect(sharp(damaged).raw().toBuffer()).rejects.toThrow();
+    const damagedState = await getState(event);
+    expect(damagedState).toMatchObject({ appearance: 'default' });
+    expect(damagedState.customImageDataUrl).toBeUndefined();
     expect(await preview(event)).toEqual({ ok: true });
     await settle();
     const damagedWindows = state.windows.slice(-2);

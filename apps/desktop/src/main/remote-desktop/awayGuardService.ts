@@ -63,7 +63,7 @@ export interface AwayGuardServiceDeps {
   notifyFailure(reason: AwayGuardFailure): void;
   enabled(): boolean;
   delaySeconds(): AwayGuardDelaySeconds | null;
-  cover(): AwayGuardCover;
+  cover(): AwayGuardCover | Promise<AwayGuardCover>;
   screenLocked(): boolean;
   seedScreenLocked(locked: boolean): void;
   msSinceOwnerInput(): number | null;
@@ -405,8 +405,8 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       return watched;
     },
     {
-      html: () => {
-        const cover = deps.cover();
+      html: async () => {
+        const cover = await deps.cover();
         return privacyScreenHtml(
           t('awayGuard.status'),
           t(process.platform === 'win32' ? 'awayGuard.hintWindows' : 'awayGuard.hint'),
@@ -660,7 +660,7 @@ export async function readAwayGuardState(
   if (!privacyScreenAvailable())
     return { available: false, enabled: false, delaySeconds: null, appearance: 'default', permission: 'unknown' };
   const status = knownPermission ?? await readDesktopInputPermission();
-  const cover = resolveAwayGuardCover({
+  const cover = await resolveAwayGuardCover({
     awayGuardAppearance: settings.appearance,
     awayGuardCustomImage: settings.customImage ?? null,
   });

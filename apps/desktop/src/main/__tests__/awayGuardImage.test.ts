@@ -42,9 +42,9 @@ describe('away guard custom cover image', () => {
     fs.rmSync(source);
 
     expect(fs.statSync(storedPath()).size).toBeGreaterThan(0);
-    const dataUrl = readAwayGuardCustomImageDataUrl(AWAY_GUARD_CUSTOM_IMAGE_FILE);
+    const dataUrl = await readAwayGuardCustomImageDataUrl(AWAY_GUARD_CUSTOM_IMAGE_FILE);
     expect(dataUrl).toMatch(/^data:image\/webp;base64,[A-Za-z0-9+/=]+$/);
-    expect(resolveAwayGuardCover({
+    expect(await resolveAwayGuardCover({
       awayGuardAppearance: 'custom',
       awayGuardCustomImage: AWAY_GUARD_CUSTOM_IMAGE_FILE,
     })).toEqual({ appearance: 'custom', customImageDataUrl: dataUrl });
@@ -58,7 +58,7 @@ describe('away guard custom cover image', () => {
       .png()
       .toFile(source);
     await importAwayGuardCustomImage(source);
-    expect(readAwayGuardCustomImageDataUrl(AWAY_GUARD_CUSTOM_IMAGE_FILE)).toMatch(
+    expect(await readAwayGuardCustomImageDataUrl(AWAY_GUARD_CUSTOM_IMAGE_FILE)).toMatch(
       /^data:image\/webp;base64,/,
     );
   });
@@ -74,11 +74,30 @@ describe('away guard custom cover image', () => {
     fs.truncateSync(huge, AWAY_GUARD_IMAGE_MAX_FILE_BYTES + 1);
     await expect(importAwayGuardCustomImage(huge)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
 
-    expect(readAwayGuardCustomImageDataUrl('../escape.webp')).toBeNull();
+    expect(await readAwayGuardCustomImageDataUrl('../escape.webp')).toBeNull();
+  });
+
+  it('rejects a stored WebP whose header is intact but whose image data cannot be decoded', async () => {
+    const source = path.join(h.dir, 'source.png');
+    await sharp({ create: { width: 32, height: 32, channels: 3, background: { r: 1, g: 2, b: 3 } } })
+      .png()
+      .toFile(source);
+    await importAwayGuardCustomImage(source);
+    const original = fs.readFileSync(storedPath());
+    expect(original.length).toBeGreaterThan(30);
+    const damaged = Buffer.alloc(original.length, 0xff);
+    original.copy(damaged, 0, 0, 30);
+    fs.writeFileSync(storedPath(), damaged);
+    await expect(sharp(damaged).raw().toBuffer()).rejects.toThrow();
+    expect(await readAwayGuardCustomImageDataUrl(AWAY_GUARD_CUSTOM_IMAGE_FILE)).toBeNull();
+    expect(await resolveAwayGuardCover({
+      awayGuardAppearance: 'custom',
+      awayGuardCustomImage: AWAY_GUARD_CUSTOM_IMAGE_FILE,
+    })).toEqual({ appearance: 'default', customImageDataUrl: null });
   });
 
   it('falls back to the default appearance when the stored cover is missing or damaged, and leaves default and black intact', async () => {
-    expect(resolveAwayGuardCover({
+    expect(await resolveAwayGuardCover({
       awayGuardAppearance: 'custom',
       awayGuardCustomImage: AWAY_GUARD_CUSTOM_IMAGE_FILE,
     })).toEqual({ appearance: 'default', customImageDataUrl: null });
@@ -88,22 +107,22 @@ describe('away guard custom cover image', () => {
       .png()
       .toFile(source);
     await importAwayGuardCustomImage(source);
-    const valid = readAwayGuardCustomImageDataUrl(AWAY_GUARD_CUSTOM_IMAGE_FILE);
-    expect(resolveAwayGuardCover({
+    const valid = await readAwayGuardCustomImageDataUrl(AWAY_GUARD_CUSTOM_IMAGE_FILE);
+    expect(await resolveAwayGuardCover({
       awayGuardAppearance: 'black',
       awayGuardCustomImage: AWAY_GUARD_CUSTOM_IMAGE_FILE,
     })).toEqual({ appearance: 'black', customImageDataUrl: valid });
 
     fs.writeFileSync(storedPath(), 'broken');
-    expect(readAwayGuardCustomImageDataUrl(AWAY_GUARD_CUSTOM_IMAGE_FILE)).toBeNull();
-    expect(resolveAwayGuardCover({
+    expect(await readAwayGuardCustomImageDataUrl(AWAY_GUARD_CUSTOM_IMAGE_FILE)).toBeNull();
+    expect(await resolveAwayGuardCover({
       awayGuardAppearance: 'custom',
       awayGuardCustomImage: AWAY_GUARD_CUSTOM_IMAGE_FILE,
     })).toEqual({ appearance: 'default', customImageDataUrl: null });
 
     removeAwayGuardCustomImage();
     expect(fs.existsSync(storedPath())).toBe(false);
-    expect(resolveAwayGuardCover({
+    expect(await resolveAwayGuardCover({
       awayGuardAppearance: 'black',
       awayGuardCustomImage: null,
     })).toEqual({ appearance: 'black', customImageDataUrl: null });

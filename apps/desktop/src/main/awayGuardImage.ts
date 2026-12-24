@@ -12,12 +12,14 @@ import {
 import { prepareWallpaperImage } from './appearance/wallpaperImageCore.js';
 import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 import { throwIpcError } from './utils/ipcValidate.js';
+import { getSharp } from './utils/lazySharp.js';
 import { readBoundedFileNoFollow, readBoundedFileNoFollowSync } from './utils/readBoundedFile.js';
 
 export const AWAY_GUARD_IMAGE_MAX_FILE_BYTES = 20 * 1024 * 1024;
 const AWAY_GUARD_IMAGE_MAX_PIXELS = 40_000_000;
 const AWAY_GUARD_IMAGE_MAX_SIDE = 8192;
 const AWAY_GUARD_IMAGE_DIR = 'away-guard';
+let validatedImage: { digest: string; dataUrl: string } | null = null;
 
 function awayGuardImagePath(): string {
   return path.join(
@@ -131,7 +133,9 @@ function webpDimensions(bytes: Buffer): { width: number; height: number } | null
   return null;
 }
 
-export function readAwayGuardCustomImageDataUrl(fileName: string | null | undefined): string | null {
+export async function readAwayGuardCustomImageDataUrl(
+  fileName: string | null | undefined,
+): Promise<string | null> {
   if (!isAwayGuardCustomImageFileName(fileName)) return null;
   let bytes: Buffer | null = null;
   try {
@@ -151,14 +155,28 @@ export function readAwayGuardCustomImageDataUrl(fileName: string | null | undefi
   ) {
     return null;
   }
-  return `data:image/webp;base64,${bytes.toString('base64')}`;
+  const digest = crypto.createHash('sha256').update(bytes).digest('hex');
+  if (validatedImage?.digest === digest) return validatedImage.dataUrl;
+  try {
+    await getSharp()(bytes, {
+      limitInputPixels: AWAY_GUARD_IMAGE_MAX_PIXELS,
+      animated: false,
+    })
+      .raw()
+      .toBuffer();
+  } catch {
+    return null;
+  }
+  const dataUrl = `data:image/webp;base64,${bytes.toString('base64')}`;
+  validatedImage = { digest, dataUrl };
+  return dataUrl;
 }
 
-export function resolveAwayGuardCover(settings: {
+export async function resolveAwayGuardCover(settings: {
   awayGuardAppearance: AwayGuardAppearance;
   awayGuardCustomImage?: string | null;
-}): AwayGuardCover {
-  const customImageDataUrl = readAwayGuardCustomImageDataUrl(settings.awayGuardCustomImage ?? null);
+}): Promise<AwayGuardCover> {
+  const customImageDataUrl = await readAwayGuardCustomImageDataUrl(settings.awayGuardCustomImage ?? null);
   if (settings.awayGuardAppearance === 'custom') {
     return customImageDataUrl
       ? { appearance: 'custom', customImageDataUrl }
