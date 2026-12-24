@@ -147,17 +147,17 @@ describe('buildHelpPrompt', () => {
   });
 
   it.each(['claude-code', 'codex'] as const)(
-    'packs cross-device automation preparation and manual assistance into the tools topic for %s',
+    'packs cross-device automation preparation and manual assistance into the automation topic for %s',
     (agentKind) => {
-      const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'tools');
+      const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'computer-use');
       expect(docs).toHaveLength(1);
       const prompt = buildHelpPrompt(history, 'en', agentKind, docs);
       expect(prompt).toContain('Remote Desktop');
       expect(prompt).toContain('send_to_session');
       expect(prompt).toContain('off by default');
       expect(prompt).toContain('needs no extra system permission');
-      expect(prompt).toContain('started or restarted afterward');
-      expect(prompt).toContain('Claude Code fixes its MCP tool list at session start');
+      expect(prompt).toContain('Supported running sessions pick up changes when idle or on the next turn');
+      expect(prompt).toContain('If the session does not support automatic tool updates, start a new session');
       expect(prompt).toContain('manual sign-in or input');
       expect(prompt).toContain('does not inherit paths from the source computer');
       expect(prompt).toContain('results and files stay there');
