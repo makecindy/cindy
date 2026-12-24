@@ -26,6 +26,7 @@ export interface CompanionRequestTooLargeRecoveryDeps {
   latestError: { sdkError?: string; createdAt?: number; rowid?: number } | null;
   latestRebuildMeta?: { createdAt?: number; rowid?: number; sourceUserClientId?: string | null } | null;
   history: OverflowSourceMessage[];
+  findLatestUser(): Promise<Pick<OverflowSourceMessage, 'clientId' | 'createdAt' | 'rowid'> | null>;
   hasLiveSession(): boolean;
   tryCompactLive(
     instructions?: string,
@@ -43,22 +44,36 @@ export interface CompanionRequestTooLargeRecoveryDeps {
   };
 }
 
-function isAfterRebuildOfSameRequest({
+function follows(
+  message: { createdAt?: number; rowid?: number },
+  previous: { createdAt?: number; rowid?: number },
+): boolean {
+  if (message.createdAt === undefined || previous.createdAt === undefined) return false;
+  return message.createdAt > previous.createdAt ||
+    (message.createdAt === previous.createdAt && (message.rowid ?? 0) > (previous.rowid ?? 0));
+}
+
+async function isAfterRebuildOfSameRequest({
   latestError,
   latestRebuildMeta,
   history,
-}: CompanionRequestTooLargeRecoveryDeps): boolean {
-  if (!latestRebuildMeta?.sourceUserClientId || latestRebuildMeta.createdAt === undefined ||
-    latestError?.createdAt === undefined) {
+  findLatestUser,
+}: CompanionRequestTooLargeRecoveryDeps): Promise<boolean> {
+  if (!latestRebuildMeta?.sourceUserClientId || !latestError || !follows(latestError, latestRebuildMeta)) {
     return false;
   }
-  const request = history.findLast(message => message.role === 'user' && !isSyntheticUser(message));
-  if (request?.clientId !== latestRebuildMeta.sourceUserClientId) return false;
-  return (
-    latestError.createdAt > latestRebuildMeta.createdAt ||
-    (latestError.createdAt === latestRebuildMeta.createdAt &&
-      (latestError.rowid ?? 0) > (latestRebuildMeta.rowid ?? 0))
-  );
+  const recentRequest = history.findLast(message => message.role === 'user' && !isSyntheticUser(message));
+  if (recentRequest) return recentRequest.clientId === latestRebuildMeta.sourceUserClientId;
+
+  const request = await findLatestUser();
+  if (request?.clientId === latestRebuildMeta.sourceUserClientId) return true;
+  if (!request || !follows(request, latestRebuildMeta) || !follows(latestError, request)) {
+    throw createIpcError(
+      'PRECONDITION_FAILED',
+      `${COMPACT_RECOVERY_FAILED_MARKER} Could not identify the request that exceeded the size limit.`,
+    );
+  }
+  return false;
 }
 
 function errorTextOf(err: unknown): string {
@@ -73,7 +88,7 @@ export async function compactOversizedCompanionSession(
 
   if (
     (sawTooLarge || isRecoveredRequestBodyTooLargeErrorMessage(sdkError)) &&
-    isAfterRebuildOfSameRequest(deps)
+    await isAfterRebuildOfSameRequest(deps)
   ) {
     deps.log.warn('companion 413 recovery blocked: request text still exceeds limit after rebuild', {
       sessionId: deps.sessionId,

@@ -43,6 +43,7 @@ function makeHarness(overrides: Partial<CompanionRequestTooLargeRecoveryDeps> = 
     },
     latestRebuildMeta: null,
     history: [],
+    findLatestUser: vi.fn(async () => null),
     hasLiveSession: vi.fn(() => true),
     tryCompactLive: vi.fn(async () => ({ tokensBefore: 120_000, estimatedTokensAfter: 25_000 })),
     rebuildSession: vi.fn(async () => {

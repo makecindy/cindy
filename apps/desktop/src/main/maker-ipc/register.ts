@@ -1660,7 +1660,7 @@ import {
   errorContentToData,
   readPiRequestBodyRejectionError,
 } from './contextOverflowRollover.js';
-import { compactOversizedCompanionSession } from './companionRequestTooLargeRecovery.js';
+import { COMPACT_RECOVERY_FAILED_MARKER, compactOversizedCompanionSession } from './companionRequestTooLargeRecovery.js';
 import {
   classifyCodexHistoryOversized,
   reserveCodexForkCleanup,
@@ -29191,6 +29191,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
       }
       const recoveryOwner = captureDataOwnerBroadcastScope();
+      const assertRecoveryOwner = () => {
+        if (!isDataOwnerBroadcastScopeCurrent(recoveryOwner)) {
+          throwIpcError('PRECONDITION_FAILED', 'The session owner changed during compaction');
+        }
+      };
       const recoveryRow = await readContextRecoverySession(sessionId);
       if (
         recoveryRow &&
@@ -29202,20 +29207,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         !isHeadlessGhostSetupTurn(sessionId) &&
         !bindingStore.findByTarget(sessionId)
       ) {
+        assertRecoveryOwner();
         await drainPersistQueue();
+        assertRecoveryOwner();
         const history = await listMessagesForAgentHandoff(sessionId, 400);
+        assertRecoveryOwner();
         const latestRejection = readPiRequestBodyRejectionError(history, undefined, recoveryRow.providerId, true);
         const errorRow = history.at(-1);
         if (latestRejection && errorRow) {
-          const assertRecoveryOwner = () => {
-            if (!isDataOwnerBroadcastScopeCurrent(recoveryOwner)) {
-              throwIpcError('PRECONDITION_FAILED', 'The session owner changed during compaction');
-            }
-          };
           if (maker.getSession(sessionId)?.isTurnRunning()) {
             throwIpcError('SESSION_RUNNING', 'Cannot compact while a turn is running');
           }
           const latestRebuildMeta = await findLatestContextRebuildMeta(sessionId);
+          assertRecoveryOwner();
           return compactOversizedCompanionSession({
             sessionId,
             instructions,
@@ -29223,6 +29227,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             latestError: latestRejection,
             latestRebuildMeta,
             history,
+            findLatestUser: async () => {
+              assertRecoveryOwner();
+              try {
+                return await findLatestUserMessageForRebuild(sessionId);
+              } catch (cause) {
+                throwIpcError(
+                  'PRECONDITION_FAILED',
+                  `${COMPACT_RECOVERY_FAILED_MARKER} Could not read the request that exceeded the size limit.`,
+                  { cause },
+                );
+              } finally {
+                assertRecoveryOwner();
+              }
+            },
             hasLiveSession: () => {
               const live = maker.getSession(sessionId);
               return Boolean(live && !live.getUsageSnapshot().needsRollover);
@@ -29262,8 +29280,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             beforeMutation: async () => {
               assertRecoveryOwner();
               await beforeMutation?.();
+              assertRecoveryOwner();
             },
-            beforeDelivery,
+            beforeDelivery: async () => {
+              assertRecoveryOwner();
+              await beforeDelivery?.();
+              assertRecoveryOwner();
+            },
             log,
           });
         }
