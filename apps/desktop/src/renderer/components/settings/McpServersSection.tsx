@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react';
 
@@ -19,7 +19,7 @@ import { SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { McpServerDialog } from './McpServerDialog';
 import { McpDuplicateNotice } from './McpDuplicateNotice';
 
-import type { CustomMcpConfig } from '@/../shared/customMcp';
+import type { CustomMcpConfig, CustomMcpListEntry } from '@/../shared/customMcp';
 
 type DialogState = { mode: 'create' } | { mode: 'edit'; config: CustomMcpConfig } | null;
 
@@ -55,7 +55,7 @@ export function McpRow({
   onDelete,
   actions,
 }: {
-  config: CustomMcpConfig & { oauthState?: 'connected' | 'available' };
+  config: CustomMcpListEntry & { oauthState?: 'connected' | 'available' };
   description?: string;
   onEdit?: () => void;
   onDelete?: () => void;
@@ -97,6 +97,12 @@ export function McpRow({
           >
             {config.oauthState === 'connected' ? t('settings.mcp.oauthConnected') : t('settings.mcp.oauthSignIn')}
           </button>
+        )}
+        {config.initializeIssue && (
+          <span role="status" className="text-13 text-[var(--text-danger)]">
+            {config.initializeIssue.httpStatus && `HTTP ${config.initializeIssue.httpStatus} · `}
+            {t(`settings.mcp.initialize.${config.initializeIssue.category}`)}
+          </span>
         )}
       </div>
       <div className="flex shrink-0 items-center gap-1">
@@ -153,7 +159,7 @@ export function McpServersSection() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const [state, setState] = useState<{ owner: DataOwnerGeneration; servers: CustomMcpConfig[] | null; failed?: boolean }>(() => ({
+  const [state, setState] = useState<{ owner: DataOwnerGeneration; servers: CustomMcpListEntry[] | null; failed?: boolean }>(() => ({
     owner,
     servers: mcpServersCache.get(MCP_SERVERS_CACHE_KEY, owner) ?? null,
   }));
@@ -164,15 +170,17 @@ export function McpServersSection() {
   const failed = unread && state.owner === owner && state.failed === true;
   const loading = unread && !failed;
 
+  const request = useRef(0);
   const refetch = useCallback(async () => {
+    const sequence = ++request.current;
     const reqOwner = getDataOwnerGeneration();
     try {
       const list = await listCustomMcpServers();
-      if (!isDataOwnerGenerationCurrent(reqOwner)) return;
-      mcpServersCache.set(MCP_SERVERS_CACHE_KEY, list, reqOwner);
+      if (sequence !== request.current || !isDataOwnerGenerationCurrent(reqOwner)) return;
+      mcpServersCache.set(MCP_SERVERS_CACHE_KEY, list.map(({ initializeIssue: _, ...config }) => config), reqOwner);
       setState({ owner: reqOwner, servers: list });
     } catch {
-      if (!isDataOwnerGenerationCurrent(reqOwner)) return;
+      if (sequence !== request.current || !isDataOwnerGenerationCurrent(reqOwner)) return;
       setState((prev) => (
         prev.owner === reqOwner && prev.servers !== null
           ? prev
@@ -184,7 +192,10 @@ export function McpServersSection() {
   useEffect(() => {
     void refetch();
     const off = window.electronAPI.maker.onMcpChanged(() => void refetch());
-    return off;
+    return () => {
+      request.current++;
+      off();
+    };
   }, [refetch, owner]);
 
   const handleDelete = useCallback(

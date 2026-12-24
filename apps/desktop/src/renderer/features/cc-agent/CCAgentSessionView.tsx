@@ -284,6 +284,7 @@ import { CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON } from '../../../shared/c
 import { refreshPendingAlerts, useInterruptedAskClientId } from '@/hooks/usePendingAlertAttention';
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
+import { WorktreeCheckoutNotice } from '@/components/chat/WorktreeCheckoutNotice';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
 import { TaskMoveBanner } from './TaskMoveBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
@@ -362,6 +363,7 @@ import { REMOTE_LOADING_DELAY_MS, useRemoteSessionLoading } from '@/features/cc-
 import { RemoteSessionBanner } from './RemoteSessionBanner';
 import { AuxiliaryModelHealthBanner } from './AuxiliaryModelHealthBanner';
 import { WorkingDirectoryTip } from './WorkingDirectoryTip';
+import { TaskEditorButton } from './TaskEditorButton';
 import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
 import { useClearSessionRouteIntent, useDeletedSessionExit } from './lib/sessionRemovalNavigation';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
@@ -7693,6 +7695,10 @@ function CCAgentSessionContent({
               <TaskMoveBanner session={session} style={{ width: inputWidth }} />
             )}
 
+            {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
+              <WorktreeCheckoutNotice sessionId={sessionId} style={{ width: inputWidth }} />
+            )}
+
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (
               <WorktreeRestoreBanner
                 key={JSON.stringify([rightSidebarDeviceLinkDeviceId, sessionId])}
@@ -8205,6 +8211,13 @@ function CCAgentSessionContent({
                             </button>
                           )}
                         </WorkingDirectoryTip>
+                      )}
+                      {!awaitingCreation && !worktreePreparing && !(session?.worktreePath && !liveWorktree) && (
+                        <TaskEditorButton
+                          ownerId={dataOwnerId}
+                          directory={composerDir}
+                          remote={isRemoteWorktreeSession || Boolean(remoteDeviceId)}
+                        />
                       )}
                       {worktreeStorageBaseRepo && (
                         <WorktreeStorageChip

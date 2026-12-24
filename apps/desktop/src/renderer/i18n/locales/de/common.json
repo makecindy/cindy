@@ -2727,6 +2727,11 @@
         "width": "Inhaltsbreite",
         "hint": "Der Anteil bezieht sich auf den Platz zwischen den Chaträndern. Schmale Bereiche passen sich automatisch an."
       },
+      "selectionMenuPlacement": {
+        "label": "Position des Textauswahlmenüs",
+        "auto": "Automatisch",
+        "below": "Bevorzugt unten"
+      },
       "title": "Darstellung",
       "modeLabel": "Darstellungsmodus",
       "appIcon": {
@@ -5181,7 +5186,6 @@
           "pricing": "Preise",
           "pricingLabel": "Preise",
           "noPricing": "Keine Preisdaten für diese Route",
-          "mediaPrice": "{{price}} pro Million Tokens, nach Verbrauch abgerechnet",
           "perMtok": "/ Million Tokens",
           "discount": "Rabatt",
           "reasoningToggle": "Automatisch · Denken ein/aus",
@@ -6593,6 +6597,8 @@
       },
       "emptySlot": "Nicht ausgewählt",
       "customHint": "Die Modelle werden in deiner gewählten Reihenfolge ausprobiert und dienen auch als Ersatz für die automatische Überprüfung, wenn deren integrierte Modelle nicht verfügbar sind. Ausgewählte Anbieter erhalten den Überprüfungskontext: Nachrichten und Referenzen, öffentliche Texte des Agents (nur als Referenz), Aufgaben- und Aktionsdetails (einschließlich blockierter Aktionen), Identität und Berechtigungen, Dateipfade und Betriebssystem.",
+      "autoReviewBillingHint": "Die automatische Überprüfung der App verwendet ihre integrierten Überprüfungsmodelle vor den Hilfsmodellen: zuerst das kostenpflichtige Cindy-AI-Überprüfungsmodell, dann verfügbare integrierte OpenAI-Abo-Überprüfungsmodelle. Ein Wechsel nur des Hilfsmodells verhindert daher nicht, dass Überprüfungen dein Cindy-AI-Guthaben verwenden. Eine benutzerdefinierte Hilfskette wird erst versucht, nachdem diese integrierten Kandidaten nicht verfügbar sind. Die native Überprüfung einer Engine ist von dieser automatischen Überprüfung der App getrennt.",
+      "autoReviewDisableCindyHint": "Wenn du Cindy AI überhaupt nicht verwenden möchtest, deaktiviere den Cindy-AI-Anbieter unter Anbieter und wähle unter Benutzerdefiniert Modelle anderer Anbieter. Das Deaktivieren eines Anbieters wirkt global: Die Modelle dieses Anbieters sind überall nicht verfügbar, nicht nur für Überprüfung oder Hilfsfunktionen, und die automatischen Empfehlungen sind dann nicht verfügbar. Auch dann werden verfügbare OpenAI-Abo-Überprüfungsmodelle weiterhin vor deinem benutzerdefinierten Fallback versucht.",
       "compatibilityHint": "Hier erscheinen nur kompatible Textmodelle. Reine Bildquellen und nicht unterstützte Protokolle, darunter natives Google, fehlen. Für Gemini-Text füge eine Google Gemini API-Verbindung mit OpenAI Chat hinzu.",
       "claudeSubscriptionHint": "Claude-Abos funktionieren mit der integrierten Claude-Code-Engine. Wähle hier einen kompatiblen Anbieter mit eingerichtetem API-Schlüssel, um ein Claude-Modell zu verwenden. Die API-Nutzung wird getrennt vom Abo abgerechnet.",
       "signInHint": "Melde dich bei Cindy an, um die automatischen Empfehlungen zu nutzen. Wenn du nicht angemeldet bist, wähle unter „Benutzerdefiniert“ ein konfiguriertes Modell eines anderen Anbieters aus.",
@@ -6805,6 +6811,15 @@
       "choose": "Verzeichnis auswählen",
       "clear": "Standardverzeichnis löschen",
       "failed": "Das Standard-Arbeitsverzeichnis konnte nicht gespeichert werden. Bitte erneut versuchen."
+    },
+    "taskEditor": {
+      "title": "Externer Editor",
+      "label": "Bevorzugter Editor",
+      "hint": "Zeigt neben dem Ordnernamen lokaler Aufgaben eine Schaltfläche an, die das aktuelle Verzeichnis oder den Worktree in diesem Editor öffnet.",
+      "off": "Schaltfläche ausblenden",
+      "saveFailed": "Editor-Einstellung konnte nicht gespeichert werden",
+      "open": "Aktuellen Arbeitsordner mit {{editor}} öffnen",
+      "openFailed": "Dieser Ordner kann nicht mit {{editor}} geöffnet werden. Prüfe, ob die App installiert ist und der Ordner noch vorhanden ist."
     },
     "linkOpen": {
       "title": "Links öffnen",
@@ -12026,6 +12041,12 @@
       "subtitle": "Verbinde deine eigenen Remote-MCP-Server. HTTP/Streamable HTTP-Server funktionieren mit Claude und Codex; SSE nur mit Claude.",
       "cancel": "Abbrechen",
       "save": "Speichern",
+      "initialize": {
+        "oauth": "Bearer-Autorisierung erforderlich. OAuth-Token prüfen.",
+        "unauthorized": "Nicht autorisiert. Zugangsdaten prüfen.",
+        "server": "Serverfehler. Später erneut versuchen.",
+        "network": "Verbindung fehlgeschlagen. Netzwerk und URL prüfen."
+      },
       "editAria": "Bearbeiten",
       "deleteAria": "Löschen",
       "addCustom": {
@@ -13489,7 +13510,7 @@
       "filterRgUnavailable": "ripgrep ist auf dem Remote-Gerät nicht installiert; Filtern nach Dateinamen ist nicht verfügbar",
       "filterIndexFailed": "Dateiindizierung fehlgeschlagen",
       "filterTruncated": "Zu viele Ergebnisse, die ersten {{limit}} werden angezeigt. Grenze den Suchbegriff ein",
-      "deviceTooOld": "Auf dem Remote-Gerät läuft eine ältere Version von {{appName}}, die keinen Remote-Dateizugriff unterstützt. Aktualisiere sie und versuche es erneut",
+      "channelNotAllowed": "Das Remote-Gerät bietet den Remote-Dateizugriff nicht an oder erlaubt ihn nicht",
       "loadFailed": "Dateibaum konnte nicht geladen werden",
       "unsupportedDropFile": "Für dieses Dateiformat ist noch keine Vorschau verfügbar",
       "multipleDropFilesUnsupported": "Lege jeweils nur eine Datei ab"
@@ -15557,6 +15578,11 @@
           "accessChatHint": "Antwortet nur auf Grundlage der Gruppennachrichten. Kein Zugriff auf deine Erinnerungen oder privaten Informationen und keine Tools.",
           "accessToolsTitle": "Tools und Informationen",
           "accessToolsHint": "Kann die vorhandenen Tools von {{name}} und deine privaten Informationen nutzen. Ergebnisse sind für alle sichtbar. Bisherige Freigaberegeln gelten weiter; ein Widerruf des Zugriffs macht bereits ausgeführte Aktionen nicht rückgängig.",
+          "ownedMemberAccessChatHint": "Bei Anfragen anderer Mitglieder: Antwortet nur auf Grundlage der Gruppennachrichten. Kein Zugriff auf deine Erinnerungen oder privaten Informationen und keine Tools.",
+          "ownedMemberAccessToolsHint": "Bei Anfragen anderer Mitglieder: Kann die vorhandenen Tools von {{name}} und deine privaten Informationen nutzen. Ergebnisse sind für alle sichtbar. Bisherige Freigaberegeln gelten weiter; ein Widerruf des Zugriffs macht bereits ausgeführte Aktionen nicht rückgängig.",
+          "memberAccessNoneHint": "Nur der Inhaber kann hier eine Antwort anfordern.",
+          "memberAccessChatHint": "Bei Anfragen anderer Mitglieder: Antwortet nur auf Grundlage der Gruppennachrichten. Kein Zugriff auf Erinnerungen oder private Informationen des Inhabers und keine Tools.",
+          "memberAccessToolsHint": "Bei Anfragen anderer Mitglieder: Kann vorhandene Tools und private Informationen des Inhabers nutzen. Ergebnisse sind für alle sichtbar. Bestehende Genehmigungsregeln gelten weiterhin.",
           "capabilitiesRow": "Tools und Zugriffsrechte von {{name}}",
           "accessMenu": "Berechtigungen in dieser Gruppe",
           "assistantComputer": "Ausführender Computer",
@@ -16736,6 +16762,9 @@
       "viewAllTasks_one": "Alle {{count}} anzeigen",
       "viewAllTasks_other": "Alle {{count}} anzeigen",
       "collapseNested": "Partneraufgaben einklappen",
+      "needsResponse_one": "{{count}} Aufgabe braucht deine Antwort",
+      "needsResponse_other": "{{count}} Aufgaben brauchen deine Antwort",
+      "expandNested": "Partneraufgaben ausklappen",
       "separateWindowNotice": "Öffne diese Aufgabe im Hauptfenster für Live-Fortschritt.",
       "addAutomation": "Neu",
       "noAutomations": "Noch keine Automatisierungen",
@@ -19959,6 +19988,7 @@
       "enablePlugin": "Plugin aktivieren",
       "dismissTitle": "Hinweis auf früheren Fehler schließen"
     },
+    "worktreeCheckoutPending": "Checkout ausstehend. Der reservierte Branch {{branch}} wird beim Checkout des Aufgabenarbeitsbereichs erstellt. Bis dahin sind Plugin-Aufrufe und externe Zugriffe eingeschränkt. Ein fehlendes Werkzeug gibt in diesem Zustand keinen Aufschluss über Installation, Autorisierung oder Gateway-Status.",
     "worktreeRestoreBanner": {
       "text": "Der Worktree „{{name}}“ dieser Aufgabe wurde bereinigt (Verzeichnis fehlt).",
       "textAutoRestoreFailed": "Der Worktree „{{name}}“ konnte beim Senden nicht automatisch wiederhergestellt werden: {{message}}.",
@@ -20539,6 +20569,7 @@
       "addPrToHeader": "Zur Kopfzeile hinzufügen",
       "prAlreadyInHeader": "Bereits in der Kopfzeile",
       "prAddedToHeader": "Zur Kopfzeile hinzugefügt – der Status begleitet diese Aufgabe.",
+      "prAssociated": "Mit dieser Aufgabe verknüpft",
       "prAssociatedNotInHeader": "Verknüpft, nicht in der Kopfzeile",
       "prSaved": "Verknüpfung gespeichert.",
       "prSavedNotInHeader": "Verknüpfung gespeichert. Die drei Plätze in der Kopfzeile sind belegt. Du kannst diesen PR in der PR-Verwaltung der Aufgabe anheften.",
@@ -25436,6 +25467,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "Rolle und Bezeichnung",
         "customRole": "Benutzerdefiniert",
         "roleName": "Benutzerdefinierter Rollenname",
         "customRoleRequired": "Gib einen eigenen Rollennamen ein",
