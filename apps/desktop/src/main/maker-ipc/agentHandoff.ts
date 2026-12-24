@@ -652,11 +652,13 @@ function persistedPowerShellErrorBody(content: unknown): string | undefined {
   const open = '<tool_use_error>';
   const close = '</tool_use_error>';
   if (typeof content !== 'string' || !content.startsWith(open)) return;
-  if (content.endsWith(close)) return content.slice(open.length, -close.length);
+  if (content.endsWith(close)) return stripNulChars(content.slice(open.length, -close.length));
   if (!content.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX) ||
       content.length < TOOL_RESULT_PERSIST_CONTENT_LIMIT - 1 || content.length > TOOL_RESULT_PERSIST_CONTENT_LIMIT) return;
   const footer = content.lastIndexOf('\n\n[tool result diagnostics: ');
-  if (footer >= open.length && extractToolResultDiagnostics(content)?.isError === true) return content.slice(open.length, footer);
+  if (footer >= open.length && extractToolResultDiagnostics(content)?.isError === true) {
+    return stripNulChars(content.slice(open.length, footer));
+  }
 }
 
 function extractWorkState(messages: HandoffSourceMessage[], crossEngine: boolean): WorkState {

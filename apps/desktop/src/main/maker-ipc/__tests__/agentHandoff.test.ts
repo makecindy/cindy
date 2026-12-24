@@ -1833,7 +1833,7 @@ describe('Pi to Codex handoff text', () => {
 
   it.each(['full', 'delta'] as const)('lists persisted PowerShell failures in the %s ledger', mode => {
     const output = [
-      'suites\\ink.test.ts FAIL paint\\blend.ts',
+      'suites\\ink.test.ts FAIL paint\\bl\u0000end.ts',
       'FAIL: suites\\tone.spec.ts',
       'case suites\\shade.test.test.ts',
       'FAIL paint\\extra.ts',
@@ -1844,6 +1844,7 @@ describe('Pi to Codex handoff text', () => {
       { ...options, mode, targetContextWindow: 128_000, parkedContextTokens: 100 },
     );
     expect(effectiveMode).toBe(mode);
+    expect(handoff).not.toContain('\u0000');
     expect(handoff.split('Failed attempts:\n')[1]?.split('\n\n')[0]).toBe(
       '- paint\\blend.ts\n- suites\\tone.spec.ts\n- suites\\shade.test.test.ts',
     );
@@ -1890,7 +1891,7 @@ describe('Pi to Codex handoff text', () => {
   });
 
   it('uses only retained PowerShell output when the persisted failure is capped', () => {
-    const output = '<tool_use_error>suites\\clay.spec.ts\r\n' + 'x'.repeat(512_000) + '\r\nFAIL paint\\lost.ts</tool_use_error>';
+    const output = '<tool_use_error>suites\\cl\u0000ay.spec.ts\r\n' + 'x'.repeat(512_000) + '\r\nFAIL paint\\lost.ts</tool_use_error>';
     const capped = capToolResultTextForPersist(output);
     expect(capped).toHaveLength(TOOL_RESULT_PERSIST_CONTENT_LIMIT);
     const { handoff } = buildHandoff(powershellRecord(capped), { ...options, includeToolResults: false });
