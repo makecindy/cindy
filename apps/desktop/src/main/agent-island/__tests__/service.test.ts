@@ -70,6 +70,7 @@ afterEach(() => {
 const REMOTE_DAEMON_CLOSED_REASON = 'remote_daemon_closed';
 
 vi.mock('../../appSessionState', () => ({
+  activeOwnerScopeKey: () => 'test-owner',
   getActiveAppSession: () => ({ dataOwnerId: 'test-owner', generation: 1, mode: 'local' }),
 }));
 
@@ -100,10 +101,12 @@ const mocks = vi.hoisted(() => ({
     userSendAt: number | null;
     workingDir: string | null;
     projectDir?: string | null;
+    remoteHostId?: string | null;
     workspaceKind: string | null;
     source?: string | null;
   } | null>>(() => Promise.resolve(null)),
   readSessionInboxFacts: vi.fn<(sessionId: string) => Promise<import('../../localDb/sessionInboxFacts.js').SessionInboxFacts | null>>(() => Promise.resolve(null)),
+  readMutedProjects: vi.fn((): string[] => []),
   isSessionNotificationsMutedSync: vi.fn((_sessionId: string) => false),
   readAgentIslandCompanion: vi.fn<(sessionId: string) => Promise<AgentIslandCompanionIdentity | null>>(() => Promise.resolve(null)),
   companionAvatarThumbnail: vi.fn<(avatar: string, deviceId?: string | null) => Promise<string | undefined>>(() => Promise.resolve(undefined)),
@@ -185,6 +188,11 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({
 
 vi.mock('../../localDb/sessionInboxFacts.js', () => ({ readSessionInboxFacts: mocks.readSessionInboxFacts }));
 
+vi.mock('../../projectNotificationMuteStore.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../projectNotificationMuteStore.js')>()),
+  readMutedProjects: mocks.readMutedProjects,
+}));
+
 vi.mock('../../localDb/sessionFlagRegistry', () => ({
   isSessionNotificationsMutedSync: mocks.isSessionNotificationsMutedSync,
 }));
@@ -244,6 +252,7 @@ beforeEach(async () => {
   takePendingDeepLink();
   mocks.getSessionRowSnapshot.mockReset();
   mocks.getSessionRowSnapshot.mockResolvedValue(null);
+  mocks.readMutedProjects.mockReturnValue([]);
   mocks.readSessionInboxFacts.mockReset();
   mocks.readSessionInboxFacts.mockResolvedValue(null);
   mocks.readAgentIslandCompanion.mockReset();
@@ -1249,6 +1258,82 @@ describe('AgentIslandService native publishing', () => {
       }),
     );
   }, 20_000);
+
+  it('excludes muted project progress from the island and phone reports while preserving activity and requests', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const published: AgentIslandDisplayState[] = [];
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: {
+        failed: false,
+        headless: false,
+        publish: (display) => { published.push(display); return true; },
+        suspend: () => undefined,
+      },
+    });
+    service.setEnabled(true);
+    mocks.readMutedProjects.mockReturnValue(['local:/repo']);
+    const meta = { sessionId: 'quiet', workingDir: '/checkout', projectDir: '/repo' };
+    service.handleUserPrompt(meta, 'build');
+    await Promise.resolve();
+    expect(service.getSessionActivitySnapshots()).toMatchObject([{ phase: 'running' }]);
+    expect(published.at(-1)?.sessions).toEqual([]);
+    expect(service.getForegroundTaskActivity()).toMatchObject({ runningCount: 0, selected: null });
+    mocks.readMutedProjects.mockReturnValue([]);
+    service.handleProjectMuteChanged();
+    expect(service.getForegroundTaskActivity()).toMatchObject({ runningCount: 1, selected: { sessionId: 'quiet' } });
+    mocks.readMutedProjects.mockReturnValue(['local:/repo']);
+    service.handleProjectMuteChanged();
+    expect(service.getLocalTaskOverview()).toEqual([]);
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'question', questions: [] });
+    expect(service.getForegroundTaskActivity()).toMatchObject({ waitingCount: 1, selected: { status: 'attention' } });
+    service.handleAgentEvent(meta, { type: 'error', source: 'codex', data: { message: 'failed' } });
+    expect(service.getForegroundTaskActivity()).toMatchObject({ selected: { status: 'error' } });
+  });
+
+  it('keeps project mute scoped to the SSH host and reevaluates moves with the same folder name', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({ getMainWindow: () => null });
+    service.setEnabled(false);
+    mocks.readMutedProjects.mockReturnValue(['remote:ssh-a:/one/repo']);
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({
+      status: 'active', title: 'Task', userSendAt: null, workingDir: '/one/repo', workspaceKind: 'project',
+      remoteHostId: 'ssh-a',
+    });
+    service.handleUserPrompt({ sessionId: 'ssh', workingDir: '/one/repo', remoteHostId: 'ssh-a' }, 'build');
+    service.handleSessionMetadataPatch('ssh', { title: 'Early update', workingDir: '/one/repo' });
+    expect(service.getLocalTaskOverview()).toEqual([]);
+    await Promise.resolve();
+    service.handleUserPrompt({ sessionId: 'local', workingDir: '/one/repo' }, 'build');
+    expect(service.getLocalTaskOverview().map(row => row.sessionId)).toEqual(['local']);
+    service.handleSessionMetadataPatch('ssh', { workingDir: '/two/repo' });
+    expect(service.getForegroundTaskActivity().runningCount).toBe(2);
+    service.handleSessionMetadataPatch('ssh', { workingDir: '/one/repo' });
+    expect(service.getLocalTaskOverview().map(row => row.sessionId)).toEqual(['local']);
+  });
+
+  it('hides previous completions from the island and phone except explicit notifications', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({ getMainWindow: () => null });
+    service.setEnabled(false);
+    const complete = (sessionId: string, notify: boolean) => {
+      const meta = { sessionId, workingDir: '/repo' };
+      service.handleUserPrompt(meta, 'build');
+      service.handleAgentEvent(meta, {
+        type: 'done', source: 'codex', data: { result: 'done' },
+        ...(notify ? { agentMeta: { turnInboxPolicy: 'notify' as const } } : {}),
+      });
+    };
+    complete('previous', false);
+    expect(service.getForegroundTaskActivity().unreadCount).toBe(1);
+    mocks.readMutedProjects.mockReturnValue(['local:/repo']);
+    service.handleProjectMuteChanged();
+    expect(service.getForegroundTaskActivity().unreadCount).toBe(0);
+    complete('quiet', false);
+    expect(service.getLocalTaskOverview()).toEqual([]);
+    complete('explicit', true);
+    expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1, selected: { sessionId: 'explicit' } });
+  });
 
   it('「消息免打扰」只把任务从岛面拿掉，侧栏活动快照照旧保留', async () => {
     const { AgentIslandService } = await import('../service.js');

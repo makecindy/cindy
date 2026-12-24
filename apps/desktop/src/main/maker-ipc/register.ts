@@ -7487,6 +7487,8 @@ export function releaseQueuedSchedulerPrompt(sessionId: string, clientId: string
 
 function sessionMetaForIsland(session: {
   id: string;
+  remoteHostId?: unknown;
+  projectDir?: unknown;
   agentKind?: unknown;
   workDir?: unknown;
   workspaceKind?: unknown;
@@ -7494,10 +7496,14 @@ function sessionMetaForIsland(session: {
   sessionId: string;
   agentKind?: string;
   workingDir?: string | null;
+  projectDir?: string | null;
+  remoteHostId?: string | null;
   workspaceKind?: string | null;
 } {
   return {
     sessionId: session.id,
+    projectDir: typeof session.projectDir === 'string' ? session.projectDir : null,
+    remoteHostId: typeof session.remoteHostId === 'string' ? session.remoteHostId : null,
     agentKind: typeof session.agentKind === 'string' ? session.agentKind : undefined,
     workingDir: typeof session.workDir === 'string' ? session.workDir : null,
     workspaceKind: typeof session.workspaceKind === 'string' ? session.workspaceKind : null,
@@ -7712,7 +7718,7 @@ function shouldNotifyAgentIslandForSession(sessionId: string): boolean {
 }
 
 function notifyAgentIslandUserPrompt(
-  session: { id: string; agentKind?: unknown; workDir?: unknown; workspaceKind?: unknown },
+  session: Parameters<typeof sessionMetaForIsland>[0],
   content: unknown,
   options: { source: string; clientId?: string; replacesCurrentTurn?: boolean } = {
     source: 'unknown',
@@ -16151,6 +16157,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 await rollbackNewTask(provisionedSessionId);
                 return cancelledResult();
               }
+              const previewSessionMeta = {
+                id: provisionedSessionId,
+                agentKind: inherited.agentKind,
+                workDir: targetMeta.workDir,
+                projectDir: targetRow.companion?.taskProjectDir ?? targetRow.projectDir,
+                remoteHostId: targetRow.remoteHostId,
+                workspaceKind: targetRow.workspaceKind,
+              };
               if (provOutcome.state === 'provisioning') {
                 await enqueueSendToSessionMessage({
                   targetSessionId: provisionedSessionId,
@@ -16171,7 +16185,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 await awaitAgentInputQueueSnapshotPersistence(provisionedSessionId).catch(() => undefined);
                 if (params.silent === true) {
                   notifyAgentIslandUserPrompt(
-                    { id: provisionedSessionId, agentKind: inherited.agentKind, workDir: targetMeta.workDir },
+                    previewSessionMeta,
                     persistedContent ?? message,
                     { source: 'send_to_session:silent-create:provisioning', clientId },
                   );
@@ -16230,7 +16244,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               });
               if (params.silent === true) {
                 notifyAgentIslandUserPrompt(
-                  { id: provisionedSessionId, agentKind: inherited.agentKind, workDir: targetMeta.workDir },
+                  previewSessionMeta,
                   persistedContent ?? message,
                   { source: 'send_to_session:silent-create:fast-path', clientId },
                 );
@@ -16857,6 +16871,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         id: targetSessionId,
         agentKind: targetAgentKind,
         workDir: meta.workDir,
+        projectDir: dbRow.companion?.taskProjectDir ?? dbRow.projectDir,
+        remoteHostId: dbRow.remoteHostId,
+        workspaceKind: dbRow.workspaceKind,
       };
       const persistUserMessage = async (): Promise<void> => {
         notifyAgentIslandUserPrompt(previewSessionMeta, persistedContent ?? message, {
@@ -26443,7 +26460,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return;
       }
       notifyAgentIslandUserPrompt(
-        { id: sessionId, agentKind: item.createOpts?.agentKind, workDir: item.workingDir },
+        {
+          id: sessionId, agentKind: item.createOpts?.agentKind,
+          workDir: item.workingDir ?? item.createOpts?.workingDir,
+          remoteHostId: item.createOpts?.remoteHostId,
+        },
         item.origin?.kind === 'orca'
           ? (item.origin.displayText ?? item.text)
           : item.persistedContent || item.text,

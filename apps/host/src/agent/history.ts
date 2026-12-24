@@ -8,6 +8,7 @@ import { requireString, throwIpcError } from '../../../desktop/src/main/utils/ip
 import { DeviceLinkError, isScopedPeer, parseHistoryViewDeltaOptions } from '@cindy/device-link';
 import { historyViewLeaves, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { messageToCamel } from '../../../desktop/src/main/localDb/mapper.js';
+import { historyCompanionJson, parseHistoryCompanion } from '../../../desktop/src/main/localDb/historyCompanion.js';
 import { writeMessageContentRow } from '../../../desktop/src/main/localDb/messageMutations.js';
 import { mergeDismissedIntoErrorContent } from '../../../desktop/src/shared/interruptedTurn.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../../desktop/src/main/device-link/broadcast-tap.js';
@@ -339,21 +340,23 @@ export async function dismissHostErrorMessage(
   return updated;
 }
 
-export async function readHostSessionActivityMeta(sessionId: string): Promise<{
-  title: string | null;
-  workingDir: string | null;
-  agentKind: string | null;
-} | null> {
+export async function readHostSessionActivityMeta(sessionId: string) {
   const dbClient = getDbClient();
   if (!dbClient) return null;
   const [row] = await dbClient.drizzle
     .select({
       title: sessionTable.title,
       workingDir: sessionTable.workingDir,
+      projectDir: sessionTable.projectDir,
+      workspaceKind: sessionTable.workspaceKind,
+      remoteHostId: sessionTable.remoteHostId,
+      companionJson: historyCompanionJson(sql`${sessionTable.id}`),
       agentKind: sessionTable.agentKind,
     })
     .from(sessionTable)
     .where(and(eq(sessionTable.id, sessionId), ne(sessionTable.status, 'deleted')))
     .limit(1);
-  return row ?? null;
+  if (!row) return null;
+  const { companionJson, ...meta } = row;
+  return { ...meta, companion: parseHistoryCompanion(companionJson) };
 }

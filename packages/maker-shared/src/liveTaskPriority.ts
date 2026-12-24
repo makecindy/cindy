@@ -44,6 +44,13 @@ export function parseTurnInboxPolicy(value: unknown): TurnInboxPolicy | null {
   return value === 'silent' || value === 'notify' ? value : null;
 }
 
+export function resolveTurnInboxPolicy(
+  live: TurnInboxPolicy | undefined,
+  persisted: unknown,
+): TurnInboxPolicy | undefined {
+  return live ?? parseTurnInboxPolicy(persisted) ?? undefined;
+}
+
 export function taskInboxHandled(task: TaskInboxState): boolean {
   if (task.inboxHandledAt === undefined) return true;
   const handled = Date.parse(task.inboxHandledAt ?? '');
@@ -83,7 +90,7 @@ export function taskInboxSection(
   if (taskSnoozeUntil(task) > nowMs) return 'snoozed';
   if (signals.waiting) return 'inbox';
   if (signals.running) return 'working';
-  const turnInboxPolicy = signals.turnInboxPolicy ?? parseTurnInboxPolicy(task.lastTurnInboxPolicy);
+  const turnInboxPolicy = resolveTurnInboxPolicy(signals.turnInboxPolicy, task.lastTurnInboxPolicy);
   if (signals.teammate || turnInboxPolicy === 'silent' ||
       (signals.projectMuted && turnInboxPolicy !== 'notify')) return null;
   if (signals.unread) return 'inbox';

@@ -116,6 +116,54 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       clearRemoteSessionActivity();
     }
   });
+  it('keeps muted remote progress off the island without losing the transition to a question', () => {
+    const state = createAgentIslandState();
+    const row = remoteSession('a-1', 'device-a', { workingDir: '/checkout', projectDir: '/repo' });
+    const muted = new Map([['device-a', { aliases: [], mutedProjects: ['local:/repo'], platform: 'darwin' as const }]]);
+    const sync = (activity: RemoteSessionActivity, aliases = muted) => syncAgentIslandDeviceSessions(
+      state, parseAgentIslandRemoteSessions(buildAgentIslandRemoteSessionInputs(
+        [row], MACHINE_ALL, () => activity, [], undefined, aliases,
+      ))!, 2000,
+    );
+    const running = activities.get('a-1')!;
+    sync(running);
+    expect(buildAgentIslandDisplayState(state, 2000).sessions).toEqual([]);
+    expect(sync(running, new Map()).baselineSessionIds).toEqual(['a-1']);
+    expect(buildAgentIslandDisplayState(state, 2000).sessions).toHaveLength(1);
+    sync(running);
+    expect(sync({ ...running, phase: 'needs-interaction', attention: true }).events).toMatchObject([{ kind: 'needs-reply' }]);
+    expect(buildAgentIslandDisplayState(state, 2000).sessions).toMatchObject([{ phase: 'needs-interaction' }]);
+    sync(running);
+    expect(sync({ ...running, phase: 'error', attention: true }).events).toMatchObject([{ kind: 'error' }]);
+    sync(running);
+    expect(sync({ ...running, phase: 'completed', attention: true }).events).toEqual([]);
+    expect(buildAgentIslandDisplayState(state, 2000).sessions).toEqual([]);
+    sync(running);
+    expect(sync({ ...running, phase: 'completed', attention: true, turnInboxPolicy: 'notify' }).events)
+      .toMatchObject([{ kind: 'done' }]);
+    expect(buildAgentIslandDisplayState(state, 2000).sessions).toMatchObject([{ phase: 'completed' }]);
+  });
+
+  it.each([
+    ['notify', undefined, true],
+    ['notify', 'silent', false],
+    ['silent', 'notify', true],
+    ['silent', undefined, false],
+    [null, undefined, false],
+  ] as const)('projects restored unread completions with saved policy %s and live policy %s', (saved, live, visible) => {
+    const row = remoteSession('restored', 'device-a', { workingDir: '/repo', lastTurnInboxPolicy: saved });
+    const muted = new Map([['device-a', { aliases: [], mutedProjects: ['local:/repo'], platform: 'darwin' }]]);
+    const inputs = buildAgentIslandRemoteSessionInputs([row], MACHINE_ALL, () => ({
+      sessionId: row.id, phase: 'completed', attention: true, compactDetail: '',
+      completionNotification: 'silent', turnInboxPolicy: live,
+    }), [], undefined, muted);
+    const state = createAgentIslandState();
+    const result = syncAgentIslandDeviceSessions(state, parseAgentIslandRemoteSessions(inputs)!, 2000);
+    expect(result.events).toEqual([]);
+    expect(buildAgentIslandDisplayState(state, 2000).sessions.map(session => session.sessionId))
+      .toEqual(visible ? [row.id] : []);
+  });
+
   it('carries project membership through the complete remote island projection', () => {
     const state = createAgentIslandState();
     const session = remoteSession('a-1', 'device-a', {

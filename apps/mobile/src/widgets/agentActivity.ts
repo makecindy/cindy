@@ -1,5 +1,5 @@
 import { isSharedTaskPeer, type HostTaskActivityCompanion } from '@cindy/device-link';
-import { isTeammateOwnInboxTask, parseTurnInboxPolicy, taskInboxSection, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { isTeammateOwnInboxTask, resolveTurnInboxPolicy, taskInboxSection, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
   isSessionProjectNotificationsMuted,
   type ProjectAliasesByDevice,
@@ -188,14 +188,14 @@ function collectFilteredActivityCandidates(
     if (!matchesScope(session)) return [];
 
     const activity = read(session);
-    const running = Boolean(options?.isRunning?.(session)) || activity?.phase === 'running';
     const pendingCount = options?.pendingInteractionCount?.(session) ?? 0;
     const isAwaiting = pendingCount > 0 || activity?.phase === 'needs-interaction';
     const isError = activity?.phase === 'error' && activity.attention === true;
     const projectMuted = Boolean(
       options?.projectAliases && isSessionProjectNotificationsMuted(session, options.projectAliases),
     );
-    const turnInboxPolicy = activity?.turnInboxPolicy ?? parseTurnInboxPolicy(session.lastTurnInboxPolicy) ?? undefined;
+    const running = !projectMuted && (Boolean(options?.isRunning?.(session)) || activity?.phase === 'running');
+    const turnInboxPolicy = resolveTurnInboxPolicy(activity?.turnInboxPolicy, session.lastTurnInboxPolicy);
     const silentCompletion = turnInboxPolicy === 'silent'
       || (projectMuted && turnInboxPolicy !== 'notify');
     const isUnread = activity?.phase === 'completed' && activity.attention === true && !silentCompletion;

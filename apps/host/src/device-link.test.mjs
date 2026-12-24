@@ -99,7 +99,8 @@ import { readHostDeviceName } from './platform/machine-status.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
 import { publishAgentEvent } from './agent/turn-executor.mjs';
 import { createHostContextRecoveryRollover } from './agent/context-recovery-assembly.ts';
-import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, readHostWorkDetails, readMessagesAroundClientId, readMessagesList } from './agent/history.ts';
+import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, readHostSessionActivityMeta, readHostWorkDetails, readMessagesAroundClientId, readMessagesList } from './agent/history.ts';
+import { setProjectNotificationsMuted } from '../../desktop/src/main/projectNotificationMuteStore.ts';
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
 import { ackSessionTurnEndedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, setOnSessionTurnEndedPersisted } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import * as broadcastTap from '../../desktop/src/main/device-link/broadcast-tap.ts';
@@ -4407,6 +4408,7 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
     invoke: service,
     subscribe: hub.subscribe,
     publish: hub.publish,
+    readSessionActivityMeta: readHostSessionActivityMeta,
     createWebSocket: (u, headers) => new WebSocket(u, { headers }),
   });
   await host.setEnabled(true);
@@ -4498,6 +4500,15 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   assert.equal(fg.ok, true, JSON.stringify(fg));
   assert.equal(fg.result.schemaVersion, 1);
   assert.equal(fg.result.unreadCount, 1);
+  await setProjectNotificationsMuted('local:/repo', true);
+  hub.publish({ type: 'project_aliases_changed' });
+  const quiet = await c2.invoke('host', { channel: TASK_ACTIVITY_SNAPSHOT, args: [] });
+  assert.equal(quiet.result.unreadCount, 0);
+  assert.equal(quiet.result.selected, null);
+  await setProjectNotificationsMuted('local:/repo', false);
+  hub.publish({ type: 'project_aliases_changed' });
+  const restored = await c2.invoke('host', { channel: TASK_ACTIVITY_SNAPSHOT, args: [] });
+  assert.equal(restored.result.unreadCount, 1);
 
   const active = await c2.invoke('host', { channel: 'maker:list-active', args: [{ summary: true, snapshotVersion: 2 }] });
   assert.equal(active.ok, true, JSON.stringify(active));

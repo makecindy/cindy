@@ -174,7 +174,8 @@ import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDevic
 import { explicitPorts } from './agent/explicit-ports.js';
 import { listDir, mkdirP, statPath } from '../../desktop/src/main/fsBrowse/core.js';
 import { requireObject, requireString } from '../../desktop/src/main/utils/ipcValidate.js';
-import { createHostSessionActivityTracker } from './agent/session-status-activity.js';
+import { readMutedProjects } from '../../desktop/src/main/projectNotificationMuteStore.js';
+import { createHostSessionActivityTracker, type HostSessionActivityTrackerPorts } from './agent/session-status-activity.js';
 import { getHostNewMakerDefaults, getHostNewMakerDefaultsByVendor } from './agent/remote-draft-preferences.js';
 import { applyHostNewMakerDraftPref, applyHostNewMakerWorktreePref } from './agent/remote-draft-preferences.js';
 import {
@@ -406,7 +407,7 @@ export interface HostDeviceLinkPorts {
   isBusyForProjectArchive(sessionId: string): boolean;
   hasPendingQueuedWork?(sessionId: string): boolean;
   hasQueuedItems?(sessionId: string): boolean;
-  readSessionActivityMeta?(sessionId: string): Promise<{ title: string | null; workingDir: string | null; agentKind: string | null } | null>;
+  readSessionActivityMeta?: HostSessionActivityTrackerPorts['readSessionMeta'];
   getHistoryToolName?(sessionId: string, toolUseId: string): string;
   sessionInTurn(sessionId: string, options?: { excludeSettling?: boolean }): boolean;
   hasPendingInteraction(sessionId: string): boolean;
@@ -2552,6 +2553,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return {
         title: typeof row.title === 'string' ? row.title : null,
         workingDir: typeof row.workingDir === 'string' ? row.workingDir : null,
+        projectDir: typeof row.projectDir === 'string' ? row.projectDir : null,
+        remoteHostId: typeof row.remoteHostId === 'string' ? row.remoteHostId : null,
+        workspaceKind: typeof row.workspaceKind === 'string' ? row.workspaceKind : null,
+        companion: row.companion && typeof row.companion === 'object' && 'taskProjectDir' in row.companion
+          && typeof row.companion.taskProjectDir === 'string' ? { taskProjectDir: row.companion.taskProjectDir } : null,
         agentKind: typeof row.agentKind === 'string' ? row.agentKind : null,
       };
     } catch {
@@ -2593,6 +2599,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return ownerId && deps.profileDir ? { userDataDir: deps.profileDir, ownerId } : null;
     },
     readSessionMeta: readSessionMetaForActivity,
+    readMutedProjects,
     hasPendingQueuedWork: deps.hasPendingQueuedWork,
   });
   const attachActivityToRows = (rows: unknown[]) => {

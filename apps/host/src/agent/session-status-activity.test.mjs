@@ -4,6 +4,44 @@ import { createHostSessionActivityTracker } from './session-status-activity.ts';
 import { setSilencedRunProbe } from '../../../desktop/src/main/scheduler-host/silent-output.ts';
 import { SILENCED_RELAY_HOLD_MAX_MS } from '../../../desktop/src/main/agent-island/silencedRelayHold.ts';
 
+test('Host foreground activity honors project mute across hydration, changes and explicit completion', async t => {
+  let muted = ['remote:ssh-a:/project'];
+  const tracker = createHostSessionActivityTracker({
+    emit: () => {},
+    readMutedProjects: () => muted,
+    readSessionMeta: async () => ({
+      title: 'Task', workingDir: '/checkout', projectDir: '/old', remoteHostId: 'ssh-a',
+    }),
+  });
+  t.after(() => tracker.dispose());
+  const send = event => tracker.handleEvent({ sessionId: 's', event });
+  tracker.handleEvent({ type: 'session_changed', sessionId: 's', patch: { title: 'Early title' } });
+  send({ type: 'status', data: { isRunning: true } });
+  assert.equal(tracker.getForegroundTaskActivity().selected, null);
+  tracker.handleEvent({ type: 'session_changed', sessionId: 's', patch: { projectDir: '/project' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(tracker.getSessionActivitySnapshots()[0].phase, 'running');
+  assert.equal(tracker.getForegroundTaskActivity().runningCount, 0);
+  muted = [];
+  tracker.handleEvent({ type: 'project_aliases_changed' });
+  assert.equal(tracker.getForegroundTaskActivity().runningCount, 1);
+  muted = ['remote:ssh-a:/project'];
+  tracker.handleEvent({ type: 'project_aliases_changed' });
+  assert.equal(tracker.getForegroundTaskActivity().runningCount, 0);
+  tracker.handleEvent({ type: 'interaction_request', sessionId: 's',
+    request: { kind: 'permission', requestId: 'q', toolName: 'Bash', input: {} } });
+  assert.equal(tracker.getForegroundTaskActivity().waitingCount, 1);
+  tracker.handleEvent({ type: 'interaction_dismissed', sessionId: 's', requestId: 'q', reason: 'resolved' });
+  send({ type: 'done', data: {} });
+  assert.equal(tracker.getForegroundTaskActivity().unreadCount, 0);
+  send({ type: 'status', data: { isRunning: true } });
+  send({ type: 'done', data: {}, agentMeta: { turnInboxPolicy: 'notify' } });
+  assert.equal(tracker.getForegroundTaskActivity().unreadCount, 1);
+  send({ type: 'status', data: { isRunning: true } });
+  send({ type: 'error', data: { message: 'failed' } });
+  assert.equal(tracker.getForegroundTaskActivity().selected?.status, 'error');
+});
+
 test('Host session activity tracker emits running, interaction, completed, and read-clear transitions', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const emitted = [];

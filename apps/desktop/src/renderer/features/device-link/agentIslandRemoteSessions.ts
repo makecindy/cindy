@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
+import { resolveTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
+import { isSessionProjectNotificationsMuted, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
+import { useAllProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
 import {
   AGENT_ISLAND_REMOTE_SESSIONS_MAX,
   AGENT_ISLAND_SIDEBAR_VISIBILITY_MAX_SESSIONS,
@@ -32,6 +35,7 @@ export function buildAgentIslandRemoteSessionInputs(
   readActivity: (sessionId: string, deviceId: string) => RemoteSessionActivity | undefined,
   remoteBots: readonly RemoteBot[] = [],
   isSessionSidebarHidden?: (session: Session) => boolean,
+  projectAliases?: ProjectAliasesByDevice,
 ): AgentIslandRemoteSessionInput[] {
   const inputs: AgentIslandRemoteSessionInput[] = [];
   for (const bot of remoteBots) {
@@ -62,6 +66,9 @@ export function buildAgentIslandRemoteSessionInputs(
     const activity = readActivity(session.id, deviceId);
     if (!activity) continue;
     const sidebarHidden = isSessionSidebarHidden?.(session) === true;
+    const projectMuted = isSessionProjectNotificationsMuted(session, projectAliases);
+    const muteCompletion = projectMuted && activity.phase === 'completed'
+      && resolveTurnInboxPolicy(activity.turnInboxPolicy, session.lastTurnInboxPolicy) !== 'notify';
     inputs.push({
       sessionId: session.id,
       deviceId,
@@ -73,6 +80,10 @@ export function buildAgentIslandRemoteSessionInputs(
       agentKind: session.agentKind,
       ...(sidebarHidden ? { sidebarHidden: true } : {}),
       ...remoteActivityInput(activity),
+      ...(projectMuted && activity.phase === 'running' ? { projectMuted: true } : {}),
+      ...(muteCompletion
+        ? { projectMuted: true, completionNotification: 'silent' as const }
+        : {}),
     });
   }
   return inputs;
@@ -165,6 +176,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
   const localSessions = useCCSessionsAllStatuses();
   const remoteSessions = useRemoteProjectSessions();
   const remoteBots = useRemoteBots();
+  const { remote: projectAliases } = useAllProjectInfo();
   const selection = useEffectiveSelectedMachineId();
   const activityRevision = useRemoteSessionActivityRevision();
   const allVisibilitySessions = useMemo(
@@ -186,6 +198,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
       getRemoteSessionActivity,
       remoteBots,
       isHidden,
+      projectAliases,
     );
     const signature = JSON.stringify(inputs);
     if (signature === lastRemoteSignatureRef.current) return;
@@ -193,7 +206,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
     void setRemoteSessions(inputs).catch(() => {
       lastRemoteSignatureRef.current = null;
     });
-  }, [remoteSessions, remoteBots, selection, activityRevision, visibilityContext]);
+  }, [remoteSessions, remoteBots, selection, activityRevision, visibilityContext, projectAliases]);
 
   useEffect(() => {
     const setSidebarVisibility = window.electronAPI?.agentIsland?.setSidebarVisibility;
