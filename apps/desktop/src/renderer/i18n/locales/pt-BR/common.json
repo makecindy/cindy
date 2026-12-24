@@ -5262,6 +5262,7 @@
             "defaultBadge": "Padrão",
             "sliderAria": "Ajustar o limite de compactação automática",
             "restoreAria": "Restaurar a proporção padrão de compactação automática",
+            "codexCeiling": "O Codex limita o limiar de compactação automática a {{max}}% da janela de contexto total.",
             "nativeValue": "Nativo do mecanismo"
           },
           "antigravityHydrogenDescription": "Projetado para programação diária e execução rápida.",
@@ -9349,6 +9350,10 @@
         "searchPlaceholderChannels": "Buscar pelo nome do canal",
         "emptyLocal": "Nenhum grupo registrado ainda. Mencione o bot uma vez em um grupo e ele aparece aqui.",
         "emptyChannels": "Nenhum canal aberto ainda. Ative primeiro em Canais do servidor os canais onde o bot trabalha.",
+        "topicVideos": {
+          "label": "Receber vídeos citados em conversas",
+          "hint": "Responda a um vídeo em uma conversa deste grupo e mencione o bot com @ para priorizar o vídeo como anexo (até 30 MB). Um vídeo sozinho não inicia uma tarefa."
+        },
         "members": {
           "label": "Membros também podem perguntar",
           "hint": "Ativado, os outros membros que mencionarem o bot também recebem resposta, com o projeto e o modelo deste grupo. As perguntas deles rodam no máximo com revisão automática, então ações ainda precisam da sua aprovação; suas perguntas usam as permissões do grupo.",

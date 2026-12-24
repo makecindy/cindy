@@ -5187,6 +5187,7 @@
             "defaultBadge": "Standard",
             "sliderAria": "Schwelle für die automatische Komprimierung anpassen",
             "restoreAria": "Standardmäßiges Verhältnis der automatischen Komprimierung wiederherstellen",
+            "codexCeiling": "Bei Codex liegt die Schwelle für die automatische Komprimierung bei höchstens {{max}} % des gesamten Kontextfensters.",
             "nativeValue": "Engine-Standard"
           },
           "antigravityHydrogenDescription": "Für alltägliche Programmieraufgaben und schnelle Ausführung.",
@@ -9255,6 +9256,10 @@
         "searchPlaceholderChannels": "Nach Kanalname suchen",
         "emptyLocal": "Noch keine Gruppe erfasst. Erwähne den Bot einmal in einer Gruppe, dann erscheint sie hier.",
         "emptyChannels": "Noch keine Kanäle freigegeben. Schalte zuerst unter Serverkanäle die Kanäle ein, in denen der Bot arbeitet.",
+        "topicVideos": {
+          "label": "In Threads zitierte Videos empfangen",
+          "hint": "Antworte in einem Thread dieser Gruppe auf ein Video und erwähne den Bot mit @, um das Video bevorzugt anzuhängen (bis 30 MB). Ein Video allein startet keine Aufgabe."
+        },
         "members": {
           "label": "Auch Mitglieder dürfen fragen",
           "hint": "Wenn aktiv, bekommen auch andere Mitglieder, die den Bot erwähnen, eine Antwort – mit Projekt und Modell dieser Gruppe. Ihre Fragen laufen höchstens mit Auto-Prüfung, Aktionen brauchen also weiter deine Bestätigung; deine eigenen Fragen nutzen die Berechtigungen der Gruppe.",

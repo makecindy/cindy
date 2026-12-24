@@ -22,6 +22,7 @@ import {
   isDeepLinkImBotApp,
   isDeepLinkProviderConnectId,
   matchDeepLinkPrefix,
+  matchLaunchDeepLinkPrefix,
   osRegisteredDeepLinkSchemes,
   type DeepLinkImBotApp,
 } from '../shared/deepLinkSchemes';
@@ -318,7 +319,11 @@ export function getDeepLinkMainWindow(): BrowserWindow | null {
 }
 
 export function handleIncomingDeepLink(url: string, source: string): void {
-  const payload = parseDeepLink(url);
+  const prefix = matchLaunchDeepLinkPrefix(url);
+  const normalized = prefix && !url.startsWith(prefix) ? prefix + url.slice(prefix.length) : url;
+  const payload: DeepLinkPayload | null = prefix !== null && normalized === prefix
+    ? { type: 'focus' }
+    : parseDeepLink(normalized);
   if (!payload) {
     log.warn('ignoring unparseable deep link', { source });
     return;
@@ -497,7 +502,8 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
     return;
   }
   const win = mainWindowRef;
-  const windowReady = win && !win.isDestroyed() && win.webContents && !win.webContents.isLoading();
+  const windowReady = win && !win.isDestroyed() && win.webContents
+    && !(win.webContents.isLoadingMainFrame?.() ?? win.webContents.isLoading());
   if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
     if (!pendingChatInvitations.some(invitation => invitation.type === payload.type
       && (payload.type === 'chat-invite-malformed' || (invitation.type === 'chat-invite' && payload.type === 'chat-invite' && invitation.token === payload.token)
@@ -555,7 +561,7 @@ export function takePendingDeepLink(): DeepLinkPayload | null {
 export function findDeepLinkInArgv(argv: readonly string[]): string | null {
   for (let i = argv.length - 1; i >= 0; i--) {
     const arg = argv[i];
-    if (typeof arg === 'string' && matchDeepLinkPrefix(arg) !== null) return arg;
+    if (typeof arg === 'string' && matchLaunchDeepLinkPrefix(arg) !== null) return arg;
   }
   return null;
 }
@@ -563,7 +569,7 @@ export function findDeepLinkInArgv(argv: readonly string[]): string | null {
 export function redactConsumedDeepLinkInArgv(argv: string[], deepLink?: string): void {
   for (let i = argv.length - 1; i >= 0; i -= 1) {
     const arg = argv[i];
-    const prefix = typeof arg === 'string' ? matchDeepLinkPrefix(arg) : null;
+    const prefix = typeof arg === 'string' ? matchLaunchDeepLinkPrefix(arg) : null;
     if (arg !== deepLink && !(prefix && /^(chat-invite\/|public-group\/|provider\/|provider-share\/|shared-task\/|shared-session\?|ask(?:\/?\?|$))/.test(arg.slice(prefix.length)))) continue;
     argv[i] = `${DEEP_LINK_PRIMARY_SCHEME}://consumed`;
   }

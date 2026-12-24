@@ -5126,6 +5126,7 @@
             "defaultBadge": "默认",
             "sliderAria": "调整自动压缩触发阈值",
             "restoreAria": "恢复自动压缩比例的默认设置",
+            "codexCeiling": "Codex 的自动压缩阈值最高为总窗口的 {{max}}%。",
             "nativeValue": "引擎原生"
           },
           "antigravityHydrogenDescription": "为日常编程和快速执行而设计。",
@@ -9192,6 +9193,10 @@
         "searchPlaceholderChannels": "按频道名搜索",
         "emptyLocal": "还没有记录到机器人所在的群。在群里 @ 机器人说一句话后，这里就会列出这个群。",
         "emptyChannels": "还没有开放的频道。先在「服务器频道」里打开机器人要工作的频道。",
+        "topicVideos": {
+          "label": "接收话题中引用的视频",
+          "hint": "在本群话题里回复视频并 @ 机器人，Cindy 会优先附上该视频（最多 30 MB）。单独发视频不会触发任务。"
+        },
         "members": {
           "label": "群成员也能提问",
           "hint": "开启后，群里其他成员 @ 机器人也会得到回答，用这个群的项目和模型。他们的提问最高按「自动审批」执行，要动手的操作仍要你确认；你自己的提问照这个群的权限。",

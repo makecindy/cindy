@@ -41,6 +41,12 @@ export function isDeepLinkImBotApp(value: unknown): value is DeepLinkImBotApp {
 
 export const DEEP_LINK_SCHEME_RE_GROUP = `(?:${DEEP_LINK_SCHEME_ALTERNATIVES})`;
 
+const LAUNCH_PREFIX = new RegExp('^' + DEEP_LINK_SCHEME_RE_GROUP + '://', 'i');
+
+export function matchLaunchDeepLinkPrefix(url: string): string | null {
+  return LAUNCH_PREFIX.exec(url)?.[0].toLowerCase() ?? null;
+}
+
 export function matchDeepLinkPrefix(url: string): string | null {
   return matchDeepLinkSchemePrefix(url, DEEP_LINK_SCHEMES);
 }
