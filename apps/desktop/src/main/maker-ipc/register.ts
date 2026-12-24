@@ -22348,6 +22348,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         providerId: sessions.providerId,
         effort: sessions.effort,
         fastMode: sessions.fastMode,
+        pendingModelChoice: sessions.pendingModelChoice,
         scheduledModelBaseline: sessions.scheduledModelBaseline,
       }).from(botSessionLinks)
         .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
@@ -22376,11 +22377,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const control = getSessionRuntimeControlSnapshot(sessionId);
       const intent = agentSwitchPending.get(sessionId);
       const live = maker.getSession(sessionId);
-      const modelGroupsSignature = botModelGroupsSignature(selection.chain, readModelGroupsConfigForSelected());
+      const groups = readModelGroupsConfigForSelected();
+      const modelGroupsSignature = botModelGroupsSignature(selection.chain, groups);
+      const groupId = selection.chain[0]?.modelGroup;
+      const group = groupId ? findModelGroupRoute(groups, { type: 'route', id: groupId }) : null;
       const currentAgentKind = live?.agentKind ?? dbToMakerEngineKind(row.agentKind);
       const isPluginEngine = currentAgentKind === 'acp';
       return {
         chain: selection.chain,
+        acceptsTaskEffort: !row.pendingModelChoice && isAutoModelGroupId(group?.parent?.id ?? ''),
         ...(modelGroupsSignature !== undefined ? { modelGroupsSignature } : {}),
         scheduledModelBaseline: row.scheduledModelBaseline,
         followsCindyDefault: selection.followsCindyDefault,
@@ -29349,7 +29354,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     markRemoteSettingPersistedInsideHandler, persistSessionFields,
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder,
     updateRouteEffort,
-    rememberTaskEffort: markModelGroupSessionTaskEffort,
+    rememberTaskEffort: async (sessionId, effort) => {
+      markModelGroupSessionTaskEffort(sessionId, effort);
+      await reconcileBotModelRoute.rememberTaskEffort(sessionId, effort).catch((error: unknown) => {
+        log.warn('set-effort: companion preference could not be recorded', {
+          reason: error instanceof SyntaxError ? 'invalid-profile'
+            : (error as NodeJS.ErrnoException)?.code === 'EAGAIN' ? 'unstable-snapshot' : 'unavailable',
+        });
+      });
+    },
     log,
   });
   const handleSetSessionFastMode = createSetSessionFastMode({
