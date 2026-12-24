@@ -4027,7 +4027,7 @@ function CCAgentSessionContent({
   });
   const teamEnableEligible = collabEnableEligible && isOrcaTeamModeEnabled()
     && (remoteTeamDeviceId ? collabPolicy.enabled && !collabPolicy.loading && !collabPolicy.unavailable
-      : !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode);
+      : !remoteDeviceId && !session?.deviceLinkDeviceId && !window.electronAPI?.hostClientMode);
   const mountedTeamLead = useRef(collabSessionId);
   mountedTeamLead.current = collabSessionId;
   useEffect(() => {
@@ -8014,6 +8014,7 @@ function CCAgentSessionContent({
                       leadSessionId={collabSessionId}
                       leadTitle={session?.title || leadPaneLabel}
                       deviceId={rightSidebarDeviceLinkDeviceId}
+                      sshRemote={!!session?.remoteHostId}
                       roster={collabWorkerProjection}
                       leadModel={leadModelDefaultFromSession(session)}
                       leadPermissionMode={session?.permissionMode}
@@ -8375,7 +8376,8 @@ function CCAgentSessionContent({
         favoritesContext={session && session.id === collabSessionId ? {
           leadSessionId: session.id,
           leadHostDeviceId: remoteDeviceId ?? session.deviceLinkDeviceId ?? undefined,
-          leadIsOnCurrentComputer: !remoteDeviceId && !session.deviceLinkDeviceId && !session.remoteHostId,
+          leadIsOnCurrentComputer: !remoteDeviceId && !session.deviceLinkDeviceId,
+          sshRemote: !!session.remoteHostId,
         } : undefined}
         open={Boolean(createWorkerOpen)}
         openInSingleMode={createWorkerOpen === 'single'}
@@ -8407,7 +8409,7 @@ function CCAgentSessionContent({
           !!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId)
           && !session.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')
         }
-        projectSelectionEnabled={!!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId)}
+        projectSelectionEnabled={!!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId) && !session.remoteHostId}
         leadAgentDeviceId={agentDeviceId ?? controlledAgentDeviceId ?? null}
         actualLeadAgentDeviceId={session ? (session.remoteHostId ? null : (session.agentDeviceId ?? null)) : 'unknown'}
         remoteAgentDevices={remoteAgentDevices}
