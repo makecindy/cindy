@@ -18841,7 +18841,20 @@
       "approve": "Aprobar el plan y empezar a programar",
       "feedbackPlaceholder": "Dile al Agent qué hacer en su lugar",
       "cancel": "Descartar este plan",
-      "submitFeedbackAria": "Enviar comentarios"
+      "submitFeedbackAria": "Enviar comentarios",
+      "selectionCommentRegion": "Comentar el texto seleccionado",
+      "addComment": "Añadir comentario",
+      "dismissSelection": "Descartar selección",
+      "commentPlaceholder": "Escribe un comentario sobre el texto seleccionado",
+      "commentInputAria": "Comentar el texto seleccionado",
+      "saveComment": "Guardar comentario",
+      "cancelComment": "Cancelar",
+      "commentsLabel": "Comentarios sobre el texto seleccionado",
+      "editComment": "Editar comentario",
+      "deleteComment": "Eliminar comentario",
+      "editCommentPlaceholder": "Editar comentario",
+      "feedbackQuoteLabel": "Texto citado",
+      "feedbackCommentLabel": "Comentario"
     },
     "pastedText": {
       "pluginContextLabel": "Contexto adjunto",

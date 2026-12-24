@@ -18672,7 +18672,20 @@
       "approve": "Plan genehmigen und mit dem Programmieren beginnen",
       "feedbackPlaceholder": "Sag dem Agent, was er stattdessen tun soll",
       "cancel": "Diesen Plan verwerfen",
-      "submitFeedbackAria": "Feedback senden"
+      "submitFeedbackAria": "Feedback senden",
+      "selectionCommentRegion": "Kommentar zur Auswahl",
+      "addComment": "Kommentar hinzufügen",
+      "dismissSelection": "Auswahl verwerfen",
+      "commentPlaceholder": "Kommentar zum ausgewählten Text schreiben",
+      "commentInputAria": "Ausgewählten Text kommentieren",
+      "saveComment": "Kommentar speichern",
+      "cancelComment": "Abbrechen",
+      "commentsLabel": "Kommentare zur Auswahl",
+      "editComment": "Kommentar bearbeiten",
+      "deleteComment": "Kommentar löschen",
+      "editCommentPlaceholder": "Kommentar bearbeiten",
+      "feedbackQuoteLabel": "Zitierter Text",
+      "feedbackCommentLabel": "Kommentar"
     },
     "pastedText": {
       "pluginContextLabel": "Angehängter Kontext",
