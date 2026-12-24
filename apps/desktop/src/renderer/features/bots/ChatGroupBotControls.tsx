@@ -762,7 +762,11 @@ export function ChatGroupBotControls({
                     modelGroup: null,
                   };
                   lastUnified.current = nextRoute;
-                  handleModelRouteChange(nextRoute);
+                  queueMicrotask(() => {
+                    if (lastUnified.current !== nextRoute) return;
+                    lastUnified.current = null;
+                    handleModelRouteChange(nextRoute);
+                  });
                 }}
                 modelId={activeRoute.model}
                 effort={activeRoute.effort ?? ''}

@@ -104,6 +104,12 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
           engine: 'cc', providerId: 'remote-sub', modelId: 'remote-opus', fast: false,
           favoriteUid: null, agentDevice: { deviceId: 'linux', name: 'Linux' },
         })}>Select remote model</button>
+        {modelGroups?.onAttach && (
+          <button type="button" onClick={() => {
+            onUnifiedSelect?.({ engine: 'cc', providerId: 'remote-sub', modelId: 'remote-opus', effort: 'high', fast: false, favoriteUid: null });
+            modelGroups.onAttach?.({ type: 'route', id: 'src:test' });
+          }}>Select source route model</button>
+        )}
         {pluginEngines && (
           <button type="button" onClick={() => pluginEngines.onSelect({
             providerId: 'acp-plugin:antigravity:agy',
@@ -999,6 +1005,18 @@ it('supports left-click and right-click @-mention in the Members tab without add
   const mentionItem = await screen.findByRole('menuitem', { name: 'bots.groupChat.mention.memberAction:Lin' });
   fireEvent.click(mentionItem);
   expect(onMention).toHaveBeenCalledTimes(2);
+});
+
+it('saves a source route and its model in one update', async () => {
+  renderAt(group(true), 'companion:bot');
+  await screen.findByTestId('chat-group-bot-controls');
+  fireEvent.click(screen.getByRole('button', { name: 'Select source route model' }));
+  await waitFor(() => expect(mocks.groupBotSettingsSet).toHaveBeenCalledTimes(1));
+  expect(mocks.groupBotSettingsSet).toHaveBeenCalledWith({
+    groupId: 'room', botId: 'bot', patch: { modelRoute: expect.objectContaining({
+      model: 'remote-opus', providerId: 'remote-sub', effort: 'high', modelGroup: 'src:test',
+    }) },
+  });
 });
 
 it('reads the saved remote model from its own catalog and follows the profile again on reset', async () => {
