@@ -139,7 +139,14 @@ export async function searchTextPages(
     if (options.signal?.aborted) throw new Error('SEARCH_ABORTED');
     const rows = textPageRows(text);
     for (let row = 0; row < rows.length; row++) {
-      if (!rows[row]!.text.toLocaleLowerCase().includes(needle)) continue;
+      // Search the remainder of the logical line, but count only matches that
+      // start in this display row. This retains one result per display row.
+      let remainder = rows[row]!.text;
+      for (let next = row + 1; next < rows.length && rows[next]!.continued; next++) {
+        remainder += rows[next]!.text;
+      }
+      const position = remainder.toLocaleLowerCase().indexOf(needle);
+      if (position < 0 || position >= rows[row]!.text.toLocaleLowerCase().length) continue;
       if (matches.length >= limit) return { matches, truncated: true };
       matches.push({ page, row });
     }
