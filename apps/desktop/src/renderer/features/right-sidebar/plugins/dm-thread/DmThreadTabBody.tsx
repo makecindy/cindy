@@ -214,7 +214,6 @@ export function DmThreadTabBody({
       rootClientId={state.rootClientId}
       state={panelState}
       mentions={mentions}
-      lastAssistantAt={openThread?.lastAssistantAt ?? null}
       replyCount={openThread?.replyCount}
       onRetry={ensureThread}
       onClose={handleClose}
