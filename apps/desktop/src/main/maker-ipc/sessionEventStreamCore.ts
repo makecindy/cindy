@@ -148,25 +148,26 @@ export function persistSessionStreamEventCore(
       event.turnAttemptToken,
       acpTool,
     );
-  } else if (event.type === 'tool_result') {
-    const r = onToolResultEvent(
-      session.id,
-      event.data as { summary?: unknown; toolUseIds?: unknown },
-      eventAgentMeta,
-      event.turnScope === 'background' ? 'background' : 'turn',
-    );
+  } else if (event.type === 'tool_result' || event.type === 'tool_result_full') {
+    const turnScope = event.turnScope === 'background' ? 'background' : 'turn';
+    const r = event.type === 'tool_result'
+      ? onToolResultEvent(
+          session.id,
+          event.data as { summary?: unknown; toolUseIds?: unknown },
+          eventAgentMeta,
+          turnScope,
+        )
+      : onToolResultFullEvent(
+          session.id,
+          event.data as { toolUseId?: unknown; fullText?: unknown; isError?: unknown },
+          eventAgentMeta,
+          turnScope,
+        );
     persistId = r?.persistId;
     resolvedContent = r?.content;
-  } else if (event.type === 'tool_result_full') {
-    const r = onToolResultFullEvent(
-      session.id,
-      event.data as { toolUseId?: unknown; fullText?: unknown; isError?: unknown },
-      eventAgentMeta,
-      event.turnScope === 'background' ? 'background' : 'turn',
-    );
-    persistId = r?.persistId;
-    resolvedContent = r?.content;
-    const nativeMedia = (event.data as { processMedia?: NativeToolMedia[] }).processMedia;
+    const nativeMedia = event.type === 'tool_result_full'
+      ? (event.data as { processMedia?: NativeToolMedia[] }).processMedia
+      : undefined;
     const processMedia = [
       ...(Array.isArray(nativeMedia) ? nativeMedia : []),
       ...(r?.commandImages && !session.remoteHostId ? commandImageItems(r.commandImages, session.workDir) : []),
@@ -181,7 +182,7 @@ export function persistSessionStreamEventCore(
           workdir: session.workDir,
           remoteHostId: session.remoteHostId,
         },
-        event.turnScope === 'background' ? 'background' : 'turn',
+        turnScope,
       );
     }
   } else if (event.type === 'thinking') {
