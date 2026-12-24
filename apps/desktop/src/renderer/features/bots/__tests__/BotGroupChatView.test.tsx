@@ -8391,6 +8391,31 @@ describe('sidebar topic reply navigation', () => {
     }
   });
 
+  it('stays at the page limit when an overlapping older read answers after the search ended', async () => {
+    const group = detail({ id: 'topic-search-overlap', serverBacked: true, historyRevision: `focus-overlap-${++revision}` });
+    const root = msg({ id: rootId, content: 'History topic' });
+    const held: Array<() => void> = [];
+    mocks.thread.mockImplementation(async ({ before }: { before?: number }) => {
+      if (before === 400) await new Promise<void>(resolve => { held.push(resolve); });
+      return { ok: true, root, historyRevision: group.historyRevision, replies: [], hasMore: true,
+        pageOldestSequence: before === undefined ? 800 : before - 100 };
+    });
+    const panel = () => <Tooltip.Provider>
+      <ChatThreadPanel group={group} rootId={rootId} focus={{ messageId, nonce: 1 }} embedded onClose={vi.fn()} />
+    </Tooltip.Provider>;
+    const view = render(panel());
+    await waitFor(() => expect(held).toHaveLength(1));
+    view.rerender(panel());
+    await waitFor(() => expect(held).toHaveLength(2));
+    await act(async () => { held[0]!(); });
+    await waitFor(() => expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith('bots.groupChat.server.thread.replyNotFound'));
+    const reads = mocks.thread.mock.calls.length;
+    await act(async () => { held[1]!(); });
+    await act(async () => { view.rerender(panel()); });
+    expect(mocks.thread).toHaveBeenCalledTimes(reads);
+    expect(mocks.toastInfo).toHaveBeenCalledOnce();
+  });
+
   it('pauses hidden topic reads, retains loaded replies, and catches up once on return', async () => {
     const group = detail({ id: 'hidden-topic-group', serverBacked: true, historyRevision: 'hidden-topic-history' });
     const root = msg({ id: rootId, content: 'Topic root' });

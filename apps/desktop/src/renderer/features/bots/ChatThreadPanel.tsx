@@ -733,7 +733,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       toast.info(t(key('thread.replyNotFound')));
       return;
     }
-    void readRef.current(before, false, () => { search.pages += 1; });
+    void readRef.current(before, false, () => { if (search.pages >= 0) search.pages += 1; });
   }, [visible, focus, replies, hasMore, pageBefore, root, error, hasRead, t]);
   const onLocated = useCallback((messageId: string, target: HTMLElement) => {
     stickToBottomRef.current = false;
