@@ -163,7 +163,7 @@ function defaultWireFor(agent: DialogAgentKind): ProviderWireProtocol {
 }
 
 function acceptsManualContextWindow(id: string, mode: string | undefined): boolean {
-  return !mode || isChatEligible({ id, mode });
+  return isChatEligible({ id, mode });
 }
 
 function hasPositiveContextWindow(value: unknown): value is number {

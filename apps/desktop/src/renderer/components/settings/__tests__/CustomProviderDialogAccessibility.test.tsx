@@ -3403,6 +3403,38 @@ describe('manual model context window', () => {
     expect(saved.runtimes.pi?.models[1]).toMatchObject({ id: 'custom-chat', contextWindow: 128_000 });
   });
 
+  it('excludes ID-only non-chat models from automatic context limits in simple add mode', async () => {
+    render(<ProviderConnectionDialog onDetected={vi.fn()} focusAgent="pi" onSaved={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'), {
+      target: { value: 'Simple custom' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'), {
+      target: { value: 'https://simple.example.test/v1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    const ids = ['dall-e-3', 'text-embedding-3-small', 'reranker'];
+    const input = screen.getByLabelText('settings.providers.connection.manualId');
+    fireEvent.change(input, { target: { value: ids.join(',') } });
+    expect(screen.queryByText('settings.providers.connection.manualContextWindowUnverifiedHint')).toBeNull();
+    expect(screen.queryByLabelText('settings.providers.connection.manualContextWindow')).toBeNull();
+
+    fireEvent.change(input, { target: { value: [...ids, 'custom-chat'].join(',') } });
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualContextWindow'), {
+      target: { value: '1M' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    for (const id of ids) expect(screen.getByText(id)).toBeTruthy();
+    expect(screen.queryByText('settings.providers.connection.manualContextWindowUnverified')).toBeNull();
+    expect(screen.queryByRole('button', { name: /editContextWindow/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' }));
+    await waitFor(() => expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce());
+    const saved = customProviderMocks.createCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    expect(saved.runtimes.pi?.models).toEqual([
+      ...ids.map((id) => ({ id, name: id })),
+      { id: 'custom-chat', name: 'custom-chat', contextWindow: 1_000_000 },
+    ]);
+  });
+
   it('hides the unverified warning and context limit input for non-chat model types', async () => {
     const user = userEvent.setup();
     render(<ProviderConnectionDialog focusAgent="pi" onSaved={vi.fn()} onClose={vi.fn()} />);
