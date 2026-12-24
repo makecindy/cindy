@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-vi.mock('electron', () => ({ app: { isReady: () => true }, net: { fetch: vi.fn() } }));
+import { net } from 'electron';
+vi.mock('electron', () => ({ app: { isReady: () => true }, net: { fetch: vi.fn(), isOnline: vi.fn(() => true) } }));
 import {
   isTransientGetTransportReset,
   normalizeNetFetchError,
@@ -9,7 +10,7 @@ import {
 describe('chatServerTransport', () => {
   afterEach(() => {
     vi.useRealTimers();
-    vi.clearAllMocks();
+    vi.resetAllMocks();
   });
 
   it('uses fetchImpl with manual redirect and returns status, headers and body', async () => {
@@ -70,6 +71,26 @@ describe('chatServerTransport', () => {
       fetchImpl,
     })).rejects.toThrow('RESPONSE_TOO_LARGE');
     expect(aborted).toBe(true);
+  });
+
+  it.each(['/conversations?limit=100', '/conversations/room/snapshot'])('avoids 15s fetches for offline GET %s and resumes immediately online', async route => {
+    vi.useFakeTimers();
+    vi.mocked(net.isOnline).mockReturnValueOnce(false);
+    vi.mocked(net.fetch).mockImplementation(async () => new Response('[]'));
+    const options = { url: new URL(`https://chat.cindy.app/v1${route}`), method: 'GET', headers: {}, useNetFetch: true };
+    await expect(performChatHttpRequest(options)).rejects.toThrow('CHAT_UNAVAILABLE');
+    expect(net.fetch).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(performChatHttpRequest(options)).resolves.toMatchObject({ status: 200 });
+    expect(net.fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([['POST', 'https://chat.cindy.app/v1/conversations'], ['GET', 'http://127.0.0.1:3018/v1/conversations'],
+    ['GET', 'https://chat.cindy.app/v1/conversations/room/messages']])('preserves %s %s when offline', async (method, url) => {
+    vi.mocked(net.isOnline).mockReturnValue(false);
+    vi.mocked(net.fetch).mockImplementation(async () => new Response('[]'));
+    await expect(performChatHttpRequest({ url: new URL(url), method, headers: {}, useNetFetch: true })).resolves.toMatchObject({ status: 200 });
+    expect(net.fetch).toHaveBeenCalledOnce();
   });
 
   it('enforces REQUEST_TIMEOUT even when fetchImpl ignores AbortSignal', async () => {
