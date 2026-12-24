@@ -333,6 +333,7 @@ export interface DefaultPlatformAdapterOptions {
   linuxCaptureBinaryPath?: string;
   linuxGnomeCaptureBinaryPath?: string;
   windowsHostBinaryPath?: string;
+  windowsDesktopInstallDir?: string;
   readLockState?: () => Promise<'locked' | 'unlocked' | 'unavailable'>;
   lockScreenServiceReady?: () => Promise<boolean>;
   probeDisplaysOverride?: () => Promise<
@@ -452,6 +453,16 @@ export function createDefaultPlatformAdapter(
     }
     const envPath = (env.CINDY_WINDOWS_HOST_BIN ?? process.env.CINDY_WINDOWS_HOST_BIN)?.trim();
     if (envPath && fs.existsSync(envPath)) return envPath;
+    if (options.windowsDesktopInstallDir) {
+      const desktopPath = path.join(
+        options.windowsDesktopInstallDir,
+        'resources',
+        'tools',
+        'remote-desktop',
+        'cindy-windows-desktop-host.exe',
+      );
+      if (fs.existsSync(desktopPath)) return desktopPath;
+    }
     const bundledPath = resolveBundledNativePath('cindy-windows-desktop-host.exe');
     if (bundledPath && fs.existsSync(bundledPath)) return bundledPath;
     const here = path.dirname(fileURLToPath(import.meta.url));

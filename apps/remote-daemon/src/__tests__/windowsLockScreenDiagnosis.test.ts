@@ -65,15 +65,28 @@ if (args[0] === '--snapshot') {
 }
 process.exit(2);`,
     );
-    const hostBinaryPath = await writeHelper(
-      `host-${options.serviceReady ? 'ready' : 'missing'}.fixture.cjs`,
-      `const args = process.argv.slice(2);
+    const windowsDesktopInstallDir = path.join(root, 'desktop');
+    const hostBinaryPath = path.join(
+      windowsDesktopInstallDir,
+      'resources',
+      'tools',
+      'remote-desktop',
+      'cindy-windows-desktop-host.exe',
+    );
+    await fs.mkdir(path.dirname(hostBinaryPath), { recursive: true });
+    await fs.writeFile(
+      hostBinaryPath,
+      `#!${process.execPath}
+const args = process.argv.slice(2);
 if (args[0] === '--status') { process.stdout.write(${JSON.stringify(options.serviceReady ? 'ready' : 'missing')} + '\\n'); process.exit(0); }
-process.exit(2);`,
+process.exit(2);
+`,
+      { encoding: 'utf8', mode: 0o755 },
     );
     return createDefaultPlatformAdapter({
       platform: 'win32',
-      env: { ...process.env, CINDY_WINDOWS_HOST_BIN: hostBinaryPath },
+      env: { ...process.env, CINDY_WINDOWS_HOST_BIN: '' },
+      windowsDesktopInstallDir,
       inputBinaryPath,
       mediaBinaryPath,
     });
@@ -115,12 +128,18 @@ process.exit(2);`,
 
   it('allows locked Windows capture when the lock-screen service is ready', async () => {
     const adapter = await createWindowsAdapter({ lockState: 'locked', serviceReady: true, snapshot: 'frame' });
+    expect(await adapter.lockScreenServiceReady?.()).toBe(true);
     expect(await adapter.canCapture?.()).toBe(true);
     await expect(adapter.resolveVideoSource!(leaseFor())).resolves.toMatchObject({
       kind: 'windows-display',
     });
     const service = createService(adapter);
     try {
+      await expect(service.permissions()).resolves.toMatchObject({
+        capture: true,
+        lockState: 'locked',
+        lockScreenServiceReady: true,
+      });
       const started = (await service.handleRequest('viewer', {
         op: 'start', displayId: 'display:1', control: false,
       })) as { lease: string };
