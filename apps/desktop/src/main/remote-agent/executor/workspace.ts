@@ -241,7 +241,7 @@ function assignedVariableValue(
   start: number,
   upTo: number,
   name: string,
-  isCode: (index: number) => boolean,
+  codeEnd: (index: number) => number | undefined,
 ): { value: string | undefined; exported: boolean } {
   type Scope = {
     exported: boolean;
@@ -256,11 +256,12 @@ function assignedVariableValue(
   const continuations = new Set<number>();
   for (const token of command.slice(start, upTo).matchAll(/&&|\|\||[;&|()\n\x60]/g)) {
     const index = start + token.index;
-    if (token[0] === '\n' && index > start && command[index - 1] === '\\' && isCode(index - 1)) {
+    if (token[0] === '\n' && index > start && command[index - 1] === '\\' && codeEnd(index - 1) !== undefined) {
       continuations.add(index - 1);
       continue;
     }
-    if (!isCode(index)) continue;
+    const end = codeEnd(index);
+    if (end === undefined) continue;
     const operator = token[0];
     const parent = parents.at(-1);
     if (operator === '(' || (operator === '\x60' && parent?.close !== operator)) {
@@ -276,7 +277,7 @@ function assignedVariableValue(
       continue;
     }
 
-    const segment = command.slice(scope.segmentStart, index).replace(/\\\n/g, (pair, offset) =>
+    const segment = command.slice(scope.segmentStart, end).replace(/\\\n/g, (pair, offset) =>
       continuations.has(scope.segmentStart + offset) ? '' : pair);
     if (operator === '\n' && !segment.trim() && /^(?:&&|\|\|)$/.test(scope.connector)) {
       scope.segmentStart = index + 1;
@@ -1163,6 +1164,8 @@ export class ExecutorWorkspace {
       innerQuote: InnerQuoteState;
       segmentStart: number;
       wordStart: number;
+      commentStart?: number;
+      atWordStart: boolean;
       escaped: boolean;
       inBacktick: boolean;
       nestedBacktick: boolean;
@@ -1244,6 +1247,27 @@ export class ExecutorWorkspace {
       for (let i = state.pos; i < end; i += 1) {
         const char = command[i];
         if (state.escaped) { state.escaped = false; continue; }
+        if (dialect === 'bash') {
+          const outer = state.quote === 'none';
+          const closesPayload = state.payloadScript && char === (state.quote === 'single' ? "'" : '"');
+          if (state.commentStart !== undefined) {
+            if (char !== '\n' && !closesPayload) continue;
+            state.commentStart = undefined;
+          }
+          if (outer || (state.payloadScript && state.innerQuote === 'none')) {
+            if (char === '#' && state.atWordStart) {
+              state.commentStart = i;
+              continue;
+            }
+            if (!outer && char === '\\' && /[ \t\n;|&()<>]/.test(command[i + 1] ?? '')) {
+              state.escaped = true;
+            }
+            if (char !== '\\' || command[i + 1] !== '\n') {
+              state.atWordStart = /[ \t\n;|&()<>]/.test(char);
+            }
+          }
+          if (closesPayload) state.atWordStart = false;
+        }
         if (dialect === 'bash' && char === '\\' && (state.quote === 'none'
           || (state.quote === 'double' && /[$\x60"\\\n]/.test(command[i + 1] ?? '')))) {
           if (state.quote !== 'none') {
@@ -1265,6 +1289,7 @@ export class ExecutorWorkspace {
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
           state.payloadStart = state.shellPayload ? i + 1 : 0;
           state.payloadScript = state.shellPayload;
+          state.atWordStart = state.payloadScript;
           state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'none' && char === '"') {
@@ -1273,6 +1298,7 @@ export class ExecutorWorkspace {
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
           state.payloadStart = state.shellPayload ? i + 1 : 0;
           state.payloadScript = state.shellPayload;
+          state.atWordStart = state.payloadScript;
           state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'single' && char === "'") {
@@ -1328,6 +1354,7 @@ export class ExecutorWorkspace {
       innerQuote: 'none',
       segmentStart: 0,
       wordStart: 0,
+      atWordStart: true,
       escaped: false,
       inBacktick: false,
       nestedBacktick: false,
@@ -1353,6 +1380,7 @@ export class ExecutorWorkspace {
         innerQuote: 'none',
         segmentStart: 0,
         wordStart: 0,
+        atWordStart: true,
         escaped: false,
         inBacktick: false,
         nestedBacktick: false,
@@ -1399,23 +1427,24 @@ export class ExecutorWorkspace {
       text: string, expansion: number, upTo: number, start: number, state: ScannerState, nested = false,
     ): boolean => {
       const payloadStart = nested && state.payloadScript ? state.payloadStart : 0;
-      const variableValue = (name: string): string | undefined => {
-        const scanner = contextAt(payloadStart);
-        const local = assignedVariableValue(text, payloadStart, upTo, name, (index) => {
+      const codeEndAt = (from: number) => {
+        const scanner = contextAt(from);
+        return (index: number): number | undefined => {
           advanceState(scanner, index);
-          if (scanner.escaped) return false;
-          return payloadStart
-            ? scanner.payloadStart === payloadStart && scanner.payloadScript && scanner.innerQuote === 'none'
+          const active = from
+            ? scanner.payloadStart === from && scanner.payloadScript && scanner.innerQuote === 'none'
             : scanner.quote === 'none';
-        });
+          if (!active || scanner.escaped) return undefined;
+          if (scanner.commentStart !== undefined && text[index] !== '\n') return undefined;
+          return scanner.commentStart ?? index;
+        };
+      };
+      const variableValue = (name: string): string | undefined => {
+        const local = assignedVariableValue(text, payloadStart, upTo, name, codeEndAt(payloadStart));
         if (!payloadStart || local.value !== undefined) return local.value;
         const prefix = parseCommandPrefixes(text.slice(state.segmentStart, payloadStart - 1), name);
         if (prefix.value !== undefined) return prefix.value;
-        const outer = contextAt(0);
-        const parent = assignedVariableValue(text, 0, payloadStart, name, (index) => {
-          advanceState(outer, index);
-          return !outer.escaped && outer.quote === 'none';
-        });
+        const parent = assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0));
         return parent.exported || parent.value === undefined ? parent.value : '';
       };
       const outerClose = nested ? (state.quote === 'single' ? "'" : '"') : undefined;
