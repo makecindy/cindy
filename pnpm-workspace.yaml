@@ -68,6 +68,9 @@ overrides:
   ws@^8.0.0: ^8.23.0
   browserslist: ^4.28.7
   image-size: ^2.0.3
+  parse5@<8.1.1: ^8.1.1
+  http-cache-semantics@^4.0.0: ^4.3.0
+  plist@^3.0.0: 5.0.1
 patchedDependencies:
   "@earendil-works/pi-ai@0.85.1": dependency-patches/@earendil-works__pi-ai@0.85.1.patch
   "@discordjs/ws@1.2.3": dependency-patches/@discordjs__ws@1.2.3.patch
@@ -87,6 +90,10 @@ patchedDependencies:
   '@expo/ui@58.0.27': dependency-patches/@expo__ui@58.0.27.patch
   react-native@0.88.1: dependency-patches/react-native@0.88.1.patch
   react-native-reanimated@4.7.1: dependency-patches/react-native-reanimated@4.7.1.patch
+  expo-sharing@58.0.22: dependency-patches/expo-sharing@58.0.22.patch
+  '@electron-forge/plugin-vite@7.11.2': dependency-patches/@electron-forge__plugin-vite@7.11.2.patch
+  sortablejs@1.15.7: dependency-patches/sortablejs@1.15.7.patch
+  prosemirror-view@1.42.9: dependency-patches/prosemirror-view@1.42.9.patch
 allowUnusedPatches: true
 allowBuilds:
   "@parcel/watcher": true

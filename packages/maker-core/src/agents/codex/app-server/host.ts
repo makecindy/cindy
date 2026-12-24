@@ -840,7 +840,7 @@ export class AppServerHost {
   private async executeRequest<R = unknown>(
     method: string,
     params?: unknown,
-    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
+    opts?: HostRequestOptions & { threadOwner?: object },
   ): Promise<R> {
     const threadId = method === Method.ThreadResume ? (params as { threadId?: unknown } | undefined)?.threadId : undefined;
     if (typeof threadId !== 'string') {

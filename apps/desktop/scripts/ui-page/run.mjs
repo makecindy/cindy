@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, _electron } from 'playwright-core';
 import { buildPage, inputsChanged, root } from './build.mjs';
@@ -14,7 +15,7 @@ import { variantsFor } from './options.mjs';
 import { reloadPage } from './registry.mjs';
 
 const require = createRequire(import.meta.url);
-export const origin = 'http://cindy-ui.test';
+export const origin = 'https://cindy-ui.test';
 const csp =
   "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 
@@ -25,6 +26,31 @@ const git = (args) =>
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 64 * 1024 * 1024,
   });
+
+function retireOnSharedContextAccess(page, owner) {
+  for (const name of ['context', 'clock', 'request']) {
+    const descriptor = Object.getOwnPropertyDescriptor(page, name);
+    if (descriptor && (!descriptor.configurable || !descriptor.writable)) {
+      owner.retire = true;
+      continue;
+    }
+    const original = page[name];
+    Object.defineProperty(page, name, {
+      configurable: true,
+      enumerable: descriptor?.enumerable ?? false,
+      get() {
+        owner.retire = true;
+        if (descriptor) Object.defineProperty(page, name, descriptor);
+        else delete page[name];
+        return original;
+      },
+      set(value) {
+        owner.retire = true;
+        Object.defineProperty(page, name, { value, writable: true, enumerable: true, configurable: true });
+      },
+    });
+  }
+}
 
 const bundlePrefix = (bundle) => `/b/${bundle.bundleDigest.slice(0, 16)}`;
 
@@ -223,6 +249,12 @@ function overviewColumnsFor(row) {
   return { isCompare: false, cols: row.viewportWidth && row.viewportWidth <= 800 ? 3 : 2 };
 }
 
+export function overviewCaptureScale(height, pixelRatio, electronPlatform) {
+  const useClip = electronPlatform === 'win32' || (electronPlatform === 'darwin' && pixelRatio === 1);
+  const tooTall = height * (useClip ? 2 : pixelRatio) > 15000;
+  return useClip ? { clipScale: tooTall ? 1 : 2 } : { scale: tooTall ? 'css' : 'device' };
+}
+
 export function chunkOverviewRows(rows, maxVisualRows = OVERVIEW_ROWS) {
   const chunks = [];
   let current = [];
@@ -295,6 +327,7 @@ export function overviewHtml(rows) {
 }
 
 const KEEP_RUNS = 20;
+const KEEP_PREVIEW_RELOADS = 5;
 const OVERVIEW_ROWS = 6;
 const HIDE_CONTROLS = '[data-ui-page-control]{visibility:hidden!important}';
 
@@ -312,6 +345,24 @@ async function pruneEvidence(outputRoot, current) {
     .sort((a, b) => b.time - a.time)
     .slice(KEEP_RUNS - 1);
   await Promise.all(stale.map((run) => rm(run.dir, { recursive: true, force: true })));
+}
+
+export function createPreviewCapture(page, evidence) {
+  const recent = [];
+  let warned = false;
+  return async (reload) => {
+    const file = path.join(evidence, `reload-${reload}.png`);
+    await writeFile(file, await page.screenshot(), { flag: 'wx' });
+    recent.push(file);
+    if (recent.length <= KEEP_PREVIEW_RELOADS) return;
+    try {
+      await unlink(recent.shift());
+    } catch (error) {
+      if (error.code === 'ENOENT' || warned) return;
+      warned = true;
+      console.warn(`旧预览截图清理失败（${error.code}），本次预览可能保留超过 ${KEEP_PREVIEW_RELOADS} 张重载截图。`);
+    }
+  };
 }
 
 const SCRATCH_PREFIX = 'cindy-ui-check-';
@@ -380,15 +431,22 @@ export async function runPlan(plan, options, externalSignal) {
           await launching?.catch(() => {});
           if (app) {
             const child = app.process();
-            const force = setTimeout(() => {
-              if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-            }, 4000);
-            try {
-              await app.close();
-            } finally {
-              clearTimeout(force);
+            const running = () => child.exitCode === null && child.signalCode === null;
+            if (running()) {
+              const exited = once(child, 'exit');
+              exited.catch(() => {});
+              const force = setTimeout(() => {
+                if (running()) child.kill('SIGKILL');
+              }, 4000);
+              const closing = app.close();
+              closing.catch(() => {});
+              try {
+                await Promise.race([closing, exited]);
+              } finally {
+                if (running()) await exited;
+                clearTimeout(force);
+              }
             }
-            assert(child.exitCode !== null || child.signalCode !== null, 'Electron still running');
           } else if (browser) await browser.close();
           summary.cleanup.runtimeClosed = true;
         })());
@@ -436,10 +494,11 @@ export async function runPlan(plan, options, externalSignal) {
   };
 
   const rows = [];
+  const buildForEngine = (definition, overlay) => buildPage(definition, overlay, options.engine);
   let documents = 0;
   try {
     for (const item of plan.pages) {
-      const after = await measure('buildMs', () => buildPage(item.definition));
+      const after = await measure('buildMs', () => buildForEngine(item.definition));
       item.bundles = { after };
       const page = {
         name: item.definition.name,
@@ -454,7 +513,7 @@ export async function runPlan(plan, options, externalSignal) {
         const overlay = compareOverlay(options.compare);
         const loaded = [...after.inputs, ...after.styleInputs];
         if (loaded.some((file) => overlay.changed.has(file)))
-          item.bundles.before = await measure('buildMs', () => buildPage(item.definition, overlay));
+          item.bundles.before = await measure('buildMs', () => buildForEngine(item.definition, overlay));
         const relative = (file) => path.relative(root, file);
         page.compare = {
           ref: options.compare,
@@ -476,6 +535,8 @@ export async function runPlan(plan, options, externalSignal) {
     }
     if (options.compare) summary.compare = { ref: options.compare };
 
+    const home = path.join(scratch, 'home');
+    if (options.engine === 'electron') await mkdir(home);
     const launchRuntime = (size) => measure('launchMs', async () => {
       if (options.engine === 'electron') {
         const env = Object.fromEntries(
@@ -493,6 +554,9 @@ export async function runPlan(plan, options, externalSignal) {
           timeout: options.timeout,
           env: {
             ...env,
+            HOME: home,
+            ...(process.platform === 'darwin' && { CFFIXED_USER_HOME: home }),
+            ...(process.platform === 'win32' && { USERPROFILE: home }),
             CINDY_UI_PROFILE: path.join(scratch, 'profile'),
             CINDY_UI_BUNDLE_DIR: path.join(scratch, 'bundle'),
             CINDY_UI_EVIDENCE_DIR: evidence,
@@ -515,9 +579,7 @@ export async function runPlan(plan, options, externalSignal) {
         }
         controller.signal.throwIfAborted();
         electronPage = await app.firstWindow({ timeout: options.timeout });
-        electronPage.on('requestfailed', (request) => {
-          if (new URL(request.url()).origin !== origin) current.blocked.push(request.url());
-        });
+        summary.electronLaunches = (summary.electronLaunches ?? 0) + 1;
         summary.versions = await app.evaluate(() => ({
           electron: process.versions.electron,
           chrome: process.versions.chrome,
@@ -537,16 +599,28 @@ export async function runPlan(plan, options, externalSignal) {
     });
     await launchRuntime(plan.pages[0].variants[0].viewport);
 
-    let usedElectronWindow = false;
+    const maxSessionPartitions = 16;
+    let runtime = { windowsUsed: 0, retire: false };
     const freshElectronPage = async (size) => {
-      if (usedElectronWindow) {
+      if (runtime.retire || runtime.windowsUsed >= maxSessionPartitions || !electronPage || electronPage.isClosed()) {
         await measure('closeMs', stopRuntime);
         app = undefined;
         electronPage = undefined;
         stopping = undefined;
         await launchRuntime(size);
+        runtime = { windowsUsed: 0, retire: false };
+      } else if (runtime.windowsUsed) {
+        electronPage = undefined;
+        [electronPage] = await Promise.all([
+          app.waitForEvent('window', { timeout: options.timeout }),
+          app.evaluate(({ app }, viewport) => {
+            if (!app.emit('ui-check:replace-window', viewport))
+              throw new Error('Missing UI window factory');
+          }, size),
+        ]);
+        controller.signal.throwIfAborted();
       }
-      usedElectronWindow = true;
+      runtime.windowsUsed++;
       await app.evaluate(({ BrowserWindow }, viewport) => {
         BrowserWindow.getAllWindows()[0].setContentSize(viewport.width, viewport.height);
       }, size);
@@ -577,6 +651,11 @@ export async function runPlan(plan, options, externalSignal) {
       };
       page.on('pageerror', onError);
       page.on('console', onConsole);
+      const blocked = [];
+      const onRequestFailed = (request) => {
+        if (new URL(request.url()).origin !== origin) blocked.push(request.url());
+      };
+      if (app) page.on('requestfailed', onRequestFailed);
       Object.assign(opened, {
         page,
         context,
@@ -584,11 +663,12 @@ export async function runPlan(plan, options, externalSignal) {
         detach: () => {
           page.off('pageerror', onError);
           page.off('console', onConsole);
+          page.off('requestfailed', onRequestFailed);
         },
       });
       if (app) await writeBundle(path.join(scratch, 'bundle'), bundle);
       current.bundle = bundle;
-      current.blocked = [];
+      current.blocked = blocked;
       current.context = {
         page: variant.page,
         case: variant.case,
@@ -620,6 +700,9 @@ export async function runPlan(plan, options, externalSignal) {
         });
       const startupError = await page.evaluate(() => document.documentElement.dataset.uiPageError);
       if (startupError) throw new Error(`page failed to start: ${startupError}`);
+      if (app && options.mode !== 'preview') {
+        retireOnSharedContextAccess(page, runtime);
+      }
       await definition.ready?.(page);
       await page.evaluate(async () => {
         await document.fonts.ready;
@@ -657,6 +740,7 @@ export async function runPlan(plan, options, externalSignal) {
       };
       let opened;
       let timer;
+      let onAbort;
       let work;
       let timedOut = false;
       let interrupted = false;
@@ -811,20 +895,24 @@ export async function runPlan(plan, options, externalSignal) {
               reject(error);
               if (launching || (app && !electronPage)) controller.abort(error);
               else if (opened?.context) void opened.context.close().catch(() => {});
-              else if (app)
+              else if (app) {
+                const timedOutApp = app;
                 void Promise.race([
                   electronPage.goto('about:blank'),
                   delay(3000).then(() => Promise.reject(new Error('renderer hung'))),
-                ]).catch(() => stopRuntime().catch(() => {}));
+                ]).catch(() => {
+                  if (app === timedOutApp) return stopRuntime().catch(() => {});
+                });
+              }
             }, timeout);
           }),
           new Promise((_, reject) => {
-            const stop = () => {
+            onAbort = () => {
               interrupted = true;
               reject(controller.signal.reason);
             };
-            if (controller.signal.aborted) stop();
-            controller.signal.addEventListener('abort', stop, { once: true });
+            if (controller.signal.aborted) onAbort();
+            else controller.signal.addEventListener('abort', onAbort, { once: true });
           }),
         ]);
         mergeAudits();
@@ -848,6 +936,7 @@ export async function runPlan(plan, options, externalSignal) {
         result.status = role === 'before' ? 'before-failed' : 'failed';
       } finally {
         clearTimeout(timer);
+        controller.signal.removeEventListener('abort', onAbort);
         if (timedOut || interrupted) {
           const settled = await Promise.race([
             work.then(
@@ -866,6 +955,7 @@ export async function runPlan(plan, options, externalSignal) {
             controller.abort(error);
           }
         }
+        if (app && result.status !== 'passed' && result.status !== 'captured') runtime.retire = true;
         opened?.detach?.();
         if (opened?.context) await opened.context.close().catch(() => {});
         result.timings.totalMs = Math.round(performance.now() - started);
@@ -883,6 +973,7 @@ export async function runPlan(plan, options, externalSignal) {
       console.log(
         `UI_PREVIEW_READY ${evidence}\n关闭窗口或按 Ctrl+C 结束；源文件变化会重新编译并重置场景。`,
       );
+      const captureReload = createPreviewCapture(opened.page, evidence);
       let reloads = 0;
       while (!controller.signal.aborted && !opened.page.isClosed()) {
         await delay(750, undefined, { signal: controller.signal }).catch(() => {});
@@ -892,7 +983,7 @@ export async function runPlan(plan, options, externalSignal) {
           definition = item.definition = await reloadPage(definition);
           const scenario = definition.cases[variant.case];
           if (!scenario) throw new Error(`case ${variant.case} no longer exists`);
-          item.bundles.after = await buildPage(definition);
+          item.bundles.after = await buildForEngine(definition);
           current.bundle = item.bundles.after;
           const viewport = options.viewports?.[0] ?? scenario.viewport ?? definition.viewport;
           current.context = {
@@ -916,7 +1007,7 @@ export async function runPlan(plan, options, externalSignal) {
           await opened.page.reload();
           await opened.page.waitForFunction(() => window.__uiPage?.ready);
           reloads++;
-          await opened.page.screenshot({ path: path.join(evidence, `reload-${reloads}.png`) });
+          await captureReload(reloads);
           console.log('UI_PREVIEW_RELOADED');
         } catch (error) {
           console.error(`预览更新失败：${error.message}。修正文件后会再次尝试。`);
@@ -955,7 +1046,7 @@ export async function runPlan(plan, options, externalSignal) {
               ];
             }),
           });
-          if (app && app.process().exitCode !== null)
+          if (app && (app.process().exitCode !== null || app.process().signalCode !== null))
             throw new Error('Electron exited during the run');
         }
       }
@@ -986,13 +1077,22 @@ export async function runPlan(plan, options, externalSignal) {
               Array.from(document.images).map((img) => img.decode().catch(() => {})),
             );
           });
-          const screenshotScale = await page.evaluate(() =>
-            document.documentElement.scrollHeight * window.devicePixelRatio > 15000
-              ? 'css'
-              : 'device',
-          );
+          const { width, height, pixelRatio } = await page.evaluate(() => ({
+            width: window.innerWidth,
+            height: document.documentElement.scrollHeight,
+            pixelRatio: window.devicePixelRatio,
+          }));
+          const { clipScale, scale } = overviewCaptureScale(height, pixelRatio, app ? process.platform : undefined);
           const file = path.join(evidence, `overview${suffix}.png`);
-          await page.screenshot({ path: file, fullPage: true, scale: screenshotScale });
+          if (clipScale) {
+            const cdp = await context.newCDPSession(page);
+            const capture = await cdp.send('Page.captureScreenshot', {
+              format: 'png', captureBeyondViewport: true,
+              clip: { x: 0, y: 0, width, height, scale: clipScale },
+            });
+            await writeFile(file, Buffer.from(capture.data, 'base64'));
+            await cdp.detach();
+          } else await page.screenshot({ path: file, fullPage: true, scale });
           summary.overviews.push(file);
         }
         summary.overview = summary.overviews[0] ?? null;

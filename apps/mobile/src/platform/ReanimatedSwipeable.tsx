@@ -108,6 +108,7 @@ const DRAG_TOSS = 0.05;
 const DEFAULT_FRICTION = 1;
 const DEFAULT_OVERSHOOT_FRICTION = 1;
 const DEFAULT_DRAG_OFFSET = 10;
+const ANDROID_DRAG_OFFSET = 16;
 const DEFAULT_ENABLE_TRACKING_TWO_FINGER_GESTURE = false;
 const DEFAULT_FULL_SWIPE_EXIT_MS = 180;
 const MAX_FULL_SWIPE_EXIT_MS = 240;
@@ -162,6 +163,7 @@ function useEventCallback<Args extends unknown[]>(
 }
 
 const ReanimatedSwipeable = (props: SwipeableProps) => {
+  const dragOffset = Platform.OS === 'android' ? ANDROID_DRAG_OFFSET : DEFAULT_DRAG_OFFSET;
   const {
     ref,
     leftThreshold,
@@ -175,8 +177,8 @@ const ReanimatedSwipeable = (props: SwipeableProps) => {
     testID,
     children,
     enableTrackpadTwoFingerGesture = DEFAULT_ENABLE_TRACKING_TWO_FINGER_GESTURE,
-    dragOffsetFromLeft = DEFAULT_DRAG_OFFSET,
-    dragOffsetFromRight = -DEFAULT_DRAG_OFFSET,
+    dragOffsetFromLeft = dragOffset,
+    dragOffsetFromRight = -dragOffset,
     friction = DEFAULT_FRICTION,
     overshootFriction = DEFAULT_OVERSHOOT_FRICTION,
     onSwipeableOpenStartDrag: onSwipeableOpenStartDragProp,
@@ -1029,6 +1031,7 @@ const ReanimatedSwipeable = (props: SwipeableProps) => {
     () => ({
       enabled: enabled ?? true,
       enableTrackpadTwoFingerGesture,
+      failOffsetY: Platform.OS === 'android' ? [-ANDROID_DRAG_OFFSET, ANDROID_DRAG_OFFSET] as [number, number] : undefined,
       activeOffsetX: [dragOffsetFromRight, dragOffsetFromLeft] as [
         typeof dragOffsetFromRight,
         typeof dragOffsetFromLeft,

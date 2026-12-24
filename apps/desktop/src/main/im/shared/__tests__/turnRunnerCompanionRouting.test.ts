@@ -762,6 +762,121 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(mocks.im.startStreamingText).not.toHaveBeenCalled();
   });
 
+  it('stamps imessageDirectReply only for canonical iMessage owner DMs in accepted and early persistence', async () => {
+    const id = 'mimi-main';
+    const h = makeSessionHarness(id);
+    harnesses.set(id, h);
+    const commitFinal = vi.fn(async () => undefined);
+    const imessageIm = {
+      ...mocks.im,
+      connectedOrigin: 'http://127.0.0.1:1234',
+    } as unknown as ChannelIM;
+    runner = createTurnRunner(
+      {
+        ...fakeAdapter,
+        channel: 'imessage',
+        im: imessageIm,
+        output: { kind: 'chunked-text', im: imessageIm, commitFinal },
+        companionLane: (userId) => {
+          if (userId.startsWith('g/')) return { kind: 'group', chatId: userId, threadId: '' };
+          return userId === OWNER ? { kind: 'owner-dm' } : { kind: 'guest-dm', userId };
+        },
+      },
+      fakeRepo,
+      fakeCards,
+      { companion: companion as unknown as ImCompanionRouteDeps },
+    );
+
+    await runTurn(OWNER, 'owner-task');
+    expect(mocks.persistUserMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: id,
+        source: expect.objectContaining({
+          im: 'imessage',
+          imessageDirectReply: {
+            botContextId: BOT_CONTEXT,
+            companionId: 'bot-mimi',
+            userId: OWNER,
+            origin: 'http://127.0.0.1:1234',
+          },
+        }),
+      }),
+    );
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(1));
+
+    mocks.persistUserMessage.mockClear();
+    await runner.runAgentTurn({
+      botContextId: BOT_CONTEXT,
+      userId: OWNER,
+      userMessageId: 'non-owner-canonical',
+      text: 'spoofed',
+      attachments: [],
+      requesterIsOwner: false,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage.mock.calls[0]![0].source.imessageDirectReply).toBeUndefined();
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(2));
+
+    mocks.persistUserMessage.mockClear();
+    await runner.runAgentTurn({
+      botContextId: BOT_CONTEXT,
+      userId: 'g/-100123',
+      userMessageId: 'group-msg',
+      text: 'group task',
+      attachments: [],
+      requesterIsOwner: true,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage.mock.calls[0]![0].source.imessageDirectReply).toBeUndefined();
+    const groupSessionId = mocks.persistUserMessage.mock.calls[0]![0].sessionId as string;
+    harnesses.get(groupSessionId)!.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(3));
+
+    mocks.persistUserMessage.mockClear();
+    await runner.persistInboundUserMessageEarly!({
+      botContextId: BOT_CONTEXT,
+      userId: OWNER,
+      text: 'early owner task',
+      requesterIsOwner: true,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: id,
+        source: expect.objectContaining({
+          im: 'imessage',
+          imessageDirectReply: {
+            botContextId: BOT_CONTEXT,
+            companionId: 'bot-mimi',
+            userId: OWNER,
+            origin: 'http://127.0.0.1:1234',
+          },
+        }),
+      }),
+    );
+
+    mocks.persistUserMessage.mockClear();
+    await runner.persistInboundUserMessageEarly!({
+      botContextId: BOT_CONTEXT,
+      userId: OWNER,
+      text: 'early non-owner',
+      requesterIsOwner: false,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage.mock.calls[0]![0].source.imessageDirectReply).toBeUndefined();
+
+    mocks.persistUserMessage.mockClear();
+    await runner.persistInboundUserMessageEarly!({
+      botContextId: BOT_CONTEXT,
+      userId: 'g/-100123',
+      text: 'early group',
+      requesterIsOwner: true,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage.mock.calls[0]![0].source.imessageDirectReply).toBeUndefined();
+  });
+
   it.each([
     { userId: OWNER, warm: false },
     { userId: 'g/-100123', warm: false },
@@ -895,6 +1010,31 @@ describe('turnRunner: connection handed to a companion bot', () => {
       expect.anything(),
     );
     expect(companion.prepareSend).toHaveBeenCalledWith('mimi-main', expect.any(AbortSignal));
+  });
+
+  it.each([false, true])('ends a Feishu companion turn on the inline media budget error without recovery (Smart Routing: %s)', async modelGroupAutoSwitch => {
+    const canSwitchAccount = vi.fn(async () => false);
+    const tryModelGroupOverloadFallback = vi.fn(async () => ({ outcome: 'unchanged' as const }));
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards, {
+      companion: companion as unknown as ImCompanionRouteDeps,
+      canSwitchAccount,
+      canUseModelGroupOverloadFallback: async () => modelGroupAutoSwitch,
+      canUseBotRuntimeFallback: async () => true,
+      tryModelGroupOverloadFallback,
+    });
+    await runTurn(OWNER);
+    const session = harnesses.get('mimi-main')!;
+    const message = 'ACP session/prompt failed (-32603): request inline media budget exceeded: request media exceeds limit 25165824';
+    session.emit({ type: 'error', data: {
+      isTerminal: true, message, reason: 'acp-request-failed', sdkError: 'invalid_request', usageLimit: false,
+    } } as AgentEvent);
+
+    await vi.waitFor(() => expect(mocks.im.sendText).toHaveBeenCalledOnce());
+    expect(mocks.im.sendText).toHaveBeenCalledWith(OWNER, expect.stringContaining(message), expect.anything());
+    expect(session.send).toHaveBeenCalledOnce();
+    expect(canSwitchAccount).not.toHaveBeenCalled();
+    expect(tryModelGroupOverloadFallback).not.toHaveBeenCalled();
+    expect(mocks.im.startStreamingText).not.toHaveBeenCalled();
   });
 
   it('routes private topic scopes to independent durable companion lanes', async () => {
@@ -1085,8 +1225,8 @@ describe('turnRunner: connection handed to a companion bot', () => {
     { route: 'companion', owner: true, optIn: true, forced: false },
     { route: 'companion', owner: false, optIn: true, forced: true },
     { route: 'companion', owner: undefined, optIn: true, forced: true },
-    { route: 'companion', owner: true, optIn: false, forced: true },
-    { route: 'unbound', owner: true, optIn: true, forced: true },
+    { route: 'companion', owner: true, optIn: false, forced: false },
+    { route: 'unbound', owner: true, optIn: true, forced: false },
   ])('keeps the resolved-route permission boundary: %j', async ({ route, owner, optIn, forced }) => {
     if (route === 'unbound') binding = null;
     const policy: TurnPermissionPolicy = {

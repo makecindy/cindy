@@ -174,7 +174,12 @@ describe('buildListIndentDecorations', () => {
     expect(editor.view.dom.querySelector('p.composer-list-fallback-container')?.textContent).toBe(
       '- /foo abcdefghijklmnop',
     );
-    expect(editor.view.dom.querySelector('span.slash-cmd-pill')?.textContent).toBe('/foo');
+    expect(
+      Array.from(
+        editor.view.dom.querySelectorAll('p.composer-list-fallback-container span.slash-cmd-pill'),
+        (node) => node.textContent,
+      ).join(''),
+    ).toBe('/foo');
     expect(editor.view.dom.querySelector('span.composer-list-long-run-body')).toBeNull();
   });
 
@@ -585,6 +590,23 @@ describe('ComposerListIndentDecoration in a real editor', () => {
     expect(editor.view.dom.querySelectorAll('span[style*="font-family"]')).toHaveLength(0);
   });
 
+  it('keeps CJK context local to a separator run across repeated dots and ideographic spaces', () => {
+    const latinLog = 'start' + '.'.repeat(1024) + 'end';
+    const text = latinLog + ' [] 中文: ( ) end.\u3000,abc';
+    editor = new Editor({
+      element: document.createElement('div'),
+      extensions: [Document, Paragraph, Text, CjkPunctDecoration],
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] },
+    });
+    const punctuation = () =>
+      Array.from(editor!.view.dom.querySelectorAll('span[style*="font-family"]'), (el) => el.textContent);
+    expect(punctuation()).toEqual(['[', ']', ':', '(', ')', '\u3000']);
+    const from = text.indexOf('中文') + 1;
+    editor.view.dispatch(editor.state.tr.insertText('ABC', from, from + 2));
+    expect(punctuation()).toEqual(['\u3000']);
+    expect(editor.getText()).toBe(text.replace('中文', 'ABC'));
+  });
+
   it('renders the indent span into the DOM for list lines', () => {
     const ed = makeEditor(['1. hello']);
     expect(ed.view.dom.querySelector('p.composer-list-block-indent')?.textContent).toBe('1. hello');
@@ -828,7 +850,12 @@ describe('ComposerListIndentDecoration in a real editor', () => {
     );
     expect(editor.view.dom.querySelector('p.composer-list-fallback-container')).not.toBeNull();
     expect(editor.view.dom.querySelector('br.composer-list-fallback-break')).not.toBeNull();
-    expect(editor.view.dom.querySelector('span.slash-cmd-pill')?.textContent).toBe('/foo');
+    expect(
+      Array.from(
+        editor.view.dom.querySelectorAll('p.composer-list-fallback-container span.slash-cmd-pill'),
+        (node) => node.textContent,
+      ).join(''),
+    ).toBe('/foo');
     expect(editor.view.dom.querySelector('p.composer-list-fallback-container')?.textContent).toBe(
       '- /foo details2. plain',
     );
@@ -1179,11 +1206,11 @@ describe('wiring contract', () => {
       'width: calc(100% + 1em + var(--composer-list-fallback-indent, 1.25em));',
     );
     expect(css).toContain(
-      'margin-left: calc(-1em - var(--composer-list-fallback-indent, 1.25em));',
+      'margin-inline-start: calc(-1em - var(--composer-list-fallback-indent, 1.25em));',
     );
     expect(css).toContain('display: inline-block;');
     expect(css).toContain('width: 100%;');
-    expect(css).toContain('padding-left: calc(1em + var(--composer-list-hang, 1.25em));');
+    expect(css).toContain('padding-inline-start: calc(1em + var(--composer-list-hang, 1.25em));');
     expect(css).toContain('text-indent: var(--composer-list-hang-negative, -1.25em);');
     expect(css).toContain('overflow-wrap: anywhere;');
     expect(css).toContain('.ProseMirror .composer-list-long-run-marker');
@@ -1238,10 +1265,10 @@ describe('wiring contract', () => {
       'width: var(--composer-list-fallback-indent, 1.25em);',
     );
     expect(fallbackPrefixRule).toContain(
-      'margin-left: calc(0px - var(--composer-list-fallback-indent, 1.25em));',
+      'margin-inline-start: calc(0px - var(--composer-list-fallback-indent, 1.25em));',
     );
     expect(fallbackPrefixRule).not.toContain('width: calc(1em +');
-    expect(fallbackPrefixRule).not.toContain('margin-left: calc(-1em -');
+    expect(fallbackPrefixRule).not.toContain('margin-inline-start: calc(-1em -');
     const fallbackBreakRule = css.match(
       /\.ProseMirror \.composer-list-fallback-break \{([\s\S]*?)\n\}/,
     )?.[1];

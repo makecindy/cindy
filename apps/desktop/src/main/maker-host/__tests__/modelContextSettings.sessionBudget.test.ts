@@ -247,11 +247,14 @@ describe('contextWindowBudgetChangesEffectiveWindow for an engine on another com
     expect(changes(400_000, 1_000_000)).toBe(false);
   });
 
-  it('still uses the local settlement when this computer knows the route', () => {
-    expect(contextWindowBudgetChangesEffectiveWindow({
-      catalog, agent: 'claude-code', providerId: 'xd', modelId: 'long-window-model',
-      previous: 2_000_000, next: 4_000_000, settledElsewhere: true,
-    })).toBe(false);
+  it('rebuilds a remote engine even when both budgets exceed the local model limit', () => {
+    mockModelLimit = 272_000;
+    const change = {
+      catalog, agent: 'claude-code' as const, providerId: 'xd', modelId: 'long-window-model',
+      previous: 400_000, next: 536_000,
+    };
+    expect(contextWindowBudgetChangesEffectiveWindow({ ...change, settledElsewhere: true })).toBe(true);
+    expect(contextWindowBudgetChangesEffectiveWindow(change)).toBe(false);
   });
 });
 
@@ -411,10 +414,21 @@ describe('applySessionContextWindowBudgetToCreateOpts', () => {
     expect(opts.contextWindowBudget).toBe(1_000_000);
   });
 
-  it('引擎在另一台电脑上但本机也认得这条路由时，仍按本机目录收敛', async () => {
+  it('远端同名模型不受本机目录物理上限约束', async () => {
     const opts = optsFor({ agentDeviceId: 'device-b', contextWindowBudget: 4_000_000 });
     await applySessionContextWindowBudgetToCreateOpts('sess-remote-known', opts, catalog);
-    expect(opts.contextWindowBudget).toBe(1_000_000);
+    expect(opts.contextWindowBudget).toBe(4_000_000);
+  });
+
+  it('共享执行保留任务的 536K，本机执行仍按同名模型的 272K 上限收敛', async () => {
+    mockModelLimit = 272_000;
+    writeSessionContextWindowBudget('sess-shared', 536_000);
+    const remote = optsFor({ agentDeviceId: 'share:team' });
+    const local = optsFor();
+    await applySessionContextWindowBudgetToCreateOpts('sess-shared', remote, catalog);
+    await applySessionContextWindowBudgetToCreateOpts('sess-shared', local, catalog);
+    expect(remote.contextWindowBudget).toBe(536_000);
+    expect(local.contextWindowBudget).toBe(272_000);
   });
 
   it('SSH 远程主机、插件引擎与未定型路由不把未收敛的值交出去', async () => {

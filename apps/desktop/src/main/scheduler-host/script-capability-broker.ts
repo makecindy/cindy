@@ -24,19 +24,25 @@ import {
   type ScriptGhostIds, type ScriptGhostResolverRuntime,
 } from './script-capability-ghosts.js';
 
+export interface SchedulerScriptSubscriptionUsage {
+  captureScope(): () => void;
+  deviceId(): string;
+  usage: SubscriptionUsageRemotePorts['local'];
+  remoteUsage?: SubscriptionUsageRemotePorts['remote'];
+}
+
 export interface SchedulerScriptRuntime extends ScriptGhostResolverRuntime {
   findTrustedXdGhostForScript: typeof import('../cindy-brain/index.js').findTrustedXdGhostForScript;
   getGhostCardService: typeof import('../cindy-brain/index.js').getGhostCardService;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
   tryGetOrcaCollabService: () => Pick<NonNullable<ReturnType<typeof import('../maker-ipc/register.js').tryGetOrcaCollabService>>, 'sendToSession'> | null;
   sessionDispatchAvailable?: () => boolean;
+  readInputDeliveryReceipts?: typeof import('../localDb/agentInputQueueSnapshots.js').readInputDeliveryReceipts;
   getSessionRowSnapshotStrict: typeof import('../localDb/sessionDispatchSnapshot.js').getSessionRowSnapshotStrict;
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
-  settings?: {
-    captureScope(): () => void;
-    deviceId(): string;
+  subscriptionUsage?: SchedulerScriptSubscriptionUsage;
+  settings?: SchedulerScriptSubscriptionUsage & {
     usage: typeof import('../subscription-accounts/runtime.js').readSubscriptionUsage;
-    remoteUsage?: SubscriptionUsageRemotePorts['remote'];
     shares: ProviderSharingPorts['command'];
     group(command: ProviderGroupLocalCommand): Promise<unknown>;
     remote: ProviderReadPorts['remote'];
@@ -193,6 +199,7 @@ const SCRIPT_METHOD_CATALOG: ReadonlyArray<{
   { method: 'jira.add_comment', capability: 'jira.comment', params: '{issue_key, body_text | body_adf}', description: '向 Jira issue 添加评论;body_text 纯文本与 body_adf(ADF 文档对象,支持 @mention)恰好二选一' },
   { method: 'feishu.recent_chats', capability: 'feishu.read', params: '{count?≤50}', description: '按活跃时间倒序列最近飞书会话' },
   { method: 'feishu.recent_messages', capability: 'feishu.read', params: '{chat_id, count?≤50, start_time?}', description: '拉指定飞书会话最近消息(新→旧,start_time 增量)' },
+  { method: 'sessions.delivery_status', capability: 'sessions.dispatch', params: '{idempotency_key, target_session_id?, delivery_id?}', description: '只读查询本自动化向指定任务投递的记录，unknown 不代表可以重发' },
   { method: 'sessions.dispatch', capability: 'sessions.dispatch', params: '{message, title?, target_session_id?, idempotency_key?, silent?}', description: '创建或唤醒 Cindy 会话并投递消息（silent=true 时本轮静默，正常完成不进收件箱待处理）' },
 ];
 
@@ -206,6 +213,10 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
       preferredProviderId?: string | null,
     ) => Promise<{ model: string; providerId: string | null; catalogKnown?: boolean } | null>;
   }, private readonly runtime: SchedulerScriptRuntime) {}
+
+  private hostReads(method: string): SchedulerScriptSubscriptionUsage | undefined {
+    return this.runtime.settings ?? (method === 'usage.get_subscription_usage' ? this.runtime.subscriptionUsage : undefined);
+  }
 
   private async createDefaultsFor(schedule: Schedule) {
     const modelGroup = schedule.modelGroup?.trim() || undefined;
@@ -260,7 +271,8 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           methods: SCRIPT_METHOD_CATALOG.map((entry) => ({
             ...entry,
             available: entry.capability === null || (granted.has(entry.capability)
-              && ((entry.capability !== 'settings.read' && entry.capability !== 'usage.read') || !!this.runtime.settings)
+              && ((entry.capability !== 'settings.read' && entry.capability !== 'usage.read') || !!this.hostReads(entry.method))
+              && (entry.method !== 'sessions.delivery_status' || !!this.runtime.readInputDeliveryReceipts)
               && (entry.capability !== 'sessions.dispatch' || this.runtime.sessionDispatchAvailable?.() !== false)),
           })),
         };
@@ -270,9 +282,9 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
       case 'usage.get_provider_usage_history':
       case 'usage.get_provider_group': {
         requireCapability(granted, request.method.startsWith('usage.') ? 'usage.read' : 'settings.read');
-        const settings = this.runtime.settings;
-        if (!settings) fail('UNSUPPORTED_CAPABILITY', 'Host reads are unavailable on this host');
-        const assertCurrent = settings.captureScope();
+        const reads = this.hostReads(request.method);
+        if (!reads) fail('UNSUPPORTED_CAPABILITY', 'Host reads are unavailable on this host');
+        const assertCurrent = reads.captureScope();
         if (request.method === 'usage.get_subscription_usage') {
           const input = subscriptionUsageInputSchema.safeParse(params);
           if (!input.success) fail('INVALID_ARGS', input.error.message);
@@ -280,11 +292,11 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
             return await runSubscriptionUsageRequest(
               {
                 ...input.data,
-                device: input.data.device === settings.deviceId() ? 'local' : input.data.device,
+                device: input.data.device === reads.deviceId() ? 'local' : input.data.device,
               },
               {
-                local: settings.usage,
-                remote: settings.remoteUsage,
+                local: reads.usage,
+                remote: reads.remoteUsage,
               },
               assertCurrent,
               assertCurrent,
@@ -294,6 +306,8 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
             fail(failure.code, failure.message);
           }
         }
+        const settings = this.runtime.settings;
+        if (!settings) fail('UNSUPPORTED_CAPABILITY', 'Host reads are unavailable on this host');
         if (request.method === 'settings.list_provider_share_members' || request.method === 'settings.get_provider_share_model_access') {
           let input: ProviderSharingRequest;
           if (request.method === 'settings.list_provider_share_members') {
@@ -424,6 +438,7 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           ...(startTime === undefined ? {} : { start_time: String(startTime) }),
         }, context.schedule, runId, this.activeScriptCallIds);
       }
+      case 'sessions.delivery_status':
       case 'sessions.dispatch': {
         requireCapability(granted, 'sessions.dispatch');
         if (this.runtime.sessionDispatchAvailable?.() === false)
@@ -441,8 +456,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           'use_worktree',
           'working_dir',
         ]);
-        const service = this.runtime.tryGetOrcaCollabService();
-        if (!service) fail('HOST_NOT_READY', 'session dispatch service is not ready');
         const schedule = context.schedule;
         const requestedTarget = typeof params.target_session_id === 'string'
           && params.target_session_id.trim() ? params.target_session_id : undefined;
@@ -450,17 +463,29 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           fail('INVALID_ARGS', 'bound scripts can only dispatch to their target session');
         }
         const targetSessionId = schedule.targetSessionId ?? requestedTarget;
+        const deliveryKey = params.idempotency_key;
+        if (deliveryKey !== undefined && (typeof deliveryKey !== 'string' || !deliveryKey.trim() || deliveryKey.length > 512 || !targetSessionId))
+          fail('INVALID_ARGS', 'idempotency_key requires a target and 1–512 characters');
+        const deliveryClientId = typeof deliveryKey === 'string'
+          ? `schedule-delivery:${createHash('sha256').update(JSON.stringify([schedule.id, targetSessionId, deliveryKey])).digest('hex')}` : undefined;
+        if (request.method === 'sessions.delivery_status') {
+          if (!targetSessionId || !deliveryClientId || (params.delivery_id !== undefined && params.delivery_id !== deliveryClientId)) {
+            fail('INVALID_ARGS', 'A matching target and idempotency_key are required');
+          }
+          if (!this.runtime.readInputDeliveryReceipts) fail('UNSUPPORTED_CAPABILITY', 'Delivery status is unavailable on this device');
+          const [receipt] = await this.runtime.readInputDeliveryReceipts(targetSessionId, [deliveryClientId], {
+            readOnly: true, supportsUnsentInputs: true,
+          });
+          return { target_session_id: targetSessionId, delivery_id: deliveryClientId, state: receipt?.state ?? 'unknown' };
+        }
+        const service = this.runtime.tryGetOrcaCollabService();
+        if (!service) fail('HOST_NOT_READY', 'session dispatch service is not ready');
         const message = requireString(params, 'message');
         const rawSilent = params.silent;
         if (rawSilent !== undefined && typeof rawSilent !== 'boolean') {
           fail('INVALID_ARGS', 'silent must be a boolean');
         }
         const silent = rawSilent === true;
-        const deliveryKey = params.idempotency_key;
-        if (deliveryKey !== undefined && (typeof deliveryKey !== 'string' || !deliveryKey.trim() || deliveryKey.length > 512 || !targetSessionId))
-          fail('INVALID_ARGS', 'idempotency_key requires a target and 1–512 characters');
-        const deliveryClientId = typeof deliveryKey === 'string'
-          ? `schedule-delivery:${createHash('sha256').update(JSON.stringify([schedule.id, targetSessionId, deliveryKey])).digest('hex')}` : undefined;
         let restoredFromArchive: { startedAtMs: number; priorArchivedAt: number | null } | undefined;
         if (targetSessionId && !schedule.targetSessionId) {
           const target = await this.runtime.getSessionRowSnapshotStrict(targetSessionId);

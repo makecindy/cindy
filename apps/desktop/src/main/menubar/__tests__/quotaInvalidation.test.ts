@@ -1,8 +1,10 @@
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { providerShareHostPeer } from '@cindy/device-link';
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarHelperMessage, type MenubarView } from '../../../shared/menubarQuota';
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc';
 import { emptyMenubarInputs } from '../collect';
+import type { DeviceLinkConnectivitySignal } from '../../device-link/index';
 import * as subscriptions from '../../device-link/subscriptions';
 import type { AgentIslandSessionSnapshot } from '../../../shared/agentIsland';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
@@ -10,12 +12,14 @@ import type { MenubarCollectDeps } from '../collect';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 const mocks = vi.hoisted(() => ({
   app: { isPackaged: true },
+  createTrayWindow: vi.fn(), showNotification: vi.fn(),
   auth: { mode: 'cloud', dataOwnerId: 'owner' as string | null, ownerGeneration: 1, user: { id: 'member', membershipKind: 'org' } },
   authRealm: 'global',
   balanceEndpoint: 'https://credits.example.test',
   authListeners: new Set<(state: { isAuthenticated: boolean }) => void>(),
   usageListeners: new Set<() => void>(),
   sharedRead: vi.fn(), sharedChanged: null as null | (() => void), sharedAccessEpoch: 0, sharedProviderId: 'anthropic',
+  receivedNotes: {} as Record<string, string>, receivedNoteListeners: new Set<() => void>(),
   balanceFetch: vi.fn(),
   revision: 0, listeners: new Set<() => void>(), refresh: vi.fn(), collect: vi.fn(),
   quota: null as null | { spend: number; maxBudget: number; currency: string; fetchedAt: number; todaySpend: null },
@@ -33,9 +37,20 @@ const mocks = vi.hoisted(() => ({
   providerName: 'OpenAI',
   providerCustomName: false,
   applyDraftRoute: vi.fn(),
+  connectivity: new Set<(signal: DeviceLinkConnectivitySignal) => void>(),
   settings: {} as Partial<typeof DEFAULT_MENUBAR_SETTINGS>, deviceLink: false, listDevices: vi.fn(), remoteInvoke: vi.fn(),
 }));
-vi.mock('electron', () => ({ app: mocks.app, Notification: class {} }));
+vi.mock('electron', () => ({
+  app: mocks.app, ipcMain: { on: vi.fn(), removeListener: vi.fn() },
+  Notification: class extends EventEmitter {
+    static isSupported() { return true; }
+    constructor(private readonly options: Electron.NotificationConstructorOptions) { super(); }
+    show() { mocks.showNotification(this.options); }
+    close() { this.emit('close'); }
+  },
+}));
+vi.mock('../../resource-usage-window/window.js', () => ({ createResourceUsageWindow: mocks.createTrayWindow }));
+vi.mock('../../security/trustedAppRenderer.js', () => ({ isTrustedAppRendererWindow: () => true, isTrustedAppRendererEvent: () => true }));
 vi.mock('../../agent-island/service.js', () => ({ getAgentIslandService: () => ({
   getTaskOverview: () => mocks.activities,
   openTaskOverviewSession: mocks.openOverviewSession,
@@ -59,14 +74,25 @@ vi.mock('../../authManager.js', () => ({ getActiveAuthRealm: () => mocks.authRea
 } }));
 vi.mock('../../billing/projection.js', async importOriginal => importOriginal());
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => mocks.balanceEndpoint }));
-vi.mock('../../deepLink.js', () => ({ openMainWindowDeviceManagement: mocks.openDeviceManagement, openMainWindowSession: mocks.openLocalSession }));
+vi.mock('../../deepLink.js', () => ({ focusMainWindow: vi.fn(), openMainWindowDeviceManagement: mocks.openDeviceManagement, openMainWindowSession: mocks.openLocalSession }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
   providerShareAccessEpoch: () => mocks.sharedAccessEpoch,
   getReceivedShares: () => [{ shareId: 'share-one', memberId: 'member', providerId: mocks.sharedProviderId, providerLabel: mocks.sharedProviderId === 'anthropic' ? 'Claude' : 'Google Gemini', owner: { displayName: 'Private sharer' }, status: 'active', hostOnline: true, hostCapable: true }],
   onProviderShareReceivedChanged: (callback: () => void) => { mocks.sharedChanged = callback; return () => { mocks.sharedChanged = null; }; },
 }));
+vi.mock('../../device-link/providerShareMemberNotes.js', () => ({ providerShareReceivedNotes: {
+  read: () => mocks.receivedNotes,
+  onChanged: (listener: () => void) => { mocks.receivedNoteListeners.add(listener); return () => mocks.receivedNoteListeners.delete(listener); },
+} }));
 vi.mock('../../device-link/providerShareRuntime.js', () => ({ readReceivedProviderShareQuota: (...args: unknown[]) => mocks.sharedRead(...args) }));
-vi.mock('../../device-link/index.js', () => ({ getSelfDeviceId: () => 'self', remoteBackgroundInvoke: (...args: unknown[]) => mocks.remoteInvoke(...args) }));
+vi.mock('../../device-link/index.js', () => ({
+  getSelfDeviceId: () => 'self',
+  remoteBackgroundInvoke: (...args: unknown[]) => mocks.remoteInvoke(...args),
+  onDeviceLinkConnectivitySignal: (listener: (signal: DeviceLinkConnectivitySignal) => void) => {
+    mocks.connectivity.add(listener);
+    return () => mocks.connectivity.delete(listener);
+  },
+}));
 vi.mock('../../device-link/dispatch.desktop.js', () => ({ getActiveControllers: () => subscriptions.getControlControllers() }));
 vi.mock('../../device-link/ipc.js', () => ({ handleListDevices: () => mocks.listDevices(), defaultDeps: () => ({}) }));
 vi.mock('../../device-link/deviceName.js', () => ({ deviceName: () => 'Fixture' }));
@@ -113,7 +139,7 @@ vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({
 vi.mock('../../maker-ipc/appDefaultModelControl.js', () => ({}));
 vi.mock('../../maker-ipc/register.js', () => ({ applyNewMakerDraftRoute: (route: unknown) => mocks.applyDraftRoute(route) }));
 vi.mock('../../maker-ipc/usage.js', () => ({}));
-vi.mock('../../notificationService.js', () => ({}));
+vi.mock('../../notificationService.js', () => ({ getDesktopNotificationsEnabled: () => true }));
 vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: (...args: unknown[]) => mocks.balanceFetch(...args) }));
 vi.mock('../../usage/claudeAccountUsage.js', () => ({ readClaudeAccountUsageRevision: () => mocks.revision, observeClaudeAccountUsage: (listener: () => void) => { mocks.listeners.add(listener); return () => { mocks.listeners.delete(listener); }; }, triggerClaudeAccountUsageRefresh: () => mocks.refresh(), readClaudeAccountUsageSnapshot: () => mocks.quota }));
 vi.mock('../../usage/ledgerCurrency.js', () => ({ currentLedgerCurrency: () => 'USD' }));
@@ -133,6 +159,9 @@ vi.mock('../creditSamples.js', () => ({ CreditSampleStore: class { record() { re
 vi.mock('../collect.js', async (importOriginal) => ({ ...await importOriginal<typeof import('../collect')>(), collectMenubarInputs: (...args: unknown[]) => mocks.collect(...args) }));
 import { MenubarService } from '../service';
 import { QuotaPanelController, refreshQuotaPanelsControlState } from '../../quota-overview/panelController';
+import { createLinuxQuotaPanelLifecycle } from '../../linuxTrayLifecycle';
+import { WindowsQuotaPanel } from '../../quota-overview/windowsPanel';
+import * as quotaOverview from '../../quota-overview/service';
 import { acceptMenubarDeviceIconPrefs, resetMenubarDeviceIconPrefsForTests } from '../deviceIcons';
 import { getQuotaOverviewService, QuotaOverviewService, readUsageWidgetSnapshot } from '../../quota-overview/service';
 import { beginAppSessionBoundary } from '../../appSessionState';
@@ -144,6 +173,7 @@ beforeEach(() => {
   mocks.app.isPackaged = true;
   vi.useFakeTimers(); mocks.revision = 0; mocks.listeners.clear(); mocks.refresh.mockReset(); mocks.collect.mockReset();
   mocks.sharedRead.mockReset(); mocks.sharedChanged = null; mocks.sharedAccessEpoch = 0; mocks.sharedProviderId = 'anthropic';
+  mocks.receivedNotes = {}; mocks.receivedNoteListeners.clear();
   mocks.balanceFetch.mockReset(); mocks.auth.user.membershipKind = 'org';
   mocks.authRealm = 'global'; mocks.balanceEndpoint = 'https://credits.example.test';
   mocks.authListeners.clear(); mocks.usageListeners.clear();
@@ -156,6 +186,7 @@ beforeEach(() => {
   mocks.pluginEngines = []; mocks.pluginUsageRead.mockReset(); mocks.pluginEngineListeners.clear();
   mocks.presentationListeners.clear(); mocks.providerName = 'OpenAI'; mocks.providerCustomName = false;
   mocks.applyDraftRoute.mockReset();
+  mocks.connectivity.clear();
   mocks.settings = {}; mocks.deviceLink = false; mocks.listDevices.mockReset(); mocks.remoteInvoke.mockReset();
   subscriptions.__testing.reset();
   mocks.quota = { spend: 2, maxBudget: 10, currency: 'CNY', fetchedAt: Date.now(), todaySpend: null };
@@ -633,6 +664,20 @@ it('updates same-count unread content immediately and opens through the island h
   service.stop();
 });
 
+it('publishes the shared group chat label instead of the group name in privacy mode', async () => {
+  mocks.collect.mockResolvedValue(emptyMenubarInputs(Date.now(), 'Fixture'));
+  mocks.activities = [{ ...activity('chat-group:one'), title: 'Private group', groupChat: { avatars: [] } }, activity('task')];
+  const service = new MenubarService({ openNewTask() {}, overview });
+  service.init();
+  await vi.advanceTimersByTimeAsync(1500);
+  mocks.onHelperMessage?.({ type: 'settings', patch: { privacy: true } });
+  await vi.advanceTimersByTimeAsync(1500);
+  const view = mocks.publish.mock.calls.at(-1)?.[0] as MenubarView;
+  expect(view.activities?.map(row => row.title)).toEqual(['bots.groupChat.mask.catchup.main', 'menubar.tasks.private']);
+  expect(JSON.stringify(view)).not.toContain('Private group');
+  service.stop();
+});
+
 it('masks companion names and message bodies in privacy mode', async () => {
   const service = new MenubarService({ openNewTask() {}, overview });
   mocks.activities = [{ ...activity('companion'), companion: { name: 'Private name', hue: 'blue', glyph: 'P', glyphIsInitial: true } }];
@@ -848,6 +893,97 @@ it('never serves a build read for the previous account', async () => {
   }
 });
 
+it('keeps Linux quota polling and low alerts after the main window closes until disabled', async () => {
+  mocks.settings = { enabled: true, lowAlert: true };
+  mocks.showNotification.mockClear();
+  const service = new QuotaOverviewService();
+  const getOverview = vi.spyOn(quotaOverview, 'getQuotaOverviewService').mockReturnValue(service);
+  let available = 80;
+  mocks.collect.mockImplementation(() => ({
+    ...emptyMenubarInputs(Date.now(), 'Fixture'),
+    sources: [{ kind: 'balance', id: 'balance', logoSvg: '', available, fullAmount: 100,
+      burnPerDay: 10, observedAtMs: Date.now(), currency: 'USD', quota: null }],
+  }));
+  const win = Object.assign(new EventEmitter(), {
+    webContents: Object.assign(new EventEmitter(), { isDestroyed: () => false, send: vi.fn() }),
+    isDestroyed: () => false, setSkipTaskbar: vi.fn(),
+    setAlwaysOnTop: vi.fn(), setResizable: vi.fn(), setTitle: vi.fn(),
+    destroy: vi.fn(() => win.emit('closed')),
+  });
+  mocks.createTrayWindow.mockReturnValueOnce(win);
+  const lifecycle = createLinuxQuotaPanelLifecycle({
+    isSupported: () => true, isQuitting: () => false, isTrayActive: () => true,
+    hasStatusNotifierHost: () => true, hasLiveMainWindow: () => true,
+    createPanel: () => new WindowsQuotaPanel(() => null, vi.fn()), onPanelCreated: vi.fn(),
+  });
+  try {
+    const panel = lifecycle.ensure()!;
+    lifecycle.markMainWindowPrewarmReady();
+    lifecycle.onMainWindowClosed();
+    expect(win.destroy).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(service.latest()?.input.sources).toContainEqual(expect.objectContaining({ available: 80 }));
+    available = 5;
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(service.latest()?.input.sources).toContainEqual(expect.objectContaining({ available: 5 }));
+    expect(mocks.showNotification).toHaveBeenCalledExactlyOnceWith({ title: 'menubar.notify.lowTitle', body: 'menubar.notify.lowBody' });
+
+    expect(panel.setEnabled(false).enabled).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    mocks.collect.mockClear();
+    for (const listener of mocks.usageListeners) listener();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(mocks.collect).not.toHaveBeenCalled();
+  } finally {
+    lifecycle.dispose();
+    getOverview.mockRestore();
+  }
+});
+
+it('shows one low-quota notification without creating a never-hovered Windows tray window', async () => {
+  mocks.settings = { enabled: true, lowAlert: true };
+  mocks.createTrayWindow.mockClear();
+  mocks.showNotification.mockClear();
+  const service = new QuotaOverviewService();
+  const getOverview = vi.spyOn(quotaOverview, 'getQuotaOverviewService').mockReturnValue(service);
+  let available = 80;
+  mocks.collect.mockImplementation(() => ({
+    ...emptyMenubarInputs(Date.now(), 'Fixture'),
+    sources: [{ kind: 'balance', id: 'balance', logoSvg: '', available, fullAmount: 100,
+      burnPerDay: 10, observedAtMs: Date.now(), currency: 'USD', quota: null }],
+  }));
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  let panel: WindowsQuotaPanel | undefined;
+  try {
+    const owner = { isDestroyed: () => false, webContents: {} } as Electron.BrowserWindow;
+    panel = new WindowsQuotaPanel(() => owner, vi.fn());
+    panel.start();
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(service.latest()?.input.sources).toContainEqual(expect.objectContaining({ available: 80 }));
+    expect(mocks.createTrayWindow).not.toHaveBeenCalled();
+    expect(mocks.showNotification).not.toHaveBeenCalled();
+
+    const refreshUsage = async () => {
+      for (const listener of mocks.usageListeners) listener();
+      await vi.advanceTimersByTimeAsync(400);
+    };
+    available = 5;
+    await refreshUsage();
+    expect(mocks.showNotification).toHaveBeenCalledTimes(1);
+    expect(mocks.showNotification).toHaveBeenCalledWith({ title: 'menubar.notify.lowTitle', body: 'menubar.notify.lowBody' });
+    available = 4;
+    await refreshUsage();
+    expect(service.latest()?.input.sources).toContainEqual(expect.objectContaining({ available: 4 }));
+    expect(mocks.showNotification).toHaveBeenCalledTimes(1);
+    expect(mocks.createTrayWindow).not.toHaveBeenCalled();
+  } finally {
+    panel?.dispose();
+    Object.defineProperty(process, 'platform', { value: platform });
+    getOverview.mockRestore();
+  }
+});
+
 it.each([{ lowAlert: false }, { lowAlert: true }])('a closed hover card reads for its first frame, then only while open or for the alert (lowAlert $lowAlert)', async ({ lowAlert }) => {
   mocks.settings = { lowAlert };
   overview = new QuotaOverviewService();
@@ -917,9 +1053,9 @@ it('collects authorized shared quota into the overview for every consumer and dr
   await vi.advanceTimersByTimeAsync(0);
   expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
   expect(overview.latest()?.input.sources).toContainEqual(expect.objectContaining({ id: 'share:share-one', providerId: 'anthropic' }));
-  expect(mocks.publish.mock.lastCall?.[0].sources).toContainEqual(expect.objectContaining({ id: 'share:share-one', value: '82' }));
+  expect(mocks.publish.mock.lastCall?.[0].sources).toContainEqual(expect.objectContaining({ id: 'share:share-one', value: '64', accountCount: 2 }));
   expect(mocks.publish.mock.lastCall?.[0].details['share:share-one']).toMatchObject({
-    plan: 'menubar.shared.highestWeekly', saySecondary: 'menubar.shared.highestWeeklyNote',
+    plan: 'menubar.routing.accounts_other', saySecondary: 'menubar.shared.note',
   });
   expect(buildUsageWidgetSnapshot(overview.latest()!.view, Date.now(), () => null)?.sources)
     .toContainEqual(expect.objectContaining({ id: 'share:share-one', logo: 'claude' }));
@@ -951,6 +1087,40 @@ it('collects authorized shared quota into the overview for every consumer and dr
   const calls = mocks.sharedRead.mock.calls.length;
   await vi.advanceTimersByTimeAsync(10 * 60_000);
   expect(mocks.sharedRead).toHaveBeenCalledTimes(calls);
+});
+
+it('renames a received share in the menu bar and phone widget as soon as its private note changes', async () => {
+  mocks.sharedRead.mockResolvedValue({ version: 1, capabilities: { quota: true, usage: false },
+    status: { quota: 'ready', usage: 'disabled' }, usage: null,
+    quota: { group: false, partial: false, accounts: [{ state: 'ready', updatedAt: Date.now(), balance: null,
+      windows: [{ kind: 'week', remainingPercent: 46, resetsAt: Date.now() + 86_400_000, windowMinutes: 10080, label: null }] }] },
+  });
+  mocks.collect.mockResolvedValue(emptyMenubarInputs(Date.now(), 'Fixture'));
+  const service = new MenubarService({ openNewTask() {}, overview });
+  service.init();
+  await vi.advanceTimersByTimeAsync(0);
+  const names = () => [
+    mocks.publish.mock.lastCall?.[0].sources.find((source: { id: string }) => source.id === 'share:share-one')?.name,
+    buildUsageWidgetSnapshot(overview.latest()!.view, Date.now(), () => null)?.sources.find(source => source.id === 'share:share-one')?.name,
+  ];
+  const setNotes = (notes: Record<string, string>) => {
+    mocks.receivedNotes = notes;
+    for (const listener of mocks.receivedNoteListeners) listener();
+  };
+  expect(names()).toEqual(['Private sharer', 'Private sharer']);
+  setNotes({ 'share-one': 'Studio plan', 'share-two': 'Other plan' });
+  expect(names()).toEqual(['Studio plan', 'Studio plan']);
+  mocks.onHelperMessage?.({ type: 'settings', patch: { privacy: true } });
+  await vi.advanceTimersByTimeAsync(400);
+  expect(names()).toEqual(['Claude', 'Claude']);
+  mocks.onHelperMessage?.({ type: 'settings', patch: { privacy: false } });
+  await vi.advanceTimersByTimeAsync(400);
+  expect(names()).toEqual(['Studio plan', 'Studio plan']);
+  setNotes({ 'share-two': 'Other plan' });
+  expect(names()).toEqual(['Private sharer', 'Private sharer']);
+  expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
+  service.stop();
+  expect(mocks.receivedNoteListeners.size).toBe(0);
 });
 
 it.each([[500, true], [5_000, false]])('waits for the share batch within the fresh() limit (reply %ims)', async (delayMs, included) => {
@@ -1246,8 +1416,10 @@ const QUOTA_PEER: DeviceLinkDeviceView = {
   remoteControlEnabled: true, controlEnabled: true, isSelf: false,
 };
 const peerCatalogReads = () => mocks.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:provider:list').length;
-function readRemoteAndRoutes(routeAges: (number | undefined)[]) {
-  registerMenubarRouteCatalogRefresh(async ({ remoteMaxAgeMs }) => { routeAges.push(remoteMaxAgeMs); });
+function readRemoteAndRoutes(routeAges: (number | undefined)[], invalidate = vi.fn(), needsRemoteCatalogRecovery = () => false) {
+  registerMenubarRouteCatalogRefresh(async ({ remoteMaxAgeMs }) => { routeAges.push(remoteMaxAgeMs); }, {
+    invalidateRemoteCatalogs: invalidate, needsRemoteCatalogRecovery,
+  });
   mocks.collect.mockImplementation(async (deps: MenubarCollectDeps) => {
     await deps.readRemoteSubscriptions?.();
     await deps.readRoutes?.();
@@ -1260,6 +1432,127 @@ async function broadcastUsageFor(ms: number) {
     await vi.advanceTimersByTimeAsync(Math.min(20_000, ms - elapsed));
   }
 }
+
+function signalConnectivity(signal: DeviceLinkConnectivitySignal) {
+  for (const listener of mocks.connectivity) listener(signal);
+}
+
+it('recovers the first failed provider read and route catalog together on connection, without polling healthy peers again', async () => {
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER, { ...QUOTA_PEER, deviceId: 'phone', platform: 'ios' }] });
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: 'Metadata scope changed' } });
+  mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => (
+    channel === 'maker:provider:list' ? { ok: true, result: { providers: [] } } : { ok: true, result: [] }));
+  const invalidate = vi.fn();
+  readRemoteAndRoutes([], invalidate);
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerCatalogReads()).toBe(1);
+    signalConnectivity({ kind: 'peer-online', deviceId: 'phone' });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(peerCatalogReads()).toBe(1);
+    signalConnectivity({ kind: 'relay-online' });
+    signalConnectivity({ kind: 'peer-online', deviceId: QUOTA_PEER.deviceId });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(peerCatalogReads()).toBe(2);
+    await vi.advanceTimersByTimeAsync(75_000);
+    signalConnectivity({ kind: 'relay-online' });
+    signalConnectivity({ kind: 'peer-online', deviceId: QUOTA_PEER.deviceId });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(peerCatalogReads()).toBe(2);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+  } finally { release(); registerMenubarRouteCatalogRefresh(async () => undefined); }
+  expect(mocks.connectivity.size).toBe(0);
+});
+
+it.each([true, false])('recovers a second computer after directory failure (previously listed: %s)', async (listed) => {
+  mocks.deviceLink = true;
+  const other = { ...QUOTA_PEER, deviceId: 'second' };
+  mocks.listDevices.mockRejectedValueOnce(new Error('not ready'))
+    .mockResolvedValueOnce({ devices: listed ? [QUOTA_PEER, { ...other, online: false }] : [QUOTA_PEER] })
+    .mockResolvedValue({ devices: [QUOTA_PEER, other] });
+  mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => (
+    channel === 'maker:provider:list' ? { ok: true, result: { providers: [] } } : { ok: true, result: [] }));
+  mocks.collect.mockImplementation(collectActual);
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerCatalogReads()).toBe(0);
+    signalConnectivity({ kind: 'relay-online' });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(peerCatalogReads()).toBe(1);
+    signalConnectivity({ kind: 'peer-online', deviceId: other.deviceId });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(mocks.remoteInvoke).toHaveBeenCalledWith(other.deviceId, 'maker:provider:list', expect.any(Array));
+    expect(mocks.listDevices).toHaveBeenCalledTimes(3);
+  } finally { release(); }
+});
+
+it('refreshes the route catalog when a route-only computer reconnects but ignores phones', async () => {
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER, { ...QUOTA_PEER, deviceId: 'older', appVersion: '0.1.0', online: false, remoteControlEnabled: false }, { ...QUOTA_PEER, deviceId: 'phone', platform: 'ios' }, { ...QUOTA_PEER, deviceId: 'harmony', platform: 'harmonyos' }] });
+  mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => (
+    channel === 'maker:provider:list' ? { ok: true, result: { providers: [] } } : { ok: true, result: [] }));
+  const invalidate = vi.fn();
+  readRemoteAndRoutes([], invalidate, () => true);
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    signalConnectivity({ kind: 'peer-online', deviceId: 'phone' });
+    signalConnectivity({ kind: 'peer-online', deviceId: 'harmony' });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(invalidate).not.toHaveBeenCalled();
+    signalConnectivity({ kind: 'peer-online', deviceId: 'older' });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+  } finally { release(); registerMenubarRouteCatalogRefresh(async () => undefined); }
+});
+
+it('defers route-only reconnects until the session stabilizes and reuses healthy quota readings', async () => {
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
+  mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => (
+    channel === 'maker:provider:list' ? { ok: true, result: { providers: [] } } : { ok: true, result: [] }));
+  const invalidate = vi.fn();
+  readRemoteAndRoutes([], invalidate, () => true);
+  const release = overview.acquire();
+  let stable: (() => void) | undefined;
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    stable = beginAppSessionBoundary();
+    signalConnectivity({ kind: 'peer-online', deviceId: QUOTA_PEER.deviceId });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(invalidate).not.toHaveBeenCalled();
+    stable();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(peerCatalogReads()).toBe(1);
+  } finally { stable?.(); release(); registerMenubarRouteCatalogRefresh(async () => undefined); }
+});
+
+it('remembers a peer coming online during the first read but limits repeated recovery on sustained failures', async () => {
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
+  const failure = { ok: false, error: { code: 'TIMEOUT', message: 'timed out' } };
+  let settle!: (reply: unknown) => void;
+  mocks.remoteInvoke.mockImplementationOnce(() => new Promise((done) => { settle = done; })).mockResolvedValue(failure);
+  readRemoteAndRoutes([]);
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    signalConnectivity({ kind: 'peer-online', deviceId: QUOTA_PEER.deviceId });
+    settle(failure);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(peerCatalogReads()).toBe(2);
+    for (let i = 0; i < 4; i++) {
+      signalConnectivity({ kind: 'peer-online', deviceId: QUOTA_PEER.deviceId });
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(peerCatalogReads()).toBe(2);
+  } finally { release(); registerMenubarRouteCatalogRefresh(async () => undefined); }
+});
 
 it('backs off remote reads that keep failing and reads other computers at the closed-panel cadence', async () => {
   const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);

@@ -26,6 +26,9 @@ import {
   resolveHostDelegation,
   startHostEventBridge,
 } from '../host-delegation';
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush';
+import { deliverHostPreferencePush } from '../hostPluginPushDelivery';
 import { createIpcChannelUsage } from '../ipcChannelUsage';
 import { GhostInstallConsentWindowBridge } from '../cindy-brain/ghostInstallConsentWindowBridge.js';
 import { __testing as invokeRegistry, dispatchLocalInvoke } from '../device-link/invoke-registry';
@@ -323,6 +326,24 @@ describe('createHostClient', () => {
       await expect(resolve(otherWindow, hostReply)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
       await expect(resolve(ownerWindow, hostReply)).resolves.toEqual({ handled: true });
       expect(client.request).toHaveBeenCalledExactlyOnceWith('/api/ghosts/install-consent/resolve', hostReply);
+
+      const deferReply = { requestId: 'host-install', confirmed: true, deferAfterEngineTurns: true };
+      await expect(resolve(ownerWindow, deferReply)).resolves.toEqual({ handled: true });
+      expect(client.request).toHaveBeenLastCalledWith('/api/ghosts/install-consent/resolve', deferReply);
+
+      const confirmResolve = handlers.get('ghosts:confirm:resolve')!;
+      for (const bad of [
+        { requestId: 'host-install', confirmed: false, deferAfterEngineTurns: true },
+        { requestId: 'host-install', confirmed: true, deferAfterEngineTurns: 'yes' },
+        { requestId: 'host-install', confirmed: true, deferAfterEngineTurns: true, alwaysAllowForge: true },
+        { requestId: 'host-install', confirmed: true, grantForgeAlwaysAllow: true },
+        { requestId: 'host-install', confirmed: true, permissionUpdates: [] },
+        { requestId: 'host-install', cancel: true },
+      ]) {
+        await expect(resolve(ownerWindow, bad)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      }
+      await expect(confirmResolve(ownerWindow, { requestId: 'host-install', confirmed: true, deferAfterEngineTurns: true }))
+        .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
     } finally {
       bridge.cancelAll();
     }
@@ -652,6 +673,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     const historyChanges: unknown[] = [];
     const sidebarChanges: unknown[] = [];
     let projectAliasesNotified = false;
+    const taskTagsChanges: Array<{ payload: unknown; ownerStamp: unknown }> = [];
     const errors: unknown[] = [];
     const pluginPushes: unknown[] = [];
     const scheduleEvents: Array<{ event: unknown; ownerStamp: unknown }> = [];
@@ -679,6 +701,9 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
           res.write('data: {"seq":12,"type":"plugin_push","channel":"ghosts:changed","payload":{"ghosts":[]}}\n\n');
           res.write('data: {"seq":13,"type":"schedule_event","event":{"type":"fired","scheduleId":"s1","runId":"r1"},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
           res.write('data: {"seq":14,"type":"group_resource_changed","groupId":"group-fixture","ownerStamp":{"dataOwnerId":"list-owner","ownerGeneration":7}}\n\n');
+          res.write('data: {"seq":15,"type":"plugin_push","channel":"companion-wallpapers:changed","payload":{"buddy":{"wallpaperId":"cindy-studio"}},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
+          res.write('data: {"seq":16,"type":"plugin_push","channel":"session-import:progress","payload":{"requestId":"job","status":"done","startedAt":1,"finishedAt":2,"items":[]},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
+          res.write('data: {"seq":17,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-1","name":"Review","color":"blue"}]},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
         } else {
           res.writeHead(404);
           res.end();
@@ -711,6 +736,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
       onProjectAliasesChanged: event => {
         projectAliasesNotified = event.catalogChanged === true;
       },
+      onTaskTagsChanged: (payload, ownerStamp) => taskTagsChanges.push({ payload, ownerStamp }),
       onError: (err) => {
         console.error('SSE bridge error:', err);
         errors.push(err);
@@ -718,7 +744,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     });
 
     for (let i = 0; i < 20; i++) {
-      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 2 && scheduleEvents.length) break;
+      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 4 && scheduleEvents.length && taskTagsChanges.length) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
 
@@ -736,6 +762,16 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
         payload: { groupId: 'group-fixture', change: 'updated' },
         ownerStamp: { dataOwnerId: 'list-owner', ownerGeneration: 7 },
       },
+      {
+        channel: 'companion-wallpapers:changed',
+        payload: { buddy: { wallpaperId: 'cindy-studio' } },
+        ownerStamp: { dataOwnerId: 'o1', ownerGeneration: 3 },
+      },
+      {
+        channel: 'session-import:progress',
+        payload: { requestId: 'job', status: 'done', startedAt: 1, finishedAt: 2, items: [] },
+        ownerStamp: { dataOwnerId: 'o1', ownerGeneration: 3 },
+      },
     ]);
     expect(scheduleEvents).toEqual([{
       event: { type: 'fired', scheduleId: 's1', runId: 'r1' },
@@ -751,6 +787,69 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     ]);
     expect(sidebarChanges).toEqual([{ sessionId: 's1' }]);
     expect(projectAliasesNotified).toBe(true);
+    expect(taskTagsChanges).toEqual([{
+      payload: { tags: [{ id: 'tag-1', name: 'Review', color: 'blue' }] },
+      ownerStamp: { dataOwnerId: 'o1', ownerGeneration: 3 },
+    }]);
+  });
+
+  it('forwards only validly stamped task_tags_changed SSE events and drops missing or malformed stamps', async () => {
+    const activeOwner = { dataOwnerId: 'o1', ownerGeneration: 3 };
+    const sent: unknown[][] = [];
+    const broadcasts: unknown[] = [];
+    const receivedStamps: unknown[] = [];
+
+    const server = http.createServer((req, res) => {
+      if (req.url?.startsWith('/events')) {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
+        });
+        res.flushHeaders();
+        res.write('data: {"seq":1,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-1","name":"Review","color":"blue"}]},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
+        res.write('data: {"seq":2,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-2","name":"Unstamped","color":"red"}]}}\n\n');
+        res.write('data: {"seq":3,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-3","name":"EmptyOwner","color":"green"}]},"ownerStamp":{"dataOwnerId":"","ownerGeneration":3}}\n\n');
+        res.write('data: {"seq":4,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-4","name":"Malformed","color":"yellow"}]},"ownerStamp":{"dataOwnerId":"o1"}}\n\n');
+        res.write('data: {"seq":5,"type":"task_tags_changed","payload":{"tags":[{"id":"tag-5","name":"WrongOwner","color":"purple"}]},"ownerStamp":{"dataOwnerId":"o2","ownerGeneration":3}}\n\n');
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const stop = startHostEventBridge({
+      baseUrl: `http://127.0.0.1:${port}`,
+      token: 'test-token',
+      broadcast: (payload) => broadcasts.push(payload),
+      onTaskTagsChanged: (payload, ownerStamp) => {
+        receivedStamps.push(ownerStamp);
+        if (isDataOwnerPushStamp(ownerStamp) && ownerStamp.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, activeOwner)) {
+          sent.push(['local-db:task-tags:changed', payload, ownerStamp]);
+        }
+      },
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(receivedStamps).toHaveLength(5);
+      }, { timeout: 2000 });
+    } finally {
+      stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    expect(broadcasts).toEqual([]);
+    expect(receivedStamps).toHaveLength(5);
+    expect(sent).toEqual([
+      [
+        'local-db:task-tags:changed',
+        { tags: [{ id: 'tag-1', name: 'Review', color: 'blue' }] },
+        activeOwner,
+      ],
+    ]);
   });
 });
 
@@ -886,6 +985,92 @@ it('enforces trusted renderer admission for local-db:messages:work-details in Ho
     client: { request: async () => ({ messages: [] }) },
   });
   await expect(noGuardHandlers.get('local-db:messages:work-details')!(event, 's1', {}, {})).rejects.toThrow(/Trusted renderer admission is required/);
+});
+
+it('forwards new_maker_worktree_branch_changed SSE events through onPluginPush with strict ownerStamp gating', async () => {
+  const activeOwner = { dataOwnerId: 'owner-a', ownerGeneration: 3 };
+  const staleOwner = { dataOwnerId: 'owner-a', ownerGeneration: 2 };
+  const sent: unknown[][] = [];
+  const broadcasts: unknown[] = [];
+  const pluginPushes: Array<{ channel: string; payload: unknown; ownerStamp?: unknown }> = [];
+  let resolveDone!: () => void;
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve;
+  });
+
+  const server = http.createServer((req, res) => {
+    if (req.url?.startsWith('/events')) {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      res.flushHeaders();
+      res.write('data: {"seq":1,"type":"new_maker_worktree_branch_changed","snapshot":{"baseRepo":"/repo","sourceBranch":"release/v2","revision":2},"ownerStamp":{"dataOwnerId":"owner-a","ownerGeneration":3}}\n\n');
+      res.write('data: {"seq":2,"type":"new_maker_worktree_branch_changed","snapshot":{"baseRepo":"/repo","sourceBranch":"missing-stamp","revision":3}}\n\n');
+      res.write('data: {"seq":3,"type":"new_maker_worktree_branch_changed","snapshot":{"baseRepo":"/repo","sourceBranch":"stale-stamp","revision":4},"ownerStamp":{"dataOwnerId":"owner-a","ownerGeneration":2}}\n\n');
+      res.write('data: {"seq":4,"type":"text","sessionId":"s1"}\n\n');
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const win = {
+    isDestroyed: () => false,
+    webContents: {
+      send: (...args: unknown[]) => {
+        sent.push(args);
+      },
+    },
+  };
+  const stop = startHostEventBridge({
+    baseUrl: `http://127.0.0.1:${port}`,
+    token: 'test-token',
+    broadcast: (payload) => {
+      broadcasts.push(payload);
+      if ((payload as { seq?: number } | null)?.seq === 4) resolveDone();
+    },
+    onPluginPush: (channel, payload, ownerStamp) => {
+      pluginPushes.push({ channel, payload, ownerStamp });
+      deliverHostPreferencePush(channel, payload, ownerStamp, [win], () => true, () => activeOwner);
+    },
+  });
+
+  try {
+    await done;
+  } finally {
+    stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  expect(broadcasts).toEqual([{ seq: 4, type: 'text', sessionId: 's1' }]);
+  expect(pluginPushes).toEqual([
+    {
+      channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/repo', sourceBranch: 'release/v2', revision: 2 },
+      ownerStamp: activeOwner,
+    },
+    {
+      channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/repo', sourceBranch: 'missing-stamp', revision: 3 },
+      ownerStamp: undefined,
+    },
+    {
+      channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/repo', sourceBranch: 'stale-stamp', revision: 4 },
+      ownerStamp: staleOwner,
+    },
+  ]);
+  expect(sent).toEqual([
+    [
+      'maker:new-maker-worktree-branch:changed',
+      { baseRepo: '/repo', sourceBranch: 'release/v2', revision: 2 },
+      activeOwner,
+    ],
+  ]);
 });
 
 it('proxies all 8 single-writer auth account & login channels with trusted-renderer admission and sanitized error decoding', async () => {

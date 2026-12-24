@@ -8,6 +8,7 @@ import {
   SELECT_DOWNLOADER_SH,
   BUNDLED_NODE_VERSION,
   NODE_DIST_BASE_URL_DEFAULT,
+  NPM_RENAME_CONFLICT,
   PROBE_BUNDLED_NODE_SH,
   VERIFY_CODEX_LAYOUT_SH,
   REMOTE_SERVER_SCHEMA_VERSION,
@@ -38,6 +39,7 @@ export interface InstallResult extends ProbeResult {
 }
 
 export interface RemoteAgentInstallOptions {
+  automaticClaudeInstall?: boolean;
   copyCodexLogin?: boolean;
   missingCodexOnly?: boolean;
 }
@@ -76,6 +78,9 @@ export type InstallProgressEvent =
 
 const INSTALL_TIMEOUT_MS = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 15_000;
+const claudeRenameConflicts = new WeakMap<Pick<RemoteHost, 'exec'>, {
+  retryAt: number; installDir: string; nodeVersion: string | null; message: string;
+}>();
 
 const PI_PROBE_SH = String.raw`#!/usr/bin/env bash
 set -u
@@ -275,11 +280,20 @@ export async function installRemoteAgent(
   getProxySetup?: () => Promise<string>,
   options?: RemoteAgentInstallOptions,
 ): Promise<InstallResult> {
-  if (getProxySetup) {
+  const conflict = agentKind === 'claude-code' && options?.automaticClaudeInstall
+    ? claudeRenameConflicts.get(host) : undefined;
+  const coolingDown = conflict && Date.now() < conflict.retryAt;
+  if (getProxySetup || coolingDown) {
     const probe = await probeRemoteAgent(host, agentKind);
     if (probe.installed && probe.installedVersion) {
+      if (agentKind === 'claude-code') claudeRenameConflicts.delete(host);
       onEvent({ kind: 'ready', version: probe.installedVersion });
       return { ...probe, ready: true };
+    }
+    if (coolingDown && !probe.error && probe.nodeReady && probe.installDir === conflict.installDir &&
+        probe.nodeVersion === conflict.nodeVersion) {
+      onEvent({ kind: 'error', message: conflict.message });
+      return { ...probe, ready: false, error: conflict.message };
     }
   }
   const proxySetup = await getProxySetup?.() ?? '';
@@ -311,6 +325,17 @@ export async function installRemoteAgent(
   }
 
   const ready = result.exitCode === 0 && state.installed;
+  if (agentKind === 'claude-code') {
+    const message = state.error;
+    if (result.exitCode === 4 && message &&
+        /^npm install failed \(exit \d{1,3}\): (.+)$/.exec(message)?.[1] === NPM_RENAME_CONFLICT) {
+      claudeRenameConflicts.set(host, {
+        retryAt: Date.now() + 60_000, installDir: state.installDir, nodeVersion: state.nodeVersion, message,
+      });
+    } else {
+      claudeRenameConflicts.delete(host);
+    }
+  }
   if (!ready && !state.error) {
     state.error = result.stderr.trim() || `install exited ${result.exitCode}`;
     onEvent({ kind: 'error', message: state.error });

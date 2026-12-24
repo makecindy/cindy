@@ -168,15 +168,58 @@ describe('full-screen audio attachment controls', () => {
     expect(runtime.player.seek).not.toHaveBeenCalled();
     act(() => node('audioProgress').onResponderRelease(touch(156)));
     expect(runtime.player.seek).toHaveBeenNthCalledWith(1, 75);
+    expect(node('audioElapsed').children).toBe('01:15');
+    emit('paused', { currentTime: 22, duration: 100, canSeek: true });
+    expect(node('audioElapsed').children).toBe('01:15');
     emit('paused', { currentTime: 75, duration: 100, canSeek: true });
+    expect(node('audioElapsed').children).toBe('01:15');
+    emit('playing', { currentTime: 76, duration: 100, canSeek: true });
+    expect(node('audioElapsed').children).toBe('01:16');
     act(() => node('audioProgress').onResponderGrant(touch(25)));
     act(() => node('audioProgress').onResponderRelease(touch(-10)));
     expect(runtime.player.seek).toHaveBeenNthCalledWith(2, 0);
     act(() => node('audioProgress').onResponderGrant(touch(25)));
     act(() => node('audioProgress').onResponderTerminate());
     expect(runtime.player.seek).toHaveBeenCalledTimes(2);
-    node('audioProgress').onAccessibilityAction({ nativeEvent: { actionName: 'increment' } });
-    expect(runtime.player.seek).toHaveBeenNthCalledWith(3, 85);
+    act(() => node('audioProgress').onAccessibilityAction({ nativeEvent: { actionName: 'increment' } }));
+    expect(runtime.player.seek).toHaveBeenNthCalledWith(3, 10);
+  });
+
+  it('drops the requested position when a skip button is pressed before the transport reports it', () => {
+    render();
+    act(() => node('audioProgress').onLayout({ nativeEvent: { layout: { width: 212 } } }));
+    emit('paused', { currentTime: 22, duration: 100, canSeek: true });
+    act(() => node('audioProgress').onResponderGrant(touch(156)));
+    act(() => node('audioProgress').onResponderRelease(touch(156)));
+    expect(node('audioElapsed').children).toBe('01:15');
+    act(() => node('audioForwardTen').onPress());
+    expect(runtime.player.skip.mock.calls).toEqual([[10]]);
+    expect(node('audioElapsed').children).toBe('00:22');
+    act(() => node('audioProgress').onResponderGrant(touch(156)));
+    act(() => node('audioProgress').onResponderRelease(touch(156)));
+    expect(node('audioElapsed').children).toBe('01:15');
+    act(() => node('audioBackTen').onPress());
+    expect(runtime.player.skip.mock.calls).toEqual([[10], [-10]]);
+    expect(node('audioElapsed').children).toBe('00:22');
+  });
+
+  it('drops the requested position when the transport never reports it', () => {
+    vi.useFakeTimers();
+    try {
+      render();
+      act(() => node('audioProgress').onLayout({ nativeEvent: { layout: { width: 212 } } }));
+      emit('paused', { currentTime: 22, duration: 100, canSeek: true });
+      act(() => node('audioProgress').onResponderGrant(touch(156)));
+      act(() => node('audioProgress').onResponderRelease(touch(156)));
+      expect(runtime.player.seek).toHaveBeenLastCalledWith(75);
+      expect(node('audioElapsed').children).toBe('01:15');
+      act(() => vi.advanceTimersByTime(1499));
+      expect(node('audioElapsed').children).toBe('01:15');
+      act(() => vi.advanceTimersByTime(1));
+      expect(node('audioElapsed').children).toBe('00:22');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('distinguishes file-read and playback failures, then returns to real readiness on retry', () => {

@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 import {
+  AUTO_REVIEW_PROJECTION_VERSION,
   batchAutoReviewProjection,
   readAutoReviewProjection,
   readAutoReviewProjectionTransaction,
@@ -68,6 +69,31 @@ function stored(db: Database.Database) {
 }
 
 describe('durable Auto authority projection', () => {
+  it.each(['turn', 'steer'] as const)('drops the prior Lead intent after a shared guest %s when appending or rebuilding', delivery => {
+    const db = open();
+    add(db, 'lead-input', 'lead', 1, 'Use the approved draft.');
+    expect(read(db).reviewIntent).toBe('Use the approved draft.');
+    add(db, 'guest-input', 'lead', 2, 'Review the summary.', 'user', {
+      sharedTaskAuthor: { memberId: 'guest' }, autoReviewUserText: 'Review the summary.', delivery,
+    });
+    const expected = { earlierUserMessages: [], currentUserMessage: '', historyOmitted: true };
+    expect(read(db).reviewIntent).toEqual(expected);
+    db.prepare('UPDATE auto_review_projections SET projected_revision=-1').run();
+    expect(read(db).reviewIntent).toEqual(expected);
+  });
+
+  it('rebuilds a prior cached projection that predates shared guest invalidation', () => {
+    const db = open();
+    add(db, 'lead-input', 'lead', 1, 'Use the approved draft.');
+    add(db, 'guest-input', 'lead', 2, 'Review the summary.', 'user', {
+      sharedTaskAuthor: { memberId: 'guest' }, autoReviewUserText: 'Review the summary.', delivery: 'turn',
+    });
+    read(db);
+    const previous = { ...JSON.parse(stored(db).payload), reviewIntent: 'Use the approved draft.', reviewUnverified: false };
+    db.prepare('UPDATE auto_review_projections SET version=4, payload=?').run(JSON.stringify(previous));
+    expect(read(db).reviewIntent).toEqual({ earlierUserMessages: [], currentUserMessage: '', historyOmitted: true });
+  });
+
   it.each(['insert', 'answer', 'delete', 'clear', 'rewind'])(
     'keeps %s writes and rebuilds evidence after corrupt summaries with live and legacy connections',
     (operation) => {
@@ -161,7 +187,7 @@ describe('durable Auto authority projection', () => {
     const rebuilt=read(restarted);
     expect(rebuilt.sessionIntent).toEqual(afterResource.sessionIntent);
     expect(rebuilt.reviewIntent).toEqual(afterResource.reviewIntent);
-    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({version:4});
+    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: AUTO_REVIEW_PROJECTION_VERSION });
   });
 
   it.each(['read', 'append'])('rebuilds a current-revision v3 projection with an unanswered card before %s', (entry) => {
@@ -178,14 +204,14 @@ describe('durable Auto authority projection', () => {
     }));
     if (entry === 'append') {
       add(db, 'followup', 'worker', 3, 'continue');
-      expect(db.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 4 });
+      expect(db.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: AUTO_REVIEW_PROJECTION_VERSION });
     }
     const expectedIntent = entry === 'append'
       ? { earlierUserMessages: ['read only'], currentUserMessage: 'continue' }
       : 'read only';
     expect(read(db)).toMatchObject({ sessionIntent: expectedIntent, reviewIntent: expectedIntent });
     expect(stored(db).revision).toBeGreaterThan(before.revision);
-    expect(db.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 4 });
+    expect(db.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: AUTO_REVIEW_PROJECTION_VERSION });
   });
 
   it.each([
@@ -209,7 +235,7 @@ describe('durable Auto authority projection', () => {
     }));
     const restarted = open(filename, false);
     expect(read(restarted)).toMatchObject({ sessionIntent: before.sessionIntent, reviewIntent: before.reviewIntent });
-    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 4 });
+    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: AUTO_REVIEW_PROJECTION_VERSION });
     add(restarted, 'reset', 'worker', 4, '');
     add(restarted, 'resume-again', 'worker', 5, 'allow', 'user', { delivery: 'steer', ...meta });
     expect(read(restarted)).toMatchObject({ sessionIntent: '', reviewIntent: '' });

@@ -130,6 +130,7 @@ it('keeps a native-docked drawer list local when the surrounding pane changes wi
   }
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   act(() => roots.splice(0).forEach(root => root.unmount()));
   state.platform = 'android'; state.reduceMotion = true; state.segments = ['devices']; state.width = 1000; state.anchorWidth = 1000;
   state.mounts = 0; state.unmounts = 0;
@@ -183,6 +184,37 @@ it.each(['ios', 'android'])('keeps the sidebar beside a wide group chat and hide
   expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe('none');
 });
 
+it('resizes the narrow Android dual-pane column down to 240dp while keeping task and list mounted', () => {
+  vi.stubEnv('EXPO_OS', 'android');
+  state.segments = ['sessions', '[sessionId]'];
+  const host = document.createElement('div'), root = createRoot(host); roots.push(root);
+  const select = vi.fn();
+  const render = (safeWidth: number) => {
+    state.width = safeWidth + 80;
+    act(() => root.render(<Scene detail homeSelect={select} detailSelect={select} />));
+  };
+  render(720);
+  act(() => (host.querySelector('[data-scroll]') as HTMLButtonElement).click());
+  const list = host.querySelector('[data-select]');
+  for (const width of [700, 680, 660, 659, 390, 660]) {
+    render(width);
+    expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe(width >= 660 ? 'box-none' : 'none');
+    expect(!!host.querySelector('[data-testid="session.paneDivider"]')).toBe(width >= 660);
+    expect(state.pan.config.enabled).toBe(width >= 660);
+    if (width >= 660) {
+      expect(state.divider.accessibilityValue).toMatchObject({ min: 240, max: width - 400 });
+    }
+    expect(host.querySelector('[data-select]')).toBe(list);
+    expect(list?.textContent).toBe('240');
+  }
+  render(701);
+  expect(state.pan.config.enabled).toBe(true);
+  expect(state.divider.accessibilityValue).toMatchObject({ min: 240, max: 301, now: 280 });
+  act(() => state.divider.onAccessibilityAction({ nativeEvent: { actionName: 'decrement' } }));
+  expect(state.divider.accessibilityValue.now).toBe(256);
+  expect(state.unmounts).toBe(0);
+});
+
 it('drags both panes together, clamps the bounds and retains width through route and orientation changes', () => {
   state.platform = 'ios'; state.segments = ['sessions', '[sessionId]'];
   let layout: ReturnType<typeof useSessionPaneLayout>;
@@ -220,7 +252,7 @@ it('drags both panes together, clamps the bounds and retains width through route
   state.width = 1000; render('task-b'); expect(layout!.sidebarWidth).toBe(420);
   act(() => state.pan.handlers.onStart());
   act(() => state.pan.handlers.onUpdate({ translationX: -1000 }));
-  expect(layout!.sidebarWidth).toBe(300);
+  expect(layout!.sidebarWidth).toBe(240);
   act(() => state.pan.handlers.onFinalize({}, false));
   expect(layout!.sidebarWidth).toBe(420);
   act(() => state.divider.onAccessibilityAction({ nativeEvent: { actionName: 'decrement' } }));

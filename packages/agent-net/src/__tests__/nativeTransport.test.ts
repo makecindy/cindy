@@ -17,6 +17,41 @@ import { NativeTransport, encodeNativeIo, type NativeEnginePort } from '../nativ
 import { CoreChannel } from '../transport.js';
 import { AGENT_NET_SESSION_V2, type PeerChannel } from '../types.js';
 
+it.each(['poll', 'idle read', 'shutdown'] as const)('reports native engine failure only for unexpected shutdown: %s', async mode => {
+  vi.useFakeTimers();
+  const local = generateIdentity('native');
+  const onFatal = vi.fn(), destroy = vi.fn(async () => {});
+  let rejectRead!: (error: Error) => void;
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'poll') throw new Error('poll failed');
+      return (command.op === 'identity' ? { deviceId: local.deviceId, transportKey: local.transportKey,
+        udpPort: null, features: mode === 'poll' ? [] : ['binary-io', 'native-wait'] } : undefined) as T;
+    },
+    async wait() { return false; },
+    async io(_input, waitMs) {
+      if (!waitMs) return encodeNativeIo({ ok: true, value: { written: [], poll: { packets: [], connections: [] } } });
+      return new Promise<Uint8Array>((_, reject) => { rejectRead = reject; });
+    },
+    destroy,
+  };
+  let transport: NativeTransport | undefined;
+  try {
+    transport = await NativeTransport.create(engine, { admit: () => true, admittedPeers: () => [], onIncoming() {}, onFatal });
+    await vi.advanceTimersByTimeAsync(20);
+    if (mode !== 'poll') {
+      if (mode === 'shutdown') await transport.close();
+      rejectRead(new Error('idle read failed'));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(onFatal).toHaveBeenCalledTimes(mode === 'shutdown' ? 0 : 1);
+    expect(destroy).toHaveBeenCalledTimes(1);
+  } finally {
+    await transport?.close();
+    vi.useRealTimers();
+  }
+});
+
 it('does not offer TURN on an older relay-UDP engine before late relay discovery', async () => {
   const local = generateIdentity('phone');
   const engine: NativeEnginePort = {
@@ -391,6 +426,64 @@ it('reads in the call that waited and writes beside it on a binary-io engine', a
     await settle();
     expect(closed).toBe(true);
     expect(waiting).toHaveLength(0);
+  } finally { await transport?.close(); vi.useRealTimers(); }
+});
+
+it('lets a quiet binary-io connection sleep longer without delaying writes, arrivals or admission changes', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const local = generateIdentity('native'), remote = generateIdentity('remote');
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  let version = 1, fullPolls = 0, wakes = 0;
+  const admits: number[] = [], writes: number[] = [];
+  const poll = { packets: [], connections: [{ id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+    remoteKey: remote.transportKey, events: [], data: [], rttUs: 0, sent: 0, received: 0, rotations: 0 }] };
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'admit') admits.push(performance.now());
+      if (command.op === 'identity') return { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: null, features: ['native-wait', 'binary-io'] } as T;
+      return (command.op === 'openStream' ? 1 : command.op === 'write' ? Buffer.from(command.data as string, 'base64url').length : undefined) as T;
+    },
+    wait: () => new Promise<boolean>(() => {}),
+    io: async (input, waitMs = 0) => {
+      const length = new DataView(input.buffer, input.byteOffset, input.byteLength).getUint32(0, true);
+      const header = JSON.parse(Buffer.from(input.subarray(4, 4 + length)).toString()) as { writes?: number[][]; poll: boolean };
+      if (header.writes?.length) writes.push(performance.now());
+      if (waitMs) {
+        await new Promise(resolve => setTimeout(resolve, waitMs));
+        wakes++;
+        return new Uint8Array(0);
+      }
+      if (header.poll) fullPolls++;
+      return encodeNativeIo({ ok: true, value: { written: (header.writes ?? []).map(([, , size]) => size), poll: header.poll ? poll : null } });
+    },
+    kick: () => {},
+    async destroy() {},
+  };
+  const channels: PeerChannel[] = [];
+  let transport: NativeTransport | undefined;
+  try {
+    transport = await NativeTransport.create(engine, { admit: () => true, admissionVersion: () => version,
+      admittedPeers: () => version === 1 ? [{ id: key, relayId: remote.deviceId }] : [], relayIdOf: () => remote.deviceId,
+      onIncoming: channel => { channels.push(channel); } });
+    await vi.advanceTimersByTimeAsync(3_000);
+    wakes = 0; fullPolls = 0;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(wakes).toBeLessThanOrEqual(20);
+    expect(fullPolls).toBeLessThanOrEqual(4);
+    expect(fullPolls).toBeGreaterThanOrEqual(3);
+
+    const sentAt = performance.now();
+    channels[0].send(Uint8Array.of(1, 2, 3));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toEqual([sentAt]);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    admits.length = 0;
+    const changedAt = performance.now();
+    version = 2;
+    transport.admissionChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(admits).toEqual([changedAt]);
   } finally { await transport?.close(); vi.useRealTimers(); }
 });
 
@@ -5945,6 +6038,100 @@ it('notifies both PathRouter and active WebRTC overlay when directStalled is rep
   } finally {
     socket?.close();
     await transport?.close();
+    vi.useRealTimers();
+  }
+});
+
+it('does not tight-poll io at 8ms while guarded writes await peer dataReset capability or when relay UDP sync is unsupported', async () => {
+  vi.useFakeTimers();
+  const host = generateIdentity('host-no-spin');
+  const peer = generateIdentity('peer-no-spin');
+  const peerKeyHex = Buffer.from(peer.transportKey, 'base64url').toString('hex');
+  let nextStream = 0;
+  let nativeCh: PeerChannel | null = null;
+  let ioWaitCalls: number[] = [];
+  let authorized = true;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const encodeBinaryPoll = (written: number[], connections: unknown[]) => {
+    const header = encoder.encode(JSON.stringify({
+      ok: true,
+      value: {
+        written,
+        poll: { packets: [], connections },
+      },
+    }));
+    const out = new Uint8Array(4 + header.length);
+    new DataView(out.buffer).setUint32(0, header.length, true);
+    out.set(header, 4);
+    return out;
+  };
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'identity') {
+        return {
+          deviceId: host.deviceId,
+          transportKey: host.transportKey,
+          udpPort: null,
+          features: ['binary-io'],
+        } as T;
+      }
+      if (command.op === 'openStream') return (++nextStream) as T;
+      if (command.op === 'write') return Buffer.from(command.data as string, 'base64url').length as T;
+      return undefined as T;
+    },
+    async io(input, waitMs = 0) {
+      const headerLen = new DataView(input.buffer, input.byteOffset, 4).getUint32(0, true);
+      const req = JSON.parse(decoder.decode(input.subarray(4, 4 + headerLen))) as { writes?: Array<[number, number, number]> };
+      const written = (req.writes ?? []).map(([, , len]) => len);
+      if (waitMs > 0) {
+        ioWaitCalls.push(waitMs);
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+      return encodeBinaryPoll(written, [{
+        id: 1,
+        established: true,
+        dead: false,
+        closedByPeer: false,
+        unacked: false,
+        remoteKey: peer.transportKey,
+        events: [],
+        data: [],
+        rttUs: 10_000,
+        sent: 0,
+        received: 0,
+        rotations: 0,
+      }]);
+    },
+    async destroy() {},
+  };
+  const transport = await NativeTransport.create(engine, {
+    admit: (candidate) => candidate === peerKeyHex,
+    onIncoming: (channel) => { nativeCh = channel; },
+    admittedPeers: () => [{ id: peerKeyHex, relayId: peer.deviceId }],
+    relayIdOf: (candidate) => (candidate === peerKeyHex ? peer.deviceId : undefined),
+    admissionVersion: () => 1,
+    relayUdpServer: 'relay.example.test:443',
+  }, [], true);
+  try {
+    await vi.advanceTimersByTimeAsync(20);
+    expect(nativeCh).not.toBeNull();
+    nativeCh!.send(Buffer.from('SECRET_BEFORE_CAP', 'utf8'), {
+      isAuthorized: () => authorized,
+      replacement: Buffer.from('DISABLED', 'utf8'),
+    });
+    ioWaitCalls = [];
+    await vi.advanceTimersByTimeAsync(500);
+    expect(ioWaitCalls.every((ms) => ms > 8)).toBe(true);
+    expect(ioWaitCalls.length).toBeLessThanOrEqual(4);
+    expect(nativeCh!.bufferedAmount).toBeGreaterThan(0);
+
+    authorized = false;
+    nativeCh!.scrubPendingGuarded?.();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(nativeCh!.bufferedAmount).toBe(0);
+  } finally {
+    await transport.close();
     vi.useRealTimers();
   }
 });

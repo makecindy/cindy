@@ -386,6 +386,11 @@ class FakeStorage implements GoalStorageLike {
   async set(state: GoalState): Promise<void> {
     this.rows.set(state.sessionId, { ...state });
   }
+  async updateIf(expected: GoalState, patch: Partial<GoalState>): Promise<GoalState | null> {
+    const existing = this.rows.get(expected.sessionId);
+    if (!existing || JSON.stringify(existing) !== JSON.stringify(expected)) return null;
+    return this.update(expected.sessionId, patch);
+  }
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 10));
@@ -1140,6 +1145,136 @@ describe('GoalController', () => {
     }
   });
 
+  it('resets a rejected dispatch after an edit commits even when history publication fails', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const local = makeController({ now: () => Date.now() });
+    const committed = Promise.withResolvers<void>();
+    const failPublication = Promise.withResolvers<void>();
+    let attempts = 0;
+    vi.spyOn(local.session, 'send').mockImplementation(async (
+      message: Parameters<FakeSession['send']>[0],
+      opts: Parameters<FakeSession['send']>[1],
+    ): Promise<SessionSendResult> => {
+      const content = typeof message === 'string' ? message : message.content;
+      local.session.sends.push({ content, originKind: opts?.origin?.kind });
+      attempts += 1;
+      opts?.onDispatching?.();
+      return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+    });
+    local.controller['deps'].commitEdit = async ({ expected, normalized, at }, assertCurrent, noteCommitted) => {
+      assertCurrent();
+      const updated = await local.storage.update(expected.sessionId, { ...normalized, updatedAt: at });
+      if (!updated) throw new Error('Goal disappeared');
+      noteCommitted();
+      committed.resolve();
+      await failPublication.promise;
+      throw new Error('goal history publish failed');
+    };
+
+    try {
+      await local.controller.setGoal({ sessionId: 's1', objective: 'old objective' });
+      const controllerState = local.controller as unknown as {
+        dispatchRejectionRetries: Map<string, { attempts: number; firstRejectedAt: number; retryNotBefore: number }>;
+        timers: Map<string, ReturnType<typeof setTimeout>>;
+      };
+      expect({
+        sendCount: local.session.sends.length,
+        storedObjective: (await local.storage.get('s1'))?.objective,
+        retryAttempts: controllerState.dispatchRejectionRetries.get('s1')?.attempts,
+        hasRetryTimer: controllerState.timers.has('s1'),
+      }).toEqual({ sendCount: 1, storedObjective: 'old objective', retryAttempts: 1, hasRetryTimer: true });
+      expect(controllerState.dispatchRejectionRetries.get('s1')?.attempts).toBe(1);
+      const retryTimer = controllerState.timers.get('s1');
+      expect(retryTimer).toBeDefined();
+      clearTimeout(retryTimer);
+      controllerState.timers.delete('s1');
+      vi.setSystemTime(1_500);
+      const update = local.controller.updateGoal('s1', { objective: 'new objective' });
+      await committed.promise;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(local.session.sends).toHaveLength(1);
+      failPublication.resolve();
+      await expect(update).rejects.toThrow('goal history publish failed');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(local.session.sends.at(-1)?.content).toContain('new objective');
+      expect(controllerState.dispatchRejectionRetries.get('s1')?.attempts).toBe(1);
+    } finally {
+      failPublication.resolve();
+      await local.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a rejected-goal retry after the post-failure state read is unavailable', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    let releasePreflight!: () => void;
+    const preflightGate = new Promise<boolean>((resolve) => {
+      releasePreflight = () => resolve(true);
+    });
+    let markPreflightStarted!: () => void;
+    const preflightStarted = new Promise<void>((resolve) => {
+      markPreflightStarted = resolve;
+    });
+    let gatePreflight = false;
+    const local = makeController({
+      now: () => Date.now(),
+      ensureInputReady: async () => {
+        if (!gatePreflight) return true;
+        markPreflightStarted();
+        return preflightGate;
+      },
+    });
+    let attempts = 0;
+    vi.spyOn(local.session, 'send').mockImplementation(async (
+      message: Parameters<FakeSession['send']>[0],
+      opts: Parameters<FakeSession['send']>[1],
+    ): Promise<SessionSendResult> => {
+      const content = typeof message === 'string' ? message : message.content;
+      local.session.sends.push({ content, originKind: opts?.origin?.kind });
+      attempts += 1;
+      opts?.onDispatching?.();
+      return attempts === 1
+        ? { accepted: false, reason: 'provider-rejected-before-dispatch' }
+        : { accepted: true };
+    });
+    local.controller['deps'].commitEdit = async () => {
+      throw new Error('goal transaction failed');
+    };
+    let retryAdvance: ReturnType<typeof vi.advanceTimersByTimeAsync> | undefined;
+
+    try {
+      await local.controller.setGoal({ sessionId: 's1', objective: 'old objective' });
+      gatePreflight = true;
+      retryAdvance = vi.advanceTimersByTimeAsync(500);
+      await preflightStarted;
+      const originalGet = local.storage.get.bind(local.storage);
+      let stateReads = 0;
+      vi.spyOn(local.storage, 'get').mockImplementation(async (sessionId) => {
+        stateReads += 1;
+        if (stateReads === 2) throw new Error('transient goal state read failure');
+        return originalGet(sessionId);
+      });
+
+      await expect(local.controller.updateGoal('s1', { objective: 'replacement objective' }))
+        .rejects.toThrow('goal transaction failed');
+      expect(stateReads).toBe(2);
+      releasePreflight();
+      await retryAdvance;
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      expect(local.session.sends).toHaveLength(2);
+      expect(local.session.sends.at(-1)?.content).toContain('old objective');
+      expect(await originalGet('s1')).toMatchObject({ status: 'active', objective: 'old objective' });
+    } finally {
+      releasePreflight();
+      await retryAdvance;
+      await local.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('fences a rejection retry awaiting input readiness when the objective changes', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
@@ -1719,6 +1854,34 @@ describe('GoalController', () => {
     const cont = buildContinuationDirective('think about it', null);
     expect(cont).not.toContain('refined_objective');
     expect(cont).toContain('goal_status');
+  });
+
+  it('pauses a moved-away goal only when it still matches what was packed', async () => {
+    await h.storage.set(seededGoal({ status: 'active', objective: 'old objective', turnsUsed: 2 }));
+    const packed = (state: GoalState | null) => (state?.objective === 'old objective' ? 'pause' as const : 'keep' as const);
+    expect(await h.controller.settleMovedGoal('s1', packed, 'paused: task moved to another computer')).toBe('paused');
+    expect(await h.storage.get('s1')).toMatchObject({
+      status: 'paused', objective: 'old objective', turnsUsed: 2, lastReason: 'paused: task moved to another computer',
+    });
+    expect(h.updates.at(-1)?.goal).toMatchObject({ status: 'paused' });
+
+    const editOn = (call: number, objective: string) => {
+      let calls = 0;
+      return (state: GoalState | null) => {
+        const decision = packed(state);
+        if (++calls === call) void h.storage.update('s1', { objective });
+        return decision;
+      };
+    };
+    await h.storage.set(seededGoal({ status: 'active', objective: 'old objective' }));
+    expect(await h.controller.settleMovedGoal('s1', editOn(1, 'edited while stopping'), 'paused: task moved to another computer'))
+      .toBe('kept');
+    expect(await h.storage.get('s1')).toMatchObject({ status: 'active', objective: 'edited while stopping' });
+
+    await h.storage.set(seededGoal({ status: 'active', objective: 'old objective' }));
+    await expect(h.controller.settleMovedGoal('s1', editOn(2, 'edited at the last moment'), 'paused: task moved to another computer'))
+      .rejects.toThrow('MIGRATION_TASK_CHANGED');
+    expect(await h.storage.get('s1')).toMatchObject({ status: 'active', objective: 'edited at the last moment' });
   });
 
   it('updateGoal changes objective on an active goal without changing counters or firing an extra turn', async () => {
@@ -5122,6 +5285,36 @@ describe('GoalController', () => {
     expect(st?.status).toBe('active');
     expect(st?.usageResetAt).toBeNull();
     expect(h.session.sends.length).toBe(before + 1);
+  });
+
+  it.each([
+    'Check quota settings',
+    'Your usage limit has been reached',
+    'HTTP 529 overloaded_error',
+    'Your subscription was cancelled. Check settings.',
+  ])('blocks a goal without retrying when the plugin asks for action: %s', async (message) => {
+    const session = new FakeSession('s1', 'acp');
+    const tryModelGroupRecovery = vi.fn(async () => true);
+    const local = makeController({ getSession: () => session, ensureSession: async () => session, tryModelGroupRecovery });
+    try {
+      await local.controller.setGoal({ sessionId: 's1', objective: 'Check the workspace' });
+      session.emit({
+        type: 'error', turnOrigin: { kind: 'goal' },
+        data: {
+          type: 'acp/prompt_end', isTerminal: true, reason: 'acp-action-required', message,
+          actionRequired: { action: 'open-plugin-settings' },
+        },
+      });
+      await tick();
+      expect(await local.storage.get('s1')).toMatchObject({
+        status: 'blocked', turnsUsed: 1, lastReason: `turn failed: ${message}`, usageResetAt: null,
+      });
+      await local.controller.resumeRestoredQuota(async () => true);
+      expect(tryModelGroupRecovery).not.toHaveBeenCalled();
+      expect(session.sends).toHaveLength(1);
+    } finally {
+      await local.controller.dispose();
+    }
   });
 
   it('reactive: an upstream-capacity turn error → usageLimited with a short resume window', async () => {

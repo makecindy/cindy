@@ -10,7 +10,6 @@ import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-
 import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
 import {
-  getRemoteSessionActivity,
   getRemoteTurnInboxPolicy,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -37,7 +36,8 @@ import {
   sortSessionsForMainList,
   type MainListPriorityContext,
 } from '../lib/mainListModel';
-import { sidebarPriorityContext } from '../lib/sidebarPriorityContext';
+import { remoteInboxPhase, sidebarPriorityContext, useRemoteActiveWorkerLinks } from '../lib/sidebarPriorityContext';
+import { useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 
 export type TaskInboxProps = Omit<SessionEntryRowsProps, 'entries' | 'onAction'> & {
   localUrgentSessionIds?: ReadonlySet<string>;
@@ -131,16 +131,19 @@ export function TaskInbox({
     subscribeInflightSilencedSessionIds,
     getInflightSilencedSessionIdsSnapshot,
   );
+  const runningScheduleRows = useRemoteRunningScheduleRows();
+  const remoteWorkerLinks = useRemoteActiveWorkerLinks();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const pendingInteractions = useSyncExternalStore(makerChatStore.subscribeAll, pendingInteractionKey);
   const inboxContext = useMemo(() => {
     const waiting = new Set(priorityContext.waitingSessionIds);
-    for (const id of pendingInteractions ? pendingInteractions.split('\n') : []) waiting.add(id);
+    const pending = new Set(pendingInteractions ? pendingInteractions.split('\n') : []);
+    for (const id of pending) waiting.add(id);
     return sidebarPriorityContext({ ...priorityContext, waitingSessionIds: waiting }, sessions,
-      (session) => getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase,
+      (session) => remoteInboxPhase(session, runningScheduleRows, pending.has(session.id)),
       { projectRemotePhasesById: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表整表远程活动
-  }, [priorityContext, sessions, pendingInteractions, remoteActivityRevision]);
+  }, [priorityContext, sessions, pendingInteractions, remoteActivityRevision, runningScheduleRows, remoteWorkerLinks]);
   const localSettlement = useTaskInboxSettlement(rows.activeSessionId);
   const { settledWhileOpen, explicitMoves, setExplicitMoves, settleMarkedRead } = completionSettlement ?? localSettlement;
   const [completing, setCompleting] = useState<ReadonlySet<string>>(EMPTY_KEYS);
@@ -168,7 +171,25 @@ export function TaskInbox({
     }
   }, [settleMarkedRead]);
   const expansion = useTaskInboxSectionExpansion();
-  const sortedSessions = useMemo(() => sortSessionsForMainList(sessions, 'recency'), [sessions]);
+  const runningRecencyContext = useMemo<MainListPriorityContext | undefined>(() => {
+    if (!inboxContext.runningActivityAtByRow?.size) return undefined;
+    return {
+      runningSessionIds: inboxContext.runningSessionIds,
+      remoteRunningRows: inboxContext.remoteRunningRows,
+      remotePriorityByRow: inboxContext.remotePriorityByRow,
+      runningActivityAtByRow: inboxContext.runningActivityAtByRow,
+      attentionSessionIds: new Set<string>(),
+    };
+  }, [
+    inboxContext.runningSessionIds,
+    inboxContext.remoteRunningRows,
+    inboxContext.remotePriorityByRow,
+    inboxContext.runningActivityAtByRow,
+  ]);
+  const sortedSessions = useMemo(
+    () => sortSessionsForMainList(sessions, 'recency', runningRecencyContext),
+    [sessions, runningRecencyContext],
+  );
   const { groups, workingByRow } = useMemo(() => {
     const result = new Map<TaskInboxSection, Session[]>(TASK_INBOX_SECTIONS.map((key) => [key, []]));
     const workingByRow = new Map<string, boolean>();

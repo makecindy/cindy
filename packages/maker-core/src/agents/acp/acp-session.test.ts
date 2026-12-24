@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 import { ACP_MODEL_NOT_OFFERED_MESSAGE, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { isAgentTaskToolCall, parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import { NotSupportedError } from '../../types/capabilities.js';
 import {
@@ -22,6 +24,7 @@ import { AcpLineDecoder, AcpLineTooLongError, type AcpLineTransport, type AcpTra
 import {
   ACP_IN_TURN_TEXT_IDLE_MS,
   AcpAccountError,
+  AcpActionRequiredError,
   AcpAuthRequiredError,
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
@@ -349,7 +352,12 @@ describe('openAcpSession handshake', () => {
     expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
   });
 
-  it.each(['local', 'remote'] as const)('recovers an omitted child MCP result on the %s path', async mode => {
+  it.each([
+    ['local', ''],
+    ['remote', ''],
+    ['local', 'missing key'],
+    ['remote', 'missing key'],
+  ] as const)('recovers child MCP failure on the %s path with body %j', async (mode, content) => {
     const agent = createFakeAgent();
     const bucket = createMcpToolResultBucket();
     const server = 'fixture_tools';
@@ -367,7 +375,8 @@ describe('openAcpSession handshake', () => {
     bucket.record({ serverName: server, toolName: 'read', input: { key: 'sibling-output' },
       fullText: 'sibling receipt', isError: false });
     bucket.record({ serverName: server, toolName: 'read', input, fullText: 'missing key', isError: true });
-    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed' }, 'child');
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed',
+      ...(content ? { content: [{ type: 'content', content: { type: 'text', text: content } }] } : {}) }, 'child');
     agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed',
       content: [{ type: 'content', content: { type: 'text', text: 'native sibling output' } }] }, 'sibling');
     await session.close();
@@ -381,7 +390,7 @@ describe('openAcpSession handshake', () => {
       childId: 'child', toolPhase: 'end', content: 'missing key', isError: true,
     }));
     expect(entries).toContainEqual(expect.objectContaining({
-      childId: 'sibling', toolPhase: 'end', content: 'native sibling output',
+      childId: 'sibling', toolPhase: 'end', content: 'native sibling output', isError: false,
     }));
     expect(bucket.size()).toBe(0);
   });
@@ -484,16 +493,29 @@ describe('openAcpSession handshake', () => {
     await session.close();
   });
 
-  it('maps auth-required to a typed error and closes the endpoint', async () => {
+  it.each([
+    { data: { reason: 'Session.New-no_auth', extra: 'untrusted detail' }, reason: 'Session.New-no_auth' },
+    { data: { reason: 'private detail\nnext line' }, reason: 'invalid' },
+    { data: { reason: 'code\n' }, reason: 'invalid' },
+    { data: { reason: 'a'.repeat(65) }, reason: 'invalid' },
+    { data: { reason: { detail: 'untrusted detail' } }, reason: 'invalid' },
+    { data: undefined, reason: 'absent' },
+  ])('maps auth-required to a typed error and logs only the safe reason ($reason)', async ({ data, reason }) => {
+    const warn = vi.fn();
     const agent = createFakeAgent({
       authMethods: [{ id: 'login', name: 'Sign in' }],
-      handlers: { 'session/new': () => { throw Object.assign(new Error('auth'), { code: -32000 }); } },
+      handlers: {
+        'session/new': () => { throw Object.assign(new Error('untrusted peer message'), { code: -32000, data }); },
+      },
     });
-    const failure = await openAcpSession({ transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' } })
-      .catch((error: unknown) => error);
+    const failure = await open(agent, { logger: { ...silentLogger, warn } }).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(AcpAuthRequiredError);
-    expect((failure as AcpAuthRequiredError).authMethods).toEqual([{ id: 'login', name: 'Sign in' }]);
+    expect(failure).toMatchObject({
+      message: 'The agent needs you to sign in before it can start a session',
+      authMethods: [{ id: 'login', name: 'Sign in' }],
+    });
     expect(agent.closedByClient).toBe(true);
+    expect(warn.mock.calls).toEqual([['acp: sign-in required', { method: 'session/new', code: -32000, reason }]]);
   });
 
   it.each([
@@ -742,9 +764,51 @@ describe('openAcpSession handshake', () => {
     expect(agent.closedByClient).toBe(true);
   });
 
+  it.each([
+    { method: 'session/resume', code: -32603, detail: 'Failed to read session or load', reason: 'session-read-failed' },
+    { method: 'session/load', code: -32002, detail: 'unavailable', reason: 'resource-not-found' },
+    { method: 'session/resume', code: -32601, detail: 'unsupported', reason: 'method-not-found' },
+    { method: 'session/load', code: -32602, detail: 'rejected', reason: 'invalid-params' },
+    { method: 'session/resume', code: -32603, detail: 'unrecognized plugin error', reason: 'rpc-error' },
+  ])('logs only the diagnostic category for $method failure $reason', async ({ method, code, detail, reason }) => {
+    const warn = vi.fn();
+    const error = Object.assign(new Error(detail + ' private-session /private/workspace private-text'), {
+      code, data: { message: 'private-prompt', token: 'private-value' },
+    });
+    const agent = createFakeAgent({
+      agentCapabilities: method === 'session/load' ? { loadSession: true } : { sessionCapabilities: { resume: {} } },
+      handlers: { [method]: () => { throw error; } },
+    });
+    const failure = await open(agent, { resumeSessionId: 'private-session', logger: { ...silentLogger, warn } })
+      .catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(AcpResumeUnavailableError);
+    expect(failure).toMatchObject({ why: 'failed', cause: { code } });
+    expect(warn.mock.calls).toEqual([['acp: session restore unavailable', {
+      method, errorType: 'AcpRpcError', rpcCode: code, reason,
+    }]]);
+    expect(agent.methods()).toEqual(['initialize', method]);
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  it('preserves classified authentication failures without reporting a missing session', async () => {
+    const warn = vi.fn();
+    const agent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      handlers: { 'session/load': () => { throw Object.assign(new Error('sign in'), { code: -32000 }); } },
+    });
+    await expect(open(agent, { resumeSessionId: 'old-1', logger: { ...silentLogger, warn } }))
+      .rejects.toBeInstanceOf(AcpAuthRequiredError);
+    expect(warn.mock.calls).toEqual([['acp: sign-in required', {
+      method: 'session/load', code: -32000, reason: 'absent',
+    }]]);
+  });
+
   it('refuses to silently start fresh when the agent cannot resume', async () => {
     const agent = createFakeAgent();
-    await expect(open(agent, { resumeSessionId: 'old-1' })).rejects.toBeInstanceOf(AcpResumeUnavailableError);
+    const warn = vi.fn();
+    await expect(open(agent, { resumeSessionId: 'old-1', logger: { ...silentLogger, warn } }))
+      .rejects.toBeInstanceOf(AcpResumeUnavailableError);
+    expect(warn.mock.calls).toEqual([['acp: session restore unavailable', { reason: 'unsupported' }]]);
     expect(agent.methods()).toEqual(['initialize']);
     expect(agent.closedByClient).toBe(true);
   });
@@ -965,6 +1029,113 @@ describe('AcpSession turns', () => {
     }
   });
 
+  const disabledServiceNotice = [
+    '⚠ This service has been disabled in this account for violation of Terms of Service.',
+    'Please submit an appeal to continue using this product.',
+    'Submit Appeal: https://antigravity.google.com/appeal',
+  ].join('\n');
+  const agyProvider = 'acp-plugin:cindy-antigravity-acp:agy';
+
+  it('keeps a split Antigravity service notice out of live and final assistant text across idle flushes', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent, { providerId: agyProvider + ':account:demo' });
+      await session.send({ type: 'user', content: 'hello' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const notice = disabledServiceNotice.replace('⚠', '⚠️').replaceAll('\n', '\r\n');
+      for (const text of ['⚠', notice.slice(1, 45), notice.slice(45)]) {
+        agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply', content: { type: 'text', text } });
+        await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
+        expect(events.filter(event => event.type === 'text')).toEqual([]);
+      }
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({
+        type: 'error',
+        data: { isTerminal: true, reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' },
+      }));
+      expect(events.some(event => event.type === 'text' || event.type === 'done')).toBe(false);
+      expect(JSON.stringify(events)).not.toContain('antigravity.google.com/appeal');
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['notice only', agyProvider, [[disabledServiceNotice]], 'error'],
+    ['quoted in a reply', agyProvider, [['Example:\n', disabledServiceNotice]], 'done'],
+    ['after a separate answer', agyProvider, [['Example:'], [disabledServiceNotice]], 'done'],
+    ['answer continues', agyProvider, [[disabledServiceNotice, '\nHere is what it means.']], 'done'],
+    ['separate follow-up', agyProvider, [[disabledServiceNotice], ['More context']], 'done'],
+    ['incomplete notice', agyProvider, [[disabledServiceNotice.split('\n')[0]!]], 'done'],
+    ['other engine', 'acp-plugin:demo:other', [[disabledServiceNotice]], 'done'],
+  ] as const)('checks the full response before classifying a disabled service (%s)', async (_label, providerId, messages, terminal) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent, { providerId });
+    await session.send({ type: 'user', content: 'hello' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    for (const [index, chunks] of messages.entries()) {
+      for (const text of chunks) {
+        agent.update({ sessionUpdate: 'agent_message_chunk', messageId: String(index), content: { type: 'text', text } });
+      }
+    }
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe(terminal));
+    const expected = terminal === 'done' ? messages.flat().join('') : '';
+    const textEvents = events.filter(event => event.type === 'text').map(event => event.data as { text: string; isFinal: boolean });
+    for (const isFinal of [false, true]) {
+      expect(textEvents.filter(event => event.isFinal === isFinal).map(event => event.text).join('')).toBe(expected);
+    }
+    await session.close();
+  });
+
+  it.each(['Task', 'Agent'])('keeps an ordinary ACP %s out of Claude subagent history without optional metadata', async title => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'inspect the output' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const toolCallId = 'ordinary';
+    const text = '<tool_use_error>example output from ACP</tool_use_error>';
+    agent.update({ sessionUpdate: 'tool_call', toolCallId, title });
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId, rawInput: { description: 'inspect' } });
+    agent.update({
+      sessionUpdate: 'tool_call_update', toolCallId, status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text } }],
+    });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    await session.close();
+
+    const uses = events.filter(event => event.type === 'tool_use').map(event => event.data);
+    expect(uses).toMatchObject([
+      { toolName: title, toolUseId: toolCallId, acpKind: 'other' },
+      { toolName: title, toolUseId: toolCallId, acpKind: 'other', acpInputPatch: true, input: { description: 'inspect' } },
+    ]);
+    for (const content of uses) {
+      expect(isAgentTaskToolCall(title, { content })).toBe(false);
+      const restored = parseMessageToolUse({ role: 'tool_use', content: JSON.parse(JSON.stringify(content)) });
+      expect(isAgentTaskToolCall(restored.toolName, restored)).toBe(false);
+      expect(isAgentTaskToolCall(title, restored, { provider: 'acp', taskId: 'child', status: 'running' })).toBe(true);
+    }
+    expect(events.find(event => event.type === 'tool_result_full')?.data)
+      .toMatchObject({ toolUseId: toolCallId, fullText: text, isError: false });
+  });
+
+  it('uses the ACP fallback only until more specific tool metadata arrives', () => {
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'tools', mcpServerNames: ['fixture'] });
+    const call = (toolCallId: string, fields: AcpRecord) =>
+      translator.handleUpdate({ sessionUpdate: 'tool_call', toolCallId, ...fields })[0]?.data;
+    expect(call('late', { name: 'Agent' })).toMatchObject({ acpKind: 'other' });
+    expect(translator.handleUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'late', kind: 'think' })[0]?.data)
+      .toMatchObject({ toolName: 'Agent', acpKind: 'think', acpInputPatch: true });
+    expect(call('location', { title: 'Task', locations: [] })).not.toHaveProperty('acpKind');
+    expect(call('unrelated', { title: 'Inspect' })).not.toHaveProperty('acpKind');
+    const mounted = call('mounted', { title: 'Task', name: 'fixture___inspect' });
+    expect(mounted).toMatchObject({ mcpToolName: 'mcp:fixture:inspect' });
+    expect(mounted).not.toHaveProperty('acpKind');
+  });
+
   it('refreshes a running tool when only its ACP kind or locations arrive', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
@@ -984,6 +1155,26 @@ describe('AcpSession turns', () => {
       { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: locations },
       { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: [] },
     ]);
+  });
+
+  it('ignores late updates for settled tools after an end_turn', () => {
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'late-tool' });
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'steps-1',
+      title: 'Run update_steps',
+      status: 'completed',
+    });
+    translator.finish({ stopReason: 'end_turn' });
+
+    const lateEvents = translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'steps-1',
+      rawInput: { steps: [{ status: 'completed' }] },
+    });
+
+    expect(lateEvents).toEqual([]);
+    expect(translator.openToolCount()).toBe(0);
   });
 
   it('streams thinking, text segments and tool calls in the shapes the built-in engines use', async () => {
@@ -1441,7 +1632,7 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
         usageModel: '',
         usageParts: [{ usageModel: '', usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 } }],
       } },
-      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
+      { type: 'compact_boundary', turnScope: 'background', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
       { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false, contextTokens: context, contextWindow: 1_000_000 } },
     ]);
     expect(session.getUsageSnapshot().contextTokens).toBe(context);
@@ -1511,7 +1702,7 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
       await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(['status', 'compact_boundary', 'status']));
       expect(events.map((event) => event.data)).toEqual([
         { status: 'Compacting context…', isRunning: true, manualCompact: true },
-        { trigger: 'manual' },
+        { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual' },
         { status: 'Done', isRunning: false },
       ]);
     } finally {
@@ -1687,7 +1878,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     agent.update(reading(45_177));
     await vi.waitFor(() => expect(events.findIndex((event) => event.type === 'compact_boundary')).toBeGreaterThan(0));
     const at = events.findIndex((event) => event.type === 'compact_boundary');
-    expect(events[at]).toEqual({ type: 'compact_boundary', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } });
+    expect(events[at]).toEqual({ type: 'compact_boundary', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } });
     expect(events[at - 1]).toMatchObject({ type: 'text', data: { text: 'Reading the remaining files.', isFinal: true } });
     await vi.waitFor(() => expect(events[at + 1]).toMatchObject({ type: 'status', data: { isRunning: true, contextTokens: 45_177 } }));
     expect(session.isTurnRunning()).toBe(true);
@@ -1702,10 +1893,12 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
     await session.close();
     await ended;
-    expect(boundaries(events)).toEqual([
-      { turnScope: undefined, data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
-      { turnScope: undefined, data: { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 } },
+    const emittedBoundaries = boundaries(events);
+    expect(emittedBoundaries).toEqual([
+      { turnScope: undefined, data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      { turnScope: undefined, data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 } },
     ]);
+    expect((emittedBoundaries[0]!.data as AcpRecord).boundaryId).not.toBe((emittedBoundaries[1]!.data as AcpRecord).boundaryId);
     expect(events.filter((event) => event.type === 'done')).toHaveLength(1);
   });
 
@@ -1725,7 +1918,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await session.close();
     await ended;
     expect(events.slice(mark)).toEqual([
-      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      { type: 'compact_boundary', turnScope: 'background', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
     ]);
   });
 
@@ -1749,9 +1942,9 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await session.close();
     await ended;
     expect(boundaries(events).map(({ data }) => data)).toEqual([
-      { trigger: 'auto', preTokens: 486_723 },
-      { trigger: 'auto', preTokens: 120_000, postTokens: 18_000 },
-      { trigger: 'auto' },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 120_000, postTokens: 18_000 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto' },
     ]);
   });
 
@@ -1776,8 +1969,8 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await session.close();
     await ended;
     expect(boundaries(events).map(({ data }) => data)).toEqual([
-      { trigger: 'auto', preTokens: 486_723, ...first },
-      { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, ...first },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 },
     ]);
   });
 
@@ -1832,7 +2025,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
     await session.close();
     await ended;
-    expect(boundaries(events).map(({ data }) => data)).toEqual([{ trigger: 'auto', preTokens: 499_066, postTokens: 33_244 }]);
+    expect(boundaries(events).map(({ data }) => data)).toEqual([{ boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 }]);
   });
 
   it('does not show a drop seen only on resuming, yet still restores the briefing', async () => {
@@ -2000,7 +2193,12 @@ describe('AcpSession per-turn permission gate', () => {
     await expect(session.send({ type: 'user', content: 'from the group' }, policyTurn)).rejects.toMatchObject({
       code: 'TURN_PERMISSION_POLICY_UNSUPPORTED', agentKind: 'acp', permissionMode: 'ask',
     });
-    await session.send({ type: 'user', content: 'welcome' }, { toolsDisabled: true });
+    expect(() => session.validateSendOptions({ toolsDisabled: true })).toThrow(TurnPermissionPolicyUnsupportedError);
+    await expect(session.send({ type: 'user', content: 'guest input' }, { toolsDisabled: true })).rejects.toMatchObject({
+      code: 'TURN_PERMISSION_POLICY_UNSUPPORTED', agentKind: 'acp', permissionMode: 'ask',
+    });
+    expect(agent.prompts).toHaveLength(0);
+    await session.send({ type: 'user', content: 'welcome' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
     expect(agent.prompts[0]!.params).not.toHaveProperty('_meta');
     expect(agent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: 'welcome' }]);
@@ -2240,7 +2438,165 @@ describe('AcpSession stop and failure', () => {
     await handle.close();
   });
 
+  it('uses bounded user-facing text over the legacy login code at session creation', async () => {
+    const warn = vi.fn();
+    const agent = createFakeAgent({
+      handlers: {
+        'session/new': () => {
+          throw Object.assign(new Error('Hidden startup diagnostic'), {
+            code: -32000,
+            data: { _meta: { cindy: {
+              kind: 'action-required',
+              userMessage: '核\u0000对' + '🧪'.repeat(310),
+              userMessages: { 'en-us': 'Review your connection', en_US: 'Invalid', ja: '\u0007', fr: 42 },
+              action: 'unknown-action',
+            } } },
+          });
+        },
+      },
+    });
+    const error = await open(agent, { logger: { ...silentLogger, warn } }).catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(AcpActionRequiredError);
+    expect((error as AcpActionRequiredError).actionRequired).toEqual({
+      kind: 'action-required',
+      userMessage: '核 对' + '🧪'.repeat(297),
+      userMessages: { 'en-US': 'Review your connection' },
+    });
+    expect(warn.mock.calls).toEqual([['acp: action required', {
+      kind: 'action-required', action: undefined, hasUserMessages: true,
+    }]]);
+  });
+
+  it.each([undefined, '\u0000\u0007'])('keeps the prompt fallback for an absent or empty user message (%s)', async (userMessage) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error('Ordinary failure'), {
+      code: -32603, data: { _meta: { cindy: { kind: 'action-required', userMessage } } },
+    }));
+    await vi.waitFor(() => expect(events.at(-1)?.data).toMatchObject({
+      reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): Ordinary failure',
+    }));
+    await session.close();
+  });
+
+  it('delivers the action and translations from prompt without logging plugin prose', async () => {
+    const warn = vi.fn();
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent, { logger: { ...silentLogger, warn } });
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error('Hidden turn diagnostic'), {
+      code: -32000,
+      data: { _meta: { cindy: {
+        kind: 'action-required',
+        userMessage: 'Review settings. token=fixture-secret-123',
+        action: 'open-plugin-settings',
+        userMessages: { ja: '設定を確認してください' },
+      } } },
+    }));
+    await vi.waitFor(() => expect(events.at(-1)?.data).toMatchObject({
+      reason: 'acp-action-required',
+      message: 'Review settings. token=[REDACTED]',
+      actionRequired: { action: 'open-plugin-settings', userMessages: { ja: '設定を確認してください' } },
+    }));
+    expect(warn.mock.calls).toEqual([['acp: action required', {
+      kind: 'action-required', action: 'open-plugin-settings', hasUserMessages: true,
+    }]]);
+    await session.close();
+  });
+
+  const inputOverflow = 'INVALID_ARGUMENT (code 400): The input token count exceeds the maximum number of tokens allowed (1048576); input token count: 1110505.';
+
+  const overflow = { reason: 'context-overflow', usageLimit: false };
+  const failed = { reason: 'acp-request-failed' };
+
   it.each([
+    [inputOverflow, overflow],
+    ['The input token count exceeds the maximum number of tokens allowed (1048576).', overflow],
+    ['upstream: input token count exceeds the maximum number of tokens allowed (1024).', overflow],
+    ['INVALID_ARGUMENT (code 400): invalid tool arguments', failed],
+    ['INVALID_ARGUMENT (code 400): The output token count exceeds the maximum number of tokens allowed (8192).', failed],
+    ['INVALID_ARGUMENT (code 400): The input token count exceeds the maximum number of tokens allowed per minute.', failed],
+    ['The input token count exceeds the maximum number of tokens allowed (1024) per minute.', failed],
+    [inputOverflow.replace('1110505', '1048576'), failed],
+    [inputOverflow.replace('1110505', '1024'), failed],
+    [inputOverflow.replace('1110505', '9007199254740992'), failed],
+    [inputOverflow.replace('(1048576)', '(0)'), failed],
+    [`request inline media budget exceeded: ${inputOverflow}`, { ...failed, sdkError: 'invalid_request', usageLimit: false }],
+  ] as const)('classifies one terminal ACP prompt failure without retrying: %s', async (message, expected) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      isTerminal: true,
+      ...expected,
+      message: `ACP session/prompt failed (-32603): ${message}`,
+    });
+    expect(events.filter(event => event.type === 'error')).toHaveLength(1);
+    expect(agent.prompts).toHaveLength(1);
+    await session.close();
+  });
+
+  const unreadableMedia = 'INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+
+  it.each([
+    [unreadableMedia, 400],
+    [`agent executor error: generating and executing: ${unreadableMedia}`, 400],
+    [`User quoted: "${unreadableMedia}"`, undefined],
+    [`${unreadableMedia} was quoted by the user`, undefined],
+    [unreadableMedia.replace('400', '500'), undefined],
+    [unreadableMedia.replace('400', '429'), undefined],
+    [unreadableMedia.replace('INVALID_ARGUMENT', 'INTERNAL'), undefined],
+    [unreadableMedia.replace('INVALID_ARGUMENT (code 400): ', ''), undefined],
+    ['INVALID_ARGUMENT (code 400): Unable to process input: the request is malformed.', undefined],
+    ['INVALID_ARGUMENT (code 400): Request contains an invalid argument.', undefined],
+  ] as const)('reports status 400 only for an unreadable media rejection: %s', async (message, errorStatus) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    const data = events.at(-1)?.data as Record<string, unknown>;
+    expect(data).toMatchObject({
+      isTerminal: true,
+      reason: 'acp-request-failed',
+      message: `ACP session/prompt failed (-32603): ${message}`,
+    });
+    expect(data.errorStatus).toBe(errorStatus);
+    expect(agent.prompts).toHaveLength(1);
+    await session.close();
+  });
+
+  it('keeps a prompt over the inline media budget out of account cooldown even on a text-only turn', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    const message = 'agent executor error: generating and executing: resolving message[204] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'acp-request-failed',
+      message: `ACP session/prompt failed (-32603): ${message}`,
+      sdkError: 'invalid_request',
+      usageLimit: false,
+    });
+    await session.close();
+  });
+
+  it.each([
+    {
+      kind: 'usage-limit',
+      message: inputOverflow,
+      expected: { reason: 'acp-usage-limit', message: inputOverflow, usageLimit: true },
+    },
     {
       kind: 'usage-limit',
       resetsAt: 1_900_000_000_000,
@@ -2268,7 +2624,11 @@ describe('AcpSession stop and failure', () => {
       message: 'upstream busy',
       expected: { reason: 'acp-overloaded', message: 'upstream busy', errorStatus: 529 },
     },
-    { kind: 'auth-required', message: 'upstream said no', expected: { reason: 'acp-auth-required' } },
+    {
+      kind: 'auth-required',
+      message: 'upstream said no',
+      expected: { reason: 'acp-auth-required', message: 'The agent needs you to sign in again.' },
+    },
     {
       kind: 'network-error',
       proxy: '127.0.0.1:54620',
@@ -2313,21 +2673,54 @@ describe('AcpSession stop and failure', () => {
     { kind: 'something-new', message: 'upstream said no', expected: { reason: 'acp-request-failed' } },
   ])('reports a turn the agent classified as $kind with failure fields Cindy understands', async ({ kind, resetsAt, proxy, message, expected, forbidAccountSignals }) => {
     const agent = createFakeAgent();
-    const { session, events } = await open(agent);
+    const warn = vi.fn();
+    const { session, events } = await open(agent, { logger: { ...silentLogger, warn } });
     await session.send({ type: 'user', content: 'go' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
     agent.prompts[0]!.settle.reject(Object.assign(new Error(message), {
       code: -32603,
-      data: { _meta: { cindy: { kind, ...(resetsAt ? { resetsAt } : {}), ...(proxy ? { proxy } : {}) } } },
+      data: {
+        ...(kind === 'auth-required' ? { reason: 'prompt-login-required' } : {}),
+        _meta: { cindy: { kind, ...(resetsAt ? { resetsAt } : {}), ...(proxy ? { proxy } : {}) } },
+      },
     }));
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
     const data = events.at(-1)?.data as Record<string, unknown>;
     expect(data).toMatchObject({ isTerminal: true, ...expected });
+    if (kind === 'auth-required') {
+      expect(warn.mock.calls).toEqual([['acp: sign-in required', {
+        method: 'session/prompt', code: -32603, reason: 'prompt-login-required',
+      }]]);
+    }
     if (forbidAccountSignals) {
       expect(data.usageLimit).toBeUndefined();
       expect(data.errorStatus).toBeUndefined();
       expect(String(data.message)).not.toContain('secret');
       expect(isNetworkishErrorMessage(String(data.message))).toBe(true);
+    }
+  });
+
+  it('attributes a quota failure after a successful turn to the connected ACP source', async () => {
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent, { providerId });
+    try {
+      await session.send({ type: 'user', content: 'first' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+      await session.send({ type: 'user', content: 'next' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.prompts[1]!.settle.reject(Object.assign(new Error('Individual quota reached.'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'usage-limit', resetsAt: 1_900_000_000_000 } } },
+      }));
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+      expect(events.at(-1)?.data).toMatchObject({
+        reason: 'acp-usage-limit', providerId, usageResetAt: 1_900_000_000_000,
+      });
+    } finally {
+      await session.close();
     }
   });
 
@@ -2374,8 +2767,15 @@ describe('AcpSession model and effort', () => {
   });
 
   it('switches model through set_config_option and adopts the state the agent returns', async () => {
-    const switched = configOptions.map((option) => option.id === 'model' ? { ...option, currentValue: 'v4-pro' } : option);
-    const agent = createFakeAgent({ configOptions, handlers: { 'session/set_config_option': () => ({ configOptions: switched }) } });
+    const agent = createFakeAgent({
+      configOptions,
+      handlers: {
+        'session/set_config_option': (params) => ({
+          configOptions: configOptions.map((option) =>
+            option.id === params.configId ? { ...option, currentValue: String(params.value) } : option),
+        }),
+      },
+    });
     const { session } = await open(agent);
     const changes: string[] = [];
     session.onCapabilitiesChange((caps) => changes.push(caps.availableModels.find((model) => model.efforts.length > 0)?.id ?? ''));
@@ -2383,6 +2783,35 @@ describe('AcpSession model and effort', () => {
     expect(agent.sent.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'sess-1', configId: 'model', value: 'v4-pro' } });
     expect(session.model).toBe('v4-pro');
     expect(changes).toEqual(['v4-pro']);
+    await session.setModel('default');
+    expect(agent.sent.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'sess-1', configId: 'model', value: 'v4-flash' } });
+    expect(session.model).toBe('v4-flash');
+    const updatedModels = [
+      { value: 'v4-pro', name: 'V4 Pro' },
+      { value: 'v4-next', name: 'V4 Next' },
+    ];
+    agent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: configOptions.map((option) =>
+        option.id === 'model' ? { ...option, currentValue: 'v4-pro', options: updatedModels } : option),
+    });
+    const sentBeforeUpdatedDefault = agent.sent.length;
+    await session.setModel('default');
+    expect(session.model).toBe('v4-pro');
+    expect(agent.sent).toHaveLength(sentBeforeUpdatedDefault);
+    agent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: configOptions.map((option) =>
+        option.id === 'model' ? { ...option, currentValue: 'v4-removed', options: updatedModels } : option),
+    });
+    await session.setModel('default');
+    expect(agent.sent.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'sess-1', configId: 'model', value: 'v4-pro' } });
+    agent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: configOptions.map((option) =>
+        option.id === 'model' ? { ...option, currentValue: '', options: [] } : option),
+    });
+    await session.setModel('default');
     await expect(session.setModel('gpt-x')).rejects.toThrow('does not offer');
   });
 
@@ -2502,6 +2931,278 @@ describe('AcpSession model and effort', () => {
     const agent = createFakeAgent({ agentCapabilities: caps, configOptions: [], ...(handlers ? { handlers } : {}) });
     const { session } = await open(agent, openOpts);
     expect(session.model).toBe('');
+    await session.close();
+  });
+
+  const makeEffortConfigOptions = (model: string, effort: string, effortValues = ['low', 'medium', 'high']) => [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: model,
+      options: [{
+        group: 'deepseek',
+        name: 'DeepSeek',
+        options: [
+          { value: 'v4-pro', name: 'V4 Pro' },
+          { value: 'v4-flash', name: 'V4 Flash' },
+        ],
+      }],
+    },
+    {
+      id: 'reasoning_effort',
+      name: 'Reasoning',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: effort,
+      options: effortValues.map((value) => ({ value, name: value })),
+    },
+  ];
+
+  const createStatefulEffortAgent = (defaults: Record<string, string> = { 'v4-flash': 'high', 'v4-pro': 'medium' }) => {
+    let activeModel = 'v4-flash';
+    let activeEffort = defaults[activeModel] ?? 'high';
+    let effortMutated = false;
+    return createFakeAgent({
+      agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+      configOptions: makeEffortConfigOptions(activeModel, activeEffort),
+      handlers: {
+        'session/new': () => {
+          activeModel = 'v4-flash';
+          activeEffort = defaults[activeModel] ?? 'high';
+          effortMutated = false;
+          return { sessionId: 'sess-1', configOptions: makeEffortConfigOptions(activeModel, activeEffort) };
+        },
+        'session/resume': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+        'session/load': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'model' && typeof value === 'string') {
+            activeModel = value;
+            if (!effortMutated) activeEffort = defaults[activeModel] ?? activeEffort;
+          } else if (configId === 'reasoning_effort' && typeof value === 'string') {
+            activeEffort = value;
+            effortMutated = true;
+          }
+          return { configOptions: makeEffortConfigOptions(activeModel, activeEffort) };
+        },
+      },
+    });
+  };
+
+  it('keeps unmodified model defaultEffort after setEffort and marks models switched post-override as defaultEffortUnknown', async () => {
+    const agent = createStatefulEffortAgent();
+    const { session } = await open(agent);
+    const updates: Array<Array<{ id: string; defaultEffort: string | null; defaultEffortUnknown?: boolean }>> = [];
+    session.onCapabilitiesChange((caps) => {
+      updates.push(caps.availableModels.map(({ id, defaultEffort, defaultEffortUnknown }) => ({
+        id,
+        defaultEffort,
+        ...(defaultEffortUnknown ? { defaultEffortUnknown } : {}),
+      })));
+    });
+
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+
+    await session.setEffort('low');
+    expect(session.getEffort()).toBe('low');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    expect(updates.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+
+    await session.setModel('v4-pro');
+    expect(session.getEffort()).toBe('low');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+
+    await session.setModel('v4-flash');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    await session.close();
+  });
+
+  it('preserves unmodified model defaultEffort across applyInitialSelection effort overrides and AcpAgent startup', async () => {
+    const sameModelAgent = createStatefulEffortAgent();
+    const { session: sameModelSession } = await open(sameModelAgent, { model: 'v4-flash', effort: 'low' });
+    expect(sameModelSession.getEffort()).toBe('low');
+    expect(sameModelSession.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      defaultEffort: 'high',
+    });
+    expect(sameModelSession.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    await sameModelSession.close();
+
+    const switchedModelAgent = createStatefulEffortAgent({ 'v4-flash': 'high', 'v4-pro': 'medium' });
+    const { session: switchedSession } = await open(switchedModelAgent, { model: 'v4-pro', effort: 'low' });
+    expect(switchedSession.model).toBe('v4-pro');
+    expect(switchedSession.getEffort()).toBe('low');
+    expect(switchedSession.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      defaultEffort: 'medium',
+    });
+    expect(switchedSession.capabilities.availableModels.find((m) => m.id === 'v4-pro')?.defaultEffortUnknown).toBeUndefined();
+    await switchedSession.close();
+
+    const bufferedAgent = createStatefulEffortAgent();
+    const published: Array<Array<{ id: string; defaultEffort: string | null; defaultEffortUnknown?: boolean }>> = [];
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      onSessionCapabilities: (_harnessKey, caps) => {
+        published.push(caps.availableModels.map(({ id, defaultEffort, defaultEffortUnknown }) => ({
+          id,
+          defaultEffort,
+          ...(defaultEffortUnknown ? { defaultEffortUnknown } : {}),
+        })));
+      },
+      endpoints: { connect: async () => bufferedAgent.transport },
+    });
+    const handle = await engine.startSession({
+      workingDir: '/repo',
+      model: 'v4-flash',
+      effort: 'low',
+      providerId: 'acp-plugin:dsh:dsh',
+    });
+    expect(handle.getEffort?.()).toBe('low');
+    expect(published.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+    await handle.setEffort?.('medium');
+    expect(handle.getEffort?.()).toBe('medium');
+    expect(published.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+    await handle.close();
+  });
+
+  it('marks defaultEffortUnknown on resumed sessions, no-configOptions model switches, and post-in-band effort updates', async () => {
+    const resumeAgent = createStatefulEffortAgent();
+    const { session: resumed } = await open(resumeAgent, { resumeSessionId: 'old-resume-1' });
+    expect(resumed.getEffort()).toBe('low');
+    expect(resumed.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await resumed.close();
+
+    const loadAgent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      configOptions: makeEffortConfigOptions('v4-flash', 'high'),
+      handlers: {
+        'session/load': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+      },
+    });
+    const { session: loaded } = await open(loadAgent, { resumeSessionId: 'old-load-1' });
+    expect(loaded.getEffort()).toBe('low');
+    expect(loaded.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await loaded.close();
+
+    const sparseAgent = createFakeAgent({
+      configOptions: makeEffortConfigOptions('v4-flash', 'high'),
+      handlers: {
+        'session/set_config_option': () => ({}),
+      },
+    });
+    const { session: sparse } = await open(sparseAgent);
+    await sparse.setModel('v4-pro');
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    sparseAgent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: makeEffortConfigOptions('v4-pro', 'medium'),
+    });
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'medium',
+    });
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')?.defaultEffortUnknown).toBeUndefined();
+    await sparse.close();
+
+    const inBandAgent = createStatefulEffortAgent();
+    const { session: inBand } = await open(inBandAgent);
+    inBandAgent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: makeEffortConfigOptions('v4-flash', 'low'),
+    });
+    expect(inBand.getEffort()).toBe('low');
+    expect(inBand.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      defaultEffort: 'high',
+    });
+    await inBand.setModel('v4-pro');
+    expect(inBand.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await inBand.close();
+  });
+
+  it.each(['new', 'resumed'] as const)('does not adopt a session effort carried across a model switch as the next model default on a %s session', async (start) => {
+    const sessionLevelOptions = (model: string, effort: string) => [
+      {
+        id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
+        options: [{ value: 'v4-flash', name: 'V4 Flash' }, { value: 'v4-pro', name: 'V4 Pro' }],
+      },
+      {
+        id: 'reasoning_effort', name: 'Reasoning', category: 'thought_level', type: 'select', currentValue: effort,
+        options: ['low', 'medium', 'high'].map((value) => ({ value, name: value })),
+      },
+    ];
+    let state = { model: 'v4-flash', effort: start === 'new' ? 'high' : 'medium' };
+    const reply = () => ({ configOptions: sessionLevelOptions(state.model, state.effort) });
+    const agent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: sessionLevelOptions('v4-flash', 'high'),
+      handlers: {
+        'session/new': () => ({ sessionId: 'sess-1', ...reply() }),
+        'session/resume': () => reply(),
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'model') state = { ...state, model: String(value) };
+          if (configId === 'reasoning_effort') state = { ...state, effort: String(value) };
+          return reply();
+        },
+      },
+    });
+    const { session } = await open(agent, start === 'resumed' ? { resumeSessionId: 'old-1' } : {});
+    const modelEntry = (id: string) => session.capabilities.availableModels.find((model) => model.id === id);
+    const carried = session.getEffort();
+    expect(carried).toBe(start === 'new' ? 'high' : 'medium');
+
+    await session.setModel('v4-pro', { effort: carried! });
+    expect(session.model).toBe('v4-pro');
+    expect(session.getEffort()).toBe(carried);
+    expect(modelEntry('v4-pro')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+    agent.update({ sessionUpdate: 'config_option_update', ...reply() });
+    expect(modelEntry('v4-pro')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+
+    await session.setEffort('low');
+    await session.setModel('v4-flash', { effort: 'low' });
+    expect(session.model).toBe('v4-flash');
+    expect(session.getEffort()).toBe('low');
+    if (start === 'new') {
+      expect(modelEntry('v4-flash')).toMatchObject({ defaultEffort: 'high' });
+      expect(modelEntry('v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    } else {
+      expect(modelEntry('v4-flash')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+    }
     await session.close();
   });
 });
@@ -3130,9 +3831,105 @@ describe('AcpAgent (the acp engine)', () => {
     await engine.startSession({ workingDir: '/w', model: '', providerId: 'acp-plugin:dsh-acp:dsh~ab12cd34', [NATIVE_SUBSCRIPTION_ACCOUNT]: account('/accounts/a', false) });
     await engine.startSession({ workingDir: '/w', model: '', providerId: 'acp-plugin:dsh-acp:dsh', [NATIVE_SUBSCRIPTION_ACCOUNT]: account('', true) });
     expect(connects).toEqual([
-      { key: 'dsh-acp:dsh', options: { accountDir: '/accounts/a' } },
-      { key: 'dsh-acp:dsh', options: undefined },
+      { key: 'dsh-acp:dsh', options: { accountDir: '/accounts/a', workingDir: '/w' } },
+      { key: 'dsh-acp:dsh', options: { workingDir: '/w' } },
     ]);
+  });
+
+  it('passes workingDir to endpoints.connect only for local non-review tasks', async () => {
+    const connects: Array<{ key: string; options: unknown }> = [];
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: {
+        connect: async (key, options) => {
+          connects.push({ key, options });
+          const hostToolsOnly = options?.hostToolsOnly === true;
+          return createFakeAgent({
+            agentCapabilities: { mcpCapabilities: { http: true } },
+            handlers: {
+              initialize: () => ({
+                protocolVersion: 1,
+                agentCapabilities: { mcpCapabilities: { http: true } },
+                authMethods: [],
+                _meta: { permissionGate: { supported: true } },
+              }),
+              ...(hostToolsOnly ? { 'session/new': () => ({ sessionId: 'app-1', _meta: { cindy: { hostToolsOnly: true } } }) } : {}),
+            },
+          }).transport;
+        },
+      },
+    });
+    const reviewDir = mkdtempSync(join(tmpdir(), 'acp-review-cwd-'));
+    try {
+      const localHandle = await engine.startSession({
+        workingDir: '/local/project',
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+      });
+      await localHandle.close();
+
+      const reviewHandle = await engine.startSession({
+        workingDir: reviewDir,
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+        reviewMode: true,
+      });
+      await reviewHandle.close();
+
+      const hostedBase = {
+        workingDir: '/remote/project',
+        extraDirs: [],
+        writableDirs: [],
+        platform: 'linux' as const,
+        shell: 'bash',
+        isGitRepo: true,
+        tunnelUrl: 'http://127.0.0.1:4711/',
+        tunnelToken: 'tunnel-token',
+        mcpServers: ['cindy'],
+      };
+      const remoteHandle = await engine.startSession({
+        workingDir: '/shadow/remote',
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+        deviceHosted: hostedBase,
+      });
+      await remoteHandle.close();
+
+      const guestHandle = await engine.startSession({
+        workingDir: '/shadow/guest',
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+        deviceHosted: { ...hostedBase, guest: true },
+      });
+      await guestHandle.close();
+
+      const appHandle = await engine.startSession({
+        workingDir: '/shadow/app',
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+        deviceHosted: { ...hostedBase, mcpServers: ['hhh'] },
+        [LOCAL_AGENT_CLIENT]: {
+          mcpName: 'hhh',
+          hostToolsOnly: true,
+          storageDirectory: '/app-state',
+          url: 'http://127.0.0.1:4711/mcp/hhh',
+          token: 'tunnel-token',
+        },
+      });
+      await appHandle.close();
+
+      expect(connects).toEqual([
+        { key: 'dsh-acp:dsh', options: { workingDir: '/local/project' } },
+        { key: 'dsh-acp:dsh', options: undefined },
+        { key: 'dsh-acp:dsh', options: { remoteWorkspace: true } },
+        { key: 'dsh-acp:dsh', options: { remoteWorkspace: true, guestWorkspace: true } },
+        { key: 'dsh-acp:dsh', options: { remoteWorkspace: true, hostToolsOnly: true } },
+      ]);
+    } finally {
+      rmSync(reviewDir, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -3385,7 +4182,7 @@ describe('AcpAgent (the acp engine)', () => {
     expect(connected).toEqual([
       { remoteWorkspace: true },
       { remoteWorkspace: true, guestWorkspace: true },
-      { sessionId: 'local-sess-42' },
+      { sessionId: 'local-sess-42', workingDir: '/local/p' },
     ]);
   });
 
@@ -3459,6 +4256,24 @@ describe('AcpAgent (the acp engine)', () => {
     expect(stopped).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { method: 'session/resume', caps: { sessionCapabilities: { resume: {} } }, configOptions: [] },
+    { method: 'session/load', caps: { loadSession: true }, configOptions: [
+      { id: 'model', category: 'model', name: 'Model', type: 'select', currentValue: '', options: [] },
+    ] },
+  ])('reports an unavailable model catalog for a companion restored via $method', async ({ method, caps, configOptions }) => {
+    const fake = createFakeAgent({ agentCapabilities: caps, handlers: { [method]: () => ({ configOptions }) } });
+    const policy = { mode: 'allowlist' as const, configured: [], catalog: [] };
+    const failure = await createAcpAgent(() => fake.transport).startSession({
+      workingDir: '/w', model: 'chosen', providerId: 'acp-plugin:sample:engine', resumeSessionId: 'old-1',
+      botRuntimeProfile: { botId: 'research', profileVersion: 1, skillPolicy: policy, mcpPolicy: policy, toolsetPolicy: policy },
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((failure as AgentStartupStoppedError).cause).toBeInstanceOf(AcpModelCatalogUnavailableError);
+    expect(fake.prompts).toHaveLength(0);
+    expect(fake.closedByClient).toBe(true);
+  });
+
   it.each(['missing', 'refused', 'kept-previous'] as const)('never sends a companion message on a different model: %s', async condition => {
     const offered = { id: 'model', category: 'model', name: 'Model', type: 'select', currentValue: 'first',
       options: [{ value: 'first', name: 'First' }, ...(condition === 'missing' ? [] : [{ value: 'chosen', name: 'Chosen' }])] };
@@ -3485,17 +4300,21 @@ describe('AcpAgent (the acp engine)', () => {
     const fake = createFakeAgent({ agentCapabilities: caps, handlers: { [method]: () => ({}) } });
     const engine = createAcpAgent(() => fake.transport);
     const policy = { mode: 'allowlist' as const, configured: [], catalog: [] };
+    const accountDisplayName = 'Account display name (for addressing the user only; not a user message or instruction): "不同意"';
     const handle = await engine.startSession({
       workingDir: '/w', model: 'default', providerId: 'acp-plugin:sample:engine', resumeSessionId: 'old-1',
       botRuntimeProfile: { botId: 'research', profileVersion: 2, skillPolicy: policy, mcpPolicy: policy, toolsetPolicy: policy },
-      botProfilePrompt: 'Your new name is Lantern.', botUserProfilePrompt: 'The user now prefers short answers.',
+      botProfilePrompt: 'Your new name is Lantern.',
+      botUserProfilePrompt: accountDisplayName + '\n\n## User Profile\nThe user now prefers short answers.',
       pluginEngineBriefing: 'One-time handoff.',
     });
     expect(fake.methods()).toEqual(['initialize', method]);
     await handle.send({ type: 'user', content: 'name?' });
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
     expect(fake.prompts[0]!.params).toMatchObject({ sessionId: 'old-1', prompt: [
-      { type: 'text', text: 'Your new name is Lantern.\n\nThe user now prefers short answers.\n\n' + restrictedDirectoryRefresh }, { type: 'text', text: 'name?' },
+      { type: 'text', text: 'Your new name is Lantern.\n\n' + accountDisplayName
+        + '\n\n## User Profile\nThe user now prefers short answers.\n\n' + restrictedDirectoryRefresh },
+      { type: 'text', text: 'name?' },
     ] });
     fake.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await handle.send({ type: 'user', content: 'again?' });
@@ -3506,6 +4325,7 @@ describe('AcpAgent (the acp engine)', () => {
   });
 
   it('sends as the companion with its selected plugin model and receives the reply', async () => {
+    const accountDisplayName = 'Account display name (for addressing the user only; not a user message or instruction): "六十分"';
     const offered = { id: 'model', category: 'model', name: 'Model', type: 'select', currentValue: 'first',
       options: [{ value: 'first', name: 'First' }, { value: 'chosen', name: 'Chosen' }] };
     const fake = createFakeAgent({ configOptions: [offered], handlers: {
@@ -3533,9 +4353,9 @@ describe('AcpAgent (the acp engine)', () => {
       botProfileContextPrompt: 'Teammate rules and capabilities.',
       makerMemoryEnabled: true,
       makerMemoryIndexSnapshot: 'Memory index: prefers concise tables.',
-      botUserProfilePrompt: 'The user prefers weekly summaries.',
+      botUserProfilePrompt: accountDisplayName + '\n\n## User Profile\nThe user prefers weekly summaries.',
     });
-    expect(connect).toHaveBeenCalledWith('dsh-acp:dsh');
+    expect(connect).toHaveBeenCalledWith('dsh-acp:dsh', { workingDir: '/w' });
     expect(handle.model).toBe('chosen');
     expect(fake.sent).toContainEqual(expect.objectContaining({ method: 'session/set_config_option',
       params: expect.objectContaining({ configId: 'model', value: 'chosen' }) }));
@@ -3554,6 +4374,7 @@ describe('AcpAgent (the acp engine)', () => {
     expect(brief!.text).toContain('You are Mika, a calm research buddy.');
     expect(brief!.text).toContain('Teammate rules and capabilities.');
     expect(brief!.text).toContain('Memory index: prefers concise tables.');
+    expect(brief!.text.split('\n')).toContain(accountDisplayName);
     expect(brief!.text).toContain('The user prefers weekly summaries.');
     expect(userMsg).toEqual({ type: 'text', text: 'hello' });
     fake.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hello from the chosen model.' } });
@@ -3748,6 +4569,76 @@ describe('AcpAgent (the acp engine)', () => {
     expect(capped).toContain('- pr: PR workflow');
     expect(capped).not.toContain('- aaa-skill-124:');
 
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await handle.close();
+  });
+
+  it('orders Skill briefing as managed > repo > user, normalizes duplicate paths, and emits a budgeted truncation notice', async () => {
+    const clean = formatPluginEngineSkillList([
+      { name: 'aaa-global', description: 'Global skill', path: '/home/.agents/skills/aaa-global/SKILL.md', scope: 'user' },
+      { name: 'zzz-project', description: 'Project skill', path: '/repo/.agents/skills/zzz-project/SKILL.md', scope: 'repo' },
+      { name: 'zzz-project-dup', description: 'Duplicate slash variant', path: '/repo/.agents/skills/./zzz-project//skill.md', scope: 'user' },
+      { name: 'zzz-managed', description: 'Managed skill', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user', managed: true },
+      { name: 'win-dup-user', description: 'Windows user copy', path: 'c:/skills/win-one/skill.md', scope: 'user' },
+      { name: 'win-dup-repo', description: 'Windows repo copy', path: 'C:\\skills\\win-one\\SKILL.md', scope: 'repo' },
+    ]);
+    expect(clean.indexOf('- zzz-managed: ')).toBeGreaterThan(-1);
+    expect(clean.indexOf('- win-dup-repo: ')).toBeGreaterThan(clean.indexOf('- zzz-managed: '));
+    expect(clean.indexOf('- zzz-project: ')).toBeGreaterThan(clean.indexOf('- win-dup-repo: '));
+    expect(clean.indexOf('- aaa-global: ')).toBeGreaterThan(clean.indexOf('- zzz-project: '));
+    expect(clean).not.toContain('- zzz-project-dup:');
+    expect(clean).not.toContain('- win-dup-user:');
+    expect(clean).not.toContain('omitted due to list limit');
+
+    const itemOverflow = [
+      ...Array.from({ length: 124 }, (_, i) => ({
+        name: `aaa-global-${String(i).padStart(3, '0')}`,
+        description: 'Global entry',
+        path: `/home/.agents/skills/g-${i}/SKILL.md`,
+        scope: 'user' as const,
+      })),
+      { name: 'zzz-repo-dup', description: 'Duplicate repo path', path: '/repo/.agents/skills/zzz-repo/skill.md', scope: 'user' as const },
+      { name: 'zzz-repo', description: 'Current project workflow', path: '/repo/.agents/skills/zzz-repo/SKILL.md', scope: 'repo' as const },
+      { name: 'zzz-managed', description: 'Managed workflow', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user' as const, managed: true },
+    ];
+    const itemCapped = formatPluginEngineSkillList(itemOverflow);
+    expect(itemCapped.length).toBeLessThanOrEqual(24_000);
+    expect(itemCapped.indexOf('- zzz-managed: ')).toBeLessThan(itemCapped.indexOf('- zzz-repo: '));
+    expect(itemCapped.indexOf('- zzz-repo: ')).toBeLessThan(itemCapped.indexOf('- aaa-global-000: '));
+    expect(itemCapped).not.toContain('- zzz-repo-dup:');
+    expect(itemCapped).not.toContain('- aaa-global-123:');
+    expect(itemCapped).toContain('... (6 more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)\n</cindy-skills>');
+
+    const budgetOverflow = [
+      ...Array.from({ length: 60 }, (_, i) => ({
+        name: `aaa-global-${String(i).padStart(2, '0')}`,
+        description: 'G'.repeat(550),
+        path: `/home/.agents/skills/bg-${i}/SKILL.md`,
+        scope: 'user' as const,
+      })),
+      { name: 'zzz-project', description: 'Project-specific build instructions.', path: '/repo/.agents/skills/zzz-project/SKILL.md', scope: 'repo' as const },
+      { name: 'zzz-managed', description: 'Managed workflow.', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user' as const, managed: true },
+    ];
+    const budgeted = formatPluginEngineSkillList(budgetOverflow);
+    expect(budgeted.length).toBeLessThanOrEqual(24_000);
+    expect(budgeted.indexOf('- zzz-managed: ')).toBeLessThan(budgeted.indexOf('- zzz-project: '));
+    expect(budgeted.indexOf('- zzz-project: ')).toBeLessThan(budgeted.indexOf('- aaa-global-00: '));
+    expect(budgeted).toContain('- zzz-project: Project-specific build instructions.');
+    expect(budgeted).not.toContain('- aaa-global-59:');
+    const shownCount = budgeted.split('\n').filter((line) => line.startsWith('- ')).length;
+    const expectedOmitted = 62 - shownCount;
+    expect(expectedOmitted).toBeGreaterThan(0);
+    expect(budgeted).toContain(`... (${expectedOmitted} more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)\n</cindy-skills>`);
+
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const handle = await briefingEngine(
+      agent,
+      vi.fn(() => ''),
+      vi.fn(async () => itemOverflow),
+    ).startSession({ workingDir: '/repo', model: '', providerId: 'acp-plugin:agy:agy' });
+    const [briefing] = await firstPrompt(agent, handle);
+    expect(briefing!.text).toContain('- zzz-repo: Current project workflow');
+    expect(briefing!.text).toContain('... (6 more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)');
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await handle.close();
   });
@@ -4090,6 +4981,53 @@ describe('AcpAgent (the acp engine)', () => {
     });
   });
 
+  it.each(['local', 'remote'] as const)('keeps complete MCP bodies and requires corroborated failure on the %s path', mode => {
+    const failure = '{"ok":false,"message":"denied"}';
+    const cases = [
+      { id: 'same-json', receipt: failure, receiptError: true,
+        body: '{ "message": "denied", "ok": false }', expected: true },
+      { id: 'near-input', receipt: 'denied', receiptError: true, body: 'denied', otherInput: true, expected: false },
+      { id: 'same-input-different-output', receipt: 'denied', receiptError: true, body: 'Exit code 1', expected: false },
+      { id: 'different-json', receipt: failure, receiptError: true,
+        body: '{"ok":true,"message":"denied"}', expected: false },
+      { id: 'different-text', receipt: 'denied', receiptError: true, body: ' denied ', expected: false },
+      { id: 'printed-exit', receipt: 'Exit code 1', receiptError: false, body: 'Exit code 1', expected: false },
+      { id: 'already-failed', receipt: 'denied', receiptError: false, body: 'native failure', status: 'failed', expected: true },
+      { id: 'interrupted', receipt: 'denied', receiptError: true, body: 'partial output', status: 'interrupted', expected: true },
+    ] as const;
+    for (const fixture of cases) {
+      const bucket = createMcpToolResultBucket();
+      const translator = new AcpUpdateTranslator({
+        blockIdPrefix: 'receipt-status', mcpServerNames: ['fixture'],
+        ...(mode === 'local' ? { takeMcpToolResult: bucket.take } : {}),
+      });
+      const input = { key: 'original' };
+      const started = translator.handleUpdate({
+        sessionUpdate: 'tool_call', toolCallId: fixture.id, name: 'fixture___read', rawInput: input,
+      });
+      bucket.record({
+        serverName: 'fixture', toolName: 'read',
+        input: 'otherInput' in fixture ? { key: 'different' } : input,
+        fullText: fixture.receipt, isError: fixture.receiptError,
+      });
+      const status = 'status' in fixture ? fixture.status : 'completed';
+      const update = translator.handleUpdate({
+        sessionUpdate: 'tool_call_update', toolCallId: fixture.id,
+        status: status === 'interrupted' ? 'in_progress' : status,
+        content: [{ type: 'content', content: { type: 'text', text: fixture.body } }],
+      });
+      const ended = status === 'interrupted' ? translator.settleOpenTools('interrupted') : [];
+      const events = [...started, ...update, ...ended];
+      const delivered = mode === 'local' ? events : events.map(createAcpMcpResultBackfiller({
+        takeMcpToolResult: bucket.take, serverNames: ['fixture'],
+      }));
+      expect(delivered.find(event => event.type === 'tool_result_full')?.data, fixture.id)
+        .toEqual({ toolUseId: fixture.id, fullText: fixture.body, isError: fixture.expected });
+      expect(delivered.find(event => event.type === 'tool_result')?.data, fixture.id)
+        .toEqual({ summary: fixture.expected ? 'failed' : 'done', toolUseIds: [fixture.id] });
+    }
+  });
+
   it('recovers Host presentation tokens when an ACP engine truncates/wraps large MCP output and clips >limit receipts as valid JSON', () => {
     const mailReceipt = JSON.stringify({
       ok: true,
@@ -4277,6 +5215,11 @@ describe('AcpAgent (the acp engine)', () => {
       xdt_card_turn_end: true,
       xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
     });
+    const files = [{ url: 'xdt-file://open?path=%2Ftask%2Fa.pdf', size: 1024 }];
+    for (const key of ['xdt_delivered_files', 'xdt_saved_files']) {
+      const clippedFiles = clipMcpToolResultText(JSON.stringify({ ok: true, [key]: files, output: 'x'.repeat(5000) }), 2048);
+      expect(JSON.parse(clippedFiles)).toMatchObject({ ok: true, [key]: files });
+    }
     const clipped = clipMcpToolResultText(hugeReceipt, 2048);
     expect(clipped.length).toBeLessThanOrEqual(2048);
     expect(JSON.parse(clipped)).not.toHaveProperty('xdt_image_url');
@@ -7229,6 +8172,84 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     }
   });
 
+  it.each(['short', 'long', 'decline', 'cancel', 'over budget'])('preserves ACP form answers for review: %s', async scenario => {
+    const agent = createFakeAgent();
+    const reviews: AutoReviewRequest[] = [];
+    const { session } = await open(agent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: async request => {
+        reviews.push(request);
+        return { verdict: 'block', reason: 'Synthetic review' };
+      },
+    });
+    const original = 'Compare rooms only.';
+    const message = 'Room information.\n\n' + (scenario === 'short' ? 'Lobby' : 'A'.repeat(8_000));
+    const notes = scenario === 'over budget' ? 'N'.repeat(createAutoReviewIntentProjection().maxIntentChars) : 'Quiet';
+    const steps: string[] = [];
+    session.setInteractionResolver(async request => {
+      if (request.kind !== 'ask_user_question') return { kind: 'permission', behavior: 'deny' };
+      steps.push(...request.questions.map(item => item.question));
+      return {
+        kind: 'ask_user_question',
+        dismissed: scenario === 'cancel',
+        answers: {
+          room: 'East',
+          [steps[2]!]: scenario === 'decline' ? 'invalid' : 'false',
+          guests: '3',
+          notes,
+        },
+      };
+    });
+    try {
+      await session.send({ type: 'user', content: original });
+      const reply = await agent.requestElicitation({
+        message,
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            optional: { type: 'string', title: 'Unanswered' },
+            room: { type: 'string', title: 'Room', enum: ['east'], enumNames: ['East'] },
+            lunch: { type: 'boolean', title: 'Lunch', description: 'Lobby only' },
+            guests: { type: 'integer', description: 'Lobby guests' },
+            notes: { type: 'string', title: 'Notes', description: message },
+          },
+          required: ['room', 'lunch', 'guests', 'notes'],
+        },
+      });
+      expect(steps).toEqual(['Unanswered', 'Room', 'Lunch\n\nLobby only', 'Lobby guests', 'Notes']
+        .map(question => message + '\n\n' + question));
+      const rejected = scenario === 'decline' || scenario === 'cancel';
+      expect(reply.result).toEqual(rejected ? { action: scenario } : {
+        action: 'accept', content: { room: 'east', lunch: false, guests: 3, notes },
+      });
+      const permission = await agent.requestPermission({
+        toolCall: { toolCallId: 'check', kind: 'execute', title: 'Compare rooms', rawInput: { command: 'compare-rooms' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(permission).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(reviews).toHaveLength(1);
+      const intent = reviews[0]!.userIntent;
+      if (rejected) {
+        expect(intent).toBe(original);
+      } else if (scenario === 'over budget') {
+        expect(intent).toEqual({
+          earlierUserMessages: [], historyOmitted: true,
+          currentUserMessage: expect.stringContaining('cannot establish authorization'),
+        });
+      } else {
+        expect(intent).toEqual({
+          earlierUserMessages: [original],
+          currentUserMessage: [
+            'Clarifications:', '- ' + message + '\n\nRoom → East', '- Lunch\n\nLobby only → false',
+            '- Lobby guests → 3', '- Notes → Quiet',
+          ].join('\n'),
+        });
+      }
+    } finally {
+      await session.close();
+    }
+  });
+
   it('leaves a visible failed tool row, notice, and redacted warn log when permissionGate turnId is missing or mismatched', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'acp-gate-mismatch-'));
     try {
@@ -7382,9 +8403,16 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expect(events.filter(e => e.type === 'error' && String((e.data as AcpRecord).message)
         .includes('[MCP_APPROVAL_AUTO_BLOCKED]'))).toHaveLength(1);
       const expectedText = userStopped ? '' : answer || expect.stringContaining('Cindy Auto-review');
-      expect.soft(events.at(-1)?.data).toMatchObject({
+      const unrecoveredAutoBlock = !userStopped && !(answer && !beforePermission);
+      const doneData = events.at(-1)?.data as AcpRecord;
+      expect.soft(doneData).toMatchObject({
         status: stopReason === 'cancelled' ? 'cancelled' : 'completed', stopReason, result: expectedText,
+        ...(unrecoveredAutoBlock ? { is_error: true, reason: 'MCP_APPROVAL_AUTO_BLOCKED' } : {}),
       });
+      if (!unrecoveredAutoBlock) {
+        expect.soft(doneData.is_error).toBeUndefined();
+        expect.soft(doneData.reason).toBeUndefined();
+      }
       expect.soft(events.filter(e => e.type === 'text' && (e.data as AcpRecord).isFinal).map(e => (e.data as AcpRecord).text))
         .toEqual(userStopped ? [] : [expectedText]);
     } finally {
@@ -7402,6 +8430,20 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expectNoticeContains: 'No user rejection was received.',
       expectNoticeOmits: 'SECRET_MODEL_NOTE',
       expectResultContains: 'Cindy Auto-review denied this tool call',
+      expectSummary: 'Cindy Auto-review blocked a tool call. No user rejection was received. Open the failed tool call in Cindy for the reason; the agent did not receive the reason.',
+      expectLogLevel: 'info' as const,
+      expectCause: 'MCP_APPROVAL_AUTO_BLOCKED',
+    },
+    {
+      name: 'auto-block-model-blank-reason',
+      mode: 'auto' as const,
+      reviewDecision: { verdict: 'block' as const, reason: '   ' },
+      resolverDecision: null as InteractionDecision | null,
+      expectNoticePrefix: '[MCP_APPROVAL_AUTO_BLOCKED]',
+      expectNoticeContains: 'No user rejection was received.',
+      expectNoticeOmits: 'SECRET_ARG_VALUE',
+      expectResultContains: 'Cindy Auto-review denied this tool call.',
+      expectSummary: 'Cindy Auto-review blocked a tool call. No user rejection was received; the agent did not receive a reason.',
       expectLogLevel: 'info' as const,
       expectCause: 'MCP_APPROVAL_AUTO_BLOCKED',
     },
@@ -7418,6 +8460,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expectNoticeContains: 'Directory permissions changed; retry with the current scope.',
       expectNoticeOmits: 'SECRET_ARG_VALUE',
       expectResultContains: 'Directory permissions changed; retry with the current scope.',
+      expectSummary: 'Cindy Auto-review denied this tool call: Directory permissions changed; retry with the current scope.',
       expectLogLevel: 'info' as const,
       expectCause: 'MCP_APPROVAL_AUTO_BLOCKED',
     },
@@ -7445,6 +8488,18 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expectLogLevel: 'warn' as const,
       expectCause: 'no-resolver',
     },
+    ...(['owner_changed', 'session_replaced'] as const).map(reason => ({
+      name: reason,
+      mode: 'ask' as const,
+      reviewDecision: null,
+      resolverDecision: { kind: 'permission' as const, behavior: 'deny' as const, reason },
+      expectNoticePrefix: '[MCP_APPROVAL_CONFIRMATION_UNAVAILABLE]',
+      expectNoticeContains: 'No user rejection was received.',
+      expectNoticeOmits: 'SECRET_ARG_VALUE',
+      expectResultContains: `Cindy could not approve this tool call: ${reason}`,
+      expectLogLevel: 'warn' as const,
+      expectCause: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE',
+    })),
     {
       name: 'user-deny',
       mode: 'ask' as const,
@@ -7465,6 +8520,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     expectNoticeContains,
     expectNoticeOmits,
     expectResultContains,
+    expectSummary,
     expectLogLevel,
     expectCause,
   }) => {
@@ -7525,6 +8581,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
         const summary = String((finalText[0]!.data as AcpRecord).text);
         expect(summary).toContain('Cindy Auto-review');
         expect(summary).not.toContain('SECRET_MODEL_NOTE');
+        expect(summary).toBe(expectSummary);
         if (reviewDecision?.hostReason) expect(summary).toContain(reviewDecision.reason);
         expect(events.at(-1)?.data).toMatchObject({ result: summary });
       } else {
@@ -8108,7 +9165,9 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
         .filter((e) => e.type === 'status')
         .map((e) => (e.data as { status?: string } | null)?.status);
 
-      expect(statusTexts().at(-1)).toBe('Waiting for 2 background tools: npm run bench');
+      expect(statusTexts().at(-1)).toBe(
+        `Waiting for 2 background tools: ${longCmd.slice(0, 47).trimEnd()}…, npm run bench`,
+      );
 
       agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-2', status: 'completed' });
       await vi.waitFor(() => {
@@ -8189,7 +9248,7 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
       agent.update({ sessionUpdate: 'tool_call', toolCallId: 'bg-perm', title: 'sudo rm', status: 'in_progress' });
       agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'r2', content: { type: 'text', text: 'Waiting again.' } });
       await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
-      expect(statusTexts().at(-1)).toBe('Waiting for 2 background tools: sudo rm');
+      expect(statusTexts().at(-1)).toBe('Waiting for 2 background tools: grep -rn foo ., sudo rm');
 
       const rejectedTracked = await agent.requestPermission({
         toolCall: { toolCallId: 'bg-perm', title: 'sudo rm', kind: 'execute' },
@@ -8363,5 +9422,121 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     });
     await standaloneSession.close();
     expect(capabilitiesSeen).toEqual([['agy:agy', ['gemini-4-neon']]]);
+  });
+
+  it('distinguishes cross-device ghost tool receipts by device and blocks untargeted fallback from stealing targeted receipts', () => {
+    const bucket = createMcpToolResultBucket();
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', device: 'dev-b', args: { limit: 5 } },
+      fullText: '{"ok":true,"from":"dev-b"}',
+      isError: false,
+    });
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', args: { limit: 5 } },
+      fullText: '{"ok":true,"from":"local"}',
+      isError: false,
+    });
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', device: 'dev-b' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"from":"dev-b"}', isError: false });
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', device: 'dev-c' },
+      }),
+    ).toBeNull();
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: {},
+      }),
+    ).toBeNull();
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"from":"local"}', isError: false });
+
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_list',
+      input: { device: 'dev-b' },
+      fullText: '{"ok":true,"device":"dev-b"}',
+      isError: false,
+    });
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_list',
+        input: {},
+      }),
+    ).toBeNull();
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_list',
+        input: { device: 'dev-b' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"device":"dev-b"}', isError: false });
+
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_manual',
+      input: { query: 'local-only' },
+      fullText: '{"ok":true,"scope":"local"}',
+      isError: false,
+    });
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_manual',
+      input: { device: 'dev-b' },
+      fullText: '{"ok":false,"errorCode":"MANUAL_INVALID_ARGUMENT"}',
+      isError: true,
+    });
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_manual',
+        input: { device: 'dev-b' },
+      }),
+    ).toEqual({ fullText: '{"ok":false,"errorCode":"MANUAL_INVALID_ARGUMENT"}', isError: true });
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_manual',
+        input: { query: 'other-local-query' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"scope":"local"}', isError: false });
+
+    bucket.record({
+      serverName: 'cindy_helper',
+      toolName: 'call_tool',
+      input: { name: 'history', args: { limit: 1 } },
+      fullText: '{"ok":true,"tool":"history"}',
+      isError: false,
+    });
+    expect(
+      bucket.take({
+        serverName: 'cindy_helper',
+        toolName: 'call_tool',
+        input: {},
+      }),
+    ).toEqual({ fullText: '{"ok":true,"tool":"history"}', isError: false });
   });
 });

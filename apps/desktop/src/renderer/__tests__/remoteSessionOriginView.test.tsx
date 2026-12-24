@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { transferableAbortController } from 'node:util';
 import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { createMemoryRouter, MemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as focusScroll from '@/components/chat/animateFocusScroll';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
 import { WorktreeProvider } from '@/contexts/WorktreeContext';
@@ -11,9 +13,14 @@ import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataO
 import { remoteProjectsStore, useRemoteProjectSessionById } from '@/features/device-link/remoteProjectsStore';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
+import { ContentHeaderSlot } from '@/components/layout/ContentHeader';
+import { CCAgentFeatureLayout } from '@/features/cc-agent/CCAgentFeatureLayout';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { sessionsStore } from '@/lib/sessionsStore';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { getDefaultVoiceInputSettings } from '../../shared/voiceInputData';
 import type { AgentInputProjection } from '../../shared/agentInputQueue';
+import type { ModelGroupSwitchOffer } from '../../shared/modelGroups';
 import type { Session } from '@/lib/ccAgent.types';
 import i18n from '@/i18n';
 
@@ -125,7 +132,14 @@ it('does not use the former device row while the confirmed origin has no snapsho
   expect(result.current?.title).toBe('Current copy');
 });
 
-it('keeps the real session composer writable and sends to the new home with an offline former copy first', async () => {
+function installSessionViewApi(local?: {
+  platform: string;
+  row: Session;
+  detail: Promise<Session>;
+  message: { id: string; sessionId: string; clientId: string; role: string; content: string; createdAt: string };
+}, remote = session('Current copy')) {
+  type PatchListener = Parameters<typeof window.electronAPI.localDb.sessionsPush.onPatched>[0];
+  const listeners = new Set<PatchListener>();
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('CSS', { escape: (value: string) => value });
@@ -134,12 +148,12 @@ it('keeps the real session composer writable and sends to the new home with an o
   Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: () => {} });
   Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] });
   Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() });
-  const projection = (): AgentInputProjection => ({ sessionId: 'migrated-canonical', turnInProgress: false,
+  const projection = (): AgentInputProjection => ({ sessionId: local?.row.id ?? 'migrated-canonical', turnInProgress: false,
     pendingQueue: [], steeringQueueClientIds: [], queuePaused: false, queueExpanded: false,
     queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false, error: null,
     recovery: null, errorRetryText: null, credentialSwitchWait: null });
   const invoke = vi.fn(async (_device: string, channel: string) => {
-    if (channel === 'local-db:sessions:get') return session('Current copy');
+    if (channel === 'local-db:sessions:get') return remote;
     if (channel === 'maker:input:get-projection' || channel === 'maker:input:enqueue') return projection();
     if (channel === 'maker:get-capabilities') return h.capabilities;
     if (channel === 'maker:list-agent-skills' || channel === 'maker:list-agent-commands') return { success: true, skills: [], commands: [] };
@@ -150,9 +164,10 @@ it('keeps the real session composer writable and sends to the new home with an o
     return null;
   });
   const unsubscribe = () => () => {};
+  const enqueue = vi.fn(async () => projection());
   vi.stubGlobal('electronAPI', {
     remoteOutbox: { list: vi.fn(async () => []), upsert: vi.fn(async () => {}), remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) },
-    platform: 'linux', remoteSsh: { list: async () => ({ hosts: [] }), onStatusChanged: unsubscribe },
+    platform: local?.platform ?? 'linux', remoteSsh: { list: async () => ({ hosts: [] }), onStatusChanged: unsubscribe },
     worktreeListAll: async () => [], worktreeDetectCwd: async () => ({ isGitRepo: false, isInsideWorktree: false }),
     modelGroups: { get: async () => ({ routes: [] }) },
     binding: { resolveSession: async () => ({ attached: false }), onChanged: unsubscribe },
@@ -163,30 +178,40 @@ it('keeps the real session composer writable and sends to the new home with an o
     ghosts: { listSync: () => ({ ghosts: [] }), listPickerModels: async () => [], uiPrompts: async () => [], onChanged: unsubscribe },
     onNewMakerWorktreeBranchChanged: unsubscribe, onSelectionContextMenuAddToChat: unsubscribe,
     onUsageSessionSpendChanged: unsubscribe,
-    gitContext: { listAllPrRefs: async () => [], listPrRefs: async () => [], onPrRefsChanged: unsubscribe },
+    gitContext: { onChanged: unsubscribe, getForSession: async () => ({ source: 'none' }),
+      listAllPrRefs: async () => [], listPrRefs: async () => [], onPrRefsChanged: unsubscribe },
     sidebarSettings: { loadSnapshot: () => ({ dataOwnerId: h.owner, ownerGeneration: getDataOwnerGeneration().generation,
       hiddenProjectKeys: [], pinnedOrder: [], pinnedOrderIsAuthoritative: false, hiddenMainViewGhostIds: [] }), onHiddenProjectKeysChanged: unsubscribe },
     deviceLink: { invoke, getState: async () => ({ linkStatus: 'online', directDataDeviceIds: ['new-home'], connectionIssue: null }),
       subscribe: async () => undefined, unsubscribe: async () => undefined, onRemotePush: unsubscribe,
       onStatusChanged: unsubscribe, onPresenceChanged: unsubscribe, onControlTargetChanged: unsubscribe,
       onPeerLinkReset: unsubscribe, onResponsivenessChanged: unsubscribe },
-    maker: { listAvailableAgents: async () => ['codex'], getCapabilities: async () => h.capabilities,
+    maker: { plugins: { getState: async () => ({ effectiveEnabled: false }) }, listSideChats: async () => [],
+      listAvailableAgents: async () => ['codex'], getCapabilities: async () => h.capabilities,
       getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }), getGoalStatus: async () => null,
       onGoalStatusChanged: unsubscribe, getPendingInteractions: async () => [], onInteractionRequest: unsubscribe,
       onInteractionDismissed: unsubscribe, onTurnChangeSetUpdated: unsubscribe, listTurnChangeSets: async () => [],
       listDesktopCommands: async () => ({ success: true, commands: [] }), listAgentCommands: async () => ({ success: true, commands: [] }),
       listAgentSkills: async () => ({ success: true, skills: [] }), getSessionAgentSwitchIntent: async () => null,
       codexRuntimeRouteGet: async () => ({ authInjection: 'provider-oauth' }), onCodexRuntimeRouteChanged: unsubscribe,
-      auth: { onStateChanged: unsubscribe }, input: { getProjection: async () => projection(), onProjectionChanged: unsubscribe },
+      auth: { onStateChanged: unsubscribe }, input: { getProjection: async () => projection(), enqueue, onProjectionChanged: unsubscribe },
       silentEncryptedRetryGet: async () => ({ enabled: false }), crossAgent: { onStep: unsubscribe, detect: async () => ({ items: [] }) },
       onDesktopCommandTriggered: unsubscribe, onPiPackagesChanged: unsubscribe,
       onSessionCredentialSwitchApplied: unsubscribe, onSessionCredentialSwitchFailed: unsubscribe },
-    localDb: { sessions: { list: async () => [], get: async () => null, errorTailPending: async () => [] },
-      sessionsPush: { onCreated: unsubscribe, onPatched: unsubscribe },
-      subagentRuns: { list: async () => ({ runs: [] }), onChanged: unsubscribe }, messages: { list: async () => [] },
+    localDb: { sessions: { list: async () => local ? [local.row] : [], get: async () => local?.detail ?? null, errorTailPending: async () => [] },
+      sessionsPush: { onCreated: unsubscribe, onPatched: (listener: PatchListener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      } },
+      subagentRuns: { list: async () => ({ runs: [] }), onChanged: unsubscribe }, messages: { list: async () => local ? [local.message] : [] },
       recentWorkdirs: { list: async () => [], onChanged: unsubscribe }, projectAliases: { list: async () => [], onChanged: unsubscribe },
       orcaWorkflows: { listWorkersByLead: async () => [], getByLeadSession: async () => null } },
   });
+  return { invoke, listeners, enqueue };
+}
+
+it('keeps the real session composer writable and sends to the new home with an offline former copy first', async () => {
+  const { invoke } = installSessionViewApi();
   formerCopyFirst();
   remoteProjectsStore.pinSessionOrigin('new-home', 'migrated-canonical');
   await i18n.changeLanguage('zh-CN');
@@ -207,4 +232,210 @@ it('keeps the real session composer writable and sends to the new home with an o
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('new-home', 'maker:input:enqueue', expect.any(Array)));
   expect(invoke.mock.calls.some(([device]) => device === 'former-home')).toBe(false);
   expect(remoteProjectsStore.getDeviceSessions('former-home')).toHaveLength(1);
+});
+
+const remoteLead = {
+  leadDeviceId: 'lead-device', leadDeviceName: 'Studio', leadSessionId: 'lead-session', leadTitle: 'Team', workerLabel: 'worker',
+};
+
+it.each(['archived', 'active'] as const)('locks execution-device Worker history opened %s and preserves its draft', async status => {
+  const row: Session = {
+    ...session('Execution history'), id: `worker-history-${status}`, status, source: 'desktop', orcaRole: null,
+    orcaRemoteLead: status === 'active' ? remoteLead : { ...remoteLead, releasedAt: 1, runtimeClosed: true },
+  };
+  const message = { id: 'stored', sessionId: row.id, clientId: 'hit', role: 'user', content: 'Stored message', createdAt: row.createdAt };
+  const { listeners, enqueue } = installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message });
+  const patch = (changes: Partial<Session>) => act(() => {
+    for (const notify of listeners) notify({ sessionId: row.id, patch: changes });
+  });
+  await i18n.changeLanguage('zh-CN');
+  const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+      <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+    </MemoryRouter></FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+  await view.findByText(message.content);
+  const editor = view.container.querySelector<HTMLElement>('.ProseMirror')!;
+  const user = userEvent.setup();
+  const draft = status === 'active' ? 'Keep this' : '';
+  if (status === 'active') {
+    await user.type(editor, draft);
+    expect(editor.textContent).toBe(draft);
+    patch({ status: 'archived' });
+  }
+  await waitFor(() => expect(editor.getAttribute('contenteditable')).toBe('false'));
+  const send = view.getByRole('button', { name: i18n.t('newChat.sendButton.send') });
+  expect(send.hasAttribute('disabled')).toBe(true);
+  await user.click(editor);
+  await user.keyboard('ignored{Enter}{Control>}{Enter}{/Control}');
+  await user.paste('ignored');
+  await user.click(send);
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(editor.textContent).toBe(draft);
+  patch({ status: 'archived', orcaRemoteLead: null });
+  await waitFor(() => expect(editor.getAttribute('contenteditable')).toBe('true'));
+  expect(editor.textContent).toBe(draft);
+});
+
+it('requests a model group switch only after automatic retries end', async () => {
+  const message = 'Individual quota reached.';
+  const row: Session = { ...session('Limited task'), id: 'limited-task', source: 'desktop', workspaceKind: 'dialogue', workingDir: null };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row),
+    message: { id: 'stored', sessionId: row.id, clientId: 'hit', role: 'user', content: 'Stored message', createdAt: row.createdAt } });
+  const events = new Set<(payload: unknown) => void>();
+  const unsubscribe = () => () => {};
+  const projections = new Set<(projection: AgentInputProjection) => void>();
+  const switchOffer = vi.fn(async (): Promise<ModelGroupSwitchOffer> => ({ groupName: 'Backup', selection: { type: 'route', id: 'backup' },
+    agentKind: 'codex', providerId: 'backup', model: 'backup-model', modelName: 'Backup model', sourceName: 'Backup source', crossEngine: false }));
+  Object.assign(window.electronAPI.modelGroups, { switchOffer });
+  Object.assign(window.electronAPI.maker, {
+    onEvent: (listener: (payload: unknown) => void) => {
+      events.add(listener);
+      return () => events.delete(listener);
+    },
+    onInputProjection: (listener: (projection: AgentInputProjection) => void) => {
+      projections.add(listener);
+      return () => projections.delete(listener);
+    },
+    onStatusChanged: unsubscribe, persistTurnErrorDeferred: vi.fn(async () => undefined),
+  });
+  Object.assign(window.electronAPI.localDb, { onMessagesDeleted: unsubscribe, onSessionErrorPersisted: unsubscribe });
+  const fail = (data: Record<string, unknown>) => act(async () => {
+    for (const notify of events) notify({ sessionId: row.id, event: { type: 'error', source: 'acp',
+      hostTurn: { runtime: 'fixture-runtime', seq: 1 },
+      data: { message, reason: 'acp-usage-limit', usageLimit: true, errorStatus: 429, usageResetAt: Date.UTC(2099, 5, 15), ...data } } });
+  });
+  makerChatStore.__teardownGlobalListeners();
+  makerChatStore.initGlobalListeners();
+  try {
+    await i18n.changeLanguage('zh-CN');
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+        <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    await view.findByText('Stored message');
+    const offered = { name: /Backup model/ };
+    for (const retryAttempt of [1, 2, 3]) {
+      await fail({ isTerminal: false, willRetry: true, retryAttempt, maxRetries: 3 });
+      expect(makerChatStore.getSnapshot(row.id).recoverableError).toContain(message);
+      expect(view.queryByRole('button', offered)).toBeNull();
+    }
+    expect(switchOffer).not.toHaveBeenCalled();
+    await fail({ isTerminal: true, willRetry: false });
+    const failed: AgentInputProjection = { ...await window.electronAPI.maker.input.getProjection(row.id),
+      error: `${message} (HTTP 429)`, errorReason: 'acp-usage-limit', errorRetryText: 'Stored message' };
+    act(() => { for (const notify of projections) notify(failed); });
+    expect(await view.findByRole('button', offered)).toBeTruthy();
+    expect(view.getByText(/2099/)).toBeTruthy();
+    expect(switchOffer).toHaveBeenCalledExactlyOnceWith({ sessionId: row.id });
+  } finally {
+    cleanup();
+    makerChatStore.purgeSession(row.id);
+    makerChatStore.__teardownGlobalListeners();
+  }
+});
+
+it.each([
+  { status: 'active', orcaRemoteLead: { ...remoteLead, releasedAt: 0 } },
+  { status: 'archived', orcaRemoteLead: remoteLead },
+] as const)('locks the remote composer when a Worker becomes history ($status)', async patch => {
+  const row: Session = { ...session('Remote Worker'), source: 'desktop', orcaRemoteLead: remoteLead };
+  installSessionViewApi(undefined, row);
+  remoteProjectsStore.setDeviceSessions('new-home', 'New home', [row]);
+  remoteProjectsStore.pinSessionOrigin('new-home', row.id);
+  render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={['/cc-agent/migrated-canonical']}>
+      <CCAgentSessionView sessionIdProp={row.id} navigationMode="route-owner" />
+    </MemoryRouter></FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+  const editor = () => document.querySelector('[contenteditable="true"]');
+  await waitFor(() => expect(editor()).not.toBeNull());
+  act(() => remoteProjectsStore.applyPatch('new-home', row.id, patch));
+  await waitFor(() => expect(editor()).toBeNull());
+  expect(remoteProjectsStore.getDeviceSessions('new-home').find(s => s.id === row.id)).toMatchObject(patch);
+});
+
+it.each([
+  { platform: 'win32', remoteWorker: false },
+  { platform: 'darwin', remoteWorker: false },
+  { platform: 'win32', remoteWorker: true },
+])('focuses a loaded search hit with a pending session patch on $platform (remote worker: $remoteWorker)', async ({ platform, remoteWorker }) => {
+  const row: Session = {
+    ...session('Search task'), id: `local-search-${platform}-${remoteWorker}`, source: 'desktop', workspaceKind: 'dialogue', workingDir: null,
+    orcaRemoteLead: remoteWorker ? { ...remoteLead, releasedAt: 1 } : null,
+  };
+  const message = { id: 'stored', sessionId: row.id, clientId: 'hit', role: 'user', content: 'Find me', createdAt: row.createdAt };
+  const detail = Promise.withResolvers<Session>();
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
+  }));
+  const scrollIntoView = vi.fn();
+  const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView });
+  const { listeners } = installSessionViewApi({ platform, row, detail: detail.promise, message });
+  const url = `/cc-agent/${row.id}`;
+  const router = createMemoryRouter([{
+    element: <FeatureSidebarSlotProvider isCollapsed={false}>
+      <ContentHeaderSlot sidebarVisible showCollapsedActions={false} isSidebarRail={false} rightSidebarAvailable={false}>
+        <Outlet />
+      </ContentHeaderSlot>
+    </FeatureSidebarSlotProvider>,
+    children: [{ element: <CCAgentFeatureLayout />, children: [
+      { path: '/cc-agent/:sessionId', element: <CCAgentSessionView /> },
+    ] }],
+  }], { initialEntries: [url] });
+  const errors: unknown[] = [];
+  const focus = vi.spyOn(focusScroll, 'animateFocusScroll');
+  sessionsStore.reset();
+  try {
+    await sessionsStore.ensureByFilter('active');
+    await i18n.changeLanguage('zh-CN');
+    render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <RouterProvider router={router} onError={error => errors.push(error)} />
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    if (errors.length) throw errors[0];
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id).messages.some(m => m.clientId === message.clientId)).toBe(true));
+    expect(document.querySelector('header')?.textContent).toContain(row.title);
+    act(() => {
+      for (const notify of listeners) notify({ sessionId: row.id, patch: { effort: 'high' } });
+    });
+    const searchJump = { kind: 'conversation-search', sessionId: row.id, messageId: message.id, messageClientId: message.clientId };
+    vi.stubGlobal('Request', class extends Request {
+      constructor(input: RequestInfo | URL, init?: RequestInit) {
+        const signal = init?.signal;
+        if (!signal) {
+          super(input, init);
+          return;
+        }
+        const controller = transferableAbortController();
+        const abort = () => controller.abort(signal.reason);
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort', abort, { once: true });
+        super(input, { ...init, signal: controller.signal });
+      }
+    });
+    await act(async () => { await router.navigate(url, { state: { searchJump } }); });
+    if (errors.length) throw errors[0];
+    expect(router.state.location.state?.searchJump).toBeUndefined();
+    expect(document.querySelector('header')?.textContent).toContain(row.title);
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center' }));
+    expect(focus).toHaveBeenCalledTimes(1);
+    const target = focus.mock.calls[0][0].getTarget();
+    expect(target?.dataset.messageClientId).toBe(message.clientId);
+    expect(scrollIntoView.mock.contexts).toContain(target);
+    if (remoteWorker) {
+      expect(document.querySelector('header')?.textContent).toContain(i18n.t('ccAgent.sessionHeader.orcaRemoteLeadReleased', { device: 'Studio' }));
+      expect(document.querySelector('[contenteditable="true"]')).toBeNull();
+    }
+    expect(errors).toEqual([]);
+  } finally {
+    cleanup();
+    router.dispose();
+    focus.mockRestore();
+    if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    detail.resolve(row);
+    sessionsStore.reset();
+  }
 });

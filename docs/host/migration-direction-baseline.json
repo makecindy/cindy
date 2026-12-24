@@ -6,32 +6,26 @@
       "file": "apps/desktop/src/main/localDb/nativeAbiProbe.ts",
       "check": "sqlite",
       "reason": "打包后的原生模块 ABI 探针在隔离临时库执行写入，验证 SQLite 和向量扩展能正常工作。"
-    }
-  ],
-  "adoptable": [
-    {
-      "channel": "maker:hook-control:workspace-provider-source-get",
-      "access": "read",
-      "entry": "apps/desktop/src/main/hook-control/ipc.ts",
-      "conditions": "仅从当前账号 hook-workspace-provider-source.json 读取合法 entries，保持原字段和顺序。不得初始化管理器、收养频道、同步偏好、修盘或触发 set。返回前复核原账号及代次。"
     },
     {
-      "channel": "telegramBot:get-behavior",
-      "access": "read",
-      "entry": "apps/desktop/src/main/im/host.ts",
-      "conditions": "只查当前账号个人 Telegram 已保存配置。用 inspectTelegramBehavior 或 inspectTelegramPersona 取规范化值，缺文件按默认值，坏文件不修复、不删除。不得访问官方绑定、联机、同步资料或写设置。交付前复核账号代次和原窗。"
-    },
-    {
-      "channel": "telegramBot:get-persona",
-      "access": "read",
-      "entry": "apps/desktop/src/main/im/host.ts",
-      "conditions": "只查当前账号个人 Telegram 已保存配置。用 inspectTelegramBehavior 或 inspectTelegramPersona 取规范化值，缺文件按默认值，坏文件不修复、不删除。不得访问官方绑定、联机、同步资料或写设置。交付前复核账号代次和原窗。"
+      "file": "apps/desktop/src/main/linux-wayland-shortcuts/WaylandGlobalShortcutsService.ts",
+      "check": "profile",
+      "reason": "Linux Wayland 桌面专属全局快捷键门户（xdg-desktop-portal GlobalShortcuts）本地绑定标记，仅用于本机桌面重启与重连时静默恢复已绑定的系统快捷键，与无头 Host 无关。"
     }
   ],
+  "adoptable": [],
   "pending": [
     {
       "channel": "plugin-contributions:prepare",
       "conditions": "从不触发恢复写的安装快照核对原目录、批准修订、命名空间及真实发布来源。旧端退役后仅原执行者可打包，提交前复核写租约、账号代次、原文档及安装修订。preparedId 和制品绑定原发布实例与原窗。验未完成安装零恢复写、来源不明拒绝、新旧端无双写、跨窗与过期拒绝、固定中制品不误删、提交后仅 hold 正常交付且不重传。"
+    },
+    {
+      "channel": "provider-group:command",
+      "conditions": "切换包须单独成包且先于 provider-share:command，读写 20 个动作同包切换，不拆读写。依赖从现有服务经独立 assembly 域与 wiring 组装，不经 main.ts。切换前客户端模式下桌面端 registerProviderGroupIpc、远控管理与转分享处理同步退役，组文件与绑定只有一个写入方。写入经原窗新授权，原窗、账号代次或 hold 失效即拒绝且不写。验 16 处调用逐一可用或有明确回退路径、含共享电脑成员的组不缩窄、设备对端与非原生调用拒绝、新旧端无双写，并改写 batch4g6b 守卫与 reply-scope 断言为已接入断言。"
+    },
+    {
+      "channel": "provider-share:command",
+      "conditions": "切换包须单独成包，排在 provider-group:command 切换之后，34 个动作同包切换。先在 Host 补齐本机动作核心（运行限额已由 providerShareRunLimitsCore 共用），再接分享宿主、来宾目录与成员管理；依赖经独立 assembly 域与 wiring 组装，不经 main.ts。切换前客户端模式下桌面端 registerProviderShareIpc 与分享轮询同步退役，链接、成员和限额文件只有一个写入方。写入经原窗新授权，原窗、账号代次或 hold 失效即拒绝且不写；用量等运行时数据缺源时拒绝，不给默认值。验现有调用逐一可用或有回退路径、设备对端与非原生调用拒绝、新旧端无双写。"
     }
   ]
 }

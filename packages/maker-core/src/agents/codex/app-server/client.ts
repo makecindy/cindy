@@ -1,3 +1,4 @@
+import { stripCodexHttpDiagnosticTrailer } from '@cindy/maker-shared/error-redaction';
 import type { Logger } from '../../../interfaces/logger.js';
 import {
   JSONRPC_ERROR_CODE,
@@ -13,7 +14,7 @@ import {
 } from './protocol.js';
 import { isCodexResponseTimingLine, parseCodexResponseTiming, type CodexResponseTiming } from './response-timing.js';
 import { normalizeRustTracingLine, parseRustTracingEvent, readRustTracingField, type RustTracingEvent } from './rust-tracing.js';
-import type { Transport, TransportCloseInfo } from './transport.js';
+import type { BoundedLineReader, Transport, TransportCloseInfo } from './transport.js';
 
 const DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024;
 const OVERSIZED_ENVELOPE_PEEK_CHARS = 4_096;
@@ -140,6 +141,19 @@ type TransportRecovery = {
   ready: ReturnType<typeof Promise.withResolvers<Error | undefined>>;
   acknowledgedStarts: Array<{ request: PendingRequest; threadId: string; turnId: string }>;
 };
+
+function validateTurnEncoding(method: string) {
+  return (key: string, value: unknown) => {
+    const invalidKey = !key.isWellFormed();
+    const text = invalidKey ? key : value;
+    if (typeof text === 'string' && !text.isWellFormed()) {
+      const field = invalidKey ? 'field name' : key === 'text' ? 'text' : 'params';
+      const offset = text.search(/[\uD800-\uDFFF]/u);
+      throw new TypeError(`Codex ${method}: invalid Unicode in ${field} at UTF-16 offset ${offset}`);
+    }
+    return value;
+  };
+}
 
 export class AppServerMessageTooLargeError extends Error {
   constructor(
@@ -283,11 +297,13 @@ function peekOversizedEnvelope(line: string): OversizedEnvelope {
 }
 
 export class AppServerResponseError extends Error {
+  readonly detail: string;
   readonly code: number;
   readonly data: unknown;
 
-  constructor(method: string, error: JsonRpcErrorObject) {
+  constructor(readonly method: string, error: JsonRpcErrorObject) {
     super(`codex app-server ${method} error ${error.code}: ${error.message}`);
+    this.detail = error.message;
     this.code = error.code;
     this.data = error.data;
   }
@@ -303,6 +319,29 @@ export function isExactThreadLookupError(error: unknown, message: string): boole
 export function isExactNoRolloutThreadResumeError(error: unknown, threadId: string): boolean {
   return isExactThreadLookupError(error,
     `codex app-server thread/resume error -32600: no rollout found for thread id ${threadId}`);
+}
+
+export function codexThreadStartupRejection(error: unknown): 'model-not-found' | 'http-not-found' | undefined {
+  if (!(error instanceof Error) || !(error.cause instanceof AppServerResponseError)) return;
+  const rpc = error.cause;
+  if (rpc.method !== Method.ThreadStart && rpc.method !== Method.ThreadResume) return;
+  const data = rpc.data;
+  const hasModelCode = (value: unknown): boolean => isRecord(value) && (
+    value.code === 'model_not_found' || (isRecord(value.error) && value.error.code === 'model_not_found')
+  );
+  if (hasModelCode(data) || (isRecord(data) && data.codexErrorInfo === 'modelNotFound')) return 'model-not-found';
+  const detail = rpc.detail.trim();
+  if (/^model_not_found(?:\s*:|$)/i.test(detail)) return 'model-not-found';
+  const status = /^(?:unexpected status|HTTP)\s+(?:(404)(?:\s+not found)?|400(?:\s+bad request)?)\s*:\s*/i.exec(detail);
+  const body = (status ? stripCodexHttpDiagnosticTrailer(detail.slice(status[0].length)) : detail).trim();
+  if (body.startsWith('{')) {
+    try {
+      if (hasModelCode(JSON.parse(body))) return 'model-not-found';
+    } catch {}
+  }
+  if (status?.[1] || /^(?:unexpected status\s+|HTTP\s+)?404(?:\s*(?::[ \t]*)?not found)?[.\s]*$/i.test(detail)) {
+    return 'http-not-found';
+  }
 }
 
 export class AppServerRequestTimeoutError extends Error {
@@ -587,15 +626,22 @@ export class AppServerClient {
       throw new Error('AppServerClient: cannot start after close()');
     }
     this.started = true;
-    const transport = this.createTransport();
-    this.attachTransport(transport);
+    this.attachTransport(this.createTransport());
   }
 
-  private attachTransport(transport: Transport): void {
+  private attachTransport(transport: Transport & Partial<BoundedLineReader>): void {
     this.transport = transport;
-    transport.onLine((line) => {
-      if (this.transport === transport && !this.closed) this.handleLine(line);
-    });
+    const onLine = (line: string, originalBytes?: number) => {
+      if (this.transport === transport && !this.closed) this.handleLine(line, originalBytes);
+    };
+    if (transport.readBoundedLines) {
+      transport.readBoundedLines(onLine, {
+        maxBytes: this.maxLineBytes,
+        peekChars: OVERSIZED_ENVELOPE_PEEK_CHARS,
+      });
+    } else {
+      transport.onLine(onLine);
+    }
     transport.onStderr?.((line) => {
       if (this.transport === transport) this.handleStderrLine(line);
     });
@@ -753,7 +799,13 @@ export class AppServerClient {
     }
     const transport = this.transport;
     const id = this.nextId++;
-    const payload = JSON.stringify({ id, method, params });
+    let payload: string;
+    try {
+      const validate = method === Method.TurnStart || method === Method.TurnSteer ? validateTurnEncoding(method) : undefined;
+      payload = JSON.stringify({ id, method, params }, validate);
+    } catch (error) {
+      return Promise.reject(error);
+    }
     let credentialGeneration: string | null | undefined;
     try {
       credentialGeneration = this.captureCredentialGeneration?.();
@@ -857,25 +909,23 @@ export class AppServerClient {
     this.requestHandlers.set(method, handler);
   }
 
-  private handleLine(line: string): void {
-    if (!line || this.recovery?.streamFailure) return;
-    if (line.length > this.maxLineBytes) {
+  private handleLine(line: string, bytes = Buffer.byteLength(line)): void {
+    if (this.recovery?.streamFailure) return;
+    if (bytes > this.maxLineBytes) {
       if (this.recovery) {
         this.stopRecoveryInput(this.recovery, new Error('Codex SSH recovery exceeded the line limit'));
       } else {
-        this.handleOversizedLine(line);
+        this.handleOversizedLine(line, bytes);
       }
       return;
     }
+    if (!line) return;
 
     let msg: IncomingMessage;
     try {
       msg = JSON.parse(line) as IncomingMessage;
-    } catch (e) {
-      this.logger.warn('invalid JSON line', {
-        message: (e as Error).message,
-        preview: line.slice(0, 200),
-      });
+    } catch {
+      this.logger.warn('invalid JSON line', { bytes });
       return;
     }
 
@@ -886,10 +936,10 @@ export class AppServerClient {
 
     if ('method' in msg && this.recovery) {
       const recovery = this.recovery;
-      if (line.length > this.maxLineBytes - recovery.size) {
+      if (bytes > this.maxLineBytes - recovery.size) {
         this.stopRecoveryInput(recovery, new Error('Codex SSH recovery exceeded the buffer limit'));
       } else {
-        recovery.size += line.length;
+        recovery.size += bytes;
         recovery.messages.push({ index: recovery.messages.length, message: msg });
       }
       return;
@@ -911,7 +961,7 @@ export class AppServerClient {
       this.handleNotification(msg.method, (msg as { params?: unknown }).params);
       return;
     }
-    this.logger.warn('unrecognized incoming message', { preview: line.slice(0, 200) });
+    this.logger.warn('unrecognized incoming message', { bytes });
   }
 
   private handleNotification(method: string, params: unknown): void {
@@ -920,8 +970,7 @@ export class AppServerClient {
     void this.dispatchNotification(method, params);
   }
 
-  private handleOversizedLine(line: string): void {
-    const length = line.length;
+  private handleOversizedLine(line: string, length: number): void {
     const limit = this.maxLineBytes;
     const { id, method, ...scope } = peekOversizedEnvelope(line);
     if (id !== undefined && method !== undefined) {

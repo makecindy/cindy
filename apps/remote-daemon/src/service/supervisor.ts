@@ -2,7 +2,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { isPathInsideDirectory, versionDirectoryFor } from '../paths.js';
+import { createWindowsDiagnosticLog } from '../platform/windowsDiagnostics.js';
 import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
+import { prepareWindowsNodeRuntime } from './windowsNodeRuntime.js';
 
 const MAX_START_ATTEMPTS = 2;
 export const APPLY_UPGRADE_EXIT_CODE = 75;
@@ -19,6 +21,7 @@ export async function superviseDaemon(options: {
     throw new Error('REMOTE_DAEMON_SERVICE_ENTRY_OUTSIDE_CURRENT');
   }
 
+  const reportNodeRuntime = createWindowsDiagnosticLog(store.paths.logsDir, 'nodeRuntime');
   let stopping = false;
   let child: ChildProcess | undefined;
   const stop = () => {
@@ -42,8 +45,21 @@ export async function superviseDaemon(options: {
       if (!version) throw new Error('REMOTE_DAEMON_NO_ACTIVE_VERSION');
       if (stopping) break;
       const versionDir = versionDirectoryFor(store.paths, version);
-      const runtime = path.join(versionDir, 'native', process.platform === 'win32' ? 'node.exe' : 'node');
-      const node = existsSync(runtime) ? runtime : process.execPath;
+      let node: string;
+      if (process.platform === 'win32' && !appBundleExecutable) {
+        try {
+          node = (await prepareWindowsNodeRuntime(store, version, { onFailure: reportNodeRuntime })) ?? process.execPath;
+        } catch (error) {
+          if (stopping) break;
+          const after = await store.readUpgradeRecord();
+          if (after.pendingCommitVersion === version) continue;
+          throw error;
+        }
+        if (stopping) break;
+      } else {
+        const runtime = path.join(versionDir, 'native', process.platform === 'win32' ? 'node.exe' : 'node');
+        node = existsSync(runtime) ? runtime : process.execPath;
+      }
       const executable = appBundleExecutable
         ? path.join(versionDir, path.relative(store.paths.currentLink, appBundleExecutable))
         : node;
@@ -53,10 +69,14 @@ export async function superviseDaemon(options: {
       if (options.port !== undefined) args.push('--port', options.port);
       const code = await new Promise<number>((resolve) => {
         child = spawn(executable, args, {
-          stdio: 'inherit',
+          stdio: process.platform === 'win32' ? ['ignore', 'pipe', 'pipe'] : 'inherit',
           windowsHide: true,
           env: { ...process.env, CINDY_REMOTE_DAEMON_NODE: node },
         });
+        if (process.platform === 'win32') {
+          child.stdout?.pipe(process.stdout);
+          child.stderr?.pipe(process.stderr);
+        }
         child.once('error', (error) => {
           process.stderr.write('[cindy-remote-daemon] startup failed: ' + error.message + '\n');
           resolve(1);

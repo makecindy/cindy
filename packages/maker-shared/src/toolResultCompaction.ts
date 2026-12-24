@@ -11,6 +11,9 @@ export function projectToolResultPresentation(outer: Record<string, unknown>): R
   if (outer.ok !== true || result === null || typeof result !== 'object' || Array.isArray(result)) return outer;
   const inner = result as Record<string, unknown>;
   const projected: Record<string, unknown> = { ...inner, ...outer, ...(inner._xdt_render_image === false ? { _xdt_render_image: false } : {}) };
+  for (const key of ['xdt_delivered_files', 'xdt_saved_files']) {
+    if (!Object.hasOwn(outer, key)) delete projected[key];
+  }
   if (inner.xdt_media_inline === true) {
     if (!Object.hasOwn(outer, 'xdt_image_url')) delete projected.xdt_image_url;
     if (!Object.hasOwn(outer, 'xdt_video_url')) delete projected.xdt_video_url;
@@ -115,6 +118,24 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
     }
     if (text.length > maxDiagnosticTextLength) return isError ? { isError: true } : undefined;
     if (!text.startsWith('{') && !text.startsWith('"')) return isError ? { isError: true } : undefined;
+    if (isError && text.startsWith('{')) {
+      const marker = "\n\nThis tool's input schema was not in your prompt when you called it. The input schema is: ";
+      const at = text.indexOf(marker);
+      if (at > 0) {
+        const tail = text.slice(at + marker.length);
+        const hint = /\nIf your input does not match this schema, correct it and call the tool again\. If it matches, the error above has another cause\. If the corrected call fails the same way, call ToolSearch with query "select:[\w.-]+" to load the tool, then call it again\.$/.exec(tail);
+        if (!hint) return { isError: true };
+        try {
+          const schema = JSON.parse(tail.slice(0, hint.index));
+          const refusal = JSON.parse(text.slice(0, at));
+          if (schema?.type === 'object' && schema.properties && typeof schema.properties === 'object'
+            && !Array.isArray(schema.properties) && refusal?.ok === false && typeof refusal.errorCode === 'string') {
+            return sanitizeToolResultDiagnostics({ isError: true, ok: false, errorCode: refusal.errorCode });
+          }
+        } catch { return { isError: true }; }
+        return { isError: true };
+      }
+    }
     try { value = JSON.parse(text); } catch { return isError ? { isError: true } : undefined; }
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return isError ? { isError: true } : undefined;
@@ -155,6 +176,8 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
       Array.isArray(root.xdt_audio_tracks) ||
       Array.isArray(root._xdt_audio_tracks) ||
       Array.isArray(root.xdt_media_produced) ||
+      Array.isArray(root.xdt_delivered_files) ||
+      Array.isArray(root.xdt_saved_files) ||
       Array.isArray(root._xdt_model_files) ||
       Array.isArray(object(root._xdt_actions).buttons))
   ) {

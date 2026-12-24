@@ -1,3 +1,4 @@
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdit, type ManualQueueSection } from './manualQueueEdit.js';
 import { isWindowsPathLike } from './workingDir.js';
 import type { AgentRequestReceipt } from './forwardedRequest.js';
@@ -17,6 +18,7 @@ import {
   sanitizeAnnotationRegions,
   type AnnotationRegion,
 } from '@cindy/maker-shared/image-annotation';
+import { sanitizeAnnotationCrop } from '@cindy/maker-shared/image-annotation-marks';
 import {
   agentInputMessageReferenceKey,
   collectInlineMessageReferenceKeys,
@@ -75,6 +77,7 @@ export interface AgentInputSerializedFile {
   truncated?: boolean;
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
+  annotationCrop?: AnnotationRegion;
 }
 
 export interface AgentInputMention {
@@ -186,7 +189,7 @@ export interface AutoResumeGroupSwitch {
   cause: AutoResumeAgentSwitchCause;
 }
 
-export type AutoResumeAgentSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
+export type AutoResumeAgentSwitchCause = 'usage-limit' | 'auth' | 'source-unavailable' | 'unavailable' | 'overload' | 'failed';
 
 export interface AutoResumeAgentSwitch {
   from: string;
@@ -256,6 +259,7 @@ export interface AgentInputQueuedMessage {
   toolsDisabled?: boolean;
   feishuCardReply?: { cardId: string; inputDigest: string };
   feishuGuestScope?: 'mutating' | 'destructive';
+  peerInbox?: { messageId: string; claimClientId?: string };
   channelGuestInput?: true;
   clientId: string;
   durableDelivery?: true;
@@ -315,6 +319,7 @@ export interface AgentInputQueuedMessage {
         displayText: string;
         senderSessionTitle?: string;
         replyUnavailable?: true;
+        dispatchReceipt?: { status?: 'done' | 'failed' | 'blocked' };
         senderBotId?: string;
         senderBotName?: string;
         groupThread?: MessageSourceGroupThread;
@@ -325,6 +330,7 @@ export interface AgentInputQueuedMessage {
   uiLanguage?: string;
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
+  localRendererInput?: true;
   voiceDictation?: true;
   sourceDevice?: MessageSourceDevice;
   sourcePlugin?: MessageSourcePlugin;
@@ -335,6 +341,12 @@ export interface AgentInputQueuedMessage {
   recoveryCheckpoint?: RecoveryCheckpoint;
   supersedesUserClientId?: string;
   retrySourceClientId?: string;
+  replayOf?: {
+    clientId: string;
+    visibleClientId: string;
+    earlierVisibleClientIds?: readonly string[];
+    pendingDispatch?: true;
+  };
 }
 
 export type AgentInputDelivery = 'turn' | 'steer';
@@ -374,6 +386,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   steerUnsupported?: boolean;
   steeringQueueClientIds: string[];
   queuePaused: boolean;
+  queueHoldPerMessage?: true;
   queueExpanded: boolean;
   queueInteractionLocks: string[];
   queueEditLocks: string[];
@@ -385,6 +398,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: AgentInputToolLoopDetails | null;
   outputLimit?: OutputLimitDetails | null;
+  actionRequired?: AcpActionRequiredDetails;
   recovery: AgentInputRecovery;
   errorRetryText: string | null;
   errorCanContinue?: boolean;
@@ -498,14 +512,31 @@ export function sanitizeQueuedMessageForPersistence(
   return sanitized;
 }
 
+export function queueDispatchRow<Row extends { held?: boolean }>(
+  queue: readonly Row[],
+  holdPerMessage: boolean | undefined,
+): Row | undefined {
+  return holdPerMessage ? queue.find((row) => row.held !== true) : queue[0];
+}
+
+export function queueRowAtFront<Row extends { clientId: string; held?: boolean }>(
+  queue: readonly Row[],
+  clientId: string | undefined,
+  holdPerMessage = true,
+): Row | undefined {
+  if (clientId === undefined) return undefined;
+  const head = queueDispatchRow(queue, holdPerMessage);
+  return head?.clientId === clientId ? head : undefined;
+}
+
 export function projectionRetryText(
   pendingQueue: AgentInputQueuedMessage[],
   recovery: AgentInputRecovery,
 ): string | null {
   if (!recovery) return null;
   if (recovery.kind === 'queue-head') {
-    const head = pendingQueue[0];
-    return head && head.clientId === recovery.clientId ? queuedMessageRetryToken(head) : null;
+    const head = queueRowAtFront(pendingQueue, recovery.clientId);
+    return head ? queuedMessageRetryToken(head) : null;
   }
   return queuedMessageRetryToken(recovery.item);
 }
@@ -780,12 +811,16 @@ export function reconcileSessionRefsForText(
 }
 
 export const ANNOTATED_IMAGE_NOTE =
-  'Note: the red freehand marks on the attached image(s) are annotations drawn by the user ' +
-  'to highlight the region(s) they are referring to; they are not part of the original image.';
+  'Note: the outlined marks drawn on the attached image(s) (freehand strokes, shapes, arrows, ' +
+  'numbers or text) are annotations added by the user to point out what they are referring to; ' +
+  'they are not part of the original image.';
 
 export const ANNOTATED_IMAGE_REGIONS_PREFIX =
   'Marked regions (normalized image coordinates, origin top-left; ' +
   'images numbered in their order within this message): ';
+
+export const ANNOTATED_IMAGE_CROPS_PREFIX =
+  'Cropped by the user to the marked area, shown as normalized coordinates of the full original: ';
 
 function describeAnnotatedImageRegions(
   imageNumber: number,
@@ -1033,6 +1068,7 @@ export function buildMakerUserMessage(
   let hasAnnotatedImage = false;
   let imageBlockCount = 0;
   const regionDescriptions: string[] = [];
+  const cropDescriptions: string[] = [];
   for (const f of [...(queued.files ?? []), ...(queued.contextFiles ?? [])]) {
     const type = getAgentInputAttachmentBlockType(f.category, f.ext);
     const pathOrigin = type === 'image' && f.pathOrigin === 'desktop-host'
@@ -1056,14 +1092,21 @@ export function buildMakerUserMessage(
     hasAnnotatedImage = true;
     const regions = sanitizeAnnotationRegions(f.annotationRegions);
     if (regions) regionDescriptions.push(describeAnnotatedImageRegions(imageBlockCount, regions));
+    const crop = sanitizeAnnotationCrop(f.annotationCrop);
+    if (crop) cropDescriptions.push(describeAnnotatedImageRegions(imageBlockCount, [crop]));
   }
   if (hasAnnotatedImage) {
     blocks.push({
       type: 'text',
-      text:
-        regionDescriptions.length > 0
-          ? `${ANNOTATED_IMAGE_NOTE}\n${ANNOTATED_IMAGE_REGIONS_PREFIX}${regionDescriptions.join('; ')}.`
-          : ANNOTATED_IMAGE_NOTE,
+      text: [
+        ANNOTATED_IMAGE_NOTE,
+        ...(cropDescriptions.length > 0
+          ? [`${ANNOTATED_IMAGE_CROPS_PREFIX}${cropDescriptions.join('; ')}.`]
+          : []),
+        ...(regionDescriptions.length > 0
+          ? [`${ANNOTATED_IMAGE_REGIONS_PREFIX}${regionDescriptions.join('; ')}.`]
+          : []),
+      ].join('\n'),
     });
   }
   if (sessionReferenceContexts.length > 0) {

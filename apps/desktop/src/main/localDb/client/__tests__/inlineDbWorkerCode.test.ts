@@ -4,7 +4,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fastModeToStorage } from '@cindy/maker-shared';
-import { createBotLanePermissionPolicy } from '@cindy/maker-shared/botGroupChat';
+import { groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
+import { createBotLanePermissionEvaluator } from '@cindy/maker-shared/execution-policy';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import {
@@ -13,6 +14,11 @@ import {
   sanitizeToolResultDiagnostics,
 } from '@cindy/maker-shared/tool-result-compaction';
 
+import { normalizeBotName } from '../../../../shared/botCreation.js';
+import {
+  BOT_TEMPLATE_PRESET_IDS, BOT_TEMPLATE_PRESET_IDENTITIES, CINDY_DEFAULT_IDENTITY, PREVIOUS_CINDY_DEFAULT_IDENTITY,
+  createBotTemplatePresetInference,
+} from '../../../../shared/botTemplatePreset.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../../shared/interruptedTurn.js';
 import { readReviewRunOwner } from '../../../../shared/reviewRun.js';
 import { createScheduledModelBaselineParser, SCHEDULED_BASELINE_PERMISSION_MODES } from '../../../../shared/scheduledModelBaseline.js';
@@ -43,6 +49,7 @@ import {
 } from '../../sessionDeleteTarget.js';
 import { CLOSE_SHARED_TASKS_FOR_SESSION_SQL } from '../../sharedTaskClosureSql.js';
 import { createBotLanePermissionTransactions } from '../../worker/opHandlers/botLanePermissionTx.js';
+import { createBotProfileTransactions } from '../../worker/opHandlers/botCreateProfileTx.js';
 import { runGoalEditTransaction } from '../../worker/opHandlers/goalEditTx.js';
 import {
   assertViewStateCard,
@@ -68,7 +75,7 @@ import { runReviewStartTransaction } from '../../worker/opHandlers/reviewStartRe
 import { runSessionImportTransaction } from '../../worker/opHandlers/sessionImportTx.js';
 import { runTaskTagsTransaction } from '../../worker/opHandlers/taskTagsTx.js';
 import { readSqliteMemoryLimits } from '../../worker/memoryLimits.js';
-import { scanWorktreeReferenceFiles } from '../../worker/worktreeReferences.js';
+import { isHostLeaseDatabaseName, isVerifiedHostLeaseSchema, scanWorktreeReferenceFiles } from '../../worker/worktreeReferences.js';
 import { admitWorkerTransaction, startDbRequest, type LogEvent } from '../DbTransport.js';
 import * as inlineDbWorkerCode from '../inlineDbWorkerCode.js';
 import { createCorruptDbUnavailableError, isSqliteCorruption } from '../sqliteCorruption.js';
@@ -78,10 +85,14 @@ const cachedAfterModuleImport = inlineDbWorkerCode.isInlineDbWorkerCodeCached();
 
 const EMBEDDED_FUNCTIONS: ReadonlyArray<[string, (...args: never[]) => unknown]> = [
   ['readSqliteMemoryLimits', readSqliteMemoryLimits],
-  ['createBotLanePermissionPolicy', createBotLanePermissionPolicy],
+  ['createBotLanePermissionEvaluator', createBotLanePermissionEvaluator],
+  ['groupLaneGuestPolicy', groupLaneGuestPolicy],
   ['createScheduledModelBaselineParser', createScheduledModelBaselineParser],
   ['isPluginEngineProviderIdShape', isPluginEngineProviderIdShape],
   ['createBotLanePermissionTransactions', createBotLanePermissionTransactions],
+  ['normalizeBotName', normalizeBotName],
+  ['createBotTemplatePresetInference', createBotTemplatePresetInference],
+  ['createBotProfileTransactions', createBotProfileTransactions],
   ['pendingAcpRebuild', pendingAcpRebuild],
   ['applyManualAcpRebuild', applyManualAcpRebuild],
   ['updateOrcaIdentity', updateOrcaIdentity],
@@ -93,6 +104,8 @@ const EMBEDDED_FUNCTIONS: ReadonlyArray<[string, (...args: never[]) => unknown]>
   ['reviewSourceLeaseToken', reviewSourceLeaseToken],
   ['readReviewRunOwner', readReviewRunOwner],
   ['planMessageDelete', planMessageDelete],
+  ['isHostLeaseDatabaseName', isHostLeaseDatabaseName],
+  ['isVerifiedHostLeaseSchema', isVerifiedHostLeaseSchema],
   ['scanWorktreeReferenceFiles', scanWorktreeReferenceFiles],
   ['admitWorkerTransaction', admitWorkerTransaction],
   ['memberFenceVersion', memberFenceVersion],
@@ -136,6 +149,10 @@ const EMBEDDED_JSON_CONSTANTS: ReadonlyArray<[string, unknown]> = [
   ['SIDE_CHAT_CLOSE_TARGET_SQL', SIDE_CHAT_CLOSE_TARGET_SQL],
   ['ACTIVE_REMOTE_WORKER_PROXY_SQL', ACTIVE_REMOTE_WORKER_PROXY_SQL],
   ['SCHEDULED_BASELINE_PERMISSION_MODES', SCHEDULED_BASELINE_PERMISSION_MODES],
+  ['BOT_TEMPLATE_PRESET_IDS', BOT_TEMPLATE_PRESET_IDS],
+  ['BOT_TEMPLATE_PRESET_IDENTITIES', BOT_TEMPLATE_PRESET_IDENTITIES],
+  ['CINDY_DEFAULT_IDENTITY', CINDY_DEFAULT_IDENTITY],
+  ['PREVIOUS_CINDY_DEFAULT_IDENTITY', PREVIOUS_CINDY_DEFAULT_IDENTITY],
   ['UI_ACTION_TRIGGER_PREFIX', UI_ACTION_TRIGGER_PREFIX],
   ['ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX', ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX],
 ];
@@ -341,8 +358,8 @@ describe('inlineDbWorkerCode lazy loading', () => {
   });
 
   it('produces identical cached worker source with all embedded handlers and valid syntax', () => {
-    expect(EMBEDDED_FUNCTIONS).toHaveLength(47);
-    expect(EMBEDDED_JSON_CONSTANTS).toHaveLength(11);
+    expect(EMBEDDED_FUNCTIONS).toHaveLength(53);
+    expect(EMBEDDED_JSON_CONSTANTS).toHaveLength(15);
 
     const code = inlineDbWorkerCode.getInlineDbWorkerCode();
     const cached = inlineDbWorkerCode.getInlineDbWorkerCode();
@@ -363,5 +380,41 @@ describe('inlineDbWorkerCode lazy loading', () => {
     }
 
     expect(() => new Function(code)).not.toThrow();
+  });
+
+  it('embeds self-contained bot lane permission functions without external module references', () => {
+    const evaluatorSource = createBotLanePermissionEvaluator.toString();
+    const guestPolicySource = groupLaneGuestPolicy.toString();
+
+    expect(evaluatorSource).not.toMatch(/__vite_ssr_import_|import_/);
+    expect(guestPolicySource).not.toMatch(/__vite_ssr_import_|import_/);
+
+    const runIsolated = new Function(
+      'const __name = (fn, name) => Object.defineProperty(fn, "name", { configurable: true, value: name });\n'
+      + `const createBotLanePermissionEvaluator = ${evaluatorSource};\n`
+      + `const groupLaneGuestPolicy = ${guestPolicySource};\n`
+      + 'const { effectiveBotLanePermissionModeFromPolicy: effectiveBotLanePermissionMode } = createBotLanePermissionEvaluator();\n'
+      + 'return { groupLaneGuestPolicy, effectiveBotLanePermissionMode };',
+    ) as () => {
+      groupLaneGuestPolicy: typeof groupLaneGuestPolicy;
+      effectiveBotLanePermissionMode: ReturnType<typeof createBotLanePermissionEvaluator>['effectiveBotLanePermissionModeFromPolicy'];
+    };
+    const policy = runIsolated();
+    const pluginHash = 'a'.repeat(64);
+
+    expect(policy.groupLaneGuestPolicy('group:g:access:tools:1:policy:ro')).toBe('ro');
+    expect(policy.groupLaneGuestPolicy('group:g:access:tools:1:policy:auto')).toBe('auto');
+    expect(policy.groupLaneGuestPolicy('group:g:access:tools:1:policy:full')).toBe('full');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'group', 'group:g:access:tools:1:policy:ro')).toBe('ask');
+    expect(policy.effectiveBotLanePermissionMode('plan', 'group', 'group:g:access:tools:1:policy:ro')).toBe('plan');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'group', 'group:g:access:tools:1:mask:u1:policy:ro')).toBe('ask');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'group', 'group:g:access:tools:2:mask:u1:policy:auto:talk:m1')).toBe('auto');
+    expect(policy.effectiveBotLanePermissionMode('acceptEdits', 'group', 'group:g:access:tools:2:policy:auto')).toBe('acceptEdits');
+    expect(policy.effectiveBotLanePermissionMode('default', 'group', 'group:g:access:tools:2:policy:auto')).toBe('default');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'group', 'group:g:access:tools:2:mask:u1:policy:full:personal-digest')).toBe('bypassPermissions');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'channel', `im:plugin:0123456789ab:guest:${pluginHash}`)).toBe('ask');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'channel', `im:plugin:0123456789ab:owner:${pluginHash}:ask`)).toBe('ask');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'channel', `im:plugin:0123456789ab:owner:${pluginHash}:auto`)).toBe('auto');
+    expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'channel', `im:plugin:0123456789ab:owner:${pluginHash}`)).toBe('bypassPermissions');
   });
 });

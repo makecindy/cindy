@@ -5,8 +5,9 @@ import {
   MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER,
   DIRECT_READ_HEDGE_DELAY_MS, DIRECT_UPLOAD_DEFAULT_TIMEOUT_MS, DIRECT_UPLOAD_FALLBACK_TIMEOUT_MS, DIRECT_UPLOAD_PROBE_CHUNK_BYTES, DIRECT_UPLOAD_PROBE_THRESHOLD_BYTES,
   DirectMediaRouteState, directUploadPrimaryCutoffMs, isSlowDirectUpload, parseDirectMediaGrant, type DirectMediaGrant, type DirectMediaRequest,
+  AgentNetClockOffsetStore, extractDateHeader, sharedAgentNetClockOffsets,
 } from '@cindy/agent-net-protocol';
-import { fromBase64Url, toBase64Url, utf8 } from './portableBytes.js';
+import { concatBytes, fromBase64Url, toBase64Url, utf8 } from './portableBytes.js';
 import { SocketEvents } from './socketEvents.js';
 import type { SocketClient, SocketUplink } from './socketPorts.js';
 
@@ -84,6 +85,7 @@ export interface PortableClientOptions {
   ownerPinnedHttp?: boolean;
   delegation?: Delegation;
   mediaRoute?: DirectMediaRouteState;
+  clockOffsets?: AgentNetClockOffsetStore;
   directReadHeaderTimeoutMs?: number;
   directReadBodyTimeoutMs?: number;
   directReadHedgeDelayMs?: number;
@@ -134,6 +136,64 @@ function readChunkWithSignal(
     );
   });
 }
+async function readStreamBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Array<ArrayBuffer>> {
+  const reader = stream.getReader(), chunks: Uint8Array[] = [];
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) return concatBytes(chunks) as Uint8Array<ArrayBuffer>;
+    chunks.push(next.value);
+  }
+}
+type TrackedStream = { stream: ReadableStream<Uint8Array>; used: boolean };
+function trackStreamUse(source: ReadableStream<Uint8Array>): TrackedStream {
+  const reader = source.getReader();
+  const state: TrackedStream = {
+    used: false,
+    stream: new ReadableStream<Uint8Array>({
+      pull: async (controller) => {
+        state.used = true;
+        const next = await reader.read();
+        if (next.done) controller.close();
+        else controller.enqueue(next.value);
+      },
+      cancel: (reason) => {
+        state.used = true;
+        void reader.cancel(reason).catch(() => undefined);
+      },
+    }, { highWaterMark: 0 }),
+  };
+  return state;
+}
+function responseWithStream(source: Response, stream: ReadableStream<Uint8Array>): Response {
+  const init = { status: source.status, statusText: source.statusText, headers: source.headers };
+  const native = new Response(stream, init);
+  if (typeof native.body?.getReader === 'function') return native;
+  const response = new Response(null, init);
+  let current = trackStreamUse(stream);
+  const assertUnused = () => {
+    if (current.used || current.stream.locked) throw new TypeError('Already read');
+  };
+  const read = async () => {
+    assertUnused();
+    current.used = true;
+    return readStreamBytes(current.stream);
+  };
+  const text = async () => new TextDecoder().decode(await read());
+  return Object.defineProperties(response, {
+    body: { get: () => current.stream },
+    bodyUsed: { get: () => current.used },
+    arrayBuffer: { value: async () => (await read()).buffer },
+    text: { value: text },
+    json: { value: async () => JSON.parse(await text()) },
+    blob: { value: async () => new Response(await read(), init).blob() },
+    clone: { value: () => {
+      assertUnused();
+      const [own, copy] = current.stream.tee();
+      current = trackStreamUse(own);
+      return responseWithStream(source, copy);
+    } },
+  });
+}
 function prependFirstChunkResponse(
   response: Response,
   firstChunk: Uint8Array,
@@ -169,7 +229,7 @@ function prependFirstChunkResponse(
       if (current) await current.cancel().catch(() => undefined);
     },
   });
-  return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
+  return responseWithStream(response, stream);
 }
 type DirectUploadAttempt =
   | { ok: true; elapsedMs: number }
@@ -187,6 +247,7 @@ export class PortableAgentNetClient implements SocketClient {
   private readonly directUploads = new Map<string, { preferAccelerate: boolean }>();
   private readonly directReads = new Map<string, { grant: DirectMediaGrant; until: number }>();
   private readonly mediaRoute: DirectMediaRouteState;
+  private readonly clockOffsets: AgentNetClockOffsetStore;
   private seenRouteGeneration: number;
   private directUnreachableUntil = 0;
   private handshakeTimeoutStreak = 0;
@@ -200,6 +261,7 @@ export class PortableAgentNetClient implements SocketClient {
     }
     this.base = stripTrailingSlashes(base);
     this.mediaRoute = options.mediaRoute ?? new DirectMediaRouteState(options.now ?? Date.now);
+    this.clockOffsets = options.clockOffsets ?? sharedAgentNetClockOffsets;
     this.seenRouteGeneration = this.mediaRoute.generation;
     this.identity = signer.identity;
     const d = options.delegation;
@@ -224,20 +286,38 @@ export class PortableAgentNetClient implements SocketClient {
     this.signer = signer; this.activeCertificate = Object.freeze({ ...certificate });
   }
   path(resource: string): string { return '/api/agent-net' + (this.delegation ? '/guest' : '') + resource; }
-  async header(method: string, path: string, body: string | Uint8Array = ''): Promise<string> {
+  clockOffsetStore(): AgentNetClockOffsetStore { return this.clockOffsets; }
+  clockOffsetMs(): number { return this.clockOffsets.offsetMs(this.base); }
+  proofNow(): number {
+    return this.clockOffsets.proofNow(this.base);
+  }
+  syncClockOffsetFromDate(rawDate: string | null | undefined, signedOffsetMs?: number): boolean {
+    return this.clockOffsets.syncFromDateHeader(this.base, rawDate, signedOffsetMs);
+  }
+  private syncClockOffset(response: Response, signedOffsetMs?: number): boolean {
+    if (response.redirected) {
+      return signedOffsetMs !== undefined && this.clockOffsets.hasDiverged(this.base, signedOffsetMs);
+    }
+    return this.syncClockOffsetFromDate(extractDateHeader(response.headers), signedOffsetMs);
+  }
+  async header(method: string, path: string, body: string | Uint8Array = '', now = this.proofNow()): Promise<string> {
     this.options.assertCurrent();
     const entropy = await this.signer.random();
     this.options.assertCurrent();
     if (fromBase64Url(entropy).length < 18) throw new Error('INVALID_NATIVE_RANDOM');
-    const plain = { at: Date.now(), nonce: entropy.slice(0, 24) };
+    const plain = { at: now, nonce: entropy.slice(0, 24) };
     const hash = this.options.sha256(typeof body === 'string' ? utf8(body) : body);
     const signature = await this.signer.sign(requestPayload(method, this.delegation ? guestRequestPath(path, this.delegation.networkId, this.delegation.id) : path, hash, plain));
     this.options.assertCurrent();
     return (this.delegation ? 'AgentNetGuest ' : 'AgentNet ') + toBase64Url(utf8(JSON.stringify({
       ...(this.delegation ? { networkId: this.delegation.networkId, delegationId: this.delegation.id } : { certificate: this.certificate }), proof: { ...plain, signature } })));
   }
-  async request<T = Record<string, unknown>>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal; assertCurrent?(): void }): Promise<T> {
+  async request<T = Record<string, unknown>>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal; assertCurrent?(): void; retryClockSkew?: boolean }): Promise<T> {
+    return this.requestWithClockRetry<T>(method, resource, input, options, options?.retryClockSkew === false);
+  }
+  private async requestWithClockRetry<T = Record<string, unknown>>(method: string, resource: string, input: unknown, options: { signal?: AbortSignal; assertCurrent?(): void; retryClockSkew?: boolean } | undefined, retriedClockSkew: boolean): Promise<T> {
     const path = this.path(resource), body = input === undefined ? '' : JSON.stringify(input);
+    const signedOffset = this.clockOffsetMs();
     const authorization = await this.header(method, path, body);
     this.options.assertCurrent();
     options?.assertCurrent?.();
@@ -259,19 +339,33 @@ export class PortableAgentNetClient implements SocketClient {
         throw error;
       }
     };
+    let shouldRetryClockSkew = false;
     try {
       const response = await readTransport(() => (this.options.fetch ?? fetch)(this.base + path, {
         method, headers: { authorization, ...(body ? { 'content-type': 'application/json' } : {}) },
         ...(body ? { body } : {}), redirect: 'error', signal: controller.signal,
       }));
       this.options.assertCurrent();
+      const clockAdjusted = this.syncClockOffset(response, signedOffset);
       const result: unknown = await readTransport(() => response.json(), response);
       this.options.assertCurrent();
-      if (!response.ok) throw requestError(response, result, 'AGENT_NET_REQUEST_FAILED');
-      return result as T;
+      if (!response.ok) {
+        const err = requestError(response, result, 'AGENT_NET_REQUEST_FAILED');
+        if (!retriedClockSkew && response.status === 401 && err.code === 'PROOF_INVALID' && clockAdjusted) {
+          shouldRetryClockSkew = true;
+        } else {
+          throw err;
+        }
+      } else {
+        return result as T;
+      }
     } finally {
       clearTimeout(timer); options?.signal?.removeEventListener('abort', abort);
     }
+    if (shouldRetryClockSkew) {
+      return this.requestWithClockRetry<T>(method, resource, input, options, true);
+    }
+    throw new PortableAgentNetClientError(401, 'PROOF_INVALID');
   }
   trustedDirectory(devices: DeviceView[], delegations: Delegation[], requests: DelegationRequest[] = []): boolean {
     return devices.every(view => {
@@ -292,33 +386,62 @@ export class PortableAgentNetClient implements SocketClient {
   }
   private async mediaRequest<T>(method: string, resource: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, body?: Uint8Array, range?: string, signal?: AbortSignal,
     extraHeaders: Record<string, string> = {}, beforeSend?: () => void): Promise<T> {
-    const path = this.path(resource), authorization = await this.header(method, path, body);
+    return this.mediaRequestWithClockRetry(method, resource, consume, body, range, signal, extraHeaders, beforeSend, false);
+  }
+  private async mediaRequestWithClockRetry<T>(method: string, resource: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, body: Uint8Array | undefined, range: string | undefined, signal: AbortSignal | undefined,
+    extraHeaders: Record<string, string>, beforeSend: (() => void) | undefined, retriedClockSkew: boolean, deadlineAt?: number): Promise<T> {
+    const path = this.path(resource), signedOffset = this.clockOffsetMs(), authorization = await this.header(method, path, body);
     this.options.assertCurrent();
     beforeSend?.();
+    const activeDeadline = deadlineAt ?? performance.now() + 60_000;
+    const remainingMs = activeDeadline - performance.now();
+    if (remainingMs <= 0) throw new PortableAgentNetClientError(0, 'AGENT_NET_REQUEST_TIMEOUT');
     const controller = new AbortController();
-    let timer = setTimeout(() => controller.abort(), 60_000);
+    let timer = setTimeout(() => controller.abort(), remainingMs);
     const onByteProgress = (bytes: number) => {
       if (controller.signal.aborted || !Number.isFinite(bytes) || bytes <= 0) return;
       clearTimeout(timer); timer = setTimeout(() => controller.abort(), 60_000);
     };
     const abort = () => controller.abort();
     if (signal?.aborted) controller.abort(); else signal?.addEventListener('abort', abort, { once: true });
+    let shouldRetryClockSkew = false;
     try {
       const response = await (this.options.fetch ?? fetch)(this.base + path, { method, headers: { authorization,
         ...(body ? { 'content-type': 'application/octet-stream', 'x-agent-net-content-sha256': this.options.sha256(body) } : {}),
         ...(range ? { range } : {}), ...extraHeaders }, ...(body ? { body: fetchBody(body) } : {}), redirect: 'error', signal: controller.signal });
       this.options.assertCurrent();
+      const clockAdjusted = this.syncClockOffset(response, signedOffset);
       if (!response.ok) {
         const errorBody: unknown = await response.json().catch(() => undefined);
         this.options.assertCurrent();
         if (signal?.aborted) throw new Error('MEDIA_CANCELLED');
-        throw requestError(response, errorBody, 'AGENT_NET_MEDIA_REQUEST_FAILED');
+        const err = requestError(response, errorBody, 'AGENT_NET_MEDIA_REQUEST_FAILED');
+        if (!retriedClockSkew && response.status === 401 && err.code === 'PROOF_INVALID' && clockAdjusted && activeDeadline - performance.now() > 0) {
+          shouldRetryClockSkew = true;
+        } else {
+          throw err;
+        }
+      } else {
+        const result = await consume(response, onByteProgress); this.options.assertCurrent(); return result;
       }
-      const result = await consume(response, onByteProgress); this.options.assertCurrent(); return result;
+    } catch (error) {
+      if (method !== 'PUT' || error instanceof PortableAgentNetClientError) throw error;
+      this.options.assertCurrent();
+      beforeSend?.();
+      if (signal?.aborted) throw new Error('MEDIA_CANCELLED');
+      if (controller.signal.aborted) throw new PortableAgentNetClientError(0, 'AGENT_NET_REQUEST_TIMEOUT');
+      if (error instanceof TypeError || (error as { name?: unknown } | null)?.name === 'AbortError') {
+        throw new PortableAgentNetClientError(0, 'AGENT_NET_NETWORK_ERROR');
+      }
+      throw error;
     } finally {
       clearTimeout(timer); signal?.removeEventListener('abort', abort);
       controller.abort();
     }
+    if (shouldRetryClockSkew) {
+      return this.mediaRequestWithClockRetry(method, resource, consume, body, range, signal, extraHeaders, beforeSend, true, activeDeadline);
+    }
+    throw new PortableAgentNetClientError(401, 'PROOF_INVALID');
   }
   async createMedia(recipient: string, size: number, signal?: AbortSignal): Promise<{ id: string; chunkBytes: number }> {
     const created = await this.request<{ id: string; chunkBytes: number; transfer?: unknown; preferAccelerate?: unknown }>('POST', '/media', {
@@ -829,7 +952,30 @@ export class PortableAgentNetClient implements SocketClient {
     return result;
   }
   async connect(): Promise<SocketUplink> {
-    const path = this.path('/ws'), header = await this.header('GET', path);
+    return this.connectWithClockRetry(false);
+  }
+  private async probeClockOffsetFromInfo(signedOffset: number): Promise<boolean> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3_000);
+    try {
+      const response = await (this.options.fetch ?? fetch)(this.base + '/api/agent-net/info', {
+        method: 'GET',
+        redirect: 'error',
+        signal: controller.signal,
+      });
+      this.options.assertCurrent();
+      await response.body?.cancel().catch(() => undefined);
+      return this.syncClockOffset(response, signedOffset);
+    } catch {
+      this.options.assertCurrent();
+      return this.clockOffsets.hasDiverged(this.base, signedOffset);
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
+  }
+  private async connectWithClockRetry(retriedClockSkew: boolean): Promise<SocketUplink> {
+    const path = this.path('/ws'), signedOffset = this.clockOffsetMs(), header = await this.header('GET', path);
     this.options.assertCurrent();
     const url = this.base.replace(/^http/, 'ws') + path, askUdp = this.options.relayUdpEnabled?.() === true && udpCredentialsAllowed(url);
     const ws = this.options.createWebSocket(url, { authorization: header, ...(askUdp ? { [UDP_RELAY_HEADER]: UDP_RELAY_VERSION } : {}) });
@@ -837,20 +983,29 @@ export class PortableAgentNetClient implements SocketClient {
     const timeoutMs = this.handshakeTimeoutStreak >= SLOW_HANDSHAKE_AFTER_TIMEOUTS
       ? SLOW_HANDSHAKE_TIMEOUT_MS
       : HANDSHAKE_TIMEOUT_MS;
-    return PortableUplink.open(ws, this, askUdp, timeoutMs).then(
-      (uplink) => {
+    try {
+      const uplink = await PortableUplink.open(ws, this, askUdp, timeoutMs);
+      this.handshakeTimeoutStreak = 0;
+      return uplink;
+    } catch (error) {
+      if (error instanceof Error && error.message === 'AGENT_NET_HANDSHAKE_TIMEOUT') {
+        this.handshakeTimeoutStreak += 1;
+      } else {
         this.handshakeTimeoutStreak = 0;
-        return uplink;
-      },
-      (error) => {
-        if (error instanceof Error && error.message === 'AGENT_NET_HANDSHAKE_TIMEOUT') {
-          this.handshakeTimeoutStreak += 1;
-        } else {
-          this.handshakeTimeoutStreak = 0;
+      }
+      if (!retriedClockSkew && error instanceof Error && error.message === 'AGENT_NET_UPGRADE_401') {
+        this.options.assertCurrent();
+        let clockAdjusted = this.clockOffsets.hasDiverged(this.base, signedOffset);
+        if (!clockAdjusted) {
+          clockAdjusted = await this.probeClockOffsetFromInfo(signedOffset);
         }
-        throw error;
-      },
-    );
+        if (clockAdjusted) {
+          this.options.assertCurrent();
+          return this.connectWithClockRetry(true);
+        }
+      }
+      throw error;
+    }
   }
 }
 

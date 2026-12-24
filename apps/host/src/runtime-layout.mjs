@@ -26,6 +26,15 @@ export function hostReleaseRegion() {
   return release?.region ?? null;
 }
 
+export function hostPackagedReleaseIdentity() {
+  if (!release || typeof release.version !== 'string' || typeof release.commit !== 'string') return null;
+  return {
+    version: release.version,
+    commit: release.commit,
+    ...(typeof release.region === 'string' ? { region: release.region } : {}),
+  };
+}
+
 export function resolveSourceElectronBinary() {
   try {
     const manifest = createRequire(new URL('../../desktop/package.json', import.meta.url)).resolve('electron/package.json');
@@ -52,6 +61,8 @@ export function hostRuntimeLayout() {
   const vec = process.platform === 'win32' ? 'vec0.dll' : process.platform === 'darwin' ? 'vec0.dylib' : 'vec0.so';
   return {
     packaged: Boolean(release),
+    commit: typeof release?.commit === 'string' ? release.commit : undefined,
+    region: typeof release?.region === 'string' ? release.region : undefined,
     sshManagerBundles: {
       cc: release ? resource('ssh-managers', 'cc-mgr.mjs') : path.join(root, 'packages/maker-cc-manager/dist/cc-mgr.mjs'),
       pi: release ? resource('ssh-managers', 'pi-manager.mjs') : path.join(root, 'packages/maker-pi-manager/dist/pi-manager.mjs'),
@@ -68,6 +79,8 @@ export function hostRuntimeLayout() {
     snapshotWorker: release ? path.join(root, 'bin', 'snapshot-worker.cjs') : path.join(desktop, 'src', 'main', 'cindy-brain', 'ghostSnapshotWorkerProcess.ts'),
     wechatSilkWorker: release ? path.join(root, 'bin', 'silk-worker.mjs') : path.join(desktop, 'src', 'main', 'im', 'wechat', 'silkWorker.ts'),
     libraryWorker: release ? path.join(root, 'bin', 'library-worker.mjs') : null,
+    dbSlimmingWorker: release ? path.join(root, 'bin', 'db-slimming-worker.mjs')
+      : path.join(root, 'apps', 'host', 'src', 'agent', 'wave4', 'databaseSlimmingWorkerEntry.ts'),
     directoryPinBinary: release ? resource('tools', 'windows-directory-pin', 'directory_pin.node')
       : path.join(desktop, 'resources/tools/windows-directory-pin/directory_pin.node'),
     atomicRenameBinary: release ? resource('tools', 'windows-atomic-rename', 'cindy-windows-atomic-rename.exe') : null,
@@ -86,4 +99,8 @@ export function hostRuntimeLayout() {
       ? { inventory: path.join(root, 'SHA256SUMS.json'), entry: release.chromiumExecutable } : undefined,
     harnessRoot: release ? resource('harnesses') : path.join(root, 'apps'),
   };
+}
+
+export function hasAgentNetRuntimeAssets(layout, fileExists = fs.existsSync) {
+  return Boolean(layout.packaged) || (fileExists(layout.agentNetWorker) && fileExists(layout.agentNetCore));
 }

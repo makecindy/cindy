@@ -1,4 +1,11 @@
-import { PI_SUBAGENT_RUNTIME_TOOL_NAME, PI_SUBAGENT_TOOL_NAME } from './agentTask.js';
+import { unwrapCindyCallToolEnvelope } from './cindyCallTool.js';
+import {
+  isAgentTaskToolName,
+  isClaudeSubagentToolName,
+  PI_SUBAGENT_RUNTIME_TOOL_NAME,
+  PI_SUBAGENT_TOOL_NAME,
+  type AgentTaskUpdate,
+} from './agentTask.js';
 
 export interface MessageNormalizeSourceMessageLike {
   id?: string | null;
@@ -36,6 +43,17 @@ export function readAcpToolPresentation(content: unknown): AcpToolPresentation |
 interface ToolPresentation {
   acp?: AcpToolPresentation;
   mcpToolName?: string;
+}
+
+export function isAgentTaskToolCall(
+  toolName: string,
+  message: ToolPresentation & { content?: unknown },
+  update?: AgentTaskUpdate,
+): boolean {
+  if (!isAgentTaskToolName(toolName)) return false;
+  if (update || !isClaudeSubagentToolName(toolName)) return true;
+  return !message.acp && !message.mcpToolName
+    && !readAcpToolPresentation(message.content) && !readNonEmptyString(readRecord(message.content)?.mcpToolName);
 }
 
 export function mergeTruncatedToolPresentation(preferred: ToolPresentation, other: ToolPresentation): ToolPresentation {
@@ -81,16 +99,30 @@ export interface MessageToolResultPairingOptions {
   keepRawResults?: boolean;
 }
 
+interface CreatedAtSortOrder {
+  keys: string[];
+  order: number[];
+}
+
+let lastCreatedAtSort: CreatedAtSortOrder | null = null;
+
 export function sortMessagesByCreatedAt<
   TMessage extends MessageNormalizeSourceMessageLike,
 >(messages: readonly TMessage[]): TMessage[] {
-  return messages
-    .map((message, index) => ({ message, index }))
+  if (messages.length < 2) return messages.slice();
+  const cached = lastCreatedAtSort;
+  if (cached !== null && cached.keys.length === messages.length && sameCreatedAtKeys(cached.keys, messages)) {
+    return cached.order.map((index) => messages[index]);
+  }
+  const keys = messages.map((message) => String(message.createdAt ?? ''));
+  const order = keys
+    .map((_, index) => index)
     .sort((a, b) => {
-      const byTime = String(a.message.createdAt ?? '').localeCompare(String(b.message.createdAt ?? ''));
-      return byTime === 0 ? a.index - b.index : byTime;
-    })
-    .map(({ message }) => message);
+      const byTime = keys[a].localeCompare(keys[b]);
+      return byTime === 0 ? a - b : byTime;
+    });
+  lastCreatedAtSort = { keys, order };
+  return order.map((index) => messages[index]);
 }
 
 export function messageNormalizeKey(message: MessageNormalizeSourceMessageLike): string {
@@ -113,6 +145,13 @@ export function parseMessageToolUse(message: MessageNormalizeSourceMessageLike):
     if (server && tool && (args === undefined || readRecord(args))) {
       toolName = `mcp:${server}:${tool}`;
       input = args ?? {};
+    }
+  }
+  if (toolName === 'mcp:cindy:call_tool' || toolName === 'mcp__cindy__call_tool') {
+    const unwrapped = unwrapCindyCallToolEnvelope(input);
+    if (unwrapped) {
+      toolName = `mcp:cindy:${unwrapped.name}`;
+      input = unwrapped.args;
     }
   }
   const acp = readAcpToolPresentation(content);
@@ -246,6 +285,13 @@ export function isEmptyOrcaCommunicationResult(content: string): boolean {
 
 function readToolResultUseId(message: MessageNormalizeSourceMessageLike): string | null {
   return readNonEmptyString(message.toolUseId) ?? readNonEmptyString(readRecord(message.content)?.toolUseId);
+}
+
+function sameCreatedAtKeys(keys: readonly string[], messages: readonly MessageNormalizeSourceMessageLike[]): boolean {
+  for (let index = 0; index < keys.length; index += 1) {
+    if (keys[index] !== String(messages[index].createdAt ?? '')) return false;
+  }
+  return true;
 }
 
 function readRecord(value: unknown): Record<string, unknown> | null {

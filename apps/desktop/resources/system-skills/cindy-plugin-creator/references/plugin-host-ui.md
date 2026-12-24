@@ -3,7 +3,7 @@
 按 §0a 核验执行宿主源码包含 `mcpApps.host` 和 `open-resource`。
 原生贡献入口用于 Desktop 本机。插件页面任务可在原提供电脑、同账号的另一台电脑和手机打开，并遵循既有共享任务授权。旧工具卡片和 panel/mainView/taskView 沿用原契约。
 
-复杂页面继续使用官方 MCP Apps `App`、资源、主题、CSP 和销毁协议。
+复杂页面继续使用官方 `@modelcontextprotocol/ext-apps` SDK 的 `App`、资源、主题、CSP 和销毁协议。
 业务仍由原 `main.js` 执行，不另起 MCP 服务，不为打开页面伪造工具调用。
 
 ### 打开任务和设置链接
@@ -336,3 +336,55 @@ Cindy 设置页展示原生字段，搜索可按插件名、字段及选项定�
 `/kv` 整体写入仍保留原语义，已登记字段须满足相同约束；插件读取缺失键时也应应用声明 default。
 
 [SDK、外观资源与完整示例](plugin-host-ui-sdk.md)
+
+### 桌面聊天输入框上的互动宠物
+
+在 v3 清单中用 `mcpApps.host.composerPet` 指向一个全局具名视图。资源运行在原有插件交互视图沙箱，按页面协议初始化。宿主会让宠物页面跟随当前浅色或深色模式，页面仍需保持 html、body 和画布背景透明。角色、美术和动作由页面实现。下面的片段展示清单结构。正式包还应把 `minCindyVersion` 设为已确认支持该能力的发行版本。作者契约 v3.11.0 与客户端版本号各自独立。
+
+```json
+{
+  "mcpApps": {
+    "ui": {"resources": [{"uri": "ui://pet", "file": "pet.html"}], "tools": {}},
+    "host": {
+      "views": [{"id": "buddy", "title": "Buddy", "resourceUri": "ui://pet", "scope": "global"}],
+      "composerPet": {
+        "view": "buddy", "width": 48, "height": 60, "overhang": 12,
+        "hitArea": [{"x": 8, "y": 4}, {"x": 40, "y": 4}, {"x": 44, "y": 48}, {"x": 4, "y": 48}],
+        "menu": [{"id": "rest", "title": "休息"}]
+      }
+    }
+  }
+}
+```
+
+宽高各为 24–96 的整数，单位为 CSS 像素。安装确认中单列宠物事件。启用且经批准后，视图自动挂载在本机已有对话或群聊主输入框上沿，不增加外观选项。空白页、群聊线程、远程任务和共享访客不挂载。一个输入区只挂载一个角色，多份声明按实例标识升序选择首个有效来源。停用、撤权、切换任务或区域隐藏会释放页面。该位置的视图不占用普通页面启动入口。
+
+三个可选字段控制绘制和交互范围。
+
+- `overhang` 为画布底部伸入输入框的像素数，默认 0，最大 24 且不超过总高度的一半。下垂的尾巴等装饰可画在这里，该部分始终允许点击穿透。
+- `hitArea` 用 3–24 个整数坐标按顺序围成可点击的多边形。原点在画布左上角，x 在 0 到 width 之间，y 在 0 到 height − overhang 之间。请按角色轮廓设置，让透明留白处的聊天操作可用。省略时使用上沿以上的画布矩形。
+- `menu` 可声明 1–8 个右键菜单项。id 在菜单内唯一，沿用视图 id 的命名规则。title 为不超过 48 个字符的单行文字。宿主在画布外展示菜单和插件名，页面根据选中项决定动作。
+
+本机任务显示授权、提问或计划确认卡时，宠物继续运行并停留在卡片上沿。输入框恢复后会重新计算位置。加载失败时保留已有节日角色并提供重试。企业默认安装随安装批准开启宠物权限，普通远程安装需要两端都支持宠物授权，旧批准记录不自动获得新权限。
+
+在调用 App.connect 前监听 window 的 message 事件，检查来源为 window.parent，data.type 为 `cindy:composer-pet` 且 data.version 为 1。收到首个 layout 后再开始互动。在其他位置打开同一资源时不要假设存在此通道。data.event.kind 决定可用字段。
+
+| kind | 字段及行为 |
+| --- | --- |
+| layout | width、height 为完整画布尺寸，overhang 为下垂高度。left 为距输入框左边的偏移，lift 为距上沿的向上偏移，静止时 left 在 0 到 maxLeft 之间，lift 为 0。拖动和回弹时 left 在 minDragLeft 到 maxDragLeft 之间，lift 在 minLift 到 maxLift 之间，可为负数。输入框宽度为 maxLeft + width，高度为 composerHeight。含 reducedMotion、activity 和 status。 |
+| pointer、enter、down、up、tap、doubletap、contextmenu | x、y 相对角色左上角，向右、向下为正，另含 left、lift。移动每帧最多一次。第一次点按发送 tap，同类指针在 320 毫秒内、8 像素范围内第二次点按发送 doubletap。互斥动作可在页面延迟确认单击。 |
+| menu | 用户点选右键菜单项后发送其 id。关闭菜单不发送。 |
+| exit、leave、cancel | 分别表示离开角色、离开聊天区或窗口失焦、取消拖动。清理临时动作。 |
+| dragstart、drag、drop、land | 前三项含与 pointer 相同的字段。移动超过 5 像素由宿主捕获并移动角色。drop 后可由页面计算下落轨迹，land 返回最终 left。 |
+| typing、typingend | 键入或输入法上屏时给出 caret，表示光标距输入框左边的距离，取不到时为 null。连续 650 毫秒没有新输入、窗口失焦或输入框被确认卡替换时，结束当前打字并发送一次 typingend。 |
+| activity | state 为 idle、running、waiting 或 failed。运行结束回到 idle。群聊提供运行、空闲和输入区错误状态。 |
+| status | status 为状态标签的中心点和类别，形如 `{ x, y, state }`。以输入框或确认卡左上角为原点，向右、向下为正。state 为 waiting（等待远程响应）、working（工作中）或 other，标签不可见时 status 为 null。不传递标签文案。 |
+
+页面通过 `window.parent.postMessage(message, origin)` 控制位置和显隐。用收到首个 layout 时的 `event.origin` 作为 origin。
+
+- `{type:'cindy:pet-position', left, lift, settled:true}` 中两项坐标必须为有限数字，settled 可省略。拖动时由宿主接管位置，允许在当前聊天面板内移动。drop 后最多 1.8 秒可在面板内逐帧调整轨迹，途经 lift 为 0 的位置仍能继续回弹。仅在最后一帧发送 settled 为 true，宿主随即把落点限制在输入框上沿。超时或开启减弱动态效果也会自动落地。可在 land 后用已有插件存储保存相对落点，避免逐帧写入。
+- `{type:'cindy:pet-visibility', visible:false}` 取消拖动，隐藏画布，释放点击区域并暂停互动事件。用 visible 为 true 恢复，页面会收到最新 layout。隐藏期间无法点角色唤回，请自行设计恢复方式。此开关只作用于当前页面实例。
+
+页面负责遵守 reducedMotion 和窗口可见状态，停用时不要依赖最后一条通知。
+
+本接口不提供会话标识、鼠标屏幕坐标、按键、草稿或消息正文。页面无需声明 draft、context 或 composer-state。高频事件在本机窗口内投递，沿用现有页面隔离和工具授权。

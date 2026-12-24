@@ -1,3 +1,4 @@
+import { CONTEXT_OVERFLOW_REASON } from '../shared/context-overflow-error.js';
 import { AcpSubagents } from './subagents.js';
 import { randomUUID } from 'node:crypto';
 import { readFile as fsReadFile } from 'node:fs/promises';
@@ -21,12 +22,14 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_SOURCE_UNAVAILABLE_MESSAGE,
   ACP_MODEL_NOT_OFFERED_MESSAGE,
   byokModelRelayErrorMessage,
   byokModelRelayErrorReason,
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
+  ACP_ACTION_REQUIRED_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
@@ -101,6 +104,7 @@ import type { AcpByokModelEffort, AcpLineTransport, AcpTransportClosed } from '.
 import {
   ACP_ELICITATION_CREATE_METHOD,
   ACP_ERROR_AUTH_REQUIRED,
+  ACP_ERROR_RESOURCE_NOT_FOUND,
   ACP_PERMISSION_GATE_SCOPE,
   ACP_PROTOCOL_VERSION,
   ACP_SET_MCP_SERVERS_METHOD,
@@ -111,7 +115,8 @@ import {
   asNonEmptyString,
   readAcpCindyError,
   readAcpCindyRequestUsage,
-  type AcpCindyError,
+  type AcpCindyActionRequired,
+  type AcpCindyClassifiedError,
   asRecord,
   normalizeAvailableCommandNames,
   normalizeConfigOptions,
@@ -150,6 +155,8 @@ function oversizedImagePrompt(): TurnDispatchRejectedError {
 }
 const SESSION_CLOSE_TIMEOUT_MS = 5_000;
 const NO_ACTIVE_TURN_TO_STEER = 'No active turn to steer';
+const ACP_AUTO_DENIAL_LOCAL_REASON_SUMMARY = 'Cindy Auto-review blocked a tool call. No user rejection was received. Open the failed tool call in Cindy for the reason; the agent did not receive the reason.';
+const ACP_AUTO_DENIAL_NO_REASON_SUMMARY = 'Cindy Auto-review blocked a tool call. No user rejection was received; the agent did not receive a reason.';
 export const ACP_BACKGROUND_QUIET_MS = 30_000;
 export const ACP_OPEN_TOOL_QUIET_CAP_MS = 30 * 60_000;
 export const ACP_BACKGROUND_SEGMENT_IDLE_MS = 2_000;
@@ -158,6 +165,7 @@ export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
 export const ACP_COMMAND_LIST_GRACE_MS = 3_000;
 const COMPACTING_STATUS = 'Compacting context…';
 const MAX_WAITING_TOOL_LABEL_CHARS = 48;
+const MAX_WAITING_TOOL_LABEL_LIST_CHARS = 160;
 
 function formatAcpWaitingToolLabel(tool: AcpToolCallFields): string {
   const raw = acpToolDisplayName(tool).replace(/\s+/g, ' ').trim();
@@ -168,7 +176,11 @@ function formatAcpWaitingToolLabel(tool: AcpToolCallFields): string {
 
 function formatAcpAwaitingOpenToolsStatus(openTools: readonly AcpToolCallFields[]): string | null {
   if (openTools.length === 0) return null;
-  const label = formatAcpWaitingToolLabel(openTools[openTools.length - 1]!);
+  const labels = [...new Set(openTools.map(formatAcpWaitingToolLabel))];
+  const rawLabel = labels.join(', ');
+  const label = rawLabel.length <= MAX_WAITING_TOOL_LABEL_LIST_CHARS
+    ? rawLabel
+    : rawLabel.slice(0, MAX_WAITING_TOOL_LABEL_LIST_CHARS - 1).trimEnd() + '…';
   if (openTools.length === 1) return `Waiting for background tool: ${label}`;
   return `Waiting for ${openTools.length} background tools: ${label}`;
 }
@@ -335,9 +347,31 @@ export class AcpAuthRequiredError extends Error {
   }
 }
 
+export class AcpActionRequiredError extends Error {
+  readonly #actionRequired: AcpCindyActionRequired;
+
+  constructor(actionRequired: AcpCindyActionRequired) {
+    super(ACP_ACTION_REQUIRED_REASON);
+    this.name = 'AcpActionRequiredError';
+    this.#actionRequired = actionRequired;
+  }
+
+  get actionRequired(): AcpCindyActionRequired {
+    return this.#actionRequired;
+  }
+}
+
+function logAcpActionRequired(logger: Logger | undefined, error: AcpCindyActionRequired): void {
+  logger?.warn('acp: action required', {
+    kind: error.kind,
+    action: error.action,
+    hasUserMessages: error.userMessages !== undefined,
+  });
+}
+
 export class AcpAccountError extends Error {
   readonly signals: Record<string, unknown>;
-  constructor(readonly classified: AcpCindyError, readonly cause?: unknown) {
+  constructor(readonly classified: AcpCindyClassifiedError, readonly cause?: unknown) {
     super(classified.kind === 'usage-limit'
       ? '[SUBSCRIPTION_ACCOUNT_LIMITED] The plugin engine account has reached its usage limit'
         + (classified.resetsAt !== undefined ? `\nresetAtMs=${classified.resetsAt}` : '')
@@ -352,7 +386,7 @@ export class AcpAccountError extends Error {
 const ACP_NETWORK_ERRNO_RE = /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|EPIPE|EAI_AGAIN)\b/;
 const ACP_DISPLAYABLE_PROXY_RE = /^(?:(?:https?|socks4a?|socks5h?):\/\/)?(?:localhost|\d+(?:\.\d+){3}|\[[0-9a-f:.]+\])(?::\d+)?$/i;
 
-function formatAcpNetworkErrorMessage(classified: AcpCindyError, detail?: string): string {
+function formatAcpNetworkErrorMessage(classified: AcpCindyClassifiedError, detail?: string): string {
   const proxy = classified.proxy;
   const endpoint = proxy && ACP_DISPLAYABLE_PROXY_RE.test(proxy) ? ` ${proxy}` : '';
   const message = proxy
@@ -364,7 +398,7 @@ function formatAcpNetworkErrorMessage(classified: AcpCindyError, detail?: string
 
 export class AcpNetworkError extends Error {
   readonly proxy?: string;
-  constructor(classified: AcpCindyError, cause?: unknown) {
+  constructor(classified: AcpCindyClassifiedError, cause?: unknown) {
     const detail = cause instanceof AcpRpcError ? cause.peerMessage : undefined;
     super(formatAcpNetworkErrorMessage(classified, detail));
     this.name = 'AcpNetworkError';
@@ -400,6 +434,28 @@ export function requiredOrcaMcpServers(role: unknown): readonly string[] {
   return role === 'worker' ? ['cindy_orca', 'orca_worker_bridge'] : role === 'lead' ? ['cindy_orca'] : [];
 }
 
+function isAcpInputTokenOverflow(message: string): boolean {
+  const match = /\binput token count exceeds the maximum number of tokens allowed \(([1-9]\d*)\)(?!\s+per\b)(?:;\s*input token count:\s*(-?\d+))?/i.exec(message);
+  if (!match) return false;
+  const limit = Number(match[1]);
+  if (!Number.isSafeInteger(limit)) return false;
+  if (match[2] === undefined) return true;
+  const input = Number(match[2]);
+  return Number.isSafeInteger(input) && input > limit;
+}
+
+function isAcpUnreadableMediaRejection(message: string): boolean {
+  return /^(?:agent executor error: )?(?:generating and executing: )?INVALID_ARGUMENT \(code 400\): Unable to process input: the file or media data is empty, corrupted, or malformed\.?$/i.test(message);
+}
+
+function resumeRpcReason(error: AcpRpcError): string {
+  if (error.code === ACP_ERROR_RESOURCE_NOT_FOUND) return 'resource-not-found';
+  if (error.code === JSONRPC_METHOD_NOT_FOUND) return 'method-not-found';
+  if (error.code === JSONRPC_INVALID_PARAMS) return 'invalid-params';
+  if (/\bfailed to read session\b/i.test(error.peerMessage ?? '')) return 'session-read-failed';
+  return 'rpc-error';
+}
+
 export class AcpResumeUnavailableError extends Error {
   constructor(readonly sessionId: string, readonly why: 'unsupported' | 'failed', readonly cause?: unknown) {
     super('[PLUGIN_ENGINE_RESUME_UNAVAILABLE] The plugin engine could not restore the previous conversation. Your messages are kept. Choose another engine or start a new task.');
@@ -421,13 +477,28 @@ export function filterMcpServers(
   return { accepted, dropped };
 }
 
-function authAware(error: unknown, init: AcpInitializeResult): unknown {
+function logAcpSignInRequired(logger: Logger | undefined, error: AcpRpcError): void {
+  if (!logger) return;
+  const reason = asRecord(error.data).reason;
+  const reasonCode = typeof reason === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(reason)
+    ? reason
+    : reason === undefined ? 'absent' : 'invalid';
+  logger.warn('acp: sign-in required', { method: error.method, code: error.code, reason: reasonCode });
+}
+
+function authAware(error: unknown, init: AcpInitializeResult, logger: Logger | undefined): unknown {
   const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
+  if (classified?.kind === 'action-required' && error instanceof AcpRpcError && error.method === 'session/new') {
+    logAcpActionRequired(logger, classified);
+    return new AcpActionRequiredError(classified);
+  }
   if (classified?.kind === 'network-error') return new AcpNetworkError(classified, error);
-  if (classified && classified.kind !== 'auth-required') return new AcpAccountError(classified, error);
-  return error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')
-    ? new AcpAuthRequiredError(init.authMethods)
-    : error;
+  if (classified && classified.kind !== 'auth-required' && classified.kind !== 'action-required') return new AcpAccountError(classified, error);
+  if (error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')) {
+    logAcpSignInRequired(logger, error);
+    return new AcpAuthRequiredError(init.authMethods);
+  }
+  return error;
 }
 
 class AcpRouter {
@@ -605,7 +676,10 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       const method = init.agentCapabilities.sessionCapabilities.resume
         ? 'session/resume'
         : init.agentCapabilities.loadSession ? 'session/load' : null;
-      if (!method) throw new AcpResumeUnavailableError(opts.resumeSessionId, 'unsupported');
+      if (!method) {
+        opts.logger?.warn('acp: session restore unavailable', { reason: 'unsupported' });
+        throw new AcpResumeUnavailableError(opts.resumeSessionId, 'unsupported');
+      }
       try {
         result = await connection.request(
           method,
@@ -613,11 +687,14 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           { onResult: onSessionOpened },
         );
       } catch (error) {
-        const mapped = authAware(error, init);
+        const mapped = authAware(error, init, opts.logger);
         if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
           || mapped instanceof AcpNetworkError
           || error instanceof AcpConnectionClosedError || error instanceof AcpRequestTimeoutError) throw mapped;
         if (error instanceof AcpRpcError && error.peerMessage && isNetworkishErrorMessage(error.peerMessage)) throw error;
+        opts.logger?.warn('acp: session restore unavailable', error instanceof AcpRpcError
+          ? { method, errorType: 'AcpRpcError', rpcCode: error.code, reason: resumeRpcReason(error) }
+          : { method, errorType: error instanceof Error ? 'Error' : 'unknown', reason: 'request-failed' });
         throw new AcpResumeUnavailableError(opts.resumeSessionId, 'failed', error);
       }
       sessionId = opts.resumeSessionId;
@@ -630,7 +707,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           { onResult: onSessionOpened },
         );
       } catch (error) {
-        throw authAware(error, init);
+        throw authAware(error, init, opts.logger);
       }
       const created = asNonEmptyString(result.sessionId);
       if (!created) throw new Error('ACP session/new returned no sessionId');
@@ -954,6 +1031,8 @@ export class AcpSession {
   private waitingForInteractionAnswer = 0;
   private readonly capabilityListeners = new Set<(capabilities: Capabilities) => void>();
   private configOptions: AcpConfigOption[];
+  private effortOverridden: boolean;
+  private readonly observedDefaultEfforts = new Map<string, Effort | null>();
   private reportedContextWindow: number | undefined;
   private reportedSelection = '';
   private contextSelectionPending = 0;
@@ -1035,6 +1114,8 @@ export class AcpSession {
     this.getOrcaRole = init.options.getOrcaRole;
     this.getPersistentRoleBriefing = init.options.getPersistentRoleBriefing;
     this.configOptions = init.configOptions;
+    this.effortOverridden = init.resumeOutcome !== 'new';
+    this.recordObservedDefaultEffort();
     this.rememberNonPlanMode();
     this.requireSelectedModel = init.options.requireSelectedModel === true;
     this.initialModel = this.model;
@@ -1301,8 +1382,7 @@ export class AcpSession {
     const toolsDisabled = opts?.toolsDisabled === true;
     if (!policy && !toolsDisabled) return null;
     if (!this.initializeResult.permissionGate) {
-      if (policy) throw new TurnPermissionPolicyUnsupportedError('acp', this.selectedPermissionMode);
-      return null;
+      throw new TurnPermissionPolicyUnsupportedError('acp', this.selectedPermissionMode);
     }
     if (policy && this.permissionMode === 'bypassPermissions') {
       throw new TurnPermissionPolicyUnsupportedError('acp', 'bypassPermissions');
@@ -1492,9 +1572,13 @@ export class AcpSession {
 
   private async selectModel(model: string): Promise<void> {
     const option = findModelOption(this.configOptions);
-    if (this.requireSelectedModel && model === 'default' && !option?.options.some(entry => entry.value === model)) {
-      if (!option || !this.initialModel) return;
-      model = this.initialModel;
+    if (model === 'default' && !option?.options.some(entry => entry.value === model)) {
+      if (!option || option.options.length === 0) return;
+      const fallback = [this.initialModel, option.currentValue, option.options[0]?.value]
+        .find((candidate): candidate is string =>
+          Boolean(candidate) && option.options.some((entry) => entry.value === candidate));
+      if (!fallback) return;
+      model = fallback;
     }
     if (!option) throw new NotSupportedError('switchModel', { supported: false, reason: 'sdk-missing' });
     if (!option.options.some((entry) => entry.value === model)) {
@@ -1519,7 +1603,10 @@ export class AcpSession {
     const option = findEffortOption(this.configOptions);
     const mapped = mapEffortValues(option).find((entry) => entry.effort === effort);
     if (!option || !mapped) throw new NotSupportedError('effort', { supported: false, reason: 'sdk-missing' });
-    if (option.currentValue !== mapped.value) await this.setConfigValue(option.id, mapped.value);
+    if (option.currentValue !== mapped.value) {
+      this.effortOverridden = true;
+      await this.setConfigValue(option.id, mapped.value);
+    }
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
@@ -1835,6 +1922,7 @@ export class AcpSession {
       type: 'compact_boundary',
       turnScope: 'background',
       data: {
+        boundaryId: `acp-compact:${randomUUID()}`,
         trigger: 'manual',
         ...(tokensBefore !== undefined ? { preTokens: tokensBefore } : {}),
         ...(tokensAfter !== undefined ? { postTokens: tokensAfter } : {}),
@@ -1899,25 +1987,24 @@ export class AcpSession {
       try {
         await this.setModel(requestedModel);
       } catch (error) {
-        const mapped = authAware(error, this.initializeResult);
+        const mapped = authAware(error, this.initializeResult, this.logger);
         if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
           || mapped instanceof AcpNetworkError || error instanceof AcpConnectionClosedError) {
           throw mapped;
+        }
+        const modelOption = findModelOption(this.configOptions);
+        if (
+          requestedModel !== 'default' &&
+          (this.requireSelectedModel || (this.resumeOutcome === 'new' && !this.model)) &&
+          (!modelOption || modelOption.options.length === 0)
+        ) {
+          throw new AcpModelCatalogUnavailableError(requestedModel, error);
         }
         if (this.requireSelectedModel) {
           if (requestedModel !== 'default' && error instanceof AcpModelNotOfferedError && error.hasAlternatives) {
             throw new Error(ACP_MODEL_NOT_OFFERED_MESSAGE, { cause: error });
           }
           throw error;
-        }
-        const modelOption = findModelOption(this.configOptions);
-        if (
-          this.resumeOutcome === 'new' &&
-          requestedModel !== 'default' &&
-          !this.model &&
-          (!modelOption || modelOption.options.length === 0)
-        ) {
-          throw new AcpModelCatalogUnavailableError(requestedModel, error);
         }
         this.logger?.warn('acp: stored model not applied; keeping the agent default', { error: String(error) });
       }
@@ -2379,7 +2466,7 @@ export class AcpSession {
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
     turn.contextSnapshot = undefined;
-    this.translator.beginPrompt();
+    this.translator.beginPrompt(this.providerId);
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
@@ -2423,6 +2510,10 @@ export class AcpSession {
           } else {
             this.finishTurn(turn.token, { error: 'Google account verification is still required.', reason: 'acp-auth-required' });
           }
+          return;
+        }
+        if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.takeServiceUnavailableNotice()) {
+          this.finishTurn(turn.token, { error: ACP_SOURCE_UNAVAILABLE_MESSAGE, reason: 'provider_auth_or_access' });
           return;
         }
         if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.licenseWarning()) {
@@ -2561,7 +2652,16 @@ export class AcpSession {
       return this.connectionClosedOutcome(error.info);
     }
     const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
+    if (classified?.kind === 'action-required' && error instanceof AcpRpcError && error.method === 'session/prompt') {
+      logAcpActionRequired(this.logger, classified);
+      return {
+        error: classified.userMessage,
+        reason: ACP_ACTION_REQUIRED_REASON,
+        signals: acpCindyErrorSignals(classified),
+      };
+    }
     if (error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')) {
+      logAcpSignInRequired(this.logger, error);
       return { error: 'The agent needs you to sign in again.', reason: 'acp-auth-required' };
     }
     if (classified?.kind === 'network-error') {
@@ -2571,15 +2671,33 @@ export class AcpSession {
         reason: 'acp-request-failed',
       };
     }
-    if (classified) {
+    if (classified && classified.kind !== 'action-required') {
       const detail = error instanceof AcpRpcError ? error.peerMessage : undefined;
       return {
         error: detail || (classified.kind === 'usage-limit'
           ? 'The plugin engine account has reached its usage limit.'
           : 'The plugin engine service is currently overloaded.'),
         reason: classified.kind === 'usage-limit' ? 'acp-usage-limit' : 'acp-overloaded',
-        signals: acpCindyErrorSignals(classified),
+        signals: {
+          ...acpCindyErrorSignals(classified),
+          ...(classified.kind === 'usage-limit' && this.providerId ? { providerId: this.providerId } : {}),
+        },
       };
+    }
+    if (error instanceof AcpRpcError && error.method === 'session/prompt' && error.peerMessage) {
+      if (/\brequest inline media budget exceeded\b/i.test(error.peerMessage)) {
+        return {
+          error: error.message,
+          reason: 'acp-request-failed',
+          signals: { sdkError: 'invalid_request', usageLimit: false },
+        };
+      }
+      if (isAcpUnreadableMediaRejection(error.peerMessage)) {
+        return { error: error.message, reason: 'acp-request-failed', signals: { errorStatus: 400, usageLimit: false } };
+      }
+      if (isAcpInputTokenOverflow(error.peerMessage)) {
+        return { error: error.message, reason: CONTEXT_OVERFLOW_REASON, signals: { usageLimit: false } };
+      }
     }
     return { error: error instanceof Error ? error.message : String(error), reason: 'acp-request-failed' };
   }
@@ -2707,6 +2825,7 @@ export class AcpSession {
       type: 'compact_boundary',
       ...(this.turn ? {} : { turnScope: 'background' as const }),
       data: {
+        boundaryId: `acp-compact:${randomUUID()}`,
         trigger: 'auto',
         ...(preTokens !== undefined ? { preTokens } : {}),
         ...(postTokens !== undefined ? { postTokens } : {}),
@@ -2907,6 +3026,7 @@ export class AcpSession {
         serverName: mcpTarget.serverName,
         toolName: mcpTarget.toolName,
         toolParams,
+        ...(this.cindySessionId ? { sessionId: this.cindySessionId } : {}),
       });
       if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
         return policy;
@@ -3202,8 +3322,11 @@ export class AcpSession {
         noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED', policyCause,
       });
       if (!child && this.turn && this.turn === permission) {
-        this.turn.pendingAutoDenial = policyCause ? formatPermissionDenial('auto', policyCause)
-          : 'Cindy Auto-review blocked a tool call. The failed tool result contains the reason.';
+        this.turn.pendingAutoDenial = policyCause
+          ? formatPermissionDenial('auto', policyCause)
+          : reason?.trim()
+            ? ACP_AUTO_DENIAL_LOCAL_REASON_SUMMARY
+            : ACP_AUTO_DENIAL_NO_REASON_SUMMARY;
       }
       return rejectDecision(formatPermissionDenial('auto', reason));
     };
@@ -3567,12 +3690,15 @@ export class AcpSession {
       if (decision === ABORTED || controller.signal.aborted) return { action: 'cancel' };
       const encoded = encodeAcpElicitationResponse(form, decision);
       if (encoded.action === 'accept' && decision.kind === 'ask_user_question') {
-        const clarifications = form.fields.flatMap((field) => {
+        const clarifications: { question: string; answer: string }[] = [];
+        for (const field of form.fields) {
           const answer = decision.answers[field.id] ?? decision.answers[field.questionText];
-          return typeof answer === 'string' && answer.trim()
-            ? [{ question: field.questionText, answer }]
-            : [];
-        });
+          if (typeof answer !== 'string' || !answer.trim()) continue;
+          const question = clarifications.length === 0
+            ? field.questionText
+            : field.questionWithoutMessage ?? field.questionText;
+          clarifications.push({ question, answer });
+        }
         if (clarifications.length > 0) {
           this.setAutoReviewIntent(
             composeAutoReviewIntentWithClarification(this.currentAutoReviewIntent, clarifications),
@@ -3855,10 +3981,35 @@ export class AcpSession {
     }
   }
 
+  private recordObservedDefaultEffort(): void {
+    if (this.effortOverridden) return;
+    const modelId = this.model;
+    if (!modelId || this.observedDefaultEfforts.has(modelId)) return;
+    const effortOption = findEffortOption(this.configOptions);
+    if (mapEffortValues(effortOption).length === 0) return;
+    this.observedDefaultEfforts.set(modelId, currentEffort(effortOption));
+  }
+
   private replaceConfigOptions(raw: unknown[]): void {
     const prevPlanMode = this.getPlanMode();
     const prevModel = this.model;
+    const prevEffort = findEffortOption(this.configOptions);
+    const prevEffortValue = prevEffort?.currentValue;
     this.configOptions = normalizeConfigOptions(raw);
+    const nextEffort = findEffortOption(this.configOptions);
+    const nextEffortValue = nextEffort?.currentValue;
+    if (
+      this.model
+      && this.model === prevModel
+      && this.observedDefaultEfforts.has(prevModel)
+      && prevEffortValue !== undefined
+      && nextEffortValue !== prevEffortValue
+    ) {
+      this.effortOverridden = true;
+    }
+    if (prevEffortValue === undefined || currentEffort(prevEffort) !== currentEffort(nextEffort)) {
+      this.recordObservedDefaultEffort();
+    }
     this.rememberNonPlanMode();
     if (this.getPlanMode() !== prevPlanMode || this.model !== prevModel) {
       this.invalidateReviewContext();
@@ -3880,7 +4031,10 @@ export class AcpSession {
 
   private buildCapabilities(): Capabilities {
     const capabilities = buildAcpCapabilities(
-      { ...this.initializeResult, steering: this.steeringOffered }, this.configOptions, this.agentCommands,
+      { ...this.initializeResult, steering: this.steeringOffered },
+      this.configOptions,
+      this.agentCommands,
+      this.observedDefaultEfforts,
     );
     const byokEfforts = this.byokModelEffort?.read().efforts;
     if (!byokEfforts) return capabilities;

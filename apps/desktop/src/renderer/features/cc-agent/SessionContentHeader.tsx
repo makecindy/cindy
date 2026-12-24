@@ -51,7 +51,7 @@ import {
   getVisibleSidebarSessionIds,
   pickSessionIdAfterRemoval,
 } from './lib/sessionRemovalNavigation';
-import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { GitContextBadge } from './GitContextBadge';
 import { OrcaRemoteLeadBadge } from './OrcaRemoteLeadBadge';
 import { SessionOriginChip } from './SessionOriginChip';
@@ -454,7 +454,7 @@ export function SessionContentHeader({
         if (!isCurrent()) return false;
         return archivesWithoutWorktreeNotice(preflight) && boundSchedules.length === 0
           ? true
-          : confirmTaskArchive(preflight, boundSchedules);
+          : confirmTaskArchive(preflight, boundSchedules, { session });
       },
     });
   }, [
@@ -506,6 +506,7 @@ export function SessionContentHeader({
       title: t('ccAgent.sidebar.confirmDelete.title'),
       description:
         t('ccAgent.sidebar.confirmDelete.description') +
+        (isOrcaLeadSession(session) ? ' ' + t('ccAgent.sidebar.confirmDelete.collaborationHint') : '') +
         (warningKey ? ' ' + t(warningKey) : ''),
       confirmText: t('ccAgent.sidebar.confirmDelete.confirm'),
       cancelText: t('ccAgent.sidebar.confirmDelete.cancel'),
@@ -535,6 +536,7 @@ export function SessionContentHeader({
     routeSessionById,
     runSessionAction,
     session.id,
+    session.orcaRole,
     session.sideChatPromoted,
     session.source,
     showRemoteWriteBlockedToast,

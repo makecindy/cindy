@@ -1,12 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
+import type { AgentEvent } from '@cindy/maker-core';
+import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
+import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import {
   canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
-  isRemoteLocationUnavailableError, modelGroupFailureScope, modelGroupSwitchCause,
+  isRemoteLocationUnavailableError, modelGroupFailureCooldown, modelGroupFailureScope, modelGroupSwitchCause,
 } from '../botCandidateRecovery';
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
   ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS,
   ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
   ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
   InterruptedTurnAutoResumeGuard,
@@ -21,7 +26,13 @@ import {
   type InterruptedTurnAutoResumeHookPorts,
 } from '../interruptedTurnAutoResumeHooks';
 import { isLocalSleepExecution } from '../../sleepAware.js';
+import { noteAutoResumeProgress, settleAutoResumeAttemptOnTerminalError } from '../sessionEventAutoResumeSteps';
+import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
 
+const malformedToolMarkup = {
+  reason: 'malformed-tool-markup',
+  message: '模型输出了格式错误的工具调用块,未能解析为结构化调用,本轮工具未执行,可重新发送重试。',
+} as const;
 
 function harness(bot = true, settlePausedResumeIntoHistory?: true, sleep?: Pick<InterruptedTurnAutoResumeHookPorts<object>, 'sleepGate' | 'isLocalSleepExecution'>) {
   const item = { clientId: 'input', createOpts: {} };
@@ -77,6 +88,77 @@ function harness(bot = true, settlePausedResumeIntoHistory?: true, sleep?: Pick<
 }
 
 describe('Bot candidate recovery', () => {
+  describe.each(['agent_settled', 'auto_retry_end'] as const)('Pi %s', terminal => {
+    it.each([
+      [429, '{"code":"insufficient_quota"}', true, 'connection', 'connection'],
+      [401, 'Invalid API key', true, 'connection', 'connection'],
+      [502, 'Bad Gateway', true, 'transient', 'model'],
+      [404, '{"code":"model_not_found","message":"The model does not exist"}', true, 'model', 'model'],
+      [404, '{"error":{"code":"model_not_found","message":"Not found"}}', true, 'model', 'model'],
+      [404, '{"type":"invalid_request_error","code":"model_not_found","message":"The model does not exist"}', true, 'model', 'model'],
+      [404, '{"type":"model_not_found","message":"The model does not exist"}', true, 'model', 'model'],
+      [404, '{"error":{"type":"model_not_found","message":"The model does not exist"}}', true, 'model', 'model'],
+      [404, '404 {"code":"model_not_found","type":"invalid_request_error"}', true, 'model', 'model'],
+      [400, '400 {"code":"model_not_found"}', true, 'model', 'model'],
+      [400, '400 {"type":"model_not_found"}', true, 'model', 'model'],
+      [400, '400 {"code":"route_not_found","type":"model_not_found"}', false, null, null],
+      [404, '404 {"code":"item_not_found","type":"model_not_found"}', false, null, null],
+      [404, '400 {"code":"model_not_found"}', false, null, null],
+      [400, '{"code":"model_not_found"}', true, 'model', 'model'],
+      [400, '{"error":{"code":"model_not_found","type":"invalid_request_error"}}', true, 'model', 'model'],
+      [400, '{"type":"model_not_found"}', true, 'model', 'model'],
+      [400, '{"error":{"type":"model_not_found"}}', true, 'model', 'model'],
+      [400, '{"code":"route_not_found","type":"model_not_found"}', false, null, null],
+      [404, '{"error":{"code":"route_not_found","type":"model_not_found"}}', false, null, null],
+      [404, '{"code":"item_not_found","type":"model_not_found"}', false, null, null],
+      [404, '{"code":"unknown_code","type":"model_not_found"}', false, null, null],
+      [404, '{"error":{"type":"route_not_found"}}', false, null, null],
+      [404, '{"error":{"type":"item_not_found"}}', false, null, null],
+      [400, '{"type":"route_not_found"}', false, null, null],
+      [400, '{"code":"item_not_found"}', false, null, null],
+      [400, '{"message":"model_not_found"}', false, null, null],
+      [400, 'Invalid input', false, null, null],
+      [400, '{"code":"content_policy_violation","type":"model_not_found"}', false, 'safety-refusal', 'safety-refusal'],
+      [404, '{"error":{"code":"model_not_found","type":"content_policy_violation"}}', false, 'safety-refusal', 'safety-refusal'],
+      [400, '{"error":{"code":"model_not_found","type":"context_length_exceeded"}}', false, null, null],
+      [404, '{"code":"context_length_exceeded","type":"model_not_found"}', false, null, null],
+      [404, '{"code":"route_not_found","message":"No route found"}', false, null, null],
+      [404, '{"code":"route_not_found","message":"model_not_found"}', false, null, null],
+      [404, '{"type":"invalid_request_error","code":"route_not_found","message":"The model does not exist"}', false, null, null],
+      [404, '{"code":"item_not_found","message":"Item with id \'rs_fixture\' not found"}', false, null, null],
+      [404, '{"message":"model_not_found"}', false, null, null],
+      [404, 'model_not_found', false, null, null],
+      [404, 'Not Found', false, null, null],
+      [422, 'Invalid input', false, null, null],
+    ] as const)('preserves candidate and model-group recovery on Pi terminal HTTP %i (%s)', async (status, body, available, settledScope, exhaustedScope) => {
+      const logger: Parameters<typeof createPiTranslateContext>[0] = {
+        trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => logger,
+      };
+      const errorMessage = `cindy API error (${status}): ${body}`;
+      const ctx = createPiTranslateContext(logger);
+      const queue = createAsyncQueue<AgentEvent>();
+      try {
+        translatePiEvent({ type: 'agent_start' }, queue, ctx);
+        translatePiEvent({ type: 'message_end', message: {
+          role: 'assistant', api: 'openai-responses', content: [], stopReason: 'error', errorMessage,
+        } }, queue, ctx);
+        if (terminal === 'auto_retry_end') translatePiEvent({ type: 'auto_retry_end', success: false, finalError: errorMessage }, queue, ctx);
+        translatePiEvent({ type: 'agent_settled' }, queue, ctx);
+        queue.end();
+        const errors = (await Array.fromAsync(queue)).filter(event => event.type === 'error');
+        expect(errors).toHaveLength(1);
+        expect(errors[0].data).toMatchObject({ isTerminal: true });
+        const { message, signals } = readTerminalTurnErrorSignals(errors[0], errors[0]);
+        expect(signals.errorStatus).toBe(status);
+        expect(signals.usageLimit).toBe(status === 429 ? true : undefined);
+        expect(isBotCandidateUnavailable({ ...signals, message })).toBe(available);
+        expect(modelGroupFailureScope({ ...signals, message })).toBe(terminal === 'auto_retry_end' ? exhaustedScope : settledScope);
+      } finally {
+        disposePiTranslateContext(ctx);
+      }
+    });
+  });
+
   it.each([
     { createOpts: { agentDeviceId: 'other-device' } },
     { createOpts: { remoteHostId: 'remote-host' } },
@@ -232,6 +314,17 @@ describe('Bot candidate recovery', () => {
     }
   });
 
+  it.each([true, false])('does not retry a Claude session sign-in mismatch (companion: %s)', bot => {
+    const h = harness(bot);
+    const signals = { reason: 'claude-session-login-mismatch', sdkError: 'invalid_request' };
+    expect(modelGroupFailureScope(signals)).toBeNull();
+    expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(false);
+    expect(h.onResumableTurnError('s', signals, h.item)).toBeNull();
+    expect(h.guard).not.toHaveBeenCalled();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, 'unknown'])('recovers a text-only session limit with SDK tag %s', async (sdkError) => {
     const signals = { sdkError, message: "You've hit your session limit · resets 9:30pm (Asia/Shanghai)" };
     const ordinary = harness(false);
@@ -279,6 +372,7 @@ describe('Bot candidate recovery', () => {
 
   it.each([
     { reason: 'tool_use_loop_detected', message: 'Connection error.' },
+    malformedToolMarkup,
     { reason: 'context_overflow', errorStatus: 503 },
     { reason: 'user_denied', errorStatus: 403, message: 'Permission denied' },
     { message: 'Permission denied' },
@@ -295,8 +389,6 @@ describe('Bot candidate recovery', () => {
 
   const budgetExceeded = '429: {"message":"ExceededBudget: User=[REDACTED] over budget. Spend=0.0, Budget=0.0","type":"budget_exceeded","code":"429"}';
   it.each([
-    { errorStatus: 429, message: budgetExceeded },
-    { reason: 'turn-failed', errorStatus: 429, message: budgetExceeded },
     { sdkError: 'rate_limit', message: 'Request failed: budget_exceeded' },
     { errorStatus: 429, message: 'You exceeded your current quota, please check your plan and billing details.' },
     { message: 'insufficient_quota' },
@@ -306,7 +398,24 @@ describe('Bot candidate recovery', () => {
     expect(isBotCandidateUnavailable(signals)).toBe(true);
   });
 
-  it('allows companion fallback on a confirmed Codex request budget error only for a configured backup', () => {
+  it.each([
+    { errorStatus: 429, message: budgetExceeded },
+    { errorStatus: 429, message: '{"error":{"type":"insufficient_balance_error"}}' },
+    { message: '429: {"error":{"type":"insufficient_balance_error","message":"Insufficient balance"}}' },
+    { errorStatus: 429, message: '{"error":{"type":"budget_exceeded","code":"insufficient_quota"}}' },
+    { errorStatus: 429, message: '{"error":{"type":"insufficient_balance_error","code":"credit_balance_exhausted"}}' },
+    { reason: 'request_budget_exceeded', errorStatus: 429, message: 'This request exceeds the available budget.' },
+    { sdkError: 'rate_limit', errorStatus: 429, message: 'API Error: Request rejected (429) · Quota exceeded: this request exceeds the available budget.' },
+  ])('stops model group and companion recovery on a gateway budget rejection: %j', (signals) => {
+    const h = harness();
+    expect(modelGroupFailureScope(signals)).toBeNull();
+    expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(false);
+    expect(h.onResumableTurnError('s', signals, h.item)).toBeNull();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
+  });
+
+  it('allows companion fallback on a legacy request budget signal without a known HTTP status', () => {
     const signals = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
     const companion = harness();
     const ordinary = harness(false);
@@ -323,7 +432,7 @@ describe('Bot candidate recovery', () => {
   });
 
   it.each(['switched', 'exhausted', 'unchanged', 'failed'])('requires a different route after quota exhaustion: %s', async (outcome) => {
-    const signals = { errorStatus: 429, message: budgetExceeded };
+    const signals = { errorStatus: 429, message: 'insufficient_quota' };
     const ordinary = harness(false);
     expect(ordinary.isResumableTurnErrorCandidate(signals, ordinary.item)).toBe(false);
     const h = harness();
@@ -423,6 +532,21 @@ describe('Bot candidate recovery', () => {
     expect(modelGroupFailureScope(budgetPaused)).toBe('model');
     expect(isRemoteLocationUnavailableError(budgetPaused)).toBe(false);
     expect(isBotCandidateUnavailable(budgetPaused)).toBe(true);
+
+    const groupCooling = {
+      message: '[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=1900000000000',
+    };
+    expect(modelGroupFailureScope(groupCooling)).toBe('model');
+    expect(isRemoteLocationUnavailableError(groupCooling)).toBe(false);
+    expect(isBotCandidateUnavailable(groupCooling)).toBe(true);
+    expect(modelGroupSwitchCause(groupCooling, 'model')).toBe('unavailable');
+
+    const lazyGroupCooling = {
+      reason: 'LAZY_CREATE_FAILED',
+      message: 'LAZY_CREATE_FAILED: [REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=1900000000000',
+    };
+    expect(modelGroupFailureScope(lazyGroupCooling)).toBe('model');
+    expect(modelGroupSwitchCause(lazyGroupCooling, 'model')).toBe('unavailable');
   });
 
   it('moves a Bot to its next route after the remote agent closed', async () => {
@@ -503,6 +627,8 @@ it.each([
   [{ reason: 'acp-request-failed', errorStatus: 400, providerId: 'acp-plugin:_root__other:dsh', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, false],
   [{ reason: 'acp-request-failed', errorStatus: 400, message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Invalid value at contents[0]' }, false],
   [{ reason: 'acp-request-failed', sdkError: 'invalid_request', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, false],
+  [{ reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED' }, true],
+  [{ reason: 'acp-request-failed', providerId: 'acp-plugin:_root__other:dsh', message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED' }, false],
   [{ reason: 'acp-request-failed', message: 'User denied permission' }, false],
   [{ reason: 'acp-request-failed', message: 'Prompt too long for context window' }, false],
 ] as const)('classifies plugin engine failure %j for companion candidate fallback = %s', async (signals, expected) => {
@@ -518,6 +644,9 @@ it.each([
   ['the Antigravity upstream transient 400',
     { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' },
     ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON, 1],
+  ['the Antigravity executor missing-tool-step error',
+    { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED' },
+    ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON, 1],
   ['an ACP gateway 503',
     { reason: 'acp-request-failed', errorStatus: 503, message: 'ACP session/prompt failed (-32603): 503 Service Unavailable' },
     'acp-request-failed', undefined],
@@ -529,13 +658,28 @@ it.each([
 });
 
 describe('model group failure handling', () => {
+  const retiredNimErrors = [
+    ['structured provider status', { errorStatus: 410 }],
+    ['Pi bodyless NIM response', { message: '410 status code (no body)' }],
+    ['HTTP status line', { message: 'HTTP 410 Gone' }],
+    ['API error prefix', { message: 'API Error: 410: Gone' }],
+    ['NIM retirement response', {
+      message: '410 {"title":"Gone","status":410,"detail":"The model has reached its end of life"}',
+    }],
+  ] as const;
+
   it.each([
     ['a gateway 503', { errorStatus: 503 }, 'transient'],
+    ['an embedded 410 number in an upstream message', { reason: 'turn-failed', message: 'The provider reports 410 generated tokens.' }, 'transient'],
+    ['a leading token count', { message: '410 tokens remaining' }, 'transient'],
+    ['a structured status taking priority over text', { errorStatus: 503, message: '410 status code (no body)' }, 'transient'],
+    ['a local business error mentioning 410', { reason: 'WORKDIR_MISSING', message: 'The working directory report-410 is missing.' }, null],
     ['an overload', { reason: 'upstream-overload' }, 'overload'],
     ['an ACP overload', { reason: 'acp-overloaded', errorStatus: 529 }, 'overload'],
     ['a Codex serverOverloaded tag', { codexErrorInfo: 'serverOverloaded' }, 'overload'],
     ['an HTTP 529 overload', { errorStatus: 529 }, 'overload'],
     ['a capacity message', { message: 'Selected model is at capacity. Please try a different model.' }, 'overload'],
+    ['translator-classified malformed tool markup', malformedToolMarkup, 'transient'],
     ['a provider 5xx', { reason: 'provider_server_error' }, 'transient'],
     ['a verified Codex SSE server error', { reason: 'upstream-server-error', message: 'The upstream model service returned a server error.' }, 'transient'],
     ['an idle upstream', { reason: 'upstream_response_idle_timeout' }, 'transient'],
@@ -571,6 +715,10 @@ describe('model group failure handling', () => {
     ['a prefixed startup refused for a login', { reason: 'LAZY_CREATE_FAILED', message: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login' }, 'connection'],
     ['a startup with a prompt too long for any source', { reason: 'LAZY_CREATE_FAILED', message: 'prompt too long' }, null],
     ['a missing working directory', { reason: 'WORKDIR_MISSING', message: 'working directory is missing' }, null],
+    ['an unreadable buddy work directory at startup', { reason: 'LAZY_CREATE_FAILED',
+      message: 'LAZY_CREATE_FAILED: [PRECONDITION_FAILED] [BOT_WORKDIR_UNAVAILABLE] 伙伴的工作目录不可用，请检查存放伙伴工作区的磁盘或权限' }, null],
+    ['an unreadable buddy work directory with English errno text', { reason: 'LAZY_CREATE_FAILED',
+      message: "LAZY_CREATE_FAILED: [PRECONDITION_FAILED] [BOT_WORKDIR_UNAVAILABLE] EACCES: permission denied, stat '/x/workspace'" }, null],
     ['a busy credential switch', { reason: 'CREDENTIAL_SWITCH_BUSY', message: 'another Codex task is running' }, null],
     ['a removed model', { reason: 'model_unavailable' }, 'model'],
     ['a restarted remote agent that did not recover', { reason: 'remote_agent_restarted' }, 'model'],
@@ -669,7 +817,17 @@ describe('model group failure handling', () => {
         fallbackReason: call[6],
       };
     };
-    return { fail, fallback, delays, resume, finalize, log, observeSleepDecision, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
+    const failAfterText = async (signals: Record<string, unknown>) => {
+      const steps = { interruptedTurnAutoResumeGuard: guard, autoResumeBookkeeping: { settleOutcome: vi.fn() } } as never;
+      const turn = { source: 'claude-code', turnAttemptToken: lastDispatchedToken } as const;
+      const session = { id: 's' };
+      for (const text of ['<｜｜DSML｜｜ calls>', '<｜｜DSML｜｜ invoke name="Read">']) {
+        noteAutoResumeProgress(steps, session, { ...turn, type: 'text', data: { text } });
+      }
+      settleAutoResumeAttemptOnTerminalError(steps, session, { ...turn, type: 'error', data: { ...signals, isTerminal: true } });
+      return fail(signals, lastDispatchedToken !== undefined);
+    };
+    return { fail, failAfterText, fallback, delays, resume, finalize, log, observeSleepDecision, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
   }
 
   it.each([
@@ -709,6 +867,40 @@ describe('model group failure handling', () => {
     expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
   });
 
+  it('keeps the retry count through malformed text and starts fresh after switching sources', async () => {
+    const h = groupHarness();
+    for (const attempt of [1, 2, 3, 1, 2, 3]) {
+      const switching = attempt === 3;
+      h.fallback.mockResolvedValueOnce({ session: null, outcome: switching ? 'switched' : 'unchanged' });
+      expect(await h.failAfterText(malformedToolMarkup)).toMatchObject({
+        progress: { attempt, recoveryAction: switching ? 'switch-source' : 'retry-source' },
+        requireRouteChange: switching,
+      });
+    }
+    expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
+  });
+
+  it('keeps the ordinary retry bound when every attempt emits malformed text', async () => {
+    const h = groupHarness('disabled');
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      expect(await h.failAfterText(malformedToolMarkup)).toMatchObject({ progress: { attempt } });
+    }
+    expect(await h.failAfterText(malformedToolMarkup)).toBeNull();
+    expect(h.resume).toHaveBeenCalledTimes(5);
+  });
+
+  it('keeps malformed tool markup on the existing non-model-group retry budget', async () => {
+    const h = harness(false);
+    const signals = malformedToolMarkup;
+    expect(isBotCandidateUnavailable(signals)).toBe(false);
+    expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
+    expect(h.onResumableTurnError('s', signals, h.item)).toMatchObject({
+      recoveryAction: 'retry', attempt: 1, maxAttempts: 5,
+    });
+    await h.run();
+    expect(h.resume).toHaveBeenCalledWith('s', 1);
+  });
+
   it('gives the same source a fresh retry after substantive output', async () => {
     const h = groupHarness();
     const signals = { errorStatus: 503 };
@@ -721,6 +913,7 @@ describe('model group failure handling', () => {
 
   it.each([
     ['an unclassified provider error', { message: 'weird upstream boom' }, 'failed'],
+    ['translator-classified malformed tool markup', malformedToolMarkup, 'failed'],
     ['an interrupted stream', { reason: 'upstream-stream-interrupted', message: 'Response API in-stream error' }, 'failed'],
     ['a verified upstream server error', { reason: 'upstream-server-error', message: 'The upstream model service returned a server error.' }, 'overload'],
   ] as const)('retries twice and then switches on %s', async (_name, signals, expectedCause) => {
@@ -855,10 +1048,22 @@ describe('model group failure handling', () => {
     expect(h.resume).toHaveBeenCalledTimes(2);
   });
 
-  it('a disabled model group does not inherit global fallback when interrupted-turn resume is off', async () => {
+  it.each([
+    { errorStatus: 503 },
+    malformedToolMarkup,
+  ])('a disabled model group does not inherit global fallback when interrupted-turn resume is off (%j)', async signals => {
     const h = groupHarness('disabled', false);
-    expect(await h.fail({ errorStatus: 503 })).toBeNull();
+    expect(isInterruptedTurnError(signals)).toBe(true);
+    expect(await h.fail(signals)).toBeNull();
     expect(h.resume).not.toHaveBeenCalled();
+  });
+
+  it.each(retiredNimErrors)('does not switch sources for %s when automatic switching is disabled', async (_name, signals) => {
+    const h = groupHarness('disabled');
+    expect(await h.fail(signals)).toBeNull();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
+    expect(h.delays).toEqual([]);
   });
 
   it.each(['switched', 'unchanged', 'exhausted'] as const)('requires a new source for a confirmed Codex request budget error when fallback is %s', async outcome => {
@@ -888,6 +1093,27 @@ describe('model group failure handling', () => {
     expect(requireRouteChange).toBe(true);
     expect(recovery).toMatchObject({ retrySameSource: false, accountUnavailable: wholeConnection });
     expect(h.delays).toEqual([0]);
+  });
+
+  it.each(retiredNimErrors)('switches directly to another model for %s without disabling the connection', async (_name, signals) => {
+    expect(modelGroupFailureScope(signals)).toBe('model');
+    expect(modelGroupSwitchCause(signals, 'model')).toBe('unavailable');
+
+    const h = groupHarness('enabled', false);
+    h.fallback.mockResolvedValueOnce({
+      session: null,
+      outcome: 'switched',
+      sourceSwitch: { from: 'Pi · NVIDIA NIM', to: 'GPT · B' },
+    });
+    expect(await h.fail(signals)).toMatchObject({
+      requireRouteChange: true,
+      progress: { recoveryAction: 'switch-source' },
+      recovery: { retrySameSource: false, accountUnavailable: false },
+    });
+    expect(h.delays).toEqual([0]);
+    expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1, {
+      agentSwitch: { from: 'Pi · NVIDIA NIM', to: 'GPT · B', cause: 'unavailable' },
+    }]);
   });
 
   it.each([
@@ -1143,6 +1369,12 @@ describe('model group failure handling', () => {
       ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
       ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
     ],
+    [
+      'executor missing-tool-step errors',
+      'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON,
+      ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS,
+    ],
   ])('rebuilds broken Antigravity ACP runtime and stops after 2 consecutive %s', async (_label, transientMsg, expectedReason, expectedMaxAttempts) => {
     const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     const sid = 'agy-s1';
@@ -1355,4 +1587,42 @@ describe('model group failure handling', () => {
     expect(modelGroupFailureScope(signals)).toBe('connection');
     expect(modelGroupSwitchCause(signals, 'connection')).toBe('usage-limit');
   });
+
+  it('maps the ACP source-unavailable notice to source-unavailable instead of auth', () => {
+    const notice = { reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' };
+    expect(modelGroupSwitchCause(notice, 'model')).toBe('source-unavailable');
+    expect(modelGroupSwitchCause({ ...notice, message: 'OAuth token revoked' }, 'model')).toBe('auth');
+    expect(modelGroupSwitchCause({ reason: 'acp-auth-required', message: notice.message }, 'model')).toBe('auth');
+  });
+});
+
+it.each(['quota exceeded', 'invalid request', 'model-not-found', 'rate limit', 'authentication failed', 'test/insufficient_quota'])(
+  'does not treat a provider group cooling model label as a separate failure (%s)',
+  (model) => {
+    const failure = { message: '[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=' + model + '\nresetAtMs=1900000000000' };
+    expect(modelGroupFailureScope(failure)).toBe('model');
+    expect(modelGroupSwitchCause(failure, 'model')).toBe('unavailable');
+  },
+);
+
+it('classifies connection-unreachable, billing depletion, and revoked-key errors as connection failures', () => {
+  for (const signals of [
+    { reason: 'LAZY_CREATE_FAILED', message: '[CODEX_ACCOUNT_SERVICE_UNREACHABLE] account/rateLimits/read timed out' },
+    { reason: 'turn-failed', message: 'fetch failed: getaddrinfo ENOTFOUND api.openai.com' },
+    { reason: 'turn-failed', message: 'connect ECONNREFUSED 127.0.0.1:7890' },
+    { reason: 'turn-failed', message: 'TLS handshake timeout connecting to upstream' },
+    { reason: 'turn-failed', message: 'You exceeded your current quota, please check your plan and billing details' },
+    { reason: 'turn-failed', message: 'Billing hard limit has been reached' },
+    { reason: 'turn-failed', message: 'API key has been revoked' },
+  ]) {
+    expect(modelGroupFailureScope(signals)).toBe('connection');
+  }
+  expect(modelGroupFailureScope({ reason: 'turn-failed', codexErrorInfo: 'sessionBudgetExceeded', message: 'spending limit reached' })).toBeNull();
+  for (const localGateMessage of [
+    '[MODEL_CONTEXT_USAGE_UNKNOWN] current context usage is unknown and the target window cannot be verified to retain it',
+    '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] target window unverified',
+  ]) {
+    expect(modelGroupFailureScope({ reason: 'LAZY_CREATE_FAILED', message: localGateMessage })).toBeNull();
+    expect(modelGroupFailureCooldown({ reason: 'LAZY_CREATE_FAILED', message: localGateMessage })).toBeNull();
+  }
 });

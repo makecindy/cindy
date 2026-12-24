@@ -53,10 +53,14 @@ afterEach(() => {
 
 describe('provider share management runtime core', () => {
   it('names every command action once and keeps only the three Electron-free ones in the pure Node subset', () => {
-    expect(new Set(PROVIDER_SHARE_COMMAND_ACTIONS).size).toBe(31);
+    expect(new Set(PROVIDER_SHARE_COMMAND_ACTIONS).size).toBe(36);
     expect([...PROVIDER_SHARE_PURE_NODE_ACTIONS]).toEqual(['get-visibility', 'set-visibility', 'get-credential-consent']);
-    expect(PROVIDER_SHARE_COMMAND_ACTIONS.filter(action => !isProviderSharePureNodeAction(action))).toHaveLength(28);
+    expect(PROVIDER_SHARE_COMMAND_ACTIONS.filter(action => !isProviderSharePureNodeAction(action))).toHaveLength(33);
+    expect(isProviderShareCommandAction('revoke-link')).toBe(true);
+    expect(isProviderSharePureNodeAction('revoke-link')).toBe(false);
     expect(isProviderShareCommandAction('set-credential-consent')).toBe(true);
+    expect(isProviderShareCommandAction('get-member-token-limit')).toBe(true);
+    expect(isProviderShareCommandAction('set-member-token-limit')).toBe(true);
     expect(isProviderShareCommandAction('drop-everything')).toBe(false);
     expect(isProviderSharePureNodeAction('set-credential-consent')).toBe(false);
   });

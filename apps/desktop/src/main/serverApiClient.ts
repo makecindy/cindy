@@ -1,6 +1,7 @@
 import { retryAfterDeadline } from '@cindy/auth-client';
 import { requestErrorMessage } from './requestErrorMessage.js';
 import type { createLogger } from './logger.js';
+import { extractSafeTransportErrorCode } from './utils/errorChain.js';
 
 export class ServerApiError extends Error {
   constructor(
@@ -40,6 +41,7 @@ export interface ApiFetchOptions {
   prepareHop?: () => Promise<void> | void;
   beforeDispatch?: () => void;
   onRetryAfter?: (retryAt: number, servedBaseUrl: string, statusCode?: number) => void;
+  onResponseDate?: (rawDate: string, statusCode: number) => void;
   timeoutMs?: number;
   signal?: AbortSignal;
   redactErrorDetails?: boolean;
@@ -77,6 +79,7 @@ interface RawResponse<T> {
   retryAt?: number;
   servedBaseUrl: string;
   sentAuthorization: boolean;
+  networkFailureLogged?: true;
 }
 
 function attachAbortMetadata(
@@ -161,17 +164,26 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
   const controller = timeoutMs > 0 || opts.signal ? new AbortController() : null;
   const abort = () => controller?.abort(opts.signal?.reason);
   opts.signal?.addEventListener('abort', abort, { once: true });
-  const timeoutId = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const startedAt = Date.now();
+  let timedOut = false;
+  const timeoutId = controller && timeoutMs > 0 ? setTimeout(() => {
+    if (controller.signal.aborted) return;
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs) : null;
+  let fetchStarted = false;
   let responseRetryAt: number | undefined;
   let responseStatus: number | undefined;
   try {
     const body = opts.bodyFactory ? opts.bodyFactory() : opts.body;
+    const serializedBody = body !== undefined ? JSON.stringify(body) : undefined;
+    fetchStarted = true;
     const fetchPromise = ports.fetch(url, {
       method,
       headers,
       cache: opts.cache,
       ...(opts.redirect ? { redirect: opts.redirect } : {}),
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: serializedBody,
       signal: controller?.signal,
       ...(opts.beforeDispatch ? { beforeDispatch: opts.beforeDispatch } : {}),
     } as RequestInit & { beforeDispatch?: () => void });
@@ -184,6 +196,16 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
         : undefined;
     responseRetryAt = retryAt;
     responseStatus = response.ok ? undefined : response.status;
+    if (!response.redirected) {
+      const responseDate = response.headers?.get?.('date');
+      if (responseDate) {
+        try {
+          opts.onResponseDate?.(responseDate, response.status);
+        } catch {
+          log.warn('response date observer failed', opts.logLabel ?? redactedLogPath(apiPath));
+        }
+      }
+    }
     if (retryAt !== undefined) {
       try {
         opts.onRetryAfter?.(retryAt, baseUrl, response.status);
@@ -228,14 +250,20 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
   } catch (err) {
     if (err instanceof RequestNotSentError) throw err;
     attachAbortMetadata(opts.signal, responseRetryAt, baseUrl, responseStatus);
-    opts.signal?.throwIfAborted();
-    if (opts.redactErrorDetails) {
-      log.error(
+    const aborted = opts.signal?.aborted === true;
+    if (opts.redactErrorDetails && (!aborted || fetchStarted)) {
+      const code = extractSafeTransportErrorCode(fetchStarted ? err : undefined, { timedOut, aborted });
+      const logFailure = code === 'ABORTED' ? log.debug.bind(log) : log.error.bind(log);
+      logFailure(
         'serverApiFetch.redacted_network_error',
         'path=' + (opts.logLabel ?? redactedLogPath(apiPath)),
         'method=' + method,
+        'code=' + code,
+        'ms=' + Math.max(0, Date.now() - startedAt),
       );
-    } else {
+    }
+    opts.signal?.throwIfAborted();
+    if (!opts.redactErrorDetails) {
       log.error('fetch failed', opts.logLabel ?? apiPath, requestErrorMessage(err));
     }
     return {
@@ -245,6 +273,7 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
       retryAt: responseRetryAt,
       servedBaseUrl: baseUrl,
       sentAuthorization,
+      networkFailureLogged: true,
     };
   } finally {
     if (timeoutId !== null) clearTimeout(timeoutId);
@@ -385,27 +414,29 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
           : 'resource-unauthorized-after-refresh',
       );
     }
-    const expected = opts.expectedErrors?.some(({ status, code }) =>
-      result.status === status && (code === undefined || code === errCode));
-    const logNotOk = expected ? log.debug.bind(log) : log.warn.bind(log);
-    if (opts.redactErrorDetails) {
-      logNotOk(
-        'serverApiFetch.redacted_not_ok',
-        'path=' + (opts.logLabel ?? redactedLogPath(apiPath)),
-        'method=' + (opts.method ?? 'GET'),
-        'status=' + result.status,
-        'code=' + publicCode,
-      );
-    } else {
-      const fields = [
-        'serverApiFetch.not_ok',
-        'path=' + (opts.logLabel ?? apiPath),
-        'method=' + (opts.method ?? 'GET'),
-        'status=' + result.status,
-        'code=' + errCode,
-      ];
-      if (!opts.logLabel) fields.push('msg=' + errMsg);
-      logNotOk(...fields);
+    if (!result.networkFailureLogged) {
+      const expected = opts.expectedErrors?.some(({ status, code }) =>
+        result.status === status && (code === undefined || code === errCode));
+      const logNotOk = expected ? log.debug.bind(log) : log.warn.bind(log);
+      if (opts.redactErrorDetails) {
+        logNotOk(
+          'serverApiFetch.redacted_not_ok',
+          'path=' + (opts.logLabel ?? redactedLogPath(apiPath)),
+          'method=' + (opts.method ?? 'GET'),
+          'status=' + result.status,
+          'code=' + publicCode,
+        );
+      } else {
+        const fields = [
+          'serverApiFetch.not_ok',
+          'path=' + (opts.logLabel ?? apiPath),
+          'method=' + (opts.method ?? 'GET'),
+          'status=' + result.status,
+          'code=' + errCode,
+        ];
+        if (!opts.logLabel) fields.push('msg=' + errMsg);
+        logNotOk(...fields);
+      }
     }
     throw new ServerApiError(
       publicCode,

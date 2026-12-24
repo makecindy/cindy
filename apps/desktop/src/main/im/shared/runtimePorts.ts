@@ -6,7 +6,7 @@ import type * as durableWrites from '../../messagePersistBroadcaster.desktop.js'
 import type * as persistence from '../messagePersistence.js';
 import type { DesktopCcPrefs } from '../index.js';
 import type { resolveLenientSessionRoute, resolveNewTaskDefaultModelRoute } from '../../maker-host/model-route-guard-live.js';
-import type { listPluginEngineViews } from '../../maker-ipc/pluginEnginesIpc.js';
+import type { listPluginEngineViews, listPluginEngineViewsForAdmission } from '../../maker-ipc/pluginEnginesIpc.js';
 import type { readDeviceProviderViews } from '../../remote-agent/controller/deviceCatalog.js';
 import type { readImRemoteProviderRoute } from '../remoteProviderRoute.js';
 import type { materializeTaskImageText } from '../../cindy-media/taskImageDelivery.js';
@@ -20,7 +20,8 @@ import type { createImCompanionRouteDeps } from './imBotBindingRuntime.js';
 export interface ImRuntimePorts {
   maker(): Maker;
   createSession(options: Parameters<Maker['createSession']>[0]): ReturnType<Maker['createSession']>;
-  runInbound?<T>(channel: string, operation: (check?: () => void) => T): T | undefined;
+  personalTransport?(channel: string): import('@cindy/im').TextChannelIM | undefined;
+  runInbound?<T>(channel: string, operation: (check?: () => void) => T, source?: 'personal' | 'teammate'): T | undefined;
   withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   persistQueuedClaim?(sessionId: string, clientId: string): (startedAt?: number) => void;
   rejectClaimedInput?(sessionId: string, clientId: string, startedAt: number | undefined, failure: { code: string; message: string }, notify?: boolean): void;
@@ -48,6 +49,7 @@ export interface ImRuntimePorts {
         options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
       ): Promise<() => void>;
       startSessionRuntimeFallbackTurn?: typeof sessionControl.startSessionRuntimeFallbackTurn;
+      isChannelBoundSourceDisabled?: typeof sessionControl.isChannelBoundSourceDisabled;
       canUseModelGroupOverloadFallback?: typeof sessionControl.canUseModelGroupOverloadFallback;
       canUseBotRuntimeFallback?: typeof sessionControl.canUseBotRuntimeFallback;
       tryChannelModelGroupOverloadFallback?: typeof sessionControl.tryChannelModelGroupOverloadFallback;
@@ -64,6 +66,7 @@ export interface ImRuntimePorts {
   resolveLenientSessionRoute: typeof resolveLenientSessionRoute;
   resolveNewTaskDefaultModelRoute: typeof resolveNewTaskDefaultModelRoute;
   listPluginEngineViews: typeof listPluginEngineViews;
+  listPluginEngineViewsForAdmission: typeof listPluginEngineViewsForAdmission;
   readRemoteProviderViews(deviceId: string): ReturnType<typeof readDeviceProviderViews>;
   readRemoteProviderRoute: typeof readImRemoteProviderRoute;
   readRemotePluginEngines(deviceId: string, showRemoteError?: boolean): Promise<ReturnType<typeof parseOfferedPluginEngines>>;

@@ -356,6 +356,17 @@ async function createAccountSwitchDaemonHarness(
   const attachGates: Array<() => void> = [];
   const stateEvents = new EventEmitter();
   let appSessionBoundaryCalls = 0;
+  let wiredView: { getBridge(): unknown; getDaemonOwner(): string | null } | null = null;
+  const boundaryNotices: Array<{ owner: string | null; daemonOwner: string | null; bridgeAttached: boolean }> = [];
+  const maintenanceLifecycle = {
+    onBoundary: () => {
+      boundaryNotices.push({
+        owner: activeOwner,
+        daemonOwner: wiredView?.getDaemonOwner() ?? null,
+        bridgeAttached: Boolean(wiredView?.getBridge()),
+      });
+    },
+  };
   const makeDeviceLink = (owner: string | null) => ({
     sameAccountCapabilities: () => [],
     buildRemoteDaemonEdgeConfig: async () => {
@@ -380,6 +391,7 @@ async function createAccountSwitchDaemonHarness(
     profileDir: f.dir,
     createHostEdgeRetirement,
     hostLog: { warn: () => {}, info: () => {} },
+    unattended: undefined,
     isHostRemoteDaemonOptIn: () => true,
     attachHostToRemoteDaemon: async (opts: Parameters<typeof attachHostToRemoteDaemon>[0]) => {
       attachCalls.push({ owner: activeOwner, boundaryPending: isAppSessionBoundaryPending() });
@@ -447,6 +459,7 @@ async function createAccountSwitchDaemonHarness(
     interactionBroker: { dispose: () => {} },
     pluginGateway: null,
     authRefreshFlight: null,
+    deletionFlight: undefined,
     invalidation: null,
     disposeOwnerRuntime: async () => {
       deviceLink = null;
@@ -473,6 +486,7 @@ async function createAccountSwitchDaemonHarness(
     eventHub: { clear: () => {}, publish: () => {} },
     projectAuthState: () => ({}),
     hostBotGroupOutbox: { recoverReceipts: async () => {} },
+    maintenanceLifecycle,
   };
   const stateDecls = `
 let activeOwner = __state.getActiveOwner();
@@ -516,6 +530,7 @@ adoptAuthenticatedAccount = (...args) => { __origAdopt(...args); account = __sta
     getActiveOwner: () => string | null;
     getAuthenticated: () => boolean;
   };
+  wiredView = wired;
   t.after(() => {
     for (const release of attachGates) release();
     wired.getBridge()?.dispose();
@@ -533,6 +548,7 @@ adoptAuthenticatedAccount = (...args) => { __origAdopt(...args); account = __sta
     delegatedStates,
     syncedOwners,
     waitFor,
+    boundaryNotices,
     getAppSessionBoundaryCalls: () => appSessionBoundaryCalls,
     releaseAttachGates: () => { for (const release of attachGates.splice(0)) release(); },
   };
@@ -561,6 +577,11 @@ test('account switch via activateRuntime reattaches the daemon and reconciles pe
   assert.equal(h.f.clears, 1);
   assert(h.syncedOwners.includes('owner-b'));
   assert(h.delegatedStates.some(entry => entry.owner === 'owner-b' && entry.delegated === true));
+  assert.deepEqual(h.boundaryNotices, [
+    { owner: 'owner-a', daemonOwner: null, bridgeAttached: false },
+    { owner: 'owner-a', daemonOwner: 'owner-a', bridgeAttached: true },
+    { owner: 'owner-b', daemonOwner: null, bridgeAttached: false },
+  ]);
 });
 
 test('signed-out login via adoptCompletedLogin reattaches the daemon after activateRuntime', async t => {
@@ -578,6 +599,7 @@ test('signed-out login via adoptCompletedLogin reattaches the daemon after activ
   assert.equal(h.getAppSessionBoundaryCalls(), 0);
   assert(h.attachCalls.every(call => call.boundaryPending === false));
   assert(h.syncedOwners.includes('owner-b'));
+  assert.deepEqual(h.boundaryNotices, [{ owner: 'owner-b', daemonOwner: null, bridgeAttached: false }]);
 });
 
 test('account switch rollback via reopenPreviousRuntime reattaches the daemon and reconciles pending revocation', async t => {
@@ -600,6 +622,11 @@ test('account switch rollback via reopenPreviousRuntime reattaches the daemon an
   assert(h.attachCalls.every(call => call.boundaryPending === false));
   assert.equal(h.f.clears, 1);
   assert(h.delegatedStates.some(entry => entry.owner === 'owner-a' && entry.delegated === true));
+  assert.deepEqual(h.boundaryNotices, [
+    { owner: 'owner-a', daemonOwner: null, bridgeAttached: false },
+    { owner: 'owner-a', daemonOwner: 'owner-a', bridgeAttached: true },
+    { owner: 'owner-a', daemonOwner: null, bridgeAttached: false },
+  ]);
 });
 
 test('maybeAttachHostRemoteDaemon blocks while boundary is pending and deduplicates concurrent attaches', async t => {
@@ -619,4 +646,5 @@ test('maybeAttachHostRemoteDaemon blocks while boundary is pending and deduplica
   assert.equal(h.attachCalls.length, 1);
   assert(h.wired.getBridge());
   assert.equal(h.wired.getDaemonOwner(), 'owner-a');
+  assert.deepEqual(h.boundaryNotices, [{ owner: 'owner-a', daemonOwner: null, bridgeAttached: false }]);
 });

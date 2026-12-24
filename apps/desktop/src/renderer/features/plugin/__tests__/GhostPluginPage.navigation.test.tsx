@@ -96,6 +96,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: confirmDialog }),
+  useOptionalConfirmDialog: () => ({ confirm: confirmDialog }),
 }));
 
 const detail: PluginMarketDetail = {
@@ -344,31 +345,66 @@ it('switches a remembered remote catalog to the exact local plugin settings', as
   }
 });
 
-describe('installed recent usage', () => {
-  function setupRecentUsage(ids: string[]) {
-    const installed: InstalledGhost[] = ['alpha', 'beta'].map(id => ({
-      manifest: { ...detail.manifest, id, name: id }, dir: path.join('plugins', id), enabled: true,
-      approval: { state: 'approved', revision: 'recent-usage' },
-    }));
-    const listSync = vi.fn(() => ({ ghosts: installed }));
-    window.electronAPI.ghosts.listSync = listSync;
-    const recentUsageSync = vi.fn(() => ({ ids }));
-    const listeners = new Set<(payload: { ids: string[] }) => void>();
+describe('installed list ordering', () => {
+  function setupInstalledOrder(
+    ghosts: InstalledGhost[],
+    recentIds: string[] = [],
+  ) {
+    let currentGhosts = ghosts;
+    const listSync = vi.fn(() => ({ ghosts: currentGhosts }));
+    const changedListeners = new Set<(payload: { ghosts: InstalledGhost[] }) => void>();
+    const recentUsageSync = vi.fn(() => ({ ids: recentIds }));
+    const onRecentUsageChanged = vi.fn(() => () => {});
     Object.assign(window.electronAPI.ghosts, {
-      recentUsageSync,
-      onRecentUsageChanged: (listener: (payload: { ids: string[] }) => void) => {
-        listeners.add(listener);
-        return () => { listeners.delete(listener); };
+      listSync,
+      onChanged: (listener: (payload: { ghosts: InstalledGhost[] }) => void) => {
+        changedListeners.add(listener);
+        return () => { changedListeners.delete(listener); };
       },
+      recentUsageSync,
+      onRecentUsageChanged,
     });
     const readOrder = () => [...screen.getByRole('main').querySelectorAll<HTMLElement>('[data-plugin-id^="installed:"]')]
       .map(row => row.dataset.pluginId);
-    return { recentUsageSync, readOrder, listSync, listeners,
-      push: (nextIds: string[]) => { listeners.forEach(listener => listener({ ids: nextIds })); } };
+    return {
+      recentUsageSync,
+      onRecentUsageChanged,
+      readOrder,
+      listSync,
+      pushGhosts: (nextGhosts: InstalledGhost[]) => {
+        currentGhosts = nextGhosts;
+        changedListeners.forEach(listener => listener({ ghosts: nextGhosts }));
+      },
+    };
   }
 
-  it('renders the cached installed list in recent-use order on the first frame', () => {
-    const { recentUsageSync, readOrder, listSync } = setupRecentUsage(['beta']);
+  it('orders installed plugins purely by max(updatedAt, installedAt) descending and ignores recent usage', () => {
+    const installed: InstalledGhost[] = [
+      {
+        manifest: { ...detail.manifest, id: 'alpha', name: 'Alpha' },
+        dir: path.join('plugins', 'alpha'),
+        enabled: true,
+        approval: { state: 'approved', revision: 'order' },
+        installedAt: 100,
+      },
+      {
+        manifest: { ...detail.manifest, id: 'beta', name: 'Beta' },
+        dir: path.join('plugins', 'beta'),
+        enabled: true,
+        approval: { state: 'approved', revision: 'order' },
+        installedAt: 150,
+        updatedAt: 500,
+      },
+      {
+        manifest: { ...detail.manifest, id: 'gamma', name: 'Gamma' },
+        dir: path.join('plugins', 'gamma'),
+        enabled: true,
+        approval: { state: 'approved', revision: 'order' },
+        installedAt: 400,
+        updatedAt: 200,
+      },
+    ];
+    const { recentUsageSync, onRecentUsageChanged, readOrder, listSync } = setupInstalledOrder(installed, ['alpha']);
     readInstalledGhostsSnapshot();
     const pendingMarketData = new Promise<never>(() => {});
     window.electronAPI.pluginMarket.snapshot = () => pendingMarketData;
@@ -376,42 +412,53 @@ describe('installed recent usage', () => {
     window.electronAPI.pluginMarket.recommendations = () => pendingMarketData;
 
     render(page('/plugins'));
-    expect(screen.getByRole('button', { name: 'alpha' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Alpha' })).toBeTruthy();
     expect(listSync).toHaveBeenCalledOnce();
-    expect(readOrder()).toEqual(['installed:beta', 'installed:alpha']);
-    expect(recentUsageSync).toHaveBeenCalledOnce();
+    expect(readOrder()).toEqual(['installed:beta', 'installed:gamma', 'installed:alpha']);
+    expect(recentUsageSync).not.toHaveBeenCalled();
+    expect(onRecentUsageChanged).not.toHaveBeenCalled();
   });
 
-  it('releases the old recent-use listener and reads the new owner history at mount', () => {
-    const { recentUsageSync, readOrder, listeners } = setupRecentUsage(['beta']);
-    const view = render(page('/plugins'));
-    expect(readOrder()).toEqual(['installed:beta', 'installed:alpha']);
-    expect(listeners.size).toBe(1);
-    view.unmount();
-    expect(listeners.size).toBe(0);
-    auth.dataOwnerId = 'recent-usage-next-owner';
-    auth.dataOwnerGeneration += 1;
-    recentUsageSync.mockReturnValue({ ids: ['alpha'] });
-    render(page('/plugins'));
-    expect(readOrder()).toEqual(['installed:alpha', 'installed:beta']);
-    expect(recentUsageSync).toHaveBeenCalledTimes(2);
-  });
-
-  it('applies a recent-use push to the mounted list without reading history again', () => {
-    const { recentUsageSync, readOrder, push } = setupRecentUsage(['beta']);
+  it('reorders when ghosts:changed delivers a newer update timestamp', () => {
+    const base = (id: string, times: { installedAt?: number; updatedAt?: number }): InstalledGhost => ({
+      manifest: { ...detail.manifest, id, name: id },
+      dir: path.join('plugins', id),
+      enabled: true,
+      approval: { state: 'approved', revision: 'order' },
+      ...times,
+    });
+    const { readOrder, pushGhosts } = setupInstalledOrder([
+      base('alpha', { installedAt: 100 }),
+      base('beta', { installedAt: 200 }),
+    ]);
     render(page('/plugins'));
     expect(readOrder()).toEqual(['installed:beta', 'installed:alpha']);
-    act(() => push(['alpha']));
+    act(() => pushGhosts([
+      base('alpha', { installedAt: 100, updatedAt: 300 }),
+      base('beta', { installedAt: 200 }),
+    ]));
     expect(readOrder()).toEqual(['installed:alpha', 'installed:beta']);
-    expect(recentUsageSync).toHaveBeenCalledOnce();
   });
 
-  it('keeps the original installed order when the preload falls back to empty history', () => {
-    const { recentUsageSync, readOrder } = setupRecentUsage([]);
+  it('falls back to localized display name when timestamps are absent', () => {
+    const installed: InstalledGhost[] = [
+      {
+        manifest: { ...detail.manifest, id: 'z-id', name: 'Alpha' },
+        dir: path.join('plugins', 'z-id'),
+        enabled: true,
+        approval: { state: 'approved', revision: 'order' },
+      },
+      {
+        manifest: { ...detail.manifest, id: 'a-id', name: 'Beta' },
+        dir: path.join('plugins', 'a-id'),
+        enabled: true,
+        approval: { state: 'approved', revision: 'order' },
+      },
+    ];
+    const { readOrder } = setupInstalledOrder(installed);
     const error = vi.spyOn(toast, 'error');
     render(page('/plugins'));
-    expect(recentUsageSync).toHaveBeenCalledOnce();
-    expect(readOrder()).toEqual(['installed:alpha', 'installed:beta']);
+    expect(readOrder()).toEqual(['installed:z-id', 'installed:a-id']);
     expect(error).not.toHaveBeenCalled();
   });
 });
@@ -3010,7 +3057,7 @@ it('opens the exact installed plugin’s reviews directly without fetching revie
   const reviewTarget = vi.fn().mockResolvedValue({ ownerKey: 'navigation-owner', pluginId: detail.pluginId,
     installedVersion: detail.version, serverRoot: 'https://plugins.invalid', canReadOwnReview: true });
   const myReview = vi.fn().mockResolvedValue({ review: null });
-  const reviews = vi.fn().mockResolvedValue({ summary, items: [], nextCursor: null });
+  const reviews = vi.fn().mockResolvedValue({ summary, items: [], textCount: 0, nextCursor: null });
   Object.assign(window.electronAPI.pluginMarket, { reviewTarget, myReview, reviews });
   render(page('/plugins'));
   const shortcut = await screen.findByRole('button', { name: 'settings.ghosts.reviews.reviewPlugin' });
@@ -3018,17 +3065,17 @@ it('opens the exact installed plugin’s reviews directly without fetching revie
   expect(reviews).not.toHaveBeenCalled();
   expect(myReview).not.toHaveBeenCalled();
   fireEvent.click(shortcut);
-  const reviewPanel = await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' });
+  const reviewPanel = await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tabWithCount' });
   await within(reviewPanel).findByRole('radiogroup');
   expect(reviewTarget).toHaveBeenCalledExactlyOnceWith({ pluginId: detail.pluginId });
   expect(myReview).toHaveBeenCalledOnce();
   expect(reviews).toHaveBeenCalledOnce();
   const details = screen.getByRole('tab', { name: 'settings.ghosts.market.details' });
-  fireEvent.keyDown(screen.getByRole('tab', { name: 'settings.ghosts.reviews.tab' }), { key: 'ArrowLeft' });
+  fireEvent.keyDown(screen.getByRole('tab', { name: 'settings.ghosts.reviews.tabWithCount' }), { key: 'ArrowLeft' });
   await screen.findByRole('tabpanel', { name: 'settings.ghosts.market.details' });
   expect(document.activeElement).toBe(details);
   fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.score' }));
-  await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' });
+  await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tabWithCount' });
   fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.backToList' }));
   fireEvent.click(await screen.findByRole('button', { name: detail.name }));
   await screen.findByRole('tabpanel', { name: 'settings.ghosts.market.details' });

@@ -6,7 +6,7 @@ import { invokeModelCatalog } from '../../../renderer/lib/invokeModelCatalog';
 import { CONTROLLED_MODEL_CATALOG_RETRY_SHARE, modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { extractIpcError } from '../../../shared/ipcError';
 
-function fixture() {
+function fixture(assertReceivedShareNotRemoved: ControlledModelCatalogDeps['assertReceivedShareNotRemoved'] = null) {
   const locations = vi.fn<ControlledModelCatalogDeps['locations']>(async () => ({ status: 'complete', locations: [
     { agentDeviceId: 'device-a', name: 'A' },
     { agentDeviceId: 'share:b-only', name: 'Provider · Owner' },
@@ -17,13 +17,39 @@ function fixture() {
   const isAccessRevokedByPeer = vi.fn((_id: string) => false);
   const retryShareDirectory = vi.fn<ControlledModelCatalogDeps['retryShareDirectory']>(async () => ({ receivedChangeSequence: 4 }));
   return { locations, invoke, assertOwner, assertCaller, isAccessRevokedByPeer, retryShareDirectory,
-    read: createControlledModelCatalogReader({ assertReceivedShareNotRemoved: null, locations, invoke, retryShareDirectory, assertCaller, isAccessRevokedByPeer, captureOwner: () => assertOwner }) };
+    read: createControlledModelCatalogReader({ assertReceivedShareNotRemoved, locations, invoke, retryShareDirectory, assertCaller, isAccessRevokedByPeer, captureOwner: () => assertOwner }) };
 }
 const request = (agentDeviceId = 'device-a') => ({
   op: 'read', agentDeviceId, channel: 'maker:provider:list', args: [],
 });
 
 describe('controlled model catalogs', () => {
+  it.each(['REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_UNAVAILABLE'])(
+    'checks the saved plugin route before forwarding and before publishing after %s', async code => {
+      let active = false;
+      const share = 'share:b-only';
+      const check = vi.fn((id: string, pluginDevice?: string) => {
+        if (!active && id === 'b-only' && pluginDevice === share) throw new Error(`[${code}] unavailable`);
+      });
+      const f = fixture(check);
+      const list = { ...request(share), channel: 'maker:list-plugin-engines' };
+      f.locations.mockResolvedValueOnce({ status: 'complete', locations: [] });
+      await expect(f.read(list)).rejects.toThrow(code);
+      expect(f.invoke).not.toHaveBeenCalled();
+      active = true;
+      f.invoke.mockImplementationOnce(async () => {
+        active = false;
+        return { ok: true, result: [] };
+      });
+      await expect(f.read(list)).rejects.toThrow(code);
+      expect(f.invoke).toHaveBeenCalledOnce();
+      await f.read(request(share));
+      expect(check).toHaveBeenLastCalledWith('b-only');
+      active = true;
+      f.invoke.mockResolvedValue({ ok: true, result: [] });
+      await expect(f.read(list)).resolves.toEqual([]);
+    },
+  );
   it('rejects a revoked device despite cached admission, keeps shares and accepts renewed access', async () => {
     const f = fixture();
     await f.read({ op: 'locations' });
@@ -80,10 +106,11 @@ describe('controlled model catalogs', () => {
   });
   it.each([
     { code: 'IPC_ERROR', message: '[MODEL_VISIBILITY_NOT_READY] preparing', expected: 'MODEL_VISIBILITY_NOT_READY' },
+    { code: 'MODEL_VISIBILITY_NOT_READY', message: 'preparing', expected: 'MODEL_VISIBILITY_NOT_READY' },
     { code: 'CHANNEL_NOT_ALLOWED', message: 'old source', expected: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' },
   ] as const)('preserves $expected across the task host', async ({ code, message, expected }) => {
     const f = fixture();
-    f.invoke.mockResolvedValue({ ok: false, error: { code, message } });
+    f.invoke.mockResolvedValue({ ok: false, error: { code: code as never, message } });
     const error = await f.read(request()).catch(error => error);
     expect(extractIpcError(error)?.code).toBe(expected);
   });
@@ -314,5 +341,64 @@ describe('controlled model catalogs', () => {
       expect(locations).toHaveBeenCalledTimes(reads);
       expect(invoke).toHaveBeenCalledTimes(forwarded);
     } finally { vi.useRealTimers(); }
+  });
+
+  it('coalesces concurrent op=locations reads into one directory lookup', async () => {
+    let release!: (value: Awaited<ReturnType<ControlledModelCatalogDeps['locations']>>) => void;
+    const f = fixture();
+    f.locations.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    const a = f.read({ op: 'locations' });
+    const b = f.read({ op: 'locations' });
+    const c = f.read({ op: 'locations' });
+    expect(f.locations).toHaveBeenCalledTimes(1);
+    release({ status: 'complete', locations: [{ agentDeviceId: 'device-a', name: 'A' }] });
+    await expect(Promise.all([a, b, c])).resolves.toEqual([
+      { status: 'complete', locations: [{ agentDeviceId: 'device-a', name: 'A' }] },
+      { status: 'complete', locations: [{ agentDeviceId: 'device-a', name: 'A' }] },
+      { status: 'complete', locations: [{ agentDeviceId: 'device-a', name: 'A' }] },
+    ]);
+  });
+
+  it('does not coalesce in-flight op=locations reads across account switches', async () => {
+    let releaseA!: (value: Awaited<ReturnType<ControlledModelCatalogDeps['locations']>>) => void;
+    let releaseB!: (value: Awaited<ReturnType<ControlledModelCatalogDeps['locations']>>) => void;
+    const locations = vi
+      .fn<ControlledModelCatalogDeps['locations']>(async () => ({
+        status: 'complete',
+        locations: [{ agentDeviceId: 'device-account-b', name: 'Account B' }],
+      }))
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseA = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseB = resolve; }));
+    const invoke = vi.fn<ControlledModelCatalogDeps['invoke']>().mockResolvedValue({ ok: true, result: { providers: [] } });
+    let account = 1;
+    const read = createControlledModelCatalogReader({
+      assertReceivedShareNotRemoved: null,
+      locations,
+      invoke,
+      assertCaller: vi.fn(),
+      retryShareDirectory: vi.fn(async () => ({})),
+      captureOwner: () => {
+        const owner = account;
+        return () => { if (account !== owner) throw new Error('account changed'); };
+      },
+    });
+
+    const readA = read({ op: 'locations' });
+    account = 2;
+    const readB1 = read({ op: 'locations' });
+    const readB2 = read({ op: 'locations' });
+    expect(locations).toHaveBeenCalledTimes(2);
+
+    releaseA({ status: 'complete', locations: [{ agentDeviceId: 'device-account-a', name: 'Account A' }] });
+    await expect(readA).rejects.toThrow('account changed');
+
+    releaseB({ status: 'complete', locations: [{ agentDeviceId: 'device-account-b', name: 'Account B' }] });
+    await expect(Promise.all([readB1, readB2])).resolves.toEqual([
+      { status: 'complete', locations: [{ agentDeviceId: 'device-account-b', name: 'Account B' }] },
+      { status: 'complete', locations: [{ agentDeviceId: 'device-account-b', name: 'Account B' }] },
+    ]);
+
+    await expect(read(request('device-account-a'))).rejects.toThrow('PRECONDITION_FAILED');
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

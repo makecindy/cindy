@@ -1,27 +1,99 @@
-import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteMessage } from './types';
-import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, isHistorySnapshotWritten, parkHistoryDiskWrite, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
+import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, isHistorySnapshotWritten, parkHistoryDiskWrite, readHistoryViewCache, writeHistoryDisk } from './remoteHistoryDiskCache';
+import { estimateHistoryHeapBytes } from './historyDiskStore';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
 import { clearMessageReadingPositions } from './messageReadingPosition';
+import { sessionOpenFor } from '@/debug/sessionOpen';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { recordMobileHealth } from '@/debug/structuredDiagnosticEvents';
 
 const HISTORY_PERSIST_DEBOUNCE_MS = 1_200;
 export const HISTORY_PERSIST_MAX_WAIT_MS = 15_000;
-const MOBILE_MAX_COLLAPSED_DETAIL_CHARS = 4 * 1024 * 1024;
+const HISTORY_PERSIST_STREAMING_MAX_WAIT_MS = 60_000;
+const MOBILE_MAX_COLLAPSED_DETAIL_CHARS = 512 * 1024;
+
+function snapshotHasStreamingWork(snapshot: HistoryViewSnapshot<RemoteMessage>): boolean {
+  for (const item of snapshot.items) {
+    if (item.type === 'messages') {
+      if (item.deferred?.isStreaming) return true;
+      for (const message of item.messages) {
+        if (message.agentMeta?.isStreaming === true || message.agentMeta?.streaming === true) return true;
+      }
+    } else if (item.summary.isStreaming || item.summary.hasRunningTools) {
+      return true;
+    }
+  }
+  return false;
+}
 
 type Reader = Pick<MobileMakerTransport, 'readHistoryView' | 'readWorkDetails' | 'setHistoryExpanded'>;
 type Entry = { deviceId: string; sessionId: string; reader: Reader;
-  view: HistoryViewController<RemoteMessage>; consumers: number };
+  view: HistoryViewController<RemoteMessage>; consumers: number; resets: number };
 const views = new Map<string, Entry>();
 const keyFor = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
 
-function pruneDetachedViews() {
-  const retained = new Set(getRecentTasks().map(task => recentTaskKey(task.params)));
+const DETACHED_HISTORY_BUDGET_BYTES = 32 * 1024 * 1024;
+const snapshotSizes = new WeakMap<HistoryViewSnapshot<RemoteMessage>, number>();
+
+const evictionListeners = new Set<(key: string) => void>();
+
+export function subscribeHistoryEvictions(listener: (key: string) => void) {
+  evictionListeners.add(listener);
+  return () => { evictionListeners.delete(listener); };
+}
+
+function evictView(key: string) {
+  if (views.delete(key)) evictionListeners.forEach(listener => listener(key));
+}
+
+export function countRemoteHistoryHolders(): { historyConsumerCount: number; detachedCount: number } {
+  let historyConsumerCount = 0;
+  let detachedCount = 0;
+  for (const { consumers } of views.values()) {
+    historyConsumerCount += consumers;
+    if (!consumers) detachedCount += 1;
+  }
+  return { historyConsumerCount, detachedCount };
+}
+
+export function countHeldHistoryMessages(): number {
+  let count = 0;
+  for (const { view } of views.values()) {
+    const { items, details } = view.getSnapshot();
+    for (const item of historyViewLeaves(items)) if (item.type === 'messages') count += item.messages.length;
+    for (const { messages } of details.values()) count += messages.length;
+  }
+  return count;
+}
+
+export function releaseDetachedRemoteHistoryViews() {
+  pruneDetachedViews(0);
+}
+
+function pruneDetachedViews(available = DETACHED_HISTORY_BUDGET_BYTES) {
+  const retained = new Set<string>();
+  for (const task of [...getRecentTasks()].reverse()) {
+    if (!available) break;
+    const key = recentTaskKey(task.params);
+    const entry = views.get(key);
+    if (!entry || entry.consumers) continue;
+    const snapshot = entry.view.getSnapshot();
+    let bytes = snapshotSizes.get(snapshot);
+    if (bytes === undefined) {
+      bytes = estimateHistoryHeapBytes(snapshot, DETACHED_HISTORY_BUDGET_BYTES);
+      snapshotSizes.set(snapshot, bytes);
+    }
+    if (bytes > available) continue;
+    retained.add(key);
+    available -= bytes;
+  }
   for (const [key, entry] of views) {
     if (!entry.consumers && !retained.has(key)) {
-      views.delete(key);
-      setTimeout(() => { void flushParkedHistoryDiskWrites(entry.deviceId, entry.sessionId); }, 0);
+      evictView(key);
+      const { deviceId, sessionId } = entry;
+      setTimeout(() => { void flushParkedHistoryDiskWrites(deviceId, sessionId); }, 0);
     }
   }
 }
@@ -31,8 +103,35 @@ export function findRemoteHistoryView(deviceId: string, sessionId: string) {
   return views.get(keyFor(deviceId, sessionId))?.view;
 }
 
+export function buildRemoteHistoryFreshnessKey(scope: {
+  ownerAccountKey: string;
+  ownerGeneration: number;
+  ownerSwitching?: boolean;
+  deviceId: string;
+  sessionId: string;
+  connectionEpoch: number;
+  subscriptionIdentity: number | null | undefined;
+}): string | false {
+  if (scope.ownerSwitching || scope.subscriptionIdentity == null) return false;
+  return JSON.stringify([
+    scope.ownerAccountKey,
+    scope.ownerGeneration,
+    scope.deviceId,
+    scope.sessionId,
+    scope.connectionEpoch,
+    scope.subscriptionIdentity,
+  ]);
+}
+
 export function isRemoteHistoryViewMounted(deviceId: string, sessionId: string): boolean {
   return (views.get(keyFor(deviceId, sessionId))?.consumers ?? 0) > 0;
+}
+
+export function hasActiveRemoteHistoryView(): boolean {
+  for (const entry of views.values()) {
+    if (entry.consumers > 0 && entry.view.isActive()) return true;
+  }
+  return false;
 }
 
 export function detachedRemoteHistorySnapshot(deviceId: string, sessionId: string) {
@@ -51,32 +150,63 @@ export function updateDetachedRemoteHistoryView(
   const entry = views.get(key);
   if (!entry || entry.consumers) return;
   if (isHistoryViewUnavailable(entry.view.getSnapshot().error)) {
-    views.delete(key);
+    evictView(key);
     return;
   }
   entry.view.applyPrefetchedSnapshot(snapshot);
+  pruneDetachedViews();
+}
+
+function historyFallbackReason(error: unknown): string {
+  const text = String(error);
+  if (text.includes('UNSUPPORTED_CAPABILITY')) return 'unsupported_capability';
+  return text.includes('CHANNEL_NOT_ALLOWED') ? 'channel_not_allowed' : 'not_registered';
 }
 
 export function getRemoteHistoryView(deviceId: string, sessionId: string, reader: Reader): Entry {
   const key = keyFor(deviceId, sessionId);
   const existing = views.get(key);
   if (existing) return existing;
-  const entry: Entry = { deviceId, sessionId, reader, consumers: 0,
+  const entry: Entry = { deviceId, sessionId, reader, consumers: 0, resets: 0,
     view: new HistoryViewController<RemoteMessage>({
       refreshOnResume: false,
       maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
       maxCollapsedDetailChars: MOBILE_MAX_COLLAPSED_DETAIL_CHARS,
       publishLatestBeforeGap: true,
       fallbackOnGapError: true,
-      page: (before) => entry.reader.readHistoryView(sessionId, before),
+      page: async (before) => {
+        if (before != null) return entry.reader.readHistoryView(sessionId, before);
+        const pending = new AbortController();
+        const unsubscribe = entry.view.subscribe(() => {
+          if (!entry.view.isActive()) pending.abort(new Error('History read left the foreground'));
+        });
+        try {
+          return await entry.reader.readHistoryView(sessionId, before, pending.signal);
+        } finally {
+          unsubscribe();
+        }
+      },
       details: (ref, after) => entry.reader.readWorkDetails(sessionId, ref, after),
       expanded: (refs) => entry.reader.setHistoryExpanded(sessionId, refs),
-      diagnostic: (event) => mobileDebugLog(
-        event.gap?.capped || event.gap?.fallbackOnError ? 'info' : 'debug',
-        'recovery',
-        'history view changed',
-        { hostRef: deviceId.slice(0, 8), sessionRef: sessionId.slice(0, 8), ...event },
-      ),
+      diagnostic: (event) => {
+        const trace = sessionOpenFor(deviceId, sessionId);
+        if (event.source === 'cache') trace?.cached();
+        if (event.source === 'latest') trace?.published(entry.view.getSnapshot().readReceipt);
+        if (event.source === 'reset') entry.resets += 1;
+        if (event.source === 'fallback' && event.previousItemCount > 0 && entry.consumers > 0) {
+          recordMobileHealth({
+            code: 'MOBILE_HISTORY_FALLBACK',
+            action: historyFallbackReason(entry.view.getSnapshot().error),
+            previousItemCount: event.previousItemCount,
+          });
+        }
+        mobileDebugLog(
+          event.failure ? 'warn' : event.gap?.capped || event.gap?.fallbackOnError ? 'info' : 'debug',
+          'recovery',
+          'history view changed',
+          { hostRef: deviceId.slice(0, 8), sessionRef: sessionId.slice(0, 8), ...event },
+        );
+      },
       expansionLoop: (event) => mobileDebugLog('warn', 'recovery', 'history expansion loop stopped', {
         hostRef: deviceId.slice(0, 8), sessionRef: sessionId.slice(0, 8), ...event,
       }),
@@ -96,6 +226,7 @@ export function mountRemoteHistoryView(
   const authority = historyDiskAuthority(entry.deviceId, entry.sessionId);
   let writeAuthority = authority;
   let pendingSnapshot = entry.view.getSnapshot();
+  if (pendingSnapshot.ready) sessionOpenFor(entry.deviceId, entry.sessionId)?.cached();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let maxWaitTimer: ReturnType<typeof setTimeout> | undefined;
   let dirtySince: number | null = null;
@@ -151,20 +282,26 @@ export function mountRemoteHistoryView(
     const now = Date.now();
     if (dirtySince === null) dirtySince = now;
     const elapsed = now - dirtySince;
-    if (elapsed >= HISTORY_PERSIST_MAX_WAIT_MS) {
+    const maxWaitMs = snapshotHasStreamingWork(snapshot)
+      ? HISTORY_PERSIST_STREAMING_MAX_WAIT_MS
+      : HISTORY_PERSIST_MAX_WAIT_MS;
+    if (elapsed >= maxWaitMs) {
       persist();
       return;
     }
     timer = setTimeout(persist, HISTORY_PERSIST_DEBOUNCE_MS);
     if (!maxWaitTimer) {
-      maxWaitTimer = setTimeout(persist, HISTORY_PERSIST_MAX_WAIT_MS - elapsed);
+      maxWaitTimer = setTimeout(persist, maxWaitMs - elapsed);
     }
   };
   const unsubscribe = entry.view.subscribe(onSnapshot);
   onSnapshot();
   if (isHistoryViewUnavailable(entry.view.getSnapshot().error)) entry.view.reset();
   entry.view.setActive(active);
-  void entry.view.restoreCachedView(() => readHistoryDisk(authority)).finally(() => onCacheSettled?.());
+  void entry.view.restoreCachedView(() => readHistoryViewCache(authority)).finally(() => {
+    if (!entry.consumers && views.get(keyFor(entry.deviceId, entry.sessionId)) === entry) pruneDetachedViews();
+    onCacheSettled?.();
+  });
   return () => {
     unsubscribe();
     if (timer || maxWaitTimer) park();
@@ -177,8 +314,12 @@ export function mountRemoteHistoryView(
   };
 }
 
-export function resetRemoteHistoryViews(deviceId: string | undefined, sessionId: string): void {
-  clearMessageReadingPositions(deviceId, sessionId, { keepObservers: true });
+export function resetRemoteHistoryViews(
+  deviceId: string | undefined,
+  sessionId: string,
+  options?: { keepReadingPosition: boolean },
+): void {
+  if (!options?.keepReadingPosition) clearMessageReadingPositions(deviceId, sessionId, { keepObservers: true });
   for (const entry of views.values()) {
     if (entry.sessionId === sessionId && (deviceId === undefined || entry.deviceId === deviceId)) entry.view.reset();
   }
@@ -189,7 +330,7 @@ export function clearRemoteHistoryViews(deviceId?: string, sessionId?: string): 
   for (const [key, entry] of views) {
     if (deviceId !== undefined && entry.deviceId !== deviceId) continue;
     if (sessionId !== undefined && entry.sessionId !== sessionId) continue;
-    if (!entry.consumers) views.delete(key);
+    if (!entry.consumers) evictView(key);
     entry.view.setActive(false);
     entry.view.reset();
   }

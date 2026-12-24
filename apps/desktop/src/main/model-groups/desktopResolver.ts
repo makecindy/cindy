@@ -1,3 +1,4 @@
+import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
@@ -10,7 +11,7 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getPluginModelPickerAgents, isPluginRouteHarnessInstalled } from '../cindy-brain/ghostModelPicker.js';
 import { getSelfDeviceId, remoteBackgroundInvoke } from '../device-link/index.js';
-import { onReceivedShareCatalogChanged, onProviderShareReceivedChanged } from '../device-link/providerShareGuest.js';
+import { findReceivedShare, onReceivedShareCatalogChanged, onProviderShareReceivedChanged } from '../device-link/providerShareGuest.js';
 import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { getGoalController } from '../goal-host/index.js';
@@ -52,6 +53,7 @@ import {
   readSubscriptionPool,
   readSubscriptionPoolScheduling,
 } from '../subscription-accounts/runtime.js';
+import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
 import { getGatewayModelPricing } from '../usage/modelPricing.js';
 import { getReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { createAutoUsageProfileStore, readLocalAutoUsageSamples } from './autoUsageProfile.js';
@@ -67,6 +69,7 @@ import {
   type ModelGroupQuotaWindow,
 } from './resolver.js';
 import { createModelGroupRuntime, type ModelGroupRunningSession } from './runtimeCore.js';
+import { clearRouteScopeFailures } from './sourceCooldown.js';
 import type { SourceCatalogAccount } from './sourceRoutes.js';
 
 const QUOTA_LEASE_MS = 5 * 60_000;
@@ -189,6 +192,7 @@ function evaluatePoolQuota(
       available: true,
       windows: null,
       inner: { limited: false, urgency: null, fiveHourTight: false, headroom: null },
+      readyAccounts: band.length,
     };
   }
   const best = withWindows.reduce((top, item) => {
@@ -204,7 +208,7 @@ function evaluatePoolQuota(
     }
     return top;
   });
-  return { available: true, windows: best.applicable };
+  return { available: true, windows: best.applicable, readyAccounts: band.length };
 }
 
 function readPoolQuota(
@@ -233,7 +237,10 @@ function readPoolQuota(
         return evaluatePoolQuota(matchedPool.accounts.filter(account =>
           account.routingModelIds?.includes(source.model)), source, now, true);
       }
-      return evaluatePoolQuota(matchedPool.accounts, source, now, true);
+      const fact = evaluatePoolQuota(matchedPool.accounts, source, now, true);
+      const credits = matchedPool.accounts.length === 1 ? matchedPool.accounts[0]?.codexCredits : undefined;
+      return fact.windows?.length && (credits?.unlimited || (credits?.remaining ?? 0) > 0)
+        ? { ...fact, credits: true } : fact;
     }
     if (build && !build.routing) {
       const pooledInputs = (build.input.sources ?? []).filter(
@@ -325,6 +332,12 @@ function readPoolQuota(
     return evaluatePoolQuota(accounts, source, now);
   }
   return matchedPool ? evaluatePoolQuota(matchedPool.accounts, source, now, true) : null;
+}
+
+export function readSharedRouteQuota(shareId: string, providerId: string) {
+  const share = findReceivedShare(shareId);
+  return share?.status === 'active' && share.hostOnline && share.hostCapable && share.providerId === providerId
+    ? getQuotaOverviewService().cachedSharedQuota(shareId) : null;
 }
 
 async function quotaWindows(options?: {
@@ -619,22 +632,36 @@ function ensurePluginEnginesSubscription(): void {
   });
   onProviderGroupChanged((providerId) => {
     clearInnerGroupCache(providerId);
+    clearRouteScopeFailures(activeOwnerScopeKey(), { providerId });
   });
-  onSubscriptionAccountsChanged(() => {
+  onSubscriptionAccountsChanged((provider, resetAccountId, change) => {
     clearInnerGroupCache();
+    if (change !== 'usage' && change !== 'load') {
+      clearRouteScopeFailures(activeOwnerScopeKey(), {
+        agentDeviceId: null,
+        providerMatches: (providerId) =>
+          providerId === provider || resolveSubscriptionPoolProvider(providerId)?.kind === provider,
+        ...(resetAccountId ? { accountId: resetAccountId } : {}),
+      });
+    }
     desktopModelGroupRuntime.refreshLocalAccounts();
   });
-  onPluginEngineAccountsChanged(() => {
+  onPluginEngineAccountsChanged((providerId, change) => {
+    if (change !== 'usage' && change !== 'load') {
+      clearRouteScopeFailures(activeOwnerScopeKey(), { agentDeviceId: null, providerId });
+    }
     desktopModelGroupRuntime.refreshLocalAccounts();
   });
   onProviderShareReceivedChanged((changed) => {
     if (!changed) return;
     clearInnerGroupCache();
+    clearRouteScopeFailures(activeOwnerScopeKey());
     desktopModelGroupRuntime.invalidateRemoteCatalogs();
     void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
   });
   onReceivedShareCatalogChanged(() => {
     clearInnerGroupCache();
+    clearRouteScopeFailures(activeOwnerScopeKey());
     desktopModelGroupRuntime.invalidateRemoteCatalogs();
     void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
   });
@@ -645,13 +672,22 @@ export function isDesktopRemoteModelSourceAllowed(providerId: string, model?: st
     && (model === undefined || remoteModelAccess.allows(providerId, model));
 }
 
-export function readDesktopModelGroupTaskAccount(sessionId: string, providerId: string): string | undefined {
+export function readDesktopModelGroupTaskAccount(
+  sessionId: string,
+  providerId: string,
+  nativeSessionId?: string | null,
+): string | undefined {
   return pluginEngineKeyFromProviderId(providerId)
-    ? readSessionBoundPluginEngineAccount(sessionId, providerId)
-    : readSessionBoundSubscriptionAccount(sessionId, providerId);
+    ? (nativeSessionId
+        ? readSessionBoundPluginEngineAccount(sessionId, providerId, nativeSessionId)
+        : readSessionBoundPluginEngineAccount(sessionId, providerId))
+    : (nativeSessionId
+        ? readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId)
+        : readSessionBoundSubscriptionAccount(sessionId, providerId));
 }
 
 export const desktopModelGroupRuntime = createModelGroupRuntime({
+  readSourceDisableOverrides: () => readModelDisableOverrides(),
   scope: () => activeOwnerScopeKey(),
   localViews: () => {
     ensurePluginEnginesSubscription();
@@ -677,8 +713,9 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   localSubscriptionQuota: readLocalSubscriptionQuota,
   localPluginEngineAvailable: (providerId, model, accountId, options) =>
     probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
-  taskAccount: (sessionId, providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
+  taskAccount: readDesktopModelGroupTaskAccount,
   pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
+  refreshPluginEngineModels: (providerId) => pluginEnginesIpc.refreshPluginEngineModelsForAdmission(providerId),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {
     const result = await remoteBackgroundInvoke(deviceId, 'maker:agent:status', [name]);
@@ -698,8 +735,10 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   },
   remoteInvocable: isDesktopRemoteModelSourceAllowed,
   locations: () => readWorkerAgentLocations({ favoriteSources: true }),
-  remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId),
-  remotePluginEngines: (agentDeviceId) => readRemotePluginEngines(agentDeviceId),
+  remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId, { sourceStatus: true }),
+  remotePluginEngines: (agentDeviceId, captureSourceStatus) => readRemotePluginEngines(agentDeviceId, {
+    catalog: true, forAdmission: true, ...(captureSourceStatus ? { live: true, captureSourceStatus } : {}),
+  }),
   pricing: async () => ({ gateway: await getGatewayModelPricing(), reference: getReferenceModelPricing() }),
   listSshCodexProviders: (hostId) => sshCodexProvidersReader ? sshCodexProvidersReader(hostId) : Promise.resolve([]),
   readSession: (sessionId) => getSessionRowSnapshot(sessionId),
@@ -750,7 +789,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
 registerMenubarRouteCatalogRefresh(({ remoteMaxAgeMs }) => desktopModelGroupRuntime.refreshAutoModelGroupRoutes({
   waitRemote: false,
   ...(remoteMaxAgeMs !== undefined ? { remoteMaxAgeMs } : {}),
-}));
+}), desktopModelGroupRuntime);
 
 export const resolver = desktopModelGroupRuntime.resolver;
 export const localProviderView = desktopModelGroupRuntime.localProviderView;

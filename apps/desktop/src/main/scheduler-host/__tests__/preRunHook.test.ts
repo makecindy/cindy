@@ -73,6 +73,7 @@ describe('executePreRunHook', () => {
   it.runIf(process.platform !== 'win32')('exposes a user-installed gh only to the PR gate with Node already on PATH', async () => {
     const { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs');
     const home = mkdtempSync(path.join(os.tmpdir(), 'pr gate home-'));
+    const account = vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: home });
     try {
       const bin = path.join(home, '.local', 'bin');
       const wrapper = path.join(home, 'pr-node.cjs');
@@ -99,6 +100,7 @@ describe('executePreRunHook', () => {
       expect(env).toEqual({ HOME: home, PATH: home });
       expect(process.env.PATH).toBe(processPath);
     } finally {
+      account.mockRestore();
       rmSync(home, { recursive: true, force: true });
     }
   });
@@ -120,9 +122,28 @@ describe('executePreRunHook', () => {
     });
     expect(result.decision).toBe('run');
     expect(result.status).toBe('passed');
+    expect(result.checkSucceeded).toBe(true);
     expect(result.exitCode).toBe(0);
     expect(result.timedOut).toBe(false);
     expect(result.spawnError).toBeUndefined();
+  });
+
+  it('exit 0 attests checkSucceeded even when stdout is truncated while exit 2 still requires untruncated CINDY_PRECHECK_OK', async () => {
+    const passed = await executePreRunHook({
+      command: 'node -e "process.stdout.write(\'x\'.repeat(10000)); process.exit(0)"',
+      stdinPayload: payload,
+    });
+    expect(passed.status).toBe('passed');
+    expect(passed.stdoutTruncated).toBe(true);
+    expect(passed.checkSucceeded).toBe(true);
+
+    const truncatedSkip = await executePreRunHook({
+      command: 'node -e "process.stdout.write(\'CINDY_PRECHECK_OK\\n\' + \'x\'.repeat(10000)); process.exit(2)"',
+      stdinPayload: payload,
+    });
+    expect(truncatedSkip.status).toBe('skipped');
+    expect(truncatedSkip.stdoutTruncated).toBe(true);
+    expect(truncatedSkip.checkSucceeded).toBeUndefined();
   });
 
   it('exit 2 → decision skip', async () => {
@@ -172,9 +193,9 @@ describe('executePreRunHook', () => {
     { mode: 'enforce', suspend: true, finish: true, scenario: 'lets a running hook finish after wake' },
     { mode: 'enforce', suspend: true, finish: false, scenario: 'expires after the remaining awake budget' },
     { mode: 'enforce', suspend: false, finish: false, scenario: 'keeps the ordinary awake timeout' },
-    { mode: 'shadow', suspend: true, finish: false, scenario: 'logs the decision and keeps the wall-clock timeout' },
+    { mode: 'shadow', suspend: true, finish: false, scenario: 'logs the decision and expires after the remaining awake budget' },
   ] as const)('$mode $scenario', async ({ mode, suspend, finish }) => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     const events = new EventEmitter();
     const log = vi.fn();
     const stopSleepAware = installSleepAware({
@@ -197,14 +218,15 @@ describe('executePreRunHook', () => {
       });
       expect(spawnHook).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(11_000);
-      if (suspend) events.emit('suspend');
-      if (mode === 'enforce' && suspend) {
+      if (suspend) {
+        events.emit('suspend');
         await vi.advanceTimersByTimeAsync(220_000);
+        expect(child.kill).not.toHaveBeenCalled();
         events.emit('resume');
         await vi.advanceTimersByTimeAsync(2_000);
         expect(child.kill).not.toHaveBeenCalled();
         events.emit('unlock-screen');
-        await vi.advanceTimersByTimeAsync(168_999);
+        await vi.advanceTimersByTimeAsync(166_999);
       } else {
         await vi.advanceTimersByTimeAsync(168_999);
       }
@@ -566,15 +588,28 @@ describe.skipIf(process.platform === 'win32')('前置检查命令语法预检', 
 
   it('预检耗尽超时预算 → 直接 timed_out,不再启动真实命令', async () => {
     spawnCalls.count = 0;
-    const result = await executePreRunHook({
-      command: `node -e "process.exit(0)" budget-${Date.now()}-${Math.random()}`,
-      timeoutMs: 1,
-      stdinPayload: payload,
-    });
-    expect(result.status).toBe('timed_out');
-    expect(result.decision).toBe('block');
-    expect(result.timedOut).toBe(true);
-    expect(spawnCalls.count).toBe(0);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    type ExecFile = typeof import('node:child_process').execFile;
+    execFileOverride.fn = ((...args: Parameters<ExecFile>) => {
+      now.mockReturnValue(1_700_000_000_001);
+      const callback = args[args.length - 1] as (error: null, stdout: string, stderr: string) => void;
+      callback(null, '', '');
+      return undefined as unknown as ReturnType<ExecFile>;
+    }) as ExecFile;
+    try {
+      const result = await executePreRunHook({
+        command: 'node -e "process.exit(0)" exhausted-precheck-budget',
+        timeoutMs: 1,
+        stdinPayload: payload,
+      });
+      expect(result.status).toBe('timed_out');
+      expect(result.decision).toBe('block');
+      expect(result.timedOut).toBe(true);
+      expect(spawnCalls.count).toBe(0);
+    } finally {
+      execFileOverride.fn = null;
+      now.mockRestore();
+    }
   });
 
   it('预检响应取消信号:已取消时不再预检,执行返回 aborted', async () => {
@@ -748,6 +783,7 @@ describe('CINDY_NEXT_CHECK_AT, CINDY_PR_WEBHOOK_HEALTHY and fallback Node PATH',
   it('appends only executable user tools to a PR gate when standard Node directories are empty', async () => {
     const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
     const home = mkdtempSync(path.join(os.tmpdir(), 'pr gate tools-'));
+    const account = vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: home });
     try {
       const bin = path.join(home, '.local', 'bin');
       const nodeBin = path.join(home, '.local', 'node', 'bin');
@@ -773,6 +809,7 @@ describe('CINDY_NEXT_CHECK_AT, CINDY_PR_WEBHOOK_HEALTHY and fallback Node PATH',
         expect((await resolveHookNodeEnv(badHome, options)).env).toBe(badHome);
       }
     } finally {
+      account.mockRestore();
       rmSync(home, { recursive: true, force: true });
     }
   });

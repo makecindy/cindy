@@ -283,6 +283,32 @@ describe('share quota projection', () => {
     expect(await readProviderShareQuotaAccountResult('anthropic')).not.toHaveProperty('accounts');
     expect(readers.claude).not.toHaveBeenCalled();
   });
+  it('sends the plan tier of each pooled account without its plan name or identity', async () => {
+    state.providers = [{ id: 'anthropic', connected: true, source: 'builtin', auth: { method: 'oauth', native: 'claude' } }];
+    const usage = { claudeUsage: { updatedAt: 1, sevenDay: { utilization: 5, resetsAt: Date.now() / 1000 + 3600 } } };
+    state.pool = [
+      { kind: 'anthropic', usage, account: { plan: 'team', planTier: 'max_5x', planDisplayName: 'Team' } },
+      { kind: 'anthropic', usage, account: { plan: 'team', planDisplayName: 'Team' } },
+      { kind: 'anthropic', usage: { claudeUsage: { ...usage.claudeUsage, subscriptionType: 'max', planTier: 'max_20x' } }, account: {} },
+      { kind: 'anthropic', usage, account: { plan: 'private-org-plan' } },
+      { kind: 'anthropic', usage: undefined, account: { plan: 'max', planTier: 'max_20x' } },
+    ];
+    const result = await readProviderShareQuota('anthropic');
+    expect(result.accounts.map(account => account.capacityTier)).toEqual(['max-5x', 'team', 'max-20x', undefined, undefined]);
+    expect(JSON.stringify(result)).not.toMatch(/private-org-plan|planDisplayName/);
+  });
+  it('keeps only well-formed plan tiers from group member computers and older or newer senders', async () => {
+    state.group = { members: [{ kind: 'device', agentDeviceId: 'new-device', providerId: 'anthropic' }] };
+    remote.mockResolvedValue({ ...ready, accounts: [
+      { ...ready, capacityTier: 'max-5x' }, { ...ready, capacityTier: 'user@example.test' }, ready,
+    ] });
+    const quota = await readProviderShareQuota('anthropic');
+    expect(quota.accounts).toEqual([{ ...ready, capacityTier: 'max-5x' }, ready, ready]);
+    const view = { version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { ...quota, accounts: [...quota.accounts, { ...ready, capacityTier: 'x'.repeat(33) }, { ...ready, capacityTier: 7 }] } };
+    expect(parseProviderShareInsights(view)?.quota?.accounts.map(account => account.capacityTier))
+      .toEqual(['max-5x', undefined, undefined, undefined, undefined]);
+  });
   it('expands pooled accounts reported by a group member computer and keeps older members readable', async () => {
     state.group = {
       members: [
@@ -370,6 +396,19 @@ it('keeps Kimi account quota outside the provider-sharing projection', async () 
 });
 
 describe('shared plugin engine quota & Claude cold/unavailable recovery', () => {
+  it.each([false, true])('preserves original plugin scope exclusions when exporting expired windows (resolved=%s)', async (resolved) => {
+    const now = Date.now();
+    state.pluginPool = [{ usage: { updatedAt: now, windows: [
+      { label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: now - 1, models: resolved ? ['gemini-4-neon'] : [] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 86_400_000, models: [] },
+      { label: 'Account · weekly', remainingPercent: 70, resetsAt: now + 86_400_000 },
+    ] } }];
+    const quota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    expect(quota.accounts[0]?.windows.map(window => window.label)).toEqual(resolved
+      ? ['Account · weekly']
+      : ['Claude and GPT models · weekly', 'Account · weekly']);
+  });
+
   it('limits routing metadata to disclosed quota models, current admission and cooldown scopes', async () => {
     const now = Date.now();
     const gemini = 'gemini-4-neon';
@@ -513,14 +552,6 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
         resetsAt: now + 3_600_000,
         windowMinutes: null,
         models: ['claude-sonnet-4-6'],
-      },
-      {
-        kind: 'week',
-        label: 'Unused · weekly',
-        remainingPercent: 0,
-        resetsAt: now + 86_400_000,
-        windowMinutes: 10_080,
-        models: [],
       },
     ]);
     const envelope = {

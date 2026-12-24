@@ -1709,3 +1709,89 @@ it('publishes ordinary tasks before legacy teammate discovery finishes', async (
   await expect(refresh).resolves.toBe('ok');
   expect(earlyIds).toContain('ready');
 });
+
+describe('steady peer upstream disconnect stops inner burst retries', () => {
+  it.each(['CINDY_UPSTREAM_DISCONNECTED', 'REMOTE_DAEMON_STOPPED'] as const)(
+    'attempts %s once in sessions refresh without sleeping while preserving isTransientRemoteError',
+    async (marker) => {
+      const device = did();
+      const sleep = vi.fn(noSleep);
+      invoke.mockRejectedValue(
+        new Error(`Error invoking remote method 'device-link:invoke': Error: ${marker}`),
+      );
+
+      expect(isTransientRemoteError(marker)).toBe(true);
+      await expect(refreshRemoteDeviceSessions(device, 'Mac B', { sleep })).resolves.toBe('gave-up');
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(sleep).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['CINDY_APP_UPGRADING', 'CINDY_UPSTREAM_SUPERSEDED', 'CINDY_DAEMON_UPGRADING'] as const)(
+    'keeps transient inner retries for short peer restart marker %s',
+    async (marker) => {
+      const device = did();
+      const sleep = vi.fn(noSleep);
+      invoke
+        .mockRejectedValueOnce(new Error(`Error invoking remote method 'device-link:invoke': Error: ${marker}`))
+        .mockRejectedValueOnce(new Error(marker))
+        .mockResolvedValueOnce([session('after-upgrade')]);
+
+      await expect(refreshRemoteDeviceSessions(device, 'Mac B', { sleep })).resolves.toBe('ok');
+      expect(invoke).toHaveBeenCalledTimes(3);
+      expect(sleep).toHaveBeenCalledTimes(2);
+      expect(remoteProjectsStore.getDeviceSessions(device).map((s) => s.id)).toEqual(['after-upgrade']);
+    },
+  );
+
+  it.each([
+    { scope: 'schedule', marker: 'CINDY_UPSTREAM_DISCONNECTED', failingChannel: 'maker:schedule:list-sidebar-index-runs' },
+    { scope: 'schedule', marker: 'REMOTE_DAEMON_STOPPED', failingChannel: 'maker:schedule:list-sidebar-index-runs' },
+    { scope: 'both', marker: 'CINDY_UPSTREAM_DISCONNECTED', failingChannel: 'maker:schedule:list-sidebar-index-runs' },
+    { scope: 'both', marker: 'CINDY_UPSTREAM_DISCONNECTED', failingChannel: 'maker:schedule:list' },
+    { scope: 'schedule', marker: 'CINDY_UPSTREAM_DISCONNECTED', failingChannel: 'maker:schedule:list' },
+  ] as const)(
+    'short-circuits schedule fan-out and inner retries for $marker on $failingChannel ($scope)',
+    async ({ scope, marker, failingChannel }) => {
+      const device = did();
+      const sleep = vi.fn(noSleep);
+      invoke.mockImplementation(async (_peer, channel) => {
+        if (channel === failingChannel) {
+          throw new Error(`Error invoking remote method 'device-link:invoke': Error: ${marker}`);
+        }
+        if (channel === 'local-db:sessions:list') return [session('s-sched')];
+        return { runs: [] };
+      });
+
+      await expect(refreshRemoteDeviceSessions(device, 'Mac B', { scope, sleep })).resolves.toBe('gave-up');
+      expect(sleep).not.toHaveBeenCalled();
+      const expectedChannels: string[] = scope === 'both' ? ['local-db:sessions:list'] : [];
+      expectedChannels.push('maker:schedule:list-sidebar-index-runs');
+      if (failingChannel === 'maker:schedule:list') expectedChannels.push('maker:schedule:list');
+      expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(expectedChannels);
+    },
+  );
+
+  it('fails fast on CINDY_UPSTREAM_DISCONNECTED in readAndSyncRemoteScheduleIndex while keeping CINDY_APP_UPGRADING retry', async () => {
+    vi.useFakeTimers();
+    try {
+      const device = did();
+      invoke.mockRejectedValue(
+        new Error("Error invoking remote method 'device-link:invoke': Error: CINDY_UPSTREAM_DISCONNECTED"),
+      );
+      await expect(readAndSyncRemoteScheduleIndex(device)).rejects.toThrow('CINDY_UPSTREAM_DISCONNECTED');
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      invoke.mockReset();
+      invoke
+        .mockRejectedValueOnce(new Error("Error invoking remote method 'device-link:invoke': Error: CINDY_APP_UPGRADING"))
+        .mockResolvedValueOnce({ runs: [] });
+      const upgrading = readAndSyncRemoteScheduleIndex(device);
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(upgrading).resolves.toMatchObject({ status: 'ok' });
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

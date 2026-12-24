@@ -1,3 +1,6 @@
+import { createScheduleTemplateTarget } from '../agent/maintenance/scheduleTemplateCore.js';
+import { templateCreateChannel } from '../../../desktop/src/main/maker-ipc/scheduleTemplateCreateCore.js';
+import { MAKER_SCHEDULE_RESULT_FIELDS } from '../ipc-bindings/maker-schedule.js';
 import type { Maker, MemoryResetResult } from '@cindy/maker-core';
 import type { ScheduleWebhookStatus } from '../../../desktop/src/main/scheduler-host/webhook/scheduleWebhookCore.js';
 import type { PluginEventSourceStatus } from '../../../desktop/src/main/scheduler-host/webhook/pluginEvents.js';
@@ -27,6 +30,10 @@ const WEBHOOK_CHANNELS = [
   'maker:schedule:webhook-status',
 ] as const satisfies readonly (keyof WebhookOperations)[];
 
+export function withScheduleTemplate<T extends object>(operations: T, capture: MaintenanceScheduleMountSources['capture']) {
+  return { ...operations, [templateCreateChannel]: createScheduleTemplateTarget(capture).device };
+}
+
 export function bindMaintenanceScheduleMount(sources: () => MaintenanceScheduleMountSources): Record<string, HostIpcBinding> {
   const captured = () => {
     const current = sources().capture();
@@ -39,13 +46,19 @@ export function bindMaintenanceScheduleMount(sources: () => MaintenanceScheduleM
     return current;
   };
   const webhook = (channel: typeof WEBHOOK_CHANNELS[number]): HostIpcBinding => async args => {
-    const receiver = captured().webhookReceiver();
+    const current = captured();
+    const plugins = channel === 'maker:schedule:webhook-status' && await current.isPluginEventSchedule(args[0]);
+    const receiver = current.webhookReceiver(plugins ? 'plugins' : 'webhooks');
     if (!receiver) throwIpcError('PRECONDITION_FAILED', 'Schedule webhooks are unavailable');
-    await receiver.start();
+    await (plugins ? receiver.startPlugins() : receiver.start());
     const operation = receiver.operations[channel] as (...input: unknown[]) => Promise<unknown>;
     return operation(...args);
   };
   return {
+    [templateCreateChannel]: async (args, request) => {
+      const { groupDelivery: _groupDelivery, ...schedule } = await createScheduleTemplateTarget(captured).native(args, request);
+      return schedule;
+    },
     ...Object.fromEntries(WEBHOOK_CHANNELS.map(channel => [channel, webhook(channel)])),
     'maker:memory:reset': async ([kind]) => {
       const current = captured();
@@ -88,6 +101,7 @@ export const maintenanceScheduleMountFamily = {
   ports: { maintenanceScheduleMount: 'lazy' },
   family: 'maintenance-schedule-mount',
   resultFields: {
+    [templateCreateChannel]: MAKER_SCHEDULE_RESULT_FIELDS['maker:schedule:create'],
     'maker:schedule:webhook-account': {
       result: { used: 'required', limit: 'required', endpoints: 'required' } satisfies ResultFields<WebhookAccountOverview>,
       'result.endpoints[]': endpoint,

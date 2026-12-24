@@ -1,12 +1,12 @@
 import { clearGlmFlashDiscovery } from '../../../shared/glmRealtimeDiscovery';
 import { isLegacySub2apiCatalog } from '../../../shared/sub2apiCatalog';
 import { useFirstRunGuideConnectionDialog } from '@/features/first-run-guide/firstRunGuideStore';
-import { withSpeechApiPresets } from '../../../shared/speechProviderSetup';
+import { isRealtimeModel, withSpeechApiPresets } from '../../../shared/speechProviderSetup';
 import { ProviderNameSearch } from './ProviderNameSearch';
 import { providerSearchChoices, type ProviderSearchTarget } from './providerSearch';
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeModelMetadata, type ProviderVideoApi } from '@cindy/model-providers';
+import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeDiscoveredModelMetadata, openRouterDiscoveryCatalogUrl, type ProviderVideoApi } from '@cindy/model-providers';
 import { matchOfficialProviders, bindDetectedProvider, isAgentSelectableModel, isLoopbackProviderUrl } from '@cindy/model-providers';
 import type { ProviderConnectionTestResult } from '../../../shared/providerConnectionTest';
 import type { DetectedProviderDraft, DetectionCatalog } from '../../../shared/providerDetection';
@@ -103,6 +103,7 @@ import {
 import {
   isProviderRequestPath,
   presetDisplayName,
+  resolvePiModelWireProtocol,
   sortPresetsForRegion,
 } from '@cindy/model-providers';
 import type {
@@ -194,6 +195,17 @@ interface ImageGenerationReloadConfirmation {
 }
 
 type ModelRow = ProviderRuntimeModelConfig;
+
+function copyReasoningSettings(model?: ModelRow) {
+  if (model?.reasoning === undefined) return {};
+  const { reasoning, reasoningEfforts, reasoningDefaultEffort } = model;
+  return {
+    reasoning,
+    ...(reasoningEfforts !== undefined ? { reasoningEfforts: [...reasoningEfforts] } : {}),
+    ...(reasoningDefaultEffort ? { reasoningDefaultEffort } : {}),
+  };
+}
+
 interface ModelPickerState {
   agent: DialogAgentKind;
   models: ModelRow[];
@@ -266,6 +278,7 @@ function normalizeRuntimeImageGenerationCapability(
 interface TestState {
   status: 'idle' | 'testing' | 'ok' | 'fail';
   code?: string;
+  failureMessageKey?: 'settings.providers.custom.test.responsesNotFound';
   modelId?: string;
   latencyMs?: number;
   decision?: ProviderConnectionTestResult['decision'];
@@ -736,8 +749,8 @@ export function ProviderConnectionDialog({
     const previousCatalogModels = catalogModelsRef.current;
     catalogModelsRef.current = catalogModels;
     const changedAgents = AGENTS.filter(agent =>
-      firstProviderChatModel(rtRef.current[agent].models, previousCatalogModels?.[agent])?.id !==
-      firstProviderChatModel(rtRef.current[agent].models, catalogModels?.[agent])?.id);
+      firstProviderChatModel(rtRef.current[agent].models, previousCatalogModels?.[agent], rtRef.current[agent].baseUrl)?.id !==
+      firstProviderChatModel(rtRef.current[agent].models, catalogModels?.[agent], rtRef.current[agent].baseUrl)?.id);
     if (changedAgents.length) setTest(previous => {
       const next = { ...previous };
       for (const agent of changedAgents) next[agent] = IDLE_TEST;
@@ -852,6 +865,7 @@ export function ProviderConnectionDialog({
       if (!editing || !initial) return null;
       const rc = initial.runtimes[agent];
       if (!rc) return null;
+      const firstModel = firstProviderChatModel(rc.models, catalogModels?.[agent], rc.baseUrl);
       const savedAuthMode: CustomProviderAuthMode =
         initial.auth?.method === 'oauth'
           ? 'oauth'
@@ -866,10 +880,10 @@ export function ProviderConnectionDialog({
         authMode: savedAuthMode,
         apiKey: loadedKeyRef.current[agent] ?? '',
         ...(agent === 'pi'
-          ? { modelPiApi: firstProviderChatModel(rc.models, catalogModels?.[agent])?.piApi }
+          ? { modelPiApi: firstModel?.piApi }
           : {}),
-        modelRoute: firstProviderChatModel(rc.models, catalogModels?.[agent])?.route,
-        modelApi: firstProviderChatModel(rc.models, catalogModels?.[agent])?.api,
+        modelRoute: firstModel?.route,
+        modelApi: firstModel?.api,
         catalogPresetId: rc.catalogPresetId,
         headers:
           rc.headers && Object.keys(rc.headers).length > 0
@@ -1419,13 +1433,18 @@ export function ProviderConnectionDialog({
   );
 
   const f = rt[activeTab];
-  const mediaOnly = f.models.some(model => model.id.trim()) && !firstProviderChatModel(f.models, catalogModels?.[activeTab]);
+  const mediaOnly = f.models.some(model => model.id.trim()) && !firstProviderChatModel(f.models, catalogModels?.[activeTab], f.baseUrl);
   const boundPreset = presets.find(preset => preset.id === f.catalogPresetId);
   const templateBound = Boolean(f.catalogPresetId);
   const endpointTemplate = boundPreset?.runtimes[activeTab]?.baseUrl;
   const fixedTemplateEndpoint = activeTab !== 'pi' && templateBound && !endpointTemplate?.includes('{');
   const displayedBaseUrl = fixedTemplateEndpoint && f.catalogPresetId === 'google-gemini-api'
     ? resolveProviderConnectionProbeRoute(activeTab, f, presets)?.baseUrl ?? f.baseUrl : f.baseUrl;
+  const realtimeBaseUrl = authMode === 'apiKey' ? URL.parse(displayedBaseUrl) : null;
+  const showRealtimeHttpsHint = realtimeBaseUrl?.protocol === 'http:' &&
+    !realtimeBaseUrl.username && !realtimeBaseUrl.password && !realtimeBaseUrl.search && !realtimeBaseUrl.hash &&
+    !isLoopbackProviderUrl(displayedBaseUrl) &&
+    f.models.some(model => model.id.trim() && !model.missingUpstream && isRealtimeModel(model));
   const canShowImageGenerationAdvanced =
     activeTab === 'codex' && canRuntimeUseNativeImageGeneration(f);
   useEffect(() => {
@@ -1461,7 +1480,7 @@ export function ProviderConnectionDialog({
     const rf = rt[agent];
     const probeFields = runtimeProbeFields(agent, rf, catalogModels?.[agent]);
     const defaultBaseUrl = rf.baseUrl.trim();
-    const firstModelConfig = firstProviderChatModel(rf.models, catalogModels?.[agent]);
+    const firstModelConfig = firstProviderChatModel(rf.models, catalogModels?.[agent], rf.baseUrl);
     const firstModel = firstModelConfig?.id.trim();
     if (!matchesEndpointTemplate(agent, rf)) {
       toast.error(t('settings.providers.custom.errors.baseUrlInvalid'));
@@ -1556,11 +1575,23 @@ export function ProviderConnectionDialog({
             ? { ...model, api, piApi: api } : model),
         } }));
       }
+      const testedModel = useSaved && agent === 'pi' && result.status === 404 && result.code === 'ENDPOINT_NOT_FOUND'
+        ? (catalogModels?.pi ?? probeFields.models).find(model => model.id === result.modelId)
+        : undefined;
+      const savedResponsesNotFound = testedModel
+        && resolvePiModelWireProtocol(testedModel, rf.wireProtocol) === 'openai-responses';
       setTest((prev) => ({
         ...prev,
         [agent]: result.ok
           ? { status: 'ok', latencyMs: result.latencyMs }
-          : { status: 'fail', code: result.code ?? 'UNKNOWN', modelId: result.modelId ?? firstModel, decision: result.decision, attempts: result.attempts },
+          : {
+              status: 'fail',
+              code: result.code ?? 'UNKNOWN',
+              failureMessageKey: savedResponsesNotFound ? 'settings.providers.custom.test.responsesNotFound' : undefined,
+              modelId: result.modelId ?? firstModel,
+              decision: result.decision,
+              attempts: result.attempts,
+            },
       }));
     } catch (e) {
       if (requestId && connectionTestRef.current?.id !== requestId) return;
@@ -1674,20 +1705,17 @@ export function ProviderConnectionDialog({
             ...(m.supportsImageInput !== undefined
               ? { supportsImageInput: m.supportsImageInput }
               : {}),
-            ...(m.reasoning !== undefined
-              ? {
-                  reasoning: m.reasoning,
-                  reasoningEfforts: [...(m.reasoningEfforts ?? [])],
-                  ...(m.reasoningDefaultEffort
-                    ? { reasoningDefaultEffort: m.reasoningDefaultEffort }
-                    : {}),
-                }
-              : {}),
+            ...copyReasoningSettings(m),
           }))
           .filter((m) => m.id.length > 0);
         const glmFlashUnavailable = 'glmFlashProbe' in result && result.glmFlashProbe === 'unavailable';
         const currentById = new Map(current.map((m) => [m.id, m]));
         const fetchedIds = new Set(result.models.map((m) => m.id));
+        const openRouterCatalog = !!openRouterDiscoveryCatalogUrl(
+          baseUrl, rf.modelsUrl.trim() || (reuseSaved && authMode === 'oauth' ? initialOAuth?.modelsDiscoveryUrl : undefined),
+        );
+        const sameCatalog = reuseSaved && openRouterCatalog &&
+          (authMode !== 'apiKey' || rf.apiKey.trim() === loadedKeyRef.current[agent].trim());
         const rows: ModelRow[] = [
           ...current
             .filter((m) => !fetchedIds.has(m.id))
@@ -1701,8 +1729,9 @@ export function ProviderConnectionDialog({
             return {
               id: m.id,
               name: cur?.name || m.name,
-              discoveredMetadata: mergeModelMetadata(cur?.discoveredMetadata,
-                m.discoveredMetadata ?? { contextWindow: m.contextWindow }),
+              discoveredMetadata: mergeDiscoveredModelMetadata(cur?.discoveredMetadata,
+                m.discoveredMetadata ?? { contextWindow: m.contextWindow },
+                { openRouterCatalog: sameCatalog, openRouterTextOnly: openRouterCatalog ? m.openRouterTextOnly : undefined }),
               discoveredCost: m.discoveredCost,
               discoveredSource: m.discoveredSource,
               discoverySnapshotId: m.discoverySnapshotId,
@@ -1721,15 +1750,7 @@ export function ProviderConnectionDialog({
               ...(cur?.supportsImageInput !== undefined
                 ? { supportsImageInput: cur.supportsImageInput }
                 : {}),
-              ...(cur?.reasoning !== undefined
-                ? {
-                    reasoning: cur.reasoning,
-                    reasoningEfforts: [...(cur.reasoningEfforts ?? [])],
-                    ...(cur.reasoningDefaultEffort
-                      ? { reasoningDefaultEffort: cur.reasoningDefaultEffort }
-                      : {}),
-                  }
-                : {}),
+              ...copyReasoningSettings(cur),
             };
           }),
         ];
@@ -1763,7 +1784,7 @@ export function ProviderConnectionDialog({
       modelFetchInFlightRef.current = false;
       setFetchingModels((prev) => ({ ...prev, [agent]: false }));
     }
-  }, [activeTab, authMode, rt, fetchingModels, initial, picker, runtimeFill, savedBaselineFor, t, matchesEndpointTemplate, setRtSynced]);
+  }, [activeTab, authMode, rt, fetchingModels, initial, initialOAuth, picker, runtimeFill, savedBaselineFor, t, matchesEndpointTemplate, setRtSynced]);
 
   const applyPicker = useCallback(() => {
     if (!picker) return;
@@ -1780,14 +1801,9 @@ export function ProviderConnectionDialog({
       const contextWindow = latest?.contextWindow ?? m.contextWindow;
       const defaultEnabled = latest?.defaultEnabled ?? m.defaultEnabled;
       const supportsImageInput = latest ? latest.supportsImageInput : m.supportsImageInput;
-      const reasoning = latest ? latest.reasoning : m.reasoning;
-      const reasoningEfforts = latest ? latest.reasoningEfforts : m.reasoningEfforts;
       const interfaceId = latest ? latest.interfaceId : m.interfaceId;
       const api = latest ? latest.api : m.api;
       const piApi = latest ? latest.piApi : m.piApi;
-      const reasoningDefaultEffort = latest
-        ? latest.reasoningDefaultEffort
-        : m.reasoningDefaultEffort;
       return {
         id: m.id,
         name: latest?.name.trim() ? latest.name.trim() : m.name,
@@ -1809,13 +1825,7 @@ export function ProviderConnectionDialog({
         ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(typeof defaultEnabled === 'boolean' ? { defaultEnabled } : {}),
         ...(supportsImageInput !== undefined ? { supportsImageInput } : {}),
-        ...(reasoning !== undefined
-          ? {
-              reasoning,
-              reasoningEfforts: [...(reasoningEfforts ?? [])],
-              ...(reasoningDefaultEffort ? { reasoningDefaultEffort } : {}),
-            }
-          : {}),
+        ...copyReasoningSettings(latest ?? m),
       };
     });
     for (const m of previousModels) {
@@ -1844,15 +1854,7 @@ export function ProviderConnectionDialog({
           ...(m.supportsImageInput !== undefined
             ? { supportsImageInput: m.supportsImageInput }
             : {}),
-          ...(m.reasoning !== undefined
-            ? {
-                reasoning: m.reasoning,
-                reasoningEfforts: [...(m.reasoningEfforts ?? [])],
-                ...(m.reasoningDefaultEffort
-                  ? { reasoningDefaultEffort: m.reasoningDefaultEffort }
-                  : {}),
-              }
-            : {}),
+          ...copyReasoningSettings(m),
         });
       }
     }
@@ -1966,15 +1968,7 @@ export function ProviderConnectionDialog({
           ...(m.supportsImageInput !== undefined
             ? { supportsImageInput: m.supportsImageInput }
             : {}),
-          ...(m.reasoning !== undefined
-            ? {
-                reasoning: m.reasoning,
-                reasoningEfforts: [...(m.reasoningEfforts ?? [])],
-                ...(m.reasoningDefaultEffort
-                  ? { reasoningDefaultEffort: m.reasoningDefaultEffort }
-                  : {}),
-              }
-            : {}),
+          ...copyReasoningSettings(m),
         }))
         .filter((m) => m.id && m.name);
       const requestPath = a === 'pi' ? '' : rf.requestPath.trim();
@@ -2589,6 +2583,7 @@ export function ProviderConnectionDialog({
                 id={fieldId(`${activeTab}:baseUrl`)}
                 label={t('settings.providers.custom.fields.baseUrl')}
                 error={errorFor(`${activeTab}:baseUrl`)}
+                hint={showRealtimeHttpsHint ? t('settings.providers.connection.realtimeHttpsRequired') : undefined}
                 labelAction={!simpleAdding && !templateBound && (
                   <Button data-settings-search-action="Open runtime fill for this connection draft"
                     ref={runtimeFillTriggerRef}
@@ -3253,7 +3248,7 @@ export function ProviderConnectionDialog({
                       ? t('settings.providers.custom.test.inconclusive')
                       : test[activeTab].decision === 'next'
                         ? t('settings.providers.custom.test.exhausted')
-                        : t(`providerError.${test[activeTab].code ?? 'UNKNOWN'}`)}
+                        : t(test[activeTab].failureMessageKey ?? `providerError.${test[activeTab].code ?? 'UNKNOWN'}`)}
                     {test[activeTab].modelId && (
                       <span className="block break-all text-[var(--text-secondary)]">
                         {t('settings.providers.custom.test.model', { model: test[activeTab].modelId })}

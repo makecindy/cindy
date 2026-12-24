@@ -49,6 +49,7 @@ interface GroupData {
   bodyAnswer?: boolean;
   remoteLimits?: boolean;
   modelFailures?: boolean;
+  effortFailure?: boolean;
   name: string;
   members: Array<{ botId: string; name: string }>;
   messages: number;
@@ -59,6 +60,7 @@ interface GroupData {
   bubbles?: boolean;
   wrappedReactions?: boolean;
   reactionMotion?: boolean;
+  reactionHover?: boolean;
   reactionRecents?: boolean;
   replyComposer?: boolean;
   arrangement?: Queue;
@@ -74,7 +76,7 @@ interface GroupData {
   readReceiptsFill?: boolean;
   readReceiptsMask?: boolean;
   readReceiptsTeammates?: boolean;
-  topicMode?: 'open' | 'managers-only';
+  topicMode?: 'open' | 'managers-only' | 'v2-manager' | 'v2-slowmode';
 }
 
 const T0 = 1700000000000;
@@ -156,6 +158,36 @@ function teammateReadMessages() {
     mine('tr-sent', 2, '再补一条：设计稿也一起看。', false),
     mine('tr-mixed', 3, '评审会的结论我整理好了，大家看一下。', true),
   ];
+}
+
+function reactionHoverMessages() {
+  return [
+    message({ id: 'hover-four', sequence: 1, authorKind: 'bot', authorBotId: 'a', authorName: 'Aster',
+      content: 'Android 更新卡的评审已通过，可以准备发布了。', createdAt: T0,
+      reactions: [{ emoji: '🎉', count: 4, me: true }] }),
+    message({ id: 'hover-many', sequence: 2, authorKind: 'bot', authorBotId: 'b', authorName: 'Nova',
+      content: 'Cindy 正式发布，感谢大家这段时间的反馈！', createdAt: T0 + MINUTE,
+      reactions: [{ emoji: '🚀', count: 128, me: true }] }),
+    message({ id: 'hover-stacked', sequence: 3, authorKind: 'bot', authorBotId: 'a', authorName: 'Aster',
+      content: '新版已安装，可以新建会话试试。', createdAt: T0 + 2 * MINUTE,
+      reactions: [{ emoji: '🎉', count: 12, me: true }, { emoji: '👍', count: 3, me: false }] }),
+  ];
+}
+
+const reactionNames = ['Maya', 'Elena Park', 'Toby', 'Noah', '林小满', '陈恩泽', 'Alex Chen',
+  'Mina Zhou', 'Kevin Wu', '王梓涵', '张嘉豪', '周明远'];
+
+function fixtureReactors(data: GroupData, input: { messageId: string; emoji: string }) {
+  const self = { actorId: 'me', isSelf: true, name: 'You', formerMember: false };
+  if (!data.reactionHover) return { ok: true, reactors: [self] };
+  const count = input.messageId === 'hover-many' ? 100 : input.messageId === 'hover-stacked' && input.emoji === '🎉' ? 12 : 4;
+  const mine = input.emoji !== '👍';
+  const reactors = Array.from({ length: count - Number(mine) }, (_, index) => ({
+    actorId: `reactor-${index}`, isSelf: false,
+    name: reactionNames[index] ?? `${reactionNames[index % reactionNames.length]} ${Math.floor(index / reactionNames.length) + 1}`,
+    formerMember: index === 4,
+  }));
+  return { ok: true, reactors: mine ? [self, ...reactors] : reactors.slice(0, 3) };
 }
 
 function bubbleMessages(wrappedReactions = false) {
@@ -305,7 +337,7 @@ function threadSummaries() {
 }
 
 function groupFrom(data: GroupData) {
-  const bubbles = data.bubbles ? bubbleMessages(data.wrappedReactions) : null;
+  const bubbles = data.reactionHover ? reactionHoverMessages() : data.bubbles ? bubbleMessages(data.wrappedReactions) : null;
   const receipts = data.readReceipts ? (data.readReceiptsTeammates ? teammateReadMessages() : data.readReceiptsMask ? maskReceiptMessages() : readReceiptMessages(data.readReceiptsFill)) : null;
   const planKind = data.workMentioned ? 'work' : 'talk';
   return {
@@ -315,7 +347,7 @@ function groupFrom(data: GroupData) {
     speakingMode: 'auto',
     members: [...(data.settings ? [{ botId: '', actorId: 'me', actorKind: 'user', name: 'You', isSelf: true, isOwned: true, role: 'owner', avatar: '', avatarColor: 'gray', status: 'active' }] : []),
       ...(data.topicMode ? [
-        { botId: 'self-human', actorId: 'self-human', actorKind: 'human', name: 'Nana', isSelf: true, isOwned: true, role: data.topicMode === 'managers-only' ? 'member' : 'owner', avatar: '', avatarColor: 'gray', status: 'active' },
+        { botId: 'self-human', actorId: 'self-human', actorKind: 'human', name: 'Nana', isSelf: true, isOwned: true, role: data.topicMode === 'managers-only' || data.topicMode === 'v2-slowmode' ? 'member' : 'owner', avatar: '', avatarColor: 'gray', status: 'active' },
         { botId: 'peer-human', actorId: 'peer-human', actorKind: 'human', name: 'Ada', isSelf: false, isOwned: false, role: 'owner', avatar: '', avatarColor: 'gray', status: 'active' },
       ] : []),
       ...data.members.map((member) => ({
@@ -348,6 +380,13 @@ function groupFrom(data: GroupData) {
     ...(data.topicMode ? {
       supportsTopicMode: true,
       supportsMessageDelete: true,
+      ...(data.topicMode === 'v2-manager' || data.topicMode === 'v2-slowmode' ? {
+        supportsTopicLock: true,
+        supportsSlowmode: true,
+        slowmodeSeconds: data.topicMode === 'v2-slowmode' ? 30 : 0,
+        topicPostSlowmodeSeconds: data.topicMode === 'v2-slowmode' ? 60 : 0,
+        chatModeChangedSeq: '2',
+      } : {}),
       chatMode: 'topic' as const,
       topicPostPermission: data.topicMode === 'managers-only' ? ('managers' as const) : ('all' as const),
       replyMode: 'mentioned' as const,
@@ -366,6 +405,94 @@ function groupFrom(data: GroupData) {
         authorBotId: data.members[i].botId, authorName: data.members[i].name, content: '',
         noticeCode: 'member-unavailable', runtimeFailureCode, createdAt: T0 + i * MINUTE })) : data.bodyAnswer ? bodyMessages() : data.arrangement ? arrangementMessages(data.arrangement) : data.division ? divisionMessages()
       : receipts ? receipts
+      : data.topicMode === 'v2-manager' || data.topicMode === 'v2-slowmode' ? [
+          message({
+            id: 'legacy-1',
+            sequence: 1,
+            serverSequence: '1',
+            entryMode: 'standard',
+            authorKind: 'user',
+            authorBotId: 'peer-human',
+            authorName: 'Ada',
+            isSelf: false,
+            content: '切换前的老群普通消息：先把本周发版节奏同步一下，详细讨论留在旧串里。',
+            replyCount: 1,
+            threadPreview: {
+              replies: [
+                { id: 'lr1', authorKind: 'bot', authorBotId: 'a', authorName: 'Aster', isSelf: false, text: '历史普通消息下的已有话题回复仍可完整打开。', attachments: [], createdAt: T0 + MINUTE },
+              ],
+              responders: [
+                { id: 'lr1', authorKind: 'bot', authorBotId: 'a', authorName: 'Aster', isSelf: false, text: '', attachments: [], createdAt: T0 + MINUTE },
+              ],
+            },
+            createdAt: T0,
+          }),
+          message({
+            id: 'mode-switch',
+            sequence: 2,
+            serverSequence: '2',
+            authorKind: 'system',
+            authorBotId: 'peer-human',
+            authorName: 'Ada',
+            isSelf: false,
+            content: '',
+            chatModeChange: { chatMode: 'topic', actorName: 'Ada' },
+            createdAt: T0 + 2 * MINUTE,
+          }),
+          message({
+            id: 't1',
+            sequence: 3,
+            serverSequence: '3',
+            entryMode: 'topic',
+            authorKind: 'user',
+            authorBotId: 'peer-human',
+            authorName: 'Ada',
+            isSelf: false,
+            title: '话题模式二期上线验收清单',
+            content: '请核对慢速模式、锁帖解锁、老群分界线，以及打开右侧话题时左侧卡片的选中高亮状态。',
+            replyCount: 2,
+            canDelete: data.topicMode === 'v2-manager',
+            canLock: data.topicMode === 'v2-manager',
+            threadPreview: {
+              replies: [
+                { id: 'tr1', authorKind: 'bot', authorBotId: 'a', authorName: 'Aster', isSelf: false, text: '已核对 Desktop 端慢速倒计时与右侧栏选中态联动。', attachments: [], createdAt: T0 + 4 * MINUTE },
+                { id: 'tr2', authorKind: 'user', authorBotId: 'self-human', authorName: 'Nana', isSelf: true, text: '收到，准备开始双主题视觉验收。', attachments: [], createdAt: T0 + 5 * MINUTE },
+              ],
+              responders: [
+                { id: 'tr1', authorKind: 'bot', authorBotId: 'a', authorName: 'Aster', isSelf: false, text: '', attachments: [], createdAt: T0 + 4 * MINUTE },
+                { id: 'tr2', authorKind: 'user', authorBotId: 'self-human', authorName: 'Nana', isSelf: true, text: '', attachments: [], createdAt: T0 + 5 * MINUTE },
+              ],
+            },
+            createdAt: T0 + 3 * MINUTE,
+          }),
+          message({
+            id: 't2',
+            sequence: 4,
+            serverSequence: '4',
+            entryMode: 'topic',
+            authorKind: 'user',
+            authorBotId: 'self-human',
+            authorName: 'Nana',
+            isSelf: true,
+            title: '已结案：周四发版窗口冻结',
+            content: '发版窗口已关闭，本话题已锁定为只读归档，管理员可随时重新解锁继续补充。',
+            replyCount: 1,
+            locked: true,
+            lockedBy: 'peer-human',
+            lockedAt: T0 + 8 * MINUTE,
+            canDelete: true,
+            canLock: data.topicMode === 'v2-manager',
+            threadPreview: {
+              replies: [
+                { id: 'tr3', authorKind: 'user', authorBotId: 'peer-human', authorName: 'Ada', isSelf: false, text: '全部回归通过，结案锁帖。', attachments: [], createdAt: T0 + 7 * MINUTE },
+              ],
+              responders: [
+                { id: 'tr3', authorKind: 'user', authorBotId: 'peer-human', authorName: 'Ada', isSelf: false, text: '', attachments: [], createdAt: T0 + 7 * MINUTE },
+              ],
+            },
+            createdAt: T0 + 6 * MINUTE,
+          }),
+        ]
       : data.topicMode ? [
           message({
             id: 't1',
@@ -458,6 +585,16 @@ void mountPage({
       subscription('dismissDeviceStatus')(closeDeviceStatusModal);
     }
     let group = { ...groupFrom(data), ...(data.planRead ? { serverBacked: true, historyRevision: 'fixture-live', organizerBotId: 'b' } : {}) };
+    if (data.effortFailure) {
+      Object.assign(group, {
+        serverBacked: true,
+        messages: [message({ id: 'ask', sequence: 1, isSelf: true, title: 'Design review', content: '@Nova', createdAt: T0 })],
+        executionFailures: [{ executionId: 'attempt', epoch: 1, sourceMessageId: 'ask', botId: 'b', botName: 'Nova',
+          code: 'RUNTIME_ERROR', planId: null, updatedAt: T0 + MINUTE,
+          localDiagnostic: { stage: 'dispatch', errorCode: 'BOT_EFFORT_UNSUPPORTED', recordedAt: T0 + MINUTE,
+            summary: 'The selected reasoning effort is not supported by this model.' } }],
+      });
+    }
     if (data.modelFailures) {
       Object.assign(group, {
         serverBacked: true,
@@ -533,6 +670,7 @@ void mountPage({
         prewarm: async () => ({ ok: true }),
         start: forbid('voiceInput.start'),
       },
+      onSelectionContextMenuAddToChat: subscription('selection-context-menu'),
       agentIsland: { onSessionActivity: subscription('sessionActivity') },
       localDb: {
         sessions: { get: async (id: string) => ({ id, agentKind: 'claude', sdkSessionId: null }) },
@@ -565,14 +703,14 @@ void mountPage({
             const id = `sent-${input.clientId}`;
             group.messages = [...group.messages, message({ id, sequence: group.messages.length + 1,
               ...(input.title ? { title: input.title } : {}),
-              content: input.text, createdAt: Date.now(), isSelf: true }) as (typeof group.messages)[number]];
+              authorName: 'You', content: input.text, createdAt: Date.now(), isSelf: true }) as (typeof group.messages)[number]];
             resolve({ ok: true, messageId: id });
           }, { once: true });
-        }) : data.topicMode === 'open' ? async (input: { text: string; title?: string; clientId: string }) => {
+        }) : data.topicMode === 'open' || data.topicMode === 'v2-manager' || data.topicMode === 'v2-slowmode' ? async (input: { text: string; title?: string; clientId: string }) => {
           const id = `sent-${input.clientId}`;
-          group.messages = [...group.messages, message({ id, sequence: group.messages.length + 1,
+          group.messages = [...group.messages, message({ id, sequence: group.messages.length + 1, serverSequence: String(group.messages.length + 1), entryMode: 'topic',
             ...(input.title ? { title: input.title } : {}),
-            content: input.text, createdAt: Date.now(), isSelf: true, canDelete: true }) as (typeof group.messages)[number]];
+            content: input.text, createdAt: Date.now(), isSelf: true, canDelete: true, canLock: data.topicMode === 'v2-manager' }) as (typeof group.messages)[number]];
           return { ok: true, messageId: id };
         } : forbid('maker.sendBotGroupMessage'),
         stopBotGroupRound: data.threadWork ? async (_groupId: string, scope?: string) => {
@@ -581,6 +719,7 @@ void mountPage({
         } : forbid('maker.stopBotGroupRound'),
         chatServer: {
           reactors: async () => ({ ok: true, reactors: [{ actorId: 'me', isSelf: true, name: 'You', formerMember: false }] }),
+          reactorsPage: async (input: { messageId: string; emoji: string }) => fixtureReactors(data, input),
           readers: async (input: { messageId: string }) => {
             if (input.messageId === 'tr-read') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 2, readCount: 2, listed: true,
               readers: [{ actorId: 'a', name: 'Aster', readAt: null, formerMember: false }, { actorId: 'b', name: 'Nova', readAt: null, formerMember: false }] } };
@@ -599,7 +738,31 @@ void mountPage({
           manage: data.unreadBacklog ? async input => {
             if (input.action.type !== 'read') return forbid('maker.chatServer.manage')();
             return { ok: true };
+          } : data.topicMode === 'v2-manager' ? async (input: { action?: { type?: string; messageId?: string; locked?: boolean } }) => {
+            if (input.action?.type === 'lockTopic' && input.action.messageId) {
+              group.messages = group.messages.map(m => m.id === input.action?.messageId
+                ? { ...m, locked: Boolean(input.action.locked), lockedAt: input.action.locked ? Date.now() : undefined, lockedBy: input.action.locked ? 'self-human' : undefined }
+                : m);
+              (window as unknown as { __uiPage?: { emit?: (name: string, payload: unknown) => void } }).__uiPage?.emit?.('botGroupChanged', { groupId: group.id });
+              return { ok: true };
+            }
+            return { ok: true };
           } : forbid('maker.chatServer.manage'),
+          ...(data.topicMode === 'v2-slowmode' ? {
+            reply: async (input: { rootId: string; text: string; clientId: string }) => {
+              const target = group.messages.find(m => m.id === input.rootId);
+              if (target) {
+                const preview = (target.threadPreview as { replies?: Array<Record<string, unknown>>; responders?: Array<Record<string, unknown>> } | undefined) ?? { replies: [], responders: [] };
+                const nextReply = { id: `rep-${input.clientId}`, authorKind: 'user', authorBotId: 'self-human', authorName: 'Nana', isSelf: true, text: input.text, attachments: [], createdAt: Date.now() };
+                target.threadPreview = {
+                  replies: [...(preview.replies ?? []), nextReply],
+                  responders: preview.responders ?? [],
+                };
+                target.replyCount = Number(target.replyCount ?? 0) + 1;
+              }
+              return { ok: true, messageId: `rep-${input.clientId}` };
+            },
+          } : {}),
           ...(data.threadPanel || data.readReceipts || data.topicPreview || data.topicMode ? { thread, followThread } : {}),
           ...(data.sharePending ? { shareToMain: () => new Promise(() => {}) } : {}),
         },

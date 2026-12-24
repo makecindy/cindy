@@ -5,7 +5,7 @@ import { dataOwnerStorageKey, ownerScopedPath } from '../../../desktop/src/main/
 import { createDomesticProviderCommands, type DomesticImChannel, type DomesticImPorts } from '../../../desktop/src/main/im/domesticImOperationsCore.js';
 import { captureDomesticImOwnership, type DomesticImAuthority, type DomesticImScope, type DomesticRuntimeLease } from '../../../desktop/src/main/im/domesticImOwnershipCore.js';
 import { createOwnerScopedImSecretStore } from '../../../desktop/src/main/im/ownerScopedSecretStore.js';
-import type { RequestDocumentScope } from '../assembly/request-document.js';
+import type { DocumentRegistration, RequestDocumentScope } from '../assembly/request-document.js';
 import type { ImRegionalPush, RegistrationOperation } from './wave4/imRegionalPush.js';
 import { imChatMembersAllowed } from '../../../desktop/src/main/im/shared/chatSettingsStore.js';
 import { clearPersonalChannelChoice, readPersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
@@ -18,7 +18,11 @@ import { assertHostTaskOwner, type HostTaskWriteAdmissionDeps } from './provisio
 
 type Platform = 'dingtalk' | 'wecom';
 type Channel = Extract<DomesticImChannel, `dingtalkBot:${string}` | `wecomBot:${string}`>;
-type Controllers = { dingtalk: ReturnType<typeof createDingTalkIM>; wecom: ReturnType<typeof createWecomIM> };
+type Controllers = {
+  dingtalk: ReturnType<typeof createDingTalkIM>;
+  wecom: ReturnType<typeof createWecomIM>;
+  lifecycle?(platform: Platform, action: 'stop' | 'start' | 'clear', check: () => void): Promise<void>;
+};
 
 export interface DomesticImSources extends HostTaskWriteAdmissionDeps {
   profileDir: string;
@@ -30,6 +34,7 @@ export interface DomesticImSources extends HostTaskWriteAdmissionDeps {
   personalChannelChanged(platform: Platform | 'wechat'): void;
   regional?: {
     captureDocument(caller: HostIpcHandlerContext): RequestDocumentScope | null;
+    canSendToDocument?(registration: DocumentRegistration, channel: string): boolean;
     push: ImRegionalPush;
     isPackaged: boolean;
   };
@@ -217,8 +222,23 @@ export function createDomesticImSources(ports: DomesticImSources) {
         if (!regional.push.cancel('personal', request.document, runId)) throwIpcError('PERMISSION_DENIED', 'Wrong IM registration');
         return { ok: true };
       }
+      if (channel === 'wecomBot:set-config' || channel === 'wecomBot:reconnect'
+        || channel === 'wecomBot:disconnect' || channel === 'wecomBot:set-lifecycle-announcement') {
+        if (regional.canSendToDocument && !regional.canSendToDocument(request.document.registration, 'wecomBot:status-changed')) {
+          throwIpcError('PRECONDITION_FAILED', 'Originating-window regional delivery unavailable');
+        }
+        if (!regional.push.subscribe('wecomBot', request.document, controllers.wecom)) {
+          throwIpcError('PRECONDITION_FAILED', 'IM subscription unavailable');
+        }
+      }
       if (channel === 'wecomBot:disconnect') registration?.abandon();
       if (channel !== 'wecomBot:registration-begin') return wecom(channel, args, scope);
+      if (regional.canSendToDocument && (
+        !regional.canSendToDocument(request.document.registration, 'wecomBot:registration-status')
+        || !regional.canSendToDocument(request.document.registration, 'wecomBot:status-changed')
+      )) {
+        throwIpcError('PRECONDITION_FAILED', 'Originating-window regional delivery unavailable');
+      }
       registration?.abandon();
       const op = regional.push.begin('personal', request.document, {
         instance: controllers.wecom,
@@ -302,6 +322,27 @@ export function createDomesticImSources(ports: DomesticImSources) {
     slot.signal.throwIfAborted();
     slot.assertCurrent();
   }
+  if (regional) controllers.lifecycle = async (platform, action, check) => {
+    const slot = slots[platform];
+    const caller = { ...slot, assertCurrent: check };
+    const request: Request = { grants: [caller], hold: ports.profileHoldGeneration() };
+    writable(request);
+    const task = requests.run(request, async () => {
+      request.startup = captureDomesticImOwnership(authority, 'host', platform, slot.bot);
+      const im = controllers[platform];
+      writable(request);
+      if (action === 'stop') await im.dispose(true);
+      else if (action === 'start') await im.init(true);
+      else await im.clearCredentials();
+      writable(request);
+    });
+    tasks.add(task);
+    try { await task; }
+    finally {
+      request.grants.shift();
+      tasks.delete(task);
+    }
+  };
   const detach = ports.attach(controllers);
   let detached = false, closing: Promise<void> | undefined;
   return {

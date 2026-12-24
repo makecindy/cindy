@@ -10,7 +10,7 @@ import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwner
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import { IM_DEFAULT_SETTINGS } from '../../../src/shared/imDefaultSettings';
 import { resolveAutomaticImSettings } from '../../../src/shared/imAutomaticModel';
-import { mountPage, subscription } from '../../ui-page/harness';
+import { forbid, mountPage, subscription } from '../../ui-page/harness';
 
 const provider: ProviderView = {
   ...BUNDLED_CATALOG.providers.find((p) => p.id === 'openai')!,
@@ -72,7 +72,7 @@ void mountPage({
     const projectToken = 'a'.repeat(24);
     const chat = (chatId: string, name: string | null, extra: Record<string, unknown> = {}) => ({
       chatId, kind: 'group', name, avatarUrl: null, project: null, route: null, permissionMode: null,
-      members: false, membersPaused: false, ...extra,
+      members: false, membersPaused: false, memberLimit: 10, ...extra,
     });
     const telegramChats = [
       chat('@dm', '', {
@@ -111,7 +111,8 @@ void mountPage({
         imDefaultSettingsGet: async () => settings,
         imChatSettingsList: async (channel: string) => chatList(channel),
         imChatSettingsSet: async (channel: string, chatId: string, patch: Record<string, unknown>) =>
-          updateChat(channel, chatId, typeof patch.members === 'boolean' ? { members: patch.members, membersPaused: false } : {}),
+          updateChat(channel, chatId, typeof patch.members === 'boolean' ? { members: patch.members, membersPaused: false }
+            : typeof patch.memberLimit === 'number' ? { memberLimit: patch.memberLimit, membersPaused: false } : {}),
         imChatSettingsResumeMembers: async (channel: string, chatId: string) =>
           updateChat(channel, chatId, { membersPaused: false }),
         listAvailableAgents: async () => ['claude-code', 'codex', 'pi'],
@@ -123,8 +124,10 @@ void mountPage({
         }),
         onProvidersChanged: subscription('providers'),
       },
+      ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghosts') },
       botImConnection: {
         list: async () => connectionList(),
+        remove: forbid('botImConnection.remove'),
         setFeishuReplySetting: async ({ id, setting, enabled }: { id: string; setting: string; enabled: boolean }) => {
           if (id === 'personal') personalFeishuReply = { ...personalFeishuReply, [setting]: enabled };
           else connections = connections.map((row: { id: string; feishuReply?: object }) =>

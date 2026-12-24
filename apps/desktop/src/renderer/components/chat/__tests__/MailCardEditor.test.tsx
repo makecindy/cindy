@@ -1,18 +1,30 @@
 // @vitest-environment jsdom
+import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { GhostCardPreview, GhostToolCard, MailCardEditor } from '../GhostToolCard';
 import { ImageGalleryContext } from '../ImageGalleryContext';
 import { renderMailCard } from '../../../../main/cindy-brain/mailCards';
-import { __resetGhostCardStoreForTest, ensureRemoteCard, ingestCardPending, ingestCardPush } from '@/cindy-brain/ghostCardStore';
+import { __resetGhostCardStoreForTest, ensureRemoteCard, getGhostCardEntry, getGhostCardSnapshot, ingestCardPending, ingestCardPush, subscribeGhostCards } from '@/cindy-brain/ghostCardStore';
+import { GHOST_CARD_SPAWN_SEP } from '../../../../shared/ghost';
 import type { MailCardData } from '@cindy/maker-shared/ghost-card-form';
-import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
+import { pendingGhostCardFormDelivery, trackGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
+import { __resetGhostCardActionsForTest } from '@/cindy-brain/ghostCardActions';
 import { enableGhostCardTaskAutoArchive, isGhostCardTaskAutoArchivePending } from '@/cindy-brain/ghostCardTaskArchive';
 import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
+import { toast } from '@/lib/toast';
+import { GhostCardActionDispatcher } from '../../../../main/cindy-brain/cardActionDispatch';
+import { CardActionPendingTracker } from '../../../../main/cindy-brain/cardActionPending';
+import { localCardActionReply } from '../../../../main/cindy-brain/pluginInteractionCommandsCore';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { InstalledGhost } from '../../../../shared/ghost';
 
 const labels = vi.hoisted(() => ({ t: (key: string) => key }));
 const themeVarsState = vi.hoisted(() => ({ value: '' }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: labels.t, i18n: { language: 'zh-CN' } }) }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: labels.t, i18n: { language: 'zh-CN' } }),
+}));
 vi.mock('@/cindy-brain/useGhostCardThemeVars', () => ({ useGhostCardThemeVars: () => themeVarsState.value }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   useInstalledGhosts: () => [{
@@ -22,6 +34,10 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
     iconDataUrl: null,
   }],
 }));
+vi.mock('@/lib/toast', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/toast')>();
+  return { ...actual, toast: { ...actual.toast, error: () => '', success: () => '' } };
+});
 vi.mock('@/features/right-sidebar/lib/mailPreview', () => ({ openMailCard: vi.fn() }));
 const prStatuses = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('@/contexts/PrRefsContext', () => ({ useTaskPrArchiveEligibility: () => ({ eligible: true, checkEligibility: () => true }),
@@ -36,6 +52,109 @@ vi.mock('../GhostCardSessionLink', () => ({
 }));
 afterEach(() => { cleanup(); themeVarsState.value = ''; vi.unstubAllGlobals(); sessionLinkCalls.length = 0; __resetGhostCardStoreForTest(); });
 const hostReports = { onCardPending: () => () => {}, getCardPendingSnapshot: async () => ({}) };
+
+const heightCard = { callId: 'height-card', ghostId: 'xd-sites', toolUseId: null, html: '<div>Card</div>', height: 80 };
+
+function StoredToolCard() {
+  const entry = useSyncExternalStore(subscribeGhostCards, getGhostCardSnapshot).byCallId.get(heightCard.callId);
+  if (entry?.status !== 'ready') throw new Error('Expected a loaded card');
+  return <GhostToolCard callId={heightCard.callId} ghostId={entry.ghostId} html={entry.html}
+    height={entry.height} running={false} toolName="demo" toolInput={null} />;
+}
+
+async function measureCard(frame: HTMLIFrameElement, height: () => number) {
+  const doc = frame.contentDocument!;
+  await act(async () => {
+    doc.open();
+    doc.write(frame.srcdoc);
+    doc.close();
+  });
+  return vi.spyOn(doc.body, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, 300, height()));
+}
+
+it('preserves the cached height while the empty initial iframe still reports a scroll height', async () => {
+  const reportCardHeight = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, reportCardHeight } });
+  ingestCardPush(heightCard);
+  const { container } = render(<StoredToolCard />);
+  const frame = container.querySelector('iframe')!;
+  const blank = frame.contentDocument!;
+  expect(blank.URL).toBe('about:blank');
+  Object.defineProperty(blank.body, 'scrollHeight', { value: 48 });
+  await act(async () => { fireEvent.load(frame); });
+  expect(frame.style.height).toBe('80px');
+  expect(getGhostCardEntry(heightCard.callId)).toMatchObject({ height: 80 });
+  expect(reportCardHeight).not.toHaveBeenCalled();
+});
+
+it('settles a viewport-dependent card without measuring again on height feedback', async () => {
+  const reportCardHeight = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, reportCardHeight } });
+  ingestCardPush(heightCard);
+  const { container } = render(<StoredToolCard />);
+  const frame = container.querySelector('iframe')!;
+  const read = await measureCard(frame, () => parseFloat(frame.style.height) + 4);
+  fireEvent.load(frame);
+  expect(frame.style.height).toBe('84px');
+  expect(reportCardHeight).not.toHaveBeenCalled();
+  await act(async () => {});
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(getGhostCardEntry(heightCard.callId)).toMatchObject({ height: 84 });
+  expect(reportCardHeight).toHaveBeenCalledExactlyOnceWith(heightCard.callId, 84);
+});
+
+it('keeps different widths of the same spawned card from feeding heights back into each other', async () => {
+  const reportCardHeight = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, reportCardHeight } });
+  const callId = heightCard.callId + GHOST_CARD_SPAWN_SEP + '1';
+  ingestCardPush(heightCard);
+  ingestCardPush({ ...heightCard, callId });
+  const { container } = render(<>
+    <div style={{ width: 240 }}><StoredToolCard /></div>
+    <div style={{ width: 400 }}><StoredToolCard /></div>
+  </>);
+  const [, narrow, , wide] = container.querySelectorAll('iframe');
+  const narrowRead = await measureCard(narrow, () => 180);
+  const wideRead = await measureCard(wide, () => 120);
+  act(() => { fireEvent.load(narrow); fireEvent.load(wide); });
+  await act(async () => {});
+  expect([narrow.style.height, wide.style.height]).toEqual(['180px', '120px']);
+  expect(narrowRead).toHaveBeenCalledTimes(1);
+  expect(wideRead).toHaveBeenCalledTimes(1);
+  expect(reportCardHeight).toHaveBeenCalledTimes(1);
+  const persisted = reportCardHeight.mock.calls[0][1];
+  expect([180, 120]).toContain(persisted);
+  expect(getGhostCardEntry(callId)).toMatchObject({ height: persisted });
+});
+
+it('coalesces busy updates and drops pending writes when a card is replaced or unmounted', async () => {
+  const reportCardHeight = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, reportCardHeight } });
+  ingestCardPush(heightCard);
+  const { container, unmount } = render(<StoredToolCard />);
+  const frame = container.querySelector('iframe')!;
+  let height = 110;
+  await measureCard(frame, () => height);
+  fireEvent.load(frame);
+  height = 140;
+  act(() => ingestCardPending(heightCard.callId, { clickId: 'busy', actionId: 'demo', phase: 'pending' }));
+  expect(frame.style.height).toBe('140px');
+  expect(reportCardHeight).not.toHaveBeenCalled();
+  await act(async () => {});
+  expect(reportCardHeight).toHaveBeenCalledExactlyOnceWith(heightCard.callId, 140);
+  height = 180;
+  fireEvent.load(frame);
+  height = 100;
+  act(() => ingestCardPush({ ...heightCard, html: '<div>Updated</div>', height }));
+  await act(async () => {});
+  expect(getGhostCardEntry(heightCard.callId)).toMatchObject({ height: 100 });
+  height = 150;
+  fireEvent.load(frame);
+  unmount();
+  await act(async () => {});
+  expect(reportCardHeight).toHaveBeenCalledTimes(1);
+  expect(getGhostCardEntry(heightCard.callId)).toMatchObject({ height: 100 });
+});
 
 it('keeps the send target and HTML preview alive across sync and send states', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
@@ -554,6 +673,200 @@ it.each(['done', 'rejected', 'unconfirmed'] as const)(
   },
 );
 
+function renderSharedCard(form: boolean, prompt: boolean) {
+  vi.useFakeTimers();
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const error = vi.spyOn(toast, 'error').mockReturnValue('');
+  const callId = 'shared-card';
+  const info = { ghostId: 'xd-sites', sessionId: 'shared-task' };
+  const html = (form ? '<div data-ghost-form="[{&quot;name&quot;:&quot;value&quot;,&quot;label&quot;:&quot;Value&quot;,&quot;value&quot;:&quot;A&quot;}]"></div>' : '') +
+    `<button data-ghost-action="save" data-ghost-pending-label="Saving…"${form ? ' data-ghost-submit="true"' : ''}>Save</button>` +
+    `<button data-ghost-action="other" data-ghost-pending-label="Starting…"${prompt ? ' data-ghost-prompt="Details"' : ''}>Start</button>`;
+  const sendToGhost = vi.fn();
+  const host = { enabled: true, publish: false };
+  let sequence = 0;
+  const pending = new CardActionPendingTracker({
+    now: Date.now, newClickId: () => `sharedclick${++sequence}`,
+    setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
+    onChange: change => { if (host.publish) ingestCardPending(change.callId, change.pending); },
+  });
+  const dispatcher = new GhostCardActionDispatcher({
+    resolveLiveInfo: () => info, resolvePersistedCard: async () => ({ ...info, html }),
+    reopenForAction: vi.fn(), getGhost: () => ({ enabled: host.enabled, manifest: { card: {} } } as InstalledGhost),
+    isRunning: () => true, wake: async () => {}, sendToGhost, pending,
+  });
+  const dispatchCardAction = vi.fn(async (id: string, action: string, prompt?: string, fields?: Record<string, string>) =>
+    localCardActionReply(await dispatcher.dispatch(id, action, prompt, undefined, fields)));
+  const getCardPendingSnapshot = vi.fn(async () => pending.snapshot());
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, dispatchCardAction, getCardPendingSnapshot } });
+  onTestFinished(() => {
+    pending.clear();
+    error.mockRestore();
+    vi.useRealTimers();
+  });
+  const rendered = render(<GhostToolCard {...info} callId={callId} toolName="demo" toolInput={{}} height={80} running={false} html={html} />);
+  const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+  const doc = frame.contentDocument!;
+  doc.open(); doc.write(frame.srcdoc); doc.close();
+  fireEvent.load(frame);
+  const button = (id: string) => doc.querySelector<HTMLButtonElement>(`[data-ghost-action="${id}"]`)!;
+  return { host, info, callId, html, rendered, pending, dispatcher, dispatchCardAction, getCardPendingSnapshot, sendToGhost, button, error };
+}
+
+it.each(['done', 'rejected', 'unconfirmed', 'disabled-after-refusal'] as const)('handles a second view click with host state %s', async status => {
+  const form = status === 'unconfirmed';
+  const { host, info, callId, pending, dispatcher, dispatchCardAction, sendToGhost, button, error } = renderSharedCard(form, false);
+  expect(await dispatcher.dispatch(callId, 'save')).toEqual({ ok: true });
+  if (status === 'disabled-after-refusal') {
+    pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status: 'rejected', note: 'Previous refusal' });
+    host.enabled = false;
+    await act(async () => { fireEvent.click(button('save')); });
+    expect(sendToGhost).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+    return;
+  }
+  if (form) vi.advanceTimersByTime(4_000);
+  host.publish = true;
+  await act(async () => { fireEvent.click(button(status === 'rejected' ? 'other' : 'save')); });
+  expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+  expect(sendToGhost).toHaveBeenCalledTimes(1);
+  expect(error).not.toHaveBeenCalled();
+  expect(button('save').textContent).toBe('Saving…');
+  expect(button('other').textContent).toBe('Start');
+  expect(button('other').getAttribute('aria-disabled')).toBe('true');
+  if (form) {
+    expect(screen.getByRole('status').textContent).toBe('chat.ghostCall.actionSlow');
+    act(() => { vi.advanceTimersByTime(41_000); });
+  } else {
+    act(() => { pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status, note: 'Declined' }); });
+  }
+  expect(button('save').textContent).toBe('Save');
+  expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+  expect(screen.queryByRole('status')?.textContent).toBe({ done: undefined, rejected: 'Declined', unconfirmed: 'chat.ghostCall.actionUnconfirmed' }[status]);
+  sendToGhost.mockImplementationOnce(() => { throw new Error('offline'); });
+  await act(async () => { fireEvent.click(button('save')); });
+  expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+  expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+});
+
+it.each(['pending', 'slow', 'idle'] as const)('keeps an unsent prompt separate from a %s action in another window', async phase => {
+  const { host, info, callId, pending, dispatcher, dispatchCardAction, sendToGhost, button, error } = renderSharedCard(false, true);
+  const draft = '  details to keep  ';
+  const input = () => screen.getByPlaceholderText<HTMLTextAreaElement>('Details');
+  const submit = () => screen.getByRole<HTMLButtonElement>('button', { name: 'chat.mivoAction.promptSend' });
+  fireEvent.click(button('other'));
+  fireEvent.change(input(), { target: { value: draft } });
+  const locked = phase !== 'idle';
+  host.publish = phase === 'pending';
+  if (locked) {
+    await act(async () => { expect(await dispatcher.dispatch(callId, 'save')).toEqual({ ok: true }); });
+    if (phase === 'slow') vi.advanceTimersByTime(4_000);
+  }
+  host.publish = true;
+  host.enabled = false;
+  await act(async () => { fireEvent.click(submit()); });
+  expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+  expect(input().value).toBe(draft);
+  expect(sendToGhost).toHaveBeenCalledTimes(locked ? 1 : 0);
+  if (locked) {
+    expect(pending.view(callId)).toMatchObject({ clickId: 'sharedclick1', phase });
+    expect(button('save').textContent).toBe('Saving…');
+    expect(button('other').textContent).toBe('Start');
+    expect(button('other').hasAttribute('aria-busy')).toBe(false);
+    expect(submit().disabled).toBe(true);
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+    if (phase === 'slow') expect(screen.getByRole('status').textContent).toBe('chat.ghostCall.actionSlow');
+    act(() => { pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status: 'done' }); });
+  }
+  host.enabled = true;
+  expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+  expect(input().value).toBe(draft);
+  await act(async () => { fireEvent.click(submit()); });
+  expect(dispatchCardAction).toHaveBeenCalledTimes(2);
+  expect(sendToGhost).toHaveBeenCalledTimes(locked ? 2 : 1);
+  expect(sendToGhost).toHaveBeenLastCalledWith(info.ghostId, expect.objectContaining({ actionId: 'other', prompt: draft.trim() }));
+  expect(screen.queryByPlaceholderText('Details')).toBeNull();
+});
+
+it('reports refusal immediately but waits for a missed lock snapshot before allowing a prompt retry', async () => {
+  const { host, callId, info, pending, dispatcher, dispatchCardAction, getCardPendingSnapshot, button, error, sendToGhost } = renderSharedCard(false, true);
+  fireEvent.click(button('other'));
+  const input = screen.getByPlaceholderText('Details');
+  fireEvent.change(input, { target: { value: 'keep me' } });
+  expect(await dispatcher.dispatch(callId, 'save')).toEqual({ ok: true });
+  const snapshot = pending.snapshot();
+  const read = Promise.withResolvers<typeof snapshot>();
+  getCardPendingSnapshot.mockReturnValueOnce(read.promise);
+  host.publish = true;
+  host.enabled = false;
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+  expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+  host.enabled = true;
+  expect(screen.queryByRole('button', { name: 'chat.mivoAction.promptSend' })).toBeNull();
+  expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+  act(() => { pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status: 'done' }); });
+  await act(async () => { read.resolve(snapshot); });
+  expect(button('save').hasAttribute('aria-busy')).toBe(false);
+  expect(screen.getByPlaceholderText<HTMLTextAreaElement>('Details').value).toBe('keep me');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'chat.mivoAction.promptSend' })); });
+  expect(sendToGhost).toHaveBeenCalledTimes(2);
+  expect(sendToGhost).toHaveBeenLastCalledWith(info.ghostId, expect.objectContaining({ actionId: 'other', prompt: 'keep me' }));
+});
+
+it.each(['owner', 'card', 'content'] as const)('discards a late prompt refusal across a change of %s', async boundary => {
+  const { host, info, callId, html, rendered, dispatcher, dispatchCardAction, button, sendToGhost } = renderSharedCard(false, true);
+  const owner = getDataOwnerGeneration();
+  onTestFinished(() => setDataOwnerGeneration(owner.dataOwnerId, owner.generation));
+  const gate = Promise.withResolvers<void>();
+  host.enabled = false;
+  dispatchCardAction.mockImplementationOnce(async (id, action, prompt) => {
+    const result = await dispatcher.dispatch(id, action, prompt);
+    await gate.promise;
+    return localCardActionReply(result);
+  });
+  fireEvent.click(button('other'));
+  const input = screen.getByPlaceholderText('Details');
+  fireEvent.change(input, { target: { value: 'private draft' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+  if (boundary === 'owner') act(() => setDataOwnerGeneration('next'));
+  else rendered.rerender(<GhostToolCard {...info} callId={boundary === 'card' ? 'another' : callId}
+    html={boundary === 'content' ? html + '<p>Updated</p>' : html} toolName="demo" toolInput={{}} height={80} running={false} />);
+  await act(async () => { gate.resolve(); });
+  expect(screen.queryByPlaceholderText('Details')).toBeNull();
+  expect(sendToGhost).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['same account', 'refused', 1], ['same account', 'rejected', 1],
+  ['next account', 'refused', 0], ['next account', 'rejected', 0], ['next account', 'delivered', 0],
+  ['next account after unmount', 'refused', 0], ['next account after unmount', 'rejected', 0], ['next account after unmount', 'delivered', 0],
+  ['same account after a round trip', 'refused', 0], ['same account after a round trip', 'rejected', 0],
+] as const)('settles a form submitted before: %s, %s', async (boundary, outcome, toasts) => {
+  const { rendered, dispatchCardAction, button, error } = renderSharedCard(true, false);
+  const initial = getDataOwnerGeneration();
+  onTestFinished(() => setDataOwnerGeneration(initial.dataOwnerId, initial.generation));
+  act(() => setDataOwnerGeneration('first'));
+  const reply = Promise.withResolvers<{ ok: boolean }>();
+  dispatchCardAction.mockImplementationOnce(() => reply.promise);
+  await act(async () => { fireEvent.click(button('save')); });
+  expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+  if (boundary !== 'same account') act(() => setDataOwnerGeneration('next'));
+  if (boundary === 'same account after a round trip') act(() => setDataOwnerGeneration('first'));
+  if (boundary === 'next account after unmount') rendered.unmount();
+  await act(async () => {
+    if (outcome === 'rejected') reply.reject(new Error('owner changed'));
+    else reply.resolve({ ok: outcome === 'delivered' });
+  });
+  expect(error.mock.calls).toEqual(Array.from({ length: toasts }, () => ['chat.ghostCall.actionNotSent']));
+  expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+  if (boundary !== 'next account after unmount' && outcome !== 'delivered')
+    expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+});
+
 it('keeps a click busy while it is still on its way, and counts the short lock from delivery', async () => {
   vi.useFakeTimers();
   try {
@@ -934,4 +1247,332 @@ it('forwards remote card deviceId and updated href to GhostCardSessionLink acros
     href: 'cindy://session/follow-remote?device=studio-2',
     defaultDeviceId: 'remote-studio',
   });
+});
+
+function renderWaitingCard(kind: 'form' | 'mail', remote: boolean, upload?: () => Promise<{ ok: boolean; attachment: { url: string; name: string } | null }>) {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const error = vi.spyOn(toast, 'error').mockReturnValue('');
+  const initial = getDataOwnerGeneration();
+  onTestFinished(() => {
+    __resetGhostCardActionsForTest();
+    error.mockRestore();
+    setDataOwnerGeneration(initial.dataOwnerId, initial.generation);
+  });
+  setDataOwnerGeneration('first');
+  const callId = 'waiting-card', sessionId = 'waiting-task';
+  const mail: MailCardData = { accountId: 'account', draftId: 'draft', key: '50000000-0000-0000-0000-000000000000',
+    from: 'sender', fields: [
+      ...['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: '', multiline: name === 'body' })),
+      ...(upload ? [{ name: 'attachmentItems', label: 'attachments', value: '[]', kind: 'mail-attachments' } satisfies MailCardData['fields'][number]] : []),
+    ],
+    attachments: [], state: 'draft', status: 'Synced', sendLabel: 'Send', fromLabel: 'From' };
+  const html = kind === 'mail' ? renderMailCard(mail)
+    : '<div data-ghost-form="[{&quot;name&quot;:&quot;body&quot;,&quot;label&quot;:&quot;body&quot;,&quot;value&quot;:&quot;&quot;}]" data-ghost-change="edit"></div>' +
+      '<button data-ghost-action="save" data-ghost-submit="true">Save</button>';
+  const editAction = kind === 'mail' ? `mail:change:${mail.key}` : 'edit';
+  const submitAction = kind === 'mail' ? `mail:send:${mail.key}` : 'save';
+  const saving = Promise.withResolvers<boolean>();
+  const actions: Array<[string, string | undefined]> = [];
+  const deliver = async (action: string, values?: Record<string, string>) => {
+    actions.push([action, values?.body]);
+    return actions.length === 1 ? saving.promise : true;
+  };
+  vi.stubGlobal('electronAPI', {
+    deviceLink: {
+      onRemotePush: () => () => {},
+      invoke: async (_device: string, _channel: string, [request]: Array<{ actionId: string; input: { formValues?: Record<string, string> } }>) => {
+        if (request.actionId === 'open-interaction') return { result: { pageId: 'page' } };
+        if (request.actionId === 'close') return { result: {} };
+        if (!await deliver(request.actionId, request.input.formValues)) throw new Error('refused');
+        return { result: {} };
+      },
+    },
+    ghosts: {
+      ...hostReports,
+      dispatchCardAction: async (_id: string, action: string, _prompt?: string, values?: Record<string, string>) => ({ ok: await deliver(action, values) }),
+      getRemoteCard: async () => ({ card: { ghostId: 'xd-sites', html, height: 80, revision: 'revision', externalLinks: false, ...(upload ? { mailUpload: true } : {}) } }),
+      uploadRemoteMailAttachment: async () => { actions.push(['pick', undefined]); return upload!(); },
+    },
+  });
+  return { callId, sessionId, html, editAction, submitAction, saving, actions, error, async open() {
+    if (remote) await act(async () => { ensureRemoteCard('device', sessionId, callId); });
+    const rendered = kind === 'mail' ? render(<MailCardEditor callId={callId} sessionId={sessionId} height={80} html={html} />)
+      : render(<GhostToolCard callId={callId} sessionId={sessionId} ghostId="xd-sites" toolName="demo" toolInput={{}} height={80} running={false} html={html} />);
+    const frame = document.querySelector('iframe')!;
+    const doc = frame.contentDocument!;
+    doc.open(); doc.write(frame.srcdoc); doc.close();
+    fireEvent.load(frame);
+    const edit = (value: string) => act(async () => { fireEvent.change(screen.getByLabelText('body'), { target: { value } }); });
+    return { rendered, edit, submit: doc.querySelector<HTMLButtonElement>('[data-ghost-submit]')! };
+  } };
+}
+
+function crossOwnerBoundary(boundary: 'same' | 'next' | 'unmounted' | 'round trip', unmount: () => void) {
+  if (boundary === 'same') return;
+  act(() => setDataOwnerGeneration('next'));
+  if (boundary === 'round trip') act(() => setDataOwnerGeneration('first'));
+  if (boundary === 'unmounted') unmount();
+}
+
+const waitingBoundaries = (['form', 'mail'] as const).flatMap(kind => [false, true].flatMap(remote =>
+  (['same', 'next', 'unmounted', 'round trip'] as const).flatMap(boundary => [true, false].map(saved => ({ kind, remote, boundary, saved })))));
+
+it.each(waitingBoundaries)('submits a $kind waiting on an edit only for the owner who clicked: remote=$remote, $boundary, saved=$saved', async ({ kind, remote, boundary, saved }) => {
+  const card = renderWaitingCard(kind, remote);
+  const { rendered, edit, submit } = await card.open();
+  await edit('Draft');
+  await act(async () => { fireEvent.click(submit); });
+  expect(card.actions).toEqual([[card.editAction, 'Draft']]);
+  crossOwnerBoundary(boundary, rendered.unmount);
+  await act(async () => { card.saving.resolve(saved); await new Promise(resolve => setTimeout(resolve)); });
+  const same = boundary === 'same';
+  expect(card.actions.slice(1)).toEqual(same && (saved || kind === 'mail') ? [[card.submitAction, 'Draft']] : []);
+  expect(card.error.mock.calls.flat()).toEqual(!same || saved ? []
+    : ['chat.ghostCall.formSyncFailed', ...(kind === 'form' ? ['chat.ghostCall.actionNotSent'] : [])]);
+  if (!same && boundary !== 'unmounted') {
+    expect(submit.hasAttribute('aria-disabled')).toBe(false);
+    expect(screen.getByLabelText<HTMLInputElement>('body').disabled).toBe(false);
+  }
+});
+
+it.each((['form', 'mail'] as const).flatMap(kind => [false, true].flatMap(remote =>
+  (['same', 'next', 'unmounted', 'round trip'] as const).map(boundary => ({ kind, remote, boundary })))))('sends a queued $kind edit only for the owner who typed it: remote=$remote, $boundary', async ({ kind, remote, boundary }) => {
+  const card = renderWaitingCard(kind, remote);
+  const { rendered, edit } = await card.open();
+  await edit('First');
+  await edit('Second');
+  expect(card.actions).toEqual([[card.editAction, 'First']]);
+  crossOwnerBoundary(boundary, rendered.unmount);
+  await act(async () => { card.saving.resolve(true); await new Promise(resolve => setTimeout(resolve)); });
+  expect(card.actions.slice(1)).toEqual(boundary === 'same' ? [[card.editAction, 'Second']] : []);
+  expect(card.error).not.toHaveBeenCalled();
+});
+
+it.each(['same', 'next', 'round trip'] as const)('rechecks the owner after waiting on another view of the task: %s', async boundary => {
+  const card = renderWaitingCard('mail', false);
+  const { rendered, submit } = await card.open();
+  const other = Promise.withResolvers<boolean>();
+  trackGhostCardFormDelivery(card.sessionId, 'other-view', other.promise);
+  card.saving.resolve(true);
+  await act(async () => { fireEvent.click(submit); });
+  expect(card.actions).toEqual([]);
+  crossOwnerBoundary(boundary, rendered.unmount);
+  await act(async () => { other.resolve(true); await new Promise(resolve => setTimeout(resolve)); });
+  expect(card.actions.map(([action]) => action)).toEqual(boundary === 'same' ? [card.submitAction] : []);
+  expect(card.error).not.toHaveBeenCalled();
+});
+
+const pickedAttachment = { ok: true, attachment: { url: 'synthetic', name: 'note.txt' } };
+const attachAction = 'mail:attach:50000000-0000-0000-0000-000000000000';
+const clickAttach = () => act(async () => { fireEvent.click(screen.getByLabelText('chat.ghostCall.mailAttach')); });
+const settle = (run: () => void) => act(async () => { run(); await new Promise(resolve => setTimeout(resolve)); });
+
+it.each([false, true].flatMap(remote => (['same', 'next', 'unmounted', 'round trip'] as const).flatMap(boundary =>
+  [true, false].map(saved => ({ remote, boundary, saved })))))('adds an attachment waiting on an edit only for the owner who asked: remote=$remote, $boundary, saved=$saved', async ({ remote, boundary, saved }) => {
+  const card = renderWaitingCard('mail', remote, async () => pickedAttachment);
+  const { rendered, edit } = await card.open();
+  await edit('Draft');
+  await clickAttach();
+  expect(card.actions).toEqual([[card.editAction, 'Draft']]);
+  crossOwnerBoundary(boundary, rendered.unmount);
+  await settle(() => card.saving.resolve(saved));
+  const same = boundary === 'same';
+  expect(card.actions.slice(1)).toEqual(same ? [...(remote ? [['pick', undefined]] : []), [attachAction, 'Draft']] : []);
+  expect(card.error.mock.calls.flat()).toEqual(same && !saved ? ['chat.ghostCall.formSyncFailed'] : []);
+  if (boundary !== 'unmounted') expect(screen.getByLabelText<HTMLInputElement>('body').disabled).toBe(false);
+});
+
+it.each((['same', 'next', 'unmounted', 'round trip'] as const).flatMap(boundary =>
+  (['uploaded', 'cancelled', 'refused'] as const).map(outcome => ({ boundary, outcome }))))('rechecks the owner after a remote attachment is $outcome: $boundary', async ({ boundary, outcome }) => {
+  const upload = Promise.withResolvers<{ ok: boolean; attachment: { url: string; name: string } | null }>();
+  const card = renderWaitingCard('mail', true, () => upload.promise);
+  card.saving.resolve(true);
+  const { rendered } = await card.open();
+  await clickAttach();
+  expect(card.actions).toEqual([['pick', undefined]]);
+  crossOwnerBoundary(boundary, rendered.unmount);
+  await settle(() => upload.resolve(outcome === 'uploaded' ? pickedAttachment : { ok: outcome === 'cancelled', attachment: null }));
+  const same = boundary === 'same';
+  expect(card.actions.slice(1)).toEqual(same && outcome === 'uploaded' ? [[attachAction, '']] : []);
+  expect(card.error.mock.calls.flat()).toEqual(same && outcome === 'refused' ? ['chat.ghostCall.attachmentNotAdded'] : []);
+});
+
+it.each((['same', 'next', 'unmounted', 'round trip'] as const))('reports a refused attachment only to the owner who asked: %s', async boundary => {
+  const card = renderWaitingCard('mail', false, async () => pickedAttachment);
+  const { rendered } = await card.open();
+  await clickAttach();
+  expect(card.actions).toEqual([[attachAction, '']]);
+  crossOwnerBoundary(boundary, rendered.unmount);
+  await settle(() => card.saving.resolve(false));
+  expect(card.error.mock.calls.flat()).toEqual(boundary === 'same' ? ['chat.ghostCall.attachmentNotAdded'] : []);
+});
+
+it.each([false, true].flatMap(remote => (['new generation', 'round trip'] as const).flatMap(boundary =>
+  (['before the change', 'before the click', 'after the click'] as const).flatMap(settled => [true, false].map(saved => ({ remote, boundary, settled, saved }))))))('lets the same account save a form again: remote=$remote, $boundary, old edit settled $settled, saved=$saved', async ({ remote, boundary, settled, saved }) => {
+  const card = renderWaitingCard('form', remote);
+  const { edit, submit } = await card.open();
+  await edit('First');
+  if (settled === 'before the change') await settle(() => card.saving.resolve(saved));
+  else await edit('Second');
+  if (boundary === 'round trip') act(() => setDataOwnerGeneration('next'));
+  act(() => setDataOwnerGeneration('first'));
+  if (settled === 'before the click') await settle(() => card.saving.resolve(saved));
+  expect(card.actions).toEqual([[card.editAction, 'First']]);
+  card.error.mockClear();
+  await act(async () => { fireEvent.click(submit); });
+  if (settled === 'after the click') await settle(() => card.saving.resolve(saved));
+  await settle(() => {});
+  expect(card.actions.slice(1)).toEqual([[card.submitAction, settled === 'before the change' ? 'First' : 'Second']]);
+  const reported = boundary === 'new generation' && settled === 'after the click' ? (saved ? 1 : 2) : 0;
+  expect(card.error.mock.calls.flat()).toEqual(Array(reported).fill('chat.ghostCall.formSyncFailed'));
+  expect(pendingGhostCardFormDelivery(card.sessionId)).toBeUndefined();
+});
+
+it('keeps a form left mounted from saving the previous account\'s dropped edit', async () => {
+  const card = renderWaitingCard('form', false);
+  const { edit, submit } = await card.open();
+  await edit('First');
+  await edit('Second');
+  act(() => setDataOwnerGeneration('next'));
+  await settle(() => card.saving.resolve(true));
+  await act(async () => { fireEvent.click(submit); });
+  await settle(() => {});
+  expect(card.actions).toEqual([[card.editAction, 'First']]);
+  expect(card.error.mock.calls.flat()).toEqual(['chat.ghostCall.actionNotSent']);
+});
+
+it.each((['form', 'mail'] as const).flatMap(kind => [false, true].flatMap(remote => [true, false].map(saved => ({ kind, remote, saved })))))('lets the next account submit the same $kind once the old edit settles: remote=$remote, saved=$saved', async ({ kind, remote, saved }) => {
+  const card = renderWaitingCard(kind, remote);
+  const previous = await card.open();
+  await previous.edit('First');
+  await previous.edit('Second');
+  previous.rendered.unmount();
+  act(() => setDataOwnerGeneration('next'));
+  const { submit } = await card.open();
+  await act(async () => { fireEvent.click(submit); });
+  expect(card.actions).toEqual([[card.editAction, 'First']]);
+  await settle(() => card.saving.resolve(saved));
+  expect(card.actions.slice(1)).toEqual([[card.submitAction, '']]);
+  expect(card.error).not.toHaveBeenCalled();
+});
+
+it.each(['form', 'mail'] as const)('refuses senders already waiting on a %s edit dropped by a round trip, but frees later ones', async kind => {
+  const card = renderWaitingCard(kind, false);
+  const { edit } = await card.open();
+  await edit('First');
+  await edit('Second');
+  const waiting = pendingGhostCardFormDelivery(card.sessionId);
+  act(() => setDataOwnerGeneration('next'));
+  act(() => setDataOwnerGeneration('first'));
+  await settle(() => card.saving.resolve(true));
+  await expect(waiting).resolves.toBe(false);
+  expect(await pendingGhostCardFormDelivery(card.sessionId) ?? true).toBe(true);
+  expect(card.error).not.toHaveBeenCalled();
+});
+
+it('still blocks a form when an edit made after the change fails', async () => {
+  const card = renderWaitingCard('form', false);
+  const { edit, submit } = await card.open();
+  act(() => setDataOwnerGeneration('first'));
+  await edit('First');
+  await settle(() => card.saving.resolve(false));
+  await act(async () => { fireEvent.click(submit); });
+  await settle(() => {});
+  expect(card.actions).toEqual([[card.editAction, 'First']]);
+  expect(card.error.mock.calls.flat()).toEqual(['chat.ghostCall.formSyncFailed', 'chat.ghostCall.actionNotSent']);
+});
+
+const renew = () => act(() => setDataOwnerGeneration('first'));
+
+it.each((['form', 'mail'] as const).flatMap(kind => [false, true].flatMap(remote =>
+  (['edit', 'submit'] as const).map(recovery => ({ kind, remote, recovery })))))('reports a queued $kind edit dropped by a renewal until the user recovers it: remote=$remote, $recovery', async ({ kind, remote, recovery }) => {
+  const card = renderWaitingCard(kind, remote);
+  const { edit, submit } = await card.open();
+  await edit('First');
+  await edit('Second');
+  const waiting = pendingGhostCardFormDelivery(card.sessionId);
+  renew();
+  await settle(() => card.saving.resolve(true));
+  expect(card.actions).toEqual([[card.editAction, 'First']]);
+  expect(card.error.mock.calls.flat()).toEqual(['chat.ghostCall.formSyncFailed']);
+  await expect(waiting).resolves.toBe(false);
+  expect(await pendingGhostCardFormDelivery(card.sessionId)).toBe(false);
+  expect(await pendingGhostCardFormDelivery(card.sessionId)).toBe(false);
+  if (recovery === 'edit') await edit('Third');
+  else await act(async () => { fireEvent.click(submit); });
+  await settle(() => {});
+  expect(card.actions.slice(1)).toEqual([recovery === 'edit' ? [card.editAction, 'Third'] : [card.submitAction, 'Second']]);
+  expect(pendingGhostCardFormDelivery(card.sessionId)).toBeUndefined();
+  expect(card.error).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true].flatMap(remote => (['queued', 'delivered'] as const).map(stage => ({ remote, stage }))))('reports an attachment lost to a renewal: remote=$remote, $stage', async ({ remote, stage }) => {
+  const upload = Promise.withResolvers<typeof pickedAttachment>();
+  const card = renderWaitingCard('mail', remote, () => upload.promise);
+  const { edit } = await card.open();
+  if (stage === 'queued') await edit('First');
+  await clickAttach();
+  renew();
+  await settle(() => { card.saving.resolve(stage === 'queued'); upload.resolve(pickedAttachment); });
+  expect(card.actions).toEqual([stage === 'queued' ? [card.editAction, 'First'] : remote ? ['pick', undefined] : [attachAction, '']]);
+  expect(card.error.mock.calls.flat()).toEqual(['chat.ghostCall.attachmentNotAdded']);
+  expect(await pendingGhostCardFormDelivery(card.sessionId)).toBe(false);
+});
+
+it.each(['form', 'mail'] as const)('reports a %s submission dropped by a renewal', async kind => {
+  const card = renderWaitingCard(kind, false);
+  const { edit, submit } = await card.open();
+  await edit('First');
+  await act(async () => { fireEvent.click(submit); });
+  renew();
+  await settle(() => card.saving.resolve(true));
+  expect(card.actions).toEqual([[card.editAction, 'First']]);
+  expect(card.error.mock.calls.flat()).toEqual([kind === 'mail' ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent']);
+});
+
+it.each((['form', 'mail'] as const).flatMap(kind => (['unmounted', 'signed out', 'signed in again'] as const).map(boundary => ({ kind, boundary }))))('stays quiet about a dropped $kind edit once its view or account is gone: $boundary', async ({ kind, boundary }) => {
+  const card = renderWaitingCard(kind, false);
+  const { rendered, edit } = await card.open();
+  await edit('First');
+  await edit('Second');
+  if (boundary === 'unmounted') { renew(); rendered.unmount(); }
+  else act(() => setDataOwnerGeneration(null));
+  if (boundary === 'signed in again') renew();
+  await settle(() => card.saving.resolve(false));
+  expect(card.actions).toEqual([[card.editAction, 'First']]);
+  expect(card.error).not.toHaveBeenCalled();
+});
+
+it.each((['form', 'mail'] as const).flatMap(kind => [true, false].map(saved => ({ kind, saved }))))('lets the next account edit then submit the same $kind while an old edit settles: saved=$saved', async ({ kind, saved }) => {
+  const card = renderWaitingCard(kind, false);
+  const previous = await card.open();
+  await previous.edit('First');
+  await previous.edit('Second');
+  previous.rendered.unmount();
+  act(() => setDataOwnerGeneration('next'));
+  const { edit, submit } = await card.open();
+  await edit('Mine');
+  await act(async () => { fireEvent.click(submit); });
+  await settle(() => card.saving.resolve(saved));
+  expect(card.actions.slice(1)).toEqual([[card.editAction, 'Mine'], [card.submitAction, 'Mine']]);
+  expect(card.error).not.toHaveBeenCalled();
+});
+
+it.each(['next', 'first'] as const)('counts another form\'s failed edit only for the account that made it: %s', async account => {
+  const card = renderWaitingCard('form', false);
+  const failed = await card.open();
+  await failed.edit('First');
+  await settle(() => card.saving.resolve(false));
+  act(() => setDataOwnerGeneration(account));
+  card.error.mockClear();
+  const other = render(<GhostToolCard callId="other-card" sessionId={card.sessionId} ghostId="xd-sites" toolName="demo" toolInput={{}} height={80} running={false} html={card.html} />);
+  const frame = other.container.querySelector('iframe')!;
+  const doc = frame.contentDocument!;
+  doc.open(); doc.write(frame.srcdoc); doc.close();
+  fireEvent.load(frame);
+  await act(async () => { fireEvent.change(other.container.querySelector('input, textarea')!, { target: { value: 'Mine' } }); });
+  await act(async () => { fireEvent.click(doc.querySelector('[data-ghost-submit]')!); });
+  await settle(() => {});
+  expect(card.actions.slice(1)).toEqual([[card.editAction, 'Mine'], ...(account === 'next' ? [[card.submitAction, 'Mine']] : [])]);
+  expect(card.error.mock.calls.flat()).toEqual(account === 'next' ? [] : ['chat.ghostCall.actionNotSent']);
 });

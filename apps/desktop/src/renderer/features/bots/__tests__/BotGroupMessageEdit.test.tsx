@@ -7,6 +7,8 @@ import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContri
 import { useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { discardDraft } from '@/lib/composerDraftStore';
 import type { BotGroupAssistantDeviceWait, BotGroupMemberView, BotGroupMessageView, BotGroupSpeaker } from '../../../../shared/botGroupChat';
+import { formatBotGroupSelectionQuotes } from '../../../../shared/botGroupChat';
+import { resolveBotGroupMentions } from '../botGroupMentions';
 import { BotGroupComposer } from '../BotGroupComposer';
 import { BotGroupMessageEditBox } from '../BotGroupMessageEditBox';
 import { BotGroupTimelineItem } from '../BotGroupTimelineItem';
@@ -213,6 +215,20 @@ afterEach(() => {
 });
 
 describe('BotGroupMessageEdit', () => {
+  it('keeps a quoted fragment quoted and its names silent when the reply under it is edited', async () => {
+    const quotes = [{ authorName: 'Ann', text: '@Mia please, or @' }];
+    render(<Harness messages={[makeMessage({ content: formatBotGroupSelectionQuotes(quotes, 'first answer') })]} />);
+    mocks.editMessage.mockResolvedValueOnce({ ok: true, revision: 2 });
+    fireEvent.click(screen.getByTestId(`trigger-edit-${MSG_ID}`));
+    const input = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: input.value.replace('first answer', 'Mia is right') } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.save' }));
+    await waitFor(() => expect(mocks.editMessage).toHaveBeenCalledOnce());
+    const { text } = mocks.editMessage.mock.calls[0]![0] as { text: string };
+    expect(text).toBe(formatBotGroupSelectionQuotes(quotes, 'Mia is right'));
+    expect(resolveBotGroupMentions(text, { members: MEMBERS, allLabels: ['everyone'] })).toEqual({ all: false, botIds: [] });
+  });
+
   it('edits inline inside the bubble without touching composer draft or running stop button, and warns on active work', async () => {
     const speaker: BotGroupSpeaker = {
       botId: 'bot-1',
@@ -457,7 +473,31 @@ describe('BotGroupMessageEdit', () => {
     };
     render(<SelfAndPeer />);
     expect(screen.getAllByTestId('bot-group-edited-mark')).toHaveLength(2);
-    expect(screen.getByTestId('bot-group-self-bubble')).toBeTruthy();
+    expect(screen.getByTestId('bot-group-self-bubble').className).toContain('chat-own-bubble');
+    expect(screen.getByTestId('bot-group-bubble').className).not.toContain('chat-own-bubble');
+  });
+
+  it('respects explicit ownBubble=false on projected user bubbles', () => {
+    const projected = makeMessage({
+      id: '50000000-0000-4000-8000-000000000003',
+      content: 'Plugin-origin root',
+    });
+    render(
+      <BotGroupTimelineItem
+        pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+        message={projected}
+        continued={false}
+        authorName="Me"
+        members={MEMBERS}
+        mentionLabels={[]}
+        locale="en"
+        shareScope={DRAFT_KEY}
+        sharing={false}
+        ownBubble={false}
+        onChanged={() => {}}
+      />,
+    );
+    expect(screen.getByTestId('bot-group-self-bubble').className).not.toContain('chat-own-bubble');
   });
 
   it('re-checks remote edits and deletions that arrive while a save is in flight and then fails', async () => {

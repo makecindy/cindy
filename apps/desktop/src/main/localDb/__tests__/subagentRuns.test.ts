@@ -150,6 +150,55 @@ describe('durable Subagent runs', () => {
     expect(await persistSubagentTaskUpdate('session-1', newLaunch)).toMatchObject({ created: true });
   });
 
+  it('persists viewFullTranscript (including remote sessions) and hydrates returnedResult from summary for ACP runs', async () => {
+    insertMessage('parent-acp', 'tool_use', '{}', 'acp-spawn-1', 1);
+    const transcriptEntry = { id: 'msg-1', role: 'subagent', childId: 'acp-child-1', content: 'Found root cause', occurredAt: 10 };
+    await persistSubagentTaskUpdate(
+      'session-1',
+      observed(
+        {
+          provider: 'acp',
+          taskId: 'acp-spawn-1',
+          parentToolUseId: 'acp-spawn-1',
+          status: 'running',
+          title: 'Codebase Researcher',
+          model: 'Gemini Neon (High)',
+          subagentTranscript: [transcriptEntry],
+        },
+        { kind: 'spawn', providerRunIds: ['acp-child-1'] },
+      ),
+    );
+    await persistSubagentTaskUpdate(
+      'session-1',
+      observed(
+        {
+          provider: 'acp',
+          taskId: 'acp-spawn-1',
+          parentToolUseId: 'acp-spawn-1',
+          status: 'completed',
+          title: 'Codebase Researcher',
+          model: 'Gemini Neon (High)',
+          summary: 'Found root cause in acp/subagents.ts',
+          usage: { totalTokens: 4200, toolUses: 4, durationMs: 3100 },
+        },
+        { kind: 'terminal' },
+      ),
+    );
+
+    const localDetail = await getSubagentRunDetail('session-1', 'acp', 'acp-spawn-1');
+    expect(localDetail).toMatchObject({
+      provider: 'acp',
+      status: 'completed',
+      model: 'Gemini Neon (High)',
+      returnedResult: 'Found root cause in acp/subagents.ts',
+      capabilities: expect.objectContaining({ viewFullTranscript: true }),
+    });
+
+    rawDb.exec("UPDATE sessions SET remote_host_id='peer-1' WHERE id='session-1'");
+    const remoteDetail = await getSubagentRunDetail('session-1', 'acp', 'acp-spawn-1');
+    expect(remoteDetail?.capabilities.viewFullTranscript).toBe(true);
+    expect(remoteDetail?.returnedResult).toBe('Found root cause in acp/subagents.ts');
+  });
   it('reads only the verified native Codex thread and tails a completed UTF-8 line', async () => {
     const parent = '00000000-0000-4000-8000-000000000001';
     const child = '00000000-0000-4000-8000-000000000002';

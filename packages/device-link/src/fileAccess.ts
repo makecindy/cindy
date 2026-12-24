@@ -9,7 +9,20 @@ export interface DeviceFileResult {
   mimeType: string;
   inlineBase64?: string;
   transferRequired?: boolean;
+  playbackBase64?: string;
+  playbackOffset?: number;
+  playbackPreview?: 'mobile' | 'compact';
   version?: string;
+  supportsFileExport?: true;
+}
+
+export type MediaFileExportRequest =
+  | { action: 'start'; version: string }
+  | { action: 'status' | 'accept' | 'cancel'; transferId: string };
+
+export interface MediaFileExportProgress {
+  transferId: string;
+  uploaded: number;
 }
 
 export function assertFileReadActive(signal?: AbortSignal): void {
@@ -17,10 +30,10 @@ export function assertFileReadActive(signal?: AbortSignal): void {
 }
 
 export async function readDeviceFile<T extends DeviceFileResult>(options: {
-  prepare(): Promise<DeviceFileResult>;
+  prepare(cacheValidation?: boolean): Promise<DeviceFileResult>;
   peer(metadata: DeviceFileResult): Promise<T | null>;
   peerStream?(metadata: DeviceFileResult): Promise<T | null>;
-  fallback(): Promise<DeviceFileResult>;
+  fallback(prepared: DeviceFileResult): Promise<DeviceFileResult>;
   isFallbackPreview?(result: DeviceFileResult): boolean;
   inline?(): Promise<DeviceFileResult>;
   revalidate?(): Promise<DeviceFileResult>;
@@ -58,7 +71,7 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
       const { retain } = options.cacheFirst;
       void Promise.resolve().then(async () => {
         assertActive();
-        const metadata = await options.prepare();
+        const metadata = await options.prepare(true);
         if (!active()) return discardCancelled(metadata);
         if (validFileVersion(cached.version) && metadata.version === cached.version && metadata.size === cached.size) {
           if (metadata.ossKey) await options.discard?.(metadata);
@@ -98,6 +111,13 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
     if (direct) return direct;
   }
   const needsFallback = mediaStream || (options.stream && options.peerResultIsTransient);
+  if (prepared.playbackPreview && !needsFallback) {
+    if (!options.revalidate) throw new Error('FILE_PEER_CHANGED');
+    prepared = await options.revalidate();
+    if (!active()) return discardCancelled(prepared);
+    if (prepared.playbackPreview) throw new Error('FILE_PEER_CHANGED');
+    if (prepared.transferRequired !== true) return prepared;
+  }
   const direct = needsFallback ? null : await options.peer(prepared);
   if (direct && !active()) return discardCancelled(direct);
   else assertActive();
@@ -107,7 +127,7 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
       /^(audio|video)\//i.test(prepared.mimeType)) direct.mimeType = prepared.mimeType;
     return direct;
   }
-  const result = await options.fallback();
+  const result = await options.fallback(prepared);
   if (!active()) return discardCancelled(result);
   if (options.isFallbackPreview?.(result)) return result;
   if (!mediaStream && !result.version && validFileVersion(prepared.version) && options.revalidate) {

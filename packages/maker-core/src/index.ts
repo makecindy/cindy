@@ -39,6 +39,7 @@ export {
   type ReviewReadGrant,
 } from './agents/shared/review-read-scope.js';
 export { isReviewSensitiveCredentialPath, isSensitiveCredentialPath } from './agents/shared/sensitive-credential-paths.js';
+export { GITHUB_READ_ONLY_QUERIES, isReadOnlyGithubQueryArgs } from './agents/shared/project-query.js';
 export {
   buildStartupContextFootprint,
   deriveContextSessionMode,
@@ -120,6 +121,7 @@ export {
   type MemoryStorageMeta,
 } from './memory/storage.js';
 export {
+  findListedMemoryProject,
   resolveMemoryScopeKey,
   __clearMemoryScopeKeyCacheForTests,
   type GitProbe,
@@ -149,7 +151,7 @@ export {
 } from './memory/manager.js';
 export { isBotMcpServerAllowed } from './agents/shared/bot-runtime-policy.js';
 export { resolveAllowedManagedSkills, snapshotManagedSkillGrants } from './agents/shared/managed-skill-policy.js';
-export { canonicalSkillPath, filterDisabledSkillEntries, isSkillDisabled, snapshotDisabledSkillPaths } from './agents/shared/skill-activation.js';
+export { canonicalSkillPath, canonicalSkillPathAsync, filterDisabledSkillEntries, isSkillDisabled, snapshotDisabledSkillPaths } from './agents/shared/skill-activation.js';
 export { MAKER_MEMORY_RULES } from './memory/system-prompt.js';
 export { loadMemoryContext, readProjectCoreMemoryIndex } from './memory/context.js';
 

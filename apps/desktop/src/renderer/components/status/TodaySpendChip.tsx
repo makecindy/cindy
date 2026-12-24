@@ -1,3 +1,4 @@
+import { isMiniMaxPlanProvider } from '../../../shared/minimaxPlanUsage';
 import { currentCopilotUsage, isCopilotUsageProvider } from '../../../shared/copilotUsage';
 import { isKimiCodingProviderView, kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { limitingBailianCodingWindow } from '../../../shared/bailianCodingUsage';
@@ -33,9 +34,7 @@ import {
   DAILY_SOFT_LIMIT_FACTOR,
   formatCompactMoney,
   formatCompactTokens,
-  formatItemizedUsageModelLabel,
   formatTurnCostMoney,
-  formatTurnCostUsd,
 } from '@/lib/usageFormat';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
@@ -109,14 +108,9 @@ import {
   isXaiSubscriptionAlerting,
   isXaiWeeklyUsageCurrent,
 } from '../../../shared/xaiSubscriptionUsage';
-import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
-import {
-  formatOutputTokenRate,
-  formatTurnDuration,
-  getTurnUsageSuggestion,
-} from '@/lib/turnUsageTooltip';
-import { aggregateAssistantTurnUsageDetails } from '@/lib/userTurnUsage';
-import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { findLatestTurnUsageSummary, toQuotaHoverCardTurnUsage, type LatestTurnUsageSummary } from './latestTurnUsage';
+import { isSessionSubscriptionEstimate } from '../../../shared/turnEstimateAmounts';
 import {
   DEFAULT_USAGE_CURRENCY,
   gatewayMoney,
@@ -132,7 +126,6 @@ import {
 import {
   QuotaHoverCard,
   type QuotaHoverCardSessionUsage,
-  type QuotaHoverCardTurnUsage,
 } from './QuotaHoverCard';
 import { QuotaResetConfetti } from './QuotaResetConfetti';
 import { quotaFullCelebrations } from './quotaFullCelebrations';
@@ -147,6 +140,8 @@ import {
   buildKimiUsageCard,
   buildOpenCodeGoUsageCard,
   buildStepFunPlanUsageCard,
+  buildMiniMaxPlanUsageCard,
+  miniMaxPlanWindowTitle,
   buildCopilotUsageCard,
   formatQuotaResetDuration,
   buildMimoTokenPlanUsageCard,
@@ -555,87 +550,6 @@ function getZhipuChipWindows(
   return windows;
 }
 
-interface LatestTurnUsageSummary {
-  money?: RegionalMoney;
-  costUsd?: number;
-  isEstimate?: boolean;
-  isUserTurnTotal: boolean;
-  details: TurnUsageDetails;
-}
-
-function formatTurnUsagePercent(value: number | null): string | null {
-  if (value === null || !Number.isFinite(value)) return null;
-  const percent = Math.min(100, Math.max(0, value * 100));
-  if (Math.abs(percent - Math.round(percent)) < 0.05) return `${Math.round(percent)}%`;
-  return `${percent.toFixed(1).replace(/\.0$/, '')}%`;
-}
-
-function formatQuotaCacheLine(details: TurnUsageDetails, t: TFunction): string {
-  const read = formatCompactTokens(Math.max(0, Math.floor(details.cacheReadTokens)));
-  const create = formatCompactTokens(Math.max(0, Math.floor(details.cacheCreateTokens)));
-  const rate = formatTurnUsagePercent(details.cacheHitRate);
-  const localized = t(rate ? 'usageDetails.cacheLine' : 'usageDetails.cacheLineNoRate', {
-    read,
-    create,
-    rate: rate ?? '',
-  });
-
-  return localized
-    .replace(/^[^:：]+[:：]\s*/, '')
-    .replace(/^读取\s/, '读 ')
-    .replace(' · 写入 ', ' · 写 ')
-    .replace(' · 命中率 ', ' · 命中 ');
-}
-
-function quotaTurnModel(details: TurnUsageDetails, t: TFunction): string | null {
-  if (details.model) return details.model;
-  if (details.models?.length === 1) return details.models[0];
-  if (details.models && details.models.length > 1) {
-    return t('usageDetails.multipleModels', { count: details.models.length });
-  }
-  return null;
-}
-
-function toQuotaHoverCardTurnUsage(
-  summary: LatestTurnUsageSummary | null,
-  t: TFunction,
-): QuotaHoverCardTurnUsage | null {
-  if (!summary) return null;
-  const { details } = summary;
-  const costText = details.userTurnAmounts?.length
-    ? details.userTurnAmounts.map(formatTurnCostMoney).join(' + ')
-    : summary.money
-    ? formatTurnCostMoney(summary.money)
-    : summary.costUsd != null
-      ? formatTurnCostUsd(summary.costUsd)
-      : null;
-
-  return {
-    costText,
-    costIsEstimate: summary.isEstimate,
-    isUserTurnTotal: summary.isUserTurnTotal,
-    totalTokensText: formatCompactTokens(Math.max(0, Math.floor(details.totalTokens))),
-    inputTokensText: formatCompactTokens(details.inputTokens),
-    outputTokensText: formatCompactTokens(details.outputTokens),
-    outputRateText: formatOutputTokenRate(details),
-    turnDurationText:
-      typeof details.turnDurationMs === 'number'
-        ? formatTurnDuration(details.turnDurationMs, t)
-        : null,
-    cacheLineText: formatQuotaCacheLine(details, t),
-    model: quotaTurnModel(details, t),
-    ...(details.perModelCost
-      ? {
-          perModelCost: details.perModelCost.map((entry) => ({
-            model: formatItemizedUsageModelLabel(entry.model),
-            costText: formatTurnCostMoney(entry.money),
-          })),
-        }
-      : {}),
-    suggestionText: getTurnUsageSuggestion(details, t),
-  };
-}
-
 function formatSessionAmounts(amounts: RegionalMoney[] | undefined, fallback: RegionalMoney): string {
   return (amounts?.length ? amounts : [fallback]).map(money =>
     money.kind === 'actual-cost' && money.approximate ? `≈${formatTurnCostMoney(money)}` : formatTurnCostMoney(money),
@@ -662,44 +576,12 @@ function toQuotaHoverCardSessionUsage(
     costIsEstimate:
       totalMoney?.kind === 'value-estimate' ||
       Boolean(!actualMoney?.amount && estimatedValueMoney?.amount),
+    costIsSubscriptionValue: isSessionSubscriptionEstimate(sessionUsage),
     ...(actualMoney?.amount ? { actualCostText: formatSessionAmounts(sessionUsage.actualAmounts, actualMoney) } : {}),
     ...(estimatedValueMoney?.amount
       ? { estimatedValueText: formatSessionAmounts(sessionUsage.estimatedAmounts, estimatedValueMoney) }
       : {}),
   };
-}
-
-function findLatestTurnUsageSummary(messages: ChatMessage[]): LatestTurnUsageSummary | null {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i];
-    if (message.role !== 'assistant' || !message.turnUsageDetails) continue;
-    const userTurnMoney = message.userTurnMoney?.amount ? message.userTurnMoney : undefined;
-    const userTurnCostUsd =
-      typeof message.userTurnCostUsd === 'number' && message.userTurnCostUsd > 0
-        ? message.userTurnCostUsd
-        : undefined;
-    const displayedMoney = userTurnMoney ?? message.turnMoney;
-    return {
-      ...(userTurnMoney
-        ? { money: userTurnMoney }
-        : userTurnCostUsd != null
-          ? { costUsd: userTurnCostUsd }
-          : message.turnMoney?.amount
-            ? { money: message.turnMoney }
-            : typeof message.turnCostUsd === 'number' && message.turnCostUsd > 0
-              ? { costUsd: message.turnCostUsd }
-              : {}),
-      ...((userTurnMoney || userTurnCostUsd != null
-        ? message.userTurnCostIsEstimate
-        : message.turnCostIsEstimate) === true || displayedMoney?.kind === 'value-estimate'
-        ? { isEstimate: true }
-        : {}),
-      isUserTurnTotal: Boolean(userTurnMoney || userTurnCostUsd != null),
-      details:
-        aggregateAssistantTurnUsageDetails(messages, message.clientId) ?? message.turnUsageDetails,
-    };
-  }
-  return null;
 }
 
 function useLatestTurnUsageSummary(sessionId: string | undefined): LatestTurnUsageSummary | null {
@@ -988,15 +870,19 @@ export function TodaySpendChip({
   const usesBailianPersonalForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesBailianCodingForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianCodingProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesMimoTokenPlanForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && Boolean(isMimoTokenPlanProviderView(selectedQuotaProvider, providerAccountAgent));
+  const canReadMiniMaxPlan = !isAnyRemoteSession && !!providerAccountAgent
+    && isMiniMaxPlanProvider(selectedQuotaProvider, providerAccountAgent);
   const usesQianfanPersonalForm = !isAnyRemoteSession && !!providerAccountAgent && isQianfanPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesCopilotUsageForm = !isAnyRemoteSession && !!providerAccountAgent && isCopilotUsageProvider(selectedQuotaProvider, providerAccountAgent);
   const usesExistingProviderAccountForm = usesQianfanPersonalForm || usesCopilotUsageForm || usesStepFunPlanForm || usesBailianPersonalForm || usesBailianCodingForm || usesMimoTokenPlanForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
-  const usesProviderAccountUsageForm = usesExistingProviderAccountForm || usesCommandCodeForm;
+  const usesOtherProviderAccountForm = usesExistingProviderAccountForm || usesCommandCodeForm;
   const providerAccountUsage = useProviderAccountUsage(
-    usesProviderAccountUsageForm && providerAccountAgent ? selectedQuotaProvider : undefined,
+    (usesOtherProviderAccountForm || canReadMiniMaxPlan) && providerAccountAgent ? selectedQuotaProvider : undefined,
     providerAccountAgent,
     usesKimiCodingForm || usesOpenCodeGoForm ? accountDeviceId : null,
   );
+  const usesMiniMaxPlanForm = canReadMiniMaxPlan && providerAccountUsage.result?.status !== 'unsupported';
+  const usesProviderAccountUsageForm = usesOtherProviderAccountForm || usesMiniMaxPlanForm;
   const providerAccountSnapshot =
     providerAccountUsage.result?.status === 'ready' ? providerAccountUsage.result.snapshot : null;
   const isClaudeGateway =
@@ -1418,10 +1304,13 @@ export function TodaySpendChip({
     [clearQuotaPopoverCloseTimer, clearQuotaPopoverOpenTimer],
   );
 
+  const sessionEstimateLabel = quotaCardSessionUsage?.costIsSubscriptionValue
+    ? 'todaySpend.codex.sessionValueLabel'
+    : 'todaySpend.sessionEstimateLabel';
   const sessionSegment = sessionUsage.totalMoney?.amount
     ? t(
         sessionUsage.totalMoney.kind === 'value-estimate'
-          ? 'todaySpend.codex.sessionValueLabel'
+          ? sessionEstimateLabel
           : 'todaySpend.sessionCostLabel',
         { cost: formatTurnCostMoney(sessionUsage.totalMoney) },
       )
@@ -1432,7 +1321,7 @@ export function TodaySpendChip({
             })
           : null,
         sessionUsage.estimatedValueMoney?.amount
-          ? t('todaySpend.codex.sessionValueLabel', {
+          ? t(sessionEstimateLabel, {
               cost: formatSessionAmounts(sessionUsage.estimatedAmounts, sessionUsage.estimatedValueMoney),
             })
           : null,
@@ -1477,8 +1366,8 @@ export function TodaySpendChip({
               : null;
   const [windowLabelNowMs, setWindowLabelNowMs] = React.useState(() => Date.now());
   React.useLayoutEffect(() => {
-    if (usesStepFunPlanForm) setWindowLabelNowMs(Date.now());
-  }, [usesStepFunPlanForm, providerId]);
+    if (usesStepFunPlanForm || usesMiniMaxPlanForm) setWindowLabelNowMs(Date.now());
+  }, [usesStepFunPlanForm, usesMiniMaxPlanForm, providerId]);
   const codexResetSummary = React.useMemo(
     () => summarizeCodexRateLimitReset(codexRateLimits, windowLabelNowMs),
     [codexRateLimits, windowLabelNowMs],
@@ -1512,7 +1401,21 @@ export function TodaySpendChip({
     : undefined;
   const codingPercent = codingChipWindow ? 100 * codingChipWindow.remaining / codingChipWindow.total : 0;
   const commandCodeSnapshot = providerAccountSnapshot?.kind === 'command-code-quota' ? providerAccountSnapshot : null;
-  const chipWindows: ChipWindowSegment[] = copilotWindow?.percentRemaining != null ? [{
+  const miniMaxSnapshot = providerAccountSnapshot?.kind === 'minimax-plan-quota' ? providerAccountSnapshot : null;
+  const chipWindows: ChipWindowSegment[] = usesMiniMaxPlanForm
+    ? (providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
+      ? (miniMaxSnapshot?.windows ?? []).filter(window => window.resetsAt === null
+          || window.resetsAt > windowLabelNowMs || isResetPending(window.resetsAt, windowLabelNowMs)).map(window => ({
+          key: `minimax-${window.id}`,
+          label: formatCompactTimeUntilReset(window.resetsAt === null ? null : window.resetsAt / 1000, windowLabelNowMs, t)
+            ?? miniMaxPlanWindowTitle(window, t),
+          remainingPercent: window.remainingPercent,
+          resetsAtMs: window.resetsAt,
+          resetPending: isResetPending(window.resetsAt, windowLabelNowMs),
+          level: quotaLevelFromUsed(100 - window.remainingPercent),
+        }))
+      : [])
+    : copilotWindow?.percentRemaining != null ? [{
     key: 'copilot-period',
     label: formatQuotaResetDuration(copilotWindow.resetsAt === null ? null : copilotWindow.resetsAt / 1000, windowLabelNowMs, t)
       ?? t('providerAccountUsage.mimo.period'),
@@ -1705,6 +1608,7 @@ export function TodaySpendChip({
       && !usesXaiQuotaForm
       && !isClaudeSubscription
       && !usesZhipuCodingPlanForm
+      && !usesMiniMaxPlanForm
       && !usesCopilotUsageForm
       && !usesMimoTokenPlanForm
       && !usesCommandCodeForm
@@ -1728,6 +1632,7 @@ export function TodaySpendChip({
     usesXaiQuotaForm,
     isClaudeSubscription,
     usesZhipuCodingPlanForm,
+    usesMiniMaxPlanForm,
     usesCopilotUsageForm,
     usesMimoTokenPlanForm,
     usesCommandCodeForm,
@@ -1877,6 +1782,8 @@ export function TodaySpendChip({
         ? buildBailianCodingUsageCard(codingSnapshot, t, i18n.resolvedLanguage ?? i18n.language, windowLabelNowMs)
         : usesBailianPersonalForm
         ? buildBailianPersonalUsageCard(bailianWindow, t)
+        : usesMiniMaxPlanForm
+        ? buildMiniMaxPlanUsageCard(miniMaxSnapshot, t, windowLabelNowMs)
         : usesMimoTokenPlanForm
         ? buildMimoTokenPlanUsageCard(
             providerAccountSnapshot?.kind === 'mimo-token-plan-quota' ? providerAccountSnapshot : null,
@@ -1914,7 +1821,7 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesCopilotUsageForm || usesBailianCodingForm || usesBailianPersonalForm || usesMimoTokenPlanForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if ((usesCopilotUsageForm || usesBailianCodingForm || usesBailianPersonalForm || usesMiniMaxPlanForm || usesMimoTokenPlanForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
         const error = providerAccountUsage.result.error;
         account.emptyText = usesQianfanPersonalForm && (error === 'auth' || error === 'no-credentials' || error === 'updating')

@@ -1,3 +1,5 @@
+import type { SchedulerInflightRunPolicy } from '@cindy/maker-scheduler';
+import { isScheduleTimingOlderThanRun, type ScheduleEventRunPatch } from '@cindy/maker-shared/schedule-events';
 import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { projectSessionWithOfflineInboxIntent } from '@cindy/maker-shared/offline-inbox-intent';
@@ -24,9 +26,10 @@ import type { AutomationScheduleSessionInfo } from '../cc-agent/lib/automationSi
 import { buildBindingMap, type ScheduleBinding } from '../scheduler/lib/scheduleBindingIndex';
 import { clearCachedMessages } from './mirrorCacheClient';
 import { clearStickySessionOrigin, getStickySessionDeviceId } from './stickySessionOrigin';
+import { removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
 import {
   completePendingRemoteCreation,
-  failPendingRemoteCreation,
+  retainFailedRemoteCreation,
 } from '@/lib/desktopRemoteOutbox';
 
 export type RemoteSessionStatus = Exclude<ListStatusFilter, 'all'>;
@@ -43,6 +46,14 @@ interface DeviceShard {
   scheduleBindings?: ReadonlyMap<string, ScheduleBinding[]>;
 }
 
+interface ScheduleTimingPatch {
+  scheduleId: string;
+  nextFireAt: number;
+  lastFiredAt?: number;
+  lastFinishedAt?: number;
+  preRunCheckSucceeded?: boolean;
+}
+
 const EMPTY_SCHEDULE_BINDINGS: readonly ScheduleBinding[] = Object.freeze([]);
 export type CreationPreview = {
   row: Session;
@@ -51,12 +62,42 @@ export type CreationPreview = {
   handedOff?: boolean;
   dispatching?: boolean;
   editAfterFailure?: () => void;
+  failureMessage?: string;
 };
 const creationPreviews = new Map<string, CreationPreview>();
 const shards = new Map<string, DeviceShard>();
 let recentWorkdirsByDevice: ReadonlyMap<string, readonly RecentWorkdirRow[]> = new Map();
 let initialRecentWorkdirsLoads: ReadonlyMap<string, symbol> = new Map();
-const pendingScheduleIndexTimings = new Map<string, Map<string, number>>();
+const pendingScheduleIndexReads = new Map<string, {
+  timings: Map<string, ScheduleTimingPatch>;
+  runChanges: Map<string, string | null>;
+}>();
+const inflightRunsByDevice = new Map<string, Map<string, string>>();
+let runningScheduleRows: ReadonlySet<string> = new Set();
+
+const runningScheduleListeners = new Set<() => void>();
+
+function subscribeRunningSchedules(listener: () => void) {
+  runningScheduleListeners.add(listener);
+  return () => { runningScheduleListeners.delete(listener); };
+}
+
+function syncRunningScheduleRows(): void {
+  const rows = new Set<string>();
+  for (const [deviceLinkDeviceId, runs] of inflightRunsByDevice) {
+    for (const id of runs.values()) rows.add(sessionRowKey({ id, deviceLinkDeviceId }));
+  }
+  if (rows.size === runningScheduleRows.size && [...rows].every(key => runningScheduleRows.has(key))) return;
+  runningScheduleRows = rows;
+  runningScheduleListeners.forEach(fn => fn());
+}
+
+function setInflightRuns(deviceId: string, runs?: Map<string, string>): void {
+  if (runs?.size) inflightRunsByDevice.set(deviceId, runs);
+  else if (!inflightRunsByDevice.delete(deviceId)) return;
+  syncRunningScheduleRows();
+}
+
 const remoteScheduleReadQueue = createPendingRemoteReadQueue({
   current: () => getDataOwnerGeneration(),
   isCurrent: owner => isDataOwnerGenerationCurrent(owner),
@@ -140,20 +181,35 @@ function recomputeScheduleIndex(changedDeviceId?: string): void {
 let removeScheduleReadOwnerSubscription: (() => void) | undefined;
 function applyScheduleTimings(
   index: ReadonlyMap<string, AutomationScheduleSessionInfo>,
-  timings: ReadonlyMap<string, number>,
+  timings: ReadonlyMap<string, ScheduleTimingPatch>,
 ): ReadonlyMap<string, AutomationScheduleSessionInfo> {
   if (timings.size === 0) return index;
   let next: Map<string, AutomationScheduleSessionInfo> | undefined;
   for (const [sessionId, info] of index) {
-    const nextFireAt = timings.get(info.scheduleId);
-    if (nextFireAt === undefined || nextFireAt === info.nextFireAt) continue;
+    const failedScheduleId = info.latestFailedRun?.scheduleId ?? info.scheduleId;
+    const failedRunAt = info.latestFailedRun?.finishedAt ?? info.latestFailedRun?.firedAt;
+    const failedTiming = timings.get(failedScheduleId);
+    const failedTimingIsCurrent = !!failedTiming && !isScheduleTimingOlderThanRun(failedTiming, failedRunAt);
+    const timingNextFireAt = failedScheduleId === info.scheduleId && !failedTimingIsCurrent
+      ? undefined
+      : timings.get(info.scheduleId)?.nextFireAt;
+    const nextFireAt = timingNextFireAt ?? info.nextFireAt;
+    const failedScheduleStatus = info.latestFailedRun?.scheduleStatus ?? info.scheduleStatus;
+    const failedTimingNextFireAt = info.latestFailedRun && failedScheduleStatus === 'active' && failedTimingIsCurrent
+      ? failedTiming.nextFireAt
+      : undefined;
+    const nextFailedRun =
+      info.latestFailedRun
+      && failedTimingNextFireAt !== undefined
+      && info.latestFailedRun.nextFireAt !== failedTimingNextFireAt
+        ? { ...info.latestFailedRun, nextFireAt: failedTimingNextFireAt }
+        : info.latestFailedRun;
+    if (nextFireAt === info.nextFireAt && nextFailedRun === info.latestFailedRun) continue;
     next ??= new Map(index);
     next.set(sessionId, {
       ...info,
       nextFireAt,
-      ...(info.latestFailedRun && info.scheduleStatus === 'active'
-        ? { latestFailedRun: { ...info.latestFailedRun, nextFireAt } }
-        : {}),
+      ...(nextFailedRun !== info.latestFailedRun ? { latestFailedRun: nextFailedRun } : {}),
     });
   }
   return next ?? index;
@@ -211,7 +267,8 @@ function snapshotEpochKey(deviceId: string, status: RemoteSessionStatus): string
 }
 
 function invalidateDeviceSnapshotEpochs(deviceId: string): void {
-  pendingScheduleIndexTimings.delete(deviceId);
+  pendingScheduleIndexReads.delete(deviceId);
+  setInflightRuns(deviceId);
   if (detailDeviceEpoch.has(deviceId)) {
     detailDeviceEpoch.set(deviceId, detailDeviceEpoch.get(deviceId)! + 1);
   }
@@ -224,7 +281,7 @@ function invalidateDeviceSnapshotEpochs(deviceId: string): void {
 
 function knownDeviceIds(): Set<string> {
   return new Set([
-    ...shards.keys(), ...detailDeviceEpoch.keys(),
+    ...shards.keys(), ...detailDeviceEpoch.keys(), ...inflightRunsByDevice.keys(),
     ...scheduleSnapshotEpoch.keys(),
     ...[...snapshotEpoch.keys()].map((key) => key.slice(0, key.indexOf('\u0000'))),
     ...bootstrapLoadingDeviceIds, ...bootstrapFailedDeviceIds, ...initialRecentWorkdirsLoads.keys(),
@@ -234,7 +291,9 @@ function knownDeviceIds(): Set<string> {
   ]);
 }
 
-let reseedImpl: ((deviceId: string, status: RemoteSessionStatus) => void) | null = null;
+type RemoteReseed = (deviceId: string, status: RemoteSessionStatus) => void;
+let reseedImpl: RemoteReseed | null = null;
+let retryImpl: RemoteReseed | null = null;
 let bootstrapRetryImpl: ((deviceId: string) => void) | null = null;
 
 let mergedSnapshot: Session[] = [];
@@ -727,7 +786,9 @@ function markAllUnreachable(target: UnreachableStatus, matchesDevice?: (deviceId
     }
     return;
   }
-  pendingScheduleIndexTimings.clear();
+  pendingScheduleIndexReads.clear();
+  inflightRunsByDevice.clear();
+  syncRunningScheduleRows();
   for (const [k, v] of snapshotEpoch) snapshotEpoch.set(k, v + 1);
   for (const [k, v] of scheduleSnapshotEpoch) scheduleSnapshotEpoch.set(k, v + 1);
   for (const [k, v] of detailDeviceEpoch) detailDeviceEpoch.set(k, v + 1);
@@ -773,12 +834,19 @@ function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean):
     : explicitlyRemovedDevices.has(deviceId);
   if (markExplicitlyRemoved) explicitlyRemovedDevices.add(deviceId);
   else explicitlyRemovedDevices.delete(deviceId);
-  let removedPreview = false;
+  let previewsChanged = false;
   for (const preview of creationPreviews.values()) {
     if (preview.row.deviceLinkDeviceId !== deviceId) continue;
     dropSessionOverlays(preview.row.id);
-    creationPreviews.delete(preview.row.id);
-    removedPreview = true;
+    if (markExplicitlyRemoved) {
+      if (preview.row.deviceLinkConnectionStatus === 'disconnected') continue;
+      creationPreviews.set(preview.row.id, {
+        ...preview, row: { ...preview.row, deviceLinkConnectionStatus: 'disconnected' },
+      });
+    } else {
+      creationPreviews.delete(preview.row.id);
+    }
+    previewsChanged = true;
   }
   invalidateDeviceSnapshotEpochs(deviceId);
   remoteScheduleReadQueue.clearDevice(deviceId);
@@ -799,7 +867,7 @@ function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean):
   const bootstrapStateCleared = setBootstrapState(deviceId, 'idle');
   const archivedLoadingCleared = setSessionStatusLoading(deviceId, 'archived', false);
   const archivedFailureCleared = setSessionStatusFailed(deviceId, 'archived', false);
-  if (shardDeleted || removedPreview) recompute();
+  if (shardDeleted || previewsChanged) recompute();
   else if (
     explicitRemovalChanged ||
     recentWorkdirsLoadingCleared ||
@@ -814,10 +882,10 @@ function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean):
 const actions = {
   setCreationPreview(preview: CreationPreview): void {
     const previous = creationPreviews.get(preview.row.id);
-    if (preview.row.deviceLinkDeviceId) explicitlyRemovedDevices.delete(preview.row.deviceLinkDeviceId);
+    if (!previous && preview.row.deviceLinkDeviceId) explicitlyRemovedDevices.delete(preview.row.deviceLinkDeviceId);
     creationPreviews.set(preview.row.id, preview);
     if (preview.editAfterFailure) {
-      failPendingRemoteCreation(preview.row.id);
+      retainFailedRemoteCreation(preview.row.id, preview.message.clientId);
     }
     if (previous?.row === preview.row) subs.forEach(fn => fn());
     else recompute();
@@ -855,12 +923,37 @@ const actions = {
   getSessionScheduleBindings(deviceId: string, sessionId: string): readonly ScheduleBinding[] {
     return shards.get(deviceId)?.scheduleBindings?.get(sessionId) ?? EMPTY_SCHEDULE_BINDINGS;
   },
+  applyScheduleRunPatch(deviceId: string, patch: ScheduleEventRunPatch): void {
+    const { runId, status } = patch;
+    if (!runId || (status !== 'bound' && status !== 'terminal' && status !== 'deferred')) return;
+    const sessionId = status === 'bound' ? patch.sessionId : null;
+    const connection = shards.get(deviceId)?.connectionStatus;
+    if (sessionId && connection && connection !== 'connected') return;
+    pendingScheduleIndexReads.get(deviceId)?.runChanges.set(runId, sessionId);
+    const runs = inflightRunsByDevice.get(deviceId) ?? new Map<string, string>();
+    if (sessionId) runs.set(runId, sessionId);
+    else if (!runs.delete(runId)) return;
+    setInflightRuns(deviceId, runs);
+  },
   beginDeviceScheduleIndexRead(deviceId: string) {
-    const timings = new Map<string, number>();
-    pendingScheduleIndexTimings.set(deviceId, timings);
+    const timings = new Map<string, ScheduleTimingPatch>();
+    const runChanges = new Map<string, string | null>();
+    pendingScheduleIndexReads.set(deviceId, { timings, runChanges });
     return {
-      commit(index: ReadonlyMap<string, AutomationScheduleSessionInfo>) {
-        if (pendingScheduleIndexTimings.get(deviceId) !== timings) return false;
+      commit(index: ReadonlyMap<string, AutomationScheduleSessionInfo>, policies?: readonly SchedulerInflightRunPolicy[]) {
+        if (pendingScheduleIndexReads.get(deviceId)?.timings !== timings) return false;
+        if (Array.isArray(policies)) {
+          const runs = new Map<string, string>();
+          for (const policy of policies) {
+            if (typeof policy?.runId === 'string' && typeof policy.sessionId === 'string' && policy.sessionId)
+              runs.set(policy.runId, policy.sessionId);
+          }
+          for (const [id, session] of runChanges) {
+            if (session) runs.set(id, session);
+            else runs.delete(id);
+          }
+          setInflightRuns(deviceId, runs);
+        }
         const authoritativeUnread = new Set<string>();
         for (const info of index.values()) {
           for (const runId of info.unreadRunIds) authoritativeUnread.add(runId);
@@ -878,29 +971,37 @@ const actions = {
         return true;
       },
       release() {
-        if (pendingScheduleIndexTimings.get(deviceId) === timings)
-          pendingScheduleIndexTimings.delete(deviceId);
+        if (pendingScheduleIndexReads.get(deviceId)?.timings === timings)
+          pendingScheduleIndexReads.delete(deviceId);
       },
     };
   },
   clearPendingDeviceScheduleTiming(deviceId: string, scheduleId?: string): void {
-    const timings = pendingScheduleIndexTimings.get(deviceId);
+    const timings = pendingScheduleIndexReads.get(deviceId)?.timings;
     if (scheduleId === undefined) timings?.clear();
     else timings?.delete(scheduleId);
   },
   patchDeviceScheduleTiming(
     deviceId: string,
-    patch: { scheduleId: string; nextFireAt: number; preRunCheckSucceeded?: boolean },
+    patch: ScheduleTimingPatch,
   ): boolean {
     const shard = shards.get(deviceId);
     if (!shard?.scheduleIndex) return false;
     for (const info of shard.scheduleIndex.values()) {
-      if (info.scheduleId === patch.scheduleId && patch.preRunCheckSucceeded && info.hasFailedRun) {
+      if (
+        patch.preRunCheckSucceeded
+        && (info.hasFailedRun || !!info.latestFailedRun)
+        && (
+          info.scheduleId === patch.scheduleId
+          || info.latestFailedRun?.scheduleId === patch.scheduleId
+          || info.failedScheduleIds?.includes(patch.scheduleId)
+        )
+      ) {
         return false;
       }
     }
-    pendingScheduleIndexTimings.get(deviceId)?.set(patch.scheduleId, patch.nextFireAt);
-    const next = applyScheduleTimings(shard.scheduleIndex, new Map([[patch.scheduleId, patch.nextFireAt]]));
+    pendingScheduleIndexReads.get(deviceId)?.timings.set(patch.scheduleId, patch);
+    const next = applyScheduleTimings(shard.scheduleIndex, new Map([[patch.scheduleId, patch]]));
     if (next !== shard.scheduleIndex) {
       shard.scheduleIndex = next;
       recomputeScheduleIndex(deviceId);
@@ -1168,6 +1269,9 @@ const actions = {
       detailPatchEpoch.set(detailKey, detailPatchEpoch.get(detailKey)! + 1);
     }
     const deleted = patch.status === 'deleted';
+    if (patch.status === 'archived' || deleted) {
+      removeRemoteSessionActivityEntry(sessionId, deviceId);
+    }
     if (deleted) clearCachedMessages(deviceId, sessionId);
     if (deleted) {
       if (creationPreviews.get(sessionId)?.row.deviceLinkDeviceId === deviceId) {
@@ -1268,7 +1372,9 @@ const actions = {
       if (initialDiscoveryChanged) subs.forEach((fn) => fn());
       return;
     }
-    pendingScheduleIndexTimings.clear();
+    pendingScheduleIndexReads.clear();
+    inflightRunsByDevice.clear();
+    syncRunningScheduleRows();
     if (recentWorkdirsByDevice.size > 0) recentWorkdirsByDevice = new Map();
     const initialRecentWorkdirsLoadingCleared = initialRecentWorkdirsLoads.size > 0;
     if (initialRecentWorkdirsLoadingCleared) initialRecentWorkdirsLoads = new Map();
@@ -1566,6 +1672,11 @@ const actions = {
     return pinnedOrigins.get(sessionId)?.deviceId === null;
   },
 
+  hasRemoteCompanionSessionOrigin(sessionId: string, deviceId: string): boolean {
+    const origin = pinnedOrigins.get(sessionId);
+    return origin?.deviceId === deviceId && origin.companion;
+  },
+
   canRebindCompanionSessionOrigin(sessionId: string, targetDeviceId: string | null): boolean {
     if (!sessionId || targetDeviceId === '') return false;
     for (const [shardId, shard] of shards) {
@@ -1771,10 +1882,9 @@ export function subscribeRemoteSessionPatches(fn: RemoteSessionPatchListener): (
   };
 }
 
-export function setRemoteReseedImpl(
-  fn: ((deviceId: string, status: RemoteSessionStatus) => void) | null,
-): void {
+export function setRemoteReseedImpl(fn: RemoteReseed | null, retry = fn): void {
   reseedImpl = fn;
+  retryImpl = retry;
 }
 
 export function setRemoteSessionBootstrapRetryImpl(fn: ((deviceId: string) => void) | null): void {
@@ -1790,14 +1900,17 @@ export function requestRemoteReseed(
 
 export function requestRemoteSessionStatus(deviceId: string, status: RemoteSessionStatus): void {
   if (actions.hasLoadedSessionStatus(deviceId, status)) return;
-  retryRemoteSessionStatus(deviceId, status);
+  startSessionStatusRead(deviceId, status, reseedImpl);
 }
 
 export function retryRemoteSessionStatus(deviceId: string, status: RemoteSessionStatus): void {
-  if (actions.isSessionStatusLoading(deviceId, status)) return;
-  if (!reseedImpl) return;
+  startSessionStatusRead(deviceId, status, retryImpl);
+}
+
+function startSessionStatusRead(deviceId: string, status: RemoteSessionStatus, read: RemoteReseed | null): void {
+  if (!read || actions.isSessionStatusLoading(deviceId, status)) return;
   actions.markSessionStatusLoading(deviceId, status);
-  reseedImpl(deviceId, status);
+  read(deviceId, status);
 }
 
 export function retryRemoteSessionBootstrap(deviceId: string): void {
@@ -1919,6 +2032,10 @@ export function useRemoteScheduleIndex(): ReadonlyMap<string, AutomationSchedule
     () => mergedScheduleIndex,
     () => mergedScheduleIndex,
   );
+}
+
+export function useRemoteRunningScheduleRows(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribeRunningSchedules, () => runningScheduleRows, () => runningScheduleRows);
 }
 
 export function useRemoteUnreadScheduleRows(): ReadonlySet<string> {

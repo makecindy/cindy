@@ -4,7 +4,7 @@ import {
   SESSION_LANE_KINDS, SESSION_LANE_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
   formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress, isUsableIpv6Candidate,
   type PeerChannel, type PeerChannelResetItem, type PeerChannelSendGuard, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
-  type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason,
+  type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason, type NetworkChangedOptions,
 } from './types.js';
 import { selectRelayServerAddress } from './doh.js';
 import { PathRouter, type PathRouteEvent } from './pathRouter.js';
@@ -115,6 +115,8 @@ const IDLE_POLL_MS = 50;
 const ACTIVE_WINDOW_MS = 1_000;
 const IDLE_WAIT_MS = 250;
 const IDLE_FULL_POLL_MS = 1_000;
+const QUIET_WAIT_MS = 1_000;
+const QUIET_FULL_POLL_MS = 5_000;
 const ADMISSION_RECHECK_MS = 1_000;
 const MAX_IO_BYTES = 1024 * 1024;
 const MAX_IO_WRITES = 512;
@@ -199,6 +201,8 @@ export class NativeTransport implements Transport {
       ? new AgentNetWebRtcOverlay({
           runtime: options.webrtcRuntime,
           role: options.webrtcRole ?? 'responder',
+          retryMemory: options.webrtcRetryMemory,
+          natProfile: () => this.diagnostics(),
           onLog: options.onLog,
         })
       : null;
@@ -459,9 +463,17 @@ export class NativeTransport implements Transport {
     if (!servers.length || !this.identity.udpPort || !this.supports('stun')) return;
     await this.call({ op: 'stun', servers }).catch(() => undefined);
   }
+  private canSyncRelayUdp(): boolean {
+    return Boolean(
+      this.relayUdpServer
+      && this.options.relay?.udpCredentials
+      && this.identity.udpPort
+      && this.supports('relay-udp-v2'),
+    );
+  }
   private async synchronizeRelayUdp(): Promise<void> {
-    const server = this.relayUdpServer, read = this.options.relay?.udpCredentials;
-    if (!server || !read || !this.identity.udpPort || !this.supports('relay-udp-v2')) return;
+    if (!this.canSyncRelayUdp()) return;
+    const server = this.relayUdpServer!, read = this.options.relay!.udpCredentials!;
     const credentials = read() ?? null;
     this.noteRelayCredentials(credentials);
     if (credentials === this.relayCredentials && server === this.relaySyncedServer) return;
@@ -568,9 +580,9 @@ export class NativeTransport implements Transport {
     void this.call({ op: 'relayStalled', ...(peerId ? { peer: peerId } : {}) }).catch(() => undefined);
     this.wake();
   }
-  networkChanged(): void {
+  networkChanged(options?: NetworkChangedOptions): void {
     if (this.closed || !this.enhanced) return;
-    this.webrtcOverlay?.networkChanged();
+    this.webrtcOverlay?.networkChanged({ resetBackoff: options?.resetWebRtcBackoff !== false });
     const genBeforeMigrate = this.lastRebindGen;
     const migrate = this.call<{ udpPort?: unknown; udpPortV6?: unknown; rebound?: unknown }>({ op: 'migrate' });
     if (this.supports('udp-rebind')) {
@@ -644,7 +656,7 @@ export class NativeTransport implements Transport {
           await this.poll();
           if (this.again && !this.closed) { this.again = false; await this.writeFirst(); await this.poll(); }
         }
-      } catch { this.polling = false; await this.close(); return; }
+      } catch { this.polling = false; this.fail('poll'); return; }
       this.polling = false;
       this.again = false;
       if (this.closed) return;
@@ -676,10 +688,12 @@ export class NativeTransport implements Transport {
   }
   private restWaitMs(): number {
     if (this.hasQueuedWrites()) return FAST_POLL_MS;
+    const idleWaitMs = this.quiet() ? QUIET_WAIT_MS : IDLE_WAIT_MS;
     const earliest = this.earliestDeadline();
-    if (earliest === null) return IDLE_WAIT_MS;
-    return Math.min(IDLE_WAIT_MS, Math.max(FAST_POLL_MS, Math.ceil(earliest - now())));
+    if (earliest === null) return idleWaitMs;
+    return Math.min(idleWaitMs, Math.max(FAST_POLL_MS, Math.ceil(earliest - now())));
   }
+  private quiet(): boolean { return this.binary && now() >= this.activeUntil; }
   private async io(input: Uint8Array, waitMs: number, kick: boolean): Promise<Uint8Array> {
     if (this.closed) throw new Error('NATIVE_TRANSPORT_CLOSED');
     this.engine.assertCurrent?.();
@@ -756,7 +770,7 @@ export class NativeTransport implements Transport {
         this.hasQueuedWrites()
         || (earliest !== null && now() >= earliest)
         || this.mirrorChanged()
-        || now() - this.polledAt >= IDLE_FULL_POLL_MS
+        || now() - this.polledAt >= (this.quiet() ? QUIET_FULL_POLL_MS : IDLE_FULL_POLL_MS)
       ) {
         this.drive(true);
       } else {
@@ -764,8 +778,14 @@ export class NativeTransport implements Transport {
       }
     }).catch(() => {
       this.resting = false;
-      if (!this.closed) void this.close();
+      this.fail('idle read');
     });
+  }
+  private fail(stage: 'poll' | 'idle read'): void {
+    if (this.closed) return;
+    try { this.options.onLog?.('warn', `agent-net native transport failed during ${stage}; closing transport`); } catch {}
+    try { this.options.onFatal?.(); } catch {}
+    void this.close().catch(() => undefined);
   }
   private kickRest(): void {
     if (this.engine.kick) { try { this.engine.kick(); return; } catch { } }
@@ -811,10 +831,13 @@ export class NativeTransport implements Transport {
     return hex;
   }
   private mirrorChanged(): boolean {
+    const relayUdpPending = this.canSyncRelayUdp() && (
+      (this.options.relay!.udpCredentials!() ?? null) !== (this.relayCredentials ?? null)
+      || this.relayUdpServer !== this.relaySyncedServer
+    );
     return this.options.admissionVersion?.() !== this.mirroredVersion
       || this.webrtcRevision !== this.mirroredWebRtcRevision
-      || (this.options.relay?.udpCredentials?.() ?? null) !== (this.relayCredentials ?? null)
-      || (this.relayUdpServer !== undefined && this.relayUdpServer !== this.relaySyncedServer);
+      || relayUdpPending;
   }
   private async poll(): Promise<void> {
     this.polledAt = now();
@@ -1289,7 +1312,9 @@ class NativeChannel implements PeerChannel {
   }
   get bufferedAmount(): number { return this.data.queued + this.guardedData.queued + this.pendingGuardedBytes + this.control.queued; }
   get hasQueuedWrites(): boolean {
-    return !this.disposed && (this.data.queued > 0 || this.guardedData.queued > 0 || this.pendingGuardedBytes > 0 || this.control.queued > 0
+    const revocablePendingGuarded = this.pendingGuardedBytes > 0
+      && this.pendingGuarded.some(entry => !entry.guard.isAuthorized());
+    return !this.disposed && (this.data.queued > 0 || this.guardedData.queued > 0 || revocablePendingGuarded || this.control.queued > 0
       || (this.lanes !== null && (this.lanes.control.queued > 0 || this.lanes.normal.queued > 0 || this.lanes.background.queued > 0))
       || this.bodies.some(body => body.queued > 0 || (body.closing && !body.ended)));
   }

@@ -1,5 +1,9 @@
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
+import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from '../../../../../../packages/maker-core/src/agents/pi/native-provider-adapter-source.js';
 import { acceptedAttachmentReplay } from '../attachmentReplay.js';
-import { replayContextRecoveryWithPorts, type ReplayContextRecoveryPorts } from '../contextRecoveryAssembly.js';
+import { contextRecoveryRebuilt, replayContextRecoveryWithPorts, type ReplayContextRecoveryPorts } from '../contextRecoveryAssembly.js';
+import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { describe, expect, it, vi } from 'vitest';
 import { CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON, CODEX_HISTORY_OVERSIZED_REASON, CONTEXT_OVERFLOW_REASON, UNSUPPORTED_REQUEST_OPTION_REASON } from '@cindy/maker-core';
@@ -367,7 +371,7 @@ describe('createContextOverflowRollover', () => {
       ),
       listMessages: vi.fn(async () => source),
       findLatestUser: vi.fn(async (): Promise<OverflowSourceMessage | null> => null),
-      findLatestRebuildMeta: vi.fn(async () => null),
+      findLatestRebuildMeta: vi.fn<ContextOverflowRolloverDeps['findLatestRebuildMeta']>(async () => null),
       getLiveSession: vi.fn(
         (): {
           instanceId?: string;
@@ -398,6 +402,89 @@ describe('createContextOverflowRollover', () => {
       log: { info: vi.fn(), warn: vi.fn() },
     };
   }
+
+  it.each(['cc', 'pi', 'acp', 'codex'])('limits invalid-image history recovery to Claude: %s', async agentKind => {
+    const source: OverflowSourceMessage[] = [
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT keep this request' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ];
+    const original = JSON.stringify(source);
+    const deps = makeDeps(source, agentKind);
+    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s', undefined, true)).toBe(agentKind === 'cc');
+    if (agentKind === 'cc') {
+      expect(deps.commitRebuild).toHaveBeenCalledWith('s', expect.stringContaining('FIRST_TEXT keep this request'),
+        expect.objectContaining({ reason: 'native-session-recovery', expectedSdkSessionId: '/tmp/dead.jsonl' }), expect.any(AbortSignal));
+      expect(deps.setPendingHandoff.mock.calls[0]?.[1]).toContain('[Image recovery]');
+      expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    } else {
+      expect(deps.commitRebuild).not.toHaveBeenCalled();
+    }
+    expect(JSON.stringify(source)).toBe(original);
+  });
+
+  it('does not rebuild Claude invalid-image history for a background preparation', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s')).toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it.each([[3, 1, false], [4, 1, true], [3, 3, true]])('compares media errors with durable recovery metadata: %s / %s', async (createdAt, rowid, expected) => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: createdAt as number, rowid: rowid as number, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    deps.findLatestRebuildMeta.mockResolvedValue({ createdAt: 3, rowid: 2, reason: 'native-session-recovery' });
+    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s', undefined, true)).toBe(expected);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(expected ? 1 : 0);
+  });
+
+  it('does not publish a media handoff if the recovery commit fails', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    deps.commitRebuild.mockRejectedValueOnce(new Error('commit rejected'));
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s', undefined, true)).rejects.toThrow('commit rejected');
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('cancels a media rebuild before commit and does not duplicate an in-flight preparation', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    const rollover = createContextOverflowRollover(deps);
+    deps.closeSession.mockImplementationOnce(async () => {
+      expect(await rollover.prepareUnhealthySession('s', undefined, true)).toBe(false);
+      rollover.cancelRecovery('s');
+    });
+    await expect(rollover.prepareUnhealthySession('s', undefined, true)).rejects.toThrow();
+    expect(deps.closeSession).toHaveBeenCalledOnce();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('retains the rejected original request and tool results while excluding the fresh outbound text', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT inspect the image then report' },
+      { clientId: 'tool', role: 'tool_result', createdAt: 2, content: 'COMPLETED_SIDE_EFFECT receipt 123' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+      { clientId: 'fresh', role: 'user', createdAt: 1, content: 'NEW_TEXT continue safely' },
+    ], 'cc');
+    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s', 'fresh')).toBe(true);
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1];
+    expect(handoff).toContain('FIRST_TEXT');
+    expect(handoff).toContain('COMPLETED_SIDE_EFFECT');
+    expect(handoff).not.toContain('NEW_TEXT');
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['recoverable context overflow', { reason: CONTEXT_OVERFLOW_REASON, message: 'prompt is too long' }, true],
@@ -508,11 +595,11 @@ describe('createContextOverflowRollover', () => {
       ...deps,
       getRuntimeSession: () => undefined,
       needsSharedAccountIndexRebuild: () => true,
-      listReplayMessages: async () => [
+      listReplayMessages: async () => ({ complete: true, messages: [
         msg('user', 'Earlier turn', 'u1'),
         msg('assistant', 'Earlier reply', 'a1'),
         msg('user', 'Later message that must not be copied', 'u-later'),
-      ],
+      ] }),
     });
     await expect(rollover.prepareUnhealthySession('s1')).rejects.toThrow(SharedMemoryScrubBlockedError);
     await expect(rollover.prepareUnhealthySession('s1')).rejects.toThrow(SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE);
@@ -643,7 +730,7 @@ describe('createContextOverflowRollover', () => {
 
   it('continues a direct companion image failure once without replaying a completed tool', async () => {
     const deps = makeDeps([
-      msg('user', 'save the game and then test it', 'u1'),
+      { ...msg('user', 'save the game and then test it', 'u1'), agentMeta: { sourceDevice: { deviceId: 'phone', platform: 'mobile' } } },
       { ...msg('tool_result', { fullText: 'Game saved successfully' }, 'r1'), toolUseId: 'write-1' },
     ]);
     deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source: 'bot', botRole: 'canonical', agentKind: 'codex' });
@@ -652,6 +739,7 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', CODEX_HISTORY_CONTINUE_MESSAGE, undefined,
       expect.objectContaining({ continueFromHistory: true, sourceUserClientId: 'u1' }));
     expect(deps.setPendingHandoff.mock.calls[0]![1]).toContain('Game saved successfully');
+    expect(deps.onRebuilt).toHaveBeenCalledExactlyOnceWith('s1');
     await expect(rollover.tryRecover('s1', { reason: 'codex_history_oversized' })).resolves.toBe(false);
     expect(deps.replayUserMessage).toHaveBeenCalledTimes(1);
   });
@@ -827,6 +915,19 @@ describe('createContextOverflowRollover', () => {
     expect(onHandoff.mock.calls[0]![1]).not.toContain('exact-interrupted-input');
     expect(deps.commitRebuild).toHaveBeenCalledWith('s1',
       expect.stringContaining('exact-interrupted-input'), expect.anything(), expect.any(AbortSignal));
+  });
+
+  it('commits the same account retry and full history that it hands to the running session', async () => {
+    const deps = makeDeps([msg('user', 'earlier goal', 'prior', 1),
+      msg('user', 'failed head', 'first', 2), msg('user', 'failed follower', 'second', 3)]);
+    await createContextOverflowRollover(deps).prepareNativeSessionRecovery('s1', 'retain-route', vi.fn(),
+      undefined, { accountSelection: true, replay: { retryClientId: 'attempt', sourceClientIds: ['first', 'second'] } });
+    const [, full, , replay] = deps.setPendingHandoff.mock.calls[0]!;
+    expect(full).toContain('failed follower');
+    expect(replay).toEqual({ userClientId: 'attempt', text: expect.stringContaining('earlier goal') });
+    expect(replay.text).not.toContain('failed');
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', full,
+      expect.objectContaining({ accountReplay: replay }), expect.any(AbortSignal));
   });
 
   it('can restart a Bot before a native handle was ever created', async () => {
@@ -1193,6 +1294,105 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
+  it('rebuilds a cold local Pi task from persisted history when the previous custom connection is missing', async () => {
+    const deps = makeDeps([msg('user', 'Keep the context and continue on the healthy connection', 'u1')]);
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'pi',
+      contextTokens: 190_000,
+      contextWindow: 200_000,
+      model: 'same-model',
+      providerId: 'local-deleted0000000000000000000001',
+    });
+    deps.getLiveSession.mockReturnValue(undefined);
+    const rollover = createContextOverflowRollover(deps);
+
+    const onConfirmationRequired = vi.fn();
+    await expect(
+      rollover.prepareModelWindowSwitch('s1', {
+        contextWindow: 128_000,
+        verifiedHandoffWindow: 128_000,
+        recheckTargetPressure: true,
+        allowPersistedColdPiHandoff: true,
+        onConfirmationRequired,
+      }),
+    ).resolves.toBe('confirmation-required');
+    expect(onConfirmationRequired).toHaveBeenCalledWith(190_000);
+    expect(deps.rehydrateColdPiRuntimeForWindowVerification).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+
+    await expect(
+      rollover.prepareModelWindowSwitch('s1', {
+        contextWindow: 128_000,
+        verifiedHandoffWindow: 128_000,
+        recheckTargetPressure: true,
+        confirmedTargetPressure: true,
+        allowPersistedColdPiHandoff: true,
+      }),
+    ).resolves.toBe('rebuilt');
+    expect(deps.rehydrateColdPiRuntimeForWindowVerification).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).toHaveBeenCalledWith(
+      's1',
+      expect.stringContaining('Keep the context and continue on the healthy connection'),
+      expect.objectContaining({
+        reason: 'model-window-switch',
+        sourceProviderId: 'local-deleted0000000000000000000001',
+      }),
+    );
+    expect(deps.setPendingHandoff).toHaveBeenCalledOnce();
+  });
+
+  it('rebuilds a cold local Pi task with zero persisted usage when forced for a missing connection and keeps remote Pi fail-closed', async () => {
+    const deps = makeDeps([msg('user', 'First turn before provider deletion', 'u1')]);
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'pi',
+      contextTokens: 0,
+      contextWindow: 200_000,
+      model: 'same-model',
+      providerId: 'local-deleted0000000000000000000001',
+    });
+    deps.getLiveSession.mockReturnValue(undefined);
+    const rollover = createContextOverflowRollover(deps);
+
+    await expect(
+      rollover.prepareModelWindowSwitch('s1', {
+        contextWindow: 128_000,
+        verifiedHandoffWindow: 128_000,
+        recheckTargetPressure: true,
+        confirmedTargetPressure: true,
+        allowPersistedColdPiHandoff: true,
+        forceRebuildWhenUsageUnknown: true,
+      }),
+    ).resolves.toBe('rebuilt');
+    expect(deps.rehydrateColdPiRuntimeForWindowVerification).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).toHaveBeenCalledWith(
+      's1',
+      expect.stringContaining('First turn before provider deletion'),
+      expect.objectContaining({ reason: 'model-window-switch' }),
+    );
+
+    deps.commitRebuild.mockClear();
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'pi',
+      remoteHostId: 'ssh-1',
+      contextTokens: 190_000,
+      contextWindow: 200_000,
+      model: 'same-model',
+      providerId: 'local-deleted0000000000000000000001',
+    });
+    await expect(
+      rollover.prepareModelWindowSwitch('s1', {
+        contextWindow: 128_000,
+        recheckTargetPressure: true,
+        confirmedTargetPressure: true,
+        allowPersistedColdPiHandoff: true,
+      }),
+    ).resolves.toBe('remote-unsupported');
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+  });
+
   it('rebuilds a pressured cold local session before its persisted SDK session can resume', async () => {
     const deps = makeDeps([msg('user', '继续', 'u1')]);
     deps.getSessionRow.mockResolvedValue({
@@ -1412,6 +1612,69 @@ describe('createContextOverflowRollover', () => {
     expect(remoteDeps.closeSession).not.toHaveBeenCalled();
   });
 
+  it.each(['pi', 'cc', 'codex'] as const)(
+    'rebuilds a local zero-usage %s session via handoff when confirmed for a missing custom connection, while keeping unconfirmed and remote fail-closed',
+    async (agentKind) => {
+      const deps = makeDeps([msg('user', 'Preserve my work', 'u1')]);
+      deps.getSessionRow.mockResolvedValue({
+        ...(await deps.getSessionRow()),
+        agentKind,
+        contextTokens: 0,
+        contextWindow: 500_000,
+        model: 'old-custom-model',
+        providerId: 'deleted-conn',
+      });
+      deps.getLiveSession.mockReturnValue(undefined);
+      const rollover = createContextOverflowRollover(deps);
+
+      await expect(
+        rollover.prepareModelWindowSwitch('s1', {
+          contextWindow: 200_000,
+          recheckTargetPressure: true,
+          confirmedTargetPressure: false,
+          allowPersistedColdPiHandoff: agentKind === 'pi',
+          forceRebuildWhenUsageUnknown: true,
+        }),
+      ).resolves.toBe(agentKind === 'codex' ? 'not-needed' : 'unknown-context');
+      expect(deps.commitRebuild).not.toHaveBeenCalled();
+
+      await expect(
+        rollover.prepareModelWindowSwitch('s1', {
+          contextWindow: 200_000,
+          recheckTargetPressure: true,
+          confirmedTargetPressure: true,
+          allowPersistedColdPiHandoff: agentKind === 'pi',
+          forceRebuildWhenUsageUnknown: true,
+        }),
+      ).resolves.toBe('rebuilt');
+      expect(deps.rehydrateColdPiRuntimeForWindowVerification).not.toHaveBeenCalled();
+      expect(deps.commitRebuild).toHaveBeenCalledWith(
+        's1',
+        expect.stringContaining('Preserve my work'),
+        expect.objectContaining({ reason: 'model-window-switch' }),
+      );
+
+      deps.commitRebuild.mockClear();
+      deps.getSessionRow.mockResolvedValue({
+        ...(await deps.getSessionRow()),
+        agentKind,
+        remoteHostId: 'ssh-remote',
+        contextTokens: 0,
+        contextWindow: 500_000,
+      });
+      await expect(
+        rollover.prepareModelWindowSwitch('s1', {
+          contextWindow: 200_000,
+          recheckTargetPressure: true,
+          confirmedTargetPressure: true,
+          allowPersistedColdPiHandoff: agentKind === 'pi',
+          forceRebuildWhenUsageUnknown: true,
+        }),
+      ).resolves.toBe(agentKind === 'codex' ? 'not-needed' : 'unknown-context');
+      expect(deps.commitRebuild).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     'Error running remote compact task: { "type": "error", "error": { "code": "invalid_encrypted_content" } }',
     'CINDY_ENCRYPTED_COMPACTION_INCOMPATIBLE',
@@ -1451,6 +1714,27 @@ describe('createContextOverflowRollover', () => {
       expect.any(AbortSignal),
     );
     expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', '再做 B', undefined, { signal: expect.any(AbortSignal) });
+  });
+
+  it.each(['phone', 'local', 'rejected'] as const)('remembers only accepted device notes on overflow replay: %s', async phase => {
+    const source = msg('user', 'retry', 'u2', 2);
+    if (phase !== 'local') source.agentMeta = { sourceDevice: { deviceId: 'phone-1', platform: 'mobile' } };
+    const deps = makeDeps([msg('user', 'earlier', 'u1', 1), source]);
+    const memory = createWireNoteMemory();
+    const onRebuilt: NonNullable<ContextOverflowRolloverDeps['onRebuilt']> = (id, origin) =>
+      contextRecoveryRebuilt({ getCoordinator: () => null, resetWireNotes: memory.reset }, id, origin);
+    deps.onRebuilt.mockImplementation(onRebuilt);
+    deps.replayUserMessage.mockResolvedValueOnce({ accepted: phase !== 'rejected' });
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    expect(await rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).toBe(phase !== 'rejected');
+    if (phase === 'rejected') expect(deps.onRebuilt).not.toHaveBeenCalled();
+    if (phase === 'phone') expect(JSON.stringify(deps.replayUserMessage.mock.calls[0][2])).toContain('phone-1');
+    const back = memory.plan('s1', {}, { confirmedLocal: true });
+    if (phase === 'phone') expect(back.notes['client-environment']).toContain('切回本机');
+    else expect(back.notes).toEqual({});
+    back.commit();
+    expect(memory.plan('s1', {}, { confirmedLocal: true }).notes).toEqual({});
   });
 
   it('rebuilds once, injects handoff, and wire-replays the same user content', async () => {
@@ -1513,6 +1797,20 @@ describe('createContextOverflowRollover', () => {
     return { replayPorts, restoredIntent };
   }
 
+  it.each([[11, true], [10, false], [9, false]] as const)(
+    'checks the full replay boundary for a same-millisecond source with rowid %i', async (rowid, allowed) => {
+      const messages = [{ ...msg('user', 'Retained request.', 'receipt'), createdAt: 20, rowid }];
+      const deps = makeDeps(messages);
+      const rollover = createContextOverflowRollover({ ...deps, listReplayMessages: async () => ({
+        messages, complete: false, overflowCursor: { createdAt: 20, rowid: 10 },
+      }) });
+      expect(rollover.claim('s1')).toBe('claimed');
+      expect(await rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).toBe(allowed);
+      expect(deps.commitRebuild).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(deps.replayUserMessage).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    },
+  );
+
   it('replays surviving text once after a cached history image has been cleaned', async () => {
     const url = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
     const deps = makeDeps([msg('user', JSON.stringify({ text: 'retained text', images: [{ url }] }), 'accepted')]);
@@ -1547,13 +1845,16 @@ describe('createContextOverflowRollover', () => {
     return { deps, engine, buildCreateOptsWithStderr, replayUserMessage };
   }
 
-  it('continues an overflowed plugin engine task in a fresh session on the same engine', async () => {
+  it.each([
+    { reason: 'acp-request-failed', message: 'prompt is too long' },
+    { reason: CONTEXT_OVERFLOW_REASON, message: 'The input token count exceeds the maximum number of tokens allowed (1024).' },
+  ])('continues an overflowed plugin engine task in a fresh session on the same engine ($reason)', async error => {
     const { deps, engine, buildCreateOptsWithStderr, replayUserMessage } = pluginEngineOverflow();
     const runtime = { isTurnRunning: () => false, listBackgroundTasks: () => [] };
     const rollover = createContextOverflowRollover({ ...deps, replayUserMessage, getRuntimeSession: () => runtime });
     expect(rollover.claim('s1')).toBe('claimed');
 
-    await expect(rollover.tryRecover('s1', { reason: 'acp-request-failed', message: 'prompt is too long' })).resolves.toBe(true);
+    await expect(rollover.tryRecover('s1', error)).resolves.toBe(true);
 
     expect(deps.closeSession).toHaveBeenCalledExactlyOnceWith('s1');
     expect(deps.closeSession.mock.invocationCallOrder[0]!).toBeLessThan(deps.commitRebuild.mock.invocationCallOrder[0]!);
@@ -1564,6 +1865,23 @@ describe('createContextOverflowRollover', () => {
       agentKind: 'acp', providerId: PLUGIN_PROVIDER, model: 'deepseek-v4-pro', fastMode: false,
     }));
     expect(engine).toHaveBeenCalledOnce();
+  });
+
+  it.each(['external owner', 'already rebuilt'] as const)('does not replay a plugin input when recovery is blocked: %s', async mode => {
+    const { deps, engine, replayUserMessage } = pluginEngineOverflow();
+    const rollover = createContextOverflowRollover({
+      ...deps, replayUserMessage,
+      getRuntimeSession: () => ({ isTurnRunning: () => false }),
+      hasExternalRecoveryOwner: () => mode === 'external owner',
+      findLatestRebuildMeta: async () => mode === 'already rebuilt'
+        ? { reason: 'context-overflow', sourceUserClientId: 'accepted' }
+        : null,
+    });
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: CONTEXT_OVERFLOW_REASON })).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(engine).not.toHaveBeenCalled();
   });
 
   it('prepares a fresh plugin session for the IM owner to retry', async () => {
@@ -1726,6 +2044,7 @@ describe('createContextOverflowRollover', () => {
       expect(JSON.stringify(call?.[2])).toContain('[客户端说明]');
       expect(JSON.stringify(call?.[2])).toContain('phone-1');
       expect(call?.[3]).toMatchObject({ continueFromHistory: true, sourceCapabilitySelectionText: 'original text' });
+      expect(deps.onRebuilt).toHaveBeenCalledWith('s1', { replayedDeviceNote: expect.stringContaining('phone-1') });
     });
 
     it.each([{ instanceId: 'i2', generation: 1 }, { instanceId: 'i1', generation: 2 }])('keeps a fast replay failure after a new terminal aborts old recovery: %j', async next => {
@@ -2278,6 +2597,159 @@ describe('createContextOverflowRollover', () => {
     source.push(msg('context_rebuild', {}, 'rebuilt'));
     await expect(rollover.prepareUnhealthySession('s1', 'next')).resolves.toBe(false);
     expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+  });
+
+  const piItemLimitText = 'The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1';
+  it.each([
+    '400: ' + JSON.stringify({ code: 'InvalidParameter', message: piItemLimitText, param: '', type: 'BadRequest' }),
+    piItemLimitText,
+    '400 InvalidParameter: ' + piItemLimitText,
+    'OpenAI API error (400): ' + JSON.stringify({ message: piItemLimitText }),
+    'Azure OpenAI API error (400): ' + JSON.stringify({ message: piItemLimitText }),
+  ])('hands off a Pi input item limit to the next fresh input once: %s', async sdkError => {
+    const source = [
+      msg('user', 'Continue the dense tool task', 'failed'),
+      msg('error', { sdkError }, 'e1'),
+      msg('user', 'Finish now', 'fresh'),
+    ];
+    const deps = makeDeps(source);
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    await expect(rollover.prepareUnhealthySession('s1', 'fresh')).resolves.toBe(true);
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1];
+    expect(handoff).toContain('Continue the dense tool task');
+    expect(handoff).not.toContain('Finish now');
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    source.push(msg('context_rebuild', {}, 'rebuilt'));
+    await expect(rollover.prepareUnhealthySession('s1', 'next')).resolves.toBe(false);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps finished tool work and attachment references after a Responses item limit without replaying it', async () => {
+    const source = [
+      msg('user', { text: 'Inspect the diagram', images: [{ url: 'cindy-media://synthetic/one.png', name: 'one.png' }] }, 'failed'),
+      msg('tool_use', { id: 't1', name: 'bash', input: { command: 'touch SYNTHETIC_DONE' } }, 't1'),
+      msg('tool_result', { tool_use_id: 't1', content: 'SYNTHETIC_RESULT' }, 'r1'),
+      msg('error', { sdkError: 'OpenAI API error (400): ' + JSON.stringify({ message: piItemLimitText }) }, 'e1'),
+      msg('user', 'Finish now', 'fresh'),
+    ];
+    const original = JSON.stringify(source);
+    const deps = makeDeps(source);
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1', 'fresh')).resolves.toBe(true);
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1];
+    for (const kept of ['touch SYNTHETIC_DONE', 'SYNTHETIC_RESULT', 'one.png']) expect(handoff).toContain(kept);
+    expect(handoff).not.toContain('Finish now');
+    expect(JSON.stringify(source)).toBe(original);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+  });
+
+  const providerLimit = (provider: string) => provider + ' API error (400): ' + JSON.stringify({ message: piItemLimitText });
+  it.each([
+    { providerId: 'xd', sdkError: providerLimit('cindy'), rebuilt: true },
+    { providerId: 'cindy', sdkError: providerLimit('cindy'), rebuilt: true },
+    { providerId: 'synthetic-gw', sdkError: providerLimit('synthetic-gw'), rebuilt: true },
+    { providerId: 'xd', sdkError: 'cindy API error (400): 400 Invalid input: Maximum of 1000 items allowed in input.', rebuilt: true },
+    { providerId: null, sdkError: providerLimit('cindy'), rebuilt: false },
+    { providerId: 'synthetic-gw', sdkError: providerLimit('cindy'), rebuilt: false },
+    { providerId: 'xd', sdkError: providerLimit('synthetic-gw'), rebuilt: false },
+    { providerId: 'xd', sdkError: providerLimit('xd'), rebuilt: false },
+    { providerId: 'xd', sdkError: providerLimit('Other'), rebuilt: false },
+    { providerId: 'xd', sdkError: 'cindy API error (400): 400 Invalid input: expected string', rebuilt: false },
+    { providerId: 'xd', sdkError: 'tool failed: ' + providerLimit('cindy'), rebuilt: false },
+  ])('matches the item limit to the current Pi provider: $providerId $sdkError', async ({ providerId, sdkError, rebuilt }) => {
+    const source = [
+      msg('user', 'Inspect', 'failed'),
+      msg('tool_use', { id: 't1', name: 'bash', input: { command: 'touch SYNTHETIC_DONE' } }, 't1'),
+      msg('tool_result', { tool_use_id: 't1', content: 'SYNTHETIC_RESULT' }, 'r1'),
+      msg('error', { sdkError }, 'e1'),
+      msg('user', 'Finish now', 'fresh'),
+    ];
+    const deps = makeDeps(source);
+    const row = await deps.getSessionRow();
+    deps.getSessionRow.mockResolvedValue({ ...row, providerId: providerId as string });
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
+    await expect(rollover.prepareUnhealthySession('s1', 'fresh')).resolves.toBe(rebuilt);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(rebuilt ? 1 : 0);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    if (!rebuilt) return expect(deps.closeSession).not.toHaveBeenCalled();
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1] as string;
+    expect(handoff.split('SYNTHETIC_RESULT')).toHaveLength(2);
+    expect(handoff).not.toContain('Finish now');
+    source.push(msg('context_rebuild', {}, 'rebuilt'));
+    await expect(rollover.prepareUnhealthySession('s1', 'fresh')).resolves.toBe(false);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+  });
+
+  async function nativeAdapterError(errorMessage: string): Promise<{ provider: string; errorMessage: string }> {
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+    let provider: { streamSimple(model: unknown, context: unknown, options: unknown): AsyncIterable<{ error: { provider: string; errorMessage: string } }> } | undefined;
+    const sandbox: Record<string, any> = {
+      process: { env: { CINDY_PI_NATIVE_PROVIDER_ADAPTERS: JSON.stringify([{ id: 'saved-go', name: 'Saved Go', provider: 'opencode-go' }]) } },
+      CINDY_HOSTED: null, AbortController, AbortSignal,
+      __loadPiAi: async (name: string) => name.endsWith('/compat')
+        ? { getApiProvider: () => ({ streamSimple: async function* (model: { provider: string }) {
+          yield { type: 'error', error: { provider: model.provider, errorMessage } };
+        } }) }
+        : { lazyStream: async function* (_model: unknown, load: () => Promise<AsyncIterable<unknown>>) { yield* await load(); } },
+    };
+    runInNewContext(ts.transpileModule(PI_NATIVE_PROVIDER_ADAPTER_SOURCE.replaceAll('import(', '__loadPiAi(')
+      + '\n(globalThis as any).register = registerCindyNativeProviderAdapters;', {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+    }).outputText, sandbox);
+    await sandbox.register({
+      on: (name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) => handlers.set(name, handler),
+      registerProvider: (value: typeof provider) => { provider = value; },
+    });
+    const model = { provider: 'saved-go', id: 'm', api: 'openai-responses' };
+    await handlers.get('session_start')!({}, { modelRegistry: { getAll: () => [model] } });
+    for await (const event of provider!.streamSimple(model, { messages: [] }, {})) return event.error;
+    throw new Error('The adapter did not report the synthetic failure');
+  }
+
+  it.each([
+    { providerId: 'saved-go', raw: providerLimit('opencode-go'), rebuilt: true },
+    { providerId: 'saved-go', raw: 'opencode-go API error (400): 400 Invalid input: Maximum of 1000 items allowed in input.', rebuilt: true },
+    { providerId: 'other-go', raw: providerLimit('opencode-go'), rebuilt: false },
+    { providerId: 'opencode-go', raw: providerLimit('opencode-go'), rebuilt: false },
+    { providerId: null, raw: providerLimit('opencode-go'), rebuilt: false },
+    { providerId: 'saved-go', raw: providerLimit('Other'), rebuilt: false },
+    { providerId: 'saved-go', raw: 'opencode-go API error (400): {"message":"Invalid input: expected string"}', rebuilt: false },
+  ])('recovers a saved native adapter item limit only for its own connection: $providerId $raw', async ({ providerId, raw, rebuilt }) => {
+    const error = await nativeAdapterError(raw);
+    expect(error.provider).toBe('saved-go');
+    const source = [
+      msg('user', 'Inspect', 'failed'),
+      msg('tool_use', { id: 't1', name: 'bash', input: { command: 'touch SYNTHETIC_DONE' } }, 't1'),
+      msg('tool_result', { tool_use_id: 't1', content: 'SYNTHETIC_RESULT' }, 'r1'),
+      msg('error', { sdkError: error.errorMessage }, 'e1'),
+      msg('user', 'Finish now', 'fresh'),
+    ];
+    const deps = makeDeps(source);
+    const row = await deps.getSessionRow();
+    deps.getSessionRow.mockResolvedValue({ ...row, providerId: providerId as string });
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1', 'fresh')).resolves.toBe(rebuilt);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(rebuilt ? 1 : 0);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    if (rebuilt) expect((deps.setPendingHandoff.mock.calls[0]?.[1] as string).split('SYNTHETIC_RESULT')).toHaveLength(2);
+  });
+
+  it.each([
+    { sdkError: 'OpenAI API error (400): ' + JSON.stringify({ message: 'Invalid input: expected string' }) },
+    { sdkError: 'OpenAI API error (429): ' + JSON.stringify({ message: piItemLimitText }) },
+    { sdkError: '400: ' + JSON.stringify({ code: 'InvalidParameter', message: 'The parameter `input` specified in the request are not valid: Invalid input: expected string', type: 'BadRequest' }) },
+    { sdkError: '429: ' + JSON.stringify({ message: piItemLimitText }) },
+    { sdkError: 'tool failed: ' + piItemLimitText },
+    { sdkError: '400 Invalid input: Maximum of 1000 items allowed in input.images.' },
+    { sdkError: 'Invalid input: Maximum of 1000 items allowed in input attachments.' },
+    { message: piItemLimitText },
+    { sdkError: piItemLimitText, diagnosticOnly: true },
+  ])('does not treat other Pi errors as an input item limit: %j', async error => {
+    const deps = makeDeps([msg('user', 'Read', 'u'), msg('error', error, 'e')]);
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1', 'next')).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -31,6 +31,7 @@ import {
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
 
+import { readRemoteAgentErrorInfo } from '../remoteError.js';
 import { LineSplitter } from '../eventLog';
 import { openPayloadFieldBytes, remoteAgentStartupTiming, type StartupPayloadStats } from '../startupTiming';
 import { isRetryableLinkError, RemoteAgentPoller, type PolledRun, type RemoteAgentInvoke } from './poller';
@@ -77,8 +78,12 @@ const MAX_PUSH_DELIVER_ATTEMPTS = 30;
 const deliveryGates = new WeakMap<RemoteAgentPoller, RemoteAgentDeliveryGate>();
 
 export class RemoteAgentRemoteError extends Error {
-  constructor(readonly info: RemoteAgentErrorInfo, readonly phase?: 'start') {
+  readonly info: RemoteAgentErrorInfo;
+
+  constructor(raw: RemoteAgentErrorInfo, readonly phase?: 'start') {
+    const info = readRemoteAgentErrorInfo(raw);
     super(info.message || info.code);
+    this.info = info;
     this.name = info.name ?? 'RemoteAgentRemoteError';
   }
 }
@@ -106,6 +111,13 @@ function sleep(ms: number): Promise<void> {
 function isUnwrittenBackpressure(error: unknown): boolean {
   const transport = error instanceof DeviceLinkError ? error : error instanceof Error ? error.cause : undefined;
   return transport instanceof DeviceLinkError && transport.code === 'BACKPRESSURE' && transport.inFlight === false;
+}
+
+const unwrittenRemoteInputs = new WeakSet<Error>();
+
+export function isUndispatchedRemoteInput(error: unknown): boolean {
+  return error instanceof RemoteAgentRemoteError ? error.info.code === 'TURN_DISPATCH_REJECTED'
+    : error instanceof Error && unwrittenRemoteInputs.has(error);
 }
 
 function isInvokeResultTimeout(error: unknown): error is Error {
@@ -280,7 +292,8 @@ export class RemoteAgentRunClient implements PolledRun {
   }
 
   async open(agentKind: RemoteAgentEngineKind, openPayload: unknown, requireActive?: () => void,
-    onOpenRequest?: () => void, checkAuthorityBeforeWrite = false): Promise<Record<string, unknown>> {
+    onOpenRequest?: () => void, checkAuthorityBeforeWrite = false,
+    writeGuard?: { signal: AbortSignal; assertCurrent(): void }): Promise<Record<string, unknown>> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
     requireActive?.();
     const sessionId =
@@ -299,7 +312,10 @@ export class RemoteAgentRunClient implements PolledRun {
     let status: 'ok' | 'failed' = 'failed';
     let payloadStats: StartupPayloadStats | undefined;
     const invoke = checkAuthorityBeforeWrite && requireActive
-      ? (args: unknown[]) => this.invoke(args, { preSend: requireActive })
+      ? (args: unknown[]) => this.invoke(args, {
+        preSend: requireActive,
+        ...(writeGuard ? { cancelBeforeWrite: writeGuard.signal } : {}),
+      })
       : this.invoke;
     try {
       const payload = await timing.measure('payload-upload', () =>
@@ -320,7 +336,15 @@ export class RemoteAgentRunClient implements PolledRun {
       try {
         await timing.measure('open-request', () => {
           onOpenRequest?.();
-          return invoke([{ op: 'open', runId: this.runId, agentKind, payload }]);
+          const args = [{ op: 'open', runId: this.runId, agentKind, payload }];
+          if (!writeGuard) return invoke(args);
+          let written = false;
+          return this.invoke(args, {
+            preSend: requireActive,
+            cancelBeforeWrite: writeGuard.signal,
+            beforeDispatch: () => { if (!written) writeGuard.assertCurrent(); },
+            onRequestWritten: () => { written = true; },
+          });
         });
       } catch (error) {
         this.started = null;
@@ -348,7 +372,9 @@ export class RemoteAgentRunClient implements PolledRun {
     return this.callWithId(this.newId(), method, args, undefined, undefined, assertScheduledModelCurrent);
   }
 
-  async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal, onDispatch?: () => void, assertScheduledModelCurrent?: () => void, cancelBeforeWrite = false): Promise<unknown> {
+  async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal,
+    onDispatch?: () => void, assertScheduledModelCurrent?: () => void, cancelBeforeWrite = false,
+    onRequestWritten?: () => void): Promise<unknown> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on the other computer.');
     if (method === 'abort' || method === 'requestGracefulStop') this.sendGeneration += 1;
     if (method === 'setModel') this.modelGeneration += 1;
@@ -369,6 +395,7 @@ export class RemoteAgentRunClient implements PolledRun {
     const sendMethod = method === 'send' || method === 'steer' ? method : undefined;
     const hop = sendMethod ? this.sendDiagnosticHop : undefined;
     const startedAt = hop ? sendDiagnosticTime() : undefined;
+    let requestWritten = false;
     let receiptMissing = false;
     let receivedResult: boolean | undefined;
     const recordResult = (ok: boolean) => {
@@ -395,6 +422,10 @@ export class RemoteAgentRunClient implements PolledRun {
         ? AbortSignal.any([schedule.signal, signal])
         : schedule?.signal ?? signal;
       const dispatch = (retry: boolean) => this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
+        ...(sendMethod || onRequestWritten ? { onRequestWritten: () => {
+          requestWritten = true;
+          onRequestWritten?.();
+        } } : {}),
         ...((retry || cancelBeforeWrite) && retrySignal ? { cancelBeforeWrite: retrySignal } : {}),
         ...(assertScheduledModelCurrent && method === 'setModel' ? {
           assertScheduledModelCurrent: requireActive,
@@ -426,9 +457,9 @@ export class RemoteAgentRunClient implements PolledRun {
         await delivered;
       } catch (error) {
         if (!isInvokeResultTimeout(error)) throw error;
+        receiptMissing = true;
         const outcome = waitForStreamResult(result, error, signal);
         if (hop) {
-          receiptMissing = true;
           this.recordInvokeTimeout(error, sendMethod === 'steer' ? 'steer-invoke-timeout' : 'send-invoke-timeout', () => ({
             callRef: callId.slice(0, 8),
           }));
@@ -436,7 +467,14 @@ export class RemoteAgentRunClient implements PolledRun {
         }
         return await outcome;
       }
+      requestWritten = true;
       return await result;
+    } catch (error) {
+      if (sendMethod && error instanceof Error) {
+        if (requestWritten || receiptMissing) unwrittenRemoteInputs.delete(error);
+        else unwrittenRemoteInputs.add(error);
+      }
+      throw error;
     } finally {
       this.pendingCalls.delete(callId);
     }
@@ -517,6 +555,10 @@ export class RemoteAgentRunClient implements PolledRun {
 
   holdsRemote(): boolean {
     return !this.closed && this.handlers.holdsRemote?.() === true;
+  }
+
+  get awaitingStart(): boolean {
+    return this.started !== null;
   }
 
   get hasPendingWork(): boolean {
@@ -696,8 +738,9 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
   const causeCode = typeof code === 'string' && code !== 'IPC_ERROR' ? code : envelopeCode;
   const displayCode = remoteAgentLinkGuidanceCode(causeCode);
   const diagnostic = displayCode && causeCode && envelopeCode !== causeCode ? `[${causeCode}] ${message}` : message;
-  const keepRemoteError = ((code === 'ACCESS_REVOKED' || code === 'REMOTE_DISABLED')
-    && envelopeCode?.startsWith('REMOTE_AGENT_SHARE_') === true)
+  const keepRemoteError = (displayCode !== undefined && envelopeCode === displayCode)
+    || ((code === 'ACCESS_REVOKED' || code === 'REMOTE_DISABLED')
+      && envelopeCode?.startsWith('REMOTE_AGENT_SHARE_') === true)
     || (!displayCode && /^\[REMOTE_[A-Z_]+\]/.test(message));
   const context = target ? `\nrequestedTarget=${shortDeviceRef(target)}; channel=${REMOTE_AGENT_CHANNEL}` : '';
   const wrapped = new Error(
@@ -706,10 +749,15 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
   );
   const failure = remoteSendFailureOf(error);
   if (failure) noteRemoteSendFailure(wrapped, failure);
-  return typeof code === 'string' ? Object.assign(wrapped, { code }) : wrapped;
+  const preservedCode = typeof code === 'string'
+    ? code
+    : causeCode && !displayCode && !causeCode.startsWith('REMOTE_AGENT_')
+      ? causeCode
+      : undefined;
+  return preservedCode ? Object.assign(wrapped, { code: preservedCode }) : wrapped;
 }
 
-function remoteAgentLinkGuidanceCode(code: string | undefined): string | undefined {
+export function remoteAgentLinkGuidanceCode(code: string | undefined): string | undefined {
   switch (code) {
     case 'TIMEOUT': case 'INVOKE_TIMEOUT': case 'DEVICE_LINK_TIMEOUT': return 'REMOTE_AGENT_TIMEOUT';
     case 'BACKPRESSURE': case 'DEVICE_LINK_BUSY': return 'REMOTE_AGENT_LINK_BUSY';

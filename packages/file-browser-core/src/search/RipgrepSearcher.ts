@@ -157,7 +157,7 @@ export class RipgrepSearcher extends EventEmitter {
     const args = [
       '--json',
       '-F',
-      '--max-count=200',
+      `--max-count=${query.maxMatches}`,
       '--hidden',
       ...TEXT_FILE_GLOB_ARGS,
     ];

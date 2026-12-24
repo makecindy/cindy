@@ -102,7 +102,11 @@
     "removeTitle": "Remover título",
     "managersOnlyTopicNotice": "Apenas o proprietário do grupo e os administradores podem criar novos tópicos. Abra um tópico existente para responder.",
     "newTopic": "Novo tópico",
-    "closeNewTopic": "Fechar editor de tópico"
+    "closeNewTopic": "Fechar editor de tópico",
+    "slowmodeActive": "Modo lento: 1 mensagem a cada {{duration}}",
+    "slowmodeTopicActive": "Modo lento: 1 novo tópico a cada {{duration}}",
+    "slowmodeCooldown": "Modo lento · aguarde {{duration}} para enviar",
+    "slowmodeTopicCooldown": "Modo lento · aguarde {{duration}} para criar um tópico"
   },
   "timeline": {
     "newMessages_one": "{{count}} nova mensagem",
@@ -396,7 +400,18 @@
     "topicPostPermission": "Quem pode criar novos tópicos",
     "topicPostPermissionAll": "Todos os membros",
     "topicPostPermissionManagers": "Apenas proprietário do grupo e administradores",
-    "replyModeTopicAllNote": "No modo tópicos, a resposta automática aplica-se apenas a novos tópicos no feed principal. Respostas dentro de um tópico requerem @menção ou citação."
+    "replyModeTopicAllNote": "No modo tópicos, a resposta automática aplica-se apenas a novos tópicos no feed principal. Respostas dentro de um tópico requerem @menção ou citação.",
+    "slowmodeSection": "Modo lento",
+    "slowmodeOff": "Desativado",
+    "slowmodeSeconds": "{{count}} s",
+    "slowmodeMinutes": "{{count}} min",
+    "slowmodeHours": "{{count}} h",
+    "messageSlowmode": "Intervalo de mensagens",
+    "messageSlowmodeHint": "Espera mínima entre mensagens para membros. Proprietário do grupo, admins e amigos estão isentos.",
+    "topicPostSlowmode": "Intervalo de novos tópicos",
+    "topicPostSlowmodeHint": "Espera mínima para novos tópicos e respostas. Proprietário do grupo, admins e amigos estão isentos.",
+    "topicReplySlowmode": "Intervalo de respostas em tópicos",
+    "topicReplySlowmodeHint": "Espera mínima entre respostas em tópicos. Proprietário do grupo, admins e amigos estão isentos."
   },
   "errors": {
     "memberLimit": "Uma conversa de grupo precisa de 2–6 amigos",
@@ -430,7 +445,15 @@
     "topicPostForbidden": "Apenas o proprietário do grupo e os administradores podem criar novos tópicos.",
     "threadShareForbidden": "Partilhar respostas para o feed principal não está disponível no modo tópicos.",
     "topicRootDeleted": "Este tópico foi eliminado e já não aceita respostas.",
-    "messageDeleteForbidden": "Não tem permissão para eliminar esta mensagem."
+    "messageDeleteForbidden": "Não tem permissão para eliminar esta mensagem.",
+    "slowmodeLimited": "O modo lento está ativo. Aguarde o fim do intervalo antes de enviar novamente.",
+    "topicLocked": "Este tópico está bloqueado e já não aceita respostas.",
+    "topicLockForbidden": "Apenas o proprietário do grupo ou admins podem bloquear ou desbloquear tópicos.",
+    "botInviteForbidden": "Não tem permissão para adicionar amigos a este grupo.",
+    "externalInviteForbidden": "Membros externos não podem convidar novos membros.",
+    "orgPolicyLocked": "Esta definição está bloqueada pela política da organização.",
+    "publicAddressConflict": "Desative a ligação pública do grupo antes de mudar para acesso restrito à organização.",
+    "joinRequestAlreadyDecided": "Este pedido já foi tratado por outro administrador."
   },
   "followUp": {
     "next": "Plano · Próximo passo",
@@ -564,7 +587,15 @@
     "deleteMessageBody": "Esta mensagem será removida permanentemente para todos os membros do grupo.",
     "deleteTopicTitle": "Eliminar este tópico?",
     "deleteTopicMessage": "O tópico original será removido permanentemente. As respostas existentes permanecerão só de leitura.",
-    "deleteMessageConfirm": "Eliminar"
+    "deleteMessageConfirm": "Eliminar",
+    "lockTopic": "Bloquear tópico",
+    "unlockTopic": "Desbloquear tópico",
+    "lockTopicFailed": "Não foi possível atualizar o bloqueio do tópico.",
+    "chatModeSwitchedToTopic": "O modo tópico começa aqui",
+    "chatModeSwitchedToStandard": "A conversa normal continua aqui",
+    "chatModeSwitchedToTopicBy": "{{name}} ativou o modo tópico · novas mensagens aparecem como tópicos",
+    "chatModeSwitchedToStandardBy": "{{name}} mudou para a conversa normal",
+    "openOriginalSession": "Ver conversa original"
   },
   "mask": {
     "toolAccess": "Acesso a ferramentas",
@@ -758,7 +789,37 @@
     "transferLeaveLabel": "Novo responsável do grupo",
     "transferLeaveConfirm": "Transferir e sair",
     "transferLeaveRowHint": "Escolher novo responsável e sair num só passo",
-    "hideQuiet": "Apenas ocultar da minha lista"
+    "hideQuiet": "Apenas ocultar da minha lista",
+    "inviteBotsLocked": "Apenas o proprietário e os administradores podem adicionar amigos.",
+    "inviteBotsLockedExternal": "Membros externos não podem adicionar amigos a este grupo.",
+    "joinControlSection": "Permissões de entrada e convite",
+    "joinRequestsTitle": "Pedidos de adesão",
+    "joinRequestsHint": "Rever pedidos pendentes para entrar neste grupo.",
+    "joinRequestsEmpty": "Sem pedidos de adesão pendentes.",
+    "joinRequestApprove": "Aprovar",
+    "joinRequestReject": "Recusar",
+    "joinRequestRejectAndBan": "Recusar e bloquear",
+    "joinScope": "Quem pode entrar",
+    "joinScopeAny": "Qualquer pessoa",
+    "joinScopeOrgOnly": "Apenas membros da organização",
+    "orgPolicyLockedHint": "Controlado pela política da organização.",
+    "joinScopeOrgOnlyConfirmTitle": "Limitar novas entradas à organização?",
+    "joinScopeOrgOnlyExistingExternal": "Existem atualmente {{count}} membros externos neste grupo. A alteração bloqueia apenas novas entradas externas; os membros atuais não serão removidos.",
+    "joinScopeOrgOnlyDisablePublicAddress": "A ligação pública do grupo será desativada ao mudar para apenas organização.",
+    "joinVerification": "Verificação de entrada",
+    "joinVerificationOpen": "Entrada direta",
+    "joinVerificationExternalApproval": "Externos requerem aprovação",
+    "joinVerificationApprovalRequired": "Todos requerem aprovação",
+    "joinVerificationClosed": "Em pausa (ligações desativadas)",
+    "joinVerificationOpenHint": "Pessoas elegíveis com uma ligação válida podem entrar diretamente.",
+    "joinVerificationExternalApprovalHint": "Membros da organização entram diretamente; contas externas requerem aprovação.",
+    "joinVerificationApprovalRequiredHint": "Entrar por ligação de convite ou pública requer aprovação de proprietário ou admin.",
+    "joinVerificationClosedHint": "Ligações de convite e públicas ficam em pausa até serem reabertas.",
+    "memberInvitePermission": "Quem pode convidar membros",
+    "botInvitePermission": "Quem pode adicionar amigos",
+    "invitePermissionManagers": "Proprietário e admins",
+    "invitePermissionOrgMembers": "Membros da organização",
+    "invitePermissionAllMembers": "Todos os membros"
   },
   "invitation": {
     "join": "Aderir ao grupo",
@@ -786,7 +847,11 @@
       "forbidden": "Contacte quem enviou o convite para confirmar a sua permissão para aderir.",
       "auth": "Inicie sessão e recarregue este convite.",
       "network": "Verifique a sua ligação e tente novamente. Este convite será mantido.",
-      "uncertain": "Ainda não confirmámos se aderiu. Tentar novamente verifica o mesmo pedido de adesão."
+      "uncertain": "Ainda não confirmámos se aderiu. Tentar novamente verifica o mesmo pedido de adesão.",
+      "org_required": "Este grupo é restrito a membros da organização. Mude para a conta da organização correspondente e tente novamente.",
+      "banned": "Não pode entrar neste grupo.",
+      "join_disabled": "A entrada através de ligações de convite está pausada neste grupo.",
+      "approval_required": "Este grupo requer aprovação de um proprietário ou administrador para entrar."
     },
     "joining": "A aderir…",
     "close": "Fechar",
@@ -797,9 +862,21 @@
       "forbidden": "Esta conta não pode aderir",
       "auth": "Inicie sessão primeiro",
       "network": "Não foi possível carregar o convite",
-      "uncertain": "Resultado da adesão não confirmado"
+      "uncertain": "Resultado da adesão não confirmado",
+      "org_required": "Conta da organização necessária",
+      "banned": "Não é possível entrar",
+      "join_disabled": "Entrada em pausa",
+      "approval_required": "Aprovação necessária"
     },
-    "externalFormatError": "Volte a abrir a ligação completa a partir da mensagem original."
+    "externalFormatError": "Volte a abrir a ligação completa a partir da mensagem original.",
+    "requestJoin": "Pedir para entrar",
+    "withdrawRequest": "Retirar pedido",
+    "submitting": "A enviar pedido…",
+    "withdrawing": "A retirar pedido…",
+    "pendingHint": "A aguardar aprovação de um proprietário ou administrador do grupo.",
+    "approvalRequiredHint": "O seu pedido será analisado por um proprietário ou administrador antes de entrar.",
+    "noteLabel": "Nota do pedido (opcional)",
+    "notePlaceholder": "Adicione uma breve nota para os administradores (opcional)"
   },
   "memberCount_many": "{{count}} membros",
   "waitingForOwner": "A aguardar confirmação",
@@ -820,7 +897,10 @@
     "loadReactorsFailed": "Não foi possível carregar quem reagiu",
     "unknownMember": "Membro",
     "you": "Tu",
-    "formerMember": "Antigo membro"
+    "formerMember": "Antigo membro",
+    "remaining_many": "e mais {{count}} pessoas",
+    "remaining_one": "e mais {{count}} pessoa",
+    "remaining_other": "e mais {{count}} pessoas"
   },
   "failureHint": {
     "title": "Respostas falhadas",
@@ -831,6 +911,8 @@
   "topicCard": {
     "replyTopic": "Responder ao tópico",
     "expand": "Expandir",
-    "collapse": "Recolher"
+    "collapse": "Recolher",
+    "lockedBadge": "Bloqueado",
+    "viewTopic": "Ver tópico"
   }
 }

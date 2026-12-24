@@ -5,7 +5,7 @@ export { extractDisplayName } from '../../../../shared/projectDisplayName';
 
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
 import { resolveProjectAliasForSessions, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
-import { isArchivedOrcaWorkerSession, isOrcaLeadSession, isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, isOrcaWorkerHistory, isTaskListSession } from '@/lib/orcaSessionIdentity';
 import { normalizeWorkingDirForGrouping } from '../../../../shared/workingDir';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import {
@@ -63,7 +63,7 @@ export function attachArchivedWorkerSearchSessionIds(
   const extraIdsByComparisonKey = new Map<string, string[]>();
   for (const session of sessions) {
     if (
-      !isArchivedOrcaWorkerSession(session) ||
+      !isOrcaWorkerHistory(session) ||
       session.deviceLinkDeviceId != null ||
       (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir)
     ) {
@@ -112,6 +112,7 @@ export interface GroupSessionsOptions {
   includeDraftsInProjects?: boolean;
   provisionalDraftTaskId?: string | null;
   persistentLocalProjects?: readonly PersistentLocalProject[];
+  includeEmptyLocalProjects?: boolean;
   persistentRemoteProjects?: readonly PersistentRemoteProject[];
   includeEmptyRemoteProjects?: boolean;
   localPlatform?: string;
@@ -146,7 +147,7 @@ export function buildPersistentLocalProjects(
   for (const session of sessions) {
     if (
       (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) ||
-      isOrcaWorkerSession(session) ||
+      !isTaskListSession(session) ||
       session.remoteHostId != null ||
       session.deviceLinkDeviceId != null
     ) {
@@ -195,6 +196,33 @@ export function persistentProjectMatchesVendor(
   return typeof vendor === 'string'
     ? knownKinds.includes(vendor)
     : knownKinds.some((agentKind) => vendor({ agentKind }));
+}
+
+export function filterSidebarProjectNodes(
+  projects: readonly ProjectNode[],
+  options: {
+    vendorPredicate?: ((session: { agentKind: string; providerId?: string | null; source?: string | null }) => boolean) | null;
+    hideEmptyProjects?: boolean;
+  } = {},
+): ProjectNode[] {
+  const { vendorPredicate, hideEmptyProjects = false } = options;
+  return projects.flatMap((project) => {
+    const matchingSessions = vendorPredicate
+      ? project.sessions.filter(vendorPredicate)
+      : project.sessions;
+    const unpinnedSessions = matchingSessions.filter((session) => session.pinnedAt == null);
+    if (hideEmptyProjects) {
+      return unpinnedSessions.length > 0 ? [withProjectSessions(project, unpinnedSessions)] : [];
+    }
+    if (
+      matchingSessions.length === 0 &&
+      ((!project.isPersistentLocal && !project.isPersistentRemote) ||
+        (vendorPredicate && !persistentProjectMatchesVendor(project, vendorPredicate)))
+    ) {
+      return [];
+    }
+    return [withProjectSessions(project, unpinnedSessions)];
+  });
 }
 
 export function projectIdentityKeyForSession(
@@ -322,8 +350,6 @@ const toMs = (iso: string | null | undefined): number => {
 const sortTimeMs = (s: Session): number =>
   toMs(getSessionListActivityAt(s));
 
-const sortTimeIso = (s: Session): string => getSessionListActivityAt(s);
-
 export const compareSessionsBySortTimeDesc = (a: Session, b: Session): number =>
   sortTimeMs(b) - sortTimeMs(a);
 
@@ -345,6 +371,23 @@ export const compareSessionsByStatusThenSortTimeDesc = (a: Session, b: Session):
   return sortTimeMs(b) - sortTimeMs(a);
 };
 
+function sortedByStatusAndActivity(sessions: readonly Session[], latestIso = '') {
+  let latestMs = toMs(latestIso);
+  const sorted = sessions
+    .map((session) => {
+      const iso = getSessionListActivityAt(session);
+      const time = toMs(iso);
+      if (time > latestMs) {
+        latestMs = time;
+        latestIso = iso;
+      }
+      return { session, rank: statusRank(session), time };
+    })
+    .sort((a, b) => a.rank - b.rank || b.time - a.time)
+    .map(({ session }) => session);
+  return { sorted, latestIso };
+}
+
 export const comparePinnedByStatusThenPinnedDesc = (a: Session, b: Session): number => {
   const r = statusRank(a) - statusRank(b);
   if (r !== 0) return r;
@@ -353,7 +396,7 @@ export const comparePinnedByStatusThenPinnedDesc = (a: Session, b: Session): num
 
 export function pinnedSessionIdsInDisplayOrder(sessions: readonly Session[]): string[] {
   return sessions
-    .filter((s) => s.pinnedAt != null && !isOrcaWorkerSession(s))
+    .filter((s) => s.pinnedAt != null && isTaskListSession(s))
     .slice()
     .sort(comparePinnedByStatusThenPinnedDesc)
     .map((s) => s.id);
@@ -398,7 +441,7 @@ export function groupSessions(
     const deviceId = member.deviceLinkDeviceId;
     if (!deviceId || options.remoteProjectAliases?.get(deviceId)?.platform !== 'win32'
       || member.status === 'deleted' || (member.workspaceKind === 'dialogue' && !member.companion?.taskProjectDir)
-      || isOrcaWorkerSession(member)) continue;
+      || !isTaskListSession(member)) continue;
     const workingDir = normalizeWorkingDir(sessionTaskProjectDirectory(member));
     if (!workingDir?.startsWith('//')) continue;
     const comparisonKey = remoteComparisonKey(deviceId, workingDir);
@@ -428,7 +471,7 @@ export function groupSessions(
 
   const aliasMembersByProject = new Map<string, Session[]>();
   for (const member of aliasMembers) {
-    if (member.status === 'deleted' || (member.workspaceKind === 'dialogue' && !member.companion?.taskProjectDir) || isOrcaWorkerSession(member)
+    if (member.status === 'deleted' || (member.workspaceKind === 'dialogue' && !member.companion?.taskProjectDir) || !isTaskListSession(member)
       || !member.deviceLinkDeviceId) continue;
     const dir = normalizeWorkingDir(sessionTaskProjectDirectory(member));
     if (!dir) continue;
@@ -439,7 +482,7 @@ export function groupSessions(
   }
 
   const pinned = sessions
-    .filter((s) => s.pinnedAt != null && !isOrcaWorkerSession(s))
+    .filter((s) => s.pinnedAt != null && isTaskListSession(s))
     .slice()
     .sort(comparePinnedByStatusThenPinnedDesc);
 
@@ -466,7 +509,7 @@ export function groupSessions(
   const groups = new Map<string, Session[]>();
   const identityByKey = new Map<string, ProjectIdentity>();
   for (const s of remaining) {
-    if (isOrcaWorkerSession(s)) continue;
+    if (!isTaskListSession(s)) continue;
     if (s.workspaceKind === 'dialogue' && !s.companion?.taskProjectDir) {
       dialogues.push(s);
       continue;
@@ -474,8 +517,11 @@ export function groupSessions(
     const dir = normalizeWorkingDir(sessionTaskProjectDirectory(s));
     const noPhysicalMessages = (s._count?.messages ?? 0) === 0;
     const isOrcaLead = isOrcaLeadSession(s);
-    const isAutoPlacedSession =
-      !!s.companion?.taskProjectDir || s.source === 'scheduler' || s.source === 'plugin' || s.id === options.provisionalDraftTaskId;
+    const isAutoPlacedSession = !!s.companion?.taskProjectDir
+      || (s.workspaceKind === 'project' && !!s.createdBySession?.sessionId)
+      || s.source === 'scheduler'
+      || s.source === 'plugin'
+      || s.id === options.provisionalDraftTaskId;
     if (
       dir == null ||
       (!options.includeDraftsInProjects &&
@@ -547,6 +593,7 @@ export function groupSessions(
     const comparisonKey = projectKeyComparisonKey(seedKey, localPlatform);
     const projectKey = (comparisonKey && localProjectKeyByComparison.get(comparisonKey)) ?? seedKey;
     if (!groups.has(projectKey)) {
+      if (options.includeEmptyLocalProjects === false) continue;
       groups.set(projectKey, []);
       identityByKey.set(projectKey, {
         scope: 'local',
@@ -578,9 +625,6 @@ export function groupSessions(
       }
     }
   }
-
-  dialogues.sort(compareSessionsByStatusThenSortTimeDesc);
-  unclassified.sort(compareSessionsByStatusThenSortTimeDesc);
 
   const allProjectKeys = Array.from(groups.keys());
   const allDisplayDirs = allProjectKeys.map(
@@ -630,16 +674,7 @@ export function groupSessions(
   const projects: ProjectNode[] = [];
   for (const [projectKey, sess] of groups) {
     const identity = identityByKey.get(projectKey);
-    const sorted = sess.slice().sort(compareSessionsByStatusThenSortTimeDesc);
-    let latestIso = persistentLastUsedByKey.get(projectKey) ?? '';
-    let latestMs = toMs(latestIso);
-    for (const s of sess) {
-      const t = sortTimeMs(s);
-      if (t > latestMs) {
-        latestMs = t;
-        latestIso = sortTimeIso(s);
-      }
-    }
+    const { sorted, latestIso } = sortedByStatusAndActivity(sess, persistentLastUsedByKey.get(projectKey));
     const minSeg = minSegByDir.get(projectKey) ?? 1;
 
     const workingDir = identity?.workingDir ?? projectKey;
@@ -691,5 +726,10 @@ export function groupSessions(
 
   projects.sort(compareProjectsByLatestSessionDesc);
 
-  return { pinned, dialogues, unclassified, projects };
+  return {
+    pinned,
+    dialogues: sortedByStatusAndActivity(dialogues).sorted,
+    unclassified: sortedByStatusAndActivity(unclassified).sorted,
+    projects,
+  };
 }

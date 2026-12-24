@@ -85,9 +85,19 @@ describe('classifyProviderError', () => {
     { code: 'organization_usage_limit_exceeded' },
     { code: 'insufficient_quota' },
     { type: 'insufficient_quota' },
+    { type: 'budget_exceeded', code: '429', budget: { scope: 'user' } },
+    { type: 'budget_exceeded', code: '429' },
+    { type: 'insufficient_balance_error', code: '429' },
   ])('classifies HTTP 429 billing evidence $code$type', (error) => {
     expect(classifyProviderError({ status: 429, bodyText: JSON.stringify({ error }) }))
       .toMatchObject({ code: 'QUOTA_EXCEEDED', retryable: false });
+  });
+
+  it('keeps a 429 with budget wording but a rate-limit type retryable', () => {
+    expect(classifyProviderError({
+      status: 429,
+      bodyText: JSON.stringify({ error: { type: 'rate_limit_error', code: 'rate_limit_exceeded', message: 'budget_exceeded' } }),
+    })).toMatchObject({ code: 'RATE_LIMITED', retryable: true });
   });
 
   it('preserves a structured rate-limit code ahead of a compatibility type', () => {
@@ -480,6 +490,26 @@ function fakeResponse(status: number, body = ''): Response {
   return new Response(body, { status });
 }
 
+it.each([
+  ['https://open.bigmodel.cn/api/anthropic', '1113', 'QUOTA_EXCEEDED'],
+  ['https://open.bigmodel.cn/api/anthropic', 1113, 'QUOTA_EXCEEDED'],
+  ['https://open.bigmodel.cn/api/anthropic', '1302', 'RATE_LIMITED'],
+  ['https://open.bigmodel.cn.example.org/api/anthropic', '1113', 'RATE_LIMITED'],
+] as const)('classifies HTTP 429 from %s with business code %s', async (baseUrl, code, expected) => {
+  const response = fakeResponse(429, JSON.stringify({ error: { code, message: 'fixture' } }));
+  response.headers.set('retry-after', '30');
+  const result = await runProviderProbe({
+    agent: 'claude-code', baseUrl, modelId: 'glm-5.4', wireProtocol: 'anthropic-messages',
+  }, async () => response);
+  expect(result).toMatchObject({ ok: false, status: 429, code: expected });
+  if (expected === 'QUOTA_EXCEEDED') {
+    expect(result).toMatchObject({ detail: 'Zhipu 1113' });
+    expect(result).not.toHaveProperty('retryAt');
+  } else {
+    expect(result).toHaveProperty('retryAt');
+  }
+});
+
 function fakeOpenAiList(ids: string[]): Response {
   return fakeResponse(200, JSON.stringify({ object: 'list', data: ids.map(id => ({ object: 'model', id })) }));
 }
@@ -816,6 +846,17 @@ it.each(['billing', 'auth'] as const)('requires fresh direct success or an expli
 }, 10_000);
 
 describe('runProviderProbe（注入 fetch，不联网）', () => {
+  it.each([
+    ['budget_exceeded', 'insufficient_quota'],
+    ['insufficient_balance_error', 'credit_balance_exhausted'],
+  ])('reports %s using an existing connection-probe billing code', async (type, billingCode) => {
+    const result = await runProviderProbe(
+      { agent: 'codex', baseUrl: 'http://127.0.0.1:38383/v1', modelId: 'probe-model', apiKey: 'local-fixture' },
+      async () => Response.json({ error: { type, code: '429' } }, { status: 429 }),
+    );
+    expect(result).toMatchObject({ ok: false, status: 429, code: 'QUOTA_EXCEEDED', billingCode });
+  });
+
   it.each([
     [400, '400 The provided model identifier is invalid.', 'MODEL_NOT_FOUND', undefined],
     [403, '403 invalid token', 'AUTH_INVALID', undefined],

@@ -4,12 +4,14 @@ export default {
   real:'ModelAdvancedDrawer, ModelPriceOverrideDialog, buildUnionRows, bundled per-engine reasoning metadata, preference writes, themes and translations',
   notCovered:'Account entitlement, live model calls and persistent quote storage; quote API, host context result and speed availability use fixtures',
   cases:{
+    'byok-upstream':{about:'An upstream-locked BYOK model shows the eligibility requirement in place of plugin settings'},
     'byok-bound':{about:'BYOK model with a built-in engine and an available enterprise-bound plugin engine'},
     'byok-plugin-only-list':{about:'Plugin-only BYOK list facts, discount and the shared model access switch'},
     'byok-plugin-only':{about:'Plugin-only BYOK model with an unavailable local engine and a settings action'},
     pricing:{about:'Inline API price editing through the unchanged quote API'},
     'pricing-narrow':{about:'Inline API prices at phone width', viewport:{width:320,height:800}},
     'pricing-switch':{about:'The model dialog holds its geometry while the next harness quote is pending', viewport:{width:1200,height:1200}},
+    'custom-reasoning':{about:'Custom model without declared reasoning levels offers automatic, two manual presets and omission'},
     'image-unknown':{about:'Undeclared image input: two explicit choices, no default'},
     'image-unsupported':{about:'Unsupported catalog default restores inheritance'},
     'image-mixed':{about:'Different engine defaults require an explicit common choice'},
@@ -25,6 +27,24 @@ export default {
     'owner-repair':{about:'Same-owner generation change recovers an in-flight image capability save'},
   },
   async check(page,ui) {
+    if (ui.case === 'custom-reasoning') {
+      if (ui.role === 'before') return;
+      await page.getByText(await ui.t('settings.providers.models.advanced.reasoningUnknownHint')).waitFor();
+      const trigger = page.getByRole('combobox', { name: await ui.t('newChat.modelSelector.effortLabel'), exact: true });
+      await trigger.click();
+      await page.getByRole('option', { name: await ui.t('settings.providers.models.advanced.reasoningOmit') }).waitFor();
+      if (await page.getByRole('option').count() !== 4) throw Error('Missing manual reasoning choices');
+      await ui.capture('reasoning-options');
+      await page.getByRole('option').nth(1).click();
+      const defaults = page.getByText(await ui.t('settings.providers.models.advanced.defaultEffort'), { exact: true });
+      await defaults.waitFor();
+      await ui.capture('reasoning-enabled');
+      await trigger.click();
+      await page.getByRole('option', { name: await ui.t('settings.providers.connection.modelTypeAutomatic'), exact: true }).click();
+      await defaults.waitFor({ state: 'hidden' });
+      await page.getByText(await ui.t('settings.providers.models.advanced.reasoningUnknownHint')).waitFor();
+      return;
+    }
     if (ui.case === 'byok-plugin-only-list') {
       if (ui.role === 'before') return;
       const name = 'Sonnet 5.5 · Droid';
@@ -54,11 +74,19 @@ export default {
       return;
     }
     if (ui.case.startsWith('byok-')) {
-      await page.getByRole('button', { name: await ui.t('settings.providers.models.advanced.openAria', { name: ui.case === 'byok-plugin-only' ? 'Sonnet 5.5 · Droid' : 'Sonnet 5.5' }) }).click();
+      const name = ['byok-plugin-only', 'byok-upstream'].includes(ui.case) ? 'Sonnet 5.5 · Droid' : 'Sonnet 5.5';
+      await page.getByRole('button', { name: await ui.t('settings.providers.models.advanced.openAria', { name }) }).click();
       const dialog = page.getByRole('dialog');
       const row = dialog.getByRole('group', { name: 'Factory Droid', exact: true });
-      await row.locator('img').waitFor();
       await row.getByText(await ui.t('newChat.pluginEngines.byokEnterpriseManaged')).waitFor();
+      if (ui.case === 'byok-upstream') {
+        await row.getByText(await ui.t('newChat.modelSelector.upstreamApplication.pluginSettingsLocked')).waitFor();
+        if (await dialog.getByRole('button', { name: await ui.t('pluginUi.settings'), exact: true }).count())
+          throw new Error('A locked supplier cannot open plugin settings');
+        await ui.capture('locked-engine-support');
+        return;
+      }
+      await row.locator('img').waitFor();
       if (await row.getByRole('switch').count()) throw new Error('The enterprise plugin row must be read-only');
       if (ui.case === 'byok-plugin-only') {
         const settings = row.getByRole('button', { name: await ui.t('pluginUi.settings'), exact: true });
@@ -120,7 +148,9 @@ export default {
     }
     if (ui.case.startsWith('pricing')) {
       const price = page.getByRole('region', { name: await ui.t('settings.providers.models.advanced.pricing'), exact: true });
-      const input = price.getByRole('spinbutton', { name: await ui.t('settings.providers.models.priceOverride.input'), exact: true });
+      const inputName = { name: await ui.t('settings.providers.models.priceOverride.input'), exact: true };
+      const textInput = price.getByRole('textbox', inputName);
+      const input = ui.role === 'before' ? textInput.or(price.getByRole('spinbutton', inputName)) : textInput;
       await input.waitFor();
       await page.waitForFunction(label => document.querySelector('input[aria-label="' + label + '"]')?.value === '1.2', await ui.t('settings.providers.models.priceOverride.input'));
       await price.scrollIntoViewIfNeeded();

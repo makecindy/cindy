@@ -8,6 +8,7 @@ import { createLiziMcpProviders } from '@cindy/mcps';
 import { refreshBrowserRuntimeConfigDir } from '@cindy/browser-control-runtime';
 import { createBrowserRuntime, type BrowserRuntimePorts } from '../../../desktop/src/main/mcp-integrations/browser.js';
 import { createComputerRuntime } from '../../../desktop/src/main/mcp-integrations/computer.js';
+import { decodeComputerRpcError } from '../../../desktop/src/main/mcp-integrations/computer-contract.js';
 import { createBrowserBackendSettingsStore } from '../../../desktop/src/main/browser-backend-settings-store.js';
 import { createUserRecipeLoader } from '../../../desktop/src/main/browser-recipes/loader.js';
 import { createUserRecipeWriter } from '../../../desktop/src/main/browser-recipes/writer.js';
@@ -115,7 +116,8 @@ export function createHostPlatformTools(options: {
       callTool: async (name: string, args: Record<string, unknown>, context?: any) => {
         if (context?.agentKind !== 'codex' && !registry.isEnabled('computer')) throw Error('COMPUTER_USE_DISABLED');
         const { signal, ...metadata } = context ?? {};
-        return options.client!.call({ method: 'computer.call', name, args, context: metadata }, { signal, sessionId: metadata.sessionId });
+        return options.client!.call({ method: 'computer.call', name, args, context: metadata }, { signal, sessionId: metadata.sessionId })
+          .catch(decodeComputerRpcError);
       },
       isSecureTarget: async (target: any) => options.client!.call({ method: 'computer.secureTarget', target }) as Promise<boolean>,
       describeDesktop: async () => options.client!.call({ method: 'computer.describe' }) as Promise<any>,
@@ -128,6 +130,7 @@ export function createHostPlatformTools(options: {
     providers,
     browser: {
       ...browser,
+      getHostBrowserBackendStore: settings.getHostBrowserBackendStore,
       openBrowserForLogin: (openOptions?: { assertBeforeStart?: () => void }) =>
         browser.openBrowserForLogin({
           assertBeforeStart: () => {

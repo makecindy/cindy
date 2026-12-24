@@ -320,12 +320,15 @@ describe('codexHttpBridge', () => {
     }
   });
 
-  it('normalizes hidden run_tool JSON objects without losing concurrent inputs or receipts', async () => {
+  it.each([
+    { extraServers: 39, declared: true },
+    { extraServers: 59, declared: false },
+  ])('normalizes run_tool JSON objects and preserves receipts with $extraServers extra servers', async ({ extraServers, declared }) => {
     const received = vi.fn(async (input: { name: string; args: Record<string, unknown> }) => ({
       content: [{ type: 'text' as const, text: JSON.stringify(input) }],
     }));
     const noargs = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'noargs' }] }));
-    const serverNames = ['cindy_helper', ...Array.from({ length: 39 }, (_, i) => `extra_${i}`)];
+    const serverNames = ['cindy_helper', ...Array.from({ length: extraServers }, (_, i) => `extra_${i}`)];
     const serverFactories = Object.fromEntries(serverNames.map(name => [name, () => {
       const server = new McpServer({ name, version: '1' });
       server.registerTool('list_tools', { inputSchema: {} }, noargs);
@@ -349,7 +352,11 @@ describe('codexHttpBridge', () => {
     try {
       const listed = (await client.listTools()).tools.map(tool => tool.name);
       expect(listed).toContain('run_tool');
-      expect(listed).not.toContain('call_tool');
+      expect(listed.includes('call_tool')).toBe(declared);
+      expect(listed.includes('list_tools')).toBe(declared);
+      const help = await client.callTool({ name: 'describe_tool', arguments: {} });
+      const index = JSON.parse((help.content as [{ text: string }])[0].text);
+      expect(index).toContainEqual({ name: 'call_tool', summary: 'Call a tool that list_tools returned.', declared });
       const invoke = (input: unknown) => client.callTool({
         name: 'run_tool', arguments: { name: 'call_tool', arguments: input },
       });
@@ -385,6 +392,11 @@ describe('codexHttpBridge', () => {
       expect(downstreamError.isError).toBe(true);
       expect(JSON.stringify(downstreamError)).toContain('call_tool');
       expect(received).toHaveBeenCalledTimes(3);
+      if (declared) {
+        expect((await client.callTool({ name: 'call_tool', arguments: object })).content)
+          .toEqual([{ type: 'text', text: JSON.stringify(object) }]);
+        expect(received).toHaveBeenCalledTimes(4);
+      }
     } finally {
       recorder.dispose();
       await client.close();
@@ -2266,6 +2278,13 @@ describe('codexHttpBridge', () => {
           content: [{ type: 'text', text: Array.isArray(args?.command) && args.command[0] === 'drafts' ? cardPayload : '{"ok":true,"result":{"plain":1}}' }],
         }),
       );
+      server.registerTool(
+        'call_tool',
+        { description: 'Multiplexed call', inputSchema: { name: z.string(), args: z.record(z.string(), z.unknown()).optional() } },
+        async ({ name, args }) => name === 'ghost_call'
+          ? { content: [{ type: 'text', text: cardPayload }] }
+          : { content: [{ type: 'text', text: 'invalid' }] },
+      );
       return server;
     };
 
@@ -2301,6 +2320,18 @@ describe('codexHttpBridge', () => {
           content: 'truncated plain output',
         }),
       ).toBeNull();
+
+      await client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'ghost_call', args: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } } },
+        _meta: { threadId: 'codex-thread-1' },
+      } as Parameters<Client['callTool']>[0]);
+      expect(recoverHostMcpPresentationResult({
+        sessionId: 'codex-sess-1',
+        toolName: 'mcp:cindy:ghost_call',
+        input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+        content: 'truncated multiplexed output',
+      })).toEqual(cardPayload);
 
       await client.callTool({
         name: 'ghost_call',
@@ -2785,6 +2816,70 @@ describe('codexHttpBridge', () => {
     } finally {
       setSpy.mockRestore();
       clearSpy.mockRestore();
+    }
+  });
+
+  it('invokes mcpServer.close() when bridge sessions close via instance teardown or DELETE', async () => {
+    const closeSpy = vi.fn();
+    const bridge = await startCodexHttpBridge({
+      serverFactories: {
+        echo: () => {
+          const server = createTestServer();
+          const originalClose = server.close.bind(server);
+          server.close = async () => {
+            closeSpy();
+            await originalClose();
+          };
+          return server;
+        },
+      },
+      logger: noopLogger(),
+    });
+    try {
+      const headers = {
+        Authorization: `Bearer ${bridge.token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      };
+      const initBody = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'codex', version: '1.0.0' },
+        },
+      });
+      const res1 = await fetch(`${bridge.url('echo')}?instance=inst-close-1`, {
+        method: 'POST',
+        headers,
+        body: initBody,
+      });
+      expect(res1.status).toBe(200);
+      await res1.text();
+      bridge.closeSessionInstance('inst-close-1');
+      await vi.waitFor(() => expect(closeSpy).toHaveBeenCalledTimes(1));
+
+      const res2 = await fetch(`${bridge.url('echo')}?instance=inst-close-2`, {
+        method: 'POST',
+        headers,
+        body: initBody,
+      });
+      expect(res2.status).toBe(200);
+      const mcpSessionId = res2.headers.get('mcp-session-id')!;
+      await res2.text();
+      const del = await fetch(`${bridge.url('echo')}?instance=inst-close-2`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${bridge.token}`,
+          'mcp-session-id': mcpSessionId,
+        },
+      });
+      expect(del.status).toBe(200);
+      await vi.waitFor(() => expect(closeSpy).toHaveBeenCalledTimes(2));
+    } finally {
+      await bridge.shutdown();
     }
   });
 });
