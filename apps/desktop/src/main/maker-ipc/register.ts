@@ -9361,6 +9361,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (saved?.kind === 'applied' && !saved.binding) return empty;
     const entry = saved?.kind === 'applied' && saved.binding
       ? { ...saved.binding, at: 0 } : peekModelGroupSessionBinding(sessionId);
+    if (!entry && saved?.kind !== 'route') return empty;
     try {
       return projectModelGroupSessionListBinding({
         deferredManual: saved?.kind === 'manual',

@@ -12220,6 +12220,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (na tomada)",
+      "keepAwakeOnBattery": "Manter o computador ativo na bateria",
+      "batteryHint": "Desative esta opção para seguir as configurações de suspensão do sistema ao usar a bateria.",
+      "batteryPrivacyHint": "A tela de privacidade mantém o computador ativo também na bateria.",
       "title": "Quando você está fora",
       "mode": {
         "system": {
@@ -19839,6 +19843,9 @@
       "attachmentSourceUnavailableNamed": "O anexo “{{name}}” não está mais disponível",
       "attachmentSourceUnavailable": "Um anexo não está mais disponível",
       "attachmentSourceUnavailableRecovery": "Remova o anexo ou adicione-o novamente antes de enviar a mensagem.",
+      "workdirMissing": "O diretório de trabalho desta tarefa não existe mais, então sua mensagem não foi enviada.",
+      "workdirMissingQueuedRecovery": "Sua mensagem continua salva. Restaure o diretório e selecione “Tentar novamente” para enviá-la sem alterações, ou inicie uma nova tarefa para continuar.",
+      "workdirMissingRecovery": "Restaure o diretório antes de tentar novamente ou inicie uma nova tarefa para continuar.",
       "attachmentAccessDeniedRecovery": "Salve uma cópia em Downloads ou em outra pasta acessível, remova o anexo original e adicione a cópia usando o botão de anexo antes de enviar novamente.",
       "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajuste sua solicitação ou troque de modelo para tentar novamente.",
       "overloadRetryingWithProvider": "{{provider}} está temporariamente sobrecarregado. Tentando novamente ({{attempt}}/{{maxAttempts}})…",

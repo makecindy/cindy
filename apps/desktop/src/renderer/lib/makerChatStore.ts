@@ -9,7 +9,10 @@ import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-s
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { isExecutionPausedLocks, isHiddenPendingQueueClientId, isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
-import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
+import {
+  hasUnpausedQueuedInput,
+  resolveWorkdirBlockedQueueHeadClientId,
+} from '@/features/cc-agent/lib/queuedInputStatus';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
 import { isMemberTokenLimitPaused } from '../../shared/providerShareBudget';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
@@ -2526,6 +2529,7 @@ export type SessionChatLightState = Pick<
   historyWindowHasIsland: boolean;
   queueHeadRetry: boolean;
   inputNotDispatched: boolean;
+  blockedQueueHeadClientId: string | null;
   failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
 };
@@ -2783,6 +2787,7 @@ export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
   historyWindowHasIsland: false,
   queueHeadRetry: false,
   inputNotDispatched: false,
+  blockedQueueHeadClientId: null,
   worktreeRestoreRecheckKey: null,
 });
 
@@ -10613,6 +10618,12 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     errorRetryText: state.errorRetryText,
     inputNotDispatched: state.inputRecovery?.kind === 'queue-head'
       && queueHead?.clientId === state.inputRecovery.clientId,
+    blockedQueueHeadClientId: resolveWorkdirBlockedQueueHeadClientId({
+      inputRecovery: state.inputRecovery,
+      queueHeadClientId: queueHead?.clientId,
+      error: state.error,
+      recoverableError: state.recoverableError,
+    }),
     failedLocalCodexProviderId: state.inputRecovery?.kind === 'queue-head' && queueHead?.clientId === state.inputRecovery.clientId
       ? state.inputRecovery.failedLocalCodexProviderId : undefined,
     worktreeRestoreRecheckKey: worktreeRestoreRecheckKey(state.error, state.inputRecovery),
@@ -10690,6 +10701,7 @@ function lightStateEqualsExceptAgentStatus(
     a.worktreeRestoreRecheckKey === b.worktreeRestoreRecheckKey &&
     a.queueHeadRetry === b.queueHeadRetry &&
     a.inputNotDispatched === b.inputNotDispatched &&
+    a.blockedQueueHeadClientId === b.blockedQueueHeadClientId &&
     a.failedLocalCodexProviderId === b.failedLocalCodexProviderId &&
     a.errorCanContinue === b.errorCanContinue &&
     a.errorInstanceId === b.errorInstanceId &&
@@ -10864,10 +10876,18 @@ function hasPausedQueue(sessionId: string): boolean {
 function hasQueuedInput(sessionId: string): boolean {
   const state = sessions.get(sessionId);
   if (!state) return false;
+  const queueHead = state.inputRecovery?.kind === 'queue-head'
+    ? queueRowAtFront(state.pendingQueue, state.inputRecovery.clientId, state.queueHoldPerMessage) : undefined;
   return hasUnpausedQueuedInput({
     queuedCount: state.pendingQueue.filter((item) => !isHiddenPendingQueueClientId(item.clientId)).length,
     queuePaused: state.queuePaused,
     queueInteractionLocks: state.queueInteractionLocks,
+    queueHeadBlocked: resolveWorkdirBlockedQueueHeadClientId({
+      inputRecovery: state.inputRecovery,
+      queueHeadClientId: queueHead?.clientId,
+      error: state.error,
+      recoverableError: state.recoverableError,
+    }) !== null,
   });
 }
 
