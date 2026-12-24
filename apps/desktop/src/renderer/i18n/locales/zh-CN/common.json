@@ -6535,6 +6535,8 @@
       },
       "emptySlot": "未选择",
       "customHint": "所选模型按顺序尝试；内置审核模型不可用时，也用于自动审核兜底。所选供应商会收到审核上下文，包括消息与引用内容、Agent 的公开文字（仅作参考）、任务与操作详情及拦截记录、身份与权限、文件路径和操作系统。",
+      "autoReviewBillingHint": "Cindy 应用的自动审核会先使用内置审核模型，再用辅助模型：先是付费的 Cindy AI 审核模型，其次是可用的内置 OpenAI 订阅审核模型。因此，只更换辅助模型并不能避免审核消耗 Cindy AI 余额。自定义辅助链只会在这些内置候选都不可用后才被尝试。引擎自身的原生审核与这里的应用自动审核是两回事。",
+      "autoReviewDisableCindyHint": "如果完全不用 Cindy AI，请在模型供应商中停用 Cindy AI 供应商，并在自定义中选择其他供应商的模型。停用供应商是全局的：该供应商的模型在所有地方都不可用，不只是自动审核和辅助功能，自动推荐也无法使用。即便如此，可用的 OpenAI 订阅审核模型仍会先于你的自定义兜底被尝试。",
       "compatibilityHint": "这里只列出兼容的文本模型。仅生图来源和暂不支持的协议（包括 Google 原生协议）不会出现。使用 Gemini 文本模型时，添加采用 OpenAI Chat 的 Google Gemini API 连接。",
       "claudeSubscriptionHint": "Claude 订阅适用于内置 Claude Code 引擎。要在此使用 Claude 模型，请选择已配置 API 密钥的兼容供应商。API 用量与订阅分开计费。",
       "signInHint": "登录 Cindy 后可使用自动推荐；未登录时请在自定义中选择已配置的其他供应商模型。",
