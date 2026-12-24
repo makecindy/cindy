@@ -305,7 +305,7 @@ it.each(['poll before sweep', 'refresh during send'] as const)('delivers a queue
   }
 });
 
-it.each(['backoff', 'restart', 'recovered'] as const)('unblocks the next WeChat turn after upload retries: %s', async mode => {
+it.each(['backoff', 'restart', 'recovered', 'refresh', 'continuous-refresh'] as const)('unblocks the next WeChat turn after upload retries: %s', async mode => {
   vi.useFakeTimers();
   const { sql, db } = await openWechatTestDb();
   const { WechatTaskStore } = await import('../../im/wechat/taskStore');
@@ -323,8 +323,15 @@ it.each(['backoff', 'restart', 'recovered'] as const)('unblocks the next WeChat 
     conversationEpoch: 0, contextToken: id + '-context', payloadJson: JSON.stringify({ text: id, attachments: [], unsupportedMedia: [] }),
   });
   const transport = blockingLiveTransport();
+  const refreshDuringSend = mode === 'refresh' || mode === 'continuous-refresh';
+  const recovered = mode === 'recovered' || mode === 'refresh';
+  const expectedAttempts = refreshDuringSend ? 7 : 6;
   const uploads = vi.fn<WechatTransport['uploadMedia']>(async () => {
-    if (mode === 'recovered' && uploads.mock.calls.length === 6) {
+    const attempt = uploads.mock.calls.length;
+    if (refreshDuringSend && (attempt === 6 || (mode === 'continuous-refresh' && attempt > 6))) {
+      await store.refreshPendingOutboxContext({ bindingEpoch, peerId: 'owner', contextToken: 'updated-' + attempt, now });
+    }
+    if (recovered && attempt === expectedAttempts) {
       return { ref: { kind: 'file' }, fileName: 'reply.txt' };
     }
     throw new WechatIlinkError('NETWORK_ERROR', 'synthetic upload failure', true);
@@ -378,21 +385,23 @@ it.each(['backoff', 'restart', 'recovered'] as const)('unblocks the next WeChat 
     }
     await vi.waitFor(() => expect(status('next')).toBe('completed'));
     expect(dispatched).toEqual(['other', 'next']);
-    expect(status('first')).toBe(mode === 'recovered' ? 'completed' : 'failed_terminal');
+    expect(status('first')).toBe(recovered ? 'completed' : 'failed_terminal');
     expect(sql.prepare("SELECT status, attempts FROM wechat_outbox WHERE task_id='first' ORDER BY chunk_index").all()).toEqual([
       { status: 'delivered', attempts: 1 },
-      { status: mode === 'recovered' ? 'delivered' : 'failed_terminal', attempts: 6 },
+      { status: recovered ? 'delivered' : 'failed_terminal', attempts: expectedAttempts },
     ]);
-    if (mode !== 'recovered') {
+    if (!recovered) {
       expect(sql.prepare("SELECT last_error_code FROM wechat_inbox WHERE id='first'").pluck().get()).toBe('NETWORK_ERROR');
       expect(transport.sendMedia).not.toHaveBeenCalled();
     } else {
-      expect(transport.sendMedia).toHaveBeenCalledWith(expect.objectContaining({ contextToken: 'new-context', clientId: 'media-client' }), expect.any(AbortSignal));
+      expect(transport.sendMedia).toHaveBeenCalledWith(expect.objectContaining({
+        contextToken: refreshDuringSend ? 'updated-6' : 'new-context', clientId: 'media-client',
+      }), expect.any(AbortSignal));
     }
     now += 120_000;
     await store.refreshPendingOutboxContext({ bindingEpoch, peerId: 'owner', contextToken: 'later', now });
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(uploads).toHaveBeenCalledTimes(6);
+    expect(uploads).toHaveBeenCalledTimes(expectedAttempts);
     expect(vi.mocked(transport.sendMessage).mock.calls.filter(([input]) => input.clientId === 'body-client')).toHaveLength(1);
   } finally {
     await im.dispose();

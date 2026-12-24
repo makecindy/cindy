@@ -2014,7 +2014,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     const sentNotices = new Set<string>();
     for (const item of await store.listDueOutbox(bindingEpoch, this.#now())) {
       if (!this.#isSendEpochCurrent(bindingEpoch, signal)) return;
-      for (let immediateAttempt = 0; immediateAttempt < OUTBOX_ATTEMPTS_PER_ROUND; immediateAttempt += 1) {
+      let retryWithFreshContext = false;
+      for (let immediateAttempt = 0; immediateAttempt <= OUTBOX_ATTEMPTS_PER_ROUND; immediateAttempt += 1) {
         if (!this.#isSendEpochCurrent(bindingEpoch, signal)) return;
         const priorAttempts = item.attempts + immediateAttempt;
         if (!(await store.claimOutbox(bindingEpoch, item.id, priorAttempts))) break;
@@ -2035,16 +2036,18 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         } catch (error) {
           const failure = classifyOutboxSendError(error);
           const attempts = priorAttempts + 1;
-          const retryNow = failure.retryable && attempts % OUTBOX_ATTEMPTS_PER_ROUND !== 0;
-          const terminal = !failure.retryable || (
-            !retryNow && item.blocksQueuedTask === 1 && attempts >= BLOCKING_OUTBOX_ATTEMPT_LIMIT &&
-            this.#isSendEpochCurrent(bindingEpoch, signal)
-          );
-          await store.recordOutboxFailure({
+          const retryNow = failure.retryable && !retryWithFreshContext && attempts % OUTBOX_ATTEMPTS_PER_ROUND !== 0;
+          const now = this.#now();
+          const checkBlocking = failure.retryable && !retryNow && attempts >= BLOCKING_OUTBOX_ATTEMPT_LIMIT &&
+            this.#isSendEpochCurrent(bindingEpoch, signal);
+          const result = await store.recordOutboxFailure({
             bindingEpoch,
             outboxId: item.id,
-            nextRetryAt: terminal || retryNow ? this.#now() : this.#now() + retryDelay(attempts),
-            terminal,
+            nextRetryAt: !failure.retryable || retryNow ? now : now + retryDelay(attempts),
+            terminal: !failure.retryable,
+            terminalIfBlocking: checkBlocking
+              ? { now, contextNonce: retryWithFreshContext ? undefined : item.contextNonce }
+              : undefined,
             errorCode: failure.code,
           });
           if (failure.code === 'AUTH_REPLACED' || failure.code === 'AUTH_EXPIRED') {
@@ -2055,7 +2058,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
             });
             return;
           }
-          if (!retryNow) break;
+          retryWithFreshContext = result.retryWithFreshContext === true;
+          if (!retryNow && !retryWithFreshContext) break;
         }
       }
     }
