@@ -760,7 +760,7 @@ export function CCAgentSidebarUpper() {
   );
   const docModeSwitchProjects = useMemo(() => {
     const switchableSessions = allSessionsForAttention.filter((s) => isTaskListSession(s));
-    return buildDocModeSwitchProjects(switchableSessions).filter(
+    return buildDocModeSwitchProjects(switchableSessions, projectKeyScope).filter(
       (project) =>
         !projectKeyComparisonSetHas(hiddenProjectComparisonKeys, project.projectKey, projectKeyScope),
     );
@@ -933,6 +933,7 @@ export function CCAgentSidebarUpper() {
                 displayName={basenameOfPath(filesSession.workingDir)}
                 projectKey={filesProjectKey}
                 switchProjects={docModeSwitchProjects}
+                projectKeyScope={projectKeyScope}
               />
             ) : null}
             <div
