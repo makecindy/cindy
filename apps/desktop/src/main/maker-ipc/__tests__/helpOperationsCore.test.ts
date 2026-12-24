@@ -109,9 +109,9 @@ describe('help ask core', () => {
     const prompt = vi.mocked(value.requestUtilityText).mock.calls[1]?.[0];
     expect(prompt).toContain('When messages arrive');
     expect(prompt).toContain('Start new sessions');
-    expect(prompt).toMatch(/buddy[^\n]*(?:hides[^\n]*Groups and DMs|Groups and DMs[^\n]*hidden)/i);
-    expect(prompt).toContain('Members can ask too');
-    expect(prompt).toMatch(/buddy[^\n]*only the bound user/i);
+    expect(prompt).toMatch(/buddy[^\n]*Groups and DMs[^\n]*stays visible under the label \*\*Group\*\*/i);
+    expect(prompt).toMatch(/open (?:a|the) group[^\n]*Members can ask too/i);
+    expect(prompt).toContain('saved separately for each buddy');
     if (topic === 'feishu-bot') {
       expect(prompt).toContain('`im:chat:read`');
       expect(prompt).toContain('`im:chat:readonly`');
