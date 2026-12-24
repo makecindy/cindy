@@ -779,6 +779,129 @@ describe('pi translator', () => {
     expect(ctx.finalAssistantUsage).toBeUndefined();
   });
 
+  it('classifies a tiny OpenAI Responses output after context overflow as context-overflow', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    ctx.contextWindow = 500_000;
+    const { queue, events } = makeQueue();
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_start', message: {
+      role: 'assistant', api: 'openai-responses', model: 'deepseek/deepseek-v4.1-flash-1214-free',
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-responses', stopReason: 'length', content: [],
+      usage: { input: 952, cacheRead: 963_328, output: 16, reasoning: 16 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    const error = events.find((event) => event.type === 'error')?.data;
+    expect(error).toMatchObject({
+      reason: 'context-overflow',
+      isTerminal: true,
+      message: 'Pi request exceeded the configured context window.',
+    });
+    expect(error).not.toHaveProperty('outputLimit');
+  });
+
+  it('keeps real OpenAI Responses output exhaustion as output-limit', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    ctx.contextWindow = 500_000;
+    const { queue, events } = makeQueue();
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-responses', stopReason: 'length', content: [],
+      usage: { input: 40_000, output: 16_000, reasoning: 15_000 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    expect(events.find((event) => event.type === 'error')?.data).toMatchObject({
+      reason: 'output-limit',
+      isTerminal: true,
+      outputLimit: { outputTokens: 16_000, reasoningTokens: 15_000 },
+    });
+  });
+
+  it('keeps a tiny non-reasoning OpenAI Responses output exhaustion as output-limit', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    ctx.contextWindow = 500_000;
+    const { queue, events } = makeQueue();
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-responses', stopReason: 'length', content: [],
+      usage: { input: 500_000, output: 16, reasoning: 0 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    expect(events.find((event) => event.type === 'error')?.data).toMatchObject({
+      reason: 'output-limit',
+      isTerminal: true,
+      outputLimit: { outputTokens: 16, reasoningTokens: 0 },
+    });
+  });
+
+  it.each([
+    ['missing input/cache usage', undefined],
+    ['zero input/cache usage', { input: 0, cacheRead: 0, cacheWrite: 0 }],
+  ] as const)('does not reuse prior Responses context usage when the final request has %s', (_label, contextUsage) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    ctx.contextWindow = 100_000;
+    const { queue, events } = makeQueue();
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_start', message: {
+      role: 'assistant', api: 'openai-responses', model: 'gpt-5',
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-responses', stopReason: 'length', content: [],
+      usage: { input: 100_000, cacheRead: 0, cacheWrite: 0, output: 16, reasoning: 16 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_start', message: {
+      role: 'assistant', api: 'openai-responses', model: 'gpt-5',
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-responses', stopReason: 'length', content: [],
+      usage: { ...contextUsage, output: 16, reasoning: 16 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    expect(events.find((event) => event.type === 'error')?.data).toMatchObject({
+      reason: 'output-limit',
+      isTerminal: true,
+      outputLimit: { outputTokens: 16, reasoningTokens: 16 },
+    });
+  });
+
+  it('uses only the final OpenAI Responses request context usage for overflow classification', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    ctx.contextWindow = 100_000;
+    const { queue, events } = makeQueue();
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_start', message: {
+      role: 'assistant', api: 'openai-responses', model: 'gpt-5',
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-responses', stopReason: 'length', content: [],
+      usage: { input: 100_000, cacheRead: 0, cacheWrite: 0, output: 16, reasoning: 16 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_start', message: {
+      role: 'assistant', api: 'openai-responses', model: 'gpt-5',
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-responses', stopReason: 'length', content: [],
+      usage: { input: 99_999, cacheRead: 0, cacheWrite: 0, output: 16, reasoning: 16 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    expect(events.find((event) => event.type === 'error')?.data).toMatchObject({
+      reason: 'output-limit',
+      isTerminal: true,
+      outputLimit: { outputTokens: 16, reasoningTokens: 16 },
+    });
+  });
+
   it.each(['DeepSeek-V4-Flash-0731', 'claude-sonnet-4-6'])('preserves length-limited text and usage for %s', (model) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
