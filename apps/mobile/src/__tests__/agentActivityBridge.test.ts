@@ -301,13 +301,67 @@ it('retains the last confirmed activity through background disconnects and verif
   await act(() => {
     mock.appState.currentState = 'active';
     for (const listener of mock.appStateListeners) listener('active');
+    vi.advanceTimersByTime(1_000);
   });
+  expect(mock.native.markStale).not.toHaveBeenCalled();
+  await act(() => vi.advanceTimersByTime(500));
   expect(mock.native.markStale).toHaveBeenCalledTimes(1);
   expect(mock.native.setState).not.toHaveBeenCalled();
   mock.link.getConnectionState.mockImplementation(() => ({ status: 'online' }));
   mock.link.presenceVersion++;
   await act(() => root.render(createElement(AgentActivityBridge)));
   expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+});
+
+it('still publishes a finished task when the app is left right after returning to it', async () => {
+  const row: RemoteSession = {
+    id: 'glance-task', userId: '', title: 'Glance task', workingDir: '/example', workspaceKind: 'project',
+    model: 'claude', effort: 'medium', permissionMode: 'default', fastMode: false,
+    status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const switchTo = (state: string) => act(() => {
+    mock.appState.currentState = state;
+    for (const listener of mock.appStateListeners) listener(state);
+  });
+  remoteSessionStore.setDeviceSessions('desktop', 'Example Mac', [row]);
+  remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: row.id, phase: 'running', attention: false,
+  });
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  await switchTo('background');
+  await act(() => vi.advanceTimersByTime(60_000));
+  mock.native.setState.mockClear();
+  await switchTo('active');
+  await act(() => {
+    remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+      sessionId: row.id, phase: 'completed', attention: true,
+    });
+    vi.advanceTimersByTime(500);
+  });
+  expect(mock.native.setState).not.toHaveBeenCalled();
+  await switchTo('inactive');
+  expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.status).toBe('completed');
+  mock.native.setState.mockClear();
+  await switchTo('background');
+  await act(() => vi.advanceTimersByTime(60_000));
+  expect(mock.native.setState).not.toHaveBeenCalled();
+});
+
+it('checks each computer once per update however many tasks it has', async () => {
+  const rows = (deviceId: string): RemoteSession[] => Array.from({ length: 30 }, (_, index) => ({
+    id: `${deviceId}-${index}`, userId: '', title: `Task ${index}`, workingDir: '/example', workspaceKind: 'project',
+    model: 'claude', effort: 'medium', permissionMode: 'default', fastMode: false,
+    status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  }));
+  for (const deviceId of ['mac', 'studio']) remoteSessionStore.setDeviceSessions(deviceId, deviceId, rows(deviceId));
+  remoteSessionStore.applyRemotePush('mac', SESSION_ACTIVITY_CHANNEL, { sessionId: 'mac-0', phase: 'running', attention: false });
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  await act(() => vi.advanceTimersByTime(59_000));
+  mock.link.getSubscriptionIdentity.mockClear();
+  await act(() => vi.advanceTimersByTime(1_000));
+  expect(mock.link.getSubscriptionIdentity.mock.calls.map(([deviceId]) => deviceId).sort()).toEqual(['mac', 'studio']);
 });
 
 it('keeps stale recovery bounded across connection changes in the mounted bridge', async () => {
