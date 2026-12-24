@@ -301,6 +301,15 @@ export function TabStrip({
   const canDetachContextTab = Boolean(
     onDetachTab && contextTab && isTabKindDetachable(contextTab.kind),
   );
+  const contextTabPlugin = contextTab ? getTabKind(contextTab.kind) : undefined;
+  const canRenameContextTab = Boolean(
+    contextTab &&
+      sessionId &&
+      contextTabPlugin?.onRename &&
+      (contextTabPlugin.canRename
+        ? contextTabPlugin.canRename(hydrateTabState(contextTabPlugin, contextTab.state))
+        : true),
+  );
 
   const [edgeFade, setEdgeFade] = useState({ left: false, right: false });
   const updateEdgeFade = useCallback(() => {
@@ -480,6 +489,24 @@ export function TabStrip({
         >
           {contextMenu && (
             <>
+              {canRenameContextTab && contextTab && contextTabPlugin?.onRename && sessionId && (
+                <DropdownMenuItem
+                  data-testid="right-sidebar-tab-rename"
+                  onClick={() => {
+                    const id = contextMenu.tabId;
+                    const tab = contextTab;
+                    const plugin = contextTabPlugin;
+                    closeContextMenu();
+                    onActivate(id);
+                    plugin.onRename?.(hydrateTabState(plugin, tab.state), {
+                      tabId: id,
+                      sessionId,
+                    });
+                  }}
+                >
+                  {t('ccAgent.sidebar.sessionMenu.rename')}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem
                 onClick={() => {
                   const id = contextMenu.tabId;

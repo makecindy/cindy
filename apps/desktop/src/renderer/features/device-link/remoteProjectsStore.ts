@@ -17,7 +17,7 @@ import {
 
 import { useCallback, useSyncExternalStore } from 'react';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
-import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
+import { DEFAULT_DRAFT_SESSION_TITLE, isForkPlaceholderTitle } from '@cindy/maker-shared/session-title';
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
 import type { RecentWorkdirRow } from './remoteRecentWorkdirs';
 import { areSessionsStructurallyEqual } from '@/lib/reconcileSessionIdentity';
@@ -393,7 +393,6 @@ function recomputeArchivedLoadedDeviceIds(): void {
 }
 
 const DEFAULT_REMOTE_SESSION_TITLE = DEFAULT_DRAFT_SESSION_TITLE;
-const FORK_PLACEHOLDER_TITLE_PREFIX = '[Fork';
 
 const landedSystemTitles = new Map<string, string>();
 
@@ -403,8 +402,7 @@ const pendingTitlePreview = new Map<string, string>();
 
 function isSystemOwnedTitle(session: Pick<Session, 'id' | 'title' | 'parentSessionId'>): boolean {
   if (session.title === DEFAULT_REMOTE_SESSION_TITLE) return true;
-  if (session.parentSessionId && session.title.startsWith(FORK_PLACEHOLDER_TITLE_PREFIX))
-    return true;
+  if (isForkPlaceholderTitle(session.title, session.parentSessionId)) return true;
   return landedSystemTitles.get(session.id) === session.title;
 }
 

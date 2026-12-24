@@ -164,10 +164,21 @@ async function fixture(t, overrides = {}) {
   });
   t.after(async () => { await queue.dispose(); });
 
-  async function seedSession(id, { title = DEFAULT_DRAFT_SESSION_TITLE, agentKind = 'cc', updatedAt = 1000 } = {}) {
+  async function seedSession(
+    id,
+    {
+      title = DEFAULT_DRAFT_SESSION_TITLE,
+      agentKind = 'cc',
+      updatedAt = 1000,
+      createdAt = 1000,
+      source = 'desktop',
+      parentSessionId = null,
+      titleSource = 'default',
+    } = {},
+  ) {
     await database.drizzle.insert(sessions).values({
-      id, title, workingDir: workDir, agentKind,
-      model: 'claude-fable-5-2', status: 'active', createdAt: 1000, updatedAt,
+      id, title, workingDir: workDir, agentKind, source, parentSessionId, titleSource,
+      model: 'claude-fable-5-2', status: 'active', createdAt, updatedAt,
     });
   }
 
@@ -350,4 +361,80 @@ test('Mixed session update records manual rename before async follow-up writes s
   await run;
   assert.equal(updated.title, title);
   assert.equal((await f.readSession('s-mixed-rename')).title, title);
+});
+
+test('Side chat auto-titles from its first question, respects manual rename, and scopes regenerateTitle to its own turns', async t => {
+  const f = await fixture(t, {
+    nextAiTitle: async () => ({ ok: true, text: '排查重试超时原因' }),
+  });
+  await f.seedSession('parent-1', { title: '主任务' });
+  await f.seedSession('side-auto', {
+    title: '[Fork] 主任务',
+    source: 'side-chat',
+    parentSessionId: 'parent-1',
+    createdAt: 5000,
+  });
+  await f.seedSession('side-manual', {
+    title: '[Fork] 用户手动改名',
+    source: 'side-chat',
+    parentSessionId: 'parent-1',
+    titleSource: 'user',
+    createdAt: 5000,
+  });
+
+  await f.autoTitle.runAutoTitle({ sessionId: 'side-auto', text: '这里为什么会触发超时重试？' });
+  const autoRow = await f.readSession('side-auto');
+  assert.equal(autoRow.title, '排查重试超时原因');
+  assert.equal(autoRow.titleSource, 'auto');
+
+  const manualRes = await f.autoTitle.runAutoTitle({ sessionId: 'side-manual', text: '不应该覆写' });
+  assert.deepEqual(manualRes, { applied: false, done: true });
+  assert.equal((await f.readSession('side-manual')).title, '[Fork] 用户手动改名');
+
+  await f.database.drizzle.insert(messages).values([
+    {
+      id: 'inherited-u',
+      clientId: 'inherited-u',
+      sessionId: 'side-auto',
+      role: 'user',
+      content: JSON.stringify({ text: '主任务里完全无关的旧话题' }),
+      createdAt: 1000,
+    },
+    {
+      id: 'inherited-a',
+      clientId: 'inherited-a',
+      sessionId: 'side-auto',
+      role: 'assistant',
+      content: JSON.stringify('主任务的旧回答'),
+      createdAt: 2000,
+    },
+  ]);
+
+  await assert.rejects(f.autoTitle.regenerateTitle({ sessionId: 'side-auto' }), { code: 'TITLE_NO_MATERIAL' });
+
+  await f.database.drizzle.insert(messages).values([
+    {
+      id: 'side-u',
+      clientId: 'side-u',
+      sessionId: 'side-auto',
+      role: 'user',
+      content: JSON.stringify({ text: '为什么 token 刷新失败' }),
+      createdAt: 5000,
+    },
+    {
+      id: 'side-a',
+      clientId: 'side-a',
+      sessionId: 'side-auto',
+      role: 'assistant',
+      content: JSON.stringify('refresh token 已过期'),
+      createdAt: 5100,
+    },
+  ]);
+
+  f.oneShotPrompts.length = 0;
+  const regenerated = await f.autoTitle.regenerateTitle({ sessionId: 'side-auto' });
+  assert.equal(regenerated.title, '排查重试超时原因');
+  assert.equal(f.oneShotPrompts.length, 1);
+  assert.match(f.oneShotPrompts[0].prompt, /为什么 token 刷新失败/);
+  assert.doesNotMatch(f.oneShotPrompts[0].prompt, /主任务里完全无关的旧话题/);
 });

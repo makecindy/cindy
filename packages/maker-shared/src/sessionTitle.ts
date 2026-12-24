@@ -1,5 +1,7 @@
 export const DEFAULT_DRAFT_SESSION_TITLE = 'New Maker';
 
+export const FORK_PLACEHOLDER_TITLE_PREFIX = '[Fork';
+
 export const AUTO_TITLE_MAX_CHARS = 40;
 
 export function normalizeAutoTitle(text: string): string {
@@ -26,6 +28,31 @@ export function formatTaskTopicTitle(topic: string, channel: string, detail?: { 
 
 export function isDefaultDraftSessionTitle(title: string | null | undefined): boolean {
   return title === DEFAULT_DRAFT_SESSION_TITLE;
+}
+
+export function isForkPlaceholderTitle(
+  title: string | null | undefined,
+  parentSessionId?: string | null,
+): boolean {
+  return Boolean(parentSessionId && title && title.startsWith(FORK_PLACEHOLDER_TITLE_PREFIX));
+}
+
+export function isSideChatPlaceholderTitle(title: string | null | undefined): boolean {
+  const trimmed = title?.trim() ?? '';
+  return (
+    !trimmed ||
+    isDefaultDraftSessionTitle(trimmed) ||
+    trimmed.startsWith(FORK_PLACEHOLDER_TITLE_PREFIX)
+  );
+}
+
+export function resolveSideChatDisplayTitle(
+  title: string | null | undefined,
+  fallbackLabel: string,
+): string {
+  const trimmed = title?.trim() ?? '';
+  if (isSideChatPlaceholderTitle(trimmed)) return fallbackLabel;
+  return trimmed;
 }
 
 export function projectDraftSessionTitle(

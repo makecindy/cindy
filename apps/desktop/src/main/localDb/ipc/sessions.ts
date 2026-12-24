@@ -60,7 +60,7 @@ import {
   stopAndRemovePiSubagentRuns,
   writePiSubagentDeletedTombstone,
 } from '@cindy/maker-core/pi-subagent-runs';
-import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
+import { DEFAULT_DRAFT_SESSION_TITLE, isForkPlaceholderTitle, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 
 import { clearUnusedNativeSessionInDrizzle } from '../contextRebuildPersistence.js';
 import { getDbClient } from '../client/current';
@@ -871,8 +871,6 @@ const sessionDraftPorts = {
 export const commitProvisionalSession = (sessionId: string) => commitSessionDraft(sessionId, sessionDraftPorts);
 export const discardProvisionalSessionRow = (sessionId: string) => discardSessionDraft(sessionId, sessionDraftPorts);
 
-const FORK_PLACEHOLDER_TITLE_PREFIX = '[Fork';
-
 type UserTitleListener = (sessionId: string, owner: ReturnType<typeof readCurrentDbClientSnapshot>) => void;
 let _onUserTitleWritten: UserTitleListener | null = null;
 
@@ -916,19 +914,21 @@ export async function getOverwritableAutoTitle(
 ): Promise<OverwritableAutoTitleTarget | null> {
   const db = getDbClient().drizzle;
   const row = await selectSessionWithCount(db, id);
-  if (!row) return null;
+  if (!row || row.titleSource === 'user') return null;
   const agentKind =
     row.agentKind === 'acp' ? null
       : row.agentKind === 'codex' || row.agentKind === 'pi' ? row.agentKind : 'claude-code';
+  const forkPlaceholder = isForkPlaceholderTitle(row.title, row.parentSessionId);
+  const isSideChatPlaceholder = row.source === 'side-chat' && forkPlaceholder;
   const overwritable =
     row.title === DEFAULT_DRAFT_SESSION_TITLE ||
-    (!!row.parentSessionId && row.title.startsWith(FORK_PLACEHOLDER_TITLE_PREFIX)) ||
+    forkPlaceholder ||
     (!!synthesizedPlaceholder && row.title === synthesizedPlaceholder);
   if (!overwritable) return null;
   return {
     title: row.title,
     agentKind,
-    isDefaultDraftTitle: row.title === DEFAULT_DRAFT_SESSION_TITLE,
+    isDefaultDraftTitle: row.title === DEFAULT_DRAFT_SESSION_TITLE || isSideChatPlaceholder,
   };
 }
 

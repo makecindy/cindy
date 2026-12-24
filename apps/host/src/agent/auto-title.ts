@@ -1,7 +1,7 @@
 import { createHostTitlePrompt } from './title-prompt.js';
 import { and, eq } from 'drizzle-orm';
 import type { AgentKind, Maker } from '@cindy/maker-core';
-import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
+import { DEFAULT_DRAFT_SESSION_TITLE, isForkPlaceholderTitle, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { dbToMakerAgentKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import { deriveAutoTitleSeed, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import { resolveSystemLocale, type SupportedLocale } from '../../../desktop/src/shared/locale.js';
@@ -27,8 +27,6 @@ import {
 import { uiText } from '../../../desktop/src/main/uiText.js';
 import { holdError } from './profile-hold.js';
 import type { createHostAutoReview } from './auto-review.js';
-
-const FORK_PLACEHOLDER_TITLE_PREFIX = '[Fork';
 
 export interface HostAutoTitleDeps {
   getAutoReview(): ReturnType<typeof createHostAutoReview> | null;
@@ -78,22 +76,26 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
     const [row] = await getDbClient()
       .drizzle.select({
         title: sessionTable.title,
+        titleSource: sessionTable.titleSource,
+        source: sessionTable.source,
         agentKind: sessionTable.agentKind,
         parentSessionId: sessionTable.parentSessionId,
       })
       .from(sessionTable)
       .where(eq(sessionTable.id, sessionId))
       .limit(1);
-    if (!row) return null;
+    if (!row || row.titleSource === 'user') return null;
+    const forkPlaceholder = isForkPlaceholderTitle(row.title, row.parentSessionId);
+    const isSideChatPlaceholder = row.source === 'side-chat' && forkPlaceholder;
     const overwritable =
       row.title === DEFAULT_DRAFT_SESSION_TITLE ||
-      (!!row.parentSessionId && row.title.startsWith(FORK_PLACEHOLDER_TITLE_PREFIX)) ||
+      forkPlaceholder ||
       (!!synthesizedPlaceholder && row.title === synthesizedPlaceholder);
     if (!overwritable) return null;
     return {
       title: row.title,
       agentKind: row.agentKind === 'acp' ? null : dbToMakerAgentKind(row.agentKind),
-      isDefaultDraftTitle: row.title === DEFAULT_DRAFT_SESSION_TITLE,
+      isDefaultDraftTitle: row.title === DEFAULT_DRAFT_SESSION_TITLE || isSideChatPlaceholder,
     };
   }
 
@@ -113,7 +115,7 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
         .where(eq(sessionTable.id, sessionId)).limit(1).get();
       return stillCurrent() && current?.title === cleanTitle;
     }
-    const update = db.update(sessionTable).set({ title: cleanTitle })
+    const update = db.update(sessionTable).set({ title: cleanTitle, titleSource: 'auto' })
       .where(and(eq(sessionTable.id, sessionId), eq(sessionTable.title, expectedTitle)));
     if (!stillCurrent()) return false;
     if (update.run().changes !== 1) return false;

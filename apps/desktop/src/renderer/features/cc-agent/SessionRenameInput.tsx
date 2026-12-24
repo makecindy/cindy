@@ -29,6 +29,7 @@ function aiRenameFailureKey(err: unknown): string {
 interface SessionRenameInputProps {
   sessionId: string;
   value: string;
+  placeholder?: string;
   onValueChange: (value: string) => void;
   onCommit: (raw: string) => void;
   onCancel: () => void;
@@ -41,6 +42,7 @@ interface SessionRenameInputProps {
 export function SessionRenameInput({
   sessionId,
   value,
+  placeholder,
   onValueChange,
   onCommit,
   onCancel,
@@ -126,6 +128,7 @@ export function SessionRenameInput({
       <input
         ref={inputRef}
         value={value}
+        placeholder={placeholder}
         onChange={(e) => onValueChange(e.target.value)}
         onFocus={() => {
           if (applyingInitialFocusRef.current) return;
@@ -160,6 +163,7 @@ export function SessionRenameInput({
         onDoubleClick={(e) => e.stopPropagation()}
         className={cn(
           'w-full min-w-0 rounded-full border bg-transparent px-1.5 pr-7 outline-none',
+          'placeholder:text-[var(--text-placeholder)]',
           activeForeground
             ? 'border-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_28%,transparent)]'
             : 'border-[var(--border-default)]',

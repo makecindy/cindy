@@ -86,6 +86,8 @@ export interface TabKindPlugin<TState = unknown> {
   defaultState: () => TState;
   serializeState?: (state: TState) => unknown;
   hydrateState?: (raw: unknown) => TState;
+  canRename?: (state: TState) => boolean;
+  onRename?: (state: TState, ctx: { tabId: string; sessionId: string }) => void;
   onBeforeClose?: (
     state: TState,
     ctx: { tabId: string; sessionId: string },

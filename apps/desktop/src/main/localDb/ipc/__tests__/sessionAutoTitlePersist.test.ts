@@ -320,4 +320,27 @@ describe('getOverwritableAutoTitle — 覆写目标', () => {
 
     expect(await getOverwritableAutoTitle(SESSION_ID, '设计稿-v3.png')).toBeNull();
   });
+
+  it('侧边追问初始 [Fork 占位视作默认草稿,支持完整自动命名', async () => {
+    createDb('[Fork] 主任务标题');
+    h.sqlite!
+      .prepare("UPDATE sessions SET source = 'side-chat', parent_session_id = ? WHERE id = ?")
+      .run('parent-1', SESSION_ID);
+
+    expect(await getOverwritableAutoTitle(SESSION_ID)).toMatchObject({
+      title: '[Fork] 主任务标题',
+      isDefaultDraftTitle: true,
+    });
+  });
+
+  it('用户手动重命名(title_source=user)后不再允许自动覆写,即使以 [Fork 开头', async () => {
+    createDb('[Fork] 用户自定义');
+    h.sqlite!
+      .prepare(
+        "UPDATE sessions SET source = 'side-chat', parent_session_id = ?, title_source = 'user' WHERE id = ?",
+      )
+      .run('parent-1', SESSION_ID);
+
+    expect(await getOverwritableAutoTitle(SESSION_ID)).toBeNull();
+  });
 });

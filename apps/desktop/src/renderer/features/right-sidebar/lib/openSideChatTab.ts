@@ -40,6 +40,7 @@ import { getActiveGlobalTabId, isSidebarSessionActive, requestRevealSessionTab, 
 import { DEFAULT_TAB_GROUP, getGroupActiveTabId, getTabGroup, setGroupActiveTabId, type TabGroupId } from '../tabGroups';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { hydrateSideChatState } from '../plugins/side-chat/state';
+import { seedSideChatTitle } from '../plugins/side-chat/sideChatTitleStore';
 import {
   buildPreviewSideChatSession,
   cancelPendingSideChat,
@@ -140,6 +141,7 @@ function settlePendingSideChatCreation(
       };
       if (!isDataOwnerGenerationCurrent(owner)) return;
       if (!tabAcceptsChild()) return discardUnclaimedChild();
+      seedSideChatTitle(child.id, child.title, deviceId);
       if (deviceId) {
         remoteProjectsStore.pinSessionOrigin(deviceId, child.id);
         remoteProjectsStore.mergeDeviceSessions(deviceId, remoteProjectsStore.getDeviceName(deviceId) ?? '', [child]);
@@ -362,6 +364,7 @@ export async function reopenLinkedSideChat(
     || child.value.status !== 'active' || !child.value.sideChatPromoted) {
     throw new Error('Linked follow-up is no longer active');
   }
+  seedSideChatTitle(childId, child.value.title, deviceId);
   if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) {
     if (!isDataOwnerGenerationCurrent(owner)) return;
     await mergeSidebarWindowBack(parentId);

@@ -3,18 +3,19 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TabKindHostContext } from '../../types';
 
-const mocks = vi.hoisted(() => ({ navigate: vi.fn(), invoke: vi.fn(), subscribe: vi.fn(), pin: vi.fn(), confirm: vi.fn(), archive: vi.fn(), status: vi.fn(), merge: vi.fn(), cache: vi.fn(), closeTab: vi.fn(), clearDraft: vi.fn(), discardDraft: vi.fn(), detached: false, t: (key: string) => key }));
+const mocks = vi.hoisted(() => ({ navigate: vi.fn(), invoke: vi.fn(), subscribe: vi.fn(), pin: vi.fn(), confirm: vi.fn(), archive: vi.fn(), status: vi.fn(), patchMeta: vi.fn(), regenerateTitle: vi.fn(), merge: vi.fn(), cache: vi.fn(), closeTab: vi.fn(), clearDraft: vi.fn(), discardDraft: vi.fn(), detached: false, t: (key: string) => key }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({ CCAgentSessionView: (props: { sessionIdProp: string; sessionSnapshotProp: unknown; draftKeyProp?: string; awaitingSessionCreation?: boolean; creationFailed?: boolean }) => <div data-testid="editor">{JSON.stringify(props)}</div> }));
-vi.mock('@/features/device-link/remoteProjectsStore', () => ({ getSessionDeviceId: () => undefined, remoteProjectsStore: { pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, getDeviceName: () => 'Host' } }));
+vi.mock('@/features/device-link/remoteProjectsStore', () => ({ getSessionDeviceId: () => undefined, remoteProjectsStore: { pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, applyPatch: vi.fn(), getDeviceName: () => 'Host' } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: mocks.confirm }) }));
 vi.mock('@/hooks/useWindowVisible', () => ({ useWindowVisible: () => true, useDocumentVisible: () => true }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { closeSessionQuery: vi.fn(), purgeSession: vi.fn() } }));
 vi.mock('@/lib/composerDraftStore', () => ({ clearDraft: mocks.clearDraft, discardDraft: mocks.discardDraft }));
-vi.mock('@/lib/sessionService', () => ({ setStatus: mocks.status }));
+vi.mock('@/lib/sessionService', () => ({ setStatus: mocks.status, patchMeta: mocks.patchMeta }));
+vi.mock('@/lib/makerTransport', () => ({ regenerateSessionTitleFor: mocks.regenerateTitle }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => mocks.detached }));
-vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), warning: vi.fn() } }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }), isDataOwnerGenerationCurrent: () => true, isDataOwnerPushCurrent: () => true, subscribeDataOwnerGeneration: () => () => {} }));
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent: () => true }));
 vi.mock('../../lib/mergeSidebarWindowBack', () => ({ mergeSidebarWindowBack: mocks.merge }));
@@ -36,6 +37,10 @@ import {
   registerPendingSideChat,
   resolvePendingSideChat,
 } from './pendingSideChat';
+import {
+  __resetSideChatTitleStoreForTest,
+  requestSideChatRename,
+} from './sideChatTitleStore';
 
 describe('side chat panel lifecycle', () => {
   let close: (() => Promise<boolean>) | null;
@@ -43,7 +48,10 @@ describe('side chat panel lifecycle', () => {
   beforeEach(() => {
     vi.clearAllMocks(); close = null; mocks.detached = false;
     __resetPendingSideChatsForTest();
+    __resetSideChatTitleStoreForTest();
     mocks.confirm.mockResolvedValue(false); mocks.status.mockResolvedValue(undefined);
+    mocks.patchMeta.mockResolvedValue({});
+    mocks.regenerateTitle.mockResolvedValue({ title: 'AI 生成标题' });
     mocks.subscribe.mockReturnValue(() => {});
     mocks.closeTab.mockResolvedValue(undefined);
     mocks.invoke.mockResolvedValue({ id: 'child', parentSessionId: 'parent', source: 'side-chat', model: 'old-model', status: 'active' });
@@ -354,5 +362,76 @@ describe('side chat panel lifecycle', () => {
     view.rerender(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active />);
     expect(getSessionAttentionKind('child')).toBeUndefined();
     clearSessionAttention('child', { intent: 'explicit' });
+  });
+
+  it('displays fallback title for fork placeholder, updates on auto-title patch, and supports manual & AI rename', async () => {
+    const localListeners = new Set<(payload: any, stamp?: any) => void>();
+    const getLocal = vi.fn().mockResolvedValue({
+      id: 'child',
+      parentSessionId: 'parent',
+      source: 'side-chat',
+      title: '[Fork] 主任务标题',
+      status: 'active',
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        deviceLink: { invoke: mocks.invoke, onRemotePush: mocks.subscribe },
+        localDb: {
+          sessions: { get: getLocal, archiveLinkedSideChat: mocks.archive },
+          sessionsPush: {
+            onPatched: (fn: (payload: any, stamp?: any) => void) => {
+              localListeners.add(fn);
+              return () => {
+                localListeners.delete(fn);
+              };
+            },
+          },
+        },
+      },
+    });
+
+    render(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active />);
+    await act(async () => {});
+
+    expect(screen.getByTestId('side-chat-title').textContent).toBe('chat.sideChat.title');
+
+    await act(async () => {
+      for (const listener of localListeners) {
+        listener({ sessionId: 'child', patch: { title: '自动生成的追问题目' } });
+      }
+    });
+    expect(screen.getByTestId('side-chat-title').textContent).toBe('自动生成的追问题目');
+
+    fireEvent.click(screen.getByTestId('side-chat-rename-button'));
+    const input = screen.getByDisplayValue('自动生成的追问题目') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '手动改名结果' } });
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' });
+    });
+    expect(mocks.patchMeta).toHaveBeenCalledWith('child', { title: '手动改名结果' }, { kind: 'local' });
+    expect(screen.getByTestId('side-chat-title').textContent).toBe('手动改名结果');
+
+    fireEvent.doubleClick(screen.getByTestId('side-chat-title'));
+    const aiBtn = screen.getByRole('button', { name: 'ccAgent.rename.aiRename' });
+    await act(async () => {
+      fireEvent.click(aiBtn);
+    });
+    expect(mocks.regenerateTitle).toHaveBeenCalledWith('child');
+    const filledInput = screen.getByDisplayValue('AI 生成标题') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.keyDown(filledInput, { key: 'Enter' });
+    });
+    expect(mocks.patchMeta).toHaveBeenLastCalledWith('child', { title: 'AI 生成标题' }, { kind: 'local' });
+    expect(screen.getByTestId('side-chat-title').textContent).toBe('AI 生成标题');
+  });
+
+  it('opens inline rename immediately when triggered from tab context menu before mount', async () => {
+    requestSideChatRename('tab');
+    render(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active />);
+    await act(async () => {});
+
+    expect(screen.queryByTestId('side-chat-title')).toBeNull();
+    expect(screen.getByRole('textbox')).toBeTruthy();
   });
 });
