@@ -706,6 +706,35 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     },
   );
 
+  it('shows the authorization guidance for an unsent rehydrate failure and retries the same input', () => {
+    const onRetry = vi.fn();
+    render(<MemoryRouter><ErrorBanner error="REHYDRATE_FAILED: codex not authenticated: no_oauth"
+      agentKind="codex" providerId="openai" errorSourceProviderId="openai" queuedSendRecovery inputNotDispatched
+      retryText="original message" onRetry={onRetry} getRecoveryClientId={() => 'original-id'} /></MemoryRouter>);
+    expect(screen.getByText('chat.errorBanner.codexStartupAuthBlocked')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'logic.confirm.goToSettings' })).toBeNull();
+    expect(onRetry).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(onRetry.mock.calls).toEqual([['original message', 'original-id']]);
+  });
+
+  it.each([
+    { error: 'codex not authenticated: no_oauth' },
+    { error: 'REHYDRATE_FAILED codex not authenticated: no_oauth' },
+    { error: 'upstream: REHYDRATE_FAILED: codex not authenticated: no_oauth' },
+    { error: '[IPC_ERROR] REHYDRATE_FAILED: codex not authenticated: no_oauth' },
+    { error: 'REHYDRATE_FAILED: codex not authenticated: no_oauth (retry)' },
+    { error: 'REHYDRATE_FAILED: codex not authenticated: no_credentials' },
+    { error: 'RESTART_FAILED: codex not authenticated: no_oauth' },
+    { error: 'REHYDRATE_FAILED: codex not authenticated: no_oauth', inputNotDispatched: false },
+    { error: 'REHYDRATE_FAILED: codex not authenticated: no_oauth', isRecoverable: true },
+    { error: 'REHYDRATE_FAILED: codex not authenticated: no_oauth', agentKind: 'pi' as const },
+  ])('does not infer startup authorization guidance from %j', props => {
+    render(<MemoryRouter><ErrorBanner agentKind="codex" inputNotDispatched queuedSendRecovery
+      retryText="original message" onRetry={vi.fn()} {...props} /></MemoryRouter>);
+    expect(screen.queryByText('chat.errorBanner.codexStartupAuthBlocked')).toBeNull();
+  });
+
   it('replaces an unsettled account boundary error with retry guidance', () => {
     const error =
       'LAZY_CREATE_FAILED: Ghost skill projection is not stable for the active owner';

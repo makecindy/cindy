@@ -109,7 +109,15 @@ void mountPage({
         prewarm: async () => ({ ok: true }),
         start: forbid('voiceInput.start'),
       },
+      onSelectionContextMenuAddToChat: subscription('selection-context-menu'),
       getFilePath: (file: File) => `/fixture/${file.name}`,
+      localDb: {
+        sessionShare: {
+          classifyPath: async ({ path }: { path: string }) => ({
+            kind: path.endsWith('-dir') ? 'directory' : 'other',
+          }),
+        },
+      },
       cacheImageFromPath: async () => ctx.case === 'group-cache-pending'
         ? new Promise<{ url: string }>(resolve => { imageCacheControl.finish = () => resolve({ url: photoUrl }); })
         : { url: photoUrl },

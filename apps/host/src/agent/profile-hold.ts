@@ -28,6 +28,7 @@ export function holdError(hold: ProfileHold) {
 
 export function createProfileHoldNotifier() {
   const listeners = new Set<() => void>();
+  const releaseGates = new Set<() => Promise<boolean> | boolean>();
   return {
     notify(): void {
       for (const listener of [...listeners]) {
@@ -37,6 +38,20 @@ export function createProfileHoldNotifier() {
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
+    },
+    addReleaseGate(gate: () => Promise<boolean> | boolean): () => void {
+      releaseGates.add(gate);
+      return () => { releaseGates.delete(gate); };
+    },
+    async mayRelease(): Promise<boolean> {
+      for (const gate of [...releaseGates]) {
+        try {
+          if (!await gate()) return false;
+        } catch {
+          return false;
+        }
+      }
+      return true;
     },
   };
 }

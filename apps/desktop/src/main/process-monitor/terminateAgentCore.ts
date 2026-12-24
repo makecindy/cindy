@@ -1,4 +1,6 @@
 import type { TerminateAgentProcessResult } from '../../shared/processMonitor.js';
+import type { PinnedWindowsKillResult } from '../claude-orphan-reaper.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import type { MonitoredAgentKind, OsProcessSnapshot } from './agent-scan.js';
 import {
   normalizeProcessExecutable,
@@ -24,7 +26,11 @@ export function createAgentProcessTermination({
   isAcpHarnessCmd(command: string): boolean;
   resolveAgentRegistration(pid: number): AgentProcessRegistration | null;
   ownershipScanSync(): OsProcessSnapshot;
-  killTree(pid: number, children: Map<number, number[]>, original?: RegisteredProcessIdentity): boolean;
+  killTree(
+    pid: number,
+    children: Map<number, number[]>,
+    original?: RegisteredProcessIdentity,
+  ): boolean | PinnedWindowsKillResult;
   signalProcess(pid: number, signal: NodeJS.Signals): void;
   platform: NodeJS.Platform;
   log: { info(message: string, meta: Record<string, unknown>): void; warn(message: string, meta: Record<string, unknown>): void };
@@ -42,7 +48,7 @@ export function createAgentProcessTermination({
       snapshot = ownershipScanSync();
     } catch (err) {
       log.warn('process monitor ownership scan failed', {
-        error: err instanceof Error ? err.message : String(err),
+        error: describeErrorChain(err),
       });
       throwIpcError('INTERNAL', 'failed to inspect process ownership');
     }
@@ -85,8 +91,24 @@ export function createAgentProcessTermination({
     };
     check();
     if (platform === 'win32') {
-      const terminated = original ? killTree(pid, new Map(), original) : killTree(pid, new Map());
-      if (!terminated) {
+      const termination = original ? killTree(pid, new Map(), original) : killTree(pid, new Map());
+      if (typeof termination === 'boolean') {
+        if (!termination) {
+          log.warn('process monitor Windows tree termination failed', { pid, kind });
+          throwIpcError('INTERNAL', 'failed to terminate the agent process tree');
+        }
+      } else if (termination.status === 'identity-mismatch') {
+        throwIpcError('NOT_FOUND', 'Agent process identity changed');
+      } else if (termination.status === 'not-found') {
+        throwIpcError('NOT_FOUND', 'process is no longer an agent process owned by this app');
+      } else if (termination.status !== 'terminated') {
+        log.warn('process monitor Windows tree termination failed', {
+          pid,
+          kind,
+          status: termination.status,
+          via: termination.via,
+          reason: termination.reason,
+        });
         throwIpcError('INTERNAL', 'failed to terminate the agent process tree');
       }
     } else {
@@ -115,7 +137,7 @@ export function createAgentProcessTermination({
         });
       } catch (err) {
         log.warn('process monitor POSIX tree termination failed', {
-          error: err instanceof Error ? err.message : String(err),
+          error: describeErrorChain(err),
         });
         throwIpcError('INTERNAL', 'failed to terminate the agent process tree');
       }

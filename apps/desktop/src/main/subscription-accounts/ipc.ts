@@ -38,7 +38,7 @@ import {
 import { broadcast } from '../device-link/index.js';
 import { setRemoteSubscriptionPoolQuotaReader } from '../device-link/dispatch.desktop.js';
 import { readLegacySubscriptionQuota } from './legacyQuota.js';
-import { isAccountServiceUnreachable } from './accountServiceError.js';
+import { isAccountServiceUnreachable, PluginAccountLoginError } from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 
 const log = desktopMakerLogger.child('subscription-accounts');
@@ -198,8 +198,11 @@ export function registerSubscriptionAccountsIpc(): void {
         });
       if (reason === 'Account not found') throwIpcError('NOT_FOUND', 'Subscription account not found');
       if (!context && isPluginEngineProviderIdShape(command.providerId)
-        && (command.action === 'login' || command.action === 'add' || command.action === 'create') && pluginLoginErrorKeys.has(reason))
-        throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', reason);
+        && (command.action === 'login' || command.action === 'add' || command.action === 'create')) {
+        if (error instanceof PluginAccountLoginError)
+          throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', error.stage === 'login' ? 'plugin_login_failed' : 'plugin_login_unconfirmed');
+        if (pluginLoginErrorKeys.has(reason)) throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', reason);
+      }
       if (unreachable)
         throwIpcError(
           'SUBSCRIPTION_ACCOUNT_UNREACHABLE',

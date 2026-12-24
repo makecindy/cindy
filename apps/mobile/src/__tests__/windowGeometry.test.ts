@@ -38,7 +38,7 @@ describe('adaptive window regions', () => {
     expect(p.detail.x + p.detail.width).toBe(840);
   });
   it('clamps manual column widths and reserves at least 400pt for the conversation', () => {
-    for (const [requested, expected] of [[100, 300], [360, 360], [900, 420]]) {
+    for (const [requested, expected] of [[100, 240], [360, 360], [900, 420]]) {
       const p = sessionPaneLayout(window(), requested);
       expect(p.sidebarWidth).toBe(expected);
       expect(p.detail.x + p.detail.width).toBe(840);

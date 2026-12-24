@@ -24,6 +24,7 @@ export function GhostCardPromptPanel({
   left,
   placeholder,
   text,
+  submitDisabled,
   onTextChange,
   onSubmit,
   onCancel,
@@ -32,6 +33,7 @@ export function GhostCardPromptPanel({
   left: number;
   placeholder: string;
   text: string;
+  submitDisabled?: boolean;
   onTextChange: (text: string) => void;
   onSubmit: (overrideText?: string) => void;
   onCancel: () => void;
@@ -72,7 +74,7 @@ export function GhostCardPromptPanel({
     maxLength: GHOST_CARD_ACTION_PROMPT_MAX_LEN,
   });
 
-  const canSend = !!voice.displayText.trim() && !stoppingVoice;
+  const canSend = !!voice.displayText.trim() && !stoppingVoice && !submitDisabled;
 
   const handleSubmit = useCallback(async () => {
     if (!canSend || submittingVoiceRef.current) return;

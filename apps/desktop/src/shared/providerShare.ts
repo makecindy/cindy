@@ -176,6 +176,8 @@ export type ProviderShareCommand =
   | { action: 'set-model-access'; providerId: string; memberId?: string; models: RemoteModelSelection; memberBudget?: ProviderShareMemberBudget | null }
   | { action: 'get-member-token-limit'; providerId: string; memberId: string }
   | { action: 'set-member-token-limit'; providerId: string; memberId: string; tokenLimit: ProviderShareMemberTokenLimit | null }
+  | { action: 'get-owner-token-limit'; providerId: string }
+  | { action: 'set-owner-token-limit'; providerId: string; tokenLimit: ProviderShareMemberTokenLimit | null }
   | { action: 'get-visibility'; providerId: string }
   | { action: 'set-visibility'; providerId: string; visibility: Partial<ProviderShareVisibility> }
   | { action: 'quota-account'; providerId: string }
@@ -215,6 +217,8 @@ export interface ProviderShareCommandResult {
   'set-model-access': RemoteModelAccessView;
   'get-member-token-limit': ProviderShareMemberTokenLimitView;
   'set-member-token-limit': ProviderShareMemberTokenLimitView;
+  'get-owner-token-limit': ProviderShareMemberTokenLimitView;
+  'set-owner-token-limit': ProviderShareMemberTokenLimitView;
   'get-visibility': ProviderShareVisibility;
   'set-visibility': ProviderShareVisibility;
   'quota-account': ProviderShareQuotaAccountResult;

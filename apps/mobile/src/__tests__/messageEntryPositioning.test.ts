@@ -4,9 +4,11 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 import {
+  computeMobileFocusViewportOffset,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
   mobileMessageListEffectiveContentHeight,
   mobileMessageListEndOffset,
+  shouldAnimateMobileFocusScroll,
 } from '@/session/messageScroll';
 import { spacing } from '@/theme/tokens';
 
@@ -31,7 +33,7 @@ const ref = <T>(current: T) => ({ current });
 function fixture(focused: string | null = null, saved?: object) {
   const state = { revealed: false, away: false };
   const bindings: Record<string, any> = {
-    historyPositioning: true, initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
+    historyPositioning: true, companion: false, initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
     initialRevealAnimationRef: ref(null), initialRevealProgress: { setValue: vi.fn() },
     setListRevealed: (value: boolean) => { state.revealed = value; },
     setIsAwayFromBottom: (value: boolean) => { state.away = value; },
@@ -42,7 +44,18 @@ function fixture(focused: string | null = null, saved?: object) {
     readingPosition: { read: () => saved, isHydrating: () => false }, entryBookmarkRef: ref(undefined),
     listData: [{ key: 'older' }, { key: 'latest' }], nearBottomRef: ref(true),
     markProgrammaticScroll: vi.fn(), dragStartOffsetYRef: ref(null),
-    listRef: ref({ scrollToIndex: vi.fn(() => Promise.resolve()) }),
+    programmaticScrollGenerationRef: ref(0),
+    isDraggingRef: ref(false), isMomentumScrollingRef: ref(false), historyTouchStartYRef: ref(null),
+    scrollMetricsRef: ref({ contentHeight: 0, offsetY: 0, viewportHeight: 0 }),
+    topOverlayHeightRef: ref(0), bottomOverlayHeightRef: ref(0),
+    computeMobileFocusViewportOffset, shouldAnimateMobileFocusScroll,
+    resolveMobileMessageHistoryAnchorOffset: vi.fn(() => null),
+    getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
+    mobileMessageHistoryAnchorIdentity: undefined,
+    listRef: ref({
+      scrollToIndex: vi.fn(() => Promise.resolve()),
+      getState: () => ({ scrollLength: 0, contentLength: 0, scroll: 0, data: [], sizeAtIndex: () => undefined }),
+    }),
     scrollToEndProgrammatically: vi.fn(), reconcileReopeningAnchor: vi.fn(),
     shouldRestoreMobileReadingPosition, canUseReadingTail: () => true, readingTailRef: ref({ clientId: 'latest' }),
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
@@ -119,7 +132,13 @@ describe('message entry lifecycle', () => {
     h.bindings.listRef.current.scrollToIndex.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
     h.layout(); h.focus();
     expect(h.bindings.scrollToEndProgrammatically).not.toHaveBeenCalled();
-    expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 0, viewPosition: 0.45, animated: false });
+    expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      index: 0,
+      viewPosition: 0,
+      viewOffset: 16,
+      animated: false,
+    });
+    expect(h.bindings.reopeningAnchorRef.current?.source).toBe('focus');
     expect(h.state.revealed).toBe(false);
     finish(); await Promise.resolve();
     expect(h.state.revealed).toBe(true);
@@ -159,7 +178,13 @@ describe('message entry lifecycle', () => {
     expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 0, viewPosition: 0, viewOffset: 24, animated: false });
     expect(h.bindings.scrollToEndProgrammatically).not.toHaveBeenCalled();
     const linked = fixture('latest', saved); linked.layout(); linked.focus();
-    expect(linked.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 1, viewPosition: 0.45, animated: false });
+    expect(linked.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      index: 1,
+      viewPosition: 0,
+      viewOffset: 16,
+      animated: false,
+    });
+    expect(linked.bindings.reopeningAnchorRef.current?.source).toBe('focus');
   });
 });
 
@@ -193,9 +218,11 @@ it('reconciles late attachment, composer and keyboard measurements through the p
       isDraggingRef: ref(false),
       pendingViewportExpandPreviousHeightRef: ref(0),
       historyPrependTransactionRef: ref(null),
+      historyPrependNativeMvcpDisabledRef: ref(false),
       acknowledgeCompanionReadRef: ref(vi.fn()),
       messageListVisibility: { viewportChanged() {} },
       reconcileReopeningAnchor: vi.fn(), markMobileMvcpSettle: vi.fn(),
+      noteAndroidNativeMvcpActivity: vi.fn(),
       refreshReadingPositionAfterResize: vi.fn(),
       getTailFollower: () => follower, runStickToLatestVerify: () => follower.reconcile(),
     };

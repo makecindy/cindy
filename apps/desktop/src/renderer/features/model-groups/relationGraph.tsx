@@ -136,6 +136,7 @@ export interface MapNode {
   merged?: NonNullable<CandidateRef['merged']>;
   referenceModelName?: string;
   accountAliasKey?: string;
+  verifiedAccountKey?: string;
   left?: number | null;
   quotaParts?: ReadonlyMap<string, number>;
   poolMembers?: readonly QuotaPoolMemberInput[];
@@ -146,6 +147,7 @@ export interface MapNode {
   quotaModels?: { id: string; displayName: string }[];
   geminiScope?: boolean;
   scopedLeft?: Record<string, number>;
+  scopedExhausted?: Record<string, boolean>;
   icon?: ReactNode;
   usageCard?: UsageCardAccount | null;
   resetSoon?: ResetSoonAccount[];
@@ -244,6 +246,7 @@ export interface MapEdge {
   unavailable?: string;
   back?: boolean;
   creditsManagedByPool?: true;
+  displayOnly?: 'remoteGroup' | 'localAccount';
   scopedMembers?: readonly string[];
   scopedMemberAccounts?: Readonly<Record<string, readonly string[]>>;
 }
@@ -298,7 +301,10 @@ export function createRelationGraphTraversal(edges: readonly MapEdge[], nodes: R
   const incoming = indexEdges(edges, 'to');
   return {
     related: (id: string) => relatedGraph(id, outgoing, incoming),
-    accountLeft: (id: string) => scopedAccountLeft(id, outgoing, nodes),
+    accountBalance: (id: string) => scopedAccountBalance(id, outgoing, nodes),
+    accountLeft: (id: string) => new Map(
+      [...scopedAccountBalance(id, outgoing, nodes)].map(([account, balance]) => [account, balance.left]),
+    ),
   };
 }
 
@@ -360,20 +366,24 @@ function relatedGraph(
   return { nodes, edges: activeEdges };
 }
 
-function scopedAccountLeft(
+type ScopedAccountBalance = { left: number | null; exhausted?: boolean };
+
+function scopedAccountBalance(
   id: string,
   next: ReadonlyMap<string, readonly MapEdge[]>,
   nodes: ReadonlyMap<string, MapNode>,
-): Map<string, number | null> {
-  const reached = new Map<string, { scopes: Set<string>; whole: boolean }>();
+): Map<string, ScopedAccountBalance> {
+  const active = new Map<string, { scopes: Set<string>; whole: boolean }>();
+  const inactive: typeof active = new Map();
   const visited = new Set<string>();
-  const walk = (at: string, leftScope: string | null, edgeScope: EdgeScope | null) => {
-    const key = `${at}\u0000${leftScope ?? ''}\u0000${edgeScope?.key ?? ''}`;
+  const walk = (at: string, leftScope: string | null, edgeScope: EdgeScope | null, isOff: boolean) => {
+    const key = `${at}\u0000${leftScope ?? ''}\u0000${edgeScope?.key ?? ''}\u0000${isOff}`;
     if (visited.has(key)) return;
     visited.add(key);
     const node = nodes.get(at);
     const within = edgeScope && leftScope ? leftScope : (node?.scopedLeft ? at : leftScope);
     if (node?.kind === 'account') {
+      const reached = isOff ? inactive : active;
       const entry = reached.get(at) ?? { scopes: new Set<string>(), whole: false };
       if (within) entry.scopes.add(within);
       else entry.whole = true;
@@ -382,15 +392,21 @@ function scopedAccountLeft(
     }
     for (const edge of next.get(at) ?? []) {
       if (!forwardAllowed(edge, edgeScope)) continue;
-      walk(edge.to, within, scopeFromEdge(edge) ?? edgeScope);
+      walk(edge.to, within, scopeFromEdge(edge) ?? edgeScope, isOff || Boolean(edge.off));
     }
   };
-  walk(id, null, null);
-  const out = new Map<string, number | null>();
-  for (const [account, entry] of reached) {
+  walk(id, null, null, false);
+  const out = new Map<string, ScopedAccountBalance>();
+  for (const [account, entry] of new Map([...inactive, ...active])) {
     if (entry.whole) continue;
-    const left = tightestRemainingPercent([...entry.scopes].map((scope) => nodes.get(scope)?.scopedLeft?.[account]));
-    out.set(account, left);
+    const scopes = [...entry.scopes].map(scope => nodes.get(scope));
+    const left = tightestRemainingPercent(scopes.map(scope => scope?.scopedLeft?.[account]));
+    const exhausted = scopes.filter(scope => (scope?.scopedLeft?.[account] ?? null) === left)
+      .flatMap(scope => {
+        const state = scope?.scopedExhausted?.[account];
+        return state === undefined ? [] : [state];
+      });
+    out.set(account, { left, ...(exhausted.length ? { exhausted: exhausted.includes(true) } : {}) });
   }
   return out;
 }
@@ -411,7 +427,7 @@ export function reachableCredits(edges: readonly MapEdge[], nodes: ReadonlyMap<s
       const own = nodes.get(at)?.credits;
       if (own) found.set(at, own);
       for (const edge of next.get(at) ?? []) {
-        if (edge.off || edge.unavailable || !forwardAllowed(edge, scope)) continue;
+        if (edge.displayOnly || edge.off || edge.unavailable || !forwardAllowed(edge, scope)) continue;
         walk(edge.to, scopeFromEdge(edge) ?? scope);
       }
     };
@@ -756,7 +772,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         ? { resetAtMs: null }
         : { reason: quotaResetText(resetAtMs, t, now, locale), resetAtMs };
     };
-    const leaf = (from: string, key: string, make: () => Omit<MapNode, 'id' | 'kind'>, paused: boolean, unavailable?: string, creditsManagedByPool?: true): MapNode => {
+    const accountNode = (key: string, make: () => Omit<MapNode, 'id' | 'kind'>): MapNode => {
       let node = accounts.get(key);
       if (!node) {
         const made = make();
@@ -765,6 +781,10 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         node = { id, kind: 'account', ...made, ...(poolMembers ? { poolMembers } : {}), icon: made.icon ?? <UserRound size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" /> };
         accounts.set(key, node);
       }
+      return node;
+    };
+    const leaf = (from: string, key: string, make: () => Omit<MapNode, 'id' | 'kind'>, paused: boolean, unavailable?: string, creditsManagedByPool?: true): MapNode => {
+      const node = accountNode(key, make);
       list.push({ from, to: node.id, off: paused, unavailable, ...(creditsManagedByPool ? { creditsManagedByPool } : {}) });
       return node;
     };
@@ -1074,17 +1094,19 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       };
     };
 
-    const sameLogin = new Map<string, { key: string; make: () => Omit<MapNode, 'id' | 'kind'> }>();
+    const locations = new Map<string, Map<string | null, string>>();
+    const sameLogin = new Map<string, { key: string; make: () => Omit<MapNode, 'id' | 'kind'>; deviceId?: string; location?: string }>();
     const accountCell = (providerId: string, providerLabel: string, account: SubscriptionAccountView, index: number,
-      where?: { agentDeviceId: string; location?: string; iconDataUrl?: string; remoteCredits?: CreditsBackup | null }) => () => {
+      where?: { agentDeviceId?: string; location?: string; iconDataUrl?: string; remoteCredits?: CreditsBackup | null },
+      model = scopedModel) => () => {
       const label = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
       const knownMultiPool = isAntigravitySource({ providerId, ...(where ? { agentDeviceId: where.agentDeviceId } : {}) }, providerLabel);
       const matchOptions = matchOptionsFor(knownMultiPool);
       const focusedDefault = !scopedModel && knownMultiPool ? focusAntigravityAccountToGemini(account) : null;
       const defaultAccount = focusedDefault?.account ?? account;
-      const left = accountLeftPercent(defaultAccount, t, now, scopedModel, matchOptions);
-      const subscriptionQuota = !where || where.remoteCredits !== undefined ? codexSourceQuota(account, scopedModel?.id, now) : null;
-      const key = verifiedQuotaMember(defaultAccount, scopedModel, now, matchOptions);
+      const left = accountLeftPercent(defaultAccount, t, now, model, matchOptions);
+      const subscriptionQuota = !where || where.remoteCredits !== undefined ? codexSourceQuota(account, model?.id, now) : null;
+      const key = verifiedQuotaMember(defaultAccount, model, now, matchOptions);
       const memberId = `${where?.agentDeviceId ?? 'local'}\u0000${providerId}\u0000${account.id}`;
       const member = focusedDefault?.focused
         ? focusedAntigravityPoolMember(
@@ -1098,7 +1120,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             focusedDefault.canReadCapacity,
             matchOptions,
           )
-        : poolMemberForAccount(memberId, providerId, defaultAccount, label, scopedModel, matchOptions);
+        : poolMemberForAccount(memberId, providerId, defaultAccount, label, model, matchOptions);
       return {
         name: label,
         ...(where?.location ? { detail: where.location } : {}),
@@ -1106,9 +1128,11 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         ...(subscriptionQuota ? { subscriptionQuota } : {}),
         ...(key && left != null ? { quotaParts: new Map([[key, left]]) } : {}),
         poolMembers: [member],
-        usageCard: scopedAccountCard(account, { providerName: providerLabel, label, t, nowMs: now, locale, model: scopedModel }, matchOptions),
-        ...resetSoonOf(defaultAccount, label, scopedModel, matchOptions),
-        ...(where ? { remoteCredits: where.remoteCredits } : { credits: creditsBackupOf(account) }),
+        usageCard: scopedAccountCard(account, { providerName: providerLabel, label, t, nowMs: now, locale, model }, matchOptions),
+        ...resetSoonOf(defaultAccount, label, model, matchOptions),
+        ...(account.accountKey ? { verifiedAccountKey: account.accountKey } : {}),
+        ...(!where ? { credits: creditsBackupOf(account) }
+          : where.remoteCredits !== undefined ? { remoteCredits: where.remoteCredits } : {}),
         icon: providerIcon(providerId, where?.iconDataUrl),
         ...(where ? openProvider({ providerId, agentDeviceId: where.agentDeviceId }, providerLabel) : openAccounts(providerId, providerLabel)),
       };
@@ -1134,6 +1158,8 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       for (const { account, index } of listed) {
         const own = {
           key: `${agentDeviceId}\u0000${providerId}\u0000${account.id}`,
+          deviceId: agentDeviceId,
+          location,
           make: accountCell(providerId, providerLabel, account, index, {
             agentDeviceId,
             location,
@@ -1146,6 +1172,11 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const paused = allOff || !!account.paused;
         const quota = !paused ? accountEdgeUnavailable(account, providerId, providerLabel, agentDeviceId, scope) : { resetAtMs: null };
         const node = leaf(from, cell.key, cell.make, paused, quota.reason);
+        if (cell !== own && !cell.deviceId && location) {
+          const devices = locations.get(node.id) ?? new Map<string | null, string>([[null, t('providerGroup.member.local')]]);
+          devices.set(agentDeviceId, location);
+          locations.set(node.id, devices);
+        }
         if (!paused && quota.resetAtMs !== null) recordEdgeReset(from, node.id, quota.resetAtMs);
         if (node.left != null) read = true;
       }
@@ -1191,6 +1222,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           id: shareMemberId,
           dedupeKey: nodeId('account', shareMemberId),
           family: candidate.providerId,
+          plan: account.capacityTier ?? null,
           name: label,
           windows: reading.poolWindows,
           multiPoolAggregation: reading.multiPoolAggregation,
@@ -1228,6 +1260,14 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       }
       return { drawn: true, read };
     };
+    type RemoteGroupAccount = RemoteGroupQuotaMember & {
+      account: SubscriptionAccountView;
+      index: number;
+      left: number | null;
+      model: PluginQuotaModelRef;
+      unavailable?: string;
+    };
+    const remoteGroupAccounts = new Map<string, { node: MapNode; candidate: CandidateRef; accounts: RemoteGroupAccount[] }>();
     const settleRemoteGroup = (
       node: MapNode,
       candidate: CandidateRef,
@@ -1236,12 +1276,19 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const models = node.quotaModels ?? (node.provider
         ? [scopedModel ?? { id: null }]
         : [{ id: candidate.model, displayName: namesOf(candidate).modelName }]);
+      const display: RemoteGroupAccount[] = [];
+      remoteGroupAccounts.set(node.id, { node, candidate, accounts: display });
       const rows = members.flatMap(({ deviceId, providerId }) => {
         const pool = deviceId ? remotePools.get(remoteAccountPoolKey({ deviceId, providerId })) : pools.get(providerId);
         return (pool?.accounts ?? []).flatMap((account, index) => {
           if (isUnusedDefaultAccount(account) || account.paused || account.apiKey
             || account.status === 'signed-out' || account.status === 'unavailable') return [];
           const reading = tightestModelOf(account, models);
+          const reset = reading?.left === 0 ? accountQuotaExhaustedResetMs(account, { nowMs: now, models, allowLocalCredits: false }) : null;
+          display.push({
+            deviceId, providerId, account, index, left: reading?.left ?? null, model: reading?.model ?? models[0] ?? { id: null },
+            ...(reset != null ? { unavailable: quotaResetText(reset, t, now, locale) } : {}),
+          });
           if (!reading) return [];
           const key = nodeId('account', deviceId
             ? `${deviceId}\u0000${providerId}\u0000${account.id}`
@@ -1613,6 +1660,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             id,
             name: item.name,
             family: item.providerId,
+            plan: only.capacityTier ?? null,
             windows: matchedWindows,
             multiPoolAggregation: reading.multiPoolAggregation,
           };
@@ -1798,6 +1846,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
               id: node.id,
               name: node.name,
               family: candidate.providerId,
+              plan: only.capacityTier ?? null,
               windows: matchedWindows,
               multiPoolAggregation: reading.multiPoolAggregation,
             }]
@@ -1903,6 +1952,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
                 key: nodeId('account', `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`),
                 id: `#${index}`,
                 name: t('providerShare.insights.account', { number: index + 1 }),
+                plan: account.capacityTier ?? null,
                 windows: reading.poolWindows,
                 multiPoolAggregation: reading.multiPoolAggregation,
                 left: windowsRemainingPercent(reading.poolWindows, reading.multiPoolAggregation),
@@ -1919,6 +1969,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             dedupeKey: row.key,
             name: row.name,
             family: candidate.providerId,
+            plan: row.plan,
             windows: row.windows,
             multiPoolAggregation: row.multiPoolAggregation,
           }));
@@ -2091,6 +2142,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             key: nodeId('account', `${item.agentDeviceId}\u0000${item.providerId}\u0000#${index}`),
             id: `#${index}`,
             name: t('providerShare.insights.account', { number: index + 1 }),
+            plan: account.capacityTier ?? null,
             windows: reading.poolWindows,
             multiPoolAggregation: reading.multiPoolAggregation,
             left: windowsRemainingPercent(reading.poolWindows, reading.multiPoolAggregation),
@@ -2103,6 +2155,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         dedupeKey: row.key,
         name: row.name,
         family: item.providerId,
+        plan: row.plan,
         windows: row.windows,
         multiPoolAggregation: row.multiPoolAggregation,
       }));
@@ -2202,6 +2255,8 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       return value;
     };
     const referenceCards = new Map<string, UsageCardAccount | null>();
+    const referenceGroupAccounts = new Map<MapNode, Map<string, string>>();
+    const referenceSourceBalances = new Map<MapNode, Map<string, ScopedAccountBalance>>();
     for (const node of references.values()) {
       const target = referenceTargets.get(node.id);
       if (target?.child && target.child.candidates.length > 0) {
@@ -2232,18 +2287,30 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           node.scopedResetSoon = scopedOwner.resetSoon ?? [];
           referenceCards.set(node.id, scopedOwner.usageCard ?? null);
           const memberScopedLeft: Record<string, number> = {};
+          const sourceBalances = new Map<string, ScopedAccountBalance>();
           for (const sourceNode of sub.groups.flatMap((group) => group.sources)) {
+            sourceBalances.set(sourceNode.id, {
+              left: sourceNode.subscriptionQuota?.left ?? sourceNode.left ?? null,
+              exhausted: sourceNode.subscriptionQuota?.exhausted,
+            });
             if (!sourceNode.scopedLeft) continue;
             for (const [accountId, value] of Object.entries(sourceNode.scopedLeft)) {
               memberScopedLeft[accountId] = accountId in memberScopedLeft ? Math.min(memberScopedLeft[accountId]!, value) : value;
             }
           }
+          const groupAccountIds = new Set(sub.edges.filter(edge => edge.displayOnly === 'remoteGroup').map(edge => edge.to));
+          const ordinaryAccountIds = new Set(sub.edges.filter(edge => edge.displayOnly !== 'remoteGroup').map(edge => edge.to));
+          const groupLogins = new Map<string, string>();
           const refScopedLeft: Record<string, number> = {};
           for (const account of sub.accounts) {
-            if (account.left != null) refScopedLeft[account.id] = account.left;
+            const fromGroup = groupAccountIds.has(account.id);
+            if (fromGroup && account.verifiedAccountKey) groupLogins.set(account.id, account.verifiedAccountKey);
+            if (account.left != null && (!fromGroup || ordinaryAccountIds.has(account.id))) refScopedLeft[account.id] = account.left;
           }
+          if (groupLogins.size) referenceGroupAccounts.set(node, groupLogins);
           Object.assign(refScopedLeft, memberScopedLeft);
           node.scopedLeft = refScopedLeft;
+          referenceSourceBalances.set(node, sourceBalances);
           continue;
         }
       }
@@ -2362,6 +2429,181 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         ...(Object.keys(scopedMemberAccounts).length > 0 ? { scopedMemberAccounts } : {}),
       };
     });
+    const displayEdges = new Map<string, MapEdge>();
+    const addDisplayEdge = (from: string, to: string, displayOnly: NonNullable<MapEdge['displayOnly']>, unavailable?: string, off?: boolean) => {
+      const key = mapEdgeKey({ from, to });
+      const previous = displayEdges.get(key);
+      if (!previous || (previous.unavailable && !unavailable)) displayEdges.set(key, { from, to, unavailable, displayOnly, ...(off ? { off } : {}) });
+    };
+    const graphSources = [...sources.values(), ...members.values()];
+    const localSingles = graphSources.flatMap((node) => {
+      const candidate = node.candidate;
+      if (node.kind !== 'source' || !candidate || candidate.agentDeviceId || candidate.accountId || node.payg || below.has(node.id)) return [];
+      const pool = pools.get(candidate.providerId);
+      const account = pool?.accounts.length === 1 ? pool.accounts[0] : undefined;
+      if (!account || isUnusedDefaultAccount(account) || account.apiKey
+        || account.status === 'signed-out' || account.status === 'unavailable') return [];
+      const group = providerGroups[candidate.providerId];
+      const groupMembers = group && withLocalProviderGroupAccounts(group, candidate.providerId).members;
+      if (groupMembers && (groupMembers.length !== 1 || groupMembers[0]?.kind !== 'local'
+        || groupMembers[0].providerId !== candidate.providerId)) return [];
+      return [{ node, providerId: candidate.providerId, account, paused: Boolean(account.paused) }];
+    });
+    const localLeaves = new Map<string, string>();
+    for (const [providerId, pool] of pools) {
+      for (const account of pool.accounts) {
+        const key = `${providerId}\u0000${account.id}`;
+        if (account.accountKey && accounts.has(key)) localLeaves.set(account.accountKey, key);
+      }
+    }
+    const deviceDetail = (devices: ReadonlyMap<string | null, string>) =>
+      [devices.get(null), ...[...devices].flatMap(([id, name]) => id === null ? [] : [name])].filter(Boolean).join(' · ');
+    const enabledSources = new Set([...unique.values()].flatMap(edge =>
+      !edge.off && !edge.unavailable && all.get(edge.from)?.kind === 'route' ? [edge.to] : []));
+    const singlePriority = (single: typeof localSingles[number]) =>
+      single.paused ? 0 : enabledSources.has(single.node.id) ? 2 : 1;
+    const singleByLogin = new Map<string, typeof localSingles[number]>();
+    for (const single of localSingles) {
+      const login = single.account.accountKey;
+      if (!login) continue;
+      const first = singleByLogin.get(login);
+      if (!first || singlePriority(single) > singlePriority(first)) singleByLogin.set(login, single);
+    }
+    const displayByLogin = new Map<string, MapNode>();
+    if (remoteGroupAccounts.size > 0) {
+      const groupOnly = new Set<string>();
+      for (const { node, candidate, accounts: members } of remoteGroupAccounts.values()) {
+        const scopedLeft: Record<string, number> = {};
+        node.scopedLeft = scopedLeft;
+        for (const { deviceId, providerId, account, index, left, model, unavailable } of members) {
+          const login = account.accountKey;
+          const firstLocal = login ? singleByLogin.get(login) : undefined;
+          const known = login ? sameLogin.get(login) : undefined;
+          const localKey = login ? localLeaves.get(login) : undefined;
+          const names = namesOf({ agentKind: candidate.agentKind, providerId, model: model.id ?? candidate.model,
+            ...(deviceId ? { agentDeviceId: deviceId } : {}) });
+          const memberLocation = deviceId === null ? t('providerGroup.member.local') : names.location;
+          const memberKey = deviceId === null ? `${providerId}\u0000${account.id}` : `${deviceId}\u0000${providerId}\u0000${account.id}`;
+          let cell = (login ? displayByLogin.get(login) : undefined)
+            ?? (localKey ? accounts.get(localKey) : undefined);
+          if (!cell && firstLocal && !firstLocal.paused) {
+            const { providerId: localId, account: localAccount } = firstLocal;
+            cell = accountNode(`${localId}\u0000${localAccount.id}`, accountCell(localId, providerName(localId) ?? localId, localAccount, 0));
+          }
+          cell ??= (known ? accounts.get(known.key) : undefined) ?? accounts.get(memberKey);
+          if (!cell) {
+            const usage = account.usage;
+            const quotaAccount = usage?.codex ? { ...account, usage: { ...usage, codex: { ...usage.codex, credits: null } } } : account;
+            cell = accountNode(memberKey, () => ({
+              ...accountCell(providerId, names.sourceName, quotaAccount, index, {
+                ...(deviceId ? { agentDeviceId: deviceId } : {}),
+              }, model)(),
+              left,
+            }));
+            groupOnly.add(cell.id);
+          }
+          if (login) displayByLogin.set(login, cell);
+          if (!cell.open) {
+            const independent = known ? accounts.get(known.key) : undefined;
+            Object.assign(cell, independent?.open ? { open: independent.open, openLabel: independent.openLabel }
+              : openProvider({ providerId, ...(deviceId ? { agentDeviceId: deviceId } : {}) }, cell.name));
+          }
+          if (groupOnly.has(cell.id) && left !== null) cell.left = Math.min(cell.left ?? left, left);
+          const deviceNames = locations.get(cell.id) ?? new Map<string | null, string>();
+          if ((localKey || (firstLocal && !firstLocal.paused)) && !deviceNames.has(null)) deviceNames.set(null, t('providerGroup.member.local'));
+          if (known?.deviceId && known.location && known.key === cell.id.slice('account:'.length)) deviceNames.set(known.deviceId, known.location);
+          if (memberLocation) deviceNames.set(deviceId, memberLocation);
+          locations.set(cell.id, deviceNames);
+          cell.detail = deviceDetail(deviceNames);
+          if (left !== null) scopedLeft[cell.id] = Math.min(scopedLeft[cell.id] ?? left, left);
+          addDisplayEdge(node.id, cell.id, 'remoteGroup', unavailable);
+        }
+      }
+      for (const [node, logins] of referenceGroupAccounts) {
+        const scopedLeft = node.scopedLeft!;
+        for (const [originalId, login] of logins) {
+          const id = displayByLogin.get(login)?.id;
+          const left = scopedLeft[originalId];
+          if (!id || id === originalId || left === undefined) continue;
+          scopedLeft[id] = Math.min(scopedLeft[id] ?? left, left);
+        }
+      }
+    }
+    const accountColumn = accounts.size > 0;
+    const showDevice = [...accounts.values()].some(account => account.detail || locations.has(account.id));
+    const localSourceAccounts = new Map<string, MapNode>();
+    const displayedLocalAccounts = new Set<MapNode>();
+    for (const { node, providerId, account, paused } of localSingles) {
+      if (!accountColumn) {
+        const identity = account.label?.trim() || account.identity?.trim();
+        if (!node.detail && identity && !node.name.toLowerCase().includes(identity.toLowerCase())) node.detail = identity;
+        continue;
+      }
+      const login = account.accountKey;
+      const known = login ? sameLogin.get(login) : undefined;
+      const existingKey = login ? localLeaves.get(login) ?? known?.key : undefined;
+      const representative = (login ? singleByLogin.get(login) : undefined) ?? { node, providerId, account, paused };
+      const localProviderId = representative.providerId;
+      const representativeKey = `${localProviderId}\u0000${representative.account.id}`;
+      const providerLabel = providerName(providerId) ?? node.name;
+      const representativeLabel = providerName(localProviderId) ?? representative.node.name;
+      const cell = (login ? displayByLogin.get(login) : undefined)
+        ?? accounts.get(representativeKey)
+        ?? (existingKey ? accounts.get(existingKey) : undefined)
+        ?? accountNode(representativeKey, accountCell(localProviderId, representativeLabel, representative.account, 0));
+      if (login) displayByLogin.set(login, cell);
+      if (representative.node === node && singlePriority(representative) === 2 && cell.id !== nodeId('account', representativeKey)) {
+        Object.assign(cell, openAccounts(localProviderId, representativeLabel));
+      }
+      const devices = locations.get(cell.id);
+      if (devices) cell.detail = deviceDetail(devices);
+      else if (showDevice && !cell.detail) cell.detail = t('providerGroup.member.local');
+      const quota = paused ? undefined : accountEdgeUnavailable(account, providerId, providerLabel, undefined, scopeForNode(node));
+      const left = node.subscriptionQuota?.left ?? node.left;
+      node.scopedLeft = left == null ? {} : { [cell.id]: left };
+      if (node.subscriptionQuota) node.scopedExhausted = { [cell.id]: node.subscriptionQuota.exhausted };
+      localSourceAccounts.set(node.id, cell);
+      displayedLocalAccounts.add(cell);
+      addDisplayEdge(node.id, cell.id, 'localAccount',
+        paused ? t('settings.remoteControl.v2.providers.status.paused') : quota?.reason, paused);
+    }
+    for (const [reference, balances] of referenceSourceBalances) {
+      for (const [sourceId, { left, exhausted }] of balances) {
+        const account = localSourceAccounts.get(sourceId);
+        if (!account) continue;
+        const scopedLeft = reference.scopedLeft!;
+        const previous = scopedLeft[account.id];
+        if (previous !== undefined && (left === null || previous < left)) continue;
+        if (left !== null) scopedLeft[account.id] = left;
+        if (exhausted !== undefined) {
+          reference.scopedExhausted ??= {};
+          reference.scopedExhausted[account.id] = exhausted
+            || (previous === left && reference.scopedExhausted[account.id] === true);
+        }
+      }
+    }
+    const sourceRank = new Map(graphSources.map((node, index) => [node.id, index]));
+    const accountRank = new Map<string, number>();
+    const inheritViaRank = (id: string, rank: number) => {
+      for (const { to } of below.get(id) ?? []) {
+        if (!to.startsWith('via:') || (sourceRank.get(to) ?? Infinity) <= rank) continue;
+        sourceRank.set(to, rank);
+        inheritViaRank(to, rank);
+      }
+    };
+    for (const [id, rank] of sourceRank) inheritViaRank(id, rank);
+    for (const edge of [...unique.values(), ...displayEdges.values()]) {
+      const rank = sourceRank.get(edge.from);
+      if (rank !== undefined) accountRank.set(edge.to, Math.min(accountRank.get(edge.to) ?? rank, rank));
+    }
+    const rankOf = (node: MapNode) => accountRank.get(node.id) ?? graphSources.length;
+    const originalOrder = new Map([...accounts.values()].map((account, index) => [account, index]));
+    const compareRank = (a: MapNode, b: MapNode) => rankOf(a) - rankOf(b) || originalOrder.get(a)! - originalOrder.get(b)!;
+    const orderedAccounts = [...accounts.values()].filter(account => !displayedLocalAccounts.has(account));
+    for (const account of [...displayedLocalAccounts].sort(compareRank)) {
+      const after = orderedAccounts.findIndex(other => compareRank(other, account) > 0);
+      orderedAccounts.splice(after < 0 ? orderedAccounts.length : after, 0, account);
+    }
     return {
       groups: [
         { key: 'model', title: providerNodes.length > 0 ? t('modelGroups.kinds.byModel') : t('modelGroups.routes'), routes,
@@ -2370,8 +2612,8 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         { key: 'provider', title: routes.length > 0 ? t('modelGroups.kinds.byProvider') : t('modelGroups.routes'), routes: providerNodes,
           sources: [...members.values()] },
       ].filter((group) => group.routes.length > 0 || group.sources.length > 0),
-      accounts: [...accounts.values()],
-      edges: [...unique.values(), ...backEdges],
+      accounts: orderedAccounts,
+      edges: [...unique.values(), ...backEdges, ...displayEdges.values()],
       nowMs: now,
       nextQuotaResetAtMs,
     };

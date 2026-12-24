@@ -391,6 +391,34 @@ struct ReceiverTests {
     frames.stop(); drain()
     assert(rendered == 1 && track.sink == nil)
 
+    let (busy, busyPeer) = start()
+    busy.peerConnection(busyPeer, didStartReceivingOn: transceiver); drain()
+    let busySink = track.sink!
+    let skipped = RTCVideoFrame(), final = RTCVideoFrame(), newer = RTCVideoFrame()
+    var attempts: [RTCVideoFrame] = []
+    busy.onFrame = { frame in
+      attempts.append(frame)
+      return attempts.count == 2
+    }
+    busySink.renderFrame(skipped)
+    busySink.renderFrame(final); drain(0.09)
+    assert(attempts.count == 2 && attempts.allSatisfy { $0 === final })
+    attempts.removeAll()
+    busy.onFrame = { frame in
+      attempts.append(frame)
+      if frame === final { busySink.renderFrame(newer) }
+      return frame === newer
+    }
+    busySink.renderFrame(final); drain(0.09)
+    assert(attempts.count == 2 && attempts[0] === final && attempts[1] === newer)
+    attempts.removeAll()
+    busy.onFrame = { frame in attempts.append(frame); return false }
+    busySink.renderFrame(final); drain(0.12)
+    assert(attempts.count == 3)
+    busy.onFrame = { frame in attempts.append(frame); busy.stop(); return false }
+    busySink.renderFrame(newer); drain(0.09)
+    assert(attempts.count == 4 && track.sink == nil)
+
     let (view, viewPeer) = start()
     var presenting = false; var authorized = false
     view.isPresenting = { presenting }; view.isPresentationAuthorized = { authorized }
@@ -553,6 +581,19 @@ struct ReceiverTests {
     assert(resumed.sendInput(["sequence": 6, "events": [["kind": "move", "x": 0.5, "y": 0.5]]]))
     let followingMove = try! JSONSerialization.jsonObject(with: resumedPeer.moveChannel.sent[1]) as! [String: Any]
     assert(followingMove["sequence"] as? Int == 6 && followingMove["after"] as? Int == 5)
+    resumedPeer.channel.bufferedAmount = 16384
+    assert(!resumed.sendInput(["sequence": 7, "events": [["kind": "move", "x": 0.6, "y": 0.5]]]))
+    assert(!resumed.sendInput(["sequence": 8, "events": [["kind": "release"]]]))
+    assert(resumedPeer.moveChannel.sent.count == 2 && resumedPeer.channel.sent.count == 1)
+    resumedPeer.moveChannel.bufferedAmount = 16384
+    assert(!resumed.sendInput(["sequence": 9, "events": [["kind": "move", "x": 0.7, "y": 0.5]]]))
+    resumedPeer.channel.bufferedAmount = 0
+    resumedPeer.moveChannel.bufferedAmount = 0
+    assert(resumed.sendInput(["sequence": 10, "events": [["kind": "button", "button": 0, "down": true, "x": 0.7, "y": 0.5]]]))
+    assert(resumed.sendInput(["sequence": 11, "events": [["kind": "move", "x": 0.8, "y": 0.5]]]))
+    let resumedMove = try! JSONSerialization.jsonObject(with: resumedPeer.moveChannel.sent[2]) as! [String: Any]
+    assert(resumedMove["sequence"] as? Int == 11 && resumedMove["after"] as? Int == 10)
+    assert(resumedPeer.moveChannel.sent.count == 3 && resumedPeer.channel.sent.count == 2)
     resumed.stop()
     let hevcOrder = RemoteDesktopCodecPreference.hardwareFirst([
       RTCRtpCodecCapability("VP8"),

@@ -311,7 +311,13 @@ class SharedToolCollector extends XdtHelperToolRegistry {
     this.entries.push({
       name: def.name,
       description: def.description,
-      schema: z.object(def.inputShape),
+      schema: def.name === 'create_worker'
+        ? z.strictObject(def.inputShape, {
+          error: issue => issue.code === 'unrecognized_keys' && issue.keys.includes('prompt')
+            ? 'create_worker 不接受 prompt，请使用 initial_task 传入首条任务。'
+            : undefined,
+        })
+        : z.object(def.inputShape),
       handler: def.handler as unknown as XdtHelperToolHandler,
     });
   }

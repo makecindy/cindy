@@ -54,6 +54,7 @@ export interface HostPromptDocumentTarget {
 
 export function createHostConfirmations(options: {
   current(): boolean;
+  canDeliverRegional?(channel: string): boolean;
   onRegistered?(registration: DocumentRegistration, endorsement: HostWindowEndorsement): void;
   onCaptureTrafficRegistered?(registration: DocumentRegistration, endorsement: HostCaptureTrafficEndorsement): void;
 }) {
@@ -68,7 +69,7 @@ export function createHostConfirmations(options: {
     send(event: Event): boolean;
   }>();
   const documents = createRequestDocumentRegistry();
-  const targets = new Map<DocumentRegistration, { id: number; cancel(): void }>();
+  const targets = new Map<DocumentRegistration, { id: number; parentId: number; bound(): boolean; cancel(): void }>();
   const requests = new Map<string, Set<AbortController>>();
   let sequence = 0;
   let closed = false;
@@ -176,7 +177,7 @@ export function createHostConfirmations(options: {
     }
   }
 
-  function connectDocument(caller: string, document: string, owner: HostIpcOwnerStamp, send: DocumentSender, parent: AbortSignal) {
+  function connectDocument(caller: string, document: string, owner: HostIpcOwnerStamp, send: DocumentSender, parent: AbortSignal, parentId: number) {
     if (parent.aborted || !caller || !document || !owner.dataOwnerId || !current()) return null;
     if (send.bindWindow && send.bindCaptureTrafficWindow) return null;
     const isCaptureTraffic = Boolean(send.bindCaptureTrafficWindow);
@@ -195,7 +196,7 @@ export function createHostConfirmations(options: {
       installs.cancelRequester(id);
     };
     connections.set(id, { caller, document: registration, isCaptureTraffic, send });
-    targets.set(registration, { id, cancel });
+    targets.set(registration, { id, parentId, bound: () => Boolean(send.bindWindow) && state === 'bound', cancel });
     parent.addEventListener('abort', cancel, { once: true });
     return {
       bindAuthenticatedRequest(context: HostIpcHandlerContext) {
@@ -276,6 +277,22 @@ export function createHostConfirmations(options: {
     return send.regional?.(frame) === true;
   };
 
+  function canSendToDocument(registration: DocumentRegistration, channel: string): boolean {
+    const target = targets.get(registration);
+    if (!target || !current() || registration.signal.aborted) return false;
+    const connection = connections.get(target.id);
+    if (connection?.document !== registration) return false;
+    const send = connection.send as {
+      regional?(frame: RegionalPushFrame): boolean;
+      canDeliverRegional?(channel: string, document: string, ownerStamp: HostIpcOwnerStamp): boolean;
+    };
+    if (typeof send.canDeliverRegional === 'function') {
+      return send.canDeliverRegional(channel, registration.document, registration.owner) === true;
+    }
+    if (typeof send.regional !== 'function') return false;
+    return options.canDeliverRegional ? options.canDeliverRegional(channel) === true : true;
+  }
+
   function sendPromptToDocument(registration: DocumentRegistration, channel: string, payload: unknown): boolean {
     const target = targets.get(registration);
     if (!target || !current() || registration.signal.aborted) return false;
@@ -304,6 +321,17 @@ export function createHostConfirmations(options: {
     return connection?.document === registration && !connection.isCaptureTraffic ? target.id : null;
   }
 
+  function documentWindowRole(document: string): HostWindowEndorsement['windowRole'] | undefined {
+    if (!current() || !document) return undefined;
+    for (const [id, connection] of connections) {
+      const registration = connection.document;
+      if (!registration || registration.signal.aborted || registration.document !== document) continue;
+      if (targets.get(registration)?.id !== id) continue;
+      return connection.windowRole;
+    }
+    return undefined;
+  }
+
   function selectPromptDocument(mainOnly = false): HostPromptDocumentTarget | null {
     if (!current()) return null;
     let fallback: HostPromptDocumentTarget | null = null;
@@ -325,6 +353,7 @@ export function createHostConfirmations(options: {
 
   return {
     sendToDocument,
+    canSendToDocument,
     sendPromptToDocument,
     sendPluginUiToDocument,
     acceptsPluginUi: (registration: DocumentRegistration) => pluginUiConnection(registration) !== null,
@@ -333,6 +362,7 @@ export function createHostConfirmations(options: {
       const id = documentConnectionId(registration);
       if (id === null || !connections.get(id)?.windowRole) throw new Error('PERMISSION_DENIED');
     },
+    documentWindowRole,
     selectPromptDocument: () => selectPromptDocument(),
     selectMainPromptDocument: () => selectPromptDocument(true),
     captureDocument: documents.capture,
@@ -370,9 +400,28 @@ export function createHostConfirmations(options: {
       return Object.assign(disconnect, {
         registerDocument(document: string, owner: HostIpcOwnerStamp, sendToDocument: (event: Event) => boolean) {
           if (!connections.has(id)) return null;
-          return connectDocument(caller, document, owner, sendToDocument, lifetime.signal);
+          return connectDocument(caller, document, owner, sendToDocument, lifetime.signal, id);
         },
       });
+    },
+    captureDocuments() {
+      return { revision: sequence, complete: current(), documents: [...targets.keys()] };
+    },
+    captureWindowSet(expected: ReadonlySet<DocumentRegistration>) {
+      const generation = sequence;
+      const check = () => {
+        const streams = new Set<number>();
+        if (!current() || generation !== sequence || targets.size !== expected.size) throw Error('WINDOW_SET_CHANGED');
+        for (const registration of expected) {
+          const target = targets.get(registration);
+          if (!target?.bound() || registration.signal.aborted || !connections.has(target.parentId) ||
+              connections.get(target.id)?.document !== registration) throw Error('WINDOW_SET_CHANGED');
+          streams.add(target.parentId);
+        }
+        if (connections.size !== targets.size + streams.size) throw Error('WINDOW_SET_CHANGED');
+      };
+      check();
+      return check;
     },
     retireDocuments() { for (const target of targets.values()) target.cancel(); },
     confirm: (payload: Confirm) => requestConfirm(payload.ghostId, payload),

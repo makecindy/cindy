@@ -72,7 +72,7 @@ import {
   relocateForFreshStart, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps,
 } from '../../maker-ipc/sessionAgentSwitchHandler';
 import { registerSessionSetModelHandler } from '../../maker-ipc/sessionSetModelHandler';
-import { clearSessionRuntimeControlState, getSessionRuntimeControlSnapshot, recordUserSessionRuntimeMutation } from '../../maker-ipc/sessionRuntimeControl';
+import { clearSessionRuntimeControlState, getSessionRuntimeControlSnapshot, getSessionRuntimeStartOverride, recordUserSessionRuntimeMutation } from '../../maker-ipc/sessionRuntimeControl';
 import { createSessionRuntimeCleanup } from '../../maker-ipc/sessionRuntimeProjection';
 import { createAgentHandoffPendingRegistry, prependHandoffToUserMessage, type HandoffSourceMessage } from '../../maker-ipc/agentHandoff';
 import { hostSessionIdFor } from '../host/sessionIdentity';
@@ -2571,6 +2571,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             terminalErrorText,
             remotePiNotFoundHint: vi.fn(),
             createMessage: vi.fn(), rewindPersistedUserMessageAfterClear: vi.fn(),
+            getLocalCodexRuntime: sessionId => getSessionRuntimeStartOverride(sessionId, 'codex'),
             getSessionRowSnapshot, getSessionFsSnapshot: async () => ({ ...modes, planModeEnabled, workingDir: project, remoteHostId: null }),
             touchUserSendInDb: vi.fn(async () => {}), wireSessionToIpc: vi.fn(),
             isSessionInTurn: () => live?.isTurnRunning() ?? false,

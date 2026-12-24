@@ -1682,6 +1682,7 @@ describe('managed config writers', () => {
     const hosts = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
     expect(hosts.find((entry) => entry.id === 'cindy-studio')).toMatchObject({
       managedByCindy: true, authMethod: 'key', identityFile, hostKeyAlias: 'cindy-device-abc123', strictHostKeyChecking: true,
+      userKnownHostsFile: '~/.ssh/cindy_known_hosts',
     });
     for (const id of ['mine', 'plain']) {
       const entry = hosts.find((candidate) => candidate.id === id)!;

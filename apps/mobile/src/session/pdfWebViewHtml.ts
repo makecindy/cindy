@@ -1,3 +1,4 @@
+import { documentChunkScript, type DocumentPreviewData } from "./documentPreviewTransfer";
 import {
   getCachedPdfRuntime,
   type MobilePdfRuntime,
@@ -16,7 +17,7 @@ const READABLE_STREAM_ASYNC_ITERATOR_POLYFILL =
   "if(typeof ReadableStream!=='undefined'&&typeof Symbol!=='undefined'&&Symbol.asyncIterator&&!ReadableStream.prototype[Symbol.asyncIterator]){const __cindyReadableStreamValues=function(options){const reader=this.getReader();return(async function*(){let finished=false;try{while(true){const{done,value}=await reader.read();if(done){finished=true;return;}yield value;}}finally{if(!finished&&!(options&&options.preventCancel)){try{await reader.cancel();}catch{}}reader.releaseLock();}})();};if(!ReadableStream.prototype.values){Object.defineProperty(ReadableStream.prototype,'values',{configurable:true,writable:true,value:__cindyReadableStreamValues});}Object.defineProperty(ReadableStream.prototype,Symbol.asyncIterator,{configurable:true,writable:true,value:ReadableStream.prototype.values});}";
 
 export function buildPdfWebViewHtml(
-  base64: string,
+  data: DocumentPreviewData,
   colors: { surface: string; textPrimary: string },
   runtime: MobilePdfRuntime = getCachedPdfRuntime() ?? EMPTY_PDF_RUNTIME,
 ): string {
@@ -116,10 +117,15 @@ window.__cindyPdfCommand=async function(command){
 };
 let scrollFrame;addEventListener('scroll',()=>{if(scrollFrame)return;scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;const entry=pageForViewportY(24);if(entry&&current!==entry.number){current=entry.number;status();}});},{passive:true});
 addEventListener('resize',redraw);
-task=pdfjsLib.getDocument({data:decode(${scriptValue(base64)}),BinaryDataFactory:LocalBinaryDataFactory,useWorkerFetch:false,isEvalSupported:false,useWasm:false,isImageDecoderSupported:false,enableXfa:false,canvasMaxAreaInBytes:16000000});
+function openPdf(bytes){
+task=pdfjsLib.getDocument({data:bytes,BinaryDataFactory:LocalBinaryDataFactory,useWorkerFetch:false,isEvalSupported:false,useWasm:false,isImageDecoderSupported:false,enableXfa:false,canvasMaxAreaInBytes:16000000});
 task.onPassword=(update,reason)=>{passwordReply=update;send({type:'password',incorrect:reason===2});};
 task.promise.then(async document=>{pdf=document;const first=await pdf.getPage(1),view=first.getViewport({scale:1}),ratio=view.height/view.width;for(let number=1;number<=pdf.numPages;number++){const element=documentOwner.createElement('section');element.className='page';element.dataset.page=number;element.style.width=fittedWidth(ratio)+'px';element.style.height=fittedWidth(ratio)*ratio+'px';const entry={number,element,ratio,rendering:false,rendered:false};entries.push(entry);pages.append(element);observer.observe(element);}status();}).catch(()=>send({type:'error'}));
+}
 const documentOwner=window.document;
+${typeof data === "string"
+    ? `openPdf(decode(${scriptValue(data)}));`
+    : `${documentChunkScript(data.size)}.then(openPdf).catch(()=>send({type:'error'}));`}
 addEventListener('pagehide',()=>{searchGeneration++;generation++;observer.disconnect();task?.destroy();});
 </script></body></html>`;
 }

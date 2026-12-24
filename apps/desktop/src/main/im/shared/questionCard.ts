@@ -25,6 +25,13 @@ export interface QuestionCardLook {
 
 const RECEIPT_TITLE_ANSWER_MAX = 60;
 
+export function needsQuestionSubmitButton(question: QuestionRequest['questions'][number]): boolean {
+  if (question.multiSelect) return true;
+  const { answerConstraints, options } = question;
+  const hasFreeTextChoice = options?.length && !answerConstraints?.choices;
+  return answerConstraints?.required === false && !hasFreeTextChoice;
+}
+
 function withMultiSelectHint(question: QuestionRequest['questions'][number]): string {
   if (!question.multiSelect) return question.question;
   const hint = imText('imBot.text.questions.multiSelectHint');
@@ -46,8 +53,7 @@ export function createQuestionCard(
   let submitted = false;
   let settledAnswers: Record<string, string> | undefined;
   let tail = Promise.resolve();
-  const requiresSubmit = request.questions.length > 1
-    || request.questions.some(q => q.multiSelect || q.answerConstraints?.required === false);
+  const requiresSubmit = request.questions.length > 1 || request.questions.some(needsQuestionSubmitButton);
   const answerFor = (qi: number): string => {
     const q = request.questions[qi];
     if (written.has(qi)) return encodeAskOptionAnswers(q.multiSelect === true, [written.get(qi)!]);

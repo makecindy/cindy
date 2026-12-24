@@ -21,6 +21,7 @@ import type { AgentKind, CustomProviderConfig, DiscoveredModel, ModelRegistry, P
 import { BUNDLED_CATALOG, buildUserProvider, mergeDiscoveredRuntimeModels, storedCustomProviderId } from '@cindy/model-providers';
 import { providerViewToCustomProviderConfig } from '../../../renderer/lib/customProviders.js';
 
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra.js';
 import type { ProviderImportPreview } from '../../../shared/providerImport.js';
 import { BUILTIN_REFRESHABLE_PROVIDER_IDS } from '../../../shared/providerModelRefresh.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -2120,6 +2121,175 @@ describe('provider:custom:* CRUD handlers', () => {
     ).resolves.toEqual({ ok: true });
     expect(prepare).toHaveBeenCalledTimes(2);
     expect(finalize).toHaveBeenCalledTimes(2);
+  });
+
+  it('binds overlapping OpenRouter image discoveries, prices and listing receipts to the saved connection', async () => {
+    mountDb();
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const config = (id: string): CustomProviderConfig => ({
+      id, name: id, runtimes: { pi: { baseUrl, wireProtocol: 'openai-chat', models: [{ id: 'both', name: 'Both', defaultEnabled: false }] } },
+    });
+    const a = config('studio-a');
+    const b = config('studio-b');
+    await createCustomProvider(a);
+    await createCustomProvider(b);
+    let release!: () => void;
+    let markStarted!: () => void;
+    const stalled = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    let reads = 0;
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      readSavedProviderRoute: () => ({ baseUrl, modelsUrl: null }),
+      readCustomProviderKeyForMutation: id => id,
+      fetchModels: spec => {
+        const first = ++reads === 1;
+        return fetchProviderModels(spec, async (url, init) => {
+          const id = spec.savedProviderId!;
+          expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + id);
+          const modality = new URL(String(url)).searchParams.get('output_modalities');
+          if (first && modality === 'image') { markStarted(); await stalled; }
+          const architecture = { input_modalities: ['text'], output_modalities: ['text', 'image'] };
+          const both = { id: 'both', architecture, pricing: { prompt: id === a.id ? '0.000002' : '0.000009' } };
+          return Response.json({ data: modality === 'speech' ? [] : modality === 'image'
+            ? [both, { id: id + '/canvas', architecture: { ...architecture, output_modalities: ['image'] } }]
+            : [both] });
+        });
+      },
+    }));
+    const fetch = (id: string) => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'pi', baseUrl, authMethod: 'apiKey', apiKey: id, savedProviderId: id,
+    }) as Promise<{ models: DiscoveredModel[]; listingReceipt: string }>;
+    const earlier = fetch(a.id);
+    await started;
+    const second = await fetch(b.id);
+    const latest = await fetch(a.id);
+    release();
+    expect(await earlier).toEqual({ ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' });
+    expect(second.models.map(model => model.id)).toEqual(['both', 'studio-b/canvas']);
+    expect(latest.models.map(model => model.id)).toEqual(['both', 'studio-a/canvas']);
+    expect(second.models[0]?.discoveredCost?.input).toBe(9);
+    expect(latest.models[0]?.discoveredCost?.input).toBe(2);
+    expect(latest.listingReceipt).toBeTruthy();
+    expect(latest.listingReceipt).not.toBe(second.listingReceipt);
+    const save = async (connection: CustomProviderConfig, models: DiscoveredModel[], receipt: string) => {
+      const runtime = connection.runtimes.pi!;
+      const next = mergeDiscoveredRuntimeModels(runtime.models, models).map(model => ({ ...model, listedUpstream: true }));
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, { ...connection, runtimes: { pi: { ...runtime, models: next } } },
+        {}, { listingReceipts: { pi: receipt } });
+      return (await getCustomProvider(connection.id))!.runtimes.pi!.models;
+    };
+    expect((await save(b, second.models, latest.listingReceipt)).some(model => model.listedUpstream)).toBe(false);
+    const saved = await save(a, latest.models, latest.listingReceipt);
+    expect(saved.every(model => model.listedUpstream)).toBe(true);
+    expect(saved.find(model => model.id === 'both')).toMatchObject({ defaultEnabled: false, discoveredCost: { input: 2 } });
+  });
+
+  it.each([
+    ['another account', { dataOwnerId: 'owner-b', generation: 2 }],
+    ['a new session of the same account', { dataOwnerId: 'owner-a', generation: 3 }],
+  ])('does not save a refreshed catalog over the same connection id after switching to %s', async (_name, next) => {
+    mountDb();
+    let owner = { dataOwnerId: 'owner-a', generation: 1 };
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({ currentOwnerSession: () => owner }));
+    const config = (name: string, contextWindow: number): CustomProviderConfig => ({ id: 'openrouter', name, runtimes: {
+      codex: { baseUrl: 'https://openrouter.ai/api/v1', models: [{ id: 'both', name: 'Both', contextWindow, defaultEnabled: false }] },
+    } });
+    const refresh = async () => ({ listingReceipts: { codex: (await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'codex', baseUrl: 'https://openrouter.ai/api/v1', authMethod: 'apiKey', savedProviderId: 'openrouter',
+    }) as { listingReceipt: string }).listingReceipt } });
+    await createCustomProvider(config('Current', 64_000));
+    const before = await getCustomProvider('openrouter');
+    const stale = await refresh();
+    owner = next;
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config('Previous', 8_000), {}, stale))
+      .rejects.toThrow(/active account changed/);
+    expect(await getCustomProvider('openrouter')).toEqual(before);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config('Refreshed', 64_000), {}, await refresh());
+    expect((await getCustomProvider('openrouter'))?.name).toBe('Refreshed');
+  });
+
+  describe('when a listing receipt is no longer held', () => {
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const config = (name: string, listed = false): CustomProviderConfig => {
+      const runtime = { baseUrl, models: [{ id: 'both', name: 'Both', ...(listed && { listedUpstream: true as const }) }] };
+      return { id: 'openrouter', name, runtimes: { codex: runtime, pi: { ...structuredClone(runtime), wireProtocol: 'openai-chat' } } };
+    };
+    const connect = (owner: { dataOwnerId: string; generation: number }) => {
+      const session = { owner };
+      const harness = new IpcHarness();
+      registerProviderHandlers(harness, makeDeps({ currentOwnerSession: () => session.owner }));
+      const list = async (agent: 'codex' | 'pi' = 'codex') => (await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+        agent, baseUrl, authMethod: 'apiKey', savedProviderId: 'openrouter',
+      }) as { listingReceipt: string }).listingReceipt;
+      return {
+        list,
+        switchTo: (next: typeof owner) => { session.owner = next; },
+        listUntilDropped: async () => { for (let count = 0; count < 64; count++) await list(); },
+        save: (...options: object[]) => harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config('Saved', true), {}, ...options),
+      };
+    };
+    const first = { dataOwnerId: 'owner-a', generation: 1 };
+    const second = { dataOwnerId: 'owner-b', generation: 2 };
+    const expectSaved = async (listed: boolean) => {
+      const saved = await getCustomProvider('openrouter');
+      expect(saved?.name).toBe('Saved');
+      expect(saved?.runtimes.codex?.models[0]?.listedUpstream).toBe(listed || undefined);
+    };
+
+    it.each([
+      ['another account', [second]],
+      ['another account and back', [second, { dataOwnerId: 'owner-a', generation: 3 }]],
+      ['a new session of the same account', [{ dataOwnerId: 'owner-a', generation: 2 }]],
+    ] as const)('refuses to save the earlier catalog after switching to %s', async (_name, sessions) => {
+      mountDb();
+      const app = connect(first);
+      await createCustomProvider(config('Current'));
+      const before = await getCustomProvider('openrouter');
+      const receipt = await app.list();
+      for (const session of sessions) {
+        app.switchTo(session);
+        await app.listUntilDropped();
+      }
+      await expect(app.save({ listingReceipts: { codex: receipt } })).rejects.toThrow(/active account changed/);
+      await expect(app.save({ listingReceipts: { codex: receipt, pi: await app.list('pi') } })).rejects.toThrow(/active account changed/);
+      expect(await getCustomProvider('openrouter')).toEqual(before);
+      await app.save({ listingReceipts: { codex: await app.list() } });
+      await expectSaved(true);
+    });
+
+    it('still saves for the same session without trusting the listing marker', async () => {
+      mountDb();
+      const app = connect(first);
+      await createCustomProvider(config('Current'));
+      const receipt = await app.list();
+      await app.listUntilDropped();
+      await app.save({ listingReceipts: { codex: receipt } });
+      await expectSaved(false);
+    });
+
+    it.each([
+      ['no options', []],
+      ['no receipts', [{ source: 'manual-settings' }]],
+      ['empty receipts', [{ listingReceipts: {} }]],
+      ['a receipt of the earlier format', [{ listingReceipts: { codex: '00000000-0000-4000-8000-000000000000' } }]],
+    ] as const)('still saves after an account switch with %s', async (_name, options) => {
+      mountDb();
+      const app = connect(first);
+      await createCustomProvider(config('Current'));
+      app.switchTo(second);
+      await app.save(...options);
+      await expectSaved(false);
+    });
+
+    it('still saves with a receipt issued before a restart', async () => {
+      mountDb();
+      await createCustomProvider(config('Current'));
+      const receipt = await connect({ dataOwnerId: 'owner-a', generation: 5 }).list();
+      await connect(first).save({ listingReceipts: { codex: receipt } });
+      await expectSaved(false);
+    });
   });
 
   it('keeps the upstream listing marker across saves and drops it on a key or endpoint change', async () => {
@@ -5043,6 +5213,7 @@ describe('provider:oauth mutation ordering', () => {
     });
     const broadcastToAllWindows = vi.fn();
     const bindings = { cloudManagementExecution: () => null, subscriptionAccountKind: () => null, isCodexAccountProvider: () => false,
+      PI_GOOGLE_AI_ULTRA_PROVIDER,
       getActiveCatalog: () => catalog, storedCustomProviderId, runGenericOAuthLogin,
       broadcastToAllWindows, MAKER_PUSH, deriveModelsDiscoveryUrl, discoverGenericOAuthModels,
       getCustomProvider, mergeDiscoveredModelsIntoConfig, updateCustomProviderIfUnchanged,
@@ -5311,6 +5482,23 @@ describe('provider:oauth mutation ordering', () => {
     finishLogin({ ok: false });
     await expect(login).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
   });
+  it('only permits local Pi sign-in for Ultra from its initiating window', async () => {
+    const harness = new IpcHarness();
+    const oauthLogin = vi.fn(async () => ({ ok: true }));
+    registerProviderHandlers(harness, makeDeps({ oauthLogin }));
+    const options = { method: 'local', ownerId: 'pi-import-owner' };
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, PI_GOOGLE_AI_ULTRA_PROVIDER, options))
+      .rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(harness.invokeFrom(101, MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, 'openai', options))
+      .rejects.toThrow(/PERMISSION_DENIED/);
+    expect(oauthLogin).not.toHaveBeenCalled();
+    await expect(harness.invokeFrom(101, MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, PI_GOOGLE_AI_ULTRA_PROVIDER, options))
+      .resolves.toEqual({ ok: true });
+    expect(oauthLogin).toHaveBeenCalledExactlyOnceWith(
+      PI_GOOGLE_AI_ULTRA_PROVIDER, expect.any(Function), expect.any(Function), 'local', expect.any(Function),
+    );
+  });
+
   it('sends browser recovery only to the owning renderer and rejects stale progress', async () => {
     const harness = new IpcHarness();
     const send = vi.fn();

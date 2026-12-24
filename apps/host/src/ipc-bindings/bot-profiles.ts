@@ -5,6 +5,7 @@ import { ensureDmThread, listDmThreads } from '../../../desktop/src/main/localDb
 import { isBotVisibleRemotely } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import { createBotPermissionSync } from '../../../desktop/src/main/maker-ipc/botPermissionSyncCore.js';
 import { requireBoundedString, requireObject, throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { ProviderView } from '@cindy/model-providers';
 import { readExplicitBotModelChain, type createBotModelChainStore } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
 import { createHostBotDirectory } from '../agent/bot-directory.js';
@@ -111,6 +112,19 @@ export function botProfilesIpcBindings(deps: BotProfilesDeps): Record<string, Ho
     'local-db:bots:list': async ([body], ctx) => (await deps.botDirectory.list(body, ctx))
       .map(({ dmThreadsSupported: _capability, ...profile }) => profile),
     'local-db:bots:workbench:follow-scopes': (_args, ctx) => deps.botDirectory.followScopes(ctx),
+  };
+}
+
+export function createBotProfilesWebReads(deps: BotProfilesDeps & { owner(): HostIpcOwnerStamp }) {
+  const context = () => ({ caller: 'local' as const, owner: deps.owner(), signal: new AbortController().signal });
+  return {
+    async list(body: unknown): Promise<Profile[]> {
+      return (await deps.botDirectory.list(body, context())).map(({ dmThreadsSupported: _capability, ...profile }) => profile);
+    },
+    async get(botId: unknown): Promise<Profile> {
+      const { dmThreadsSupported: _capability, ...profile } = await deps.botDirectory.get(botId, context());
+      return profile;
+    },
   };
 }
 

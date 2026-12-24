@@ -301,6 +301,15 @@ export const SETTINGS_READ_COLLECTION_CATALOG = {
   modelPrices: collectionDefinition(z.strictObject({ ...entryBase, currency: z.enum(['USD', 'CNY']).optional(),
     inputPerMtok: number(0, Number.MAX_VALUE).optional(), outputPerMtok: number(0, Number.MAX_VALUE).optional(),
     cacheReadPerMtok: number(0, Number.MAX_VALUE).nullable().optional(), cacheCreatePerMtok: number(0, Number.MAX_VALUE).nullable().optional(),
+    timeOfUse: z.strictObject({
+      schedule: z.literal('deepseek-official'),
+      offPeak: z.strictObject({
+        inputPerMtok: number(0, Number.MAX_VALUE),
+        outputPerMtok: number(0, Number.MAX_VALUE),
+        cacheReadPerMtok: number(0, Number.MAX_VALUE).nullable().optional(),
+        cacheCreatePerMtok: number(0, Number.MAX_VALUE).nullable().optional(),
+      }),
+    }).optional(),
   }), 'providers', 'ModelPriceOverrideDialog', 'shared/modelPriceOverride.ts'),
   modelParameterHistory: collectionDefinition(z.strictObject({ ...entryBase, effort: effort.optional(), fast: bool.optional(), thinking: bool.optional(), lastSelected: bool }), 'providers', 'UnifiedModelList', 'shared/newTaskPreferenceHistory.ts'),
   visionBridgeTargets: collectionDefinition(z.strictObject({ ...entryBase, model: settingsReadReferenceSchema }), 'personalization', 'VisionBridgeSection', 'main/host-settings/readers/core.ts', 'profile'),

@@ -47,7 +47,14 @@ export function useProviders(): UseProvidersReturn {
     const latest = getCachedProvidersSnapshot();
     setSnapshotState((prev) => (prev.snapshot === latest ? prev : { snapshot: latest }));
     const onRefresh = (next: ProvidersSnapshot | null): void => setSnapshotState({ snapshot: next });
-    return subscribeProvidersSnapshot(onRefresh);
+    const unsubscribeSnapshot = subscribeProvidersSnapshot(onRefresh);
+    const unsubscribeProvidersChanged = window.electronAPI?.maker?.onProvidersChanged?.(() => {
+      void refreshLocalCatalogSnapshot();
+    });
+    return () => {
+      unsubscribeSnapshot();
+      unsubscribeProvidersChanged?.();
+    };
   }, [dataOwnerId]);
 
   return {

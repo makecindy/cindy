@@ -189,6 +189,7 @@ export function applyScreenshotComposeRequest(
     saveDraft(
       draftKey,
       {
+        ...existing,
         text: existing?.text ?? null,
         attachments: [...(existing?.attachments ?? []), attachment],
         quotes: existing?.quotes ?? [],

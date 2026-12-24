@@ -1,7 +1,19 @@
 import { dropCoordinates, resolveDropFolder } from '../../../desktop/src/main/remote-desktop/desktopDropTargetCore.js';
+import {
+  MacDisplayModesManager,
+  waitForMacDisplaySize,
+} from '../../../desktop/src/main/remote-desktop/macDisplayModesCore.js';
+import {
+  createMacViewerDisplayCore,
+  probeMacViewerDisplayBinary,
+} from '../../../desktop/src/main/remote-desktop/macViewerDisplayCore.js';
 import { resolveExplorerView } from '../../../desktop/src/main/remote-desktop/windowsExplorerFiles.js';
+import {
+  WindowsDisplayModesManager,
+  waitForWindowsDisplayRect,
+} from '../../../desktop/src/main/remote-desktop/windowsDisplayModesCore.js';
 import { createWindowsClipboard } from './windowsClipboard.js';
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,6 +79,67 @@ export function resolveMacOsH264CaptureBinary(): string | null {
     if (fs.existsSync(candidate)) return candidate;
   }
   return null;
+}
+
+export function resolveMacViewerDisplayBinary(): string | null {
+  if (process.platform !== 'darwin') return null;
+  const envPath = process.env.CINDY_MACOS_VIEWER_DISPLAY_BIN?.trim();
+  if (envPath && fs.existsSync(envPath)) return envPath;
+  const bundledPath = resolveBundledNativePath('cindy-viewer-display');
+  if (bundledPath) return fs.existsSync(bundledPath) ? bundledPath : null;
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, '../../dist/native/cindy-viewer-display'),
+    path.resolve(here, '../native/cindy-viewer-display'),
+    path.resolve(here, '../tools/remote-desktop/cindy-viewer-display'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+async function probeNativeMediaSystemAudio(mediaBinaryPath: string | null): Promise<boolean> {
+  if (!mediaBinaryPath || !fs.existsSync(mediaBinaryPath)) return false;
+  try {
+    const { stdout } = await execFileAsync(mediaBinaryPath, ['--version'], {
+      timeout: 3000,
+      maxBuffer: 16 * 1024,
+      windowsHide: true,
+    });
+    const parsed = JSON.parse(stdout) as { features?: unknown };
+    return Array.isArray(parsed?.features) && parsed.features.includes('systemAudio');
+  } catch {
+    return false;
+  }
+}
+
+async function probeWindowsMediaSystemAudio(mediaBinaryPath: string | null): Promise<boolean> {
+  if (!mediaBinaryPath || !fs.existsSync(mediaBinaryPath)) return false;
+  try {
+    const { stdout } = await execFileAsync(mediaBinaryPath, ['--check-audio'], {
+      timeout: 3000,
+      maxBuffer: 4096,
+      windowsHide: true,
+    });
+    const parsed = JSON.parse(stdout) as { available?: unknown };
+    return parsed?.available === true;
+  } catch {
+    return false;
+  }
+}
+
+async function probeMacCaptureSystemAudio(captureBinaryPath: string | null): Promise<boolean> {
+  if (!captureBinaryPath || !fs.existsSync(captureBinaryPath)) return false;
+  try {
+    await execFileAsync(captureBinaryPath, ['--supports-audio'], {
+      timeout: 3000,
+      maxBuffer: 1024,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function resolveNativePlatformCaptureBinary(
@@ -147,10 +220,11 @@ async function probeMacDisplays(executable: string | null): Promise<NativeInputD
   }
 }
 
-async function readMacSnapshot(executable: string | null, displayId: string): Promise<string | null> {
+async function readMacSnapshot(executable: string | null, displayId: string, signal?: AbortSignal): Promise<string | null> {
   if (!executable || !/^[1-9][0-9]{0,9}$/.test(displayId) || Number(displayId) > 0xffff_ffff) return null;
   try {
     const { stdout: jpeg } = await execFileAsync(executable, ['--snapshot', displayId], {
+      signal,
       encoding: 'buffer',
       timeout: 4000,
       maxBuffer: REMOTE_DESKTOP_MAX_FRAME_BYTES,
@@ -161,6 +235,60 @@ async function readMacSnapshot(executable: string | null, displayId: string): Pr
   } catch {
     return null;
   }
+}
+
+function createMacDisplayAwakeGuard(resolveBinary: () => string | null) {
+  let child: ChildProcess | null = null;
+  return {
+    set(awake: boolean): void {
+      if (awake) {
+        if (child && child.exitCode === null && child.signalCode === null) return;
+        const binary = resolveBinary();
+        if (!binary) return;
+        let proc: ChildProcess;
+        try {
+          proc = spawn(binary, ['--keep-awake'], {
+            stdio: ['pipe', 'ignore', 'ignore'],
+          });
+        } catch {
+          return;
+        }
+        child = proc;
+        proc.stdin?.on('error', () => {});
+        const clear = () => {
+          if (child === proc) child = null;
+        };
+        proc.on('error', clear);
+        proc.on('exit', clear);
+        return;
+      }
+      const proc = child;
+      child = null;
+      if (!proc) return;
+      try {
+        proc.stdin?.end();
+      } catch {
+      }
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try {
+          proc.kill('SIGTERM');
+        } catch {
+        }
+        const killTimer = setTimeout(() => {
+          if (proc.exitCode === null && proc.signalCode === null) {
+            try {
+              proc.kill('SIGKILL');
+            } catch {
+            }
+          }
+        }, 2000);
+        killTimer.unref?.();
+        const clearKillTimer = () => clearTimeout(killTimer);
+        proc.once('exit', clearKillTimer);
+        proc.once('error', clearKillTimer);
+      }
+    },
+  };
 }
 
 export function buildMacOsH264CaptureArgs(
@@ -180,6 +308,9 @@ export function buildMacOsH264CaptureArgs(
   if (context?.cursorOverlay) {
     args.push('--cursor-overlay');
   }
+  if (settings?.audio === true && context?.systemAudio === true) {
+    args.push('--audio');
+  }
   if (typeof context?.postUnlockDelayMs === 'number' && context.postUnlockDelayMs > 0) {
     args.push('--post-unlock-delay-ms', String(Math.round(context.postUnlockDelayMs)));
   }
@@ -196,6 +327,7 @@ export interface DefaultPlatformAdapterOptions {
   logsDir?: string;
   mediaBinaryPath?: string;
   macCaptureBinaryPath?: string;
+  macViewerDisplayBinaryPath?: string;
   linuxCaptureBinaryPath?: string;
   linuxGnomeCaptureBinaryPath?: string;
   probeDisplaysOverride?: () => Promise<
@@ -236,6 +368,7 @@ export function createDefaultPlatformAdapter(
 
   const mediaBinaryPath = options.mediaBinaryPath ?? resolveDefaultNativeMediaBinary();
   const resolveMacCapture = () => options.macCaptureBinaryPath ?? resolveMacOsH264CaptureBinary();
+  const macDisplayAwake = platform === 'darwin' ? createMacDisplayAwakeGuard(resolveMacCapture) : null;
   let lastLinuxDisplays: LinuxNativeDisplay[] = [];
   let lastWindowsDisplays: WindowsNativeDisplay[] = [];
 
@@ -260,48 +393,200 @@ export function createDefaultPlatformAdapter(
     return [];
   };
 
-  const linuxCapture =
-    platform === 'linux'
-      ? new LinuxCaptureSession({
-          env,
-          captureBinaryPath: options.linuxCaptureBinaryPath,
-          gnomeCaptureBinaryPath: options.linuxGnomeCaptureBinaryPath,
-        })
-      : null;
+  const linuxCaptureSessions = new Map<string, LinuxCaptureSession>();
+  const getOrCreateLinuxCaptureSession = (key: string): LinuxCaptureSession => {
+    let session = linuxCaptureSessions.get(key);
+    if (!session) {
+      session = new LinuxCaptureSession({
+        env,
+        captureBinaryPath: options.linuxCaptureBinaryPath,
+        gnomeCaptureBinaryPath: options.linuxGnomeCaptureBinaryPath,
+      });
+      linuxCaptureSessions.set(key, session);
+    }
+    return session;
+  };
+  const linuxInputs = new Map<string, NativeInputBridge>();
+  const linuxLeaseDisplays = new Map<string, string>();
+  const createNativeInput = () =>
+    new NativeInputBridge({
+      platform,
+      env,
+      binaryPath: options.inputBinaryPath,
+      reportEditableFailure: platform === 'win32' && options.logsDir
+        ? createWindowsDiagnosticLog(options.logsDir, 'editableClick')
+        : undefined,
+      coordinateMode: platform === 'linux' ? 'normalized' : 'screen-points',
+      ...(platform === 'linux'
+        ? {
+            resolveCheckArgs: () => buildLinuxInputCheckArgs(detectLinuxSessionKind(env)),
+            resolveServeArgs: (display) => {
+              const linuxDisplay = display as LinuxNativeDisplay;
+              return linuxDisplay.sessionKind ? buildLinuxInputServeArgs(linuxDisplay) : null;
+            },
+            mapNormalizedPoint: (display, x, y) => {
+              const linuxDisplay = display as LinuxNativeDisplay;
+              if (linuxDisplay.sessionKind === 'hyprland') {
+                return computeHyprlandInputPoint(lastLinuxDisplays, display.id, x, y);
+              }
+              return { x, y };
+            },
+          }
+        : {}),
+      resolveDisplay: async (displayId) => {
+        const displays = await resolveDisplays();
+        return displays.find((display) => display.id === displayId) ?? null;
+      },
+    });
+  const nativeInput = createNativeInput();
+  let lastLinuxInputDisplayId: string | null = null;
 
-  const nativeInput = new NativeInputBridge({
+  const clipboardBinary = platform === 'win32' && !options.onInput ? nativeInput.getBinaryPath() : null;
+  const listPublicDisplays = async () =>
+    (await resolveDisplays()).map(({ id, name, width, height }) => ({
+      id,
+      name,
+      width,
+      height,
+    }));
+  const macModes =
+    platform === 'darwin' && !options.onInput
+      ? new MacDisplayModesManager(() => nativeInput.getBinaryPath())
+      : null;
+  const resolveMacViewerDisplay = () =>
+    options.macViewerDisplayBinaryPath ?? resolveMacViewerDisplayBinary();
+  let verifiedMacViewerDisplay: Promise<string | null> | undefined;
+  const resolveVerifiedMacViewerDisplay = (): Promise<string | null> => {
+    if (verifiedMacViewerDisplay) return verifiedMacViewerDisplay;
+    verifiedMacViewerDisplay = (async () => {
+      const binary = resolveMacViewerDisplay();
+      if (!binary || !fs.existsSync(binary)) return null;
+      return (await probeMacViewerDisplayBinary(binary)) ? binary : null;
+    })().then((result) => {
+      if (!result) verifiedMacViewerDisplay = undefined;
+      return result;
+    });
+    return verifiedMacViewerDisplay;
+  };
+  let verifiedStaticSystemAudio: Promise<boolean> | undefined;
+  const resolveStaticSystemAudio = (): Promise<boolean> => {
+    if (verifiedStaticSystemAudio) return verifiedStaticSystemAudio;
+    verifiedStaticSystemAudio = (async () => {
+      if (platform !== 'darwin' && platform !== 'win32') return false;
+      const mediaReady = await probeNativeMediaSystemAudio(mediaBinaryPath);
+      if (!mediaReady) return false;
+      if (platform === 'darwin') {
+        return probeMacCaptureSystemAudio(resolveMacCapture());
+      }
+      return true;
+    })().then((available) => {
+      if (!available) verifiedStaticSystemAudio = undefined;
+      return available;
+    });
+    return verifiedStaticSystemAudio;
+  };
+  const resolveSystemAudioAvailable = async (): Promise<boolean> => {
+    if (!(await resolveStaticSystemAudio())) return false;
+    if (platform === 'win32') {
+      return probeWindowsMediaSystemAudio(mediaBinaryPath);
+    }
+    return true;
+  };
+  const windowsModes =
+    platform === 'win32' && !options.onInput
+      ? new WindowsDisplayModesManager(() => nativeInput.getBinaryPath())
+      : null;
+  const findWindowsDisplay = async (displayId: string): Promise<WindowsNativeDisplay | null> => {
+    const displays = (await resolveDisplays()) as WindowsNativeDisplay[];
+    return displays.find((item) => item.id === displayId) ?? null;
+  };
+  return {
     platform,
-    env,
-    binaryPath: options.inputBinaryPath,
-    reportEditableFailure: platform === 'win32' && options.logsDir
-      ? createWindowsDiagnosticLog(options.logsDir, 'editableClick')
-      : undefined,
-    coordinateMode: platform === 'linux' ? 'normalized' : 'screen-points',
-    ...(platform === 'linux'
+    ...(macDisplayAwake
       ? {
-          resolveCheckArgs: () => buildLinuxInputCheckArgs(detectLinuxSessionKind(env)),
-          resolveServeArgs: (display) => {
-            const linuxDisplay = display as LinuxNativeDisplay;
-            return linuxDisplay.sessionKind ? buildLinuxInputServeArgs(linuxDisplay) : null;
-          },
-          mapNormalizedPoint: (display, x, y) => {
-            const linuxDisplay = display as LinuxNativeDisplay;
-            if (linuxDisplay.sessionKind === 'hyprland') {
-              return computeHyprlandInputPoint(lastLinuxDisplays, display.id, x, y);
+          setDisplayAwake: (awake: boolean) => macDisplayAwake.set(awake),
+        }
+      : {}),
+    ...(platform === 'darwin' || platform === 'win32'
+      ? {
+          systemAudioAvailable: () => resolveSystemAudioAvailable(),
+        }
+      : {}),
+    ...(macModes
+      ? {
+          displayModesAvailable: () => macModes.available(),
+          displayModes: (displayId: string) => macModes.read(displayId),
+          displayPresent: async (displayId: string) =>
+            (await resolveDisplays()).some((item) => item.id === displayId),
+          setDisplayMode: async (displayId, modeId, beforeChange, expected) => {
+            await macModes.set(displayId, modeId, beforeChange);
+            if (expected) {
+              await waitForMacDisplaySize(listPublicDisplays, displayId, expected, beforeChange, {
+                requirePresent: true,
+              });
             }
-            return { x, y };
+          },
+          restoreDisplayMode: async (displayId, modeId, beforeChange, expected) => {
+            await macModes.set(displayId, modeId, beforeChange, { restoringOriginal: true });
+            await waitForMacDisplaySize(listPublicDisplays, displayId, expected, beforeChange);
+          },
+          viewerDisplayAvailable: async () => Boolean(await resolveVerifiedMacViewerDisplay()),
+          createViewerDisplay: async (sourceDisplayId, isCurrent, onFailure) => {
+            const executable = await resolveVerifiedMacViewerDisplay();
+            if (!executable) throw new Error('DESKTOP_VIEWER_DISPLAY_UNAVAILABLE');
+            return createMacViewerDisplayCore({
+              executable,
+              sourceDisplayId,
+              listDisplays: listPublicDisplays,
+              isCurrent,
+              onFailure,
+            });
           },
         }
       : {}),
-    resolveDisplay: async (displayId) => {
-      const displays = await resolveDisplays();
-      return displays.find((display) => display.id === displayId) ?? null;
-    },
-  });
-
-  const clipboardBinary = platform === 'win32' && !options.onInput ? nativeInput.getBinaryPath() : null;
-  return {
-    platform,
+    ...(windowsModes
+      ? {
+          displayModesAvailable: () => windowsModes.available(),
+          displayModes: async (displayId: string) =>
+            windowsModes.read(displayId, await findWindowsDisplay(displayId)),
+          displayPresent: async (displayId: string) => {
+            const present = (await findWindowsDisplay(displayId)) !== null;
+            if (!present) windowsModes.clearSaved(displayId);
+            return present;
+          },
+          setDisplayMode: async (displayId, modeId, beforeChange, expected) => {
+            await windowsModes.set(
+              displayId,
+              await findWindowsDisplay(displayId),
+              modeId,
+              beforeChange,
+              { temporary: Boolean(expected) },
+            );
+            if (expected) {
+              await waitForWindowsDisplayRect(
+                () => findWindowsDisplay(displayId),
+                expected,
+                beforeChange,
+                { requirePresent: true },
+              );
+            }
+          },
+          restoreDisplayMode: async (displayId, modeId, beforeChange, expected) => {
+            await windowsModes.set(
+              displayId,
+              await findWindowsDisplay(displayId),
+              modeId,
+              beforeChange,
+              { restoringOriginal: true },
+            );
+            await waitForWindowsDisplayRect(
+              () => findWindowsDisplay(displayId),
+              expected,
+              beforeChange,
+            );
+          },
+        }
+      : {}),
     ...(platform === 'win32'
       ? {
           hostMute: new WindowsHostMute(
@@ -330,7 +615,7 @@ export function createDefaultPlatformAdapter(
         if (!mediaBinaryPath || !fs.existsSync(mediaBinaryPath)) return false;
         return (await resolveDisplays()).length > 0;
       }
-      if (platform === 'linux' && linuxCapture) {
+      if (platform === 'linux') {
         const displays = (await resolveDisplays()) as LinuxNativeDisplay[];
         return displays.some((display) =>
           Boolean(
@@ -364,8 +649,8 @@ export function createDefaultPlatformAdapter(
     async canControl() {
       return nativeInput.canControl();
     },
-    async readFrame(displayId, cursorOverlay = false) {
-      if (platform === 'darwin') return readMacSnapshot(resolveMacCapture(), displayId);
+    async readFrame(displayId, cursorOverlay = false, signal, lease) {
+      if (platform === 'darwin') return readMacSnapshot(resolveMacCapture(), displayId, signal);
       if (platform === 'win32') {
         const displays =
           lastWindowsDisplays.length > 0
@@ -375,34 +660,100 @@ export function createDefaultPlatformAdapter(
         if (!display) return null;
         return readWindowsSnapshot(mediaBinaryPath, display, cursorOverlay);
       }
-      if (platform === 'linux' && linuxCapture) {
+      if (platform === 'linux') {
         const displays =
           lastLinuxDisplays.length > 0
             ? lastLinuxDisplays
             : ((await resolveDisplays()) as LinuxNativeDisplay[]);
         const display = displays.find((d) => d.id === displayId);
         if (!display) return null;
-        return linuxCapture.readFrame(display, cursorOverlay);
+        return getOrCreateLinuxCaptureSession(lease ?? '').readFrame(display, cursorOverlay);
       }
       return null;
     },
-    async startInput(displayId, onFailure) {
-      if (!options.onInput) await nativeInput.start(displayId, onFailure);
+    async startInput(displayId, onFailure, lease) {
+      if (options.onInput) return;
+      if (platform === 'linux') {
+        let input = linuxInputs.get(displayId);
+        if (!input) {
+          input = createNativeInput();
+          linuxInputs.set(displayId, input);
+        }
+        if (lease) linuxLeaseDisplays.set(lease, displayId);
+        lastLinuxInputDisplayId = displayId;
+        try {
+          await input.start(displayId, onFailure, lease);
+        } catch (error) {
+          if (lease && linuxLeaseDisplays.get(lease) === displayId) linuxLeaseDisplays.delete(lease);
+          const stillUsed = Array.from(linuxLeaseDisplays.values()).includes(displayId);
+          if (!stillUsed && linuxInputs.get(displayId) === input) linuxInputs.delete(displayId);
+          throw error;
+        }
+        return;
+      }
+      await nativeInput.start(displayId, onFailure, lease);
     },
-    injectInput(events) {
+    ...(platform !== 'linux' || options.onInput
+      ? {
+          async switchInput(displayId: string, lease?: string) {
+            if (options.onInput) return true;
+            return nativeInput.switchDisplay(displayId, lease);
+          },
+        }
+      : {}),
+    injectInput(events, displayId) {
       if (options.onInput) {
         options.onInput(events);
         return;
       }
+      if (platform === 'linux') {
+        const key = displayId ?? lastLinuxInputDisplayId;
+        const input = (key ? linuxInputs.get(key) : undefined) ?? nativeInput;
+        if (input.getBinaryPath()) {
+          return input.inject(events, displayId);
+        }
+        return;
+      }
       if (nativeInput.getBinaryPath()) {
-        return nativeInput.inject(events);
+        return nativeInput.inject(events, displayId);
       }
       return;
     },
-    stopInput() {
-      nativeInput.stop();
+    stopInput(lease, displayId) {
+      if (platform === 'linux') {
+        if (lease !== undefined) {
+          const targetDisplay = displayId ?? linuxLeaseDisplays.get(lease);
+          linuxLeaseDisplays.delete(lease);
+          if (targetDisplay) {
+            const stillUsed = Array.from(linuxLeaseDisplays.values()).includes(targetDisplay);
+            if (!stillUsed) {
+              linuxInputs.get(targetDisplay)?.stop();
+              linuxInputs.delete(targetDisplay);
+              if (lastLinuxInputDisplayId === targetDisplay) {
+                lastLinuxInputDisplayId = linuxInputs.keys().next().value ?? null;
+              }
+            }
+          }
+          return;
+        }
+        linuxLeaseDisplays.clear();
+        lastLinuxInputDisplayId = null;
+        for (const input of linuxInputs.values()) input.stop();
+        linuxInputs.clear();
+        nativeInput.stop();
+        return;
+      }
+      nativeInput.stop(lease, displayId);
     },
     async releaseInput() {
+      if (platform === 'linux' && linuxInputs.size > 0) {
+        linuxLeaseDisplays.clear();
+        lastLinuxInputDisplayId = null;
+        const active = Array.from(linuxInputs.values());
+        linuxInputs.clear();
+        await Promise.all(active.map((input) => input.release()));
+        return;
+      }
       await nativeInput.release();
     },
     ...((platform === 'win32' || platform === 'darwin') && !options.onInput
@@ -442,7 +793,7 @@ export function createDefaultPlatformAdapter(
         return buildWindowsVideoSource(target, settings, context);
       }
 
-      if (platform === 'linux' && linuxCapture) {
+      if (platform === 'linux') {
         const displays = (await resolveDisplays()) as LinuxNativeDisplay[];
         const target = displays.find((d) => d.id === lease.display.id);
         if (!target) {
@@ -461,7 +812,7 @@ export function createDefaultPlatformAdapter(
 
       throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
     },
-    ...(platform === 'linux' && linuxCapture
+    ...(platform === 'linux'
       ? {
           startVideoPump(
             lease: RemoteDesktopLease,
@@ -473,19 +824,39 @@ export function createDefaultPlatformAdapter(
             if (!target) {
               throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
             }
-            linuxCapture.startPump(lease.lease, target, sink, settings, context);
+            const orphanSnapshot = linuxCaptureSessions.get('');
+            if (orphanSnapshot) {
+              linuxCaptureSessions.delete('');
+              orphanSnapshot.stop();
+            }
+            const session = getOrCreateLinuxCaptureSession(lease.lease);
+            session.startPump(lease.lease, target, sink, settings, context);
           },
           setVideoPumpHidden(lease: string, hidden: boolean) {
-            linuxCapture.setHidden(lease, hidden);
+            linuxCaptureSessions.get(lease)?.setHidden(lease, hidden);
           },
           setVideoPumpBackground(lease: string, background: boolean) {
-            linuxCapture.setBackground(lease, background);
+            linuxCaptureSessions.get(lease)?.setBackground(lease, background);
           },
           requestKeyframe(lease: string) {
-            linuxCapture.requestKeyframe(lease);
+            linuxCaptureSessions.get(lease)?.requestKeyframe(lease);
           },
           stopVideoPump(lease?: string) {
-            linuxCapture.stop(lease);
+            if (lease !== undefined) {
+              const session = linuxCaptureSessions.get(lease);
+              if (session) {
+                linuxCaptureSessions.delete(lease);
+                session.stop(lease);
+              }
+              if (linuxCaptureSessions.size === 1 && linuxCaptureSessions.has('')) {
+                const orphanSnapshot = linuxCaptureSessions.get('');
+                linuxCaptureSessions.delete('');
+                orphanSnapshot?.stop();
+              }
+              return;
+            }
+            for (const session of linuxCaptureSessions.values()) session.stop();
+            linuxCaptureSessions.clear();
           },
         }
       : {}),

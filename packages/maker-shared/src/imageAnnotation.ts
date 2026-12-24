@@ -182,10 +182,14 @@ export interface AnnotationRegion {
   y0: number;
   x1: number;
   y1: number;
+  labels?: string[];
 }
 
 const REGION_MERGE_GAP = 0.02;
 export const MAX_ANNOTATION_REGIONS = 6;
+export const MAX_LABELED_ANNOTATION_REGIONS = 20;
+const MAX_REGION_LABELS = 4;
+const MAX_REGION_LABEL_LENGTH = 60;
 
 function regionsTouch(a: AnnotationRegion, b: AnnotationRegion, gap: number): boolean {
   return a.x0 - gap <= b.x1 && b.x0 - gap <= a.x1 && a.y0 - gap <= b.y1 && b.y0 - gap <= a.y1;
@@ -199,7 +203,7 @@ export function summarizeAnnotationRegions(
   strokes: readonly AnnotationStroke[] | undefined,
 ): AnnotationRegion[] {
   if (!strokes) return [];
-  let regions: AnnotationRegion[] = [];
+  const regions: AnnotationRegion[] = [];
   for (const stroke of strokes) {
     const pts = stroke?.points;
     if (!Array.isArray(pts) || pts.length === 0) continue;
@@ -217,17 +221,26 @@ export function summarizeAnnotationRegions(
     if (!Number.isFinite(x0)) continue;
     regions.push({ x0: clamp01(x0), y0: clamp01(y0), x1: clamp01(x1), y1: clamp01(y1) });
   }
+  return mergeAnnotationRegions(regions);
+}
+
+export function mergeAnnotationRegions(source: readonly AnnotationRegion[]): AnnotationRegion[] {
+  let regions: AnnotationRegion[] = source.map((region) => ({ ...region }));
   let merged = true;
   while (merged) {
     merged = false;
     const next: AnnotationRegion[] = [];
     for (const region of regions) {
-      const target = next.find((candidate) => regionsTouch(candidate, region, REGION_MERGE_GAP));
+      const target = next.find(
+        (candidate) =>
+          !(candidate.labels && region.labels) && regionsTouch(candidate, region, REGION_MERGE_GAP),
+      );
       if (target) {
         target.x0 = Math.min(target.x0, region.x0);
         target.y0 = Math.min(target.y0, region.y0);
         target.x1 = Math.max(target.x1, region.x1);
         target.y1 = Math.max(target.y1, region.y1);
+        if (region.labels) target.labels = region.labels;
         merged = true;
       } else {
         next.push({ ...region });
@@ -235,9 +248,12 @@ export function summarizeAnnotationRegions(
     }
     regions = next;
   }
-  if (regions.length > MAX_ANNOTATION_REGIONS) {
-    const area = (r: AnnotationRegion) => (r.x1 - r.x0) * (r.y1 - r.y0);
-    regions = [...regions].sort((a, b) => area(b) - area(a)).slice(0, MAX_ANNOTATION_REGIONS);
+  const area = (r: AnnotationRegion) => (r.x1 - r.x0) * (r.y1 - r.y0);
+  const labeled = regions.filter((r) => r.labels).slice(0, MAX_LABELED_ANNOTATION_REGIONS);
+  const unlabeled = regions.filter((r) => !r.labels);
+  const room = Math.max(0, MAX_ANNOTATION_REGIONS - labeled.length);
+  if (labeled.length > 0 || unlabeled.length > room) {
+    regions = [...labeled, ...unlabeled.sort((a, b) => area(b) - area(a)).slice(0, room)];
   }
   return regions
     .map((r) => ({
@@ -245,13 +261,32 @@ export function summarizeAnnotationRegions(
       y0: roundRegionCoordinate(r.y0),
       x1: roundRegionCoordinate(r.x1),
       y1: roundRegionCoordinate(r.y1),
+      ...(r.labels ? { labels: r.labels } : {}),
     }))
     .sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+}
+
+export function annotationRegionLabel(value: string): string {
+  const flat = value.replace(/[\s"\u0000-\u001f\u007f]+/g, ' ').trim();
+  const chars = Array.from(flat);
+  return chars.length > MAX_REGION_LABEL_LENGTH
+    ? `${chars.slice(0, MAX_REGION_LABEL_LENGTH - 1).join('')}…`
+    : flat;
+}
+
+function sanitizeRegionLabels(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const labels = value
+    .slice(0, MAX_REGION_LABELS)
+    .flatMap((label) => (typeof label === 'string' ? [annotationRegionLabel(label)] : []))
+    .filter((label) => label.length > 0);
+  return labels.length > 0 ? labels : undefined;
 }
 
 export function sanitizeAnnotationRegions(value: unknown): AnnotationRegion[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const out: AnnotationRegion[] = [];
+  let unlabeled = 0;
   for (const item of value) {
     if (!item || typeof item !== 'object') continue;
     const r = item as Record<string, unknown>;
@@ -259,13 +294,18 @@ export function sanitizeAnnotationRegions(value: unknown): AnnotationRegion[] | 
     if (!coords.every((c) => typeof c === 'number' && Number.isFinite(c))) continue;
     const [x0, y0, x1, y1] = (coords as number[]).map(roundRegionCoordinate);
     if (x1 < x0 || y1 < y0) continue;
-    out.push({ x0, y0, x1, y1 });
-    if (out.length >= MAX_ANNOTATION_REGIONS) break;
+    const labels = sanitizeRegionLabels(r.labels);
+    if (!labels && ++unlabeled > MAX_ANNOTATION_REGIONS) continue;
+    out.push({ x0, y0, x1, y1, ...(labels ? { labels } : {}) });
+    if (out.length >= MAX_LABELED_ANNOTATION_REGIONS) break;
   }
   return out.length > 0 ? out : undefined;
 }
 
 export function formatAnnotationRegion(region: AnnotationRegion): string {
   const f = (v: number) => v.toFixed(2);
-  return `x ${f(region.x0)}–${f(region.x1)}, y ${f(region.y0)}–${f(region.y1)}`;
+  const box = `x ${f(region.x0)}–${f(region.x1)}, y ${f(region.y0)}–${f(region.y1)}`;
+  return region.labels?.length
+    ? `${box} (labeled ${region.labels.map((label) => `"${label}"`).join(', ')})`
+    : box;
 }

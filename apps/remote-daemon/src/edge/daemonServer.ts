@@ -1219,6 +1219,7 @@ export class RemoteDaemonServer {
   async close(): Promise<void> {
     this.edgeManager?.dispose();
     this.upgradeController.dispose();
+    await this.remoteDesktop.stopAndRestore().catch(() => {});
     this.remoteDesktop.dispose();
     this.rejectPendingUpstreamInvokes('REMOTE_DAEMON_STOPPED');
     this.rejectPendingOutboundPreSendChecks('REMOTE_DAEMON_STOPPED');

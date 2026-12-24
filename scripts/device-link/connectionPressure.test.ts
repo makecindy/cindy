@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SessionPeer } from '../../packages/agent-net/src/session/peer';
 import { AgentNetSessionLinks, agentNetSessionLane } from '../../packages/agent-net/src/session/sessionLinks';
+import { isDeviceLinkDrainedForHandoff, routeSessionPeers } from '../../packages/agent-net/src/session/sessionRouting';
+import { PROTOCOL_VERSION, RoutedDeviceLinkClient } from '../../packages/device-link/src/index';
+import { createClient, createHost } from './clientHarness';
+import { createRelayFixture } from './relayFixture';
 import type { SessionWire } from '../../packages/agent-net/src/types';
 
 const host = 'test-host';
@@ -10,7 +14,7 @@ const send = 'maker:send';
 const file = 'device-link:file-peer';
 type Receive = Parameters<SessionWire['onData']>[0];
 
-function connection(source: 'mobile' | 'renderer') {
+function connection(source: 'mobile' | 'renderer', route: 'direct' | 'relay' = 'direct', acceptDelay = 0) {
   let caller: SessionPeer | null = null;
   let server: SessionPeer;
   let epoch = 0;
@@ -19,11 +23,12 @@ function connection(source: 'mobile' | 'renderer') {
   const held: Array<() => void> = [];
   const stall = vi.fn();
   const reopened = vi.fn();
+  const offers = vi.fn();
   const links = new AgentNetSessionLinks({
     session: () => caller,
     connectionEpoch: () => epoch,
     selfDeviceId: () => 'test-client',
-    path: () => 'direct',
+    path: () => route,
     rttMs: () => 40,
     onDirectStall: stall,
     onRelayStall: stall,
@@ -52,7 +57,14 @@ function connection(source: 'mobile' | 'renderer') {
         onData(callback) { toServer = callback; },
         write(lane, bytes) { queueMicrotask(() => toCaller(lane, bytes)); },
       },
-      onOpen(id) { peer.accept(id, { ok: true }); },
+      onOpen(id) {
+        offers(id);
+        const accept = () => {
+          if (caller && server === peer) peer.accept(id, { ok: true });
+        };
+        if (acceptDelay) setTimeout(accept, acceptDelay);
+        else accept();
+      },
       onRequest({ id, channel, args }) {
         requests.push(channel);
         const reply = () => peer.respond(id, { ok: true, result: { ok: true, result: channel } });
@@ -74,7 +86,7 @@ function connection(source: 'mobile' | 'renderer') {
 
   attach();
   return {
-    requests, held, stall, reopened,
+    requests, held, stall, reopened, links, offers, disconnect, attach,
     open: () => links.openLink(host, {}),
     replace: () => { disconnect(); attach(); },
     async close() {
@@ -98,6 +110,23 @@ beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'pe
 afterEach(() => { vi.useRealTimers(); });
 
 for (const source of ['mobile', 'renderer'] as const) {
+  it('checks a silent relay handshake once and still accepts its delayed reply for ' + source, async () => {
+    const lab = connection(source, 'relay', 22_695);
+    try {
+      const opened = Promise.all([lab.open(), lab.open()]);
+      await vi.advanceTimersByTimeAsync(3999);
+      expect(lab.stall).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(lab.stall.mock.calls).toEqual([[host]]);
+      expect(lab.links.isLinkReady(host)).toBe(false);
+      await vi.advanceTimersByTimeAsync(18_695);
+      await opened;
+      expect(lab.offers).toHaveBeenCalledTimes(1);
+      expect(lab.stall).toHaveBeenCalledTimes(1);
+      await expect(lab.call(latest, ['current', {}])).resolves.toEqual({ ok: true, result: latest });
+    } finally { await lab.close(); }
+  });
+
   it.each([latest, detail])('keeps %s and a send responsive with twelve calls in flight from ' + source, async channel => {
     const lab = connection(source);
     try {
@@ -165,3 +194,207 @@ for (const source of ['mobile', 'renderer'] as const) {
     } finally { await lab.close(); }
   });
 }
+
+it.each([
+  { count: 4, mode: 'ready' }, { count: 5, mode: 'ready' },
+  { count: 0, mode: 'late' }, { count: 4, mode: 'late' }, { count: 5, mode: 'late' },
+  { count: 0, mode: 'stalled' }, { count: 4, mode: 'blocked' },
+  { count: 4, mode: 'closed' }, { count: 4, mode: 'joined' },
+  { count: 4, mode: 'reset' }, { count: 4, mode: 'close-during-handoff' },
+  { count: 5, mode: 'capabilities' }, { count: 5, mode: 'coalesced' },
+  { count: 5, mode: 'withdrawn' }, { count: 5, mode: 'expires-while-opening' },
+  { count: 5, mode: 'protected-send' }, { count: 5, mode: 'live-share' },
+  { count: 5, mode: 'slow-directory' }, { count: 5, mode: 'lost-session' },
+  { count: 5, mode: 'guarded' }, { count: 5, mode: 'close-during-handoff' },
+  { count: 8, mode: 'parallel' }, { count: 5, mode: 'partial-withdrawal' },
+  { count: 5, mode: 'withdrawn-after-accept' }, { count: 5, mode: 'deadline-after-accept' },
+])('opens the latest page once with $count old reads and a $mode session', async ({ count, mode }) => {
+  const later = mode !== 'ready';
+  vi.useRealTimers();
+  const relay = await createRelayFixture();
+  const server = createClient(relay.url, host, true);
+  const hostData = createHost(server.client);
+  const phone = createClient(relay.url, 'test-client', false, { timing: { requestTimeoutMs: 15_000 } },
+    config => new RoutedDeviceLinkClient({ ...config, coalesceControllerOpens: true }));
+  const old = phone.client;
+  const payload = { controllerName: 'Viewer', protocolVersion: 1, appVersion: '1' };
+  const lab = connection('mobile', 'relay', mode === 'stalled' ? 22_695 : 120);
+  try {
+    server.client.start();
+    old.start();
+    await vi.waitFor(() => {
+      expect(server.client.getStatus()).toBe('online');
+      expect(old.getStatus()).toBe('online');
+    });
+    await old.openLink(host, payload);
+    relay.disconnect('test-client');
+    await vi.waitFor(() => {
+      expect(old.getStatus()).toBe('online');
+      expect(old.needsLinkRecovery(host)).toBe(true);
+    });
+    relay.dropFrames(frame => frame.kind === 'link-open' && frame.dst === host);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
+    const queries = [
+      { channel: 'maker:provider:list', args: [] },
+      ...['claude-code', 'codex', 'pi'].map(agent => ({ channel: 'maker:get-capabilities', args: [agent] })),
+    ];
+    if (count) {
+      const expired = Promise.allSettled(queries.map(query => old.invoke(host, query, 10_000)));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(old.getReliableSendQueueDepth(host)).toBe(4);
+      expect(old.hasPendingRequestsTo(host)).toBe(true);
+      expect(isDeviceLinkDrainedForHandoff(old, host)).toBe(false);
+      await vi.advanceTimersByTimeAsync(10_001);
+      for (const result of await expired) {
+        expect(result).toMatchObject({ status: 'rejected', reason: { code: 'BACKPRESSURE', inFlight: false } });
+      }
+      expect(old.getReliableSendQueueDepth(host)).toBe(4);
+      expect(old.hasPendingRequestsTo(host)).toBe(false);
+    }
+    expect(isDeviceLinkDrainedForHandoff(old, host)).toBe(true);
+    if (later) lab.disconnect();
+    let allowed = true;
+    const handoff = vi.fn(() => { if (mode === 'withdrawn-after-accept') allowed = false; });
+    const routes = routeSessionPeers(old, lab.links, undefined, {
+      onSessionHandoff: handoff, canRecoverPendingOpen: () => mode !== 'blocked',
+    });
+    const display = vi.fn();
+    const openOnce = () => routes.openLink(host, payload)
+      .then(() => routes.invoke(host, { channel: latest, args: ['current', {}] }))
+      .then(display, error => display({ error: error.code }));
+    const previous = later ? openOnce() : old.openLink(host, payload, 15_000).catch(error => error);
+    const joined = mode === 'joined' ? routes.openLink(host, payload) : undefined;
+    await vi.advanceTimersByTimeAsync(650);
+    if (mode === 'closed') routes.closeLink(host, 'user');
+    if (mode === 'reset') {
+      const reset = new Promise<void>(resolve => {
+        const off = old.onFrame(frame => {
+          if (frame.kind !== 'link-close' || frame.src !== host) return;
+          off();
+          resolve();
+        });
+      });
+      server.sockets.at(-1)!.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'link-close',
+        dst: 'test-client', payload: { reason: 'transport-timeout' } }));
+      await reset;
+    }
+    const protectedRead = mode === 'protected-send' || mode === 'live-share' || mode === 'guarded';
+    const active = mode === 'capabilities' ? queries[1]!
+      : mode === 'protected-send' ? { channel: send, args: ['guarded'] }
+      : mode === 'live-share' ? { channel: 'maker:provider:list', args: [{ liveShareCatalog: true }] }
+      : mode === 'slow-directory' || mode === 'deadline-after-accept' ? { channel: 'maker:provider:list', args: ['previous'] } : queries[0]!;
+    const written = vi.fn();
+    const readBudget = mode === 'expires-while-opening' ? 40 : mode === 'deadline-after-accept' ? 300 : 10_000;
+    const readOnce = () => old.invoke(host, active, readBudget, {
+      diagnosticSource: 'mobile',
+      preSend: () => { if (!allowed) throw new Error('request no longer current'); },
+      onRequestWritten: mode === 'guarded' ? written : undefined,
+    }).catch(error => error);
+    const readStartedAt = performance.now();
+    const fifth = count >= 5 ? readOnce() : undefined;
+    const joinedRead = mode === 'coalesced' ? readOnce() : mode === 'partial-withdrawal'
+      ? old.invoke(host, active, 10_000).catch(error => error) : undefined;
+    const parallel = mode === 'parallel' ? queries.slice(1).map(query =>
+      old.invoke(host, query, 10_000).catch(error => error)) : [];
+    await vi.advanceTimersByTimeAsync(1);
+    if (later) lab.attach();
+    if (mode === 'withdrawn' || mode === 'partial-withdrawal') allowed = false;
+    if (mode === 'lost-session') {
+      await vi.advanceTimersByTimeAsync(50);
+      expect(lab.offers).toHaveBeenCalledTimes(1);
+      lab.disconnect();
+      await vi.advanceTimersByTimeAsync(15_000);
+      await previous;
+      expect(display.mock.calls[0]?.[0]).toHaveProperty('error');
+      await expect(fifth).resolves.toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+      expect(handoff).not.toHaveBeenCalled();
+      expect(lab.requests).toEqual([]);
+      return;
+    }
+    if (mode === 'close-during-handoff') {
+      await vi.advanceTimersByTimeAsync(50);
+      expect(lab.offers).toHaveBeenCalledTimes(1);
+      routes.closeLink(host, 'user');
+      await vi.advanceTimersByTimeAsync(15_000);
+      await previous;
+      expect(display.mock.calls).toEqual([[{ error: 'LINK_NOT_OPEN' }]]);
+      expect(routes.isLinkReady(host)).toBe(false);
+      expect(handoff).not.toHaveBeenCalled();
+      expect(lab.requests).toEqual([]);
+      return;
+    }
+    if (mode === 'stalled' || mode === 'blocked' || mode === 'closed') {
+      await vi.advanceTimersByTimeAsync(14_348);
+      if (mode !== 'closed') expect(display).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await previous;
+      expect(display.mock.calls).toEqual([[{ error: mode === 'closed' ? 'LINK_NOT_OPEN' : 'INVOKE_TIMEOUT' }]]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(lab.offers).toHaveBeenCalledTimes(mode === 'stalled' ? 1 : 0);
+      expect(handoff).not.toHaveBeenCalled();
+      expect(routes.isLinkReady(host)).toBe(false);
+      expect(lab.requests).toEqual([]);
+      expect(hostData.executions.size).toBe(0);
+      return;
+    }
+    if (fifth && protectedRead) {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(old.getReliableSendQueueDepth(host)).toBe(5);
+      expect(isDeviceLinkDrainedForHandoff(old, host)).toBe(false);
+      expect(lab.offers).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(9999);
+      await expect(fifth).resolves.toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+      expect(isDeviceLinkDrainedForHandoff(old, host)).toBe(true);
+    }
+    const page = later ? previous : openOnce();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(display).not.toHaveBeenCalled();
+    expect(lab.requests).toEqual([]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(display.mock.calls).toEqual([[{ ok: true, result: latest }]]);
+    await page;
+    if (joined) await expect(joined).resolves.toMatchObject({ ok: true });
+    expect(routes.isLinkReady(host)).toBe(true);
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(lab.offers).toHaveBeenCalledTimes(1);
+    expect(old.getReliableSendQueueDepth(host)).toBe(count);
+    await expect(routes.invoke(host, { channel: send, args: ['synthetic'] })).resolves.toEqual({ ok: true, result: send });
+    if (mode === 'slow-directory') lab.release();
+    if (mode === 'deadline-after-accept') {
+      const settled = vi.fn();
+      void fifth!.then(settled);
+      const remaining = readBudget - (performance.now() - readStartedAt);
+      expect(remaining).toBeGreaterThan(1);
+      await vi.advanceTimersByTimeAsync(remaining - 1);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledWith(expect.objectContaining({ code: 'INVOKE_TIMEOUT' }));
+      lab.release();
+    }
+    await vi.advanceTimersByTimeAsync(15_000);
+    if (!later) await expect(previous).resolves.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+    expect(routes.isLinkReady(host)).toBe(true);
+    const withdrawn = mode === 'withdrawn' || mode === 'withdrawn-after-accept';
+    const moved = fifth && !protectedRead && !withdrawn && mode !== 'expires-while-opening';
+    if (moved && mode !== 'deadline-after-accept') {
+      if (mode === 'partial-withdrawal') await expect(fifth).resolves.toMatchObject({ message: 'request no longer current' });
+      else await expect(fifth).resolves.toEqual({ ok: true, result: active.channel });
+      for (const result of parallel) await expect(result).resolves.toEqual({ ok: true, result: 'maker:get-capabilities' });
+      if (joinedRead) await expect(joinedRead).resolves.toEqual({ ok: true, result: active.channel });
+    }
+    if (withdrawn) await expect(fifth).resolves.toMatchObject({ message: 'request no longer current' });
+    if (mode === 'expires-while-opening') await expect(fifth).resolves.toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+    expect(written).not.toHaveBeenCalled();
+    const resumed = moved ? [active.channel, ...parallel.map(() => 'maker:get-capabilities')] : [];
+    expect(lab.requests).toEqual([latest, ...resumed, send]);
+    expect(old.hasPendingRequestsTo(host)).toBe(false);
+    expect(hostData.executions.size).toBe(0);
+  } finally {
+    hostData.close();
+    phone.close();
+    server.close();
+    await lab.close();
+    vi.useRealTimers();
+    await relay.close();
+  }
+});

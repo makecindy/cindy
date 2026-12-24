@@ -42,6 +42,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
 import { makerChatStore, getRemoteHistoryView, type HistoryChatMessage } from '@/lib/makerChatStore';
 import * as sessionService from '@/lib/sessionService';
 import * as messageService from '@/lib/messageService';
+import { toast } from '@/lib/toast';
 import {
   HistoryViewHandoff,
   historyViewLeaves,
@@ -70,6 +71,7 @@ function dbMessage(sessionId: string, clientId: string, content: string, created
 }
 
 const rowsBySession = new Map<string, Message[]>();
+let onPatchedCb: Parameters<typeof window.electronAPI.localDb.sessionsPush.onPatched>[0] | null = null;
 let onCreatedCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
 let onEventCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
 let onProjectionCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
@@ -122,6 +124,12 @@ function installElectronApi(): void {
         },
       },
       localDb: {
+        sessionsPush: {
+          onPatched: (cb: NonNullable<typeof onPatchedCb>) => {
+            onPatchedCb = cb;
+            return () => { onPatchedCb = null; };
+          },
+        },
         messages: {
           onCreated: (cb: (data: unknown, ownerStamp?: unknown) => void) => {
             onCreatedCb = cb;
@@ -224,6 +232,98 @@ afterEach(() => {
 });
 
 describe('local history during clear', () => {
+  const clearedAt = '2026-09-28T00:00:01.000Z';
+  const afterClear = (s: string) => dbMessage(s, 'new', 'After clear', '2026-09-28T00:00:01.001Z', 'user');
+
+  it.each(['patch-only', 'projection-first'])('applies another window’s clear to just its local history (%s)', async order => {
+    const s = sid();
+    const other = sid();
+    await openSession(s);
+    await openSession(other);
+    try {
+      const read = vi.mocked(window.electronAPI.localDb.messages.historyView);
+      const patch = { sessionId: s, patch: { clearedAt } };
+      onPatchedCb?.(patch, { ...OWNER_STAMP, ownerGeneration: 1 });
+      onPatchedCb?.({ sessionId: s, patch: { clearedAt: 'invalid' } }, OWNER_STAMP);
+      expect(renderedClientIds(s)).toEqual(['old-user', 'old-answer']);
+      if (order === 'projection-first') {
+        onProjectionCb?.(emptyProjection(s, { clearBoundaryMs: Date.parse(clearedAt) }), OWNER_STAMP);
+        persist(afterClear(s));
+      } else {
+        rowsBySession.set(s, [afterClear(s)]);
+      }
+      onPatchedCb?.(patch, OWNER_STAMP);
+      expect(makerChatStore.getSnapshot(s).messages.map(row => row.clientId))
+        .toEqual(order === 'projection-first' ? ['new'] : []);
+      onPatchedCb?.(patch, OWNER_STAMP);
+      onPatchedCb?.({ sessionId: s, patch: { clearedAt: '2026-09-28T00:00:00.000Z' } }, OWNER_STAMP);
+      await flush();
+      expect(renderedClientIds(s)).toEqual(['new']);
+      expect(renderedClientIds(other)).toEqual(['old-user', 'old-answer']);
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(window.electronAPI.maker.input.clearSession).not.toHaveBeenCalled();
+      expect(window.electronAPI.maker.closeSession).not.toHaveBeenCalled();
+      expect(sessionService.update).not.toHaveBeenCalled();
+    } finally {
+      makerChatStore.purgeSession(s);
+      makerChatStore.purgeSession(other);
+    }
+  });
+
+  it.each(['active', 'background'])('discards a page started before another window cleared (%s)', async mode => {
+    const s = sid();
+    await openSession(s);
+    const view = getRemoteHistoryView(s)!;
+    const read = vi.mocked(window.electronAPI.localDb.messages.historyView);
+    const old = projectHistoryView(rowsBySession.get(s)!, false);
+    let finish!: () => void;
+    read.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ version: 1, items: old, hasMore: false, nextCursor: null });
+    }));
+    const pending = view.refresh();
+    try {
+      if (mode === 'background') makerChatStore.leaveView(s);
+      rowsBySession.set(s, [afterClear(s)]);
+      onPatchedCb?.({ sessionId: s, patch: { clearedAt } }, OWNER_STAMP);
+      expect(view.getSnapshot().items).toEqual([]);
+      expect(makerChatStore.getSnapshot(s).messages).toEqual([]);
+      finish();
+      await pending;
+      await flush();
+      if (mode === 'background') {
+        expect(view.isActive()).toBe(false);
+        expect(read).toHaveBeenCalledTimes(2);
+        makerChatStore.enterView(s);
+      }
+      await flush();
+      expect(renderedClientIds(s)).toEqual(['new']);
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally {
+      makerChatStore.purgeSession(s);
+    }
+  });
+
+  it('keeps the latest confirmed clear when this window loses a handover race', async () => {
+    const s = sid();
+    await openSession(s);
+    const guard = Promise.withResolvers<AgentInputProjection>();
+    vi.mocked(window.electronAPI.maker.input.clearSession).mockReturnValueOnce(guard.promise);
+    try {
+      const clearing = makerChatStore.clearSession(s);
+      rowsBySession.get(s)!.push(afterClear(s));
+      onPatchedCb?.({ sessionId: s, patch: { clearedAt } }, OWNER_STAMP);
+      onPatchedCb?.({ sessionId: s, patch: { clearedAt: '2026-09-28T00:00:00.000Z' } }, OWNER_STAMP);
+      guard.reject(new Error('[PRECONDITION_FAILED] COMPANION_HOME_CHANGING'));
+      await clearing;
+      await flush();
+      expect(renderedClientIds(s)).toEqual(['new']);
+      expect(sessionService.update).not.toHaveBeenCalled();
+      expect(window.electronAPI.maker.closeSession).not.toHaveBeenCalled();
+    } finally {
+      makerChatStore.purgeSession(s);
+    }
+  });
+
   it.each(['input', 'fallback'])('keeps prior history when handover rejects the %s clear', async source => {
     const s = sid();
     await openSession(s);
@@ -290,15 +390,41 @@ describe('local history during clear', () => {
       makerChatStore.purgeSession(other);
       rowsBySession.set(s, []);
       const boundary = Date.parse(clear.mock.calls[0][1]!);
+      const patch = { sessionId: s, patch: { clearedAt: new Date(boundary).toISOString() } };
+      onPatchedCb?.(patch, OWNER_STAMP);
       persist(dbMessage(s, 'new', 'After clear', new Date(boundary + 1).toISOString(), 'user'));
       commit();
       await clearing;
       await flush();
       expect(view.getSnapshot().ready).toBe(true);
+      onPatchedCb?.(patch, OWNER_STAMP);
+      expect(read).toHaveBeenCalledTimes(3);
       expect(renderedClientIds(s)).toEqual(['new']);
       expect(makerChatStore.getSnapshot(s).messages.map(row => row.clientId)).toEqual(['new']);
     } finally {
       leaveAgain();
+      makerChatStore.purgeSession(s);
+    }
+  });
+
+  it.each(['current', 'changed'])('reports a late clear write failure only to the submitting owner (%s)', async owner => {
+    const s = sid();
+    await openSession(s);
+    const warning = vi.spyOn(toast, 'warning');
+    const write = Promise.withResolvers<Awaited<ReturnType<typeof sessionService.update>>>();
+    vi.mocked(window.electronAPI.maker.input.clearSession).mockRejectedValueOnce(new Error('input unavailable'));
+    vi.mocked(sessionService.update).mockReturnValueOnce(write.promise);
+    vi.useFakeTimers();
+    try {
+      await makerChatStore.clearSession(s);
+      await vi.advanceTimersByTimeAsync(500);
+      if (owner === 'changed') setDataOwnerGeneration('other');
+      write.reject(new Error('write failed'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warning).toHaveBeenCalledTimes(owner === 'current' ? 1 : 0);
+    } finally {
+      warning.mockRestore();
+      vi.useRealTimers();
       makerChatStore.purgeSession(s);
     }
   });
@@ -953,7 +1079,31 @@ describe('local history view retires completed bodies', () => {
   });
 });
 
-describe('local history view keeps command cards', () => {
+describe('local history view keeps local system cards', () => {
+  it('keeps one Pi auto-compaction divider between the completed answer and the next turn', async () => {
+    const s = sid();
+    await openSession(s);
+    try {
+      const handoff = new HistoryViewHandoff<HistoryChatMessage>(row => row.isStreaming === true);
+      const timeline = () => messageStreamTimeline(s, handoff);
+      expect(timeline()).toEqual(['old-user', 'old-answer']);
+      onEventCb?.({ sessionId: s, event: {
+        type: 'compact_boundary', source: 'pi',
+        data: { trigger: 'auto', preTokens: 160_000, postTokens: 26_058 },
+      } }, OWNER_STAMP);
+      onEventCb?.({ sessionId: s, event: { type: 'done', source: 'pi', data: { status: 'completed' } } }, OWNER_STAMP);
+      const divider = makerChatStore.getSnapshot(s).messages.at(-1)!;
+      expect(divider).toMatchObject({ systemCardType: 'compact', systemCardData: { trigger: 'auto' } });
+      expect(timeline()).toEqual(['old-user', 'old-answer', divider.clientId]);
+
+      persist(dbMessage(s, 'next-user', 'continue', new Date(Date.now() + 1000).toISOString(), 'user'));
+      await getRemoteHistoryView(s)!.refresh();
+      expect(timeline()).toEqual(['old-user', 'old-answer', divider.clientId, 'next-user']);
+    } finally {
+      makerChatStore.purgeSession(s);
+    }
+  });
+
   it('shows help immediately and retains its position through history refresh and later messages', async () => {
     const s = sid();
     await openSession(s);
