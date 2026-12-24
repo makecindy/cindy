@@ -39,6 +39,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
     const prewarmed = { credential: { settings: {}, asr: {} }, voiceContext: {}, asr: { stop: vi.fn(async () => {}) } };
     const startupSeq = { current: 0 };
     const setVoiceError = vi.fn();
+    const getEffectiveAppState = () => 'active';
     const bindings: Record<string, unknown> = {
       voiceState: 'idle', voiceIsProcessing: false,
       mobileVoiceCallStore: {
@@ -65,6 +66,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       clearVoiceSpeakerFiltered: vi.fn(), showVoiceSpeakerFiltered: vi.fn(),
       isMobileRealtimeAudioAvailable: () => true,
       AppState: { currentState: 'active' },
+      getEffectiveAppState,
       getRecordingPermissionsAsync: vi.fn(), requestRecordingPermissionsAsync: vi.fn(),
       resolveMobileVoiceRecordingPermission: async () => 'granted',
       openLink: async () => {}, refreshMobileVoiceDictionary: async () => {},
@@ -80,14 +82,17 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       voiceDictationMarks: createComposerVoiceDictationMarks(), voiceDictationScope: () => 'fixture-task',
       NEW_SESSION_VOICE_DICTATION_SCOPE: 'new-session',
     };
-    return { run: start(bindings), createGate, createController, controller, startupSeq, finishGate, pendingGate, finishStart, prewarmed, setVoiceError };
+    return { run: start(bindings), createGate, createController, controller, startupSeq, finishGate, pendingGate, finishStart, prewarmed, setVoiceError, getEffectiveAppState };
   }
 
   it('starts the first controller with pending hydration instead of waiting for it', async () => {
     const test = setup();
     const pending = test.run();
     await vi.waitFor(() => expect(test.createGate).toHaveBeenCalledOnce());
-    expect(test.createController).toHaveBeenCalledWith(expect.objectContaining({ audioGate: test.pendingGate }));
+    expect(test.createController).toHaveBeenCalledWith(expect.objectContaining({
+      audioGate: test.pendingGate,
+      getAppState: test.getEffectiveAppState,
+    }));
     expect(test.controller.start).toHaveBeenCalledOnce();
     const gate = { fixture: 'saved speaker gate' };
     test.finishGate(gate);
