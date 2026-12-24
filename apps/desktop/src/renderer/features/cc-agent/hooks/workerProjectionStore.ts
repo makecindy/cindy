@@ -351,6 +351,7 @@ interface LeadEntry {
   authoritativeWaiters: Set<(value: WorkersRefreshResult) => void>;
   settingsInFlight: Promise<WorkerSettingsRefreshResult> | null;
   settingsInFlightPassive: boolean;
+  settingsDeviceId: string | undefined;
   workersUpdatedAt: number;
   settingsUpdatedAt: number;
 }
@@ -431,6 +432,7 @@ function getEntry(leadSessionId: string): LeadEntry {
       authoritativeWaiters: new Set(),
       settingsInFlight: null,
       settingsInFlightPassive: false,
+      settingsDeviceId: undefined,
       workersUpdatedAt: 0,
       settingsUpdatedAt: 0,
     };
@@ -1069,6 +1071,12 @@ function requestWorkerSettings(
   const respectDenialCooldown = options.respectDenialCooldown === true;
   const entry = getEntry(leadSessionId);
   const leadDeviceId = getStickySessionDeviceId(leadSessionId);
+  if (entry.settingsDeviceId !== leadDeviceId) {
+    entry.settingsDeviceId = leadDeviceId;
+    entry.settingsInFlight = null;
+    entry.settingsInFlightPassive = false;
+    entry.settingsUpdatedAt = 0;
+  }
   if (isScopedPeer(leadDeviceId)) {
     return Promise.resolve({ status: 'failed', hardLimit: null });
   }

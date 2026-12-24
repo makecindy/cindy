@@ -1113,6 +1113,35 @@ describe('useWorkers / worker projection store', () => {
     }
   });
 
+  it('queries the new device instead of reusing an in-flight or fresh settings read after the lead is rebound', async () => {
+    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+    try {
+      remoteProjectsStore.setDeviceSessions('dev-reuse-a', 'Mac A', [leadSession('reuse-lead')]);
+      const oldRead = deferred<unknown>();
+      mocks.getCollaborationSettings
+        .mockReset()
+        .mockReturnValueOnce(oldRead.promise)
+        .mockResolvedValueOnce({ workerSoftLimit: 3, workerHardLimit: 8 });
+
+      const oldPassive = revalidateActiveWorkerSettings('reuse-lead');
+      remoteProjectsStore.setDeviceSessions('dev-reuse-a', 'Mac A', []);
+      remoteProjectsStore.setDeviceSessions('dev-reuse-b', 'Mac B', [leadSession('reuse-lead')]);
+
+      await expect(revalidateActiveWorkerSettings('reuse-lead')).resolves.toMatchObject({
+        status: 'applied',
+        hardLimit: 8,
+      });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(2);
+
+      oldRead.resolve({ workerSoftLimit: 1, workerHardLimit: 2 });
+      await expect(oldPassive).resolves.toEqual({ status: 'failed', hardLimit: null });
+    } finally {
+      remoteProjectsStore.setDeviceSessions('dev-reuse-a', 'Mac A', []);
+      remoteProjectsStore.setDeviceSessions('dev-reuse-b', 'Mac B', []);
+      __resetStickySessionOriginForTest();
+    }
+  });
+
   it('keeps an in-flight settings read of an unrelated peer valid while other peers fill the bounded settlement table', async () => {
     const reopenListeners = new Set<(payload: { deviceId: string }) => void>();
     Object.assign((window as unknown as { electronAPI: Record<string, unknown> }).electronAPI, {
