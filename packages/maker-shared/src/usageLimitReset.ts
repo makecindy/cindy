@@ -5,9 +5,13 @@ const ZONE_TOKEN_SOURCE =
 const INLINE_DATE_SOURCE =
   '\\d{4}\\s*年\\s*\\d{1,2}\\s*月\\s*\\d{1,2}\\s*[日号]|\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}|\\d{1,2}\\s*月\\s*\\d{1,2}\\s*[日号]|今天|今日|当天|当日|明天|明日|次日|后天';
 
+const LEADING_ZONE_SOURCE = `(?:${ZONE_TOKEN_SOURCE}|[（(][^（(）)]+[）)])`;
+const LEADING_ZONE_RE = new RegExp(LEADING_ZONE_SOURCE, 'gi');
+const LEADING_ZONES_SOURCE = `(?:${LEADING_ZONE_SOURCE}\\s*(?:的\\s*)?)*`;
+
 const CHINESE_CLOCK_RETRY_RE = new RegExp(
-  `(?:(${ZONE_TOKEN_SOURCE}|[（(][^）)]+[）)])\\s*(?:的\\s*)?)?`
-    + `(?:(${INLINE_DATE_SOURCE})(?:T\\s*|\\s*(?:的|[，,、])?\\s*))?`
+  `(${LEADING_ZONES_SOURCE})`
+    + `(?:(${INLINE_DATE_SOURCE})(?:T\\s*|\\s*(?:的|[，,、])?\\s*)(${LEADING_ZONES_SOURCE}))?`
     + `(?:(\\d{1,2})\\s*[:：]\\s*(\\d{2})|(\\d{1,2})\\s*[点时](?:\\s*(\\d{1,2})\\s*分?)?)\\s*`
     + `(?:[（(]([^）)]+)[）)]\\s*)?`
     + `(之前|前|之后|以后|后)\\s*`
@@ -247,14 +251,18 @@ export function parseChineseTimeOfDayResetAt(
   for (const match of text.matchAll(CHINESE_CLOCK_RETRY_RE)) {
     const prefix = text.slice(0, match.index ?? 0);
     if (/^\d/.test(match[0]) && /[\d０-９](?:\s*[:：]\s*)?$/.test(prefix)) continue;
-    const hour = Number(match[3] ?? match[5]);
-    const minute = Number(match[4] ?? match[6] ?? 0);
+    const hour = Number(match[4] ?? match[6]);
+    const minute = Number(match[5] ?? match[7] ?? 0);
     if (!Number.isInteger(hour) || hour < 0 || hour > 23 || minute < 0 || minute > 59) continue;
-    const direction = match[8];
+    const direction = match[9];
     const before = direction === '前' || direction === '之前';
-    if (before !== Boolean(match[10])) continue;
-    const leadingZone = match[1]?.replace(/^[（(]([^）)]+)[）)]$/, '$1');
-    const zones = [leadingZone, match[7], match[9], match[11]]
+    if (before !== Boolean(match[11])) continue;
+    const leadingZones = [match[1], match[3] ?? ''].flatMap((segment) =>
+      Array.from(segment.matchAll(LEADING_ZONE_RE), ([token]) =>
+        token.replace(/^[（(]([^）)]+)[）)]$/, '$1'),
+      ),
+    );
+    const zones = [...leadingZones, match[8], match[10], match[12]]
       .filter((value) => value !== undefined)
       .map(resolveZone);
     const zone = zones[0];
@@ -270,7 +278,7 @@ export function parseChineseTimeOfDayResetAt(
     const inlineDate = inlineDateRaw
       ? (/^\d/.test(inlineDateRaw) && /\d$/.test(prefix)
         ? { kind: 'unsupported' as const }
-        : parseDateQualifier(inlineDateRaw))
+        : parseDateQualifier(prefix + inlineDateRaw))
       : { kind: 'none' as const };
     if (prefixDate.kind === 'unsupported' || inlineDate.kind === 'unsupported') continue;
     if (prefixDate.kind !== 'none' && inlineDate.kind !== 'none') continue;
