@@ -28658,6 +28658,10 @@
   "crashDiagnosis": {
     "title": "Cindy terakhir keluar secara tak terduga",
     "description": "Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim. Keluar paksa atau listrik mati juga bisa menyebabkan keluar tak terduga.",
+    "windowProcessKilled": {
+      "title": "Proses jendela Cindy dihentikan dari luar",
+      "description": "Proses jendela dihentikan paksa oleh program lain atau sistem, sehingga Cindy tertutup. Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim."
+    },
     "diagnose": "Diagnosis masalah",
     "later": "Nanti saja",
     "logExcerpt": "Log terkait (kutipan, mungkin tidak lengkap)",
