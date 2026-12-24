@@ -749,7 +749,7 @@ function TreeLoadErrorPlaceholder({
   kind,
   onRetry,
 }: {
-  kind: 'device-too-old' | 'load-failed';
+  kind: 'channel-not-allowed' | 'load-failed';
   onRetry: () => void;
 }) {
   const { t } = useTranslation();
@@ -757,8 +757,8 @@ function TreeLoadErrorPlaceholder({
     <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
       <span className="text-12 text-[var(--text-tertiary)]">
         {t(
-          kind === 'device-too-old'
-            ? 'rightSidebar.fileBrowser.deviceTooOld'
+          kind === 'channel-not-allowed'
+            ? 'rightSidebar.fileBrowser.channelNotAllowed'
             : 'rightSidebar.fileBrowser.loadFailed',
         )}
       </span>

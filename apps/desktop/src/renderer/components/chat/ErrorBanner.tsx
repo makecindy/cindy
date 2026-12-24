@@ -487,7 +487,8 @@ export function ErrorBanner({
   })();
   const isAccountUsageLimit =
     !isProviderSafetyRefusal &&
-    (isAcpUsageLimit || isAccountUsageLimitReachedText(error));
+    (isAcpUsageLimit || isAccountUsageLimitReachedText(error)
+      || (!isRecoverable && usageLimitRecovery?.resetAtMs != null));
   const isReconnectStalled = errorReason === 'codex_reconnect_stalled';
   const isSilentStopExhausted = errorReason === 'silent-stop-exhausted';
   const isClaudeGatewayOpusPlanMismatch = errorReason === CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON;
@@ -794,10 +795,16 @@ export function ErrorBanner({
     }
   } else if (terminalRateLimitRetryProgress) {
     showingRetry = true;
-    displayError = t('chat.errorBanner.rateLimitRetrying', {
-      attempt: terminalRateLimitRetryProgress.attempt,
-      maxAttempts: terminalRateLimitRetryProgress.maxAttempts,
-    });
+    displayError = usageLimitResetAt
+      ? t('chat.errorBanner.rateLimitRetryingWithReset', {
+          attempt: terminalRateLimitRetryProgress.attempt,
+          maxAttempts: terminalRateLimitRetryProgress.maxAttempts,
+          resetAt: usageLimitResetAt,
+        })
+      : t('chat.errorBanner.rateLimitRetrying', {
+          attempt: terminalRateLimitRetryProgress.attempt,
+          maxAttempts: terminalRateLimitRetryProgress.maxAttempts,
+        });
   } else if (agentKind === 'pi' && /pi ssh transport closed|ssh channel closed/.test(error)) {
     displayError = t('chat.errorBanner.piTransportClosed');
   } else if (agentKind === 'pi' && /pi-manager daemon is not available/.test(error)) {

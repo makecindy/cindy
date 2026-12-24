@@ -2775,6 +2775,11 @@
         "width": "Largura do conteúdo",
         "hint": "Usa o espaço entre as margens do chat. Painéis estreitos se ajustam automaticamente."
       },
+      "selectionMenuPlacement": {
+        "label": "Posição do menu de seleção de texto",
+        "auto": "Automático",
+        "below": "Preferir abaixo"
+      },
       "title": "Aparência",
       "modeLabel": "Modo de aparência",
       "appIcon": {
@@ -5256,7 +5261,6 @@
           "pricing": "Preços",
           "pricingLabel": "Preços",
           "noPricing": "Sem dados de preços para esta rota",
-          "mediaPrice": "{{price}} por milhão de tokens, conforme o uso real",
           "perMtok": "/ milhão de tokens",
           "discount": "Desconto",
           "reasoningToggle": "Auto · Pensar sim/não",
@@ -6672,6 +6676,8 @@
       },
       "emptySlot": "Não selecionado",
       "customHint": "Os modelos são testados na ordem escolhida e também servem de alternativa à Revisão automática quando os modelos integrados estão indisponíveis. Os provedores selecionados recebem o contexto da revisão: mensagens e referências, texto público do Agent (apenas referência), detalhes de tarefas e ações (incluindo ações bloqueadas), identidade e permissões, caminhos de arquivos e sistema operacional.",
+      "autoReviewBillingHint": "A Revisão automática do app usa seus modelos de revisão integrados antes dos modelos auxiliares: primeiro o modelo pago de revisão da Cindy AI e, depois, os modelos integrados de revisão por assinatura do OpenAI disponíveis. Portanto, trocar apenas o modelo auxiliar não impede que as revisões usem o saldo da sua Cindy AI. Uma cadeia auxiliar personalizada só é tentada depois que esses candidatos integrados ficam indisponíveis. A revisão nativa própria de um mecanismo é separada desta Revisão automática do app.",
+      "autoReviewDisableCindyHint": "Para não usar a Cindy AI de forma alguma, desative o provedor Cindy AI em Provedores de modelos e, em Personalizado, escolha modelos de outros provedores. Desativar um provedor é global: os modelos desse provedor ficam indisponíveis em todos os lugares, não apenas para revisão ou recursos auxiliares, e as recomendações automáticas não ficarão disponíveis. Mesmo assim, os modelos de revisão por assinatura do OpenAI disponíveis ainda são tentados antes do seu fallback personalizado.",
       "compatibilityHint": "Apenas modelos de texto compatíveis são listados. Fontes exclusivas de imagens e protocolos não compatíveis, incluindo o nativo do Google, são omitidos. Para texto do Gemini, adicione uma conexão Google Gemini API com OpenAI Chat.",
       "claudeSubscriptionHint": "As assinaturas do Claude funcionam com o mecanismo Claude Code integrado. Para usar um modelo Claude aqui, escolha um provedor compatível configurado com uma chave de API. O uso da API é cobrado separadamente da assinatura.",
       "signInHint": "Entre na Cindy para usar as recomendações automáticas. Sem fazer login, escolha um modelo configurado de outro provedor em Personalizado.",
@@ -6884,6 +6890,15 @@
       "choose": "Escolher diretório",
       "clear": "Limpar padrão",
       "failed": "Não foi possível salvar o diretório de trabalho padrão. Tente novamente."
+    },
+    "taskEditor": {
+      "title": "Editor externo",
+      "label": "Editor preferido",
+      "hint": "Mostra um botão ao lado do nome da pasta nas tarefas locais para abrir o diretório atual ou o worktree neste editor.",
+      "off": "Ocultar botão",
+      "saveFailed": "Não foi possível salvar a preferência do editor",
+      "open": "Abrir o diretório de trabalho atual com {{editor}}",
+      "openFailed": "Não foi possível abrir este diretório com {{editor}}. Confirme se o aplicativo está instalado e se o diretório ainda existe."
     },
     "linkOpen": {
       "title": "Abrir links",
@@ -13600,7 +13615,7 @@
       "filterRgUnavailable": "O ripgrep não está instalado na máquina remota; a filtragem por nome de arquivo está indisponível",
       "filterIndexFailed": "Falha ao indexar arquivos",
       "filterTruncated": "Resultados demais, exibindo os primeiros {{limit}}; refine a palavra-chave",
-      "deviceTooOld": "O dispositivo remoto está executando uma versão antiga do {{appName}} que não oferece suporte à navegação remota de arquivos. Atualize e tente novamente",
+      "channelNotAllowed": "O dispositivo remoto não oferece nem permite a navegação remota de arquivos",
       "loadFailed": "Falha ao carregar a árvore de arquivos",
       "unsupportedDropFile": "Ainda não é possível visualizar este formato de arquivo",
       "multipleDropFilesUnsupported": "Solte um arquivo por vez"
@@ -18779,6 +18794,7 @@
       "taskInactive": "Esta tarefa não pode receber mensagens no momento.",
       "inputNotSupported": "Este computador não oferece suporte ao envio deste tipo de mensagem para a tarefa.",
       "taskClearedBeforeSend": "A tarefa foi limpa ou está sendo limpa. A mensagem continua salva neste dispositivo.",
+      "pluginEngineLeadOnly": "O outro computador só aceita mensagens para esta tarefa com motor de plugin vindas do computador do Lead.",
       "invalidInput": "O computador recusou a mensagem porque o conteúdo é inválido.",
       "maintenanceRetry": "O host está se preparando para manutenção. Seu rascunho foi mantido. Tente novamente mais tarde.",
       "profileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
@@ -20003,6 +20019,7 @@
       "networkReconnecting": "Conexão interrompida — reconectando ({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "O provedor de modelos está temporariamente sobrecarregado. Tentando novamente ({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "Limite de solicitações atingido — tentando novamente automaticamente ({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "Limite de solicitações atingido — tentando novamente automaticamente ({{attempt}}/{{maxAttempts}})… Previsão de nova tentativa após {{resetAt}}.",
       "overloadBusy": "O provedor de modelos está temporariamente sobrecarregado e sem capacidade disponível. Clique em «Tentar novamente» ou troque de modelo.",
       "overloadBusyNoRetry": "O provedor de modelos está temporariamente sobrecarregado e sem capacidade disponível. Tente mais tarde ou troque de modelo.",
       "streamInterrupted": "A resposta do provedor de modelos foi interrompida no meio da transmissão. Clique em «Tentar novamente».",
@@ -20752,6 +20769,7 @@
       "addPrToHeader": "Adicionar ao cabeçalho",
       "prAlreadyInHeader": "Já está no cabeçalho",
       "prAddedToHeader": "Adicionado ao cabeçalho — o status acompanha esta tarefa.",
+      "prAssociated": "Vinculado a esta tarefa",
       "prAssociatedNotInHeader": "Vinculado, fora do cabeçalho",
       "prSaved": "Vínculo salvo.",
       "prSavedNotInHeader": "Vínculo salvo. Os três lugares do cabeçalho estão ocupados; fixe este PR no gerenciador de PRs no cabeçalho da tarefa.",
@@ -29042,6 +29060,10 @@
   "crashDiagnosis": {
     "title": "O Cindy encerrou inesperadamente",
     "description": "Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar. Um encerramento forçado ou uma queda de energia também pode ser a causa.",
+    "windowProcessKilled": {
+      "title": "O processo de janela do Cindy foi encerrado externamente",
+      "description": "O processo de janela foi encerrado à força por outro programa ou pelo sistema, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar."
+    },
     "diagnose": "Diagnosticar problema",
     "later": "Agora não",
     "logExcerpt": "Registros relevantes (trecho, possivelmente incompleto)",

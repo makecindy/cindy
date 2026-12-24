@@ -41,6 +41,10 @@ sources:
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
+  - "apps/mobile/plugins/with-carplay.js"
+  - "apps/mobile/modules/cindy-carplay/**"
+  - "apps/mobile/src/carplay/**"
+  - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-22
@@ -57,6 +61,15 @@ If the computer is missing, check the account and edition on both devices and ma
 When controlling a Windows computer from your phone, tap a text field. If Cindy detects that you can edit it, the keyboard panel opens automatically. For password fields, or if the keyboard stays closed, check that the caret is in the right place and tap the keyboard icon on the remote desktop toolbar.
 
 Tap the device name above the task list to change which tasks you see. A checkmark marks the current device. Other devices show their icons. To change one, open **Manage devices** at the bottom of the menu, select the computer, then tap **Edit icon**. Choose a preset or a photo, or restore automatic detection. The choice is saved for the current account on this phone.
+
+## Continue a voice conversation in CarPlay
+
+You need iOS 26.4 or later, a compatible car, and a version of Cindy with CarPlay enabled. Before driving, sign in on your iPhone, connect to your computer, allow microphone access, and try a voice call with a buddy.
+
+- Open Cindy in CarPlay and tap the voice button. You can keep talking and hear the replies. To switch buddies, end the call and tap **Buddies**.
+- In **Recents**, choose a task or conversation. If you see **Continue talking**, tap it to resume the conversation on the original computer. Some tasks only support playback. Once the task finishes, tap **Hear result** to hear a short reply without opening the microphone.
+- CarPlay shows no transcript and offers no approval controls. Park safely before reviewing requests to send email, make payments, or delete items on your iPhone. Keep in mind that passengers can hear spoken replies.
+- Leaving Cindy on the car display or disconnecting CarPlay stops playback and calls started from that display. Tap to start again when you return.
 
 ## Continue a conversation on iPhone
 
