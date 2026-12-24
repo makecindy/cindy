@@ -1050,7 +1050,7 @@ describe('gitExec timeoutMs', () => {
     state.psTable = [];
     mocks.killProcessTree.mockImplementation((_pid, _child, done) => done?.());
     const result = gitExec(
-      ['checkout', '--progress', '--no-recurse-submodules', 'HEAD'],
+      ['checkout', '--progress', '--no-recurse-submodules', '--force', 'HEAD'],
       '/repo',
       { idleTimeoutMs: 60_000 },
     );
