@@ -61,7 +61,6 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { isPluginInstanceKey } from '../../shared/pluginIdentity';
-import { dbToMakerAgentKind } from '../../shared/agentKindConversion';
 import { isPluginEngineKind, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
 import {
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
@@ -2353,7 +2352,7 @@ type HiddenFailure = Pick<AgentInputProjection,
 
 export interface SessionChatState {
   remoteQueueSnapshot?: AgentInputProjection['queueSnapshot'];
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   agentSwitchIntent: AgentSwitchIntentRecord | null;
   agentSwitchIntentRev: number;
   remoteHostId: string | null;
@@ -11385,8 +11384,7 @@ function syncActiveTurnsFromMain(): void {
       const active = items.filter(isActiveSessionSnapshot);
       for (const item of active) {
         setState(item.sessionId, (s) => {
-          const resolvedKind: SessionChatState['agentKind'] =
-            item.agentKind === 'acp' ? 'claude-code' : item.agentKind;
+          const resolvedKind: SessionChatState['agentKind'] = item.agentKind;
           const agentKindPatch = s.agentKind === resolvedKind ? null : resolvedKind;
           if (!item.isTurnRunning) {
             return agentKindPatch ? { ...s, agentKind: agentKindPatch } : s;
@@ -12926,11 +12924,12 @@ function retryInvalidatedInitialHistoryFetchIfNeeded(
 
 function dbAgentKindToMakerKind(
   dbKind: string | null | undefined,
-  fallback: 'claude-code' | 'codex' | 'pi' = 'claude-code',
-): 'claude-code' | 'codex' | 'pi' {
+  fallback: 'claude-code' | 'codex' | 'pi' | 'acp' = 'claude-code',
+): 'claude-code' | 'codex' | 'pi' | 'acp' {
   if (dbKind === 'codex') return 'codex';
   if (dbKind === 'cc') return 'claude-code';
   if (dbKind === 'pi') return 'pi';
+  if (dbKind === 'acp') return 'acp';
   return fallback;
 }
 
@@ -15700,7 +15699,7 @@ function autoTitleFallbackLabels(): AutoTitleFallbackLabels {
 function scheduleAutoName(
   sessionId: string,
   text: string,
-  agentKind: 'claude-code' | 'codex' | 'pi',
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp',
   isUserText = true,
 ): void {
   const fallbackTitle = normalizeAutoTitle(text);
@@ -15748,7 +15747,7 @@ function clearAutoTitlePreviewSafely(sessionId: string): void {
 function maybeAutoNameUnnamedSession(
   sessionId: string,
   seed: AutoTitleSeed | null,
-  agentKind: 'claude-code' | 'codex' | 'pi',
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp',
 ): void {
   if (!seed?.isUserText) return;
   if (sessions.get(sessionId)?.autoTitleDisabled === true) return;
@@ -19088,8 +19087,8 @@ function mirrorSessionFields(
   }
   const pluginEngineFlip = isPluginEngineKind(patch.agentKind);
   if (patch.agentKind === 'cc' || patch.agentKind === 'codex' || patch.agentKind === 'pi' || pluginEngineFlip) {
-    const nextKind = pluginEngineFlip ? 'claude-code' : dbToMakerAgentKind(patch.agentKind as string);
-    const intentTarget = pluginEngineFlip ? 'acp' : nextKind;
+    const nextKind = dbAgentKindToMakerKind(patch.agentKind as string);
+    const intentTarget = nextKind;
     setState(sessionId, (s) => {
       const intentApplied = !('runtimeEffective' in patch) &&
         !('agentSwitchIntent' in patch) && s.agentSwitchIntent?.target === intentTarget;
