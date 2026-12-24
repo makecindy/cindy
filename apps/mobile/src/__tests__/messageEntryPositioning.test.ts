@@ -117,6 +117,18 @@ describe('message entry lifecycle', () => {
     expect(h.state.revealed).toBe(true);
     expect(h.bindings.scrollToEndProgrammatically).toHaveBeenCalledTimes(1);
   });
+  it('shows a just-sent first message immediately but still covers a task that has history', () => {
+    const sent = { key: 'sent', type: 'pending_send' };
+    const fresh = fixture();
+    fresh.bindings.listData = [sent];
+    fresh.layout();
+    expect(fresh.state.revealed).toBe(true);
+    expect(fresh.bindings.scrollToEndProgrammatically).toHaveBeenCalledTimes(1);
+    const withHistory = fixture();
+    withHistory.bindings.listData = [{ key: 'older', type: 'message' }, sent];
+    withHistory.layout();
+    expect(withHistory.state.revealed).toBe(false);
+  });
   it.each([true, false])('ignores an old native animation after changing histories (finished=%s)', (finished) => {
     const h = fixture();
     let settle!: (result: { finished: boolean }) => void;

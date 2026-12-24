@@ -61,10 +61,14 @@ export function projectSidebarSessionActivity({
   isRunning,
   hasAttentionNotification,
 }: SidebarRightStatusInput): SessionActivitySnapshot {
-  const errorAttention =
-    isUrgentFromContext || (hasAttentionNotification && attentionKind === 'error');
-  const awaitingAttention = hasAttentionNotification && attentionKind === 'awaiting';
-  const doneAttention = hasAttentionNotification && !errorAttention && !awaitingAttention;
+  const pluginPageHasActivePhase = liveActivity?.source === 'plugin-page' &&
+    (liveActivity.phase === 'running' || liveActivity.phase === 'needs-interaction');
+  const errorAttention = !pluginPageHasActivePhase &&
+    (isUrgentFromContext || (hasAttentionNotification && attentionKind === 'error'));
+  const awaitingAttention = !pluginPageHasActivePhase &&
+    hasAttentionNotification && attentionKind === 'awaiting';
+  const doneAttention = !pluginPageHasActivePhase &&
+    hasAttentionNotification && !errorAttention && !awaitingAttention;
   const awaitingAnswer = isInterruptedAwaitingAnswer(sessionId) && hasPendingSessionInterruption(interruption);
   return projectSessionActivity({
     interruption: awaitingAnswer ? undefined : interruption,

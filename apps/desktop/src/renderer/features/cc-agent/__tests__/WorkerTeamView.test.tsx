@@ -1918,6 +1918,27 @@ describe('team favorites', () => {
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
   });
 
+  it.each(['orca.workerProject.missingDirectory', 'orca.createWorker.savedModelUnavailable', undefined])(
+    'preserves the validation reason %s in a changed team draft',
+    (warning) => {
+      setUpFavoriteStorage();
+      render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} favoritesContext={localFavoriteContext}
+        draftMemoryScope={workerTeamAppendDraftScope(getDataOwnerGeneration(), 'validation')}
+        validateMember={(_, id) => id !== 'second'} memberWarning={id => id === 'second' ? warning : undefined} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+      const card = within(screen.getByTestId('worker-team-canvas')).getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+      fireEvent.click(card);
+      const start = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start 2' });
+      const reason = warning ?? 'orca.teamView.invalidMember';
+      expect(start.disabled).toBe(true);
+      expect(document.getElementById('second-error')?.textContent).toBe(reason);
+      expect(start.closest('footer')?.textContent).toContain(reason);
+      const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+      if (warning) expect(settings.getByText(warning)).toBeTruthy();
+      expect(screen.queryByText('orca.teamView.favorites.fix.model')).toBeNull();
+    },
+  );
+
   it.each([
     { name: '  Release companion with a very long name  ', expected: 'Release companion with a very lo' },
     { name: '   ', expected: 'teammate' },
