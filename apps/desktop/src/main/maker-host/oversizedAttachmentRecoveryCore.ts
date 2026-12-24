@@ -5,7 +5,7 @@ import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from '
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
-import { requestSizeBudgetAfterRejection, requestSizeModelFamily, countInlineRequestImages, hasRequestMediaMarkers, DEFAULT_REQUEST_SIZE_TRIGGER, controlRequestSize, readRequestSizeControlDiagnostics, recoverInlineAttachments, type ImageRouteInfo, type InlineImagePreprocessor, type OversizedRequestRecovery, type RequestSizeController, type RequestSizeControlDiagnostics, type RequestSizeControlObserver } from '@cindy/anthropic-compat-proxy';
+import { requestSizeBudgetAfterRejection, requestSizeModelFamily, countInlineRequestImages, hasRequestMediaMarkers, DEFAULT_REQUEST_SIZE_TRIGGER, controlRequestSize, readRequestSizeControlDiagnostics, recoverInlineAttachments, sha256HexChunked, type ImageRouteInfo, type InlineImagePreprocessor, type OversizedRequestRecovery, type RequestSizeController, type RequestSizeControlDiagnostics, type RequestSizeControlObserver } from '@cindy/anthropic-compat-proxy';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions, mediaRefs } from '../localDb/schema.js';
 import { addRef, removeRefById } from '../cindy-media/ledger.js';
@@ -224,7 +224,7 @@ function createRequestSizeController(
         },
         tighten: preprocessor.tighten?.bind(preprocessor),
       };
-      const skipped = (reason: string, error?: unknown) => {
+      const skipped = async (reason: string, error?: unknown) => {
         if (error === undefined) {
           log.info('request size control skipped', {
             reqId: policy.context?.reqId,
@@ -242,7 +242,7 @@ function createRequestSizeController(
           reqId: policy.context?.reqId,
           reason,
           originalBytes: body.length,
-          originalSha256: createHash('sha256').update(body).digest('hex'),
+          originalSha256: await sha256HexChunked(body),
           imageCount: countInlineRequestImages(body, format),
           errorType: error instanceof TypeError ? 'TypeError'
             : error instanceof SyntaxError ? 'SyntaxError' : error instanceof RangeError ? 'RangeError'
@@ -259,7 +259,7 @@ function createRequestSizeController(
         const result = await controlRequestSize(body, format,
           { ...policy, preprocessor: countingPreprocessor, allowRemoval: false },
           async () => { throw new Error('Image preservation unavailable'); }, observer);
-        skipped(reason);
+        await skipped(reason);
         return result;
       };
       try {
@@ -290,7 +290,7 @@ function createRequestSizeController(
         ));
       } catch (error) {
         if (error instanceof Error && error.message === 'REQUEST_TEXT_TOO_LARGE') throw error;
-        skipped('error', error);
+        await skipped('error', error);
         return null;
       }
     },

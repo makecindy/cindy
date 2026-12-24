@@ -3,7 +3,7 @@ import { createInlineImagePreprocessor } from '../inlineImagePreprocessor.js';
 import { mkdtemp, writeFile, readFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, Hash } from 'node:crypto';
 import { createAnthropicCompatProxy } from '@cindy/anthropic-compat-proxy';
 import path from 'node:path';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
@@ -543,6 +543,32 @@ it('logs the failing control stage and unparseable JSON without content', async 
     errorType: 'Error', stage: 'media_scan', firstFailureStage: 'media_scan', rawJsonParseable: false,
     processedBytes: null, processedSha256: null, bytes: null,
   }));
+  expect(JSON.stringify(state.info.mock.calls)).not.toContain('private-body-marker');
+});
+
+it('bounds single hash update size when logging the original request digest on failure', async () => {
+  const prepare = vi.fn(async () => null);
+  const controller = createRequestSizeController(() => state.resolved, { prepare });
+  const raw = Buffer.from('{"input":[{"type":"input_image","image_url":"data:image/png;base64,AAAA","padding":"'
+    + 'private-body-marker-'.repeat(20_000) + '"');
+  const originalUpdate = Hash.prototype.update;
+  const sizes: number[] = [];
+  Hash.prototype.update = function (this: Hash, data: any, ...rest: any[]) {
+    sizes.push(typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength);
+    return (originalUpdate as (...args: any[]) => Hash).apply(this, [data, ...rest]);
+  } as typeof Hash.prototype.update;
+  try {
+    expect(await controller.control(raw, 'responses', { triggerBytes: 1024, targetBytes: 512, signal: new AbortController().signal, route: {},
+      context: { reqId: 76, method: 'POST', url: '/v1/responses', headers: {} } })).toBeNull();
+  } finally {
+    Hash.prototype.update = originalUpdate;
+  }
+  expect(state.info).toHaveBeenCalledExactlyOnceWith('request size control skipped', expect.objectContaining({
+    reqId: 76, reason: 'error', originalBytes: raw.length, originalSha256: createHash('sha256').update(raw).digest('hex'),
+    errorType: 'Error', stage: 'media_scan', firstFailureStage: 'media_scan', rawJsonParseable: false,
+    processedBytes: null, processedSha256: null, bytes: null,
+  }));
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(64 * 1024);
   expect(JSON.stringify(state.info.mock.calls)).not.toContain('private-body-marker');
 });
 

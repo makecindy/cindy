@@ -35,6 +35,7 @@ export type {
   WireFormat,
 } from './request-size-control.js';
 export { classifyRequestSizeError } from './request-size-errors.js';
+export { sha256HexChunked } from './incremental-hash.js';
 export type { RequestSizeError, RequestSizeErrorKind } from './request-size-errors.js';
 export {
   CINDY_CLI_PROXY_BRIDGE_ENV_KEY,

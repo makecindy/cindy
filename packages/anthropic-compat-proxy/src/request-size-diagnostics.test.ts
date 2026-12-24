@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, Hash, randomBytes } from 'node:crypto';
 import { createServer, request, type IncomingMessage } from 'node:http';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -51,7 +51,7 @@ interface CapturedLog {
   ctx: Record<string, unknown>;
 }
 
-async function createHarness(options: { limit?: number; target?: number } = {}) {
+async function createHarness(options: { limit?: number; target?: number; observer?: boolean } = {}) {
   const limit = options.limit ?? 9_000;
   const target = options.target ?? 4_500;
   const received: Buffer[] = [];
@@ -79,7 +79,7 @@ async function createHarness(options: { limit?: number; target?: number } = {}) 
       format: () => 'responses',
       control: (body, format, policy) => controlRequestSize(body, format, {
         ...policy, triggerBytes: limit, targetBytes: target,
-      }, async () => '/tmp/synthetic-preserved.png', diagnostics => {
+      }, async () => '/tmp/synthetic-preserved.png', options.observer === false ? undefined : diagnostics => {
         controllerDiagnostics.push({ ...diagnostics });
       }),
     },
@@ -110,6 +110,20 @@ function post(url: string, body: Buffer, headers: Record<string, string>, chunke
       req.end();
     } else req.end(body);
   });
+}
+
+async function withHashUpdateSizes<T>(run: () => Promise<T>): Promise<{ result: T; maxUpdateBytes: number }> {
+  const originalUpdate = Hash.prototype.update;
+  const sizes: number[] = [];
+  Hash.prototype.update = function (this: Hash, data: any, ...rest: any[]) {
+    sizes.push(typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength);
+    return (originalUpdate as (...args: any[]) => Hash).apply(this, [data, ...rest]);
+  } as typeof Hash.prototype.update;
+  try {
+    return { result: await run(), maxUpdateBytes: Math.max(0, ...sizes) };
+  } finally {
+    Hash.prototype.update = originalUpdate;
+  }
 }
 
 it('hashes only spilled receive streams and passes the digest to recovery', async () => {
@@ -210,6 +224,79 @@ it.each([
   expect(serialized).not.toContain(`http://127.0.0.1:${harness.port}`);
   await vi.waitFor(async () => expect(await readdir(temporaryRoot)).toEqual([]));
 });
+
+it.each([
+  { name: 'plain', encoded: false },
+  { name: 'zstd', encoded: true },
+] as const)('bounds single hash update size while recovering a large $name request', async ({ encoded }) => {
+  const limit = 9 * 1024 * 1024;
+  const target = 6 * 1024 * 1024;
+  const harness = await createHarness({ limit, target });
+  const plain = payload(4, 3 * 1024 * 1024);
+  expect(plain.length).toBeGreaterThan(limit);
+  const sent = encoded ? zstdCompressSync(plain) : plain;
+  expect(sent.length).toBeGreaterThan(limit);
+  const sentSha256 = sha256(sent);
+  const plainSha256 = sha256(plain);
+  const { result: response, maxUpdateBytes } = await withHashUpdateSizes(() => post(harness.proxy.url, sent, {
+    ...(encoded ? { 'content-encoding': 'zstd' } : {}),
+  }, encoded));
+  expect(response.status).toBe(200);
+  expect(maxUpdateBytes).toBeLessThanOrEqual(64 * 1024);
+  expect(harness.received).toHaveLength(1);
+  const processed = harness.received[0]!;
+  expect(processed.length).toBeLessThanOrEqual(limit);
+  const applied = harness.logs.find(log => log.message === (encoded
+    ? 'request size control applied to decoded body'
+    : 'request size control applied from disk spool'));
+  expect(applied?.ctx).toMatchObject({
+    reqId: 1,
+    receivedBytes: sent.length,
+    receivedSha256: sentSha256,
+    tempReadBytes: sent.length,
+    tempSha256: sentSha256,
+    tempMatchesReceived: true,
+    decodedBytes: plain.length,
+    decodedSha256: plainSha256,
+    processedBytes: processed.length,
+    processedSha256: sha256(processed),
+    rawJsonParseable: true,
+    stage: 'json_parse',
+    firstFailureStage: null,
+  });
+  await vi.waitFor(async () => expect(await readdir(temporaryRoot)).toEqual([]));
+}, 60_000);
+
+it.each([
+  { name: 'plain', encoded: false },
+  { name: 'zstd', encoded: true },
+] as const)('bounds single hash update size when hashing processed $name output without a controller digest', async ({ encoded }) => {
+  const limit = 300_000;
+  const target = 200_000;
+  const harness = await createHarness({ limit, target, observer: false });
+  const plain = payload(4, 100_000);
+  expect(plain.length).toBeGreaterThan(limit);
+  const sent = encoded ? zstdCompressSync(plain) : plain;
+  expect(sent.length).toBeGreaterThan(limit);
+  const { result: response, maxUpdateBytes } = await withHashUpdateSizes(() => post(harness.proxy.url, sent, {
+    ...(encoded ? { 'content-encoding': 'zstd' } : {}),
+  }, false));
+  expect(response.status).toBe(200);
+  expect(maxUpdateBytes).toBeLessThanOrEqual(64 * 1024);
+  expect(harness.controllerDiagnostics).toEqual([]);
+  expect(harness.received).toHaveLength(1);
+  const processed = harness.received[0]!;
+  expect(processed.length).toBeGreaterThan(64 * 1024);
+  const applied = harness.logs.find(log => log.message === (encoded
+    ? 'request size control applied to decoded body'
+    : 'request size control applied from disk spool'));
+  expect(applied?.ctx).toMatchObject({
+    reqId: 1,
+    processedBytes: processed.length,
+    processedSha256: sha256(processed),
+  });
+  await vi.waitFor(async () => expect(await readdir(temporaryRoot)).toEqual([]));
+}, 60_000);
 
 it('records zstd decode failures with received and temp digests and null outputs', async () => {
   const harness = await createHarness();

@@ -4,6 +4,7 @@ import { mkdtemp, open, rm, statfs, writeFile, type FileHandle } from 'node:fs/p
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
+import { SHA256_UPDATE_CHUNK_BYTES } from './incremental-hash.js';
 
 export interface OversizedBody {
   filePath: string;
@@ -77,6 +78,11 @@ export async function collectRecoverableBody(
     if (receivedSha256 === undefined) receivedSha256 = hash.digest('hex');
     onReceive?.({ receivedBytes: bytes, receivedSha256 });
   };
+  const updateHash = (target: ReturnType<typeof createHash>, buffer: Buffer) => {
+    for (let offset = 0; offset < buffer.length; offset += SHA256_UPDATE_CHUNK_BYTES) {
+      target.update(buffer.subarray(offset, Math.min(offset + SHA256_UPDATE_CHUNK_BYTES, buffer.length)));
+    }
+  };
   try {
     for await (const chunk of req.iterator({ destroyOnReturn: false })) {
       signal.throwIfAborted();
@@ -85,9 +91,9 @@ export async function collectRecoverableBody(
       if (bytes > limit) {
         if (!hash) {
           hash = createHash('sha256');
-          for (const previous of chunks) hash.update(previous);
+          for (const previous of chunks) updateHash(hash, previous);
         }
-        hash.update(buffer);
+        updateHash(hash, buffer);
       }
       if (bytes > maxInputBytes) throw new Error('REQUEST_TOO_LARGE');
       if (bytes > limit) {

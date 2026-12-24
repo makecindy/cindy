@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { sha256HexChunked } from './incremental-hash.js';
 import type { RequestSizeError } from './request-size-errors.js';
 
 export type WireFormat = 'responses' | 'anthropic' | 'chat';
@@ -1351,7 +1352,7 @@ export async function controlRequestSize(
     return fail(new Error('REQUEST_TEXT_TOO_LARGE'), 'output_too_large');
   }
   const result = Buffer.concat(segments, totalBytes);
-  const processedSha256 = observer ? createHash('sha256').update(result).digest('hex') : null;
+  const processedSha256 = observer ? await sha256HexChunked(result) : null;
   report({ processedBytes: result.length, processedSha256 });
 
   currentStage = 'json_parse';

@@ -2,6 +2,7 @@ import { installResponseGuard } from './response-guard.js';
 import { collectRecoverableBody, reserveAttachmentTransferDisk, type RecoverableBodyDiagnostics } from './oversized-attachments.js';
 import { countInlineRequestImages, mergeRequestSizeBudgets, readRequestSizeControlDiagnostics, requestSizeBudgetAfterRejection, requestSizeModelFamily, summarizeInlineRequestImages, withParsedBodyHint, type ImageRouteInfo, type InlineImageSourceStats, type RequestSizeBudget, type RequestSizeControlDiagnostics, type WireFormat } from './request-size-control.js';
 import { classifyRequestSizeError, type RequestSizeError } from './request-size-errors.js';
+import { sha256HexChunked } from './incremental-hash.js';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -85,10 +86,6 @@ function errorTypeName(error: unknown): string {
   return error instanceof TypeError ? 'TypeError'
     : error instanceof SyntaxError ? 'SyntaxError' : error instanceof RangeError ? 'RangeError'
     : error instanceof Error ? 'Error' : typeof error;
-}
-
-function sha256Hex(bytes: Buffer): string {
-  return createHash('sha256').update(bytes).digest('hex');
 }
 
 async function digestFile(filePath: string, signal?: AbortSignal): Promise<{ bytes: number; sha256: string }> {
@@ -2556,7 +2553,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         }
         Object.assign(baseDiagnostics, {
           decodedBytes: decoded.body.length,
-          decodedSha256: sha256Hex(decoded.body),
+          decodedSha256: await sha256HexChunked(decoded.body),
           rawJsonParseable: true,
           stage: 'json_parse',
         });
@@ -2587,7 +2584,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           return skip('unchanged', undefined, { stage: 'rewrite', firstFailureStage: null, rawJsonParseable: true });
         }
         if (controlled.body.length > maxBodyBytes) {
-          const processedSha256 = controlled.diagnostics?.processedSha256 ?? sha256Hex(controlled.body);
+          const processedSha256 = controlled.diagnostics?.processedSha256 ?? await sha256HexChunked(controlled.body);
           const diagnostics: RequestSizeRecoveryDiagnostics = {
             ...baseDiagnostics,
             ...diagnosticsFromControl(controlled.diagnostics),
@@ -2613,7 +2610,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         ingressParsedBody = controlled.parsedBody;
         const control = controlled.diagnostics;
         const processedBytes = control?.processedBytes ?? controlled.bytes;
-        const processedSha256 = control?.processedSha256 ?? sha256Hex(controlled.body);
+        const processedSha256 = control?.processedSha256 ?? await sha256HexChunked(controlled.body);
         const applied: RequestSizeRecoveryDiagnostics = {
           ...baseDiagnostics,
           ...diagnosticsFromControl(control),
@@ -2669,7 +2666,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           currentStage = 'temp_readback';
           raw = await readFile(body.filePath);
           const tempBytes = raw.length;
-          const tempSha256 = sha256Hex(raw);
+          const tempSha256 = await sha256HexChunked(raw);
           const tempMatchesReceived = baseDiagnostics.receivedSha256 !== null
             && tempBytes === body.bytes && tempSha256 === baseDiagnostics.receivedSha256;
           Object.assign(baseDiagnostics, {
@@ -2768,7 +2765,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           }
           const control = controlled.diagnostics;
           const processedBytes = control?.processedBytes ?? controlled.bytes;
-          const processedSha256 = control?.processedSha256 ?? sha256Hex(controlled.body);
+          const processedSha256 = control?.processedSha256 ?? await sha256HexChunked(controlled.body);
           const applied: RequestSizeRecoveryDiagnostics = {
             ...baseDiagnostics,
             ...diagnosticsFromControl(control),
