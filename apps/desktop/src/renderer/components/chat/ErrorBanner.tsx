@@ -662,7 +662,7 @@ export function ErrorBanner({
     displayError = t('chat.errorBanner.companionModelRequired');
   } else if (windowRefused || usageUnknown) {
     displayError = t(`ipcError.${ipcRefusal.code}`);
-    if (usageUnknown && sessionSource === 'bot' && !deviceLinkDeviceId) {
+    if (usageUnknown && sessionSource === 'bot' && !isAnyRemoteSession && !agentDeviceId) {
       displayError = t('chat.errorBanner.companionDefaultModelHint', { message: displayError });
     }
     hasSpecialGuidance = false;
