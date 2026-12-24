@@ -9,12 +9,15 @@ import {
 import { createSetupWindowHandoff } from '../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
 import { runSetupHostExecution, type SetupWriterRetire } from '../agent/wave4/setupHostExecutionCore.js';
+import { captureProfileDirectory } from '../../../desktop/src/main/product-token-usage/revocationCore.js';
 
 type Command =
   | { cmd: 'apply'; keys: string[]; pause?: boolean }
   | { cmd: 'go' }
   | { cmd: 'seal'; binding: SetupWriterBinding }
   | { cmd: 'withdraw'; offer: string }
+  | { cmd: 'settled'; offer: string }
+  | { cmd: 'preview' }
   | { cmd: 'recover'; owner: string; profile: string }
   | { cmd: 'claim'; binding: SetupWriterBinding; token: string }
   | { cmd: 'hold' }
@@ -33,7 +36,7 @@ const send = (message: unknown) => new Promise<void>(resolve => process.send!(me
 const log = (entry: unknown) => fs.appendFileSync(path.join(account, 'writes.log'), JSON.stringify({ role, entry }) + '\n');
 const unused = (): never => assert.fail('Unexpected migration effect');
 const store = setupMigrationStateStore(account);
-const fence = createSetupApplyFence(() => account);
+const fence = createSetupApplyFence(() => account, () => ({ owner: 'owner-a', profile: 'profile-a' }));
 let lease: SetupWriterLease | undefined;
 let retained: SetupWriterRetire | undefined;
 let held = false;
@@ -63,12 +66,18 @@ const localSkills = ['gamma', 'delta'].map(name => ({ name, version: null, enabl
 const installedFile = path.join(account, 'installed.json');
 const installedList = (): { name: string; local: boolean }[] =>
   fs.existsSync(installedFile) ? JSON.parse(fs.readFileSync(installedFile, 'utf8')) : [];
+async function findSkill(name: string) {
+  const entry = installedList().find(item => item.name === name);
+  return entry ? { absolutePath: path.join(account, name), version: entry.local ? null : '1',
+    catalogScope: entry.local ? null : 'market' as const, enabled: true } : null;
+}
 const install = (name: string, local: boolean) => {
   log(name);
   fs.writeFileSync(installedFile, JSON.stringify([...installedList(), { name, local }]));
 };
 const makeService = (executionWriter: () => void) => createSetupMigrationService({
   platform: 'darwin', now: Date.now, ownerKey: () => 'owner-a', executionRoot: () => account, executionWriter,
+  executionReclaim: role === 'desktop' ? () => fence.reclaimStranded() : undefined,
   targetGhosts: () => [], catalog: async () => new Map(), marketNames: async () => new Set(),
   localSkills: async () => new Map(installedList().map(entry => [entry.name, { enabled: true }])),
   providerIds: async () => new Set(), mcpIds: async () => new Set(),
@@ -117,11 +126,7 @@ const makeService = (executionWriter: () => void) => createSetupMigrationService
   apply: {
     marketNames: unused, addMarketSource: unused, pluginDetail: unused, installPlugin: unused,
     findGhost: () => null, setPluginEnabled: unused, setSkillEnabled: unused, pluginSetupMissing: unused,
-    async findSkill(name) {
-      const entry = installedList().find(item => item.name === name);
-      return entry ? { absolutePath: path.join(account, name), version: entry.local ? null : '1',
-        catalogScope: entry.local ? null : 'market' as const, enabled: true } : null;
-    },
+    findSkill,
     async installSkill(name, _scope, guard) {
       assert.ok(guard);
       if (pause) {
@@ -168,6 +173,11 @@ async function handle(command: Command): Promise<unknown> {
     }
     case 'withdraw':
       return fence.withdraw(command.offer, () => {});
+    case 'preview':
+      return (await service.preview('peer', 1)).planId;
+    case 'settled':
+      fence.settled(command.offer);
+      return null;
     case 'recover':
       return fence.recover(command, () => {});
     case 'claim':
@@ -191,9 +201,15 @@ async function handle(command: Command): Promise<unknown> {
       windowOpen = true;
       handoff = createSetupWindowHandoff({
         fence, binding: command.binding,
-        request: { planId: command.planId, deviceId: 'peer', name: 'Other', keys: [command.key],
+        request: { planId: command.planId, deviceId: 'peer', name: 'Other', keys: [command.key], approvedPlugins: [], transferKeys: [], continues: false,
           snapshot: snapshot({ skills: localSkills, transfer: 2 }) },
+        deferToDesktop: () => assert.fail('A local Skill is never deferred'),
         current: () => { if (!windowOpen) throw Object.assign(new Error('Window closed'), { code: 'SETUP_PLAN_EXPIRED' }); },
+        sameRoot(root, profile) {
+          if (root !== account || profile !== captureProfileDirectory(account).identity) {
+            throw Object.assign(new Error('Other profile'), { code: 'PRECONDITION_FAILED' });
+          }
+        },
         progress: item => fs.appendFileSync(path.join(account, 'progress.log'), JSON.stringify(item) + '\n'),
       });
       return null;
@@ -204,9 +220,10 @@ async function handle(command: Command): Promise<unknown> {
       return null;
     case 'run':
       return runSetupHostExecution({
-        root: account, binding: command.binding, planId: command.planId, senderId: 1, admission,
+        root: account, profile: captureProfileDirectory(account).identity, binding: command.binding,
+        planId: command.planId, senderId: 1, admission,
         retain(retire) { retained = retire; },
-        service: makeService,
+        service: makeService, findSkill,
         window: op => new Promise((resolve, reject) => {
           const seq = ++windowSeq;
           windowReplies.set(seq, reply => reply.ok ? resolve(reply.value as Record<string, unknown>)

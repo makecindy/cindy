@@ -5,3 +5,9 @@
 
 - 鼓励为更好体验采用原生方案并正常触发冷更；纯 JS/UI 改动避免误碰 runtime fingerprint 输入（`app.json`/`app.config.js`/`eas.json`/`package.json`/`plugins/`/`modules/`）；有原生改动时对旧包做能力探测与平滑降级。
 - 历史缓存持久层（`Paths.document/history-views-v1`，512 MiB LRU / 单条 8 MiB）依赖本地原生模块 `CindyHistoryStorage`（`apps/mobile/modules/cindy-history-storage/`）在运行时确认排除出 iOS iCloud / Android 备份后才启用；未含该模块的旧原生包仅收 JS 热更时自动留在 `Paths.cache/history-views-v1`。
+- **循环指示器别占用每一帧**：转圈、呼吸、扫光等「运行中」动效用 `LoopMotion`（`apps/mobile/src/components/LoopMotion.ios.tsx`），由 `useLoopingAnimation` 决定何时播放：离屏、切后台、减弱动态效果和低电量模式下都静止。iOS 上由系统渲染服务播放；`Animated.loop` 和 Reanimated 循环会让 App 每帧都醒，只留给旧原生包和 Android 兜底。
+- **页面关掉后要能回收**：下面两种写法会让关掉的任务页或历次渲染一直留在内存里，越用越多。
+  - 交给手势和动画的回调：传给 `runOnJS`／`scheduleOnRN` 的函数，以及 worklet 捕获的对象里的函数，由原生侧强引用；它的作用域里若又有这个手势，就成了两边都回收不了的环。这类回调用 `useStableCallback`（`apps/mobile/src/hooks/useStableCallback.ts`），worklet 只捕获用到的数值，不捕获带函数的对象。
+  - 大组件里的 `useCallback`／`useMemo`：同一次渲染的闭包共用一个作用域，两组依赖在不同渲染里刷新时会互相留住上一次渲染。只在事件里调用的改用 `useStableCallback`（渲染期间调用会拿到上一次提交的版本）；渲染期间要调用的在模块顶层创建，把用到的值传进去。
+  - 是否泄漏以 `hermesc -O` 优化包的堆快照为准，开发包会多报；回归测试用 `apps/mobile/src/__tests__/fixtures/collectGarbage.ts`。
+- **首页列表的后台更新要合并**：电脑推送、同步结果和自动化进度经 `remoteSessionStore.updateInBackground`／`updateWithHomeList` 进列表，200 毫秒内合成一次重算；归档、置顶、改名等用户操作直接写 store，会立即刷新并带上已攒下的更新。首页每次重算都会重建整份列表，新增后台来源时不要逐条触发。

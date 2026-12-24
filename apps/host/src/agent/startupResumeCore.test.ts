@@ -158,7 +158,9 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
     if (outcome === 'lost-reply') throw new Error('reply lost after commit');
     return 'accepted' as const;
   };
+  let cancelSession: ((sessionId: string) => void) | undefined;
   const dispatcher: StartupResumeDispatcher = {
+    bindSessionCancellation(cancel) { cancelSession = cancel; },
     async receipt(sessionId) {
       calls.receipt += 1;
       if (control.unreadable.has(sessionId)) throw new Error('receipt store unavailable');
@@ -201,7 +203,10 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
       return control.released ? 'released' : 'refused';
     },
   };
-  return { dispatcher, calls, control };
+  return { dispatcher, calls, control, cancelSession: (id: string) => {
+    assert.ok(cancelSession);
+    cancelSession(id);
+  } };
 }
 
 function harness(root: string, store: Map<string, StartupResumeReceipt>) {
@@ -218,7 +223,7 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
   const timers = manualTimers();
   const patches: Array<{ sessionId: string; patch: Record<string, unknown> }> = [];
   const logs: Array<{ message: string; fields?: Record<string, unknown> }> = [];
-  const { dispatcher, calls, control } = testDispatcher(store);
+  const { dispatcher, calls, control, cancelSession } = testDispatcher(store);
   const create = () => {
     const ports = hostStartupResumePorts({
       dispatcher: null,
@@ -259,7 +264,7 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
       clearTimer: timers.clearTimer,
     });
   };
-  return { state, timers, patches, logs, calls, control, create };
+  return { state, timers, patches, logs, calls, control, create, cancelSession };
 }
 
 test('a rejected IM claim survives writer loss before or after its message insert', async t => {
@@ -316,6 +321,29 @@ test('a rejected IM claim survives writer loss before or after its message inser
   assert.deepEqual(await core.candidates(), []);
   assert.deepEqual(h.calls.resume, []);
   assert.deepEqual(h.patches, []);
+});
+
+test('IM claim rows and rejections drop the cached session list count', async t => {
+  const { open } = await fixture(t);
+  const client = await open('owner-a');
+  const id = 'claim-list-count';
+  seed(client, id, 2_000);
+  const readCount = async () => (await client.queryOne<{ n: number | null }>('SELECT list_message_count AS n FROM sessions WHERE id = ?', [id]))?.n;
+  const cache = () => client.exec('UPDATE sessions SET list_message_count = 4 WHERE id = ?', [id]);
+  const claims = imClaimPersistence(client.drizzle);
+
+  await cache();
+  const dispatch = claims.claim(id, 'user-1');
+  assert.equal(await readCount(), null);
+
+  await cache();
+  dispatch(3_000);
+  assert.equal(await readCount(), null);
+
+  await cache();
+  claims.reject(id, 'user-2', undefined, { code: 'missing_auth', message: 'Authentication required' });
+  assert.equal(await readCount(), null);
+  await client.dispose();
 });
 
 test('a claimed IM retry persists an interruptible turn without waiting on the SQLite writer', async t => {
@@ -437,6 +465,40 @@ test('one batch result drives the summary, the pending marker and the manual can
   assert.deepEqual(h.patches, [{
     type: 'session_changed', sessionId: 'failed-task', patch: { interruptedTurnStartedAt: 2_000, autoContinuePending: false },
   }]);
+});
+
+test('cancelling during the startup probe restores the interruption once without dispatch', async t => {
+  const { root, open } = await fixture(t);
+  seed(await open('owner-a'), 'task', 1_000);
+  const h = harness(root, new Map());
+  const probe = Promise.withResolvers<void>();
+  h.control.probeGate = probe.promise;
+  const core = h.create();
+  const expected = [{
+    type: 'session_changed', sessionId: 'task',
+    patch: { interruptedTurnStartedAt: 1_000, autoContinuePending: false },
+  }];
+  core.start();
+  try {
+    await drain();
+    assert.equal(h.calls.probe, 1);
+    assert.equal(core.isAutoContinuePending('task', 1_000), true);
+    h.cancelSession('task');
+    assert.equal(core.isAutoContinuePending('task', 1_000), false);
+    assert.deepEqual(h.patches, expected);
+
+    probe.resolve();
+    assert.deepEqual(await core.summary(), { mode: 'none', count: 0 });
+    h.timers.flushStagger();
+    await core.settled();
+    assert.deepEqual(h.patches, expected);
+    assert.deepEqual(h.calls.resume, []);
+    assert.deepEqual(h.calls.park, []);
+    assert.equal(h.calls.models, 0);
+  } finally {
+    probe.resolve();
+    core.cancel();
+  }
 });
 
 test('a registered network wait counts once across hold release, restart and A→B→A', async (t) => {

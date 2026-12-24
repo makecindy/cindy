@@ -5,6 +5,7 @@ import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
 import { CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE, ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_MODEL_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
 import es from '@/i18n/locales/es/common.json';
 import fr from '@/i18n/locales/fr/common.json';
@@ -44,6 +45,23 @@ const raw = JSON.stringify({ error: {
 } });
 afterEach(cleanup);
 
+it.each(['live', 'queued', 'tail', 'history'])('explains the owner token limit without replay on %s', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = 'REHYDRATE_FAILED: [REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.';
+  const retry = vi.fn();
+  render(<I18nextProvider i18n={i18n}>{surface === 'history'
+    ? <ErrorMessageCard message={message} onRetry={retry} />
+    : surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={message} onContinue={retry} onDismiss={vi.fn()} />
+      : <ErrorBanner error={message} retryText={surface === 'queued' ? 'original' : undefined}
+          onRetry={retry} onContinueAfterError={retry} />}</I18nextProvider>);
+  expect(screen.getByText(/近 30 天.*用量上限.*远程与分享/)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  expect(screen.queryByText(zhCN.chat.errorBanner.replyFailed)).toBeNull();
+  expect(retry).not.toHaveBeenCalled();
+});
+
 it('shows how to unblock a reserved workspace in the live and saved error and keeps retry available', async () => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -60,6 +78,51 @@ it('shows how to unblock a reserved workspace in the live and saved error and ke
     <ErrorMessageCard message={message} reason={reason} />
   </I18nextProvider>);
   expect(screen.getByText(zhCN.logic.errors.worktreeReservationConflict)).toBeTruthy();
+});
+
+it.each([
+  'API Error: 400 Invalid input: maximum of 32 items allowed in input.',
+  JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message: 'Invalid input: maximum of 91 items allowed in input.' } }) }),
+])('explains an input item limit across live and saved errors without offering an empty retry (%#)', async message => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const hint = zhCN.chat.errorBanner.inputItemLimit;
+  const retry = vi.fn();
+  const { rerender } = render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={message} agentKind="pi" onRetry={vi.fn()} onContinueAfterError={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.getByText(hint)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorTailErrorBanner errorText={message} onContinue={vi.fn()} onDismiss={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.getByText(hint)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  rerender(<I18nextProvider i18n={i18n}><ErrorMessageCard message={message} /></I18nextProvider>);
+  expect(screen.getByText(hint)).toBeTruthy();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={message} errorReason="invalid_request" retryText="draft" onRetry={retry} />
+  </I18nextProvider>);
+  expect(screen.getByText(hint)).toBeTruthy();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledWith('draft');
+});
+
+it.each([
+  'API Error: 400 Invalid request',
+  'Invalid input: maximum of 12 items allowed in tools.',
+  'Invalid input: maximum of 8 items allowed in input.images.',
+  JSON.stringify({ error: { message: 'Invalid request' }, debug: 'Invalid input: maximum of 91 items allowed in input.' }),
+])('keeps other invalid requests distinct from an input item limit (%s)', async message => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const resume = vi.fn();
+  render(<I18nextProvider i18n={i18n}>
+    <ErrorTailErrorBanner errorText={message} onContinue={resume} onDismiss={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.queryByText(zhCN.chat.errorBanner.inputItemLimit)).toBeNull();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(resume).toHaveBeenCalledOnce();
 });
 
 it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a request overflow to a new task (%s)', async reason => {
@@ -81,6 +144,64 @@ it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a re
     <ErrorMessageCard message={message} reason={reason} />
   </I18nextProvider>);
   expect(screen.getByText(/本次请求超过了模型的上下文上限。可以新建任务/)).toBeTruthy();
+});
+
+describe('companion default model hint', () => {
+  const unknown = '[MODEL_CONTEXT_USAGE_UNKNOWN] The context cannot be verified';
+  const show = async (locale: keyof typeof locales, error: string, surface: 'live' | 'tail', props: { sessionSource?: string; deviceLinkDeviceId?: string }) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: locale, resources: { [locale]: { translation: locales[locale] } } });
+    const { container } = render(<MemoryRouter><I18nextProvider i18n={i18n}>{surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={error} agentKind="pi" {...props} onReselectFailedModel={vi.fn()} onContinue={vi.fn()} onDismiss={vi.fn()} />
+      : <ErrorBanner error={error} agentKind="pi" {...props} inputNotDispatched queuedSendRecovery retryText="original" onRetry={vi.fn()} onReselectFailedModel={vi.fn()} />}</I18nextProvider></MemoryRouter>);
+    const shown = { text: container.textContent ?? '', buttons: [...container.querySelectorAll('button')].map(button => button.textContent || button.title) };
+    cleanup();
+    return shown;
+  };
+
+  it.each(SUPPORTED_LOCALES)('follows the original notice and names the real settings path in %s', async locale => {
+    const { ipcError, settings } = locales[locale];
+    for (const surface of ['live', 'tail'] as const) {
+      const companion = await show(locale, unknown, surface, { sessionSource: 'bot' });
+      const ordinary = await show(locale, unknown, surface, { sessionSource: 'desktop' });
+      const [before, hint] = companion.text.split(ipcError.MODEL_CONTEXT_USAGE_UNKNOWN);
+      expect(before).toBe('');
+      expect(hint).toContain(`${settings.tabs.providers} → ${settings.tabs.modelGroups}`);
+      expect(hint).not.toMatch(/\{\{|chat\.errorBanner/);
+      expect(ordinary.text).toContain(ipcError.MODEL_CONTEXT_USAGE_UNKNOWN);
+      expect(ordinary.text).not.toContain('→');
+      expect(companion.buttons).toEqual(ordinary.buttons);
+    }
+  });
+
+  it('uses the approved Chinese sentence', async () => {
+    expect((await show('zh-CN', unknown, 'live', { sessionSource: 'bot' })).text)
+      .toContain(`${zhCN.ipcError.MODEL_CONTEXT_USAGE_UNKNOWN}。如果刚改过伙伴的默认模型，可在「模型供应商 → 智能路由」里改回原模型。`);
+  });
+
+  it('is only shown for a companion on this computer, not on another of the user\'s devices', async () => {
+    for (const surface of ['live', 'tail'] as const) {
+      const local = await show('zh-CN', unknown, surface, { sessionSource: 'bot' });
+      const remote = await show('zh-CN', unknown, surface, { sessionSource: 'bot', deviceLinkDeviceId: 'other-computer' });
+      expect(local.text).toContain('智能路由');
+      expect(remote.text).toContain(zhCN.ipcError.MODEL_CONTEXT_USAGE_UNKNOWN);
+      expect(remote.text).not.toContain('智能路由');
+    }
+  });
+
+  it.each([
+    ['ordinary tasks', unknown, { sessionSource: 'desktop' }],
+    ['an unknown source', unknown, {}],
+    ['shared task guests', unknown, { sessionSource: 'bot', deviceLinkDeviceId: sharedTaskHostPeer('shared-task', 'desktop') }],
+    ['a generic refusal', '[PRECONDITION_FAILED] The context cannot be verified', { sessionSource: 'bot' }],
+    ['an unknown target window', '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] The context cannot be verified', { sessionSource: 'bot' }],
+  ])('stays hidden for %s', async (_name, error, props) => {
+    for (const surface of ['live', 'tail'] as const) {
+      const { text } = await show('zh-CN', error, surface, props);
+      expect(text).not.toBe('');
+      expect(text).not.toContain('智能路由');
+    }
+  });
 });
 
 it.each([false, true])('only offers model selection for a confirmed binding removal on the %s history surface', async (past) => {
@@ -154,6 +275,8 @@ it.each([
   expect(screen.getByText(zhCN.ipcError[code])).toBeTruthy();
   if (code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN') {
     expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  } else {
+    expect(screen.getByTitle(zhCN.chat.errorBanner.retryTitle)).toBeTruthy();
   }
   fireEvent.click(screen.getByRole('button', { name: zhCN.chat.forkRecovery.selectModel }));
   expect(choose).toHaveBeenCalledOnce();
@@ -165,6 +288,80 @@ it.each([
   expect(screen.getByText(zhCN.ipcError[code])).toBeTruthy();
 });
 
+const reselectModelCopy: Record<(typeof SUPPORTED_LOCALES)[number], string> = {
+  en: 'select the model again', 'zh-CN': '再重新选择该模型', 'zh-TW': '再重新選擇該模型',
+  ja: 'モデルを選び直してください', ko: '모델을 다시 선택하세요', es: 'vuelve a seleccionar el modelo',
+  fr: 'Sélectionnez ensuite à nouveau le modèle', de: 'Wähle das Modell dann erneut',
+  'pt-PT': 'selecione novamente o modelo', 'pt-BR': 'selecione o modelo novamente', id: 'pilih kembali modelnya',
+  'zh-Hant-x-lzh': '再擇該模型', 'zh-Hans-x-lzh': '再择该模型',
+};
+it.each(SUPPORTED_LOCALES)('asks to select the model again after setting its window in %s', locale => {
+  const catalog = locales[locale];
+  const custom = catalog.newChat.chatInput.modelWindowUnknown.custom;
+  expect(catalog.ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN).toContain(reselectModelCopy[locale]);
+  expect(custom).toContain(reselectModelCopy[locale]);
+  expect(custom).not.toMatch(/重试|重試|再试|再試|再試行|다시 시도|retry|versuche es|intentarlo|réessayez|tente novamente|coba lagi/i);
+});
+
+const connectionComputerCopy: Record<(typeof SUPPORTED_LOCALES)[number], string> = {
+  en: 'on the computer where its connection is configured',
+  'zh-CN': '在配置该连接的电脑上',
+  'zh-TW': '在設定該連線的電腦上',
+  'zh-Hans-x-lzh': '于设此连接之机',
+  'zh-Hant-x-lzh': '於設此連接之機',
+  ja: 'この接続を設定したコンピューターで',
+  ko: '이 연결을 설정한 컴퓨터에서',
+  de: 'auf dem Computer, auf dem die Verbindung eingerichtet ist',
+  es: 'en la computadora donde está configurada la conexión',
+  fr: "sur l'ordinateur où la connexion est configurée",
+  'pt-BR': 'no computador onde a conexão está configurada',
+  'pt-PT': 'no computador onde a ligação está configurada',
+  id: 'di komputer tempat koneksinya dikonfigurasi',
+};
+it.each(SUPPORTED_LOCALES)('names the computer that holds the connection, not the one running the task, in %s', locale => {
+  const catalog = locales[locale];
+  for (const copy of [catalog.ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN, catalog.newChat.chatInput.modelWindowUnknown.custom]) {
+    expect(copy.toLowerCase()).toContain(connectionComputerCopy[locale].toLowerCase());
+    expect(copy).not.toContain('SSH');
+  }
+});
+
+it.each(SUPPORTED_LOCALES)('names the exact setting for an unverified custom model window in %s', async locale => {
+  const catalog = locales[locale];
+  const i18n = createInstance();
+  await i18n.init({ lng: locale, resources: { [locale]: { translation: catalog } }, interpolation: { escapeValue: false } });
+  const { advanced } = catalog.settings.providers.models;
+  const detail = 'Pi final context window could not be verified (target-window-unverified: target model fixture-route/fixture-model has no verified context window)';
+  const wrapped = `Error invoking remote method 'maker:set-model': Error: [MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] ${detail}`;
+  const surfaces = (error: string) => [
+    <ErrorBanner error={error} agentKind="pi" inputNotDispatched onRetry={vi.fn()} onReselectFailedModel={vi.fn()} />,
+    <ErrorMessageCard message={error} />,
+  ];
+  for (const error of [`[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] ${detail}`, wrapped]) {
+    for (const surface of surfaces(error)) {
+      const { container, unmount } = render(<I18nextProvider i18n={i18n}>{surface}</I18nextProvider>);
+      for (const label of [catalog.settings.title, catalog.settings.tabs.providers, advanced.open, advanced.contextLimit]) {
+        expect(container.textContent).toContain(label);
+      }
+      expect(container.innerHTML).not.toContain('fixture-');
+      unmount();
+    }
+  }
+  for (const error of [
+    `[PRECONDITION_FAILED] ${detail}`,
+    `[INTERNAL] MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN ${detail}`,
+    `The service mentioned [MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] ${detail}`,
+    '[MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN] missing',
+  ]) {
+    for (const surface of surfaces(error)) {
+      const { container, unmount } = render(<I18nextProvider i18n={i18n}>{surface}</I18nextProvider>);
+      expect(container.textContent).not.toContain(catalog.ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN);
+      unmount();
+    }
+  }
+  const custom = i18n.t('newChat.chatInput.modelWindowUnknown.custom', { model: 'Fixture Model', provider: 'Fixture Provider' });
+  for (const label of ['Fixture Model', 'Fixture Provider', advanced.open, advanced.contextLimit]) expect(custom).toContain(label);
+});
 
 it.each([
   [undefined, zhCN.chat.errorBanner.upstreamServerError],
@@ -274,6 +471,37 @@ it.each([
   fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
   expect(screen.getByText(text => text.includes(detail))).toBeTruthy();
   expect(screen.queryByText(/synthetic-fixture-secret/)).toBeNull();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledExactlyOnceWith('原消息', 'original-client');
+});
+
+it.each([
+  ['codex', undefined, true],
+  ['cc', undefined, true],
+  ['pi', undefined, true],
+  ['acp', undefined, true],
+  ['codex', 'other-computer', true],
+  ['codex', undefined, false],
+] as const)('reports missing working directory instead of Queued (%s, %s, %s)', async (agentKind, agentDeviceId, queuedSendRecovery) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const retry = vi.fn();
+  const error = 'WORKDIR_MISSING: working directory is missing for session s1';
+  render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error} agentKind={agentKind} agentDeviceId={agentDeviceId}
+      queuedSendRecovery={queuedSendRecovery} inputNotDispatched={queuedSendRecovery}
+      retryText="原消息" getRecoveryClientId={() => 'original-client'} onRetry={retry} />
+  </I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.workdirMissing)).toBeTruthy();
+  expect(screen.queryByText(zhCN.newChat.pendingQueue.queued)).toBeNull();
+  expect(screen.queryByText(zhCN.chat.errorBanner.messageNotSent)).toBeNull();
+  expect(screen.getByText(
+    queuedSendRecovery
+      ? zhCN.chat.errorBanner.workdirMissingQueuedRecovery
+      : zhCN.chat.errorBanner.workdirMissingRecovery,
+  )).toBeTruthy();
+  fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+  expect(screen.getByText(text => text.includes('WORKDIR_MISSING'))).toBeTruthy();
   fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
   expect(retry).toHaveBeenCalledExactlyOnceWith('原消息', 'original-client');
 });
@@ -630,6 +858,18 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     expect(screen.getByText(i18n.t('chat.errorBanner.networkShowRaw')).getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByText(i18n.t('chat.errorBanner.replyFailed'))).toBeNull();
     expect(screen.queryByText(error)).toBeNull();
+  });
+
+  it('names an unavailable attachment without offering a blind retry', async () => {
+    const i18n = createInstance();
+    await i18n.init({ lng: locale, fallbackLng: 'en', resources: Object.fromEntries(Object.entries(locales).map(([lng, common]) => [lng, { translation: common }])) });
+    const failure = new Error("Error invoking remote method 'maker:input:enqueue': Error: [ATTACHMENT_SOURCE_UNAVAILABLE] sample.png");
+    render(<I18nextProvider i18n={i18n}>
+      <ErrorBanner error={remoteErrorMessageForBanner(failure)} retryText="Original draft" onRetry={vi.fn()} />
+    </I18nextProvider>);
+    expect(screen.getByText(i18n.t('chat.errorBanner.attachmentSourceUnavailableNamed', { name: 'sample.png' }))).toBeTruthy();
+    expect(screen.getByText(i18n.t('chat.errorBanner.attachmentSourceUnavailableRecovery'))).toBeTruthy();
+    expect(screen.queryByTitle(i18n.t('chat.errorBanner.retryTitle'))).toBeNull();
   });
 
   it.each([

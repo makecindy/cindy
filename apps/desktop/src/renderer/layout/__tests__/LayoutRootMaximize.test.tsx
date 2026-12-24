@@ -103,6 +103,36 @@ describe('native pane maximize preserves the mounted tree', () => {
     expect(mounts).toEqual({ chat: 1, right: 1, bottom: 1 });
   });
 
+  it('ignores native resize snapshots while maximized and saves them again after restore', () => {
+    vi.useFakeTimers();
+    let resized: () => void = () => undefined;
+    window.electronAPI.onSidebarWindowUserResize = (callback) => {
+      resized = callback;
+      return () => undefined;
+    };
+    const bridge = {
+      sessionList: null,
+      chatMain: <div data-panel-drag-root="chat-main" data-testid="chat" />,
+      rightTabs: <div data-panel-drag-root="right-tabs" data-testid="right" />,
+    };
+    const view = (maximized: boolean) => (
+      <BuiltinPanelBridgeProvider value={bridge}><LayoutRoot rightTabsMaximized={maximized} /></BuiltinPanelBridgeProvider>
+    );
+    const rendered = render(view(true));
+    for (const [id, width] of [['layout-root-content', 1200], ['chat', 699], ['right', 500]] as const) {
+      vi.spyOn(screen.getByTestId(id), 'getBoundingClientRect').mockReturnValue({ width } as DOMRect);
+    }
+    const resize = () => act(() => { resized(); vi.advanceTimersByTime(32); });
+    resize();
+    expect(setLayout).not.toHaveBeenCalled();
+    rendered.rerender(view(false));
+    resize();
+    expect(setLayout).toHaveBeenCalledTimes(1);
+    expect(setLayout.mock.calls[0]).toMatchObject([
+      { content: { children: [{}, { node: { panelKind: 'right-tabs', preferredWidth: 500 } }] } },
+    ]);
+  });
+
   it('does not persist temporary maximized geometry during resize settling', () => {
     vi.useFakeTimers();
     render(<View maximized />);

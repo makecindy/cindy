@@ -32,6 +32,7 @@
   "usageOther": "其余",
   "usageTitle": "用度总览",
   "usageAutomatic": "自动",
+  "usageAutomaticAway": "暂不能通 {{name}}",
   "usageAllComputers": "诸电脑",
   "usageAllWaitingNotice": "尚未同步：{{names}}",
   "usageAllOutdatedNotice": "须更新 Cindy：{{names}}",
@@ -781,7 +782,9 @@
         "automations": "自动之务",
         "taskCreated": "他差事所立之务",
         "teammates": "同伴之务",
-        "im": "即时通讯之务"
+        "im": "即时通讯之务",
+        "taskSuggestions": "差事之荐",
+        "inboxClearedHint": "收件箱既清之示"
       },
       "taskInfoSection": {
         "identity": "差事之识",
@@ -854,6 +857,7 @@
     },
     "viewAllConversations": "尽览差事 {{count}} 件",
     "viewAllRuns": "尽览所行 {{count}} 次",
+    "viewAllRunsEntry": "尽览所行",
     "preview": {
       "needAttention": "{{count}} 件须留意",
       "waiting": "待理 {{count}} 件",
@@ -1148,6 +1152,7 @@
     "artifacts": "所成",
     "direct": "同伴往来",
     "settings": "模型与权柄",
+    "confirmToggleOff": "阖",
     "search": "寻讯",
     "models": "模型链",
     "permissions": "所为之权柄",

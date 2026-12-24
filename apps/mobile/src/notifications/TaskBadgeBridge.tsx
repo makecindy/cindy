@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { isSharedTaskPeer, type Topic } from '@cindy/device-link';
-import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
 import type { ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { useAuth } from '@/auth/AuthContext';
@@ -26,6 +26,8 @@ import { applyTaskBadge, setTaskBadgeIdentity } from './nativeTaskBadge';
 import { createTaskBadgeSync } from './notificationBadge';
 import { createServerTaskBadgeSync, parseTaskBadgeSnapshot, readNotificationTaskBadge } from './taskBadgeSync';
 import { isPushSupported, readPushEnabled, subscribePushPreferences } from './pushNotifications';
+
+const FOREGROUND_REFRESH_MIN_INTERVAL_MS = 60_000;
 
 interface LocalBadgeDeviceLink {
   status: string;
@@ -206,6 +208,29 @@ export function TaskBadgeBridge() {
       if (disposed || version !== preferenceVersion) return;
       if (current()) await controller.refresh().catch(() => undefined);
     };
+    let lastForegroundRefreshAt = 0;
+    let foregroundRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearForegroundRefreshTimer = () => {
+      if (foregroundRefreshTimer !== undefined) {
+        clearTimeout(foregroundRefreshTimer);
+        foregroundRefreshTimer = undefined;
+      }
+    };
+    const requestForegroundRefresh = () => {
+      const elapsed = Date.now() - lastForegroundRefreshAt;
+      if (elapsed >= FOREGROUND_REFRESH_MIN_INTERVAL_MS) {
+        clearForegroundRefreshTimer();
+        lastForegroundRefreshAt = Date.now();
+        void refreshPreferences();
+        return;
+      }
+      if (foregroundRefreshTimer !== undefined) return;
+      foregroundRefreshTimer = setTimeout(() => {
+        foregroundRefreshTimer = undefined;
+        lastForegroundRefreshAt = Date.now();
+        void refreshPreferences();
+      }, FOREGROUND_REFRESH_MIN_INTERVAL_MS - elapsed);
+    };
     const received = Notifications.addNotificationReceivedListener(notification => {
       const summary = readNotificationTaskBadge(notification, accountId);
       void controller.accept(summary).catch(() => undefined);
@@ -215,12 +240,14 @@ export function TaskBadgeBridge() {
       else void refreshPreferences();
     });
     const foreground = AppState.addEventListener('change', state => {
-      if (state === 'active') void refreshPreferences();
+      if (state === 'active') requestForegroundRefresh();
+      else clearForegroundRefreshTimer();
     });
     void refreshPreferences();
     return () => {
       disposed = true;
       abort.abort();
+      clearForegroundRefreshTimer();
       controller.dispose();
       received.remove();
       preferences();
@@ -258,12 +285,12 @@ export function TaskBadgeBridge() {
       const inbox = taskListMode === 'inbox';
       const range = filters.lastActivityFilter;
       if ((!inbox && statusFilter === 'archived') || (!inbox && range === 'all')) return;
+      const autoRuns = readHomeTaskFilterMetadata(accountId)?.autoRuns;
       let earliest = Number.POSITIVE_INFINITY;
       for (const session of remoteSessionStore.getHomeSessions()) {
         if (session.status !== 'active') continue;
         if (inbox) {
-          const until = taskSnoozeUntil(session);
-          if (until > nowMs) earliest = Math.min(earliest, until);
+          earliest = Math.min(earliest, taskInboxWakeAt(session, autoRuns?.(session), nowMs));
         }
         if (range !== 'all') {
           const activityAt = activityMsFromIso(getSessionListActivityAt(session) ?? session.createdAt);

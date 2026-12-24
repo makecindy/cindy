@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { memo, useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, View, type GestureResponderEvent } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -22,6 +22,7 @@ import {
   wallpaperSources,
   type SceneId,
   type WallpaperChoice,
+  type WallpaperContextValue,
   type WallpaperId,
 } from '@/theme/wallpaper';
 import { useWallpaperAdjustment } from './useWallpaperAdjustment';
@@ -72,7 +73,6 @@ export function WallpaperSettings({
   const tileWidth = Math.floor((galleryWidth - (columns - 1) * spacing.md) / columns);
   const title = t('settings.appearance.wallpaper.title');
   const name = (id: WallpaperId) => t(`settings.appearance.wallpaper.options.${id}`);
-  const followAppLabel = t('settings.appearance.wallpaper.followApp');
   const chooseLabel = t('settings.appearance.wallpaper.choose');
   const replaceLabel = t('settings.appearance.wallpaper.replace');
   const removeLabel = t('settings.appearance.wallpaper.remove');
@@ -97,12 +97,12 @@ export function WallpaperSettings({
         ? t('settings.appearance.wallpaper.tooLarge') : t('settings.appearance.wallpaper.importFailed'));
     } finally { picking.current = false; setBusy(false); }
   };
-  const apply = (id: WallpaperId, motion?: boolean) => {
+  const apply = useCallback((id: WallpaperId, motion?: boolean) => {
     void select(id, motion).catch(() => Alert.alert(title, t('settings.appearance.wallpaper.saveFailed')));
-  };
-  const applyFollowApp = () => {
+  }, [select, title, t]);
+  const applyFollowApp = useCallback(() => {
     void buddyController.followApp().catch(() => Alert.alert(title, t('settings.appearance.wallpaper.saveFailed')));
-  };
+  }, [buddyController, title, t]);
   const remove = () => {
     void removeCustom().catch(() => Alert.alert(title, t('settings.appearance.wallpaper.saveFailed')));
   };
@@ -110,21 +110,6 @@ export function WallpaperSettings({
   const gallery: GalleryTileId[] = isBuddyMode ? buddyGallery : appGallery;
   const backdropActive = previewChoice.selected !== 'none';
   const wallpaperVisible = isWallpaperActive(previewChoice.selected, previewChoice.appearance);
-
-  const renderFollowAppThumbnail = () => {
-    const appSelected = appController.selected;
-    if (appSelected === 'custom' && appController.custom) {
-      return <Image accessible={false} source={{ uri: appController.custom.imageUri }} style={styles.thumbnail} />;
-    }
-    if (appSelected !== 'none' && appSelected !== 'custom') {
-      return <Image accessible={false} source={wide ? wallpaperSources[appSelected].image() : wallpaperSources[appSelected].tile()} style={styles.thumbnail} />;
-    }
-    return (
-      <View style={[styles.thumbnail, styles.none, { backgroundColor: colors.surfaceChip }]}>
-        <Smartphone size={iconSize.action} color={colors.textSecondary} />
-      </View>
-    );
-  };
 
   return <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={[styles.screen, { backgroundColor: colors.surface }]}>
     <WallpaperBackdrop choice={previewChoice} />
@@ -165,29 +150,8 @@ export function WallpaperSettings({
               testID="settings.wallpaper.pick" />
           )}
         </SettingsGroup>
-        <View accessibilityRole="radiogroup" accessibilityLabel={title} style={styles.gallery}
-          onLayout={event => setGalleryWidth(event.nativeEvent.layout.width)}>
-          {tileWidth > 0 && gallery.map(id => {
-            const isFollowTile = id === FOLLOW_APP_TILE;
-            const checked = isFollowTile ? isFollowingApp : (!isFollowingApp && selected === id);
-            const tileLabel = isFollowTile ? followAppLabel : name(id);
-            return <Pressable key={id} disabled={busy}
-              accessibilityRole="radio" accessibilityLabel={tileLabel} accessibilityState={{ checked, disabled: busy }}
-              testID={`settings.wallpaper.${id}`} onPress={() => (isFollowTile ? applyFollowApp() : apply(id))}
-              style={({ pressed }) => [{ width: tileWidth }, styles.tile, pressed && mobileInteractionStyles.pressed]}>
-              <View style={[styles.frame, { aspectRatio: wide ? 16 / 9 : 1, borderColor: checked ? colors.textPrimary : 'transparent' }]}>
-                {isFollowTile ? renderFollowAppThumbnail()
-                  : id === 'none' ? <View style={[styles.thumbnail, styles.none, { backgroundColor: colors.surfaceChip }]}>
-                    <Ban size={iconSize.action} color={colors.textSecondary} />
-                  </View> : <Image accessible={false} source={wide ? wallpaperSources[id].image() : wallpaperSources[id].tile()} style={styles.thumbnail} />}
-                {checked && <View style={[styles.check, { backgroundColor: colors.cta }]}>
-                  <Check size={iconSize.sm} color={colors.ctaText} />
-                </View>}
-              </View>
-              <Text style={[row.rowLabel, styles.caption]}>{tileLabel}</Text>
-            </Pressable>;
-          })}
-        </View>
+        <WallpaperGallery ids={gallery} tileWidth={tileWidth} wide={wide} busy={busy} isFollowingApp={isFollowingApp} selected={selected}
+          appController={appController} onSelect={apply} onFollowApp={applyFollowApp} onLayout={setGalleryWidth} />
         {hasMotion && selected && <SettingsGroup>
           <View style={[row.row, styles.motion]} accessibilityRole="radiogroup" accessibilityLabel={t('settings.appearance.wallpaper.motionLabel')}>
             <Text style={[row.rowLabel, styles.motionLabel]}>{t('settings.appearance.wallpaper.motionLabel')}</Text>
@@ -217,6 +181,54 @@ export function WallpaperSettings({
     </ScrollView>
   </SafeAreaView>;
 }
+
+const WallpaperGallery = memo(function WallpaperGallery({ ids, tileWidth, wide, busy, isFollowingApp, selected, appController, onSelect, onFollowApp, onLayout }: {
+  ids: GalleryTileId[]; tileWidth: number; wide: boolean; busy: boolean; isFollowingApp: boolean;
+  selected: WallpaperId | null; appController: WallpaperContextValue;
+  onSelect: (id: WallpaperId) => void; onFollowApp: () => void; onLayout: (width: number) => void;
+}) {
+  const { colors } = useTheme();
+  const row = useSettingsRowStyles();
+  const { t } = useTranslation();
+  const title = t('settings.appearance.wallpaper.title');
+  const renderFollowAppThumbnail = () => {
+    const appSelected = appController.selected;
+    if (appSelected === 'custom' && appController.custom) {
+      return <Image accessible={false} source={{ uri: appController.custom.imageUri }} style={styles.thumbnail} />;
+    }
+    if (appSelected !== 'none' && appSelected !== 'custom') {
+      return <Image accessible={false} source={wide ? wallpaperSources[appSelected].image() : wallpaperSources[appSelected].tile()} style={styles.thumbnail} />;
+    }
+    return (
+      <View style={[styles.thumbnail, styles.none, { backgroundColor: colors.surfaceChip }]}>
+        <Smartphone size={iconSize.action} color={colors.textSecondary} />
+      </View>
+    );
+  };
+  return <View accessibilityRole="radiogroup" accessibilityLabel={title} style={styles.gallery}
+    onLayout={event => onLayout(event.nativeEvent.layout.width)}>
+    {tileWidth > 0 && ids.map(id => {
+      const isFollowTile = id === FOLLOW_APP_TILE;
+      const checked = isFollowTile ? isFollowingApp : (!isFollowingApp && selected === id);
+      const tileLabel = isFollowTile ? t('settings.appearance.wallpaper.followApp') : t(`settings.appearance.wallpaper.options.${id}`);
+      return <Pressable key={id} disabled={busy}
+        accessibilityRole="radio" accessibilityLabel={tileLabel} accessibilityState={{ checked, disabled: busy }}
+        testID={`settings.wallpaper.${id}`} onPress={() => (isFollowTile ? onFollowApp() : onSelect(id))}
+        style={({ pressed }) => [{ width: tileWidth }, styles.tile, pressed && mobileInteractionStyles.pressed]}>
+        <View style={[styles.frame, { aspectRatio: wide ? 16 / 9 : 1, borderColor: checked ? colors.textPrimary : 'transparent' }]}>
+          {isFollowTile ? renderFollowAppThumbnail()
+            : id === 'none' ? <View style={[styles.thumbnail, styles.none, { backgroundColor: colors.surfaceChip }]}>
+              <Ban size={iconSize.action} color={colors.textSecondary} />
+            </View> : <Image accessible={false} source={wide ? wallpaperSources[id].image() : wallpaperSources[id].tile()} style={styles.thumbnail} />}
+          {checked && <View style={[styles.check, { backgroundColor: colors.cta }]}>
+            <Check size={iconSize.sm} color={colors.ctaText} />
+          </View>}
+        </View>
+        <Text style={[row.rowLabel, styles.caption]}>{tileLabel}</Text>
+      </Pressable>;
+    })}
+  </View>;
+});
 
 function WallpaperAdjustment({ label, id, value, max, disabled = false, onPreview, onCommit }: {
   label: string; id: 'visibility' | 'blur'; value: number; max: number; disabled?: boolean;

@@ -111,6 +111,18 @@ test('an old or unknown window never seals, and a preview-only plan cannot be ha
   assert.deepEqual(lines(dir, 'writes.log'), []);
 });
 
+test('a Skill key outside the handed snapshot cannot be skipped as already installed', async t => {
+  const dir = account(t);
+  const desktop = await start(t, dir, 'desktop');
+  const host = await start(t, dir, 'host');
+  await desktop.value({ cmd: 'confirm', planId: 'plan-1', key: 'skill:unknown', binding });
+  relay(host, desktop);
+  assert.deepEqual(await host.call({ cmd: 'run', planId: 'plan-1', binding }), { ok: false, code: 'SETUP_PLAN_EXPIRED' });
+  assert.deepEqual(lines(dir, 'writes.log'), []);
+  assert.equal(setupMigrationStateStore(dir).readStrict().lastRun, null);
+  assert.deepEqual(role(dir), { writer: 'desktop', epoch: 2 });
+});
+
 test('switching the original window after the handoff stops the host and returns the role without writing', async t => {
   const dir = account(t);
   const desktop = await start(t, dir, 'desktop');
@@ -140,7 +152,7 @@ test('a hold during the host run keeps the role with the host and blocks both si
   assert.deepEqual(await desktop.call({ cmd: 'apply', keys: ['skill:alpha'] }), { ok: false, code: 'PRECONDITION_FAILED' });
 });
 
-test('a host killed inside the import keeps the role and leaves the receipt for recovery', async t => {
+test('a host killed inside the import keeps the role while the desktop waits, then a restarted desktop previews and takes it back', async t => {
   const dir = account(t);
   const desktop = await start(t, dir, 'desktop');
   const host = await start(t, dir, 'host');
@@ -156,6 +168,16 @@ test('a host killed inside the import keeps the role and leaves the receipt for 
   const ledger = JSON.parse(fs.readFileSync(path.join(dir, 'setup-migration-apply.json'), 'utf8'));
   assert.equal(ledger.current.settled, false);
   assert.deepEqual(await desktop.call({ cmd: 'apply', keys: ['skill:alpha'] }), { ok: false, code: 'PRECONDITION_FAILED' });
+  const past = new Date(Date.now() - 60_000);
+  fs.utimesSync(path.join(dir, 'setup-migration-apply.json.lock'), past, past);
+  assert.deepEqual(await desktop.call({ cmd: 'preview' }), { ok: false, code: 'PRECONDITION_FAILED' });
+  assert.equal(role(dir).claimed, true);
+  const restarted = await start(t, dir, 'desktop');
+  assert.equal(typeof await restarted.value({ cmd: 'preview' }), 'string');
+  assert.deepEqual(role(dir), { writer: 'desktop', epoch: 2 });
+  const back = await restarted.value<{ results: unknown[] }>({ cmd: 'apply', keys: ['skill:alpha'] });
+  assert.deepEqual(back.results, [['skill:alpha', 'done', null]]);
+  assert.deepEqual(lines(dir, 'writes.log'), [{ role: 'desktop', entry: 'alpha' }]);
 });
 
 test('a lost finished reply returns the role, and the landed skill is never published twice', async t => {

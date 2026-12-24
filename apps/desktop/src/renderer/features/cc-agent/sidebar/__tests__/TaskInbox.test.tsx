@@ -39,10 +39,11 @@ import {
   scheduleClearSilencedRun,
 } from '@/lib/silencedSessionDoneStore';
 import { sessionRowKey } from '../sessionRowKey';
-import { getInboxWorkingRow } from '../inboxWorkingRegistry';
+import { clearInboxWorkingRows, getInboxWorkingRow, publishInboxWorkingRows } from '../inboxWorkingRegistry';
 import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
 import { TaskInbox, useTaskInboxSettlement } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
+import { useInboxAutoRuns } from '@/features/scheduler/lib/inboxAutoRuns';
 import { useInboxUnread } from '../useInboxUnread';
 import { useInboxWorkingTask } from '../useInboxWorkingTask';
 import type { AutomationScheduleSessionInfo } from '../../lib/automationSidebarGrouping';
@@ -144,7 +145,7 @@ it('moves only the waiting or finished device’s task to Pending without a list
   expect(rows(pending)).toEqual([null]);
 });
 
-it('keeps a running local task with an unanswered question in Pending without its waiting dot', () => {
+it.each(['local', 'remote'])('keeps a running %s task with an unanswered question in Pending', origin => {
   let statuses = new Map<string, SessionStatusInfo>();
   const listeners = new Set<() => void>();
   const snapshot = vi.spyOn(makerChatStore, 'getRunningSnapshot').mockImplementation(() => statuses);
@@ -159,6 +160,13 @@ it('keeps a running local task with an unanswered question in Pending without it
   });
   try {
     const task = { id: 'asking', title: 'Asking', status: 'active' } as Session;
+    if (origin === 'remote') {
+      task.deviceLinkDeviceId = 'studio';
+      remoteProjectsStore.setDeviceSessions('studio', 'Studio', [task]);
+      remoteProjectsStore.applyScheduleRunPatch('studio', {
+        scheduleId: 'job', runId: 'r1', sessionId: task.id, status: 'bound',
+      });
+    }
     const running = new Set([task.id]);
     const view = render(<TaskInbox sessions={[task]} priorityContext={{ runningSessionIds: running, attentionSessionIds: new Set() }}
       activeSessionId={task.id} runningSessionIds={running} attachedSessionIds={new Set()} notifications={new Set()}
@@ -206,6 +214,48 @@ it('guards actions in a window without a sidebar while a remote task starts', ()
   } finally {
     act(() => clearSessionStarting(session.id));
   }
+});
+
+it('uses an in-flight remote run only for its own row while activity is missing', () => {
+  const session = { id: 'scheduled', source: 'scheduler', status: 'active', deviceLinkDeviceId: 'studio' } as Session;
+  const sessions = [session, { ...session, deviceLinkDeviceId: 'other' }, { ...session, deviceLinkDeviceId: undefined }];
+  remoteProjectsStore.setDeviceSessions('studio', 'Studio', [session]);
+  const empty = new Set<string>();
+  const view = render(<TaskInbox sessions={sessions} activeSessionId={session.id}
+    priorityContext={{ runningSessionIds: empty, attentionSessionIds: empty }}
+    runningSessionIds={empty} attachedSessionIds={empty} notifications={empty}
+    onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
+  const [pending, working] = view.container.querySelectorAll('section');
+  const read = remoteProjectsStore.beginDeviceScheduleIndexRead('studio');
+  act(() => {
+    read.commit(new Map(), [{ runId: 'r1', sessionId: session.id, silenced: true }]);
+    read.release();
+  });
+  expect(working.querySelectorAll('[data-testid="row"]')).toHaveLength(1);
+  expect(working.querySelector('[data-device="studio"]')).toBeTruthy();
+  expect(pending.querySelectorAll('[data-testid="row"]')).toHaveLength(2);
+  for (const phase of ['needs-interaction', 'error', 'completed']) {
+    act(() => applyRemoteSessionActivity('studio', { sessionId: session.id, phase, attention: true }));
+    expect(pending.querySelector('[data-device="studio"]')).toBeTruthy();
+  }
+});
+
+it('shows a newly bound remote run as working even after an earlier completion was read', () => {
+  const session = { id: 'recurring', source: 'scheduler', status: 'active', deviceLinkDeviceId: 'studio' } as Session;
+  remoteProjectsStore.setDeviceSessions('studio', 'Studio', [session]);
+  act(() => applyRemoteSessionActivity('studio', { sessionId: session.id, phase: 'completed', attention: false }));
+  const empty = new Set<string>();
+  const view = render(<TaskInbox sessions={[session]} activeSessionId={session.id}
+    priorityContext={{ runningSessionIds: empty, attentionSessionIds: empty }}
+    runningSessionIds={empty} attachedSessionIds={empty} notifications={empty}
+    onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
+  const [, working] = view.container.querySelectorAll('section');
+  act(() => remoteProjectsStore.applyScheduleRunPatch('studio', {
+    scheduleId: 'job', runId: 'r2', sessionId: session.id, status: 'bound',
+  }));
+  expect(working.querySelector('[data-device="studio"]')).toBeTruthy();
+  act(() => remoteProjectsStore.applyScheduleRunPatch('studio', { scheduleId: 'job', runId: 'r2', sessionId: session.id, status: 'terminal' }));
+  expect(working.querySelector('[data-device="studio"]')).toBeFalsy();
 });
 
 it('keeps an unread remote automation in Pending when there is no activity replay', () => {
@@ -522,6 +572,50 @@ it('lights for a due remote result and clears as soon as the host acknowledges i
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('shows a result as Working until its next automatic run is overdue, then lights Pending', () => {
+  vi.useFakeTimers();
+  try {
+    const delivered = Date.now();
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', []);
+    remoteProjectsStore.setDeviceScheduleBindings('studio', [{
+      id: 'watch', name: 'Watch', status: 'active', targetSessionId: 'held', cronExpr: '*/5 * * * *', manual: false,
+      nextFireAt: delivered + 300_000,
+    }]);
+    const session = { id: 'held', deviceLinkDeviceId: 'studio', status: 'active',
+      lastActivityAt: new Date(delivered).toISOString(), inboxHandledAt: null } as Session;
+    applyRemoteSessionActivity('studio', { sessionId: 'held', phase: 'completed', attention: true });
+    const priority = { runningSessionIds: new Set<string>(), attentionSessionIds: new Set<string>(),
+      heldPriorityRanks: new Map([['held', 1]]) };
+    const view = renderHook(() => ({
+      unread: useInboxUnread([session], priority, () => false, useInboxAutoRuns()),
+      working: useInboxWorkingTask(session, true, false),
+    }));
+    expect(view.result.current).toMatchObject({ unread: { hasUnread: false }, working: false });
+    act(() => vi.advanceTimersByTime(359_999));
+    expect(view.result.current.unread.hasUnread).toBe(false);
+    act(() => vi.advanceTimersByTime(1));
+    expect(view.result.current).toMatchObject({ unread: { hasUnread: true }, working: false });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('lights the red dot at once when the live turn policy says notify, even before the next automatic run', () => {
+  const delivered = Date.now();
+  remoteProjectsStore.setDeviceSessions('studio', 'Studio', []);
+  remoteProjectsStore.setDeviceScheduleBindings('studio', [{
+    id: 'watch', name: 'Watch', status: 'active', targetSessionId: 'loud', cronExpr: '*/5 * * * *', manual: false,
+    nextFireAt: delivered + 300_000,
+  }]);
+  const session = { id: 'loud', deviceLinkDeviceId: 'studio', status: 'active',
+    lastActivityAt: new Date(delivered).toISOString(), inboxHandledAt: null } as Session;
+  applyRemoteSessionActivity('studio', { sessionId: 'loud', phase: 'completed', attention: true, turnInboxPolicy: 'notify' });
+  const priority = { runningSessionIds: new Set<string>(), attentionSessionIds: new Set<string>(),
+    heldPriorityRanks: new Map([['loud', 1]]) };
+  const view = renderHook(() => useInboxUnread([session], priority, () => false, useInboxAutoRuns()));
+  expect(view.result.current.hasUnread).toBe(true);
 });
 
 it('renders EnvironmentHealthStrip only when alerts exist, supports expand, action, and dismiss', () => {
@@ -1060,3 +1154,276 @@ it('keeps muted-project tasks out of Pending unless they need user attention or 
   expect(rowIds('inbox')).toEqual(['quiet-waiting', 'active-task']);
   expect(rowIds('working')).toEqual(['quiet-running']);
 });
+
+it('lists a teammate-created remote Orca Lead in working when only its Worker is running and updates on archive or disconnect', () => {
+  const pinnedRunning = {
+    id: 'pinned-run',
+    title: 'Pinned',
+    status: 'active',
+    deviceLinkDeviceId: 'mac',
+    deviceLinkConnectionStatus: 'connected',
+    pinnedAt: '2026-12-01T00:00:00.000Z',
+    inboxHandledAt: '2026-12-01T00:00:00.000Z',
+  } as Session;
+  const collabLead = {
+    id: 'collab-lead',
+    title: 'Collab',
+    status: 'active',
+    orcaRole: 'lead',
+    source: 'bot',
+    companion: { role: 'routine' },
+    deviceLinkDeviceId: 'mac',
+    deviceLinkConnectionStatus: 'connected',
+  } as Session;
+  const otherDeviceLead = {
+    ...collabLead,
+    deviceLinkDeviceId: 'other',
+  } as Session;
+  const worker = {
+    id: 'collab-worker',
+    title: 'Worker',
+    status: 'active',
+    orcaRole: 'worker',
+    orcaLeadSessionId: 'collab-lead',
+    source: 'cindy-make',
+  } as Session;
+  remoteProjectsStore.setDeviceSessions('mac', 'Mac', [pinnedRunning, collabLead, worker]);
+  remoteProjectsStore.setDeviceSessions('other', 'Other', [otherDeviceLead]);
+  applyRemoteSessionActivity('mac', { sessionId: 'pinned-run', phase: 'running', attention: false });
+  applyRemoteSessionActivity('mac', { sessionId: 'collab-worker', phase: 'running', attention: false });
+
+  const isTeammate = (session: Session) => session.source === 'bot';
+  const empty = new Set<string>();
+  const view = render(
+    <TaskInbox
+      sessions={[pinnedRunning, collabLead, otherDeviceLead]}
+      priorityContext={{ runningSessionIds: empty, attentionSessionIds: empty }}
+      isTeammateTask={isTeammate}
+      runningSessionIds={empty}
+      attachedSessionIds={empty}
+      notifications={empty}
+      onSessionClick={() => {}}
+      onAction={() => {}}
+      onRename={() => {}}
+      onTogglePin={() => {}}
+      onScheduleAction={() => {}}
+    />,
+  );
+  const rowsIn = (section: string) =>
+    Array.from(
+      view.container.querySelectorAll(`[data-task-inbox-section="${section}"] [data-testid="row"]`),
+    ).map((node) => `${node.getAttribute('data-device')}:${node.textContent}`);
+
+  expect(rowsIn('working')).toEqual(['mac:pinned-run', 'mac:collab-lead']);
+  expect(rowsIn('inbox')).toEqual([]);
+
+  act(() => {
+    remoteProjectsStore.applyPatch('mac', 'collab-worker', { status: 'archived' });
+  });
+  expect(rowsIn('working')).toEqual(['mac:pinned-run']);
+
+  act(() => {
+    remoteProjectsStore.setDeviceSessions('mac', 'Mac', [pinnedRunning, collabLead, worker]);
+    applyRemoteSessionActivity('mac', { sessionId: 'pinned-run', phase: 'running', attention: false });
+    applyRemoteSessionActivity('mac', { sessionId: 'collab-worker', phase: 'running', attention: false });
+  });
+  expect(rowsIn('working')).toEqual(['mac:pinned-run', 'mac:collab-lead']);
+
+  act(() => {
+    remoteProjectsStore.markDeviceDisconnected('mac');
+  });
+  expect(rowsIn('working')).toEqual(['mac:pinned-run']);
+
+  view.unmount();
+
+  act(() => {
+    remoteProjectsStore.setDeviceSessions('mac', 'Mac', [collabLead, worker]);
+    applyRemoteSessionActivity('mac', { sessionId: 'collab-worker', phase: 'running', attention: false });
+  });
+  const workingHook = renderHook(() => useInboxWorkingTask(collabLead, true, false));
+  expect(workingHook.result.current).toBe(true);
+  act(() => {
+    remoteProjectsStore.applyPatch('mac', 'collab-worker', { status: 'archived' });
+  });
+  expect(workingHook.result.current).toBe(false);
+  act(() => {
+    remoteProjectsStore.setDeviceSessions('mac', 'Mac', [collabLead, worker]);
+    applyRemoteSessionActivity('mac', { sessionId: 'collab-worker', phase: 'running', attention: false });
+  });
+  expect(workingHook.result.current).toBe(true);
+  act(() => {
+    remoteProjectsStore.markDeviceDisconnected('mac');
+  });
+  expect(workingHook.result.current).toBe(false);
+});
+
+it('prioritizes running remote Worker over unread completion and keeps waiting in Pending', () => {
+  const lead = {
+    id: 'remote-lead',
+    title: 'Lead',
+    status: 'active',
+    orcaRole: 'lead',
+    deviceLinkDeviceId: 'mac',
+    deviceLinkConnectionStatus: 'connected',
+  } as Session;
+  const worker = {
+    id: 'remote-worker',
+    title: 'Worker',
+    status: 'active',
+    orcaRole: 'worker',
+    orcaLeadSessionId: 'remote-lead',
+  } as Session;
+  remoteProjectsStore.setDeviceSessions('mac', 'Mac', [lead, worker]);
+  applyRemoteSessionActivity('mac', { sessionId: 'remote-lead', phase: 'completed', attention: true });
+  applyRemoteSessionActivity('mac', { sessionId: 'remote-worker', phase: 'running', attention: false });
+
+  const empty = new Set<string>();
+  const unreadHook = renderHook(() =>
+    useInboxUnread([lead], { runningSessionIds: empty, attentionSessionIds: empty }, () => false),
+  );
+  expect(unreadHook.result.current.hasUnread).toBe(false);
+
+  act(() => {
+    applyRemoteSessionActivity('mac', { sessionId: 'remote-worker', phase: 'completed', attention: false });
+  });
+  expect(unreadHook.result.current.hasUnread).toBe(true);
+
+  act(() => {
+    applyRemoteSessionActivity('mac', { sessionId: 'remote-lead', phase: 'needs-interaction', attention: true });
+    applyRemoteSessionActivity('mac', { sessionId: 'remote-worker', phase: 'running', attention: false });
+  });
+  const view = render(
+    <TaskInbox
+      sessions={[lead]}
+      priorityContext={{ runningSessionIds: empty, attentionSessionIds: empty }}
+      runningSessionIds={empty}
+      attachedSessionIds={empty}
+      notifications={empty}
+      onSessionClick={() => {}}
+      onAction={() => {}}
+      onRename={() => {}}
+      onTogglePin={() => {}}
+      onScheduleAction={() => {}}
+    />,
+  );
+  const rowIds = (section: string) =>
+    Array.from(
+      view.container.querySelectorAll(`[data-task-inbox-section="${section}"] [data-testid="row"]`),
+    ).map((node) => node.textContent);
+  expect(rowIds('inbox')).toEqual(['remote-lead']);
+  expect(rowIds('working')).toEqual([]);
+});
+
+it.each([
+  ['patched', 'patched'],
+  ['live', 'ask_user_question'],
+] as const)('moves only the owning filtered-out remote Lead out of working for a %s Worker question', (_, source) => {
+  const lead = { id: 'filtered-lead', title: 'Lead', status: 'active', orcaRole: 'lead' } as Session;
+  const worker = (id: string) => ({
+    id, title: id, status: 'active', orcaRole: 'worker', orcaLeadSessionId: lead.id,
+  }) as Session;
+  const devices = ['studio', 'other'];
+  for (const device of devices) {
+    remoteProjectsStore.setDeviceSessions(device, device, [lead, worker('worker-a'), worker('worker-b')]);
+    applyRemoteSessionActivity(device, { sessionId: 'worker-a', phase: 'running', attention: false });
+  }
+  const headers = devices.map((deviceLinkDeviceId) => {
+    const session = { ...lead, deviceLinkDeviceId, deviceLinkConnectionStatus: 'connected' } as Session;
+    expect(getInboxWorkingRow(sessionRowKey(session))).toBeNull();
+    return renderHook(() => useInboxWorkingTask(session, true, false));
+  });
+  const working = () => headers.map((header) => header.result.current);
+  const ask = (pending: boolean) => act(() => {
+    if (source === 'patched') {
+      remoteProjectsStore.applyPatch('studio', 'worker-b', { orcaHasPendingQuestion: pending });
+    } else {
+      applyRemoteSessionActivity('studio', pending
+        ? { sessionId: 'worker-b', phase: 'needs-interaction', interactionKind: source, attention: true }
+        : { sessionId: 'worker-b', phase: 'running', attention: false });
+    }
+  });
+  expect(working()).toEqual([true, true]);
+  ask(true);
+  expect(working()).toEqual([false, true]);
+  ask(false);
+  expect(working()).toEqual([true, true]);
+});
+
+it('keeps a filtered-out remote Lead working while a Worker only waits for permission', () => {
+  const lead = {
+    id: 'permission-lead', title: 'Lead', status: 'active', orcaRole: 'lead',
+    deviceLinkDeviceId: 'studio', deviceLinkConnectionStatus: 'connected',
+  } as Session;
+  const worker = (id: string) => ({
+    id, title: id, status: 'active', orcaRole: 'worker', orcaLeadSessionId: lead.id,
+  }) as Session;
+  remoteProjectsStore.setDeviceSessions('studio', 'Studio', [lead, worker('worker-a'), worker('worker-b')]);
+  applyRemoteSessionActivity('studio', { sessionId: 'worker-a', phase: 'running', attention: false });
+  const header = renderHook(() => useInboxWorkingTask(lead, true, false));
+  act(() => applyRemoteSessionActivity('studio', {
+    sessionId: 'worker-b', phase: 'needs-interaction', interactionKind: 'permission', attention: true,
+  }));
+  expect(header.result.current).toBe(true);
+});
+
+function failedScheduleIndex(leadId: string): ReadonlyMap<string, AutomationScheduleSessionInfo> {
+  return new Map([[leadId, {
+    scheduleId: 'job', scheduleName: 'Job', hasUnreadRun: true, unreadRunIds: ['failed-run'],
+    unreadFailedRunIds: ['failed-run'], hasUnreadFailedRun: true,
+  }]]);
+}
+
+it('moves only the owning filtered-out remote Lead out of working until its failed automation and Worker question clear', () => {
+  const lead = { id: 'failed-lead', title: 'Lead', status: 'active', orcaRole: 'lead' } as Session;
+  const worker = (id: string) => ({
+    id, title: id, status: 'active', orcaRole: 'worker', orcaLeadSessionId: lead.id,
+  }) as Session;
+  const devices = ['studio', 'other'];
+  for (const device of devices) {
+    remoteProjectsStore.setDeviceSessions(device, device, [lead, worker('worker-a'), worker('worker-b')]);
+    applyRemoteSessionActivity(device, { sessionId: 'worker-a', phase: 'running', attention: false });
+  }
+  const headers = devices.map((deviceLinkDeviceId) => {
+    const session = { ...lead, deviceLinkDeviceId, deviceLinkConnectionStatus: 'connected' } as Session;
+    expect(getInboxWorkingRow(sessionRowKey(session))).toBeNull();
+    return renderHook(() => useInboxWorkingTask(session, true, false));
+  });
+  const working = () => headers.map((header) => header.result.current);
+  const ask = (pending: boolean) => act(() => {
+    remoteProjectsStore.applyPatch('studio', 'worker-b', { orcaHasPendingQuestion: pending });
+  });
+  expect(working()).toEqual([true, true]);
+  act(() => publishScheduleIndex('studio', failedScheduleIndex(lead.id)));
+  expect(working()).toEqual([false, true]);
+  ask(true);
+  expect(working()).toEqual([false, true]);
+  act(() => remoteProjectsStore.markScheduleRunsReadOptimistically('studio', ['failed-run']));
+  expect(working()).toEqual([false, true]);
+  ask(false);
+  expect(working()).toEqual([true, true]);
+});
+
+it.each(['outside inbox mode', 'with a registry row', 'for a local task'] as const)(
+  'does not follow remote automation failures %s',
+  (scenario) => {
+    const lead = { id: 'idle-lead', title: 'Lead', status: 'active', orcaRole: 'lead' } as Session;
+    const remoteLead = { ...lead, deviceLinkDeviceId: 'studio', deviceLinkConnectionStatus: 'connected' } as Session;
+    const session = scenario === 'for a local task' ? lead : remoteLead;
+    const owner = {};
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [lead]);
+    if (scenario === 'with a registry row') publishInboxWorkingRows(owner, new Map([[sessionRowKey(session), true]]));
+    try {
+      let renders = 0;
+      const header = renderHook(() => {
+        renders += 1;
+        return useInboxWorkingTask(session, scenario !== 'outside inbox mode', scenario === 'for a local task');
+      });
+      const before = { renders, working: header.result.current };
+      act(() => publishScheduleIndex('studio', failedScheduleIndex(lead.id)));
+      expect({ renders, working: header.result.current }).toEqual(before);
+      expect(before.working).toBe(scenario !== 'outside inbox mode');
+    } finally {
+      act(() => clearInboxWorkingRows(owner));
+    }
+  },
+);

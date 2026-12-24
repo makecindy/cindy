@@ -24,31 +24,69 @@ enum class WidgetFamily(val refWidth: Float, val refHeight: Float) {
   }
 }
 
+internal data class WidgetRenderGeometry(
+  val widthDp: Float,
+  val heightDp: Float,
+  val density: Float,
+  val pxWidth: Int,
+  val pxHeight: Int,
+  val scale: Float,
+  val layoutWidth: Float,
+  val layoutHeight: Float,
+  val family: WidgetFamily,
+)
+
+internal fun computeWidgetRenderGeometry(
+  widthDp: Float,
+  heightDp: Float,
+  density: Float,
+  family: WidgetFamily? = null,
+): WidgetRenderGeometry {
+  val (safeWidth, safeHeight) = sanitizeWidgetDimensionsDp(widthDp, heightDp)
+  val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+  val resolvedFamily = family ?: WidgetFamily.of(safeWidth, safeHeight)
+  val (pxWidth, pxHeight) = widgetBitmapPixelSize(safeWidth, safeHeight, safeDensity)
+  val scale = min(1f, min(safeWidth / resolvedFamily.refWidth, safeHeight / resolvedFamily.refHeight))
+    .coerceAtLeast(1e-4f)
+  return WidgetRenderGeometry(
+    widthDp = safeWidth,
+    heightDp = safeHeight,
+    density = safeDensity,
+    pxWidth = pxWidth,
+    pxHeight = pxHeight,
+    scale = scale,
+    layoutWidth = safeWidth / scale,
+    layoutHeight = safeHeight / scale,
+    family = resolvedFamily,
+  )
+}
+
 object WidgetRenderer {
   fun render(
     context: Context, kind: WidgetKind, state: WidgetState, widthDp: Float, heightDp: Float, density: Float, dark: Boolean,
-    nowMs: Long = System.currentTimeMillis(), family: WidgetFamily = WidgetFamily.of(widthDp, heightDp),
+    nowMs: Long = System.currentTimeMillis(), family: WidgetFamily? = null,
     pinnedCount: Int = 0,
   ): Bitmap {
-    val pxWidth = max(1, (widthDp * density).roundToInt())
-    val pxHeight = max(1, (heightDp * density).roundToInt())
-    val bitmap = Bitmap.createBitmap(pxWidth, pxHeight, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    val scale = min(1f, min(widthDp / family.refWidth, heightDp / family.refHeight))
-    val width = widthDp / scale
-    val height = heightDp / scale
-    canvas.scale(density * scale, density * scale)
-    val palette = WidgetPalette(dark)
-    val painter = WidgetPainter(context, canvas, palette)
-    val corner = cornerRadiusDp(context) / scale
-    drawBackdrop(painter, palette, width, height, corner)
-    canvas.clipPath(Path().apply { addRoundRect(RectF(0f, 0f, width, height), corner, corner, Path.Direction.CW) })
-    val scene = Scene(painter, palette, WidgetFormat(context, state.snapshotOrNull, nowMs), width, height, family, pinnedCount)
-    when (kind) {
-      WidgetKind.Quota -> scene.quota(state)
-      WidgetKind.Usage -> scene.usage(state)
+    val geometry = computeWidgetRenderGeometry(widthDp, heightDp, density, family)
+    val bitmap = Bitmap.createBitmap(geometry.pxWidth, geometry.pxHeight, Bitmap.Config.ARGB_8888)
+    try {
+      val canvas = Canvas(bitmap)
+      canvas.scale(geometry.density * geometry.scale, geometry.density * geometry.scale)
+      val palette = WidgetPalette(dark)
+      val painter = WidgetPainter(context, canvas, palette)
+      val corner = cornerRadiusDp(context) / geometry.scale
+      drawBackdrop(painter, palette, geometry.layoutWidth, geometry.layoutHeight, corner)
+      canvas.clipPath(Path().apply { addRoundRect(RectF(0f, 0f, geometry.layoutWidth, geometry.layoutHeight), corner, corner, Path.Direction.CW) })
+      val scene = Scene(painter, palette, WidgetFormat(context, state.snapshotOrNull, nowMs), geometry.layoutWidth, geometry.layoutHeight, geometry.family, pinnedCount)
+      when (kind) {
+        WidgetKind.Quota -> scene.quota(state)
+        WidgetKind.Usage -> scene.usage(state)
+      }
+      return bitmap
+    } catch (error: Throwable) {
+      if (!bitmap.isRecycled) runCatching { bitmap.recycle() }
+      throw error
     }
-    return bitmap
   }
 
   private fun cornerRadiusDp(context: Context): Float {

@@ -50,7 +50,7 @@ export function normalizeWorkingDirForProjectSettings(
 }
 
 const groupedDirectories = new Map<string, string | null>();
-const maxGroupedDirectories = 512;
+const maxGroupedDirectories = 4096;
 
 export function normalizeWorkingDirForGrouping(raw: string | null | undefined): string | null {
   if (raw == null) return null;
@@ -60,7 +60,10 @@ export function normalizeWorkingDirForGrouping(raw: string | null | undefined): 
   const out = normalizeWorkingDirForProjectSettings(path);
   const grouped = out == null ? null : collapseWorktreeDirForGrouping(out);
   if (path.length <= 1024) {
-    if (groupedDirectories.size >= maxGroupedDirectories) groupedDirectories.clear();
+    if (groupedDirectories.size >= maxGroupedDirectories) {
+      const oldestKey = groupedDirectories.keys().next().value;
+      if (oldestKey !== undefined) groupedDirectories.delete(oldestKey);
+    }
     groupedDirectories.set(path, grouped);
   }
   return grouped;

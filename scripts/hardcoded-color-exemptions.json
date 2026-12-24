@@ -249,7 +249,7 @@
   },
   {
     "glob": "apps/desktop/src/renderer/styles/globals.css",
-    "reason": "输入框停止按钮的 AI 工作发光（移植开源 border-beam 小尺寸样式）的八个色相与高光：只表示「AI 正在工作」，不是界面语义色；composer.md「Working glow colors」与 exceptions/motion.md「Composer Stop working glow」登记（2026-11-18 负责人确认，Design Lab send-button v5）",
+    "reason": "输入框停止按钮的 AI 工作发光（移植开源 border-beam 小尺寸样式）的八个色相与高光：只表示「AI 正在工作」，不是界面语义色；composer.md「Working glow colors」与 exceptions/motion.md「Composer Stop working glow」登记（2026-11-18 负责人确认）",
     "owner": "composer-send",
     "reviewDate": "2027-05-18",
     "matches": [

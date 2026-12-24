@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ChevronDown } from "lucide-react-native";
@@ -16,7 +16,7 @@ import { PluginMarketCategoryTags } from "./PluginMarketCategoryTags";
 import { PluginMarketIcon } from "./PluginMarketIcon";
 import { pluginMarketOrigin } from "./pluginMarketCatalog";
 import type { ManagedMarketItem } from "./pluginManagementTypes";
-import type { PluginMarketModel } from "./usePluginMarket";
+import type { PluginMarketModel, PluginMarketRowState } from "./usePluginMarket";
 
 export function PluginMarketSection({ market, onConnectComputer }: {
   market: PluginMarketModel;
@@ -35,6 +35,11 @@ export function PluginMarketSection({ market, onConnectComputer }: {
   const close = () => setPicker(null);
   const chooseDevice = () => { if (market.targets.length > 1 && !market.installBusy) open("device"); };
   const chooseFilter = () => open("filter");
+  const marketRef = useRef(market);
+  marketRef.current = market;
+  const openRow = useCallback((item: ManagedMarketItem) => marketRef.current.openDetail(item), []);
+  const checkRow = useCallback((item: ManagedMarketItem) => { void marketRef.current.checkResult(item); }, []);
+  const installRow = useCallback((item: ManagedMarketItem) => marketRef.current.install(item), []);
   const sheet = (
     <SheetModal nativePresentation visible={picker !== null} onRequestClose={close} onBackdropPress={close}>
       <SheetSurface title={t(picker === "device" ? "plugins.computer" : "plugins.market.filterLabel")} onClose={close}
@@ -78,31 +83,8 @@ export function PluginMarketSection({ market, onConnectComputer }: {
         return null;
     }
   })();
-  const trailing = (item: ManagedMarketItem) => {
-    const state = market.rowState(item);
-    if (state.kind === "waiting" || state.kind === "installing")
-      return (
-        <View style={styles.progress} testID={`plugins.market.progress.${item.pluginId}`}>
-          <ActivityIndicator size="small" color={colors.textSecondary} />
-        </View>
-      );
-    if (state.kind === "conflict" || state.kind === "installed") return <View style={styles.progress} />;
-    const label = state.kind === "unknown" ? t("plugins.management.checkResult")
-      : state.kind === "failed" ? t("plugins.retry") : t("plugins.market.install");
-    const disabled = state.kind === "unknown" ? !market.online : state.kind === "sourceUnverified" || !market.canInstall;
-    return (
-      <Pressable accessibilityRole="button" testID={`plugins.market.install.${item.pluginId}`}
-        accessibilityLabel={state.kind === "idle" ? t("plugins.market.installAria", { name: item.name }) : label}
-        accessibilityState={{ disabled }} disabled={disabled} hitSlop={{ top: 4, bottom: 4 }}
-        onPress={() => { if (state.kind === "unknown") void market.checkResult(item); else market.install(item); }}
-        style={[styles.pill, disabled && styles.unavailable]}>
-        <Text style={styles.pillText}>{label}</Text>
-      </Pressable>
-    );
-  };
   const row = (item: ManagedMarketItem) => {
     const state = market.rowState(item);
-    const origin = pluginMarketOrigin(item);
     const line = state.kind === "waiting" ? t("plugins.market.waiting")
       : state.kind === "installing" ? t("plugins.market.installing")
       : state.kind === "failed" ? t(state.messageKey)
@@ -111,30 +93,8 @@ export function PluginMarketSection({ market, onConnectComputer }: {
         : state.kind === "installed" ? t("plugins.market.alreadyInstalled")
         : state.kind === "unknown" ? t("plugins.market.resultUnknownDetail") : item.description ?? "";
     return (
-      <View key={item.pluginId} style={styles.row}>
-        <Pressable accessibilityRole="button" testID={`plugins.market.row.${item.pluginId}`}
-          accessibilityLabel={t("plugins.detailsFor", { name: item.name })}
-          onPress={() => market.openDetail(item)} style={styles.rowMain}>
-          <PluginMarketIcon item={item} variant="row" />
-          <View style={styles.rowText}>
-            <View style={styles.titleRow}>
-              <Text numberOfLines={2} style={styles.rowTitle}>{item.name}</Text>
-              {origin ? <Text style={styles.badge}>{t("plugins.market.filter." + origin)}</Text> : null}
-            </View>
-            {state.kind === "sourceUnverified" ? (
-              <Text testID={`plugins.market.line.${item.pluginId}`} style={styles.note}>{line}</Text>
-            ) : <View testID={`plugins.market.line.${item.pluginId}`}>
-              <View style={styles.reserve} pointerEvents="none" accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants">
-                <Text style={styles.preview}>{"\u00a0\n\u00a0"}</Text>
-              </View>
-              {line ? <Text numberOfLines={2}
-                style={[state.kind === "idle" ? styles.preview : styles.note, styles.lineOverlay]}>{line}</Text> : null}
-            </View>}
-          </View>
-        </Pressable>
-        {trailing(item)}
-      </View>
+      <MarketRow key={item.pluginId} item={item} kind={state.kind} line={line} online={market.online}
+        canInstall={market.canInstall} onOpen={openRow} onCheck={checkRow} onInstall={installRow} />
     );
   };
   return (
@@ -230,3 +190,60 @@ const makeStyles = (c: ThemeColors) =>
     unavailable: { opacity: 0.5 },
     more: { minHeight: 44, alignItems: "center", justifyContent: "center" },
   });
+type MarketRowProps = {
+  item: ManagedMarketItem;
+  kind: PluginMarketRowState["kind"];
+  line: string;
+  online: boolean;
+  canInstall: boolean;
+  onOpen(item: ManagedMarketItem): void;
+  onCheck(item: ManagedMarketItem): void;
+  onInstall(item: ManagedMarketItem): void;
+};
+const MarketRow = memo(function MarketRow({ item, kind, line, online, canInstall, onOpen, onCheck, onInstall }: MarketRowProps) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const origin = pluginMarketOrigin(item);
+  const label = kind === "unknown" ? t("plugins.management.checkResult")
+    : kind === "failed" ? t("plugins.retry") : t("plugins.market.install");
+  const disabled = kind === "unknown" ? !online : kind === "sourceUnverified" || !canInstall;
+  return (
+    <View style={styles.row}>
+      <Pressable accessibilityRole="button" testID={`plugins.market.row.${item.pluginId}`}
+        accessibilityLabel={t("plugins.detailsFor", { name: item.name })}
+        onPress={() => onOpen(item)} style={styles.rowMain}>
+        <PluginMarketIcon item={item} variant="row" />
+        <View style={styles.rowText}>
+          <View style={styles.titleRow}>
+            <Text numberOfLines={2} style={styles.rowTitle}>{item.name}</Text>
+            {origin ? <Text style={styles.badge}>{t("plugins.market.filter." + origin)}</Text> : null}
+          </View>
+          {kind === "sourceUnverified" ? (
+            <Text testID={`plugins.market.line.${item.pluginId}`} style={styles.note}>{line}</Text>
+          ) : <View testID={`plugins.market.line.${item.pluginId}`}>
+            <View style={styles.reserve} pointerEvents="none" accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants">
+              <Text style={styles.preview}>{"\u00a0\n\u00a0"}</Text>
+            </View>
+            {line ? <Text numberOfLines={2}
+              style={[kind === "idle" ? styles.preview : styles.note, styles.lineOverlay]}>{line}</Text> : null}
+          </View>}
+        </View>
+      </Pressable>
+      {kind === "waiting" || kind === "installing" ? (
+        <View style={styles.progress} testID={`plugins.market.progress.${item.pluginId}`}>
+          <ActivityIndicator size="small" color={colors.textSecondary} />
+        </View>
+      ) : kind === "conflict" || kind === "installed" ? <View style={styles.progress} /> : (
+        <Pressable accessibilityRole="button" testID={`plugins.market.install.${item.pluginId}`}
+          accessibilityLabel={kind === "idle" ? t("plugins.market.installAria", { name: item.name }) : label}
+          accessibilityState={{ disabled }} disabled={disabled} hitSlop={{ top: 4, bottom: 4 }}
+          onPress={() => { if (kind === "unknown") onCheck(item); else onInstall(item); }}
+          style={[styles.pill, disabled && styles.unavailable]}>
+          <Text style={styles.pillText}>{label}</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+});

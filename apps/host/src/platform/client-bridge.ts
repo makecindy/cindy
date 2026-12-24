@@ -10,12 +10,22 @@ import {
   type MaintenanceDirectoryPickerRequest,
   type MaintenanceWindowRole,
 } from '../../../desktop/src/main/localDb/maintenanceDirectoryPickerCore.js';
+import {
+  HOST_PLUGIN_PICK_DIALOG_METHOD,
+  isHostPluginPickDialogReply,
+  type HostPluginPickDialogRequest,
+} from '../../../desktop/src/main/host-window-adapters/hostPluginPickDialogCore.js';
+import {
+  HOST_PLUGIN_TASK_FOCUS_METHOD,
+  isHostPluginTaskFocusReply,
+  type HostPluginTaskFocusRequest,
+} from '../../../desktop/src/main/host-window-adapters/hostPluginTaskFocusCore.js';
 import type { SshWindowConfirmation, SshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
 import { WebSocket } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { createPlatformClientHandoff } from './client-handoff.mjs';
 
-type PlatformIdentity = { mediaChannel?: string; id: string; pid: number; protocol: number; imTaskDefaults?: boolean; pluginTransferStatus?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
+type PlatformIdentity = { mediaChannel?: string; id: string; pid: number; protocol: number; imTaskDefaults?: boolean; pluginTransferStatus?: boolean; pluginPickDialog?: boolean; pluginWorkspace?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
 
 export function createPlatformClientBridge(options: {
   assertCurrent(): void;
@@ -55,6 +65,11 @@ export function createPlatformClientBridge(options: {
   function status() {
     const state = gate.status();
     return mediaHold ? { ...state, inFlight: state.inFlight + 1 } : state;
+  }
+  function pluginWindowReady(selected: typeof current, workspace: boolean) {
+    const state = gate.status();
+    return !!selected && selected.pluginPickDialog === true && (!workspace || selected.pluginWorkspace === true)
+      && selected.socket.readyState === WebSocket.OPEN && state.attached && !state.paused;
   }
   return {
     call: gate.call,
@@ -295,6 +310,74 @@ export function createPlatformClientBridge(options: {
         directory: reply.directory,
         assertCurrent,
       };
+    },
+    canPickPluginDirectory() {
+      return pluginWindowReady(current, false);
+    },
+    canOpenPluginWorkspace() {
+      return pluginWindowReady(current, true);
+    },
+    async requestPluginPickDialog(
+      request: { documentId: string; ownerGeneration: number; ghostName: string; purpose: string | null; fileAccess: boolean;
+        lane?: 'workspace' },
+      signal: AbortSignal,
+    ): Promise<{ cancelled: boolean; directory: string | null; assertCurrent: () => void }> {
+      const selected = current;
+      const workspace = request.lane === 'workspace';
+      const assertCurrent = () => {
+        options.assertCurrent();
+        signal.throwIfAborted();
+        if (!selected || current !== selected || !pluginWindowReady(selected, workspace)) {
+          throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+        }
+      };
+      assertCurrent();
+      const operation: HostPluginPickDialogRequest = {
+        method: HOST_PLUGIN_PICK_DIALOG_METHOD,
+        nonce: randomUUID(),
+        documentId: request.documentId,
+        ownerId: options.ownerId,
+        ownerGeneration: request.ownerGeneration,
+        ghostName: request.ghostName,
+        purpose: request.purpose,
+        fileAccess: workspace ? false : request.fileAccess,
+        ...(workspace ? { lane: 'workspace' as const } : {}),
+      };
+      const reply = await gate.call(operation, { signal });
+      assertCurrent();
+      if (!isHostPluginPickDialogReply(reply) || reply.nonce !== operation.nonce || reply.ownerId !== operation.ownerId
+        || reply.ownerGeneration !== operation.ownerGeneration || reply.documentId !== operation.documentId) {
+        throw Error('PLATFORM_PLUGIN_PICK_SCOPE_INVALID');
+      }
+      return { cancelled: reply.cancelled, directory: reply.directory, assertCurrent };
+    },
+    async focusPluginTask(
+      request: { documentId: string; ownerGeneration: number; sessionId: string },
+      signal: AbortSignal,
+    ): Promise<{ assertCurrent: () => void }> {
+      const selected = current;
+      const assertCurrent = () => {
+        options.assertCurrent();
+        signal.throwIfAborted();
+        if (!selected || current !== selected || !pluginWindowReady(selected, true)) throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      };
+      assertCurrent();
+      const operation: HostPluginTaskFocusRequest = {
+        method: HOST_PLUGIN_TASK_FOCUS_METHOD,
+        nonce: randomUUID(),
+        documentId: request.documentId,
+        ownerId: options.ownerId,
+        ownerGeneration: request.ownerGeneration,
+        sessionId: request.sessionId,
+      };
+      const reply = await gate.call(operation, { signal });
+      assertCurrent();
+      if (!isHostPluginTaskFocusReply(reply) || reply.nonce !== operation.nonce || reply.ownerId !== operation.ownerId
+        || reply.ownerGeneration !== operation.ownerGeneration || reply.documentId !== operation.documentId
+        || reply.sessionId !== operation.sessionId) {
+        throw Error('PLATFORM_PLUGIN_FOCUS_SCOPE_INVALID');
+      }
+      return { assertCurrent };
     },
     cleanupSession: gate.cleanupSession,
     status,

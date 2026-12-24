@@ -64,7 +64,10 @@ export interface HostCoordinatorQueueDeps {
   getOrca?: () => HostOrca | null;
   getLocalDeviceId?(): string | null;
   getTaskRuntimePlugins?(): Pick<Deps, 'screenUserMessage' | 'onUserMessageBlocked' | 'onUserMessageRewritten'> | null;
-  getMaker(): { getSession(sessionId: string): LiveSession | undefined } | null | undefined;
+  getMaker(): {
+    getSession(sessionId: string): LiveSession | undefined;
+    getAgentAuthState?(agentKind: 'codex', options?: { retrySharedLink?: boolean }): Promise<{ authenticated: boolean; authSource?: string; [key: string]: unknown }>;
+  } | null | undefined;
   readSession(sessionId: string): Promise<{
     sdkSessionId?: string | null;
     workingDir?: string | null;
@@ -131,6 +134,7 @@ export interface HostCoordinatorContext {
   mayStartQueuedDispatch(id: string): boolean;
   noteAborting(sessionId: string, aborting: Promise<void>): void;
   publish: Deps['emitProjection'];
+  publishAuthStateChanged?(payload: Record<string, unknown>): void;
   persist: NonNullable<Deps['persistQueueSnapshot']>;
   flushed: NonNullable<Deps['awaitQueuePersistence']>;
   loadQueueSnapshot: Deps['loadQueueSnapshot'];
@@ -166,6 +170,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
   return explicitPorts<HostCoordinatorDeps>({
     now: Date.now,
     assertNewInputAccepted: deps.maintenance?.assertAccepting,
+    remoteAutoBridgeWake: undefined,
     mayStartQueuedDispatch: id => !deps.maintenance?.closed && ctx.mayStartQueuedDispatch(id),
     async assertQueuedOrcaAuthority(id, item) {
       if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
@@ -232,6 +237,12 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     getTurnGeneration: id => deps.getMaker()?.getSession(id)?.getTurnGeneration?.() ?? null,
     getTurnSessionIdentity: id => (deps.getMaker()?.getSession(id) as object | undefined) ?? null,
     closeSessionForRebuild: async id => { await executor.closeRuntime(id); },
+    retryCodexSharedAuthLink: async () => {
+      const state = await deps.getMaker()?.getAgentAuthState?.('codex', { retrySharedLink: true });
+      if (state?.authenticated && state.authSource === 'oauth') {
+        ctx.publishAuthStateChanged?.({ agentKind: 'codex', ...state });
+      }
+    },
     getObservedCurrentTurnTerminal: id => deps.getMaker()?.getSession(id)?.getObservedCurrentTurnTerminal?.(),
     reconcileTurnIdle: executor.reconcileIdle,
     getAgentKind: id => (makerKind(deps.getMaker()?.getSession(id)?.agentKind) ?? null) as ReturnType<Deps['getAgentKind']>,

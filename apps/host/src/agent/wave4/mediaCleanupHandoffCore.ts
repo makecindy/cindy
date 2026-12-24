@@ -45,7 +45,8 @@ export interface CleanupParticipants {
     complete: boolean;
     documents: readonly DocumentRegistration[];
   };
-  pause(document: DocumentRegistration, operation: string, signal: AbortSignal): MediaWindowPause;
+  pause?(document: DocumentRegistration, operation: string, signal: AbortSignal): MediaWindowPause;
+  recheck?(): Promise<void>;
 }
 
 function unavailable(): never {
@@ -60,6 +61,7 @@ function identity(file: string, directory: boolean) {
 }
 
 const historyFile = 'history-write-isolation.db';
+const profileLock = /^(?:handover-reboot\.sqlite|[A-Za-z0-9_.-]+\.(?:mutation-)?lock\.(?:db|sqlite))$/;
 
 function historyRevision(file: string) {
   const stat = fs.lstatSync(file, { bigint: true });
@@ -121,13 +123,17 @@ export function captureSingleMediaLedger(
     for (const entry of entries) {
       if (entry === historyFile) continue;
       if (entry === name || entry === name + '.model-defaults-origin.v1.json') continue;
+      if (entry === name + '.migration-runtime.json') {
+        identity(path.join(profile, entry), false);
+        continue;
+      }
       const base = entry.replace(/-(wal|shm|journal)$/, '');
       if (isHostLeaseDatabaseName(base)) {
         const lease = path.join(profile, entry);
         if (entry !== base || !knownHostLeaseFileState(lease, fs.lstatSync(lease, { bigint: true }))) unavailable();
         continue;
       }
-      if (base === name || base === WRITER_ADMISSION_LEDGER_FILE) {
+      if (base === name || base === WRITER_ADMISSION_LEDGER_FILE || profileLock.test(base)) {
         identity(path.join(profile, entry), false);
         continue;
       }
@@ -201,9 +207,9 @@ export async function withMediaCleanupHandoff<T>(
   }
   let desktop: Awaited<ReturnType<typeof drainMediaDesktop>>;
   try {
-    for (const doc of windows) {
+    for (const doc of participants.pause ? windows : []) {
       roster();
-      const pause = participants.pause(doc, operation, cancelled);
+      const pause = participants.pause!(doc, operation, cancelled);
       if (!pause || typeof pause.release !== 'function') unavailable();
       pauses.set(doc, pause);
       void pause.drained.catch(() => undefined);
@@ -243,6 +249,10 @@ export async function withMediaCleanupHandoff<T>(
       try {
         await Promise.race([desktop.confirm(), aborted.promise]);
         verify();
+        if (participants.recheck) {
+          await Promise.race([participants.recheck(), aborted.promise]);
+          verify();
+        }
       } finally {
         cancelled.removeEventListener('abort', interrupt);
         clearTimeout(expiry);

@@ -15,6 +15,10 @@
     "removeFailed": "移除失败的附件 {{name}}",
     "cancelUpload": "取消上传 {{name}}",
     "uploadFailed": "{{name}} · 上传失败",
+    "preparing": "准备中…",
+    "uploadingPercent": "上传中 {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "处理中…",
     "collapsedBadge": "{{count}} 个附件，点击展开",
     "imageNotAnnotatable": "这张图片暂不支持标注或转发。",
     "downloadOriginalFailed": "原图下载失败，请稍后重试（HTTP {{status}}）。",
@@ -144,7 +148,6 @@
     "preparing": "正在准备语音识别…",
     "accessibilityAction": "按住说话",
     "notice": {
-      "notHeard": "没听清，再说一次",
       "micDenied": "要先允许使用麦克风",
       "unsupported": "这台设备暂时用不了本机语音识别",
       "failed": "没能开始听，再按住试一次"

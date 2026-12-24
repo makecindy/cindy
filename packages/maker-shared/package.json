@@ -50,6 +50,7 @@
     "./error-redaction": "./src/errorRedaction.ts",
     "./safety-refusal-ui-state": "./src/safetyRefusalUiState.ts",
     "./diagnostic-events": "./src/diagnosticEvents.ts",
+    "./execution-policy": "./src/executionPolicy.ts",
     "./external-link": "./src/externalLink.ts",
     "./expanded-block-memory": "./src/expandedBlockMemory.ts",
     "./feishu-card-setup": "./src/feishuCardSetup.ts",
@@ -73,8 +74,10 @@
     "./goal-verdict": "./src/goalVerdict.ts",
     "./history-gap": "./src/historyGap.ts",
     "./image-annotation": "./src/imageAnnotation.ts",
+    "./image-annotation-marks": "./src/imageAnnotationMarks.ts",
     "./upload-image-resize": "./src/uploadImageResize.ts",
     "./interaction": "./src/interaction.ts",
+    "./cindy-call-tool": "./src/cindyCallTool.ts",
     "./internal-citation": "./src/internalCitation.ts",
     "./task-snooze-options": "./src/taskSnoozeOptions.ts",
     "./offline-inbox-intent": "./src/offlineInboxIntent.ts",
@@ -141,6 +144,7 @@
     "./update-channel": "./src/updateChannel.ts",
     "./url-text-boundary": "./src/urlTextBoundary.ts",
     "./recap-connections": "./src/recapConnections.ts",
+    "./recap-invitation": "./src/recapInvitation.ts",
     "./usage-format": "./src/usageFormat.ts",
     "./remote-turn-cost": "./src/remoteTurnCost.ts",
     "./usage-cost-details": "./src/usageCostDetails.ts",
@@ -178,6 +182,7 @@
     "./teammate-status": "./src/teammateStatus.ts",
     "./host-channel-contract": "./src/hostChannelContract.ts",
     "./host-event-stream": "./src/hostEventStream.ts",
+    "./host-ipc-native-internal": "./src/hostIpcNativeInternal.ts",
     "./host-ipc-registry": "./src/hostIpcRegistry.ts",
     "./subscription-selection": "./src/subscriptionSelection.ts",
     "./host-ssh-window": "./src/hostSshWindow.ts",
@@ -198,7 +203,7 @@
   "dependencies": {
     "@cindy/device-link": "workspace:*",
     "marked": "^16.4.2",
-    "parse5": "8.0.1",
+    "parse5": "8.1.1",
     "pinyin-pro": "3.29.5"
   },
   "devDependencies": {

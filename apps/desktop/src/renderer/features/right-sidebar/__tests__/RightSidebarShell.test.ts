@@ -1963,6 +1963,11 @@ describe('RightSidebarShell empty state', () => {
     expect(getActiveGlobalTabId()).toBe(globalTab.id);
     act(() => requestRevealSessionTab('s1', 'tab-web'));
     expect(getActiveGlobalTabId()).toBe(globalTab.id);
+    act(() => {
+      setTabGroup('tab-left-optimistic', 'left');
+      requestRevealSessionTab('s1', 'tab-left-optimistic');
+    });
+    expect(getActiveGlobalTabId()).toBe(globalTab.id);
     act(() => __setSidebarTabWindowsStateForTest({}));
     await waitFor(() => expect(document.querySelector('[data-sortable-id="tab-web"]')).toBeTruthy());
     act(() => requestRevealSessionTab('s1', 'tab-web'));

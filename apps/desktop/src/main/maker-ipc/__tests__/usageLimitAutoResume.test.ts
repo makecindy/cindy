@@ -136,6 +136,7 @@ describe('isAccountUsageLimitError', () => {
     expect(isAccountUsageLimitError(LIMIT)).toBe(true);
     expect(isAccountUsageLimitError({ codexErrorInfo: 'usageLimitExceeded', message: 'x' })).toBe(true);
     expect(isAccountUsageLimitError({ reason: 'acp-usage-limit', message: 'Individual quota reached.' })).toBe(true);
+    expect(isAccountUsageLimitError({ message: '[1308][已达到 5 小时的使用上限。]' })).toBe(true);
     expect(isAccountUsageLimitError({ reason: 'acp-overloaded', message: 'The plugin engine service is temporarily busy.' })).toBe(false);
     expect(isAccountUsageLimitError({ errorStatus: 529, message: 'overloaded_error' })).toBe(false);
     expect(isAccountUsageLimitError({ sdkError: 'billing_error', message: 'credit balance too low' })).toBe(false);
@@ -217,6 +218,21 @@ describe('UsageLimitAutoResume', () => {
       } finally { release(); }
     },
   );
+
+  it.each(['local', 'remote-device', 'ssh'] as const)('reads the plan reset only for local routes: %s', async location => {
+    const route: SessionUsageRoute = { sessionId: 'zhipu', agentKind: 'claude-code', providerId: 'plan',
+      modelId: 'glm-5.3-flash', agentDeviceId: location === 'remote-device' ? 'target' : null,
+      remoteHostId: location === 'ssh' ? 'ssh-host' : null, sdkSessionId: null };
+    const readLocalPlanLimit = vi.fn(async () => ({ limited: true, resetAtMs: RESET_AT }));
+    const deps = {
+      now: () => NOW, scopeKey: () => 'owner', localFamilyOf: vi.fn(() => null), readRemoteProviders: vi.fn(async () => []),
+      readLocalPlanLimit, readLocalLimit: vi.fn(), readRemoteLimit: vi.fn(), unavailable: vi.fn(),
+    } satisfies SessionUsageResetDeps;
+    await expect(resolveSessionUsageReset(route, LIMIT, deps)).resolves.toBe(location === 'local' ? RESET_AT : null);
+    if (location === 'local') expect(readLocalPlanLimit).toHaveBeenCalledWith(route);
+    else expect(readLocalPlanLimit).not.toHaveBeenCalled();
+    expect(deps.readLocalLimit).not.toHaveBeenCalled();
+  });
 
   it('waits and resumes a remote implicit Claude route using its target account', async () => {
     const { route, provider, deps: resetDeps } = remoteResetHarness();

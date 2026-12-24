@@ -14,6 +14,7 @@ import { ArrowDownToLine, Database, File as FileIcon, Info } from 'lucide-react-
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   FlatList,
   Platform,
   Pressable,
@@ -454,7 +455,16 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
           singleAbsPath ??
           `${workdir.replace(/\/$/, '')}/${relPath.replace(/^\//, '')}`;
         return fetchRemoteAbsFileToUrl(
-          { maker, deviceId, openLink, presignGet, stream, isCancelled, deleteOssObject: deleteResourceOssObject },
+          {
+            maker,
+            deviceId,
+            openLink,
+            presignGet,
+            stream,
+            isCancelled,
+            onProgress: options?.onProgress,
+            deleteOssObject: deleteResourceOssObject,
+          },
           absPath,
           sshMediaContext,
         );
@@ -960,6 +970,7 @@ function FilePreviewPage({
   } else if (item.previewKind === 'pdf' ||
     /\.(glb|gltf)$/i.test(item.relPath)
   ) {
+    if (Platform.OS === 'android' && !retainPlayer) return null;
     content = (
       <PdfPreviewPage active={active} exportToUrl={exportToUrl} item={item} onDownload={onDownload} recoveryEpoch={recoveryEpoch} workdir={workdir} />
     );
@@ -1546,6 +1557,9 @@ function TextPreviewPage({
     ssh: sshMediaContext,
   });
 
+  const previewLines = state.status === 'ready' ? state.lines : null;
+  const previewText = useMemo(() => (previewLines ? previewLines.join('\n') : ''), [previewLines]);
+
   if (website) return visible ? (
       <HtmlWebsiteBrowser
     visit={website}
@@ -1645,7 +1659,8 @@ function TextPreviewPage({
             }}
           >
             <TextDocumentPreview
-              text={state.lines.join("\n")}
+              text={previewText}
+              lines={state.lines}
               initialLine={targetLine}
               testID={visible ? 'filePreview.sourceReady' : undefined}
             />
@@ -1736,8 +1751,10 @@ function ImagePreviewPage({
   const [fullUrl, setFullUrl] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [progress, setProgress] = useState<TransferProgress | null>(null);
   const requestedRef = useRef(false);
   const releaseSourceRef = useRef<(() => void) | undefined>(undefined);
+  const appStateRef = useRef(AppState.currentState);
   useEffect(() => () => releaseSourceRef.current?.(), []);
 
   useEffect(() => {
@@ -1745,19 +1762,29 @@ function ImagePreviewPage({
     requestedRef.current = true;
     let cancelled = false;
     let completed = false;
+    const measure = createTransferProgressMeter();
     setFailure(null);
-    void exportToUrl(item.relPath, item.mtimeMs, { stream: false, isCancelled: () => cancelled })
+    setProgress(null);
+    void exportToUrl(item.relPath, item.mtimeMs, {
+      stream: false,
+      isCancelled: () => cancelled,
+      onProgress: (uploaded, total) => {
+        if (!cancelled) setProgress(measure(uploaded, total));
+      },
+    })
       .then((url) => retainRemoteFilePreview(url, shareMimeForFileName(item.name), item.name))
       .then((source) => {
         if (cancelled) { source.release(); return; }
         completed = true;
         releaseSourceRef.current?.();
         releaseSourceRef.current = source.release;
+        setProgress(null);
         setFullUrl(source.uri);
       })
       .catch((err) => {
         if (cancelled) return;
         requestedRef.current = false;
+        setProgress(null);
         setFailure(filePreviewFailureText(err));
       });
     return () => {
@@ -1768,10 +1795,34 @@ function ImagePreviewPage({
   ]);
 
   useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => {
+      const previous = appStateRef.current;
+      appStateRef.current = next;
+      if (next !== 'active' || (previous !== 'background' && previous !== 'inactive')) return;
+      if (!active || !visible || fullUrl || !workdir) return;
+      if (!requestedRef.current && failure === null) return;
+      setAttempt((value) => value + 1);
+    });
+    return () => subscription.remove();
+  }, [active, visible, fullUrl, failure, workdir]);
+
+  useEffect(() => {
     if (visible && fullUrl) onOpenLightbox(fullUrl);
   }, [visible, fullUrl, onOpenLightbox]);
 
   const displayUri = fullUrl ?? thumbUri;
+  const progressView = progress ? (
+    <View style={styles.fetchProgress} testID="filePreview.imageProgress">
+      <View
+        accessibilityRole="progressbar"
+        accessibilityValue={{ min: 0, max: 100, now: transferPercent(progress) }}
+        style={styles.fetchProgressTrack}
+      >
+        <View style={[styles.fetchProgressFill, { width: `${transferPercent(progress)}%` }]} />
+      </View>
+      <Text style={styles.fetchProgressText}>{formatTransferProgress(progress)}</Text>
+    </View>
+  ) : null;
   const retryAction = {
     accessibilityLabel: t('files.preview.a11yRetryOriginal'),
     label: t('files.preview.retry'),
@@ -1802,6 +1853,7 @@ function ImagePreviewPage({
         <View style={styles.imageStateWrap} testID="filePreview.imageLoading">
           <ActivityIndicator color={colors.textTertiary} />
           <Text style={styles.hintText}>{t('files.preview.fetchingOriginal')}</Text>
+          {progressView}
         </View>
       )}
       {displayUri && !fullUrl ? (
@@ -1811,6 +1863,7 @@ function ImagePreviewPage({
               {failure ? t('files.preview.originalFailedThumb') : t('files.preview.fetchingOriginalHint')}
             </Text>
           </View>
+          {progressView}
           {failure || attempt > 0 ? (
             <View>
               <MainWindowActionButton action={{ ...retryAction, busy: !failure }} />

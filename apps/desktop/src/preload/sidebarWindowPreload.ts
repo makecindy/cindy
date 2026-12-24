@@ -1,4 +1,5 @@
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { createAttachmentSelection } from './attachmentSelectionCore';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
 import { invokeOpenPath } from './openPath';
@@ -75,6 +76,13 @@ function onPayload<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_event: Electron.IpcRendererEvent, payload: T): void => cb(payload);
   ipcRenderer.on(channel, listener);
   return () => ipcRenderer.removeListener(channel, listener);
+}
+
+const selectedAttachments = process.argv.includes(HOST_CLIENT_MODE_ARGUMENT)
+  ? createAttachmentSelection((file) => webUtils.getPathForFile(file))
+  : null;
+if (selectedAttachments) {
+  onPayload('auth:state-change', () => selectedAttachments.clear());
 }
 
 let windowHidden = true;
@@ -333,6 +341,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   openExternal: (url: string): Promise<unknown> => ipcRenderer.invoke('shell:open-external', url),
   openFileInBrowser: (pathOrUrl: string): Promise<unknown> => ipcRenderer.invoke('shell:open-file-in-browser', pathOrUrl),
+  listFileOpeners: (filePath: string) => ipcRenderer.invoke('shell:list-file-openers', filePath),
+  openWithPlugin: (filePath: string, instanceId: string) =>
+    ipcRenderer.invoke('shell:open-with-plugin', filePath, instanceId),
   openPath: (pathOrUrl: string) => invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), pathOrUrl),
   openSystemPreview: (filePath: string): Promise<boolean> =>
     ipcRenderer.invoke('file:system-preview', filePath),
@@ -359,12 +370,56 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('image-cache:read-base64', params),
   getFilePath: (file: File): string => {
     try {
-      return webUtils.getPathForFile(file);
+      return selectedAttachments?.remember(file) ?? webUtils.getPathForFile(file);
     } catch {
       return '';
     }
   },
+  readFileForAttachment: (params: {
+    filePath: string;
+    encoding: 'base64' | 'utf8';
+    maxSize?: number;
+  }): Promise<{
+    success: boolean;
+    error?: string;
+    data?: string;
+    size: number;
+    truncated?: boolean;
+  }> => ipcRenderer.invoke('read-file-for-attachment', params),
+  peekFileHeader: (params: {
+    filePath: string;
+    bytes?: number;
+  }): Promise<{
+    success: boolean;
+    error?: string;
+    data?: string;
+    actualBytes: number;
+    totalSize: number;
+  }> => ipcRenderer.invoke('peek-file-header', params),
+  stageChatAttachment: (params: {
+    sourcePath: string;
+    suggestedName: string;
+  }): Promise<unknown> =>
+    selectedAttachments
+      ? selectedAttachments
+          .consume(params.sourcePath, params.suggestedName)
+          .then((input) => ipcRenderer.invoke('chat-attachment:stage', input))
+      : ipcRenderer.invoke('chat-attachment:stage', params),
+  cleanupStagedChatAttachments: (filePaths: readonly string[]): Promise<void> =>
+    ipcRenderer.invoke('chat-attachment:cleanup', filePaths),
+  cacheImageFromPath: (params: {
+    sessionId: string;
+    sourcePath: string;
+    originalName: string;
+  }): Promise<{ url: string; filename: string }> =>
+    selectedAttachments
+      ? selectedAttachments
+          .consume(params.sourcePath, params.originalName, params.sessionId)
+          .then((input) => ipcRenderer.invoke('image-cache:from-path', input))
+      : ipcRenderer.invoke('image-cache:from-path', params),
   cacheImageFromBuffer: (params: unknown): Promise<unknown> => ipcRenderer.invoke('image-cache:from-buffer', params),
+  cleanupCachedImages: (urls: string[]): Promise<void> =>
+    ipcRenderer.invoke('image-cache:cleanup-files', urls),
   onRsbBrowserFocusUrlBar: (cb: () => void): (() => void) => onPayload('rsb:browser-focus-url-bar', cb),
 
   ghosts: {
@@ -666,6 +721,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         list: (body: { botId: string; rootSessionId: string }): Promise<unknown> =>
           ipcRenderer.invoke('local-db:bots:dm-thread:list', body),
       },
+    },
+    sessionShare: {
+      classifyPath: (request: { path: string }): Promise<{ kind: 'share' | 'directory' | 'other' }> =>
+        ipcRenderer.invoke('local-db:session-share:classify-path', request),
     },
     rightSidebarTabs: {
       list: (input: unknown): Promise<unknown> => ipcRenderer.invoke('local-db:right-sidebar-tabs:list', input),

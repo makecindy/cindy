@@ -18,6 +18,7 @@ interface InterruptionObservation {
 
 interface BatchEntry extends InterruptionObservation {
   phase: 'scheduled' | 'waiting' | 'releasing';
+  workerClientId?: string;
   timer?: unknown;
 }
 
@@ -77,10 +78,11 @@ export class StartupAutoContinuePending {
     this.provisional.clear();
   }
 
-  noteDispatchStarting(sessionId: string, startedAt: number): void {
+  noteDispatchStarting(sessionId: string, startedAt: number, workerClientId?: string): void {
     if (this.scope !== this.deps.currentScope()) return;
     const entry = this.batch.get(sessionId);
     if (!entry || entry.phase === 'releasing' || startedAt <= entry.resolvedThrough) return;
+    entry.workerClientId = workerClientId;
     entry.interruption = Math.max(entry.interruption ?? 0, startedAt);
     if (entry.phase === 'scheduled') {
       entry.phase = 'waiting';
@@ -99,8 +101,18 @@ export class StartupAutoContinuePending {
     }, STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS);
   }
 
-  release(sessionId: string): void {
+  noteWorkerDispatchRefused(sessionId: string, clientId: string, canReveal: () => boolean): void {
+    if (this.batch.get(sessionId)?.workerClientId === clientId) this.release(sessionId, canReveal);
+  }
+
+  release(sessionId: string, canReveal?: () => boolean): void {
     if (this.scope !== this.deps.currentScope()) return;
+    if (this.deciding && !canReveal) {
+      const observed = this.provisional.get(sessionId);
+      this.provisional.set(sessionId, null);
+      if (observed?.interruption != null) this.restoreInterruption(sessionId, observed.interruption);
+      return;
+    }
     const entry = this.batch.get(sessionId);
     if (!entry || entry.phase === 'releasing') return;
     this.deps.clearTimer(entry.timer);
@@ -109,7 +121,7 @@ export class StartupAutoContinuePending {
       return;
     }
     entry.phase = 'releasing';
-    void this.reveal(sessionId, entry);
+    void this.reveal(sessionId, entry, canReveal);
   }
 
   noteTurnEnded(sessionId: string, resolvedThrough?: number): boolean {
@@ -181,7 +193,7 @@ export class StartupAutoContinuePending {
       : { interruptedTurnStartedAt: startedAt, autoContinuePending: false });
   }
 
-  private async reveal(sessionId: string, entry: BatchEntry): Promise<void> {
+  private async reveal(sessionId: string, entry: BatchEntry, canReveal?: () => boolean): Promise<void> {
     let startedAt: number | null = null;
     try {
       startedAt = await this.deps.readBootInterruption(sessionId);
@@ -193,7 +205,8 @@ export class StartupAutoContinuePending {
     if (this.batch.get(sessionId) !== entry) return;
     this.batch.delete(sessionId);
     if (this.scope === this.deps.currentScope()) {
-      this.restoreInterruption(sessionId, startedAt !== null && startedAt > entry.resolvedThrough ? startedAt : null);
+      this.restoreInterruption(sessionId, startedAt !== null && startedAt > entry.resolvedThrough
+        && (canReveal?.() ?? true) ? startedAt : null);
     }
   }
 }

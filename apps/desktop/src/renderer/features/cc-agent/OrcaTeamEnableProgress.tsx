@@ -25,7 +25,7 @@ export interface WorkerTeamCreationProgress {
   memberStatus: ReadonlyMap<string, ReactNode>;
   memberDisplay?: ReadonlyMap<string, ReturnType<typeof getTeamEnableDisplay>['members'][number]>;
   existingNames?: ReadonlyMap<string, string>;
-  details: (onOpenLimitSettings?: () => void) => ReactNode;
+  details: (onOpenLimitSettings?: (runningRunId?: string) => void) => ReactNode;
   actions: ReactNode;
   onClose: () => void;
   onEscape: () => void;
@@ -153,7 +153,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
       }
     }
   };
-  const details = (onOpenLimitSettings?: () => void) => <>
+  const details = (onOpenLimitSettings?: (runningRunId?: string) => void) => <>
     <h2 className="text-14 font-semibold">{t('orca.teamProgress.title')}</h2>
     <p className="mt-1 text-12 tabular-nums text-[var(--text-secondary)]" aria-live="polite">{summary}</p>
     <div
@@ -172,7 +172,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
         <Button type="button" size="xs" variant="secondary" compact disabled={completing} onClick={() => {
           if (running) {
             onBackground();
-            onOpenLimitSettings();
+            onOpenLimitSettings(run.id);
           } else {
             void finish(onOpenLimitSettings);
           }

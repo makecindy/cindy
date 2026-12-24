@@ -2,7 +2,10 @@ package app.cindy.crashdiagnostics
 
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
@@ -13,13 +16,33 @@ object CrashDiagnosticsStore {
   private const val DIR_NAME = "cindy-crash-diagnostics"
   private const val PENDING_JAVA_FILE = "pending-java-crash.json"
   private const val HISTORY_FILE = "crash-history.json"
+  private const val RESAMPLE_INTERVAL_MS = 60_000L
+  private const val RESAMPLE_LIMIT_MS = 30L * 60_000L
 
   private val installed = AtomicBoolean(false)
   private val lock = Any()
   @Volatile private var latestScene: String? = null
+  private var resampleHandler: Handler? = null
+  private val resampler = SceneResampler(
+    RESAMPLE_INTERVAL_MS, RESAMPLE_LIMIT_MS, SystemClock::elapsedRealtime,
+    post = { delayMs, task ->
+      val handler = resampleHandler ?: HandlerThread("CindyCrashScene", Process.THREAD_PRIORITY_BACKGROUND)
+        .also { it.start() }.let { Handler(it.looper) }.also { resampleHandler = it }
+      handler.postDelayed({ task() }, delayMs)
+    },
+    cancel = { resampleHandler?.removeCallbacksAndMessages(null) },
+  )
 
   fun updateScene(context: Context, states: String, actions: String, origin: String = "", work: String = "") {
-    val scene = CrashProcessSampler.sample(context, states, actions, origin, work)
+    val app = context.applicationContext ?: context
+    resampler.update(
+      states, work,
+      publish = { publishScene(context, CrashProcessSampler.sample(context, states, actions, origin, work)) },
+      resample = { next -> publishScene(app, CrashProcessSampler.sample(app, states, actions, origin, next, native = true)) },
+    )
+  }
+
+  private fun publishScene(context: Context, scene: String?) {
     latestScene = scene
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Api30ExitReasonReader.publishScene(context, scene)
   }
