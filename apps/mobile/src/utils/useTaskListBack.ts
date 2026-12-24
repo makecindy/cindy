@@ -6,10 +6,11 @@ import { taskListScreenAnimation } from '@/session/taskListNavigationPolicy';
 import { homeDismissCount } from '@/session/teammateNavigation';
 import { TaskListTransitionContext } from '@/session/SessionDrawerNavigationContext';
 
-export function useTaskListBack({ animateSinglePop = false } = {}): () => void {
+export function useTaskListBack(options: { singleLevelHomeBack?: () => void } = {}): () => void {
   const router = useRouter();
   const navigation = useNavigation();
   const transition = useContext(TaskListTransitionContext);
+  const singleLevelHomeBack = options.singleLevelHomeBack;
   return useCallback(() => {
     Keyboard.dismiss();
     const go = () => {
@@ -28,16 +29,17 @@ export function useTaskListBack({ animateSinglePop = false } = {}): () => void {
       } as never);
       else router.dismissTo('/devices');
     };
-    if (animateSinglePop) {
+    if (singleLevelHomeBack) {
       const state = navigation.getState();
       if (state && state.index > 0 && stackBackMatchesTaskListReturn(state)
         && taskListScreenAnimation(state.routes[state.index].params) === 'default') {
-        go();
+        if (navigation.isFocused?.() === false) return;
+        singleLevelHomeBack();
         return;
       }
     }
     if (transition?.(go) !== true) go();
-  }, [animateSinglePop, navigation, router, transition]);
+  }, [navigation, router, singleLevelHomeBack, transition]);
 }
 
 export function useTaskListNativeBackMatchesHome(enabled = true): boolean {

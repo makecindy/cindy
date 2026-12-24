@@ -7414,6 +7414,26 @@ describe('native account assignment on the executing computer', () => {
     expect(h.bindings.get('task:created')?.accountId).toBe('second');
     expect(rebuild).toHaveBeenCalledTimes(2);
   });
+  it('keeps the local subscription context separate from the native Codex route and guest grant', async () => {
+    const providerId = 'openai-sub-12345678';
+    h.created[providerId] = { kind: 'openai', name: 'Separate', account: 'second' };
+    h.placement = { 'openai:second': providerId };
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const startSession = vi.fn(async (options: StartSessionOptions) => ({ id: options.sessionId, close: async () => {} }));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession } as unknown as BaseAgent);
+    const handle = await agent.startSession({ sessionId: 'local-context', providerId, model: 'gpt-6' } as StartSessionOptions);
+    try {
+      const invoked = startSession.mock.calls[0]![0];
+      expect(invoked.providerId).toBe('openai');
+      const profile = invoked[NATIVE_SUBSCRIPTION_ACCOUNT];
+      expect(profile?.configDir).toBe('openai/second');
+      expect(profile?.sharedProviderId).toBeUndefined();
+      expect(profile?.contextProviderId).toBe(providerId);
+      expect(getSessionSubscriptionAccount('local-context')).toBe(profile);
+    } finally {
+      await handle.close();
+    }
+  });
   it.each(['anthropic', 'openai'] as const)('keeps shared %s starts within their original provider grant', async kind => {
     const providerId = `${kind}-sub-12345678`;
     h.created[providerId] = { kind, name: 'Separate', account: 'second' };
