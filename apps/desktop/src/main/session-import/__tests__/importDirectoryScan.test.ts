@@ -6,7 +6,7 @@ import path from 'node:path';
 import { utilityProcess } from 'electron';
 import { afterEach, expect, it, vi } from 'vitest';
 import { gitMarkers, inspectDirectory } from '../importDirectoryProcess';
-import { invalidateImportScan, scanImportSources } from '../scan';
+import { invalidateImportScan, scanImportSources, scanImportSourcesForDisplay } from '../scan';
 import type { SourceSession } from '../types';
 import { installImportRuntime } from '../sessionImportOwnership';
 import * as desktopRuntime from '../sessionImportRuntime.desktop';
@@ -121,6 +121,43 @@ it('bounds silent helpers, deduplicates directories and retries from the forced 
   expect(children.every(child => child.kill.mock.calls.length === 1)).toBe(true);
   recover = true;
   expect((await scanImportSources(true)).candidates.every(c => c.missingDir === false)).toBe(true);
+});
+
+it('distinguishes a slow Windows share from confirmed absence without changing cached eligibility', async () => {
+  const share = '\\\\server\\share\\slow';
+  const gone = 'Z:\\gone';
+  const local = 'C:\\local';
+  fixtures.sessions = [share, share, gone, local].map((cwd, i) => ({
+    source: 'codex', sourceSessionId: String(i), cwd, title: String(i), createdAt: 0, updatedAt: 0,
+    archived: false, sizeBytes: 0, locator: '',
+  }));
+  let delay = 2600;
+  const probes: string[] = [];
+  class Child extends EventEmitter {
+    kill() { return true; }
+    postMessage(cwd: string) {
+      probes.push(cwd);
+      setTimeout(() => this.emit('message', { exists: cwd !== gone, worktreeRoot: null }), cwd === share ? delay : 20);
+    }
+  }
+  vi.spyOn(utilityProcess, 'fork').mockImplementation(() => new Child() as unknown as Electron.UtilityProcess);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const scan = async (force: boolean) => {
+    const result = scanImportSourcesForDisplay(force);
+    await vi.runAllTimersAsync();
+    return (await result).candidates.map(c => c.missingDir);
+  };
+  const raw = scanImportSources();
+  expect(await scan(false)).toEqual([null, null, true, false]);
+  expect(await scan(false)).toEqual([null, null, true, false]);
+  expect(await scanImportSources()).toBe(await raw);
+  expect((await raw).candidates.map(c => c.missingDir)).toEqual([true, true, true, false]);
+  expect(probes).toEqual([share, gone, local]);
+  expect(await scan(true)).toEqual([false, false, true, false]);
+  delay = 5400;
+  expect(await scan(true)).toEqual([null, null, true, false]);
+  delay = 20;
+  expect(await scan(true)).toEqual([false, false, true, false]);
 });
 
 it('retries timed-out Windows directories when a forced scan joins an in-flight scan', async () => {

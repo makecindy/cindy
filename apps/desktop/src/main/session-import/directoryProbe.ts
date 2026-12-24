@@ -7,14 +7,13 @@ const DIRECTORY_TIMEOUT_MS = 2000;
 const RESCAN_EXTRA_MS = 3000;
 
 type ProbeRequest = string | { encodedProject: string };
-type ProbeResponse<Request> = Request extends string ? DirectoryInfo : string;
+type ProbeResponse<Request> = Request extends string ? DirectoryInfo | 'timeout' : string;
 
 class DirectoryProbeTimeout extends Error {}
 
 export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
   run: (probe: (request: Request) => Promise<ProbeResponse<Request> | null>) => Promise<Result>,
   waitForSlowDirectory = false,
-  onMissingTimeout?: () => void,
 ): Promise<Result> {
   const runtime = importRuntime();
   let child: ReturnType<typeof runtime.startProbe> | undefined;
@@ -68,8 +67,7 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
     } catch (error) {
       await closeChild();
       if (error instanceof DirectoryProbeTimeout && partial === null && typeof request === 'string' && isWindowsPathLike(request)) {
-        onMissingTimeout?.();
-        return { exists: false, worktreeRoot: null } as ProbeResponse<Request>;
+        return 'timeout' as ProbeResponse<Request>;
       }
       return partial;
     }
