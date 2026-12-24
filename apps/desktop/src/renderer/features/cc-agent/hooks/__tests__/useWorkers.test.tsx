@@ -1142,6 +1142,39 @@ describe('useWorkers / worker projection store', () => {
     }
   });
 
+  it('applies a returning device settings read after a round trip rebind and never leaves the intermediate device limits in the snapshot', async () => {
+    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+    const bind = (device: 'a' | 'b') => {
+      remoteProjectsStore.setDeviceSessions('dev-trip-a', 'Mac A', device === 'a' ? [leadSession('trip-lead')] : []);
+      remoteProjectsStore.setDeviceSessions('dev-trip-b', 'Mac B', device === 'b' ? [leadSession('trip-lead')] : []);
+    };
+    try {
+      bind('a');
+      const firstA = deferred<unknown>();
+      mocks.getCollaborationSettings
+        .mockReset()
+        .mockReturnValueOnce(firstA.promise)
+        .mockResolvedValueOnce({ workerSoftLimit: 3, workerHardLimit: 9 })
+        .mockRejectedValueOnce(new Error('transient'));
+
+      const hook = renderHook(() => useWorkers('trip-lead'));
+      const readA = revalidateActiveWorkerSettings('trip-lead');
+      bind('b');
+      await expect(revalidateActiveWorkerSettings('trip-lead')).resolves.toMatchObject({ status: 'applied', hardLimit: 9 });
+      bind('a');
+      await expect(revalidateActiveWorkerSettings('trip-lead')).resolves.toEqual({ status: 'failed', hardLimit: null });
+      expect(hook.result.current.hardLimit).not.toBe(9);
+
+      firstA.resolve({ workerSoftLimit: 2, workerHardLimit: 5 });
+      await expect(readA).resolves.toMatchObject({ status: 'applied', hardLimit: 5 });
+      await waitFor(() => expect(hook.result.current.hardLimit).toBe(5));
+    } finally {
+      remoteProjectsStore.setDeviceSessions('dev-trip-a', 'Mac A', []);
+      remoteProjectsStore.setDeviceSessions('dev-trip-b', 'Mac B', []);
+      __resetStickySessionOriginForTest();
+    }
+  });
+
   it('keeps an in-flight settings read of an unrelated peer valid while other peers fill the bounded settlement table', async () => {
     const reopenListeners = new Set<(payload: { deviceId: string }) => void>();
     Object.assign((window as unknown as { electronAPI: Record<string, unknown> }).electronAPI, {

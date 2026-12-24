@@ -1076,6 +1076,18 @@ function requestWorkerSettings(
     entry.settingsInFlight = null;
     entry.settingsInFlightPassive = false;
     entry.settingsUpdatedAt = 0;
+    entry.settingsAppliedSeq = 0;
+    if (
+      entry.snapshot.hardLimit !== DEFAULT_SNAPSHOT.hardLimit ||
+      entry.snapshot.softLimit !== DEFAULT_SNAPSHOT.softLimit
+    ) {
+      entry.snapshot = {
+        ...entry.snapshot,
+        hardLimit: DEFAULT_SNAPSHOT.hardLimit,
+        softLimit: DEFAULT_SNAPSHOT.softLimit,
+      };
+      emitEntry(entry);
+    }
   }
   if (isScopedPeer(leadDeviceId)) {
     return Promise.resolve({ status: 'failed', hardLimit: null });
