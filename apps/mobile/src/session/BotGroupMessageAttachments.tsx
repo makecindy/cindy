@@ -37,7 +37,6 @@ import type { NormalizedAttachment } from "./messageNormalize";
 import {
   buildAttachmentPayload,
   isPayloadDirectPreviewableUrl,
-  type MessagePayload,
 } from "./messagePayload";
 import type { ResolveRemoteMediaFn } from "./remoteMedia";
 
@@ -170,15 +169,6 @@ export function BotGroupMessageAttachments({
     }
     setDeviceFile(attachment);
   };
-  const open = (payload: MessagePayload) => {
-    if (payload.kind === "media") {
-      setDeviceFile(
-        readyAttachments.find(
-          (attachment) => attachment.url === payload.media.url,
-        ) ?? null,
-      );
-    }
-  };
   return (
     <>
       {runs.map((run, index) =>
@@ -198,7 +188,7 @@ export function BotGroupMessageAttachments({
             messageKey={index === 0 ? messageId : `${messageId}:${index}`}
             align={align}
             layout={layout}
-            onOpen={open}
+            onOpenImage={(index) => openDeviceFile(run.attachments[index])}
             onOpenFile={(index) => openDeviceFile(run.attachments[index])}
             onResolveRemoteMedia={onResolveRemoteMedia}
             usePreviewState={useState}
@@ -652,13 +642,9 @@ function ServerAttachments({
               messageKey={run.attachments[0]!.id}
               align={align}
               layout={layout}
-              onOpen={(payload) => {
-                if (payload.kind === "media") {
-                  const attachment = run.attachments.find(
-                    (item) => item.url === payload.media.url,
-                  );
-                  if (attachment) void open(attachment.id);
-                }
+              onOpenImage={(index) => {
+                const attachment = run.attachments[index];
+                if (attachment) open(attachment.id);
               }}
               onImageError={(index) => {
                 const attachment = run.attachments[index];

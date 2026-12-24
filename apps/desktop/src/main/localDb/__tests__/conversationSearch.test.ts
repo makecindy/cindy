@@ -659,20 +659,46 @@ describe('explicit task search', () => {
       db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
         .run('m-partial', 'c-partial', 'scattered', 'assistant', 'Build Build Build', 250, null);
 
-      mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
-        hits: [],
-        sessions: {},
-        vectorUsed: false,
-        vectorSkipReason: null,
-        nextOffset: null,
-        hasMore: false,
-        poolSize: 0,
-        poolCapped: false,
-      });
-      await searchConversations({ query: 'ios_build_manifest' });
-      expect(mocks.searchChatHistoryHybrid).toHaveBeenLastCalledWith(
-        expect.objectContaining({ query: 'ios_build_manifest', skipVector: true }),
-      );
+      for (const compoundQuery of [
+        'ios_build_manifest',
+        'Directory.Build.targets',
+        'maker:get-session',
+        'cindy-github',
+        '.env',
+        '--force-with-lease',
+      ]) {
+        mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
+          hits: [],
+          sessions: {},
+          vectorUsed: false,
+          vectorSkipReason: null,
+          nextOffset: null,
+          hasMore: false,
+          poolSize: 0,
+          poolCapped: false,
+        });
+        await searchConversations({ query: compoundQuery });
+        expect(mocks.searchChatHistoryHybrid).toHaveBeenLastCalledWith(
+          expect.objectContaining({ query: compoundQuery, skipVector: true }),
+        );
+      }
+
+      for (const nonCompoundQuery of ['done.', 'error: timeout', 'cindy-github hotfix']) {
+        mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
+          hits: [],
+          sessions: {},
+          vectorUsed: false,
+          vectorSkipReason: null,
+          nextOffset: null,
+          hasMore: false,
+          poolSize: 0,
+          poolCapped: false,
+        });
+        await searchConversations({ query: nonCompoundQuery });
+        expect(mocks.searchChatHistoryHybrid).toHaveBeenLastCalledWith(
+          expect.objectContaining({ query: nonCompoundQuery, skipVector: false }),
+        );
+      }
 
       mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
         hits: [
@@ -709,7 +735,45 @@ describe('explicit task search', () => {
         poolSize: 2,
         poolCapped: false,
       });
-      const ranked = await searchConversations({ query: 'Directory.Build.targets', semanticMode: 'keyword' });
+      const compoundOnly = await searchConversations({ query: 'Directory.Build.targets', semanticMode: 'keyword' });
+      expect(compoundOnly.results.map((item) => item.session.id)).toEqual(['exact']);
+
+      mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
+        hits: [
+          {
+            messageId: 'm-partial',
+            sessionId: 'scattered',
+            role: 'assistant',
+            createdAt: 250,
+            snippet: 'Build Build Build',
+            score: 0.03,
+            ftsRank: 1,
+            vectorRank: null,
+            vectorDistance: null,
+            context: [{ id: 'm-partial', sessionId: 'scattered', role: 'assistant', content: 'Build Build Build', toolUseId: null, agentMeta: null, createdAt: 250, rewindAt: null, isHit: true }],
+          },
+          {
+            messageId: 'm-exact',
+            sessionId: 'exact',
+            role: 'assistant',
+            createdAt: 200,
+            snippet: 'read Directory.Build.targets now',
+            score: 0.01,
+            ftsRank: 2,
+            vectorRank: null,
+            vectorDistance: null,
+            context: [{ id: 'm-exact', sessionId: 'exact', role: 'assistant', content: 'read Directory.Build.targets now', toolUseId: null, agentMeta: null, createdAt: 200, rewindAt: null, isHit: true }],
+          },
+        ],
+        sessions: {},
+        vectorUsed: false,
+        vectorSkipReason: null,
+        nextOffset: null,
+        hasMore: false,
+        poolSize: 2,
+        poolCapped: false,
+      });
+      const ranked = await searchConversations({ query: 'Directory Build targets', semanticMode: 'keyword' });
       expect(ranked.results.map((item) => item.session.id)).toEqual(['exact', 'scattered']);
     } finally { clearCurrentDbClient(client); db.close(); }
   });
