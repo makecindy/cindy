@@ -208,9 +208,6 @@ export function validateVoiceInputCustomAsrConfig(
     if (!providerId) {
       const httpUrlError = validateVoiceInputCustomAsrHttpUrl(websocketUrl);
       if (httpUrlError) return { ok: false, error: httpUrlError };
-    } else if (websocketUrl) {
-      const httpUrlError = validateVoiceInputCustomAsrHttpUrl(websocketUrl);
-      if (httpUrlError) return { ok: false, error: httpUrlError };
     }
   } else {
     const websocketUrlError = validateVoiceInputCustomAsrWebsocketUrl(websocketUrl);
@@ -226,7 +223,7 @@ export function validateVoiceInputCustomAsrConfig(
     ok: true,
     value: {
       protocol,
-      websocketUrl,
+      websocketUrl: providerId ? '' : websocketUrl,
       model,
       ...(providerId ? { providerId } : {}),
     },

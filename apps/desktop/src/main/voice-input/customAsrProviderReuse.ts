@@ -1,4 +1,4 @@
-import type { AgentKind, Catalog, Provider } from '@cindy/model-providers';
+import { defaultWireProtocol, type AgentKind, type Catalog, type Provider } from '@cindy/model-providers';
 
 import {
   isLoopbackCustomAsrUrl,
@@ -47,27 +47,46 @@ function isEligibleUserProvider(provider: Provider): boolean {
   return provider.auth.method === 'apiKey' || provider.auth.method === 'none';
 }
 
+type ReusableRoute = {
+  baseUrl: string;
+} & (
+  | { status: 'ready'; apiKey: string | null }
+  | { status: 'disabled' | 'invalid-url' | 'unsupported-auth' | 'missing-credential' }
+);
+
 function selectOpenAiCompatibleRoute(
   provider: Provider,
-): { agent: AgentKind; baseUrl: string; authStrategy: string; disabled: boolean } | null {
-  let fallback: { agent: AgentKind; baseUrl: string; authStrategy: string; disabled: boolean } | null = null;
+  readKey: ReadCustomProviderKeyFn,
+): ReusableRoute | null {
+  let unavailable: ReusableRoute | null = null;
+  let missingCredential: ReusableRoute | null = null;
   for (const agent of RUNTIME_PREFERENCE) {
     const route = provider.routing[agent];
-    if (!route || !route.wireProtocol || !OPENAI_COMPATIBLE_WIRE_PROTOCOLS.has(route.wireProtocol)) {
+    if (!route || !OPENAI_COMPATIBLE_WIRE_PROTOCOLS.has(route.wireProtocol ?? defaultWireProtocol(agent))) {
       continue;
     }
-    const candidate = {
-      agent,
-      baseUrl: route.upstream.trim().replace(/\/+$/, ''),
-      authStrategy: route.authStrategy,
-      disabled: Boolean(route.disabled),
-    };
-    if (!candidate.disabled && validateVoiceInputCustomAsrHttpUrl(candidate.baseUrl) === null) {
-      return candidate;
+    const baseUrl = route.upstream.trim().replace(/\/+$/, '');
+    if (route.disabled) {
+      unavailable ??= { baseUrl, status: 'disabled' };
+      continue;
     }
-    if (!fallback) fallback = candidate;
+    if (validateVoiceInputCustomAsrHttpUrl(baseUrl)
+      || (provider.auth.method === 'none' && !isLoopbackCustomAsrUrl(baseUrl))) {
+      unavailable ??= { baseUrl, status: 'invalid-url' };
+      continue;
+    }
+    if (provider.auth.method === 'none' && route.authStrategy === 'none') {
+      return { baseUrl, status: 'ready', apiKey: null };
+    }
+    if (provider.auth.method !== 'apiKey' || route.authStrategy !== 'api-key-header') {
+      unavailable ??= { baseUrl, status: 'unsupported-auth' };
+      continue;
+    }
+    const apiKey = readKey(provider.id, agent)?.trim();
+    if (apiKey) return { baseUrl, status: 'ready', apiKey };
+    missingCredential ??= { baseUrl, status: 'missing-credential' };
   }
-  return fallback;
+  return missingCredential ?? unavailable;
 }
 
 export function listReusableCustomAsrProviders(
@@ -77,57 +96,18 @@ export function listReusableCustomAsrProviders(
   const results: CustomAsrReusableProviderSummary[] = [];
   for (const provider of catalog.providers) {
     if (!isEligibleUserProvider(provider)) continue;
-    const route = selectOpenAiCompatibleRoute(provider);
+    const route = selectOpenAiCompatibleRoute(provider, readKey);
     if (!route) continue;
-    const authMethod = provider.auth.method as 'apiKey' | 'none';
-    const urlError = validateVoiceInputCustomAsrHttpUrl(route.baseUrl);
-    if (route.disabled) {
-      results.push({
-        id: provider.id,
-        name: provider.name,
-        baseUrl: route.baseUrl,
-        authMethod,
-        credentialConfigured: false,
-        supported: false,
-        unsupportedReason: 'disabled',
-      });
-      continue;
-    }
-    if (urlError) {
-      results.push({
-        id: provider.id,
-        name: provider.name,
-        baseUrl: route.baseUrl,
-        authMethod,
-        credentialConfigured: false,
-        supported: false,
-        unsupportedReason: 'invalid-url',
-      });
-      continue;
-    }
-    if (authMethod === 'none') {
-      const allowed = route.authStrategy === 'none' && isLoopbackCustomAsrUrl(route.baseUrl);
-      results.push({
-        id: provider.id,
-        name: provider.name,
-        baseUrl: route.baseUrl,
-        authMethod,
-        credentialConfigured: allowed,
-        supported: allowed,
-        ...(allowed ? {} : { unsupportedReason: 'invalid-url' as const }),
-      });
-      continue;
-    }
-    const credentialConfigured = route.authStrategy === 'api-key-header'
-      && Boolean(readKey(provider.id, route.agent)?.trim());
     results.push({
       id: provider.id,
       name: provider.name,
       baseUrl: route.baseUrl,
-      authMethod,
-      credentialConfigured,
-      supported: true,
-      ...(credentialConfigured ? {} : { unsupportedReason: 'missing-credential' as const }),
+      authMethod: provider.auth.method as 'apiKey' | 'none',
+      credentialConfigured: route.status === 'ready',
+      supported: route.status === 'ready' || route.status === 'missing-credential',
+      ...(route.status !== 'ready' && route.status !== 'unsupported-auth'
+        ? { unsupportedReason: route.status }
+        : {}),
     });
   }
   return results;
@@ -163,62 +143,37 @@ export function resolveCustomAsrHttpConnection(
         error: 'The selected model provider cannot be reused for custom HTTP batch transcription.',
       };
     }
-    const route = selectOpenAiCompatibleRoute(provider);
-    if (!route || route.disabled) {
+    const route = selectOpenAiCompatibleRoute(provider, readKey);
+    if (!route || route.status === 'disabled') {
       return {
         ok: false,
         failureReason: 'custom-asr-provider-unavailable',
         error: 'The selected model provider does not support OpenAI-compatible HTTP batch transcription.',
       };
     }
-    const urlError = validateVoiceInputCustomAsrHttpUrl(route.baseUrl);
-    if (urlError) {
-      return {
-        ok: false,
-        failureReason: 'custom-asr-provider-unavailable',
-        error: 'The selected model provider endpoint is not valid for HTTP batch transcription.',
-      };
-    }
-    const endpointUrl = resolveVoiceInputCustomAsrTranscriptionUrl(route.baseUrl);
-    if (provider.auth.method === 'none') {
-      if (route.authStrategy !== 'none' || !isLoopbackCustomAsrUrl(route.baseUrl)) {
-        return {
-          ok: false,
-          failureReason: 'custom-asr-provider-unavailable',
-          error: 'Unauthenticated model provider reuse is only allowed for local loopback endpoints.',
-        };
-      }
-      return {
-        ok: true,
-        source: 'provider',
-        providerId: provider.id,
-        endpointUrl,
-        apiKey: null,
-        allowUnauthenticated: true,
-      };
-    }
-    if (route.authStrategy !== 'api-key-header') {
-      return {
-        ok: false,
-        failureReason: 'custom-asr-provider-unavailable',
-        error: 'The selected model provider uses an unsupported authentication mode for HTTP batch transcription.',
-      };
-    }
-    const apiKey = readKey(provider.id, route.agent)?.trim() || null;
-    if (!apiKey) {
+    if (route.status === 'missing-credential') {
       return {
         ok: false,
         failureReason: 'custom-asr-key-missing',
         error: 'API key is required for the selected model provider.',
       };
     }
+    if (route.status !== 'ready') {
+      return {
+        ok: false,
+        failureReason: 'custom-asr-provider-unavailable',
+        error: route.status === 'invalid-url'
+          ? 'The selected model provider endpoint is not valid for HTTP batch transcription.'
+          : 'The selected model provider uses an unsupported authentication mode for HTTP batch transcription.',
+      };
+    }
     return {
       ok: true,
       source: 'provider',
       providerId: provider.id,
-      endpointUrl,
-      apiKey,
-      allowUnauthenticated: false,
+      endpointUrl: resolveVoiceInputCustomAsrTranscriptionUrl(route.baseUrl),
+      apiKey: route.apiKey,
+      allowUnauthenticated: route.apiKey === null,
     };
   }
 

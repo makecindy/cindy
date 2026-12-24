@@ -69,6 +69,15 @@ describe('custom ASR HTTP batch URL validation and normalization', () => {
     expect(resolveVoiceInputCustomAsrTranscriptionUrl(input)).toBe(expected);
   });
 
+  it('discards a standalone endpoint from a provider-backed configuration', () => {
+    expect(validateVoiceInputCustomAsrConfig({
+      protocol: 'openai-http-batch',
+      websocketUrl: 'https://old.example.test/v1',
+      model: 'whisper-1',
+      providerId: 'openai-api',
+    })).toMatchObject({ ok: true, value: { providerId: 'openai-api', websocketUrl: '' } });
+  });
+
   it('validates openai-http-batch configs for both standalone URL and reused providerId', () => {
     expect(validateVoiceInputCustomAsrConfig({
       protocol: 'openai-http-batch',

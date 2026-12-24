@@ -201,13 +201,16 @@ export async function transcribeOpenAiCompatibleAudioFile(
   }, timeoutMs);
 
   let response: Response;
+  let text: string;
   try {
     response = await outboundFetch(input.endpointUrl, {
       method: 'POST',
+      redirect: 'error',
       headers,
       body: form,
       signal: controller.signal,
     });
+    text = await response.text();
   } catch (error) {
     if (controller.signal.aborted) {
       throw new Error(`Transcription request timed out after ${timeoutMs}ms`, { cause: error });
@@ -217,7 +220,6 @@ export async function transcribeOpenAiCompatibleAudioFile(
     clearTimeout(timer);
   }
 
-  const text = await response.text();
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);

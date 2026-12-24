@@ -2053,9 +2053,10 @@ function assertCustomAsrCredentialScope(
   patch: VoiceInputModelSelectionPatch,
   secretUpdate: CustomAsrSecretUpdate,
 ): void {
-  if (!Object.prototype.hasOwnProperty.call(patch, 'customAsr')) return;
-  if (!patch.customAsr) return;
-  if (patch.customAsr.providerId) {
+  const hasCustomAsrPatch = Object.prototype.hasOwnProperty.call(patch, 'customAsr');
+  const nextCustomAsr = hasCustomAsrPatch ? patch.customAsr : currentSelection.customAsr;
+  if (!nextCustomAsr) return;
+  if (nextCustomAsr.providerId) {
     if (secretUpdate.action === 'set') {
       throwIpcError(
         'INVALID_PARAMS',
@@ -2064,12 +2065,12 @@ function assertCustomAsrCredentialScope(
     }
     return;
   }
-  if (secretUpdate.action !== 'none') return;
+  if (!hasCustomAsrPatch || secretUpdate.action !== 'none') return;
   if (!getProviderSecretStore().has('voice-asr')) return;
 
   if (!canReuseVoiceInputCustomAsrCredential(
-    currentSelection.customAsr?.websocketUrl,
-    patch.customAsr.websocketUrl,
+    currentSelection.customAsr?.providerId ? undefined : currentSelection.customAsr?.websocketUrl,
+    nextCustomAsr.websocketUrl,
   )) {
     throwIpcError(
       'INVALID_PARAMS',

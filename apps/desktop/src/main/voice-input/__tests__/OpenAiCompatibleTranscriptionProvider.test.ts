@@ -57,6 +57,7 @@ describe('OpenAiCompatibleTranscriptionProvider', () => {
 
     const form = requestInit?.body as FormData;
     expect(requestUrl).toBe('https://asr.example.test/proxy/v1/audio/transcriptions');
+    expect(requestInit?.redirect).toBe('error');
     expect(requestInit?.method).toBe('POST');
     expect(requestInit?.headers).toEqual({ Authorization: 'Bearer sk-byok-secret' });
     expect(form.get('model')).toBe('whisper-1');
@@ -144,6 +145,30 @@ describe('OpenAiCompatibleTranscriptionProvider', () => {
     expect((caught as Error).message).not.toContain('sk-byok-secret-value');
     expect(classifyVoiceInputConnectionTestError(caught)).toBe('authentication-failed');
     expect(reportKeyRejectedMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the request timeout active while reading the response body', async () => {
+    vi.useFakeTimers();
+    const body = Promise.withResolvers<string>();
+    outboundFetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      init.signal?.addEventListener('abort', () => body.reject(init.signal?.reason), { once: true });
+      return { ok: true, text: () => body.promise };
+    });
+    try {
+      const result = transcribeOpenAiCompatibleAudioFile({
+        endpointUrl: 'https://asr.example.test/v1/audio/transcriptions',
+        apiKey: 'sk-byok',
+        model: 'whisper-1',
+        bytes: Buffer.from('wav-bytes'),
+        timeoutMs: 100,
+      }).catch(classifyVoiceInputConnectionTestError);
+
+      await vi.advanceTimersByTimeAsync(100);
+      body.resolve(JSON.stringify({ text: 'late response' }));
+      await expect(result).resolves.toBe('timeout');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rejects 2xx responses that are not valid JSON with a string text field', async () => {

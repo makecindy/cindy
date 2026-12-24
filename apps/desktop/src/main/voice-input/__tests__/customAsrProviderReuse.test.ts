@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Catalog, Provider } from '@cindy/model-providers';
+import { buildUserProvider, type Catalog, type Provider } from '@cindy/model-providers';
 
 import {
   listReusableCustomAsrProviders,
@@ -96,6 +96,52 @@ describe('customAsrProviderReuse', () => {
     'xd:codex': 'sk-gateway-must-never-be-used',
   };
   const readKey = (providerId: string, agent: string) => keys[`${providerId}:${agent}`] ?? null;
+
+  it.each(['codex', 'pi'] as const)('uses the configured %s runtime endpoint and key together', (agent) => {
+    const provider = buildUserProvider({
+      id: 'asr-relay',
+      name: 'ASR Relay',
+      runtimes: {
+        codex: { baseUrl: 'https://codex.example.test/v1', wireProtocol: 'openai-responses', models: [] },
+        pi: { baseUrl: 'https://pi.example.test/v1', wireProtocol: 'openai-chat', models: [] },
+      },
+    });
+    expect(provider.routing.codex?.wireProtocol).toBeUndefined();
+    const runtimeCatalog = { ...catalog, providers: [provider] };
+    const readRuntimeKey = (_id: string, runtime: string) => runtime === agent ? 'runtime-key' : null;
+    expect(listReusableCustomAsrProviders(runtimeCatalog, readRuntimeKey)).toEqual([
+      expect.objectContaining({
+        baseUrl: `https://${agent}.example.test/v1`,
+        supported: true,
+        credentialConfigured: true,
+      }),
+    ]);
+    expect(resolveCustomAsrHttpConnection(
+      { protocol: 'openai-http-batch', websocketUrl: '', model: 'whisper-1', providerId: provider.id },
+      runtimeCatalog,
+      readRuntimeKey,
+      () => null,
+    )).toMatchObject({
+      ok: true,
+      endpointUrl: `https://${agent}.example.test/v1/audio/transcriptions`,
+      apiKey: 'runtime-key',
+    });
+  });
+
+  it('reports incompatible authentication as unsupported', () => {
+    const provider = makeProvider({
+      id: 'unsupported-auth',
+      name: 'Unsupported auth',
+      routing: { codex: {
+        upstream: 'https://relay.example.test/v1',
+        wireProtocol: 'openai-responses',
+        authStrategy: 'none',
+      } },
+    });
+    expect(listReusableCustomAsrProviders({ ...catalog, providers: [provider] }, readKey)).toEqual([
+      expect.objectContaining({ supported: false, credentialConfigured: false }),
+    ]);
+  });
 
   it('lists only user OpenAI-compatible providers and never exposes secrets or Cindy gateway', () => {
     const list = listReusableCustomAsrProviders(catalog, readKey);
