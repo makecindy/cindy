@@ -6,6 +6,7 @@ import { SettingsSidebarNav } from '../../../src/renderer/components/settings/Se
 import { TAB_IDS } from '../../../src/renderer/lib/tabLabels';
 import { ImBotSection } from '../../../src/renderer/components/settings/ImBotSection';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
+import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import { IM_DEFAULT_SETTINGS } from '../../../src/shared/imDefaultSettings';
@@ -86,8 +87,11 @@ void mountPage({
       chat('-1002', '周末徒步群', { members: true, membersPaused: true }),
       chat('-1003', '家里人'),
     ];
+    const feishuChats = [telegramChats[0], chat('oc_demo', '视频测试群', { receiveTopicVideos: false })];
     const wecomChats = [telegramChats[0], chat('wrk-fixture-120456', null), chat('wrk-fixture-987654', null)];
-    const chatsFor = (channel: string) => channel === 'wecom' ? wecomChats : telegramChats;
+    let existingTasks = ctx.data.existingTasks ?? [];
+    let sources: Array<Record<string, unknown>> = [];
+    const chatsFor = (channel: string) => channel === 'feishu' ? feishuChats : channel === 'wecom' ? wecomChats : telegramChats;
     function updateChat(channel: string, chatId: string, patch: Partial<ReturnType<typeof chat>>) {
       const chats = chatsFor(channel);
       const index = chats.findIndex((item) => item.chatId === chatId);
@@ -109,9 +113,17 @@ void mountPage({
       },
       maker: {
         imDefaultSettingsGet: async () => settings,
+        imDefaultSettingsSet: async () => settings,
+        imExistingTasksList: async () => ({ tasks: existingTasks }),
+        imExistingTasksFollowDefault: async (sessionIds: string[]) => {
+          existingTasks = existingTasks.map((task: { sessionId: string }) =>
+            sessionIds.includes(task.sessionId) ? { ...task, followsDefault: true } : task);
+          return { tasks: existingTasks, changed: sessionIds.length };
+        },
         imChatSettingsList: async (channel: string) => chatList(channel),
         imChatSettingsSet: async (channel: string, chatId: string, patch: Record<string, unknown>) =>
-          updateChat(channel, chatId, typeof patch.members === 'boolean' ? { members: patch.members, membersPaused: false }
+          updateChat(channel, chatId, typeof patch.receiveTopicVideos === 'boolean' ? patch
+            : typeof patch.members === 'boolean' ? { members: patch.members, membersPaused: false }
             : typeof patch.memberLimit === 'number' ? { memberLimit: patch.memberLimit, membersPaused: false } : {}),
         imChatSettingsResumeMembers: async (channel: string, chatId: string) =>
           updateChat(channel, chatId, { membersPaused: false }),
@@ -208,7 +220,17 @@ void mountPage({
       hookControl: {
         getSharedProjectPrefs: async () => ({ prefs: { prefs } }),
         onSharedProjectPrefsChanged: subscription('hook-shared-prefs'),
-        getWorkspaceProviderSources: async () => ({ entries: [] }),
+        get: async () => ({ hook: { workspaces: Object.fromEntries(projects.map(({ dir, name }) => [name, dir])) } }),
+        setSharedProjectPrefs: async (workspace: string, patch: Record<string, unknown>) => {
+          const index = prefs.findIndex((row) => row.workspace === workspace);
+          prefs[index] = { ...prefs[index], ...patch };
+          return { prefs: { prefs } };
+        },
+        setWorkspaceProviderSource: async (entry: Record<string, unknown>) => {
+          sources = [...sources.filter((row) => row.workspace !== entry.workspace), entry];
+          return { entries: sources };
+        },
+        getWorkspaceProviderSources: async () => ({ entries: sources }),
         onWorkspaceProviderSourcesChanged: subscription('hook-sources'),
         onTelegramBehaviorChanged: subscription('telegram-behavior'),
         listTelegramGroups: async () => ({ groups: [] }),
@@ -217,6 +239,7 @@ void mountPage({
   },
   render: (ctx) => (
     <ConfirmDialogProvider>
+      <ToastContainer />
       {ctx.data.sidebar ? <ImSettingsPage /> : <main className="min-h-screen bg-[var(--surface)] px-8 py-8 text-[var(--text-primary)]">
         <div className="mx-auto w-full max-w-[720px]">
           <ImBotSection targetGroup={null} />
