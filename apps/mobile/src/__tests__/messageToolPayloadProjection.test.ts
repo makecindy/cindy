@@ -175,6 +175,20 @@ describe('projectLargeSettledToolInputs', () => {
     expect(second[0]).toBe(first[0]);
   });
 
+  it('reads the current input and metadata when a large source row is reused', () => {
+    const payload = 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1);
+    const rows = toolPair('Read', { file_path: 'original', payload });
+    const use = rows[0];
+    expect(projectLargeSettledToolInputs(rows)[0].mobileToolInputProjection?.summary).toContain('original');
+    use.content = { toolName: 'Read', toolUseId: 'toolu-1', input: { file_path: 'revised', payload } };
+    use.rowid = 10;
+    const updated = projectLargeSettledToolInputs(rows)[0];
+    expect(updated.rowid).toBe(10);
+    expect(updated.mobileToolInputProjection?.summary).toContain('revised');
+    use.content = { toolName: 'Read', toolUseId: 'toolu-1', input: { file_path: 'small' } };
+    expect(projectLargeSettledToolInputs(rows)[0]).toBe(use);
+  });
+
   it('does not inspect the same settled small input again on later normalizations', () => {
     let inspectionCount = 0;
     const rows = toolPair('WebFetch', {

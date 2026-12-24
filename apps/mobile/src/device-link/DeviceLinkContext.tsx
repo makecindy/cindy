@@ -10,7 +10,7 @@ import {
 import { DirectLinkTransport } from './DirectLinkTransport';
 import { tryMobilePeerInvoke, resetMobilePeer } from './peerFileRegistry';
 import { isHistoryViewUnavailable, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
-import { findRemoteHistoryView } from '@/session/remoteHistoryView';
+import { buildRemoteHistoryFreshnessKey, findRemoteHistoryView } from '@/session/remoteHistoryView';
 import {
   invalidateControlledPluginEnginesCache,
   invalidatePluginEnginesCache,
@@ -85,6 +85,7 @@ import {
   PROTOCOL_VERSION,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   COMPOSER_DRAFT_CHANGED_CHANNEL,
+  SESSION_SYNC_CHANNEL,
   parseComposerDraftChangedEvent,
   parseRemoteResourceChangedPayload,
   parseRemoteVoiceCallPushPayload,
@@ -288,6 +289,7 @@ import {
   expediteDeviceResponsivenessProbe,
   isDeviceProbeDue,
   noteAppLifecycleState,
+  noteLocalLifecycleInterruption,
   resetDeviceResponsivenessTracking,
   settleDeviceSend,
   unresponsiveDevicesStore,
@@ -408,6 +410,7 @@ export interface DeviceLinkInvokeOptions {
   legacyHistoryConfirmation?: true;
   onRequestWritten?: () => void;
   onNotSent?: () => void;
+  requestTimeoutMs?: number;
 }
 
 export interface MobileViewPackageLink {
@@ -1761,8 +1764,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     let sessionUpgrade: MobileAgentNetSessionUpgradeController | null = null;
     let lastSuspendResetAt = Number.NEGATIVE_INFINITY;
     const resetAfterSuspendOnce = () => {
+      noteLocalLifecycleInterruption();
       if (!agentNetEnabled) return;
-      const now = Date.now();
+      const now = performance.now();
       if (now - lastSuspendResetAt < 2_000) return;
       lastSuspendResetAt = now;
       resetMobileAgentNetAfterSuspend();
@@ -2002,7 +2006,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             addresses: ips?.length ?? 0,
           });
           if (effectiveAppState === 'active') {
-            if (agentNetEnabled) notifyMobileAgentNetNetworkChanged({ routeChanged: false });
+            if (primaryEncrypted || agentNetEnabled || isMobileAgentNetActive()) notifyMobileAgentNetNetworkChanged({ routeChanged: false });
             client.notifyNetworkChanged({ urgent: true });
           }
           return;
@@ -3065,7 +3069,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           }
           return sendInvokeWithAccessHandling<T>(client, deviceId, requestChannel, requestArgs, {
             cancelWhileQueued: opts?.cancelWhileQueued, playbackDemand: opts?.playbackDemand, onQueued: tail?.queued,
-            beforeDispatch: tail?.dispatch, preSend: check, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten, viaTransport,
+            beforeDispatch: tail?.dispatch, preSend: check, background: opts?.background, noResultCache: opts?.noResultCache,
+            requestTimeoutMs: opts?.requestTimeoutMs, onRequestWritten, viaTransport,
           }).catch((err) => {
             noteSharedTaskPeerOffline(client, deviceId, err);
             throw err;
@@ -3670,7 +3675,10 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
   } else if (historyView && push.channel === 'local-db:sessions:patched' && typeof patch?.clearedAt === 'string') {
     remoteSessionStore.invalidateSessionMessageWindow(historySessionId as string, env.src);
     historyView.reset();
-  } else if (historyView?.getSnapshot().ready && (
+  } else if (historyView && push.channel === SESSION_SYNC_CHANNEL
+    && (push.payload as { resyncRequired?: unknown } | null)?.resyncRequired === true) {
+    historyView.noteRemoteChange();
+  } else if (historyView && (
     push.channel === 'local-db:messages:created'
     || push.channel === 'maker:status-changed'
     || (push.channel === 'maker:interaction-dismissed'
@@ -3678,7 +3686,12 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
       && typeof push.payload === 'object'
       && ('decision' in push.payload
         || (push.payload as { reason?: unknown }).reason === 'question_withdrawn'))
-  )) historyView.invalidate();
+  )) {
+    if (historyView.getSnapshot().ready || historyView.isReadingLatest()) historyView.invalidate();
+    else historyView.noteRemoteChange();
+  } else if (historyView && push.channel === 'local-db:session:error-persisted') {
+    historyView.noteRemoteChange();
+  }
 }
 
 async function rebuildSessionSnapshot(
@@ -3747,6 +3760,7 @@ async function rebuildSessionSnapshot(
     }
     return false;
   };
+  const ownerAtRequestStart = getMobileAuthOwner();
   const historyView = findRemoteHistoryView(deviceId, sessionId);
   const readRawHistory = () => runSessionMessagesSnapshotSingleFlight(
       snapshotScope,
@@ -3769,7 +3783,16 @@ async function rebuildSessionSnapshot(
   const readHistory = async () => {
     if (historyView) {
       if (!historyView.isActive()) return false;
-      await historyView.refresh(false, opts?.subscriptionIdentity != null);
+      const fresh = buildRemoteHistoryFreshnessKey({
+        ownerAccountKey: ownerAtRequestStart.accountKey,
+        ownerGeneration: ownerAtRequestStart.generation,
+        ownerSwitching: ownerAtRequestStart.switching === true,
+        deviceId,
+        sessionId,
+        connectionEpoch,
+        subscriptionIdentity: opts?.subscriptionIdentity,
+      });
+      await historyView.refresh(false, fresh);
       if (!isCurrent() || !historyView.isActive()
         || findRemoteHistoryView(deviceId, sessionId) !== historyView) return false;
       const snapshot = historyView.getSnapshot();
@@ -3864,6 +3887,8 @@ function sendOpenLinkWithAccessHandling(
   return withAccessRevokedHandling(deviceId, () => sendOpenLink(client, deviceId, allowProbe, preSend, pendingReplyRecovery));
 }
 
+const DEFAULT_MOBILE_SEND_TIMEOUT_MS = 30_000;
+
 async function sendOpenLink(
   client: PeerLinks,
   deviceId: string,
@@ -3872,7 +3897,9 @@ async function sendOpenLink(
   pendingReplyRecovery = false,
 ): Promise<LinkAcceptPayload> {
   preSend?.();
-  const slot = pendingReplyRecovery ? null : acquireDeviceSendSlot(deviceId, undefined, { allowProbe });
+  const slot = pendingReplyRecovery
+    ? null
+    : acquireDeviceSendSlot(deviceId, undefined, { allowProbe, timeoutMs: DEFAULT_MOBILE_SEND_TIMEOUT_MS });
   try {
     await ensureOnlineForRequest(client, deviceId);
   } catch (err) {
@@ -3936,10 +3963,11 @@ async function sendInvoke<T>(
   opts?: SendInvokeOptions,
 ): Promise<T> {
   recordInvokeSent(channel);
+  const requestTimeoutMs = opts?.requestTimeoutMs ?? resolveMobileInvokeTimeoutMs(channel, args);
   const slot = acquireDeviceSendSlot(deviceId, opts?.responsivenessCohort, {
     allowProbe: opts?.allowProbe,
+    timeoutMs: requestTimeoutMs ?? DEFAULT_MOBILE_SEND_TIMEOUT_MS,
   });
-  const requestTimeoutMs = opts?.requestTimeoutMs ?? resolveMobileInvokeTimeoutMs(channel, args);
   try {
     await ensureOnlineForRequest(client, deviceId, {
       cancelBeforeWrite: opts?.cancelBeforeWrite,
@@ -4015,7 +4043,7 @@ async function sendSubscribe(
   shouldSend?: () => boolean,
 ): Promise<boolean> {
   const attemptOnce = async (): Promise<boolean> => {
-    const slot = acquireDeviceSendSlot(deviceId);
+    const slot = acquireDeviceSendSlot(deviceId, undefined, { timeoutMs: SUBSCRIBE_INVOKE_TIMEOUT_MS });
     try {
       await ensureOnlineForRequest(client, deviceId, { requestTimeoutMs: SUBSCRIBE_INVOKE_TIMEOUT_MS });
     } catch (err) {
@@ -4064,7 +4092,7 @@ async function sendUnsubscribe(
   topics: readonly string[],
   shouldSendTopic?: (topic: string) => boolean,
 ): Promise<void> {
-  const slot = acquireDeviceSendSlot(deviceId);
+  const slot = acquireDeviceSendSlot(deviceId, undefined, { timeoutMs: DEFAULT_MOBILE_SEND_TIMEOUT_MS });
   try {
     await ensureOnlineForRequest(client, deviceId);
   } catch (err) {

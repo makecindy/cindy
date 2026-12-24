@@ -1206,11 +1206,11 @@ describe('wiring contract', () => {
       'width: calc(100% + 1em + var(--composer-list-fallback-indent, 1.25em));',
     );
     expect(css).toContain(
-      'margin-left: calc(-1em - var(--composer-list-fallback-indent, 1.25em));',
+      'margin-inline-start: calc(-1em - var(--composer-list-fallback-indent, 1.25em));',
     );
     expect(css).toContain('display: inline-block;');
     expect(css).toContain('width: 100%;');
-    expect(css).toContain('padding-left: calc(1em + var(--composer-list-hang, 1.25em));');
+    expect(css).toContain('padding-inline-start: calc(1em + var(--composer-list-hang, 1.25em));');
     expect(css).toContain('text-indent: var(--composer-list-hang-negative, -1.25em);');
     expect(css).toContain('overflow-wrap: anywhere;');
     expect(css).toContain('.ProseMirror .composer-list-long-run-marker');
@@ -1265,10 +1265,10 @@ describe('wiring contract', () => {
       'width: var(--composer-list-fallback-indent, 1.25em);',
     );
     expect(fallbackPrefixRule).toContain(
-      'margin-left: calc(0px - var(--composer-list-fallback-indent, 1.25em));',
+      'margin-inline-start: calc(0px - var(--composer-list-fallback-indent, 1.25em));',
     );
     expect(fallbackPrefixRule).not.toContain('width: calc(1em +');
-    expect(fallbackPrefixRule).not.toContain('margin-left: calc(-1em -');
+    expect(fallbackPrefixRule).not.toContain('margin-inline-start: calc(-1em -');
     const fallbackBreakRule = css.match(
       /\.ProseMirror \.composer-list-fallback-break \{([\s\S]*?)\n\}/,
     )?.[1];

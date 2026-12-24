@@ -46,6 +46,7 @@ const emptySnapshot: RemoteScheduleEventSnapshot = Object.freeze({
 
 const snapshots = new Map<string, RemoteScheduleEventSnapshot>();
 const patchedSkippedRunIds = new Map<string, Map<string, string>>();
+const receivedSkippedRunIds = new Map<string, Map<string, string>>();
 const mirrorInvalidationVersions = new Map<string, number>();
 let nextMirrorInvalidationGeneration = 0;
 let mirrorInvalidationSnapshot: ReadonlyMap<string, number> = new Map();
@@ -98,6 +99,7 @@ export const remoteScheduleEventStore = {
     if (projection.event.type === 'ready' || projection.event.type === 'unknown') {
       if (scheduleTimings.size > 0) scheduleTimings = emptyTimings;
       patchedSkippedRunIds.delete(deviceId);
+      receivedSkippedRunIds.delete(deviceId);
     } else if (
       projection.event.type === 'changed'
       || projection.event.type === 'fired'
@@ -136,6 +138,11 @@ export const remoteScheduleEventStore = {
         patchedSkippedRunIds.get(deviceId)?.delete(projection.event.scheduleId);
       }
     }
+    if (projection.event.type === 'skipped' && projection.event.nextFireAt !== undefined) {
+      const received = receivedSkippedRunIds.get(deviceId) ?? new Map<string, string>();
+      received.set(projection.event.scheduleId, projection.event.runId);
+      receivedSkippedRunIds.set(deviceId, received);
+    }
     const touchesSessionList =
       projection.event.type === 'ready'
       || projection.event.type === 'unknown'
@@ -144,6 +151,13 @@ export const remoteScheduleEventStore = {
       invalidate: projection.refresh.sessionIndex || projection.refresh.scheduleList || clearsUnread,
       sessionId: projection.runPatch.sessionId,
       scheduleListChanged: projection.refresh.scheduleList,
+      definitionsUnchanged: projection.event.type === 'changed'
+        && projection.event.skippedRunId !== undefined
+        && receivedSkippedRunIds.get(deviceId)?.get(projection.event.scheduleId) === projection.event.skippedRunId,
+      ...(projection.event.type === 'changed' ? { changedScheduleId: projection.event.scheduleId } : {}),
+      ...(projection.event.type === 'skipped' && projection.event.nextFireAt !== undefined
+        ? { timing: { scheduleId: projection.event.scheduleId, nextFireAt: projection.event.nextFireAt } }
+        : {}),
     });
     snapshots.set(deviceId, {
       lastProjection: projection,
@@ -161,6 +175,7 @@ export const remoteScheduleEventStore = {
 
   clearDevice(deviceId: string): void {
     patchedSkippedRunIds.delete(deviceId);
+    receivedSkippedRunIds.delete(deviceId);
     if (!snapshots.delete(deviceId)) return;
     emit();
   },
@@ -176,6 +191,7 @@ export const remoteScheduleEventStore = {
       if (mirrorInvalidationVersions.has(deviceId) && !snapshots.has(deviceId)) continue;
       snapshots.delete(deviceId);
       patchedSkippedRunIds.delete(deviceId);
+      receivedSkippedRunIds.delete(deviceId);
       mirrorInvalidationVersions.set(
         deviceId,
         ++nextMirrorInvalidationGeneration,
@@ -195,6 +211,7 @@ export const remoteScheduleEventStore = {
 
   clearAll(): void {
     patchedSkippedRunIds.clear();
+    receivedSkippedRunIds.clear();
     if (snapshots.size === 0 && mirrorInvalidationVersions.size === 0) return;
     snapshots.clear();
     mirrorInvalidationVersions.clear();

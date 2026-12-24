@@ -1215,6 +1215,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           id: shareMemberId,
           dedupeKey: nodeId('account', shareMemberId),
           family: candidate.providerId,
+          plan: account.capacityTier ?? null,
           name: label,
           windows: reading.poolWindows,
           multiPoolAggregation: reading.multiPoolAggregation,
@@ -1652,6 +1653,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             id,
             name: item.name,
             family: item.providerId,
+            plan: only.capacityTier ?? null,
             windows: matchedWindows,
             multiPoolAggregation: reading.multiPoolAggregation,
           };
@@ -1837,6 +1839,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
               id: node.id,
               name: node.name,
               family: candidate.providerId,
+              plan: only.capacityTier ?? null,
               windows: matchedWindows,
               multiPoolAggregation: reading.multiPoolAggregation,
             }]
@@ -1942,6 +1945,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
                 key: nodeId('account', `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`),
                 id: `#${index}`,
                 name: t('providerShare.insights.account', { number: index + 1 }),
+                plan: account.capacityTier ?? null,
                 windows: reading.poolWindows,
                 multiPoolAggregation: reading.multiPoolAggregation,
                 left: windowsRemainingPercent(reading.poolWindows, reading.multiPoolAggregation),
@@ -1958,6 +1962,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             dedupeKey: row.key,
             name: row.name,
             family: candidate.providerId,
+            plan: row.plan,
             windows: row.windows,
             multiPoolAggregation: row.multiPoolAggregation,
           }));
@@ -2130,6 +2135,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             key: nodeId('account', `${item.agentDeviceId}\u0000${item.providerId}\u0000#${index}`),
             id: `#${index}`,
             name: t('providerShare.insights.account', { number: index + 1 }),
+            plan: account.capacityTier ?? null,
             windows: reading.poolWindows,
             multiPoolAggregation: reading.multiPoolAggregation,
             left: windowsRemainingPercent(reading.poolWindows, reading.multiPoolAggregation),
@@ -2142,6 +2148,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         dedupeKey: row.key,
         name: row.name,
         family: item.providerId,
+        plan: row.plan,
         windows: row.windows,
         multiPoolAggregation: row.multiPoolAggregation,
       }));

@@ -32,6 +32,7 @@ export const MODEL_ACCESS_MEDIA_CAPABILITIES = [
   "image.edit",
   "video.generate",
   "video.image_to_video",
+  "audio.generate",
 ] as const;
 export type MediaCapability = (typeof MODEL_ACCESS_MEDIA_CAPABILITIES)[number];
 

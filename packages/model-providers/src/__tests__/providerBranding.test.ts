@@ -5,6 +5,7 @@ import { isKnownModelBrand, modelBrand } from '../modelBrand.js';
 import {
   hasProviderLogo,
   isProviderLogoKind,
+  mediaProtocolLogoKind,
   PROVIDER_LOGO_PATHS,
   resolveProviderLogoKind,
 } from '../providerBranding.js';
@@ -183,5 +184,12 @@ describe('provider branding', () => {
     expect(resolveProviderLogoKind('meta')).toBe('meta');
     expect(resolveProviderLogoKind('stepfun')).toBe('stepfun');
     expect(resolveProviderLogoKind('renamed-stepfun', { pi: { upstream: 'https://api.stepfun.com/v1' } })).toBe('stepfun');
+  });
+
+  it('maps TokenHub media protocols to the Tencent Cloud mark and leaves unknown protocols unbranded', () => {
+    expect(mediaProtocolLogoKind('tokenhub-gn-image')).toBe('tencentcloud');
+    expect(mediaProtocolLogoKind('tokenhub-vega-videos-1-5-pro')).toBe('tencentcloud');
+    expect(mediaProtocolLogoKind('studio-video')).toBeUndefined();
+    expect(mediaProtocolLogoKind(undefined)).toBeUndefined();
   });
 });

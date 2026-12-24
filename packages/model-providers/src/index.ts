@@ -4,9 +4,11 @@ export { compactModelDisplayName } from './compactModelName.js';
 export { providerProtocolCandidates, type ProviderProtocolCandidate } from './providerProtocolProbe.js';
 export { remoteInvocationModels, withEffectiveModelContextWindows } from './remoteModels.js';
 export { discoveredVideoModelMaxOutput } from './videoModelLimits.js';
+export { isLegacyMiniMaxPlanSeed, miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
 
 export {
   BYOK_CREDENTIALS_PATH,
+  BYOK_MEDIA_PASSTHROUGH_CAPABILITY,
   BYOK_PLUGIN_ENGINES_CAPABILITY,
   BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY,
   BYOK_PROVIDERS_PATH,
@@ -21,6 +23,7 @@ export {
 export type {
   ByokCredential,
   ByokPluginEngineBinding,
+  ByokMediaModel,
   ByokModel,
   ByokProvider,
   ByokProvidersResponse,
@@ -351,6 +354,7 @@ export { providerSetupLink } from './providerSetupLinks.js';
 export { providerPresetOAuth, providerPresetOAuthRuntimes, providerOAuthContract, githubCopilotOAuth, githubCopilotDomain, githubCopilotEnterpriseRuntimes, normalizeGitHubEnterpriseDomain } from './providerPresetOAuth.js';
 
 export { alignModelApiRoute, providerWireProtocolForApi, providerBaseUrlForApi } from "./providerInterfaceRoutes.js";
+export { defaultWireProtocol } from "./wireProtocol.js";
 
 export { availableModelInterfaces, modelWithInterface, MODEL_INTERFACE_CAPABILITIES } from './providerInterfaceRoutes.js';
 export * from './providerDetection.js';
