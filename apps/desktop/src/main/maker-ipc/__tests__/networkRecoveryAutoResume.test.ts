@@ -37,6 +37,7 @@ import {
 } from '../networkRecoveryStore.js';
 import { PROVIDER_SHARE_UNAVAILABLE_MESSAGE, parseProviderShareAgentDeviceId } from '../../device-link/providerShareGuestCore.js';
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.js';
+import { ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { isStartupResumableBotSession } from '../automaticContinueEligibility.js';
 import { readHostAutoContinueInterruption } from '../../localDb/sessionInterruptionBoot.js';
 import { createSleepAware, isLocalSleepExecution } from '../../sleepAware.js';
@@ -3509,6 +3510,346 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     expect(mgr.hasWaitingSession('s-race')).toBe(true);
 
     mgr.dispose();
+  });
+
+  it('does not arm network recovery or resend a stopped turn when a network error races before stop settles on an empty queue, while a subsequent message still recovers', async () => {
+    const sessionId = 's-stop-empty-queue-net-race';
+    let sendCalls = 0;
+    const sentClientIds: string[] = [];
+    let running = false;
+    let resolveSend1!: () => void;
+    const send1Entered = new Promise<void>((resolve) => {
+      resolveSend1 = resolve;
+    });
+    let releaseSend1!: () => void;
+    const send1Gate = new Promise<void>((resolve) => {
+      releaseSend1 = resolve;
+    });
+    let releaseAbort1!: () => void;
+    const abort1Gate = new Promise<void>((resolve) => {
+      releaseAbort1 = resolve;
+    });
+    let shouldFailSend = true;
+    let online = false;
+    let service!: NetworkRecoveryAutoResume;
+
+    const coordinator = new AgentInputCoordinator(
+      createCoordinatorDeps({
+        isTurnRunning: () => running,
+        getTurnGeneration: () => 1,
+        hasAssistantProgressAfter: async () => false,
+        sendToAgent: async (_sid, _wireMsg, _createOpts, sendOpts) => {
+          sendCalls += 1;
+          sentClientIds.push(sendOpts?.persistUserMessage?.clientId ?? `retry-${sendCalls}`);
+          running = true;
+          await sendOpts?.persistUserMessage?.onPersisted?.(sendOpts.signal);
+          if (sendCalls === 1) {
+            resolveSend1();
+            await send1Gate;
+            running = false;
+            throw new Error('fetch failed: ECONNRESET');
+          }
+          if (shouldFailSend) {
+            running = false;
+            throw new Error('fetch failed: ECONNRESET');
+          }
+          running = false;
+          return { kind: 'session-dispatch', source: 'test', dispatched: true };
+        },
+        abortSession: async () => {
+          await abort1Gate;
+          running = false;
+        },
+        onNetworkRecoverableError: (sid, signals, _item, token, sleepHeld) => {
+          void service.onRecoverableError(sid, signals, token, sleepHeld);
+        },
+      }),
+    );
+
+    const h = createHarness({
+      isLocallyOffline: () => !online,
+      probeConnectivity: vi.fn(async () => online),
+      arm: (sid, token, expiresAt, reason) =>
+        coordinator.armNetworkRecoveryWait(sid, token, expiresAt, reason),
+      isCurrent: (sid, token) => coordinator.isNetworkRecoveryWaitCurrent(sid, token),
+      cancel: (sid, token) => coordinator.cancelNetworkRecoveryWait(sid, token),
+      continueSession: async (sid, token, info) =>
+        coordinator.continueAfterNetworkRecovery(sid, token, info),
+    });
+    service = h.service;
+
+    coordinator.enqueue(sessionId, makeQueuedItem('m1', 'stopped message'));
+    await send1Entered;
+
+    service.noteUserAction(sessionId);
+    coordinator.stop(sessionId, { keepQueue: true, pauseQueue: true });
+
+    releaseSend1();
+    await h.flushMicrotasks();
+    releaseAbort1();
+    await h.flushMicrotasks();
+
+    online = true;
+    shouldFailSend = false;
+    service.notifyNetworkChanged('network-change');
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS + NETWORK_RECOVERY_STAGGER_STEP_MS + 100);
+    await h.flushMicrotasks();
+
+    expect(service.hasWaitingSession(sessionId)).toBe(false);
+    expect(coordinator.getProjection(sessionId).networkRecoveryWait).toBeNull();
+    expect(sendCalls).toBe(1);
+    expect(sentClientIds).toEqual(['m1']);
+
+    online = false;
+    shouldFailSend = true;
+    coordinator.enqueue(sessionId, makeQueuedItem('m2', 'fresh message after stop'));
+    await vi.waitFor(() => expect(service.hasWaitingSession(sessionId)).toBe(true));
+    expect(coordinator.getProjection(sessionId).networkRecoveryWait?.reason).toBe('network');
+
+    online = true;
+    shouldFailSend = false;
+    service.notifyNetworkChanged('network-change');
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS + NETWORK_RECOVERY_STAGGER_STEP_MS + 100);
+    await vi.waitFor(() => expect(sendCalls).toBe(3));
+    expect(service.hasWaitingSession(sessionId)).toBe(false);
+    service.dispose();
+  });
+
+  it('does not treat service-shutdown stop as a user stop for network recovery eligibility', async () => {
+    const sessionId = 's-service-shutdown-not-user-stop';
+    let resolveEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      resolveEntered = resolve;
+    });
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    let releaseAbort!: () => void;
+    const abortGate = new Promise<void>((resolve) => {
+      releaseAbort = resolve;
+    });
+    const onNetworkRecoverableError = vi.fn();
+    const coordinator = new AgentInputCoordinator(
+      createCoordinatorDeps({
+        getAgentKind: () => 'pi',
+        sendToAgent: async (_sid, _wireMsg, _createOpts, sendOpts) => {
+          await sendOpts?.persistUserMessage?.onPersisted?.(sendOpts.signal);
+          resolveEntered();
+          await sendGate;
+          throw new Error('fetch failed: ECONNRESET');
+        },
+        abortSession: async () => {
+          await abortGate;
+        },
+        onNetworkRecoverableError,
+      }),
+    );
+
+    coordinator.enqueue(sessionId, makeQueuedItem('m-shutdown', 'interrupted by shutdown'));
+    await entered;
+    coordinator.stop(sessionId, { keepQueue: true, pauseQueue: true }, 'service-shutdown');
+    releaseSend();
+    await vi.waitFor(() => expect(onNetworkRecoverableError).toHaveBeenCalledTimes(1));
+    releaseAbort();
+  });
+
+  it('does not arm network recovery when handleSendNotDispatched receives a network failure after user stop on an empty queue', async () => {
+    const sessionId = 's-stop-empty-queue-not-dispatched';
+    let resolveEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      resolveEntered = resolve;
+    });
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    let releaseAbort!: () => void;
+    const abortGate = new Promise<void>((resolve) => {
+      releaseAbort = resolve;
+    });
+    const onNetworkRecoverableError = vi.fn();
+    const coordinator = new AgentInputCoordinator(
+      createCoordinatorDeps({
+        getAgentKind: () => 'pi',
+        sendToAgent: async (_sid, _wireMsg, _createOpts, sendOpts) => {
+          await sendOpts?.persistUserMessage?.onPersisted?.(sendOpts.signal);
+          resolveEntered();
+          await sendGate;
+          return {
+            kind: 'host-send' as const,
+            accepted: false as const,
+            code: 'LAZY_CREATE_FAILED' as const,
+            message: 'fetch failed: ECONNRESET',
+          };
+        },
+        abortSession: async () => {
+          await abortGate;
+        },
+        onNetworkRecoverableError,
+      }),
+    );
+
+    coordinator.enqueue(sessionId, makeQueuedItem('m-nd', 'stopped undispatched'));
+    await entered;
+    coordinator.stop(sessionId, { keepQueue: true, pauseQueue: true });
+    releaseSend();
+    await Promise.resolve();
+    await Promise.resolve();
+    releaseAbort();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onNetworkRecoverableError).not.toHaveBeenCalled();
+    expect(coordinator.getProjection(sessionId).networkRecoveryWait).toBeNull();
+  });
+
+  it.each(['sleep-hold', 'remote-run-ended'] as const)(
+    'does not arm %s wait when a terminal error arrives after user stop on an empty queue',
+    async (mode) => {
+      const sessionId = `s-stop-${mode}`;
+      let releaseAbort!: () => void;
+      const abortGate = new Promise<void>((resolve) => {
+        releaseAbort = resolve;
+      });
+      const onNetworkRecoverableError = vi.fn();
+      const onDispatched = vi.fn();
+      const coordinator = new AgentInputCoordinator(
+        createCoordinatorDeps({
+          getAgentKind: () => 'pi',
+          shouldHoldTurnForSleep: () => mode === 'sleep-hold',
+          onDispatchedUserTurn: onDispatched,
+          onNetworkRecoverableError,
+          abortSession: async () => {
+            await abortGate;
+          },
+        }),
+      );
+
+      coordinator.enqueue(sessionId, makeQueuedItem(`m-${mode}`, 'running turn'));
+      await vi.waitFor(() => expect(onDispatched).toHaveBeenCalledOnce());
+
+      coordinator.stop(sessionId, { keepQueue: true, pauseQueue: true });
+      if (mode === 'sleep-hold') {
+        coordinator.onTurnEvent(sessionId, 'error', 'fetch failed: ECONNRESET');
+      } else {
+        coordinator.onTurnEvent(sessionId, 'error', 'Remote run ended before completion', {
+          reason: REMOTE_RUN_ENDED_REASON,
+        });
+      }
+      releaseAbort();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(onNetworkRecoverableError).not.toHaveBeenCalled();
+      expect(coordinator.getProjection(sessionId).networkRecoveryWait).toBeNull();
+    },
+  );
+
+  it('does not arm pre-persist usage-limit/sleep wait or scheduled retry after user stop on an empty queue', async () => {
+    vi.useFakeTimers();
+    try {
+      {
+        const sessionId = 's-stop-prepersist-usage-limit';
+        let resolveEntered!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          resolveEntered = resolve;
+        });
+        let releaseSend!: () => void;
+        const sendGate = new Promise<void>((resolve) => {
+          releaseSend = resolve;
+        });
+        let releaseAbort!: () => void;
+        const abortGate = new Promise<void>((resolve) => {
+          releaseAbort = resolve;
+        });
+        const onNetworkRecoverableError = vi.fn();
+        const onUsageLimitedTurnError = vi.fn();
+        const coordinator = new AgentInputCoordinator(
+          createCoordinatorDeps({
+            getAgentKind: () => 'pi',
+            shouldHoldTurnForSleep: () => true,
+            onNetworkRecoverableError,
+            onUsageLimitedTurnError,
+            sendToAgent: async () => {
+              resolveEntered();
+              await sendGate;
+              throw new ProviderGroupUsageLimitError({
+                resetAtMs: Date.now() + 60_000,
+              });
+            },
+            abortSession: async () => {
+              await abortGate;
+            },
+          }),
+        );
+
+        coordinator.enqueue(sessionId, makeQueuedItem('m-pre-usage', 'pre-persist stopped'));
+        await entered;
+        coordinator.stop(sessionId, { keepQueue: true, pauseQueue: true });
+        releaseSend();
+        await Promise.resolve();
+        await Promise.resolve();
+        releaseAbort();
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(onNetworkRecoverableError).not.toHaveBeenCalled();
+        expect(onUsageLimitedTurnError).not.toHaveBeenCalled();
+        expect(coordinator.getProjection(sessionId).networkRecoveryWait).toBeNull();
+        expect(coordinator.getProjection(sessionId).usageLimitWait).toBeNull();
+      }
+
+      {
+        const sessionId = 's-stop-prepersist-account-retry';
+        let sendCalls = 0;
+        let resolveEntered!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          resolveEntered = resolve;
+        });
+        let releaseSend!: () => void;
+        const sendGate = new Promise<void>((resolve) => {
+          releaseSend = resolve;
+        });
+        let releaseAbort!: () => void;
+        const abortGate = new Promise<void>((resolve) => {
+          releaseAbort = resolve;
+        });
+        const coordinator = new AgentInputCoordinator(
+          createCoordinatorDeps({
+            getAgentKind: () => 'codex',
+            sendToAgent: async () => {
+              sendCalls += 1;
+              resolveEntered();
+              await sendGate;
+              return {
+                kind: 'host-send' as const,
+                accepted: false as const,
+                code: 'LAZY_CREATE_FAILED' as const,
+                message: 'account read deferred',
+                accountReadRetryAt: Date.now() + 500,
+              };
+            },
+            abortSession: async () => {
+              await abortGate;
+            },
+          }),
+        );
+
+        coordinator.enqueue(sessionId, makeQueuedItem('m-pre-retry', 'pre-persist account retry'));
+        await entered;
+        coordinator.stop(sessionId, { keepQueue: true, pauseQueue: true });
+        releaseSend();
+        await Promise.resolve();
+        await Promise.resolve();
+        releaseAbort();
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        expect(sendCalls).toBe(1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

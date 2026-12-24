@@ -6641,11 +6641,10 @@ function handleSubscriptionFrame(
   const name = resolveControllerName(src, o.controllerName);
   const isSub = payload.channel === DL_SUBSCRIBE_CHANNEL;
   if (isSub) {
-    const hadLegacyTopic = subscriptions.controllerHasTopic(src, LEGACY_TOPIC);
     subscriptions.subscribe(src, topics, name, optionalControllerCapabilities(o));
     if (topics.length > 0) {
       topicSubscriptionControllers.add(src);
-      if (hadLegacyTopic) subscriptions.unsubscribe(src, [LEGACY_TOPIC]);
+      subscriptions.unsubscribeLegacyTopic(src);
       const listStage = listMessagePushStages.get(src);
       if (listStage) {
         for (const topic of topics) {

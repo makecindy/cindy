@@ -14260,6 +14260,102 @@ describe('host-triggered recovery of previously reliable links', () => {
       vi.useRealTimers();
     }
   });
+
+  it('clears a lost large head push and replays lost invokes immediately when recovering after relayPeerWentOffline on the same remote stream', async () => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    const relay = new MemoryRelay();
+    const sockets = vi.spyOn(relay, 'makeWebSocket');
+    const host = makeRelayClient(relay, 'host');
+    const mac = makeRelayClient(relay, 'mac');
+    const healthy = makeRelayClient(relay, 'healthy');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const receivedInvokes: string[] = [];
+    host.onFrame(env => {
+      if (!env.src || !env.id) return;
+      if (env.kind === 'link-open') host.sendLinkAccept(env.src, env.id, { appVersion: '1', allowlistHash: 'hash' });
+      if (env.kind === 'invoke') {
+        receivedInvokes.push(`${env.src}:${(env.payload as InvokePayload).channel}`);
+        host.sendInvokeResult(env.src, env.id, { ok: true, result: 'ok' });
+      }
+    });
+    const open = (c: DeviceLinkClient) => c.openLink('host', { controllerName: 'Mac', protocolVersion: 1, appVersion: '1' });
+    try {
+      for (const c of [host, mac, healthy]) c.start();
+      await vi.advanceTimersByTimeAsync(1);
+      await pump();
+      const macWs = sockets.mock.results.find((_, idx) => sockets.mock.calls[idx]?.[0] === 'mac')?.value as RelayWs;
+      const opened = Promise.all([open(mac), open(healthy)]);
+      await pump();
+      await opened;
+
+      macWs.push({
+        v: PROTOCOL_VERSION,
+        kind: 'presence-changed',
+        payload: { deviceId: 'host', deviceName: 'Host', platform: 'linux', online: false, remoteControlEnabled: true, busy: false },
+      });
+      await pump();
+      expect(mac.needsLinkRecovery('host')).toBe(true);
+
+      macWs.push({
+        v: PROTOCOL_VERSION,
+        kind: 'presence-changed',
+        payload: { deviceId: 'host', deviceName: 'Host', platform: 'linux', online: true, remoteControlEnabled: true, busy: false },
+      });
+      await pump();
+
+      const largePush = 'x'.repeat(190 * 1024);
+      relay.dropNext((src, env) => src === 'mac' && env.dst === 'host' && env.kind === 'push');
+      relay.dropNext((src, env) => src === 'mac' && env.dst === 'host' && env.kind === 'push');
+      mac.sendPush('host', 'device-link:voice:dictionary:sync-state', { data: largePush });
+      relay.dropNext((src, env) => src === 'mac' && env.dst === 'host' && env.kind === 'invoke');
+      let earlyDone = false;
+      let sessionsDone = false;
+      let healthyDone = false;
+      const earlyInvoke = mac.invoke('host', { channel: 'maker:provider:list', args: [] }, 12_000, { background: true })
+        .finally(() => { earlyDone = true; });
+      await pump();
+
+      const recovered = open(mac);
+      await pump();
+      await recovered;
+      expect(mac.needsLinkRecovery('host')).toBe(false);
+
+      const sessionsList = mac.invoke('host', { channel: 'local-db:sessions:list', args: [] }, 12_000, { background: true })
+        .finally(() => { sessionsDone = true; });
+      const healthyRead = healthy.invoke('host', { channel: 'local-db:sessions:list', args: [] }, 12_000, { background: true })
+        .finally(() => { healthyDone = true; });
+      await vi.advanceTimersByTimeAsync(50);
+      await pump();
+
+      expect({ earlyDone, sessionsDone, healthyDone }).toEqual({
+        earlyDone: true,
+        sessionsDone: true,
+        healthyDone: true,
+      });
+      await expect(earlyInvoke).resolves.toEqual({ ok: true, result: 'ok' });
+      await expect(sessionsList).resolves.toEqual({ ok: true, result: 'ok' });
+      await expect(healthyRead).resolves.toEqual({ ok: true, result: 'ok' });
+      expect(mac.getReliableSendQueueDepth('host')).toBe(0);
+      expect(receivedInvokes).toEqual([
+        'mac:maker:provider:list',
+        'mac:local-db:sessions:list',
+        'healthy:local-db:sessions:list',
+      ]);
+
+      const secondOpen = open(mac);
+      await pump();
+      await secondOpen;
+      expect(mac.needsLinkRecovery('host')).toBe(false);
+      expect(sockets.mock.calls.filter(x => x[0] === 'mac')).toHaveLength(1);
+      expect(sockets.mock.calls.filter(x => x[0] === 'healthy')).toHaveLength(1);
+    } finally {
+      for (const c of [host, mac, healthy]) c.stop();
+      sockets.mockRestore();
+      random.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 it.each(['socket close', 'factory refusal'])('stops automatic reconnect after device removal (%s)', async (source) => {
@@ -17554,15 +17650,26 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       ws.push({ ...retry!, src: 'phone' });
       await vi.advanceTimersByTimeAsync(1);
       h.client.sendInvokeResult('phone', 'old', { ok: true, result: [] });
-      for (let i = 1; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) h.client.sendPush('phone', 'local-db:messages:created', { i });
+      const liveReplyIds = Array.from({ length: MAX_TRANSPORT_PENDING_MESSAGES - 1 }, (_, i) => `live-${i}`);
+      for (const id of liveReplyIds) h.client.sendInvokeResult('phone', id, { ok: true, result: id });
       now += 3_999;
       expect(() => h.client.sendInvokeResult('phone', 'live', { ok: true, result: 1 })).toThrow(/buffer is full/);
       now += 2;
       const before = ws.sent.length;
       await open('phone', 'stream2');
       h.client.sendInvokeResult('phone', 'deferred', { ok: true, result: [] });
+      expect(h.client.hasPendingInvokeResult('phone', 'deferred')).toBe(false);
       h.client.sendInvokeResult('phone', 'latest', { ok: true, result: 2 });
-      expect(ws.sent.slice(before).filter(e => e.kind === 'invoke-result').map(e => e.id)).toEqual(['latest']);
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES && h.client.getReliableSendQueueDepth('phone') > 0; i++) {
+        const { streamId, seq } = parseTransportPayload(ws.sent.filter(e => parseTransportPayload(e.payload)).at(-1)!.payload)!.meta;
+        ws.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'phone', payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId, ackSeq: seq },
+        } });
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(h.client.getReliableSendQueueDepth('phone')).toBe(0);
+      const delivered = ws.sent.slice(before).filter(e => e.kind === 'invoke-result').map(e => e.id);
+      expect([...new Set(delivered)]).toEqual([...liveReplyIds, 'latest']);
     } finally {
       h.client.stop();
       vi.useRealTimers();

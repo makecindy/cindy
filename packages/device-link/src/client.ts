@@ -7795,7 +7795,7 @@ export class DeviceLinkClient {
   }
 
   private planReliableSendResume(peer: PeerTransportState): ReliableResumePlan {
-    const wasReady = this.isPeerSendReady(peer);
+    const wasReady = this.isPeerSendReady(peer) && peer.relayPeerWentOffline !== true;
     const streamChanged = peer.lastReplayRemoteStreamId !== peer.remoteStreamId;
     const duplicateOpen = wasReady && !streamChanged && peer.lastReplayEpoch === this.connEpoch;
     const hadPriorResume = peer.lastReplayRemoteStreamId !== null;

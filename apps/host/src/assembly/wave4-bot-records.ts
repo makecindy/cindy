@@ -128,7 +128,11 @@ function lifecycleBinding(ctx: HostAssemblyContext): HostIpcBinding {
 export const wave4BotRecordsFamily = {
   family: 'wave4-bot-records',
   ports: { botRecordsWriter: 'lazy' },
-  nativeOwnerPushChannels: [MAKER_PUSH.BOT_READ_STATE_CHANGED, { channel: lifecycleChanged, stampedOnly: true }],
+  nativeOwnerPushChannels: [
+    MAKER_PUSH.BOT_READ_STATE_CHANGED,
+    MAKER_PUSH.BOT_WORKBENCH_CHANGED,
+    { channel: lifecycleChanged, stampedOnly: true },
+  ],
   resultFields: {
     [channels[0]]: fields,
     [channels[1]]: fields,
