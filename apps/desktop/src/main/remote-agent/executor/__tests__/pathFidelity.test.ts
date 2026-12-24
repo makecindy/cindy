@@ -688,6 +688,11 @@ describe('remote provider file paths', () => {
     ['nested empty expansion', `bash -c 'suffix=; cat "@"\${suffix}-backup/file'`, 'p-backup'],
     ['path suffix', 'suffix=/sub; cat "@"$suffix/file', 'project/sub'],
     ['empty expansion with a separator', 'suffix=; cat "@"${suffix}/file', 'project'],
+    ['AND after an unrelated assignment', 'suffix=-backup; x=1 && suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['OR after an unrelated assignment', 'suffix=-backup; x=1 || suffix=/sub; cat "@"$suffix/file', 'p-backup'],
+    ['empty expansion before a quoted separator', 'suffix=; cat "@"${suffix}"/file"', 'project'],
+    ['empty expansion before a quoted name suffix', 'suffix=; cat "@"${suffix}"-backup/file"', 'p-backup'],
+    ['nested empty expansion before a quoted separator', `bash -c 'suffix=; cat "@"\${suffix}"/file"'`, 'project'],
     ['consecutive expansions', 'suffix=; tail=-backup; cat "@"${suffix}${tail}/file', 'p-backup'],
   ])('maps and reads the Bash path after %s', async (_case, script, destination) => {
     const { parent, workingDir, workspace, executor } = setup(path.join(root, 'project'));

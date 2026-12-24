@@ -229,7 +229,7 @@ function assignedVariableValue(
   };
   let scope: Scope = { segmentStart: start, value: undefined, status: undefined, connector: '' };
   const parents: Array<{ scope: Scope; close: string }> = [];
-  const assignment = new RegExp(`^\\s*(?:export\\s+)?${name}=`);
+  const assignment = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/;
   for (const token of command.slice(start, upTo).matchAll(/&&|\|\||[;&|()\n\x60]/g)) {
     const index = start + token.index;
     if (!isCode(index)) continue;
@@ -261,7 +261,7 @@ function assignedVariableValue(
       const assigned = prefix && readAssignedValue(command, scope.segmentStart + prefix[0].length, index + 1);
       const standalone = assigned && assigned.end <= index && !command.slice(assigned.end, index).trim();
       const synchronous = operator !== '&' && operator !== '|' && scope.connector !== '|';
-      if (executes && standalone && synchronous) scope.value = assigned.value;
+      if (executes && standalone && synchronous && prefix?.[1] === name) scope.value = assigned.value;
       const simple = segment.trim();
       scope.status = executes && synchronous && (standalone || /^(?:true|:|false)$/.test(simple))
         ? simple !== 'false'
@@ -1351,10 +1351,18 @@ export class ExecutorWorkspace {
             : scanner.quote === 'none';
         });
       };
+      const outerClose = nested ? (state.quote === 'single' ? "'" : '"') : undefined;
       return variableSuffixReachesPathBoundary(text, expansion, variableValue, (index) => {
-        const char = text[index];
+        let char = text[index];
+        while (char !== outerClose && (char === "'" || char === '"')) {
+          if (text[index + 1] !== char) {
+            return text[index + 1] === '/' || pathListSeparatorAt(text, index + 1, start, state);
+          }
+          index += 2;
+          char = text[index];
+        }
         return char === undefined || /[\s/\\;|&()<>*?[{]/.test(char)
-          || (nested && char === (state.quote === 'single' ? "'" : '"'))
+          || char === outerClose
           || ((state.inBacktick || state.nestedBacktick) && char === '\x60')
           || pathListSeparatorAt(text, index, start, state);
       });
