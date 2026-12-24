@@ -1021,7 +1021,7 @@ export function MessageRenderer({
   readingTailRef.current = readingTail;
   const canUseReadingTail = useMemo(() => readingTailCheck(readingTailFresh), [readingTailFresh]);
   const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(
-    readingPosition?.read(), canUseReadingTail() ? readingTailRef.current : undefined,
+    readingPosition?.read(), readingTailRef.current, canUseReadingTail(),
   );
   const entryBookmarkRef = useRef<MessageReadingPosition | typeof WAITING_FOR_ENTRY_BOOKMARK | null | undefined>(undefined);
   const focusRunKey = focusedItemKey
@@ -3929,10 +3929,8 @@ export function MessageRenderer({
     scheduleHistoryAnchorRestore,
   ]);
 
-  const seekReadingBookmark = useCallback((saved: MessageReadingPosition | undefined, tailUsable: boolean) => {
-    if (!saved?.anchor || !shouldRestoreMobileReadingPosition(
-      saved, tailUsable ? readingTailRef.current : undefined,
-    )) return 'ineligible';
+  const seekReadingBookmark = useCallback((saved: MessageReadingPosition | undefined, tailFresh: boolean) => {
+    if (!saved?.anchor || !shouldRestoreMobileReadingPosition(saved, readingTailRef.current, tailFresh)) return 'ineligible';
     const rows = listDataRef.current;
     for (const candidate of [saved.anchor, ...(saved.anchor.fallbacks ?? [])]) {
       const key = candidate.identityKey
