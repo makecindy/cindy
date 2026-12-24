@@ -34,6 +34,9 @@ const m = vi.hoisted(() => {
     settingsUpdated: null as null | ((before: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }, after: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }) => void),
     supportedContextFields: [] as string[],
     outboundFetch: vi.fn(),
+    gatewayUrl: 'https://example.invalid',
+    gatewayKey: null as string | null,
+    standaloneKey: null as string | null,
     providerKey: null as string | null,
     selectCustomAsr: false,
     customAsr: undefined as VoiceInputCustomAsrConfig | undefined,
@@ -74,10 +77,10 @@ vi.mock('../../utility-model/resolveAuxiliaryModelChain.js', () => ({ getEffecti
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ isProviderModelRouteDisabled: () => false,
   isUtilityRouteDisabled: () => false, isUtilityRoutePaymentRequired: () => false, requestUtilityText: vi.fn() }));
 vi.mock('../../maker-host/index.js', () => ({ getMaker: vi.fn() }));
-vi.mock('../../maker-host/auth-adapters.js', () => ({ desktopCodexAuthAdapter: {}, readOwnerScopedXdGatewayKey: vi.fn() }));
-vi.mock('../../maker-host/runtime-configs.js', () => ({ claudeUpstreamEndpoint: () => 'https://example.invalid' }));
+vi.mock('../../maker-host/auth-adapters.js', () => ({ desktopCodexAuthAdapter: {}, readOwnerScopedXdGatewayKey: () => m.gatewayKey }));
+vi.mock('../../maker-host/runtime-configs.js', () => ({ claudeUpstreamEndpoint: () => m.gatewayUrl }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyAccountServices: m.cloud }) }));
-vi.mock('../../secrets/providerSecretStore.js', () => ({ getProviderSecretStore: vi.fn(), readCustomProviderKey: () => m.providerKey }));
+vi.mock('../../secrets/providerSecretStore.js', () => ({ getProviderSecretStore: () => ({ get: () => m.standaloneKey }), readCustomProviderKey: () => m.providerKey }));
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: m.outboundFetch }));
 vi.mock('../../maker-host/active-catalog.js', () => ({
   getActiveCatalog: () => ({
@@ -100,7 +103,14 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   isTrustedTopLevelCindyRendererEvent: () => m.isTrustedTopLevelSender,
 }));
 vi.mock('../../model-access/gatewayKeyRejection.js', () => ({ reportCindyGatewayKeyRejected: vi.fn() }));
-vi.mock('../FallbackAsrProvider.js', () => ({ FallbackAsrProvider: m.Provider }));
+vi.mock('../FallbackAsrProvider.js', async (importOriginal) => {
+  const { FallbackAsrProvider } = await importOriginal<typeof import('../FallbackAsrProvider.js')>();
+  return {
+    FallbackAsrProvider: function (...args: ConstructorParameters<typeof FallbackAsrProvider>) {
+      return m.selectCustomAsr ? new FallbackAsrProvider(...args) : new m.Provider(args[0]);
+    },
+  };
+});
 vi.mock('../CindyVoiceSessionClient.js', () => ({ CINDY_MANAGED_REFINER_PROVIDER: 'auto',
   CindyVoiceRunContext: class {
     refineRequestBudget() { return 1; }
@@ -109,7 +119,8 @@ vi.mock('../CindyVoiceSessionClient.js', () => ({ CINDY_MANAGED_REFINER_PROVIDER
 vi.mock('../VoiceInputModelSelection.js', () => ({
   getVoiceInputModelSelection: () => ({ asrProvider: m.selectCustomAsr ? 'custom-realtime-asr' : 'litellm-volcengine-sauc-asr', refinerProvider: 'codex-gpt-5.4-mini', serviceMode: 'cindy', customAsr: m.customAsr }),
   voiceInputModelSelectionSignature: () => 'fixed', effectiveVoiceInputServiceMode: () => m.cloud ? 'cindy' : 'byok',
-  voiceInputAsrChainForServiceMode: () => ['litellm-volcengine-sauc-asr'],
+  voiceInputAsrChainForServiceMode: () => m.selectCustomAsr
+    ? ['custom-realtime-asr', 'litellm-batch'] : ['litellm-volcengine-sauc-asr'],
   getVoiceInputModelSelectionConfigPath: () => 'in-memory', reloadVoiceInputModelSelection: vi.fn(),
   setVoiceInputModelSelection: vi.fn(), validateVoiceInputCustomAsrConfig: vi.fn(),
 }));
@@ -160,15 +171,15 @@ vi.mock('../DictionaryLearningTextModelClient.js', () => ({ DictionaryLearningTe
 vi.mock('../LiteLlmTranscriptionProvider.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../LiteLlmTranscriptionProvider.js')>(),
   LiteLlmTranscriptionProvider: class {},
-  transcribeLiteLlmAudioFile: vi.fn(),
 }));
 vi.mock('../LiteLlmTextModelClient.js', () => ({ LiteLlmTextModelClient: class {}, makeRefinerPromptCacheKey: vi.fn(), prewarmLiteLlmRefinerEndpoint: vi.fn() }));
 vi.mock('../RealtimeAsrWebSocketProvider.js', () => ({ RealtimeAsrWebSocketProvider: class {},
   invalidatePrewarmedRealtimeAsrWebSocketSession: vi.fn(), prewarmRealtimeAsrWebSocketSession: vi.fn() }));
 vi.mock('../VolcengineSaucAsrProvider.js', () => ({ VolcengineSaucAsrProvider: class {} }));
-vi.mock('../VoiceInputProviderHealth.js', () => ({ orderVoiceInputProvidersByHealth: (_kind: string, chain: string[]) => chain }));
+vi.mock('../VoiceInputProviderHealth.js', () => ({ orderVoiceInputProvidersByHealth: (_kind: string, chain: string[]) => chain,
+  markVoiceInputProviderSuccess: vi.fn(), markVoiceInputProviderFailure: vi.fn() }));
 
-import { canGlobalVoiceInputOverlayStartDictation, onVoiceInputReadinessChanged, prewarmVoiceInputProvider, registerVoiceInputIpc } from '../index.js';
+import { canGlobalVoiceInputOverlayStartDictation, onVoiceInputReadinessChanged, prewarmVoiceInputProvider, registerVoiceInputIpc, transcribeVoiceInputAudioFile } from '../index.js';
 import { systemAudioMuteGuard } from '../SystemAudioMuteGuard.js';
 
 let nextId = 100;
@@ -202,6 +213,10 @@ beforeEach(() => {
   m.supportedContextFields = [];
   m.customAsr = undefined;
   m.selectCustomAsr = false;
+  m.gatewayUrl = 'https://example.invalid';
+  m.gatewayKey = null;
+  m.standaloneKey = null;
+  m.outboundFetch.mockReset();
   m.providerKey = null;
   m.isOverlaySender = false;
   m.isTrustedTopLevelSender = false;
@@ -229,6 +244,71 @@ afterEach(async () => {
 });
 
 describe('registered main dictation lifecycle (#6656)', () => {
+  it.each([
+    'https://gateway.example.invalid',
+    'https://gateway.example.invalid/',
+    'https://gateway.example.invalid/v1',
+    'https://gateway.example.invalid/v1/audio/transcriptions/',
+    'https://GATEWAY.example.invalid:443/v1/audio/transcriptions',
+  ])('blocks standalone HTTP ASR at the current gateway (%s)', async (websocketUrl) => {
+    const event = windowEvent();
+    m.cloud = false;
+    m.selectCustomAsr = true;
+    m.customAsr = { protocol: 'openai-http-batch', websocketUrl, model: 'whisper-1' };
+    m.standaloneKey = 'standalone-test-key';
+    m.gatewayKey = 'gateway-test-key';
+    m.outboundFetch.mockImplementation(async () => Response.json({ text: 'spoken' }));
+
+    await expect(invoke('test-connection', event)).resolves.toMatchObject({ ok: true });
+    expect(m.outboundFetch).toHaveBeenCalledExactlyOnceWith(
+      'https://gateway.example.invalid/v1/audio/transcriptions',
+      expect.objectContaining({ headers: { Authorization: 'Bearer standalone-test-key' }, redirect: 'error' }),
+    );
+    m.outboundFetch.mockClear();
+
+    m.gatewayUrl = 'https://gateway.example.invalid/';
+    const connection = await invoke('test-connection', event);
+    const dictation = await start(event);
+    expect(connection).toMatchObject({ ok: false });
+    expect(dictation).toMatchObject({ ok: false, error: expect.stringContaining('gateway') });
+    expect(m.outboundFetch).not.toHaveBeenCalled();
+  });
+
+  it('checks the live gateway again before uploading a recording', async () => {
+    const event = windowEvent();
+    m.cloud = false;
+    m.selectCustomAsr = true;
+    m.customAsr = {
+      protocol: 'openai-http-batch',
+      websocketUrl: 'https://relay.example.invalid/v1',
+      model: 'whisper-1',
+    };
+    m.standaloneKey = 'standalone-test-key';
+    m.outboundFetch.mockImplementation(async () => Response.json({ text: 'spoken' }));
+
+    await expect(start(event)).resolves.toMatchObject({ ok: true });
+    m.listeners.get('voice-input:audio')!(event, { pcm16k: new ArrayBuffer(320) });
+    m.gatewayUrl = 'https://relay.example.invalid/';
+    await invoke('stop', event);
+    expect(m.outboundFetch).not.toHaveBeenCalled();
+    expect(event.sender.send).toHaveBeenCalledWith('voice-input:event', expect.objectContaining({
+      type: 'error', message: expect.stringContaining('gateway'),
+    }));
+  });
+
+  it('uses the gateway credential for built-in HTTP transcription', async () => {
+    m.gatewayKey = 'gateway-test-key';
+    m.standaloneKey = 'standalone-test-key';
+    m.outboundFetch.mockImplementation(async () => Response.json({ text: 'spoken' }));
+
+    await expect(transcribeVoiceInputAudioFile({ bytes: Buffer.from([1, 2]) }))
+      .resolves.toMatchObject({ text: 'spoken', provider: 'litellm-batch' });
+    expect(m.outboundFetch).toHaveBeenCalledExactlyOnceWith(
+      'https://example.invalid/v1/audio/transcriptions',
+      expect.objectContaining({ headers: { Authorization: 'Bearer gateway-test-key' } }),
+    );
+  });
+
   it('does not share a successful connection probe after the model provider key changes', async () => {
     const event = windowEvent();
     m.cloud = false;

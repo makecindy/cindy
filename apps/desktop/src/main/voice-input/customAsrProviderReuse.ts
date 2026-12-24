@@ -7,6 +7,18 @@ import {
   type VoiceInputCustomAsrConfig,
 } from '../../shared/voiceInputCustomAsr.js';
 
+export const STANDALONE_ASR_GATEWAY_ERROR =
+  'Custom HTTP batch ASR cannot use the built-in gateway. Configure a separate transcription endpoint.';
+
+export function isStandaloneAsrGatewayEndpoint(endpointUrl: string, gatewayUrl: string): boolean {
+  const gateway = URL.parse(gatewayUrl.trim());
+  if (!gateway) return false;
+  const endpoint = new URL(endpointUrl);
+  return endpoint.protocol === gateway.protocol
+    && endpoint.hostname.replace(/\.$/, '') === gateway.hostname.replace(/\.$/, '')
+    && endpoint.port === gateway.port;
+}
+
 const OPENAI_COMPATIBLE_WIRE_PROTOCOLS = new Set(['openai-chat', 'openai-responses']);
 const RUNTIME_PREFERENCE: readonly AgentKind[] = ['codex', 'pi', 'claude-code'];
 
@@ -36,6 +48,7 @@ export type ResolvedCustomAsrHttpConnection =
         | 'custom-asr-key-missing'
         | 'custom-asr-provider-unavailable';
       error: string;
+      gatewayConflict?: true;
     };
 
 export type ReadCustomProviderKeyFn = (providerId: string, agent: AgentKind) => string | null;
@@ -118,6 +131,7 @@ export function resolveCustomAsrHttpConnection(
   catalog: Catalog,
   readKey: ReadCustomProviderKeyFn,
   readStandaloneKey: () => string | null,
+  gatewayUrl = '',
 ): ResolvedCustomAsrHttpConnection {
   if (!config || config.protocol !== 'openai-http-batch') {
     return {
@@ -185,6 +199,15 @@ export function resolveCustomAsrHttpConnection(
       error: urlError,
     };
   }
+  const endpointUrl = resolveVoiceInputCustomAsrTranscriptionUrl(config.websocketUrl);
+  if (isStandaloneAsrGatewayEndpoint(endpointUrl, gatewayUrl)) {
+    return {
+      ok: false,
+      failureReason: 'custom-asr-config-missing',
+      error: STANDALONE_ASR_GATEWAY_ERROR,
+      gatewayConflict: true,
+    };
+  }
   const apiKey = readStandaloneKey()?.trim() || null;
   if (!apiKey) {
     return {
@@ -196,7 +219,7 @@ export function resolveCustomAsrHttpConnection(
   return {
     ok: true,
     source: 'standalone',
-    endpointUrl: resolveVoiceInputCustomAsrTranscriptionUrl(config.websocketUrl),
+    endpointUrl,
     apiKey,
     allowUnauthenticated: false,
   };

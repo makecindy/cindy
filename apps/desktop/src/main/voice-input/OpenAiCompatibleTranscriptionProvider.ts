@@ -17,6 +17,7 @@ import {
   makePcm16Wav,
   transcriptionErrorMessage,
 } from './LiteLlmTranscriptionProvider.js';
+import { isStandaloneAsrGatewayEndpoint, STANDALONE_ASR_GATEWAY_ERROR } from './customAsrProviderReuse.js';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const PROBE_TIMEOUT_MS = 15_000;
@@ -26,6 +27,7 @@ const DEFAULT_MISSING_CREDENTIAL_MESSAGE = 'API key is required for custom HTTP 
 
 export type OpenAiCompatibleTranscriptionProviderOptions = {
   endpointUrl: string;
+  readGatewayUrl?: () => string;
   apiKey: string | null;
   allowUnauthenticated?: boolean;
   model: string;
@@ -63,6 +65,7 @@ export class OpenAiCompatibleTranscriptionHttpError extends Error {
 
 export class OpenAiCompatibleTranscriptionProvider implements AsrProvider {
   private readonly endpointUrl: string;
+  private readonly readGatewayUrl?: () => string;
   private readonly apiKey: string | null;
   private readonly allowUnauthenticated: boolean;
   private readonly model: string;
@@ -77,6 +80,7 @@ export class OpenAiCompatibleTranscriptionProvider implements AsrProvider {
 
   constructor(options: OpenAiCompatibleTranscriptionProviderOptions) {
     this.endpointUrl = options.endpointUrl;
+    this.readGatewayUrl = options.readGatewayUrl;
     this.apiKey = options.apiKey?.trim() || null;
     this.allowUnauthenticated = options.allowUnauthenticated === true;
     this.model = options.model.trim();
@@ -115,6 +119,7 @@ export class OpenAiCompatibleTranscriptionProvider implements AsrProvider {
     if (pcm.length === 0) return;
 
     const wav = makePcm16Wav(pcm, PROBE_SAMPLE_RATE);
+    this.assertStandaloneEndpoint();
     const transcript = await transcribeOpenAiCompatibleAudioFile({
       endpointUrl: this.endpointUrl,
       apiKey: this.apiKey,
@@ -137,9 +142,16 @@ export class OpenAiCompatibleTranscriptionProvider implements AsrProvider {
     }
   }
 
+  private assertStandaloneEndpoint(): void {
+    if (this.readGatewayUrl && isStandaloneAsrGatewayEndpoint(this.endpointUrl, this.readGatewayUrl())) {
+      throw new Error(STANDALONE_ASR_GATEWAY_ERROR);
+    }
+  }
+
   async probeConnection(): Promise<void> {
     const pcm = Buffer.alloc(PROBE_SAMPLES * 2);
     const wav = makePcm16Wav(pcm, PROBE_SAMPLE_RATE);
+    this.assertStandaloneEndpoint();
     await transcribeOpenAiCompatibleAudioFile({
       endpointUrl: this.endpointUrl,
       apiKey: this.apiKey,

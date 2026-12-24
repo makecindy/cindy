@@ -868,6 +868,7 @@ function resolveActiveCustomHttpBatchConnection(customAsr: VoiceInputCustomAsrCo
     getActiveCatalog(),
     readCustomProviderKey,
     () => getProviderSecretStore().get('voice-asr'),
+    claudeUpstreamEndpoint(),
   );
 }
 
@@ -1671,6 +1672,7 @@ type AsrCredentialReadiness = {
   error?: string;
   authErrorReason?: string;
   failureReason?: VoiceInputReadiness['failureReason'];
+  gatewayConflict?: true;
 };
 
 async function getAsrProfileCredentialReadiness(profile: VoiceInputAsrProfile): Promise<AsrCredentialReadiness> {
@@ -1712,6 +1714,7 @@ async function getAsrProfileCredentialReadiness(profile: VoiceInputAsrProfile): 
             ok: false,
             error: resolved.error,
             failureReason: resolved.failureReason,
+            gatewayConflict: resolved.gatewayConflict,
           };
     }
     const hasCustomAsrKey = getProviderSecretStore().has('voice-asr');
@@ -1822,18 +1825,27 @@ async function getVoiceInputReadiness(): Promise<VoiceInputReadiness> {
     serviceMode,
   );
   if (offlineMode === 'always') return localReadiness();
-  for (const kind of resolveVoiceInputAsrChain()) {
-    const profile = getVoiceInputAsrProfile(kind);
-    const credential = await getAsrProfileCredentialReadiness(profile);
-    if (credential.ok) return toVoiceInputReadiness(kind, profile, credential, serviceMode);
-  }
-  if (offlineMode === 'fallback') return localReadiness();
   const primary = resolveVoiceInputProviderKind();
   const primaryProfile = getVoiceInputAsrProfile(primary);
+  const customCredential = primary === 'custom-realtime-asr'
+    ? await getAsrProfileCredentialReadiness(primaryProfile)
+    : undefined;
+  if (customCredential?.gatewayConflict) {
+    return toVoiceInputReadiness(primary, primaryProfile, customCredential, serviceMode);
+  }
+  for (const kind of resolveVoiceInputAsrChain()) {
+    const profile = getVoiceInputAsrProfile(kind);
+    const credential = (kind === primary ? customCredential : undefined)
+      ?? await getAsrProfileCredentialReadiness(profile);
+    if (credential.ok || credential.gatewayConflict) {
+      return toVoiceInputReadiness(kind, profile, credential, serviceMode);
+    }
+  }
+  if (offlineMode === 'fallback') return localReadiness();
   return toVoiceInputReadiness(
     primary,
     primaryProfile,
-    await getAsrProfileCredentialReadiness(primaryProfile),
+    customCredential ?? await getAsrProfileCredentialReadiness(primaryProfile),
     serviceMode,
   );
 }
@@ -2181,6 +2193,7 @@ function createCustomHttpBatchAsrProvider(
     endpointUrl: resolved.endpointUrl,
     apiKey: resolved.apiKey,
     allowUnauthenticated: resolved.allowUnauthenticated,
+    readGatewayUrl: resolved.source === 'standalone' ? claudeUpstreamEndpoint : undefined,
     model,
     sourceLanguage,
     recognitionHints,
