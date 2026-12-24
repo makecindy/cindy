@@ -9664,6 +9664,10 @@
         "globalOccupied": "已为他应用程序所占，请另择组合键"
       },
       "items": {
+        "show-main-window": {
+          "label": "显主窗",
+          "description": "虽用他器，亦可使 {{appName}} 主窗居前"
+        },
         "away-guard": {
           "label": "启隐私画面",
           "description": "即蔽诸屏，AI 续作；有人按键或点按则锁屏"
@@ -10196,6 +10200,7 @@
         "rerecord": "重录"
       },
       "yielded": {
+        "savedVoice": "此号以此键作声入。声入释键，则原设自复。",
         "shortcut": "预设之键与「{{name}}」相冲而避让，点右可另定",
         "voice": "预设之键与声入捷径相冲而避让，点右可另定"
       },
@@ -15351,10 +15356,9 @@
           "noTeammates": "君尚无同伴",
           "createTeammate": "立同伴",
           "back": "归群议之设",
-          "about": "群之介绍",
+          "about": "群之资料",
           "edit": "修",
-          "add": "增",
-          "aboutEmpty": "增群之主题与简介，新成员一入，便知此间所议何事。",
+          "aboutEmpty": "可修群名、主题与简介。",
           "showMore": "展",
           "showLess": "收",
           "you": "君",
@@ -15408,7 +15412,7 @@
           "unarchiveRowHint": "复新讯与同伴之役",
           "dissolveRowHint": "不可复原，众皆不能再遣讯",
           "editTitle": "修群之资料",
-          "topicHint": "显于群之介绍首行",
+          "topicHint": "显于群之资料首行",
           "descriptionHint": "同伴每覆，皆参最新之群简介。",
           "companionTitle": "{{name}} 于本群",
           "yourTeammate": "君之同伴",

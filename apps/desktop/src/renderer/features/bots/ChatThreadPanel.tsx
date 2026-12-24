@@ -858,7 +858,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       mentions: botGroupRichAnswerMentions({ authorKind: sourceMessage.authorKind, authorBotId: sourceMessage.authorBotId, members }) };
     onSendStart({ ...input, attachments: [], quote: null });
     try {
-      const result = await api().reply({ groupId: group.id, rootId, ...input });
+      const result = await api().reply({ groupId: group.id, rootId, ...input, skipRootAuthorInference: true });
       if (!isDataOwnerGenerationCurrent(owner)) return false;
       onSendSettled(input.clientId, result.ok ? { ok: true, messageId: result.messageId } : { ok: false });
       if (result.ok) { richReplyAttempts.ids.delete(attemptKey); onSent(); }

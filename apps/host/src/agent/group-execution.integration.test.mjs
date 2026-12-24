@@ -2191,6 +2191,11 @@ test('native group dispatches all fourteen room, plan and thread actions with or
   await run('chat-server:reply', { groupId, rootId: root.id, text: 'Reply', clientId: randomUUID(), mentions: { all: false, botIds: [] } });
   const reply = f.messages.find(m => m.threadRootId === root.id);
   assert.equal(reply.content[0].text, 'Reply');
+  const botRoot = f.say(f.actor, 'Bot topic');
+  await run('chat-server:reply', { groupId, rootId: botRoot.id, text: 'Plain reply', clientId: randomUUID(), mentions: { all: false, botIds: [] } });
+  assert.deepEqual(writes().at(-1).body.mentions, [f.botActor]);
+  await run('chat-server:reply', { groupId, rootId: botRoot.id, text: 'Rich reply', clientId: randomUUID(), mentions: { all: false, botIds: [] }, skipRootAuthorInference: true });
+  assert.deepEqual(writes().at(-1).body.mentions, []);
   const quoted = await run('chat-server:reply', { groupId, rootId: root.id, text: 'Quoted', clientId: randomUUID(),
     quote: { messageId: reply.id }, mentions: { all: false, botIds: [] } });
   assert.equal(f.messages.find(m => m.id === quoted.messageId).content[0].type, 'card');

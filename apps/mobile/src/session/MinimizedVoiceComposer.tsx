@@ -118,7 +118,7 @@ export function MinimizedVoiceToolbar({ recording, draft, plain = false }: {
   const styles = useThemedStyles(makeStyles);
   const [elapsed, setElapsed] = useState(() => Math.floor((Date.now() - recording.startedAtMs) / 1000));
   const disabled = !(draft.trim() || (recording.settled + recording.pending).trim());
-  const clock = formatVoiceRecordingTime(Math.min(Math.ceil(recording.limitSeconds), Math.max(0, elapsed)));
+  const clock = formatVoiceRecordingTime(Math.max(0, elapsed));
   const toolStyle = [styles.control, !plain && styles.chip];
   const toolIconSize = plain ? iconSize.lg : iconSize.sm;
   const sendColor = disabled ? colors.textSecondary : colors.ctaText;

@@ -29,7 +29,6 @@ import {
   type MobileVoiceOverlayState,
 } from './mobileVoiceOverlayStore';
 
-const COUNTDOWN_SECONDS = 10;
 const WAVEFORM_BAR_COUNT = 25;
 const FADE_HEIGHT = 120;
 const ZONE_SIZE = 60;
@@ -42,23 +41,10 @@ const BUBBLE_MARGIN_BOTTOM = 6;
 const BUBBLE_OVERLAP = 24;
 const MINIMIZE_DISTANCE = 20;
 
-function resolveOverlayHint(state: MobileVoiceOverlayState, elapsedSeconds: number): string {
-  const total = Math.max(1, Math.round(state.limitSeconds));
-  const left = total - Math.floor(elapsedSeconds);
-  if (state.tapMode) {
-    if (state.held) {
-      return state.strings.tapLimitReached.replace('{count}', String(total));
-    }
-    if (left <= COUNTDOWN_SECONDS && left > 0) {
-      return state.strings.secondsLeft.replace('{count}', String(left));
-    }
-    return state.strings.tapToSend;
-  }
+function resolveOverlayHint(state: MobileVoiceOverlayState): string {
+  if (state.tapMode) return state.strings.tapToSend;
   if (state.zone === 'cancel') return state.strings.releaseToCancel;
   if (state.zone === 'edit') return state.strings.releaseToEdit;
-  if (left <= COUNTDOWN_SECONDS && left > 0) {
-    return state.strings.secondsLeft.replace('{count}', String(left));
-  }
   return state.strings.releaseToSend;
 }
 
@@ -80,7 +66,6 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   const insets = useSafeAreaInsets();
   const fadeGradientId = `mobileVoiceOverlayFade-${useId().replace(/:/g, '')}`;
   const [panelHeight, setPanelHeight] = useState(PANEL_HEIGHT_ESTIMATE + insets.bottom);
-  const [elapsedSeconds, setElapsedSeconds] = useState(() => (Date.now() - state.startedAt) / 1000);
   const [waveSamples, setWaveSamples] = useState<number[]>(
     () => Array.from({ length: WAVEFORM_BAR_COUNT }, () => 0.06),
   );
@@ -121,26 +106,6 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   }, [reduceMotion, state.level]);
 
   useEffect(() => {
-    if (state.closing || state.held) return undefined;
-    const timer = setInterval(() => {
-      const nextElapsed = Math.min(
-        (Date.now() - state.startedAt) / 1000,
-        state.limitSeconds,
-      );
-      setElapsedSeconds(nextElapsed);
-      if (nextElapsed >= state.limitSeconds) {
-        clearInterval(timer);
-        if (state.tapMode) {
-          chooseMobileVoiceOverlayAction(state.sessionId, 'limitReached');
-        } else {
-          chooseMobileVoiceOverlayAction(state.sessionId, state.zone);
-        }
-      }
-    }, 250);
-    return () => clearInterval(timer);
-  }, [state.closing, state.held, state.limitSeconds, state.sessionId, state.startedAt, state.tapMode, state.zone]);
-
-  useEffect(() => {
     const appSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'background') {
         chooseMobileVoiceOverlayAction(state.sessionId, 'interrupted');
@@ -160,10 +125,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   const cancelling = state.zone === 'cancel';
   const interactiveTap = state.tapMode && !state.closing;
   const canMinimize = interactiveTap && state.minimizeSupported;
-  const hint = useMemo(
-    () => resolveOverlayHint(state, elapsedSeconds),
-    [elapsedSeconds, state],
-  );
+  const hint = resolveOverlayHint(state);
 
   const handleChoose = useCallback((action: 'send' | 'edit' | 'cancel' | 'minimize') => {
     if (!interactiveTap) return;
@@ -371,27 +333,25 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
               </Svg>
             </View>
             <View pointerEvents="none" style={styles.sendArcContent}>
-              {(!state.tapMode || !state.held) ? (
-                <View style={styles.waveformRow}>
-                  {waveSamples.map((sample, index) => {
-                    const value = reduceMotion ? state.level : sample;
-                    const ratio = 0.35 + (0.65 * index) / (WAVEFORM_BAR_COUNT - 1);
-                    return (
-                      <View
-                        key={index}
-                        style={[
-                          styles.waveformBar,
-                          {
-                            backgroundColor: state.zone === 'send' ? colors.textPrimary : colors.textTertiary,
-                            opacity: ratio,
-                            height: 4 + 24 * Math.max(0.06, Math.min(1, value)),
-                          },
-                        ]}
-                      />
-                    );
-                  })}
-                </View>
-              ) : null}
+              <View style={styles.waveformRow}>
+                {waveSamples.map((sample, index) => {
+                  const value = reduceMotion ? state.level : sample;
+                  const ratio = 0.35 + (0.65 * index) / (WAVEFORM_BAR_COUNT - 1);
+                  return (
+                    <View
+                      key={index}
+                      style={[
+                        styles.waveformBar,
+                        {
+                          backgroundColor: state.zone === 'send' ? colors.textPrimary : colors.textTertiary,
+                          opacity: ratio,
+                          height: 4 + 24 * Math.max(0.06, Math.min(1, value)),
+                        },
+                      ]}
+                    />
+                  );
+                })}
+              </View>
               {state.tapMode ? (
                 <View style={styles.tapSendLabelRow}>
                   <ArrowUp color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.bold} />

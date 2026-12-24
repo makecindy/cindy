@@ -710,6 +710,30 @@ describe('HybridAsrProvider', () => {
     expect(states.at(-1)).toBe('done');
   });
 
+  it('returns to cloud after each spaced-out drop, but falls back when it drops again right away', async () => {
+    vi.useFakeTimers();
+    const cloud = new FakeAsrProvider();
+    cloud.recover = vi.fn(async () => undefined);
+    const hybrid = new HybridAsrProvider({ cloud, local: new FakeAsrProvider() });
+    await hybrid.start();
+    for (let drop = 1; drop <= 5; drop += 1) {
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      cloud.emit({ type: 'disconnected', at: Date.now() });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cloud.recover).toHaveBeenCalledTimes(drop);
+      expect(hybrid.getStatus().cloudFailed).toBe(false);
+    }
+    cloud.emit({ type: 'disconnected', at: Date.now() });
+    expect(cloud.recover).toHaveBeenCalledTimes(5);
+    expect(hybrid.getStatus()).toMatchObject({ cloudFailed: true, activeSource: 'local' });
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    cloud.emit({ type: 'disconnected', at: Date.now() });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cloud.recover).toHaveBeenCalledTimes(5);
+    expect(hybrid.getStatus()).toMatchObject({ cloudFailed: true, activeSource: 'local' });
+    await hybrid.stop();
+  });
+
   it('keeps in-flight cloud recovery alive when error is immediately followed by disconnected', async () => {
     const recoverGate = deferred<void>();
     const cloud = new FakeAsrProvider();

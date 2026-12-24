@@ -2981,6 +2981,10 @@ describe('CreateWorkerPopover', () => {
   });
 
   it('applies SSH saved teams with draft-only fixes for incompatible members and never changes the saved template', async () => {
+    for (const sheet of [...document.styleSheets]) {
+      const owner = sheet.ownerNode;
+      if (owner instanceof HTMLStyleElement && !owner.isConnected) owner.textContent = '';
+    }
     vi.stubEnv('DEV', true);
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
     const owner = 'ssh-team-favorites-entry';
@@ -3038,7 +3042,9 @@ describe('CreateWorkerPopover', () => {
     expect(projectContext).not.toHaveBeenCalled();
     expect(worktreeListBranches).not.toHaveBeenCalled();
     const start = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start' });
-    const card = (name: string) => screen.getByRole('button', { name });
+    const memberList = within(screen.getByRole('region', { name: 'orca.teamView.members' }));
+    const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    const card = (name: string) => memberList.getByRole('button', { name });
     const warning = (name: string) => {
       const described = card(name).getAttribute('aria-describedby')?.split(' ')
         .map(id => document.getElementById(id)?.textContent).filter(Boolean).join(' ');
@@ -3057,22 +3063,22 @@ describe('CreateWorkerPopover', () => {
 
     const fixProject = async (name: string) => {
       fireEvent.click(card(name));
-      await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'orca.workerProject.useDefault' })));
+      await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.workerProject.useDefault' })));
     };
     await fixProject('orca.createWorker.templates.developer.name');
     await fixProject('orca.createWorker.templates.tester.name');
     await fixProject('chat');
 
     fireEvent.click(card('orca.teamView.companionUnavailable'));
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'orca.teamView.favorites.clearCompanion' })));
+    await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.teamView.favorites.clearCompanion' })));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'orca.teamView.companionUnavailable' })).toBeNull());
 
     fireEvent.click(card('driver'));
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'orca.teamView.favorites.clearExecutionDevice' })));
+    await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.teamView.favorites.clearExecutionDevice' })));
 
     for (const name of ['route', 'plugin', 'sub']) {
       fireEvent.click(card(name));
-      await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.reselectModel' })));
+      await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.createWorker.reselectModel' })));
       await act(async () => fireEvent.click(await screen.findByTestId('pick-home-codex')));
     }
     await waitFor(() => expect(start().disabled).toBe(false));
