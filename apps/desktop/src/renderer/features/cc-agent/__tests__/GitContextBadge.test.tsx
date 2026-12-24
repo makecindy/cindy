@@ -373,10 +373,52 @@ describe('GitContextBadge', () => {
     ]);
     const dialog = screen.getByRole('dialog');
     expect([...dialog.querySelectorAll('[data-check-state]')].map(el => el.getAttribute('data-check-state'))).toEqual(['failed', 'passed']);
+    expect(dialog.textContent).toContain('ccAgent.gitContext.pr.checksTotal {"count":7}');
     expect(dialog.querySelector('[data-pr-comments]')?.textContent).toContain('13 · ');
     expect(dialog.querySelector('[data-reviewer-verdict]')?.textContent).toBe('alex');
     fireEvent.click(screen.getByRole('link', { name: /lint/ }));
     expect(openExternal).toHaveBeenCalledWith('https://github.com/octo/repo/actions/runs/4');
+  });
+
+  it('shows distinct GitHub check outcomes and preserves the original run links', async () => {
+    const { context, triggers, openExternal } = renderHeader();
+    const status = context.prStatuses.get('github:github.com/octo/repo#7');
+    if (!status?.ok) throw new Error('missing fixture');
+    Object.assign(status, { checks: { total: 3, failed: 3, passed: 0, pending: 0, skipped: 0 } });
+    const url = 'https://github.com/octo/repo/actions/runs/50810711148/job/156808813160';
+    Object.assign(window.electronAPI.gitContext, {
+      readGithub: async (_method: string, args: { kind: string }) => ({
+        ok: true, has_more: false,
+        items: args.kind === 'checks' ? [
+          { name: 'Host', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: url },
+          { name: 'verify', status: 'COMPLETED', conclusion: 'FAILURE' },
+          { name: 'unit', status: 'COMPLETED', conclusion: 'TIMED_OUT' },
+        ] : [],
+      }),
+    });
+    pointer(triggers[0], 'over');
+    advance(300);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('3 ccAgent.gitContext.pr.notPassed');
+    for (const state of ['cancelled', 'timedOut', 'failed']) {
+      expect(dialog.querySelector('[data-check-state="' + state + '"]')?.textContent).toContain('ccAgent.gitContext.pr.' + state);
+    }
+    fireEvent.click(screen.getByRole('link', { name: /Host/ }));
+    expect(openExternal).toHaveBeenCalledWith(url);
+  });
+
+  it('keeps the aggregate count without inventing failures when checks are inaccessible', async () => {
+    const { triggers } = renderHeader();
+    const readGithub = vi.fn().mockRejectedValue(new Error('GITHUB_READ_FORBIDDEN'));
+    Object.assign(window.electronAPI.gitContext, { readGithub });
+    pointer(triggers[0], 'over');
+    advance(300);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    const dialog = screen.getByRole('dialog');
+    expect(readGithub).toHaveBeenCalledWith('get_pr_details', expect.objectContaining({ kind: 'checks' }));
+    expect(dialog.textContent).toContain('2ccAgent.gitContext.pr.notPassed');
+    expect(dialog.querySelector('[data-check-state]')).toBeNull();
   });
 
   function pointer(element: Element, type: 'over' | 'out' | 'down', pointerType = 'mouse') {

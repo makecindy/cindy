@@ -22131,6 +22131,9 @@
           "reviewRequired": "待审"
         },
         "checksTotal": "凡 {{count}} 项",
+        "cancelled": "已撤",
+        "timedOut": "逾时",
+        "notPassed": "未过",
         "failed": "未成",
         "passed": "已过",
         "pending": "方行",

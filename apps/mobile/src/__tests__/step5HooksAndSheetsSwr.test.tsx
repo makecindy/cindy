@@ -267,7 +267,11 @@ describe('Step 5 hooks and sheets SWR behavior', () => {
     const githubReadResponse = (args: unknown[]) => {
       const [{ args: request }] = args as [{ args: { kind: string } }];
       const items = request.kind === 'checks'
-        ? [{ id: 'run-1', name: 'ci/unit', status: 'COMPLETED', conclusion: 'SUCCESS' }]
+        ? [
+            { id: 'run-1', name: 'ci/unit', status: 'COMPLETED', conclusion: 'SUCCESS' },
+            { id: 'run-2', name: 'ci/host', status: 'COMPLETED', conclusion: 'CANCELLED' },
+            { id: 'run-3', name: 'ci/test', status: 'COMPLETED', conclusion: 'TIMED_OUT' },
+          ]
         : [{ author: { login: 'bob' }, state: 'APPROVED' }];
       return { ok: true, items, has_more: false };
     };
@@ -295,6 +299,7 @@ describe('Step 5 hooks and sheets SWR behavior', () => {
         prNumber: 77,
         status: 'open',
         title: 'Fix mobile cache fluidity',
+        checks: { total: 4, passed: 2, failed: 2, pending: 0, skipped: 0 },
         observedAt: 1000,
       } as unknown as HomeSessionPrInfo['status'],
     };
@@ -312,6 +317,10 @@ describe('Step 5 hooks and sheets SWR behavior', () => {
       );
     });
     expect(container.textContent).toContain('ci/unit');
+    expect(container.textContent).toContain('session.githubPrs.details.checks · 4');
+    expect(container.textContent).toContain('2 session.githubPrs.details.notPassed');
+    expect(container.textContent).toContain('session.githubPrs.details.cancelled');
+    expect(container.textContent).toContain('session.githubPrs.details.timedOut');
 
     await act(async () => {
       root.unmount();
@@ -355,6 +364,8 @@ describe('Step 5 hooks and sheets SWR behavior', () => {
       );
     });
     expect(relayContainer.textContent).not.toContain('ci/unit');
+    expect(relayContainer.textContent).toContain('2 session.githubPrs.details.notPassed');
+    expect(relayContainer.textContent).not.toContain('plugins.prStatus.checksFailed');
     pending.resolve({ ok: true, items: [], has_more: false });
     pendingAfterRelay.resolve({ ok: true, items: [], has_more: false });
   });

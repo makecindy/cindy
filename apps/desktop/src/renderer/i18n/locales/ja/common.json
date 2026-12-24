@@ -22131,6 +22131,9 @@
           "reviewRequired": "レビューが必要"
         },
         "checksTotal": "全 {{count}} 件",
+        "cancelled": "キャンセル済み",
+        "timedOut": "タイムアウト",
+        "notPassed": "未通過",
         "failed": "失敗",
         "passed": "成功",
         "pending": "進行中",

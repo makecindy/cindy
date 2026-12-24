@@ -2,7 +2,7 @@ import { prStatusKey, type PrIdentity, type PrStatusResult } from './sessionPrRe
 
 export type PrDetailKind = 'checks' | 'reviews';
 
-export type PrCheckState = 'failed' | 'running' | 'queued' | 'passed' | 'skipped';
+export type PrCheckState = 'failed' | 'cancelled' | 'timedOut' | 'running' | 'queued' | 'passed' | 'skipped';
 
 export interface PrCheckItem {
   id: string;
@@ -65,13 +65,13 @@ export function prRepoUrl(ref: PrIdentity, value: unknown): string | undefined {
 }
 
 function checkState(state: string): PrCheckState {
+  if (state === 'CANCELLED') return 'cancelled';
+  if (state === 'TIMED_OUT') return 'timedOut';
   if (state === 'SUCCESS') return 'passed';
   if (state === 'NEUTRAL' || state === 'SKIPPED') return 'skipped';
   if (
     state === 'ERROR' ||
     state === 'FAILURE' ||
-    state === 'CANCELLED' ||
-    state === 'TIMED_OUT' ||
     state === 'ACTION_REQUIRED' ||
     state === 'STARTUP_FAILURE' ||
     state === 'STALE'
@@ -83,6 +83,8 @@ function checkState(state: string): PrCheckState {
 
 const CHECK_ORDER: Readonly<Record<PrCheckState, number>> = {
   failed: 0,
+  cancelled: 0,
+  timedOut: 0,
   running: 1,
   queued: 2,
   passed: 3,

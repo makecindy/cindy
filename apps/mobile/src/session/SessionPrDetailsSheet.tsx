@@ -154,7 +154,12 @@ export function SessionPrDetailsBody({ row, deviceId, visible, onOpen }: Details
         </Pressable>
         {(status?.checks || !!checks?.length) && (
           <View style={styles.section}>
-            <Text style={styles.heading}>{t('session.githubPrs.details.checks')} · {checks?.length || status?.checks?.total}</Text>
+            <Text style={styles.heading}>
+              {t('session.githubPrs.details.checks')} · {status?.checks?.total ?? checks?.length}
+              {github && !!checks?.length && !!status?.checks?.failed && (
+                <> · {status.checks.failed} {t('session.githubPrs.details.notPassed')}</>
+              )}
+            </Text>
             {checks?.length ? checks.map(check => {
               const elapsed = prCheckElapsedMs(check, now);
               const label = t('session.githubPrs.details.' + check.state);
@@ -167,7 +172,11 @@ export function SessionPrDetailsBody({ row, deviceId, visible, onOpen }: Details
                 ? <Pressable key={check.id} accessibilityRole="link" onPress={() => open(url)} style={styles.check}>{body}</Pressable>
                 : <View key={check.id} style={styles.check}>{body}</View>;
             }) : prChecksSegments(status?.checks).map(segment => (
-              <Text key={segment.kind} style={styles.secondary}>{segment.count} {t('plugins.prStatus.checks' + segment.kind[0]!.toUpperCase() + segment.kind.slice(1))}</Text>
+              <Text key={segment.kind} style={styles.secondary}>
+                {segment.count} {github && segment.kind === 'failed'
+                  ? t('session.githubPrs.details.notPassed')
+                  : t('plugins.prStatus.checks' + segment.kind[0]!.toUpperCase() + segment.kind.slice(1))}
+              </Text>
             ))}
           </View>
         )}

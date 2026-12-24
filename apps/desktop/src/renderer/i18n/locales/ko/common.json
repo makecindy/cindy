@@ -22131,6 +22131,9 @@
           "reviewRequired": "검토 필요"
         },
         "checksTotal": "총 {{count}}개",
+        "cancelled": "취소됨",
+        "timedOut": "시간 초과",
+        "notPassed": "미통과",
         "failed": "실패",
         "passed": "통과",
         "pending": "진행 중",
