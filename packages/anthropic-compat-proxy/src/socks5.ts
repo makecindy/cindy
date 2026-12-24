@@ -139,43 +139,73 @@ function createSocketReader(socket: Socket): {
   };
 }
 
+export interface Socks5ConnectOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
 export async function socks5Connect(
   proxy: OutboundProxyTarget,
   destHost: string,
   destPort: number,
+  options?: Socks5ConnectOptions,
 ): Promise<Socket> {
   const authority = formatAuthority(destHost, destPort);
   const fail = (message: string, cause?: unknown): Error =>
     new Error(`outbound proxy ${proxy.url} ${message}`, cause === undefined ? undefined : { cause });
 
+  if (options?.signal?.aborted) {
+    throw fail(`CONNECT ${authority} aborted`);
+  }
+
   const destination = encodeDestination(destHost);
   if (!destination) throw fail(`cannot encode destination ${authority}`);
 
+  const timeoutMs = options?.timeoutMs ?? SOCKS5_HANDSHAKE_TIMEOUT_MS;
   const connectOptions: TcpSocketConnectOpts & { autoSelectFamilyAttemptTimeout?: number } = {
     host: proxy.hostname,
     port: proxy.port,
-    autoSelectFamilyAttemptTimeout: SOCKS5_CONNECT_ATTEMPT_TIMEOUT_MS,
+    autoSelectFamilyAttemptTimeout: Math.min(SOCKS5_CONNECT_ATTEMPT_TIMEOUT_MS, timeoutMs),
   };
   const socket = netConnect(connectOptions);
   socket.setNoDelay(true);
   const reader = createSocketReader(socket);
 
   let timedOut = false;
+  let aborted = false;
+  const onAbort = (): void => {
+    aborted = true;
+    const err = fail(`CONNECT ${authority} aborted`);
+    reader.fail(err);
+    socket.destroy(err);
+  };
+  options?.signal?.addEventListener('abort', onAbort, { once: true });
+
   const timer = setTimeout(() => {
     timedOut = true;
     const err = fail(`CONNECT ${authority} timed out`);
     reader.fail(err);
     socket.destroy(err);
-  }, SOCKS5_HANDSHAKE_TIMEOUT_MS);
+  }, timeoutMs);
   timer.unref?.();
 
   const onError = (err: Error): void => {
-    reader.fail(timedOut ? fail(`CONNECT ${authority} timed out`) : fail(`unreachable: ${err.message}`, err));
+    reader.fail(
+      aborted
+        ? fail(`CONNECT ${authority} aborted`)
+        : timedOut
+          ? fail(`CONNECT ${authority} timed out`)
+          : fail(`unreachable: ${err.message}`, err),
+    );
   };
   const onClose = (): void => {
-    reader.fail(timedOut
-      ? fail(`CONNECT ${authority} timed out`)
-      : fail(`closed the connection during the SOCKS5 handshake`));
+    reader.fail(
+      aborted
+        ? fail(`CONNECT ${authority} aborted`)
+        : timedOut
+          ? fail(`CONNECT ${authority} timed out`)
+          : fail(`closed the connection during the SOCKS5 handshake`),
+    );
   };
   socket.on('error', onError);
   socket.on('close', onClose);
@@ -236,12 +266,14 @@ export async function socks5Connect(
     await reader.read(addrLength + 2);
 
     clearTimeout(timer);
+    options?.signal?.removeEventListener('abort', onAbort);
     socket.off('error', onError);
     socket.off('close', onClose);
     reader.release();
     return socket;
   } catch (err) {
     clearTimeout(timer);
+    options?.signal?.removeEventListener('abort', onAbort);
     socket.off('error', onError);
     socket.off('close', onClose);
     reader.release();

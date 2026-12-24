@@ -20,6 +20,7 @@ export default tseslint.config(
       'src/main/skillhub/customizationScanHost.ts',
       'src/main/cindy-brain/nodeRuntimeBroker.ts',
       'src/main/cindy-brain/piSubagentRunnerHost.ts',
+      'src/main/maker-host/copilotH2KeepaliveWorker.desktop.ts',
       'src/main/__spike__/**/*.{ts,tsx}',
     ],
     rules: {

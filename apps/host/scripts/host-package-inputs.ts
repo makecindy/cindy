@@ -11,6 +11,7 @@ export const HOST_PACKAGE_NODE_WORKERS = [
   ['apps/desktop/src/main/cindy-brain/ghostSnapshotWorkerProcess.ts', 'snapshot-worker.cjs'],
   ['apps/desktop/src/main/im/wechat/silkWorker.ts', 'silk-worker.mjs'],
   ['apps/host/src/agent/pi-subagent-runner-process.cts', 'pi-subagent-runner.cjs'],
+  ['apps/desktop/src/main/maker-host/copilotH2KeepaliveProcess.ts', 'copilot-h2-keepalive-worker.cjs'],
 ] as const;
 
 export const HOST_PACKAGE_PR_INPUTS = [

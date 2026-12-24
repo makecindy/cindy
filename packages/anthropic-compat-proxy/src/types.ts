@@ -13,6 +13,7 @@ import type { ServerResponse } from "node:http";
 import type { Transform } from "node:stream";
 
 import type { OutboundProxyResolver } from "./outbound-proxy.js";
+import type { H2KeepaliveProxyOptions } from './h2-keepalive-protocol.js';
 import type { OversizedBody } from './oversized-attachments.js';
 import type { ImageRouteInfo, InlineImagePreprocessor, RequestSizeResult, WireFormat } from './request-size-control.js';
 import type { RequestSizeError } from './request-size-errors.js';
@@ -64,6 +65,8 @@ export interface RoutingDecision {
   localHandler?: LocalRequestHandler;
   dispatchGenerationValid?: () => boolean;
   forwardLifecycle?: ForwardLifecycleObserver;
+  upstreamH2Keepalive?: boolean;
+  suppressSensitiveLogs?: boolean;
   transformRequestBody?: (
     body: Buffer,
     ctx: RequestTransformCtx,
@@ -174,6 +177,7 @@ export interface ProxyOptions {
   requestSizeRetry?: (body: Buffer, error: RequestSizeError, signal: AbortSignal) => Promise<Buffer | null>;
   oversizedRequestIngressBytes?: number;
   resolveOutboundProxy?: OutboundProxyResolver;
+  h2Keepalive?: H2KeepaliveProxyOptions;
   resolveWebSocketUpstream?: (ctx: {
     readonly url: string;
     readonly headers: Readonly<Record<string, string>>;

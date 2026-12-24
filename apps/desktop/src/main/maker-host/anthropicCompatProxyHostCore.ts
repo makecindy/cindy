@@ -4,6 +4,7 @@ import { captureClaudeRequestStartedAt, createUsagePricingObserver } from './mod
 
 import { getSessionSubscriptionAccount } from '../subscription-accounts/session.js';
 import {
+  COPILOT_BUSINESS_HOST,
   createAnthropicCompatProxy,
   createActiveStripTransform,
   createDuplicateToolUseIdRecoveryRule,
@@ -21,6 +22,7 @@ import {
   createAnthropicEffortCompatibilityRule,
   createAnthropicThinkingTypeCompatibilityRule,
   dedupeDuplicateToolUseIds,
+  isStrictCopilotBusinessChatCompletionsPath,
   repairToolExchangeAdjacency,
   sanitizeXaiModelInputFromBody,
   stripEmptyAssistantMessagesFromBody,
@@ -29,6 +31,7 @@ import {
   stripEncryptedContentFromBody,
   stripNonAnthropicFields,
   stripToolUseProviderSpecificFields,
+  type H2KeepaliveWorkerFactory,
   type ProxyHandle,
   type RequestTransformCtx,
   type ResponseObserver,
@@ -69,6 +72,7 @@ import { readPoolExecutionRoute } from '../subscription-accounts/session.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
 import {
   GUEST_ROUTE_HEADER,
+  captureGuestProviderRoute,
   guestProviderOffersModel,
   guestProviderModelDenial,
   hostedPiChildOffersModel,
@@ -83,9 +87,11 @@ import {
   providerRoutingForModel,
   sessionProviderRoutingForModel,
   gatewayDefaultRouteDecision,
+  getProviderRouteCredentialRevision,
   getUserProviderIdForSession,
   getSessionRoutingDescriptor,
   inferProviderIdForModel,
+  isProviderRouteMutationInProgress,
   resolveImplicitLocalBridgeRouteResolution,
   oauthRefreshFailedDecision,
   resolveImplicitProviderOAuthRouteDecision,
@@ -149,12 +155,91 @@ export interface AnthropicCompatProxyHostPorts {
   resolveDesktopOutboundProxy: typeof import('./outbound-proxy-resolver.js').resolveDesktopOutboundProxy;
   claudeUpstreamEndpoint: typeof import('./runtime-configs.js').claudeUpstreamEndpoint;
   readSilentEncryptedRetrySettings: typeof import('./silent-encrypted-retry-store.js').readSilentEncryptedRetrySettings;
+  forkCopilotH2KeepaliveWorker: H2KeepaliveWorkerFactory;
+  isCopilotH2KeepaliveEnabled?: () => boolean;
   authorizeInbound?: import('@cindy/anthropic-compat-proxy').ProxyOptions['authorizeInbound'];
+}
+
+function isStrictCopilotBusinessChatCompletionsRoute(
+  decision: RoutingDecision | null,
+  requestUrl: string,
+): boolean {
+  if (!decision || decision.localHandler || !decision.upstreamOverride) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(decision.upstreamOverride);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.hostname.toLowerCase() !== COPILOT_BUSINESS_HOST) return false;
+  if (parsed.port !== '' && parsed.port !== '443') return false;
+  if (parsed.username !== '' || parsed.password !== '') return false;
+  const basePath = parsed.pathname.replace(/\/+$/, '');
+  const routedPath = decision.pathOverride ?? requestUrl;
+  const queryIndex = routedPath.indexOf('?');
+  const routedPathname = queryIndex === -1 ? routedPath : routedPath.slice(0, queryIndex);
+  const upstreamBasePath =
+    routedPathname === '/v1' || routedPathname.startsWith('/v1/')
+      ? basePath.replace(/\/v1$/, '')
+      : basePath;
+  const upstreamPathname =
+    `${upstreamBasePath}${routedPathname.startsWith('/') ? routedPathname : `/${routedPathname}`}`;
+  return isStrictCopilotBusinessChatCompletionsPath(upstreamPathname);
+}
+
+function isCopilotBusinessEarlyRedactionCandidate(
+  providerId: string | null | undefined,
+  sessionId: string | null,
+  requestUrl: string,
+  wireModel?: string,
+): boolean {
+  if (!providerId || providerId === 'xd') return false;
+  const provider = getActiveCatalog().providers.find((candidate) => candidate.id === providerId);
+  if (!provider) return false;
+  let routing: ReturnType<typeof providerRoutingForModel>;
+  try {
+    routing = sessionId
+      ? sessionProviderRoutingForModel(sessionId, provider, 'pi', wireModel, { readOnly: true })
+      : providerRoutingForModel(provider, 'pi', wireModel);
+  } catch {
+    return false;
+  }
+  if (!routing) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(routing.upstream);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.port !== '' && parsed.port !== '443') return false;
+  if (parsed.username !== '' || parsed.password !== '') return false;
+  const host = parsed.hostname.toLowerCase();
+  const isCandidateHost =
+    host === COPILOT_BUSINESS_HOST
+    || (host === 'api.individual.githubcopilot.com' && routing.authStrategy === 'oauth-token');
+  if (!isCandidateHost) return false;
+  const basePath = parsed.pathname.replace(/\/+$/, '');
+  const routedPath = routing.requestPath ?? requestUrl;
+  const queryIndex = routedPath.indexOf('?');
+  const routedPathname = queryIndex === -1 ? routedPath : routedPath.slice(0, queryIndex);
+  const upstreamBasePath =
+    routedPathname === '/v1' || routedPathname.startsWith('/v1/')
+      ? basePath.replace(/\/v1$/, '')
+      : basePath;
+  const upstreamPathname =
+    `${upstreamBasePath}${routedPathname.startsWith('/') ? routedPathname : `/${routedPathname}`}`;
+  return isStrictCopilotBusinessChatCompletionsPath(upstreamPathname);
 }
 
 export function createAnthropicCompatProxyHost(ports: AnthropicCompatProxyHostPorts) {
 const imagePreprocessor = createInlineImagePreprocessor();
 const { createAttachmentRecovery, createRequestSizeController, outboundFetch, isOpenAiSubscriptionProviderId, createPiWebSocketRequestPreparer, resolvePiWebSocketUpstream, piWebSocketTransforms, isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId, getPiNativeSubscriptionHandler, getResponsesBridgeHandler, subscriptionRequestAllowsFast, withSubscriptionFastRequestPolicy, resolveDesktopOutboundProxy, claudeUpstreamEndpoint, readSilentEncryptedRetrySettings } = ports;
+const isCopilotH2KeepaliveEnabled = (): boolean =>
+  ports.isCopilotH2KeepaliveEnabled
+    ? ports.isCopilotH2KeepaliveEnabled()
+    : process.env.CINDY_COPILOT_H2_KEEPALIVE === '1';
 
 const log = createMakerLogger('cc-proxy');
 
@@ -556,6 +641,8 @@ function unavailablePiProviderRoute(providerId: string): RoutingDecision {
 function createModelRoutingTransform(): RoutingTransform {
   const fastIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId?: string | null; providerId?: string | null }>();
   const runtimePluginIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId: string; providerId?: string | null }>();
+  const eligiblePiCopilotH2Validators = new WeakMap<RequestTransformCtx, () => boolean>();
+  const eligibleCopilotH2SensitiveRedactions = new WeakSet<RequestTransformCtx>();
   const route = async (
     body: unknown,
     ctx: RequestTransformCtx,
@@ -563,6 +650,26 @@ function createModelRoutingTransform(): RoutingTransform {
   ): Promise<RoutingDecision | null> => {
     const claimedPiSessionId = headerValue(ctx.headers, 'x-cindy-pi-session-id');
     const claimedPiSessionToken = headerValue(ctx.headers, 'x-cindy-pi-session-token');
+    const isDeclaredStreamBody = isPlainObject(body) && body.stream === true;
+    const preAuthWireModel = isPlainObject(body) && typeof body.model === 'string' ? body.model : undefined;
+    if (claimedPiSessionId && isCopilotH2KeepaliveEnabled() && ctx.method === 'POST' && isDeclaredStreamBody) {
+      const candidateProviderId =
+        headerValue(ctx.headers, 'x-cindy-pi-provider-id') ?? getSessionProvider(claimedPiSessionId);
+      if (
+        candidateProviderId
+        && candidateProviderId !== 'xd'
+        && !isOpenAiSubscriptionProviderId(candidateProviderId)
+        && !isXaiSubscriptionProviderId(candidateProviderId)
+        && isCopilotBusinessEarlyRedactionCandidate(
+          candidateProviderId,
+          claimedPiSessionId,
+          ctx.url,
+          preAuthWireModel,
+        )
+      ) {
+        eligibleCopilotH2SensitiveRedactions.add(ctx);
+      }
+    }
     if (
       claimedPiSessionId
       && !authenticatePiProxySession(
@@ -600,7 +707,27 @@ function createModelRoutingTransform(): RoutingTransform {
       : false;
     const selectedPiProviderId = piSessionId ? getSessionProvider(piSessionId) : null;
     const piGuest = piSessionId ? guestProviderRouteForSession(piSessionId) : null;
+    const capturedPiGuestBinding = piSessionId ? captureGuestProviderRoute(piSessionId) : null;
     const poolRoute = readPoolExecutionRoute(piSessionId);
+    const capturedPiCredentialProviderId = piProviderId ?? selectedPiProviderId;
+    const capturedPiCredentialRevision =
+      capturedPiCredentialProviderId && capturedPiCredentialProviderId !== 'xd'
+        ? getProviderRouteCredentialRevision(capturedPiCredentialProviderId)
+        : null;
+    const piCredentialRevisionValid = (): boolean => {
+      if (!capturedPiCredentialProviderId || capturedPiCredentialProviderId === 'xd') return true;
+      if (isProviderRouteMutationInProgress(capturedPiCredentialProviderId)) return false;
+      return getProviderRouteCredentialRevision(capturedPiCredentialProviderId) === capturedPiCredentialRevision;
+    };
+    const piGuestBindingValid = (): boolean => {
+      if (!piSessionId) return true;
+      if (piGuest !== null) {
+        return capturedPiGuestBinding !== null
+          && !capturedPiGuestBinding.signal.aborted
+          && capturedPiGuestBinding.isCurrent();
+      }
+      return guestProviderRouteForSession(piSessionId) === null;
+    };
     const hostedAccess = piSessionId ? getPiProxyHostedModelAccess(piSessionId, claimedPiSessionToken) : undefined;
     if (hostedAccess && !hostedAccess.isCurrent())
       return refuseGuestProviderRoute(403, 'remote_model_not_allowed', 'This model is not available for this remote task.');
@@ -700,6 +827,12 @@ function createModelRoutingTransform(): RoutingTransform {
         && poolAuthorizationProvider(piSessionId, piProviderId, pooledPiModel) === selectedPiProviderId
         && (authorizeHostedRoot?.(pooledPiModel) ?? !hasHostedSessionModelAccess(piSessionId));
       if (!poolIsCurrent()) return unavailablePiProviderRoute(piProviderId);
+      if (isDeclaredStreamBody) {
+        eligiblePiCopilotH2Validators.set(
+          ctx,
+          () => poolIsCurrent() && piGuestBindingValid() && piCredentialRevisionValid(),
+        );
+      }
       return {
         ...decision,
         dispatchGenerationValid: () => poolIsCurrent() && decision.dispatchGenerationValid?.() !== false,
@@ -724,6 +857,39 @@ function createModelRoutingTransform(): RoutingTransform {
         ? piGatewayRequestAgent(ctx.url)
         : 'pi'
       : 'claude-code';
+    if (requestAgent === 'pi' && !isPiGatewayRequest && piSessionId && isDeclaredStreamBody) {
+      const capturedSignal = piSignal;
+      const capturedSessionId = piSessionId;
+      const capturedToken = claimedPiSessionToken;
+      const capturedProviderId = piProviderId;
+      const capturedSelectedProviderId = selectedPiProviderId;
+      const capturedSubagentRoute = subagentRoute;
+      const capturedHostedAccess = hostedAccess;
+      const capturedAuthorizeHostedChild = authorizeHostedChild;
+      const capturedChildModels = childRequestModels;
+      const capturedAuthorizeHostedRoot = authorizeHostedRoot;
+      const capturedWireModel = isPlainObject(body) && typeof body.model === 'string' ? body.model : '';
+      eligiblePiCopilotH2Validators.set(ctx, () => {
+        if (!capturedSignal || capturedSignal.aborted) return false;
+        if (!authenticatePiProxySession(capturedSessionId, capturedToken)) return false;
+        if (getPiProxySessionProvider(capturedSessionId, capturedToken) !== capturedProviderId) return false;
+        if (!piGuestBindingValid()) return false;
+        if (!piCredentialRevisionValid()) return false;
+        if (capturedHostedAccess && !capturedHostedAccess.isCurrent()) return false;
+        if (capturedSubagentRoute) {
+          if (!isPiProxySubagentRoute(capturedSessionId, capturedToken)) return false;
+          if (capturedAuthorizeHostedChild && !capturedChildModels.every(capturedAuthorizeHostedChild)) return false;
+          return true;
+        }
+        if (getSessionProvider(capturedSessionId) !== capturedSelectedProviderId) {
+          return false;
+        }
+        if (capturedAuthorizeHostedRoot && capturedWireModel && !capturedAuthorizeHostedRoot(capturedWireModel)) {
+          return false;
+        }
+        return true;
+      });
+    }
     const sdkSessionId = ctx.headers['x-claude-code-session-id'];
     const ccSessionId = sdkSessionId && _resolveCcSessionId
       ? _resolveCcSessionId(sdkSessionId)
@@ -1010,7 +1176,12 @@ function createModelRoutingTransform(): RoutingTransform {
       };
     };
     const finalize = (resolved: RoutingDecision | null): RoutingDecision | null | Promise<RoutingDecision | null> => {
-      if (ownerBoundDispatchUnsafe(ctx)) return ownerBoundaryPendingRoute();
+      if (ownerBoundDispatchUnsafe(ctx)) {
+        const pending = ownerBoundaryPendingRoute();
+        return isCopilotH2KeepaliveEnabled() && eligibleCopilotH2SensitiveRedactions.has(ctx)
+          ? { ...pending, suppressSensitiveLogs: true }
+          : pending;
+      }
       const headersKey = ctx.headers;
       const stampDispatch = () => {
         const now = Date.now();
@@ -1034,11 +1205,32 @@ function createModelRoutingTransform(): RoutingTransform {
           refuseUnsafePlaceholderPassthrough(stripGuestRouteHeader(stripInternalPiHeaders(decision)), ctx),
           ctx,
         );
+        const piH2AuthValid = eligiblePiCopilotH2Validators.get(ctx);
+        const suppressEarlyExitLogs =
+          Boolean(gated?.localHandler)
+          && isCopilotH2KeepaliveEnabled()
+          && eligibleCopilotH2SensitiveRedactions.has(ctx);
+        const annotated =
+          gated
+          && !gated.localHandler
+          && isCopilotH2KeepaliveEnabled()
+          && piH2AuthValid !== undefined
+          && ctx.method === 'POST'
+          && isStrictCopilotBusinessChatCompletionsRoute(gated, ctx.url)
+            ? {
+                ...gated,
+                upstreamH2Keepalive: true,
+                dispatchGenerationValid: () =>
+                  piH2AuthValid() && (gated.dispatchGenerationValid ? gated.dispatchGenerationValid() : true),
+              }
+            : suppressEarlyExitLogs && gated
+              ? { ...gated, suppressSensitiveLogs: true }
+              : gated;
         stampDispatch();
-        if (!gated || gated.localHandler || !gated.transformRequestBody) return gated;
-        const prevTransform = gated.transformRequestBody;
+        if (!annotated || annotated.localHandler || !annotated.transformRequestBody) return annotated;
+        const prevTransform = annotated.transformRequestBody;
         return {
-          ...gated,
+          ...annotated,
           transformRequestBody: async (raw, transformCtx) => {
             const result = await prevTransform(raw, transformCtx);
             stampDispatch();
@@ -1301,6 +1493,21 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
       logger: log,
       debugDumpRequestBody: process.env.XDT_PROXY_DUMP_REQUEST_BODY === '1',
       resolveOutboundProxy: resolveDesktopOutboundProxy,
+      ...(isCopilotH2KeepaliveEnabled()
+        ? {
+            h2Keepalive: {
+              forkWorker: () => ports.forkCopilotH2KeepaliveWorker(),
+              isIngressSensitiveCandidate: (ctx) => {
+                if (!isCopilotH2KeepaliveEnabled() || ctx.method !== 'POST') return false;
+                const piSessionId = headerValue(ctx.headers, 'x-cindy-pi-session-id');
+                if (!piSessionId) return false;
+                const providerId =
+                  headerValue(ctx.headers, 'x-cindy-pi-provider-id') ?? getSessionProvider(piSessionId);
+                return isCopilotBusinessEarlyRedactionCandidate(providerId, piSessionId, ctx.url);
+              },
+            },
+          }
+        : {}),
     });
     if (generation !== _disposeGeneration) {
       await handle.dispose();

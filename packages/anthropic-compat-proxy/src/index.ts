@@ -34,6 +34,7 @@ export { classifyRequestSizeError } from './request-size-errors.js';
 export type { RequestSizeError, RequestSizeErrorKind } from './request-size-errors.js';
 export {
   CINDY_CLI_PROXY_BRIDGE_ENV_KEY,
+  connectHttpProxyTunnel,
   createEnvOutboundProxyResolver,
   hasProxyEnvConfig,
   isLoopbackHostname,
@@ -44,10 +45,26 @@ export {
   TunnelingHttpsAgent,
 } from './outbound-proxy.js';
 export type {
+  HttpProxyTunnelOptions,
   OutboundProxyAgent,
   OutboundProxyResolver,
   OutboundProxyTarget,
 } from './outbound-proxy.js';
+export {
+  buildSanitizedH2WorkerEnv,
+  COPILOT_BUSINESS_HOST,
+  COPILOT_CHAT_COMPLETIONS_PATH,
+  H2_KEEPALIVE_WORKER_ENV_KEY,
+  isStrictCopilotBusinessChatCompletionsPath,
+  isStrictCopilotBusinessTarget,
+} from './h2-keepalive-protocol.js';
+export type {
+  H2KeepaliveErrorCode,
+  H2KeepaliveErrorStage,
+  H2KeepaliveProxyOptions,
+  H2KeepaliveWorkerFactory,
+  H2KeepaliveWorkerProcess,
+} from './h2-keepalive-protocol.js';
 export { socks5Connect, Socks5HttpAgent, Socks5HttpsAgent } from './socks5.js';
 export {
   createInstructionsInjectionTransform,

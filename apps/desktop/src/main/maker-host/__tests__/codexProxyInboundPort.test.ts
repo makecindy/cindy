@@ -199,6 +199,7 @@ it.each(['codex', 'claude-code'] as const)('passes the selected provider to imag
     getPiNativeSubscriptionHandler: () => undefined,
     getResponsesBridgeHandler: () => undefined,
     subscriptionRequestAllowsFast: () => true,
+    forkCopilotH2KeepaliveWorker: () => { throw new Error('unexpected h2 keepalive worker fork'); },
   } as unknown as AnthropicCompatProxyHostPorts) : undefined;
   const sessionId = `image-provider-${engine}`;
   const threadId = `image-thread-${engine}`;
@@ -353,6 +354,7 @@ it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'].flatMap(r
       ...common, createPiWebSocketRequestPreparer: () => undefined, resolvePiWebSocketUpstream: () => undefined,
       piWebSocketTransforms: () => [], getPiNativeSubscriptionHandler: () => undefined,
       getResponsesBridgeHandler: () => undefined, subscriptionRequestAllowsFast: () => true,
+      forkCopilotH2KeepaliveWorker: () => { throw new Error('unexpected h2 keepalive worker fork'); },
     } as unknown as AnthropicCompatProxyHostPorts) : undefined;
     current.kind = sessionId;
     codex?.registerComposed(sessionId, 'root', '');
