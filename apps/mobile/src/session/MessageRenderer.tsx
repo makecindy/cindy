@@ -4731,11 +4731,15 @@ const RenderItemView = memo(function RenderItemView({
   groupTimestamp,
   actions,
   focused = false,
+  autoExpandRunningWork = false,
+  runningPreviewFolded = true,
 }: {
   item: MobileMessageRenderItem | MobileWorkChildItem;
   groupTimestamp?: number;
   actions: MessageActions & { firstUserMessageClientId?: string };
   focused?: boolean;
+  autoExpandRunningWork?: boolean;
+  runningPreviewFolded?: boolean;
 }) {
   const styles = useThemedStyles(makeStyles);
   const systemCardUserItem = useMemo(
@@ -4832,7 +4836,8 @@ const RenderItemView = memo(function RenderItemView({
       node = item.teammateJournal ? (
         <TeammateProcessCard item={item} actions={actions} />
       ) : (
-        <WorkGroupCard item={item} actions={actions} />
+        <WorkGroupCard item={item} actions={actions} autoExpand={autoExpandRunningWork}
+          runningPreviewFolded={runningPreviewFolded} />
       );
       break;
     case 'subagent_group':
@@ -6998,10 +7003,14 @@ function WorkGroupCard({
   item,
   actions,
   onExpandSummary,
+  autoExpand,
+  runningPreviewFolded = false,
 }: {
   item: MobileWorkGroupItem;
   actions: MessageActions & { firstUserMessageClientId?: string };
   onExpandSummary?: () => void;
+  autoExpand?: boolean;
+  runningPreviewFolded?: boolean;
 }) {
   const { colors } = useTheme();
   const { t, i18n } = useTranslation();
@@ -7014,9 +7023,11 @@ function WorkGroupCard({
   const isStreaming = item.isStreaming === true;
   const companionWorkingLabel = useContext(CompanionChatContext).working;
   const [rememberedExpanded, toggleExpanded] = useFoldableExpandedState(item.key, false);
+  const [autoCollapsed, setAutoCollapsed] = useState(false);
   const liveHeadless = onExpandSummary !== undefined && isStreaming;
+  const autoExpanded = autoExpand === true && isStreaming && !liveHeadless && !autoCollapsed;
   const detailExpanded = item.deferred?.setVisible ? rememberedExpanded : (item.deferred?.expanded ?? rememberedExpanded);
-  const expanded = !liveHeadless && detailExpanded;
+  const expanded = !liveHeadless && (autoExpanded || detailExpanded);
   const summary = item.key.startsWith('work-summary-');
   const rhythm = useMemo(() => (summary ? mobileWorkFoldRhythm(item.children) : ''), [summary, item.children]);
   const overview = useMemo(() => {
@@ -7032,7 +7043,9 @@ function WorkGroupCard({
   }, [summary, expanded, item.children, t]);
   const tailCount = summary ? Math.max(0, Math.min(item.openTail ?? 0, item.children.length)) : 0;
   const hostLines = isStreaming ? item.deferred?.lines : undefined;
-  const lines = useMemo(() => hostLines && pickLiveWorkPreview(hostLines), [hostLines]);
+  const foldRunningPreview = runningPreviewFolded === true;
+  const lines = useMemo(() => hostLines && (!foldRunningPreview || expanded)
+    ? pickLiveWorkPreview(hostLines) : undefined, [hostLines, foldRunningPreview, expanded]);
   const lineMode = lines !== undefined;
   const deferredRef = useRef(item.deferred);
   deferredRef.current = item.deferred;
@@ -7045,8 +7058,8 @@ function WorkGroupCard({
     summaryCount: header.summaryCount,
   }), [actions.screenWidth, header.summaryCount]);
   const contentLayout = useMemo(() => buildMessageContentLayout({ screenWidth: actions.screenWidth }), [actions.screenWidth]);
-  const liveActivities = useMemo(() => isStreaming && !lineMode
-    ? projectLiveMobileWorkActivities(item.children, true) : [], [item.children, isStreaming, lineMode]);
+  const liveActivities = useMemo(() => isStreaming && (!foldRunningPreview || expanded) && !lineMode
+    ? projectLiveMobileWorkActivities(item.children, true) : [], [item.children, isStreaming, lineMode, foldRunningPreview, expanded]);
   const childActions = useMemo(() => actions.companion && actions.companionAvatar
     ? { ...actions, companionAvatar: undefined } : actions, [actions]);
   const hasRunningTools = item.hasRunningTools === true;
@@ -7086,7 +7099,14 @@ function WorkGroupCard({
     actions.companion && isStreaming && companionWorkingLabel ? companionWorkingLabel : presentation.title,
     explorationSummary,
   ].filter(Boolean).join(' · ');
-  const onToggle = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
+  const toggleDetail = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
+  const onToggle = useCallback(() => {
+    if (autoExpanded) {
+      setAutoCollapsed(true);
+      return;
+    }
+    toggleDetail();
+  }, [autoExpanded, toggleDetail]);
   const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
   const disclosureKey = `work-group:${item.key}`;
   useEffect(() => () => releaseTurnTopAnchor?.(null, disclosureKey), [disclosureKey, releaseTurnTopAnchor]);
@@ -7142,7 +7162,9 @@ function WorkGroupCard({
   const tailRows = tailCount > 0 ? (
     <View style={styles.stackSmall} testID="message.workFoldTail">
       {item.children.slice(item.children.length - tailCount).map((child) => (child.type === 'work_group'
-        ? <WorkGroupCard key={child.key} item={child} actions={childActions} onExpandSummary={isStreaming ? expandSummaryFromPreview : undefined} />
+        ? <WorkGroupCard key={child.key} item={child} actions={childActions}
+            onExpandSummary={isStreaming ? expandSummaryFromPreview : undefined}
+            runningPreviewFolded={runningPreviewFolded} />
         : <RenderItemView key={child.key} item={child} actions={childActions} />))}
     </View>
   ) : null;
@@ -7211,6 +7233,12 @@ function WorkGroupCard({
                       />
                     ))}
                   </View>
+                );
+              }
+              if (child.type === 'work_group') {
+                return (
+                  <RenderItemView key={child.key} item={child} actions={childActions}
+                    autoExpandRunningWork={isStreaming && runningPreviewFolded} runningPreviewFolded={runningPreviewFolded} />
                 );
               }
               return <RenderItemView key={child.key} item={child} actions={childActions} />;

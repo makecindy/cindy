@@ -2921,6 +2921,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   focusRequestKey,
   highlightClientId,
   onJumpToMessage,
+  runningPreviewFolded = true,
 }: {
   item: Extract<RenderItem, { type: 'work_group' }>;
   context: WorkGroupRenderContext;
@@ -2933,6 +2934,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   focusRequestKey?: string | null;
   highlightClientId?: string | null;
   onJumpToMessage?: (clientId: string) => void;
+  runningPreviewFolded?: boolean;
 }) {
   const summary = !item.teammateJournal && item.key.startsWith('work-summary-');
   const foldedChildCount = item.children.length - (item.openTail ?? 0);
@@ -2990,6 +2992,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
       fitHeader={Boolean(companionAvatar)}
       summary={summary}
       openTail={item.openTail}
+      runningPreviewFolded={runningPreviewFolded}
       expandRequestKey={expandRequestKey}
       onJumpToMessage={summary ? onJumpToMessage : undefined}
       highlightClientId={highlightClientId}

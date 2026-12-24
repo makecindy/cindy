@@ -152,6 +152,7 @@ export interface WorkGroupBlockProps {
   expandable?: boolean;
   summary?: boolean;
   openTail?: number;
+  runningPreviewFolded?: boolean;
   expandRequestKey?: string;
   onExpandSummary?: () => void;
   onJumpToMessage?: (clientId: string) => void;
@@ -401,6 +402,8 @@ function ExpandedWorkGroupChild({
   onExpandSummary,
   expandRequestKey,
   highlightClientId,
+  autoExpand,
+  runningPreviewFolded,
 }: {
   child: WorkGroupChild;
   toolActivities?: ProjectedToolActivity[];
@@ -410,6 +413,8 @@ function ExpandedWorkGroupChild({
   onExpandSummary?: () => void;
   expandRequestKey?: string;
   highlightClientId?: string | null;
+  autoExpand?: boolean;
+  runningPreviewFolded?: boolean;
 }) {
   if (child.kind === 'tools') {
     return (
@@ -440,6 +445,8 @@ function ExpandedWorkGroupChild({
         onExpandSummary={onExpandSummary}
         expandRequestKey={expandRequestKey}
         highlightClientId={highlightClientId}
+        autoExpand={autoExpand}
+        runningPreviewFolded={runningPreviewFolded}
       />
     );
   }
@@ -858,6 +865,8 @@ function ActivityWorkGroupBlock({
   onExpandSummary,
   onJumpToMessage,
   highlightClientId,
+  autoExpand = false,
+  runningPreviewFolded = false,
 }: WorkGroupBlockProps) {
   const { t } = useTranslation();
   const { expanded: rememberedExpanded, setExpanded } = useExpandedBlockMemory(blockId);
@@ -881,13 +890,16 @@ function ActivityWorkGroupBlock({
     }));
   }, [reveal, expandRequestKey, phaseReveal, collapseKey, setExpanded]);
   const liveHeadless = onExpandSummary !== undefined && isStreaming && !compact;
+  const [autoCollapsed, setAutoCollapsed] = useState(false);
+  const autoExpanded = autoExpand && isStreaming && !compact && !liveHeadless && !autoCollapsed;
   const expanded = liveHeadless
     ? false
-    : reveal || (deferred?.setVisible
+    : autoExpanded || (reveal || (deferred?.setVisible
       ? rememberedExpanded
-      : (deferred?.expanded ?? rememberedExpanded));
+      : (deferred?.expanded ?? rememberedExpanded)));
   const deferredRef = useRef(deferred);
   deferredRef.current = deferred;
+  const foldRunningPreview = runningPreviewFolded && !compact;
   const hostLines = !compact && isStreaming ? deferred?.lines : undefined;
   const workLines = useMemo(() => hostLines && pickLiveWorkPreview(hostLines), [hostLines]);
   const lineMode = workLines !== undefined;
@@ -897,10 +909,10 @@ function ActivityWorkGroupBlock({
   );
   const liveActivityPreview = useMemo(
     () =>
-      !compact && isStreaming && !lineMode
+      !compact && isStreaming && !lineMode && !foldRunningPreview
         ? projectLiveWorkPreview(childItems, true)
         : null,
-    [childItems, isStreaming, compact, lineMode],
+    [childItems, isStreaming, compact, lineMode, foldRunningPreview],
   );
   const liveActivities = useMemo(() => liveActivityPreview?.activities ?? [], [liveActivityPreview]);
   const hasBeyondPreviewChild = useMemo(
@@ -919,11 +931,12 @@ function ActivityWorkGroupBlock({
     (!!deferred && !deferred.previewComplete) ||
     !isStreaming ||
     hasBeyondPreviewChild ||
-    liveActivityPreview?.hasHidden === true;
+    liveActivityPreview?.hasHidden === true ||
+    (foldRunningPreview && isStreaming);
   const effectiveExpanded = expanded && canToggle;
   const holdLines = effectiveExpanded && deferred?.awaitingDetails === true && !!workLines?.length;
   const isLivePreviewVisible =
-    !compact && isStreaming && (!effectiveExpanded || holdLines)
+    !compact && isStreaming && (foldRunningPreview ? holdLines : (!effectiveExpanded || holdLines))
     && (workLines ? workLines.length > 0 : liveActivities.length > 0);
   const showRunningInDetails = isStreaming || hasRunningTools;
   const activityProjection = useMemo(
@@ -967,12 +980,16 @@ function ActivityWorkGroupBlock({
   const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], showRunningInDetails), [visibleSteps, showRunningInDetails]);
 
   const onToggle = useCallback(() => {
+    if (autoExpanded) {
+      setAutoCollapsed(true);
+      return;
+    }
     if (deferred && !deferred.setVisible) {
       deferred.toggle();
       return;
     }
     setExpanded((v) => !v);
-  }, [deferred, setExpanded]);
+  }, [autoExpanded, deferred, setExpanded]);
   const onActivatePreview = useCallback(() => {
     if (!liveHeadless) {
       onToggle();
@@ -1173,6 +1190,7 @@ function ActivityWorkGroupBlock({
                     timeline={timeline}
                     expandRequestKey={child.key === phaseReveal?.key ? phaseReveal.requestKey : undefined}
                     highlightClientId={highlightClientId}
+                    runningPreviewFolded={runningPreviewFolded}
                     toolActivities={
                       child.kind === 'tools'
                         ? activityProjection?.toolActivitiesByChildKey.get(child.key)
@@ -1199,8 +1217,10 @@ function ActivityWorkGroupBlock({
                   child={child}
                   compact={compact}
                   onExpandSummary={isStreaming && !effectiveExpanded ? onToggle : undefined}
+                  autoExpand={isStreaming && effectiveExpanded && runningPreviewFolded}
                   expandRequestKey={child.key === phaseReveal?.key ? phaseReveal.requestKey : undefined}
                   highlightClientId={highlightClientId}
+                  runningPreviewFolded={runningPreviewFolded}
                 />
               </Fragment>
             ))}

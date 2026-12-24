@@ -288,10 +288,13 @@ describe('remote running work preview', () => {
     const { container } = mounted;
     try {
       await waitFor(() => expect([...view.getSnapshot().expanded]).toEqual(['preview']));
+      const findSummary = () => container.querySelector('[data-render-item-key="work-summary-c2"]');
       fireEvent.click(container.querySelector('[data-scroll-disclosure-header]')!);
+      await waitFor(() => expect(findSummary()?.querySelector('[data-scroll-disclosure-header]')).toBeTruthy());
+      expect(container.querySelector('[data-live-work-preview]')).toBeNull();
+      fireEvent.click(findSummary()!.querySelector('[data-scroll-disclosure-header]')!);
       await waitFor(() => expect(screen.getByText('Checking the build')).toBeTruthy());
-      const summary = container.querySelector('[data-render-item-key="work-summary-c2"]');
-      expect(summary?.querySelector('[data-work-fold-tail]')?.textContent).toContain('step 8');
+      expect(findSummary()?.querySelector('[data-work-fold-tail]')?.textContent).toContain('step 8');
     } finally {
       mounted.unmount();
       view.setActive(false);

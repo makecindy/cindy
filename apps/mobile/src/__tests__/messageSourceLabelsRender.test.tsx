@@ -654,8 +654,9 @@ it.each(['light', 'dark'] as const)('keeps message and live work rows transparen
     { ...msg('question', 'Ordinary question', null), role: 'user' },
     { ...msg('answer', 'Ordinary answer\n\n| Col | Val |\n| --- | --- |\n| A | 1 |', null), role: 'assistant' },
   ], {});
-  items.push({ type: 'work_group', key: 'active-work', isStreaming: true, children: [], deferred: {
-    expanded: false, loading: false, failed: false, toggle: vi.fn(), retry: vi.fn(),
+  items.push({ type: 'work_group', key: `active-work-${mode}`, isStreaming: true, children: [], deferred: {
+    expanded: false, loading: false, failed: false, awaitingDetails: true,
+    setVisible: vi.fn(() => () => {}), toggle: vi.fn(), retry: vi.fn(),
     lines: [
       { kind: 'thinking', key: 'thought', text: 'Reviewing the change' },
       { kind: 'tool', key: 'read', toolName: 'read', descriptor: { kind: 'generic', toolName: 'read' }, status: 'running' },
@@ -681,6 +682,8 @@ it.each(['light', 'dark'] as const)('keeps message and live work rows transparen
     expect(tableBox.dataset.readingFill).toBe(tableSurface.bodyFill);
     expect((tableBox.firstElementChild as HTMLElement).dataset.readingFill).toBe(tableSurface.headerFill);
     const work = host.querySelector<HTMLElement>('[data-testid="message.workGroupToggle"]')!;
+    expect(host.querySelectorAll('[data-testid="message.workLine"]')).toHaveLength(0);
+    act(() => work.click());
     const steps = [...host.querySelectorAll<HTMLElement>('[data-testid="message.workLine"]')];
     expect(steps).toHaveLength(2);
     expect(steps[0]!.textContent).toContain('Reviewing the change');
