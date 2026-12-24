@@ -106,7 +106,7 @@ beforeEach(() => {
 describe('readDeviceLinkSettings', () => {
   it.each([false, true])('preserves the legacy battery policy %s on the first AC-specific write', async (legacy) => {
     h.seed(SETTINGS_PATH, JSON.stringify({ keepAwake: legacy, remoteControlEnabled: true }));
-    const { inspectDeviceLinkSettings, readDeviceLinkSettings, writeDeviceLinkSetting } = await load();
+    const { readDeviceLinkSettings, writeDeviceLinkSetting } = await load();
     const old = readDeviceLinkSettings();
     expect(old.keepAwakeOnBattery ?? old.keepAwake).toBe(legacy);
     expect(h.writeFileSync).not.toHaveBeenCalled();
@@ -114,9 +114,7 @@ describe('readDeviceLinkSettings', () => {
     expect(readDeviceLinkSettings()).toMatchObject({
       keepAwake: !legacy, keepAwakeOnBattery: legacy, remoteControlEnabled: false,
     });
-    expect(inspectDeviceLinkSettings(null)).toMatchObject({
-      status: 'ready', value: { remoteControlEnabled: true },
-    });
+    expect(JSON.parse(h.readFileSync(SETTINGS_PATH))).toMatchObject({ remoteControlEnabled: true });
   });
 
   it('ignores a malformed battery policy and preserves independent concurrent edits', async () => {
