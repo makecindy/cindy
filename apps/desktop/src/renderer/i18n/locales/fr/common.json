@@ -15989,7 +15989,7 @@
       "learned": {
         "group": "Skills appris",
         "loadFailed": "Impossible de charger les skills appris.",
-        "empty": "Aucun skill appris pour l’instant. L’apprentissage nocturne transforme les façons de faire récurrentes en skills, ou demandez-lui d’en retenir une dans la conversation.",
+        "empty": "Aucun skill appris pour l’instant. Vous pouvez lui demander dans la conversation de retenir une méthode en tant que skill.",
         "meta": "Appris · Mis à jour le {{date}}",
         "metaUndated": "Appris",
         "missing": "Ce skill n’existe plus.",

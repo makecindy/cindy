@@ -15847,7 +15847,7 @@
       "learned": {
         "group": "Learned skills",
         "loadFailed": "Couldn’t load learned skills.",
-        "empty": "No learned skills yet. Nightly learning saves approaches that keep coming up as skills, or you can ask it to remember one in chat.",
+        "empty": "No learned skills yet. You can ask the buddy in chat to remember a method as a skill.",
         "meta": "Learned · Updated {{date}}",
         "metaUndated": "Learned",
         "missing": "This skill no longer exists.",
