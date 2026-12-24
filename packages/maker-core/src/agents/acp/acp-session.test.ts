@@ -389,6 +389,34 @@ describe('openAcpSession handshake', () => {
     });
   });
 
+  it('clears the previous result when a child resumes and uses only replies from the new run', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const state = (value: string) => agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child',
+      state: value === 'idle' ? { state: value, stopReason: 'end_turn' } : { state: value } });
+    const reply = (text: string) => agent.update({ sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text } }, 'child');
+    state('running');
+    reply('first answer');
+    state('idle');
+    state('running');
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'second-tool', title: 'Work', status: 'in_progress' }, 'child');
+    state('idle');
+    state('running');
+    reply('new answer');
+    state('running');
+    state('idle');
+    await session.close();
+    await ended;
+    const results = events.filter(event => event.type === 'tool_result_full').map(event => (event.data as AcpRecord).fullText);
+    expect(results).toEqual(['first answer', '', '', '', 'new answer']);
+    const updates = events.filter(event => event.type === 'agent_task_update').map(event => event.data as AcpRecord);
+    expect(updates.filter(update => update.status === 'completed').map(update => update.summary))
+      .toEqual(['first answer', '', 'new answer']);
+    const entries = updates.flatMap(update => Array.isArray(update.subagentTranscript) ? update.subagentTranscript : []);
+    expect(entries.filter(entry => entry.role === 'subagent').map(entry => entry.content)).toEqual(['first answer', 'new answer']);
+  });
+
   it.each([
     ['local', ''],
     ['remote', ''],
@@ -1939,7 +1967,12 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     expect(events.filter((event) => event.type === 'done')).toHaveLength(1);
   });
 
-  it('shows a compaction reported between turns as background, with no turn or work around it', async () => {
+  it.each([
+    { used: 45_177, size: AGY_WINDOW, valid: true },
+    { used: 45_177, size: 524_288, valid: true },
+    { used: 45_177, size: 0, valid: false },
+    { used: 45_177.5, size: AGY_WINDOW, valid: false },
+  ])('reports a single background divider between turns for $used / $size', async ({ used, size, valid }) => {
     const agent = createFakeAgent();
     const { session, events, ended } = await open(agent);
     await session.send({ type: 'user', content: 'summarize the logs' });
@@ -1948,14 +1981,25 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
     const mark = events.length;
-    agent.update(reading(45_177));
+    agent.update(reading(used, { size }));
+    agent.update({ sessionUpdate: 'context_compacted' });
     await vi.waitFor(() => expect(events.length).toBeGreaterThan(mark));
     expect(session.isTurnRunning()).toBe(false);
     expect(session.hasActiveBackgroundWork()).toBe(false);
+    if (valid) {
+      await expect(session.getContextUsage()).resolves.toMatchObject({ totalTokens: used, maxTokens: size });
+    }
     await session.close();
     await ended;
     expect(events.slice(mark)).toEqual([
-      { type: 'compact_boundary', turnScope: 'background', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      {
+        type: 'compact_boundary', turnScope: 'background',
+        data: {
+          boundaryId: expect.stringMatching(/^acp-compact:/),
+          trigger: 'auto', preTokens: 486_723, postTokens: 45_177,
+          ...(valid && { contextWindow: size }),
+        },
+      },
     ]);
   });
 

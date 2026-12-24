@@ -718,7 +718,16 @@ function scheduleInfoEqual(a: RemoteSessionScheduleInfo, b: RemoteSessionSchedul
     && a.nextFireAt === b.nextFireAt
     && a.allSchedulesStopped === b.allSchedulesStopped
     && !!a.hasActiveFollowUp === !!b.hasActiveFollowUp
+    && autoRunsEqual(a.autoRuns ?? [], b.autoRuns ?? [])
     && stringListsEqual(a.unreadRunIds, b.unreadRunIds);
+}
+
+function autoRunsEqual(
+  a: NonNullable<RemoteSessionScheduleInfo['autoRuns']>,
+  b: NonNullable<RemoteSessionScheduleInfo['autoRuns']>,
+): boolean {
+  return a.length === b.length
+    && a.every((run, index) => run.scheduleId === b[index].scheduleId && run.nextFireAt === b[index].nextFireAt);
 }
 
 function stringListsEqual(a: readonly string[], b: readonly string[]): boolean {

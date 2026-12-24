@@ -13,7 +13,7 @@ import { parseBotGroupAttachmentLinkHref } from '@cindy/maker-shared/botGroupCha
 import { SettingsLinkSpan } from './SettingsLinkSpan';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
 import type { ViewInstance } from 'react-native';
-import { resolveAttachmentPreviewSource, toRemoteAttachmentUrl } from './messagePayload';
+import { attachmentFileForShare, resolveAttachmentPreviewSource, toRemoteAttachmentUrl } from './messagePayload';
 import { videoCompatForPlatform } from './videoCompat';
 import {
   PreviewHeader,
@@ -29,13 +29,13 @@ import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { richVisualStyle, splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { RichAnswer } from './RichAnswer';
 import { SvgFenceBlock } from './SvgFenceBlock';
-import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
 import { RichContentContext, useMessageRichContentLifecycle } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
-import { MessageListItemInViewportContext, MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
+import { measuredMessageRowVisible, MessageListItemInViewportContext, MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
 import { LegendListRowContext, useRowStateHook } from './listRowState';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { AudioAttachmentCard } from './AudioAttachmentCard';
@@ -483,6 +483,7 @@ import {
   evaluateMessageWindowUpdate,
   evaluateMobileTurnTopAnchor,
   findMobileLatestTurnReply,
+  mobileSplitReplyOpening,
   findMobileTurnQuestionLead,
   isNearMessageListBottom,
   measureMobileTurnReplySpanHeightPx,
@@ -531,7 +532,7 @@ import {
   mobileMessageHistoryOnlyExpandedFirstWorkGroup,
   mobileMessageHistoryRowKeyByIdentity,
 } from '@/session/messageHistoryAnchorIdentity';
-import { observeSessionTail } from '@/debug/sessionOpen';
+import { observeSessionTail, sessionOpenFor } from '@/debug/sessionOpen';
 import { startMessageMediaOpen, type MessageImageOpen } from '@/session/messageImageOpen';
 import { ImageLightbox, type ImageLightboxAnnotationConfig } from '@/session/ImageLightbox';
 import {
@@ -1191,12 +1192,6 @@ export function MessageRenderer({
     [historyViewportKey],
   );
   const [listRevealed, setListRevealed] = useState(false);
-  const tailKey = items.findLast(item => item.type !== 'pending_send' && item.type !== 'fork_origin')?.key;
-  useEffect(() => {
-    if (historyActive && historyPositioning && listRevealed) {
-      return observeSessionTail(remoteDeviceId, scrollResetKey, tailKey, historyReceipt, messageListVisibility);
-    }
-  }, [historyActive, historyPositioning, listRevealed, remoteDeviceId, scrollResetKey, tailKey, historyReceipt, messageListVisibility]);
   const initialRevealCoverOpacity = useMemo(() => initialRevealProgress.interpolate({
     inputRange: [0, 1], outputRange: [1, 0],
   }), [initialRevealProgress]);
@@ -1346,6 +1341,21 @@ export function MessageRenderer({
   const listData = holdingAndroidHistoryPrepend && committedListSnapshot
     ? committedListSnapshot.items
     : items;
+  useEffect(() => {
+    if (!historyActive || !historyPositioning || !listRevealed || listData !== items
+      || !sessionOpenFor(remoteDeviceId, scrollResetKey)) return;
+    const index = items.findLastIndex(item => item.type !== 'pending_send' && item.type !== 'fork_origin');
+    if (index < 0) return;
+    const opening = historyReceipt ? mobileSplitReplyOpening(items, index) : undefined;
+    return observeSessionTail(remoteDeviceId, scrollResetKey, items[index].key, historyReceipt, messageListVisibility, {
+      openingKey: opening?.key,
+      measure: key => measuredMessageRowVisible(
+        listRef.current?.getState(), key, opening?.key === key ? opening.index : index, messageListVisibility.viewport?.(),
+        topOverlayHeight ?? 0, bottomOverlayHeight ?? 0, MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD,
+      ),
+    });
+  }, [historyActive, historyPositioning, listRevealed, listData, items, remoteDeviceId, scrollResetKey, historyReceipt,
+    messageListVisibility, topOverlayHeight, bottomOverlayHeight]);
   const itemStructureIdentity = holdingAndroidHistoryPrepend && committedListSnapshot
     ? committedListSnapshot.structureIdentity
     : rawStructureIdentity;
@@ -2865,7 +2875,10 @@ export function MessageRenderer({
       return 'anchor-reply-top';
     }
     if (decision.action === 'hold-reply-top') {
-      return 'hold-reply-top';
+      const measuredTurnFits = measuredReplyHeightPx !== null
+        && measuredReplyHeightPx + anchorLeadHeightPx + DEFAULT_TURN_TOP_PADDING_PX <= unobscuredViewportHeight;
+      if (!measuredTurnFits || readingOlderRef.current || processViewport.inspecting.current
+        || disclosureResizePendingRef.current.size > 0) return 'hold-reply-top';
     }
     if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'turn-top') {
       reopeningAnchorRef.current = null;
@@ -2886,7 +2899,7 @@ export function MessageRenderer({
       }
     }
     return 'follow-bottom';
-  }, [listData, reconcileReopeningAnchor, scrollToIndexProgrammatically, setIsAwayFromBottom]);
+  }, [listData, processViewport.inspecting, reconcileReopeningAnchor, scrollToIndexProgrammatically, setIsAwayFromBottom]);
   const checkTurnTopAnchorRef = useRef(checkTurnTopAnchor);
   checkTurnTopAnchorRef.current = checkTurnTopAnchor;
   useLayoutEffect(() => {
@@ -3781,9 +3794,12 @@ export function MessageRenderer({
           ? checkTurnTopAnchorRef.current
           : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
         if (latestHeight > 0 && typeof anchorChecker === 'function') {
+          const wasAnchored = anchoredTurnTopKeyRef.current !== null;
           const turnTopAction = anchorChecker(latestHeight);
           if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
             acknowledgeCompanionReadRef.current();
+          } else if (wasAnchored && nearBottomRef.current) {
+            runStickToLatestVerify();
           }
         }
       }
@@ -3808,6 +3824,7 @@ export function MessageRenderer({
     processViewport.inspecting,
     processViewport.resume,
     reconcileReopeningAnchor,
+    runStickToLatestVerify,
     setIsAwayFromBottom,
   ]);
 
@@ -6407,7 +6424,7 @@ function ToolActionRow({
   const shownOutside = generatedImagesShownOutside
     ? new Set(generatedImageStepImages(tool.label, tool.secondaryBody).map((image) => image.url))
     : null;
-  const processMedia = readToolProcessMedia(tool.secondaryBody).filter((entry) => !shownOutside?.has(entry.url));
+  const processMedia = toolStepPreviewMedia(tool.label, tool.secondaryBody).filter((entry) => !shownOutside?.has(entry.url));
   return (
     <ToolActivityRow node={node} label={row.label} status={row.status} hasError={row.hasError} repeatCount={repeatCount}
       blockId={`toolrow-${rowKey ?? tool.key}`} hasDetails={hasDetails}
@@ -9903,7 +9920,7 @@ export function messageAttachmentPages(
       resolve: (signal, force) => entry.preparedAudioSource && !force
         ? Promise.resolve(entry.preparedAudioSource)
         : resolveAttachmentPreviewSource(entry, resolve, signal, force, videoCompat),
-      resolveForShare: videoCompat ? signal => resolveAttachmentPreviewSource(entry, resolve, signal) : undefined,
+      resolveForShare: videoCompat ? signal => resolveAttachmentPreviewSource(entry, resolve, signal) : attachmentFileForShare(entry, resolve),
     })];
   });
 }
@@ -10102,7 +10119,7 @@ function MessagePayloadModalContent({
                   false,
                   undefined,
                 )
-            : undefined
+            : attachmentFileForShare(payload, onResolveRemoteMedia)
         }
       />
     );
@@ -10697,7 +10714,8 @@ function FilePayloadBody({
     try {
       const resolved = await onResolveRemoteMedia({ kind: 'file', url: sourcePath, previewable: false }, { front: true });
       if (!valid()) return;
-      const localUri = resolved.url.startsWith('file://') ? resolved.url : await downloadRemoteMediaShareTemp(resolved.url, resolved.mimeType, payload.title);
+      const release = resolved.protectLocalFile?.();
+      const localUri = await downloadRemoteMediaShareTemp(resolved.url, resolved.mimeType, payload.title).finally(() => release?.());
       if (!valid()) return;
       if (!localUri) throw new Error('download failed');
       const sharing = await import('expo-sharing');

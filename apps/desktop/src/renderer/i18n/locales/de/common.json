@@ -917,7 +917,12 @@
       "modelsEmpty": "Es wurden noch keine Modelle bereitgestellt.",
       "pausedNote": "Diese Freigabe wurde pausiert. Du kannst sie wieder nutzen, sobald sie fortgesetzt wird.",
       "offlineNote": "Der freigebende Computer ist offline. Du kannst die Freigabe wieder nutzen, sobald er wieder online ist.",
-      "needsUpdateNote": "Cindy muss auf dem freigebenden Computer aktualisiert werden, bevor du diese Freigabe nutzen kannst."
+      "needsUpdateNote": "Cindy muss auf dem freigebenden Computer aktualisiert werden, bevor du diese Freigabe nutzen kannst.",
+      "modelSettings": {
+        "configureAction": "Modelleinstellungen",
+        "contextLimitHint": "Legen Sie das bevorzugte Standard-Kontextfenster und die Komprimierungsschwelle für dieses geteilte Modell auf diesem Computer fest.",
+        "localOnlyNote": "Gilt nur für Aufgaben, die auf diesem Computer mit diesem geteilten Anbieter gestartet werden; die Einstellungen des Anbieters bleiben unverändert."
+      }
     },
     "picker": {
       "unavailable": "Freigabe nicht verfügbar",
@@ -937,7 +942,8 @@
     },
     "runLimits": {
       "title": "Limits für Remote-Aufgaben",
-      "description": "Gilt für alle Anbieter auf diesem Computer, einschließlich deiner anderen Computer und Geräte, die freigegebene Anbieter nutzen. Inaktive Aufgaben zählen mit, bis ihre belegte Kapazität freigegeben wird. Aufgaben, die direkt auf diesem Computer laufen, zählen nicht mit.",
+      "description": "Gilt für alle Anbieter auf diesem Computer. Solange für direkt verbundene Aufgaben deines eigenen Kontos kein separates Limit festgelegt ist, teilen sich deine anderen Computer, eingeladenen Geräte und über die Gruppe weitergeleitete Aufgaben dieses Limit. Inaktive Aufgaben zählen mit, bis ihre belegte Kapazität freigegeben wird. Aufgaben, die direkt auf diesem Computer laufen, zählen nicht mit.",
+      "descriptionOwner": "Für direkt verbundene Aufgaben deines eigenen Kontos ist ein separates Limit festgelegt. Die Standardlimits gelten nur noch für eingeladene Geräte und über die Gruppe weitergeleitete Aufgaben; direkt verbundene Aufgaben deines eigenen Kontos werden stattdessen gegen dein separates Gerätelimit gezählt. Inaktive Aufgaben zählen mit, bis ihre belegte Kapazität freigegeben wird. Aufgaben, die direkt auf diesem Computer laufen, zählen nicht mit.",
       "perDevice": "Maximale Aufgaben pro verbundenem Gerät",
       "total": "Maximale Aufgaben auf allen verbundenen Geräten",
       "invalid": "Gib ganze Zahlen von 1 bis {{max}} ein. Das Limit pro Gerät darf das Gesamtlimit nicht überschreiten.",
@@ -3895,7 +3901,7 @@
       "shortcut": {
         "label": "Tastenkombination",
         "hint": "Verwende eine Tastenkombination, eine einzelne Taste von F1-F24 oder halte die linke/rechte Command-, Option-, Control- oder Fn-Taste gedrückt.",
-        "linuxUnsupported": "Globale Tastenkürzel für die Spracheingabe werden in Wayland-Sitzungen noch nicht unterstützt. Wähle bei der Anmeldung eine X11-Sitzung (Xorg) oder verwende stattdessen die Schaltfläche für die Spracheingabe in der App.",
+        "linuxUnsupported": "Unter Wayland funktioniert dieses Tastenkürzel in Cindy-Eingabefeldern. Für die appübergreifende Nutzung ist eine X11-Sitzung (Xorg) erforderlich.",
         "ariaLabel": "Tastenkombination festlegen",
         "recording": "Neues Tastenkürzel drücken",
         "none": "Nicht festgelegt",
@@ -5174,11 +5180,12 @@
           "contextLimitAria": "Kontextlimit (Tokens, K oder M)",
           "compaction": {
             "title": "Automatische Komprimierung",
-            "hint": "Kontext beim gewählten Auslastungsprozentsatz komprimieren. Niedrigere Werte führen zu früherer Komprimierung; die Engine-Limits gelten weiterhin.",
+            "hint": "Folgt standardmäßig der nativen Komprimierungsschwelle der Engine. Ziehen Sie den Regler für einen eigenen Prozentsatz.",
             "timing": "Gilt für alle verfügbaren Engines für dieses Modell und diese Quelle bei nachfolgenden Durchläufen, ohne eine Antwort zu unterbrechen.",
             "defaultBadge": "Standard",
             "sliderAria": "Schwelle für die automatische Komprimierung anpassen",
-            "restoreAria": "Standardmäßiges Verhältnis der automatischen Komprimierung wiederherstellen"
+            "restoreAria": "Standardmäßiges Verhältnis der automatischen Komprimierung wiederherstellen",
+            "nativeValue": "Engine-Standard"
           },
           "antigravityHydrogenDescription": "Für alltägliche Programmieraufgaben und schnelle Ausführung.",
           "contextLimitRoute": "Aktuell {{tokens}} Tokens",
@@ -11018,6 +11025,7 @@
       "errors": {
         "fileInvalid": "Keine gültige .cindy-Plugin-Datei",
         "hostUnsupported": "Diese Cindy-Version kann das Manifestformat dieses Plugins nicht lesen.",
+        "restartRequired": "Das Plugin ist aktiviert, aber derzeit nicht verfügbar. Starte Cindy neu, um es wieder zu verwenden.",
         "reinstallCleanupPending": "Das Plugin wurde zuvor nicht vollständig deinstalliert. Versuche die Installation später erneut.",
         "reinstallStartupCleanupPending": "Die vorherige Deinstallation des Plugins ist noch nicht abgeschlossen. Cindy setzt die Bereinigung beim nächsten Start fort. Danach kannst du das Plugin erneut installieren.",
         "alreadyInstalled": "Dieses Plugin ist bereits installiert",
@@ -11600,6 +11608,27 @@
         "versionUnknown": "Version unbekannt",
         "noPendingVersion": "Keine Prüfung ausstehend",
         "versionFacts": "Versionsstatus",
+        "viewPlugin": "Plugin ansehen",
+        "previewMarket": "Marktvorschau",
+        "updatedOn": "Aktualisiert am {{date}}",
+        "viewSubmission": "Einreichung ansehen",
+        "trend": "Überblick",
+        "trendHelp": "Gemeldete erfolgreiche Vorgänge pro UTC-Tag. Nur auf dem Gerät erkannte Neuinstallationen zählen. Updates, erneute Installationen, Wiederherstellungen und Quellenwechsel sind ausgeschlossen.",
+        "weekChange": "{{metric}} in den letzten 7 Tagen im Vergleich zu den 7 Tagen davor",
+        "statsUnavailable": "Daten sind derzeit nicht verfügbar.",
+        "noOperations": "Keine Einträge für „{{metric}}“ in den letzten 7 Tagen.",
+        "allRatings": "Alle",
+        "currentRatings": "Aktuell v{{release}}",
+        "lowRatings": "1–2 Sterne",
+        "noMatchingReviews": "Noch keine passenden Bewertungen",
+        "trendPeriod": "Letzte {{days}} Tage",
+        "installs": "Neuinstallationen",
+        "updates": "Updates",
+        "uninstalls": "Deinstallationen",
+        "missingDays": "Ein Strich (—) kennzeichnet fehlende Daten.",
+        "feedback": "Bewertungen",
+        "invite": "Zum Testen einladen",
+        "viewChanges": "Änderungen ansehen",
         "publishing": "Veröffentlichung",
         "latestSubmission": "Letzte Einreichung",
         "noSubmission": "Noch keine Einreichungen",
@@ -11753,8 +11782,8 @@
         "keepReview": "Prüfung fortsetzen",
         "cancelledAt": "Abgebrochen am",
         "cancelled": "Abgebrochen",
-        "cancelReviewCompleted": "Prüfung abgebrochen. Die aktuell gelistete Version bleibt unverändert.",
-        "cancelReviewAlreadyFinal": "Die Prüfung war bereits abgeschlossen und wurde daher nicht abgebrochen. Das tatsächliche Ergebnis wird unten angezeigt.",
+        "cancelReviewCompleted": "Prüfung für v{{version}} abgebrochen.",
+        "cancelReviewAlreadyFinal": "Die Prüfung für v{{version}} war bereits abgeschlossen und konnte nicht mehr abgebrochen werden.",
         "submitFailed": "Einreichung fehlgeschlagen",
         "viewDetails": "Details ansehen",
         "publishTo": "Veröffentlichen in",
@@ -12117,6 +12146,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (bei Netzbetrieb)",
+      "keepAwakeOnBattery": "Im Akkubetrieb wach bleiben",
+      "batteryHint": "Deaktiviere diese Option, um im Akkubetrieb die Energiespareinstellungen des Systems zu verwenden.",
+      "batteryPrivacyHint": "Der Sichtschutz hält den Computer auch im Akkubetrieb wach.",
       "title": "Wenn du weg bist",
       "mode": {
         "system": {

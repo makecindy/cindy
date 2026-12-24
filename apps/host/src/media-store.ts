@@ -31,4 +31,7 @@ export const materializeHostToolMedia = createToolProcessMedia({
   async materializeSshRemoteMedia() {
     throw new Error("SSH media requires the remote file service");
   },
+  async shrinkCommandImage() {
+    return null;
+  },
 });
