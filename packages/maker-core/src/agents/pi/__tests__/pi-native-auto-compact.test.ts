@@ -215,6 +215,16 @@ describe("Pi native settings", () => {
       compaction: { reserveTokens: 25_000 },
     });
     expect(JSON.parse(buildPiSettingsJsonContent(128_000))).toEqual({ transport: "sse", retry });
+    expect(JSON.parse(buildPiSettingsJsonContent(8_192))).toEqual({
+      transport: "sse",
+      retry,
+      compaction: { reserveTokens: 820 },
+    });
+    expect(JSON.parse(buildPiSettingsJsonContent(16_384))).toEqual({
+      transport: "sse",
+      retry,
+      compaction: { reserveTokens: 1_639 },
+    });
   });
 });
 

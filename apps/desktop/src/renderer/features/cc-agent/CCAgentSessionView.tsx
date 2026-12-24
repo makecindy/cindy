@@ -55,6 +55,12 @@ import {
   subscribeProvisionalDraftTaskId,
 } from './lib/provisionalDraftTaskId';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import { parseSessionPluginEngineDisplay, parseSessionRemoteModelDisplay } from '@cindy/maker-shared';
+import {
+  GOOGLE_GEMINI_MARK_DATA_URL,
+  GOOGLE_GEMINI_PROVIDER_NAME,
+  isAntigravityProviderId,
+} from '@cindy/maker-shared/branding';
 import { CindyMakeSessionGate } from './CindyMakeSessionGate';
 import { PluginSessionContent } from './PluginSessionContent';
 import { SessionRouteOriginGate } from './SessionRouteOriginGate';
@@ -1067,6 +1073,7 @@ function useSubagentRunsPresent(
         }),
       registerTab: () => openSubagentsTab(sessionId, SUBAGENT_TAB_REGISTER_ONLY),
       isRequestOwnerCurrent: () => isDataOwnerGenerationCurrent(requestOwner),
+      deferInitialDiscovery: true,
       onPresenceChange: (present) => setSessionOwningSubagentRuns(present ? sessionId : null),
     });
   }, [awaitingCreation, ownsWindowRoute, remoteDeviceId, sessionId, viewVisible]);
@@ -1808,12 +1815,18 @@ function CCAgentSessionContent({
     [canNavigateSession, session?.createdAt, session?.forkedAtMessageId, session?.parentSessionId],
   );
 
-  const [allCommands, setAllCommands] = useState<UnifiedCommand[]>([]);
-  const allCommandsRef = useRef(allCommands);
-  allCommandsRef.current = allCommands;
+  const allCommandsRef = useRef<UnifiedCommand[]>([]);
+  const allCommandsReuseKeyRef = useRef('');
+  const allCommandsSessionIdRef = useRef(session?.id);
   const isRemoteSession = !!session?.remoteHostId;
   const reviewPageRef = useRef({ connected: true });
   const [commandConnection, setCommandConnection] = useState<number>();
+  useLayoutEffect(() => {
+    if (allCommandsSessionIdRef.current === session?.id) return;
+    allCommandsSessionIdRef.current = session?.id;
+    allCommandsRef.current = [];
+    allCommandsReuseKeyRef.current = '';
+  }, [session?.id]);
   useLayoutEffect(() => {
     reviewPageRef.current = { connected: reviewPageRef.current.connected };
   }, [sessionId, dataOwnerGeneration]);
@@ -1830,11 +1843,27 @@ function CCAgentSessionContent({
   }, [remoteDeviceId]);
   useEffect(() => {
     let cancelled = false;
+    const expectedSessionId = session?.id;
     const agentKind = dbToMakerAgentKind(session?.agentKind);
     const wd = session?.workingDir;
-    setAllCommands([]);
-    if (awaitingCreation || (!remoteDeviceId && commandConnection === -1)) return;
     const pluginEngineCommands = isPluginEngineKind(session?.agentKind);
+    const reuseKey =
+      !window.electronAPI?.hostClientMode && !!session && !awaitingCreation
+        ? JSON.stringify([
+            dataOwnerId ?? null,
+            dataOwnerGeneration,
+            remoteDeviceId ?? null,
+            agentKind,
+            wd ?? null,
+            isRemoteSession,
+            pluginEngineCommands,
+          ])
+        : '';
+    if (!reuseKey || allCommandsReuseKeyRef.current !== reuseKey) {
+      allCommandsRef.current = [];
+      allCommandsReuseKeyRef.current = reuseKey;
+    }
+    if (awaitingCreation || (!remoteDeviceId && commandConnection === -1)) return;
     loadAllCommands(
       agentKind,
       wd,
@@ -1843,19 +1872,26 @@ function CCAgentSessionContent({
         skipAgentSkills: isRemoteSession,
         ...(pluginEngineCommands ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
         sessionId: session?.id,
+        allowManagedPiPackagePreview: !isRemoteSession,
       },
       remoteDeviceId,
     )
       .then((cmds) => {
-        if (!cancelled) setAllCommands(cmds);
+        if (!cancelled && allCommandsSessionIdRef.current === expectedSessionId) {
+          allCommandsRef.current = cmds;
+          allCommandsReuseKeyRef.current = reuseKey;
+        }
       })
       .catch(() => {
-        if (!cancelled) setAllCommands([]);
+        if (!cancelled && allCommandsSessionIdRef.current === expectedSessionId) {
+          allCommandsRef.current = [];
+          allCommandsReuseKeyRef.current = '';
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId, commandConnection, dataOwnerGeneration]);
+  }, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId, commandConnection, dataOwnerId, dataOwnerGeneration]);
 
   useLastLocalWorkingDir(ownsRoute, session, remoteDeviceId);
 
@@ -1925,6 +1961,7 @@ function CCAgentSessionContent({
     errorRetryText,
     queueHeadRetry,
     inputNotDispatched,
+    blockedQueueHeadClientId,
     failedLocalCodexProviderId,
     worktreeRestoreRecheckKey,
     errorCanContinue,
@@ -2323,7 +2360,7 @@ function CCAgentSessionContent({
     nameFor: providerShareDeviceName,
     isReceived: isReceivedProviderShare,
   } = useProviderShareAgentDevices([session?.agentDeviceId, pendingAgentDeviceId], remoteDeviceId);
-  const pluginEngineAgentDeviceId = pluginEngineTask && session?.agentDeviceId
+  const pluginEngineAgentDeviceId = pluginEngineTask && !isSharedTaskPeer(pluginEngineDeviceId) && session?.agentDeviceId
     ? session.agentDeviceId : undefined;
   const controlledModelRoute = useModelRouteDevices({
     controlledDeviceId: remoteDeviceId,
@@ -2811,6 +2848,7 @@ function CCAgentSessionContent({
       queuedCount: visiblePendingQueue.length,
       queuePaused,
       queueInteractionLocks,
+      queueHeadBlocked: blockedQueueHeadClientId !== null,
     }),
   });
   const composerStatus = runningWorkflow
@@ -3543,12 +3581,12 @@ function CCAgentSessionContent({
   }, [sessionId, setAskUserViewerState, setPluginSetupViewerState]);
 
   const getHelpCommandsSnapshot = useCallback(async (forceReload = false): Promise<UnifiedCommand[]> => {
-    const cached = allCommandsRef.current;
+    const cached = allCommandsSessionIdRef.current === session?.id ? allCommandsRef.current : [];
     if (!forceReload && cached.length > 0) return cached;
     const agentKind = dbToMakerAgentKind(session?.agentKind);
     const pluginEngineCommands = isPluginEngineKind(session?.agentKind);
     try {
-      return await loadAllCommands(
+      const commands = await loadAllCommands(
         agentKind,
         session?.workingDir,
         {
@@ -3559,6 +3597,7 @@ function CCAgentSessionContent({
         },
         remoteDeviceId,
       );
+      return allCommandsSessionIdRef.current === session?.id ? commands : [];
     } catch {
       return [];
     }
@@ -4190,31 +4229,56 @@ function CCAgentSessionContent({
   );
   const byokBindingRemoved = (errorReason ?? errorTailMsg?.errorReason ?? dismissedErrorTailMsg?.errorReason)
     === ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON;
+  const sharedPluginEngineDisplay = useMemo(
+    () => (!pluginEngine && pluginEngineTask && isSharedTaskPeer(pluginEngineDeviceId)
+      ? parseSessionPluginEngineDisplay(session?.pluginEngineDisplay)
+      : null),
+    [pluginEngine, pluginEngineTask, pluginEngineDeviceId, session?.pluginEngineDisplay],
+  );
+  const sharedRemoteModelDisplay = useMemo(
+    () => (!pluginEngineTask && isSharedTaskPeer(pluginEngineDeviceId)
+      ? parseSessionRemoteModelDisplay(session?.remoteModelDisplay)
+      : null),
+    [pluginEngineTask, pluginEngineDeviceId, session?.remoteModelDisplay],
+  );
   const pluginEngineSessionPicker = useMemo<PluginEngineSessionPickerProps | undefined>(
-    () =>
-      pluginEngineTask && session
-        ? {
-            providerId: session.providerId ?? '',
-            agentDeviceId: session.agentDeviceId ?? null,
-            engine: pluginEngine,
-            engineName: pluginEngine ? pluginEngineChoiceLabel(pluginEngine) : t('newChat.pluginEngines.genericName'),
-            modelId: session.model || PLUGIN_ENGINE_DEFAULT_MODEL,
-            effort: session.effort,
-            bindingRemoved: byokBindingRemoved,
-            onSelectModel: handlePluginEngineModelSelect,
-            onSelectEffort: handlePluginEngineEffortSelect,
-            readCatalogue: pluginEngineAgentDeviceId
-              ? (pluginEngineAgentIsThisComputer ? undefined : refreshAgentPluginCatalogue)
-              : refreshPluginEngineCatalogue,
-            catalogueUnknown: pluginEngineAgentDeviceId
-              ? agentDevicePluginEngines === null
-              : !!pluginEngineDeviceId && remotePluginCatalogue.engines === null,
-          }
-        : undefined,
+    () => {
+      if (!pluginEngineTask || !session) return undefined;
+      const sharedGuestSession = isSharedTaskPeer(pluginEngineDeviceId);
+      const isSharedAntigravity = !pluginEngine && sharedGuestSession
+        && (sharedPluginEngineDisplay?.harnessBrand === 'antigravity' || isAntigravityProviderId(session.providerId));
+      const fallbackEngineName = sharedPluginEngineDisplay?.engineName
+        ?? (isSharedAntigravity ? GOOGLE_GEMINI_PROVIDER_NAME : null);
+      const fallbackIconDataUrl = isSharedAntigravity
+        ? GOOGLE_GEMINI_MARK_DATA_URL
+        : (sharedPluginEngineDisplay?.iconDataUrl ?? null);
+      return {
+        providerId: session.providerId ?? '',
+        agentDeviceId: sharedGuestSession ? null : (session.agentDeviceId ?? null),
+        engine: pluginEngine,
+        engineName: pluginEngine
+          ? pluginEngineChoiceLabel(pluginEngine)
+          : (fallbackEngineName ?? t('newChat.pluginEngines.genericName')),
+        modelId: session.model || PLUGIN_ENGINE_DEFAULT_MODEL,
+        ...(sharedPluginEngineDisplay?.modelName ? { modelName: sharedPluginEngineDisplay.modelName } : {}),
+        ...(fallbackIconDataUrl ? { iconDataUrl: fallbackIconDataUrl } : {}),
+        ...(sharedPluginEngineDisplay?.effort ? { resolvedEffort: sharedPluginEngineDisplay.effort } : {}),
+        effort: session.effort,
+        bindingRemoved: byokBindingRemoved,
+        onSelectModel: handlePluginEngineModelSelect,
+        onSelectEffort: handlePluginEngineEffortSelect,
+        readCatalogue: pluginEngineAgentDeviceId
+          ? (pluginEngineAgentIsThisComputer ? undefined : refreshAgentPluginCatalogue)
+          : refreshPluginEngineCatalogue,
+        catalogueUnknown: pluginEngineAgentDeviceId
+          ? agentDevicePluginEngines === null
+          : !!pluginEngineDeviceId && remotePluginCatalogue.engines === null,
+      };
+    },
     [pluginEngineTask, session, pluginEngine, pluginEngineChoiceLabel, handlePluginEngineModelSelect, byokBindingRemoved,
       handlePluginEngineEffortSelect, refreshPluginEngineCatalogue,
       pluginEngineDeviceId, remotePluginCatalogue.engines, pluginEngineAgentDeviceId, pluginEngineAgentIsThisComputer,
-      refreshAgentPluginCatalogue, agentDevicePluginEngines, t],
+      refreshAgentPluginCatalogue, agentDevicePluginEngines, sharedPluginEngineDisplay, t],
   );
 
   const runningSessionPluginEngineChoice = useMemo<PluginEnginesPickerProps['active']>(() => {
@@ -4517,7 +4581,7 @@ function CCAgentSessionContent({
       const args = slashMatch?.[2] ?? '';
       const allowDesktopDispatch = options?.allowDesktopDispatch ?? true;
       const workingDir = options?.workingDirOverride ?? session?.workingDir;
-      const cached = allCommandsRef.current;
+      const cached = allCommandsSessionIdRef.current === sessionId ? allCommandsRef.current : [];
       const review = cmdName === 'review' && allowDesktopDispatch && window.electronAPI?.hostClientMode && !remoteDeviceId && !isRemoteSession
         ? { owner: getDataOwnerGeneration(), page: reviewPageRef.current } : null;
       const commands = review
@@ -4571,9 +4635,9 @@ function CCAgentSessionContent({
           })
         : await reconcilePiRuntimeCommandForDispatch(reconcileParams);
       if (review && (review.page !== reviewPageRef.current || !isDataOwnerGenerationCurrent(review.owner))) return { handled: true, accepted: false, message };
-      if (!options?.pendingRoute && (review || reconciled.commands !== commands)) {
+      if (!options?.pendingRoute && (review || reconciled.commands !== commands)
+        && allCommandsSessionIdRef.current === sessionId) {
         allCommandsRef.current = reconciled.commands;
-        setAllCommands(reconciled.commands);
       }
       const hit = reconciled.command;
       if (hit?.kind !== 'desktop') {
@@ -6742,9 +6806,11 @@ function CCAgentSessionContent({
     ...pendingQueue.map((entry) => entry.chatMessage),
   ], [pendingQueue, unsentInputs]);
   const queueStopIndex = findStopIndex(visiblePendingQueue, queueHoldPerMessage);
-  const missingWorkdirClientId = !remoteDeviceId && queueHeadRetry && worktreeRestoreRecheckKey
-    ? queueDispatchRow(pendingQueue, queueHoldPerMessage)?.clientId
-    : undefined;
+  const missingWorkdirClientId = blockedQueueHeadClientId ?? (
+    !remoteDeviceId && queueHeadRetry && worktreeRestoreRecheckKey
+      ? queueDispatchRow(pendingQueue, queueHoldPerMessage)?.clientId
+      : undefined
+  );
   const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
   const pendingAskUserRequestIds = useMemo(() => {
     if (!pendingAskUserQueue || pendingAskUserQueue.length === 0) return undefined;
@@ -6792,8 +6858,9 @@ function CCAgentSessionContent({
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
-      retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery}
-      missingWorkdirClientId={missingWorkdirClientId}
+      retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery ||
+        (!!botChatIdentity && !retained && !remoteDeviceId && entry.remoteDelivery?.state === 'unconfirmed')}
+      missingWorkdirClientId={retained ? undefined : missingWorkdirClientId}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
       onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
       onMove={(clientId, visibleTargetIndex) => {
@@ -7813,6 +7880,7 @@ function CCAgentSessionContent({
                   ownsHardwareComposerActions={ownsHardwareTaskActions}
                   runtimeAgentKind={session && !pluginEngineTask ? dbToMakerAgentKind(session.agentKind) : null}
                   {...(pluginEngineSessionPicker ? { pluginEngineSession: pluginEngineSessionPicker } : {})}
+                  {...(sharedRemoteModelDisplay ? { sharedRemoteModelDisplay } : {})}
                   {...(pluginEngineSwitchPicker ? { pluginEngines: pluginEngineSwitchPicker } : {})}
                   runtimeEffective={session?.runtimeEffective}
                   allowManagedSourceSwitch={allowManagedSourceSwitch}

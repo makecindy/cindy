@@ -23,9 +23,11 @@ import { pluginEngineModelName } from '@/lib/pluginEngineSelection';
 import {
   canProbeModelCatalogTransport,
   invokeModelCatalog,
+  isModelCatalogAccessRevokedError,
   isModelCatalogNotConnectedError,
   isModelCatalogOfflineError,
   isModelCatalogTargetDisconnected,
+  isModelCatalogTargetRevoked,
   probeModelCatalogTransportReady,
 } from '@/lib/invokeModelCatalog';
 import { extractIpcError } from '@/utils/ipcError';
@@ -191,7 +193,7 @@ interface DeviceCatalogue {
   prefetch(): Promise<void>;
   notifyChanged(): void;
   markStale(): void;
-  evict(): void;
+  evict(options?: { settle?: boolean }): void;
   isStale(): boolean;
   needsTransportRecovery(): boolean;
   hasPrefetchSubscribers(): boolean;
@@ -433,7 +435,7 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
           if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration || !link) {
             return { kind: 'skipped' as const };
           }
-          if (isModelCatalogTargetDisconnected(deviceId)) {
+          if (isModelCatalogTargetDisconnected(deviceId) || isModelCatalogTargetRevoked(deviceId)) {
             return { kind: 'transport-blocked' as const };
           }
           if (canProbeModelCatalogTransport(link, deviceId)) {
@@ -500,6 +502,7 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
           if (
             isModelCatalogNotConnectedError(error)
             || isModelCatalogOfflineError(error)
+            || isModelCatalogAccessRevokedError(error)
             || isTemporaryCatalogFailure(error instanceof Error ? error.message : String(error))
           ) {
             pendingTransportRecovery = true;
@@ -576,7 +579,14 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
       };
     },
     refreshForPicker() {
-      if (!isDataOwnerGenerationCurrent(owner) || isSharedTaskPeer(deviceId) || unsupported || pickerUsers === 0) {
+      if (
+        !isDataOwnerGenerationCurrent(owner)
+        || isSharedTaskPeer(deviceId)
+        || unsupported
+        || pickerUsers === 0
+        || isModelCatalogTargetDisconnected(deviceId)
+        || isModelCatalogTargetRevoked(deviceId)
+      ) {
         return;
       }
       const refreshGeneration = deviceGeneration;
@@ -658,7 +668,7 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
       stale = true;
       if (pending) invalidatedWhilePending = true;
     },
-    evict() {
+    evict(options?: { settle?: boolean }) {
       let hasNonObserveConsumer = false;
       for (const meta of subscribers.values()) {
         if (!meta.observeOnly) {
@@ -666,6 +676,8 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
           break;
         }
       }
+      const wasSettled = current !== null || unsupported || lastFailedAt > 0;
+      const settle = options?.settle === true || isModelCatalogTargetRevoked(deviceId);
       const recoverAfterEviction = hasNonObserveConsumer
         && (pendingTransportRecovery || pending !== undefined || current !== null);
       deviceGeneration += 1;
@@ -680,12 +692,14 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
       pickerReadAt.delete(catalogue);
       refreshRereadDueAt = 0;
       lastReadAt = 0;
-      lastFailedAt = 0;
+      lastFailedAt = settle ? Date.now() : 0;
       lastRefreshAt = 0;
       unsupported = false;
       retainReportingPluginEngines(owner, deviceId, []);
       if (current !== null) {
         current = null;
+        for (const subscriber of subscribers.keys()) subscriber();
+      } else if (settle && !wasSettled) {
         for (const subscriber of subscribers.keys()) subscriber();
       }
     },
@@ -781,14 +795,14 @@ export function notifyControlledPluginEnginesChanged(taskDeviceId: string, sourc
   }
 }
 
-export function evictRemotePluginEngines(deviceId: string): void {
-  existingDeviceCatalogue(getDataOwnerGeneration(), deviceId)?.evict();
+export function evictRemotePluginEngines(deviceId: string, options?: { settle?: boolean }): void {
+  existingDeviceCatalogue(getDataOwnerGeneration(), deviceId)?.evict(options);
 }
 
-export function evictControlledPluginEngines(taskDeviceId: string): void {
+export function evictControlledPluginEngines(taskDeviceId: string, options?: { settle?: boolean }): void {
   const catalogues = deviceCatalogues.get(getDataOwnerGeneration());
   for (const [key, catalogue] of catalogues ?? []) {
-    if (parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId) catalogue.evict();
+    if (parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId) catalogue.evict(options);
   }
 }
 

@@ -153,7 +153,7 @@ import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
   clearLegacyApiKeyPoolBinding, legacyApiKeyPoolBinding, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
-import { poolAccountModelAvailable, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
+import { poolAccountModelAvailable, poolBoundBelowReserve, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
@@ -2252,6 +2252,53 @@ export async function refreshCodexSourceModels(
     && !hasUnavailableSubscriptionPoolAccount(providerId);
 }
 
+export async function rediscoverSubscriptionPoolCodexModels(
+  providerId: string,
+  refreshLegacy: (providerId: string, assertCurrent: () => void) => Promise<boolean>,
+): Promise<boolean> {
+  const state = currentRuntime();
+  await refreshSubscriptionPool(providerId);
+  assertOwner(state);
+  const found = poolFor(providerId);
+  if (!found || found.kind !== 'openai' || found.off) return false;
+  const available = (id: string) => {
+    const info = state.cache.get(keyOf('openai', id));
+    return info?.auth.authenticated && !info.unavailable &&
+      ![...state.logins].some(([key, login]) => key.startsWith('openai:') && login.accountId === id);
+  };
+  const historical = readBoundSubscriptionAccountIds('openai');
+  const active = servingAccounts(found).filter(account => {
+    const legacyId = readLegacyCodexProviderId(account.id);
+    return (!account.paused || (!legacyId && historical.has(account.id)))
+      && !disconnectedFor(found.pool, 'openai', account.id)
+      && accountProviderId('openai', account.id) === providerId && available(account.id);
+  });
+  const legacy = active.flatMap(({ id }) => {
+    const original = readLegacyCodexProviderId(id);
+    if (!original) return [];
+    const auth = state.cache.get(keyOf('openai', id))?.auth;
+    const directory = directoryFor('openai', id);
+    const assertCurrent = () => {
+      assertOwner(state);
+      const pool = readPool('openai');
+      if (!isCurrentRuntime(state) || !pool?.accounts.some(account => account.id === id && !account.paused)
+        || disconnectedFor(pool, 'openai', id) || accountProviderId('openai', id) !== providerId
+        || readLegacyCodexProviderId(id) !== original || directoryFor('openai', id) !== directory
+        || !available(id) || state.cache.get(keyOf('openai', id))?.auth !== auth)
+        throw new Error('Subscription account changed during model discovery');
+    };
+    return [{ original, assertCurrent }];
+  });
+  const [, ...applied] = await Promise.all([
+    refreshSubscriptionPoolCodexModels(true, providerId),
+    ...legacy.map(({ original, assertCurrent }) => refreshLegacy(original, assertCurrent)),
+  ]);
+  assertOwner(state);
+  for (const account of legacy) account.assertCurrent();
+  return active.length > 0 && applied.every(Boolean)
+    && hasConnectedSubscriptionPool(providerId) && !hasUnavailableSubscriptionPoolAccount(providerId);
+}
+
 export async function refreshSubscriptionPoolCodexModels(
   force = false,
   providerId?: string,
@@ -2694,9 +2741,7 @@ export async function readBoundSubscriptionBelowReserve(
     sessionId, nativeSessionId, providerId,
   }, { boundOnly: true });
   if (!usage) return undefined;
-  const nativeModel = ref.kind === 'openai' ? model.replace(/^chatgpt\//, '') : model;
-  const facts = providerGroupMemberUsageState(usage, nativeModel, Date.now(), ref.kind === 'openai' ? 'codex' : 'claude-code');
-  return facts.limited || (facts.minWindowLeft != null ? facts.minWindowLeft <= reservePercent : undefined);
+  return poolBoundBelowReserve(ref.kind, usage, model, reservePercent, Date.now());
 }
 
 function runtimeWithSwitchableSibling(provider: SubscriptionProvider, accountId: string): OwnerRuntime | null {
@@ -3160,7 +3205,10 @@ export async function readSubscriptionPoolResetAt(
 }
 export async function readSubscriptionPoolAccountUsages(
   providerId: string,
-): Promise<Array<{ kind: SubscriptionProvider; usage: Usage | undefined }> | undefined> {
+): Promise<Array<{
+  kind: SubscriptionProvider; usage: Usage | undefined;
+  account?: Pick<AccountSnapshot['auth'], 'plan' | 'planTier' | 'planDisplayName' | 'planType'>;
+}> | undefined> {
   const found = poolFor(providerId);
   if (!found || found.off || found.ref.apiKey) return undefined;
   const { kind: provider } = found;
@@ -3177,13 +3225,14 @@ export async function readSubscriptionPoolAccountUsages(
   );
   const available = accounts.flatMap((account, index) =>
     latestServing.has(account.id) && infos[index].auth.authenticated
-      ? [{ id: account.id, usage: infos[index].usage,
+      ? [{ id: account.id, usage: infos[index].usage, auth: infos[index].auth,
         accountKey: !infos[index].unavailable ? infos[index].accountKey : undefined }]
       : [],
   );
-  return accountProfileGroups(state, provider, available, account => account.accountKey).map(group => ({
+  return accountProfileGroups(state, provider, available, account => account.accountKey).map(([{ usage, auth }]) => ({
     kind: provider,
-    usage: group[0].usage,
+    usage,
+    account: { plan: auth.plan, planTier: auth.planTier, planDisplayName: auth.planDisplayName, planType: auth.planType },
   }));
 }
 function accountUsage(usage: Usage | undefined): { usage?: SubscriptionAccountUsage } {

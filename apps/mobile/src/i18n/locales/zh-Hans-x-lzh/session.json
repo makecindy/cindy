@@ -165,6 +165,7 @@
   "recovery": {
     "partial": "部分选项未能载入",
     "listFailed": "列表未能载入",
+    "projectFolderRequired": "手机不可搜此目录。请于已添之项目目录中启差事，再键入 @。",
     "checking": "正核重试之况…",
     "followingPaused": "后续消息暂缓发送",
     "retained": "未发，消息已留",
@@ -807,8 +808,8 @@
     "reconnectAutoResumeDisabled": "自动续行未启。",
     "reconnectAutoResumeExhausted": "自动续行已达重试之限。",
     "silentStopExhausted": "察得空答，自动续行已暂止。",
-    "outputLimit": "模型已达输出之限，此答或有不全。可遣新讯以续；若屡至此限，宜降思之深浅，或先压缩言谈录。",
-    "outputLimitReasoning": "思考已耗本次输出预算之大半，此答或有不全。宜降思之深浅，或先压缩言谈录，而后续之。",
+    "outputLimit": "模型已达输出之限，此答或有不全。可发「继续」，或请分段作答。",
+    "outputLimitReasoning": "思考已耗输出之大半，此答或有不全。可分事为数步，请先行其一。",
     "outputLimitUsage": "本次模型请求已输出 {{outputTokens}} tokens，其中 {{reasoningTokens}} tokens 用于思考。",
     "outputLimitOutputUsage": "本次模型请求已输出 {{outputTokens}} tokens。",
     "toolUseLoopDetected": "模型重复调用工具过多，Cindy 已止此轮，以免无限循环。可遣新讯以续。",

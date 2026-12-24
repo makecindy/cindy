@@ -32,6 +32,7 @@
   "usageOther": "其他",
   "usageTitle": "用量概览",
   "usageAutomatic": "自动",
+  "usageAutomaticAway": "暂时连不上 {{name}}",
   "usageAllComputers": "全部电脑",
   "usageAllWaitingNotice": "暂未同步：{{names}}",
   "usageAllOutdatedNotice": "需更新 Cindy：{{names}}",

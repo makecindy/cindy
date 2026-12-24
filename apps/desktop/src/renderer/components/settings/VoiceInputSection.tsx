@@ -2639,71 +2639,74 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                   )
                   : t('settings.voiceInput.shortcut.linuxUnsupported')
           }
-          trailing={supportsGlobalShortcutSetting ? (
-            <div className="flex w-[320px] max-w-full flex-wrap items-center justify-end gap-2">
-              <button data-setting-id={voiceInputSettings.shortcutLabel.id}
-                ref={shortcutButtonRef}
-                type="button"
-                onClick={() => setRecordingShortcut(true)}
-                onKeyDown={handleShortcutKeyDown}
-                onKeyUp={handleShortcutKeyUp}
-                className={cn(
-                  'flex h-9 min-w-[180px] flex-1 items-center justify-between gap-2.5 rounded-full px-3.5',
-                  'border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',
-                  'text-left text-[var(--settings-input-text)] outline-none transition-colors',
-                  recordingShortcut
-                    ? 'border-[var(--settings-section-title)]'
-                    : 'hover:border-[var(--settings-input-border-focus)] focus-visible:border-[var(--settings-input-border-focus)]',
-                )}
-                aria-label={t('settings.voiceInput.shortcut.ariaLabel')}
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <Keyboard size={15} className="shrink-0 text-[var(--settings-section-sublabel)]" />
-                  <span className="truncate text-13 font-medium leading-[1.25]">
-                    {shortcutLabel}
+          trailing={(
+            <div className="flex flex-col items-end gap-2">
+              <div className="flex w-[320px] max-w-full flex-wrap items-center justify-end gap-2">
+                <button data-setting-id={voiceInputSettings.shortcutLabel.id}
+                  ref={shortcutButtonRef}
+                  type="button"
+                  onClick={() => setRecordingShortcut(true)}
+                  onKeyDown={handleShortcutKeyDown}
+                  onKeyUp={handleShortcutKeyUp}
+                  className={cn(
+                    'flex h-9 min-w-[180px] flex-1 items-center justify-between gap-2.5 rounded-full px-3.5',
+                    'border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',
+                    'text-left text-[var(--settings-input-text)] outline-none transition-colors',
+                    recordingShortcut
+                      ? 'border-[var(--settings-section-title)]'
+                      : 'hover:border-[var(--settings-input-border-focus)] focus-visible:border-[var(--settings-input-border-focus)]',
+                  )}
+                  aria-label={t('settings.voiceInput.shortcut.ariaLabel')}
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Keyboard size={15} className="shrink-0 text-[var(--settings-section-sublabel)]" />
+                    <span className="truncate text-13 font-medium leading-[1.25]">
+                      {shortcutLabel}
+                    </span>
                   </span>
-                </span>
-              </button>
+                </button>
 
-              <Button data-setting-id={voiceInputSettings.shortcutLabel.id}
-                variant="secondary"
-                size="md"
-                compact
-                type="button"
-                disabled={!settings.shortcut}
-                onClick={() => commitRecordedShortcut(null)}
-                className="shrink-0"
-              >
-                {t('settings.voiceInput.shortcut.clear')}
-              </Button>
+                <Button data-setting-id={voiceInputSettings.shortcutLabel.id}
+                  variant="secondary"
+                  size="md"
+                  compact
+                  type="button"
+                  disabled={!settings.shortcut}
+                  onClick={() => commitRecordedShortcut(null)}
+                  className="shrink-0"
+                >
+                  {t('settings.voiceInput.shortcut.clear')}
+                </Button>
+              </div>
+              {waylandPortalAvailable && (
+                <div role="group" aria-label={t('settings.shortcuts.waylandPortalConfigure')} className="flex w-[320px] max-w-full flex-wrap items-center justify-end gap-2">
+                  <span
+                    className={cn(
+                      'inline-flex min-w-[72px] items-center justify-center rounded-[4px] border border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)] px-2 py-1 text-12 font-medium',
+                      waylandVoiceBound
+                        ? 'text-[var(--text-secondary)]'
+                        : 'text-[var(--text-tertiary)]',
+                    )}
+                  >
+                    {waylandVoiceTrigger ||
+                      (waylandVoiceBound
+                        ? t('settings.voiceInput.shortcut.waylandPortalBound')
+                        : t('settings.voiceInput.shortcut.none'))}
+                  </span>
+                  <Button data-setting-id={voiceInputSettings.shortcutLabel.id}
+                    variant="secondary"
+                    size="md"
+                    compact
+                    type="button"
+                    onClick={() => void handleConfigureWaylandShortcuts()}
+                    className="shrink-0"
+                  >
+                    {t('settings.shortcuts.waylandPortalConfigure')}
+                  </Button>
+                </div>
+              )}
             </div>
-          ) : waylandPortalAvailable ? (
-            <div className="flex w-[320px] max-w-full flex-wrap items-center justify-end gap-2">
-              <span
-                className={cn(
-                  'inline-flex min-w-[72px] items-center justify-center rounded-[4px] border border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)] px-2 py-1 text-12 font-medium',
-                  waylandVoiceBound
-                    ? 'text-[var(--text-secondary)]'
-                    : 'text-[var(--text-tertiary)]',
-                )}
-              >
-                {waylandVoiceTrigger ||
-                  (waylandVoiceBound
-                    ? t('settings.voiceInput.shortcut.waylandPortalBound')
-                    : t('settings.voiceInput.shortcut.none'))}
-              </span>
-              <Button data-setting-id={voiceInputSettings.shortcutLabel.id}
-                variant="secondary"
-                size="md"
-                compact
-                type="button"
-                onClick={() => void handleConfigureWaylandShortcuts()}
-                className="shrink-0"
-              >
-                {t('settings.shortcuts.waylandPortalConfigure')}
-              </Button>
-            </div>
-          ) : null}
+          )}
         />
 
         <SettingsRow

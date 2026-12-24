@@ -913,7 +913,12 @@
       "modelsEmpty": "對方還沒有開放可用的模型。",
       "pausedNote": "對方暫停了這個分享，恢復後才能使用。",
       "offlineNote": "對方電腦不在線，上線後就能繼續使用。",
-      "needsUpdateNote": "對方的 Cindy 更新後才能使用這個分享。"
+      "needsUpdateNote": "對方的 Cindy 更新後才能使用這個分享。",
+      "modelSettings": {
+        "configureAction": "模型設定",
+        "contextLimitHint": "設定本機使用此共享模型時的預設上下文視窗與自動壓縮門檻。",
+        "localOnlyNote": "僅影響本機使用此共享供應商發起的任務，不會修改共享者的設定。"
+      }
     },
     "picker": {
       "unavailable": "已無法使用的分享",
@@ -933,7 +938,8 @@
     },
     "runLimits": {
       "title": "遠端任務數量",
-      "description": "適用於這台電腦提供的所有供應商，包括自己的其他電腦和分享給他人的裝置。已回答完的任務在被收回前也佔名額，本機直接執行的任務不計入。",
+      "description": "適用於這台電腦提供的所有供應商。尚未為同帳號直連任務單獨設定上限時，自己的其他電腦、受邀裝置和電腦組轉送的任務共用這組上限。已回答完的任務在被收回前也佔名額，本機直接執行的任務不計入。",
+      "descriptionOwner": "已為同帳號直連任務單獨設定上限。此時預設上限只適用於受邀裝置和電腦組轉送的任務；自己的同帳號直連任務改按單獨的額度計數。已回答完的任務在被收回前也佔名額，本機直接執行的任務不計入。",
       "perDevice": "每台使用裝置最多保留的任務數",
       "total": "所有使用裝置合計最多保留的任務數",
       "invalid": "請填寫 1～{{max}} 的整數，單台裝置的上限不能超過合計上限。",
@@ -3857,7 +3863,7 @@
       "shortcut": {
         "label": "快捷鍵",
         "hint": "支援組合鍵、F1-F24 單鍵，也支援按住左/右 Command、Option、Control 或 Fn。",
-        "linuxUnsupported": "Wayland 會話暫不支援全域語音輸入快捷鍵。可在登入時選擇 X11（Xorg）會話，或改用應用程式內的語音輸入按鈕。",
+        "linuxUnsupported": "在 Wayland 下，可在 Cindy 輸入框中使用此快速鍵。跨應用程式使用需要 X11（Xorg）工作階段。",
         "ariaLabel": "設定快捷鍵",
         "recording": "按下新的快捷鍵",
         "none": "未設定",
@@ -5046,6 +5052,8 @@
           "close": "關閉",
           "saved": "API 估價已儲存",
           "invalid": "請輸入有效且不小於 0 的輸入、輸出價格",
+          "invalidFields": "{{fields}}：請填寫有效且不小於 0 的價格",
+          "invalidSeparator": "{{fields}}：請用小數點填寫價格，例如 0.8",
           "loadFailed": "API 估價載入失敗，請重試",
           "saveFailed": "API 估價儲存失敗，請重試",
           "timeOfUse": "分時計價（峰谷單價）",
@@ -5111,11 +5119,12 @@
           "contextLimitAria": "上下文上限（tokens、K、M 或萬）",
           "compaction": {
             "title": "自動壓縮",
-            "hint": "占用達到所選比例時整理上下文。比例越低，越早壓縮；實際時機仍受引擎限制。",
+            "hint": "預設跟隨引擎原生壓縮時機，不額外壓低門檻。拖動滑桿可自訂觸發比例。",
             "defaultBadge": "預設",
             "sliderAria": "調整自動壓縮觸發閾值",
             "restoreAria": "恢復自動壓縮比例的預設設定",
-            "timing": "套用至此來源下該模型的所有可用引擎。後續執行生效，不中斷正在產生的內容。"
+            "timing": "套用至此來源下該模型的所有可用引擎。後續執行生效，不中斷正在產生的內容。",
+            "nativeValue": "引擎原生"
           },
           "antigravityHydrogenDescription": "專為日常程式開發與快速執行設計。",
           "contextLimitRoute": "目前 {{tokens}} tokens",
@@ -10953,6 +10962,7 @@
       "errors": {
         "fileInvalid": "不是合法的 .cindy 插件檔案",
         "hostUnsupported": "目前 Cindy 無法識別此插件的清單格式。",
+        "restartRequired": "插件已啟用，但目前無法使用。請重新啟動 Cindy 後再使用。",
         "reinstallCleanupPending": "上次插件解除安裝未完成，請稍後重試安裝",
         "reinstallStartupCleanupPending": "上次解除安裝尚未完成。Cindy 會在下次啟動時繼續清理，清理完成後即可重新安裝",
         "alreadyInstalled": "這個插件已經安裝",
@@ -11534,6 +11544,27 @@
         "versionUnknown": "版本未知",
         "noPendingVersion": "無待審核版本",
         "versionFacts": "版本狀態",
+        "viewPlugin": "查看插件",
+        "previewMarket": "市集預覽",
+        "updatedOn": "{{date}}更新",
+        "viewSubmission": "查看提交內容",
+        "trend": "資料概覽",
+        "trendHelp": "依 UTC 日期統計成功回報的操作次數。新安裝僅計此裝置可確認的新安裝，不含更新、重新安裝、移轉還原或切換來源。",
+        "weekChange": "近 7 天{{metric}}較前 7 天",
+        "statsUnavailable": "暫時無法取得資料",
+        "noOperations": "近 7 天沒有「{{metric}}」紀錄",
+        "allRatings": "全部",
+        "currentRatings": "目前版本 v{{release}}",
+        "lowRatings": "1–2 星",
+        "noMatchingReviews": "尚無符合條件的評價",
+        "trendPeriod": "近 {{days}} 天",
+        "installs": "新安裝",
+        "updates": "更新",
+        "uninstalls": "解除安裝",
+        "missingDays": "部分資料無法取得，以「—」表示。",
+        "feedback": "使用者評價",
+        "invite": "邀請試用",
+        "viewChanges": "查看此版本更新",
         "publishing": "發佈管理",
         "latestSubmission": "最近提交",
         "noSubmission": "尚無提交",
@@ -11687,8 +11718,8 @@
         "keepReview": "繼續審核",
         "cancelledAt": "取消時間",
         "cancelled": "已取消",
-        "cancelReviewCompleted": "已取消本次審核。目前上架版本不受影響。",
-        "cancelReviewAlreadyFinal": "審核已經完成，本次未取消。下方顯示實際審核結果。",
+        "cancelReviewCompleted": "v{{version}} 已取消送審",
+        "cancelReviewAlreadyFinal": "v{{version}} 審核已完成，無法取消送審",
         "submitFailed": "提交失敗",
         "viewDetails": "查看詳情",
         "publishTo": "發佈到",
@@ -12051,6 +12082,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}}（接上電源時）",
+      "keepAwakeOnBattery": "使用電池時保持喚醒",
+      "batteryHint": "關閉後，使用電池時會遵循系統的睡眠設定。",
+      "batteryPrivacyHint": "隱私螢幕開啟時，使用電池也會保持喚醒。",
       "title": "離開電腦時",
       "mode": {
         "system": {
@@ -12704,6 +12739,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "本任務 {{cost}}",
     "sessionEstimateLabel": "本任務估算費用 {{cost}}",
+    "sessionValueEstimateLabel": "本任務估值 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19573,6 +19609,9 @@
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已無法使用",
       "attachmentSourceUnavailable": "有附件已無法使用",
       "attachmentSourceUnavailableRecovery": "請移除或重新加入該附件後再傳送。",
+      "workdirMissing": "該任務的工作目錄已不存在，這則訊息未送出。",
+      "workdirMissingQueuedRecovery": "原訊息已保留。恢復原目錄後點選「重試」可原樣傳送，也可以新建任務繼續。",
+      "workdirMissingRecovery": "恢復原目錄後再重試，或新建任務繼續。",
       "attachmentAccessDeniedRecovery": "請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全政策攔截了本次回覆。請調整請求內容，或換其他模型重試",
       "overloadRetryingWithProvider": "{{provider}} 暫時繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
@@ -21656,6 +21695,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "將此資料夾新增為專案",
         "menu": "「{{name}}」專案選單",
         "previewFailed": "無法讀取這個專案的任務。請重試。",
         "remotePreviewFailed": "無法讀取遠端專案的任務。請檢查連線，並確認遠端電腦上的 Cindy 已更新。",
@@ -22944,7 +22984,8 @@
         "finishSendToGroup": "發到群組",
         "groupPickerPlaceholder": "選擇群組",
         "groupSenderAssistant": "@Cindy",
-        "device": "執行裝置"
+        "device": "執行裝置",
+        "timezone": "時區"
       },
       "runSession": {
         "label": "執行任務",
@@ -23263,7 +23304,13 @@
       },
       "runSettings": "執行設定",
       "deviceOfflineWarning": "{{device}} 目前離線，草稿已保留，裝置上線後可儲存。",
-      "remoteWorkingDirPlaceholder": "輸入或貼上目標裝置上的目錄路徑"
+      "remoteWorkingDirPlaceholder": "輸入或貼上目標裝置上的目錄路徑",
+      "timezone": {
+        "common": "常用時區",
+        "all": "全部時區",
+        "searchPlaceholder": "搜尋城市或時區…",
+        "noResults": "沒有符合的時區"
+      }
     },
     "chips": {
       "selectProject": "選擇專案",
@@ -28596,6 +28643,7 @@
       "retiredStrategies": "不再提供",
       "effort": "推理強度",
       "effortHint": "未單獨設定來源的預設檔位；選中的模型不支援目標檔位時，自動匹配最接近的檔位。",
+      "autoEffortFollow": "跟隨模型",
       "weight": "權重",
       "weightAria": "「{{name}}」的權重",
       "invalidKey": "金鑰失效",

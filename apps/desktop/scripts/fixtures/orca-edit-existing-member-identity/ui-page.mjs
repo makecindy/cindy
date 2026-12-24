@@ -14,6 +14,7 @@ export default {
     'pending-reset': { about: 'Clearing the task effort removes the previous pending override', viewport: { width: 480, height: 340 } },
     default: { about: 'Existing member selected, identity dirty, append action blocked' },
     'pending-model': { about: 'Reopening an existing worker shows the chosen model ahead of a stale runtime projection' },
+    'pending-mixed-route': { about: 'Saving and reopening a mixed-model route shows its name until the next send' },
     'read-only': { about: 'Older execution host only shows member details' },
     pencil: { about: 'The detail pencil is keyboard accessible', viewport: { width: 520, height: 380 } },
   },
@@ -110,6 +111,31 @@ export default {
 
     const target = page.getByRole('group', { name: ui.case === 'read-only' ? '审查' : '开发 5', exact: true });
     await target.waitFor();
+    if (ui.case === 'pending-mixed-route') {
+      const runtime = page.locator('[data-existing-runtime]');
+      const trigger = runtime.getByRole('button').first();
+      const status = runtime.getByRole('status').filter({ hasText: ' · ' });
+      await target.click();
+      await trigger.click();
+      await page.getByText('Writing', { exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('orca.teamView.existingEdit.saveChanges') }).click();
+      for (const stage of ['saved', 'reopened']) {
+        if (stage === 'reopened') {
+          await page.locator('button[data-team-member-id="pending"]').click();
+          await runtime.waitFor({ state: 'detached' });
+          await target.click();
+        }
+        await status.waitFor();
+        await trigger.filter({ hasText: 'Writing' }).waitFor();
+        await ui.capture(stage);
+        if (ui.role === 'after') {
+          assert.match(await status.innerText(), / · Writing$/);
+          assert.match(await trigger.getAttribute('aria-label'), /nova-3-pro.*Writing/is);
+          assert.match(await target.innerText(), /nova-3-pro/i);
+        }
+      }
+      return;
+    }
     if (ui.case === 'pending-model') {
       const runtime = page.locator('[data-existing-runtime]');
       await target.click();
