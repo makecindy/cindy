@@ -920,6 +920,7 @@ function productionHarness(options: {
     messageListVisibility: { viewportChanged() {} },
     shareSelectionActiveRef: ref(false),
     entryBookmarkRef, companionEntryReleasedRef: ref(false),
+    WAITING_FOR_ENTRY_BOOKMARK: Symbol('waiting-for-entry-bookmark'),
     readingTailRef,
     MOBILE_ANCHOR_VERIFY_TOLERANCE: 4,
     checkTurnTopAnchorRef,

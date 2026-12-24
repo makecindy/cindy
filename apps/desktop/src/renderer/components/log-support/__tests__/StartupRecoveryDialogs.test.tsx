@@ -172,6 +172,39 @@ it('waits until localDbGateStatus is ready before querying startupAutoResumeSumm
   await waitFor(() => expect(mocks.info).toHaveBeenCalledWith('已自动继续 2 个上次中断的任务', { duration: STARTUP_AUTO_RESUME_NOTICE_MS }));
 });
 
+it.each([false, true])('keeps the filtered recovery list when the database opens again (remaining: %s)', async hasRemaining => {
+  const rows = ['已处理任务', '待处理任务'].map(sessionId => ({
+    sessionId, interruptedAt: Date.now(), activity: null,
+  }));
+  mocks.candidates.mockResolvedValueOnce(rows).mockResolvedValueOnce(hasRemaining ? rows.slice(1) : []).mockResolvedValue(rows);
+  Object.assign(window.electronAPI.localDb.sessions, {
+    getMany: async (ids: string[]) => ids.map(id => ({
+      id, title: id, source: 'desktop', agentKind: 'cc', workingDir: '/example',
+      createdAt: new Date().toISOString(),
+    })),
+  });
+  const newSummary = Promise.withResolvers<{ mode: 'none'; count: number }>();
+  mocks.startupSummary.mockResolvedValueOnce({ mode: 'none', count: 0 }).mockReturnValueOnce(newSummary.promise);
+  const view = render(<MemoryRouter><StartupRecoveryDialogs suspended /></MemoryRouter>);
+  await waitFor(() => expect(mocks.candidates).toHaveBeenCalledOnce());
+  view.rerender(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  const expectFilteredDialog = () => {
+    expect(screen.queryByRole('checkbox', { name: '已处理任务' })).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: '待处理任务' }) !== null).toBe(hasRemaining);
+    expect(screen.queryByRole('button', { name: '诊断问题' }) !== null).toBe(!hasRemaining);
+  };
+  await waitFor(expectFilteredDialog);
+
+  mocks.db.localDbGateStatus = 'opening';
+  view.rerender(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  mocks.db.localDbGateStatus = 'ready';
+  view.rerender(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  expect(mocks.startupSummary).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  await act(async () => newSummary.resolve({ mode: 'none', count: 0 }));
+  await waitFor(expectFilteredDialog);
+});
+
 it('explains shared service tasks and preserved history once after the window is ready', async () => {
   mocks.get.mockResolvedValue(null);
   Object.assign(window.electronAPI, { firstServiceConnection: true, hostClientMode: true });

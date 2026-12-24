@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { createLogger } from '../logger.js';
 import { withSecurityBoundaryLock } from './crossProcessLock.js';
+import { ProviderShareGuestLeaves } from './providerShareGuestLeaveCore.js';
 
 const log = createLogger('provider-share:guest-prefs');
 
@@ -33,6 +34,7 @@ let writes: Promise<void> = Promise.resolve();
 let pendingWrites = 0;
 let generation = 0;
 const pendingSettings = new Set<PendingSetting>();
+const pendingLeaves = new ProviderShareGuestLeaves();
 const revokedShares = new Map<string, Map<string, symbol>>();
 
 export function configureProviderShareGuestPrefs(options: { resolvePath: (() => string) | null }): void {
@@ -160,6 +162,10 @@ export function isProviderShareCredentialConsentSkipped(shareId: string, mode?: 
 export async function setProviderShareCredentialConsent(shareId: string, region: Region, skip: boolean, guard?: () => void): Promise<void> {
   if (!SHARE_ID.test(shareId)) throw new Error('Invalid provider share id');
   const file = currentFile();
+  return pendingLeaves.setConsent(file, shareId, skip, () => saveConsent(file, shareId, region, skip, guard));
+}
+
+async function saveConsent(file: string | null, shareId: string, region: Region, skip: boolean, guard?: () => void): Promise<void> {
   const setting: PendingSetting = { file, shareId, cancelled: false };
   pendingSettings.add(setting);
   try {
@@ -198,6 +204,10 @@ function removePrefs(file: string, shareIds: ReadonlySet<string>, guard?: () => 
   });
 }
 
+export function withProviderShareGuestLeave(shareId: string, leave: () => Promise<void>): Promise<void> {
+  return pendingLeaves.run(currentFile(), shareId, leave);
+}
+
 export function forgetProviderShareGuestPrefs(shareId: string, guard?: () => void): Promise<void> {
   const file = currentFile();
   if (!file) return Promise.reject(new Error('Provider share preferences path is unavailable'));
@@ -222,5 +232,6 @@ export function resetProviderShareGuestPrefsForTests(): void {
   writes = Promise.resolve();
   pendingWrites = 0;
   pendingSettings.clear();
+  pendingLeaves.clear();
   revokedShares.clear();
 }

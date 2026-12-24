@@ -1961,6 +1961,7 @@ function CCAgentSessionContent({
     errorRetryText,
     queueHeadRetry,
     inputNotDispatched,
+    blockedQueueHeadClientId,
     failedLocalCodexProviderId,
     worktreeRestoreRecheckKey,
     errorCanContinue,
@@ -2847,6 +2848,7 @@ function CCAgentSessionContent({
       queuedCount: visiblePendingQueue.length,
       queuePaused,
       queueInteractionLocks,
+      queueHeadBlocked: blockedQueueHeadClientId !== null,
     }),
   });
   const composerStatus = runningWorkflow
@@ -6804,9 +6806,11 @@ function CCAgentSessionContent({
     ...pendingQueue.map((entry) => entry.chatMessage),
   ], [pendingQueue, unsentInputs]);
   const queueStopIndex = findStopIndex(visiblePendingQueue, queueHoldPerMessage);
-  const missingWorkdirClientId = !remoteDeviceId && queueHeadRetry && worktreeRestoreRecheckKey
-    ? queueDispatchRow(pendingQueue, queueHoldPerMessage)?.clientId
-    : undefined;
+  const missingWorkdirClientId = blockedQueueHeadClientId ?? (
+    !remoteDeviceId && queueHeadRetry && worktreeRestoreRecheckKey
+      ? queueDispatchRow(pendingQueue, queueHoldPerMessage)?.clientId
+      : undefined
+  );
   const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
   const pendingAskUserRequestIds = useMemo(() => {
     if (!pendingAskUserQueue || pendingAskUserQueue.length === 0) return undefined;
@@ -6855,7 +6859,7 @@ function CCAgentSessionContent({
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
       retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery}
-      missingWorkdirClientId={missingWorkdirClientId}
+      missingWorkdirClientId={retained ? undefined : missingWorkdirClientId}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
       onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
       onMove={(clientId, visibleTargetIndex) => {

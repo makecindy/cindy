@@ -13,6 +13,7 @@ import {
   isScrolledToTop,
   sidebarInteractionAnchor,
   sidebarProgrammaticScrollAt,
+  sidebarProgrammaticScrollSeq,
   sidebarScrollCorrection,
   type SidebarScrollSnapshot,
 } from '../lib/sidebarScrollAnchor';
@@ -20,6 +21,8 @@ import {
 export interface SidebarScrollAnchorTracker {
   listRef: RefObject<HTMLElement | null>;
   disabled: boolean;
+  knownAtTop: boolean;
+  seenProgrammaticScrollSeq: number;
   pointerClientY: number | null;
   lastUserScrollAt: number;
   interaction: { element: Element; at: number } | null;
@@ -39,7 +42,17 @@ function anchoringSuspended(tracker: SidebarScrollAnchorTracker, now: number): b
 }
 
 function captureAnchor(tracker: SidebarScrollAnchorTracker, list: HTMLElement, now: number): SidebarScrollSnapshot | null {
+  const programmaticSeq = sidebarProgrammaticScrollSeq();
+  if (programmaticSeq !== tracker.seenProgrammaticScrollSeq) {
+    tracker.seenProgrammaticScrollSeq = programmaticSeq;
+    tracker.knownAtTop = false;
+  }
   if (anchoringSuspended(tracker, now)) return null;
+  if (tracker.knownAtTop) return null;
+  if (isScrolledToTop(list.scrollTop)) {
+    tracker.knownAtTop = true;
+    return null;
+  }
   const interaction = tracker.interaction;
   const interacted =
     interaction && now - interaction.at <= INTERACTION_ANCHOR_MS && interaction.element.isConnected
@@ -117,6 +130,8 @@ export function useSidebarScrollAnchor(
   trackerRef.current ??= {
     listRef,
     disabled,
+    knownAtTop: false,
+    seenProgrammaticScrollSeq: sidebarProgrammaticScrollSeq(),
     pointerClientY: null,
     lastUserScrollAt: Number.NEGATIVE_INFINITY,
     interaction: null,
@@ -126,6 +141,9 @@ export function useSidebarScrollAnchor(
     mutationObserver: null,
   };
   const tracker = trackerRef.current;
+  if (tracker.disabled && !disabled) {
+    tracker.knownAtTop = false;
+  }
   tracker.disabled = disabled;
 
   useLayoutEffect(() => {
@@ -143,6 +161,8 @@ export function useSidebarScrollAnchor(
     });
     tracker.mutationObserver = mutationObserver;
     let lastScrollTop = list.scrollTop;
+    tracker.knownAtTop = isScrolledToTop(lastScrollTop);
+    tracker.seenProgrammaticScrollSeq = sidebarProgrammaticScrollSeq();
     const transitioning = new Set<EventTarget>();
     let transitionDeadline = Number.NEGATIVE_INFINITY;
     let frameSnapshot: SidebarScrollSnapshot | null = null;
@@ -155,13 +175,16 @@ export function useSidebarScrollAnchor(
     };
     const markUserScroll = () => {
       tracker.lastUserScrollAt = performance.now();
+      tracker.knownAtTop = false;
     };
     const onScroll = () => {
+      const currentScrollTop = list.scrollTop;
       const corrected = tracker.correctedScrollTop;
       tracker.correctedScrollTop = null;
-      const ownCorrection = corrected !== null && Math.abs(list.scrollTop - corrected) < 1;
-      if (!ownCorrection && Math.abs(list.scrollTop - lastScrollTop) >= 1) markUserScroll();
-      lastScrollTop = list.scrollTop;
+      const ownCorrection = corrected !== null && Math.abs(currentScrollTop - corrected) < 1;
+      if (!ownCorrection && Math.abs(currentScrollTop - lastScrollTop) >= 1) markUserScroll();
+      lastScrollTop = currentScrollTop;
+      tracker.knownAtTop = isScrolledToTop(currentScrollTop);
     };
     const markInteraction = (event: Event) => {
       if (!(event.target instanceof Element)) return;
