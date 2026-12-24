@@ -42,6 +42,29 @@ export const readAgentSwitchSessionRow: SwitchDeps['getSessionRow'] = async (ses
     return row ?? null;
 };
 
+export function withVerifiedContextWindow<Patch extends Parameters<SwitchDeps['applyAgentSwitchToDb']>[1]>(
+  patch: Patch,
+  resolveConfiguredContextWindow: ResolveConfiguredContextWindow,
+): Patch & { contextWindow?: number } {
+  const movingToOtherDevice = typeof patch.agentDeviceId === 'string';
+  const verifiedWindow = movingToOtherDevice || isPluginEngineKind(patch.agentKind) ? undefined : lookupVerifiedContextWindow(
+    (agentKind, modelId, pid) =>
+      resolveConfiguredContextWindow(
+        getActiveCatalog(),
+        dbToMakerAgentKind(agentKind || patch.agentKind),
+        pid,
+        modelId,
+      ),
+    patch.model,
+    patch.providerId ?? null,
+    dbToMakerAgentKind(patch.agentKind),
+  );
+  return {
+    ...patch,
+    ...(verifiedWindow ? { contextWindow: verifiedWindow } : {}),
+  };
+}
+
 export function createAgentSwitchDbApply(
   applyAgentSwitchToSessionRow: (
     sessionId: string,
@@ -52,23 +75,7 @@ export function createAgentSwitchDbApply(
   resolveConfiguredContextWindow: ResolveConfiguredContextWindow,
 ): SwitchDeps['applyAgentSwitchToDb'] {
   return async (sessionId, patch, modelChoiceCommit, admission) => {
-      const movingToOtherDevice = typeof patch.agentDeviceId === 'string';
-      const verifiedWindow = movingToOtherDevice || isPluginEngineKind(patch.agentKind) ? undefined : lookupVerifiedContextWindow(
-        (agentKind, modelId, pid) =>
-          resolveConfiguredContextWindow(
-            getActiveCatalog(),
-            dbToMakerAgentKind(agentKind || patch.agentKind),
-            pid,
-            modelId,
-          ),
-        patch.model,
-        patch.providerId ?? null,
-        dbToMakerAgentKind(patch.agentKind),
-      );
-      const nextPatch = {
-        ...patch,
-        ...(verifiedWindow ? { contextWindow: verifiedWindow } : {}),
-      };
+      const nextPatch = withVerifiedContextWindow(patch, resolveConfiguredContextWindow);
       if (admission) await applyAgentSwitchToSessionRow(sessionId, nextPatch, modelChoiceCommit, admission);
       else if (modelChoiceCommit) await applyAgentSwitchToSessionRow(sessionId, nextPatch, modelChoiceCommit);
       else await applyAgentSwitchToSessionRow(sessionId, nextPatch);

@@ -25,10 +25,12 @@ import {
 import {
   applyAgentSwitchResumeFallbackAtomicallyWithPorts,
   applyAgentSwitchToSessionRowWithPorts,
+  type AgentSwitchFallbackPorts,
   findParkedEngineSession,
   rebroadcastAgentSwitchBoundaryWith,
 } from '../../../desktop/src/main/localDb/agentSwitchRows.ts';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
+import { guardHostGroupRelocationCommit, hostGroupRelocationCommit } from './group-relocation-commit.ts';
 import { readAgentHandoffHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { listBotRecallSessionIds } from '../../../desktop/src/main/localDb/botHistoryScope.ts';
 import { readContextRecoverySessionWithPorts } from '../../../desktop/src/main/maker-ipc/contextRecoveryAssembly.ts';
@@ -218,6 +220,7 @@ export interface HostRuntimeSelectionDeps {
     readGeneration(sessionId: string): number;
     peek?(sessionId: string, retryClientId?: string): Promise<string | null>;
     hasCleanSafetyRebuild?(sessionId: string): boolean;
+    reload(sessionId: string): void;
   };
   listProviderViews(): Promise<ProviderView[]>;
   getSshCodex?(): { listProviders(hostId: string): Promise<ProviderView[]> } | undefined;
@@ -471,6 +474,16 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     const key = pluginEngineKeyFromProviderId(providerId);
     return key ? listPluginEngineViews().find((engine) => engine.key === key)?.name ?? null : null;
   };
+  const boundaryWritePorts: AgentSwitchFallbackPorts<OwnerScope> = {
+    captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
+    rebroadcastAgentSwitchBoundary: (sessionId, boundaryClientId, ownerScope) =>
+      rebroadcastAgentSwitchBoundaryWith(explicitPorts<Parameters<typeof rebroadcastAgentSwitchBoundaryWith>[0]>({
+        isOwnerBroadcastScopeCurrent: scope => isOwnerScopeCurrent(scope ?? null),
+        broadcastMessageRow: (rowSessionId, message) =>
+          deps.publish({ type: 'message_created', sessionId: rowSessionId, messageId: message.id, message }),
+      }), sessionId, boundaryClientId, ownerScope ?? null),
+    log: deps.log,
+  };
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = explicitPorts<MakerSessionAgentSwitchHandlerDeps>({
     resolveProviderGroupTarget: undefined,
     clearProviderGroupBinding: undefined,
@@ -553,16 +566,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           })
         : deps.createDbMessage(sessionId, body)),
     applyResumeFallbackAtomically: (sessionId, boundaryClientId, content, admission) =>
-      applyAgentSwitchResumeFallbackAtomicallyWithPorts(sessionId, boundaryClientId, content, {
-        captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
-        rebroadcastAgentSwitchBoundary: (sessionId, boundaryClientId, ownerScope) =>
-          rebroadcastAgentSwitchBoundaryWith(explicitPorts<Parameters<typeof rebroadcastAgentSwitchBoundaryWith>[0]>({
-            isOwnerBroadcastScopeCurrent: scope => isOwnerScopeCurrent(scope ?? null),
-            broadcastMessageRow: (rowSessionId, message) =>
-              deps.publish({ type: 'message_created', sessionId: rowSessionId, messageId: message.id, message }),
-          }), sessionId, boundaryClientId, ownerScope ?? null),
-        log: deps.log,
-      }, admission),
+      applyAgentSwitchResumeFallbackAtomicallyWithPorts(sessionId, boundaryClientId, content, boundaryWritePorts, admission),
+    groupRelocationCommit: hostGroupRelocationCommit(boundaryWritePorts, deps.pendingHandoff, deps.resolveConfiguredContextWindow),
     setPendingHandoff: (sessionId, handoff, expectedGeneration, replay, opts) =>
       deps.pendingHandoff.set(sessionId, handoff, expectedGeneration, replay, opts),
     readPendingHandoffGeneration: sessionId => deps.pendingHandoff.readGeneration(sessionId),
@@ -870,6 +875,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }),
       closeSession: (...args) => { check(); return agentSwitchDeps.closeSession(...args); },
       applyAgentSwitchToDb: (...args) => { check(); return agentSwitchDeps.applyAgentSwitchToDb(...args); },
+      groupRelocationCommit: guardHostGroupRelocationCommit(agentSwitchDeps.groupRelocationCommit, check),
     };
     try {
       await applyPendingAgentSwitchIfIdle(selectionDeps, sessionId, {

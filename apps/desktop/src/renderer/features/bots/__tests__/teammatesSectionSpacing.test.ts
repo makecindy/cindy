@@ -163,3 +163,26 @@ describe('折叠头像条与列表行同一套头像契约', () => {
     }
   });
 });
+
+describe('折叠态嵌套任务不增加伙伴行间距', () => {
+  const nestedTasksSource = readFileSync(
+    resolve(__dirname, '..', 'BotSidebarNestedTasks.tsx'),
+    'utf8',
+  ).replace(/\r\n/g, '\n');
+
+  it('SectionCollapse 的 clip 层不带上下内边距，避免 0fr 折叠态残留空白', () => {
+    const collapseTags = nestedTasksSource.match(/<SectionCollapse\b[^>]*>/g) ?? [];
+    expect(collapseTags.length).toBeGreaterThanOrEqual(2);
+    for (const tag of collapseTags) {
+      expect(tag).not.toContain('innerClassName=');
+    }
+    expect(nestedTasksSource).toContain('data-testid="bot-nested-tasks" className="flex flex-col gap-0.5 pt-1 pb-1"');
+  });
+
+  it('伙伴主行与嵌套任务共处同一容器，不在外层 gap-0.5 列表里多占一条空槽', () => {
+    expect(code).not.toMatch(/<Fragment\b/);
+    expect(code).toContain('<div key="cindy-devices" className="min-w-0">');
+    expect(code).toContain('<div key={remoteKey} className="min-w-0">');
+    expect(code).toContain('<div key={bot.id} className="min-w-0">');
+  });
+});
