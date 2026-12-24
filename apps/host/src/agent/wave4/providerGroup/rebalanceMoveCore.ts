@@ -19,7 +19,7 @@ export interface ProviderGroupRelocation {
 export interface ProviderGroupMemberMovePorts {
   check(): void;
   readBinding(): ProviderGroupBinding | null;
-  writeBinding(binding: Binding | null, check: Check, expected: ProviderGroupBinding | null): Promise<void>;
+  writeBinding(binding: Binding | null, check: Check, expected: ProviderGroupBinding | null, at?: number): Promise<void>;
   readRow(): Promise<ProviderGroupSessionRow | null>;
   relocate(route: ProviderGroupRelocation, check: Check): Promise<void>;
 }
@@ -64,18 +64,25 @@ export async function moveToMember(ports: ProviderGroupMemberMovePorts, input: P
   };
   const before = ports.readBinding();
   if (before?.providerId !== providerId || before.memberKey !== from || before.groupDeviceId) refused();
-  await ports.writeBinding({ providerId, memberKey: to.key }, ports.check, before);
-  ports.check();
-  const moved = ports.readBinding();
-  if (moved?.providerId !== providerId || moved.memberKey !== to.key || moved.groupDeviceId) refused();
+  let moved: ProviderGroupBinding | null = null;
   try {
+    const at = Date.now();
+    try {
+      await ports.writeBinding({ providerId, memberKey: to.key }, ports.check, before, at);
+    } finally {
+      const landed = ports.readBinding();
+      if (landed?.providerId === providerId && landed.memberKey === to.key && !landed.groupDeviceId && landed.at === at) moved = landed;
+    }
+    ports.check();
+    const written = moved ?? refused();
     await ports.relocate(route, () => {
       ports.check();
-      if (!isDeepStrictEqual(ports.readBinding(), moved)) refused();
+      if (!isDeepStrictEqual(ports.readBinding(), written)) refused();
     });
     ports.check();
-    return { moved: true, route, binding: moved };
+    return { moved: true, route, binding: written };
   } catch (error) {
+    if (!moved) throw error;
     const stillCurrent = current(ports.check);
     const located = await ports.readRow();
     const key = located ? await input.locate(located) : null;

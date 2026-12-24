@@ -244,7 +244,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       const move: ProviderGroupMemberMove = await moveToMember({
         check: stable,
         readBinding: () => bindings.readProviderGroupBinding(id),
-        writeBinding: (binding, check, previous) => bindings.writeProviderGroupBinding(id, binding, Date.now(), check, previous),
+        writeBinding: (binding, check, previous, at = Date.now()) => bindings.writeProviderGroupBinding(id, binding, at, check, previous),
         readRow: () => readProviderGroupSessionRow(db.client.drizzle, id),
         relocate: (route, check) => relocate(id, route, check),
       }, { providerId, from, to: target, row, locate: next => localGroupMemberKey(ports.locator, providerId, next), restorable });
@@ -403,7 +403,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             sessionId: id, router, check: stable,
             pick: { reservePercent, ...scoped },
             readBinding: () => bindings.readProviderGroupBinding(id),
-            writeBinding: (binding, check, previous) => bindings.writeProviderGroupBinding(id, binding, Date.now(), check, previous),
+            writeBinding: (binding, check, previous, at = Date.now()) => bindings.writeProviderGroupBinding(id, binding, at, check, previous),
             readRow: () => readProviderGroupSessionRow(db.client.drizzle, id),
             relocate: (route, check) => relocate(id, route, check),
             failed: (group, memberKey) => ports.rebalance.failed(group, memberKey),

@@ -152,6 +152,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
     miniOnline: true, miniSeenAgo: 0, miniStale: false, desk: false, boundReserve: undefined as boolean | undefined, paused: false,
     afterBoundReserve: async () => {}, localReserve: undefined as boolean | undefined, localReads: [] as unknown[][],
     relocateError: null as Error | null, source: 'user', deviceRevoked: false, onLinkEpoch: () => {},
+    beforeBindingWrite: (): void | Promise<void> => {}, afterBindingWrite: (): void | Promise<void> => {},
     recovery: { lease: {} as object, current: true, candidate: true, armed: [] as (number | null)[], cancelled: [] as number[], next: 100, afterRearm: () => {} },
     sleeps: [] as number[], onSleep: async (_ms: number, _signal: AbortSignal) => {},
     cooling: [] as Promise<void>[], opened: [] as ProviderGroupOwnerInputs[], warnings: [] as string[], commands: [] as HostProviderGroupCommandSources[],
@@ -169,6 +170,12 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
   });
   const writer = createProviderGroupWriterSlot();
   const storage = createHostGroupStorage(writer.policy);
+  const writeBinding = storage.bindings.writeProviderGroupBinding;
+  storage.bindings.writeProviderGroupBinding = async (...args) => {
+    await state.beforeBindingWrite();
+    await writeBinding(...args);
+    await state.afterBindingWrite();
+  };
   const availability = createAvailabilityPolicy(async () => assert.fail('unexpected share'));
   const shared = withGuest ? attachGuest(t, state) : undefined;
   const link = {
@@ -1652,10 +1659,26 @@ test('authority lost while the reserve is read refuses the turn before it spends
   assert.deepEqual([sent, f.state.relocations.length, f.binding()?.memberKey], [[MINI_KEY], 1, MINI_KEY]);
 });
 
-test('a rebalance whose device loses access while history moves takes back its own binding write and sends nothing', async t => {
+const LOSING = ['before its binding write', 'as its binding write finishes', 'right after its binding write lands', 'while history moves'] as const;
+type Losing = typeof LOSING[number];
+type LosingState = { deviceRevoked: boolean; beforeRelocate: () => void; beforeBindingWrite: () => void | Promise<void>; afterBindingWrite: () => void | Promise<void> };
+
+function loseAccess(state: LosingState, when: Losing, meanwhile: () => void | Promise<void> = () => {}) {
+  const revoke = () => { state.deviceRevoked = true; };
+  if (when === 'while history moves') state.beforeRelocate = revoke;
+  else if (when === 'before its binding write') state.beforeBindingWrite = () => { state.beforeBindingWrite = () => {}; revoke(); };
+  else state.afterBindingWrite = async () => {
+    state.afterBindingWrite = () => {};
+    await meanwhile();
+    revoke();
+    if (when === 'as its binding write finishes') throw new Error('device revoked');
+  };
+}
+
+for (const when of LOSING) test(`a rebalance whose device loses access ${when} keeps or takes back its binding and sends nothing`, async t => {
   const f = await rebalancing(t);
   assert.equal(await f.decide('c1'), true);
-  f.state.beforeRelocate = () => { f.state.deviceRevoked = true; };
+  loseAccess(f.state, when);
   const turn = await f.turnFor({ clientId: 'c1' });
   let calls = 0;
   await assert.rejects(runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel },
@@ -1670,10 +1693,10 @@ test('a rebalance whose device loses access while history moves takes back its o
   assert.deepEqual([sent, f.binding()?.memberKey], [['local'], 'local']);
 });
 
-for (const reason of ['paused', 'removed'] as const) {
-  test(`a continuation off a ${reason} computer whose device loses access while history moves takes back its own binding write and moves on the next authorized turn`, async t => {
+for (const reason of ['paused', 'removed'] as const) for (const when of LOSING) {
+  test(`a continuation off a ${reason} computer whose device loses access ${when} keeps or takes back its binding and moves on the next authorized turn`, async t => {
     const f = await continuing(t, { members: reason === 'paused' ? [LOCAL, { ...MINI, paused: true }] : [LOCAL] });
-    f.state.beforeRelocate = () => { f.state.deviceRevoked = true; };
+    loseAccess(f.state, when);
     const turn = await f.turnFor();
     await assert.rejects(runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel },
       () => f.core.execute({ ...turn, source: getDeviceLinkInvokeContext() }, f.send('bad'))), /device revoked/);
@@ -1686,11 +1709,38 @@ for (const reason of ['paused', 'removed'] as const) {
   });
 }
 
-test('a turn-failure move whose device loses access while history moves takes back its own binding write, arms nothing and ends once', async t => {
+for (const when of LOSING) test(`a turn-failure move whose device loses access ${when} keeps or takes back its binding, arms nothing and ends once`, async t => {
   const f = await continuing(t);
-  f.state.beforeRelocate = () => { f.state.deviceRevoked = true; };
+  loseAccess(f.state, when);
   const run = hooked();
   await runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel }, () => f.core.onTurnError(f.id, LIMIT, 7, run.hooks));
   assert.deepEqual([run.calls, run.ends(), f.sent, f.state.relocations, continued(f.state.recovery.armed), await f.where()],
     [['beforeFallback', 'fallback 7'], 1, [], [], 0, ON_MINI]);
+});
+
+for (const when of ['as its binding write finishes', 'right after its binding write lands'] as const) {
+  test(`a continuation off a removed computer that loses access ${when} leaves a binding written meanwhile in place`, async t => {
+    const f = await continuing(t, { members: [LOCAL] });
+    const newer = { providerId: 'anthropic', memberKey: DESK.key };
+    loseAccess(f.state, when, () => f.storage.bindings.writeProviderGroupBinding(f.id, newer, Date.now(), host.lease.assertCurrent));
+    const turn = await f.turnFor();
+    await assert.rejects(runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel },
+      () => f.core.execute({ ...turn, source: getDeviceLinkInvokeContext() }, f.send('bad'))), /device revoked/);
+    const row = await f.row();
+    assert.deepEqual([f.sent, f.state.relocations, f.binding()?.memberKey, row.agentDeviceId], [[], [], DESK.key, 'mini']);
+    for (const key of ['local', MINI_KEY]) assert.equal(f.core.runtime.router.running('anthropic', key), 0);
+  });
+}
+
+test('a continuation off a removed computer whose move loses the race to another writer binding the same member leaves that binding alone', async t => {
+  const f = await continuing(t, { members: [LOCAL] });
+  const seen: { theirs?: ReturnType<typeof f.binding> } = {};
+  f.state.beforeBindingWrite = async () => {
+    f.state.beforeBindingWrite = () => {};
+    await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: 'local' }, 1, host.lease.assertCurrent);
+    seen.theirs = f.binding();
+  };
+  await assert.rejects(f.core.execute(await f.turnFor(), f.send('bad')), /Settings conflict/);
+  const row = await f.row();
+  assert.deepEqual([f.sent, f.state.relocations, seen.theirs?.at, f.binding(), row.agentDeviceId], [[], [], 1, seen.theirs, 'mini']);
 });
