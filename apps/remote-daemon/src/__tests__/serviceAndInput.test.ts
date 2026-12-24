@@ -978,4 +978,109 @@ rl.on('line', (line) => {
       await bridge.release();
     }
   });
+
+  it('reports DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED with a sanitized log when the Windows input helper cannot open a locked desktop', async () => {
+    const helperBin = path.join(tmpRoot, 'locked-input.fixture.cjs');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+if (process.argv[2] === '--lock-state') { process.stdout.write('locked\\n'); process.exit(0); }
+process.stdout.write('error input_desktop 5\\n');
+process.exit(0);
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'win32',
+      resolveDisplay: async (id) => ({ id, name: 'Main', x: 0, y: 0, width: 1920, height: 1080 }),
+    });
+    try {
+      await expect(bridge.start('1')).rejects.toThrow('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+      expect(warn).toHaveBeenCalledWith(
+        '[cindy-remote-daemon] Windows input helper failed to start',
+        {
+          path: 'helper',
+          lockState: 'locked',
+          code: 'input_desktop/5',
+          exitCode: 0,
+        },
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('error input_desktop 5');
+    } finally {
+      warn.mockRestore();
+      await bridge.release();
+    }
+  });
+
+  it('reports DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED when the Windows input helper exits before ready on a locked desktop', async () => {
+    const helperBin = path.join(tmpRoot, 'locked-exit-input.fixture.cjs');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+if (process.argv[2] === '--lock-state') { process.stdout.write('locked\\n'); process.exit(0); }
+process.exit(1);
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'win32',
+      resolveDisplay: async (id) => ({ id, name: 'Main', x: 0, y: 0, width: 1920, height: 1080 }),
+    });
+    try {
+      await expect(bridge.start('1')).rejects.toThrow('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+    } finally {
+      await bridge.release();
+    }
+  });
+
+  it('keeps DESKTOP_INPUT_UNAVAILABLE when the Windows input helper cannot open an unlocked desktop', async () => {
+    const helperBin = path.join(tmpRoot, 'unlocked-input.fixture.cjs');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+if (process.argv[2] === '--lock-state') { process.stdout.write('unlocked\\n'); process.exit(0); }
+process.stdout.write('error input_desktop 5\\n');
+process.exit(0);
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'win32',
+      resolveDisplay: async (id) => ({ id, name: 'Main', x: 0, y: 0, width: 1920, height: 1080 }),
+    });
+    try {
+      await expect(bridge.start('1')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    } finally {
+      await bridge.release();
+    }
+  });
+
+  it('keeps DESKTOP_INPUT_UNAVAILABLE when the Windows input helper times out on a locked desktop', async () => {
+    const helperBin = path.join(tmpRoot, 'locked-hang-input.fixture.cjs');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+if (process.argv[2] === '--lock-state') { process.stdout.write('locked\\n'); process.exit(0); }
+process.stdin.resume();
+process.stdin.on('end', () => process.exit(0));
+setInterval(() => {}, 1000);
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'win32',
+      startTimeoutMs: 150,
+      resolveDisplay: async (id) => ({ id, name: 'Main', x: 0, y: 0, width: 1920, height: 1080 }),
+    });
+    try {
+      await expect(bridge.start('1')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    } finally {
+      await bridge.release();
+    }
+  });
 });

@@ -132,7 +132,7 @@ import { createHostMessageStore, createHostMessageRecovery } from '../message-st
 import { resolveSessionReferencesWithPorts } from '../../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
 import { listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
-import { AgentStartupStoppedError, Maker } from '@cindy/maker-core';
+import { AgentStartupStoppedError, Maker, PiByomRouteAbsentError } from '@cindy/maker-core';
 import { createHostSessionMovePorts } from './session-move.ts';
 import { createEventHub } from '../events.mjs';
 import { createHostService } from '../service.mjs';
@@ -3536,6 +3536,87 @@ test('FB-1022 Host resumes a queued steer after the send lock releases', async t
   assert.deepEqual(session.sent, ['first', 'head', 'tail']);
 });
 
+for (const mode of ['history', 'provider', 'locked', 'repeated', 'new-turn', 'replaced', 'stopped', 'denied', 'accepted', 'failed-turn']) {
+  test(`a queued Host steer settles after its turn ended: ${mode}`, async t => {
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const lock = Promise.withResolvers();
+    let gated = false;
+    const h = createHarness({ readAuthorizationHistory: async () => {
+      if (gated && mode === 'history') { entered.resolve(); await release.promise; }
+      return [];
+    } });
+    t.after(async () => { t.mock.timers.reset(); release.resolve(); lock.resolve(); await h.queue.dispose(); });
+    const id = `ended-host-steer-${mode}`;
+    await enqueue(h, id, { clientId: 'first', text: 'first' });
+    const session = h.maker.getSession(id);
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    let headSignals = 0;
+    t.after(h.maker.onSent(key => { if (key === id && session.sent.at(-1) === 'head') headSignals++; }));
+    const elapse = async () => {
+      for (let i = 0; i < 20; i++) { await settle(); t.mock.timers.tick(250); }
+      await settle();
+    };
+    await h.queue.enqueue(id, { clientId: 'head', text: 'head' });
+    await h.queue.enqueue(id, { clientId: 'tail', text: 'tail' });
+    const coordinator = h.queue.orcaCoordinator();
+    const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
+      hasSendToSessionLock: key => sendToSessionLocks.get(key) ?? false, getCoordinator: h.queue.orcaCoordinator });
+    const finish = async (type = 'done') => {
+      session.running = false;
+      session.emit({ type, source: 'claude-code', data: type === 'error' ? { message: 'synthetic failure' } : {},
+        sessionInstanceId: session.instanceId, sessionTurnGeneration: session.getTurnGeneration() });
+      await settle();
+    };
+    let steerCalls = 0;
+    session.steer = async () => {
+      steerCalls++;
+      if (mode !== 'history') { entered.resolve(); await release.promise; }
+      if (mode === 'accepted') return { accepted: true };
+      throw new Error('Session has no active turn to steer');
+    };
+    gated = true;
+    const steering = mode === 'denied'
+      ? coordinator.steerControlInput(id, { queuedClientId: 'tail' }, { session, turnGeneration: session.getTurnGeneration(),
+        beforeMutation: async () => { entered.resolve(); await release.promise; throw new Error('authority revoked'); } })
+      : adapter.steerStoredControlMessage(id, 'tail');
+    const denied = mode === 'denied' ? assert.rejects(steering, /authority revoked/) : null;
+    await entered.promise;
+    if (mode !== 'accepted') await finish(mode === 'failed-turn' ? 'error' : 'done');
+    assert.deepEqual(session.sent.filter(text => !text.startsWith('steer:')), ['first']);
+    if (mode === 'new-turn') { session.generation++; session.running = true; }
+    if (mode === 'replaced') await h.maker.createSession(session.options);
+    if (mode === 'stopped') await h.queue.stop(id, { keepQueue: true, pauseQueue: true });
+    const held = mode === 'locked' ? withSendToSessionLock(id, () => lock.promise) : null;
+    if (mode === 'repeated') await adapter.steerStoredControlMessage(id, 'tail');
+    release.resolve();
+    if (denied) await denied;
+    else if (mode === 'accepted') assert.deepEqual(await steering, { kind: 'steered' });
+    else assert.equal((await steering).kind, 'queued');
+    if (mode === 'repeated') await adapter.steerStoredControlMessage(id, 'tail');
+    if (mode === 'accepted') await finish();
+    if (['locked', 'new-turn', 'replaced', 'stopped', 'failed-turn'].includes(mode)) {
+      await elapse();
+      assert.deepEqual(session.sent, ['first']);
+      assert.deepEqual(h.maker.getSession(id).sent, mode === 'replaced' ? [] : ['first']);
+      if (mode === 'locked') { lock.resolve(); await held; }
+      if (mode === 'new-turn') await finish();
+      if (['replaced', 'stopped', 'failed-turn'].includes(mode)) {
+        assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['head', 'tail']);
+        return;
+      }
+    }
+    await elapse();
+    await settleUntil(() => headSignals >= 1, 'the queued head input reached the engine');
+    assert.equal(headSignals, 1);
+    await elapse();
+    assert.equal(headSignals, 1);
+    assert.deepEqual(session.sent.filter(text => !text.startsWith('steer:')), ['first', 'head']);
+    assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), mode === 'accepted' ? [] : ['tail']);
+    assert.equal(steerCalls, mode === 'denied' ? 0 : 1);
+  });
+}
+
 for (const boundary of ['resumed', 'unknown-terminal', 'error-terminal', 'old-generation', 'closing', 'replaced']) {
   test(`FB-1022 Host leaves queued work intact at the ${boundary} boundary`, async t => {
     let ended = 0;
@@ -5843,6 +5924,75 @@ test('model change at send: the context rollover resumes a released Pi task to r
   assert.notEqual(answer, 'unknown-context');
   assert.deepEqual(started.at(-1), { model: 'big', resumeSessionId: 'native-cold-pi-rollover-1' },
     'the released runtime is resumed to read its window');
+});
+
+test('model change at send: a cold Pi task whose custom provider was deleted recovers on a healthy provider via owner and rebuild paths', { timeout: 30_000 }, async t => {
+  const r = await modelChangeRuntime(t, { agent: 'pi' });
+  const deletedProvider = 'prov-a';
+  const healthyProvider = 'local-healthy0000000000000000000002';
+  const started = [];
+  const create = r.h.maker.createSession.bind(r.h.maker);
+  let deleted = false;
+  r.h.maker.createSession = async opts => {
+    started.push({ model: opts.model, providerId: opts.providerId, resumeSessionId: opts.resumeSessionId });
+    if (deleted && opts.providerId === deletedProvider) {
+      throw new AgentStartupStoppedError(
+        new PiByomRouteAbsentError(
+          deletedProvider,
+          `BYOM provider '${deletedProvider}' absent; refusing to fall back to the Cindy gateway`,
+        ),
+      );
+    }
+    const session = await create(opts);
+    session.getUsageSnapshot = () => ({ tokenUsage: 0, contextTokens: 50_000, contextWindow: 200_000, costUsd: 0 });
+    return session;
+  };
+
+  await r.createTask('deleted-pi-owner');
+  await r.runTurn('deleted-pi-owner', 'deleted-pi-owner-1', { contextTokens: 50_000, contextWindow: 200_000 });
+  await r.h.maker.closeSession('deleted-pi-owner');
+
+  await r.createTask('deleted-pi-rebuild');
+  await r.runTurn('deleted-pi-rebuild', 'deleted-pi-rebuild-1', { contextTokens: 95_000, contextWindow: 200_000 });
+  await r.h.maker.closeSession('deleted-pi-rebuild');
+
+  deleted = true;
+  r.views.current = [{
+    id: healthyProvider,
+    connected: true,
+    agents: ['pi'],
+    source: 'user',
+    routing: { pi: {} },
+    models: { pi: ['big', 'small'].map(switchModel) },
+  }];
+  forgetSessionLastLiveUsage('deleted-pi-owner');
+  forgetSessionLastLiveUsage('deleted-pi-rebuild');
+
+  await r.h.queue.enqueue('deleted-pi-owner', { clientId: 'deleted-pi-owner-direct', text: 'direct without switch' });
+  await waitFor(() => r.h.queue.projection('deleted-pi-owner').error);
+  assert.equal(r.h.maker.sessions.get('deleted-pi-owner'), undefined);
+  assert.equal(r.row('deleted-pi-owner').provider_id, deletedProvider);
+
+  const ownerPick = await r.selectFromPhone('deleted-pi-owner', 'big', healthyProvider);
+  assert.equal(ownerPick.body.pendingUntilSend, true);
+  await r.h.queue.retryLastError('deleted-pi-owner');
+  await waitFor(() => r.h.maker.sessions.get('deleted-pi-owner')?.sent.length === 1 || Boolean(r.h.queue.projection('deleted-pi-owner').error));
+  assert.equal(r.h.queue.projection('deleted-pi-owner').error ?? null, null);
+  assert.equal(r.row('deleted-pi-owner').provider_id, healthyProvider);
+  assert.equal(r.row('deleted-pi-owner').model, 'big');
+  assert.equal(r.h.maker.sessions.get('deleted-pi-owner').options.providerId, healthyProvider);
+  assert.deepEqual(r.rebuilds('deleted-pi-owner'), []);
+
+  await r.selection.setModel('deleted-pi-rebuild', 'small', healthyProvider, undefined, undefined);
+  await r.h.queue.enqueue('deleted-pi-rebuild', { clientId: 'deleted-pi-rebuild-2', text: 'continue after shrink rebuild' });
+  await waitFor(() => r.h.maker.sessions.get('deleted-pi-rebuild')?.sent.length === 1 || r.h.queue.projection('deleted-pi-rebuild').error);
+  assert.equal(r.h.queue.projection('deleted-pi-rebuild').error ?? null, null);
+  assert.equal(r.row('deleted-pi-rebuild').provider_id, healthyProvider);
+  assert.equal(r.row('deleted-pi-rebuild').model, 'small');
+  assert.deepEqual(r.rebuilds('deleted-pi-rebuild').map(marker => marker.reason), ['model-window-switch']);
+  assert.equal(r.h.maker.sessions.get('deleted-pi-rebuild').options.providerId, healthyProvider);
+  assert.equal(started.some(entry => entry.providerId === healthyProvider && entry.model === 'big'), true);
+  assert.equal(started.some(entry => entry.providerId === healthyProvider && entry.model === 'small' && entry.resumeSessionId === undefined), true);
 });
 
 async function declarePluginEngineFixture(t, { id = 'dsh-acp', name = 'DeepSeek ACP', harness = 'dsh', model = 'deepseek-v4' } = {}) {
