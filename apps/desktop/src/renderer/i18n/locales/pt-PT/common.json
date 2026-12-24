@@ -15989,7 +15989,7 @@
       "learned": {
         "group": "Skills aprendidas",
         "loadFailed": "Não foi possível carregar as Skills aprendidas.",
-        "empty": "Ainda não há Skills aprendidas. A aprendizagem noturna transforma em Skills os métodos que se repetem, ou pode pedir-lhe na conversa que se lembre de um.",
+        "empty": "Ainda não há Skills aprendidas. Pode pedir-lhe na conversa que se lembre de um método como Skill.",
         "meta": "Aprendida · Atualizada a {{date}}",
         "metaUndated": "Aprendida",
         "missing": "Esta Skill já não existe.",
@@ -18552,6 +18552,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Instantâneo só de leitura",
+      "readOnlySnapshotDescription": "O navegador só pode ler os sites de documentação autorizados e as ferramentas de ambiente de trabalho estão indisponíveis. O modo de permissões selecionado aplica-se após a criação de uma cópia isolada.",
       "triggerAria": "Selecionar modo de permissões: {{label}}",
       "listAria": "Modos de permissões",
       "autoFallback": "A revisão automática está temporariamente indisponível. Foi ativado o modo de permissões Predefinido e será pedida confirmação quando necessário.",
@@ -18943,7 +18945,20 @@
       "approve": "Aprovar o plano e começar a programar",
       "feedbackPlaceholder": "Indicar ao Agent o que fazer em alternativa",
       "cancel": "Dispensar este plano",
-      "submitFeedbackAria": "Enviar comentários"
+      "submitFeedbackAria": "Enviar comentários",
+      "selectionCommentRegion": "Comentar o texto selecionado",
+      "addComment": "Adicionar comentário",
+      "dismissSelection": "Descartar seleção",
+      "commentPlaceholder": "Escreva um comentário sobre o texto selecionado",
+      "commentInputAria": "Comentar o texto selecionado",
+      "saveComment": "Guardar comentário",
+      "cancelComment": "Cancelar",
+      "commentsLabel": "Comentários sobre o texto selecionado",
+      "editComment": "Editar comentário",
+      "deleteComment": "Eliminar comentário",
+      "editCommentPlaceholder": "Editar comentário",
+      "feedbackQuoteLabel": "Texto citado",
+      "feedbackCommentLabel": "Comentário"
     },
     "pastedText": {
       "pluginContextLabel": "Contexto anexado",

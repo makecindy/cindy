@@ -8,7 +8,7 @@ import { retainComposerAttachmentFile } from './durableOutboxFiles';
 import * as ImagePicker from 'expo-image-picker';
 import { isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
-import { attachmentFailureDiagnostic, attachmentFailureMessage } from '@/session/attachmentUploadFailure';
+import { AttachmentCopyError, attachmentFailureDiagnostic, attachmentFailureMessage } from '@/session/attachmentUploadFailure';
 import { pickDeferredLibraryPhotos } from '@/session/deferredPhotoLibrary';
 import {
   MOBILE_MAX_ATTACHMENTS,
@@ -234,7 +234,8 @@ export function useMobileLocalAttachments(
         if (candidate.cleanupLocalUris) void candidate.cleanupLocalUris(localUris).catch(() => undefined);
         return;
       }
-      const stageUri = await retainComposerAttachmentFile(stagingOwnerRef.current, attachment.id, uploadedUri, attachment.size);
+      const stageUri = await retainComposerAttachmentFile(stagingOwnerRef.current, attachment.id, uploadedUri, attachment.size)
+        .catch((cause: unknown) => { throw new AttachmentCopyError(i18n.t('composer.upload.copyFailed'), { cause }); });
       stagingUrisRef.current.add(stageUri);
       if (!isActive()) {
         await FileSystem.deleteAsync(stageUri, { idempotent: true });
@@ -521,8 +522,13 @@ export function useMobileLocalAttachments(
       }], { token: optionsRef.current.getAccessToken() });
       unclaimedPickerUris = unclaimedPickerUris.slice(1);
       optionsRef.current.onPicked?.();
-    } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(attachmentFailureMessage(err, (key) => t(key)));
+    } catch (error) {
+      if (!isAttachmentScopeActive()) return;
+      const diagnostic = attachmentFailureDiagnostic(error, key => i18n.t(key));
+      if (diagnostic.report) {
+        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'file', stage: 'composer' });
+      }
+      optionsRef.current.onError(attachmentFailureMessage(error, key => t(key), 'composer.upload.noFileRead'));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'DocumentPicker');
       endPick();
