@@ -1461,7 +1461,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (!scroller || !target) return false;
     jumpingToBottomRef.current = false;
     stickToBottomRef.current = false;
-    return locateGroupMessage(scroller, target, { align: 'center' });
+    return locateGroupMessage(scroller, target, { align: 'center', isFollowing: () => stickToBottomRef.current || jumpingToBottomRef.current });
   }, []);
   useEffect(() => {
     if (!useNativeSidebar || !groupId) return;
@@ -1892,7 +1892,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     mentionJump.current = null;
     if (personalMention && request.generation !== quoteLocateGeneration.current) return;
     mentionPositionLocked.current = personalMention;
-    if (!locateGroupMessage(scroller, target, { align: personalMention ? 'nearest' : 'center' })) {
+    if (!locateGroupMessage(scroller, target, {
+      align: personalMention ? 'nearest' : 'center', isFollowing: () => stickToBottomRef.current || jumpingToBottomRef.current,
+    })) {
       mentionPositionLocked.current = false;
       return;
     }

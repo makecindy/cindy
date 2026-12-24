@@ -739,9 +739,15 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     stickToBottomRef.current = false;
     const personalMention = focus?.personalMention || mentionHistory?.unreadMentions.some(entry => entry.messageId === messageId && entry.threadRootId === rootId);
     mentionPositionLocked.current = Boolean(personalMention);
-    if (!scrollRef.current || !locateGroupMessage(scrollRef.current, target, { align: personalMention ? 'nearest' : 'center' })) {
+    if (!scrollRef.current || !locateGroupMessage(scrollRef.current, target, {
+      align: personalMention ? 'nearest' : 'center', isFollowing: () => stickToBottomRef.current,
+    })) {
       mentionPositionLocked.current = false;
       return false;
+    }
+    if (!personalMention && repliesRef.current.at(-1)?.id === messageId) {
+      const { scrollHeight, scrollTop, clientHeight } = scrollRef.current;
+      stickToBottomRef.current = scrollHeight - scrollTop - clientHeight < STICK_TO_BOTTOM_PX;
     }
     if (personalMention) {
       if (!canResumeGroupMentionReading(focus?.readingIntent)) return true;
