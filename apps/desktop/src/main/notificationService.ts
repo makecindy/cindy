@@ -505,6 +505,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
         let teammateBotId: string | undefined;
         let teammateLinkToCanonical: boolean | undefined;
         let postDrainPreviewReady = false;
+        let replyEventId = signal?.persistedEventId;
         let lateDesktopTarget: { messageClientId?: string } | undefined;
         let detail: string | undefined;
         let avatarJpeg: string | undefined;
@@ -538,6 +539,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
                 if (kind !== 'done') return;
                 const identity = await readSessionNotificationPreview(sessionId, false, true);
                 if (!finished) {
+                  if (!signal && !identity.suppress) replyEventId = identity.eventId;
                   preview = {
                     teammateName: identity.teammateName,
                     ...(identity.teammateAvatar ? { teammateAvatar: identity.teammateAvatar } : {}),
@@ -553,10 +555,13 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
                 if (!canReadReply()) return;
                 const result = await readSessionNotificationPreview(sessionId, true, !finished);
                 if (finished) {
-                  if (lateDesktopTarget && result.reply && !result.suppress && result.eventId
-                    && result.eventId === signal?.persistedEventId && canReadReply()) {
-                    lateDesktopTarget.messageClientId = result.reply.clientId;
+                  if (!lateDesktopTarget || !result.reply || result.suppress || !replyEventId
+                    || result.eventId !== replyEventId || !canReadReply()) return;
+                  if (!signal) {
+                    const current = await readSessionNotificationPreview(sessionId, false, false);
+                    if (current.suppress || current.eventId !== replyEventId || !canReadReply()) return;
                   }
+                  lateDesktopTarget.messageClientId = result.reply.clientId;
                   return;
                 }
                 preview = result;
@@ -632,7 +637,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
             };
             const accepted = showDesktopSessionEvent(getWindow, desktopEvent);
             if (kind === 'done' && accepted) {
-              if (!postDrainPreviewReady && !payload.remoteDeviceId && markAttention && signal?.persistedEventId) {
+              if (!postDrainPreviewReady && !payload.remoteDeviceId && markAttention && replyEventId) {
                 lateDesktopTarget = desktopEvent;
               }
               rememberBoundedMapEntry(notifiedReplies, desktopKey, eventId ? { eventId } : { fallbackSentAt: Date.now() });

@@ -2161,6 +2161,44 @@ describe('macOS latest session reply notification', () => {
     }
   });
 
+  it.each(['same turn', 'changed during message read'] as const)('checks the Host turn around a late reply (%s)', async scenario => {
+    const { openMainWindowSession } = await import('../deepLink');
+    vi.mocked(openMainWindowSession).mockClear();
+    const host = await vi.importActual<typeof import('../localDb/sessionNotificationPreview')>('../localDb/sessionNotificationPreview');
+    vi.useFakeTimers();
+    const sessionId = `host-late-${scenario}`;
+    const barrier = Promise.withResolvers<void>();
+    let start = 100;
+    const listMessages = vi.fn(async () => {
+      await barrier.promise;
+      return [{
+        clientId: 'host-reply', role: 'assistant', content: 'Answer', createdAt: start + 50, agentMeta: { turnCompleted: true },
+      }];
+    });
+    host.configureSessionNotificationPreviewHostReader({
+      readSession: async id => ({ id, activeTurnStartedAt: start, lastTurnEndedAt: start + 100 }),
+      listBots: async () => [],
+      listMessages,
+    });
+    try {
+      readSessionNotificationPreview.mockImplementation(host.readSessionNotificationPreview);
+      await registeredHandlers.get('notification:show-session-event')!({}, { sessionId, title: 'Task', kind: 'done' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(notificationInstances).toHaveLength(1);
+      expect(listMessages).toHaveBeenCalledExactlyOnceWith(sessionId, 100);
+      if (scenario === 'changed during message read') start = 300;
+      barrier.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      notificationInstances[0]!.emit('click');
+      expect(openMainWindowSession).toHaveBeenCalledExactlyOnceWith(sessionId,
+        scenario === 'same turn' ? { messageClientId: 'host-reply' } : {});
+      expect(notificationInstances).toHaveLength(1);
+      expect(listMessages).toHaveBeenCalledTimes(1);
+    } finally {
+      host.configureSessionNotificationPreviewHostReader(null);
+    }
+  });
+
   it('routes the latest IPC reply to its source device and does not replace another device', async () => {
     const { openMainWindowSession } = await import('../deepLink');
     const channels = { desktop: true, feishu: false, mobile: false };
