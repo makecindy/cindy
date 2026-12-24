@@ -255,7 +255,8 @@ describe('group task card refresh', () => {
       }, edit: async () => ({ revision: 2 }),
       competingMentionLabels: async () => [], refusal: () => ({ final: false, gone: false }),
       readTask: async () => ({ title: 'Fix', state: 'running' as const }),
-      inputSender: async (_sessionId, inputClientId) => inputClientId === 'return-input' ? 'task-1' : null,
+      inputSender: async (_sessionId, inputClientId) => inputClientId === 'return-input' ? 'task-1'
+        : inputClientId === 'child-work' ? 'group-lane' : null,
       storedReply: async () => null,
       labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
       changed() {},
@@ -292,11 +293,10 @@ describe('group task card refresh', () => {
     } });
 
     await cards.noteTurn({ sessionId: 'task-1', activeInputClientId: 'later-input', outcome: 'done', resultText: 'Unrelated later note' }, false);
-    await vi.waitFor(() => expect(posted).toHaveLength(3));
-    expect(posted[2]).toEqual({ roomId: 'room', actorId: 'bot', body: {
-      operationId: expect.stringMatching(/^task-reply:card-message:task-1:/), mentions: [], threadRootId,
-      content: [{ type: 'text', text: 'Unrelated later note' }],
-    } });
+    await vi.waitFor(() => expect(stored['card-message:task-1']?.lastLine).toBe('Unrelated later note'));
+    await cards.sync();
+    expect(posted).toHaveLength(2);
+    expect(stored['card-message:task-1']?.outbox ?? []).toEqual([]);
   });
 
   it.each([null, 'desktop', 'another-device'])('keeps the return relationship scoped to its creating device (%s)', async deviceId => {

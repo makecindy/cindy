@@ -198,7 +198,8 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       const next: ChatLiveTaskCardRecord = { ...card, lastLine: line || undefined };
       if (!turn) return next;
       next.turns = [...(card.turns ?? []), turn].slice(-TURNS_KEPT);
-      if (!fromThread && text) {
+      const returnAuthorizedResume = card.allowsTaskReturn === false && card.returnAuthorized === true;
+      if (!fromThread && text && (!returnAuthorizedResume || sender === card.openerTaskId)) {
         const op = opOf('task-reply', key, turn);
         if (sender && sender === card.openerTaskId && card.allowsTaskReturn && !resultMentionOf(card))
           next.resultMentionOp = op;
