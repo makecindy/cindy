@@ -2264,6 +2264,46 @@ describe('team favorites', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it('applies saved SSH templates as draft-only with specific incompatibility issues and no local project reads', async () => {
+    const projectContext = setUpFavoriteStorage();
+    const worktreeListBranches = vi.mocked(window.electronAPI.worktreeListBranches);
+    const sshContext = {
+      leadSessionId: 'lead', leadIsOnCurrentComputer: true, sshRemote: true, capabilities: null,
+    } satisfies WorkerTeamFavoritesContext;
+    const member = { agent: 'codex' as const, model: 'saved-model', providerId: 'saved-provider' };
+    const members: OrcaTeamFavoriteMember[] = [
+      { ...member, role: 'reviewer' },
+      { ...member, role: 'developer', workingDir: '/repo' },
+      { ...member, role: 'tester', worktree: { sourceBranch: 'release' } },
+      { ...member, role: 'cloud', workerDialogue: true },
+      { ...member, role: 'buddy', botId: 'bot-1' },
+      { ...member, role: 'driver', executionDeviceId: 'other-pc' },
+    ];
+    expect((await saveOrcaTeamFavorite(ownerId, { name: 'SSH mix', members })).ok).toBe(true);
+    const { submit } = openFavorites(sshContext);
+    const favorite = within(screen.getByRole('navigation')).getByRole<HTMLButtonElement>('button', { name: 'SSH mix' });
+    await waitFor(() => expect(favorite.disabled).toBe(false));
+    await act(async () => fireEvent.click(favorite));
+    await waitFor(() => expect(favorite.getAttribute('aria-pressed')).toBe('true'));
+    expect(projectContext).not.toHaveBeenCalled();
+    expect(worktreeListBranches).not.toHaveBeenCalled();
+    const issue = (name: string) => {
+      const card = screen.getByRole('button', { name });
+      return document.getElementById(card.getAttribute('aria-describedby')!)?.textContent;
+    };
+    expect(issue('orca.createWorker.templates.reviewer.name')).toBeUndefined();
+    expect(issue('orca.createWorker.templates.developer.name')).toBe('orca.teamView.favorites.fix.project');
+    expect(issue('orca.createWorker.templates.tester.name')).toBe('orca.teamView.favorites.fix.worktree');
+    expect(issue('cloud')).toBe('orca.teamView.favorites.fix.project');
+    expect(issue('orca.teamView.companionUnavailable')).toBe('orca.teamView.favorites.fix.companion');
+    expect(issue('driver')).toBe('orca.teamView.favorites.fix.executionDevice');
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start 6' });
+    expect(start.disabled).toBe(true);
+    fireEvent.click(start);
+    expect(submit).not.toHaveBeenCalled();
+    expect(listOrcaTeamFavorites(ownerId)[0]?.members).toEqual(members);
+  });
+
   it.each([
     { reset: 'capabilities', edited: false },
     { reset: 'closed panel', edited: false },
