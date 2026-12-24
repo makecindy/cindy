@@ -1594,8 +1594,6 @@ function CreateWorkerPopoverForm({
         return;
       }
       patchDraft({ model: modelId });
-      const available = activeModels.find((m) => m.id === modelId);
-      if (!available) return;
       const effortSourceId =
         narrowed ?? effectiveSourceIdForModel(routableProviders, null, modelId, agent);
       const effortSourceProvider = effortSourceId
@@ -1604,7 +1602,10 @@ function CreateWorkerPopoverForm({
       const sourceEntry = effortSourceProvider
         ? getModel(effortSourceProvider, modelId, agent)
         : undefined;
+      const available = activeModels.find((m) => m.id === modelId);
+      if (!available && !sourceEntry?.efforts) return;
       const effortMeta = sourceEntry?.efforts ? sourceEntry : available;
+      if (!effortMeta) return;
       const validEfforts: readonly string[] = effortMeta.efforts;
       const remembered =
         reconciledEffort ??

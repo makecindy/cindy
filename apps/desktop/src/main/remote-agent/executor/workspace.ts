@@ -1089,6 +1089,15 @@ export class ExecutorWorkspace {
   }
 
   mapCommand(command: string, dialect: 'bash' | 'cmd' = 'bash'): string {
+    let upperCommand: string | undefined;
+    const candidate = this.aliases.findLast(({ from }) => {
+      const prefix = from.endsWith('/') || from.endsWith('\\') ? from.replace(/[\\/]+$/, '') : from;
+      if (prefix.length <= 2 || prefix.length > command.length) return false;
+      if (!WINDOWS_PATH.test(from)) return command.includes(prefix.replaceAll('\\', '/'));
+      const tail = prefix.slice(Math.max(prefix.lastIndexOf('/'), prefix.lastIndexOf('\\')) + 1);
+      return !/^[ -~]+$/.test(tail) || (upperCommand ??= command.toUpperCase()).includes(tail.toUpperCase());
+    });
+    if (!candidate) return command;
     const aliases = this.aliases.map((alias) => ({
       from: alias.from,
       to: process.platform === 'win32' ? alias.to.replace(/\\/g, '/') : alias.to,

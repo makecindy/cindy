@@ -1027,6 +1027,14 @@ describe('orca remote worker runtime', () => {
     expect(runtime.hasPendingReport('proxy-1')).toBe(true);
   });
 
+  it('keeps the plugin engine kind when the Lead hands work to a plugin engine Worker on another computer', async () => {
+    const { runtime, state, invoke } = setup({ agentKind: 'acp' });
+    await expect(runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'x', clientId: 'c-1' }))
+      .resolves.toMatchObject({ ok: true, agentKind: 'acp' });
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
+    expect(state.enqueued[0]).toMatchObject({ createOpts: { agentKind: 'acp' } });
+  });
+
   const kinds = ['cc', 'codex', 'pi'] as const;
   it.each(kinds.flatMap(from => kinds.filter(to => to !== from).map(to => ({ from, to }))))(
     'reports the accepted input Agent after a pending $from → $to switch, even if the task switches again', async ({ from, to }) => {
