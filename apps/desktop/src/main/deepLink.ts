@@ -486,7 +486,8 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
     return;
   }
   const win = mainWindowRef;
-  const windowReady = win && !win.isDestroyed() && win.webContents && !win.webContents.isLoading();
+  const windowReady = win && !win.isDestroyed() && win.webContents
+    && !(win.webContents.isLoadingMainFrame?.() ?? win.webContents.isLoading());
   if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
     if (!pendingChatInvitations.some(invitation => invitation.type === payload.type
       && (payload.type === 'chat-invite-malformed' || (invitation.type === 'chat-invite' && payload.type === 'chat-invite' && invitation.token === payload.token)
