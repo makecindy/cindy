@@ -3545,6 +3545,7 @@ function CCAgentSessionContent({
   }, [markCurrentUnreadFailedScheduleRun, remoteDeviceId, sessionId]);
   const showRemoteConnectionNotice =
     remoteSync.suspectStall ||
+    remoteSync.syncHalted ||
     remoteConn === 'reconnecting' ||
     remoteConn === 'identity-untrusted' ||
     remoteConn === 'host-offline' ||
@@ -7491,7 +7492,9 @@ function CCAgentSessionContent({
                     ? 'host-offline'
                     : remoteConn === 'degraded'
                       ? 'degraded'
-                      : 'reconnecting'
+                      : remoteConn === 'reconnecting'
+                        ? 'reconnecting'
+                        : 'sync-halted'
             }
             issue={remoteLinkIssue}
             onResync={remoteSync.resync}

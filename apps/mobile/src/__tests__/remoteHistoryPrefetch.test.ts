@@ -538,4 +538,48 @@ describe('history read ahead after a list refresh', () => {
     expect(failingReader.readHistoryView).toHaveBeenCalledTimes(1);
     clearRemoteHistoryPrefetchNegativeCache();
   });
+
+  it('suppresses consecutive identical transient abort warnings until error code changes or prefetch recovers', async () => {
+    setMobileAuthOwner('user-1');
+    const warnings: Array<{ message: unknown; details: unknown }> = [];
+    setMobileDebugSink((level, _scope, args) => {
+      if (level === 'warn' && args[0] === 'history prefetch aborted') {
+        warnings.push({ message: args[0], details: args[1] });
+      }
+    });
+    try {
+      remoteSessionStore.setDeviceSessions(DEVICE, 'Mac', [
+        session('s-transient', '2026-10-11T00:00:10.000Z'),
+      ]);
+      let mode: 'timeout' | 'offline' | 'ok' = 'timeout';
+      const reader = {
+        readHistoryView: vi.fn(async () => {
+          if (mode === 'timeout') throw new Error('[INVOKE_TIMEOUT] timed out');
+          if (mode === 'offline') throw new Error('[PEER_OFFLINE] offline');
+          return page([row('ok-1', 10, 'ok')]);
+        }),
+      };
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      expect(warnings).toHaveLength(1);
+
+      mode = 'offline';
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      expect(warnings).toHaveLength(2);
+
+      mode = 'ok';
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      remoteSessionStore.setDeviceSessions(DEVICE, 'Mac', [
+        session('s-transient', '2026-10-11T00:00:20.000Z'),
+      ]);
+      mode = 'timeout';
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      expect(warnings).toHaveLength(3);
+    } finally {
+      setMobileDebugSink(undefined);
+      clearRemoteHistoryPrefetchNegativeCache();
+    }
+  });
 });

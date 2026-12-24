@@ -156,11 +156,13 @@ export async function prefetchRemoteHistories(
               });
               return 'continue';
             }
-            mobileDebugLog('warn', 'recovery', 'history prefetch aborted', {
-              hostRef,
-              sessionRef,
-              code: failure.code,
-            });
+            if (negativeCache.noteTransientFailure(deviceId, `abort:${failure.code}`, negativeFence)) {
+              mobileDebugLog('warn', 'recovery', 'history prefetch aborted', {
+                hostRef,
+                sessionRef,
+                code: failure.code,
+              });
+            }
             return 'return';
           };
           let page;
@@ -219,10 +221,13 @@ export async function prefetchRemoteHistories(
     }
   } catch (error) {
     if (isCurrent() && !(error instanceof PrefetchSuperseded)) {
-      mobileDebugLog('warn', 'recovery', 'history prefetch failed', {
-        hostRef: deviceId.slice(0, 8),
-        code: extractRemoteHistoryError(error).code,
-      });
+      const code = extractRemoteHistoryError(error).code;
+      if (negativeCache.noteTransientFailure(deviceId, `failed:${code}`)) {
+        mobileDebugLog('warn', 'recovery', 'history prefetch failed', {
+          hostRef: deviceId.slice(0, 8),
+          code,
+        });
+      }
     }
   } finally {
     if (running.get(deviceId) === state) running.delete(deviceId);

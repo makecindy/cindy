@@ -13245,7 +13245,9 @@ async function prefetchRemoteHistories(deviceId: string, sessionIds?: ReadonlySe
               log.debug('remote history prefetch range changed', { hostRef, sessionRef, code: failure.code });
               continue;
             }
-            log.warn('remote history prefetch aborted', { hostRef, sessionRef, code: failure.code });
+            if (remoteHistoryPrefetchNegativeCache.noteTransientFailure(deviceId, `abort:${failure.code}`, negativeFence)) {
+              log.warn('remote history prefetch aborted', { hostRef, sessionRef, code: failure.code });
+            }
             return;
           }
           if (page == null || !isCurrent(session.id) || token !== sessionCacheInvalidationToken(session.id) || getRemoteHistoryView(session.id)) continue;
@@ -13264,10 +13266,13 @@ async function prefetchRemoteHistories(deviceId: string, sessionIds?: ReadonlySe
     }
   } catch (error) {
     if (isDataOwnerGenerationCurrent(owner) && !isRemoteDeviceMarkedDisconnected(deviceId)) {
-      log.warn('remote history prefetch failed', {
-        hostRef: deviceId.slice(0, 8),
-        code: extractRemoteHistoryError(error).code,
-      });
+      const code = extractRemoteHistoryError(error).code;
+      if (remoteHistoryPrefetchNegativeCache.noteTransientFailure(deviceId, `failed:${code}`)) {
+        log.warn('remote history prefetch failed', {
+          hostRef: deviceId.slice(0, 8),
+          code,
+        });
+      }
     }
   } finally {
     remoteHistoryPrefetchRuns.delete(deviceId);

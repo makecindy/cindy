@@ -220,7 +220,10 @@ import {
 } from '@/device-link/linkClose';
 import { notifyPeerDeliveryRecovery } from './peerDeliveryRecovery';
 import { resolveMobileInvokeTimeoutMs } from '@/device-link/invokeTimeouts';
-import { clearRemoteHistoryPrefetchDeviceCapability } from '@/session/remoteHistoryPrefetch';
+import {
+  clearRemoteHistoryPrefetchDeviceCapability,
+  clearRemoteHistoryPrefetchNegativeCache,
+} from '@/session/remoteHistoryPrefetch';
 import {
   assertMobilePrReadAllowed,
   forgetMobilePrReadSupportForDevice,
@@ -1035,6 +1038,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     resetComposerPaletteCache();
     resetTaskTagCatalogCache();
     resetMobilePrReadSupportCache();
+    clearRemoteHistoryPrefetchNegativeCache();
     const pendingPresence = pendingPresenceBatchRef.current;
     pendingPresence.epoch += 1;
     pendingPresence.bumpPresence = false;
@@ -1447,7 +1451,6 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         presencePendingRecoveryDeviceIdsRef.current.add(deviceId);
         clearDeviceResponsivenessTrackingFor(deviceId);
         forgetMobilePrReadSupportForDevice(deviceId);
-        clearRemoteHistoryPrefetchDeviceCapability(deviceId);
         remoteSubscribedTopicsRef.current.delete(deviceId);
         wipeUnavailableDeviceMirror(deviceId);
       },
@@ -4151,6 +4154,7 @@ function wipeUnavailableDeviceMirror(deviceId: string): void {
   removeMobileDeviceProjectImports(deviceId);
   invalidateScheduleIndexForDevice(deviceId);
   remoteSessionStore.removeDevice(deviceId);
+  clearRemoteHistoryPrefetchNegativeCache(deviceId);
   remoteScheduleEventStore.clearDevice(deviceId);
   remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
   evictDeviceProviders(deviceId);

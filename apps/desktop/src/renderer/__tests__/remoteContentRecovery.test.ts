@@ -248,4 +248,53 @@ describe('remote content recovery', () => {
     expect(recovery.isReady()).toBe(true);
     recovery.dispose();
   });
+
+  it('allows cooldown-bounded re-probe after halt while keeping background timers stopped', async () => {
+    vi.useFakeTimers();
+    const subscribe = vi.fn().mockResolvedValue(undefined);
+    const reconcile = vi.fn()
+      .mockRejectedValueOnce(new Error('[NOT_FOUND] Session does not exist'))
+      .mockRejectedValueOnce(new Error('[NOT_FOUND] Session still missing'))
+      .mockResolvedValueOnce(true);
+    const changed = vi.fn();
+    const onHalted = vi.fn();
+    const onUnhalted = vi.fn();
+    const recovery = createRemoteContentRecovery({
+      subscribe,
+      reconcile,
+      changed,
+      completed: vi.fn(),
+      onHalted,
+      onUnhalted,
+      retryMs: 3_000,
+    });
+
+    recovery.request(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recovery.isHalted()).toBe(true);
+    expect(onHalted).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(recovery.probeIfCooldownElapsed(true)).toBe(false);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(recovery.probeIfCooldownElapsed(false)).toBe(false);
+    expect(recovery.probeIfCooldownElapsed(true)).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onUnhalted).toHaveBeenCalledTimes(1);
+    expect(onHalted).toHaveBeenCalledTimes(2);
+    expect(recovery.isHalted()).toBe(true);
+    expect(subscribe).toHaveBeenCalledTimes(2);
+
+    expect(recovery.probeIfCooldownElapsed(true)).toBe(false);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(recovery.probeIfCooldownElapsed(true)).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recovery.isHalted()).toBe(false);
+    expect(recovery.isReady()).toBe(true);
+    expect(changed).toHaveBeenLastCalledWith('ready');
+    recovery.dispose();
+  });
 });

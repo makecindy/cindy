@@ -977,4 +977,24 @@ describe('history read ahead', () => {
     valid = false;
     expect(cache.isSessionActive('dev-3', 's4')).toBe(false);
   });
+
+  it('suppresses consecutive identical transient failure logs per device until code changes, fence advances, or device recovers', () => {
+    const cache = createHistoryPrefetchNegativeCache({ maxEntries: 2 });
+    const fence = cache.begin();
+    expect(cache.noteTransientFailure('dev-1', 'abort:INVOKE_TIMEOUT', fence)).toBe(true);
+    expect(cache.noteTransientFailure('dev-1', 'abort:INVOKE_TIMEOUT', fence)).toBe(false);
+    expect(cache.noteTransientFailure('dev-1', 'abort:OFFLINE', fence)).toBe(true);
+    expect(cache.noteTransientFailure('dev-1', 'abort:OFFLINE', fence)).toBe(false);
+
+    cache.clearDeviceCapability('dev-1');
+    expect(cache.noteTransientFailure('dev-1', 'abort:OFFLINE', fence)).toBe(false);
+    expect(cache.noteTransientFailure('dev-1', 'abort:OFFLINE', cache.begin())).toBe(true);
+
+    cache.clearDevice('dev-1');
+    expect(cache.noteTransientFailure('dev-1', 'abort:OFFLINE', cache.begin())).toBe(true);
+
+    expect(cache.noteTransientFailure('dev-2', 'abort:INVOKE_TIMEOUT')).toBe(true);
+    expect(cache.noteTransientFailure('dev-3', 'abort:INVOKE_TIMEOUT')).toBe(true);
+    expect(cache.noteTransientFailure('dev-1', 'abort:OFFLINE')).toBe(true);
+  });
 });

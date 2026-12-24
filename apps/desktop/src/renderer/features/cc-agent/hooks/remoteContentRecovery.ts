@@ -2,6 +2,8 @@ import { extractRemoteHistoryError } from '@cindy/maker-shared/message-window';
 
 export type RemoteContentRecoveryState = 'syncing' | 'ready';
 
+export const REMOTE_CONTENT_HALT_COOLDOWN_MS = 5 * 60_000;
+
 const TERMINAL_REMOTE_CONTENT_ERROR_CODES: ReadonlySet<string> = new Set([
   'NOT_FOUND',
   'PERMISSION_DENIED',
@@ -40,6 +42,7 @@ export function createRemoteContentRecovery(deps: {
   phaseCompleted?(phase: 'subscription' | 'snapshot', elapsedMs: number): void;
   isTerminalError?(error: unknown): boolean;
   onHalted?(error: unknown): void;
+  onUnhalted?(): void;
   now?: () => number;
   retryMs?: number;
 }) {
@@ -50,6 +53,7 @@ export function createRemoteContentRecovery(deps: {
   let disposed = false;
   let ready = false;
   let halted = false;
+  let haltedAt: number | null = null;
   let inFlight: number | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let attempt = 0;
@@ -63,6 +67,7 @@ export function createRemoteContentRecovery(deps: {
     if (disposed || halted || expectedGeneration !== generation) return false;
     if (!isTerminalError(error)) return false;
     halted = true;
+    haltedAt = now();
     ready = false;
     attempt = 0;
     generation++;
@@ -120,12 +125,28 @@ export function createRemoteContentRecovery(deps: {
     isHalted: () => halted,
     generation: () => generation,
     halt,
+    probeIfCooldownElapsed(nextAvailable: boolean, cooldownMs = REMOTE_CONTENT_HALT_COOLDOWN_MS): boolean {
+      if (disposed || !halted || haltedAt === null || !nextAvailable || deps.canRead?.() === false) return false;
+      if (now() - haltedAt < cooldownMs) return false;
+      generation++;
+      available = nextAvailable;
+      ready = false;
+      halted = false;
+      haltedAt = null;
+      attempt = 0;
+      startedAt = now();
+      clearTimer();
+      deps.onUnhalted?.();
+      request();
+      return true;
+    },
     invalidate(nextAvailable: boolean) {
       if (disposed) return;
       generation++;
       available = nextAvailable;
       ready = false;
       halted = false;
+      haltedAt = null;
       attempt = 0;
       startedAt = now();
       clearTimer();

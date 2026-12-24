@@ -647,6 +647,49 @@ describe('冷缓存 hydrate', () => {
     }
   });
 
+  it('suppresses consecutive identical transient prefetch abort warnings until code changes or prefetch recovers', async () => {
+    const s1 = sid();
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [
+      { id: s1, status: 'active', updatedAt: '2026-10-11T00:00:10Z' },
+    ] as never);
+    const original = invoke.getMockImplementation()!;
+    let mode: 'timeout' | 'offline' | 'ok' = 'timeout';
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    invoke.mockImplementation((async (_device: string, channel: string, args: unknown[]) => {
+      if (channel !== 'local-db:messages:view') return original(_device, channel, args);
+      if (mode === 'timeout') throw new Error('[INVOKE_TIMEOUT] timed out');
+      if (mode === 'offline') throw new Error('[PEER_OFFLINE] offline');
+      return {
+        version: 1,
+        items: projectHistoryView([dbMessage(String(args[0]), 'ok', 'recovered', '2026-10-11T00:00:10Z')], false),
+        hasMore: false,
+        nextCursor: null,
+      };
+    }) as unknown as Parameters<typeof invoke.mockImplementation>[0]);
+    const abortedWarnings = () => warnSpy.mock.calls.filter((call) => call.includes('remote history prefetch aborted'));
+    try {
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      expect(abortedWarnings()).toHaveLength(1);
+
+      mode = 'offline';
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      expect(abortedWarnings()).toHaveLength(2);
+
+      mode = 'ok';
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      clearCachedMessages(DEVICE_ID, s1);
+      mode = 'timeout';
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID, new Set([s1]));
+      expect(abortedWarnings()).toHaveLength(3);
+    } finally {
+      warnSpy.mockRestore();
+      invoke.mockImplementation(original);
+    }
+  });
+
   it('restores the structured view through the actual offline session entry', async () => {
     const s = sid();
     const rows = [{ id: 'cached', clientId: 'cached', role: 'user', content: 'offline history', createdAt: '2026-09-17T00:00:00Z' }];

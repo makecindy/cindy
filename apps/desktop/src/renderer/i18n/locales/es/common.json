@@ -21327,6 +21327,7 @@
       "loading": "Cargando tarea…",
       "syncing": "Sincronizando tarea…",
       "suspectStall": "Este turno lleva un tiempo sin actualizarse; es posible que se haya interrumpido la transmisión",
+      "syncHalted": "No se pudo sincronizar esta tarea; el reintento automático está en pausa",
       "finalizeStuck": "Finalizar turno",
       "issue": {
         "auth-failed": "Tu sesión de acceso venció. Vuelve a iniciar sesión para restablecer la conexión remota",

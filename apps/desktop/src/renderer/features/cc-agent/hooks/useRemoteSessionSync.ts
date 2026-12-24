@@ -8,6 +8,7 @@ import { createRemoteSessionSubscription } from '@/lib/remoteSessionSubscription
 import { makerChatStore } from '@/lib/makerChatStore';
 import { getSessionTurnActiveOn } from '@/lib/makerTransport';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import {
   createRemoteContentRecovery,
@@ -263,6 +264,7 @@ export function createRemoteSessionSyncEngine(
 
 export interface RemoteSessionSync {
   contentState: RemoteContentRecoveryState;
+  syncHalted: boolean;
   resync: () => void;
   suspectStall: boolean;
   forceFinalize: () => void;
@@ -276,7 +278,12 @@ export function useRemoteSessionSync(
   const engineRef = useRef<RemoteSyncEngine | null>(null);
   const manualResyncRef = useRef<(() => void) | null>(null);
   const [suspectStall, setSuspectStall] = useState(false);
-  const [content, setContent] = useState({ sessionId, deviceId, state: 'syncing' as RemoteContentRecoveryState });
+  const [content, setContent] = useState({
+    sessionId,
+    deviceId,
+    state: 'syncing' as RemoteContentRecoveryState,
+    halted: false,
+  });
 
   const resync = useCallback(() => {
     setSuspectStall(false);
@@ -294,11 +301,13 @@ export function useRemoteSessionSync(
       manualResyncRef.current = null;
       return;
     }
-    setContent({ sessionId, deviceId, state: 'syncing' });
+    setContent({ sessionId, deviceId, state: 'syncing', halted: false });
     if (controlEpoch === null) return;
     const control = localDeviceControl();
     let relayAvailable: boolean | undefined;
-    let peerAvailable = remoteProjectsStore.getDeviceIds().includes(deviceId);
+    let presentInStore = remoteProjectsStore.getDeviceIds().includes(deviceId);
+    let peerAvailable = presentInStore;
+    let wasRevoked = revokedDevicesStore.has(deviceId);
     let peerResponsive: boolean | undefined;
     const canRead = () => control.epoch(deviceId) === controlEpoch && relayAvailable !== false && peerAvailable && peerResponsive !== false;
     const subscription = createRemoteSessionSubscription(deviceId, sessionId);
@@ -323,7 +332,7 @@ export function useRemoteSessionSync(
       canRead,
       subscribe,
       reconcile: reconcileFresh,
-      changed: (state) => setContent({ sessionId, deviceId, state }),
+      changed: (state) => setContent({ sessionId, deviceId, state, halted: false }),
       completed: (elapsedMs) => {
         log.info('remote content recovered', { elapsedMs });
         engine.handleContentRecovered();
@@ -331,12 +340,25 @@ export function useRemoteSessionSync(
       phaseCompleted: (phase, elapsedMs) => log.debug('remote recovery phase completed', { phase, elapsedMs }),
       onHalted: (error) => {
         setSuspectStall(false);
+        setContent((prev) => ({
+          sessionId,
+          deviceId,
+          state: prev.sessionId === sessionId && prev.deviceId === deviceId ? prev.state : 'syncing',
+          halted: true,
+        }));
         if (!disposed) control.denied(deviceId, controlEpoch, error);
         log.warn('remote content recovery halted', {
           hostRef: deviceId.slice(0, 8),
           sessionRef: sessionId.slice(0, 8),
           code: remoteContentErrorCode(error),
         });
+      },
+      onUnhalted: () => {
+        setContent((prev) => (
+          prev.sessionId === sessionId && prev.deviceId === deviceId && prev.halted
+            ? { ...prev, halted: false }
+            : prev
+        ));
       },
     });
     const engine = createRemoteSessionSyncEngine(
@@ -423,11 +445,28 @@ export function useRemoteSessionSync(
     engine.reconcileOnMount();
 
     const offDevices = remoteProjectsStore.subscribe(() => {
-      const available = remoteProjectsStore.getDeviceIds().includes(deviceId);
-      if (peerAvailable === available) return;
-      peerAvailable = available;
+      const inStore = remoteProjectsStore.getDeviceIds().includes(deviceId);
+      const reappeared = !presentInStore && inStore;
+      presentInStore = inStore;
+      const peerChanged = peerAvailable !== inStore;
+      peerAvailable = inStore;
+      if (peerChanged) {
+        recovery.invalidate(canRead());
+        if (canRead()) engine.handleOnline();
+        return;
+      }
+      if (reappeared && (recovery.isHalted() || !recovery.isReady())) {
+        recovery.invalidate(canRead());
+        if (canRead()) recovery.request(true);
+      }
+    });
+    const offRevoked = revokedDevicesStore.subscribe(() => {
+      const isRevoked = revokedDevicesStore.has(deviceId);
+      const cleared = wasRevoked && !isRevoked;
+      wasRevoked = isRevoked;
+      if (!cleared || (!recovery.isHalted() && recovery.isReady())) return;
       recovery.invalidate(canRead());
-      if (canRead()) engine.handleOnline();
+      if (canRead()) recovery.request(true);
     });
     const offPeerReset = window.electronAPI.deviceLink.onPeerLinkReset?.((p) => {
       if (p.deviceId !== deviceId) return;
@@ -477,7 +516,13 @@ export function useRemoteSessionSync(
       if (!running) setSuspectStall(false);
       engine.handleRunningChange(running);
     });
-    const onFocus = () => engine.handleFocus();
+    const onFocus = () => {
+      if (recovery.isHalted()) {
+        if (canRead()) recovery.probeIfCooldownElapsed(true);
+        return;
+      }
+      engine.handleFocus();
+    };
     window.addEventListener('focus', onFocus);
 
     return () => {
@@ -485,6 +530,7 @@ export function useRemoteSessionSync(
       manualResyncRef.current = null;
       recovery.dispose();
       offDevices();
+      offRevoked();
       offStatus();
       offPresence();
       offResponsiveness();
@@ -498,6 +544,8 @@ export function useRemoteSessionSync(
     };
   }, [sessionId, deviceId, controlEpoch]);
 
-  const contentState = content.sessionId === sessionId && content.deviceId === deviceId ? content.state : 'syncing';
-  return { resync, suspectStall, forceFinalize, contentState };
+  const matched = content.sessionId === sessionId && content.deviceId === deviceId;
+  const contentState = matched ? content.state : 'syncing';
+  const syncHalted = matched ? content.halted : false;
+  return { resync, suspectStall, syncHalted, forceFinalize, contentState };
 }

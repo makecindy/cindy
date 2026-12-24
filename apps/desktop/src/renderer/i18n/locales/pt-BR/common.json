@@ -21327,6 +21327,7 @@
       "loading": "Carregando tarefa…",
       "syncing": "Sincronizando tarefa…",
       "suspectStall": "Este turno não é atualizado há algum tempo — o fluxo pode ter sido interrompido",
+      "syncHalted": "Não foi possível sincronizar esta tarefa — a nova tentativa automática foi pausada",
       "finalizeStuck": "Encerrar turno",
       "issue": {
         "auth-failed": "O login expirou — entre novamente para restaurar a conexão remota",

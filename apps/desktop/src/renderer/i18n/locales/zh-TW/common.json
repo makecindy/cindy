@@ -20992,6 +20992,7 @@
       "loading": "正在讀取任務…",
       "syncing": "正在同步任務…",
       "suspectStall": "本輪長時間無更新，可能已斷流",
+      "syncHalted": "暫時無法同步該任務，已暫停自動重試",
       "finalizeStuck": "結束本輪",
       "issue": {
         "auth-failed": "登入已失效，重新登入後才能恢復遠端連線",

@@ -1,10 +1,30 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from '@testing-library/react';
+import React from 'react';
+import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useRemoteSessionSync } from '../features/cc-agent/hooks/useRemoteSessionSync';
+import { RemoteSessionBanner } from '../features/cc-agent/RemoteSessionBanner';
+import { revokedDevicesStore } from '../features/device-link/revokedDevicesStore';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
-const mocks = vi.hoisted(() => ({ reconcile: vi.fn(async () => true), running: false, devices: ['host', 'neighbor'], query: vi.fn(async () => true), finalize: vi.fn() }));
+const mocks = vi.hoisted(() => {
+  const deviceListeners = new Set<() => void>();
+  return {
+    reconcile: vi.fn(async () => true),
+    running: false,
+    devices: ['host', 'neighbor'],
+    deviceListeners,
+    setDevices(next: string[]) {
+      this.devices = next;
+      deviceListeners.forEach((cb) => cb());
+    },
+    query: vi.fn(async () => true),
+    finalize: vi.fn(),
+  };
+});
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
     reconcileRemoteMessages: mocks.reconcile,
@@ -19,13 +39,22 @@ vi.mock('@/lib/logger', () => ({
 }));
 vi.mock('@/lib/makerTransport', () => ({ getSessionTurnActiveOn: mocks.query }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
-  remoteProjectsStore: { getDeviceIds: () => mocks.devices, getDeviceName: () => 'host', subscribe: () => () => {} },
+  remoteProjectsStore: {
+    getDeviceIds: () => mocks.devices,
+    getDeviceName: () => 'host',
+    subscribe: (cb: () => void) => {
+      mocks.deviceListeners.add(cb);
+      return () => { mocks.deviceListeners.delete(cb); };
+    },
+  },
 }));
 vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
   refreshRemoteDeviceSessions: vi.fn(),
 }));
 afterEach(() => {
   cleanup();
+  revokedDevicesStore.clearAll();
+  mocks.deviceListeners.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -531,5 +560,166 @@ it.each(['reopened', 'trusted', 'manual'] as const)('recovers from halted state 
     await vi.advanceTimersByTimeAsync(250);
   });
   expect(hook.result.current.contentState).toBe('ready');
+  expect(hook.result.current.syncHalted).toBe(false);
   hook.unmount();
+});
+
+it('recovers automatically after remote access revocation and restore when device reappears in store without PEER_LINK_REOPENED', async () => {
+  vi.useFakeTimers();
+  const events = recoveryEvents();
+  mocks.reconcile.mockClear();
+  const hook = renderHook(() => useRemoteSessionSync('session', 'host'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(hook.result.current.contentState).toBe('ready');
+  expect(hook.result.current.syncHalted).toBe(false);
+
+  act(() => {
+    revokedDevicesStore.markRevoked('host');
+    mocks.setDevices(['neighbor']);
+  });
+  expect(hook.result.current.contentState).toBe('syncing');
+
+  events.subscribe.mockRejectedValueOnce(new Error('[DEVICE_LINK_ACCESS_REVOKED] Access revoked'));
+  await act(async () => {
+    events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(hook.result.current.contentState).toBe('syncing');
+  expect(hook.result.current.syncHalted).toBe(true);
+  expect(hook.result.current.suspectStall).toBe(false);
+
+  await act(async () => {
+    mocks.setDevices(['host', 'neighbor']);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(hook.result.current.contentState).toBe('ready');
+  expect(hook.result.current.syncHalted).toBe(false);
+  hook.unmount();
+});
+
+it('fences an in-flight pre-restore revocation rejection on store reappearance and also recovers on revokedDevicesStore clear', async () => {
+  vi.useFakeTimers();
+  const events = recoveryEvents();
+  mocks.reconcile.mockClear();
+  const hook = renderHook(() => useRemoteSessionSync('session', 'host'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(hook.result.current.contentState).toBe('ready');
+
+  act(() => {
+    revokedDevicesStore.markRevoked('host');
+    mocks.setDevices(['neighbor']);
+  });
+  const preRestoreSubscribe = Promise.withResolvers<void>();
+  events.subscribe.mockReturnValueOnce(preRestoreSubscribe.promise).mockResolvedValue(undefined);
+  await act(async () => {
+    events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  await act(async () => {
+    mocks.setDevices(['host', 'neighbor']);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  await act(async () => {
+    preRestoreSubscribe.reject(new Error('[DEVICE_LINK_ACCESS_REVOKED] stale pre-restore'));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(hook.result.current.contentState).toBe('ready');
+  expect(hook.result.current.syncHalted).toBe(false);
+
+  events.subscribe.mockRejectedValueOnce(new Error('[DEVICE_LINK_ACCESS_REVOKED] revoked again'));
+  await act(async () => {
+    events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(hook.result.current.syncHalted).toBe(true);
+
+  await act(async () => {
+    revokedDevicesStore.clearRevoked('host');
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(hook.result.current.contentState).toBe('ready');
+  expect(hook.result.current.syncHalted).toBe(false);
+  hook.unmount();
+});
+
+it('does not permanently freeze a ready session after a transient focus NOT_FOUND and allows cooldown re-probe on focus', async () => {
+  vi.useFakeTimers();
+  const events = recoveryEvents();
+  mocks.reconcile.mockClear();
+  const hook = renderHook(() => useRemoteSessionSync('session', 'host'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(hook.result.current.contentState).toBe('ready');
+  expect(hook.result.current.syncHalted).toBe(false);
+
+  mocks.reconcile.mockRejectedValueOnce(new Error('[NOT_FOUND] Session does not exist')).mockResolvedValue(true);
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(hook.result.current.contentState).toBe('ready');
+  expect(hook.result.current.syncHalted).toBe(true);
+
+  mocks.reconcile.mockClear();
+  events.subscribe.mockClear();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(events.subscribe).not.toHaveBeenCalled();
+  expect(mocks.reconcile).not.toHaveBeenCalled();
+  expect(hook.result.current.syncHalted).toBe(true);
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(events.subscribe).toHaveBeenCalledTimes(1);
+  expect(mocks.reconcile).toHaveBeenCalledTimes(1);
+  expect(hook.result.current.contentState).toBe('ready');
+  expect(hook.result.current.syncHalted).toBe(false);
+  hook.unmount();
+});
+
+it('exposes a clickable RemoteSessionBanner resync action when halted and recovers on user click', async () => {
+  vi.useFakeTimers();
+  const events = recoveryEvents();
+  mocks.reconcile.mockClear();
+  mocks.reconcile
+    .mockRejectedValueOnce(new Error('[NOT_FOUND] Session does not exist'))
+    .mockResolvedValue(true);
+
+  function Harness() {
+    const sync = useRemoteSessionSync('session', 'host');
+    return React.createElement(
+      'div',
+      null,
+      React.createElement('span', { 'data-testid': 'state' }, sync.contentState),
+      sync.syncHalted
+        ? React.createElement(RemoteSessionBanner, { status: 'sync-halted', onResync: sync.resync })
+        : null,
+    );
+  }
+
+  const view = render(React.createElement(Harness));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(view.getByTestId('state').textContent).toBe('syncing');
+  expect(view.getByText('ccAgent.remoteSession.syncHalted')).toBeTruthy();
+
+  const resyncButton = view.getByRole('button', { name: 'ccAgent.remoteSession.resync' });
+  await act(async () => {
+    fireEvent.click(resyncButton);
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(view.getByTestId('state').textContent).toBe('ready');
+  expect(view.queryByText('ccAgent.remoteSession.syncHalted')).toBeNull();
+  expect(events.subscribe).toHaveBeenCalledTimes(2);
+  expect(
+    (mocks.reconcile.mock.calls as unknown[][]).filter(
+      (call) => (call[1] as { freshHistory?: boolean } | undefined)?.freshHistory,
+    ),
+  ).toHaveLength(2);
 });

@@ -129,6 +129,7 @@ export interface HistoryPrefetchNegativeCache {
     since: number,
     options?: HistoryPrefetchNegativeRecordOptions,
   ): boolean;
+  noteTransientFailure(deviceId: string, code: string, since?: number): boolean;
   clearSession(deviceId: string, sessionId: string): void;
   clearDeviceCapability(deviceId: string): void;
   clearDevice(deviceId: string): void;
@@ -145,6 +146,7 @@ export function createHistoryPrefetchNegativeCache(
 
   const deviceEntries = new Map<string, { until: number; isValid?: () => boolean }>();
   const sessionEntries = new Map<string, { deviceId: string; until: number; isValid?: () => boolean }>();
+  const transientFailureCode = new Map<string, string>();
   const deviceAllFence = new Map<string, number>();
   const deviceCapabilityFence = new Map<string, number>();
   const sessionFence = new Map<string, number>();
@@ -243,6 +245,14 @@ export function createHistoryPrefetchNegativeCache(
       trimMap(sessionEntries);
       return !wasActive;
     },
+    noteTransientFailure(deviceId, code, since): boolean {
+      if (since !== undefined && since < effectiveDeviceFence(deviceId)) return false;
+      if (transientFailureCode.get(deviceId) === code) return false;
+      transientFailureCode.delete(deviceId);
+      transientFailureCode.set(deviceId, code);
+      trimMap(transientFailureCode);
+      return true;
+    },
     clearSession(deviceId, sessionId): void {
       const key = sessionKey(deviceId, sessionId);
       sessionEntries.delete(key);
@@ -250,10 +260,12 @@ export function createHistoryPrefetchNegativeCache(
     },
     clearDeviceCapability(deviceId): void {
       deviceEntries.delete(deviceId);
+      transientFailureCode.delete(deviceId);
       setFence(deviceCapabilityFence, deviceId, ++seq);
     },
     clearDevice(deviceId): void {
       deviceEntries.delete(deviceId);
+      transientFailureCode.delete(deviceId);
       for (const [key, entry] of sessionEntries) {
         if (entry.deviceId === deviceId) sessionEntries.delete(key);
       }
@@ -262,6 +274,7 @@ export function createHistoryPrefetchNegativeCache(
     clear(): void {
       deviceEntries.clear();
       sessionEntries.clear();
+      transientFailureCode.clear();
       deviceAllFence.clear();
       deviceCapabilityFence.clear();
       sessionFence.clear();
