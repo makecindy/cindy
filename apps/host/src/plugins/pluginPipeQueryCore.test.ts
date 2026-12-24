@@ -1505,12 +1505,18 @@ test('targets-request settles a note cut by a same-owner hold at acceptance as f
     let page = f.pages.get('query-full')!;
     const target = { kind: 'task', id: f.taskId };
     const call = (body: object) => page.send('send', { type: 'targets-request', ...body }) as Promise<{ ok: boolean; data: any }>;
-    const delivered: string[] = [];
-    f.maker.onSent((id: string) => { delivered.push(String(f.maker.getSession(id)?.sent.at(-1)).split('\n\n').at(-1)); });
+    const sent: Array<string | undefined> = [];
+    f.maker.onSent((id: string) => { sent.push(f.maker.getSession(id)?.sent.at(-1)); });
+    const delivered = () => sent.map((text, index) => {
+      assert.ok(text, `${owner}: send ${index} must carry text`);
+      const note = text.split('\n\n').at(-1);
+      assert.ok(note, `${owner}: send ${index} must end with a note`);
+      return note;
+    });
     const terminal = () => (JSON.parse((f.db.prepare(`SELECT payload FROM plugin_task_requests
       WHERE operation = 'target' AND request_key = 'old'`).get() as { payload: string }).payload) as { terminal?: object }).terminal;
     assert.equal((await call({ kind: 'send', requestKey: 'first', target, text: 'First note' })).ok, true, owner);
-    await waitUntil(() => delivered.length === 1, `${owner}: the first note must start a turn`);
+    await waitUntil(() => sent.length === 1, `${owner}: the first note must start a turn`);
     const live = f.maker.getSession(f.taskId)!;
     assert.equal((await call({ kind: 'send', requestKey: 'old', target, text: 'Old note' })).data.delivery, 'queue', owner);
     const hold = () => {
@@ -1533,7 +1539,7 @@ test('targets-request settles a note cut by a same-owner hold at acceptance as f
       assert.equal(await f.runtime.resumeAfterDesktop(), true, owner);
       for (let i = 0; i < 200; i++) await new Promise(resolve => setImmediate(resolve));
       await f.queue.dispose();
-      assert.deepEqual([terminal(), delivered], [undefined, ['First note']], owner);
+      assert.deepEqual([terminal(), delivered()], [undefined, ['First note']], owner);
       continue;
     }
     if (owner === 'next') {
@@ -1544,7 +1550,7 @@ test('targets-request settles a note cut by a same-owner hold at acceptance as f
       for (let i = 0; i < 200; i++) await new Promise(resolve => setImmediate(resolve));
       await f.runtime.close();
       await f.queue.dispose();
-      assert.deepEqual([terminal(), delivered], [undefined, ['First note']], owner);
+      assert.deepEqual([terminal(), delivered()], [undefined, ['First note']], owner);
       commitVolatileAppSession('local', null, true);
       continue;
     }
@@ -1558,13 +1564,13 @@ test('targets-request settles a note cut by a same-owner hold at acceptance as f
     assert.deepEqual([read.status, read.settled, read.result], ['accepted', true, cut]);
     assert.equal((await call({ kind: 'send', requestKey: 'old', target, text: 'Old note' })).data.accepted, true);
     await f.queue.resume(f.taskId);
-    assert.deepEqual(delivered, ['First note']);
+    assert.deepEqual(delivered(), ['First note']);
     assert.equal((await call({ kind: 'send', requestKey: 'old-again', target, text: 'Old note' })).data.delivery, 'queue');
-    await waitUntil(() => delivered.length === 2, 'a new request key must deliver the note');
+    await waitUntil(() => sent.length === 2, 'a new request key must deliver the note');
     f.maker.getSession(f.taskId)!.emit({ type: 'done', data: { status: 'completed' } });
     await waitUntil(() => !f.queue.isTurnRunning(f.taskId), 'the new note must finish');
     await f.queue.dispose();
-    assert.deepEqual([delivered, terminal()], [['First note', 'Old note'], cut]);
+    assert.deepEqual([delivered(), terminal()], [['First note', 'Old note'], cut]);
   }
   assertSlowFsObserved(t);
 });
