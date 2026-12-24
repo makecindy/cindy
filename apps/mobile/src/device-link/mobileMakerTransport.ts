@@ -1716,7 +1716,8 @@ export function createMobileMakerTransport({
       archiveWorker: (leadSessionId, workerId) =>
         call("maker:worker:archive", [{ leadSessionId, workerId }]),
       updateWorker: (input) => call("maker:worker:update", [input]),
-      getCollaborationSettings: () => call("maker:collaboration-settings:get"),
+      getCollaborationSettings: () =>
+        isScopedPeer(deviceId) ? Promise.resolve(null) : call("maker:collaboration-settings:get"),
       getWorkerRoles: () => call(ORCA_WORKER_ROLES_GET),
       applyWorkerRoles: (mutation) => call(ORCA_WORKER_ROLES_APPLY, [mutation]),
       workerPermissionPreference: (request) => call(ORCA_WORKER_PERMISSION_PREFERENCE, request ? [request] : []),
