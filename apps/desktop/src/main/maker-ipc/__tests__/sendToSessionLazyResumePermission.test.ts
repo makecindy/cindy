@@ -3928,7 +3928,11 @@ it.each(['teammate-refusal:fixture', 'child-task-failure:fixture'])(
 );
 
 describe('group-thread dispatcher reply guidance', () => {
-  function setupGroupThreadDispatch(options: { authorized?: boolean; actorTarget?: Record<string, unknown> } = {}) {
+  function setupGroupThreadDispatch(options: {
+    authorized?: boolean;
+    actorTarget?: Record<string, unknown>;
+    groupMemberBotIds?: readonly string[];
+  } = {}) {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, source TEXT, status TEXT);
@@ -3950,9 +3954,18 @@ describe('group-thread dispatcher reply guidance', () => {
     let sourceGroup: { groupId: string; name?: string; messageId?: string; threadRootId?: string } | undefined =
       options.authorized === false ? undefined
         : { groupId: 'g-1', name: 'Launch', messageId: 'trigger-1', threadRootId: 'root-1' };
-    const resolveGroupActorTarget = vi.fn(async () => options.actorTarget ?? {
-      ok: true, groupId: 'g-1', groupName: 'Launch', threadRootId: 'root-1',
-      actorId: 'actor-a', actorName: 'A', sender: 'bot', botId: 'bot-a',
+    const groupMemberBotIds = options.groupMemberBotIds ?? ['bot-a', 'bot-b'];
+    const resolveGroupActorTarget = vi.fn(async (input: { botId?: string }) => {
+      if (options.actorTarget) return options.actorTarget;
+      if (!input.botId || !groupMemberBotIds.includes(input.botId)) {
+        return { ok: false, reason: 'NOT_GROUP_MEMBER' };
+      }
+      const isA = input.botId === 'bot-a';
+      return {
+        ok: true, groupId: 'g-1', groupName: 'Launch', threadRootId: 'root-1',
+        actorId: isA ? 'actor-a' : 'actor-b', actorName: isA ? 'A' : 'B',
+        sender: 'bot', botId: input.botId,
+      };
     });
     const holder = { agentTools: { resolveGroupActorTarget } };
     const actualReadSenderIdentity = loadReadSenderIdentity({
@@ -4019,6 +4032,9 @@ describe('group-thread dispatcher reply guidance', () => {
     expect(setup.resolveGroupActorTarget).toHaveBeenCalledWith({
       groupId: 'g-1', threadRootId: 'root-1', sender: 'bot', botId: 'bot-a',
     });
+    expect(setup.resolveGroupActorTarget).toHaveBeenCalledWith({
+      groupId: 'g-1', threadRootId: 'root-1', sender: 'bot', botId: 'bot-b',
+    });
     expect(setup.wireMessages).toHaveLength(1);
     const wire = setup.wireMessages[0]!;
     expect(wire).toContain('在群聊「Launch」(group_id: g-1)的话题里发送');
@@ -4040,6 +4056,33 @@ describe('group-thread dispatcher reply guidance', () => {
     const ordinaryTarget = await setup.actualReadSenderIdentity('a-group-thread', undefined, 'ordinary-target');
     expect(ordinaryTarget.dispatcherGroupThread).toMatchObject({ groupId: 'g-1', threadRootId: 'root-1' });
     expect(ordinaryTarget.dispatcherGroupThread).not.toHaveProperty('replyAsTeammate');
+  });
+
+  it('does not offer reply_group_thread when the enabled target partner is not a joined group member', async () => {
+    const setup = setupGroupThreadDispatch({ groupMemberBotIds: ['bot-a'] });
+    const result = await setup.h.sendToSessionInternal({
+      targetSessionId: 'b-private',
+      dispatcherSessionId: 'a-group-thread',
+      message: '请已不在群里的伙伴检查发布',
+      clientId: 'group-dispatch-not-member',
+    });
+    expect(result).toMatchObject({ ok: true, targetSessionId: 'b-private' });
+    expect(setup.wireMessages).toHaveLength(1);
+    const wire = setup.wireMessages[0]!;
+    expect(wire).toContain('在群聊「Launch」(group_id: g-1)的话题里发送');
+    expect(wire).not.toContain('send_to_session');
+    expect(wire).not.toContain('reply_group_thread');
+    expect(wire).not.toContain('as_teammate=true');
+    expect(wire).not.toContain('mention_actor_ids');
+    expect(setup.resolveGroupActorTarget).toHaveBeenCalledWith({
+      groupId: 'g-1', threadRootId: 'root-1', sender: 'bot', botId: 'bot-b',
+    });
+
+    const identity = await setup.actualReadSenderIdentity('a-group-thread', undefined, 'b-private');
+    expect(identity.dispatcherGroupThread).toMatchObject({
+      groupId: 'g-1', speakerId: 'actor-a', threadRootId: 'root-1',
+    });
+    expect(identity.dispatcherGroupThread).not.toHaveProperty('replyAsTeammate');
   });
 
   it('withholds both reply routes when the group grant or member identity is unavailable', async () => {

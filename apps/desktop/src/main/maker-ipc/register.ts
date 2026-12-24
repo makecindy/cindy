@@ -15778,7 +15778,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                       eq(botProfiles.status, 'active'),
                     ))
                     .limit(1);
-                  replyAsTeammate = Boolean(targetBot);
+                  if (targetBot) {
+                    const targetResolved = await botGroupChatServiceHolder?.agentTools?.resolveGroupActorTarget({
+                      groupId: parsed.groupId,
+                      threadRootId: parsed.threadRootId,
+                      sender: 'bot',
+                      botId: targetBot.id,
+                    });
+                    replyAsTeammate = targetResolved?.ok === true;
+                  }
                 } catch {
                   replyAsTeammate = false;
                 }
