@@ -25310,6 +25310,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "역할 및 식별자",
         "customRole": "사용자 지정",
         "roleName": "사용자 지정 역할 이름",
         "customRoleRequired": "사용자 지정 역할 이름을 입력하세요",

@@ -25310,6 +25310,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "角色与标识",
         "customRole": "自定义",
         "roleName": "自定义角色名",
         "customRoleRequired": "请输入自定义角色名",

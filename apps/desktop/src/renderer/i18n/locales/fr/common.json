@@ -25743,6 +25743,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "Rôle et libellé",
         "customRole": "Personnalisé",
         "roleName": "Nom du rôle personnalisé",
         "customRoleRequired": "Saisissez un nom de rôle personnalisé",
