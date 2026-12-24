@@ -304,8 +304,10 @@ export function WorkerTeamView({
     };
   });
   const { names, existingNames } = planWorkerTeamNames(memberIdentities, existingWorkerTeamIdentities(existingMembers), occupiedLabels, t);
+  const sshFavorites = favoritesContext?.sshRemote === true;
   const localFavoritesHost = favoritesContext?.leadIsOnCurrentComputer ?? (lead.computer?.isCurrent === true);
-  const needsLocalCapabilities = localFavoritesHost && favoritesContext?.capabilities?.supportsOrcaWorkerProject === undefined;
+  const needsLocalCapabilities = localFavoritesHost && !sshFavorites
+    && favoritesContext?.capabilities?.supportsOrcaWorkerProject === undefined;
   const cachedHostCapabilities = useCachedLocalWorkerHostCapabilities(open && needsLocalCapabilities);
   const effectiveFavoritesContext = localFavoritesHost ? {
     ...favoritesContext,
@@ -325,7 +327,7 @@ export function WorkerTeamView({
     setupName: (members) => members.map(memberName).join(' + '),
     companionByKey,
     validateMember: ({ id, values }) => validateMember(values, id),
-    memberAvailable: ({ values }) => unavailableFavoriteMemberFields(values, devices, companions).length === 0,
+    memberAvailable: ({ values }) => unavailableFavoriteMemberFields(values, devices, companions, { sshRemote: sshFavorites }).length === 0,
     deviceAvailable: (deviceId) => {
       const device = deviceById.get(deviceId);
       return device?.online === true && device.supported;
@@ -352,7 +354,7 @@ export function WorkerTeamView({
     const validDraft = !missingRole && validateMember(values, member.id);
     const projectIssues = favorites.getIssues(member);
     const issuesFor = (computers: readonly WorkerTeamDevice[], choices: readonly SelectableCompanion[]) => favorites.available
-      ? [...projectIssues, ...unavailableFavoriteMemberFields(values, computers, choices)]
+      ? [...projectIssues, ...unavailableFavoriteMemberFields(values, computers, choices, { sshRemote: sshFavorites })]
       : [...projectIssues];
     const favoriteIssues = issuesFor(devices, companions);
     const unclassifiedIssue = !missingRole && !values.awaitingRolePreferences && !validDraft && !favoriteIssues.length;
@@ -1004,7 +1006,7 @@ export function WorkerTeamView({
       if (favorites.matched?.id === favorite.id) return cards.some((card) => !card.valid);
       const parked = favorites.parkedFavorite(favorite.id);
       const values = parked?.map((member) => member.values) ?? favorite.members.map(restoreWorkerTeamFavoriteMember);
-      return values.some((member) => unavailableFavoriteMemberFields(member, devices, companions).length > 0);
+      return values.some((member) => unavailableFavoriteMemberFields(member, devices, companions, { sshRemote: sshFavorites }).length > 0);
     }}
     onApply={(favorite) => void afterVoiceSettles((stopped) => {
       void favorites.apply(favorite, updateStoppedTask(latestView.current.draft.members, stopped), createMemberId, replaceTeam);

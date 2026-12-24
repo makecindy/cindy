@@ -7034,6 +7034,7 @@
           "noAuthDb": "복사할 브라우저 로그인 데이터가 없습니다. 일반 브라우저에서 먼저 로그인하거나 ‘내 브라우저 로그인 사용’을 끈 뒤 Agent 전용 브라우저에서 로그인하세요.",
           "copyFailed": "브라우저 로그인을 복사하지 못했습니다. 일반 브라우저를 완전히 종료한 뒤 다시 시도하거나 ‘내 브라우저 로그인 사용’을 끄세요.",
           "headlessForbidden": "Agent 전용 브라우저가 헤드리스 모드로 실행 중일 때는 브라우저 로그인을 사용할 수 없습니다.",
+          "statusUnavailable": "브라우저 서비스를 사용할 수 없습니다. 다시 시도하세요.",
           "stopFailed": "Agent 전용 브라우저를 완전히 종료한 뒤 다시 시도하세요.",
           "appBoundEncryptionUnsupported": "Windows 앱 바운드 암호화로 보호되어 Cindy가 이 브라우저 로그인을 복사할 수 없습니다. ‘내 브라우저 로그인 사용’을 끄고 Agent 전용 브라우저를 열어 한 번 로그인하세요."
         },
@@ -25278,6 +25279,8 @@
         "invalid": "확인이 필요한 설정이 있어요.",
         "conflict": "이 저장된 팀이 다른 곳에서 업데이트되었습니다.",
         "writeFailed": "팀 변경 사항을 저장하지 못했어요.",
+        "clearExecutionDevice": "SSH 호스트에서 실행",
+        "clearCompanion": "동반자 제거",
         "fix": {
           "executionDevice": "이 멤버가 실행되는 컴퓨터를 확인하세요.",
           "companion": "선택한 동반자를 확인하세요.",
