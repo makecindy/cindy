@@ -1191,7 +1191,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     onToolsListProjection: (diagnostic) => {
       log.info('antigravity catalog tools/list projection', { ...diagnostic });
     },
-  });
+  }, log);
   transport.onclose = () => {
     if (transport.sessionId) {
       transports.delete(transport.sessionId);
