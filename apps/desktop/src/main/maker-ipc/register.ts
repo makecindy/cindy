@@ -2201,7 +2201,6 @@ import {
 } from '../localDb/ipc/pluginWorkspaceSessions.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { deliverTeammateRefusalReceipt } from './teammateRefusalReceipt.js';
-import { GROUP_REPLY_FOLLOW_CLIENT_ID_PREFIX } from './groupReplyFollows.js';
 import { configureGroupReplyFollows, notifyGroupReplyFollows, resumeGroupReplyFollows } from './groupReplyFollows.desktop.js';
 import {
   classifyChildTaskTerminalFailure,
@@ -16756,7 +16755,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const durableDelivery = qClientId.startsWith('schedule-delivery:')
           || qClientId.startsWith('teammate-refusal:')
           || qClientId.startsWith('child-task-failure:')
-          || qClientId.startsWith(GROUP_REPLY_FOLLOW_CLIENT_ID_PREFIX);
+          || qClientId.startsWith('group-reply-follow:');
         if (durableDelivery) {
           await inputCoordinator.ensureQueueRestored(targetSessionId);
           const persisted = await getPersistedInputClientIds(targetSessionId, [qClientId]);

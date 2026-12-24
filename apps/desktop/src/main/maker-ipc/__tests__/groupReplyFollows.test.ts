@@ -71,6 +71,10 @@ describe('group reply follow-ups', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
+  it('uses the client id prefix that register.ts lists as a durable delivery', () => {
+    expect(GROUP_REPLY_FOLLOW_CLIENT_ID_PREFIX).toBe('group-reply-follow:');
+  });
+
   it('ignores unrelated main timeline chatter and delivers a thread reply to the asking task', async () => {
     const h = harness();
     h.start();
