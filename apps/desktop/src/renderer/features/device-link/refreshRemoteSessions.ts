@@ -769,7 +769,7 @@ async function runRefreshRemoteDeviceSchedule(
           if (unresponsiveDevicesStore.has(deviceId)) return { result: 'gave-up' };
           upstreamFence = capturePeerUpstreamAttempt(deviceId);
           const raw = await window.electronAPI.deviceLink.invoke(
-            deviceId, 'maker:schedule:list', [null, { sessionBindings: true }],
+            deviceId, 'maker:schedule:list', [null, { summaryOnly: true }],
           );
           if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
             return { result: 'superseded' };

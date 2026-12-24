@@ -31,6 +31,7 @@ sources:
   - "apps/desktop/src/renderer/lib/makerChatStore.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
   - "apps/mobile/src/session/useSessionListActions.ts"
+  - "packages/maker-shared/src/liveTaskPriority.ts"
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
@@ -92,6 +93,8 @@ verifiedRevision: 825d9da90b382f389a11fa93b36afd6b770a2179
 打开自动清理后，符合闲置期限的独占副本可以休眠。Cindy 会保留未提交改动、运行中、排队中、等待回复、被自动化或其他任务使用的工作区。需要备份大文件但预计腾不出多少空间时，也会保留副本。下次发送消息会自动恢复。
 
 普通任务点 **完成** 仍按原规则归档。要继续时，打开历史任务，直接发送新消息。Cindy 会尝试恢复任务和工作区。若恢复失败，先处理恢复提示，再重试发送。
+
+任务绑定的自动化如果 10 分钟内还会再次运行，新结果会先留在收件箱的 **进行中**。到时间后没有开始运行，任务才会移到 **待处理**。运行失败或需要你回答时，任务会立即移到 **待处理**。
 
 在手机收件箱里左滑置顶、仍绑定聊天或有自动化跟进的任务，点 **完成**。如果电脑上已有新进展，Cindy 会刷新列表，保留任务和新回复的未读标记，并在列表底部短暂提示。查看最新内容后，仍想标为已处理时，再点一次 **完成**。
 

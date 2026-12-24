@@ -125,6 +125,7 @@ import {
   createVoiceSessionController,
   summarizeInteractionRequestForVoice,
 } from './voiceSessionController.js';
+import { queryAutoRunTimings } from '../localDb/autoRunTimings.js';
 import {
   queryFollowingSessionIds,
   queryVisibleOpenSessionTarget,
@@ -23638,6 +23639,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     moveStoredControlMessage,
     queryVisibleSessions: () => queryVisibleTaskInboxRows(getDbClient().drizzle),
     queryFollowingSessionIds: () => queryFollowingSessionIds(getDbClient().drizzle),
+    queryAutoRunTimings: () => queryAutoRunTimings(getDbClient().drizzle),
     isProjectMuted: isSessionProjectMutedSync,
     createBatchActivityReader: (persisted, rows) => {
       const terminalErrors = new Map(rows.map((row) => [row.id, row.terminalErrorAt]));
