@@ -58,6 +58,9 @@ export interface DmThreadTabState {
   rootClientId: string;
   threadSessionId?: string | null;
   title?: string;
+  deviceId?: string;
+  deviceName?: string;
+  botName?: string;
 }
 
 export function hydrateGroupThreadTabState(raw: unknown): GroupThreadTabState {
@@ -101,6 +104,9 @@ export function hydrateDmThreadTabState(raw: unknown): DmThreadTabState {
       ? { threadSessionId: obj.threadSessionId }
       : {}),
     ...(typeof obj.title === 'string' && obj.title ? { title: obj.title } : {}),
+    ...(typeof obj.deviceId === 'string' && obj.deviceId ? { deviceId: obj.deviceId } : {}),
+    ...(typeof obj.deviceName === 'string' && obj.deviceName ? { deviceName: obj.deviceName } : {}),
+    ...(typeof obj.botName === 'string' && obj.botName ? { botName: obj.botName } : {}),
   };
 }
 

@@ -295,6 +295,9 @@ export async function openDmThreadTab(opts: {
   rootClientId: string;
   threadSessionId?: string | null;
   title?: string;
+  deviceId?: string;
+  deviceName?: string;
+  botName?: string;
 }): Promise<string> {
   const sessionId = opts.sidebarSessionId ?? opts.rootSessionId;
   const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId);
@@ -319,14 +322,19 @@ export async function openDmThreadTab(opts: {
   });
 
   if (existing) {
-    if (opts.threadSessionId || opts.title) {
+    const existingState = hydrateDmThreadTabState(existing.state);
+    const deviceChanged = Boolean(opts.deviceId && existingState.deviceId !== opts.deviceId);
+    if (opts.threadSessionId || opts.title || deviceChanged) {
       await patchTabState(sessionId, existing.id, (current) => {
         const prev = hydrateDmThreadTabState(current);
         return {
           ...prev,
-          ...(opts.threadSessionId && !prev.threadSessionId
-            ? { threadSessionId: opts.threadSessionId }
-            : {}),
+          ...(opts.deviceId ? { deviceId: opts.deviceId } : {}),
+          ...(opts.deviceName && (deviceChanged || !prev.deviceName) ? { deviceName: opts.deviceName } : {}),
+          ...(opts.botName && (deviceChanged || !prev.botName) ? { botName: opts.botName } : {}),
+          ...(deviceChanged
+            ? (opts.threadSessionId ? { threadSessionId: opts.threadSessionId } : { threadSessionId: undefined })
+            : (opts.threadSessionId && !prev.threadSessionId ? { threadSessionId: opts.threadSessionId } : {})),
           ...(opts.title && !prev.title ? { title: opts.title } : {}),
         };
       });
@@ -359,6 +367,9 @@ export async function openDmThreadTab(opts: {
     rootClientId: opts.rootClientId,
     ...(opts.threadSessionId ? { threadSessionId: opts.threadSessionId } : {}),
     ...(opts.title ? { title: opts.title } : {}),
+    ...(opts.deviceId ? { deviceId: opts.deviceId } : {}),
+    ...(opts.deviceName ? { deviceName: opts.deviceName } : {}),
+    ...(opts.botName ? { botName: opts.botName } : {}),
   };
 
   if (isSidebarTabWindow()) {
