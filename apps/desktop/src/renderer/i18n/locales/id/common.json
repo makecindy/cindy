@@ -1390,7 +1390,7 @@
     "windowsmismatch": "Layanan terdaftar tidak cocok dengan versi Cindy ini.",
     "windowsrefused": "Layanan berjalan tetapi tidak menerima koneksi.",
     "windowsinstallRequired": "Komponen layar kunci perlu disiapkan.",
-    "windowsSessionHint": "Persetujuan admin hanya berlaku untuk sesi ini. Berikan izin lagi setelah Cindy dimulai ulang atau diperbarui.",
+    "windowsSessionHint": "Persetujuan admin hanya berlaku selama Cindy berjalan. Berikan izin lagi setelah Cindy dimulai ulang atau diperbarui.",
     "windowsunavailable": "Kontrol layar kunci tidak dapat diverifikasi. Periksa lagi.",
     "windowsEnable": "Otorisasi",
     "windowsDisable": "Hapus layanan",

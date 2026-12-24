@@ -1408,7 +1408,7 @@
     "windowsmismatch": "El servicio registrado no coincide con esta versión de Cindy.",
     "windowsrefused": "El servicio está en ejecución pero no aceptó la conexión.",
     "windowsinstallRequired": "Hay que preparar los componentes de la pantalla de bloqueo.",
-    "windowsSessionHint": "La autorización del administrador solo vale para esta sesión. Vuelve a autorizar tras reiniciar o actualizar Cindy.",
+    "windowsSessionHint": "La autorización del administrador solo es válida mientras Cindy esté en ejecución. Vuelve a autorizar tras reiniciar o actualizar Cindy.",
     "windowsunavailable": "No se pudo verificar el control de la pantalla de bloqueo. Vuelve a comprobarlo.",
     "windowsEnable": "Autorizar",
     "windowsDisable": "Quitar servicio",

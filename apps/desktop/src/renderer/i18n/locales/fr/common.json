@@ -1408,7 +1408,7 @@
     "windowsmismatch": "Le service enregistré ne correspond pas à cette version de Cindy.",
     "windowsrefused": "Le service fonctionne mais n’a pas accepté la connexion.",
     "windowsinstallRequired": "Les composants de l’écran verrouillé doivent être préparés.",
-    "windowsSessionHint": "L’autorisation administrateur vaut uniquement pour cette session. Renouvelez-la après un redémarrage ou une mise à jour de Cindy.",
+    "windowsSessionHint": "L’autorisation administrateur reste valable uniquement tant que Cindy fonctionne. Renouvelez-la après un redémarrage ou une mise à jour de Cindy.",
     "windowsunavailable": "Impossible de vérifier le contrôle de l’écran verrouillé. Vérifiez à nouveau.",
     "windowsEnable": "Autoriser",
     "windowsDisable": "Supprimer le service",
