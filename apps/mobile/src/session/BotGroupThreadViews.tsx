@@ -17,7 +17,7 @@ import { BotGroupMarkdownText } from './BotGroupMessageText';
 import type { BotGroupMentionContext } from './botGroupMentions';
 import type { ResolveRemoteMediaFn } from './remoteMedia';
 
-type BotGroupThreadSummary = Pick<BotGroupMessageView, 'replyCount' | 'threadPreview' | 'threadUnread'>;
+type BotGroupThreadSummary = Pick<BotGroupMessageView, 'replyCount' | 'threadPreview'>;
 
 export function BotGroupThreadEntry({ message, summary, topicExcerpt, identityFor, onPress }: {
   message: BotGroupMessageView; summary?: BotGroupThreadSummary; topicExcerpt?: string; identityFor: BotGroupIdentityLookup; onPress(): void;
@@ -27,7 +27,6 @@ export function BotGroupThreadEntry({ message, summary, topicExcerpt, identityFo
   const triggerMessageLongPress = useTriggerMessageLongPress();
   const replyCount = summary?.replyCount ?? message.replyCount ?? (message.threadShare ? 1 : 0);
   const threadPreview = summary?.threadPreview ?? message.threadPreview ?? message.threadShare?.threadPreview;
-  const threadUnread = summary?.threadUnread ?? message.threadUnread ?? message.threadShare?.threadUnread;
   const responders = threadPreview?.responders ?? threadPreview?.replies ?? [];
   const fromTopic = !!message.threadShare;
   return <ChatThreadSummary compact pill={fromTopic}
@@ -35,7 +34,7 @@ export function BotGroupThreadEntry({ message, summary, topicExcerpt, identityFo
     leadingLabel={fromTopic ? t('groupChat.thread.repliedToTopic') : undefined}
     leadingTestID={fromTopic ? 'botGroup.thread.shareOrigin' : undefined}
     topicExcerpt={fromTopic ? topicExcerpt : undefined}
-    replyCount={replyCount} unreadDot={!!threadUnread?.count}
+    replyCount={replyCount}
     trailing={<ChevronRight size={iconSize.xs} strokeWidth={iconStroke.regular} color={colors.textTertiary} />}
     avatars={fromTopic ? [] : responders.slice(0, 3).map(reply => <BotGroupAvatar key={reply.id} deviceId="" online identity={identityFor(reply.authorBotId ?? '', reply.authorName)} size={iconSize.md} />)}
     onPress={onPress} onLongPress={fromTopic ? (triggerMessageLongPress ?? undefined) : undefined} testID={`botGroup.thread.${message.id}`}

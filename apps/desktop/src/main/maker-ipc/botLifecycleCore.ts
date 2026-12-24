@@ -16,6 +16,7 @@ import {
 import { withBotProfileLocks } from './botProfileLock.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { resolveBotCanonicalSession } from './botCanonicalSessionRegistry.js';
+import { companionHomes } from '../companion-cloud/homes.js';
 
 export interface BotDeletedContext {
   keepLocalProject: boolean;
@@ -401,6 +402,9 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         }
         try {
           assertOwnerUnchanged();
+          if (!options?.skipCloudRetire && (companionHomes.isShadowed(request.botId) || !companionHomes.isHomeHere(request.botId))) {
+            preparationWarnings.push('COMPANION_LOCAL_COPY_DELETED');
+          }
           await deps.onDeleted?.(request.botId, assertOwnerUnchanged, {
             keepLocalProject: deletion.keepLocalProject,
             retainedProjectDir,
