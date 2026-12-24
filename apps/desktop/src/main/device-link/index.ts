@@ -32,7 +32,7 @@ import { filePeerSessionStream } from './filePeerSessionRoute.js';
 import { bindSharedTaskCommands } from './sharedTaskIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { desktopDirectRuntime, retireDesktopDirectRuntime } from './directLink';
-import { assertBackgroundLinkAccepted, linkOpenCapabilities } from './backgroundLink';
+import { assertBackgroundLinkAccepted, DeviceLinkReadinessError, linkOpenCapabilities } from './backgroundLink';
 import { deviceName, initializeDeviceName, localDeviceNameCandidates } from './deviceName';
 import { buildDeviceInfo, warmDeviceModelLabel } from './deviceInfoCore';
 import {
@@ -3402,14 +3402,21 @@ function assertRemoteControlTargetEnabled(deviceId: string, allowRevoked = false
 const CONNECT_READY_TIMEOUT_MS = 1_500;
 
 async function ensureOnlineForRequest(deviceId?: string): Promise<void> {
-  if (isDelegatedToLiveDaemon()) {
-    await waitForDaemonEdgeOnline(CONNECT_READY_TIMEOUT_MS);
-    return;
+  try {
+    if (isDelegatedToLiveDaemon()) {
+      await waitForDaemonEdgeOnline(CONNECT_READY_TIMEOUT_MS);
+      return;
+    }
+    const connection = deviceId ? client?.connectionFor(deviceId) : client;
+    if (!connection || connection.getStatus() === 'online'
+      || (deviceId && client?.hasOfflineDirectPath(deviceId))) return;
+    await connection.waitUntilOnline(CONNECT_READY_TIMEOUT_MS);
+  } catch (error) {
+    if (error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED') {
+      throw new DeviceLinkReadinessError(error);
+    }
+    throw error;
   }
-  const connection = deviceId ? client?.connectionFor(deviceId) : client;
-  if (!connection || connection.getStatus() === 'online'
-    || (deviceId && client?.hasOfflineDirectPath(deviceId))) return;
-  await connection.waitUntilOnline(CONNECT_READY_TIMEOUT_MS);
 }
 
 const openLinkCloseEpochs = new Map<string, number>();

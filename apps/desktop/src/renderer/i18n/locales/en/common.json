@@ -27673,6 +27673,8 @@
     "reading": "Reading settings on “{{name}}”…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "Cindy on “{{name}}” is too old to move from. Update Cindy on that computer, then try again",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Couldn't read settings. Check this computer’s connection and try again.",
+      "SETUP_READ_FAILED": "Couldn't read settings from “{{name}}”. Try again.",
       "SETUP_SOURCE_UNAVAILABLE": "Couldn't read settings on “{{name}}”. That computer needs to be online with “Allow same-account devices to control this machine” turned on",
       "SETUP_SNAPSHOT_INVALID": "Settings from “{{name}}” couldn't be read. This happens when the two computers run different Cindy versions; update both to the same version, then try again",
       "SETUP_PLAN_EXPIRED": "This list has expired. Read the settings on “{{name}}” again",
