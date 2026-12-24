@@ -267,6 +267,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     keys: Record<string, string>, headers: CustomProviderHeaderSecrets,
     credentialAgents: ReadonlySet<string> = new Set(),
     markerAgents: ReadonlySet<string> | 'all' = new Set(),
+    freshSourceModels?: Map<AgentKind, Set<string>>,
   ): CustomProviderConfig => ({ ...config, runtimes: Object.fromEntries(
     Object.entries(config.runtimes).map(([agent, runtime]) => {
       if (!runtime) return [agent, runtime];
@@ -297,8 +298,12 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           }
         } catch { }
       }
+      const freshIds = new Set<string>();
+      freshSourceModels?.set(agent as AgentKind, freshIds);
       return [agent, { ...runtime, models: runtime.models.map(model => {
-        const old = sameContext ? prior?.models.find(m => m.id === model.id)?.discoveredSource : undefined;
+        const previousModel = prior?.models.find(m => m.id === model.id);
+        const priorModel = sameContext ? previousModel : undefined;
+        const old = priorModel?.discoveredSource;
         const source = model.discoveredSource;
         const accepted = signatures.length > 0
           ? signatures.some(signature => acceptsModelSourceSnapshot(
@@ -306,7 +311,13 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           : acceptsModelSourceSnapshot(
             model.id, source, config.id, agent as AgentKind, undefined, model.discoverySnapshotId ?? source?.snapshotId);
         const { discoveredSource: _source, listedUpstream: submittedListed, missingUpstream: submittedMissing, ...rest } = model;
-        const priorModel = sameContext ? prior?.models.find(m => m.id === model.id) : undefined;
+        if (accepted && signatures.length && source?.snapshotId &&
+          source.snapshotId !== previousModel?.discoveredSource?.snapshotId &&
+          (model.route?.baseUrl ?? runtime.baseUrl).trim().replace(/\/+$/, '') === runtime.baseUrl.trim().replace(/\/+$/, '') &&
+          (model.route?.wireProtocol ?? runtime.wireProtocol) === runtime.wireProtocol &&
+          (model.route?.requestPath ?? runtime.requestPath ?? '') === (runtime.requestPath ?? '')) {
+          freshIds.add(model.id);
+        }
         const proven = markerAgents === 'all' || markerAgents.has(agent);
         const listedUpstream = sameContext && ((proven && submittedListed === true) || (priorModel?.listedUpstream === true
           && JSON.stringify(priorModel.route ?? null) === JSON.stringify(model.route ?? null)));
@@ -988,8 +999,9 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         const markerAgents = options.removeWithdrawnModels ? 'all' as const : new Set(
           Object.entries(options.listingReceipts ?? {}).flatMap(([agent, receipt]) =>
             receipt && consumeListingReceipt(receipt, config.id, agent as AgentKind) ? [agent] : []));
+        const freshSourceModels = new Map<AgentKind, Set<string>>();
         separated.config = sanitizeModelSources(separated.config, previous, keys, separated.headers,
-          new Set([...keyMutations, ...headerMutations].map(mutation => mutation.agent)), markerAgents);
+          new Set([...keyMutations, ...headerMutations].map(mutation => mutation.agent)), markerAgents, freshSourceModels);
         const codexCredentialGenerationChanged =
           keyMutations.some((mutation) => mutation.agent === 'codex') ||
           headerMutations.some((mutation) => mutation.agent === 'codex') ||
@@ -1043,7 +1055,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
               throwIpcError('INTERNAL', 'failed to remove existing OAuth credentials');
             }
           }
-          updated = await store.updateCustomProvider(config.id, separated.config);
+          updated = await store.updateCustomProvider(config.id, separated.config, undefined, { freshSourceModels });
           assertProviderMutationOwner(ownerAtIngress);
         } catch (err) {
           assertProviderMutationOwner(ownerAtIngress);
