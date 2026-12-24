@@ -113,6 +113,11 @@ function workReference(summary: HistoryWorkSummary): HistoryWorkReference {
   };
 }
 
+function isSameWorkRange(left: HistoryWorkSummary, right: HistoryWorkSummary): boolean {
+  return left.firstMessageId === right.firstMessageId && left.lastMessageId === right.lastMessageId
+    && left.messageCount === right.messageCount && left.toolCount === right.toolCount;
+}
+
 function detailCharacters(value: unknown): number {
   const pending = [value];
   const seen = new Set<object>();
@@ -1108,11 +1113,14 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     if (overlap.length >= page.items.length || !overlap.every((item, index) => {
       const next = page.items[index];
       if (item.key !== next.key || item.type !== next.type) return false;
-      if (item.type === 'work') return next.type === 'work' && item.summary.revision === next.summary.revision;
+      if (item.type === 'work') return next.type === 'work' && isSameWorkRange(item.summary, next.summary);
       return next.type === 'messages' && item.messages.length === next.messages.length
         && item.messages.every((row, i) => row.id === next.messages[i].id);
     })) return false;
     this.publish({ items: [...previous.slice(0, start), ...page.items] });
+    for (const summary of historyWorkSummaries(page.items)) {
+      if (this.state.expanded.has(summary.key)) void this.loadDetails(summary);
+    }
     return true;
   }
 
