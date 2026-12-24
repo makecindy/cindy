@@ -30,7 +30,7 @@ import { toast } from '../lib/toast';
 import { requestChatTaskFocus } from '../features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import * as transport from '../lib/makerTransport';
 import * as makerChatModule from '../lib/makerChatStore';
-import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
+import { HistoryViewController, projectHistoryView, resolveHistoryReadingTail } from '@cindy/maker-shared/message-window';
 import { clearSessionScroll, invalidateSessionScrollBookmark, readSessionScroll, resetSessionScrollToLatest, saveSessionScroll } from '../lib/sessionScrollStore';
 import { remoteProjectsStore } from '../features/device-link/remoteProjectsStore';
 import { dispatchInputDeviceAction } from '../lib/inputDeviceActions';
@@ -875,6 +875,134 @@ describe('MessageStream follow-latest lifecycle', () => {
       });
 
       expect(view.viewport.querySelector('[data-message-client-id="message-219"]:not([data-message-placeholder])')).not.toBeNull();
+      expect(readSessionScroll(sessionId)).toMatchObject({ isNearBottom: true });
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it.each(['new-message', 'bookmark-invalidated'] as const)(
+    'moves to the latest messages after a hidden %s event', async (event) => {
+      const sessionId = `retained-hidden-${event}`;
+      const messages = Array.from({ length: 220 }, (_, index): ChatMessage => ({
+        clientId: `message-${index}`,
+        role: 'user',
+        content: `Message ${index}`,
+      }));
+      saveSessionScroll(sessionId, {
+        windowAnchorKey: null,
+        viewportTopKey: 'msg-message-100',
+        restoreClientId: 'message-100',
+        offset: 0,
+        isNearBottom: false,
+        readingTail: resolveHistoryReadingTail(undefined, messages),
+      });
+      const view = mountStream(sessionId, undefined, 'raw', messages, {}, true);
+      const latest = event === 'new-message'
+        ? [...messages, { clientId: 'message-220', role: 'assistant' as const, content: 'New reply' }]
+        : messages;
+      const latestClientId = event === 'new-message' ? 'message-220' : 'message-219';
+      try {
+        expect(view.viewport.querySelector('[data-message-client-id="message-100"]:not([data-message-placeholder])')).not.toBeNull();
+        fireEvent.wheel(view.viewport, { deltaY: -20 });
+        act(() => {
+          view.setActivityMode('hidden');
+          view.renderStream(messages, 'raw');
+        });
+        if (event === 'new-message') {
+          act(() => view.renderStream(latest, 'raw'));
+        } else {
+          act(() => invalidateSessionScrollBookmark(sessionId));
+        }
+        act(() => {
+          view.setActivityMode('visible');
+          view.renderStream(latest, 'raw');
+        });
+        await act(async () => {
+          await new Promise<void>((resolveFrame) => requestAnimationFrame(() => requestAnimationFrame(() => resolveFrame())));
+        });
+
+        expect(view.viewport.querySelector(`[data-message-client-id="${latestClientId}"]:not([data-message-placeholder])`)).not.toBeNull();
+        expect(readSessionScroll(sessionId)).toMatchObject({ isNearBottom: true });
+      } finally {
+        view.dispose();
+      }
+    },
+  );
+
+  it('preserves the saved reading position when the retained message tail is unchanged', async () => {
+    const sessionId = 'retained-hidden-unchanged-tail';
+    const messages = Array.from({ length: 220 }, (_, index): ChatMessage => ({
+      clientId: `message-${index}`,
+      role: 'user',
+      content: `Message ${index}`,
+    }));
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-message-100',
+      restoreClientId: 'message-100',
+      offset: 0,
+      isNearBottom: false,
+      readingTail: resolveHistoryReadingTail(undefined, messages),
+    });
+    const view = mountStream(sessionId, undefined, 'raw', messages, {}, true);
+    try {
+      fireEvent.wheel(view.viewport, { deltaY: -20 });
+      act(() => {
+        view.setActivityMode('hidden');
+        view.renderStream(messages, 'raw');
+      });
+      act(() => {
+        view.setActivityMode('visible');
+        view.renderStream(messages, 'raw');
+      });
+      await act(async () => {
+        await new Promise<void>((resolveFrame) => requestAnimationFrame(() => requestAnimationFrame(() => resolveFrame())));
+      });
+
+      expect(view.viewport.querySelector('[data-message-client-id="message-100"]:not([data-message-placeholder])')).not.toBeNull();
+      expect(view.viewport.querySelector('[data-message-client-id="message-219"]:not([data-message-placeholder])')).toBeNull();
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('waits for the retained reading tail before deciding whether to restore an old anchor', async () => {
+    const sessionId = 'retained-hidden-tail-not-ready';
+    const messages = Array.from({ length: 220 }, (_, index): ChatMessage => ({
+      clientId: `message-${index}`,
+      role: 'user',
+      content: `Message ${index}`,
+    }));
+    const latest = [...messages, { clientId: 'message-220', role: 'assistant' as const, content: 'New reply' }];
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-message-100',
+      restoreClientId: 'message-100',
+      offset: 0,
+      isNearBottom: false,
+      readingTail: resolveHistoryReadingTail(undefined, messages),
+    });
+    const view = mountStream(sessionId, undefined, 'outline', messages, {}, true);
+    try {
+      fireEvent.wheel(view.viewport, { deltaY: -20 });
+      act(() => {
+        view.setActivityMode('hidden');
+        view.renderStream(messages, 'outline');
+      });
+      act(() => view.renderStream(latest, 'outline'));
+      act(() => {
+        view.setActivityMode('visible');
+        view.renderStream(latest, 'outline');
+      });
+
+      expect(view.viewport.querySelector('[data-message-client-id="message-100"]:not([data-message-placeholder])')).not.toBeNull();
+      act(() => view.renderStream(latest, 'raw'));
+      await act(async () => {
+        await new Promise<void>((resolveFrame) => requestAnimationFrame(() => requestAnimationFrame(() => resolveFrame())));
+      });
+
+      expect(view.viewport.querySelector('[data-message-client-id="message-220"]:not([data-message-placeholder])')).not.toBeNull();
       expect(readSessionScroll(sessionId)).toMatchObject({ isNearBottom: true });
     } finally {
       view.dispose();

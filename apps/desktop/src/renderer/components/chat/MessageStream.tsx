@@ -416,6 +416,7 @@ import {
   resolveWindowCoverageLossAction,
   selectTailUserMessageId,
   readFollowLatestRequestKey,
+  requestFollowLatest,
   shouldBumpSendFollowCancelOnScroll,
   subscribeFollowLatestRequests,
   REPIN_AT_BOTTOM_PX,
@@ -4926,21 +4927,35 @@ export function MessageStream({
 
   const activityDeactivatedRef = useRef(false);
   const pinnedOnActivityRestoreRef = useRef(false);
+  const activityTailValidationPendingRef = useRef(false);
+  const [activityFollowLatestPending, setActivityFollowLatestPending] = useState(false);
   useLayoutEffect(() => {
     if (activityDeactivatedRef.current) {
       activityDeactivatedRef.current = false;
       const el = scrollRef.current;
       if (el) {
         const followRequested = readFollowLatestRequestKey(sessionId) !== prevFollowLatestRequestKeyRef.current;
-        if (followRequested) {
-          return;
-        }
-        if (isNearBottomRef.current) {
-          pinnedOnActivityRestoreRef.current = true;
-          pinToBottomRef.current(true);
-        } else {
+        if (!followRequested) {
           const snap = scrollKey ? readSessionScroll(scrollKey) : null;
-          if (snap && !snap.isNearBottom) {
+          const restoreBookmarkIsCurrent = shouldRestoreSessionScrollSnapshot(snap ?? undefined, readingTailRef.current);
+          const localBookmarkWasReading = restoreSnapshotRef.current?.isNearBottom === false ||
+            firstVisibleItemKeyRef.current !== null || !isNearBottomRef.current;
+          const resetBookmarkWhileHidden = !snap || (snap.isNearBottom && localBookmarkWasReading);
+          if (sessionId && scrollKey && !focusMessageClientId && (
+            bookmarkInvalidatedRef.current ||
+            resetBookmarkWhileHidden ||
+            (snap?.isNearBottom === false && !restoreBookmarkIsCurrent)
+          )) {
+            bookmarkInvalidatedRef.current = false;
+            resetSessionScrollToLatest(scrollKey);
+            setActivityFollowLatestPending(true);
+            requestFollowLatest(sessionId);
+          } else if (!entryTailReady && snap?.isNearBottom === false && !focusMessageClientId) {
+            activityTailValidationPendingRef.current = true;
+          } else if (isNearBottomRef.current) {
+            pinnedOnActivityRestoreRef.current = true;
+            pinToBottomRef.current(true);
+          } else if (snap && !snap.isNearBottom) {
             restoreSnapshotRef.current = snap;
             restoringRef.current = true;
             restoreCancelledRef.current = false;
@@ -4958,6 +4973,17 @@ export function MessageStream({
       activityDeactivatedRef.current = true;
     };
   }, [scrollKey, sessionId, reconcileMessageViewport]);
+
+  useLayoutEffect(() => {
+    if (!entryTailReady || !activityTailValidationPendingRef.current) return;
+    activityTailValidationPendingRef.current = false;
+    if (!sessionId || !scrollKey || focusMessageClientId) return;
+    const snap = readSessionScroll(scrollKey);
+    if (shouldRestoreSessionScrollSnapshot(snap ?? undefined, readingTailRef.current)) return;
+    resetSessionScrollToLatest(scrollKey);
+    setActivityFollowLatestPending(true);
+    requestFollowLatest(sessionId);
+  }, [entryTailReady, focusMessageClientId, scrollKey, sessionId]);
 
   useLayoutEffect(() => {
     return () => {
@@ -5703,9 +5729,7 @@ export function MessageStream({
       pinToBottom(true);
     }
   }, [hasTerminalError, latestTurnReplyKey, pinToBottom]);
-  useLayoutEffect(() => {
-    if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
-    prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
+  const applyFollowLatest = useCallback(() => {
     if (section) void onResumeTimeline?.();
     explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
     if (typeof turnTopAnchoredKeyRef !== 'undefined') {
@@ -5743,6 +5767,12 @@ export function MessageStream({
     onResumeTimeline,
     pinToBottom,
   ]);
+  useLayoutEffect(() => {
+    if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey && !activityFollowLatestPending) return;
+    prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
+    if (activityFollowLatestPending) setActivityFollowLatestPending(false);
+    applyFollowLatest();
+  }, [activityFollowLatestPending, applyFollowLatest, followLatestRequestKey]);
 
   const scrollToBottomSmooth = useCallback(() => {
     const el = scrollRef.current;
