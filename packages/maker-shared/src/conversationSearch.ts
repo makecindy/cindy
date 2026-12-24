@@ -344,24 +344,36 @@ export function filterResultsByRequestFilters(
   response: ConversationSearchResponse,
   request: Pick<ConversationSearchRequest, 'filters' | 'includeArchived'>,
 ): ConversationSearchResponse {
-  const filters = request.filters ?? {};
-  const allowedDirs = normalizeWorkingDirSet(filters.workingDirs);
-  const activityCutoff = cutoffForLastActivity(filters.lastActivity ?? 'all');
   const status = conversationSearchStatusScope(request);
+  const matches = createConversationSearchSessionFilter({ ...request.filters, status });
+  return { ...response, results: response.results.filter((item) => matches(item.session) && isSearchableSession(item.session, status)) };
+}
+
+export function createConversationSearchDirectoryFilter(workingDirs: string[] | null | undefined) {
+  const allowedDirs = normalizeWorkingDirSet(workingDirs);
+  return (dir: string | null | undefined) => matchesWorkingDirSet(dir, allowedDirs);
+}
+
+export function createConversationSearchSessionFilter(
+  filters: ConversationSearchRequest['filters'] = {},
+  now = Date.now(),
+) {
+  const matchesDirectory = createConversationSearchDirectoryFilter(filters.workingDirs);
+  const activityCutoff = cutoffForLastActivity(filters.lastActivity ?? 'all', now);
+  const status = filters.status ?? 'all';
   const agentKind = filters.agentKind ?? 'all';
-  return {
-    ...response,
-    results: response.results.filter((item) => {
-      if (!CINDY_MAKE_ENABLED && isCindyMakeSource(item.session.source)) return false;
-      if (!matchesPluginSessionSource(item.session, filters.pluginSource)) return false;
-      if (!matchesWorkingDirSet(sessionTaskProjectDirectory(item.session), allowedDirs)) return false;
-      if (!matchesStatus(item.session.status, status) || !isSearchableSession(item.session, status)) return false;
-      if (agentKind !== 'all' && (item.session.source === 'plugin-page' || item.session.agentKind !== agentKind)) return false;
-      if (activityCutoff !== null && sessionActivityMs(item.session) < activityCutoff) {
-        return false;
-      }
-      return true;
-    }),
+  return (session: Parameters<typeof sessionTaskProjectDirectory>[0] & Parameters<typeof matchesPluginSessionSource>[0] & {
+    status: string;
+    agentKind: string;
+    userSendAt?: string | null;
+    updatedAt: string;
+  }): boolean => {
+    if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) return false;
+    if (!matchesPluginSessionSource(session, filters.pluginSource)) return false;
+    if (!matchesDirectory(sessionTaskProjectDirectory(session))) return false;
+    if (!matchesStatus(session.status, status)) return false;
+    if (agentKind !== 'all' && (session.source === 'plugin-page' || session.agentKind !== agentKind)) return false;
+    return activityCutoff === null || sessionActivityMs(session) >= activityCutoff;
   };
 }
 
@@ -422,13 +434,13 @@ function matchesStatus(
   return status === filter;
 }
 
-function cutoffForLastActivity(lastActivity: ConversationSearchLastActivityFilter): number | null {
+function cutoffForLastActivity(lastActivity: ConversationSearchLastActivityFilter, now: number): number | null {
   if (lastActivity === 'all') return null;
-  return Date.now() - LAST_ACTIVITY_DAY_COUNTS[lastActivity] * DAY_MS;
+  return now - LAST_ACTIVITY_DAY_COUNTS[lastActivity] * DAY_MS;
 }
 
 function sessionActivityMs(
-  session: Pick<ConversationSearchSessionSummary, 'userSendAt' | 'updatedAt'>,
+  session: { userSendAt?: string | null; updatedAt: string },
 ): number {
   return Math.max(parseActivityMs(session.userSendAt), parseActivityMs(session.updatedAt));
 }

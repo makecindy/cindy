@@ -21,6 +21,7 @@ import {
   applyRemoteProjectArchive,
   classifyProjectArchiveApplyOutcome,
   previewRemoteProjectArchive,
+  projectListState,
 } from '@/session/projectArchive';
 import { createMobileCheckoutOperationId } from '@/session/useMobileCheckout';
 
@@ -183,6 +184,25 @@ describe('remoteRecentWorkdirs', () => {
 });
 
 describe('projectArchive', () => {
+  it.each([
+    ['active', 'archived', 'unarchive', 'archive'],
+    ['archived', 'active', 'archive', 'unarchive'],
+  ] as const)('uses the visible %s → %s status for the project menu and preview, then resets', async (
+    initial, filter, filteredAction, resetAction,
+  ) => {
+    const invoke = vi.fn(async () => []) as unknown as <T>(d: string, c: string, a: unknown[]) => Promise<T>;
+    for (const [search, expected, action] of [[filter, filter, filteredAction], ['all', initial, resetAction]] as const) {
+      const state = projectListState(initial, search);
+      expect(state).toEqual({ listStatus: expected, projectBulkArchiveMode: action });
+      await previewRemoteProjectArchive({
+        invoke, deviceId: 'dev-1', directory: '/repo/app', action: state.projectBulkArchiveMode,
+      });
+      expect(invoke).toHaveBeenLastCalledWith('dev-1', 'local-db:sessions:project-archive', [
+        { operation: 'preview', directory: '/repo/app', action },
+      ]);
+    }
+  });
+
   it('rejects project archive previews containing any malformed member instead of partially applying', async () => {
     const invoke = vi.fn(async () => [
       { id: 's1', blocked: null, hasWorktree: false },

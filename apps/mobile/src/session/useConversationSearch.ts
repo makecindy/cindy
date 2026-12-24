@@ -1,4 +1,4 @@
-import { conversationSearchPluginSource } from '@cindy/maker-shared/conversation-search';
+import { conversationSearchPluginSource, createConversationSearchDirectoryFilter } from '@cindy/maker-shared/conversation-search';
 import type { PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import { useRetainedHomeState, type HomeViewSession } from './homeViewSession';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -22,6 +22,7 @@ import {
 } from '@/session/conversationSearch';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSessionListItem } from '@/session/sessionList';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { useStableValue } from '@/utils/useStableValue';
 import type { ProjectAliasDisplayIndex } from '@cindy/maker-shared/project-alias-sync';
 import type {
@@ -36,12 +37,17 @@ export const CONVERSATION_SEARCH_DEBOUNCE_MS = 250;
 
 export type ConversationSearchStatus = 'idle' | 'searching' | 'ready';
 
+export function useConversationSearchStatusFilter(retainedState?: HomeViewSession) {
+  return useRetainedHomeState<ConversationSearchStatusFilter>(retainedState, 'search.statusFilter', 'all');
+}
+
 export function useConversationSearch({
   origins,
   enabled,
   retainedState,
   lockedWorkingDirs,
   projects,
+  projectsReady = true,
   projectAliases,
   pluginSources,
 }: {
@@ -50,6 +56,7 @@ export function useConversationSearch({
   retainedState?: HomeViewSession;
   lockedWorkingDirs?: string[] | null;
   projects?: readonly ConversationSearchProjectOption[];
+  projectsReady?: boolean;
   projectAliases?: ProjectAliasDisplayIndex;
   pluginSources?: PluginSessionFilter;
 }): {
@@ -68,9 +75,11 @@ export function useConversationSearch({
   lastActivityFilter: ConversationSearchLastActivityFilter;
   setLastActivityFilter: (value: ConversationSearchLastActivityFilter) => void;
   projectSelection: ConversationSearchProjectSelection;
+  physicalProjectSelection: ConversationSearchProjectSelection;
   setProjectSelection: (value: ConversationSearchProjectSelection) => void;
   lockedWorkingDirs: string[] | null;
   activeFilterCount: number;
+  scopedOrigins: readonly ConversationSearchDeviceOrigin[];
   resetFilters: () => void;
 } {
   const { invoke } = useDeviceLinkActions();
@@ -81,18 +90,33 @@ export function useConversationSearch({
   const [results, setResults] = useState<ConversationSearchListItem[]>([]);
   const [poolCapped, setPoolCapped] = useState(false);
   const [sortBy, setSortBy] = useRetainedHomeState<ConversationSearchSortBy>(retainedState, 'search.sortBy', 'relevance');
-  const [statusFilter, setStatusFilter] = useRetainedHomeState<ConversationSearchStatusFilter>(retainedState, 'search.statusFilter', 'all');
+  const [statusFilter, setStatusFilter] = useConversationSearchStatusFilter(retainedState);
   const [agentFilter, setAgentFilter] = useRetainedHomeState<ConversationSearchAgentFilter>(retainedState, 'search.agentFilter', 'all');
   const [lastActivityFilter, setLastActivityFilter] =
     useRetainedHomeState<ConversationSearchLastActivityFilter>(retainedState, 'search.lastActivityFilter', 'all');
-  const [projectSelection, setProjectSelection] = useRetainedHomeState<ConversationSearchProjectSelection>(retainedState, 'search.projectSelection', 'all');
+  const [physicalProjectSelection, setPhysicalProjectSelection] =
+    useRetainedHomeState<ConversationSearchProjectSelection>(retainedState, 'search.projectSelection', 'all');
   const requestSeq = useRef(0);
   const unnamedLabel = t('session.menu.unnamedTitle');
-  const visibleProjectKeys = useMemo(
-    () => (projects ?? []).map((project) => project.key),
-    [projects],
-  );
-  const visibleKey = visibleProjectKeys.join('|');
+  const projectKeys = useMemo(() => new Map(
+    (projects ?? []).map(project => [project.key, project.physicalProjects?.map(member => member.key) ?? [project.key]]),
+  ), [projects]);
+  const projectSelection = useMemo(() => {
+    if (physicalProjectSelection === 'all' || !projectKeys.size) return physicalProjectSelection;
+    const selected = new Set(physicalProjectSelection);
+    return [...projectKeys].filter(([, keys]) => keys.some(key => selected.has(key))).map(([key]) => key);
+  }, [physicalProjectSelection, projectKeys]);
+  const setProjectSelection = useStableCallback((next: ConversationSearchProjectSelection) => {
+    if (next === 'all') return setPhysicalProjectSelection('all');
+    setPhysicalProjectSelection(previous => {
+      const selected = new Set(previous === 'all' ? [] : previous);
+      return next.flatMap(key => {
+        const keys = projectKeys.get(key) ?? [];
+        const retained = keys.filter(id => selected.has(id));
+        return retained.length ? retained : keys;
+      });
+    });
+  });
   const lockedDirs = useMemo(
     () => (lockedWorkingDirs?.length ? [...lockedWorkingDirs] : null),
     [lockedWorkingDirs?.join('|') ?? ''],
@@ -102,20 +126,23 @@ export function useConversationSearch({
       () =>
         (lockedDirs
           ? [...origins]
-          : scopedConversationSearchOrigins(origins, projectSelection, projects ?? [])
+          : scopedConversationSearchOrigins(origins, physicalProjectSelection, projects ?? [])
         )
           .map((origin) => ({
             ...origin,
             workingDirs: origin.workingDirs ? [...origin.workingDirs].sort() : null,
           }))
           .sort((a, b) => a.deviceId.localeCompare(b.deviceId)),
-      [lockedDirs, origins, projectSelection, projects],
+      [lockedDirs, origins, physicalProjectSelection, projects],
     ),
     (a, b) => JSON.stringify(a) === JSON.stringify(b),
   );
   const inDeviceScope = useMemo(() => {
-    const deviceIds = new Set(scopedOrigins.map(origin => origin.deviceId));
-    return (item: RemoteSessionListItem) => deviceIds.has(item.session.deviceLinkDeviceId ?? '');
+    const directories = new Map(scopedOrigins.map(origin => [
+      origin.deviceId, createConversationSearchDirectoryFilter(origin.workingDirs),
+    ]));
+    return (item: RemoteSessionListItem & Pick<ConversationSearchListItem, 'searchProjectDir'>) =>
+      directories.get(item.session.deviceLinkDeviceId ?? '')?.(item.searchProjectDir) ?? false;
   }, [scopedOrigins]);
   const visibleResults = useMemo(() => results.filter(inDeviceScope), [results, inDeviceScope]);
   const currentScope = useRef(inDeviceScope);
@@ -126,9 +153,10 @@ export function useConversationSearch({
     !('searchLocallyCached' in item) || currentScope.current(item), []);
 
   useEffect(() => {
-    if (!projects) return;
-    setProjectSelection((current) => reconcileConversationSearchProjectSelection(current, visibleProjectKeys));
-  }, [projects, visibleKey, visibleProjectKeys]);
+    if (!projects || !projectsReady) return;
+    const visible = [...projectKeys.values()].flat();
+    setPhysicalProjectSelection(current => reconcileConversationSearchProjectSelection(current, visible));
+  }, [projects, projectsReady, projectKeys, setPhysicalProjectSelection]);
 
   const workingDirs = useMemo(
     () => conversationSearchWorkingDirs({ lockedWorkingDirs: lockedDirs }),
@@ -146,7 +174,7 @@ export function useConversationSearch({
     setAgentFilter('all');
     setLastActivityFilter('all');
     setProjectSelection('all');
-  }, []);
+  }, [setAgentFilter, setLastActivityFilter, setProjectSelection, setStatusFilter]);
 
   useLayoutEffect(() => {
     const trimmed = query.trim();
@@ -247,9 +275,11 @@ export function useConversationSearch({
     lastActivityFilter,
     setLastActivityFilter,
     projectSelection,
+    physicalProjectSelection,
     setProjectSelection,
     lockedWorkingDirs: lockedDirs,
     activeFilterCount,
+    scopedOrigins,
     resetFilters,
   };
 }
