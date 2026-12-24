@@ -3436,6 +3436,67 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus).toMatchObject({ contextTokens: 123, contextWindow: 800 });
   });
 
+  it('refreshes idle context once after automatic compaction, even if older history arrives late', async () => {
+    const previous = { contextTokens: 486_723, contextWindow: 1_048_576 };
+    emitStatus({ status: 'Done', isRunning: false, tokenUsage: 250, ...previous });
+    const stale = Promise.withResolvers<Session>();
+    vi.mocked(sessionService.get).mockReturnValueOnce(stale.promise);
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    const boundary = {
+      sessionId: SESSION_ID,
+      event: {
+        type: 'compact_boundary', turnScope: 'background',
+        data: {
+          trigger: 'auto', boundaryId: 'between-turns', preTokens: previous.contextTokens,
+          postTokens: 45_177, contextWindow: 524_288,
+        },
+      },
+    };
+    onEvent?.(boundary);
+    onEvent?.(boundary);
+    const idle = makerChatStore.getSnapshot(SESSION_ID);
+    expect(idle.messages.filter(message => message.systemCardType === 'compact')).toHaveLength(1);
+    expect(idle.isStreaming).toBe(false);
+    expect(idle.agentStatus).toMatchObject({
+      status: 'Done', isRunning: false, tokenUsage: 250,
+      contextTokens: 45_177, contextWindow: 524_288, contextWindowFromRuntime: true,
+    });
+    stale.resolve({ agentKind: 'acp', ...previous } as unknown as Session);
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.contextTokens).toBe(45_177);
+    emitStatus({ status: 'running', isRunning: true, contextTokens: 47_902, contextWindow: 524_288 });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus).toMatchObject({ isRunning: true, contextTokens: 47_902 });
+  });
+
+  it.each([
+    { name: 'no post reading', data: { postTokens: undefined } },
+    { name: 'unknown window', data: { contextWindow: undefined } },
+    { name: 'invalid window', data: { contextWindow: Infinity } },
+    { name: 'non-integral reading', data: { postTokens: 42.5 } },
+    { name: 'no decrease', data: { postTokens: 486_723 } },
+    { name: 'zero placeholder', data: { postTokens: 0 } },
+    { name: 'newer idle reading', data: { preTokens: 480_000 } },
+    { name: 'manual compaction', data: { trigger: 'manual' } },
+    { name: 'foreground divider', data: {}, foreground: true },
+    { name: 'new turn', data: {}, running: true },
+  ])('preserves the existing context for $name', ({ data, foreground, running }) => {
+    emitStatus({
+      status: running ? 'running' : 'Done', isRunning: !!running, contextTokens: 486_723, contextWindow: 1_048_576,
+    });
+    const before = makerChatStore.getSnapshot(SESSION_ID);
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'compact_boundary', turnScope: foreground ? 'turn' : 'background',
+        data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177, contextWindow: 524_288, ...data },
+      },
+    });
+    const after = makerChatStore.getSnapshot(SESSION_ID);
+    expect(after.messages.at(-1)?.systemCardType).toBe('compact');
+    expect(after.agentStatus).toEqual(before.agentStatus);
+    expect(after.contextReadingRevision).toBe(before.contextReadingRevision);
+  });
+
   it('accepts valid lower context snapshots on Done status', () => {
     emitStatus({
       status: 'Done',

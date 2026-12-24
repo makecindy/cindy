@@ -7485,9 +7485,10 @@ export function handleStreamEvent(
       const data = event.data as {
         boundaryId?: string;
         trigger: 'manual' | 'auto';
-        preTokens: number;
-        postTokens: number;
-        durationMs: number;
+        preTokens?: number;
+        postTokens?: number;
+        contextWindow?: number;
+        durationMs?: number;
       };
       const boundaryId =
         typeof data.boundaryId === 'string' && data.boundaryId ? data.boundaryId : undefined;
@@ -7505,10 +7506,17 @@ export function handleStreamEvent(
         }
         clientId = `${fallbackPrefix}:${crypto.randomUUID()}`;
       }
-      const nextState =
-        event.turnScope === 'background'
-          ? state
-          : finalizeStreamingInState(state);
+      const { preTokens, postTokens, contextWindow } = data;
+      const background = event.turnScope === 'background';
+      let nextState = background ? state : finalizeStreamingInState(state);
+      if (
+        background && data.trigger === 'auto' && !state.agentStatus.isRunning && !state.isStreaming &&
+        preTokens === state.agentStatus.contextTokens && Number.isSafeInteger(preTokens) &&
+        typeof postTokens === 'number' && Number.isSafeInteger(postTokens) && postTokens > 0 && postTokens < preTokens &&
+        typeof contextWindow === 'number' && Number.isSafeInteger(contextWindow) && contextWindow > 0
+      ) {
+        nextState = applyBackgroundStatus(state, { contextTokens: postTokens, contextWindow });
+      }
       return {
         ...nextState,
         messages: [
