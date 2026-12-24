@@ -675,6 +675,7 @@
     "copyFailed": "复制失败",
     "deleteConfirmTitle": "删除任务？",
     "deleteConfirmBody": "删除后不可恢复。",
+    "deleteCollabHint": "删除协同任务不会自动结束协同。若协同仍在进行，请先确认是否需要结束协同。",
     "archiveScheduleConfirmTitle": "归档任务？",
     "archiveScheduleConfirmBody_one": "关联的自动化{{names}}仍会运行，并恢复此任务。",
     "archiveScheduleConfirmBody_other": "关联的自动化{{names}}仍会运行，并恢复此任务。",

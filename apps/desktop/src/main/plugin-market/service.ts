@@ -2635,12 +2635,12 @@ export class PluginMarketService {
     });
   }
 
-  async reviews(target: PluginReviewTarget, cursor: string | null = null) {
+  async reviews(target: PluginReviewTarget, cursor: string | null = null, textOnly?: boolean) {
     this.checkReadScope();
     return this.runForOwner(async owner => {
       const context = this.reviewContext(owner, target);
       if (!isValidPluginResourceId(target.pluginId) || (cursor !== null && (typeof cursor !== 'string' || !cursor || cursor.length > 4096))) throwIpcError('INVALID_PARAMS', 'Invalid reviews request');
-      return this.api.reviews(target.pluginId, cursor, context);
+      return this.api.reviews(target.pluginId, cursor, context, textOnly);
     });
   }
 

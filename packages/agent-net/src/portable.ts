@@ -58,6 +58,7 @@ export {
   type AgentNetIceServer,
   type AgentNetRtcOpenInfo,
   type AgentNetRtcPeerPort,
+  type AgentNetRtcRetryMemory,
   type AgentNetRtcRoute,
   type AgentNetRtcRuntime,
   type AgentNetRtcSession,
