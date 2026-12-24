@@ -75,6 +75,23 @@ describe('BlueBubbles local ingress', () => {
     ].join('\n'));
   });
 
+  it('keeps first-column symbols while converting list markers outside tables', async () => {
+    const f = await fixture();
+    const text = '正极 | 负极\n--- | ---\n+ | -\n- | +\n* | *\n\n+ |一\n- |二\n* |三';
+    await f.im.sendMarkdownText(f.chat.guid, text);
+    expect(f.send.mock.calls[0]![1]).toBe('正极 · 负极\n+ · -\n- · +\n* · *\n\n• |一\n• |二\n• |三');
+  });
+
+  it('separates inline link destinations from adjacent Chinese text', async () => {
+    const f = await fixture();
+    const url = 'https://example.org/guide?a=1&b=2#part';
+    const text = '请按[文档](' + url + ')操作';
+    await f.im.commitFinal({ userId: f.chat.guid, terminal: 'done', text });
+    const sent = f.send.mock.calls[0]![1];
+    expect(sent.match(/https?:\/\/\S+/g)).toEqual([url]);
+    expect(sent).toBe('请按文档 ' + url + ' 操作');
+  });
+
   it('keeps rows of missing values in a table body', async () => {
     const f = await fixture();
     await f.im.sendMarkdownText(f.chat.guid, '| A | B |\n| --- | --- |\n| 1 | 2 |\n| - | - |\n| 3 | 4 |');
