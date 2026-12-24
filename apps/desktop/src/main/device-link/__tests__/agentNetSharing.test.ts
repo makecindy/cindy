@@ -4446,6 +4446,7 @@ it('keeps parked provider shares in 30m->60m cooldown across hostOnline flicker 
     expect(taskTransportCalls).toBe(1);
 
     taskTransportMode = '404';
+    retireAgentNetSharingGuest('shared-task', taskReceipt.resourceId);
     await joinAgentNetSharedTask(taskLink, 'Guest');
     await vi.advanceTimersByTimeAsync(10);
     expect(taskTransportCalls).toBe(1);

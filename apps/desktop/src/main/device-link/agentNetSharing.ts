@@ -521,7 +521,7 @@ function remember(state: Session, route: AgentNetSharingRoute, newAdmission = fa
   if (old) {
     const next = { ...old, ...route, aliases: { ...old.aliases, ...route.aliases } };
     const admissionChanged = old.memberId !== next.memberId || old.seed !== next.seed || old.retired !== next.retired;
-    const preservedControl = admissionChanged && next.memberId && !next.retired ? state.transportControls.get(key) : undefined;
+    const preservedControl = admissionChanged && next.memberId ? state.transportControls.get(key) : undefined;
     const preservedServerRetryAt = preservedControl && preservedControl.serverRetryAt > Date.now() ? preservedControl.serverRetryAt : 0;
     if (JSON.stringify(old) !== JSON.stringify(next)) {
       save(state, { ...state.vault, routes: state.vault.routes.map(r => r === old ? next : r) }, route.v);
@@ -531,6 +531,14 @@ function remember(state: Session, route: AgentNetSharingRoute, newAdmission = fa
         state.parkedTransportSnapshots.delete(key);
         bumpAdmissionEpoch(state, key);
         dropConnection(state, key);
+        // A retired route can be rejoined before the server's deadline expires.
+        if (next.retired && preservedServerRetryAt > 0 && preservedControl) {
+          state.transportControls.set(key, {
+            failures: 0, notFoundStreak: 0, authRejectStreak: 0,
+            retryAt: preservedServerRetryAt, serverRetryAt: preservedServerRetryAt,
+            lastStatus: preservedControl.lastStatus, lastCode: preservedControl.lastCode,
+          });
+        }
       }
     }
     const initialControl: InitialTransportControl | undefined = admissionChanged && preservedServerRetryAt > 0
