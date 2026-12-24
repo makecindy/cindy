@@ -1,6 +1,6 @@
 import { serializeModelRoutes } from '@cindy/maker-shared/model-route';
 import { CompanionImportSheet } from './CompanionImportSheet';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useIsFocused, useRouter } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import { ActivityIndicator, Alert, Image, Platform, Pressable, StyleSheet, View } from 'react-native';
@@ -795,6 +795,8 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
   const [unconfirmed, setUnconfirmed] = useState(false);
   const inFlight = useRef(false);
   const current = useRef(0);
+  const formGeneration = useRef(0);
+  useLayoutEffect(() => () => { formGeneration.current++; }, [visible, deviceId, collectionId]);
   const requestId = useRef<string | null>(null);
   const ref = { collectionId, kind: 'bot', id: 'create' };
   const { user, accountGeneration } = useAuth();
@@ -860,21 +862,22 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
     if (!panel?.action || panel.action.disabled || inFlight.current || !online || duplicate || modelMissing) return;
     inFlight.current = true; setBusy(true); setError(false); setNameTaken(false);
     const sequence = current.current;
+    const form = formGeneration.current;
     try {
       requestId.current ??= randomUUID();
       const response = await invokeRemoteResourceAction(invoke, { deviceId, deviceName }, { collectionId, resourceRef: ref, actionId: panel.action.id, input: { ...values, ...(supportsModel && modelValues.followsDefault !== true ? { modelChain: modelValues.modelChain } : {}), requestId: requestId.current } }, i18n.language);
-      if (current.current !== sequence) return;
+      if (formGeneration.current !== form) return;
       const navigation = response.effects.find(effect => effect.kind === 'navigate' && effect.target.kind === 'resource');
       if (navigation?.kind !== 'navigate' || navigation.target.kind !== 'resource') throw new Error('Creation receipt missing');
       onCreated(navigation.target.ref); onClose();
     } catch (cause) {
-      if (current.current === sequence) {
+      if (formGeneration.current === form) {
         const message = cause instanceof Error ? cause.message : String(cause);
         const collision = message.includes('ALREADY_EXISTS');
         const rejected = collision || message.includes('INVALID_PARAMS');
         setNameTaken(collision); setError(true); setUnconfirmed(!rejected);
         if (rejected) requestId.current = null;
-        void reload(true);
+        if (current.current === sequence) void reload(true);
       }
     } finally {
       inFlight.current = false;
@@ -900,12 +903,13 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
   );
   if (importing) return <CompanionImportSheet visible={visible} onClose={onClose} onClosed={onClosed} deviceId={deviceId} deviceName={deviceName} online={online} onCreated={onCreated} />;
   const panel = data?.panels[0];
-  const notice = !online ? t('devices.companionProfile.offline', { deviceName }) : error || duplicate ? t(duplicate || nameTaken ? 'devices.companionProfile.nameTaken' : 'devices.companionProfile.createFailed') : null;
+  const showError = error || (unconfirmed && !busy);
+  const notice = !online ? t('devices.companionProfile.offline', { deviceName }) : showError || duplicate ? t(duplicate || nameTaken ? 'devices.companionProfile.nameTaken' : 'devices.companionProfile.createFailed') : null;
   const createHint = notice || modelMissing || loading || !data ? null
     : !panel?.action || panel.action.disabled ? t('devices.companionProfile.createHostUnsupported')
     : typeof values.name !== 'string' || !values.name.trim() || !values.avatarImageBase64 ? t('devices.companionProfile.createNeedsDetails')
     : null;
-  if (Platform.OS === 'ios') return <>{modelPicker}<CompanionCreateNativeView models={models} modelMissing={modelMissing} hint={createHint ?? undefined} onImport={data?.resource.actions?.some(action => action.id === 'open-agent-import') ? openImport : undefined} deviceId={deviceId} deviceName={deviceName} deviceOptions={deviceOptions} onDeviceChange={changeDevice} devicePickerRevision={devicePickerRevision} nameTaken={nameTaken} duplicate={duplicate} locked={unconfirmed} visible={visible && !openingImport && modelStage === 'form'} onClose={close} onClosed={creationClosed} panel={panel} values={values} onChange={change} onSubmit={() => void submit()} onRetry={() => void reload()} online={online} busy={busy} loading={loading} error={error} dirty={dirty} /></>;
+  if (Platform.OS === 'ios') return <>{modelPicker}<CompanionCreateNativeView models={models} modelMissing={modelMissing} hint={createHint ?? undefined} onImport={data?.resource.actions?.some(action => action.id === 'open-agent-import') ? openImport : undefined} deviceId={deviceId} deviceName={deviceName} deviceOptions={deviceOptions} onDeviceChange={changeDevice} devicePickerRevision={devicePickerRevision} nameTaken={nameTaken} duplicate={duplicate} locked={unconfirmed} visible={visible && !openingImport && modelStage === 'form'} onClose={close} onClosed={creationClosed} panel={panel} values={values} onChange={change} onSubmit={() => void submit()} onRetry={() => void reload()} online={online} busy={busy} loading={loading} error={showError} dirty={dirty} /></>;
   const blocked = busy || !online || !panel?.action || !!panel.action.disabled || typeof values.name !== 'string' || !values.name.trim() || !values.avatarImageBase64 || duplicate || modelMissing;
   return <>{modelPicker}<CompanionSheet visible={visible && !openingImport && modelStage === 'form'} onClose={close} onClosed={creationClosed} preventDismiss={dirty || busy} title={t('devices.companionProfile.create')}>
     <View style={styles.content}>
