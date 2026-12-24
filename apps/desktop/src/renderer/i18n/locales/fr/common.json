@@ -5262,6 +5262,7 @@
             "defaultBadge": "Par défaut",
             "sliderAria": "Ajuster le seuil de compactage automatique",
             "restoreAria": "Rétablir le ratio de compactage automatique par défaut",
+            "codexCeiling": "Codex limite le seuil de compression automatique à {{max}} % de la fenêtre de contexte totale.",
             "nativeValue": "Natif du moteur"
           },
           "antigravityHydrogenDescription": "Conçu pour le développement au quotidien et l’exécution rapide.",
@@ -9355,6 +9356,10 @@
         "searchPlaceholderChannels": "Rechercher par nom de canal",
         "emptyLocal": "Aucun groupe enregistré pour l’instant. Mentionnez le bot une fois dans un groupe pour qu’il apparaisse ici.",
         "emptyChannels": "Aucun canal ouvert pour l’instant. Activez d’abord dans Canaux du serveur ceux où travaille le bot.",
+        "topicVideos": {
+          "label": "Recevoir les vidéos citées dans les fils",
+          "hint": "Dans un fil de ce groupe, répondez à une vidéo et mentionnez le bot avec @ pour joindre cette vidéo en priorité (30 Mo maximum). Une vidéo seule ne lance aucune tâche."
+        },
         "members": {
           "label": "Les membres peuvent aussi poser des questions",
           "hint": "Si activé, les autres membres qui mentionnent le bot reçoivent aussi une réponse, avec le projet et le modèle de ce groupe. Leurs questions s’exécutent au plus en révision automatique : les actions demandent toujours votre accord ; vos propres questions utilisent les autorisations du groupe.",

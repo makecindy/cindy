@@ -5126,6 +5126,7 @@
             "defaultBadge": "默认",
             "sliderAria": "调整自动压缩阈值",
             "restoreAria": "还原自动压缩的默认比例",
+            "codexCeiling": "Codex 自动压缩之限，至多为全窗之 {{max}}%。",
             "nativeValue": "引擎本制"
           },
           "antigravityHydrogenDescription": "宜日常编程，执行迅捷。",
@@ -9198,6 +9199,10 @@
         "searchPlaceholderChannels": "以频道名索之",
         "emptyLocal": "尚未记机器人所在之群。于群中 @ 机器人一言，此处乃列其群。",
         "emptyChannels": "尚无所开之频道。先于「服务器频道」中开机器人所事之频道。",
+        "topicVideos": {
+          "label": "收话题中所引视频",
+          "hint": "于本群话题中回复视频并 @ 机器人，则优先附此视频（至多 30 MB）。仅发视频不启任务。"
+        },
         "members": {
           "label": "群众亦可发问",
           "hint": "开之，则群中他人 @ 机器人亦得其答，用此群之项目与模型。其问至多以「自审」行之，有所作为者仍待汝许；汝自问者从此群之权柄。",
