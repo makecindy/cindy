@@ -72,7 +72,10 @@
     "avatarHint": "輕點開啟成員選單，長按可直接點名。",
     "allBots": "所有夥伴",
     "groupBuddyTag": "群夥伴",
-    "allBotsHint": "僅夥伴"
+    "allBotsHint": "僅夥伴",
+    "myBuddyTag": "我的夥伴",
+    "inThreadHint": "目前話題",
+    "recentHint": "最近相關"
   },
   "composer": {
     "label": "群聊訊息",

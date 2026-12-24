@@ -14815,7 +14815,10 @@
         "allBotsHint": "僅夥伴",
         "memberAction": "@ {{name}}",
         "openDirectChat": "開啟私聊",
-        "copyName": "複製名稱"
+        "copyName": "複製名稱",
+        "myBuddyTag": "我的夥伴",
+        "inThreadHint": "目前話題",
+        "recentHint": "最近相關"
       },
       "composer": {
         "label": "群聊訊息",

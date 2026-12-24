@@ -35,6 +35,7 @@ function attempt(operation: () => void) { try { operation(); } catch { log.warn(
 export function trackMobileNotification(item: TrackedNotification): void { attempt(() => ledger().record(item)); }
 export function retireReadMobileNotifications(sessionId: string): void { attempt(() => ledger().read(sessionId)); }
 export function retireAnsweredMobileNotifications(sessionId: string, requestId: string): void { attempt(() => ledger().resolve(sessionId, requestId)); }
+export function retireMobileNotification(id: string): void { ledger().retireId(id); }
 export function mobileNotificationDismissalBatch(): string[] { return ledger().batch(); }
 export function acknowledgeMobileNotificationDismissals(ids: string[]): void { ledger().acknowledged(ids); }
 export function onMobileNotificationDismissalsChanged(listener: () => void): () => void {

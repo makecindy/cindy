@@ -72,7 +72,10 @@
     "avatarHint": "轻按见选单，长按则点名。",
     "allBots": "诸同伴",
     "groupBuddyTag": "群中同伴",
-    "allBotsHint": "仅同伴"
+    "allBotsHint": "仅同伴",
+    "myBuddyTag": "吾之同伴",
+    "inThreadHint": "此话题",
+    "recentHint": "近来相关"
   },
   "composer": {
     "label": "群议之讯",

@@ -14885,7 +14885,10 @@
         "allBotsHint": "Buddies only",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Open direct chat",
-        "copyName": "Copy name"
+        "copyName": "Copy name",
+        "myBuddyTag": "My buddy",
+        "inThreadHint": "This thread",
+        "recentHint": "Recent"
       },
       "composer": {
         "label": "Group chat message",
