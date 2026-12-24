@@ -178,4 +178,20 @@ describe('diagnosticSink', () => {
     expect(typeof event.meta.sizeBucket).toBe('string');
     expect(JSON.stringify(event)).not.toContain('passport');
   });
+
+  it.each([
+    [new Error('MEDIA_SOURCE_CHANGED'), 'MEDIA_SOURCE_CHANGED'],
+    [Object.assign(new Error('Cannot read the source attachment.'), { code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' }), 'DEVICE_LINK_MEDIA_ACCESS_DENIED'],
+    [Object.assign(new Error('OSS upload failed (UND_ERR_SOCKET)'), { name: 'OssPutNetworkUnavailableError' }), 'OSS_NETWORK_UNAVAILABLE'],
+    [new DOMException('aborted', 'AbortError'), 'ABORTED'],
+    [new Error('MEDIA_SOURCE_CHANGED at /Users/alice/secret.mov'), 'OTHER'],
+    ['UPLOAD_CANCELLED', 'OTHER'],
+  ])('tags media failures with a reason from the fixed list only (%s)', (error, reason) => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    recordMediaUploadDiagnostic({ error, mediaType: 'file' });
+    const event = recorder.mock.calls[0]?.[0];
+    expect(event.meta.reason).toBe(reason);
+    expect(JSON.stringify(event)).not.toMatch(/alice|secret|UND_ERR_SOCKET/);
+  });
 });

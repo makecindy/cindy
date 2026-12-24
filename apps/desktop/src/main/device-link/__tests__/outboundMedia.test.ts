@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import os from 'node:os';
 import path from 'node:path';
 import { promises as fsp } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -28,6 +29,7 @@ vi.mock('../../maker-ipc/reviewOutboundInput', () => ({
 import { withSharedTaskMedia } from '../sharedTaskMediaContext.js';
 import { assertSharedTaskReferences } from '../sharedTaskDispatch.js';
 import { parseAttachmentOssRef, isAttachmentOssRef } from '../../../shared/attachmentOssRef';
+import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
 
 const SHA256 = 'a'.repeat(64);
 
@@ -1065,5 +1067,88 @@ describe('rewriteOutboundMedia — 有界并发、单飞去重与权限弹窗串
 
     dialog.resolve(null);
     await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+});
+
+describe('rewriteOutboundMedia — upload failure diagnostics', () => {
+  const recordedFailures = () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    return () => recorder.mock.calls.map(([event]) => event).filter((event) => event.category === 'media-error');
+  };
+
+  afterEach(() => setStructuredDiagnosticRecorder(null));
+
+  it('records only the root failure when it cancels sibling uploads in the same batch', async () => {
+    const failures = recordedFailures();
+    const siblingsWaiting = Promise.withResolvers<void>();
+    const failGate = Promise.withResolvers<void>();
+    let waiting = 0;
+    uploadLocalFile.mockImplementation(async (file: string, opts?: { signal?: AbortSignal }) => {
+      if (file === '/batch/root.txt') {
+        await failGate.promise;
+        throw new Error('network boom');
+      }
+      if (++waiting === 3) siblingsWaiting.resolve();
+      return new Promise((_, reject) => {
+        opts?.signal?.addEventListener('abort', () => reject(new Error('UPLOAD_CANCELLED')), { once: true });
+      });
+    });
+    const content = ['root', 'b', 'c', 'd'].map((name) => ({ type: 'file', path: `/batch/${name}.txt`, size: 1 }));
+
+    const pending = withSourceFileAccessRecovery(
+      { selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['sess', { type: 'user', content }]),
+    );
+    await siblingsWaiting.promise;
+    failGate.resolve();
+    await expect(pending).rejects.toThrow('network boom');
+
+    expect(failures()).toHaveLength(1);
+    expect(failures()[0]).toMatchObject({ code: 'UPLOAD_FAILED', meta: { reason: 'OTHER', sizeBucket: '<1MB' } });
+  });
+
+  it('does not report an upload the sender cancelled', async () => {
+    const failures = recordedFailures();
+    const controller = new AbortController();
+    uploadLocalFile.mockImplementationOnce(async () => { controller.abort(); throw new Error('UPLOAD_CANCELLED'); });
+
+    await expect(withSourceFileAccessRecovery({ signal: controller.signal, selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: '/cancelled.pdf', size: 1 }] }]),
+    )).rejects.toThrow('UPLOAD_CANCELLED');
+
+    expect(failures()).toEqual([]);
+  });
+
+  it('still reports a cancellation nobody asked for', async () => {
+    const failures = recordedFailures();
+    uploadLocalFile.mockRejectedValueOnce(new Error('UPLOAD_CANCELLED'));
+
+    await expect(withSourceFileAccessRecovery({ signal: new AbortController().signal, selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: '/unexpected.pdf' }] }]),
+    )).rejects.toThrow('UPLOAD_CANCELLED');
+
+    await vi.waitFor(() => expect(failures()).toHaveLength(1));
+    expect(failures()[0]).toMatchObject({ meta: { reason: 'UPLOAD_CANCELLED' } });
+  });
+
+  it('reports the size bucket of a local file whose size the sender did not provide', async () => {
+    const failures = recordedFailures();
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'outbound-media-size-'));
+    try {
+      const file = path.join(dir, 'clip.mov');
+      await fsp.writeFile(file, Buffer.alloc(2 * 1024 * 1024));
+      uploadLocalFile.mockRejectedValueOnce(Object.assign(new Error('OSS upload failed'), { name: 'OssPutNetworkUnavailableError' }));
+
+      await expect(withSourceFileAccessRecovery({ selectFile: async () => null, assertCurrent: () => {} },
+        () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: file }] }]),
+      )).rejects.toThrow('OSS upload failed');
+
+      await vi.waitFor(() => expect(failures()).toHaveLength(1));
+      expect(failures()[0]).toMatchObject({ meta: { reason: 'OSS_NETWORK_UNAVAILABLE', sizeBucket: '1-10MB' } });
+      expect(JSON.stringify(failures()[0])).not.toContain('clip.mov');
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
   });
 });

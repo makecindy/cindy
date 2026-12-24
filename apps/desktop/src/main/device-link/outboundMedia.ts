@@ -266,11 +266,9 @@ async function uploadAttachmentOnce(
       if (key) refMap.set(key, ref);
       return ref;
     } catch (error) {
-      recordMediaUploadDiagnostic({
-        error,
-        mediaType: (src as { type?: unknown }).type === 'image' ? 'image' : 'file',
-        sizeBytes: attachmentSizeHint(src),
-      });
+      if (!isCancelledByCaller(error, batchContext?.signal ?? sourceFileAccessTransferOptions().signal)) {
+        reportUploadFailure(src, error);
+      }
       throw error;
     } finally {
       if (key) inFlight?.delete(key);
@@ -288,31 +286,54 @@ function attachmentSizeHint(src: AttachmentSource): number | undefined {
   return Math.floor((src.base64.length * 3) / 4);
 }
 
-async function isLargeUploadSource(src: AttachmentSource): Promise<boolean> {
+const CALLER_CANCELLATION_MESSAGES = new Set(['UPLOAD_CANCELLED', 'FILE_PEER_CANCELLED']);
+
+function isCancelledByCaller(error: unknown, signal: AbortSignal | undefined): boolean {
+  if (!signal?.aborted) return false;
+  if (error === signal.reason) return true;
+  return error instanceof Error
+    && (error.name === 'AbortError' || CALLER_CANCELLATION_MESSAGES.has(error.message));
+}
+
+function reportUploadFailure(src: AttachmentSource, error: unknown): void {
+  const mediaType = (src as { type?: unknown }).type === 'image' ? 'image' : 'file';
+  const sizeBytes = attachmentSizeHint(src);
+  if (sizeBytes !== undefined) {
+    recordMediaUploadDiagnostic({ error, mediaType, sizeBytes });
+    return;
+  }
+  void sourceDiskSize(src).then((size) => recordMediaUploadDiagnostic({ error, mediaType, sizeBytes: size }));
+}
+
+async function sourceDiskSize(src: AttachmentSource): Promise<number | undefined> {
   const ref = sourceRefKey(src);
   if (!ref || ref.startsWith('clipboard://') || parseAttachmentOssRef(ref) || parsePeerAttachmentRef(ref)) {
-    return false;
+    return undefined;
   }
   let diskPath = ref;
   if (ref.startsWith('xdt-image://')) {
     try {
       diskPath = imageCacheStore.resolveSafe(ref).absPath;
     } catch {
-      return false;
+      return undefined;
     }
   } else if (ref.startsWith('cindy-media://')) {
     try {
       diskPath = cindyMediaBlobStore.resolveSafe(ref).absPath;
     } catch {
-      return false;
+      return undefined;
     }
   }
   try {
-    const st = await fsp.stat(diskPath);
-    return st.size > LARGE_UPLOAD_BYTES;
+    return (await fsp.stat(diskPath)).size;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+async function isLargeUploadSource(src: AttachmentSource): Promise<boolean> {
+  const size = await sourceDiskSize(src);
+  return size !== undefined && size > LARGE_UPLOAD_BYTES;
 }
 
 async function runAttachmentBatch<T>(
