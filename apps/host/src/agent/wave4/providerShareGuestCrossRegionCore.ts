@@ -144,6 +144,7 @@ export function createHostCrossRegionGuest(ports: HostCrossRegionGuestPorts) {
         identityCard, deviceId: device.id, deviceName: device.name, platform: device.platform,
       }, { beforeDispatch: check, signal: scope.signal });
       check();
+      sessions.delete(region);
       const shares = providerShareParsers.receivedList(value);
       if (shares.some(share => share.owner.region !== region)) {
         throwIpcError('INTERNAL', 'Cross-region share list contained mismatched owner region');

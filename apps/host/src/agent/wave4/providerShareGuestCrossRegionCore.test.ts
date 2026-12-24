@@ -687,3 +687,49 @@ test('readPeerList rejects mixed or all foreign-region rows without saving crede
   await assert.rejects(fExpired.guest.requests(() => {}).leave(share.memberId, () => {}));
   assert.equal(fExpired.bodies.some(entry => entry.credential === BAD_CRED_1), false);
 });
+
+test('readPeerList clears superseded old credential once /session responds even if validation fails, while keeping it on network errors', async t => {
+  const BAD_CRED = 'Z'.repeat(43);
+  const FRESH_CRED = 'F'.repeat(43);
+  const foreignRow = crossRegionParityShare('share-foreign', 'global');
+
+  const f = fixture(t);
+  await f.guest.received.refresh('cn');
+  assert.equal(f.guest.received.status('cn'), 'confirmed');
+
+  f.state.shares = [share, foreignRow];
+  f.state.credential = BAD_CRED;
+  await f.guest.received.refresh('cn');
+  assert.equal(f.guest.received.status('cn'), 'failed');
+
+  f.state.shares = [share];
+  f.state.credential = FRESH_CRED;
+  const sessionsBeforeLeave = f.bodies.filter(entry => entry.path.endsWith('/session')).length;
+  const left = await f.guest.requests(() => {}).leave(share.memberId, () => {});
+  assert.equal(left, true);
+  assert.ok(f.bodies.filter(entry => entry.path.endsWith('/session')).length > sessionsBeforeLeave);
+  const leaveCall = f.bodies.find(entry => entry.path.endsWith('/leave'));
+  assert.equal(leaveCall?.credential, FRESH_CRED);
+
+  const fBadSecret = fixture(t);
+  await fBadSecret.guest.received.refresh('cn');
+  fBadSecret.state.credential = 'short';
+  await fBadSecret.guest.received.refresh('cn');
+  assert.equal(fBadSecret.guest.received.status('cn'), 'failed');
+  fBadSecret.state.credential = FRESH_CRED;
+  const leftBadSecret = await fBadSecret.guest.requests(() => {}).leave(share.memberId, () => {});
+  assert.equal(leftBadSecret, true);
+  assert.equal(fBadSecret.bodies.find(entry => entry.path.endsWith('/leave'))?.credential, FRESH_CRED);
+
+  const fNet = fixture(t);
+  await fNet.guest.received.refresh('cn');
+  fNet.state.failure['/session'] = new Error('[DEVICE_LINK_NOT_CONNECTED] offline');
+  await fNet.guest.received.refresh('cn');
+  assert.equal(fNet.guest.received.status('cn'), 'failed');
+  delete fNet.state.failure['/session'];
+  const sessionsBeforeNetLeave = fNet.bodies.filter(entry => entry.path.endsWith('/session')).length;
+  const leftNet = await fNet.guest.requests(() => {}).leave(share.memberId, () => {});
+  assert.equal(leftNet, true);
+  assert.equal(fNet.bodies.filter(entry => entry.path.endsWith('/session')).length, sessionsBeforeNetLeave + 1);
+  assert.equal(fNet.bodies.find(entry => entry.path.endsWith('/leave'))?.credential, CREDENTIAL);
+});

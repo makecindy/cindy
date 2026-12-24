@@ -960,3 +960,172 @@ test('live core rejects mixed or all foreign-region rows on /session and /direct
   assert.equal(h.requests.some(r => r.credential === BAD_CRED), false);
   h.core.guestCrossRegion.stop();
 });
+
+test('in-flight /directory failure after >=3 rapid kicks never fires /session before kick backoff expires', async t => {
+  const SECRET_C = 'C'.repeat(43);
+  const SECRET_D = 'D'.repeat(43);
+  const sockets: SyntheticWs[] = [];
+  const configs: HostCrossRegionClientConfig[] = [];
+  let status: 'online' | 'offline' = 'offline';
+  const openSocket = (config: HostCrossRegionClientConfig) => {
+    void config.getToken().then(token => {
+      if (!token || !config.createWebSocket) return;
+      void Promise.resolve(config.createWebSocket(config.wsUrl, { authorization: `ProviderShareGuest ${token}` })).then(ws => {
+        const syn = ws as SyntheticWs;
+        syn.on('open', () => { status = 'online'; });
+        syn.on('close', () => { status = 'offline'; });
+        sockets.push(syn);
+      });
+    });
+  };
+  const h = createHarness({
+    createClient: config => {
+      configs.push(config);
+      return {
+        start: () => openSocket(config),
+        stop() { status = 'offline'; },
+        getStatus: () => status,
+        isLinkReady: () => status === 'online',
+        needsLinkRecovery: () => false,
+        hasOfflineDirectPath: () => false,
+        waitUntilOnline: async () => {},
+        openLink: async () => ({ accepted: true }),
+        invoke: async () => ({ ok: true, result: null }),
+        onFrame: () => () => {},
+        onPeerStreamAccepted: () => () => {},
+        connectNow: () => openSocket(config),
+      };
+    },
+    createWebSocket: async (url, headers) => new SyntheticWs(url, headers),
+    timings: { failureBackoffBaseMs: 60_000, failureBackoffMaxMs: 30 * 60_000 },
+  });
+  t.after(() => h.core.guestCrossRegion.stop());
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_A,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h.start();
+  await waitFor(() => sockets.length === 1, 'ws1');
+  sockets[0]!.emitOpen();
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_B,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h.advance(1_000);
+  sockets[0]!.emitClose(4401, 'kick-1');
+  await waitFor(() => sockets.length === 2, 'ws2');
+  sockets[1]!.emitOpen();
+
+  h.advance(1_000);
+  sockets[1]!.emitClose(4401, 'kick-2');
+  await flushMicrotasks();
+  const nextTimerAt = () => [...h.timers.pending.values()].sort((a, b) => a.at - b.at)[0]!.at;
+  const kick2At = nextTimerAt();
+  assert.ok(kick2At - h.nowMono() >= 60_000);
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_C,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  h.advance(kick2At - h.nowMono());
+  await h.timers.fireNext();
+  await waitFor(() => sockets.length === 3, 'ws3');
+  sockets[2]!.emitOpen();
+
+  const dirGate = Promise.withResolvers<Record<string, unknown>>();
+  h.queue.push(() => dirGate.promise);
+  const dirPending = h.core.refresh('cn');
+  await waitFor(() => h.requests.some(r => r.path === '/directory'), 'directory in flight');
+
+  h.advance(1_000);
+  const sessionsBeforeKick3 = h.requests.filter(r => r.path === '/session').length;
+  sockets[2]!.emitClose(4401, 'kick-3 during /directory');
+  await flushMicrotasks();
+  const kick3TargetAt = nextTimerAt();
+  assert.ok(kick3TargetAt - h.nowMono() >= 120_000, '3rd kick backoff must be >= 120s');
+
+  dirGate.reject(new Error('[DEVICE_LINK_NOT_CONNECTED] directory failed'));
+  await dirPending;
+  const scheduledAfterDirFail = nextTimerAt();
+  assert.ok(scheduledAfterDirFail >= kick3TargetAt, 'directory failure must not shorten kick backoff timer');
+
+  h.advance(75_000);
+  await flushMicrotasks();
+  assert.equal(h.requests.filter(r => r.path === '/session').length, sessionsBeforeKick3);
+  assert.equal(await configs[0]!.getToken(), null);
+  assert.equal(h.requests.filter(r => r.path === '/session').length, sessionsBeforeKick3);
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_D,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: true,
+  }));
+  const remaining = scheduledAfterDirFail - h.nowMono();
+  if (remaining > 0) h.advance(remaining);
+  await h.timers.fireNext();
+  assert.equal(h.requests.filter(r => r.path === '/session').length, sessionsBeforeKick3 + 1);
+  assert.equal(await configs[0]!.getToken(), SECRET_D);
+});
+
+test('live core drops superseded old credential after rejected /session response without stopping client or clearing shares', async t => {
+  const BAD_CRED = 'Z'.repeat(43);
+  const foreignShare = makeShare('foreign-1', { owner: { displayName: 'Foreign', avatarUrl: null, region: 'global' } });
+  const h = createHarness();
+  t.after(() => h.core.guestCrossRegion.stop());
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_A,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: false,
+  }));
+  h.start();
+  await flushMicrotasks();
+  assert.ok(h.core.captureAvailabilityContext('s1'));
+  assert.equal(h.clients.length, 1);
+
+  h.queue.push(async () => { throw new Error('[DEVICE_LINK_NOT_CONNECTED] transient network drop'); });
+  await h.core.refresh('cn');
+  assert.ok(h.core.captureAvailabilityContext('s1'), 'transient error without response keeps existing credential');
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1'), foreignShare],
+    credential: BAD_CRED,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: false,
+  }));
+  await h.core.refresh('cn');
+  assert.equal(h.core.captureAvailabilityContext('s1'), null, 'superseded old credential must not remain usable');
+  assert.deepEqual(h.core.guestCrossRegion.received().map(s => s.shareId), ['s1']);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), true);
+  assert.equal(h.clients[0]!.stopped, 0);
+  const sessionsAfterReject = h.requests.filter(r => r.path === '/session').length;
+  assert.equal(await h.clients[0]!.config.getToken(), null, 'backoff blocks immediate extra /session from getToken');
+  assert.equal(h.requests.filter(r => r.path === '/session').length, sessionsAfterReject);
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_B,
+    expiresAt: new Date(h.nowWall() + 24 * 60 * 60_000).toISOString(),
+    directoryReadSupported: false,
+  }));
+  h.queue.push(async () => ({ ok: true }));
+  h.queue.push(async () => ({
+    shares: [],
+    credential: null,
+    expiresAt: null,
+    directoryReadSupported: false,
+  }));
+  const left = await h.core.leave('member-s1', () => {}, () => {});
+  assert.equal(left, true);
+  const leaveReq = h.requests.find(r => r.path.endsWith('/leave'));
+  assert.equal(leaveReq?.credential, SECRET_B);
+});
