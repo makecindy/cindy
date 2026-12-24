@@ -58,16 +58,18 @@ describe('portable store device-bound filters', () => {
     });
   });
 
-  it('omits both awayGuard and awayGuardDelaySeconds from windowBehaviorPortableSettings', async () => {
+  it('omits awayGuard, awayGuardAppearance, and awayGuardDelaySeconds from windowBehaviorPortableSettings', async () => {
     freshUserData();
     const {
       writeAwayGuard,
+      writeAwayGuardAppearance,
       writeAwayGuardDelay,
       writeSwallowActivationClick,
       windowBehaviorPortableSettings,
     } = await import('../../window-behavior-settings-store.js');
     writeSwallowActivationClick(true);
     writeAwayGuard(true);
+    writeAwayGuardAppearance('black');
     writeAwayGuardDelay(60);
     expect(windowBehaviorPortableSettings.readCustomized()).toEqual({
       swallowActivationClick: true,

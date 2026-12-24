@@ -2229,6 +2229,8 @@
       "tasks": "Tâches",
       "tokenUnit": "jetons",
       "noTasksToday": "Aucune tâche aujourd'hui",
+      "pinPanel": "Épingler la carte",
+      "unpinPanel": "Désépingler la carte",
       "tabUnread": "Non lues",
       "tabOngoing": "En cours",
       "tabUsage": "Consommation du jour",
@@ -2775,19 +2777,6 @@
       },
       "title": "Apparence",
       "modeLabel": "Mode d'apparence",
-      "limitedAppearance": {
-        "label": "Effets d’interface",
-        "mascot": "Chat festif",
-        "options": {
-          "off": "Aucun",
-          "christmas": "Noël blanc"
-        },
-        "menu": {
-          "hideMascot": "Masquer le chat",
-          "closeAll": "Tout désactiver",
-          "openSettings": "Ouvrir les réglages d’apparence"
-        }
-      },
       "appIcon": {
         "label": "Icône du Dock",
         "description": "Choisissez l’icône utilisée par l’app dans le Dock",
@@ -3119,6 +3108,12 @@
           "label": "Afficher l'écran de confidentialité après",
           "hint": "Durée sans toucher le clavier ni la souris avant d'afficher l'écran de confidentialité. Par défaut, le délai d'extinction de l'écran du système.",
           "system": "Délai d’extinction"
+        },
+        "appearance": {
+          "label": "Apparence de l'écran de confidentialité",
+          "hint": "Par défaut, l’illustration, le logo et l’état s’affichent. Noir uni n’affiche qu’un écran noir.",
+          "default": "Par défaut",
+          "black": "Noir uni"
         },
         "hintWindows": "Empêche la mise en veille de l’ordinateur pour inactivité. L’écran reste allumé quand des tâches de cet ordinateur sont en cours ou sur le point de démarrer. Sans tâche, il peut encore s’éteindre ou se verrouiller. En votre absence, un écran de confidentialité masque l’écran et l’IA peut continuer de travailler tant qu’il n’est pas verrouillé ; une touche ou un clic le verrouille.",
         "hintLinux": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
@@ -3884,7 +3879,8 @@
             "hint": "Choisissez le format de message implémenté par le service ASR.",
             "ariaLabel": "Protocole de l'ASR en temps réel personnalisé",
             "openai": "Transcription OpenAI",
-            "qwen": "ASR en temps réel Qwen"
+            "qwen": "ASR en temps réel Qwen",
+            "openaiHttpBatch": "Lot HTTP compatible OpenAI"
           },
           "websocketUrl": {
             "label": "URL WebSocket",
@@ -3895,7 +3891,8 @@
           "model": {
             "label": "Modèle ASR",
             "hint": "Le modèle de reconnaissance vocale exact accepté par ce service.",
-            "placeholder": "ID du modèle de reconnaissance vocale"
+            "placeholder": "ID du modèle de reconnaissance vocale",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "Clé API ASR",
@@ -3906,7 +3903,25 @@
             "savedPlaceholder": "Clé enregistrée : saisissez une nouvelle valeur pour la remplacer",
             "clear": "Supprimer la clé"
           },
-          "save": "Enregistrer le service vocal"
+          "save": "Enregistrer le service vocal",
+          "httpBatchNotice": "Appelle un endpoint compatible OpenAI POST /v1/audio/transcriptions à la fin de l’enregistrement. Vous pouvez saisir une URL et une clé dédiées ou réutiliser un fournisseur compatible déjà configuré.",
+          "providerSource": {
+            "label": "Source de connexion",
+            "hint": "Saisissez une URL HTTP et une clé dédiées ou réutilisez un fournisseur compatible OpenAI configuré.",
+            "ariaLabel": "Source de connexion ASR HTTP par lots personnalisée",
+            "standalone": "URL et clé API dédiées",
+            "standaloneHint": "Utilise l’URL et la clé API chiffrée localement configurées ci-dessous",
+            "unsupported": "Ce fournisseur de modèles ne prend pas en charge la transcription HTTP par lots.",
+            "missingKey": "Aucune clé API n’est enregistrée pour ce fournisseur de modèles.",
+            "unavailable": "Le fournisseur sélectionné est indisponible ou n’est plus configuré.",
+            "activeEndpoint": "Réutilisation des identifiants et de l’adresse du fournisseur sélectionné : {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "URL de base ou URL de l’endpoint",
+            "hint": "Saisissez une URL de base https:// (http:// uniquement en boucle locale) ou l’URL complète /v1/audio/transcriptions. /v1 n’est pas dupliqué.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Saisissez une URL https:// valide (http:// uniquement en boucle locale) sans identifiants, #fragment ni paramètres de requête non pris en charge."
+          }
         },
         "credential": {
           "gatewayKey": "Nécessite que votre passerelle IA prenne en charge cette route ASR en temps réel",
@@ -3920,7 +3935,8 @@
           "elevenlabsMissing": "Aucune clé ElevenLabs configurée (variable d'environnement) ; ce modèle est indisponible.",
           "customAsrConfigMissing": "Complétez et enregistrez les paramètres du service ASR en temps réel avant de lancer la saisie vocale.",
           "customAsrKeyMissing": "Ajoutez et enregistrez une clé API pour le service ASR en temps réel personnalisé.",
-          "codexRealtimeUnsupported": "La connexion Codex ne peut pas être utilisée pour la reconnaissance vocale en temps réel. Choisissez un service ASR pris en charge."
+          "codexRealtimeUnsupported": "La connexion Codex ne peut pas être utilisée pour la reconnaissance vocale en temps réel. Choisissez un service ASR pris en charge.",
+          "customAsrProviderUnavailable": "Le fournisseur de modèles sélectionné est indisponible ou ne prend pas en charge la transcription HTTP par lots."
         },
         "manageProviders": "Ouvrir les fournisseurs de modèles",
         "reset": "Réinitialiser",
@@ -5772,7 +5788,13 @@
         "manualAdd": "Ajouter un modèle manuellement",
         "manualId": "ID du modèle",
         "saveProvider": "Enregistrer le fournisseur",
-        "removeModel": "Retirer le modèle"
+        "removeModel": "Retirer le modèle",
+        "manualContextWindow": "Limite de contexte (facultatif)",
+        "manualContextWindowHint": "Saisissez le nombre de tokens ou utilisez K ou M selon la capacité réelle du modèle. Laissez vide si inconnue.",
+        "manualContextWindowUnverified": "Fenêtre de contexte non vérifiée",
+        "manualContextWindowUnverifiedHint": "La fenêtre de contexte n’est pas vérifiée. Vous pouvez la renseigner ici ou plus tard dans « Paramètres avancés » du modèle.",
+        "editContextWindow": "Définir la limite",
+        "manualContextWindowValue": "Limite de contexte : {{tokens}} tokens"
       },
       "byok": {
         "managed": "Géré par votre organisation",
@@ -9394,7 +9416,7 @@
       },
       "sections": {
         "defaults": "Par défaut pour les nouvelles tâches",
-        "defaultsHint": "Utilisé quand un message démarre une nouvelle tâche.",
+        "defaultsHint": "Utilisé quand un message démarre une nouvelle tâche. Si vous changez de modèle, les tâches existantes changent aussi dès leur prochain message.",
         "chats": "Groupes et messages privés",
         "chatsHint": "Ouvrez une ligne pour lui donner son propre projet, modèle et autorisations. Le reste suit les valeurs par défaut ci-dessus.",
         "more": "Plus de réglages",
@@ -9408,6 +9430,40 @@
         "emptyDescription": "Connectez-en un maintenant. Vous pourrez en ajouter d’autres plus tard.",
         "addTitle": "Ajouter un bot",
         "officialBadge": "Officiel"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} tâche existante ne suit pas ce modèle",
+        "notFollowing_other": "{{count}} tâches existantes ne suivent pas ce modèle",
+        "notFollowing_many": "{{count}} tâches existantes ne suivent pas ce modèle",
+        "follow": "Passer aussi à ce modèle",
+        "followed_one": "{{count}} tâche utilisera ce modèle dès le prochain message",
+        "followed_other": "{{count}} tâches utiliseront ce modèle dès le prochain message",
+        "followed_many": "{{count}} tâches utiliseront ce modèle dès le prochain message",
+        "followFailed": "Impossible de changer le modèle des tâches existantes. Réessayez."
+      },
+      "changeAll": {
+        "title": "Changer tous les modèles",
+        "hint": "Passer les bots, les projets et les tâches existantes à un même modèle",
+        "model": "Nouveau modèle",
+        "bots": "Bots",
+        "none": "Aucun",
+        "projects": "Projets",
+        "projectsHint": "Les projets sans modèle propre suivent le modèle par défaut et changent aussi",
+        "projectsValue_one": "{{count}} avec un modèle propre",
+        "projectsValue_other": "{{count}} avec un modèle propre",
+        "projectsValue_many": "{{count}} avec un modèle propre",
+        "tasks": "Tâches existantes",
+        "tasksHint": "Utilisent le nouveau modèle dès le prochain message",
+        "tasksValue_one": "{{count}} tâche",
+        "tasksValue_other": "{{count}} tâches",
+        "tasksValue_many": "{{count}} tâches",
+        "unchanged": "Les modèles choisis pour un groupe ou un message privé précis restent inchangés, tout comme les autorisations.",
+        "confirm": "Tout changer",
+        "done_one": "Tout est changé. {{count}} tâche existante utilisera le nouveau modèle dès le prochain message.",
+        "done_other": "Tout est changé. {{count}} tâches existantes utiliseront le nouveau modèle dès le prochain message.",
+        "done_many": "Tout est changé. {{count}} tâches existantes utiliseront le nouveau modèle dès le prochain message.",
+        "partial": "Non modifié : {{names}}. Les tâches existantes n’ont pas encore changé. Réessayez.",
+        "unsupported": "{{names}} ne prend pas en charge ce modèle et reste inchangé."
       }
     },
     "shortcuts": {
@@ -12069,6 +12125,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Enregistrer et se connecter avec OAuth",
+      "oauthSignIn": "Connexion OAuth",
+      "oauthConnected": "OAuth connecté",
+      "oauthFailed": "Enregistré. Échec de la connexion OAuth. Vérifiez l’adresse et réessayez.",
+      "oauthRemote": "Pour OAuth, connectez-vous sur cet ordinateur dans Paramètres → Outils externes.",
       "title": "Outils externes",
       "subtitle": "Connectez vos propres serveurs MCP distants. Les serveurs HTTP/Streamable HTTP fonctionnent avec Claude et Codex ; SSE est réservé à Claude.",
       "cancel": "Annuler",
@@ -15013,7 +15074,10 @@
         "allBotsHint": "Amis uniquement",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Ouvrir la discussion privée",
-        "copyName": "Copier le nom"
+        "copyName": "Copier le nom",
+        "myBuddyTag": "Mon ami",
+        "inThreadHint": "Ce fil",
+        "recentHint": "Récent"
       },
       "composer": {
         "label": "Message de la conversation de groupe",
@@ -18410,6 +18474,7 @@
       "viewAvailableEngines": "Voir les moteurs disponibles pour ce modèle…",
       "effortStatus": {
         "unknown": "Cette connexion n’a pas fourni de niveaux d’effort.",
+        "unknownManual": "Vous pouvez choisir manuellement le niveau d’effort dans les paramètres avancés de ce modèle.",
         "fixed": "Fixe",
         "none": "Aucun niveau réglable"
       },
@@ -18712,6 +18777,7 @@
       "taskInactive": "Cette tâche ne peut pas recevoir de messages pour le moment.",
       "inputNotSupported": "Cet ordinateur ne prend pas en charge l’envoi de ce type de message à cette tâche.",
       "taskClearedBeforeSend": "La tâche a été vidée ou est en cours de nettoyage. Le message reste enregistré sur cet appareil.",
+      "pluginEngineLeadOnly": "L’autre ordinateur n’accepte les messages pour cette tâche avec moteur de plugin que depuis l’ordinateur du Lead.",
       "invalidInput": "L’ordinateur a refusé le message, car son contenu est invalide.",
       "maintenanceRetry": "La machine prépare une maintenance. Votre brouillon est conservé. Réessayez plus tard.",
       "profileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
@@ -19857,6 +19923,8 @@
       "sharedTurnBusy": "Message non envoyé. L'ordinateur qui exécute l'Agent traite encore le message précédent. Réessayez dans un instant.",
       "sharedTurnStopped": "Message non envoyé. L'ordinateur qui exécute l'Agent l'a arrêté avant l'envoi.",
       "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
+      "acpInlineMediaLimit": "Le volume des images et autres médias de cette conversation dépasse la limite du moteur.",
+      "continueWithText": "Continuer avec le texte seul",
       "acpExecutorStepInterrupted": "Le moteur du plugin a rencontré une erreur interne d’état d’exécution, interrompant cette réponse. Réessayez ou continuez dans cette tâche pour démarrer un nouveau processus du moteur.",
       "byokModelRelayRevoked": "L’autorisation d’utiliser les modèles BYOK de l’entreprise n’est plus valide. Vérifiez que vous y avez toujours accès, puis réessayez.",
       "byokPluginBindingRemoved": "Votre administrateur a désactivé ce moteur de plugin pour ce modèle. Choisissez un autre modèle pour continuer.",
@@ -19934,6 +20002,7 @@
       "networkReconnecting": "Connexion interrompue : reconnexion ({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "Le fournisseur de modèles est temporairement saturé. Nouvelle tentative automatique ({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "Débit de requêtes limité : nouvelle tentative automatique ({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "Débit de requêtes limité : nouvelle tentative automatique ({{attempt}}/{{maxAttempts}})… Nouvelle tentative possible à partir de {{resetAt}}.",
       "overloadBusy": "Le fournisseur de modèles est temporairement saturé et sans capacité disponible. Cliquez sur « Réessayer » ou changez de modèle.",
       "overloadBusyNoRetry": "Le fournisseur de modèles est temporairement saturé et sans capacité disponible. Réessayez plus tard ou changez de modèle.",
       "streamInterrupted": "Le flux de réponse du fournisseur de modèles a été interrompu en cours de route. Cliquez sur « Réessayer ».",
@@ -21521,6 +21590,7 @@
     },
     "layout": {
       "new": "Nouveau",
+      "newHint": "Les nouvelles tâches sont des tâches ordinaires et ne sont pas attribuées automatiquement à un ami",
       "automations": "Automatisations",
       "markAllAsRead": "Tout marquer comme lu",
       "markedAsRead_one": "{{count}} exécution marquée comme lue",
@@ -21732,6 +21802,7 @@
         "acp": "Moteur de plugin"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "Projet",
         "flat": "Liste simple",
         "device": "Appareil",
@@ -21740,6 +21811,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Dans chaque projet par worktree",
         "device": "Niveau extérieur",
         "dialogue": "Tâches sans projet",
         "automation": "Exécutions d’automatisations",
@@ -22197,6 +22269,7 @@
       },
       "railNavCount": "{{count}} tâches",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "Projet",
         "dialogue": "Conversation",
         "automation": "Automatisation",
@@ -26117,6 +26190,7 @@
       "cleared": "Objectif effacé"
     },
     "wake": "Réveiller l'objectif",
+    "wakeByMessage": "Envoyez un message pour continuer.",
     "networkResumeNotice": "Réseau rétabli — reprise de l’objectif"
   },
   "review": {
@@ -28973,6 +29047,10 @@
   "crashDiagnosis": {
     "title": "Cindy s’est fermée de manière inattendue",
     "description": "Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi. Un arrêt forcé ou une coupure de courant peut aussi en être la cause.",
+    "windowProcessKilled": {
+      "title": "Le processus de fenêtre de Cindy a été arrêté de l’extérieur",
+      "description": "Le processus de fenêtre a été arrêté de force par un autre programme ou par le système, ce qui a fermé Cindy. Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi."
+    },
     "diagnose": "Diagnostiquer le problème",
     "later": "Pas maintenant",
     "logExcerpt": "Journaux pertinents (extrait potentiellement incomplet)",

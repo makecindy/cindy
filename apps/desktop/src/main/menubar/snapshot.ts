@@ -1309,6 +1309,20 @@ class Builder {
     };
   }
 
+  private claudeWindowFills(
+    source: MenubarSubscriptionInput,
+    state: Pick<SubscriptionState, 'counted' | 'sharedPool'>,
+  ): { shortFill: number; weekFill: number } | null {
+    if (source.family !== 'claude' || source.shared || source.sharedAccounts || state.sharedPool) return null;
+    const short = state.counted.find((item) => item.window.kind === 'session');
+    const week = state.counted.find((item) => item.window.kind === 'week');
+    if (!short || !week) return null;
+    return {
+      shortFill: clamp(short.remaining / 100, 0, 1),
+      weekFill: clamp(week.remaining / 100, 0, 1),
+    };
+  }
+
   private recoveryFillAt(
     counted: readonly WindowState[],
     limit: WindowState | null,
@@ -1711,6 +1725,7 @@ class Builder {
     const resetsAtMs = seenAtMs !== null || expiryOnly ? null : (limit.window.resetsAtMs ?? fallbackCycleResetMs);
     const recoveryResetMs = seenAtMs !== null || expiryOnly ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
     const cycleFill = sharedPool ? sharedPool.nextFill : reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, limit, cycleLimit, recoveryResetMs);
+    const twoWindows = this.claudeWindowFills(source, modelOverride ?? state);
     return {
       ...base,
       name,
@@ -1720,6 +1735,7 @@ class Builder {
       level,
       fill: clamp(remaining / 100, 0, 1),
       ...(cycleFill !== undefined ? { cycleFill } : {}),
+      ...(twoWindows ?? {}),
       reserve,
       when,
       whenLevel,
@@ -2897,7 +2913,9 @@ export function allModelsDiffer(routing: MenubarRouting, sources: readonly Menub
     const routed = node.cell;
     if (cell.value !== routed.value || cell.valueUnit !== routed.valueUnit || cell.valueLabel !== routed.valueLabel
       || cell.fill !== routed.fill || cell.level !== routed.level || cell.reserve !== routed.reserve
-      || (cell.cycleFill ?? null) !== (routed.cycleFill ?? null) || (cell.resetsAtMs ?? null) !== (routed.resetsAtMs ?? null)
+      || (cell.cycleFill ?? null) !== (routed.cycleFill ?? null)
+      || (cell.shortFill ?? null) !== (routed.shortFill ?? null) || (cell.weekFill ?? null) !== (routed.weekFill ?? null)
+      || (cell.resetsAtMs ?? null) !== (routed.resetsAtMs ?? null)
       || cell.when !== routed.when || cell.whenLevel !== routed.whenLevel) return true;
   }
   return false;
