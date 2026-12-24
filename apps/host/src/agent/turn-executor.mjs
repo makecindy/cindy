@@ -2043,7 +2043,7 @@ export function createTurnExecutor(deps) {
         const closeStoppedMarker = beforeClose => closeOrdinaryMarkerWithoutFinish(id, turn, failure => {
           log.warn('stopped turn marker end failed', { sessionId: id, error: errorText(failure) });
         }, beforeClose);
-        if (turn?.running && !turn.terminal && groupClientIdFor(turn)) {
+        if (turn?.running && !turn.terminal && turn.markerWritten && groupClientIdFor(turn)) {
           const arrivedEvents = new Promise(resolve => setImmediate(resolve));
           if (canCloseStoppedMarker()) {
             void closeStoppedMarker(session?.isTurnRunning?.() === true

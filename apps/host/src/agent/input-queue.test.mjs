@@ -9905,6 +9905,38 @@ for (const { engine, pending } of [
   });
 }
 
+test('stopping a resumed turn before its Session exists closes the earlier marker before a quit', async t => {
+  const id = 'resume-stop-before-session';
+  const task = await undispatchedMarkerTask(id, { previousStart: Date.now() - 60_000 });
+  const { maker, handles } = createRealMarkerMaker(t);
+  const checking = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const h = createHarness({ ...task.deps, getMaker: () => maker, groupCardsActive: () => true,
+    statDirectory: async () => { checking.resolve(); await release.promise; return { isDirectory: () => true }; } });
+  t.after(() => h.queue.dispose());
+  t.after(() => release.resolve());
+  const sending = h.queue.enqueue(id, { clientId: 'a', text: 'continue' });
+  await checking.promise;
+  assert.equal(h.queue.isTurnRunning(id), true);
+  assert.equal(maker.getSession(id), undefined);
+  const quit = Promise.withResolvers();
+  const offHubEvent = h.onHubEvent(event => {
+    if (event.type !== 'turn_stopped') return;
+    offHubEvent();
+    setImmediate(() => {
+      const quitting = beginSessionTurnEndedSuppression();
+      quit.resolve(h.queue.dispose().finally(quitting));
+      release.resolve();
+    });
+  });
+  await h.queue.abortSession(id);
+  await quit.promise;
+  await sending;
+  assert.equal(task.state.markerWritten, 0);
+  assert.equal(handles.length, 0);
+  assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
+});
+
 test('stopping a direct Host turn closes its marker before a quit that starts right after the stop', async t => {
   const id = 'direct-stop-then-quit';
   const task = await undispatchedMarkerTask(id);
