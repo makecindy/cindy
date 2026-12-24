@@ -249,6 +249,7 @@ export interface HostRuntimeSelectionDeps {
       sessionId: string,
       target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; sdkSessionId?: string | null },
     ): ModelGroupSessionBindingView | null;
+    isChannelBoundSourceDisabled?(sessionId: string): Promise<boolean>;
     readAutoSwitchMode?(sessionId: string): Promise<'enabled' | 'disabled' | null>;
     readFallbackCandidate: NonNullable<Parameters<typeof createSessionRuntimeFallback<Session>>[0]['readModelGroupFallbackCandidate']>;
     readBeforeSendSessionRow(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
@@ -1045,6 +1046,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   });
 
   const imSessionControl = {
+    async isChannelBoundSourceDisabled(sessionId: string): Promise<boolean> {
+      if (deps.inputQueue.isHeldForDesktop() || await hasExplicitSessionTaskModel(sessionId)) return false;
+      return await deps.modelGroups?.isChannelBoundSourceDisabled?.(sessionId) ?? false;
+    },
     startSessionRuntimeFallbackTurn,
     canUseModelGroupOverloadFallback,
     canUseBotRuntimeFallback: async () => false,

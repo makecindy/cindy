@@ -3403,6 +3403,51 @@ describe('Provider network recovery priority', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    { encrypted: true },
+    { encrypted: false },
+  ])('probes the active encrypted primary when local IPs change with a retained address (enabled=false, encrypted=$encrypted)', async ({ encrypted }) => {
+    vi.useFakeTimers();
+    const supportsSpy = vi.spyOn(MobileAgentNetEngine, 'supportsLocalIpAddresses').mockReturnValue(true);
+    let currentIps: string[] = ['192.168.1.50', '198.18.0.1'];
+    const ipsSpy = vi.spyOn(MobileAgentNetEngine, 'localIpAddresses').mockImplementation(async () => currentIps);
+    auth.deviceId = 'phone';
+    agentNetPrimary.socket = encrypted ? {} : null;
+    try {
+      const client = transport.clients.at(-1)!;
+      if (encrypted) {
+        const { createWebSocket } = client.options as { createWebSocket: (url: string, headers: Record<string, string>) => Promise<unknown> };
+        await expect(createWebSocket('wss://relay.example/ws', {})).resolves.toBe(agentNetPrimary.socket);
+      }
+      await act(async () => {
+        client.status = 'online';
+        client.statusChanged('online');
+      });
+      agentNetNetworkChanged.mockClear();
+      client.restartConnection.mockClear();
+      client.restartConnections.mockClear();
+      client.notifyNetworkChanged.mockClear();
+      const unknownConnected: NetworkState = { type: 'UNKNOWN', isConnected: true, isInternetReachable: true };
+
+      await act(async () => { networkEvents.network(unknownConnected); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      currentIps = ['192.168.1.50', '10.0.0.2', '198.18.0.1'];
+      await act(async () => { networkEvents.network(unknownConnected); });
+
+      expect(client.restartConnection).not.toHaveBeenCalled();
+      expect(client.restartConnections).not.toHaveBeenCalled();
+      if (encrypted) expect(agentNetNetworkChanged).toHaveBeenCalledExactlyOnceWith({ routeChanged: false });
+      else expect(agentNetNetworkChanged).not.toHaveBeenCalled();
+      expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: true });
+    } finally {
+      agentNetPrimary.socket = null;
+      auth.deviceId = undefined;
+      supportsSpy.mockRestore();
+      ipsSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 it('uses the new session after a background suspension with Agent-Net enabled', async () => {
