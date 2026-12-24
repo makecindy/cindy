@@ -243,6 +243,20 @@ function formatContextText(
   }
   return { text: prefix, truncated: false, keptChars: prefix.length };
 }
+function dispatchRef(value: string) {
+  return createHash('sha256').update(value).digest('hex').slice(0, 16);
+}
+function assistantDispatchDiagnostic(branch: 'assistant' | 'task-card', sourceMessageId: string, sourceThreadRootId: string | null | undefined,
+  targetThreadRootId: string | null | undefined, resolvedThreadRootId: string | null, dispatchedTaskId: string) {
+  return {
+    branch,
+    sourceMessage: dispatchRef(sourceMessageId),
+    sourceThread: sourceThreadRootId ? dispatchRef(sourceThreadRootId) : null,
+    serverTarget: targetThreadRootId === undefined ? 'missing' : targetThreadRootId === null ? null : dispatchRef(targetThreadRootId),
+    resolvedThread: resolvedThreadRootId ? dispatchRef(resolvedThreadRootId) : null,
+    dispatchedTask: dispatchRef(dispatchedTaskId),
+  };
+}
 function boundedContext<T extends { text: string }>(message: T, limit: number) {
   const text = contextPrefix(message.text, limit);
   if (message.text.length > limit) return { ...message, text: `${text}…`, shortened: true };
@@ -790,6 +804,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         run.lifecycle.markDispatched();
       } });
     if (!dispatched.ok) { Object.assign(run, lane); return false; }
+    if (run.assistant) deps.log?.info?.('Group Cindy dispatch diagnostic',
+      assistantDispatchDiagnostic('task-card', execution.source_message_id, source.threadRootId, execution.target_thread_root_id, rootId, card.taskId));
     taskCards.update(rootId, latest => ({ ...latest, threadSeenSeq: source.seq }));
     changed(s.room.id);
     return true;
@@ -1066,6 +1082,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           code: dispatched.errorCode,
         });
       }
+      deps.log?.info?.('Group Cindy dispatch diagnostic',
+        assistantDispatchDiagnostic('assistant', execution.source_message_id, source.threadRootId, execution.target_thread_root_id, threadRootId ?? null, sessionId));
       assistantTasks.noteDelivered(roomId, sessionId, scope, source.seq);
       if (ports.selfDeviceId) {
         const model = (await deps.readGroupTaskStatus?.(sessionId, { model: true }).catch(() => null))?.model;
