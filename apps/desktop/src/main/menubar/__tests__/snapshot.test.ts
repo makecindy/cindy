@@ -1465,6 +1465,149 @@ describe('plugin engine menubar and widget projection', () => {
   });
 });
 
+describe('Claude two-window quota', () => {
+  const providerView = (id: string, name: string): ProviderView => ({
+    id, name, source: 'builtin', agents: [], auth: { method: 'oauth' }, routing: {}, models: {}, connected: true,
+  });
+  const claude = (
+    fiveHour: number | null,
+    sevenDay: number | null,
+    scoped: { modelDisplayName: string; modelId: string; utilization: number; resetsAt: number }[] = [],
+  ) => claudeSource(providerView('anthropic', 'Claude'), {
+    subscriptionType: 'max',
+    fiveHour: fiveHour === null ? null : { utilization: fiveHour, resetsAt: (NOW + 2 * HOUR) / 1000 },
+    sevenDay: sevenDay === null ? null : { utilization: sevenDay, resetsAt: (NOW + 3 * DAY) / 1000 },
+    scoped,
+    updatedAt: NOW,
+  } as never, NOW);
+
+  it('passes both global Claude windows to widgets and routes without changing the primary value', () => {
+    const source = claude(95, 40, [
+      { modelDisplayName: 'Fable', modelId: 'claude-fable', utilization: 1, resetsAt: (NOW + 3 * DAY) / 1000 },
+    ]);
+    const fable = { id: 'claude-fable', name: 'Fable' };
+    const daily: MenubarRouteInput = { kind: 'custom', id: 'daily', name: 'Daily', sources: [
+      { model: fable, name: 'Claude', logoSvg: '',
+        members: [{ providerId: 'anthropic', name: 'Claude', logoSvg: '', models: [fable] }] },
+    ] };
+    const view = buildMenubarView({ ...input([source]), routes: [daily] });
+    expect(view.sources[0]).toMatchObject({ value: '60', valueUnit: '%', fill: 0.6, resetsAtMs: NOW + 3 * DAY });
+    expect(view.sources[0]?.cycleFill).toBeUndefined();
+    expect(view.sources[0]?.shortFill).toBeCloseTo(0.05, 5);
+    expect(view.sources[0]?.weekFill).toBeCloseTo(0.6, 5);
+    const route = view.routing?.nodes['a:' + source.id];
+    expect(route?.cell).toMatchObject({ value: '60', fill: 0.6 });
+    expect(route?.cell.shortFill).toBeCloseTo(0.05, 5);
+    expect(route?.cell.weekFill).toBeCloseTo(0.6, 5);
+    const modelRow = view.routing!.nodes[view.routing!.nodes['r:daily']!.childIds[0]!]!;
+    expect(modelRow.cell.shortFill).toBeCloseTo(0.05, 5);
+    expect(modelRow.cell.weekFill).toBeCloseTo(0.6, 5);
+
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    const account = widget?.sources.find(item => item.id === source.id);
+    expect(account).toMatchObject({ value: '60', unit: '%', fill: 0.6 });
+    expect(account?.shortFill).toBeCloseTo(0.05, 5);
+    expect(account?.weekFill).toBeCloseTo(0.6, 5);
+    const accountRoute = widget?.routing?.scopes.flatMap(scope => scope.sources)
+      .find(item => (item.sourceId ?? item.id) === source.id);
+    expect(accountRoute?.shortFill).toBeCloseTo(0.05, 5);
+    expect(accountRoute?.weekFill).toBeCloseTo(0.6, 5);
+    const modelRoute = widget?.routing?.scopes.find(scope => scope.id === 'routes')
+      ?.sources.find(source => source.id === 'r:daily')?.children?.[0];
+    expect(modelRoute?.shortFill).toBeCloseTo(0.05, 5);
+    expect(modelRoute?.weekFill).toBeCloseTo(0.6, 5);
+    const desktopWidget = buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'desktop');
+    const desktopAccount = desktopWidget?.sources.find(item => item.id === source.id);
+    expect(desktopAccount?.shortFill).toBeCloseTo(0.05, 5);
+    expect(desktopAccount?.weekFill).toBeCloseTo(0.6, 5);
+  });
+
+  it.each([
+    ['short above weekly', 20, 60, 0.8, 0.4],
+    ['equal windows', 40, 40, 0.6, 0.6],
+  ])('keeps both windows independent when %s', (_name, fiveHourUsed, sevenDayUsed, shortFill, weekFill) => {
+    const view = buildMenubarView(input([claude(fiveHourUsed, sevenDayUsed)]));
+    expect(view.sources[0]?.fill).toBeCloseTo(weekFill, 5);
+    expect(view.sources[0]?.shortFill).toBeCloseTo(shortFill, 5);
+    expect(view.sources[0]?.weekFill).toBeCloseTo(weekFill, 5);
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0];
+    expect(widget?.fill).toBeCloseTo(weekFill, 5);
+    expect(widget?.shortFill).toBeCloseTo(shortFill, 5);
+    expect(widget?.weekFill).toBeCloseTo(weekFill, 5);
+  });
+
+  it('keeps an exhausted short window distinguishable from the weekly recovery layer', () => {
+    const view = buildMenubarView(input([claude(100, 40)]));
+    expect(view.sources[0]).toMatchObject({ value: '0', fill: 0 });
+    expect(view.sources[0]?.cycleFill).toBeCloseTo(0.6, 5);
+    expect(view.sources[0]?.shortFill).toBeCloseTo(0, 5);
+    expect(view.sources[0]?.weekFill).toBeCloseTo(0.6, 5);
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0];
+    expect(widget).toMatchObject({ value: '0', fill: 0 });
+    expect(widget?.cycleFill).toBeCloseTo(0.6, 5);
+    expect(widget?.shortFill).toBeCloseTo(0, 5);
+    expect(widget?.weekFill).toBeCloseTo(0.6, 5);
+  });
+
+  it.each([
+    ['missing short window', null, 40],
+    ['missing weekly window', 95, null],
+  ])('omits the pair when %s is absent', (_name, fiveHour, sevenDay) => {
+    const view = buildMenubarView(input([claude(fiveHour, sevenDay)]));
+    expect(view.sources[0]?.shortFill).toBeUndefined();
+    expect(view.sources[0]?.weekFill).toBeUndefined();
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0];
+    expect(widget?.shortFill).toBeUndefined();
+    expect(widget?.weekFill).toBeUndefined();
+  });
+
+  it('leaves other providers unchanged', () => {
+    const other = codex('codex-two', 0, {
+      windows: [
+        { kind: 'session', usedPercent: 95, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 40, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ],
+    });
+    const view = buildMenubarView(input([other]));
+    expect(view.sources[0]?.shortFill).toBeUndefined();
+    expect(view.sources[0]?.weekFill).toBeUndefined();
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0]?.shortFill).toBeUndefined();
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0]?.weekFill).toBeUndefined();
+  });
+
+  it('keeps pooled accounts independent and does not splice the multi-account route', () => {
+    const first = {
+      ...claude(95, 40),
+      id: 'anthropic:account:first', pooled: true, account: 'first@example.com', accountKeys: ['claude:id:first'],
+    };
+    const second = {
+      ...claude(20, 60),
+      id: 'anthropic:account:second', pooled: true, account: 'second@example.com', accountKeys: ['claude:id:second'],
+    };
+    const route = {
+      kind: 'merged' as const, id: 'auto:anthropic', name: 'Anthropic',
+      members: ['first', 'second'].map(accountId => ({ providerId: 'anthropic', accountId, name: 'Claude', logoSvg: '' })),
+    };
+    const view = buildMenubarView({ ...input([first, second]), routes: [route] });
+    const groupNode = Object.values(view.routing?.nodes ?? {}).find(node => node.childIds.length === 2);
+    expect(groupNode?.cell.shortFill).toBeUndefined();
+    expect(groupNode?.cell.weekFill).toBeUndefined();
+    const children = groupNode!.childIds.map(id => view.routing!.nodes[id]!.cell);
+    expect(children.map(cell => [cell.shortFill, cell.weekFill])).toEqual([
+      [expect.closeTo(0.05, 5), expect.closeTo(0.6, 5)],
+      [expect.closeTo(0.8, 5), expect.closeTo(0.4, 5)],
+    ]);
+    const routingScope = buildUsageWidgetSnapshot(view, NOW, () => null)?.routing?.scopes[0];
+    const groupRoute = routingScope?.sources.find(source => source.children?.length === 2);
+    expect(groupRoute?.shortFill).toBeUndefined();
+    expect(groupRoute?.weekFill).toBeUndefined();
+    expect(groupRoute?.children?.map(child => [child.shortFill, child.weekFill])).toEqual([
+      [expect.closeTo(0.05, 5), expect.closeTo(0.6, 5)],
+      [expect.closeTo(0.8, 5), expect.closeTo(0.4, 5)],
+    ]);
+  });
+});
+
 describe('buildMenubarView routing tree', () => {
   const fable = { id: 'claude-fable-5-2', name: 'Fable 5.2' };
   const pooled = (id: string, providerId: string, usedPercent: number, extra: Partial<MenubarSubscriptionInput> = {}) =>
