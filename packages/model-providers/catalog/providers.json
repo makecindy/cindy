@@ -2598,6 +2598,57 @@
             "baseUrl": "https://opencode.ai/inference/openai/v1",
             "wireProtocol": "openai-responses"
           }
+        },
+        {
+          "id": "gemini-helium",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 65536,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
+          "name": "Gemini Helium",
+          "api": "google-generative-ai",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/google/v1beta"
+          }
+        },
+        {
+          "id": "muse-ember-1.1",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 270000,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
+          "name": "Muse Ember 1.1",
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
+          "id": "glm-5.3-fast",
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": false,
+          "supportsToolCalls": true,
+          "name": "GLM-5.3 Fast",
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "kimi-k3.1-pro-fast",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 1048576,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
+          "name": "Kimi K3.1 Pro Fast",
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
         }
       ],
       "runtimes": {
@@ -2895,6 +2946,47 @@
           "id": "hy3",
           "name": "Hy3",
           "engines": ["codex", "pi"]
+        },
+        {
+          "id": "kimi-k3.2-flash",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 1048576,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
+          "name": "Kimi K3.2 Flash",
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "subq-savant-1.4",
+          "contextWindow": 4194304,
+          "maxOutputTokens": 4194304,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
+          "name": "SubQ Savant 1.4",
+          "defaultEnabled": false,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
+          "id": "subq-savant-1.5",
+          "contextWindow": 4194304,
+          "maxOutputTokens": 4194304,
+          "supportsImageInput": true,
+          "supportsToolCalls": true,
+          "name": "SubQ Savant 1.5",
+          "defaultEnabled": false,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
         }
       ],
       "runtimes": {
