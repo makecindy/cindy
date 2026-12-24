@@ -936,20 +936,25 @@ async function mountInlineTap(capability: 'native' | 'fallback') {
   const onAction = vi.fn();
   const onHoldStart = vi.fn();
   const state: { current?: ComposerHoldToTalk } = {};
+  let bottomHeight = 120;
   function Probe() {
     state.current = useComposerHoldToTalk({
-      enabled: true, tapStartsMinimized: true, onAction, onHoldStart, hybridDriver: { start, finish, cancel },
+      enabled: true, onAction, onHoldStart, hybridDriver: { start, finish, cancel },
     });
-    return state.current.element;
+    return createElement('div', { 'data-bottom-height': bottomHeight }, state.current.element);
   }
   const root = createRoot(document.createElement('div'));
   cleanups.push(() => act(() => root.unmount()));
   await act(async () => root.render(createElement(Probe)));
   return {
     state, start, finish, cancel, onAction, onHoldStart, present, updateNative, dismissNative, store,
-    open: () => act(async () => expect(state.current?.openTapOverlay()).toBe(true)),
+    open: () => act(async () => expect(state.current?.openTapOverlay({ startsMinimized: true })).toBe(true)),
+    openOverlay: () => act(async () => expect(state.current?.openTapOverlay({ startsMinimized: false })).toBe(true)),
     update: (frame: Parameters<typeof sink.update>[0]) => act(() => sink.update(frame)),
-    rerender: () => act(() => root.render(createElement(Probe))),
+    rerender: (nextBottomHeight?: number) => act(() => {
+      if (nextBottomHeight !== undefined) bottomHeight = nextBottomHeight;
+      root.render(createElement(Probe));
+    }),
   };
 }
 
@@ -964,16 +969,39 @@ it.each(['native', 'fallback'] as const)('starts an iOS session tap recording in
   expect(run.start).toHaveBeenCalledTimes(1);
 
   await run.update({ settled: '第一句。', pending: '', level: 0.4, phase: 'listening' });
+  await run.rerender(208);
   await run.update({ settled: '第一句。第二句', pending: '识别中', level: 0.7, phase: 'listening' });
   expect(run.state.current?.minimized).toMatchObject({ settled: '第一句。第二句', pending: '识别中' });
 
-  await run.rerender();
+  await run.rerender(252);
   await act(async () => {
-    expect(run.state.current?.openTapOverlay()).toBe(false);
+    expect(run.state.current?.openTapOverlay({ startsMinimized: true })).toBe(false);
   });
   expect(run.start).toHaveBeenCalledTimes(1);
   expect(run.finish).not.toHaveBeenCalled();
   expect(run.cancel).not.toHaveBeenCalled();
+
+  await run.update({ settled: '第一句。第二句。第三句', pending: '', level: 0.6, phase: 'listening' });
+  expect(run.state.current?.minimized).toMatchObject({ settled: '第一句。第二句。第三句', pending: '' });
+  expect(run.start).toHaveBeenCalledTimes(1);
+  expect(run.finish).not.toHaveBeenCalled();
+  expect(run.cancel).not.toHaveBeenCalled();
+});
+
+it.each(['native', 'fallback'] as const)('keeps the overlay for a long press with the %s overlay capability', async capability => {
+  const run = await mountInlineTap(capability);
+  await run.openOverlay();
+  expect(run.start).toHaveBeenCalledTimes(1);
+  expect(run.state.current?.minimized).toBeNull();
+  if (capability === 'native') {
+    expect(run.present).toHaveBeenCalledTimes(1);
+    expect(run.store.getMobileVoiceOverlaySnapshot()).toBeNull();
+    await run.update({ settled: '长按第一句。', pending: '', level: 0.5, phase: 'listening' });
+    expect(run.updateNative).toHaveBeenCalledWith('长按第一句。', '', 0.5, 'listening', expect.any(String));
+  } else {
+    expect(run.present).not.toHaveBeenCalled();
+    expect(run.store.getMobileVoiceOverlaySnapshot()).toMatchObject({ tapMode: true });
+  }
 });
 
 it('sends two merged inline sentences exactly once', async () => {
@@ -1011,7 +1039,7 @@ it('cancels an inline recording without sending', async () => {
   expect(run.state.current?.minimized).toBeNull();
 });
 
-it('keeps the Android tap overlay when tapStartsMinimized is passed', async () => {
+it('keeps the Android tap overlay even when a tap asks to start minimized', async () => {
   bridge.platform = 'android';
   // reset-modules: the platform hook module is selected once at import
   vi.resetModules();
@@ -1022,7 +1050,7 @@ it('keeps the Android tap overlay when tapStartsMinimized is passed', async () =
   const state: { current?: ComposerHoldToTalk } = {};
   function Probe() {
     state.current = useComposerHoldToTalk({
-      enabled: true, tapStartsMinimized: true, onAction: vi.fn(),
+      enabled: true, onAction: vi.fn(),
       hybridDriver: { start, finish, cancel: vi.fn() },
     });
     return state.current.element;
@@ -1030,7 +1058,7 @@ it('keeps the Android tap overlay when tapStartsMinimized is passed', async () =
   const root = createRoot(document.createElement('div'));
   cleanups.push(() => act(() => root.unmount()));
   await act(async () => root.render(createElement(Probe)));
-  await act(async () => expect(state.current?.openTapOverlay()).toBe(true));
+  await act(async () => expect(state.current?.openTapOverlay({ startsMinimized: true })).toBe(true));
   expect(store.getMobileVoiceOverlaySnapshot()).toMatchObject({ tapMode: true });
   expect(state.current?.minimized).toBeNull();
 });

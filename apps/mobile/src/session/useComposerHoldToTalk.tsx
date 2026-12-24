@@ -49,10 +49,13 @@ export interface HoldToTalkHybridDriver {
   cancel(): void;
 }
 
+export interface OpenTapOverlayOptions {
+  startsMinimized?: boolean;
+}
+
 export interface ComposerHoldToTalkOptions {
   enabled: boolean;
   tapEnabled?: boolean;
-  tapStartsMinimized?: boolean;
   inputFocused?: boolean;
   onAction(action: Exclude<HoldToTalkAction, { type: 'notice' } | { type: 'none' }>): void;
   onHoldStart?(input?: { tapMode: boolean }): void;
@@ -65,7 +68,7 @@ export interface ComposerHoldToTalkOptions {
 export interface ComposerHoldToTalk {
   available: boolean;
   tapOverlayAvailable: boolean;
-  openTapOverlay(): boolean;
+  openTapOverlay(options?: OpenTapOverlayOptions): boolean;
   element: ReactNode;
   pendingSend: string | null;
   minimized: MinimizedVoiceOverlay | null;

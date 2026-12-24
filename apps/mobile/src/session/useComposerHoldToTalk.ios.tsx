@@ -37,6 +37,7 @@ import type {
   ComposerHoldToTalkOptions,
   HoldToTalkHybridDriver,
   HoldToTalkOverlaySink,
+  OpenTapOverlayOptions,
 } from './useComposerHoldToTalk';
 
 type NativeEvent<T> = { nativeEvent: T };
@@ -144,7 +145,6 @@ function colorValue(value: string): number | null {
 export function useComposerHoldToTalk({
   enabled,
   tapEnabled = true,
-  tapStartsMinimized = false,
   onAction,
   onHoldStart,
   onHoldActiveChange,
@@ -500,14 +500,14 @@ export function useComposerHoldToTalk({
     && isMobileRealtimeAudioAvailable(),
   );
 
-  const openTapOverlay = useCallback((): boolean => {
+  const openTapOverlay = useCallback((options?: OpenTapOverlayOptions): boolean => {
     if (!tapEnabled || voiceCallActive() || !isMobileRealtimeAudioAvailable() || activeRunKindRef.current !== null) {
       return false;
     }
     const driver = hybridDriverRef.current;
     if (!driver) return false;
 
-    const inline = tapStartsMinimized;
+    const inline = options?.startsMinimized === true;
     const useNative = !inline && nativeTapOverlayCapable;
     if (!useNative && isMobileVoiceOverlayActive()) return false;
 
@@ -669,7 +669,7 @@ export function useComposerHoldToTalk({
     return true;
   }, [clearNotice, clearTapOverlaySubscription, endHold, enterMinimized, finishHybridDriverRun,
     latestOverlayRef, leaveMinimized, minimizedRef, released, resetMinimized, startHybridDriverRun,
-    tapEnabled, tapStartsMinimized, updateMinimized]);
+    tapEnabled, updateMinimized]);
 
   const cancelActiveRun = useCallback((reason: 'unmount' | 'unavailable') => {
     if (activeRunKindRef.current !== null) {

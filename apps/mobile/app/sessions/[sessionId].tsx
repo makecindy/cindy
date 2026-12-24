@@ -577,6 +577,7 @@ import {
   useComposerHoldToTalk,
   type ComposerHoldToTalkOptions,
   type HoldToTalkHybridDriver,
+  type OpenTapOverlayOptions,
 } from '@/session/useComposerHoldToTalk';
 import { useVoiceDraftTapToStop } from '@/session/voiceDraftTapToStop';
 import { composerBottomContentPadding, composerGeometry } from '@/session/composerGeometry';
@@ -3850,7 +3851,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     holdToTalkActiveRef.current = active;
     if (!active) resumeHomeMoveIfIdle();
   }, [resumeHomeMoveIfIdle]);
-  const openVoiceOverlayRef = useRef<(() => boolean) | null>(null);
+  const openVoiceOverlayRef = useRef<((options?: OpenTapOverlayOptions) => boolean) | null>(null);
   const voiceOverlayAvailableRef = useRef(false);
   const holdToTalkDraftSnapshotRef = useRef<{
     initialDraft: string;
@@ -9069,7 +9070,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         onPressIn={handleVoiceButtonPressIn}
         onLongPress={() => {
           if (voiceOverlayAvailableRef.current) {
-            openVoiceOverlayRef.current?.();
+            openVoiceOverlayRef.current?.({ startsMinimized: false });
             voiceSuppressNextPressRef.current = true;
             return;
           }
@@ -9088,7 +9089,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             return;
           }
           if (!voiceRecordingActiveRef.current && voiceState !== 'listening' && voiceOverlayAvailableRef.current) {
-            openVoiceOverlayRef.current?.();
+            openVoiceOverlayRef.current?.({ startsMinimized: true });
             return;
           }
           toggleVoiceRecording();
@@ -16518,7 +16519,7 @@ interface SessionComposerInputProps {
   onHoldToTalkAction: SessionVoiceActionHandler;
   onHoldToTalkActiveChange: (active: boolean) => void;
   beginSendHandoff: ReturnType<typeof useSessionSendNavigation>['beginSendHandoff'];
-  openVoiceOverlayRef: RefObject<(() => boolean) | null>;
+  openVoiceOverlayRef: RefObject<((options?: OpenTapOverlayOptions) => boolean) | null>;
   voiceOverlayAvailableRef: RefObject<boolean>;
   holdToTalkHybridDriver?: HoldToTalkHybridDriver | null;
 }
@@ -16633,7 +16634,6 @@ function SessionComposerInput({
       sending,
     }),
     tapEnabled: canUseComposer && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending && !sending,
-    tapStartsMinimized: true,
     inputFocused: composerFocused,
     onHoldStart: () => {
       composerPillOpen.finishOpening();
