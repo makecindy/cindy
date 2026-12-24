@@ -7,7 +7,7 @@ const state = vi.hoisted(() => ({
   secureStorage: true, renamed: [] as Array<{ from: string; to: string }>, invalidated: 0,
   root: null as any, secrets: new Map<string, any>(), writes: [] as any[], requests: 0, bodies: [] as any[],
   beforeIssue: null as null | (() => Promise<void>), relay: null as any,
-  deviceId: 'unit-device', retired: [] as string[],
+  deviceId: 'unit-device', retired: [] as string[], guest: null as null | { membershipId: string; organizationId: string },
 }));
 vi.mock('node:fs/promises', () => ({ default: {
   mkdir: vi.fn(async () => undefined),
@@ -15,7 +15,8 @@ vi.mock('node:fs/promises', () => ({ default: {
 } }));
 vi.mock('node:fs', async (original) => ({ ...await original<any>(), existsSync: () => state.unreadable }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.scope, isAppSessionBoundaryPending: () => state.pending }));
-vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => state.subject, getActiveAuthRealm: () => 'global', getDeviceId: () => state.deviceId,
+vi.mock('@cindy/auth-client/linux-cloud', () => ({ readCloudGuestSync: () => state.guest }));
+vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => state.subject, getCurrentOrganizationId: () => 'org-a', getActiveAuthRealm: () => 'global', getDeviceId: () => state.deviceId,
   getRetiredDeviceIds: () => state.retired }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => state.base }));
 vi.mock('../selfHostedRelayRouting.js', () => ({ activeSelfHostedRelay: () => state.relay }));
@@ -37,13 +38,13 @@ vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: vi.fn(async
     identity: { deviceId: body.deviceId, signingKey: body.signingKey, transportKey: body.transportKey } });
   return { rootPublicKey: publicBytes(state.root), certificate };
 }) }));
-import { backupUnreadableOfficialAgentNetIdentity, currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetSlot, outgoingOfficialAgentNetClient } from '../agentNetOfficial.js';
+import { backupUnreadableOfficialAgentNetIdentity, currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetSlot, officialAgentNetStatementIdentity, outgoingOfficialAgentNetClient } from '../agentNetOfficial.js';
 beforeEach(() => {
   state.subject = 'membership-a'; state.scope = 'scope-a'; state.pending = false; state.unreadable = false;
   state.secureStorage = true; state.renamed = []; state.invalidated = 0;
   state.base = 'https://agent-net.example.test'; state.root = generateKeyPairSync('ed25519').privateKey;
   state.secrets.clear(); state.writes = []; state.requests = 0; state.bodies = []; state.beforeIssue = null; state.relay = null;
-  state.deviceId = 'unit-device'; state.retired = [];
+  state.deviceId = 'unit-device'; state.retired = []; state.guest = null;
 });
 afterEach(() => vi.useRealTimers());
 it('enrolls again on rejoin while the stored certificate is unexpired, and never falls back to it', async () => {
@@ -82,6 +83,46 @@ it('enrolls again under a replacement identity but still rejects any other ident
   expect((await ensureOfficialAgentNetClient('Unit device')).certificate.deviceId).toBe('second-replacement');
   expect(state.requests).toBe(3);
 });
+async function restoreCloudProfile() {
+  const old = await ensureOfficialAgentNetClient('Cloud desktop');
+  state.deviceId = 'fresh-device';
+  state.retired = ['new-hardware'];
+  state.guest = { membershipId: 'membership-a', organizationId: 'org-a' };
+  return old;
+}
+it('re-enrolls the restored desktop when the old device was on different hardware, without using its identity', async () => {
+  const old = await restoreCloudProfile();
+  expect(currentOfficialAgentNetClient()).toBeNull();
+  expect(officialAgentNetStatementIdentity()).toBeNull();
+  const next = await ensureOfficialAgentNetClient('Cloud desktop');
+  expect(next.certificate.deviceId).toBe('fresh-device');
+  expect(next.identity.signingKey).not.toBe(old.identity.signingKey);
+  expect(next.identity.transportKey).not.toBe(old.identity.transportKey);
+  expect(state.bodies[1].rejoin).toBeUndefined();
+  expect(state.bodies[1].reportRevocation).toBe(true);
+  expect((await ensureOfficialAgentNetClient('Cloud desktop')).certificate.deviceId).toBe('fresh-device');
+  expect(state.requests).toBe(2);
+});
+it('keeps the old entry on failure and pins its root on the replacement request', async () => {
+  await restoreCloudProfile();
+  state.root = generateKeyPairSync('ed25519').privateKey;
+  await expect(ensureOfficialAgentNetClient('Cloud desktop')).rejects.toThrow('UNTRUSTED_ENROLLMENT');
+  expect(state.secrets.get(officialAgentNetSlot()).agentNet.certificate.deviceId).toBe('unit-device');
+  expect(currentOfficialAgentNetClient()).toBeNull();
+});
+it.each(['no-guest', 'wrong-member', 'wrong-org', 'no-replacement', 'bad-certificate', 'wrong-owner'] as const)(
+  'rejects an unrelated restored identity before requesting enrollment (%s)', async reason => {
+    await restoreCloudProfile();
+    if (reason === 'no-guest') state.guest = null;
+    if (reason === 'wrong-member') state.guest!.membershipId = 'membership-b';
+    if (reason === 'wrong-org') state.guest!.organizationId = 'org-b';
+    if (reason === 'no-replacement') state.retired = [];
+    if (reason === 'bad-certificate') state.secrets.get(officialAgentNetSlot()).agentNet.certificate.signature = 'invalid';
+    if (reason === 'wrong-owner') state.subject = state.guest!.membershipId = 'membership-b';
+    await expect(ensureOfficialAgentNetClient('Cloud desktop')).rejects.toThrow('AGENT_NET_IDENTITY_MISMATCH');
+    expect(state.requests).toBe(1);
+  },
+);
 it('resolves the outgoing official identity for handover close despite a pending boundary or selected relay', async () => {
   const enrolled = await ensureOfficialAgentNetClient('Unit device'), writes = state.writes.length;
   state.pending = true; state.relay = { relayId: 'selected-private' };

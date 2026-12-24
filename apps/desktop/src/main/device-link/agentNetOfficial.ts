@@ -2,12 +2,13 @@ import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, createPrivateKey, randomBytes } from 'node:crypto';
+import { readCloudGuestSync } from '@cindy/auth-client/linux-cloud';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
 import { identityFromSeed, publicBytes, verifyCertificate, type Identity } from '@cindy/agent-net-relay';
 import { AgentNetClient, acceptEnrollment, createEnrollmentRequest } from '@cindy/agent-net-relay/client';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
-import { getActiveAuthRealm, getCurrentUserId, getDeviceId, getRetiredDeviceIds } from '../authManager.js';
+import { getActiveAuthRealm, getCurrentOrganizationId, getCurrentUserId, getDeviceId, getRetiredDeviceIds } from '../authManager.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { readRelaySecrets, writeRelaySecrets, relayDataPath, secureStorageAvailable, invalidateRelayConfigCache, type RelaySecrets } from './selfHostedRelayConfig.js';
@@ -25,28 +26,40 @@ export function officialAgentNetSlot(base = officialAgentNetBase()): string {
   const hex = bytes.toString('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
-function currentEnrollment(secrets: RelaySecrets): RelaySecrets['agentNet'] {
-  const stored = secrets.agentNet;
-  return stored && getRetiredDeviceIds().includes(stored.certificate.deviceId) ? undefined : stored;
-}
-function identity(slot: string, secrets: RelaySecrets): Identity {
-  const stored = currentEnrollment(secrets);
-  if (!stored) {
-    const deviceId = getDeviceId();
-    const context = getRetiredDeviceIds().length > 0 ? `${slot}/replacement/${deviceId}` : slot;
-    return identityFromSeed(context, secrets.seed, deviceId);
+function belongsToCloudGuest(subject: string): boolean {
+  try {
+    const guest = readCloudGuestSync();
+    return guest?.membershipId === subject && guest.organizationId === getCurrentOrganizationId();
+  } catch {
+    return false;
   }
+}
+function currentEnrollment(secrets: RelaySecrets) {
+  const stored = secrets.agentNet;
+  if (!stored) return null;
+  const retired = getRetiredDeviceIds();
+  if (retired.includes(stored.certificate.deviceId)) return null;
   const signingPrivateKey = createPrivateKey(stored.signingPrivateKey), transportPrivateKey = createPrivateKey(stored.transportPrivateKey);
   const c = stored.certificate;
   if (stored.version !== 2 || signingPrivateKey.asymmetricKeyType !== 'ed25519' || transportPrivateKey.asymmetricKeyType !== 'x25519'
     || !verifyCertificate(stored.rootPublicKey, c, c.issuedAt) || !c.networkId.startsWith('account:')
-    || c.subject !== getCurrentUserId() || c.deviceId !== getDeviceId()
+    || c.subject !== getCurrentUserId()
     || c.signingKey !== publicBytes(signingPrivateKey) || c.transportKey !== publicBytes(transportPrivateKey)) throw new Error('AGENT_NET_IDENTITY_MISMATCH');
-  return { deviceId: c.deviceId, signingPrivateKey, transportPrivateKey, signingKey: c.signingKey, transportKey: c.transportKey };
+  if (c.deviceId !== getDeviceId()) {
+    if (retired.length > 0 && belongsToCloudGuest(c.subject)) return null;
+    throw new Error('AGENT_NET_IDENTITY_MISMATCH');
+  }
+  const keys: Identity = { deviceId: c.deviceId, signingPrivateKey, transportPrivateKey, signingKey: c.signingKey, transportKey: c.transportKey };
+  return { keys, stored };
 }
-function client(base: string, secrets: RelaySecrets): AgentNetClient | null {
-  const keys = identity(officialAgentNetSlot(base), secrets), stored = currentEnrollment(secrets);
-  if (!stored || stored.certificate.expiresAt <= Date.now()) return null;
+function newIdentity(slot: string, secrets: RelaySecrets): Identity {
+  const deviceId = getDeviceId();
+  const context = getRetiredDeviceIds().length > 0 ? `${slot}/replacement/${deviceId}` : slot;
+  return identityFromSeed(context, secrets.seed, deviceId);
+}
+function client(base: string, current: ReturnType<typeof currentEnrollment>): AgentNetClient | null {
+  if (!current || current.stored.certificate.expiresAt <= Date.now()) return null;
+  const { keys, stored } = current;
   return new AgentNetClient(base, keys, stored.certificate, stored.rootPublicKey, undefined, {
     fetch: outboundFetch, createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options),
     mediaRoute: desktopAgentNetMediaRoute(base),
@@ -56,7 +69,7 @@ export function officialAgentNetStatementIdentity(): Identity | null {
   if (isAppSessionBoundaryPending() || activeSelfHostedRelay() || !getCurrentUserId()) return null;
   const base = officialAgentNetBase(); if (!base) return null;
   const slot = officialAgentNetSlot(base), secrets = readRelaySecrets(slot);
-  return secrets && currentEnrollment(secrets) ? identity(slot, secrets) : null;
+  return secrets ? currentEnrollment(secrets)?.keys ?? null : null;
 }
 export function currentOfficialAgentNetClient(): AgentNetClient | null {
   return isAppSessionBoundaryPending() || activeSelfHostedRelay() ? null : outgoingOfficialAgentNetClient();
@@ -64,7 +77,7 @@ export function currentOfficialAgentNetClient(): AgentNetClient | null {
 export function outgoingOfficialAgentNetClient(): AgentNetClient | null {
   if (!getCurrentUserId()) return null;
   const base = officialAgentNetBase(); if (!base) return null;
-  const stored = readRelaySecrets(officialAgentNetSlot(base)); return stored ? client(base, stored) : null;
+  const stored = readRelaySecrets(officialAgentNetSlot(base)); return stored ? client(base, currentEnrollment(stored)) : null;
 }
 export function ensureOfficialAgentNetClient(name: string, options: { rejoin?: boolean } = {}): Promise<AgentNetClient> {
   const rejoin = options.rejoin === true;
@@ -92,15 +105,16 @@ export function ensureOfficialAgentNetClient(name: string, options: { rejoin?: b
   };
   const work = (async () => {
     if (pendingRenewal) await pendingRenewal.catch(() => undefined);
-    const secrets = await locked(() => {
+    const { secrets, current } = await locked(() => {
       let value = readRelaySecrets(slot, { fresh: true });
       if (!value && existsSync(relayDataPath('secrets', slot + '.enc'))) throw new Error('AGENT_NET_IDENTITY_UNREADABLE');
       if (!value) { value = { credential: 'agent-net-only', seed: randomBytes(32).toString('base64url') }; writeRelaySecrets(slot, value); }
-      identity(slot, value); return value;
+      return { secrets: value, current: currentEnrollment(value) };
     });
-    const ready = rejoin ? null : client(base, secrets);
+    assertCurrent();
+    const ready = rejoin ? null : client(base, current);
     if (ready && ready.certificate.expiresAt - Date.now() > OFFICIAL_AGENT_NET_RENEWAL_MARGIN_MS) return ready;
-    const keys = identity(slot, secrets);
+    const keys = current?.keys ?? newIdentity(slot, secrets);
     const request = createEnrollmentRequest(keys, name.trim().slice(0, 64) || 'Cindy');
     let response: unknown;
     try { response = await serverApiFetch('/api/agent-net/enroll', {
@@ -121,7 +135,7 @@ export function ensureOfficialAgentNetClient(name: string, options: { rejoin?: b
         signingPrivateKey: String(keys.signingPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
         transportPrivateKey: String(keys.transportPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
       } };
-      writeRelaySecrets(slot, next); return client(base, next)!;
+      writeRelaySecrets(slot, next); return client(base, currentEnrollment(next))!;
     });
   })();
   inflight.set(key, work);
