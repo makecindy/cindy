@@ -76,6 +76,7 @@ export function createGuestProviderRouteBinder(deps: {
           code: 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
           message: '[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] This model has reached your shared-provider model limit.',
         });
+        else throw error;
         return false;
       }
     };

@@ -1,4 +1,5 @@
 import type { BotProfile } from './botStore';
+import { groupIdFromBotGroupSidebarSessionId } from './botGroupSidebarSession';
 import type { RemoteBot } from './remoteBotRoster';
 
 export function canonicalBotSession<T extends { role?: unknown }>(bot: { sessions: readonly T[] }): T | undefined {
@@ -25,6 +26,8 @@ export function botRouteForOwnedSession(
   profiles: readonly BotProfile[],
   sessionId: string,
 ): BotSessionEntryTarget | null {
+  const groupId = groupIdFromBotGroupSidebarSessionId(sessionId);
+  if (groupId) return { route: `/bots/groups/${encodeURIComponent(groupId)}`, consumesAlert: false };
   const bot = findBotProfileForSession(profiles, sessionId);
   if (!bot) return null;
   const botRoute = `/bots/${encodeURIComponent(bot.id)}`;

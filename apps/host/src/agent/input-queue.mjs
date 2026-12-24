@@ -613,7 +613,7 @@ export function createInputQueue(deps) {
           assertCurrent();
           if (refreshed && companionResourceRefreshes.get(id) === refresh) companionResourceRefreshes.delete(id);
         }
-        const rebuilt = await rollover?.prepareUnhealthySession(id, freshInputClientId, userInitiatedRecovery, dailyInput);
+        const rebuilt = await rollover?.prepareUnhealthySession(id, freshInputClientId, userInitiatedRecovery, undefined, dailyInput);
         assertCurrent();
         return rebuilt;
       },
@@ -695,7 +695,10 @@ export function createInputQueue(deps) {
       },
       mayStartQueuedDispatch,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
-      publish, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
+      publish,
+      publishAuthStateChanged: payload => {
+        if (isCurrent()) deps.hub?.publish({ type: 'plugin_push', channel: MAKER_PUSH.AUTH_STATE_CHANGED, payload });
+      }, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
       restoreQueueAttachments, acceptedCallbacks,
       schedulePreparations, scheduleDiscardWatchers, autoResume, rollover: () => rollover,
       markModelGroupInput: (createOpts, mode) => {
@@ -1266,6 +1269,9 @@ export function createInputQueue(deps) {
           assertCurrent(); coordinator.remove(id, clientId);
         },
         getLastUserActionAt: id => states.get(id)?.lastUserActionAt ?? null,
+        isAutoResumePending: autoResume.schedulerAutoResume.isPending,
+        onAutoResumeFailed: autoResume.schedulerAutoResume.onFailed,
+        cancelAutoResume: autoResume.cancelSchedulerAutoResume,
       }),
       isTurnRunning: executor.isRunning,
       isTurnSettling: executor.isSettling,
@@ -2717,6 +2723,7 @@ export function createInputQueue(deps) {
           state.snapshot = [];
           state.orcaReportsStopped = false;
           state.persistenceError = null;
+          autoResume.resetForExplicitStop(id);
           coordinator.clearSession(id);
           coordinator.onSessionClosed(id);
           const close = executor.close(id, undefined, { deleted: true }).then(() => attachments?.closeSession(id));
@@ -2843,6 +2850,7 @@ export function createInputQueue(deps) {
           }
         }));
         const errors = settled.filter(result => result.status === 'rejected').map(result => result.reason);
+        try { await executor.drainHistories(); } catch (error) { errors.push(error); }
         if (errors.length) throw new AggregateError(errors, 'Failed to drain task persistence');
       },
       flushQueueSnapshots: id => flushed(id).catch(() => undefined),

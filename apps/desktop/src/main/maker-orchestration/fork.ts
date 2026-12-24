@@ -1,7 +1,7 @@
 import { getUserDataDir } from '../userDataPath.js';
 import { bindHistoryDirectory, canRecoverLocalAcpRewind, claimSideChat, forkError, type ForkErrorCode } from './sessionBranchCreationCore.js';
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
-import { randomUUID } from 'node:crypto';
+import { randomFillSync } from 'node:crypto';
 import type { ForkTarget, ForkOutcome } from '@cindy/maker-shared/fork-request';
 import { eq, and, lt, gt, asc, desc, isNull, or, sql, count, type SQL } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
@@ -62,6 +62,69 @@ export interface ForkOrchestrationPorts {
 export type { ForkErrorCode };
 
 const STRIP_FORK_TITLE_PREFIX = '[Fork·已剥离]';
+
+const UUID_V7_HEX = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'));
+const UUID_V7_RANDOM_POOL_BYTES = 8192;
+const uuidV7RandomPool = Buffer.allocUnsafe(UUID_V7_RANDOM_POOL_BYTES);
+let uuidV7RandomOffset = UUID_V7_RANDOM_POOL_BYTES;
+let lastUuidV7Ms = -1;
+let lastUuidV7Seq = 0;
+
+export function createMonotonicUuidV7(nowMs: number = Date.now()): string {
+  if (uuidV7RandomOffset + 10 > UUID_V7_RANDOM_POOL_BYTES) {
+    randomFillSync(uuidV7RandomPool);
+    uuidV7RandomOffset = 0;
+  }
+  const ms = Number.isFinite(nowMs) && nowMs >= 0 ? Math.floor(nowMs) : Date.now();
+  if (ms > lastUuidV7Ms) {
+    lastUuidV7Ms = ms;
+    lastUuidV7Seq =
+      ((uuidV7RandomPool[uuidV7RandomOffset]! & 0x07) << 8) |
+      uuidV7RandomPool[uuidV7RandomOffset + 1]!;
+    uuidV7RandomOffset += 2;
+  } else {
+    lastUuidV7Seq += 1;
+    if (lastUuidV7Seq > 0xfff) {
+      lastUuidV7Ms += 1;
+      lastUuidV7Seq = 0;
+    }
+  }
+  const ts = lastUuidV7Ms;
+  const seq = lastUuidV7Seq;
+  const off = uuidV7RandomOffset;
+  uuidV7RandomOffset += 8;
+  const b0 = Math.floor(ts / 0x10000000000) & 0xff;
+  const b1 = Math.floor(ts / 0x100000000) & 0xff;
+  const b2 = (ts >>> 24) & 0xff;
+  const b3 = (ts >>> 16) & 0xff;
+  const b4 = (ts >>> 8) & 0xff;
+  const b5 = ts & 0xff;
+  const b6 = 0x70 | ((seq >>> 8) & 0x0f);
+  const b7 = seq & 0xff;
+  const b8 = (uuidV7RandomPool[off]! & 0x3f) | 0x80;
+  return (
+    UUID_V7_HEX[b0]! +
+    UUID_V7_HEX[b1]! +
+    UUID_V7_HEX[b2]! +
+    UUID_V7_HEX[b3]! +
+    '-' +
+    UUID_V7_HEX[b4]! +
+    UUID_V7_HEX[b5]! +
+    '-' +
+    UUID_V7_HEX[b6]! +
+    UUID_V7_HEX[b7]! +
+    '-' +
+    UUID_V7_HEX[b8]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 1]!]! +
+    '-' +
+    UUID_V7_HEX[uuidV7RandomPool[off + 2]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 3]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 4]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 5]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 6]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 7]!]!
+  );
+}
 
 export { listSideChats } from './side-chat-list.js';
 
@@ -1490,7 +1553,10 @@ async function forkSessionAtMessage(
 
   const now = Date.now();
 
-  const newMessageIds = sourceMessages.map(() => ({ id: randomUUID(), clientId: randomUUID() }));
+  const newMessageIds = sourceMessages.map(() => ({
+    id: createMonotonicUuidV7(now),
+    clientId: createMonotonicUuidV7(now),
+  }));
   const recoveryMarker = needsHandoff ? buildForkRecoveryMarker({
     source: forkSource, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
     agentKind: forkSource.agentKind,
@@ -1751,7 +1817,10 @@ async function stripFork(ports: ForkOrchestrationPorts, sourceSessionId: string,
   if (newSdkSessionId) writer?.assertBound();
   const now = Date.now();
   const newSessionId = createBusinessSessionId();
-  const newMessageIds = sourceMessages.map(() => ({ id: createId(), clientId: createId() }));
+  const newMessageIds = sourceMessages.map(() => ({
+    id: createMonotonicUuidV7(now),
+    clientId: createMonotonicUuidV7(now),
+  }));
   const recoveryMarker = newSdkSessionId === null ? buildForkRecoveryMarker({
     source, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
     agentKind: 'codex', reason: 'native-session-recovery',

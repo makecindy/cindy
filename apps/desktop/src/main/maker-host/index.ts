@@ -2578,7 +2578,7 @@ export function getMaker(): Maker {
           }
           const createOpts = opts as MakerSessionCreateOpts;
           markOrcaMcpHydratedIfNeeded(sessionId, createOpts);
-          if (createOpts.orcaRole === 'worker') {
+          if (createOpts.orcaRole === 'worker' || createOpts.vendorOptions?.orcaRemoteWorker === true) {
             markKnownOrcaWorkerSession(sessionId);
           }
           const snapshot = pendingBotRuntimeSnapshots.get(sessionId);
@@ -2664,8 +2664,11 @@ export function getMaker(): Maker {
     installRemoteAgentHost({
       getMaker: () => getMaker(),
       userDataDir: app.getPath('userData'),
-      settleContextWindowBudget: (kind, providerId, model, budget) =>
-        resolveConfiguredContextWindow(getActiveCatalog(), kind, providerId, model, budget),
+      settleContextWindowBudget: (kind, providerId, model, budget, settleOptions) =>
+        resolveConfiguredContextWindow(
+          getActiveCatalog(), kind, providerId, model, budget, undefined,
+          settleOptions?.guest ? { ignoreHostModelLimit: true } : undefined,
+        ),
       managedSkills: async () => (await listCindyManagedSkills()).flatMap((skill) =>
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     });
