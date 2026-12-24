@@ -153,6 +153,7 @@ import { agentHandoffPending } from './maker-ipc/agentHandoffPendingSingleton.js
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
 import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
 import { tryGetDbClient } from './localDb/client/current';
+import { ensureSessionFlagRegistryLoaded } from './localDb/sessionFlagRegistry.js';
 import {
   app,
   BaseWindow,
@@ -200,6 +201,7 @@ import {
 } from './window-theme-mode-store';
 import {
   createGpuFallbackArgument,
+  createAttachedThemeModeArgument,
   createWindowBackdropMaterialArgument,
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
 } from '../shared/windowBackdrop.js';
@@ -3985,7 +3987,7 @@ const lifecycleDbClientManager = createLifecycleDbClientManager({
 
 async function ensureLifecycleDbClient(userId: string) {
   const ownerStamp = getActiveDataOwnerPushStamp();
-  return lifecycleDbClientManager.ensure(userId, {
+  const result = await lifecycleDbClientManager.ensure(userId, {
     onCorruption: () => {
       const current = getActiveDataOwnerPushStamp();
       if (ownerStamp.dataOwnerId !== userId || current.dataOwnerId !== userId
@@ -3997,6 +3999,8 @@ async function ensureLifecycleDbClient(userId: string) {
     nativeBinding: resolveBetterSqliteNativeBinding() ?? undefined,
     betterSqliteModulePath: resolveBetterSqliteModuleEntry(),
   });
+  await ensureSessionFlagRegistryLoaded();
+  return result;
 }
 
 const AUTH_BOUNDARY_WAIT_TIMEOUT_MS = 10_000;
@@ -6352,6 +6356,7 @@ const createWindow = () => {
       preload: path.join(__dirname, 'preload.js'),
       additionalArguments: [
         createWindowBackdropMaterialArgument(winBackdropConfig.backgroundMaterial ?? 'none'),
+        ...(persistedTheme?.attachedMode ? [createAttachedThemeModeArgument(persistedTheme.attachedMode)] : []),
         createVoiceGlobalShortcutSupportedArgument(
           supportsGlobalVoiceShortcut(process.platform, process.env),
         ),
@@ -11469,7 +11474,7 @@ async function initializeReadyDesktop(): Promise<void> {
     const owner = localDbGetCurrentUserId();
     return owner && owner === authManager.getAuthState().dataOwnerId ? localDbGetCurrentDbPath() : null;
   });
-  setGuestAdoptionOwnerDbProbe((ownerId) => localDbGetCurrentUserId() === ownerId);
+  setGuestAdoptionOwnerDbProbe((ownerId) => localDbGetCurrentUserId() === ownerId || getCurrentDbClientUserId() === ownerId);
   registerLocalDbIpc({
     reopenVideoSettlementForSession,
     isSessionTurnPendingCompletion,

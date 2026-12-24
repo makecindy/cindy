@@ -107,6 +107,29 @@ beforeEach(() => {
 });
 
 describe('readDeviceLinkSettings', () => {
+  it.each([false, true])('preserves the legacy battery policy %s on the first AC-specific write', async (legacy) => {
+    h.seed(SETTINGS_PATH, JSON.stringify({ keepAwake: legacy, remoteControlEnabled: true }));
+    const { readDeviceLinkSettings, writeDeviceLinkSetting } = await load();
+    const old = readDeviceLinkSettings();
+    expect(old.keepAwakeOnBattery ?? old.keepAwake).toBe(legacy);
+    expect(h.writeFileSync).not.toHaveBeenCalled();
+    await writeDeviceLinkSetting('keepAwake', !legacy, { preserveBattery: true });
+    expect(readDeviceLinkSettings()).toMatchObject({
+      keepAwake: !legacy, keepAwakeOnBattery: legacy, remoteControlEnabled: true,
+    });
+  });
+
+  it('ignores a malformed battery policy and preserves independent concurrent edits', async () => {
+    h.seed(SETTINGS_PATH, JSON.stringify({ keepAwake: true, keepAwakeOnBattery: 'false' }));
+    const { readDeviceLinkSettings, writeDeviceLinkSetting } = await load();
+    expect(readDeviceLinkSettings().keepAwakeOnBattery).toBeUndefined();
+    await Promise.all([
+      writeDeviceLinkSetting('keepAwakeOnBattery', false),
+      writeDeviceLinkSetting('keepAwake', true, { preserveBattery: true }),
+    ]);
+    expect(readDeviceLinkSettings()).toMatchObject({ keepAwake: true, keepAwakeOnBattery: false });
+  });
+
   it('文件缺失 → 默认(remoteControlEnabled=false),不 unlink', async () => {
     const { readDeviceLinkSettings } = await load();
     expect(readDeviceLinkSettings()).toEqual(DEFAULT_SETTINGS);

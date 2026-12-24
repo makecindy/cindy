@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PLUGIN_COLLECTION, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 
 import { refreshGhostLocalizationIfChanged } from '../ghostLocalizationRefresh';
+import { PluginRetirement } from '../pluginRetirement.js';
 import { GhostTaskEventIndex } from '../taskEventIndex.js';
 import { hasPluginHostToolGroupApproval } from '../taskCapability.js';
 import {
@@ -21,10 +22,11 @@ const GHOSTS = ['plugin-a', 'plugin-b'];
 const refreshCallbacks = createGhostProductionCallbacks<{
   refreshGhostLocalization(locale: string): void;
   broadcastGhostsChanged(ghosts: InstalledGhost[]): void;
+  republishGhostRoster(options: { projectionOnly: true }): void;
   setGhostWorkdirDisabledAndNotify(dir: string, id: string, disabled: boolean): string[];
-}>({ functions: ['refreshGhostLocalization', 'broadcastGhostsChanged', 'setGhostWorkdirDisabledAndNotify'] });
+}>({ functions: ['refreshGhostLocalization', 'broadcastGhostsChanged', 'withGhostRestartState', 'republishGhostRoster', 'setGhostWorkdirDisabledAndNotify'] });
 
-function routing(activeComputer = true) {
+function routing(activeComputer = true, extra: Record<string, unknown> = {}) {
   const ghosts: InstalledGhost[] = [{ dir: '/fixture/plugin-a',
     manifest: { schemaVersion: 3, id: 'plugin-a', name: 'Plugin A', version: '1.0.0', kind: 'chip', entry: 'main.js',
       agent: { hostTools: ['computer'] } }, enabled: true, approval: { state: 'approved', revision: 'fixture' } }];
@@ -54,6 +56,7 @@ function routing(activeComputer = true) {
     setGhostDisabledForWorkdir: (_dir: string, id: string, value: boolean) => { disabled = value; return value ? [id] : []; },
     normalizeWorkdirKey: () => '/project', getGhostSetupChangeBus: () => ({ emit: setupChanged }),
     reconcilePluginHarnesses: harnesses,
+    ...extra,
   });
   return { callbacks, ghosts, installation, push, remote, setupChanged, contextChanged, list, harnesses };
 }
@@ -74,6 +77,43 @@ it('projects a locale change without installation effects, while real roster cha
   for (const effect of Object.values(installation)) expect(effect).toHaveBeenCalledOnce();
   expect(r.harnesses).toHaveBeenCalledTimes(2);
   expect(installation.computer).toHaveBeenCalledWith(new Map([['plugin-a', 'approved:fixture']]));
+});
+
+it('publishes restart status only to trusted windows for the current owner and affected instance', async () => {
+  const trusted = { isDestroyed: () => false };
+  const guest = { isDestroyed: () => false };
+  const send = vi.fn();
+  let owner = 'owner';
+  const gate = new PluginRetirement({
+    scopeOwner: () => owner,
+    identity: () => ({ owner, revision: 'fixture' }),
+    invalidate() {},
+    revoke: async () => { throw new Error('exit unknown'); },
+  });
+  const r = routing(true, {
+    pluginRetirement: gate,
+    BrowserWindow: { getAllWindows: () => [trusted, guest] },
+    isTrustedAppRendererWindow: (window: unknown) => window === trusted,
+    sendGhostWindowPush: send,
+  });
+  const first = r.ghosts[0]!;
+  const other = { ...first, manifest: { ...first.manifest, id: 'plugin-b' } };
+  r.ghosts.push(other);
+  gate.begin(first.manifest.id).release();
+  await expect(gate.retire(first.manifest.id)).rejects.toThrow('exit unknown');
+
+  r.callbacks.republishGhostRoster({ projectionOnly: true });
+  expect(send).toHaveBeenCalledWith(trusted, 'ghosts:changed', {
+    ghosts: [{ ...first, restartRequired: true }, other], rosterChanged: false,
+  });
+  expect(send).toHaveBeenCalledWith(guest, 'ghosts:changed', { ghosts: [first, other], rosterChanged: false });
+  expect(first).not.toHaveProperty('restartRequired');
+  expect(r.installation.apps).not.toHaveBeenCalled();
+
+  owner = 'other-owner';
+  r.callbacks.republishGhostRoster({ projectionOnly: true });
+  expect(r.push).toHaveBeenCalledWith('ghosts:changed', { ghosts: [first, other], rosterChanged: false });
+  expect(gate.admit(first.manifest.id)).not.toBeNull();
 });
 
 it('skips computer approval reconciliation when no plugin has a live computer runtime', () => {

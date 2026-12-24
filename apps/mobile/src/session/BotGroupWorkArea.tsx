@@ -119,17 +119,16 @@ export function BotGroupWorkArea({ group, deviceId, online, identityFor, onMenti
           && !speaker.stopping && speaker.executionStatus !== 'queued' && speaker.executionStatus !== 'stopping') : undefined;
         const step = plan?.steps.find(step => step.position === plan.currentStep);
         const identity = identityFor(member.botId, member.name);
-        const displayName = speaker.requesterName ? t('groupChat.assistant.actingFor', { name: identity.name, person: speaker.requesterName }) : identity.name;
-        const speakerIdentity = { ...identity, name: displayName, ...(target ? { botId: target.botId } : {}) };
+        const speakerIdentity = { ...identity, ...(target ? { botId: target.botId } : {}) };
         const speakerOnline = online && !!host && getPresenceAvailability(host) !== false;
         const key = `${accountGeneration}:${group.id}:${deviceId}:${speaker.executionId ?? `${speaker.botId}:${speaker.activity}`}`;
         return [{ key, executionId: speaker.executionId, sourceMessageId: speaker.sourceMessageId, startedAt: speaker.startedAt, timelineAt: speaker.timelineAt, node: <BotGroupSpeakerRow key={key}
           deviceId={host} online={speakerOnline}
           avatar={<BotGroupAuthorAvatar style={styles.avatar} deviceId={host} identity={speakerIdentity} online={speakerOnline} member={member} assistantEnabled={group.assistantEnabled} onMention={onMentionMember} />}
-          identity={speakerIdentity} sessionId={laneOf(speaker)} autoExpand={speaker === openOnItsOwn}
+          identity={speakerIdentity} requesterName={speaker.requesterName} sessionId={laneOf(speaker)} autoExpand={speaker === openOnItsOwn}
           executionId={speaker.executionId} inputClientId={target ? target.inputClientId : speaker.inputClientId} startedAt={speaker.startedAt} groupId={group.id}
           workStep={plan && step ? { position: step.position + 1, total: plan.steps.length, task: step.task } : undefined}
-          revealWaiting={revealsOf(speaker)} footer={speaker === controlSpeaker ? stopControl : undefined}
+          revealWaiting={revealsOf(speaker)} headerAction={speaker === controlSpeaker ? stopControl : undefined}
           activity={speaker.activity} executionStatus={speaker.executionStatus} stopping={speaker.stopping} onError={onError} /> }];
       });
   return children ? children(rows) : <View testID="botGroup.work" style={styles.container}>{rows.map(row => row.node)}</View>;
@@ -138,7 +137,7 @@ export function BotGroupWorkArea({ group, deviceId, online, identityFor, onMenti
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flexShrink: 0, gap: spacing.sm },
   avatar: { width: BOT_GROUP_MESSAGE_AVATAR_SIZE, height: BOT_GROUP_MESSAGE_AVATAR_SIZE, marginTop: spacing.sm },
-  stop: { alignSelf: 'flex-start', minHeight: 44, minWidth: 48, justifyContent: 'center' },
+  stop: { flexShrink: 0, minHeight: 44, minWidth: 48, justifyContent: 'center' },
   stopDisabled: { opacity: 0.6 },
   stopFace: {
     flexDirection: 'row',

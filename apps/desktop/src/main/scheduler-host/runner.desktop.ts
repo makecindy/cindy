@@ -36,7 +36,7 @@ export class MakerScheduleRunner extends SharedScheduleRunner {
         return {
           hasTarget: delivery.targetRoute !== null,
           finish: delivery.finish,
-          advancePersistentBinding: delivery.advancePersistentBinding,
+          advanceHostScheduleUpdate: delivery.advanceHostScheduleUpdate,
         };
       },
       didSystemSuspendSince: (sinceMs) => didSystemSuspendSince(sinceMs),

@@ -741,7 +741,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const groupId = '20000000-0000-4000-8000-000000000100';
     const beginCindy = vi.spyOn(cindy, 'beginScheduledCindyGroupDelivery').mockResolvedValue({
       targetRoute: { groupId, sender: 'assistant', threadRootId: null, botId: null, implicit: false },
-      finish: finishCindy, advancePersistentBinding: vi.fn(),
+      finish: finishCindy, advanceHostScheduleUpdate: vi.fn(),
     });
     try {
       const h = createSessionHarness(async () => ({ accepted: true }));
@@ -3095,7 +3095,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       schedulerFailureDetail: (message: string) => message,
       schedulerAutoResumeFailureListeners: new Map([['run', [{ quotaWait: { start: () => queue.startQuotaWait() } }]]]),
       schedulerAutoResumeRunKey: () => 'run',
-      inputCoordinator: { scheduledQuotaOrigin: () => undefined, getProviderGroupSwitchHoldId: () => null },
+      inputCoordinator: {
+        scheduledQuotaOrigin: () => undefined,
+        getProviderGroupSwitchHoldId: () => null,
+        isDirectAcpLeadUsageLimitRecovery: () => false,
+      },
       providerGroupService: { onTurnError },
       interruptedTurnAutoResumeGuard: guard,
       usageLimitAutoResume: { onTurnError: waitForReset },
@@ -3200,7 +3204,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         [SCHEDULER_TURN_ORIGIN.runId, [{ quotaWait: { start: waitB } }]],
       ]),
       schedulerAutoResumeRunKey: (_id: string, runId: string) => runId,
-      inputCoordinator: { scheduledQuotaOrigin: () => undefined, getProviderGroupSwitchHoldId: () => null },
+      inputCoordinator: {
+        scheduledQuotaOrigin: () => undefined,
+        getProviderGroupSwitchHoldId: () => null,
+        isDirectAcpLeadUsageLimitRecovery: () => false,
+      },
       providerGroupService: { onTurnError },
       interruptedTurnAutoResumeGuard: new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: { debug: vi.fn(), warn: vi.fn() } }),
       usageLimitAutoResume: { onTurnError: waitForReset },
@@ -6658,7 +6666,7 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
       mocks.getSessionRowSnapshot.mockResolvedValue({
         status: 'active', agentKind: 'codex', providerId: 'openai', model: source.session.model, userSendAt: null,
       });
-      mocks.executePreRunHook.mockResolvedValue({ status: 'passed', decision: 'run', exitCode: 0,
+      mocks.executePreRunHook.mockResolvedValue({ status: 'passed', decision: 'run', exitCode: 0, recheckPending: true,
         timedOut: false, durationMs: 1, stdout: 'CINDY_PRECHECK_OK', stderr: '',
         stdoutTruncated: false, stderrTruncated: false, aborted: false });
       const preparations = new Map<string, SchedulerQueuedPreparation>();
@@ -6699,8 +6707,6 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
           });
         },
       });
-      const skillsRoot = join(tmpdir(), 'owners', 'test-owner', 'ghost-install-state', 'agent-skills', 'skills');
-      const script = join(skillsRoot, '_root__cindy-github--pr', 'scripts', 'pr-heartbeat-gate.mjs');
       const apply = vi.fn<NonNullable<MakerScheduleRunnerDeps['applyQueuedModelSelection']>>(async (_id, selection) => {
         harness.replaceLiveSession(target.session);
         mocks.getSessionProvider.mockReturnValue(providerId);
@@ -6711,21 +6717,18 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
         acquirePendingAgentSwitch: async () => { throw new ScheduledModelSelectionBusyError('busy'); },
         applyQueuedModelSelection: apply,
         admitPluginEngine,
-        resolvePluginSkillProjection: () => ({ skillsRoot, resolveStoragePart: () => '_root__cindy-github' }),
         hookEnv: () => ({}),
       });
       const quietSettlement = vi.fn();
-      const tryQuietPrGateDispatchFailure = vi.fn(async () => {
+      const tryQuietRecheckDispatchFailure = vi.fn(async () => {
         if (scenario === 'visible' || quietSettlement.mock.calls.length > 0) return false;
         quietSettlement();
         return true;
       });
-      const ctx = { ...createFireContext(), tryQuietPrGateDispatchFailure, deferToCaller: false };
-      const url = 'https://github.com/o/r/pull/1';
+      const ctx = { ...createFireContext(), tryQuietRecheckDispatchFailure, deferToCaller: false };
       const fire = harness.runner.fire(heartbeatSchedule({
         recurring: false, agentKind: 'acp', modelAgentKind: 'acp',
-        model, providerId, prTrigger: { url, change: 'any' },
-        preRunHook: { command: `node "${script}" ${url}` },
+        model, providerId, preRunHook: { command: 'node check.mjs' },
       }), ctx);
       const settled = fire.then(value => ({ value }), error => ({ error }));
       const late = scenario === 'already deferred' || scenario === 'already skipped';
@@ -6761,7 +6764,7 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
         expect(finishPreparation).toHaveBeenCalledOnce();
         expect(sent).not.toHaveBeenCalled();
         expect(harness.notifier.notify).toHaveBeenCalledTimes(scenario === 'visible' || scenario === 'other error' ? 1 : 0);
-        expect(tryQuietPrGateDispatchFailure).toHaveBeenCalledTimes(scenario === 'quiet' || scenario === 'visible' ? 1 : 0);
+        expect(tryQuietRecheckDispatchFailure).toHaveBeenCalledTimes(scenario === 'quiet' || scenario === 'visible' ? 1 : 0);
         expect(quietSettlement).toHaveBeenCalledTimes(scenario === 'quiet' ? 1 : 0);
       } finally {
         ctx.abortController.abort();
