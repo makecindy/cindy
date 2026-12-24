@@ -20,8 +20,6 @@ export function normalizeCandidates(found: LocalCandidate[], publicOnly: boolean
     .map(({ address, port }) => ({ address, port }));
 }
 
-// The ordered control stream starts each new snapshot with a legacy replacement.
-// Older peers ignore the following lines and retain that first batch.
 export class CandidateExchange {
   private pending: DirectAddress[] = [];
   private remaining = 0;
@@ -29,7 +27,6 @@ export class CandidateExchange {
   start(candidates: DirectAddress[]): DirectAddress[] {
     const first: DirectAddress[] = [];
     this.pending = [];
-    // Keep the legacy ULA quota unless it would leave the final batch overflowing.
     const privateLimit = Math.max(2, candidates.length - BATCH_SIZE * (MAX_BATCHES - 1));
     let privateV6 = 0;
     for (const candidate of candidates) {

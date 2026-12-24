@@ -76,7 +76,6 @@ export function isPathPreference(value: unknown): value is PathPreference {
 
 export interface DirectAddress { address: string; port: number }
 export function prioritizeVpn(candidates: DirectAddress[]): DirectAddress[] {
-  // Preserve sender order for interface hints that are local to the peer.
   return [...candidates].sort((a, b) => Number(isVpnCandidate(b.address)) - Number(isVpnCandidate(a.address)));
 }
 const sameAddress = (a: DirectAddress | null, b: DirectAddress | null): boolean =>
@@ -327,7 +326,6 @@ export class PathRouter<R> {
 
   appendCandidates(candidates: DirectAddress[]): void {
     if (!candidates.length) return;
-    // A wrapped cursor has already visited the entire previous batch.
     if (this.nextCandidate === 0) this.nextCandidate = this.candidates.length;
     this.candidates.push(...candidates);
   }
