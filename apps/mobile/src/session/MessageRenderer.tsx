@@ -71,6 +71,16 @@ import {
   subscribeMessageReadingPositionHydration,
   type MessageReadingPosition,
 } from './messageReadingPosition';
+import {
+  COMPANION_FIRST_UNREAD_CONTEXT_PX,
+  COMPANION_UNREAD_BACKFILL_PAGES,
+  COMPANION_UNREAD_SETTLE_FRAMES,
+  companionReplyTime,
+  companionUnreadMayPrecedeLoaded,
+  findFirstUnreadCompanionReplyIndex,
+  type CompanionEntry,
+  type CompanionEntryPositioning,
+} from './companionEntryPosition';
 import { PluginInvocationHeader } from './PluginInvocationHeader';
 import { PlanStepLight } from './PlanStepLight';
 import { companionPluginWorkEntries, type PluginInvocation } from './pluginInvocations';
@@ -725,6 +735,7 @@ interface MessageActions {
   companionQuoteActions?: CompanionQuoteActions;
   companionThreads?: CompanionThreads;
   onCompanionReadThrough?: (at: number) => void;
+  companionEntry?: CompanionEntry;
   onOpenCompanionSettings?: (page: 'memory' | 'capabilities') => void;
   onOpenMemoryEntry?: (entry: { key: string; title: string; scope?: 'user' | 'project' }) => void;
   companionAvatar?: ReactNode;
@@ -881,6 +892,7 @@ export function MessageRenderer({
   scrollResetKey,
   isReadingPositionActive,
   onCompanionReadThrough,
+  companionEntry,
   syncingWhileEmpty,
   testID,
   devExposeList,
@@ -984,8 +996,8 @@ export function MessageRenderer({
   historyActiveRef.current = historyActive;
   const detachedReadingRef = useRef(detachedReading);
   detachedReadingRef.current = detachedReading;
-  const readingPositionStore = useMemo(() => !detachedReading && scrollResetKey && bookmarkDeviceId
-    ? observeMessageReadingPosition(bookmarkDeviceId, scrollResetKey) : null, [bookmarkDeviceId, scrollResetKey, accountGeneration, detachedReading]);
+  const readingPositionStore = useMemo(() => !detachedReading && !companion && scrollResetKey && bookmarkDeviceId
+    ? observeMessageReadingPosition(bookmarkDeviceId, scrollResetKey) : null, [bookmarkDeviceId, scrollResetKey, accountGeneration, detachedReading, companion]);
   const liveReadingPosition = useSyncExternalStore(
     readingPositionStore?.subscribe ?? noReadingPositionSubscription,
     readingPositionStore?.getSnapshot ?? noReadingPosition, noReadingPosition,
@@ -1165,6 +1177,10 @@ export function MessageRenderer({
     processViewport.inspect(shrinkingBy);
   }, [conversationHeader, processViewport.inspect, processViewport.inspecting]);
   const initialAnchorDoneRef = useRef(false);
+  const companionEntryRef = useRef(companionEntry);
+  companionEntryRef.current = companionEntry;
+  const companionEntryStateRef = useRef<CompanionEntryPositioning | null>(null);
+  const companionEntryReleasedRef = useRef(false);
   const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top' | 'focus';
   } | null>(null);
   const reopeningFrameRef = useRef<number | null>(null);
@@ -1271,6 +1287,8 @@ export function MessageRenderer({
     tailFollowerRef.current = null;
     initialAnchorDoneRef.current = false;
     entryBookmarkRef.current = undefined;
+    companionEntryStateRef.current = null;
+    companionEntryReleasedRef.current = false;
     reopeningAnchorRef.current = null;
     if (reopeningFrameRef.current !== null) {
       cancelAnimationFrame(reopeningFrameRef.current);
@@ -1363,9 +1381,8 @@ export function MessageRenderer({
   const companionReplyTimes = useMemo(() => {
     const times = new Map<string, number>();
     if (companion) for (const item of listData) {
-      if (item.type !== 'message' || item.message.kind !== 'assistant') continue;
-      const stamp = new Date(item.message.createdAt).getTime();
-      if (Number.isFinite(stamp)) times.set(item.key, stamp);
+      const stamp = companionReplyTime(item);
+      if (stamp !== undefined) times.set(item.key, stamp);
     }
     return times;
   }, [companion, listData]);
@@ -2609,6 +2626,7 @@ export function MessageRenderer({
   }, []);
   const scrollToBottom = useCallback((animated = true) => {
     entryBookmarkRef.current = null;
+    companionEntryReleasedRef.current = true;
     focusedItemKeyRef.current = null;
     if (typeof reopeningAnchorRef !== 'undefined') {
       reopeningAnchorRef.current = null;
@@ -3199,6 +3217,7 @@ export function MessageRenderer({
 
   const takeOverEntryPosition = useCallback(() => {
     entryBookmarkRef.current = null;
+    companionEntryReleasedRef.current = true;
     reopeningAnchorRef.current = null;
   }, []);
 
@@ -3915,6 +3934,98 @@ export function MessageRenderer({
     return 'waiting-for-row';
   }, [markProgrammaticScroll, reconcileReopeningAnchor]);
 
+  const companionUnreadSettleFrameRef = useRef<number | null>(null);
+  const cancelCompanionUnreadSettle = useCallback(() => {
+    if (companionUnreadSettleFrameRef.current !== null) cancelAnimationFrame(companionUnreadSettleFrameRef.current);
+    companionUnreadSettleFrameRef.current = null;
+  }, []);
+  const holdCompanionLatestReplyAtBottom = useCallback(() => {
+    if (reopeningAnchorRef.current?.source === 'turn-top') reopeningAnchorRef.current = null;
+    anchoredTurnTopKeyRef.current = null;
+    anchoredTurnTopTargetIndexRef.current = null;
+    explicitBottomOverrideKeyRef.current = findMobileLatestTurnReply(listDataRef.current)?.key ?? null;
+  }, []);
+  const settleCompanionUnreadAtEnd = useCallback((framesLeft: number) => {
+    companionUnreadSettleFrameRef.current = null;
+    if (nearBottomRef.current || userScrollForOlderRef.current || isUserControllingScroll()) return;
+    const state = listRef.current?.getState();
+    const endOffset = state ? state.contentLength - state.scrollLength : 0;
+    const atEnd = !!state && state.contentLength > 0 && state.scroll >= endOffset - MOBILE_ANCHOR_VERIFY_TOLERANCE;
+    const anchor = reopeningAnchorRef.current;
+    if (anchor && atEnd && anchor.source === undefined) {
+      const index = state.data.findIndex((item) => item.key === anchor.anchor.key);
+      const target = index >= 0 && Number.isFinite(state.sizeAtIndex(index))
+        ? resolveMobileMessageHistoryAnchorOffset(anchor.anchor, state, getCurrentHistoryTopOffsetAdjustment())
+        : null;
+      if (target !== null && target >= endOffset - MOBILE_ANCHOR_VERIFY_TOLERANCE) reopeningAnchorRef.current = null;
+    }
+    const settled = reopeningAnchorRef.current === null;
+    if (settled && atEnd) {
+      nearBottomRef.current = true;
+      setIsAwayFromBottom(false);
+      holdCompanionLatestReplyAtBottom();
+      acknowledgeCompanionReadRef.current();
+      return;
+    }
+    if (settled || framesLeft <= 0) return;
+    companionUnreadSettleFrameRef.current = requestAnimationFrame(() => settleCompanionUnreadAtEnd(framesLeft - 1));
+  }, [getCurrentHistoryTopOffsetAdjustment, holdCompanionLatestReplyAtBottom, isUserControllingScroll, setIsAwayFromBottom]);
+  useEffect(() => cancelCompanionUnreadSettle, [cancelCompanionUnreadSettle, historyViewportKey]);
+
+  const seekCompanionFirstUnread = useCallback((): string | null => {
+    const rows = listDataRef.current;
+    const index = findFirstUnreadCompanionReplyIndex(rows, companionEntryRef.current?.readAt);
+    if (index < 0) return null;
+    const target = rows[index]!;
+    const identityKey = mobileMessageHistoryAnchorIdentity(target);
+    const viewportOffset = Math.max(0, topOverlayHeightRef.current ?? 0) + COMPANION_FIRST_UNREAD_CONTEXT_PX;
+    cancelHistoryPrependTransaction();
+    anchoredTurnTopKeyRef.current = null;
+    anchoredTurnTopTargetIndexRef.current = null;
+    explicitBottomOverrideKeyRef.current = null;
+    reopeningAnchorRef.current = {
+      anchor: { key: target.key, ...(identityKey && identityKey !== target.key ? { identityKey } : {}), viewportOffset },
+      expires: Date.now() + 1500,
+      corrections: 0,
+    };
+    nearBottomRef.current = false;
+    userScrollForOlderRef.current = false;
+    setIsAwayFromBottom(true);
+    markProgrammaticScroll(false);
+    void listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0, viewOffset: viewportOffset });
+    reconcileReopeningAnchor();
+    cancelCompanionUnreadSettle();
+    companionUnreadSettleFrameRef.current = requestAnimationFrame(() => settleCompanionUnreadAtEnd(COMPANION_UNREAD_SETTLE_FRAMES));
+    return target.key;
+  }, [
+    cancelCompanionUnreadSettle, cancelHistoryPrependTransaction, markProgrammaticScroll, reconcileReopeningAnchor,
+    setIsAwayFromBottom, settleCompanionUnreadAtEnd,
+  ]);
+
+  const enterCompanionHistory = useCallback((repositionAtLatest: boolean) => {
+    entryBookmarkRef.current = null;
+    processViewport.resume();
+    const target = seekCompanionFirstUnread();
+    if (target === null) {
+      if (repositionAtLatest) scrollToBottom(false);
+      holdCompanionLatestReplyAtBottom();
+    }
+    companionEntryReleasedRef.current = false;
+    companionEntryStateRef.current = {
+      visit: companionEntryRef.current?.visit,
+      pending: true,
+      target,
+      latestHeld: false,
+      pages: new Set(),
+      followRequest: followLatestRequestKey,
+      focusRun: focusRunKey,
+    };
+    return target === null ? 'latest' as const : 'first-unread' as const;
+  }, [
+    focusRunKey, followLatestRequestKey, holdCompanionLatestReplyAtBottom, processViewport.resume, scrollToBottom,
+    seekCompanionFirstUnread,
+  ]);
+
   useLayoutEffect(() => {
     if (initialAnchorDoneRef.current) return;
     if (!historyPositioning) return;
@@ -3951,6 +4062,12 @@ export function MessageRenderer({
     if (focusedItemKeyRef.current) {
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
+    } else if (companion) {
+      if (enterCompanionHistory(false) === 'latest') {
+        nearBottomRef.current = true;
+        setIsAwayFromBottom(false);
+        scrollToEndProgrammatically(false);
+      }
     } else {
       const saved = readingPosition?.read();
       const result = seekReadingBookmark(saved, canUseReadingTail());
@@ -3984,6 +4101,63 @@ export function MessageRenderer({
     listData.length,
     historyViewportKey,
     scrollToEndProgrammatically,
+    companion,
+    enterCompanionHistory,
+  ]);
+
+  const companionEntryVisit = companionEntry?.visit;
+  const companionEntryReadAt = companionEntry?.readAt;
+  useLayoutEffect(() => {
+    if (!companion || !historyActive || !historyPositioning || !initialAnchorDoneRef.current
+      || listData.length === 0) return;
+    const state = companionEntryStateRef.current;
+    if (state && state.visit === undefined) state.visit = companionEntryVisit;
+    if (!state || state.visit !== companionEntryVisit) {
+      if (focusedItemKeyRef.current || (!state && companionEntryReleasedRef.current)) {
+        companionEntryStateRef.current = {
+          visit: companionEntryVisit, pending: false, target: null, latestHeld: true, pages: new Set(),
+          followRequest: followLatestRequestKey, focusRun: focusRunKey,
+        };
+        return;
+      }
+      enterCompanionHistory(true);
+      return;
+    }
+    if (companionEntryReleasedRef.current || focusedItemKeyRef.current || userScrollForOlderRef.current
+      || isUserControllingScroll() || state.followRequest !== followLatestRequestKey || state.focusRun !== focusRunKey) {
+      state.pending = false;
+    }
+    if (!state.pending) return;
+    const readAt = companionEntryRef.current?.readAt;
+    const index = findFirstUnreadCompanionReplyIndex(listData, readAt);
+    const target = index < 0 ? null : listData[index]!.key;
+    if (target !== null && target !== state.target) state.target = seekCompanionFirstUnread();
+    else if (target === null && state.target !== null) {
+      cancelCompanionUnreadSettle();
+      scrollToBottom(false);
+      companionEntryReleasedRef.current = false;
+      state.target = null;
+      state.latestHeld = false;
+    }
+    if (state.target === null) {
+      if (!state.latestHeld) holdCompanionLatestReplyAtBottom();
+      if (canUseReadingTail()) state.latestHeld = true;
+    }
+    if (readAt === undefined || !canUseReadingTail()) return;
+    if (canLoadEarlier === true && historyProgressKey !== null && companionUnreadMayPrecedeLoaded(listData, readAt)
+      && state.pages.size < COMPANION_UNREAD_BACKFILL_PAGES) {
+      if (!loadingEarlier && !readingOlderRef.current && !state.pages.has(historyProgressKey)) {
+        state.pages.add(historyProgressKey);
+        requestLoadEarlier();
+      }
+      return;
+    }
+    if (state.target === null && loadingEarlier !== true) state.pending = false;
+  }, [
+    companion, historyActive, historyPositioning, listData, companionEntryVisit, companionEntryReadAt, readingTailFresh,
+    canLoadEarlier, loadingEarlier, historyProgressKey, loadEarlierEvaluationVersion, followLatestRequestKey, focusRunKey,
+    canUseReadingTail, cancelCompanionUnreadSettle, enterCompanionHistory, holdCompanionLatestReplyAtBottom,
+    isUserControllingScroll, requestLoadEarlier, scrollToBottom, seekCompanionFirstUnread,
   ]);
 
   useLayoutEffect(() => {
@@ -8950,6 +9124,7 @@ export function AttachmentStrip({
   layout,
   onOpen,
   onOpenFile,
+  onOpenImage,
   onImageError,
   imageReloadKeys,
   onResolveRemoteMedia,
@@ -8964,6 +9139,7 @@ export function AttachmentStrip({
   layout: MessageContentLayout;
   onOpen?: (payload: MessagePayload) => void;
   onOpenFile?: (index: number) => void;
+  onOpenImage?: (index: number) => void;
   onImageError?: (index: number) => void;
   imageReloadKeys?: readonly number[];
   onResolveRemoteMedia?: ResolveRemoteMediaFn;
@@ -8989,7 +9165,8 @@ export function AttachmentStrip({
         ...(item.cacheKey ? { cacheKey: item.cacheKey } : {}),
       }}
       localPreview={clientId ? getImagePreview?.(clientId, index, item.name, undefined, item.sha256, item.uri) : undefined}
-      onOpen={onOpen ? () => onOpen(buildAttachmentPayload(applySentAttachmentThumbOverlay(item))) : undefined}
+      onOpen={onOpenImage ? () => onOpenImage(index)
+        : onOpen ? () => onOpen(buildAttachmentPayload(applySentAttachmentThumbOverlay(item))) : undefined}
       onResolveRemoteMedia={onResolveRemoteMedia}
       onImageError={onImageError ? () => onImageError(index) : undefined}
       variant="attachment"

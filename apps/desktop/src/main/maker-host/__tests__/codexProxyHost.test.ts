@@ -133,13 +133,6 @@ vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => {
         /image generation items without [`']?id[`']? are not supported/i.test(text),
       strip: () => null,
     }),
-    createResponsesItemIdPrefixRecoveryRule: () => ({
-      id: 'responses_item_id_prefix',
-      enabled: () => true,
-      matches: (text: string) =>
-        /Invalid\s+["']input\[\d+\]\.id["']:\s*["'](?!(?:fc|fco|ctc|ctco)_)[^"']+["']\.?\s+Expected an ID that begins with ["'](?:msg|rs)["']/i.test(text),
-      strip: () => null,
-    }),
     stripEncryptedContentFromBody: () => null,
     stripImageGenerationItemsWithoutIdFromBody: () => null,
     createResponsesItemIdLengthRecoveryRule: () => ({
@@ -149,7 +142,6 @@ vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => {
         /input\[\d+\]\.id[\s\S]{0,120}?(?:string too long|string_above_max_length)|string_above_max_length[\s\S]{0,120}?input\[\d+\]\.id/i.test(text),
       strip: () => null,
     }),
-    stripNonCanonicalResponsesItemIdsFromBody: () => null,
     shortenOversizedResponsesItemIdsFromBody: () => null,
     stripNonAnthropicFields: mockState.stripNonAnthropicFields,
     createInstructionsRegistry: () => {
@@ -3631,6 +3623,7 @@ describe('codex proxy host', () => {
           expect.any(Function),
           expect.any(Function),
           expect.any(Function),
+          expect.any(Function),
         ],
         transformResponse: expect.any(Function),
         routingTransform: expect.any(Function),
@@ -3642,9 +3635,11 @@ describe('codex proxy host', () => {
           expect.objectContaining({ id: 'responses_item_id_length' }),
           expect.objectContaining({ id: 'responses_reasoning_content' }),
           expect.objectContaining({ id: 'responses_tool_audio', applyOnUnmatchedRetry: false, allowExtraRules: false }),
+          expect.objectContaining({ id: 'empty_responses_assistant_message', statusCodes: [400, 422, 500], boundedErrorBody: true, applyOnUnmatchedRetry: false, allowExtraRules: false }),
           expect.objectContaining({ id: 'duplicate_responses_tool_call', allowExtraRules: false }),
           expect.objectContaining({ id: 'xai_model_input' }),
           expect.objectContaining({ id: 'bedrock_unsupported_web_search', applyOnUnmatchedRetry: false, allowExtraRules: false }),
+          expect.objectContaining({ id: 'empty_responses_assistant_opaque_500', statusCodes: [500], boundedErrorBody: true, applyOnUnmatchedRetry: false, allowExtraRules: false }),
         ]),
       }),
     );
@@ -3850,6 +3845,63 @@ describe('codex proxy host', () => {
         await new Promise<void>(resolve => upstream.close(() => resolve()));
       }
     });
+
+  it('retries unknown tool item IDs and pre-cleans only the recovered thread and model', async () => {
+    const host = await freshCodexProxyHost(true);
+    const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+    const model = 'gpt-6-astra';
+    const cleaned = [
+      { type: 'custom_tool_call', call_id: 'call_test', name: 'inspect', input: 'status' },
+      { type: 'custom_tool_call_output', call_id: 'call_test', output: 'ok' },
+    ];
+    const input = cleaned.map((item, index) => ({ ...item, id: `provider_fc_${index}` }));
+    const received: unknown[] = [];
+    const upstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      received.push(body.input);
+      const reject = body.model === model && body.input[0].id !== undefined;
+      res.writeHead(reject ? 400 : 200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(reject ? { error: {
+        message: "Invalid 'input[0].id': 'provider_fc_0'. Expected an ID that begins with 'ctc'.",
+      } } : { output: [] }));
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    mockState.createAnthropicCompatProxy.mockImplementationOnce((opts: Parameters<typeof actual.createAnthropicCompatProxy>[0]) =>
+      actual.createAnthropicCompatProxy({
+        upstream: upstreamUrl,
+        resolveOutboundProxy: () => null,
+        transformRequest: opts.transformRequest,
+        recoveryRules: opts.recoveryRules,
+      }),
+    );
+    try {
+      await host.ensureCodexProxyReady();
+      const proxy = await mockState.createAnthropicCompatProxy.mock.results[0].value as { url: string };
+      const post = async (threadId: string, requestModel = model) => {
+        const response = await fetch(`${proxy.url}/v1/responses`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'thread-id': threadId },
+          body: JSON.stringify({ model: requestModel, input }),
+        });
+        await response.text();
+        expect(response.status).toBe(200);
+      };
+      await post('prefix-thread');
+      expect(received).toEqual([input, cleaned]);
+      await post('prefix-thread');
+      await post('prefix-thread', 'third-party-model');
+      await post('other-thread');
+      expect(received).toEqual([input, cleaned, cleaned, input, input, cleaned]);
+    } finally {
+      await host.disposeCodexProxy();
+      mockState.realStripTransforms = false;
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
 
   it('learns a terminal call_id rejection after the sole attachment retry (#11867)', async () => {
     const host = await freshCodexProxyHost(true);
@@ -4631,14 +4683,16 @@ describe('codex proxy host', () => {
     [JSON.stringify({ error: { message: "Invalid \"input[2].id\": \"fco_old\". Expected an ID that begins with \"ctco\"." } }), 'tool_item_id'],
     ["Invalid 'input[2].call_id': 'fc_old'. Expected an ID that begins with 'ctc'.", null],
     ["Invalid 'input[2].id': 'fc_old'. Expected an ID that begins with 'msg'.", null],
-    ["Invalid 'input[2].id': 'unknown_old'. Expected an ID that begins with 'ctc'.", null],
+    ...['fc', 'fco', 'ctc', 'ctco'].map((prefix): [string, string] => [
+      `Invalid 'input[2].id': 'unknown_old'. Expected an ID that begins with '${prefix}'.`, 'responses_item_id_prefix',
+    ]),
     ["Invalid 'input[5].id': 'call_00_nRi4LX3KqCkex4kDJqBo0978'. Expected an ID that begins with 'ctc'.", 'tool_item_id'],
     [JSON.stringify({ error: { message: "Invalid \"input[5].id\": \"call_fn\". Expected an ID that begins with \"fc\"." } }), 'tool_item_id'],
     ["Invalid 'input[5].call_id': 'call_fn'. Expected an ID that begins with 'ctc'.", null],
     ["Invalid 'input[5].id': 'CALL_fn'. Expected an ID that begins with 'ctc'.", null],
     ["Invalid 'input[2].id': 'FC_old'. Expected an ID that begins with 'ctc'.", null],
     ['invalid_value', null],
-  ])('arms recovery only for repairable tool item errors: %s', async (message, expected) => {
+  ])('classifies Responses item prefix errors: %s', async (message, expected) => {
     const host = await freshCodexProxyHost();
     const disconnect = vi.fn(() => 1);
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43210', disconnectWebSocketsForThread: disconnect, dispose: vi.fn(async () => undefined) });
@@ -9404,7 +9458,7 @@ describe('codex proxy host', () => {
     await host.ensureCodexProxyReady();
 
     const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
-    expect(transforms).toHaveLength(34);
+    expect(transforms).toHaveLength(35);
     const ctx = {
       method: 'POST',
       url: '/v1/responses',

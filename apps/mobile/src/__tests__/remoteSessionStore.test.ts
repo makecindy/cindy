@@ -280,8 +280,103 @@ it('coalesces running step pushes and still notifies interaction phases immediat
   }
 });
 
+it('sends running step text to the row that shows it without refreshing the whole task list', () => {
+  vi.useFakeTimers();
+  try {
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('s1'), session('s2')]);
+    const push = (activity: Record<string, unknown>) => {
+      remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:activity', { sessionId: 's1', phase: 'running', ...activity });
+      vi.advanceTimersByTime(200);
+    };
+    push({ compactDetail: 'Reading a', workingPhase: 'thinking' });
+    const listVersion = remoteSessionStore.getHomeStatusVersion();
+    const list = vi.fn();
+    const row = vi.fn();
+    const otherRow = vi.fn();
+    const everyone = vi.fn();
+    const offs = [
+      remoteSessionStore.subscribeHomeStatus(list),
+      remoteSessionStore.subscribeSessionMessagePreview('s1', row),
+      remoteSessionStore.subscribeSessionMessagePreview('s2', otherRow),
+      remoteSessionStore.subscribe(everyone),
+    ];
+    push({ compactDetail: 'Editing b', workingPhase: 'tool' });
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ compactDetail: 'Editing b', workingPhase: 'tool' });
+    expect(row).toHaveBeenCalledTimes(1);
+    expect(everyone).toHaveBeenCalledTimes(1);
+    expect(otherRow).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getHomeStatusVersion()).toBe(listVersion);
+
+    push({ compactDetail: 'Editing b', workingPhase: 'tool', attention: true });
+    expect(list).toHaveBeenCalledTimes(1);
+    push({ phase: 'completed', attention: true, compactDetail: 'Done' });
+    expect(list).toHaveBeenCalledTimes(2);
+    offs.forEach(off => off());
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('merges a burst of task updates into one follow-up notification and archives at once', () => {
+  vi.useFakeTimers();
+  try {
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('s1'), session('s2'), session('s3')]);
+    vi.advanceTimersByTime(1_000);
+    const notify = vi.fn();
+    const off = remoteSessionStore.subscribe(notify);
+    const patch = (sessionId: string, value: Record<string, unknown>) =>
+      remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', { sessionId, patch: value });
+    patch('s1', { preview: 'one' });
+    expect(notify).toHaveBeenCalledTimes(1);
+    patch('s1', { preview: 'two' });
+    patch('s2', { runtimeBaselineRecoveryPending: true });
+    patch('s1', { preview: 'three' });
+    expect(remoteSessionStore.getHomeSessions().find(row => row.id === 's1')?.preview).toBe('three');
+    expect(notify).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(100);
+    expect(notify).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1_000);
+    expect(notify).toHaveBeenCalledTimes(2);
+
+    patch('s2', { preview: 'four' });
+    expect(notify).toHaveBeenCalledTimes(3);
+    patch('s3', { status: 'archived' });
+    expect(notify).toHaveBeenCalledTimes(4);
+    expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['s1', 's2']);
+    off();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe('remoteSessionStore', () => {
   beforeEach(() => remoteSessionStore.clear());
+
+  it('keeps untouched rows when a task update needs a full merge and still resolves duplicates by latest activity', () => {
+    const at = (day: number) => `2026-01-0${day}T00:00:00.000Z`;
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('shared', { title: 'Older copy', updatedAt: at(2) }), session('a', { updatedAt: at(1) }),
+    ]);
+    remoteSessionStore.setDeviceSessions('dev-2', 'PC', [
+      session('shared', { title: 'Newer copy', updatedAt: at(3) }), session('b', { updatedAt: at(1) }),
+    ]);
+    const before = new Map(remoteSessionStore.getSessions().map(row => [row.id, row]));
+    expect(before.get('shared')?.title).toBe('Newer copy');
+
+    remoteSessionStore.applySessionPatch('dev-1', 'a', { pinnedAt: at(4) });
+    const pinned = new Map(remoteSessionStore.getSessions().map(row => [row.id, row]));
+    expect(pinned.get('a')).toMatchObject({ pinnedAt: at(4), canonicalDeviceId: 'dev-1' });
+    expect(pinned.get('shared')).toBe(before.get('shared'));
+    expect(pinned.get('b')).toBe(before.get('b'));
+
+    remoteSessionStore.applySessionPatch('dev-1', 'shared', { pinnedAt: at(5), updatedAt: at(6) });
+    expect(remoteSessionStore.getSessions().find(row => row.id === 'shared')).toMatchObject({
+      title: 'Older copy', pinnedAt: at(5), deviceLinkDeviceId: 'dev-1',
+    });
+  });
 
   it('lists independent teammate lanes, excludes canonical chat and retains attribution after legacy detail reads', () => {
     const taskTeammate = { id: 'cindy-default', name: 'Cindy' };
@@ -2910,9 +3005,158 @@ describe('remoteSessionStore', () => {
     });
     expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
       isRunning: true,
-      status: 'Compacting context…',
+      status: 'Thinking...',
+      tokenUsage: 80,
     });
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
+  });
+
+  it('clears stuck Compacting status on compact_boundary and foreground output events', () => {
+    vi.useFakeTimers();
+    try {
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'compact_boundary',
+        data: { boundaryId: 'clear-mobile-1', trigger: 'auto', preTokens: 320_000, postTokens: 80_000 },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Thinking...');
+
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'text',
+        data: { text: 'resumed', isFinal: false },
+      });
+      vi.advanceTimersByTime(100);
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Generating...');
+
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'thinking',
+        data: { stage: 'start', blockId: 'think-mobile-1', startedAt: Date.now() },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Thinking...');
+
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'tool_use',
+        data: { toolUseId: 'tool-mobile-1', toolName: 'Read', input: {} },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Working...');
+
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'status',
+        data: { isRunning: true, status: 'Compacting...' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'text',
+        data: { text: 'subagent output', isFinal: false },
+        agentMeta: { parentUuid: 'toolu_parent_1' },
+      });
+      vi.advanceTimersByTime(100);
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'thinking',
+        data: { stage: 'start', blockId: 'subagent-think-mobile', startedAt: Date.now() },
+        agentMeta: { parentUuid: 'toolu_parent_1' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'tool_use',
+        data: { toolUseId: 'subagent-tool-mobile', toolName: 'Read', input: {} },
+        agentMeta: { parentUuid: 'toolu_parent_1' },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'thinking',
+        data: { stage: 'final', blockId: 'empty-think-mobile', text: '   ', durationMs: 0 },
+      });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'compact_boundary',
+        turnScope: 'background',
+        data: { boundaryId: 'clear-mobile-1', trigger: 'auto', preTokens: 320_000, postTokens: 80_000 },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Compacting...');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps Compacting status when a retired transport replays text or progress events', () => {
+    vi.useFakeTimers();
+    try {
+      remoteSessionStore.setDeviceIdentity([{ deviceId: 'current-mac', name: 'Mac' }]);
+      remoteSessionStore.setDeviceSessions('current-mac', 'Mac', [session('s1')]);
+      remoteSessionStore.applyRemotePush('current-mac', 'maker:event', {
+        sessionId: 's1',
+        persistId: 'live-assistant-1',
+        event: {
+          type: 'text',
+          data: { text: 'Current reply', isFinal: true },
+        },
+      });
+      remoteSessionStore.applyRemotePush('current-mac', 'maker:event', {
+        sessionId: 's1',
+        event: {
+          type: 'status',
+          data: { isRunning: true, status: 'Compacting...' },
+        },
+      });
+
+      remoteSessionStore.applyRemotePush('stale-mac', 'maker:event', {
+        sessionId: 's1',
+        persistId: 'stale-assistant-1',
+        event: {
+          type: 'text',
+          data: { text: 'Stale delta', isFinal: false },
+        },
+      });
+      vi.advanceTimersByTime(100);
+      remoteSessionStore.applyRemotePush('stale-mac', 'maker:event', {
+        sessionId: 's1',
+        persistId: 'stale-assistant-2',
+        event: {
+          type: 'text',
+          data: { text: 'Stale final', isFinal: true },
+        },
+      });
+      remoteSessionStore.applyRemotePush('stale-mac', 'maker:event', {
+        sessionId: 's1',
+        event: {
+          type: 'thinking',
+          data: { stage: 'start', blockId: 'stale-think', startedAt: Date.now() },
+        },
+      });
+      remoteSessionStore.applyRemotePush('stale-mac', 'maker:event', {
+        sessionId: 's1',
+        event: {
+          type: 'tool_use',
+          data: { toolUseId: 'stale-tool', toolName: 'Read', input: {} },
+        },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Compacting...');
+
+      remoteSessionStore.applyRemotePush('current-mac', 'maker:event', {
+        sessionId: 's1',
+        persistId: 'live-assistant-2',
+        event: {
+          type: 'text',
+          data: { text: 'Authoritative delta', isFinal: false },
+        },
+      });
+      vi.advanceTimersByTime(100);
+      expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Generating...');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('increments message version when searchable message windows change', () => {

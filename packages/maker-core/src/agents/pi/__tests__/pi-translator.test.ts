@@ -2141,8 +2141,49 @@ describe('pi translator', () => {
     events.length = 0;
     translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: { estimatedTokensAfter: postTokens } }), queue, ctx);
     expect(ctx.contextTokens).toBe(579216);
-    expect(events.find(event => event.type === 'compact_boundary')?.data).not.toHaveProperty('postTokens');
-    expect(events.some(event => event.type === 'status')).toBe(false);
+    const boundary = events.find(event => event.type === 'compact_boundary');
+    expect(boundary?.data).toMatchObject({ boundaryId: expect.stringMatching(/^pi-compact:/) });
+    expect(boundary?.data).not.toHaveProperty('postTokens');
+    const status = events.find(event => event.type === 'status');
+    expect(status?.data).toMatchObject({ status: 'Thinking...', contextTokens: 579216, isRunning: true });
+    expect(status?.data).not.toHaveProperty('contextSnapshotAuthoritative');
+  });
+
+  it('assigns distinct boundaryId values and clears compacting status for idle and failed compactions', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), queue, ctx);
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: { tokensBefore: 200_000, estimatedTokensAfter: 50_000 } }), queue, ctx);
+    translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), queue, ctx);
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: { tokensBefore: 200_000, estimatedTokensAfter: 50_000 } }), queue, ctx);
+
+    const boundaries = events.filter((e) => e.type === 'compact_boundary');
+    expect(boundaries).toHaveLength(2);
+    const ids = boundaries.map((e) => (e.data as { boundaryId?: string }).boundaryId);
+    expect(ids[0]).toMatch(/^pi-compact:/);
+    expect(ids[1]).toMatch(/^pi-compact:/);
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(events.filter((e) => e.type === 'status' && (e.data as { status?: string; isRunning?: boolean }).status === 'Done' && (e.data as { isRunning?: boolean }).isRunning === false)).toHaveLength(2);
+
+    const streamingCtx = createPiTranslateContext(noopLogger);
+    const { queue: sq, events: se } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), sq, streamingCtx);
+    translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), sq, streamingCtx);
+    se.length = 0;
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: null, aborted: true }), sq, streamingCtx);
+    expect(se.some((e) => e.type === 'compact_boundary')).toBe(false);
+    expect(se.find((e) => e.type === 'status')?.data).toMatchObject({ status: 'Thinking...', isRunning: true });
+
+    const idleAbortCtx = createPiTranslateContext(noopLogger);
+    const { queue: iaq, events: iae } = makeQueue();
+    translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), iaq, idleAbortCtx);
+    iae.length = 0;
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: null, aborted: true }), iaq, idleAbortCtx);
+    expect(iae.some((e) => e.type === 'compact_boundary')).toBe(false);
+    expect(iae.find((e) => e.type === 'status')).toMatchObject({
+      turnScope: 'background',
+      data: expect.objectContaining({ status: 'Done', isRunning: false }),
+    });
   });
 
   it('does not emit compact_boundary for aborted or failed compaction_end', () => {
