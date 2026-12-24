@@ -40,6 +40,15 @@ export const PLUGIN_MARKET_IPC: readonly HostIpcEntry[] = [
   { ...read, contractVersion: 2, nativeOnly: true, channel: 'plugin-market:cancel-official-model-plugins', params: [], result: { type: 'void' } },
   { ...read, channel: 'plugin-market:git-preflight', params: [],
     result: object({ ok: boolean, version: nullable(text) }) },
+  { ...read, channel: 'plugin-market:list-update-attention', params: [],
+    result: { type: 'array', items: object({
+      source: enumText('server', 'custom'),
+      pluginId: text,
+      releaseKey: text,
+      contentKey: text,
+      busy: { ...boolean, optional: true },
+      sourceUnavailable: { ...boolean, optional: true },
+    }) } },
   { ...read, contractVersion: 2, nativeOnly: true, channel: 'plugin-market:official-model-plugins',
     params: [{ ...text, maxLength: 4096, optional: true, nullable: true }],
     result: object({ items: { type: 'array', items: object({

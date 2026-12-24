@@ -10236,6 +10236,7 @@
         "updatesAvailable": "法器 {{count}} 件可更新",
         "updateAll": "尽更新",
         "ignoreRound": "此轮略之",
+        "updateAttention": "法器更新须确认",
         "updateTo": "更新至 v{{version}}",
         "updateAria": "将 {{name}} 更新至 v{{version}}",
         "createWithCindy": "请 Cindy 造之",

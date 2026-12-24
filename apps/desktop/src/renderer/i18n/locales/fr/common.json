@@ -10395,6 +10395,7 @@
         "updatesAvailable": "Mises à jour de plugins disponibles : {{count}}",
         "updateAll": "Tout mettre à jour",
         "ignoreRound": "Ignorer cette fois",
+        "updateAttention": "Une mise à jour de plugin doit être confirmée",
         "updateTo": "Mettre à jour vers la v{{version}}",
         "updateAria": "Mettre à jour {{name}} vers la v{{version}}",
         "createWithCindy": "Créer avec Cindy",

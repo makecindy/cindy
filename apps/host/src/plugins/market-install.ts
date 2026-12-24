@@ -53,6 +53,7 @@ export interface MarketInstallAccess {
   assertDelivery?(): void;
   registerReceipt?(verify: () => void): void;
   assertDeferred?(): void;
+  onDeferredInstallCompleted?(pluginId: string, runtimeId: string): void;
   effects?: {
     assertDocumentCurrent(): void;
     progress(event: PluginMarketInstallProgress): void;
@@ -318,7 +319,8 @@ async function install(runtime: Runtime, owner: ActiveAppSession, admitted: () =
           checkRoute();
           if ('rejection' in fresh || fresh.packageSha256 !== inspected.packageSha256) changed();
           if (!verifyRelease) changed();
-          await verifyRelease(async () => { checkRoute(); return commit(staged); });
+          const ghost = await verifyRelease(async () => { checkRoute(); return commit(staged); });
+          access.onDeferredInstallCompleted?.(id, installedGhostStoragePart(ghost));
         },
       });
       staging = false;

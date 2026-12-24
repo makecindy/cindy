@@ -14,6 +14,7 @@ import { GHOST_INSTALL_MANIFEST_MAX_BYTES, isSafeGhostRelativePath } from '../..
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { parseCustomMarketPluginId, type PluginMarketItem, type PluginMarketLocalIconRequest,
   type PluginReviewTarget } from '../../../desktop/src/shared/pluginMarket.js';
+import type { PluginUpdateAttentionHold } from '../../../desktop/src/shared/pluginUpdateAttention.js';
 import { readBuiltinSeededIds, readBuiltinSeedVersion, seedIsNewerThanStore } from '../../../desktop/src/main/cindy-brain/builtinGhostProvisioner.js';
 import { readInstalledGhostManifestSnapshot } from '../../../desktop/src/main/installedGhostManifest.js';
 import { installedMarketManifestIdentity, verifyInstalledMarketManifest } from '../../../desktop/src/main/plugin-market/installedManifestIdentity.js';
@@ -56,6 +57,7 @@ type Runtime = Pick<FullRuntime,
   readonly readPluginLastActivityAt?: FullRuntime['readPluginLastActivityAt'];
   readonly readPluginLastAutonomousActivityAt?: FullRuntime['readPluginLastAutonomousActivityAt'];
   readonly reconcileAfterMarketChange?: FullRuntime['reconcileAfterMarketChange'];
+  readonly onPluginMarketRouteRemoved?: FullRuntime['onPluginMarketRouteRemoved'];
   readonly onResumeAfterDesktop?: FullRuntime['onResumeAfterDesktop'];
   readonly publish?: FullRuntime['publish'];
   readonly identity?: FullRuntime['identity'];
@@ -295,6 +297,12 @@ function marketTransport(ports: MarketPorts, identity: Identity, request: () => 
   };
 }
 
+const attentionReaders = new WeakMap<Runtime, () => PluginUpdateAttentionHold[]>();
+
+export function readMarketUpdateAttention(runtime: Runtime | null): PluginUpdateAttentionHold[] {
+  return runtime?.current() ? attentionReaders.get(runtime)?.() ?? [] : [];
+}
+
 function createCatalog(ports: MarketPorts, identity: Identity, request: () => Request, writes: { tail: Promise<void> }) {
   const { runtime, manager, mode, dataOwnerId, generation, serverRoot } = identity;
   const endpoint = () => serverRoot;
@@ -303,6 +311,13 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
   const locale = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const service = new PluginMarketService(api, ledger, undefined, undefined, {
     endpoint,
+    beginAttentionDiscovery: () => removal?.service.beginAttentionDiscovery(),
+    onAttentionAvailability(owner, availability) {
+      if (closed || owner?.generation !== generation || owner.dataOwnerId !== dataOwnerId || owner.mode !== mode) return;
+      request().check();
+      if (availability.discoveryGeneration === undefined) return;
+      removal?.service.noteAttentionAvailability(owner, availability);
+    },
     getAuthState: () => ({
       mode,
       dataOwnerId,
@@ -621,6 +636,10 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
     return removal?.hasPendingRemovalNotice() ?? false;
   }
 
+  function listAutomaticUpdateAttention(): PluginUpdateAttentionHold[] {
+    return removal?.listAutomaticUpdateAttention() ?? [];
+  }
+
   function hasPendingResumeSync(): boolean {
     return removal?.hasPendingResumeSync() ?? false;
   }
@@ -673,8 +692,8 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
     removal?.notifyPluginEngineIdle(runtimeId);
   }
 
-  function resolvePendingIdleUpgrade(pluginId: string): void {
-    removal?.resolvePendingIdleUpgrade(pluginId);
+  function settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string): void {
+    removal?.settleManualMarketInstall(pluginId, deferred, runtimeId);
   }
 
   function resolvePendingIdleUpgradeByRuntimeId(runtimeId: string): void {
@@ -689,18 +708,20 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
     closed = true;
     closeAbort.abort();
     backgroundCheck = null;
+    if (attentionReaders.get(runtime) === listAutomaticUpdateAttention) attentionReaders.delete(runtime);
     removal?.close();
     removal = undefined;
     await writes.tail;
   }
 
+  attentionReaders.set(runtime, listAutomaticUpdateAttention);
   return {
     identity, service, put, project, localIcons,
     withWriteLock, reconcileServerRemovals, consumeRemovalNotice, hasPendingRemovalNotice,
     hasPendingResumeSync, onWriteAuthorityResumed, startBackgroundSync,
     pendingIdleUpgradeCount, runIdleUpgradeCheck, notifyIdleGlobalBusyActivity,
     notifyIdleSystemResume, notifyIdleScreenLocked, recordSystemIdleSample,
-    notifyPluginEngineIdle, resolvePendingIdleUpgrade, resolvePendingIdleUpgradeByRuntimeId,
+    notifyPluginEngineIdle, settleManualMarketInstall, resolvePendingIdleUpgradeByRuntimeId,
     close,
   };
 }
@@ -857,6 +878,7 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
       });
     }),
     'plugin-market:snapshot': bind(({ service, project }) => project(service.snapshot({ discoveryOnly: true }))),
+    'plugin-market:snapshot-with-attention': bind(({ service, project }) => project(service.snapshot({ discoveryOnly: true, includeAttentionIdentity: true }))),
     'plugin-market:query': bind(({ service, project }, ...args: Parameters<PluginMarketService['query']>) => project(service.query(...args))),
     'plugin-market:recommendations': bind(({ service }, ids?: unknown) => service.recommendations(ids, 'public')),
     'plugin-market:lookup': bind(({ service, project }, ids: string[]) => project(service.lookup(ids))),
@@ -911,8 +933,8 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
     notifyPluginEngineIdle(runtimeId: string) {
       active?.notifyPluginEngineIdle(runtimeId);
     },
-    resolvePendingIdleUpgrade(pluginId: string) {
-      active?.resolvePendingIdleUpgrade(pluginId);
+    settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string) {
+      active?.settleManualMarketInstall(pluginId, deferred, runtimeId);
     },
     resolvePendingIdleUpgradeByRuntimeId(runtimeId: string) {
       active?.resolvePendingIdleUpgradeByRuntimeId(runtimeId);

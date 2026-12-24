@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   resolveIcon: vi.fn(),
+  setGhostMarketSourceReplacementListener: vi.fn<(listener: (runtimeId: string) => void) => void>(),
   installLocalPluginShare: vi.fn(),
   createWindowGhostInstallConsentPrompt: vi.fn(() => vi.fn()),
   markGhostRecommendationInstalled: vi.fn(),
@@ -25,6 +26,8 @@ const mocks = vi.hoisted(() => ({
     reconcileByokBindings: vi.fn(),
     hasPendingRemovalNotice: vi.fn(),
     configureIdleUpgradeGate: vi.fn(),
+    setConsentHoldsChangedListener: vi.fn(),
+    clearUninstalledPluginAttention: vi.fn(),
     notifyIdleGlobalBusyActivity: vi.fn(),
     notifyIdleSystemResume: vi.fn(),
     notifyIdleScreenLocked: vi.fn(),
@@ -53,6 +56,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   sendToTrustedAppWindows: vi.fn(),
   getGhostManager: () => ({ list: mocks.ghostManagerList }),
   setGhostUninstallLedgerPreparer: vi.fn(),
+  setGhostMarketSourceReplacementListener: mocks.setGhostMarketSourceReplacementListener,
 }));
 vi.mock('../../cindy-brain/ghostRecommendationStore.js', () => ({
   markGhostRecommendationInstalled: mocks.markGhostRecommendationInstalled,
@@ -279,6 +283,10 @@ describe('attached Host review IPC', () => {
 
       freshClaim(freshIpcMain, () => {}, []);
       freshMarket.registerPluginMarketIpc({ hostAttached: false });
+      const replacement = mocks.setGhostMarketSourceReplacementListener.mock.lastCall?.[0];
+      expect(replacement).toBeTypeOf('function');
+      replacement?.('replaced-plugin');
+      expect(mocks.service.clearUninstalledPluginAttention).toHaveBeenCalledWith('replaced-plugin');
       expect(freshMarket.isPluginMarketHostAttached()).toBe(false);
 
       const frame = {

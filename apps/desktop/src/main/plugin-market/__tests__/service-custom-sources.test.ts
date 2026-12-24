@@ -2728,6 +2728,216 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     expect(await h.service.detail(pluginId)).not.toHaveProperty('updateRequiresConsent');
   });
 
+  it('shows mutated same-version holds while an older deferred package is queued and clears them once that release installs', async () => {
+    const { h, pluginId } = await installedAlphaWithUpdate({});
+    const detail = await h.service.detail(pluginId);
+    const source = h.sourceStore.list()[0]!;
+    const marketDir = source.source.type === 'local' ? source.source.path : '';
+    const untrack = trackPluginEngineSession('alpha', { isTurnRunning: () => true });
+    const prompt = Object.assign(vi.fn(async () => true), { requestOutcome: vi.fn(async () => 'defer' as const) });
+    try {
+      const result = await h.service.install(pluginId, {
+        expectedManifest: detail.manifest, expectedReleaseId: detail.releaseId,
+        expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
+      }, { consent: { prompt, initiator: 'user' } });
+      expect(result.deferred).toBe(true);
+      fs.writeFileSync(path.join(marketDir, 'plugins', 'alpha', 'ghost.json'),
+        JSON.stringify({ ...ghostManifest('alpha', '2.0.0'), agent: { tasks: true } }));
+      untrack();
+      const snapshot = await h.service.snapshot();
+      const newer = h.service.listAutomaticUpdateAttention();
+      expect(newer).toHaveLength(1);
+      expect(snapshot.items.find(item => item.pluginId === pluginId)?.updateScheduled).toBeUndefined();
+      await h.service.drainDeferredManualUpgrades('alpha');
+      expect(h.service.pendingManualUpgradeCount()).toBe(0);
+      expect(h.ledger.installationForGhost('alpha')?.version).toBe('2.0.0');
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      const after = await h.service.snapshot({ discoveryOnly: true });
+      expect(after.items.find(item => item.pluginId === pluginId)?.installState).toBe('installed');
+    } finally {
+      untrack();
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('clears the matching custom hold after its deferred package completes', async () => {
+    const { h, pluginId } = await installedAlphaWithUpdate({});
+    const source = h.sourceStore.list()[0]!;
+    const marketDir = source.source.type === 'local' ? source.source.path : '';
+    fs.writeFileSync(path.join(marketDir, 'plugins', 'alpha', 'ghost.json'),
+      JSON.stringify({ ...ghostManifest('alpha', '2.0.0'), agent: { tasks: true } }));
+    await h.service.snapshot();
+    expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+    const detail = await h.service.detail(pluginId);
+    const untrack = trackPluginEngineSession('alpha', { isTurnRunning: () => true });
+    const prompt = Object.assign(vi.fn(async () => true), { requestOutcome: vi.fn(async () => 'defer' as const) });
+    try {
+      const result = await h.service.install(pluginId, {
+        expectedManifest: detail.manifest, expectedReleaseId: detail.releaseId,
+        expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
+      }, { consent: { prompt, initiator: 'user' } });
+      expect(result.deferred).toBe(true);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      untrack();
+      await h.service.drainDeferredManualUpgrades('alpha');
+      expect(h.service.pendingManualUpgradeCount()).toBe(0);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      await h.service.snapshot({ discoveryOnly: true });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      untrack();
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('clears unactionable same-version custom holds when that release completes immediately', async () => {
+    const { h, pluginId } = await installedAlphaWithUpdate({});
+    const detail = await h.service.detail(pluginId);
+    const source = h.sourceStore.list()[0]!;
+    const marketDir = source.source.type === 'local' ? source.source.path : '';
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const install = runtime.install.getMockImplementation()!;
+    runtime.install.mockImplementationOnce(async (archive, options) => {
+      entered.resolve();
+      await release.promise;
+      return install(archive, options);
+    });
+    const pending = h.service.install(pluginId, {
+      expectedManifest: detail.manifest, expectedReleaseId: detail.releaseId,
+      expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
+    }, TEST_INSTALL_CONTEXT);
+    try {
+      await entered.promise;
+      fs.writeFileSync(path.join(marketDir, 'plugins', 'alpha', 'ghost.json'),
+        JSON.stringify({ ...ghostManifest('alpha', '2.0.0'), agent: { tasks: true } }));
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      release.resolve();
+      await pending;
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      const after = await h.service.snapshot({ discoveryOnly: true });
+      expect(after.items.find(item => item.pluginId === pluginId)?.installState).toBe('installed');
+    } finally {
+      release.resolve();
+      await pending.catch(() => undefined);
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('preserves a newer-version custom hold when an older automatic custom upgrade finishes', async () => {
+    const { h, pluginId } = await installedAlphaWithUpdate({});
+    const source = h.sourceStore.list()[0]!;
+    const marketDir = source.source.type === 'local' ? source.source.path : '';
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const install = runtime.install.getMockImplementation()!;
+    runtime.install.mockImplementationOnce(async (archive, options) => {
+      entered.resolve();
+      await release.promise;
+      return install(archive, options);
+    });
+    const pendingAuto = h.service.snapshot();
+    try {
+      await entered.promise;
+      fs.writeFileSync(path.join(marketDir, 'plugins', 'alpha', 'ghost.json'),
+        JSON.stringify({ ...ghostManifest('alpha', '3.0.0'), agent: { tasks: true } }));
+      await h.service.snapshot({ customSourcesOnly: true });
+      const heldV3 = h.service.listAutomaticUpdateAttention();
+      expect(heldV3).toEqual([expect.objectContaining({
+        pluginId,
+        releaseKey: customMarketReleaseId(source.name, 'alpha', '3.0.0'),
+      })]);
+      release.resolve();
+      await pendingAuto;
+      expect(h.ledger.installationForGhost('alpha')?.version).toBe('2.0.0');
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(heldV3);
+      h.service.settleManualMarketInstall(pluginId, false, 'alpha', customMarketReleaseId(source.name, 'alpha', '2.0.0'));
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(heldV3);
+      const after = await h.service.snapshot({ discoveryOnly: true });
+      expect(after.items.find(item => item.pluginId === pluginId)).toMatchObject({
+        version: '3.0.0',
+        installState: 'update-available',
+        updateRequiresConsent: true,
+      });
+      h.service.settleManualMarketInstall(pluginId, false, 'alpha', customMarketReleaseId(source.name, 'alpha', '3.0.0'));
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      release.resolve();
+      await pendingAuto.catch(() => undefined);
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('prunes custom attention holds when a plugin disappears from a healthy source while keeping holds for unavailable sources', async () => {
+    const { h } = await installedAlphaWithUpdate({});
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+    const sourceEntry = h.sourceStore.list()[0]!;
+    const marketDir = sourceEntry.source.type === 'local' ? sourceEntry.source.path : '';
+    const backupDir = `${marketDir}-offline`;
+    fs.writeFileSync(
+      path.join(marketDir, 'plugins', 'alpha', 'ghost.json'),
+      JSON.stringify({ ...ghostManifest('alpha', '2.0.0'), agent: { tasks: true } }),
+    );
+
+    await h.service.snapshot();
+    const initial = h.service.listAutomaticUpdateAttention();
+    expect(initial).toHaveLength(1);
+    expect(initial[0]?.sourceUnavailable).toBeUndefined();
+
+    onConsentHoldsChanged.mockClear();
+    fs.renameSync(marketDir, backupDir);
+    try {
+      await h.service.snapshot({ discoveryOnly: true });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([{ ...initial[0], sourceUnavailable: true }]);
+      expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+    } finally {
+      fs.renameSync(backupDir, marketDir);
+    }
+
+    onConsentHoldsChanged.mockClear();
+    await h.service.snapshot({ discoveryOnly: true });
+    expect(h.service.listAutomaticUpdateAttention()).toEqual(initial);
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+
+    onConsentHoldsChanged.mockClear();
+    fs.writeFileSync(
+      path.join(marketDir, '.agents', 'plugins', 'marketplace.json'),
+      JSON.stringify({ name: 'team-lib', plugins: [] }),
+    );
+    await h.service.snapshot({ discoveryOnly: true });
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+  });
+
+  it('ignores an older custom discovery after a newer discovery retains the hold', async () => {
+    const { h } = await installedAlphaWithUpdate({});
+    const source = h.sourceStore.list()[0]!;
+    const marketDir = source.source.type === 'local' ? source.source.path : '';
+    fs.writeFileSync(path.join(marketDir, 'plugins', 'alpha', 'ghost.json'),
+      JSON.stringify({ ...ghostManifest('alpha', '2.0.0'), agent: { tasks: true } }));
+    try {
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      const older = h.service.beginAttentionDiscovery();
+      const newer = h.service.beginAttentionDiscovery();
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: newer, customDiscovery: { entries: [], unavailableSourceNames: ['team-lib'] },
+      });
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: older, customDiscovery: { entries: [], unavailableSourceNames: [] },
+      });
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: h.service.beginAttentionDiscovery(), customDiscovery: { entries: [], unavailableSourceNames: [] },
+      });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it.each([
     ['an installation recorded before source ids', { source: 'git-market' as const }],
     ['a binding made with an earlier key', {

@@ -10236,6 +10236,7 @@
         "updatesAvailable": "플러그인 업데이트 {{count}}개 사용 가능",
         "updateAll": "모두 업데이트",
         "ignoreRound": "이번은 무시",
+        "updateAttention": "플러그인 업데이트 확인 필요",
         "updateTo": "v{{version}}(으)로 업데이트",
         "updateAria": "{{name}}을(를) v{{version}}(으)로 업데이트",
         "createWithCindy": "Cindy로 만들기",

@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { readMarketUpdateAttention } from '../../plugins/marketServiceOwner.js';
 import type { WorktreesServices } from './worktrees.js';
 import type { createHostAgentHandoffPending } from '../../agent/handoff-pending.ts';
 import type { createHostGhostsIpcService } from '../../plugins/ghosts-ipc-service.js';
@@ -126,6 +127,7 @@ export function wirePlugins(ports: PluginsServices) {
   return {
     pluginLifecycleEnvironment: pluginLifecycleEnvironment(ports),
     canPublishSkillhub: ports.canPublishSkillhub,
+    listUpdateAttention: () => readMarketUpdateAttention(ports.plugins),
     captureCachedServerIconOperation: (request: Parameters<PluginsServices['captureWave4']>[0]) =>
       ports.captureWave4(request)?.operation('accountMarket', 'plugin-market:cached-server-icon') ?? null,
     learn: {

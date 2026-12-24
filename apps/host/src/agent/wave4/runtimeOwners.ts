@@ -662,8 +662,8 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
         roles.get(registration)?.marketInstallProgress?.(registration.document, event);
       },
       withWriteLock: task => market().withWriteLock(task),
-      onInstallSettled(pluginId, runtimeId) {
-        if (pluginId) market().resolvePendingIdleUpgrade(pluginId);
+      onInstallSettled(pluginId, runtimeId, deferred) {
+        if (pluginId) market().settleManualMarketInstall(pluginId, deferred, runtimeId ?? undefined);
         if (runtimeId) market().resolvePendingIdleUpgradeByRuntimeId(runtimeId);
       },
     });

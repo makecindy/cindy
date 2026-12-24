@@ -139,4 +139,6 @@ export const WAVE4_MARKET_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'plugin-market:reviews:v2', params: [target, { ...nullable, nonBlank: true, maxLength: 4096 }, flag],
     result: object({ items: array(object(review)), nextCursor: nullable, summary, textCount: optional(count) }) },
   { ...read, channel: 'plugin-market:snapshot', params: [], result: object(snapshot) },
+  { ...read, channel: 'plugin-market:snapshot-with-attention', params: [],
+    result: object({ ...snapshot, items: array(object({ ...item, automaticUpdateContentKey: optional(text) })) }) },
 ];

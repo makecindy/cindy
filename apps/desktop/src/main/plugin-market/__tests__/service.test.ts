@@ -8651,6 +8651,457 @@ describe('PluginMarketService install consent', () => {
     return { item, h };
   }
 
+  it('clears a server consent hold after a confirmed BYOK binding update completes', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'byok-attention-settle-'));
+    roots.push(root);
+    const manager = new GhostManager({
+      getRootDir: () => path.join(root, 'ghosts'),
+      mutateSnapshot: async ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir),
+    });
+    runtime.receiptManager = manager;
+    setCurrentOrganization();
+    const raw = {
+      schemaVersion: 3, id: 'cindy-org-factory-droid', name: 'Factory Droid', version: '0.1.0',
+      minCindyVersion: '0.1.170', entry: 'main.js', launch: 'resident', settingsHtml: 'settings.html',
+      confirm: true, network: { hosts: ['downloads.factory.ai'] },
+      node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'on-demand', entries: ['node/entry.cjs'] },
+      harnesses: [{ id: 'droid', name: 'Factory Droid', protocol: 'acp', entry: 'node/entry.cjs',
+        byokModelRelay: { protocol: 'anthropic-messages' } }],
+    };
+    const item = summary({ ghostId: raw.id, name: raw.name, description: null, author: null,
+      scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
+    let file = await writeTestCindyPackage(path.join(root, 'bridge.cindy'), raw, {
+      'main.js': '', 'node/worker.cjs': '', 'node/entry.cjs': '', 'settings.html': '<html>Settings</html>',
+    });
+    const bytes = fs.readFileSync(file);
+    item.currentRelease = { ...item.currentRelease, version: raw.version,
+      sha256: crypto.createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length };
+    const h = harness([item]);
+    let latest = raw;
+    h.api.detail.mockImplementation(async () => parsedDetail(item, { ...latest, namespace: 'acme' }));
+    h.api.download.mockImplementation(async () => ({ url: 'https://downloads.test.invalid/plugin.cindy', expiresAt: '2099-01-01T00:00:00.000Z',
+      sha256: item.currentRelease.sha256, sizeBytes: item.currentRelease.sizeBytes, pluginId: item.id, releaseId: item.currentRelease.id,
+      ghostId: item.ghostId, namespace: 'acme' }));
+    vi.mocked(downloadVerifiedPlugin).mockImplementation(async (_url, _expected, target) => { fs.copyFileSync(file, target); });
+    runtime.install.mockImplementation(async (packagePath: string, opts: { consent: GhostInstallConsentDecision; assertCurrent?: () => void }) => {
+      opts.assertCurrent?.();
+      const inspected = await manager.inspect(packagePath, 'stored-release');
+      if ('rejection' in inspected) throw new Error(inspected.rejection.reason);
+      const existing = manager.list()[0];
+      const approved = verifyGhostPackageApproval(opts.consent, existing ?? null, inspected.manifest, inspected.packageSha256);
+      const result = existing
+        ? await manager.update(packagePath, { ...approved, namespace: 'acme', manifestSource: 'stored-release',
+          expectedInstalledApproval: ghostInstallApprovalToken(existing.approval) })
+        : await manager.install(packagePath, { ...approved, namespace: 'acme', manifestSource: 'stored-release', initiallyEnabled: true });
+      if ('rejection' in result) throw new Error(result.rejection.reason);
+      return result.ghost;
+    });
+    const supplier: ByokProvider = { id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1,
+      pluginEngine: { market: 'organization', pluginId: item.id, ghostId: item.ghostId, name: item.name },
+      models: [{ id: 'sonnet', name: 'Sonnet', mode: 'chat', agents: [], perAgent: {}, pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live: true, authoritative: true, providers: [supplier] }));
+    try {
+      await h.service.reconcileByokBindings();
+      latest = { ...raw, version: '0.1.1', network: { hosts: ['downloads.factory.ai', 'factory.ai'] } };
+      file = await writeTestCindyPackage(path.join(root, 'bridge-0.1.1.cindy'), latest, {
+        'main.js': '', 'node/worker.cjs': '', 'node/entry.cjs': '', 'settings.html': '<html>Settings</html>',
+      });
+      const next = fs.readFileSync(file);
+      item.currentRelease = { ...item.currentRelease, id: 'c' + 'e'.repeat(24), version: '0.1.1',
+        sha256: crypto.createHash('sha256').update(next).digest('hex'), sizeBytes: next.length };
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({
+        source: 'server', pluginId: item.id, releaseKey: item.currentRelease.id,
+      })]);
+
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      const approve = vi.fn(async () => true);
+      await h.service.retryByokBinding(item.id, approve);
+      expect(approve).toHaveBeenCalledOnce();
+      expect(manager.list()[0]?.manifest.version).toBe('0.1.1');
+      expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ releaseId: item.currentRelease.id });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, authoritative: false, providers: [] }));
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('keeps a BYOK consent hold when the confirmed update is deferred and then cancelled', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'byok-attention-defer-'));
+    roots.push(root);
+    const manager = new GhostManager({
+      getRootDir: () => path.join(root, 'ghosts'),
+      mutateSnapshot: async ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir),
+    });
+    runtime.receiptManager = manager;
+    setCurrentOrganization();
+    const raw = {
+      schemaVersion: 3, id: 'cindy-org-factory-droid', name: 'Factory Droid', version: '0.1.0',
+      minCindyVersion: '0.1.170', entry: 'main.js', launch: 'resident', settingsHtml: 'settings.html',
+      confirm: true, network: { hosts: ['downloads.factory.ai'] },
+      node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'on-demand', entries: ['node/entry.cjs'] },
+      harnesses: [{ id: 'droid', name: 'Factory Droid', protocol: 'acp', entry: 'node/entry.cjs',
+        byokModelRelay: { protocol: 'anthropic-messages' } }],
+    };
+    const item = summary({ ghostId: raw.id, name: raw.name, description: null, author: null,
+      scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
+    let file = await writeTestCindyPackage(path.join(root, 'bridge.cindy'), raw, {
+      'main.js': '', 'node/worker.cjs': '', 'node/entry.cjs': '', 'settings.html': '<html>Settings</html>',
+    });
+    const bytes = fs.readFileSync(file);
+    item.currentRelease = { ...item.currentRelease, version: raw.version,
+      sha256: crypto.createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length };
+    const h = harness([item]);
+    let latest = raw;
+    h.api.detail.mockImplementation(async () => parsedDetail(item, { ...latest, namespace: 'acme' }));
+    h.api.download.mockImplementation(async () => ({ url: 'https://downloads.test.invalid/plugin.cindy', expiresAt: '2099-01-01T00:00:00.000Z',
+      sha256: item.currentRelease.sha256, sizeBytes: item.currentRelease.sizeBytes, pluginId: item.id, releaseId: item.currentRelease.id,
+      ghostId: item.ghostId, namespace: 'acme' }));
+    vi.mocked(downloadVerifiedPlugin).mockImplementation(async (_url, _expected, target) => { fs.copyFileSync(file, target); });
+    runtime.install.mockImplementation(async (packagePath: string, opts: { consent: GhostInstallConsentDecision; assertCurrent?: () => void }) => {
+      opts.assertCurrent?.();
+      const inspected = await manager.inspect(packagePath, 'stored-release');
+      if ('rejection' in inspected) throw new Error(inspected.rejection.reason);
+      const existing = manager.list()[0];
+      const approved = verifyGhostPackageApproval(opts.consent, existing ?? null, inspected.manifest, inspected.packageSha256);
+      const result = existing
+        ? await manager.update(packagePath, { ...approved, namespace: 'acme', manifestSource: 'stored-release',
+          expectedInstalledApproval: ghostInstallApprovalToken(existing.approval) })
+        : await manager.install(packagePath, { ...approved, namespace: 'acme', manifestSource: 'stored-release', initiallyEnabled: true });
+      if ('rejection' in result) throw new Error(result.rejection.reason);
+      return result.ghost;
+    });
+    const supplier: ByokProvider = { id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1,
+      pluginEngine: { market: 'organization', pluginId: item.id, ghostId: item.ghostId, name: item.name },
+      models: [{ id: 'sonnet', name: 'Sonnet', mode: 'chat', agents: [], perAgent: {}, pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live: true, authoritative: true, providers: [supplier] }));
+    const defer = Object.assign(vi.fn(async () => false), {
+      requestOutcome: vi.fn(async () => 'defer' as const),
+    });
+    let untrack = () => {};
+    try {
+      await h.service.reconcileByokBindings();
+      latest = { ...raw, version: '0.1.1', network: { hosts: ['downloads.factory.ai', 'factory.ai'] } };
+      file = await writeTestCindyPackage(path.join(root, 'bridge-0.1.1.cindy'), latest, {
+        'main.js': '', 'node/worker.cjs': '', 'node/entry.cjs': '', 'settings.html': '<html>Settings</html>',
+      });
+      const next = fs.readFileSync(file);
+      item.currentRelease = { ...item.currentRelease, id: 'c' + 'e'.repeat(24), version: '0.1.1',
+        sha256: crypto.createHash('sha256').update(next).digest('hex'), sizeBytes: next.length };
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({
+        releaseKey: item.currentRelease.id,
+      })]);
+      const installed = manager.list()[0];
+      expect(installed).toBeTruthy();
+      untrack = trackPluginEngineSession(installedGhostStoragePart(installed!), { isTurnRunning: () => true });
+      runtime.install.mockImplementation(async () => { throw new Error('deferred commit failed'); });
+      await h.service.retryByokBinding(item.id, defer);
+      expect(defer.requestOutcome).toHaveBeenCalled();
+      expect(h.service.pendingManualUpgradeCount()).toBe(1);
+      expect(manager.list()[0]?.manifest.version).toBe('0.1.0');
+      untrack();
+      untrack = () => {};
+      await h.service.drainDeferredManualUpgrades(installedGhostStoragePart(installed!));
+      expect(h.service.pendingManualUpgradeCount()).toBe(0);
+      expect(manager.list()[0]?.manifest.version).toBe('0.1.0');
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({
+        releaseKey: item.currentRelease.id,
+      })]);
+    } finally {
+      untrack();
+      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, authoritative: false, providers: [] }));
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('keeps a newer consent hold when an older install settles or an older discovery returns', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    try {
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-2' })]);
+      let observedRelease = 'release-2';
+      const entered = deferred();
+      const releaseDiscovery = deferred();
+      const firstRead = h.api.read.getMockImplementation()!;
+      h.api.read.mockImplementation(async () => {
+        const state = await firstRead();
+        entered.resolve();
+        await releaseDiscovery.promise;
+        return {
+          ...state,
+          plugins: state.plugins.map(plugin => plugin.id === item.id
+            ? { ...plugin, currentRelease: { ...plugin.currentRelease, id: observedRelease, version: observedRelease === 'release-3' ? '3.0.0' : '2.0.0' } }
+            : plugin),
+        };
+      });
+      const discovery = h.service.snapshot({ discoveryOnly: true });
+      await entered.promise;
+      const nextManifest = manifest(item.ghostId, '3.0.0', ['notify', 'fs']);
+      item.currentRelease = { ...item.currentRelease, id: 'release-3', version: '3.0.0' };
+      h.api.detail.mockImplementation(async () => {
+        runtime.inspectedManifest = nextManifest;
+        return { ...item, currentRelease: { ...item.currentRelease, manifest: nextManifest } };
+      });
+      observedRelease = 'release-3';
+      const newer = h.service.snapshot();
+      releaseDiscovery.resolve();
+      await newer;
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-3' })]);
+      h.service.settleManualMarketInstall(item.id, false, item.ghostId);
+      expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ releaseId: 'release-1' });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-3' })]);
+      await discovery;
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-3' })]);
+      await h.service.snapshot({ discoveryOnly: true });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-3' })]);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('protects a hold created after an overlapping discovery began', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const entered = deferred();
+    const release = deferred();
+    const detail = h.api.detail.getMockImplementation()!;
+    h.api.detail.mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return detail(...args);
+    });
+    const background = h.service.snapshot();
+    try {
+      await entered.promise;
+      const foregroundGeneration = h.service.beginAttentionDiscovery()!;
+      release.resolve();
+      await background;
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: foregroundGeneration, discoveredServerPlugins: [],
+      });
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: h.service.beginAttentionDiscovery(), discoveredServerPlugins: [],
+      });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      release.resolve();
+      await background.catch(() => undefined);
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('does not prune an older hold using a discovery superseded by a newer discovery', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    try {
+      await h.service.snapshot();
+      const older = h.service.beginAttentionDiscovery();
+      const newer = h.service.beginAttentionDiscovery();
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: newer, discoveredServerPlugins: [item],
+      });
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: older, discoveredServerPlugins: [],
+      });
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.noteAttentionAvailability({ ...runtime.session }, {
+        discoveryGeneration: h.service.beginAttentionDiscovery(), discoveredServerPlugins: [],
+      });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('preserves another owner consent hold when a previous owner install finishes cleanup', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const ownerA = { ...runtime.session };
+    const installedDirA = runtime.ghosts[0]!.dir;
+    const oldManifest = manifest(item.ghostId, '1.0.0');
+    const cleanupEntered = deferred();
+    const releaseCleanup = deferred();
+    const realRm = fs.promises.rm;
+    let committedA = false;
+    const baseInstall = runtime.install.getMockImplementation()!;
+    runtime.install.mockImplementationOnce(async (archive, options) => {
+      const ghost = await baseInstall(archive, options);
+      committedA = true;
+      return ghost;
+    });
+    const rmSpy = vi.spyOn(fs.promises, 'rm').mockImplementation(async (target, options) => {
+      if (committedA) {
+        committedA = false;
+        cleanupEntered.resolve();
+        await releaseCleanup.promise;
+      }
+      return realRm(target, options);
+    });
+    const pendingInstall = h.service.install(
+      item.id,
+      { expectedReleaseId: item.currentRelease.id, expectedInstalledApproval: APPROVED_INSTALL_TOKEN },
+      TEST_INSTALL_CONTEXT,
+    );
+    try {
+      await cleanupEntered.promise;
+      runtime.session = { ...ownerA, dataOwnerId: 'user-2', generation: ownerA.generation + 1 };
+      h.service.notifyIdleOwnerChanged();
+      runtime.ghosts = [{ manifest: oldManifest, dir: installedDirA, enabled: true }];
+      h.ledger.upsertInstallation({
+        ...recordForTest(item),
+        releaseId: 'release-1',
+        version: '1.0.0',
+        manifestDigest: ghostManifestDigest(oldManifest),
+      });
+      await h.service.snapshot();
+      const ownerBHold = h.service.listAutomaticUpdateAttention();
+      expect(ownerBHold).toEqual([expect.objectContaining({
+        pluginId: item.id,
+        releaseKey: item.currentRelease.id,
+      })]);
+      releaseCleanup.resolve();
+      await pendingInstall;
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(ownerBHold);
+      h.service.clearUninstalledPluginAttention(item.ghostId, ownerA);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(ownerBHold);
+      h.service.clearUninstalledPluginAttention(item.ghostId);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      releaseCleanup.resolve();
+      rmSpy.mockRestore();
+      await pendingInstall.catch(() => undefined);
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('preserves a replacement route consent hold when a stale automatic server update becomes a no-op', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify'] });
+    const replacement = summary({
+      id: 'cbbbbbbbbbbbbbbbbbbbbbbbb',
+      ghostId: item.ghostId,
+      scope: 'public',
+      organizationId: null,
+      currentRelease: { ...summary().currentRelease, id: 'replacement-release-2', version: '2.0.0' },
+    });
+    const oldManifest = manifest(item.ghostId, '1.0.0');
+    const replacementNext = manifest(item.ghostId, '2.0.0', ['notify', 'fs']);
+    const releaseMutation = deferred();
+    const mutations = (h.service as unknown as { mutations: Map<string, Promise<unknown>> }).mutations;
+    mutations.set(item.id, releaseMutation.promise);
+    const pendingStale = h.service.snapshot();
+    try {
+      await vi.waitFor(() => expect(mutations.get(item.id)).not.toBe(releaseMutation.promise));
+      h.ledger.upsertInstallation({
+        ...recordForTest(replacement),
+        releaseId: 'replacement-release-1',
+        version: '1.0.0',
+        manifestDigest: ghostManifestDigest(oldManifest),
+      });
+      h.api.read.mockResolvedValue({ plugins: [replacement], removals: [], currentOrganization: null });
+      h.api.detail.mockImplementation(async (pluginId: string) => {
+        if (pluginId === replacement.id) {
+          runtime.inspectedManifest = replacementNext;
+          return { ...replacement, currentRelease: { ...replacement.currentRelease, manifest: replacementNext } };
+        }
+        runtime.inspectedManifest = manifest(item.ghostId, '2.0.0', ['notify']);
+        return { ...item, currentRelease: { ...item.currentRelease, manifest: runtime.inspectedManifest } };
+      });
+      await h.service.snapshot({ legacyCatalog: true });
+      const replacementHold = h.service.listAutomaticUpdateAttention();
+      expect(replacementHold).toEqual([expect.objectContaining({
+        pluginId: replacement.id,
+        releaseKey: replacement.currentRelease.id,
+      })]);
+      releaseMutation.resolve();
+      await pendingStale;
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(replacementHold);
+    } finally {
+      releaseMutation.resolve();
+      await pendingStale.catch(() => undefined);
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('reconciles a newer foreground catalog instead of joining an older in-flight snapshot', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const releaseDetail = deferred();
+    let sawBackgroundDetail = false;
+    const v2Manifest = manifest(item.ghostId, '2.0.0', ['notify', 'fs']);
+    const v3Manifest = manifest(item.ghostId, '3.0.0', ['notify', 'fs']);
+    const v2Detail = {
+      ...item,
+      currentRelease: { ...item.currentRelease, id: 'release-2', version: '2.0.0', manifest: v2Manifest },
+    };
+    h.api.detail.mockImplementation(async () => {
+      if (!sawBackgroundDetail) {
+        sawBackgroundDetail = true;
+        await releaseDetail.promise;
+        runtime.inspectedManifest = v2Manifest;
+        return v2Detail;
+      }
+      runtime.inspectedManifest = v3Manifest;
+      return {
+        ...item,
+        currentRelease: { ...item.currentRelease, id: 'release-3', version: '3.0.0', manifest: v3Manifest },
+      };
+    });
+    const originalRead = h.api.read.getMockImplementation()!;
+    let catalogRelease = 'release-2';
+    h.api.read.mockImplementation(async () => {
+      const state = await originalRead();
+      return {
+        ...state,
+        plugins: state.plugins.map(plugin => plugin.id === item.id
+          ? {
+              ...plugin,
+              currentRelease: {
+                ...plugin.currentRelease,
+                id: catalogRelease,
+                version: catalogRelease === 'release-3' ? '3.0.0' : '2.0.0',
+              },
+            }
+          : plugin),
+      };
+    });
+    try {
+      const background = h.service.snapshot();
+      await vi.waitFor(() => expect(sawBackgroundDetail).toBe(true));
+      catalogRelease = 'release-3';
+      item.currentRelease = { ...item.currentRelease, id: 'release-3', version: '3.0.0' };
+      const foreground = h.service.refreshCatalogForForeground();
+      releaseDetail.resolve();
+      await Promise.all([background, foreground]);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([
+        expect.objectContaining({ releaseKey: 'release-3' }),
+      ]);
+    } finally {
+      releaseDetail.resolve();
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('clears a replaced source hold only after the matching runtime install completes', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    try {
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.settleManualMarketInstall('other-source', true, item.ghostId);
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.settleManualMarketInstall('other-source', false, 'other-runtime');
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.settleManualMarketInstall('other-source', false, item.ghostId);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('pauses a background update that adds permissions and keeps the old version', async () => {
     const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
 
@@ -8715,6 +9166,265 @@ describe('PluginMarketService install consent', () => {
     });
     await vi.waitFor(() => expect(h.api.download).toHaveBeenCalledTimes(1));
     expect(onConsentHoldsChanged).not.toHaveBeenCalled();
+  });
+
+  it('clears attention holds and notifies when a held plugin finishes manual update', async () => {
+    const { item, h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+
+    await h.service.snapshot();
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([{
+      source: 'server',
+      pluginId: item.id,
+      releaseKey: item.currentRelease.id,
+      contentKey: item.currentRelease.id,
+    }]);
+    expect(onConsentHoldsChanged).toHaveBeenCalledTimes(1);
+
+    onConsentHoldsChanged.mockClear();
+    await h.service.install(
+      item.id,
+      { ...reviewedInstallOptions(item), expectedInstalledApproval: APPROVED_INSTALL_TOKEN },
+      TEST_INSTALL_CONTEXT,
+    );
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+  });
+
+  it('clears attention holds and notifies when a held plugin is uninstalled', async () => {
+    const { item, h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+
+    await h.service.snapshot();
+    expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+    onConsentHoldsChanged.mockClear();
+    await h.service.uninstall(item.id);
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+  });
+
+  it('clears attention holds when the active login generation changes', async () => {
+    const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+
+    await h.service.snapshot();
+    expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+    onConsentHoldsChanged.mockClear();
+    runtime.session = { ...runtime.session, generation: runtime.session.generation + 1 };
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    h.service.notifyIdleOwnerChanged();
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+  });
+
+  it('keeps the offline server hold and its unavailable flag across custom-only queries', async () => {
+    const { h, item } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+
+    await h.service.snapshot();
+    expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+    onConsentHoldsChanged.mockClear();
+    h.api.read.mockRejectedValueOnce(new Error('market offline'));
+    await h.service.snapshot({ discoveryOnly: true });
+    const offline = [{
+      source: 'server',
+      pluginId: item.id,
+      releaseKey: item.currentRelease.id,
+      contentKey: item.currentRelease.id,
+      sourceUnavailable: true,
+    }];
+    expect(h.service.listAutomaticUpdateAttention()).toEqual(offline);
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+
+    await h.service.query({ scope: 'custom', counts: false });
+    expect(h.service.listAutomaticUpdateAttention()).toEqual(offline);
+  });
+
+  it.each(['server', 'organization', 'custom'] as const)(
+    'ignores stale %s availability while accepting independently ordered sources', async (source) => {
+      const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+      const changed = vi.fn();
+      h.service.setConsentHoldsChangedListener(changed);
+      try {
+        await h.service.snapshot();
+        const owner = { ...runtime.session };
+        const old = h.service.beginAttentionDiscovery()!;
+        const recent = h.service.beginAttentionDiscovery()!;
+        const availability = (unavailable: boolean) => source === 'server'
+          ? { serverUnavailable: unavailable }
+          : source === 'organization'
+            ? { organizationUnavailable: unavailable }
+            : { unavailableCustomSourceNames: unavailable ? ['example'] : [] };
+        changed.mockClear();
+        h.service.noteAttentionAvailability(owner, { ...availability(true), discoveryGeneration: recent });
+        expect(changed).toHaveBeenCalledOnce();
+        h.service.noteAttentionAvailability(owner, { ...availability(false), discoveryGeneration: old });
+        expect(changed).toHaveBeenCalledOnce();
+        if (source !== 'custom') {
+          expect(h.service.listAutomaticUpdateAttention()[0]?.sourceUnavailable).toBe(true);
+        }
+        const next = h.service.beginAttentionDiscovery()!;
+        h.service.noteAttentionAvailability(owner, { ...availability(false), discoveryGeneration: next });
+        expect(changed).toHaveBeenCalledTimes(2);
+        h.service.noteAttentionAvailability(owner, { ...availability(true), discoveryGeneration: recent });
+        expect(changed).toHaveBeenCalledTimes(2);
+        if (source !== 'custom') {
+          expect(h.service.listAutomaticUpdateAttention()[0]?.sourceUnavailable).toBeUndefined();
+        }
+        h.service.noteAttentionAvailability(owner, {
+          ...(source === 'server' ? { organizationUnavailable: true } : { serverUnavailable: true }),
+          discoveryGeneration: old,
+        });
+        expect(changed).toHaveBeenCalledTimes(3);
+      } finally {
+        h.service.disposeIdleUpgradeGate();
+      }
+    },
+  );
+
+  it('keeps a recovered server available when an older query fails later', async () => {
+    const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const entered = deferred();
+    const release = deferred();
+    try {
+      await h.service.snapshot();
+      const initial = h.service.listAutomaticUpdateAttention();
+      h.api.catalog.mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        throw new Error('older request failed');
+      });
+      const stale = h.service.query({ scope: 'public', counts: false });
+      await entered.promise;
+      await h.service.query({ scope: 'public', counts: false, query: 'test' });
+      release.resolve();
+      await stale;
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(initial);
+    } finally {
+      release.resolve();
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('prunes server attention holds and notifies when a held plugin disappears from a healthy server catalog', async () => {
+    const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+
+    await h.service.snapshot();
+    expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+    onConsentHoldsChanged.mockClear();
+    h.api.read.mockResolvedValue({ plugins: [], removals: [], currentOrganization: null });
+    await h.service.snapshot({ discoveryOnly: true });
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+  });
+
+  it('marks attention holds while the held plugin is busy and notifies on busy and idle transitions', async () => {
+    vi.useFakeTimers();
+    const { item, h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+    try {
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+      onConsentHoldsChanged.mockClear();
+      runtime.pendingCalls = true;
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ busy: true })]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ busy: true })]);
+
+      onConsentHoldsChanged.mockClear();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onConsentHoldsChanged).not.toHaveBeenCalled();
+
+      runtime.pendingCalls = false;
+      expect(h.service.listAutomaticUpdateAttention()[0]?.busy).toBeUndefined();
+      h.service.notifyPluginEngineIdle(item.ghostId);
+      expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+    } finally {
+      runtime.pendingCalls = false;
+      h.service.disposeIdleUpgradeGate();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    'PLUGIN_NAMESPACE_CONFIG_REQUIRED',
+    'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE',
+    'PLUGIN_NAMESPACE_CLIENT_REQUIRED',
+  ])('retains organization holds silently during %s until organization discovery recovers', async (code) => {
+    const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const changed = vi.fn();
+    h.service.setConsentHoldsChangedListener(changed);
+    try {
+      await h.service.snapshot();
+      const initial = h.service.listAutomaticUpdateAttention();
+      expect(initial).toHaveLength(1);
+      const hidden = [{ ...initial[0], sourceUnavailable: true }];
+      const partial = {
+        plugins: [], removals: [], currentOrganization: { organizationId: 'org-1', orgSlug: 'acme', pluginPrefix: 'acme' },
+        organizationAccessError: { code, message: 'Organization unavailable' },
+      };
+      changed.mockClear();
+      h.api.read.mockResolvedValueOnce(partial);
+      await h.service.snapshot({ discoveryOnly: true, legacyCatalog: true });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(hidden);
+      expect(changed).toHaveBeenCalledOnce();
+
+      await h.service.query({ scope: 'public', counts: false });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(hidden);
+      expect(changed).toHaveBeenCalledOnce();
+
+      await h.service.refreshCatalogForForeground();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(initial);
+      expect(changed).toHaveBeenCalledTimes(2);
+
+      h.api.read.mockResolvedValueOnce(partial);
+      await h.service.query({ counts: false });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(hidden);
+      h.api.read.mockResolvedValueOnce({ plugins: [], removals: [], currentOrganization: null });
+      await h.service.snapshot({ discoveryOnly: true, legacyCatalog: true });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('updates server attention availability on foreground refresh failure and unchanged-fingerprint recovery', async () => {
+    const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+    try {
+      await h.service.snapshot();
+      const initial = h.service.listAutomaticUpdateAttention();
+      expect(initial).toHaveLength(1);
+      expect(initial[0]?.sourceUnavailable).toBeUndefined();
+
+      onConsentHoldsChanged.mockClear();
+      h.api.read.mockRejectedValueOnce(new Error('server unreachable'));
+      await expect(h.service.refreshCatalogForForeground()).rejects.toThrow('server unreachable');
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([{ ...initial[0], sourceUnavailable: true }]);
+      expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+
+      onConsentHoldsChanged.mockClear();
+      await expect(h.service.refreshCatalogForForeground()).resolves.toBe('completed');
+      expect(h.service.listAutomaticUpdateAttention()).toEqual(initial);
+      expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
   });
 
   it('keeps silent background updates when permissions do not grow', async () => {
@@ -9026,6 +9736,62 @@ describe('PluginMarketService install consent', () => {
       expect(h.service.pendingManualUpgradeCount()).toBe(0);
       expect(deferPrompt.requestOutcome).toHaveBeenCalledTimes(1);
       expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ releaseId: 'release-2' });
+    } finally {
+      untrack();
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('retries an auto-approvable update after a deferred manual commit fails', async () => {
+    const { item, h } = upgradeFixture({});
+    const untrack = trackPluginEngineSession(item.ghostId, { isTurnRunning: () => true });
+    const deferPrompt = Object.assign(vi.fn(async () => true), {
+      requestOutcome: vi.fn(async () => 'defer' as const),
+    });
+    const install = runtime.install.getMockImplementation()!;
+    try {
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      const result = await h.service.install(item.id,
+        { expectedReleaseId: item.currentRelease.id, expectedInstalledApproval: APPROVED_INSTALL_TOKEN },
+        { consent: { prompt: deferPrompt, initiator: 'user' } });
+      expect(result.deferred).toBe(true);
+      runtime.install.mockRejectedValueOnce(new Error('temporary failure'));
+      untrack();
+      await h.service.drainDeferredManualUpgrades(item.ghostId);
+      expect(h.service.pendingManualUpgradeCount()).toBe(0);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      runtime.install.mockImplementation(install);
+      await h.service.snapshot();
+      expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ releaseId: 'release-2' });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    } finally {
+      untrack();
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it('preserves a newer consent hold when an older deferred update completes', async () => {
+    const { item, h } = upgradeFixture({});
+    const untrack = trackPluginEngineSession(item.ghostId, { isTurnRunning: () => true });
+    const deferPrompt = Object.assign(vi.fn(async () => true), {
+      requestOutcome: vi.fn(async () => 'defer' as const),
+    });
+    try {
+      const result = await h.service.install(item.id,
+        { expectedReleaseId: item.currentRelease.id, expectedInstalledApproval: APPROVED_INSTALL_TOKEN },
+        { consent: { prompt: deferPrompt, initiator: 'user' } });
+      expect(result.deferred).toBe(true);
+      untrack();
+      const nextManifest = manifest(item.ghostId, '3.0.0', ['notify', 'fs']);
+      item.currentRelease = { ...item.currentRelease, id: 'release-3', version: '3.0.0' };
+      h.api.detail.mockImplementation(async () => {
+        runtime.inspectedManifest = nextManifest;
+        return { ...item, currentRelease: { ...item.currentRelease, manifest: nextManifest } };
+      });
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-3' })]);
+      await h.service.drainDeferredManualUpgrades(item.ghostId);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ releaseKey: 'release-3' })]);
     } finally {
       untrack();
       h.service.disposeIdleUpgradeGate();

@@ -10299,6 +10299,7 @@
         "updatesAvailable": "{{count}} Plugin-Updates verfügbar",
         "updateAll": "Alle aktualisieren",
         "ignoreRound": "Diese Runde überspringen",
+        "updateAttention": "Plugin-Update muss bestätigt werden",
         "updateTo": "Auf v{{version}} aktualisieren",
         "updateAria": "{{name}} auf v{{version}} aktualisieren",
         "createWithCindy": "Mit Cindy erstellen",

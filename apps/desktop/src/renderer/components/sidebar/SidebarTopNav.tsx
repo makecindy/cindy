@@ -31,6 +31,7 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { readPluginUiEntries, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
 import { preloadPluginPage } from '@/features/plugin/GhostPluginRoute';
+import { usePluginUpdateAttention } from '@/features/plugin/lib/pluginUpdateAttentionStore';
 import { SidebarInlineSearch } from '@/features/cc-agent/sidebar/SidebarInlineSearch';
 import { SidebarIconButton, SIDEBAR_RAIL_ICON_BUTTON_CLASS } from './SidebarIconButton';
 import { Tip } from '@/components/ui/tooltip';
@@ -83,6 +84,7 @@ export type SidebarTopNavSection = 'all' | 'pinned' | 'scrollable' | 'rail';
 
 export interface SidebarNavigationAction {
   label: string;
+  tooltip?: string;
   icon: LucideIcon;
   onSelect: () => void;
   onIntent?: () => void;
@@ -98,6 +100,7 @@ function EntryCountBadge({ count, className }: { count?: SidebarNavigationAction
 
 function useSidebarNavigationActions(
   openSearch: () => void,
+  subscribeUpdateAttention = true,
 ): Record<SidebarNavigationItemId, SidebarNavigationAction> {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -108,6 +111,8 @@ function useSidebarNavigationActions(
   const hasRetirementUnread = useInstalledGhosts().some((ghost) => ghost.retirement?.unread);
   const hasGhostUnread = useAnyGhostUnread() || hasRetirementUnread;
   const reviewUnread = usePluginReviewUpdates().updates.filter(item => item.unread);
+  const hasReviewError = reviewUnread.some(item => item.status !== 'approved' && item.status !== 'enabled');
+  const hasUpdateAttention = usePluginUpdateAttention(subscribeUpdateAttention);
   return {
     automations: {
       label: t('ccAgent.layout.automations'),
@@ -118,12 +123,13 @@ function useSidebarNavigationActions(
     },
     plugins: {
       label: t('sidebar.tabs.plugins'),
+      tooltip: hasUpdateAttention ? t('settings.ghosts.page.updateAttention') : undefined,
       icon: SIDEBAR_NAVIGATION_ITEM_ICONS.plugins,
       onSelect: () => navigateToView('plugins'),
       onIntent: preloadPluginPage,
       active: activeKey === 'plugins' || pendingPlugins,
-      showDot: hasGhostUnread || reviewUnread.length > 0,
-      dotTone: reviewUnread.some(item => item.status !== 'approved' && item.status !== 'enabled') ? 'error' : hasRetirementUnread ? 'awaiting' : 'done',
+      showDot: hasGhostUnread || reviewUnread.length > 0 || hasUpdateAttention,
+      dotTone: hasReviewError ? 'error' : (hasRetirementUnread || hasUpdateAttention) ? 'awaiting' : 'done',
     },
     search: {
       label: t('sidebar.navigation.items.search'),
@@ -333,6 +339,10 @@ export function SidebarRailNavigation({
   const showSearch = entries.isVisible('search') || forceSearch || searchOpen;
   const tiles = entries.order.filter((id) => entries.isVisible(id) || (id === 'search' && showSearch));
   const pluginNavigation = readPluginUiEntries('sidebar.navigation');
+  const updateAttentionTooltip = entries.hidden.includes('plugins') && entries.unseen.size === 0
+    ? actions.plugins.tooltip
+    : undefined;
+  const bubblePluginUpdateAttention = Boolean(updateAttentionTooltip);
 
   return (
     <>
@@ -353,6 +363,7 @@ export function SidebarRailNavigation({
             key={id}
             icon={action.icon}
             label={action.label}
+            title={action.tooltip}
             active={action.active}
             aria-current={action.active ? 'page' : undefined}
             aria-description={action.count?.value ? action.count.label : undefined}
@@ -374,7 +385,11 @@ export function SidebarRailNavigation({
         onSeen={entries.markSeen}
         onCloseAutoFocus={handleMoreCloseAutoFocus}
         trigger={(open) => (
-          <Tip text={t('sidebar.navigation.more')} side="right" controlledOpen={open ? false : undefined}>
+          <Tip
+            text={updateAttentionTooltip ?? t('sidebar.navigation.more')}
+            side="right"
+            controlledOpen={open ? false : undefined}
+          >
             <button
               type="button"
               className={cn(SIDEBAR_RAIL_ICON_BUTTON_CLASS, 'relative')}
@@ -383,9 +398,11 @@ export function SidebarRailNavigation({
                 : t('sidebar.navigation.more')}
             >
               <Ellipsis size={18} />
-              {entries.unseen.size > 0 && (
+              {entries.unseen.size > 0 ? (
                 <AttentionDot size={6} className="absolute right-1.5 top-1.5" />
-              )}
+              ) : bubblePluginUpdateAttention ? (
+                <AttentionDot size={6} tone="awaiting" className="absolute right-1.5 top-1.5" />
+              ) : null}
             </button>
           </Tip>
         )}
@@ -478,10 +495,12 @@ export function SidebarTopNav({
   const [customizing, setCustomizing] = useState(false);
   const [showHiddenSearch, setShowHiddenSearch] = useState(false);
   const [searchOpenSignal, setSearchOpenSignal] = useState(0);
+  const showPinned = section !== 'scrollable' && section !== 'rail';
+  const showScrollable = section !== 'pinned' && section !== 'rail';
   const actions = useSidebarNavigationActions(() => {
     setShowHiddenSearch(true);
     setSearchOpenSignal((signal) => signal + 1);
-  });
+  }, showScrollable);
 
   const handleOpenNewInNewWindow = useCallback(() => {
     void openNewTaskInNewWindow(location.pathname, () => {
@@ -505,8 +524,6 @@ export function SidebarTopNav({
     if (!onBotsRoute) navigateToView('cc-agent');
   }, [navigateToView, onBotsRoute]);
 
-  const showPinned = section !== 'scrollable' && section !== 'rail';
-  const showScrollable = section !== 'pinned' && section !== 'rail';
   const newTaskShortcut = useAppShortcutDisplay('new-maker');
 
   useEffect(() => {
@@ -522,7 +539,7 @@ export function SidebarTopNav({
   const renderActionRow = (id: Exclude<SidebarNavigationItemId, 'search'>) => {
     const action = actions[id];
     const Icon = action.icon;
-    return (
+    const button = (
       <button
         onClick={action.onSelect}
         onMouseEnter={action.onIntent}
@@ -548,6 +565,7 @@ export function SidebarTopNav({
         <EntryCountBadge count={action.count} className="ml-auto" />
       </button>
     );
+    return action.tooltip ? <Tip text={action.tooltip} side="right">{button}</Tip> : button;
   };
   const searchRow = showScrollable ? (
     <SidebarInlineSearch
@@ -575,6 +593,10 @@ export function SidebarTopNav({
   const orderedNavigationRows = renderRows(orderedIds);
   const pluginNavigation = readPluginUiEntries('sidebar.navigation');
   const pluginRows = pluginNavigation.length ? <PluginUiSlotControls entries={pluginNavigation} sessionId={null} appearance="navigation" /> : null;
+  const updateAttentionTooltip = entries.hidden.includes('plugins') && entries.unseen.size === 0
+    ? actions.plugins.tooltip
+    : undefined;
+  const bubblePluginUpdateAttention = Boolean(updateAttentionTooltip);
   const customizeRow = showScrollable ? (
     <SidebarNavigationMoreMenu
       hiddenIds={entries.hidden}
@@ -583,23 +605,33 @@ export function SidebarTopNav({
       unseen={entries.unseen}
       onSeen={entries.markSeen}
       onCustomize={() => setCustomizing(true)}
-      trigger={() => (
-        <button
-          type="button"
-          className={cn(ROW_CLASS, 'data-[state=open]:bg-sidebar-item-hover')}
-          {...themeDecorRowProps(false)}
-          aria-label={entries.unseen.size > 0
-            ? `${t('sidebar.navigation.more')} · ${t('sidebar.navigation.new')}`
-            : t('sidebar.navigation.more')}
+      trigger={(open) => (
+        <Tip
+          text={updateAttentionTooltip}
+          side="right"
+          controlledOpen={open ? false : undefined}
         >
-          <Ellipsis
-            size={15}
-            strokeWidth={1.8}
-            className="shrink-0 text-[var(--sidebar-nav-text)]"
-          />
-          <span className="leading-none">{t('sidebar.navigation.more')}</span>
-          {entries.unseen.size > 0 && <NewTag className="ml-auto" />}
-        </button>
+          <button
+            type="button"
+            className={cn(ROW_CLASS, 'data-[state=open]:bg-sidebar-item-hover')}
+            {...themeDecorRowProps(false)}
+            aria-label={entries.unseen.size > 0
+              ? `${t('sidebar.navigation.more')} · ${t('sidebar.navigation.new')}`
+              : t('sidebar.navigation.more')}
+          >
+            <Ellipsis
+              size={15}
+              strokeWidth={1.8}
+              className="shrink-0 text-[var(--sidebar-nav-text)]"
+            />
+            <span className="leading-none">{t('sidebar.navigation.more')}</span>
+            {entries.unseen.size > 0 ? (
+              <NewTag className="ml-auto" />
+            ) : bubblePluginUpdateAttention ? (
+              <AttentionDot size={6} tone="awaiting" className="ml-auto mr-px" />
+            ) : null}
+          </button>
+        </Tip>
       )}
     />
   ) : null;

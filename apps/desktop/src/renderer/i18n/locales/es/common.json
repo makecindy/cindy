@@ -10395,6 +10395,7 @@
         "updatesAvailable": "{{count}} actualizaciones de complementos disponibles",
         "updateAll": "Actualizar todos",
         "ignoreRound": "Ignorar esta vez",
+        "updateAttention": "Hay que confirmar una actualización de plugin",
         "updateTo": "Actualizar a v{{version}}",
         "updateAria": "Actualizar {{name}} a v{{version}}",
         "createWithCindy": "Crear con Cindy",

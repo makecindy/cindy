@@ -8565,6 +8565,12 @@ async function stopGhostNodeRuntimeForUpdate(
   });
 }
 
+let onGhostMarketSourceReplaced: ((runtimeId: string) => void) | undefined;
+
+export function setGhostMarketSourceReplacementListener(listener: (runtimeId: string) => void): void {
+  onGhostMarketSourceReplaced = listener;
+}
+
 async function updateLocalGhostPackageLocked(
   manager: GhostManager,
   cindyFilePath: string,
@@ -8702,6 +8708,9 @@ async function updateLocalGhostPackageLocked(
         resumeAfterUpdate(previousGhost);
       }
       throwInstallError(result.rejection);
+    }
+    if (detachMarketRecord && isSameGhostMutationOwner(mutationOwner)) {
+      onGhostMarketSourceReplaced?.(instanceId);
     }
     notifyHostRosterChanged('update', [instanceId], mutationOwner.dataOwnerId);
     if (installOrigin !== 'agent-forge' || sourceChanged) {

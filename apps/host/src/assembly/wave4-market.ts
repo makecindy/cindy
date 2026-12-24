@@ -23,7 +23,7 @@ declare module './family-ports.js' {
 
 const commands = [
   'plugin-market:consume-removal-notice', 'plugin-market:install', 'plugin-market:install-local-share',
-  'plugin-market:snapshot', 'plugin-market:query', 'plugin-market:lookup', 'plugin-market:recommendations',
+  'plugin-market:snapshot', 'plugin-market:snapshot-with-attention', 'plugin-market:query', 'plugin-market:lookup', 'plugin-market:recommendations',
   'plugin-market:detail', 'plugin-market:review-target', 'plugin-market:reviews', 'plugin-market:reviews:v2', 'plugin-market:my-review',
   'plugin-market:put-my-review', 'plugin-market:local-icons', 'plugin-market:local-share-detail',
   'plugin-market:prepare-share', 'plugin-market:prepare-local-share', 'plugin-market:release-local-share',
@@ -39,7 +39,7 @@ const item = {
   customIconKey: 'optional', installState: 'required', enabled: 'required', sourceType: 'required', sourceMarketName: 'required',
   sourceIdentity: 'optional', installedSourceId: 'optional', installedOperationId: 'optional',
   installedOperationAttribution: 'optional', updateRequiresConsent: 'optional', updateScheduled: 'optional',
-} as const satisfies ResultFields<PluginMarketItem>;
+} as const satisfies ResultFields<Omit<PluginMarketItem, 'automaticUpdateContentKey'>>;
 
 type Identity = NonNullable<PluginMarketItem['sourceIdentity']>;
 function itemFields(at: string) {
@@ -140,10 +140,13 @@ export const wave4MarketFamily = {
     },
     ...marketInstallResultFields,
     'plugin-market:snapshot': snapshot,
+    'plugin-market:snapshot-with-attention': {
+      ...snapshot, 'result.items[]': { ...item, automaticUpdateContentKey: 'optional' } satisfies ResultFields<PluginMarketItem>,
+    },
     'plugin-market:lookup': snapshot,
     'plugin-market:recommendations': { 'result[]': item, ...itemFields('result[]') },
     'plugin-market:detail': {
-      result: { ...item, manifest: 'required', readme: 'optional', updates: 'optional' } satisfies ResultFields<PluginMarketDetail>,
+      result: { ...item, manifest: 'required', readme: 'optional', updates: 'optional' } satisfies ResultFields<Omit<PluginMarketDetail, 'automaticUpdateContentKey'>>,
       ...itemFields('result'),
       'result.updates[]': { version: 'required', publishedAt: 'required', releaseNotes: 'required' } satisfies ResultFields<NonNullable<PluginMarketDetail['updates']>[number]>,
       'result.readme': { path: 'required', markdown: 'required', images: 'required' } satisfies ResultFields<NonNullable<PluginMarketDetail['readme']>>,

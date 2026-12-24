@@ -32,6 +32,17 @@ describe('local update production source gate wiring', () => {
       .toContain('return changed ? { sourceStateArchiveId: allocateArchiveInstanceKey() } : {};');
   });
 
+  it('notifies the market only after an owner-current replacement succeeds', () => {
+    const body = bodyBetween('async function updateLocalGhostPackageLocked(', 'export async function installOrUpdateLocalGhostPackageFromForge(');
+    const reject = body.indexOf("if ('rejection' in result)");
+    const notify = body.indexOf('onGhostMarketSourceReplaced?.(instanceId);');
+    expect(reject).toBeGreaterThanOrEqual(0);
+    expect(notify).toBeGreaterThan(reject);
+    expect(body.slice(reject, notify)).toContain('restoreMarketRecord();');
+    expect(body.slice(reject, notify)).toContain('throwInstallError(result.rejection);');
+    expect(body.slice(reject, notify)).toContain('if (detachMarketRecord && isSameGhostMutationOwner(mutationOwner))');
+  });
+
   it('never borrows the old market or builtin trust for the newly inspected local package', () => {
     const body = bodyBetween('function readLocalGhostUpdateSource(', 'async function updateLocalGhostPackageLocked(');
     expect(body).toContain('manager.readApprovedInstallReceipt(instanceId, previousGhost.approval.revision)');

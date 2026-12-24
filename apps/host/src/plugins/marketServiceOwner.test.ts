@@ -7,6 +7,9 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
+import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -26,7 +29,10 @@ import { createHostServerApi } from '../server-api.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import type { MarketInstallAccess } from './market-install.js';
 import { createHostPluginRuntime } from './runtime.js';
+import { createHostAssemblyContext } from '../assembly/context.js';
+import { hostAssemblySources } from '../assembly/wiring/index.js';
 import { createHostMarketServiceOwner } from './marketServiceOwner.js';
+import { MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL } from '../../../../packages/maker-shared/src/hostMarketInstallProtocol.js';
 
 const owner = 'market-reader';
 const id = 'c' + 'a'.repeat(24);
@@ -44,7 +50,10 @@ type Hop = { path: string; method: string; body: unknown; authorization: string 
 type Hook = (hop: Hop) => Promise<Response | void> | Response | void;
 type Services = Parameters<typeof createHostMarketServiceOwner>[0];
 
-async function fixture(t: TestContext, options: { install?: boolean; legacy?: boolean } = {}) {
+async function fixture(
+  t: TestContext,
+  options: { install?: boolean; legacy?: boolean; downloadFetch?: typeof fetch; urlOptions?: Services['urlOptions'] } = {},
+) {
   const cleanup = lifoCleanup(t);
   const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'market-owner-')));
   const oldApp = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -194,6 +203,7 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
   cleanup.after(() => session.dispose());
   const hold = () => { state.held = true; state.generation++; };
   const reason = () => state.held ? 'profile held' : null;
+  const published: Array<{ channel: string; payload: unknown }> = [];
   const ports: Services = {
     plugins: runtime, profileDir: profile, layout: { version: '1.2.3', configDir: base, packaged: true },
     sessionControlAdmission: session, serverApi, admission: options.legacy ? { profile, assertCurrent: () => lease.assertCurrent() } : lease,
@@ -202,20 +212,25 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
     get accountUser() { return { id: state.account, membershipKind: 'personal' as const, orgId: null, orgSlug: null }; },
     inputQueue: { profileHoldReason: reason, profileHoldGeneration: () => state.generation },
     hostWriteRefusal: createHostWriteAdmission(reason, () => state.drain).reason,
+    ...(options.downloadFetch ? { downloadFetch: options.downloadFetch } : {}),
+    ...(options.urlOptions ? { urlOptions: options.urlOptions } : {}),
+    publish: (channel, payload) => { published.push({ channel, payload }); },
   };
   const commands = createHostMarketServiceOwner(ports);
   cleanup.after(() => commands.close());
   const target = () => commands['plugin-market:review-target'](open().request, { pluginId: id });
-  return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports };
+  return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports, published, lease };
 }
 
-test('the eleven market commands read an admitted profile without ledger recovery or installation writes', async t => {
+test('the twelve market commands read an admitted profile without ledger recovery or installation writes', async t => {
   const { commands, open, target, sent, runtime } = await fixture(t);
   const { localIcons, ...market } = commands;
   assert.equal(typeof localIcons, 'function');
   const ipcKeys = Object.keys(market).filter(key => key.startsWith('plugin-market:'));
-  assert.equal(ipcKeys.length, 11);
+  assert.equal(ipcKeys.length, 12);
   assert.ok(ipcKeys.includes('plugin-market:consume-removal-notice'));
+  assert.ok(ipcKeys.includes('plugin-market:snapshot-with-attention'));
+  assert.ok(ipcKeys.includes('plugin-market:reviews:v2'));
   const inventory = async () => {
     const root = runtime.root();
     const paths = await fs.readdir(root, { recursive: true });
@@ -228,6 +243,8 @@ test('the eleven market commands read an admitted profile without ledger recover
   const before = await inventory();
   const snapshot = await commands['plugin-market:snapshot'](open().request);
   assert.equal(snapshot.items[0]?.pluginId, id);
+  const attentionSnapshot = await commands['plugin-market:snapshot-with-attention'](open().request);
+  assert.equal(attentionSnapshot.items[0]?.pluginId, id);
   assert.equal((await commands['plugin-market:query'](open().request, { counts: false })).items[0]?.pluginId, id);
   assert.equal((await commands['plugin-market:recommendations'](open().request))[0]?.pluginId, id);
   assert.equal((await commands['plugin-market:lookup'](open().request, [ghostId])).items[0]?.pluginId, id);
@@ -980,4 +997,280 @@ test('closing the market waits for the previous catalog writer and refuses new c
   assert.equal(early, false);
   assert.equal(closed, true);
   await assert.rejects(async () => commands.withWriteLock(async () => {}));
+});
+
+async function heldUpdateFixture(t: TestContext) {
+  const pkgDir = await fs.mkdtemp(path.join(os.tmpdir(), 'market-attention-pkg-'));
+  t.after(() => fs.rm(pkgDir, { recursive: true, force: true }));
+  const nextReleaseId = 'c' + '2'.repeat(24);
+  const upgradedManifest = { ...manifest, version: '2.0.0', fs: true };
+  const upgradedBytes = await fs.readFile(
+    await writeTestCindyPackage(path.join(pkgDir, 'upgraded.cindy'), upgradedManifest, { 'main.js': '' }),
+  );
+  const upgradedSha = createHash('sha256').update(upgradedBytes).digest('hex');
+  const f = await fixture(t, {
+    install: true,
+    downloadFetch: async () => new Response(upgradedBytes),
+    urlOptions: () => ({ developmentObjectOrigin: 'https://objects.invalid' }),
+  });
+  const { commands, state, published } = f;
+  let current: typeof f.runtime | null = f.runtime;
+  const { listUpdateAttention } = createHostAssemblyContext(hostAssemblySources({
+    ...f.ports,
+    get plugins() { return current; },
+    taskWriteAdmission: { readOwnerStamp: getActiveDataOwnerPushStamp, profileHoldGeneration: f.ports.inputQueue.profileHoldGeneration },
+    generatedImages: {}, hostAutoTitle: {}, hostSessionStop: { ipc: {} }, hostAuxiliaryModels: { ipc: {} },
+    profileHolds: {}, hostLog: log, ownerBoundary: {}, interactionBroker: {},
+  } as unknown as Parameters<typeof hostAssemblySources>[0]));
+  const upgradedPlugin = {
+    id, ghostId, scope: 'public', publisherKind: 'official', namespace: null, organizationId: null, defaultInstall: false,
+    name: upgradedManifest.name, description: null, author: null,
+    currentRelease: {
+      id: nextReleaseId, version: '2.0.0', sha256: upgradedSha,
+      sizeBytes: upgradedBytes.length, publishedAt: '2026-07-24T00:00:00.000Z',
+    },
+  };
+  state.after = (hop) => {
+    if (hop.path === '/api/plugins/resolve') {
+      const targets = (hop.body as { targets: { key: string }[] }).targets;
+      return Response.json({
+        schemaVersion: 2,
+        results: targets.map(({ key }) => ({ key, status: 'available', plugin: upgradedPlugin, matchesQuery: true })),
+      });
+    }
+    if (hop.path === '/api/plugins/catalog' || hop.path === '/api/plugins') {
+      return Response.json({ schemaVersion: 2, plugins: [upgradedPlugin], nextCursor: null, counts: null });
+    }
+    if (hop.path === '/api/plugins/' + id) {
+      return Response.json({
+        schemaVersion: 2,
+        plugin: { ...upgradedPlugin, currentRelease: { ...upgradedPlugin.currentRelease, manifest: { ...upgradedManifest, namespace: null } } },
+      });
+    }
+    if (hop.path === `/api/plugins/${id}/releases/${nextReleaseId}/download`) {
+      return Response.json({
+        url: 'https://objects.invalid/upgraded.cindy',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        pluginId: id,
+        ghostId,
+        releaseId: nextReleaseId,
+        namespace: null,
+        sizeBytes: upgradedBytes.length,
+        sha256: upgradedSha,
+      });
+    }
+  };
+
+  assert.deepEqual(listUpdateAttention(), []);
+  await commands.reconcileServerRemovals({ trigger: 'owner-ready' });
+
+  assert.deepEqual(listUpdateAttention(), [{
+    source: 'server',
+    pluginId: id,
+    releaseKey: nextReleaseId,
+    contentKey: nextReleaseId,
+  }]);
+  assert.ok(published.some(event => event.channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL));
+
+  return { ...f, listUpdateAttention, setRuntime(value: typeof current) { current = value; } };
+}
+
+test('only the attention snapshot exposes the rendered release identity', async t => {
+  const { commands, open, listUpdateAttention } = await heldUpdateFixture(t);
+  const original = await commands['plugin-market:snapshot'](open().request);
+  const enriched = await commands['plugin-market:snapshot-with-attention'](open().request);
+  const [hold] = listUpdateAttention();
+  assert.ok(hold);
+  const item = original.items.find(candidate => candidate.pluginId === hold.pluginId);
+  assert.equal(item?.installState, 'update-available');
+  assert.equal(item?.automaticUpdateContentKey, undefined);
+  assert.deepEqual(enriched.items.find(candidate => candidate.pluginId === hold.pluginId), {
+    ...item, automaticUpdateContentKey: hold.contentKey,
+  });
+});
+
+test('assembled attention reads follow the active runtime and release a closed catalog', async t => {
+  const { commands, listUpdateAttention, runtime, setRuntime } = await heldUpdateFixture(t);
+  setRuntime(null);
+  assert.deepEqual(listUpdateAttention(), []);
+  setRuntime(runtime);
+  assert.equal(listUpdateAttention().length, 1);
+  await commands.close();
+  assert.deepEqual(listUpdateAttention(), []);
+});
+
+test('organization access errors leave a public plugin confirmation visible through the Host assembly', async t => {
+  const { commands, state, open, listUpdateAttention } = await heldUpdateFixture(t);
+  const initial = listUpdateAttention();
+  state.after = () => Response.json({
+    schemaVersion: 2, plugins: [], nextCursor: null, counts: null, currentOrganization: { organizationId: 'org-1', orgSlug: 'acme', pluginPrefix: 'acme' },
+    organizationAccessError: { code: 'PLUGIN_NAMESPACE_CONFIG_REQUIRED', message: 'Organization unavailable' },
+  });
+  const result = await commands['plugin-market:query'](open().request, { counts: false });
+  assert.equal(result.organizationAccessError, 'PLUGIN_NAMESPACE_CONFIG_REQUIRED');
+  assert.deepEqual(listUpdateAttention(), initial);
+});
+
+test('foreground catalog failures and recovery update the background attention owner', async t => {
+  const { commands, state, open, listUpdateAttention } = await heldUpdateFixture(t);
+  const healthy = state.after;
+  const initial = listUpdateAttention();
+  state.after = () => new Response(null, { status: 503 });
+  await commands['plugin-market:query'](open().request, { counts: false });
+  assert.deepEqual(listUpdateAttention(), [{ ...initial[0], sourceUnavailable: true }]);
+  state.after = healthy;
+  const recovered = await commands['plugin-market:query'](open().request, { counts: false });
+  assert.equal(recovered.unavailableReason, null);
+  assert.deepEqual(listUpdateAttention(), initial);
+});
+
+test('an older foreground discovery cannot prune a newer background consent hold', async t => {
+  const { commands, state, open, listUpdateAttention } = await heldUpdateFixture(t);
+  const healthy = state.after!;
+  for (let i = 0; i < 5; i++) await commands['plugin-market:snapshot'](open().request);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let blocked = false;
+  state.after = async hop => {
+    const response = await healthy(hop);
+    if (!blocked && (hop.path === '/api/plugins' || hop.path === '/api/plugins/resolve')) {
+      blocked = true;
+      entered.resolve();
+      await release.promise;
+    }
+    return response;
+  };
+  const stale = commands['plugin-market:snapshot'](open().request);
+  await entered.promise;
+  const v3 = 'c' + '3'.repeat(24);
+  state.after = async hop => {
+    const response = await healthy({ ...hop, path: hop.path.replace(v3, 'c' + '2'.repeat(24)) });
+    if (!response) return response;
+    const value = await response.json() as Record<string, unknown>;
+    if (hop.path.includes('/download')) value.releaseId = v3;
+    const update = (candidate: unknown) => {
+      const plugin = candidate as { currentRelease?: { id: string; version: string } };
+      if (plugin.currentRelease) Object.assign(plugin.currentRelease, { id: v3 });
+    };
+    if (Array.isArray(value.plugins)) value.plugins.forEach(update);
+    if (value.plugin) update(value.plugin);
+    if (Array.isArray(value.results)) value.results.forEach(result => update(result.plugin));
+    return Response.json(value);
+  };
+  try {
+    await commands.reconcileServerRemovals({ trigger: 'owner-ready' });
+    assert.equal(listUpdateAttention()[0]?.releaseKey, v3);
+  } finally {
+    release.resolve();
+  }
+  await stale;
+  assert.equal(listUpdateAttention()[0]?.releaseKey, v3);
+});
+
+test('a successful local-file replacement clears the old market hold and a rejected update preserves it', async t => {
+  const { runtime, manager, lease, ledger, published, listUpdateAttention } = await heldUpdateFixture(t);
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'market-attention-local-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = await writeTestCindyPackage(path.join(dir, 'local.cindy'), { ...manifest, version: '3.0.0' }, { 'main.js': '' });
+  const inspected = await manager.inspect(file);
+  assert.ok(!('rejection' in inspected));
+  const [ghost] = manager.listReadOnly();
+  assert.ok(ghost);
+  const installed = ledger.installationForPlugin({ ghostId, namespace: null });
+  assert.ok(installed);
+  ledger.upsertInstallation({ ...installed, source: 'local-market', sourceKey: 'fixture-local-market' });
+  const lifecycle = createHostPluginLifecycle({ runtime, log, seedRoots: () => [], provisionIdentity: () => null,
+    packaged: true, admission: () => lease });
+  manager.configureSourceArchive({
+    captureArchiveAdmission: () => () => lease.assertCurrent(),
+    settleMarketReplacement: (runtimeId, change, revision, check) =>
+      ledger.settleReplacedRoute(runtimeId, change, revision, owner, check),
+    async onArchiveSourceState() {},
+    async onCommittedSourceArchive() {},
+  });
+  const selection = {
+    expectedInstalledInstanceId: installedGhostStoragePart(ghost),
+    expectedInstalledApproval: ghostInstallApprovalToken(ghost.approval),
+    expectedPackageSha256: inspected.packageSha256,
+  };
+  const initial = listUpdateAttention();
+  assert.equal(initial.length, 1);
+  const eventCount = () => published.filter(event => event.channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL).length;
+  const before = eventCount();
+  await assert.rejects(lifecycle.update(file, selection, async () => false));
+  assert.deepEqual(listUpdateAttention(), initial);
+  assert.equal(eventCount(), before);
+  const result = await lifecycle.update(file, selection, async () => true);
+  assert.equal(result.ghost.manifest.version, '3.0.0');
+  assert.equal(ledger.installationForPlugin({ ghostId, namespace: null })?.installed, false);
+  assert.deepEqual(listUpdateAttention(), []);
+  assert.equal(eventCount(), before + 1);
+});
+
+test('successful Host market uninstall clears its consent hold and publishes the change', async t => {
+  const { listUpdateAttention, runtime, manager, lease, ledger, published } = await heldUpdateFixture(t);
+  const db = { drizzle: {
+    select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
+    update: () => ({ set: () => ({ where: async () => undefined }) }),
+  } } as unknown as Parameters<typeof setCurrentDbClient>[0];
+  setCurrentDbClient(db, owner);
+  t.after(() => clearCurrentDbClient(db));
+  const lifecycle = createHostPluginLifecycle({ runtime, log, seedRoots: () => [], provisionIdentity: () => null,
+    packaged: true, admission: () => lease });
+  const [ghost] = manager.listReadOnly();
+  assert.ok(ghost);
+  const confirmed = {
+    owner: getActiveDataOwnerPushStamp(),
+    physicalId: installedGhostPhysicalRelId(ghost),
+    approval: ghostInstallApprovalToken(ghost.approval),
+    version: ghost.manifest.version,
+  };
+  const eventCount = () => published.filter(event => event.channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL).length;
+  const before = eventCount();
+  await assert.rejects(lifecycle.uninstallMarket(id, { ...confirmed, version: '0.0.0' }));
+  assert.equal(listUpdateAttention().length, 1);
+  assert.equal(eventCount(), before);
+  assert.deepEqual(await lifecycle.uninstallMarket(id, confirmed), { ok: true });
+  assert.equal(ledger.installationForPlugin({ ghostId, namespace: null })?.installed, false);
+  assert.deepEqual(listUpdateAttention(), []);
+  assert.equal(eventCount(), before + 1);
+});
+
+test('reconcileServerRemovals keeps consent holds until the manual market install completes', async t => {
+  const { commands, state, published, listUpdateAttention, ledger } = await heldUpdateFixture(t);
+  state.active = false;
+  assert.deepEqual(listUpdateAttention(), []);
+  state.active = true;
+
+  await commands.withWriteLock(async () => {
+    const eventCount = () => published.filter(event => event.channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL).length;
+    const before = eventCount();
+    commands.settleManualMarketInstall(id, true);
+    assert.equal(listUpdateAttention().length, 1);
+    assert.equal(eventCount(), before);
+
+    const installed = ledger.installationForPlugin({ ghostId, namespace: null });
+    assert.ok(installed);
+    ledger.upsertInstallation({ ...installed, releaseId: 'c' + '2'.repeat(24), version: '2.0.0' });
+    commands.settleManualMarketInstall(id, false);
+    assert.deepEqual(listUpdateAttention(), []);
+    assert.equal(eventCount(), before + 1);
+
+    commands.settleManualMarketInstall(id, false);
+    assert.equal(eventCount(), before + 1);
+  });
+});
+
+
+test('replacing a market source retains the old hold until installation completes', async t => {
+  const { commands, manager, listUpdateAttention } = await heldUpdateFixture(t);
+  const [ghost] = manager.listReadOnly();
+  assert.ok(ghost);
+  const runtimeId = installedGhostStoragePart(ghost);
+  commands.settleManualMarketInstall('different-source-plugin', true, runtimeId);
+  assert.equal(listUpdateAttention().length, 1);
+  commands.settleManualMarketInstall('different-source-plugin', false, 'another-runtime');
+  assert.equal(listUpdateAttention().length, 1);
+  commands.settleManualMarketInstall('different-source-plugin', false, runtimeId);
+  assert.deepEqual(listUpdateAttention(), []);
 });

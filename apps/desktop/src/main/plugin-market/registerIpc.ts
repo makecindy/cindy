@@ -19,6 +19,7 @@ import {
   sendToTrustedAppWindows,
   getGhostManager,
   setGhostUninstallLedgerPreparer,
+  setGhostMarketSourceReplacementListener,
 } from '../cindy-brain/index.js';
 import { createLogger } from '../logger.js';
 import { getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
@@ -109,6 +110,7 @@ export async function syncDefaultMarketPlugins(
     const rateLimitState: { event: PluginMarketRateLimitEvent | null } = { event: null };
     const snapshot = await snapshotAndSignalRemovalNotice({
       trigger,
+      onConsentHoldsChanged: signalUpdateConsentHoldsChanged,
       onDefaultReconciliationOutcome: (outcome) => {
         reconciliationOutcome = outcome;
       },
@@ -125,6 +127,7 @@ export async function syncDefaultMarketPlugins(
     if (!isPassiveSharedUserDataInstance()) {
       void service().reconcileByokBindings().catch(() => log.warn('BYOK Plugin reconciliation failed'));
       void service().refreshCustomGitSourcesForBackground({
+        onConsentHoldsChanged: signalUpdateConsentHoldsChanged,
         onDefaultReconciliationOutcome: (outcome) => {
           if (outcome === 'failed') log.warn('custom marketplace background reconciliation incomplete');
         },
@@ -270,11 +273,25 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
     setGhostUninstallLedgerPreparer((ghostId) =>
       service().prepareLocalUninstallTracking(ghostId),
     );
+    setGhostMarketSourceReplacementListener(runtimeId => service().clearUninstalledPluginAttention(runtimeId));
+    service().setConsentHoldsChangedListener(signalUpdateConsentHoldsChanged);
   }
+  ipcMain.handle('plugin-market:list-update-attention', scoped(() => {
+    return invokePluginMarket(() => Promise.resolve(service().listAutomaticUpdateAttention()));
+  }));
   ipcMain.handle('plugin-market:snapshot', scoped((event) => {
     return invokePluginMarket(() =>
       snapshotAndSignalRemovalNotice({
         discoveryOnly: true,
+        onConsentHoldsChanged: signalUpdateConsentHoldsChanged,
+      }),
+    );
+  }));
+  ipcMain.handle('plugin-market:snapshot-with-attention', scoped((event) => {
+    return invokePluginMarket(() =>
+      snapshotAndSignalRemovalNotice({
+        discoveryOnly: true,
+        includeAttentionIdentity: true,
         onConsentHoldsChanged: signalUpdateConsentHoldsChanged,
       }),
     );

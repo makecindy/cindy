@@ -23,6 +23,9 @@ import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataO
 import { marketItemSummary } from '../lib/marketDetailCache';
 import { __resetPluginInstallProgressForTest } from '../lib/pluginInstallProgress';
 import { pluginCatalogMemory, pluginCatalogOwnerKey, readLocalPluginSnapshot, resetPluginCatalogMemoryForTest } from '../lib/pluginCatalogMemory';
+import { __testing as updateAttentionTesting } from '../lib/pluginUpdateAttentionStore';
+import { ignoredUpdateAttentionStorageKey, pluginUpdateAttentionBatchKey } from '../../../../shared/pluginUpdateAttention';
+import { ignoredRoundStorageKey } from '../lib/updateAllModel';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { leadingSlashInvocation, loadAllCommands, rewriteAgentSkillInvocationForDispatch } from '@/lib/slashCommands';
@@ -179,6 +182,8 @@ const listAgentSkills = vi.fn();
 
 beforeEach(() => {
   resetPluginCatalogMemoryForTest();
+  updateAttentionTesting.reset();
+  localStorage.clear();
   auth.dataOwnerGeneration += 1;
   detailRenders.mockClear();
   readmeRenders.mockClear();
@@ -239,6 +244,7 @@ beforeEach(() => {
         unavailableCustomSourceNames: [],
       }),
       detail: loadDetail,
+      listUpdateAttention: vi.fn(async () => []),
       onUpdateConsentHoldsChanged: () => () => {},
     },
     setApplicationMenuLocale: async () => {},
@@ -343,6 +349,58 @@ it('switches a remembered remote catalog to the exact local plugin settings', as
   } finally {
     setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
   }
+});
+
+it.each([false, true])('re-shows the installed update bar for pending confirmation holds and persists ignored attention on ignore-round (newer hold: %s)', async (newer) => {
+  const previousOwner = getDataOwnerGeneration();
+  setDataOwnerGeneration(auth.dataOwnerId, auth.dataOwnerGeneration);
+  const hold = {
+    source: 'server' as const,
+    pluginId: detail.pluginId,
+    releaseKey: 'release-2',
+    contentKey: 'release-2',
+  };
+  const installed: InstalledGhost[] = [{
+    manifest: { ...detail.manifest, id: detail.manifest.id, name: detail.name, version: '0.9.0' },
+    dir: path.join('plugins', detail.ghostId),
+    namespace: null,
+    namespaceState: 'confirmed',
+    enabled: true,
+    publishingSource: { kind: 'public-market', pluginId: detail.pluginId },
+    approval: { state: 'approved', revision: 'old-rev' },
+  }];
+  const updatableMarketItem = {
+    ...detail,
+    namespace: null,
+    version: '1.0.0',
+    releaseId: hold.releaseKey,
+    automaticUpdateContentKey: hold.contentKey,
+    installState: 'update-available' as const,
+    updateRequiresConsent: true as const,
+  };
+  window.electronAPI.ghosts.listSync = () => ({ ghosts: installed });
+  window.electronAPI.pluginMarket.snapshot = async () => ({
+    items: [updatableMarketItem],
+    unavailableReason: null,
+    customSourceNames: [],
+    unavailableCustomSourceNames: [],
+  });
+  window.electronAPI.pluginMarket.listUpdateAttention = vi.fn(async () => [newer ? { ...hold, releaseKey: 'release-3', contentKey: 'release-3' } : hold]);
+
+  const ordinaryKey = ignoredRoundStorageKey(auth.mode, auth.dataOwnerId);
+  localStorage.setItem(ordinaryKey, `${detail.pluginId}@1.0.0`);
+
+  render(<MemoryRouter initialEntries={['/plugins']}><GhostPluginPage /></MemoryRouter>);
+
+  const ignoreButton = await screen.findByRole('button', { name: 'settings.ghosts.page.ignoreRound' });
+  fireEvent.click(ignoreButton);
+
+  const attentionKey = ignoredUpdateAttentionStorageKey(auth.mode, auth.dataOwnerId);
+  expect(localStorage.getItem(attentionKey)).toBe(pluginUpdateAttentionBatchKey([hold]));
+  await waitFor(() => {
+    expect(Boolean(screen.queryByRole('button', { name: 'settings.ghosts.page.ignoreRound' }))).toBe(newer);
+  });
+  setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
 });
 
 describe('installed list ordering', () => {

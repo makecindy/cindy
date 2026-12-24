@@ -21,7 +21,9 @@ interface Ports {
   plugins(): Runtime | null;
   lifecycle(runtime: Runtime): Pick<ReturnType<typeof createHostPluginLifecycle>, 'installMarket'>;
   captureDocument(caller: HostIpcHandlerContext, reply: Pick<Lease, 'assertCurrent'>): RequestDocumentScope | null;
-  access(runtime: Runtime, signal: AbortSignal): Pick<MarketInstallAccess, 'api' | 'endpoint' | 'fetch' | 'urlOptions'>;
+  access(runtime: Runtime, signal: AbortSignal): Pick<
+    MarketInstallAccess, 'api' | 'endpoint' | 'fetch' | 'urlOptions' | 'onDeferredInstallCompleted'
+  >;
   prompt(scope: RequestDocumentScope): GhostInstallConsentPrompt;
   progress(scope: RequestDocumentScope, event: PluginMarketInstallProgress): void;
   deferredProgress?(scope: RequestDocumentScope, event: PluginMarketInstallProgress): void;

@@ -20,6 +20,8 @@ type DesktopEffects = Pick<Brain,
 };
 
 export interface PluginMarketServicePorts {
+  beginAttentionDiscovery?: () => number | undefined;
+  onAttentionAvailability?: import('./service.js').PluginMarketService['noteAttentionAvailability'];
   getAuthState(): MarketAuth;
   getAccessToken(): string | null;
   endpoint(): string;

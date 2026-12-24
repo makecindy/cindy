@@ -128,7 +128,6 @@ export type HostIpcBindingsDeps =
   & SkillhubIpcDeps;
 
 export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps, assembly?: HostAssemblyContext): Record<string, Record<string, HostIpcBinding>> {
-  if (assembly) deps = { ...deps, cachedServerIcon: assembly.captureCachedServerIconOperation };
   return {
     'bot-directory': botDirectoryIpcBindings(deps),
     'bot-im-settings': botImSettingsIpcBindings(deps),
@@ -161,7 +160,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps, assembly?
     'maker-usage': makerUsageIpcBindings(deps),
     'maker-worker-permission': makerWorkerPermissionIpcBindings(deps),
     'owner-location-reads': ownerLocationIpcBindings(deps),
-    'plugin-market': pluginMarketIpcBindings(deps),
+    'plugin-market': pluginMarketIpcBindings(deps, assembly),
     'skillhub': skillhubIpcBindings(deps),
   };
 }

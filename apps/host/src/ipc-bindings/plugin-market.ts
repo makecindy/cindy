@@ -2,7 +2,7 @@ import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, Result
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { pluginMarketIpcError } from '../../../desktop/src/main/plugin-market/ipcError.js';
 import type { HostPluginMarketReads } from '../plugins/plugin-market-reads.js';
-import type { CachedServerIconOperation } from '../assembly/plugin-market-icon-ports.js';
+import type { PluginMarketReadPorts } from '../assembly/plugin-market-ports.js';
 
 import type { createHostOfficialModelPages } from '../plugins/official-model-pages.js';
 import type { OfficialModelPluginPage } from '../../../desktop/src/shared/pluginMarket.js';
@@ -14,10 +14,12 @@ export interface PluginMarketIpcDeps {
     owner: () => { dataOwnerId: string | null; ownerGeneration: number };
     isBoundaryPending: () => boolean;
   };
-  readonly cachedServerIcon?: CachedServerIconOperation;
 }
 
-export function pluginMarketIpcBindings({ pluginMarket, cachedServerIcon }: PluginMarketIpcDeps): Record<string, HostIpcBinding> {
+export function pluginMarketIpcBindings(
+  { pluginMarket }: PluginMarketIpcDeps,
+  ports?: Partial<PluginMarketReadPorts>,
+): Record<string, HostIpcBinding> {
   const assertCaller = (ctx: HostIpcHandlerContext): void => {
     const current = pluginMarket.owner();
     if (pluginMarket.isBoundaryPending() || current.dataOwnerId !== ctx.owner.dataOwnerId
@@ -35,7 +37,7 @@ export function pluginMarketIpcBindings({ pluginMarket, cachedServerIcon }: Plug
   };
   return {
     'plugin-market:cached-server-icon': read((args, ctx) => {
-      const operation = cachedServerIcon?.(ctx);
+      const operation = ports?.captureCachedServerIconOperation?.(ctx);
       if (!operation) throw createIpcError('PRECONDITION_FAILED', 'Icon cache unavailable');
       return operation(args);
     }),
@@ -47,6 +49,7 @@ export function pluginMarketIpcBindings({ pluginMarket, cachedServerIcon }: Plug
     'plugin-market:author-usage': read(([pluginId], ctx) =>
       pluginMarket.reads.authorUsage(pluginId as string, ctx.signal)),
     'plugin-market:git-preflight': read(() => pluginMarket.reads.gitPreflight()),
+    'plugin-market:list-update-attention': read(() => ports?.listUpdateAttention?.() ?? []),
   };
 }
 
@@ -91,5 +94,15 @@ export const PLUGIN_MARKET_RESULT_FIELDS: HostIpcResultFields = {
   'plugin-market:git-preflight': {
     result: { ok: 'required', version: 'required' } satisfies
       ResultFields<Awaited<ReturnType<HostPluginMarketReads['gitPreflight']>>>,
+  },
+  'plugin-market:list-update-attention': {
+    'result[]': {
+      source: 'required',
+      pluginId: 'required',
+      releaseKey: 'required',
+      contentKey: 'required',
+      busy: 'optional',
+      sourceUnavailable: 'optional',
+    } satisfies ResultFields<ReturnType<PluginMarketReadPorts['listUpdateAttention']>[number]>,
   },
 };
