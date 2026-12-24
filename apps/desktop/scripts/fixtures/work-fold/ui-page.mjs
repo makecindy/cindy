@@ -15,7 +15,7 @@ export default {
     'automation-long': { about: 'A narrow conversation with a long automation name keeps every stage visible', viewport: { width: 320, height: 720 } },
     automation: { about: 'Completed automation with independent request and work disclosures' },
     'automation-live': { about: 'Automation with a live timer and full-width work preview' },
-    default: { about: 'Running: finished phases fold under one working line; the current narration and live steps stay below' },
+    default: { about: 'Running: finished phases fold under one working line; the current narration stays below and live steps stay folded until expanded' },
     completed: { about: 'Completed: one worked line with the rhythm bar, the answer directly below; a phase card on hover, the failed step on click, the overview line as legend' },
     stopped: { about: 'Stopped without an answer: the last narration and group stay out of the fold' },
     single: { about: 'One phase so far: no outer fold, the running group keeps its own header' },
@@ -218,8 +218,9 @@ export default {
       return;
     }
     if (ui.case === 'default') {
-      assert.equal(await page.locator('[data-work-group-headless]').count(), 1);
+      assert.equal(await page.locator('[data-work-group-headless]').count(), 0);
       assert.equal(await page.locator('.work-group-title').count(), 1);
+      assert.equal(await page.locator('[data-live-work-preview]').count(), 0);
     }
     await summary.locator('button[data-scroll-disclosure-header]').first().click();
     await page.waitForTimeout(400);
