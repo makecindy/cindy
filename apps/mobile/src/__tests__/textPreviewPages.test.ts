@@ -1,6 +1,14 @@
 import type { File } from 'expo-file-system';
 import { describe, expect, it, vi } from 'vitest';
-import { isBinaryPreviewText, openTextPages, readTextPage, textPageLines } from '@/session/textPreviewPages';
+import {
+  createTextPageLineStarts,
+  isBinaryPreviewText,
+  openTextPages,
+  readTextPage,
+  searchTextPages,
+  textPageLines,
+  textPageRows,
+} from '@/session/textPreviewPages';
 
 vi.mock('expo-file-system', () => ({ FileMode: { ReadOnly: 'read' } }));
 
@@ -72,5 +80,53 @@ describe('on-demand text preview', () => {
     expect(textPageLines('one\r\ntwo\n')).toEqual(['one', 'two', '']);
     expect(isBinaryPreviewText('中文\n\r\t\f')).toBe(false);
     expect(isBinaryPreviewText('text\x00binary')).toBe(true);
+  });
+
+  it('marks rows that continue an overlong line instead of starting a new file line', () => {
+    const rows = textPageRows('x'.repeat(4097) + '\nnext');
+    expect(rows).toEqual([
+      { text: 'x'.repeat(4096), continued: false },
+      { text: 'x', continued: true },
+      { text: 'next', continued: false },
+    ]);
+    expect(textPageLines('one\r\ntwo\n')).toEqual(['one', 'two', '']);
+  });
+
+  it('reports the real file line number each page starts on', async () => {
+    const lines = Array.from({ length: 3000 }, (_, index) => `${String(index + 1).padStart(5, '0')} ${'y'.repeat(65)}`);
+    const { file } = fixture(lines.join('\n') + '\n');
+    const pages = await openTextPages(file);
+    expect(pages.count).toBeGreaterThan(2);
+    const starts = createTextPageLineStarts(pages);
+    const texts = [pages.first];
+    for (let index = 1; index < pages.count; index++) texts.push(await readTextPage(file, index));
+    for (let index = 0; index < pages.count; index++) {
+      const firstLine = await starts.firstLine(index);
+      const firstRow = textPageLines(texts[index]!)[0]!;
+      expect(firstRow.slice(0, 5)).toBe(String(firstLine).padStart(5, '0'));
+    }
+    await expect(starts.firstLine(-1)).rejects.toThrow('INVALID_DOCUMENT_PAGE');
+    await expect(starts.firstLine(pages.count)).rejects.toThrow('INVALID_DOCUMENT_PAGE');
+  });
+
+  it('searches every page and reports the page and row of each match', async () => {
+    const lines = Array.from({ length: 3000 }, (_, index) => `${String(index + 1).padStart(5, '0')} ${'z'.repeat(65)}`);
+    lines[1900] = '01901 UNIQUE-P3-TOKEN-4W8N1C ' + 'z'.repeat(40);
+    const { file } = fixture(lines.join('\n') + '\n');
+    const pages = await openTextPages(file);
+    const result = await searchTextPages(pages, 'unique-p3-token-4w8n1c');
+    expect(result).toEqual({ matches: [{ page: expect.any(Number), row: expect.any(Number) }], truncated: false });
+    const match = result.matches[0]!;
+    expect(match.page).toBeGreaterThan(0);
+    const text = match.page === 0 ? pages.first : await readTextPage(file, match.page);
+    expect(textPageLines(text)[match.row]).toContain('UNIQUE-P3-TOKEN-4W8N1C');
+    expect(await searchTextPages(pages, 'missing-token')).toEqual({ matches: [], truncated: false });
+    expect(await searchTextPages(pages, '')).toEqual({ matches: [], truncated: false });
+    const capped = await searchTextPages(pages, '000', { limit: 2 });
+    expect(capped).toEqual({ matches: capped.matches, truncated: true });
+    expect(capped.matches).toHaveLength(2);
+    const abort = new AbortController();
+    abort.abort();
+    await expect(searchTextPages(pages, 'z', { signal: abort.signal })).rejects.toThrow('SEARCH_ABORTED');
   });
 });

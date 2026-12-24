@@ -215,12 +215,19 @@ it('reconciles late attachment, composer and keyboard measurements through the p
         layoutSettleAt: 0, animatedScrollUntil: 0 }),
       seekEnd: vi.fn(), correctOffset: correct,
     });
-    const bindings = {
-      scrollMetricsRef: metrics, nearBottomRef: nearBottom, readingOlderRef: readingOlder,
-      focusedItemKeyRef: ref<string | null>(null),
+    const disclosure = {
+      nearBottomRef: nearBottom,
+      previousItemKeysRef: ref(['latest']), listDataRef: ref([{ key: 'latest' }]),
       disclosureResizePendingRef: ref(new Map<string, boolean>()),
+      disclosureViewportRef: ref(null),
+    };
+    const bindings = {
+      ...disclosure,
+      releaseDisclosureForNewTail: callback('const previousTail = previousItemKeysRef.current.at(-1)', disclosure),
+      scrollMetricsRef: metrics, readingOlderRef: readingOlder,
+      focusedItemKeyRef: ref<string | null>(null),
       disclosureFollowSuspendedRef: ref(false),
-      disclosureViewportRef: ref(null), listRef: ref(null),
+      listRef: ref(null),
       processViewport: { inspecting: ref(false) },
       clearProgrammaticScroll: vi.fn(), setIsAwayFromBottom: vi.fn(),
       scrollToOffsetProgrammatically: (offset: number) => correct(offset),
