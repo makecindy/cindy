@@ -31,8 +31,8 @@ export class CandidateExchange {
     let privateV6 = 0;
     for (const candidate of candidates) {
       const ula = candidate.address.includes(':') && isPrivateCandidateAddress(candidate.address);
-      // Keep the ranked first round intact even when several VPN interfaces use ULAs.
-      if (first.length < PROBES_PER_ROUND || (first.length < BATCH_SIZE && (!ula || privateV6 < privateLimit))) {
+      const inFirstRound = first.length < PROBES_PER_ROUND;
+      if (inFirstRound || (first.length < BATCH_SIZE && (!ula || privateV6 < privateLimit))) {
         first.push(candidate);
         if (ula) privateV6++;
       } else if (this.pending.length < BATCH_SIZE * (MAX_BATCHES - 1)) {
