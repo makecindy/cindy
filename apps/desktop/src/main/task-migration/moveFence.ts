@@ -3,7 +3,11 @@ import path from 'node:path';
 import { throwIpcError } from '../utils/ipcValidate';
 import { readAtomicFileSync } from '../utils/atomicWriteFile';
 import { activeDataOwnerId, ownerGeneration, ownerScopedPath } from '../ownerContext';
+import { invalidateSyncBatchKey, isInSyncReadBatch, readInSyncBatch } from '../readBatchScope.js';
 import type { MigrationRecord } from './journal';
+
+const MOVE_RECORDS_BATCH_KEY = Symbol('taskMoveRecords');
+type BatchRecordsSnapshot = { ok: true; value: Index | null } | { ok: false; error: unknown };
 
 export interface TaskMoveState {
   state: 'moving' | 'moved';
@@ -67,9 +71,21 @@ export function fenceOf(
   return null;
 }
 
-export function readTaskMoveState(sessionId: string): TaskMoveState | null {
-  const record = records()?.bySession.get(sessionId);
-  if (!record) return null;
+function readBatchRecordsSnapshot(): BatchRecordsSnapshot | undefined {
+  if (!isInSyncReadBatch()) return undefined;
+  return readInSyncBatch<BatchRecordsSnapshot>(MOVE_RECORDS_BATCH_KEY, () => {
+    try {
+      return { ok: true, value: records() };
+    } catch (error) {
+      return { ok: false, error };
+    }
+  });
+}
+
+function projectTaskMoveState(
+  record: MigrationRecord & { kind: 'outgoing' },
+  sessionId: string,
+): TaskMoveState | null {
   const state = fenceOf(record, isRunning(record.sessionId));
   if (!state) return null;
   const worker = record.workers?.find((member) => member.sessionId === sessionId);
@@ -79,6 +95,19 @@ export function readTaskMoveState(sessionId: string): TaskMoveState | null {
     ...(record.targetDeviceName ? { deviceName: record.targetDeviceName } : {}),
     sessionId: worker?.targetSessionId ?? record.targetSessionId,
   };
+}
+
+export function readTaskMoveState(sessionId: string): TaskMoveState | null {
+  const batched = readBatchRecordsSnapshot();
+  let current: Index | null;
+  if (batched) {
+    if (!batched.ok) throw batched.error;
+    current = batched.value;
+  } else {
+    current = records();
+  }
+  const record = current?.bySession.get(sessionId);
+  return record ? projectTaskMoveState(record, sessionId) : null;
 }
 
 export function taskMoveAddress(state: Pick<TaskMoveState, 'deviceId' | 'sessionId'>): string {
@@ -93,6 +122,17 @@ export function taskMoveInputMessage(state: TaskMoveState): string {
 }
 
 export function readTaskMoveStateSafely(sessionId: string): TaskMoveState | null {
+  const batched = readBatchRecordsSnapshot();
+  if (batched) {
+    if (!batched.ok) return null;
+    const record = batched.value?.bySession.get(sessionId);
+    if (!record) return null;
+    try {
+      return projectTaskMoveState(record, sessionId);
+    } catch {
+      return null;
+    }
+  }
   try {
     return readTaskMoveState(sessionId);
   } catch {
@@ -137,4 +177,5 @@ export function assertTaskAcceptsInput(sessionId: string): void {
 export function resetTaskMoveFenceForTest(): void {
   index = null;
   isRunning = () => false;
+  invalidateSyncBatchKey(MOVE_RECORDS_BATCH_KEY);
 }

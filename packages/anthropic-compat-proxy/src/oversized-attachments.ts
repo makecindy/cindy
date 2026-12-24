@@ -52,6 +52,7 @@ export async function collectRecoverableBody(
   limit: number,
   recover: (body: OversizedBody) => Promise<Buffer | null>,
   signal: AbortSignal,
+  maxInputBytes = Number.POSITIVE_INFINITY,
 ): Promise<Buffer> {
   let chunks: Buffer[] = [];
   let bytes = 0;
@@ -65,6 +66,7 @@ export async function collectRecoverableBody(
       signal.throwIfAborted();
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       bytes += buffer.length;
+      if (bytes > maxInputBytes) throw new Error('REQUEST_TOO_LARGE');
       if (bytes > limit) {
         const required = bytes * 4 - reserved;
         allocationUnit = await reserveDisk(required);

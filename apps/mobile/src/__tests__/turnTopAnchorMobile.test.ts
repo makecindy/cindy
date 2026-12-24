@@ -9,6 +9,7 @@ import {
   doesMobileReplyOverflowViewport,
   evaluateMobileTurnTopAnchor,
   findMobileLatestTurnReply,
+  mobileSplitReplyOpening,
   findMobileTurnQuestionLead,
   measureMobileTurnReplySpanHeightPx,
   shouldResetTurnTopOverride,
@@ -236,6 +237,17 @@ describe('turnTopAnchorMobile', () => {
         textLength: p1.length + p2.length + p3.length,
         lineCount: 2 + 1 + 1,
       });
+    });
+
+    it('only measures the opening of the same split answer, never the question or a previous turn', () => {
+      const first = makeMessageItem('first', 'assistant', 'start');
+      const last = makeMessageItem('last', 'assistant', 'end');
+      const question = makeMessageItem('q', 'user', 'question');
+      expect(mobileSplitReplyOpening([question, first, last], 2)).toEqual({ key: 'first', index: 1 });
+      expect(mobileSplitReplyOpening([question, last], 1)).toBeUndefined();
+      expect(mobileSplitReplyOpening([first, question, last], 2)).toBeUndefined();
+      expect(mobileSplitReplyOpening([first, question], 1)).toBeUndefined();
+      expect(mobileSplitReplyOpening([makeMessageItem('previous', 'assistant', 'old', { isTurnFinalAssistant: true }), last], 1)).toBeUndefined();
     });
 
     it('preserves synthetic continuation triggers as turn boundaries and selects latest turn reply', () => {
@@ -899,6 +911,7 @@ function productionHarness(options: {
     scheduleHistoryPrependUserHandoffSettle: vi.fn(),
     scheduleAndroidHistoryPrependCommitCheck: vi.fn(),
     noteAndroidNativeMvcpActivity: vi.fn(),
+    restoreSidebarPosition: vi.fn(),
     scheduleQueuedLoadEarlierFlush: vi.fn(),
     scheduleStickyShareCheck: vi.fn(),
     scheduleHistoryAnchorRestore: vi.fn(),
@@ -919,7 +932,8 @@ function productionHarness(options: {
     refreshReadingPositionAfterResize: vi.fn(),
     messageListVisibility: { viewportChanged() {} },
     shareSelectionActiveRef: ref(false),
-    entryBookmarkRef,
+    entryBookmarkRef, companionEntryReleasedRef: ref(false),
+    WAITING_FOR_ENTRY_BOOKMARK: Symbol('waiting-for-entry-bookmark'),
     readingTailRef,
     MOBILE_ANCHOR_VERIFY_TOLERANCE: 4,
     checkTurnTopAnchorRef,
@@ -957,6 +971,8 @@ function productionHarness(options: {
 
   return {
     callbacks,
+    bottomOverlayHeightRef,
+    listBottomPaddingRef,
     listDataRef,
     scrollMetricsRef,
     nearBottomRef,
@@ -1700,6 +1716,60 @@ function productionHarness(options: {
         animated: false,
       }));
     });
+
+    it('resumes following a measured reply when the bottom sheet closes without changing the anchor index', () => {
+      const sizes = new Map([['q', 70], ['a', 495]]);
+      const h = productionHarness({ topOverlayHeight: 82, bottomOverlayHeight: 444, viewportHeight: 951, sizes });
+      h.listDataRef.current = [makeMessageItem('q', 'user', 'question'), makeMessageItem('a', 'assistant', 'answer')];
+      h.callbacks.handleContentSize(669, 72_049);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a');
+      expect(h.anchoredTurnTopTargetIndexRef.current).toBe(0);
+      expect(h.nearBottomRef.current).toBe(false);
+      h.bottomOverlayHeightRef.current = h.listBottomPaddingRef.current = 215;
+      h.callbacks.handleContentSize(669, 71_820);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.reopeningAnchorRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(true);
+      expect(h.mockTailFollower.contentChanged).toHaveBeenCalledTimes(1);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+    });
+
+    it('rechecks the end if a later row measurement resolves the overflow without a content size event', () => {
+      const sizes = new Map([['q', 70], ['a', 800]]);
+      const h = productionHarness({ topOverlayHeight: 82, bottomOverlayHeight: 153, viewportHeight: 951, sizes });
+      h.listDataRef.current = [makeMessageItem('q', 'user', 'question'), makeMessageItem('a', 'assistant', 'answer')];
+      h.callbacks.handleContentSize(669, 48_249);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a');
+      sizes.set('a', 240);
+      h.callbacks.handleItemSizeChanged({ itemKey: 'a' });
+      h.callbacks.handleItemSizeChanged({ itemKey: 'a' });
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.mockTailFollower.reconcile).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['long', 'unmeasured', 'browsing', 'editing', 'dragging', 'bookmark'] as const)(
+      'retains the reading position when a sheet closes with %s content or ownership', mode => {
+        const sizes = new Map([['q', 70], ['a', 495]]);
+        const h = productionHarness({ topOverlayHeight: 82, bottomOverlayHeight: 444, viewportHeight: 951, sizes });
+        h.listDataRef.current = [makeMessageItem('q', 'user', 'question'), makeMessageItem('a', 'assistant', 'answer')];
+        h.callbacks.handleContentSize(669, 72_049);
+        expect(h.nearBottomRef.current).toBe(false);
+        if (mode === 'long') sizes.set('a', 1_400);
+        if (mode === 'unmeasured') sizes.delete('a');
+        if (mode === 'browsing') h.userScrollForOlderRef.current = true;
+        if (mode === 'editing') h.inlineEditorCountRef.current = 1;
+        if (mode === 'dragging') h.isDraggingRef.current = true;
+        if (mode === 'bookmark') {
+          h.anchoredTurnTopKeyRef.current = null;
+          h.reopeningAnchorRef.current = { anchor: { key: 'q', viewportOffset: 70 }, corrections: 0, expires: Date.now() + 1000 };
+        }
+        h.bottomOverlayHeightRef.current = h.listBottomPaddingRef.current = 215;
+        h.callbacks.handleContentSize(669, 71_820);
+        expect(h.nearBottomRef.current).toBe(false);
+        expect(h.mockListRef.current.scrollToEnd).not.toHaveBeenCalled();
+        expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it('re-scrolls from question anchor to reply opening when viewport shrinks on rotation', () => {
       const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });

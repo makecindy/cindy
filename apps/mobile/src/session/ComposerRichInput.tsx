@@ -49,7 +49,7 @@ export interface ComposerRichInputHandle {
   captureDraftDetachForSend?(expected: ComposerDocument, clickedAt: number): () => Promise<boolean>;
   getSelection(draft: string): ComposerSelection;
   rememberSelection(draft: string, selection: { start: number; end: number }): void;
-  applyDocumentAndSetSelectionToEnd(document: ComposerDocument): void;
+  applyDocumentAndSetSelectionToEnd(document: ComposerDocument, options?: { focus?: boolean }): void;
   applyDocumentAndFocusSelection(document: ComposerDocument, offset: number, options?: { showKeyboardIf: () => boolean }): void;
   applyDocumentAndSetSelection(document: ComposerDocument, offset: number, options?: { continuingVoiceEdit: true }): void;
   blur(): void;
@@ -358,9 +358,10 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         rememberSelection: (draft, selection) => {
           selectionRef.current = { draft, ...selection };
         },
-        applyDocumentAndSetSelectionToEnd: (value) => {
+        applyDocumentAndSetSelectionToEnd: (value, options) => {
           webSignatureRef.current = JSON.stringify(value);
-          applyDocument(value, true);
+          if (options?.focus === false) applyDocument(value, false, { nodeIndex: value.nodes.length, offset: 0 });
+          else applyDocument(value, true);
         },
         applyDocumentAndFocusSelection: (value, offset, options) => {
           webSignatureRef.current = JSON.stringify(value);
