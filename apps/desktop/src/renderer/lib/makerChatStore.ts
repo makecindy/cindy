@@ -1,4 +1,5 @@
 import { omittedImageName } from './omittedImageName';
+import { isCompactingWorkingStatus } from '../../shared/workingStatus';
 import { readSucceededBackgroundCommandIds } from './backgroundCommandWakeup';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
@@ -6271,6 +6272,22 @@ export function handleStreamEvent(
       ? stateBeforeReconnectCleanup
       : { ...stateBeforeReconnectCleanup, messages: messagesAfterReconnectCleanup };
   const incomingMeta = event.agentMeta ?? null;
+  const isSubagentProgressEvent =
+    typeof incomingMeta?.parentUuid === 'string' && incomingMeta.parentUuid.length > 0;
+  const compactingFallbackStatus =
+    isSubagentProgressEvent
+      ? null
+      : event.type === 'compact_boundary'
+        ? 'Thinking...'
+        : event.turnScope === 'background'
+          ? null
+          : event.type === 'text'
+            ? 'Generating...'
+            : event.type === 'thinking'
+              ? 'Thinking...'
+              : event.type === 'tool_use'
+                ? 'Working...'
+                : null;
   const phaseData = event.data as { phase?: unknown; runtimeRecovery?: boolean } | undefined;
   const assistantPhase = phaseData?.runtimeRecovery === true
     ? 'commentary'
@@ -6297,6 +6314,8 @@ export function handleStreamEvent(
   });
   let cachedAssistantMetaFields: ReturnType<typeof buildAssistantMetaFields> | undefined;
   const getAssistantMetaFields = () => (cachedAssistantMetaFields ??= buildAssistantMetaFields());
+  let skipCompactingFallback = false;
+  const reduced = ((): SessionChatState => {
   switch (event.type) {
     case 'text': {
       const { text, isFinal, isFullText } = event.data as {
@@ -6404,6 +6423,7 @@ export function handleStreamEvent(
             !last.isStreaming &&
             (!event.persistId || last.clientId === event.persistId)
           ) {
+            skipCompactingFallback = true;
             return textState;
           }
 
@@ -6665,7 +6685,10 @@ export function handleStreamEvent(
         const previous = finalized.messages[existingUpdatableToolIdx];
         if (toolName === 'update_plan' && !event.source &&
             (event.data as { runtimeActivity?: unknown })?.runtimeActivity === 'snapshot' &&
-            (previous.terminalPlanSnapshot === true || previous.turnCompleted === false)) return finalized;
+            (previous.terminalPlanSnapshot === true || previous.turnCompleted === false)) {
+          skipCompactingFallback = true;
+          return finalized;
+        }
         const assistantMetaFields = getAssistantMetaFields();
         const messages = finalized.messages.slice();
         messages[existingUpdatableToolIdx] = {
@@ -7372,12 +7395,24 @@ export function handleStreamEvent(
       };
       const boundaryId =
         typeof data.boundaryId === 'string' && data.boundaryId ? data.boundaryId : undefined;
-      const clientId = boundaryId ? `compact:${boundaryId}` : crypto.randomUUID();
-      if (boundaryId && state.messages.some((message) => message.clientId === clientId)) {
-        return state;
+      let clientId: string;
+      if (boundaryId) {
+        clientId = `compact:${boundaryId}`;
+        if (state.messages.some((message) => message.clientId === clientId)) {
+          return state;
+        }
+      } else {
+        const fingerprint = compactBoundaryFingerprint(data as unknown as Record<string, unknown>);
+        const fallbackPrefix = `compact:fallback:${fingerprint}`;
+        if (hasTrailingFallbackCompactBoundary(state.messages, fallbackPrefix)) {
+          return state;
+        }
+        clientId = `${fallbackPrefix}:${crypto.randomUUID()}`;
       }
       const nextState =
-        event.turnScope === 'background' ? state : finalizeStreamingInState(state);
+        event.turnScope === 'background'
+          ? state
+          : finalizeStreamingInState(state);
       return {
         ...nextState,
         messages: [
@@ -7399,6 +7434,73 @@ export function handleStreamEvent(
     default:
       return state;
   }
+  })();
+  if (
+    !skipCompactingFallback &&
+    compactingFallbackStatus !== null &&
+    reduced.messages !== state.messages
+  ) {
+    return clearCompactingAgentStatus(reduced, compactingFallbackStatus);
+  }
+  return reduced;
+}
+
+function matchesFallbackCompactClientId(clientId: string, fallbackPrefix: string): boolean {
+  return clientId === fallbackPrefix || clientId.startsWith(`${fallbackPrefix}:`);
+}
+
+function hasTrailingFallbackCompactBoundary(
+  messages: readonly ChatMessage[],
+  fallbackPrefix: string,
+): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.systemCardType !== 'compact') return false;
+    if (matchesFallbackCompactClientId(message.clientId, fallbackPrefix)) return true;
+  }
+  return false;
+}
+
+function clearCompactingAgentStatus(
+  state: SessionChatState,
+  fallbackRunningStatus: string,
+): SessionChatState {
+  if (!isCompactingWorkingStatus(state.agentStatus.status)) return state;
+  const nextStatus = state.agentStatus.isRunning ? fallbackRunningStatus : 'Done';
+  const { manualCompact: _manualCompact, ...restStatus } = state.agentStatus;
+  return {
+    ...state,
+    agentStatus: {
+      ...restStatus,
+      status: nextStatus,
+    },
+  };
+}
+
+function compactBoundaryFingerprint(data: Record<string, unknown>): string {
+  const canonical = canonicalCompactBoundaryJson(data);
+  return `${compactBoundaryFnv1aHex(canonical, 0x811c9dc5)}${compactBoundaryFnv1aHex(canonical, 0x9e3779b9)}`;
+}
+
+function canonicalCompactBoundaryJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalCompactBoundaryJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalCompactBoundaryJson(record[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? String(value);
+}
+
+function compactBoundaryFnv1aHex(value: string, seed: number): string {
+  let hash = seed >>> 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
 }
 
 function finalizeStreamingInState(state: SessionChatState): SessionChatState {
@@ -7602,10 +7704,14 @@ function applyBackgroundStatus(
   data: Record<string, unknown>,
 ): SessionChatState {
   const rawStatus = typeof data.status === 'string' ? data.status.trim() : '';
-  const status =
-    !rawStatus || (rawStatus === 'Done' && state.agentStatus.isRunning)
-      ? state.agentStatus.status
+  const status = !rawStatus
+    ? state.agentStatus.status
+    : rawStatus === 'Done' && state.agentStatus.isRunning
+      ? (isCompactingWorkingStatus(state.agentStatus.status) ? 'Thinking...' : state.agentStatus.status)
       : rawStatus;
+  const nextManualCompact = isCompactingWorkingStatus(status)
+    ? state.agentStatus.manualCompact
+    : undefined;
   let contextTokens = state.agentStatus.contextTokens;
   let contextWindow = state.agentStatus.contextWindow;
   let contextWindowFromRuntime = state.agentStatus.contextWindowFromRuntime;
@@ -7623,6 +7729,7 @@ function applyBackgroundStatus(
   }
   if (
     status === state.agentStatus.status &&
+    nextManualCompact === state.agentStatus.manualCompact &&
     contextTokens === state.agentStatus.contextTokens &&
     contextWindow === state.agentStatus.contextWindow &&
     contextWindowFromRuntime === state.agentStatus.contextWindowFromRuntime &&
@@ -7630,12 +7737,14 @@ function applyBackgroundStatus(
   ) {
     return state;
   }
+  const { manualCompact: _prevManualCompact, ...restAgentStatus } = state.agentStatus;
   return {
     ...state,
     contextReadingRevision,
     agentStatus: {
-      ...state.agentStatus,
+      ...restAgentStatus,
       status,
+      ...(nextManualCompact === true ? { manualCompact: true } : {}),
       contextTokens,
       contextWindow,
       contextWindowFromRuntime,
