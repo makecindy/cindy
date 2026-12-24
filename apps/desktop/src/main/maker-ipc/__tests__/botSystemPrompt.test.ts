@@ -104,6 +104,9 @@ describe('稳定层:能力必须写进提示词', () => {
     expect(all).toContain('第一次明确说出一条稳定偏好');
     expect(all).toContain('save_teammate_skill');
     expect(all).toContain('用户明确要你把一套做法记成技能时');
+    expect(all).not.toMatch(/每天的回顾自动化|nightly learning/i);
+    expect(all).not.toContain('反复出现的做法才总结成技能');
+    expect(all).toContain('定期的记忆整理只会合并记忆');
     expect(all).not.toContain('第一次验证完就');
     expect(all).toContain('你可以开任务，也可以给伙伴发消息');
     expect(all).not.toContain('session_task');
