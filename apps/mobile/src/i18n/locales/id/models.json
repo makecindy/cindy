@@ -175,6 +175,7 @@
       "off": "Nonaktif di rute ini",
       "unavailable": "Belum tersambung, atau model ini tidak bisa dipilih sekarang",
       "limited": "Kuota habis",
+      "limitedUntil": "Kuota habis, pulih {{reset}}",
       "belowReserve": "Mencapai cadangan kuota minimum",
       "belowReservePercent": "Mencapai cadangan kuota minimum {{percent}}%",
       "tight": "Kuota 5 jam hampir penuh, jadi untuk sementara dilewati",

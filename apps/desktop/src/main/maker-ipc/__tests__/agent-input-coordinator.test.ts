@@ -19798,6 +19798,38 @@ describe('Bot subscription startup admission', () => {
       setAvailable: () => { backup = true; } };
   }
 
+  it('automatically replays a model-group Pi startup rejected for gateway quota', async () => {
+    vi.useFakeTimers();
+    try {
+      const failure = new AgentStartupStoppedError(new Error(
+        `HTTP 429: {"error":{"code":"insufficient_quota","resetAtMs":${Date.now() + 60 * 60_000}}}`,
+      ));
+      const h = startupHarness(false, false, false, false, { failure, fallbackEngine: 'pi' });
+      h.setAgentKind('pi');
+      h.item.createOpts.agentKind = 'pi';
+      h.item.createOpts.model = 'chatgpt/gpt-6.1-sol';
+      const retry = vi.spyOn(h.coordinator, 'autoRetryLastError');
+      h.coordinator.enqueue(h.sid, h.item);
+      await flush();
+      await h.sendToAgent.mock.results[0].value;
+      await vi.advanceTimersByTimeAsync(120_000);
+      await flush();
+      await Promise.all(h.sendToAgent.mock.results.map(result => result.value));
+      expect(h.fallback).toHaveBeenCalledExactlyOnceWith(
+        h.sid, 1, expect.any(Number), true, expect.any(Function),
+        expect.objectContaining({ accountUnavailable: true }), 'usage-limit',
+      );
+      const token = h.fallback.mock.calls[0]![2];
+      expect(h.attemptCurrent).toHaveBeenCalledWith(h.sid, token);
+      expect(retry).toHaveBeenCalledExactlyOnceWith(h.sid, token);
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+        .toEqual(['original', 'original']);
+      expect(h.session.send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ content: h.item.text }), expect.anything(),
+      );
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['same-engine', 'cross-engine', 'backup-refused', 'structured', 'text', 'json-404', 'plain-404', 'plain-json-404', 'explicit', 'pending'] as const)(
     'queued Codex startup model rejection: %s', async mode => {
       vi.useFakeTimers();
@@ -22455,6 +22487,185 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
       await flush();
       expect(grokSend).toHaveBeenCalledOnce();
       expect(codexSend.mock.calls).toEqual(grokSend.mock.calls);
+      expect(h.coordinator.getProjection(sid).error).toBeNull();
+      expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
+    } finally { explicitModel.mockRestore(); vi.useRealTimers(); }
+  });
+
+  it('resends the first Pi child task input to the backup after a gateway 429', async () => {
+    const { h, guard, fail } = availabilityHarness();
+    const sid = 'pi-billing';
+    const item = availabilityInput();
+    const candidates: ModelGroupCandidate[] = [
+      { agentKind: 'pi', providerId: 'gateway-primary', model: 'chatgpt/gpt-6.1-sol' },
+      { agentKind: 'pi', providerId: 'gateway-backup', model: 'chatgpt/gpt-6.1-sol' },
+      { agentKind: 'pi', providerId: 'gateway-reserve', model: 'chatgpt/gpt-6.1-sol' },
+    ];
+    const [current, backup] = candidates as [ModelGroupCandidate, ModelGroupCandidate, ModelGroupCandidate];
+    const groupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
+    let tagGroupInput: ((id: string, options: object) => Promise<void>) | undefined;
+    item.model = item.createOpts.model = current.model;
+    let row: AgentSwitchSessionRow = { ...current, id: sid, status: 'active', remoteHostId: null, orcaRole: null, sdkSessionId: null };
+    const primarySend = vi.fn();
+    const reserveSend = vi.fn();
+    const backupSend = vi.fn(() => {
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+    });
+    let liveSend: typeof primarySend | null = primarySend;
+    const explicitModel = vi.spyOn(delegationHistory, 'hasExplicitSessionTaskModel').mockResolvedValue(false);
+    const visited = new Set<string>();
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: vi.fn(), markOutcome: vi.fn(), rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const retry = vi.spyOn(h.coordinator, 'autoRetryLastError');
+    const runtimeFallback = vi.fn(createSessionRuntimeFallback<Session>({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({
+        effective: { agentKind: 'pi', model: current.model, providerId: current.providerId, effort: null, fastMode: false },
+        control: { pending: null, generation: 0, visitedRoutes: [], fallbackHop: 0 },
+      }),
+      canApplyAutomaticRuntimeSelection: () => true, readSessionRuntimeFallbackSettings: () => ({ enabled: true }),
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readSessionAgentDeviceId: async () => null, getDesktopProviderService: vi.fn(),
+      pendingSessionRuntimeFallbackRebuilds: new Map(), applySessionRuntimeSelection: vi.fn(),
+      getPendingCredentialSwitchTarget: vi.fn(), clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(), runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      performSessionAgentSwitch, log: mocks.logger,
+      agentSwitchDeps: {
+        getSessionRow: async () => row, getLiveSession: () => ({ isTurnRunning: () => false }),
+        closeSession: async () => { liveSend = null; }, listMessagesForHandoff: async () => [],
+        applyAgentSwitchToDb: async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; },
+        setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary', applyResumeFallbackAtomically: vi.fn(),
+        setPendingHandoff: vi.fn(), withCloseSuppressed: (_id, fn) => fn(), log: mocks.logger,
+        bootstrapSwitchedSession: async () => {
+          liveSend = row.providerId === backup.providerId ? backupSend : reserveSend;
+          h.setAgentKind(row.agentKind === 'pi' ? 'pi' : 'codex');
+        },
+      },
+      readModelGroupFallbackCandidate: async (id, _profile, _visited, recovery) => {
+        const offer = await computeModelGroupSwitchOffer({
+          readBinding: () => ({ pickedKey: modelGroupCandidateKey(current), selection: { type: 'route', id: 'group' }, at: 1 }),
+          readSession: async () => ({ ...current, source: 'desktop' }), isShared: () => false, hasGoal: async () => false,
+          now: Date.now, config: () => ({ routes: [{ id: 'group', name: 'group', strategy: 'order', candidates }] }),
+          candidateFacts: async () => candidates.map(c => ({ available: true, modelName: c.model, sourceName: c.providerId, windows: null })),
+        }, id, { ...recovery, current, visited, recordUnavailable: c => visited.add(modelGroupCandidateKey(c)) });
+        return {
+          candidate:
+            offer
+              ? { ...offer, agentKind: offer.agentKind === 'cc' ? 'claude-code' : offer.agentKind, effort: null, fastMode: false }
+              : null,
+          localAccount: { changes: true, commit: async () => {} },
+        };
+      },
+    }));
+    const hooks = createInterruptedTurnAutoResumeHooks<Session>({
+      inputCoordinator: h.coordinator, interruptedTurnAutoResumeGuard: guard, autoResumeBookkeeping: book,
+      botFallbackInputs: new WeakSet(),
+      modelGroupInputs: {
+        get: opts => groupInputs.get(opts),
+        isInterruptedTurnAutoResumeEnabled: () => false,
+      },
+      saveTurnStartedAtForDeferred: vi.fn(), beginSchedulerAutoResume: vi.fn(), getStableSessionForTurnBoundary: () => null,
+      pendingContinuationOnlyAutoResumeRebuilds: new Map(), pendingSessionRuntimeFallbackRebuilds: new Set(),
+      providerGroupHeldErrors: { stash: vi.fn() }, providerGroupHeldTerminals: { stash: vi.fn() },
+      pendingSchedulerAutoResumeRunBySession: new Map(), notifySchedulerAutoResumeFailed: vi.fn(),
+      autoResumeAttemptToken: () => null, log: mocks.logger,
+      maybeApplySessionRuntimeFallback: runtimeFallback,
+    });
+    const handleError = vi.fn(hooks.onResumableTurnError);
+    h.isResumableTurnErrorCandidate.mockImplementation(hooks.canRecoverTurn);
+    h.onResumableTurnError.mockImplementation(handleError);
+    h.setAgentKind('pi');
+    const send = h.sendToAgent.getMockImplementation()!;
+    h.sendToAgent.mockImplementation(async (...args) => {
+      if (!liveSend) throw new Error('Engine was closed and has not been bootstrapped');
+      if (args[2]) await tagGroupInput?.(sid, args[2]);
+      const result = await send(...args);
+      liveSend(args[0], args[1]);
+      return result;
+    });
+    vi.useFakeTimers();
+    try {
+      const parent = { ...current, workDir: '/repo', workspaceKind: 'project', source: 'desktop' };
+      let childRow: Record<string, unknown> | undefined;
+      const db = {
+        select: () => db, from: () => db,
+        where: (id: string) => ({ limit: async () => [id === sid ? childRow : parent] }),
+      };
+      const ports = {
+        assertTaskActionCurrent: async () => {}, hasTaskActionAuthorization: () => false,
+        readTaskActionDispatchReceipt: () => undefined, readSenderIdentity: async () => ({}),
+        sessionQueueOriginForDispatcher: () => ({
+          kind: 'session', senderSessionId: 'parent', senderBotId: 'fixture', displayText: item.text,
+        }),
+        extractPlainText: (value: string) => value, canRecoverDirectSessionOrigin: () => false,
+        checkWorktreeBaseRefArg: () => ({ ok: true }), getCurrentDbClientSnapshot: () => db,
+        getDbClient: () => ({ drizzle: db }), sessions: { id: 'id' }, eq: (_field: unknown, value: string) => value,
+        maker: { getSession: () => undefined, getSessionMeta: async (id: string) => id === sid ? childRow : parent },
+        parseSessionCreatedBy: () => null, buildSessionCreatedBy: () => null,
+        permissionModeOrAsk: () => 'ask',
+        activeModelGroupBinding: async () => ({ selection: { type: 'route', id: 'group' } }),
+        recoveryContext: () => undefined,
+        modelGroupSessionStart: { prepare: async () => ({ token: 'start', route: current }) },
+        isModelGroupAutoSwitchEnabledForSelection: async () => true,
+        buildCreateOptsWithStderr: (options: object) => options,
+        openSession: async ({ body }: { body: object }, bootstrap: (opened: object, current: () => void) => Promise<unknown>) => {
+          childRow = { ...body, id: sid, source: 'desktop', sdkSessionId: null };
+          return { row: childRow, value: await bootstrap(childRow, () => {}) };
+        },
+        bootstrapSession: async () => ({ session: childRow }),
+        pinRoutedLocalSource: async () => {}, createId: () => item.clientId,
+        verifiedOwnerRequestText: () => undefined, getSessionRowSnapshot: async () => childRow,
+        assertBotDmThreadInputAllowed: async () => {}, inputCoordinator: h.coordinator,
+        orcaInterAgentDispatcher: { registerQueuedOrcaInterAgentAcceptedCallback: vi.fn() },
+        synthesizeOrcaVendorOptionsFromDb: async () => {}, readSessionExtraDirsFromDb: async () => [],
+        readSessionWritableDirsFromDb: async () => [], builtinAgentKindOrNull: (kind: string) => kind,
+        sanitizeVendorOptionsForQueuedItem: () => undefined, isKeyedScriptDelivery: () => false,
+        UI_ACTION_TRIGGER_PREFIX, bindTaskActionInput: () => {},
+        isModelGroupRecoverySource: () => true, modelGroupInputs: groupInputs,
+        recoveryModelGroupBinding: async (id: string) =>
+          id === sid ? { selection: { type: 'route', id: 'group' } } : null,
+        sendUserMessageWithAwaitedGitBaseline: async () => {
+          primarySend(sid, { type: 'user', content: item.text });
+          return { accepted: true };
+        },
+        toSessionDispatchOutcome: () => ({ dispatched: true }), assertDesktopSendDispatched: () => {},
+        isSessionRunningError: () => false, log: mocks.logger,
+      };
+      const source = readFileSync(resolve(__dirname, '../register.ts'), 'utf8');
+      const start = source.indexOf('  async function sendToSessionInternal(');
+      const end = source.indexOf('  const welcomeDispatchReceipts', start);
+      const queueStart = source.indexOf('  async function buildCreateOptsForQueuedSession(');
+      const queueEnd = source.indexOf('  const workerInputs =', queueStart);
+      const tagStart = source.indexOf('  async function tagDirectSessionModelGroupInput(');
+      const tagEnd = source.indexOf('  async function tagDirectSessionBotFallbackInput(', tagStart);
+      const { sendToSession, tagInput } = new Function(...Object.keys(ports), transpileModule(
+        source.slice(start, end) + source.slice(queueStart, queueEnd) + source.slice(tagStart, tagEnd)
+          + '\nreturn { sendToSession: sendToSessionInternal, tagInput: tagDirectSessionModelGroupInput };',
+        { compilerOptions: { target: ScriptTarget.ES2022 } },
+      ).outputText)(...Object.values(ports));
+      tagGroupInput = tagInput;
+      const result = await sendToSession({ dispatcherSessionId: 'parent', message: item.text, title: 'Child' });
+      expect(result.ok, result.message).toBe(true);
+      expect(result.modelGroup).toBe('group');
+      await flush();
+      await fail(sid, { errorMessage: `HTTP 429: {"error":{"code":"insufficient_quota","resetAtMs":${Date.now() + 60 * 60_000}}}` });
+      await vi.advanceTimersByTimeAsync(3_000);
+      await flush();
+      expect(primarySend).toHaveBeenCalledOnce();
+      expect(backupSend).toHaveBeenCalledExactlyOnceWith(sid, { type: 'user', content: item.text });
+      expect(reserveSend).not.toHaveBeenCalled();
+      expect(row.providerId).toBe(backup.providerId);
+      expect(runtimeFallback).toHaveBeenCalledExactlyOnceWith(
+        sid, 1, expect.any(Number), true, expect.any(Function),
+        expect.objectContaining({ accountUnavailable: true }), 'usage-limit',
+      );
+      expect(handleError.mock.results[0]?.value).toMatchObject({ recoveryAction: 'switch-source' });
+      const attemptToken = runtimeFallback.mock.calls[0]![2];
+      await expect(runtimeFallback.mock.results[0]!.value).resolves.toMatchObject({ outcome: 'switched' });
+      expect(retry).toHaveBeenCalledWith(sid, attemptToken, expect.objectContaining({ agentSwitch: expect.any(Object) }));
+      expect(retry).toHaveBeenCalledOnce();
       expect(h.coordinator.getProjection(sid).error).toBeNull();
       expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
     } finally { explicitModel.mockRestore(); vi.useRealTimers(); }
@@ -29275,4 +29486,32 @@ describe('queued steer and original turn failure', () => {
     expect(latestProjection(t.h.projections).recovery).toMatchObject({ kind: 'active-turn' });
   });
 
+});
+
+it.each([false, true])('distinguishes a restore pause from an owner pause for queued continuation (%s)', async queuePausedByUser => {
+  const h = createHarness();
+  const sid = 'restored-interruption-continuation';
+  h.setLoadQueueSnapshot(async () => ({
+    items: [makeItem('continuation', CONTINUE_AFTER_APP_EXIT_PROMPT, { originalSyntheticTrigger: 'continue' })],
+    orcaReportsStopped: false,
+    queuePausedByUser,
+  }));
+  await h.coordinator.ensureQueueRestored(sid);
+  expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: true, pendingQueue: [expect.any(Object)] });
+  expect(h.coordinator.hasPendingInterruptionContinuation(sid)).toBe(!queuePausedByUser);
+});
+
+it('needs attention for a restore-paused Worker whose saved queue already contains a continuation', async () => {
+  const h = createHarness();
+  const sid = 'restored-worker-continuation';
+  h.setLoadQueueSnapshot(async () => ({
+    items: [makeItem('continuation', CONTINUE_AFTER_APP_EXIT_PROMPT, { originalSyntheticTrigger: 'continue' })],
+    orcaReportsStopped: false,
+    queuePausedByUser: false,
+  }));
+  await h.coordinator.ensureQueueRestored(sid);
+  expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: true, pendingQueue: [expect.any(Object)] });
+  expect(h.coordinator.canResumeStartupInterruptedTurn(sid)).toBe(true);
+  expect(h.coordinator.canResumeStartupInterruptedWorker(sid)).toBe(false);
+  expect(h.coordinator.hasPendingInterruptionContinuation(sid, true)).toBe(false);
 });

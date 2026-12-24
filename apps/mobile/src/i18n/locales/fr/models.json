@@ -180,6 +180,7 @@
       "off": "Désactivée dans cette route",
       "unavailable": "Non connectée, ou ce modèle ne peut pas être choisi pour l'instant",
       "limited": "Quota épuisé",
+      "limitedUntil": "Quota épuisé jusqu'au {{reset}}",
       "belowReserve": "Réserve minimale de quota atteinte",
       "belowReservePercent": "Réserve minimale de quota de {{percent}}% atteinte",
       "tight": "Son quota de 5 heures est presque plein : ignorée pour l'instant",
