@@ -24,8 +24,8 @@ export function keepInboxCountedTasks(
     if (facts.kind === 'canonical') {
       return resolveTeammateStatus({ waiting, failed, working: running, unread }) !== 'idle';
     }
-    const section = taskInboxSection(facts, { waiting: waiting || failed, running, unread, teammate: facts.kind === 'teammate-task' }, now);
-    return section === 'inbox' || section === 'working';
+    const section = taskInboxSection(facts, { waiting: waiting || failed, running, unread, teammate: facts.kind === 'teammate-task', autoRuns: facts.autoRuns }, now);
+    return section === 'inbox' || (section === 'working' && running);
   });
 }
 

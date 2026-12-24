@@ -58,6 +58,9 @@ it.each<[string, AgentIslandSessionSnapshot['phase'], boolean, Partial<SessionIn
   ['teammate own task, waiting', 'needs-interaction', true, { kind: 'teammate-task' }, true],
   ['teammate own task, running', 'running', false, { kind: 'teammate-task' }, true],
   ['archived', 'completed', true, { status: 'archived' }, false],
+  ['result with a run due in minutes', 'completed', true, { lastActivityAt: '2026-01-01T11:59:00.000Z', autoRuns: [{ nextFireAt: Date.parse('2026-01-01T12:04:00.000Z') }] }, false],
+  ['result whose next run is tomorrow', 'completed', true, { lastActivityAt: '2026-01-01T11:59:00.000Z', autoRuns: [{ nextFireAt: Date.parse('2026-01-02T12:00:00.000Z') }] }, true],
+  ['failure with a run due in minutes', 'error', true, { lastActivityAt: '2026-01-01T11:59:00.000Z', autoRuns: [{ nextFireAt: Date.parse('2026-01-01T12:04:00.000Z') }] }, true],
   ['teammate main conversation, unread', 'completed', true, { kind: 'canonical' }, true],
   ['teammate main conversation, read', 'completed', false, { kind: 'canonical' }, false],
   ['teammate main conversation, snoozed by an old client', 'completed', true, { kind: 'canonical', snoozedUntil: '2026-01-02T00:00:00.000Z', snoozedAt: '2026-01-01T00:00:00.000Z' }, true],
@@ -140,6 +143,42 @@ const startupActivity = (sessionId: string): StartupInterruptedActivity => ({
   waiting: false,
   unresolved: [sessionId],
   tasks: [{ sessionId, title: sessionId, startedAt: 1, direct: true, interruptions: [[sessionId, 1]] }],
+});
+
+it('keeps the ordinary auto-run hold when adding startup interruptions to the phone count', () => {
+  const now = Date.parse('2026-01-01T12:00:00.000Z');
+  const inventory = [row('runs-soon', 'completed', true), row('completed', 'completed', true), row('running', 'running')];
+  const counted = keepInboxCountedTasks(inventory, id => ({
+    status: 'active',
+    kind: 'task',
+    lastActivityAt: new Date(now - 60_000).toISOString(),
+    autoRuns: id === 'runs-soon' ? [{ nextFireAt: now + 240_000 }] : [],
+  }), now);
+
+  expect(counted.map(task => task.sessionId)).toEqual(['completed', 'running']);
+  expect(projectHostTaskActivity(counted, { interrupted: startupActivity('interrupted').tasks })).toMatchObject({
+    waitingCount: 1,
+    unreadCount: 1,
+    runningCount: 1,
+  });
+});
+
+it('keeps a startup interruption in Pending even when an automatic run is due soon', () => {
+  const now = Date.parse('2026-01-01T12:00:00.000Z');
+  const counted = keepInboxCountedTasks([row('interrupted', 'error', true)], () => ({
+    status: 'active',
+    kind: 'task',
+    lastActivityAt: new Date(now - 60_000).toISOString(),
+    autoRuns: [{ nextFireAt: now + 240_000 }],
+  }), now);
+
+  expect(counted.map(task => task.sessionId)).toEqual(['interrupted']);
+  expect(projectHostTaskActivity(counted, { interrupted: startupActivity('interrupted').tasks })).toMatchObject({
+    waitingCount: 1,
+    unreadCount: 0,
+    runningCount: 0,
+    selected: { sessionId: 'interrupted', status: 'attention' },
+  });
 });
 
 it.each(['rejected', 'hung', 'superseded'] as const)(

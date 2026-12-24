@@ -125,6 +125,7 @@ import {
   createVoiceSessionController,
   summarizeInteractionRequestForVoice,
 } from './voiceSessionController.js';
+import { queryAutoRunTimings } from '../localDb/autoRunTimings.js';
 import {
   queryFollowingSessionIds,
   queryVisibleOpenSessionTarget,
@@ -1608,6 +1609,7 @@ import {
   applyPendingAgentSwitchIfIdle,
   createPendingAgentSwitchRegistry,
   isUserPendingAgentSwitchIntent,
+  pendingModelGroupChoiceRevision,
   performSessionAgentSwitch,
   prepareCleanSafetyRebuildForSession,
   prepareFailedLocalModelChoiceWithdrawal,
@@ -1905,6 +1907,7 @@ import {
 import { desktopModelGroupHandlers, registerModelGroupPendingSelection, registerModelGroupSwitchOfferApplier } from '../model-groups/ipc.js';
 import { modelGroupSessionStart, resolveDesktopModelGroupLocationName } from '../model-groups/sessionStart.desktop.js';
 import { isModelGroupRecoverySource, recoveryContext } from '../model-groups/recoveryPick.js';
+import { createRecoveryModelGroupBindingReader } from '../model-groups/recoveryBinding.js';
 import { applyModelGroupSwitchOfferCore } from '../model-groups/switchApplyCore.js';
 import { recordRouteSourceFailure } from '../model-groups/sourceCooldown.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
@@ -9364,7 +9367,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!entry && saved?.kind !== 'route') return empty;
     try {
       return projectModelGroupSessionListBinding({
-        deferredManual: saved?.kind === 'manual',
+        deferredManual: saved?.kind === 'manual' && saved.intent.runtimeSource !== 'agent',
         binding: entry,
         deferredRoute: saved?.kind === 'route' ? saved.selection : undefined,
         deferredEffort: saved?.kind === 'route' ? saved.options.effort : undefined,
@@ -22599,6 +22602,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return null;
   }
 
+  const recoveryModelGroupBinding = createRecoveryModelGroupBindingReader({
+    readActive: activeModelGroupBinding,
+    hasPendingSelection: (sessionId) => !!agentSwitchPending.get(sessionId),
+    isAutoSwitchEnabled: isModelGroupAutoSwitchEnabledForSelection,
+  });
+
   scheduledBillingFallback = async (sessionId, model, providerId) => {
     const row = await getSessionRowSnapshot(sessionId);
     if (!row || row.remoteHostId || row.agentDeviceId || row.orcaRole || isSessionSharedTaskActive(sessionId) ||
@@ -22767,7 +22776,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       readBotFallbackCandidate(sessionId, current, sessionId, undefined, unavailableDeviceId),
     readModelGroupFallbackCandidate: async (sessionId, current, visited, recovery, generation) => {
       const row = await getSessionRowSnapshot(sessionId);
-      const binding = row && await activeModelGroupBinding(sessionId, row);
+      const binding = row && await recoveryModelGroupBinding(sessionId, row);
       const currentProviderId = current.providerId;
       if (!binding || !currentProviderId) return null;
       const excluded = new Set(visited.map(key => key.replace(/^claude-code\u0000/, 'cc\u0000')));
@@ -22778,7 +22787,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         visited: excluded,
         ...recovery,
         ...(readOnlyLocal ? { readOnlyLocal } : {}),
-        ...('fromBotProfile' in binding || fromScheduledBaseline ? { overrideSelection: binding.selection } : {}),
+        ...('fromBotProfile' in binding || 'fromRecordedSelection' in binding || fromScheduledBaseline
+          ? { overrideSelection: binding.selection } : {}),
         recordUnavailable: (candidate) => {
           recordFailedSessionRuntimeFallbackCandidate(sessionId, generation, {
             ...current,
@@ -22905,7 +22915,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   tryGoalModelGroupRecoveryHolder = async (sessionId, signals) => {
     const row = await getSessionRowSnapshot(sessionId);
     if (!row || !isModelGroupRecoverySource(row.source)) return false;
-    const binding = await activeModelGroupBinding(sessionId, row);
+    const binding = await recoveryModelGroupBinding(sessionId, row);
     if (!binding || !modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection)) return false;
     const profiles = await readSessionRuntimeProfiles(sessionId);
     if (!profiles || !profiles.effective.providerId) return false;
@@ -22974,7 +22984,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return false;
     }
     if (await hasExplicitSessionTaskModel(sessionId)) return false;
-    const binding = await activeModelGroupBinding(sessionId, row);
+    const binding = await recoveryModelGroupBinding(sessionId, row);
     if (!binding) return false;
     return isModelGroupAutoSwitchEnabledForSelection(binding.selection);
   };
@@ -23404,11 +23414,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 (id) => maker.getSession(id),
                 agentSwitchPending.get(targetSessionId),
               );
+            const pickedKey = modelGroupCandidateKey(resolved.route);
             const result = await writeConcrete({
               targetSessionId,
               expectedGeneration,
               beforeMutation,
               preserveModelGroupBinding: true,
+              modelGroupPickedKey: pickedKey,
               patch: {
                 ...workerModelGroupRouteAxes(
                   { agentKind: resolvedHarness, agentDeviceId: resolvedDeviceId },
@@ -23435,11 +23447,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             bindModelGroupSession(
               targetSessionId,
               { type: 'route', id: modelGroup },
-              modelGroupCandidateKey(resolved.route),
+              pickedKey,
               Date.now(),
-              requestedEffort !== undefined
-                ? { taskEffort: true, ...(typeof requestedEffort === 'string' ? { taskEffortLevel: requestedEffort } : {}) }
-                : {},
+              {
+                manualChoiceRevision: pendingModelGroupChoiceRevision(agentSwitchPending.get(targetSessionId), pickedKey),
+                ...(requestedEffort !== undefined
+                  ? { taskEffort: true, ...(typeof requestedEffort === 'string' ? { taskEffortLevel: requestedEffort } : {}) }
+                  : {}),
+              },
             );
             return { ...result, modelGroup };
           });
@@ -23710,6 +23725,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     moveStoredControlMessage,
     queryVisibleSessions: () => queryVisibleTaskInboxRows(getDbClient().drizzle),
     queryFollowingSessionIds: () => queryFollowingSessionIds(getDbClient().drizzle),
+    queryAutoRunTimings: () => queryAutoRunTimings(getDbClient().drizzle),
     isProjectMuted: isSessionProjectMutedSync,
     createBatchActivityReader: (persisted, rows) => {
       const terminalErrors = new Map(rows.map((row) => [row.id, row.terminalErrorAt]));
@@ -24300,11 +24316,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
             await agentSwitchPending.restore?.(found.sessionId);
             const currentProfiles = await readSessionRuntimeProfiles(found.sessionId);
+            const pickedKey = modelGroupCandidateKey(resolved.route);
             const result = await setBuiltinWorkerRuntime({
               targetSessionId: found.sessionId,
               expectedGeneration: generation,
               beforeMutation: assertCurrent,
               preserveModelGroupBinding: true,
+              modelGroupPickedKey: pickedKey,
               patch: {
                 ...workerModelGroupRouteAxes(
                   { agentKind: resolvedHarness, agentDeviceId: resolvedDeviceId },
@@ -24331,11 +24349,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             bindModelGroupSession(
               found.sessionId,
               { type: 'route', id: requestedModelGroup },
-              modelGroupCandidateKey(resolved.route),
+              pickedKey,
               Date.now(),
-              patch.effort !== undefined
-                ? { taskEffort: true, ...(typeof patch.effort === 'string' ? { taskEffortLevel: patch.effort } : {}) }
-                : {},
+              {
+                manualChoiceRevision: pendingModelGroupChoiceRevision(agentSwitchPending.get(found.sessionId), pickedKey),
+                ...(patch.effort !== undefined
+                  ? { taskEffort: true, ...(typeof patch.effort === 'string' ? { taskEffortLevel: patch.effort } : {}) }
+                  : {}),
+              },
             );
             return { ...result, workerId: found.workerId, sessionId: found.sessionId, modelGroup: requestedModelGroup };
           });
@@ -25027,7 +25048,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     try {
       const row = await getSessionRowSnapshot(sessionId);
       const groupBinding = row && isModelGroupRecoverySource(row.source)
-        ? await activeModelGroupBinding(sessionId, row) : null;
+        ? await recoveryModelGroupBinding(sessionId, row) : null;
       if (groupBinding) {
         modelGroupInputs.set(createOpts, (await isModelGroupAutoSwitchEnabledForSelection(groupBinding.selection)) ? 'enabled' : 'disabled');
       } else {
@@ -25139,7 +25160,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           scheduledQuotaInputs.add(args[2]);
         } else scheduledQuotaInputs.delete(args[2]);
         const groupBinding = !ownsQuotaRoute() && botInput && isModelGroupRecoverySource(botInput.source)
-          ? await activeModelGroupBinding(sessionId, botInput) : null;
+          ? await recoveryModelGroupBinding(sessionId, botInput) : null;
         if (groupBinding) {
           modelGroupInputs.set(args[2], (await isModelGroupAutoSwitchEnabledForSelection(groupBinding.selection)) ? 'enabled' : 'disabled');
         } else {

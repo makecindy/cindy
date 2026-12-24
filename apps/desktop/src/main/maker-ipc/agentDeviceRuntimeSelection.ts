@@ -12,7 +12,7 @@ import { unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { resolveDeviceHandoffWindow, resolveRemoteProviderRoute, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { remoteWindowFailureMessage } from './modelSelectionDiagnosticsCore.js';
-import { projectPendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
+import { projectPendingAgentSwitchIntent, rememberExplicitAgentSelection, type PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 import {
   acceptSessionRuntimeMutation, deferSessionRuntimeAxisMutation, getPendingSessionRuntimeMutation,
   getSessionRuntimeControlSnapshot, recordSessionRuntimeRouteChange, recordUserSessionRuntimeMutation,
@@ -110,13 +110,14 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         ...(currentAgentDeviceId !== projectedAgentDeviceId ? { targetAgentDeviceId: currentAgentDeviceId } : {}),
         ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
       };
-      const remoteChoice = {
+      const remoteChoice: PendingAgentSwitchIntent = {
         ...intent,
         ...(runtimeStatus.agentDeviceId && (!isDeviceLinkInvoke() || deviceLinkModelSelectionOrigin === 'owner') &&
           !internalOptions.configStaged && !internalOptions.runtimeSource
           ? { targetAgentDeviceId: runtimeStatus.agentDeviceId, rememberRemoteSelection: true as const }
           : {}),
       };
+      rememberExplicitAgentSelection(agentSwitchPending, remoteChoice, currentAgentDeviceId);
       await agentSwitchPending.set(sessionId, remoteChoice, {
         beforeMutation: internalOptions.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,
       });
