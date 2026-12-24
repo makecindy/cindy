@@ -1135,7 +1135,7 @@ const COMPOSER_STACK_GAP_HEIGHT = 4;
 const COMPOSER_INPUT_ROW_CHROME_HEIGHT = composerRowChrome.collapsed;
 const COMPOSER_CARD_ROW_CHROME_HEIGHT = composerRowChrome.expanded;
 const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;
-const COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT = lineHeight.caption * COMPOSER_ATTACHMENT_ERROR_MAX_LINES + spacing.xs;
+const COMPOSER_COLLAPSED_ERROR_HEIGHT = lineHeight.caption + spacing.xs;
 const REOPEN_MESSAGE_WINDOW_LIMITS = [20, 10, 5, 1] as const;
 const TAIL_RETRY_HIDE_TIMEOUT_MS = 15_000;
 const nativeConversationShareAvailable = Platform.OS === 'ios';
@@ -1713,7 +1713,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setGoalError(null);
     }
   }, [sessionId]);
-  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [attachmentNotice, setAttachmentNotice] = useState<{ message: string; uploadLocalId?: string } | null>(null);
+  const setAttachmentError = useStableCallback((message: string | null, context?: { uploadLocalId?: string }) => {
+    setAttachmentNotice(message ? { message, uploadLocalId: context?.uploadLocalId } : null);
+  });
   const composerAnnotationsRef = useRef<UseComposerImageAnnotationsResult | null>(null);
   const {
     pendingUploads,
@@ -1757,15 +1760,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setAttachments((current) => insertUploadedAttachment(current, attachment));
       syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
     },
-    onError: (message) => {
-      setAttachmentError(message);
-    },
+    onError: setAttachmentError,
     onPickerSettled: () => { resumeHomeMoveIfIdle(); },
     onPicked: () => {
       setContextSheetOpen(false);
       requestAnimationFrame(() => composerInputRef.current?.focus());
     },
   });
+  const attachmentError = attachmentNotice?.uploadLocalId && !pendingUploads.some(
+    upload => upload.localId === attachmentNotice.uploadLocalId && upload.failed,
+  ) ? null : attachmentNotice?.message ?? null;
   useEffect(() => {
     outboxSessionAliveRef.current = sessionId;
     return () => { outboxSessionAliveRef.current = null; };
@@ -14793,6 +14797,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               {showMessageHistory || showSyncingShell ? (
                 <RecentMessageHistories
                   key={auth.accountGeneration}
+                  syncPaneWidth={paneLayout.canCollapseSidebar}
                   activeKey={JSON.stringify([deviceId, sessionId])}
                   ready={topOverlayHeight > 0 && (historyView.snapshot.ready || (!historyView.cacheRestoring && (messageListItems.length > 0 || (!loading && !syncingWhileEmpty))))}
                   topInset={Platform.OS === 'android' ? 0 : messageListTopOverlayHeight}
@@ -15010,6 +15015,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                       </>
                           }
                     scrollResetKey={sessionId}
+                    sidebarCollapsed={paneLayout.canCollapseSidebar ? paneLayout.sidebarCollapsed : undefined}
                     isReadingPositionActive={isReadingPositionActive}
                     syncingWhileEmpty={syncingWhileEmpty || chasingHiddenHistory}
                     testID="session.messageList"
@@ -16691,7 +16697,7 @@ function SessionComposerInput({
     const rowChrome = composerCardActive
       ? COMPOSER_CARD_ROW_CHROME_HEIGHT
       : COMPOSER_INPUT_ROW_CHROME_HEIGHT;
-    const attachmentErrorReserve = attachmentError ? COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT : 0;
+    const attachmentErrorReserve = attachmentError && !composerCardActive ? COMPOSER_COLLAPSED_ERROR_HEIGHT : 0;
     return (
       COMPOSER_VERTICAL_PADDING_HEIGHT + headerHeight + statusReserve + attachmentErrorReserve + rowChrome + composerAttachmentTrayHeight
     );
@@ -16719,7 +16725,7 @@ function SessionComposerInput({
     || attachmentError !== null
     || composerTrigger.kind === 'slash'
     || composerTrigger.kind === 'at';
-  const composerShellScrolls = (nativeShellLayout.composerScrollEnabled || composerTrigger.kind !== 'none')
+  const composerShellScrolls = (nativeShellLayout.composerScrollEnabled || composerTrigger.kind !== 'none' || !!attachmentError)
     && composerShellHasScrollableContent;
   const composerResize = useComposerResize({
     autoMaxContentHeight: composerInputMaxContentHeight,
@@ -16864,6 +16870,11 @@ function SessionComposerInput({
     composerShowVoiceCallButton, composerSendDisabled: composerSendDisabled || holdToTalk.pendingSend != null, voiceIsListening, voiceIsProcessing,
     voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement,
   });
+  const attachmentStatus = attachmentError ? (
+    <Text numberOfLines={composerCardActive ? COMPOSER_ATTACHMENT_ERROR_MAX_LINES : 1} style={styles.attachmentErrorText} testID="session.attachmentStatus">
+      {attachmentError}
+    </Text>
+  ) : null;
   const suggestion = visibleRecommendation ? (
     <PromptRecommendation
       key={`${sessionId}:${visibleRecommendation}`}
@@ -16922,11 +16933,7 @@ function SessionComposerInput({
                     ) : null}
                   </View>
                 ) : null}
-                {attachmentError ? (
-                  <Text numberOfLines={COMPOSER_ATTACHMENT_ERROR_MAX_LINES} style={styles.attachmentErrorText} testID="session.attachmentStatus">
-                    {attachmentError}
-                  </Text>
-                ) : null}
+                {!composerCardActive && attachmentStatus}
                 {mountHeader ? (
                   <View
                     pointerEvents="box-none"
@@ -16986,7 +16993,7 @@ function SessionComposerInput({
                         onCollapsedPress={composerCollapsedPress ?? (collapsedDraftPreview ? focusComposer : undefined)}
                         accessibilityLabel={t('session.screen.composerPlaceholder')}
                         accessibilityHint={composerLayout.input.disabledReason ?? undefined}
-                        accessoryAbove={controls.attachmentTray}
+                        accessoryAbove={<>{controls.attachmentTray}{attachmentStatus}</>}
                         onAccessoryAboveHeightChange={setComposerAttachmentTrayHeight}
                         autoFocus={visualFocusComposer}
                         cardActive={composerCardActive}
