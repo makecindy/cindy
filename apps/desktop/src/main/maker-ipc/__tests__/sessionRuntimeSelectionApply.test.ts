@@ -1557,6 +1557,7 @@ describe('switching away from a deleted custom provider connection', () => {
         select: () => ({
           from: (table: unknown) => ({
             where: () => ({
+              orderBy: () => ({ limit: async () => [] }),
               limit: async () => [row],
               get: async () => {
                 if (table === customProviders) {
