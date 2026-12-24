@@ -917,7 +917,12 @@
       "modelsEmpty": "They haven’t made any models available yet.",
       "pausedNote": "They’ve paused this share. You can use it again once they resume it.",
       "offlineNote": "Their computer is offline. You can use it again once it is back online.",
-      "needsUpdateNote": "They need to update Cindy before you can use this share."
+      "needsUpdateNote": "They need to update Cindy before you can use this share.",
+      "modelSettings": {
+        "configureAction": "Model settings",
+        "contextLimitHint": "Set your preferred default context window and auto-compaction threshold for this shared model on this computer.",
+        "localOnlyNote": "Applies only to sessions started from this computer using this shared provider; does not change the sharer’s settings."
+      }
     },
     "picker": {
       "unavailable": "Unavailable share",
@@ -5175,11 +5180,12 @@
           "contextLimitAria": "Context limit (tokens, K or M)",
           "compaction": {
             "title": "Automatic Compaction",
-            "hint": "Compact context at the selected usage percentage. Lower values compact earlier; engine limits still apply.",
+            "hint": "Defaults to the engine’s native compaction threshold without extra throttling. Drag to set a custom percentage.",
             "defaultBadge": "Default",
             "sliderAria": "Adjust the automatic compaction threshold",
             "restoreAria": "Restore the default automatic compaction ratio",
-            "timing": "Applies to all available engines for this model and source on subsequent runs, without interrupting a response."
+            "timing": "Applies to all available engines for this model and source on subsequent runs, without interrupting a response.",
+            "nativeValue": "Engine native"
           },
           "antigravityHydrogenDescription": "Designed for everyday coding and fast execution.",
           "contextLimitRoute": "Current {{tokens}} tokens",

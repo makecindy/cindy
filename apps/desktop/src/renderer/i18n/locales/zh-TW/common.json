@@ -913,7 +913,12 @@
       "modelsEmpty": "對方還沒有開放可用的模型。",
       "pausedNote": "對方暫停了這個分享，恢復後才能使用。",
       "offlineNote": "對方電腦不在線，上線後就能繼續使用。",
-      "needsUpdateNote": "對方的 Cindy 更新後才能使用這個分享。"
+      "needsUpdateNote": "對方的 Cindy 更新後才能使用這個分享。",
+      "modelSettings": {
+        "configureAction": "模型設定",
+        "contextLimitHint": "設定本機使用此共享模型時的預設上下文視窗與自動壓縮門檻。",
+        "localOnlyNote": "僅影響本機使用此共享供應商發起的任務，不會修改共享者的設定。"
+      }
     },
     "picker": {
       "unavailable": "已無法使用的分享",
@@ -5114,11 +5119,12 @@
           "contextLimitAria": "上下文上限（tokens、K、M 或萬）",
           "compaction": {
             "title": "自動壓縮",
-            "hint": "占用達到所選比例時整理上下文。比例越低，越早壓縮；實際時機仍受引擎限制。",
+            "hint": "預設跟隨引擎原生壓縮時機，不額外壓低門檻。拖動滑桿可自訂觸發比例。",
             "defaultBadge": "預設",
             "sliderAria": "調整自動壓縮觸發閾值",
             "restoreAria": "恢復自動壓縮比例的預設設定",
-            "timing": "套用至此來源下該模型的所有可用引擎。後續執行生效，不中斷正在產生的內容。"
+            "timing": "套用至此來源下該模型的所有可用引擎。後續執行生效，不中斷正在產生的內容。",
+            "nativeValue": "引擎原生"
           },
           "antigravityHydrogenDescription": "專為日常程式開發與快速執行設計。",
           "contextLimitRoute": "目前 {{tokens}} tokens",

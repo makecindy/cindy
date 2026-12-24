@@ -927,7 +927,12 @@
       "modelsEmpty": "Aún no han puesto a disposición ningún modelo.",
       "pausedNote": "Han pausado este uso compartido. Podrás volver a usarlo cuando lo reanuden.",
       "offlineNote": "Su computadora está desconectada. Puedes volver a usarlo cuando vuelva a estar en línea.",
-      "needsUpdateNote": "Necesitan actualizar Cindy antes de poder utilizar este recurso compartido."
+      "needsUpdateNote": "Necesitan actualizar Cindy antes de poder utilizar este recurso compartido.",
+      "modelSettings": {
+        "configureAction": "Configuración del modelo",
+        "contextLimitHint": "Define tu ventana de contexto predeterminada y el umbral de compactación automática para este modelo compartido en este equipo.",
+        "localOnlyNote": "Solo se aplica a las tareas iniciadas desde este equipo con este proveedor compartido; no cambia la configuración de quien comparte."
+      }
     },
     "picker": {
       "unavailable": "Recurso compartido no disponible",
@@ -5250,11 +5255,12 @@
           "contextLimitAria": "Límite de contexto (tokens, K o M)",
           "compaction": {
             "title": "Compactación automática",
-            "hint": "Compacta el contexto al alcanzar el porcentaje de uso seleccionado. Los valores más bajos compactan antes; los límites del motor siguen aplicándose.",
+            "hint": "Por defecto sigue el umbral nativo de compactación del motor sin reducirlo. Arrastra para definir un porcentaje personalizado.",
             "timing": "Se aplica a todos los motores disponibles para este modelo y origen en ejecuciones posteriores, sin interrumpir una respuesta.",
             "defaultBadge": "Predeterminado",
             "sliderAria": "Ajustar el umbral de compactación automática",
-            "restoreAria": "Restaurar la proporción de compactación automática predeterminada"
+            "restoreAria": "Restaurar la proporción de compactación automática predeterminada",
+            "nativeValue": "Nativo del motor"
           },
           "antigravityHydrogenDescription": "Diseñado para la programación diaria y la ejecución rápida.",
           "contextLimitRoute": "{{tokens}} tokens actuales",

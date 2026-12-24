@@ -917,7 +917,12 @@
       "modelsEmpty": "Pemilik belum membuka model yang bisa dipakai.",
       "pausedNote": "Pemilik menjeda berbagi ini. Bisa dipakai lagi setelah dilanjutkan.",
       "offlineNote": "Komputer pemilik offline. Bisa dipakai lagi setelah online.",
-      "needsUpdateNote": "Pemilik perlu memperbarui Cindy sebelum berbagi ini bisa dipakai."
+      "needsUpdateNote": "Pemilik perlu memperbarui Cindy sebelum berbagi ini bisa dipakai.",
+      "modelSettings": {
+        "configureAction": "Pengaturan model",
+        "contextLimitHint": "Atur batas jendela konteks default dan ambang pemadatan otomatis pilihan Anda untuk model bersama ini di komputer ini.",
+        "localOnlyNote": "Hanya berlaku untuk tugas yang dimulai dari komputer ini menggunakan penyedia bersama ini; tidak mengubah pengaturan pemilik."
+      }
     },
     "picker": {
       "unavailable": "Berbagi yang sudah tidak tersedia",
@@ -5161,11 +5166,12 @@
           "contextLimitAria": "Batas konteks (token, K, atau M)",
           "compaction": {
             "title": "Pemadatan otomatis",
-            "hint": "Padatkan konteks ketika pemakaian mencapai persentase yang dipilih. Semakin rendah nilainya, semakin awal pemadatan; waktu sebenarnya tetap dibatasi engine.",
+            "hint": "Secara default mengikuti ambang pemadatan bawaan mesin tanpa pembatasan tambahan. Geser untuk menetapkan persentase khusus.",
             "defaultBadge": "Default",
             "sliderAria": "Sesuaikan ambang pemadatan otomatis",
             "restoreAria": "Pulihkan rasio pemadatan otomatis default",
-            "timing": "Berlaku untuk semua engine yang tersedia untuk model dan sumber ini pada pemakaian berikutnya, tanpa menghentikan balasan yang sedang berjalan."
+            "timing": "Berlaku untuk semua engine yang tersedia untuk model dan sumber ini pada pemakaian berikutnya, tanpa menghentikan balasan yang sedang berjalan.",
+            "nativeValue": "Bawaan mesin"
           },
           "antigravityHydrogenDescription": "Dirancang untuk pengkodean sehari-hari dan eksekusi cepat.",
           "contextLimitRoute": "Sekarang {{tokens}} token",

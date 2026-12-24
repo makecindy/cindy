@@ -913,7 +913,12 @@
       "modelsEmpty": "对方还没有开放可用的模型。",
       "pausedNote": "对方暂停了这个分享，恢复后才能使用。",
       "offlineNote": "对方电脑不在线，上线后就能继续使用。",
-      "needsUpdateNote": "对方的 Cindy 更新后才能使用这个分享。"
+      "needsUpdateNote": "对方的 Cindy 更新后才能使用这个分享。",
+      "modelSettings": {
+        "configureAction": "模型设置",
+        "contextLimitHint": "设置本机使用此共享模型时的默认上下文窗口与自动压缩阈值。",
+        "localOnlyNote": "仅影响本机使用此共享供应商发起的任务，不会修改共享者的设置。"
+      }
     },
     "picker": {
       "unavailable": "已不可用的分享",
@@ -5114,11 +5119,12 @@
           "contextLimitAria": "上下文上限（tokens、K、M 或万）",
           "compaction": {
             "title": "自动压缩",
-            "hint": "占用达到所选比例时压缩上下文。比例越低，越早压缩；实际时机仍受引擎限制。",
+            "hint": "默认跟随引擎原生压缩时机，不额外压低阈值。拖动滑杆可自定义触发比例。",
             "timing": "用于此来源下该模型的所有可用引擎。后续运行生效，不中断正在生成的内容。",
             "defaultBadge": "默认",
             "sliderAria": "调整自动压缩触发阈值",
-            "restoreAria": "恢复自动压缩比例的默认设置"
+            "restoreAria": "恢复自动压缩比例的默认设置",
+            "nativeValue": "引擎原生"
           },
           "antigravityHydrogenDescription": "为日常编程和快速执行而设计。",
           "contextLimitRoute": "当前 {{tokens}} tokens",

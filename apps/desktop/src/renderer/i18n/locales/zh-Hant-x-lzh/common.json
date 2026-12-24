@@ -913,7 +913,12 @@
       "modelsEmpty": "彼尚未開放模型，且耐心候之。",
       "pausedNote": "彼已暫停此分享，復之乃可用。",
       "offlineNote": "彼機不在線，上線後即可續用。",
-      "needsUpdateNote": "須彼更新 Cindy，乃可用此分享。"
+      "needsUpdateNote": "須彼更新 Cindy，乃可用此分享。",
+      "modelSettings": {
+        "configureAction": "模型之設",
+        "contextLimitHint": "定本機用此共享模型時，常行上下文之限與自縮之率。",
+        "localOnlyNote": "唯施於本機用此共享所啟之務，不改共享者本設。"
+      }
     },
     "picker": {
       "unavailable": "已不可用之分享",
@@ -5114,11 +5119,12 @@
           "contextLimitAria": "上下文上限（tokens、K、M 或萬）",
           "compaction": {
             "title": "自縮",
-            "hint": "佔用達所擇比例時整理上下文。比例愈低，壓縮愈早；實際時機仍受引擎所限。",
+            "hint": "常從引擎本制而縮，不復強減。移滑桿可自定其率。",
             "timing": "施於此來源下該模型諸可用引擎。後續執行生效，不斷方生之內容。",
             "defaultBadge": "預設",
             "sliderAria": "調整自動壓縮門檻",
-            "restoreAria": "還原自動壓縮的預設比例"
+            "restoreAria": "還原自動壓縮的預設比例",
+            "nativeValue": "引擎本制"
           },
           "antigravityHydrogenDescription": "宜日常編程，執行迅捷。",
           "contextLimitRoute": "今 {{tokens}} tokens",

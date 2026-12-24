@@ -1448,3 +1448,34 @@ it.each([false, true])('drops a breakdown during a pending owner boundary at del
   reply.resolve({ status: 200, body: { ok: true, result: null } });
   await result;
 });
+
+it('negotiates model-context-limit v2 for remote agentDeviceId targets and rejects legacy Host when agentDeviceId is set', async () => {
+  const v1 = findHostIpcEntry('maker:model-context-limit:set')!;
+  const v2 = findHostIpcEntry('maker:model-context-limit:set:v2')!;
+  const resultPayload = {
+    catalogDefault: 200_000,
+    catalogMax: 400_000,
+    verified: true,
+    override: 300_000,
+    effective: 300_000,
+    isCustomized: true,
+    compaction: { pct: 90, isCustomized: false },
+  };
+  const { host, proxy } = fakeHost();
+  host.offered.set(v1.channel, hostIpcFingerprint(v1));
+  host.offered.set(v2.channel, hostIpcFingerprint(v2));
+  host.replies.push(() => ({ status: 200, body: { ok: true, result: resultPayload } }));
+  await expect(proxy().invoke(v1, [{ providerId: 'share:s1', agent: 'claude-code', modelId: 'm1', agentDeviceId: 'dev-host' }, 300_000]))
+    .resolves.toEqual(resultPayload);
+  expect(host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v2));
+
+  const legacy = fakeHost();
+  legacy.host.offered.set(v1.channel, hostIpcFingerprint(v1));
+  await expect(legacy.proxy().invoke(v1, [{ providerId: 'share:s1', agent: 'claude-code', modelId: 'm1', agentDeviceId: 'dev-host' }, 300_000]))
+    .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  expect(legacy.host.ipc).toHaveLength(0);
+  legacy.host.replies.push(() => ({ status: 200, body: { ok: true, result: resultPayload } }));
+  await expect(legacy.proxy().invoke(v1, [{ providerId: 'anthropic', agent: 'claude-code', modelId: 'm1' }, 300_000]))
+    .resolves.toEqual(resultPayload);
+  expect(legacy.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v1));
+});

@@ -917,7 +917,12 @@
       "modelsEmpty": "Es wurden noch keine Modelle bereitgestellt.",
       "pausedNote": "Diese Freigabe wurde pausiert. Du kannst sie wieder nutzen, sobald sie fortgesetzt wird.",
       "offlineNote": "Der freigebende Computer ist offline. Du kannst die Freigabe wieder nutzen, sobald er wieder online ist.",
-      "needsUpdateNote": "Cindy muss auf dem freigebenden Computer aktualisiert werden, bevor du diese Freigabe nutzen kannst."
+      "needsUpdateNote": "Cindy muss auf dem freigebenden Computer aktualisiert werden, bevor du diese Freigabe nutzen kannst.",
+      "modelSettings": {
+        "configureAction": "Modelleinstellungen",
+        "contextLimitHint": "Legen Sie das bevorzugte Standard-Kontextfenster und die Komprimierungsschwelle für dieses geteilte Modell auf diesem Computer fest.",
+        "localOnlyNote": "Gilt nur für Aufgaben, die auf diesem Computer mit diesem geteilten Anbieter gestartet werden; die Einstellungen des Anbieters bleiben unverändert."
+      }
     },
     "picker": {
       "unavailable": "Freigabe nicht verfügbar",
@@ -5175,11 +5180,12 @@
           "contextLimitAria": "Kontextlimit (Tokens, K oder M)",
           "compaction": {
             "title": "Automatische Komprimierung",
-            "hint": "Kontext beim gewählten Auslastungsprozentsatz komprimieren. Niedrigere Werte führen zu früherer Komprimierung; die Engine-Limits gelten weiterhin.",
+            "hint": "Folgt standardmäßig der nativen Komprimierungsschwelle der Engine. Ziehen Sie den Regler für einen eigenen Prozentsatz.",
             "timing": "Gilt für alle verfügbaren Engines für dieses Modell und diese Quelle bei nachfolgenden Durchläufen, ohne eine Antwort zu unterbrechen.",
             "defaultBadge": "Standard",
             "sliderAria": "Schwelle für die automatische Komprimierung anpassen",
-            "restoreAria": "Standardmäßiges Verhältnis der automatischen Komprimierung wiederherstellen"
+            "restoreAria": "Standardmäßiges Verhältnis der automatischen Komprimierung wiederherstellen",
+            "nativeValue": "Engine-Standard"
           },
           "antigravityHydrogenDescription": "Für alltägliche Programmieraufgaben und schnelle Ausführung.",
           "contextLimitRoute": "Aktuell {{tokens}} Tokens",

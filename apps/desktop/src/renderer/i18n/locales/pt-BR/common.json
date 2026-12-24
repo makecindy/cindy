@@ -927,7 +927,12 @@
       "modelsEmpty": "Nenhum modelo foi disponibilizado ainda.",
       "pausedNote": "Este compartilhamento foi pausado. Você poderá usá-lo novamente quando for retomado.",
       "offlineNote": "O computador da pessoa está offline. Você poderá usá-lo novamente quando ele voltar a ficar online.",
-      "needsUpdateNote": "A pessoa precisa atualizar o Cindy para que você possa usar este compartilhamento."
+      "needsUpdateNote": "A pessoa precisa atualizar o Cindy para que você possa usar este compartilhamento.",
+      "modelSettings": {
+        "configureAction": "Configurações do modelo",
+        "contextLimitHint": "Defina a janela de contexto padrão e o limite de compactação automática preferidos para este modelo compartilhado neste computador.",
+        "localOnlyNote": "Aplica-se apenas a tarefas iniciadas neste computador usando este provedor compartilhado; não altera as configurações de quem compartilhou."
+      }
     },
     "picker": {
       "unavailable": "Compartilhamento indisponível",
@@ -5250,11 +5255,12 @@
           "contextLimitAria": "Limite de contexto (tokens, K ou M)",
           "compaction": {
             "title": "Compactação automática",
-            "hint": "Compacta o contexto no percentual de uso selecionado. Valores menores compactam mais cedo; os limites do mecanismo continuam valendo.",
+            "hint": "Por padrão, segue o limite nativo de compactação do mecanismo sem redução extra. Arraste para definir uma porcentagem personalizada.",
             "timing": "Aplica-se a todos os mecanismos disponíveis para este modelo e fonte nas próximas execuções, sem interromper uma resposta.",
             "defaultBadge": "Padrão",
             "sliderAria": "Ajustar o limite de compactação automática",
-            "restoreAria": "Restaurar a proporção padrão de compactação automática"
+            "restoreAria": "Restaurar a proporção padrão de compactação automática",
+            "nativeValue": "Nativo do mecanismo"
           },
           "antigravityHydrogenDescription": "Projetado para programação diária e execução rápida.",
           "contextLimitRoute": "Atual: {{tokens}} tokens",

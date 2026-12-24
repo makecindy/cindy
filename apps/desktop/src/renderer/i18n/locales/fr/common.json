@@ -927,7 +927,12 @@
       "modelsEmpty": "Aucun modèle n'a encore été mis à disposition.",
       "pausedNote": "Ce partage a été mis en pause. Vous pourrez l'utiliser à nouveau dès sa reprise.",
       "offlineNote": "L'ordinateur de la personne est hors ligne. Vous pourrez l'utiliser à nouveau dès qu'il sera de nouveau en ligne.",
-      "needsUpdateNote": "La personne doit mettre à jour Cindy avant que vous puissiez utiliser ce partage."
+      "needsUpdateNote": "La personne doit mettre à jour Cindy avant que vous puissiez utiliser ce partage.",
+      "modelSettings": {
+        "configureAction": "Paramètres du modèle",
+        "contextLimitHint": "Définissez la fenêtre de contexte par défaut et le seuil de compactage automatique pour ce modèle partagé sur cet ordinateur.",
+        "localOnlyNote": "S’applique uniquement aux tâches lancées depuis cet ordinateur avec ce fournisseur partagé ; ne modifie pas les paramètres du partageur."
+      }
     },
     "picker": {
       "unavailable": "Partage indisponible",
@@ -5250,11 +5255,12 @@
           "contextLimitAria": "Limite de contexte (jetons, K ou M)",
           "compaction": {
             "title": "Compactage automatique",
-            "hint": "Compacter le contexte au pourcentage d'utilisation sélectionné. Une valeur plus basse compacte plus tôt ; les limites du moteur s'appliquent toujours.",
+            "hint": "Suit par défaut le seuil natif de compactage du moteur sans réduction supplémentaire. Faites glisser pour définir un pourcentage personnalisé.",
             "timing": "S'applique à tous les moteurs disponibles pour ce modèle et cette source lors des exécutions suivantes, sans interrompre une réponse.",
             "defaultBadge": "Par défaut",
             "sliderAria": "Ajuster le seuil de compactage automatique",
-            "restoreAria": "Rétablir le ratio de compactage automatique par défaut"
+            "restoreAria": "Rétablir le ratio de compactage automatique par défaut",
+            "nativeValue": "Natif du moteur"
           },
           "antigravityHydrogenDescription": "Conçu pour le développement au quotidien et l’exécution rapide.",
           "contextLimitRoute": "Actuellement {{tokens}} jetons",
