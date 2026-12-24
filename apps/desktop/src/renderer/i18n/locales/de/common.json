@@ -21673,6 +21673,7 @@
       },
       "renameFailed": "Umbenennen fehlgeschlagen",
       "pinFailed": "Vorgang fehlgeschlagen",
+      "projectPinSaveFailed": "Der Anheftstatus des Projekts konnte nicht gespeichert werden. Wenn das wiederholt passiert, lade die Protokolle unter Einstellungen → Info hoch.",
       "muteNotificationsFailed": "Benachrichtigungseinstellungen konnten nicht aktualisiert werden",
       "deleteFailed": "Löschen fehlgeschlagen, bitte erneut versuchen",
       "deleteUnconfirmed": "Die Löschung wurde noch nicht bestätigt. Aktualisiere die Aufgabenliste später, um den Status zu prüfen.",
@@ -27811,6 +27812,8 @@
     "reading": "Einstellungen auf „{{name}}“ werden gelesen…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "Cindy auf „{{name}}“ ist zu alt für die Übernahme. Aktualisiere Cindy auf dem anderen Computer und versuche es erneut",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Die Einstellungen konnten nicht gelesen werden. Prüfe die Verbindung dieses Computers und versuche es erneut.",
+      "SETUP_READ_FAILED": "Die Einstellungen von „{{name}}“ konnten nicht gelesen werden. Versuche es erneut.",
       "SETUP_SOURCE_UNAVAILABLE": "Die Einstellungen auf „{{name}}“ konnten nicht gelesen werden. Der Computer muss online sein und „Geräten desselben Kontos die Steuerung dieses Computers erlauben“ muss aktiviert sein",
       "SETUP_SNAPSHOT_INVALID": "Die Einstellungen von „{{name}}“ konnten nicht gelesen werden. Das passiert, wenn auf beiden Computern unterschiedliche Cindy-Versionen laufen; aktualisiere beide auf dieselbe Version und versuche es erneut",
       "SETUP_PLAN_EXPIRED": "Diese Liste ist abgelaufen. Lies die Einstellungen auf „{{name}}“ erneut",
