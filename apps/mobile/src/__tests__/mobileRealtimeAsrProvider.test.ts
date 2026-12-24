@@ -3,7 +3,7 @@ import { DEFAULT_MOBILE_VOICE_LITELLM_BASE_URL } from '@/config/env';
 import { i18n } from '@/i18n';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { serializeMobileDebugRecord } from '@/debug/mobileDebugRecord';
-import { VoiceInputController, VoiceTimelineLogger } from '@cindy/voice-input-core';
+import { BufferedAsrProvider, VoiceInputController, VoiceTimelineLogger } from '@cindy/voice-input-core';
 
 const GW_PROXY = `${DEFAULT_MOBILE_VOICE_LITELLM_BASE_URL}/proxy`;
 const GW_PROXY_WSS = GW_PROXY.replace(/^https/, 'wss');
@@ -347,6 +347,54 @@ describe('mobileRealtimeAsrProvider', () => {
       }
     },
   );
+
+  it.each([true, false])('aborts a buffered handshake without opening another candidate (volc=%s)', async volc => {
+    vi.useFakeTimers();
+    FakeSocket.instances = [];
+    const first = volc ? {
+      ...credential().asr, provider: 'litellm-volcengine-sauc-asr', mode: 'provider-native-websocket' as const,
+      protocolProfile: 'volcengine-sauc-duration' as const, resourceId: 'volc.seedasr.sauc.duration',
+    } : credential().asr;
+    const cred = credential({ asrProviderChain: [first, { ...credential().asr, provider: 'litellm-qwen3-asr-flash-realtime' }] });
+    const connectionProvider = vi.fn(managedChainConnection(cred));
+    const provider = new BufferedAsrProvider(createMobileAsrProvider(cred, {
+      connectionProvider, websocketFactory: FakeSocket,
+    }));
+    const events = vi.fn();
+    provider.onEvent(events);
+    try {
+      const settled = vi.fn();
+      const started = provider.start().then(settled, settled);
+      await waitForFakeSocketCount(1);
+      const socket = FakeSocket.instances[0];
+      provider.appendAudio(new Int16Array(1600).buffer);
+      await provider.stop();
+      const stateAtStop = socket.readyState;
+      await vi.advanceTimersByTimeAsync(0);
+      const settledAtStop = settled.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(5_001);
+      expect(connectionProvider).toHaveBeenCalledTimes(1);
+      expect(stateAtStop).toBe(3);
+      expect(settledAtStop).toBe(1);
+      await started;
+      const next = provider.start();
+      await waitForFakeSocketCount(2);
+      socket.open();
+      socket.onerror?.({ message: 'late' });
+      expect(socket.readyState).toBe(3);
+      expect(socket.sent).toEqual([]);
+      expect(events).not.toHaveBeenCalled();
+      const fresh = FakeSocket.instances[1];
+      fresh.open();
+      if (!volc) fresh.message({ type: 'session.updated' });
+      await next;
+      expect(provider.activeProviderKind).toBe(first.provider);
+      expect(events).toHaveBeenCalledOnce();
+    } finally {
+      await provider.stop();
+      vi.useRealTimers();
+    }
+  });
 
   it('cancels an in-flight fallback candidate before it can open a managed socket', async () => {
     FakeSocket.instances = [];

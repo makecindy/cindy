@@ -1,4 +1,5 @@
 import {
+  ASR_NETWORK_RECOVERY_MAX_ATTEMPTS,
   BufferedAsrProvider,
   DictationRefiner,
   HybridAsrProvider,
@@ -78,6 +79,7 @@ type MobileDictationRefiner = {
 };
 
 export type MobileVoiceStopOptions = VoiceInputStopOptions & {
+  interrupted?: boolean;
   cloudFlushBudgetMs?: number;
 };
 
@@ -98,7 +100,7 @@ type MobileVoiceControllerOptions = {
   onDeviceAsr?: AsrProvider | null;
   cloudFlushBudgetMs?: number;
   refiner?: MobileDictationRefiner | null;
-  connectionProvider?: (provider: string) => Promise<MobileCindyVoiceAsrConnection>;
+  connectionProvider?: (provider: string, signal?: AbortSignal) => Promise<MobileCindyVoiceAsrConnection>;
   refinerTargetProvider?: (provider: string, options?: { refreshAccessToken?: boolean }) => Promise<{
     url: string;
     authorization: string;
@@ -161,12 +163,13 @@ export function createMobileVoiceControllerSession(
     connectionProvider: options.connectionProvider,
     recognitionHints,
   });
+  const bufferedCloud = new BufferedAsrProvider(cloudAsr, ASR_NETWORK_RECOVERY_MAX_ATTEMPTS);
   const onDeviceAsr = options.onDeviceAsr ?? null;
   let startedSuccessfully = false;
   let managedRefinerWarmed = false;
   const hybridAsr = onDeviceAsr
     ? new HybridAsrProvider({
-      cloud: cloudAsr,
+      cloud: bufferedCloud,
       local: onDeviceAsr,
       cloudFlushBudgetMs: options.cloudFlushBudgetMs,
       onStatusChanged: (status) => {
@@ -178,7 +181,7 @@ export function createMobileVoiceControllerSession(
       onCloudTranscriptObserved: options.onCloudTranscriptObserved,
     })
     : null;
-  const asr: AsrProvider = hybridAsr ?? new BufferedAsrProvider(cloudAsr);
+  const asr = hybridAsr ?? bufferedCloud;
   const refiner = options.refiner === undefined
     ? createMobileRefiner(options.credential, {
       refinementContext: options.refinementContext,
@@ -256,6 +259,9 @@ export function createMobileVoiceControllerSession(
       action,
       phase,
       durationMs: Date.now() - runStartedAt,
+      engine: asr.activeProviderKind ?? 'unknown',
+      retryCount: asr.retryCount,
+      capturedAudioMs: audioLevels.summary().capturedAudioMs,
     });
   };
   const emitRetainedFailedAudioIfEligible = (flags?: { captureFailed?: boolean; cancelled?: boolean }): void => {
@@ -654,10 +660,11 @@ export function createMobileVoiceControllerSession(
       audioFailureError = null;
       controllerError = null;
       asrStartPromise = controller.start().then(() => {
+        if (startSignal.aborted) return;
         asrReady = true;
         logMobileVoice('debug', 'asr ready', { runId: runTag(), elapsedMs: Date.now() - runStartedAt });
       }, (error: unknown) => {
-        asrStartError = error;
+        if (!startSignal.aborted) asrStartError = error;
       });
       logMobileVoice('info', 'start', {
         runId: runTag(),
@@ -724,19 +731,20 @@ export function createMobileVoiceControllerSession(
           onError: (error) => {
             void handleAudioFailure(error);
           },
-        }).then((stop) => { stopAudio = stop; });
+        }).then(async (stop) => {
+          if (startSignal.aborted) await stop();
+          else stopAudio = stop;
+        });
         await audioOpening;
       } catch (error) {
-        if (currentRunPhase() === 'cancelled' || startSignal.aborted) {
-          await controller.cancel().catch(() => undefined);
-          return;
-        }
+        if (currentRunPhase() === 'cancelled' || startSignal.aborted) return;
         runPhase = 'failed';
         await controller.cancel().catch(() => undefined);
         logMobileVoiceFailure('start failed', 'microphone', error);
         reportFailure('microphone', classifyMobileVoiceFailure(error));
         throw redactMobileVoiceError(error, options.credential);
       }
+      if (startSignal.aborted) return;
       if (captureTornDown() && stopAudio) {
         await stopNativeCapture();
       }
@@ -745,9 +753,7 @@ export function createMobileVoiceControllerSession(
         return;
       }
       await asrStartPromise;
-      if (currentRunPhase() === 'cancelled') {
-        return;
-      }
+      if (currentRunPhase() === 'cancelled' || startSignal.aborted) return;
       if (asrStartError) {
         runPhase = 'failed';
         if (stopAudio) {
@@ -772,6 +778,22 @@ export function createMobileVoiceControllerSession(
     },
     async stop(stopOptions?: MobileVoiceStopOptions) {
       if (runPhase === 'running') runPhase = 'stopping';
+      if (stopOptions?.interrupted && runPhase === 'stopping') {
+        captureStopRequestedAt = Date.now();
+        failedAudioAccumulator.clear();
+        if (!asrReady || !stopAudio) {
+          runPhase = 'cancelled';
+          captureAbort?.abort();
+          void controller.cancel().catch(() => undefined);
+          void stopNativeCapture();
+        } else {
+          await controller.interrupt(stopNativeCapture, stopOptions.cloudFlushBudgetMs ?? 250, stopOptions.stableWaitMs ?? 50);
+          runPhase = 'cancelled';
+        }
+        publishPendingDraftNow();
+        cancelPendingDraftPublish();
+        return latestDraft;
+      }
       if (stopOptions?.cloudFlushBudgetMs !== undefined && hybridAsr) {
         hybridAsr.setFlushBudget(stopOptions.cloudFlushBudgetMs);
       }
@@ -838,15 +860,10 @@ export function createMobileVoiceControllerSession(
       captureAbort?.abort();
       captureAbort = null;
       failedAudioAccumulator.clear();
-      try {
-        if (stopAudio) {
-          const stop = stopAudio;
-          stopAudio = null;
-          await stop();
-        }
-      } finally {
-        await controller.cancel();
-      }
+      const cancel = controller.cancel();
+      const stop = stopAudio;
+      stopAudio = null;
+      await Promise.all([cancel, stop?.()]);
     },
     currentDraft() {
       return readCurrentDraft();
@@ -866,11 +883,7 @@ export function createMobileVoiceControllerSession(
     options.onError?.(redactMobileVoiceCredentialText(error, options.credential));
     const stop = stopAudio;
     stopAudio = null;
-    try {
-      await stop?.();
-    } finally {
-      await controller.cancel().catch(() => undefined);
-    }
+    await Promise.all([controller.cancel().catch(() => undefined), stop?.()]);
   }
 
   async function stopNativeCapture(): Promise<void> {
