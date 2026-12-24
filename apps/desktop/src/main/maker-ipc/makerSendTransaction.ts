@@ -357,6 +357,7 @@ export interface MakerSendTransactionSession {
   codexThreadMayHaveRollout?: boolean;
   isTurnRunning(): boolean;
   hasPendingAsyncQuestions?(): boolean;
+  hasAcceptedMcpServer?(name: string): boolean | undefined;
   getPluginEngineCommandNames?(): readonly string[];
   hasRecyclableProjectResourceDrift?(): boolean;
   send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult>;
