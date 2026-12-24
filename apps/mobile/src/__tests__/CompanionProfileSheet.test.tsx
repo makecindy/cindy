@@ -81,14 +81,14 @@ vi.mock('@/session/CompanionImportSheet', async () => {
 });
 vi.mock('@/session/CompanionModelChain', () => ({ readCompanionModelChain: (v: string) => JSON.parse(v || '[]'), CompanionModelChain: (p: any) => { h.model = p; if (!p.single) h.primary = p; return null; }, CompanionModelPicker: (p: any) => { h.picker = p; return null; } }));
 vi.mock('@/voice-call/MobileVoiceSettingsSheet', () => ({ MobileVoiceSettingsSheet: () => null }));
-import { CompanionProfileSheet, CompanionCreateSheet } from '@/session/CompanionProfileSheet';
+import { clearCompanionProfileCache, CompanionProfileSheet, CompanionCreateSheet } from '@/session/CompanionProfileSheet';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const resource = { ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, display: { title: 'Cindy' }, links: [], revision: 'v1' };
 const panel = { id: 'profile', values: { name: 'Cindy' }, action: { id: 'grant', label: 'Save', fields: [{ id: 'name', label: 'Name', kind: 'text' }] } };
 let root: Root | undefined;
 async function render() { root ??= createRoot(document.createElement('div')); await act(async () => root!.render(createElement(CompanionProfileSheet, { visible: true, resource, collectionId: 'teammates', deviceId: 'host', deviceName: 'Mac', online: true, onClose: h.close, onClosed: h.closed, onDeleted: h.deleted, onOpenSearch() {} }))); }
 beforeEach(() => { vi.clearAllMocks(); h.account = 1; h.read.mockResolvedValue({ resource, panels: [panel, { ...panel, id: 'models', values: { modelChain: '[]', followsDefault: false }, action: { id: 'model-grant', fields: [{ id: 'modelChain', kind: 'multiline' }, { id: 'followsDefault', kind: 'toggle' }] } }] }); h.invoke.mockResolvedValue({ effects: [] }); });
-afterEach(() => { act(() => root?.unmount()); root = undefined; });
+afterEach(() => { act(() => root?.unmount()); root = undefined; clearCompanionProfileCache(); setMobileAuthOwner(null); });
 it('keeps the draft and page when saving during dismissal fails', async () => {
   await render(); await act(async () => h.view.onOpen('profile'));
   await act(async () => h.view.onChange({ name: 'Unsaved' }));
@@ -561,4 +561,89 @@ it('opens per-buddy wallpaper settings after dismissing the sheet without requir
     pathname: '/settings/wallpaper',
     params: { companionKey: 'remote:host:bot', companionName: 'Cindy' },
   });
+});
+
+it('preserves cached single-action editor drafts during background revalidation and surfaces revision conflicts', async () => {
+  setMobileAuthOwner('acct-editor-draft', 'global');
+  await render();
+  const skillRef = { ...resource.ref, id: 'settings:bot/skills/learned' };
+  const skillV1 = { id: 'skill', values: { body: 'Original' }, action: { id: 'skill-save', label: 'Save', fields: [{ id: 'body', label: 'Content', kind: 'multiline' }] } };
+  const skillProfileV1 = { resource: { ...resource, ref: skillRef, revision: 'v1' }, panels: [skillV1] };
+  h.read.mockResolvedValueOnce(skillProfileV1);
+  await act(async () => h.view.onEditor('settings:bot/skills/learned'));
+  await act(async () => h.view.onOpen('home'));
+
+  let resolveSame!: (value: unknown) => void;
+  h.read.mockImplementationOnce(() => new Promise(resolve => { resolveSame = resolve; }));
+  await act(async () => h.view.onEditor('settings:bot/skills/learned'));
+  expect(h.view.loading).toBe(false);
+  expect(h.view.values.body).toBe('Original');
+
+  await act(async () => h.view.onChange({ body: 'Draft during same-rev refresh' }));
+  await act(async () => resolveSame(skillProfileV1));
+  expect(h.view.values.body).toBe('Draft during same-rev refresh');
+  expect(h.view.dirty).toBe(true);
+  expect(h.view.conflict).toBe(false);
+
+  h.read.mockResolvedValueOnce(skillProfileV1).mockResolvedValueOnce({ resource, panels: [panel] });
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.invoke.mock.calls[0][2].input).toEqual({ body: 'Draft during same-rev refresh' });
+  await act(async () => h.view.onOpen('home'));
+
+  let resolveNewer!: (value: unknown) => void;
+  h.read.mockImplementationOnce(() => new Promise(resolve => { resolveNewer = resolve; }));
+  await act(async () => h.view.onEditor('settings:bot/skills/learned'));
+  await act(async () => h.view.onChange({ body: 'Draft during conflict refresh' }));
+  const skillProfileV2 = {
+    resource: { ...resource, ref: skillRef, revision: 'v2' },
+    panels: [{ ...skillV1, values: { body: 'Desktop edit' } }],
+  };
+  await act(async () => resolveNewer(skillProfileV2));
+  expect(h.view.values.body).toBe('Draft during conflict refresh');
+  expect(h.view.conflict).toBe(true);
+  expect(h.view.error).toBe(false);
+
+  h.invoke.mockClear();
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.invoke).not.toHaveBeenCalled();
+
+  await act(async () => h.view.onDiscard(true));
+  const discard = h.alert.mock.calls.at(-1)?.[2]?.find((btn: any) => btn.style === 'destructive');
+  await act(async () => discard.onPress());
+  expect(h.view.conflict).toBe(false);
+  expect(h.view.dirty).toBe(false);
+  expect(h.view.values.body).toBe('Desktop edit');
+});
+
+it('preserves multi-panel cached editor selection and ignores stale editor responses after navigating away', async () => {
+  setMobileAuthOwner('acct-editor-multi', 'global');
+  await render();
+  const multiRef = { ...resource.ref, id: 'settings:bot/connections' };
+  const panelA = { id: 'panel-a', values: { token: 'old-a' }, action: { id: 'save-a', label: 'Save A', fields: [{ id: 'token', label: 'Token', kind: 'text' }] } };
+  const panelB = { id: 'panel-b', values: { token: 'old-b' }, action: { id: 'save-b', label: 'Save B', fields: [{ id: 'token', label: 'Token', kind: 'text' }] } };
+  const multiV1 = { resource: { ...resource, ref: multiRef, revision: 'v1' }, panels: [panelA, panelB] };
+  h.read.mockResolvedValueOnce(multiV1);
+  await act(async () => h.view.onEditor('settings:bot/connections'));
+  await act(async () => h.view.onOpen('home'));
+
+  let resolveMulti!: (value: unknown) => void;
+  h.read.mockImplementationOnce(() => new Promise(resolve => { resolveMulti = resolve; }));
+  await act(async () => h.view.onEditor('settings:bot/connections'));
+  await act(async () => h.view.onEditorPanel(panelA));
+  await act(async () => h.view.onChange({ token: 'draft-a' }));
+  await act(async () => resolveMulti(multiV1));
+  expect(h.view.panel?.id).toBe('panel-a');
+  expect(h.view.values.token).toBe('draft-a');
+  expect(h.view.conflict).toBe(false);
+
+  await act(async () => h.view.onOpen('home'));
+  let resolveStale!: (value: unknown) => void;
+  h.read.mockImplementationOnce(() => new Promise(resolve => { resolveStale = resolve; }));
+  await act(async () => h.view.onEditor('settings:bot/connections'));
+  await act(async () => h.view.onOpen('profile'));
+  await act(async () => h.view.onChange({ name: 'Profile draft' }));
+  await act(async () => resolveStale(multiV1));
+  expect(h.view.page).toBe('profile');
+  expect(h.view.values.name).toBe('Profile draft');
+  expect(h.view.error).toBe(false);
 });

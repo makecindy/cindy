@@ -46,7 +46,8 @@ vi.mock('@/session/CompanionProfileNativeView', () => ({ CompanionProfileNativeV
 vi.mock('@/voice-call/MobileVoiceSettingsSheet', () => ({ MobileVoiceSettingsSheet: () => null }));
 vi.mock('@/session/CompanionCreateNativeView', () => ({ CompanionCreateNativeView: () => { throw new Error('iOS view on Android'); } }));
 vi.mock('@/session/CompanionModelChain', () => ({ readCompanionModelChain: () => [], CompanionModelChain: () => null, CompanionModelPicker: () => null }));
-import { CompanionProfileSheet } from '@/session/CompanionProfileSheet';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { clearCompanionProfileCache, CompanionProfileSheet } from '@/session/CompanionProfileSheet';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const resource = { ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, display: { title: 'Cindy' }, links: [], revision: 'v1' };
@@ -69,7 +70,7 @@ beforeEach(() => {
   h.read.mockResolvedValue({ resource, panels: [profilePanel()] });
   h.invoke.mockResolvedValue({ effects: [] });
 });
-afterEach(() => { act(() => root?.unmount()); root = undefined; });
+afterEach(() => { act(() => root?.unmount()); root = undefined; clearCompanionProfileCache(); setMobileAuthOwner(null); });
 
 it('keeps a host-disabled action read-only like iOS', async () => {
   h.read.mockResolvedValue({ resource, panels: [profilePanel(true)] });
@@ -106,4 +107,46 @@ it('closes after discarding an offline draft, and still saves an online draft fi
   expect(h.alert).not.toHaveBeenCalled();
   expect(h.invoke.mock.calls[0][2].input).toEqual({ name: 'Saved on close' });
   expect(h.close).toHaveBeenCalledOnce();
+});
+
+it('preserves cached editor drafts during revalidation and exposes conflict reload on Android', async () => {
+  setMobileAuthOwner('acct-android-editor', 'global');
+  const skillsRef = { ...resource.ref, id: 'settings:bot/skills' };
+  const skillPanel = (body: string) => ({
+    id: 'skill',
+    values: { body },
+    action: { id: 'skill-save', label: 'Save', fields: [{ id: 'body', label: 'Body', kind: 'text' }] },
+  });
+  const rootProfile = {
+    resource,
+    panels: [
+      profilePanel(),
+      { id: 'skills', values: {}, entries: [{ id: 'e1', title: 'Skill', resourceId: 'settings:bot/skills/learned' }] },
+    ],
+  };
+  h.read.mockResolvedValueOnce(rootProfile);
+  await render();
+
+  h.read.mockResolvedValueOnce({ resource: { ...resource, ref: skillsRef, revision: 'v1' }, panels: [skillPanel('Original')] });
+  await act(async () => h.pressables['companionProfile.skills'].onPress());
+  await act(async () => h.pressables['companionProfile.personalSkills'].onPress());
+  await act(async () => h.sheet.onBack());
+
+  let resolveRevalidate!: (value: unknown) => void;
+  h.read.mockImplementationOnce(() => new Promise(resolve => { resolveRevalidate = resolve; }));
+  await act(async () => h.pressables['companionProfile.personalSkills'].onPress());
+  expect(h.inputs.Body.value).toBe('Original');
+
+  await act(async () => h.inputs.Body.onChangeText('Android draft'));
+  await act(async () => resolveRevalidate({
+    resource: { ...resource, ref: skillsRef, revision: 'v2' },
+    panels: [skillPanel('Desktop edit')],
+  }));
+  expect(h.inputs.Body.value).toBe('Android draft');
+  expect(h.buttons['devices.companionProfile.save'].disabled).toBe(true);
+  expect(h.buttons['devices.companionProfile.discardAndReload']).toBeDefined();
+
+  await act(async () => h.buttons['devices.companionProfile.discardAndReload'].onPress());
+  await act(async () => alertButton('devices.companions.automation.discard').onPress!());
+  expect(h.inputs.Body.value).toBe('Desktop edit');
 });
