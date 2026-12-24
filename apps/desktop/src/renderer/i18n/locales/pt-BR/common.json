@@ -5262,6 +5262,7 @@
             "defaultBadge": "Padrão",
             "sliderAria": "Ajustar o limite de compactação automática",
             "restoreAria": "Restaurar a proporção padrão de compactação automática",
+            "codexCeiling": "O Codex limita o limiar de compactação automática a {{max}}% da janela de contexto total.",
             "nativeValue": "Nativo do mecanismo"
           },
           "antigravityHydrogenDescription": "Projetado para programação diária e execução rápida.",
@@ -21892,6 +21893,7 @@
       },
       "renameFailed": "Falha ao renomear",
       "pinFailed": "Falha na operação",
+      "projectPinSaveFailed": "Não foi possível salvar o estado de fixação do projeto. Se isso voltar a acontecer, envie os logs em Configurações → Sobre.",
       "muteNotificationsFailed": "Falha ao atualizar as configurações de notificação",
       "deleteFailed": "Falha ao excluir. Tente novamente",
       "deleteUnconfirmed": "A exclusão ainda não foi confirmada. Atualize a lista de tarefas mais tarde para verificar.",
@@ -28109,6 +28111,8 @@
     "reading": "Lendo as configurações de “{{name}}”…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "O Cindy em “{{name}}” é antigo demais para transferir. Atualize o Cindy naquele computador e tente novamente",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Não foi possível ler as configurações. Verifique a conexão deste computador e tente novamente.",
+      "SETUP_READ_FAILED": "Não foi possível ler as configurações de “{{name}}”. Tente novamente.",
       "SETUP_SOURCE_UNAVAILABLE": "Não foi possível ler as configurações de “{{name}}”. Aquele computador precisa estar on-line com “Permitir que dispositivos da mesma conta controlem este computador” ativado",
       "SETUP_SNAPSHOT_INVALID": "Não foi possível ler as configurações de “{{name}}”. Isso acontece quando os dois computadores usam versões diferentes do Cindy; atualize os dois para a mesma versão e tente novamente",
       "SETUP_PLAN_EXPIRED": "Esta lista expirou. Leia as configurações de “{{name}}” novamente",

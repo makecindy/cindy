@@ -5262,6 +5262,7 @@
             "defaultBadge": "Par défaut",
             "sliderAria": "Ajuster le seuil de compactage automatique",
             "restoreAria": "Rétablir le ratio de compactage automatique par défaut",
+            "codexCeiling": "Codex limite le seuil de compression automatique à {{max}} % de la fenêtre de contexte totale.",
             "nativeValue": "Natif du moteur"
           },
           "antigravityHydrogenDescription": "Conçu pour le développement au quotidien et l’exécution rapide.",
@@ -21892,6 +21893,7 @@
       },
       "renameFailed": "Échec du renommage",
       "pinFailed": "Échec de l'opération",
+      "projectPinSaveFailed": "Impossible d’enregistrer l’état d’épinglage du projet. Si le problème se répète, envoyez les journaux depuis Paramètres → À propos.",
       "muteNotificationsFailed": "Échec de la mise à jour des paramètres de notification",
       "deleteFailed": "Échec de la suppression, veuillez réessayer",
       "deleteUnconfirmed": "La suppression n’a pas encore été confirmée. Actualisez la liste des tâches un peu plus tard pour vérifier.",
@@ -28109,6 +28111,8 @@
     "reading": "Lecture des réglages de « {{name}} »…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "La version de Cindy sur « {{name}} » est trop ancienne pour le transfert. Mettez Cindy à jour sur cet ordinateur-là, puis réessayez",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Impossible de lire les réglages. Vérifiez la connexion de cet ordinateur et réessayez.",
+      "SETUP_READ_FAILED": "Impossible de lire les réglages de « {{name}} ». Réessayez.",
       "SETUP_SOURCE_UNAVAILABLE": "Impossible de lire les réglages de « {{name}} ». Cet ordinateur-là doit être en ligne avec « Autoriser les appareils du même compte à contrôler cette machine » activé",
       "SETUP_SNAPSHOT_INVALID": "Les réglages de « {{name}} » n'ont pas pu être lus. Cela arrive lorsque les deux ordinateurs utilisent des versions différentes de Cindy ; mettez-les à jour vers la même version, puis réessayez",
       "SETUP_PLAN_EXPIRED": "Cette liste a expiré. Relisez les réglages de « {{name}} »",
