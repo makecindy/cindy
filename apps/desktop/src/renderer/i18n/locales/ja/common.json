@@ -3790,7 +3790,8 @@
             "hint": "ASR サービスが実装しているメッセージ形式を選択します。",
             "ariaLabel": "カスタムリアルタイム ASR プロトコル",
             "openai": "OpenAI 文字起こし",
-            "qwen": "Qwen リアルタイム ASR"
+            "qwen": "Qwen リアルタイム ASR",
+            "openaiHttpBatch": "OpenAI 互換 HTTP バッチ文字起こし"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3801,7 +3802,8 @@
           "model": {
             "label": "ASR モデル",
             "hint": "サービスが受け付ける音声認識モデル ID を入力します。",
-            "placeholder": "音声認識モデル ID"
+            "placeholder": "音声認識モデル ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API キー",
@@ -3812,7 +3814,25 @@
             "savedPlaceholder": "キーは保存済みです。新しい値で置き換えられます",
             "clear": "キーを削除"
           },
-          "save": "音声サービスを保存"
+          "save": "音声サービスを保存",
+          "httpBatchNotice": "録音終了後に OpenAI 互換の POST /v1/audio/transcriptions エンドポイントを呼び出します。専用の URL とキーを入力するか、設定済みの OpenAI 互換モデルプロバイダーを再利用できます。",
+          "providerSource": {
+            "label": "接続元",
+            "hint": "専用の HTTP URL とキーを入力するか、設定済みの OpenAI 互換モデルプロバイダーを再利用します。",
+            "ariaLabel": "カスタム HTTP バッチ ASR の接続元",
+            "standalone": "カスタム URL と API キー",
+            "standaloneHint": "下で設定した URL とローカル暗号化保存された API キーを使用",
+            "unsupported": "このモデルプロバイダーは HTTP バッチ文字起こしに対応していません。",
+            "missingKey": "このモデルプロバイダーには API キーが保存されていません。",
+            "unavailable": "選択したモデルプロバイダーは利用できないか、設定されていません。",
+            "activeEndpoint": "選択したモデルプロバイダーの認証情報とアドレスを再利用: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "ベース URL またはエンドポイント URL",
+            "hint": "https:// のベース URL（ローカルループバックのみ http:// 可）または /v1/audio/transcriptions の完全な URL を入力します。/v1 は重複しません。",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "認証情報・#フラグメント・未対応のクエリパラメーターを含まない有効な https:// URL（ローカルループバックのみ http:// 可）を入力してください。"
+          }
         },
         "credential": {
           "gatewayKey": "AI ゲートウェイが選択したリアルタイム ASR ルートに対応している必要があります",
@@ -3826,7 +3846,8 @@
           "elevenlabsMissing": "ElevenLabs キー（環境変数）が未設定のため、このモデルは使用できません。",
           "customAsrConfigMissing": "音声入力を開始する前に、リアルタイム ASR サービスの設定をすべて入力して保存してください。",
           "customAsrKeyMissing": "カスタムリアルタイム ASR サービスの API キーを入力して保存してください。",
-          "codexRealtimeUnsupported": "Codex ログインはリアルタイム音声認識には使用できません。対応する ASR サービスを選択してください。"
+          "codexRealtimeUnsupported": "Codex ログインはリアルタイム音声認識には使用できません。対応する ASR サービスを選択してください。",
+          "customAsrProviderUnavailable": "選択したモデルプロバイダーは利用できないか、HTTP バッチ文字起こしに対応していません。"
         },
         "manageProviders": "モデルプロバイダーを開く",
         "reset": "既定に戻す",

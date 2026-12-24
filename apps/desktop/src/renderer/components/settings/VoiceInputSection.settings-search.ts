@@ -346,6 +346,10 @@ export const voiceInputSettings = defineSettings({
         value: 'qwen-realtime',
         labelKey: 'settings.voiceInput.serviceSource.customAsr.protocol.qwen',
       },
+      {
+        value: 'openai-http-batch',
+        labelKey: 'settings.voiceInput.serviceSource.customAsr.protocol.openaiHttpBatch',
+      },
     ],
   },
   customAsrWebsocketUrl: {

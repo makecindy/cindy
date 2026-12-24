@@ -3828,7 +3828,8 @@
             "hint": "Choose the message format implemented by the ASR service.",
             "ariaLabel": "Custom realtime ASR protocol",
             "openai": "OpenAI transcription",
-            "qwen": "Qwen realtime ASR"
+            "qwen": "Qwen realtime ASR",
+            "openaiHttpBatch": "OpenAI-compatible HTTP batch"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3839,7 +3840,8 @@
           "model": {
             "label": "ASR model",
             "hint": "The exact speech-recognition model accepted by this service.",
-            "placeholder": "Speech-recognition model ID"
+            "placeholder": "Speech-recognition model ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API key",
@@ -3850,7 +3852,25 @@
             "savedPlaceholder": "Key saved — enter a new value to replace it",
             "clear": "Remove key"
           },
-          "save": "Save voice service"
+          "save": "Save voice service",
+          "httpBatchNotice": "Calls an OpenAI-compatible POST /v1/audio/transcriptions endpoint after recording stops. You can enter a dedicated endpoint and key, or reuse a configured OpenAI-compatible model provider.",
+          "providerSource": {
+            "label": "Connection source",
+            "hint": "Enter a dedicated HTTP endpoint and key, or reuse a configured OpenAI-compatible model provider.",
+            "ariaLabel": "Custom HTTP batch ASR connection source",
+            "standalone": "Custom URL and API key",
+            "standaloneHint": "Uses the URL and locally encrypted API key configured below",
+            "unsupported": "This model provider is not supported for HTTP batch transcription.",
+            "missingKey": "No API key is saved for this model provider.",
+            "unavailable": "The selected model provider is unavailable or no longer configured.",
+            "activeEndpoint": "Reusing credentials and endpoint from the selected model provider: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "Base URL or endpoint URL",
+            "hint": "Enter an https:// base URL (http:// only for local loopback) or full /v1/audio/transcriptions URL. Paths are normalized without duplicating /v1.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Enter a valid https:// URL (http:// only for local loopback) without credentials, a #fragment, or unsupported query parameters."
+          }
         },
         "credential": {
           "gatewayKey": "Requires your AI gateway to support this realtime ASR route",
@@ -3864,7 +3884,8 @@
           "elevenlabsMissing": "No ElevenLabs key configured (environment variable); this model is unavailable.",
           "customAsrConfigMissing": "Complete and save the realtime ASR service settings before starting voice input.",
           "customAsrKeyMissing": "Add and save an API key for the custom realtime ASR service.",
-          "codexRealtimeUnsupported": "Codex sign-in cannot be used for realtime speech recognition. Choose a supported ASR service."
+          "codexRealtimeUnsupported": "Codex sign-in cannot be used for realtime speech recognition. Choose a supported ASR service.",
+          "customAsrProviderUnavailable": "The selected model provider is unavailable or does not support HTTP batch transcription."
         },
         "manageProviders": "Open model providers",
         "reset": "Reset to default",
