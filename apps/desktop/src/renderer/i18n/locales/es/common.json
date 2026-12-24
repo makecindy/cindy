@@ -14907,7 +14907,10 @@
         "allBotsHint": "Solo amigos",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Abrir chat directo",
-        "copyName": "Copiar nombre"
+        "copyName": "Copiar nombre",
+        "myBuddyTag": "Mi amigo",
+        "inThreadHint": "Este hilo",
+        "recentHint": "Reciente"
       },
       "composer": {
         "label": "Mensaje de chat grupal",

@@ -14709,7 +14709,10 @@
         "allBotsHint": "僅同伴",
         "memberAction": "@ {{name}}",
         "openDirectChat": "啟私談",
-        "copyName": "錄其名"
+        "copyName": "錄其名",
+        "myBuddyTag": "吾之同伴",
+        "inThreadHint": "此話題",
+        "recentHint": "近來相關"
       },
       "composer": {
         "label": "群議之訊",

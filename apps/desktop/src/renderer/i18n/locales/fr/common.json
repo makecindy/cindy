@@ -14907,7 +14907,10 @@
         "allBotsHint": "Amis uniquement",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Ouvrir la discussion privée",
-        "copyName": "Copier le nom"
+        "copyName": "Copier le nom",
+        "myBuddyTag": "Mon ami",
+        "inThreadHint": "Ce fil",
+        "recentHint": "Récent"
       },
       "composer": {
         "label": "Message de la conversation de groupe",

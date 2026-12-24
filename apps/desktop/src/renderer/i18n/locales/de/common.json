@@ -14780,7 +14780,10 @@
         "allBotsHint": "Nur Freunde",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Direktchat öffnen",
-        "copyName": "Namen kopieren"
+        "copyName": "Namen kopieren",
+        "myBuddyTag": "Mein Freund",
+        "inThreadHint": "Dieser Thread",
+        "recentHint": "Zuletzt"
       },
       "composer": {
         "label": "Gruppenchat-Nachricht",

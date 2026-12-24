@@ -1,5 +1,5 @@
 import { activeBotGroupSlowmodeSeconds, canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
+import { canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork, type BotGroupMentionContextInput } from '@cindy/maker-shared/botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
 import { canResumeGroupMentionReading, claimGroupMentionPaneReading, invalidateGroupMentionReadingIntent, useGroupMentionPaneFocus, useGroupMentionReadingPreviewGuard } from './useGroupMentionPaneFocus';
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
@@ -831,6 +831,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     () => (root ? [root, ...realReplies] : realReplies),
     [root, realReplies],
   );
+  const mentionContext = useMemo<BotGroupMentionContextInput>(() => ({
+    mode: 'thread',
+    messages: threadMessages,
+    rootMessage: root ?? null,
+    quoteMessageId: quoteDraft?.messageId ?? null,
+    quoteAuthorName: quoteDraft?.authorName ?? null,
+    activeSpeakerIds: speakers.map(speaker => speaker.member.botId),
+  }), [threadMessages, root, quoteDraft?.authorName, quoteDraft?.messageId, speakers]);
   const {
     editingMessageId,
     startEdit: startEditThreadMessage,
@@ -1272,6 +1280,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
           ) : (
             <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
               mode="thread"
+              mentionContext={mentionContext}
               groupId={group.id}
               draftKey={attachmentScope}
               attachmentScope={attachmentScope}

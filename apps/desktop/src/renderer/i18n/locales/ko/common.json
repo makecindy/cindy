@@ -14709,7 +14709,10 @@
         "allBotsHint": "동반자만",
         "memberAction": "@ {{name}}",
         "openDirectChat": "1:1 채팅 열기",
-        "copyName": "이름 복사"
+        "copyName": "이름 복사",
+        "myBuddyTag": "내 동반자",
+        "inThreadHint": "이 스레드",
+        "recentHint": "최근"
       },
       "composer": {
         "label": "그룹 채팅 메시지",
