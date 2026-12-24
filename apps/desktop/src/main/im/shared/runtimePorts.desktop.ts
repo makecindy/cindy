@@ -13,6 +13,8 @@ import { listPluginEngineViews, listPluginEngineViewsForAdmission } from '../../
 import { readDeviceProviderViews } from '../../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines } from '../../remote-agent/controller/deviceCatalog.desktop.js';
 import { remoteBackgroundInvoke } from '../../device-link/index.js';
+import { runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { runOutsideTaskActionContext } from '../../maker-ipc/taskActionAuthorization.js';
 import { isPlaceholderDeviceName, readLastKnownDeviceNames } from '../../device-link/settings-store.desktop.js';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare.js';
 import { agentHandoffPending } from '../../maker-ipc/agentHandoffPendingSingleton.js';
@@ -31,7 +33,11 @@ import { readAutoReviewHistoryPage } from '../../localDb/ipc/messages.js';
 
 export function bindDesktopImRuntime(): void {
   bindImRuntimePorts({
-    runInbound: regionalClientGate.runInbound,
+    runInbound(channel, operation, source) {
+      if (channel !== 'feishu' || source !== 'teammate') return regionalClientGate.runInbound(channel, operation, source);
+      return regionalClientGate.runInbound(channel, check =>
+        runOutsideTaskActionContext(() => runOutsideDeviceLinkInvokeContext(() => operation(check))), source);
+    },
     personalTransport: channel => channel === 'discord' ? discordIm : channel === 'feishu' ? feishuIm
       : channel === 'telegram' ? telegramIm : undefined,
     maker: () => getMaker(),
