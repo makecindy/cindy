@@ -18571,6 +18571,7 @@
         "overflowDescriptionRemote": "今远程差事之上下文已用 {{used}} / {{total}}（约 {{pct}}%），不能安然切换至此小窗口模型。请留今之模型，或新开差事后再择。"
       },
       "agentSwitch": {
+        "keepCurrentModel": "仍用今模",
         "engineNotReady": "引擎已切换，然新引擎启动未成；遣讯时将自再试",
         "waitingForCompaction": "俟上下文压缩毕，再登记切换模型…",
         "failed": "引擎切换未成，未生效",
