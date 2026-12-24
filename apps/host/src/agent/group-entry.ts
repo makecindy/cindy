@@ -1205,14 +1205,14 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       },
       publicMemberName: person.projection.publicMemberName,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
-      async resolveReply(room, selection, rootId, info, quoteId) {
+      async resolveReply(room, selection, rootId, info, quoteId, skipRootAuthorInference) {
         const { members, messages } = await roomSnapshot(room);
         if (quoteId) {
           const quote = await createChatGroupQuote(request, person.projection)(room, quoteId, Promise.resolve(members), false, rootId);
           const recipients = mentions.resolveMentions(members, mentions.withReplyRecipient(members, selection, quote.recipientActorId));
           return { recipients, quote };
         }
-        const infer = mentions.namesNobody(selection);
+        const infer = !skipRootAuthorInference && mentions.namesNobody(selection);
         if (infer && info?.chat_mode === 'topic') return { recipients: [] };
         const root = infer ? messages.find(row => row.id === rootId) ?? await readMessage(room, rootId) : undefined;
         const recipient = root && !root.deleted && root.threadRootId === null && root.origin !== 'system'

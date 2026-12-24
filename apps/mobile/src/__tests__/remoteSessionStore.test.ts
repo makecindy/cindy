@@ -11,9 +11,12 @@ import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchCont
 import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSessionLinkDeviceId } from '@/session/sessionLinks';
 import { sessionMenuCopyLink } from '@/session/sessionMenu';
 import type { InputProjection, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
-import { setJankMetricsEnabled, takeJankMetrics } from '@/debug/jankMetrics';
+import { startSevereJsStallMonitor } from '@/debug/jsStallWatchdog';
+import { setJankMetricsEnabled, takeJankMetrics, timedHomeBuild } from '@/debug/jankMetrics';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
+
+vi.mock('@/platform/appForegroundState', () => ({ getEffectiveAppState: () => 'active', subscribeAppForegroundState: vi.fn() }));
 
 function session(id: string, patch: Partial<RemoteSession> = {}): RemoteSession {
   return {
@@ -251,6 +254,46 @@ function pending(kind: string, requestId?: string, persistId?: string): PendingI
     },
   };
 }
+
+it('attributes the longest stalled tick to store work and excludes nested home builds from delivery', () => {
+  remoteSessionStore.clear();
+  let now = 0;
+  let tick!: () => void;
+  let change!: (state: 'active' | 'background') => void;
+  const reportHealth = vi.fn();
+  const stop = startSevereJsStallMonitor(vi.fn(), {
+    now: () => now,
+    getAppState: () => 'active',
+    subscribeAppState(listener) { change = listener; return { remove: vi.fn() }; },
+    setInterval(callback) { tick = callback; return 1; },
+    clearInterval: vi.fn(),
+  }, { reportHealth });
+  const build = timedHomeBuild(() => { now += 350; });
+  const off = remoteSessionStore.subscribe(() => {
+    now += 1700;
+    build(undefined);
+  });
+  try {
+    const update = (id: string) => remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session(id)]);
+    update('before');
+    change('background');
+    change('active');
+    update('peak');
+    now += 1000;
+    tick();
+    for (const delay of [0, 1200, 1300]) {
+      now += 1000 + delay;
+      tick();
+    }
+    expect(reportHealth).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      durationMs: 2050, storeNotifyMs: 1700, homeBuildMs: 350, storeRebuildMs: 0,
+    }));
+  } finally {
+    off();
+    stop();
+    remoteSessionStore.clear();
+  }
+});
 
 it('coalesces running step pushes and still notifies interaction phases immediately', () => {
   vi.useFakeTimers();
