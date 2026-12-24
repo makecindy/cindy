@@ -50,7 +50,6 @@ export function markdownToBlueBubblesText(markdown: string): string {
         replace();
         break;
       case 'codeTextData':
-        // 表格拆列后会去掉一层竖线转义，先保护代码中的原始竖线。
         replace(source.slice(start, end).replaceAll('|', '\\|'));
         break;
       case 'escapeMarker':
