@@ -75,7 +75,8 @@
     "simulatorNoCamera": "Der Simulator hat keine Kamera. Verwende „Fotos und Videos“, um Medien aus der Mediathek auszuwählen.",
     "cameraPermission": "Der Kamerazugriff ist deaktiviert. Erlaube {{appName}} in den Systemeinstellungen den Zugriff auf die Kamera.",
     "photoPermission": "Der Fotozugriff ist deaktiviert. Erlaube {{appName}} in den Systemeinstellungen den Zugriff auf Fotos.",
-    "noFileRead": "Keine hochladbare Datei gelesen."
+    "noFileRead": "Keine hochladbare Datei gelesen.",
+    "copyFailed": "Der Anhang konnte nicht kopiert werden. Wähle die Datei erneut aus und versuche es noch einmal."
   },
   "voice": {
     "cancelled": "Spracheingabe abgebrochen.",

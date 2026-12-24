@@ -165,6 +165,7 @@
   "recovery": {
     "partial": "Beberapa opsi gagal dimuat",
     "listFailed": "Daftar gagal dimuat",
+    "projectFolderRequired": "Folder ini tidak dapat dicari dari ponsel. Buka tugas di folder proyek yang sudah ditambahkan, lalu ketik @.",
     "checking": "Memeriksa status percobaan ulang…",
     "followingPaused": "Pesan berikutnya dijeda",
     "retained": "Belum terkirim · Pesan disimpan",

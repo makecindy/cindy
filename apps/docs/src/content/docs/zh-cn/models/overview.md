@@ -77,6 +77,9 @@ verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 
 - **Codex 组件不可用**：重启 Cindy，再到 **设置 → 模型供应商 → OpenAI** 重试。
 - **未能确认 ChatGPT 登录状态**：核对 Codex 是否使用目标 ChatGPT 账号登录。仅配置 API Key 不能确认 ChatGPT 登录；这条提示也不代表订阅已过期。
+- **Codex 正在使用 API Key**：请改用 ChatGPT 登录 Codex，或选择**登录另一个账号**来使用独立配置。
+- **Codex 配置或账号请求错误**：检查 Codex 配置和 ChatGPT 登录状态后重试。如果 Codex 进程退出了，请重启 Cindy 后重试。
+- **无法连接账号服务**：检查网络连接后重试。
 
 ## 复用已有的 Codex 登录
 

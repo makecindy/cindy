@@ -861,6 +861,9 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
               'tool/reply',
               'session/close',
               'connect/revoke',
+              'connect/start',
+              'connect/poll',
+              'connect/cancel',
             ],
           },
         });

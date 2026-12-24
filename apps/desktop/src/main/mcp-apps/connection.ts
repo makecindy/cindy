@@ -1,11 +1,8 @@
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { FetchLike, Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
-import {
-  StreamableHTTPClientTransport,
-  StreamableHTTPError,
-} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { SSEClientTransport, SseError } from '@modelcontextprotocol/sdk/client/sse.js';
 import {
   ErrorCode,
   McpError,
@@ -103,6 +100,65 @@ function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
     }
   }
   return Object.freeze(value);
+}
+
+export type McpAppInitializeFailureCategory =
+  | 'unauthorized'
+  | 'http_client_error'
+  | 'http_server_error'
+  | 'http_redirect'
+  | 'network_error';
+
+export interface McpAppInitializeDiagnostic {
+  httpStatus?: number;
+  category: McpAppInitializeFailureCategory;
+  hasAuthChallenge: boolean;
+}
+
+const initializeDiagnostics = new WeakMap<object, McpAppInitializeDiagnostic>();
+
+function categoryForHttpStatus(status: number): McpAppInitializeFailureCategory | undefined {
+  if (status === 401) return 'unauthorized';
+  if (status >= 400 && status < 500) return 'http_client_error';
+  if (status >= 500 && status < 600) return 'http_server_error';
+  if (status >= 300 && status < 400) return 'http_redirect';
+  return undefined;
+}
+
+function diagnosticFromInitializeFailure(
+  error: unknown,
+  recordedStatus: number | undefined,
+  recordedHasAuthChallenge: boolean,
+  networkFailed: boolean,
+): McpAppInitializeDiagnostic | undefined {
+  const errorCode =
+    error instanceof StreamableHTTPError || error instanceof SseError ? error.code : undefined;
+  if (errorCode !== undefined && Number.isInteger(errorCode)) {
+    const category = categoryForHttpStatus(errorCode);
+    if (category) {
+      return {
+        httpStatus: errorCode,
+        category,
+        hasAuthChallenge: recordedStatus === errorCode ? recordedHasAuthChallenge : false,
+      };
+    }
+  }
+  if (networkFailed || (error instanceof SseError && (errorCode === 0 || errorCode === undefined))) {
+    return { category: 'network_error', hasAuthChallenge: false };
+  }
+  if (recordedStatus !== undefined) {
+    const category = categoryForHttpStatus(recordedStatus);
+    if (category) {
+      return { httpStatus: recordedStatus, category, hasAuthChallenge: recordedHasAuthChallenge };
+    }
+  }
+  return undefined;
+}
+
+export function mcpAppInitializeDiagnostic(error: unknown): McpAppInitializeDiagnostic | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const attached = initializeDiagnostics.get(error);
+  return attached ? { ...attached } : undefined;
 }
 
 export class AppConnection {
@@ -246,16 +302,46 @@ export class AppConnection {
     const requestInit = { headers: this.config.headers };
     const url = this.config.plugin ? undefined : new URL(this.config.url);
     const streamableHttp = !this.config.plugin && this.config.transport !== 'sse';
+    let initializeHttpStatus: number | undefined;
+    let initializeHasAuthChallenge = false;
+    let initializeNetworkFailed = false;
+    let initializePending = true;
+    const trackedFetch: FetchLike = async (input, init) => {
+      try {
+        const response = await fetch(input, init);
+        if (initializePending) {
+          const method = init?.method?.toUpperCase() ?? 'GET';
+          const tolerated405 = this.config.transport === 'http' && method === 'GET' && response.status === 405;
+          if (!response.ok && !tolerated405) {
+            initializeHttpStatus = response.status;
+            initializeHasAuthChallenge = response.headers.has('www-authenticate');
+          } else {
+            initializeHttpStatus = undefined;
+            initializeHasAuthChallenge = false;
+          }
+          initializeNetworkFailed = false;
+        }
+        return response;
+      } catch (error) {
+        if (initializePending) {
+          initializeHttpStatus = undefined;
+          initializeHasAuthChallenge = false;
+          initializeNetworkFailed = true;
+        }
+        throw error;
+      }
+    };
     const transport =
       this.config.plugin ? this.config.plugin.createTransport() : this.config.transport === 'sse'
         ? new SSEClientTransport(url!, {
             requestInit,
+            fetch: trackedFetch,
             eventSourceInit: {
               fetch: (input, init) =>
-                fetch(input, { ...init, headers: { ...this.config.headers, ...init?.headers } }),
+                trackedFetch(input, { ...init, headers: { ...this.config.headers, ...init?.headers } }),
             },
           })
-        : new StreamableHTTPClientTransport(url!, { requestInit });
+        : new StreamableHTTPClientTransport(url!, { requestInit, fetch: trackedFetch });
     const session: ClientSession = {
       client,
       transport,
@@ -286,6 +372,7 @@ export class AppConnection {
     };
     const connecting = client.connect(transport, { timeout: 30_000 }).then(() => {
       if (this.closed || this.client !== client) throw new Error('MCP_APP_CONNECTION_CLOSED');
+      initializePending = false;
       session.hadSessionId = transport instanceof StreamableHTTPClientTransport && typeof transport.sessionId === 'string' && transport.sessionId.length > 0;
       for (const schema of [
         ToolListChangedNotificationSchema,
@@ -315,6 +402,20 @@ export class AppConnection {
       retire();
       await client.close().catch(() => {});
       if (this.closed) throw new Error('MCP_APP_CONNECTION_CLOSED');
+      if (
+        !this.config.plugin &&
+        error &&
+        typeof error === 'object' &&
+        !(error instanceof Error && error.message === 'MCP_APP_CONNECTION_CLOSED')
+      ) {
+        const diagnostic = diagnosticFromInitializeFailure(
+          error,
+          initializeHttpStatus,
+          initializeHasAuthChallenge,
+          initializeNetworkFailed,
+        );
+        if (diagnostic) initializeDiagnostics.set(error, diagnostic);
+      }
       throw error;
     });
     this.connecting = connecting;

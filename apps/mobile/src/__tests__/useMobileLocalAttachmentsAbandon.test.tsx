@@ -258,6 +258,33 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(states).toEqual([source === 'selected']);
   });
 
+  it('maps local picker copy failures to readable copy without exposing sandbox paths', async () => {
+    const harness = mount('session-a');
+    runtime.pickDocument.mockRejectedValue(Object.assign(
+      new Error('[E_FILE_NOT_COPIED] Could not copy file at file:///private/var/mobile/Containers/Data/Application/abc/tmp/report.xlsx to file:///cache/device-link-upload-1'),
+      { code: 'E_FILE_NOT_COPIED' },
+    ));
+    await act(async () => { await harness.first.addDocument(); });
+    const [message] = vi.mocked(harness.options.onError).mock.calls.at(-1)!;
+    expect(message).toBe('composer.upload.copyFailed');
+    expect(message).not.toContain('/private/var');
+  });
+
+  it('maps local upload copy failures to readable copy while keeping the failed upload retryable', async () => {
+    const failingUpload = vi.fn<NonNullable<UseMobileLocalAttachmentsOptions['upload']>>(async () => {
+      throw Object.assign(new Error('OUTBOX_FILE_COPY_FAILED'), { code: 'OUTBOX_FILE_COPY_FAILED' });
+    });
+    const harness = mount('session-a', failingUpload);
+    runtime.pickDocument.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///file.xlsx', name: 'file.xlsx', size: 120 }] });
+    await act(async () => {
+      await harness.first.addDocument();
+      await harness.latest().waitForPendingUploads();
+    });
+    expect(harness.options.onError).toHaveBeenLastCalledWith(i18n.t('composer.upload.copyFailed'), expect.objectContaining({ uploadLocalId: expect.any(String) }));
+    expect(vi.mocked(harness.options.onError).mock.calls.at(-1)![0]).not.toContain('OUTBOX_FILE_COPY_FAILED');
+    expect(harness.latest().pendingUploads).toEqual([expect.objectContaining({ name: 'file.xlsx', failed: true })]);
+  });
+
   it.each(['library', 'camera', 'document', 'fallback-library'] as const)('reports %s input before a slot exists and ignores late selections after scope exit', async source => {
     const harness = mount('session-a');
     let finish!: (value: unknown) => void;

@@ -6,15 +6,14 @@
     "loading": "Memuat…",
     "conflict": "Visibilitas grup berubah. Coba lagi."
   },
-  "assistant": {
-    "actingFor": "{{name}} · untuk {{person}}"
-  },
   "progress": {
     "stop": "Hentikan",
     "stopMine": "Hentikan milikku",
     "stopAll": "Hentikan semua",
     "stopAllHint": "Termasuk permintaan orang lain",
-    "step": "Langkah {{step}}/{{total}}"
+    "step": "Langkah {{step}}/{{total}}",
+    "replyTo": "Balasan untuk {{person}}",
+    "replyingTo": "Membalas {{person}}"
   },
   "newMessagesBoundary": "BARU",
   "title": "Obrolan grup",

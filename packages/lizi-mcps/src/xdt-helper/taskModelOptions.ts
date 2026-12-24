@@ -8,6 +8,8 @@ const safeIdText = (id: string, limit: number) =>
 const validId = (id: string, limit = 128) => safeIdText(id, limit) && !id.includes('@');
 const validModelId = (id: string) => safeIdText(id, 128)
   && !/[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}\b/u.test(id);
+const validPluginProviderId = (id: string) => id.startsWith('acp-plugin:')
+  && (validId(id) || (validModelId(id) && /^acp-plugin:[^@\s]+:[^@\s~]+@[A-Za-z0-9_~:-]+$/u.test(id)));
 const label = (value: string) => value.replace(/\S+@\S+/gu, '…').replace(/[\p{C}\p{Z}<>`]/gu, ' ').trim().slice(0, 56);
 
 export function taskModelOptions(catalog: Catalog, device: string, location = 'local') {
@@ -50,7 +52,7 @@ export function taskModelOptions(catalog: Catalog, device: string, location = 'l
   function* plugins(): Generator<Choice> {
     if (catalog.pluginEngineCatalogUnavailable) return;
     for (const engine of catalog.pluginEngines ?? []) {
-      if (!engine.available || !validId(engine.providerId) || !engine.providerId.startsWith('acp-plugin:')) continue;
+      if (!engine.available || !validPluginProviderId(engine.providerId)) continue;
       for (const model of engine.models) {
         if (validModelId(model.id)) yield {
           select: { ...target, provider_device_id, agent_kind: 'acp', provider_id: engine.providerId, model: model.id },

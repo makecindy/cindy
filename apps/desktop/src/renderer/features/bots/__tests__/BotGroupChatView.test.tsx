@@ -7957,7 +7957,7 @@ it('sends a rich control to the group outbox without consuming the composer draf
     { seq: 1, version: 1, op: 'create', id: 'place', kind: 'input', props: { label: 'Rich destination', default: 'Hangzhou' } },
     { seq: 2, op: 'create', id: 'send', kind: 'button', props: { label: 'Rich submit', send: { op: 'concat', args: ['Plan ', { ref: 'place' }] } } },
   ].map(op => JSON.stringify(op)).join('\n') + '\n```';
-  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [msg({ id: 'rich-send-group', authorKind: 'bot', authorBotId: 'a', content })] }) });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [msg({ id: 'rich-send-group', authorKind: 'bot', authorBotId: 'mimi', content })] }) });
   renderView();
   const input = await screen.findByLabelText('Rich destination');
   const composer = document.querySelector('main textarea')!;
@@ -7965,9 +7965,17 @@ it('sends a rich control to the group outbox without consuming the composer draf
   fireEvent.change(input, { target: { value: 'Shanghai' } });
   expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Rich submit' }));
-  await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', text: 'Plan Shanghai', mentions: { all: false, botIds: [] } })));
+  await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', text: 'Plan Shanghai', mentions: { all: false, botIds: ['mimi'] } })));
   expect(mocks.sendBotGroupMessage.mock.calls[0]![0].quote).toBeUndefined();
   expect((composer as HTMLTextAreaElement).value).toBe('Keep my draft');
+});
+
+it('sends a rich control without a mention when its author has left the group', async () => {
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'send', kind: 'button', props: { label: 'Departed rich submit', send: 'Pick A' } }) + '\n```';
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [msg({ id: 'rich-departed', authorKind: 'bot', authorBotId: 'gone-bot', content })] }) });
+  renderView();
+  fireEvent.click(await screen.findByRole('button', { name: 'Departed rich submit' }));
+  await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', text: 'Pick A', mentions: { all: false, botIds: [] } })));
 });
 
 it('sends a rich control only to its thread and keeps the thread draft and main-share choice', async () => {
@@ -7975,7 +7983,7 @@ it('sends a rich control only to its thread and keeps the thread draft and main-
   const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Rich thread submit', send: 'Reply from the card' } }) + '\n```';
   mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true }) });
   mocks.thread.mockResolvedValue({ ok: true, root: msg({ id: 'u1', content: 'Thread root' }), hasMore: false,
-    replies: [msg({ id: 'rich-thread-reply', authorKind: 'bot', authorBotId: 'a', content })] });
+    replies: [msg({ id: 'rich-thread-reply', authorKind: 'bot', authorBotId: 'mimi', content })] });
   mocks.reply.mockResolvedValue({ ok: true, messageId: 'rich-thread-sent' });
   renderView();
   fireEvent.click((await screen.findAllByRole('button', { name: 'bots.groupChat.server.startTopic' }))[0]!);
@@ -7986,7 +7994,7 @@ it('sends a rich control only to its thread and keeps the thread draft and main-
   const alsoSend = within(panel).getByRole('checkbox');
   fireEvent.click(alsoSend);
   fireEvent.click(button);
-  await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', rootId: 'u1', text: 'Reply from the card' })));
+  await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', rootId: 'u1', text: 'Reply from the card', mentions: { all: false, botIds: ['mimi'] } })));
   expect(mocks.shareToMain).not.toHaveBeenCalled();
   expect(composer.value).toBe('Thread draft');
   expect((alsoSend as HTMLInputElement).checked).toBe(true);
