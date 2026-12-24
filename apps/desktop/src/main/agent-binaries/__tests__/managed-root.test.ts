@@ -123,6 +123,19 @@ it.each(['claude-code', 'codex'] as const)('protects unrelated files when the %s
   // reset-modules: 模拟换盘后重启，配置仍指向同名目录。
   vi.resetModules();
   const binaries = await import('../index.js');
+  const checkUnavailable = async () => {
+    await expect(binaries.prepare(kind, { localOnly: true })).resolves.toMatchObject({
+      ready: false, downloaded: false, error: 'engine_directory_unavailable',
+    });
+    expect(binaries.getCachedBinaryStatus(kind)).toEqual({ binaryReady: false });
+    await expect(binaries.getBaseProvisioner(kind).prepare({ localOnly: true })).resolves.toMatchObject({
+      ready: false, error: 'engine_directory_unavailable',
+    });
+    await expect(binaries.hotUpdate(kind)).resolves.toMatchObject({ ready: false, applied: false });
+    await expect(binaries.peekNeedsDownload(kind)).resolves.toBe(false);
+    expect(fs.existsSync(path.join(state.userData, installSubdir))).toBe(false);
+  };
+  await checkUnavailable();
   const binary = path.join(root, installSubdir, '2.0.0', binaryName);
   const cleanup = await binaries.cleanupObsoleteVersions(kind, binary).catch(error => error);
   expect(fs.existsSync(photos)).toBe(true);
@@ -134,5 +147,7 @@ it.each(['claude-code', 'codex'] as const)('protects unrelated files when the %s
   expect(settings.engineRoot(kind)).toBe(root);
   fs.renameSync(root, root + '-original');
   expect(() => settings.engineRoot(kind)).toThrow();
+  await checkUnavailable();
+  expect(fs.existsSync(root)).toBe(false);
   settings.selectInitialEngineRoot('');
 });

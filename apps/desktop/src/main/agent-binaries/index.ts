@@ -223,7 +223,7 @@ export async function hotUpdate(
   kind: 'claude-code' | 'codex',
   opts: { manifest?: Manifest; signal?: AbortSignal } = {},
 ): Promise<HotUpdateResult> {
-  if (!app.isPackaged) return { ready: false, applied: false, changed: false };
+  if (!app.isPackaged || !availableEngineRoot(kind)) return { ready: false, applied: false, changed: false };
   const manifest = opts.manifest ?? getCachedManifest();
   if (!manifest) return { ready: false, applied: false, changed: false };
   const cfg = CONFIG[kind];
@@ -375,8 +375,20 @@ function formatBytes(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
+function availableEngineRoot(kind: AgentBinaryKind): string | undefined {
+  try {
+    return engineRoot(kind);
+  } catch {
+    lastReadyPath.delete(kind);
+    log.warn('Managed engine directory unavailable');
+    return undefined;
+  }
+}
+
 export function getCachedBinaryStatus(kind: AgentBinaryKind): CachedBinaryStatus {
   const cfg = CONFIG[kind];
+  const root = availableEngineRoot(kind);
+  if (!root) return { binaryReady: false };
   const cachedReadyPath = lastReadyPath.get(kind);
   const devPath = app.isPackaged
     ? null
@@ -387,7 +399,7 @@ export function getCachedBinaryStatus(kind: AgentBinaryKind): CachedBinaryStatus
   const status = readCachedBinaryStatus({
     kind,
     isPackaged: app.isPackaged,
-    userDataDir: engineRoot(kind),
+    userDataDir: root,
     devCandidates: devPath ? [devPath] : [],
     cachedPath: cachedReadyPath,
     extraCandidate: kind === 'pi'
@@ -441,6 +453,10 @@ export async function prepare(
 
   if (opts.localOnly) {
     const local = await getBase(kind).prepare({ localOnly: true, signal: opts.signal });
+    if (local.error === 'engine_directory_unavailable') {
+      lastReadyPath.delete(kind);
+      return { ready: false, error: local.error, downloaded: false };
+    }
     let localPath = local.ready ? local.binaryPath : null;
     if (process.platform === 'linux' && kind !== 'pi') {
       const fallback = await findUsableLinuxRuntimeFallbackBinary(kind, opts.signal);
@@ -459,6 +475,9 @@ export async function prepare(
     return { ready: false, error: local.error ?? 'runtime_not_installed', downloaded: false };
   }
 
+  if (kind !== 'pi' && !availableEngineRoot(kind)) {
+    return { ready: false, error: 'engine_directory_unavailable', downloaded: false };
+  }
   opts = { ...opts, checkForUpdates: resolveUpdateCheck(kind, opts.checkForUpdates) };
 
   if (process.platform === 'linux' && app.isPackaged && kind !== 'pi') {
@@ -747,6 +766,7 @@ export async function peekNeedsDownload(
   opts: Pick<PrepareOpts, 'checkForUpdates'> = {},
 ): Promise<boolean> {
   if (!app.isPackaged) return false;
+  if (kind !== 'pi' && !availableEngineRoot(kind)) return false;
   opts = { ...opts, checkForUpdates: resolveUpdateCheck(kind, opts.checkForUpdates) };
   if (process.platform === 'linux' && kind !== 'pi') {
     let manifest = getCachedManifest();

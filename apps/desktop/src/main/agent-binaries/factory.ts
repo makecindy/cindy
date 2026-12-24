@@ -196,8 +196,17 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
     install: () => ReturnType<BinaryProvisioner['prepare']>,
   ): ReturnType<BinaryProvisioner['prepare']> {
     if (preparing) return preparing;
+    let root: string;
+    try {
+      root = getInstallRoot(config.installSubdir);
+    } catch (error) {
+      if (config.installSubdir === 'pi') throw error;
+      const code = 'engine_directory_unavailable';
+      emit({ status: 'failed', error: { code, message: code } }, opts?.onProgress);
+      return Promise.resolve({ ready: false, binaryPath: '', error: code });
+    }
     const task = withCrossProcessLock(
-      path.join(getInstallRoot(config.installSubdir), 'install.lock'),
+      path.join(root, 'install.lock'),
       { label: 'agent-binary-install', waitMs: 0 },
       async status => {
         if (status.held) return install();
