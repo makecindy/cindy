@@ -93,6 +93,16 @@ it.each(['http', 'sse'] as const)('authorizes %s once, renews credentials and re
     await connection.close();
     const retry = new AppConnection({ ...config, oauth });
     try { await retry.authorize(); expect(opens).toBe(2); } finally { await retry.close(); }
+    now += 3601_000;
+    const direct = new AppConnection({ ...config, oauth });
+    try {
+      await direct.authorize();
+      expect(refreshes).toBe(3);
+      expect(opens).toBe(3);
+      expect((await (await direct.getClient()).listTools()).tools[0]?.name).toBe('assets');
+    } finally {
+      await direct.close();
+    }
   } finally {
     await connection.close();
     server.closeAllConnections();
