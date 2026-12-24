@@ -2,6 +2,7 @@ vi.mock('../device-link/crossProcessLock.js', () => ({
   withCrossProcessLock: async (_file: string, _options: unknown, work: (status: { held: true }) => unknown) => work({ held: true }),
 }));
 vi.mock('../device-link/providerShareAvailabilityTransport.js', () => ({ disableShareAvailability: vi.fn() }));
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -87,12 +88,12 @@ vi.mock('../logger', () => ({
   createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }),
 }));
 
-async function load() {
+async function load(mode: 'cloud' | 'signed-out' = 'cloud') {
   vi.resetModules();
   const { configureUserDataDir } = await import('../userDataPath.js');
   configureUserDataDir('/tmp/userdata');
   const { commitVolatileAppSession } = await import('../appSessionState.js');
-  commitVolatileAppSession('cloud', 'settings-test-account', true);
+  commitVolatileAppSession(mode, mode === 'cloud' ? 'settings-test-account' : null, true);
   h.readFileSync.mockClear();
   return import('../device-link/settings-store.desktop.js');
 }
@@ -105,13 +106,16 @@ beforeEach(() => {
 describe('readDeviceLinkSettings', () => {
   it.each([false, true])('preserves the legacy battery policy %s on the first AC-specific write', async (legacy) => {
     h.seed(SETTINGS_PATH, JSON.stringify({ keepAwake: legacy, remoteControlEnabled: true }));
-    const { readDeviceLinkSettings, writeDeviceLinkSetting } = await load();
+    const { inspectDeviceLinkSettings, readDeviceLinkSettings, writeDeviceLinkSetting } = await load();
     const old = readDeviceLinkSettings();
     expect(old.keepAwakeOnBattery ?? old.keepAwake).toBe(legacy);
     expect(h.writeFileSync).not.toHaveBeenCalled();
     await writeDeviceLinkSetting('keepAwake', !legacy, { preserveBattery: true });
     expect(readDeviceLinkSettings()).toMatchObject({
-      keepAwake: !legacy, keepAwakeOnBattery: legacy, remoteControlEnabled: true,
+      keepAwake: !legacy, keepAwakeOnBattery: legacy, remoteControlEnabled: false,
+    });
+    expect(inspectDeviceLinkSettings(null)).toMatchObject({
+      status: 'ready', value: { remoteControlEnabled: true },
     });
   });
 
@@ -134,7 +138,7 @@ describe('readDeviceLinkSettings', () => {
 
   it('合法 JSON → normalize(remoteControlEnabled 严格 === true)', async () => {
     h.seed(SETTINGS_PATH, JSON.stringify({ remoteControlEnabled: true, junk: 1 }));
-    const { readDeviceLinkSettings } = await load();
+    const { readDeviceLinkSettings } = await load('signed-out');
     expect(readDeviceLinkSettings()).toEqual({
       ...DEFAULT_SETTINGS,
       remoteControlEnabled: true,
@@ -153,7 +157,7 @@ describe('readDeviceLinkSettings', () => {
       SETTINGS_PATH,
       JSON.stringify({ remoteControlEnabled: true, revokedControllers: ['dev-1', 42, 'dev-2', null] }),
     );
-    const { readDeviceLinkSettings } = await load();
+    const { readDeviceLinkSettings } = await load('signed-out');
     expect(readDeviceLinkSettings()).toEqual({
       agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
@@ -221,9 +225,11 @@ describe('writeDeviceLinkSetting', () => {
     expect(h.openSync).toHaveBeenCalledTimes(1);
     expect(h.files.has(`${SETTINGS_PATH}.lock`)).toBe(false);
 
+    const account = createHash('sha256').update('settings-test-account').digest('hex').slice(0, 24);
     expect(readDeviceLinkSettings()).toEqual({
       ...DEFAULT_SETTINGS,
       remoteControlEnabled: true,
+      remoteControlAccounts: { legacyDefault: false, active: account, choices: { [account]: true } },
       memberEpochs: { 'orca-member:remote-control': 1 },
     });
   });

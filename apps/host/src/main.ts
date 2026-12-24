@@ -46,6 +46,7 @@ import { configureProvisionalSessions, deleteUnsentSessionRow, isProvisionalSess
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
 import { createRosterChanged, listGhostRoster, projectGhostRoster } from './plugins/roster-changed.ts';
 import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
+import { getRemoteControlAccountForSession } from '../../desktop/src/main/device-link/settings-store.js';
 import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
 import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.js';
@@ -6705,6 +6706,7 @@ function startDeviceLink(): void {
     getToken: async () => currentSessionToken,
     refreshToken: async () => { await refreshAuthSession(); },
     canRegister: () => remoteIdentityReady && account.authenticated && !authClosed,
+    getRemoteControlAccount: getRemoteControlAccountForSession,
     agentNet: hostAgentNetPorts(),
     deviceDirectory: () => readDeviceLinkDeviceIds(),
     listAccountDeviceViews: guard => readDeviceLinkDeviceViews(realm, guard),
