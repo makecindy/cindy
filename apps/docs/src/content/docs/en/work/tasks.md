@@ -64,6 +64,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
+  - "packages/maker-core/src/agents/acp/session.ts"
+  - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
 verified: 2026-12-22
@@ -116,6 +118,12 @@ When an official bot connects to a Git project, local Claude Code, Codex and Pi 
 If you switch from chat to the same session on desktop or mobile while the Git project is still read-only, Cindy prepares a separate worktree when you send a message there. Opening the session alone does not create a worktree.
 
 If you enable automatic worktree cleanup, processed tasks may hibernate after your chosen idle period. Cindy only frees a worktree that is unshared, has no uncommitted changes and can be restored. Your next chat message, or switching the task to another engine, triggers restoration. If that fails, Cindy stops and keeps the recovery data.
+
+## Inspect plugin engine context
+
+In an ACP plugin engine task, send `/context` and expand **Context usage**. **Text estimates** shows text Cindy sent and can see, including instructions, tool declarations received from Cindy, and conversation text. The engine reports window usage separately when it supports that reporting.
+
+An em dash in cache usage means the engine supplied an incomplete cache receipt. An explicitly reported zero can still appear as a 0% hit rate.
 
 ## Switch models within a task
 

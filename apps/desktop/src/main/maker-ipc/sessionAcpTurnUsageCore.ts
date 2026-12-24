@@ -34,15 +34,19 @@ function readUsageDelta(raw: unknown) {
   if (!data.usage) return;
   const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = data.usage;
   if (!isTokenCount(inputTokens) || !isTokenCount(outputTokens) ||
-      !isTokenCount(cacheReadTokens) || !isTokenCount(cacheCreationTokens)) return;
+      (cacheReadTokens !== undefined && !isTokenCount(cacheReadTokens)) ||
+      (cacheCreationTokens !== undefined && !isTokenCount(cacheCreationTokens))) return;
+  const cacheUsageUnavailable = data.usage.cacheUsageUnavailable === true ||
+    cacheReadTokens === undefined || cacheCreationTokens === undefined;
   const model = typeof data.usageModel === 'string' ? data.usageModel.trim() : '';
   return {
     model: model || 'unknown',
     explicitPrice: data.usagePrice,
     inputTokensDelta: inputTokens,
     outputTokensDelta: outputTokens,
-    cacheReadTokensDelta: cacheReadTokens,
-    cacheCreateTokensDelta: cacheCreationTokens,
+    ...(cacheUsageUnavailable ? { cacheUsageUnavailable: true as const } : {}),
+    cacheReadTokensDelta: cacheReadTokens ?? 0,
+    cacheCreateTokensDelta: cacheCreationTokens ?? 0,
   };
 }
 
@@ -77,6 +81,7 @@ export function recordSessionAcpTurnUsage(
     const parsed = data.usageParts.map(readUsageDelta);
     if (
       parsed.every((part): part is NonNullable<typeof part> => Boolean(part)) &&
+      parsed.some(part => part.cacheUsageUnavailable) === Boolean(total.cacheUsageUnavailable) &&
       (['inputTokensDelta', 'outputTokensDelta', 'cacheReadTokensDelta', 'cacheCreateTokensDelta'] as const).every(
         key => parsed.reduce((sum, part) => sum + part[key], 0) === total[key],
       )
@@ -182,6 +187,7 @@ export function recordSessionAcpTurnUsage(
     hasUnpricedUsage,
     inputTokens: total.inputTokensDelta,
     outputTokens: total.outputTokensDelta,
+    cacheUsageUnavailable: total.cacheUsageUnavailable,
     cacheReadTokens: total.cacheReadTokensDelta,
     cacheCreateTokens: total.cacheCreateTokensDelta,
     model: models.length === 1 ? models[0] : undefined,

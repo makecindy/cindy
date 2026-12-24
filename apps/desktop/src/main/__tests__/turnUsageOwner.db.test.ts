@@ -315,6 +315,33 @@ it('persists an explicitly reported zero ACP turn in the model ledger', async ()
 });
 
 
+it('keeps incomplete ACP receipts separate from measured cache counts in the daily ledger', async () => {
+  const { a } = await databases();
+  const id = randomUUID();
+  a.db.prepare("INSERT INTO sessions(id,source,status,created_at,updated_at,model) VALUES (?,'desktop','active',1,1,'fixture')").run(id);
+  const turn = bindSession(id, 'acp');
+  const send = async (usage: Record<string, number>) => {
+    await turn.send();
+    await turn.deliver({ type: 'done', source: 'acp', data: {
+      type: 'acp/prompt_end', status: 'completed', usageModel: 'fixture', usage,
+    } });
+  };
+  await send({ inputTokens: 100, outputTokens: 10 });
+  await send({ inputTokens: 30, outputTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0 });
+  await send({ inputTokens: 20, outputTokens: 5, cacheReadTokens: 60, cacheCreationTokens: 2 });
+  await vi.waitFor(async () => {
+    const rows = await getModelUsageSince('0000-01-01');
+    expect(rows).toHaveLength(2);
+    expect(rows.find(row => row.cacheUsageUnavailable)).toMatchObject({
+      model: 'fixture', inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheCreateTokens: 0,
+    });
+    expect(rows.find(row => !row.cacheUsageUnavailable)).toMatchObject({
+      model: 'fixture', inputTokens: 50, outputTokens: 10, cacheReadTokens: 60, cacheCreateTokens: 2,
+    });
+  });
+});
+
+
 it('writes the charged Claude cost delta once after a same-owner repair', async () => {
   const { a } = await databases();
   const id = randomUUID();
