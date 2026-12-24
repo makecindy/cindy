@@ -29,7 +29,6 @@ import { readStartReviewRequest } from '../maker-ipc/reviewStartHandler.js';
 import { withPreparedOutboundReview } from '../maker-ipc/reviewOutboundInput.js';
 import { createSourceFileAccessError, isSourceFileAccessError } from './sourceFileError';
 import {
-  isScopeTeardownSymptom,
   onSourceFileAccessDiscard,
   readWithSourceFileAccessRecovery,
   sourceFileAccessTransferOptions,
@@ -293,11 +292,20 @@ function uploadCancelSource(
 ): MediaUploadCancelSource | undefined {
   try {
     const signal = batchContext?.signal ?? sourceFileAccessTransferOptions().signal;
-    if (!signal?.aborted || !isScopeTeardownSymptom(error, signal)) return undefined;
+    if (!signal?.aborted || !isSignalCancellation(error, signal.reason, 0)) return undefined;
     return batchContext ? batchContext.cancelledBy?.() : 'sender';
   } catch {
     return undefined;
   }
+}
+
+function isSignalCancellation(error: unknown, reason: unknown, depth: number): boolean {
+  if (depth > 3 || error === null || (typeof error !== 'object' && typeof error !== 'function')) return false;
+  if (error === reason) return true;
+  const candidate = error as { message?: unknown; cause?: unknown };
+  if (typeof candidate.message === 'string'
+    && candidate.message.replace(/^\[[A-Z0-9_]+\]\s+/, '').trim() === 'UPLOAD_CANCELLED') return true;
+  return isSignalCancellation(candidate.cause, reason, depth + 1);
 }
 
 function attachmentSizeHint(src: AttachmentSource): number | undefined {

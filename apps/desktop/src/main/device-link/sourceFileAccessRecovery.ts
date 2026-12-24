@@ -69,7 +69,7 @@ function isCancellationSentinel(message: unknown): boolean {
   return CANCELLED_SENTINELS.has(unwrapIpcMessage(message));
 }
 
-export function isScopeTeardownSymptom(error: unknown, signal?: AbortSignal): boolean {
+function isScopeTeardownSymptom(error: unknown, signal?: AbortSignal): boolean {
   if (error === null || (typeof error !== 'object' && typeof error !== 'function')) return false;
   const candidate = error as { name?: unknown; code?: unknown; message?: unknown; cause?: unknown };
   if (isAbortMarker(candidate)) return true;

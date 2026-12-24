@@ -1147,6 +1147,35 @@ describe('rewriteOutboundMedia — upload failure diagnostics', () => {
     expect(failures()[0]).toMatchObject({ code: 'UPLOAD_FAILED', meta: { reason: 'CANCELLED_BY_SENDER' } });
   });
 
+  it.each([
+    ['the abort reason itself', (signal: AbortSignal) => signal.reason, 'CANCELLED_BY_SENDER'],
+    ['an abort error from somewhere else', () => Object.assign(new Error('aborted'), { name: 'AbortError' }), 'ABORTED'],
+  ] as const)('credits the sender only for %s', async (_name, failure, reason) => {
+    const failures = recordedFailures();
+    const controller = new AbortController();
+    uploadLocalFile.mockImplementationOnce(async () => { controller.abort(); throw failure(controller.signal); });
+
+    await expect(withSourceFileAccessRecovery({ signal: controller.signal, selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: '/aborted.pdf', size: 1 }] }]),
+    )).rejects.toBeDefined();
+
+    expect(failures()).toHaveLength(1);
+    expect(failures()[0].meta.reason).toBe(reason);
+  });
+
+  it('does not credit the sender with a peer cancellation that can also come from a stale connection', async () => {
+    const failures = recordedFailures();
+    const controller = new AbortController();
+    uploadLocalFile.mockImplementationOnce(async () => { controller.abort(); throw new Error('FILE_PEER_CANCELLED'); });
+
+    await expect(withSourceFileAccessRecovery({ signal: controller.signal, selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: '/stale.pdf', size: 1 }] }]),
+    )).rejects.toThrow('FILE_PEER_CANCELLED');
+
+    expect(failures()).toHaveLength(1);
+    expect(failures()[0].meta.reason).toBe('FILE_PEER_CANCELLED');
+  });
+
   it('does not call a cancellation-shaped error a cancellation when nobody cancelled', async () => {
     const failures = recordedFailures();
     uploadLocalFile.mockRejectedValueOnce(new Error('UPLOAD_CANCELLED'));
