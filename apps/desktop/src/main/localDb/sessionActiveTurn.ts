@@ -129,13 +129,15 @@ function retireContinuationMarker(sessionId: string): void {
 const _notificationTurns = new Map<string, NotificationTurn>();
 let _notificationTurnSequence = 0;
 
-export function getSessionNotificationTurnSignal(sessionId: string): { id: string; fallbackEventId: string; ended: boolean } | undefined {
+export function getSessionNotificationTurnSignal(sessionId: string) {
   const turn = _notificationTurns.get(sessionId);
   if (!turn) return undefined;
+  const eventId = `turn:${turn.startedAt}:${turn.endedAt ?? turn.startedAt}`;
   return {
     id: `signal:${turn.sequence}`,
     ended: turn.endedAt !== undefined,
-    fallbackEventId: `turn:${turn.startedAt}:${turn.endedAt ?? turn.startedAt}:signal-${turn.sequence}`,
+    ...(turn.endedAt !== undefined ? { persistedEventId: eventId } : {}),
+    fallbackEventId: `${eventId}:signal-${turn.sequence}`,
   };
 }
 
