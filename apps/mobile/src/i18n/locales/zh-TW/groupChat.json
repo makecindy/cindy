@@ -460,7 +460,7 @@
     "attachmentFailed": "附件開啟失敗，請重試。",
     "attachmentPreviewLoading": "正在讀取附件…",
     "attachmentPreviewFailed": "無法預覽此附件，請重試。",
-    "attachmentPreviewTooLarge": "附件超過 10 MB，手機上無法預覽。",
+    "attachmentPreviewNoSpace": "裝置儲存空間不足，無法預覽附件。",
     "attachmentPreviewBinary": "此附件不是可閱讀的文字，無法預覽。",
     "attachmentPreviewTruncated": "預覽最多顯示 10,000 行、100,000 個字元。",
     "attachmentPreviewEmpty": "此檔案為空。",

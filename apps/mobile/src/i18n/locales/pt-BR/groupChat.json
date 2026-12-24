@@ -467,7 +467,7 @@
     "attachmentFailed": "Não foi possível abrir o anexo. Tente novamente.",
     "attachmentPreviewLoading": "Carregando anexo…",
     "attachmentPreviewFailed": "Não foi possível visualizar este anexo. Tente novamente.",
-    "attachmentPreviewTooLarge": "Este arquivo tem mais de 10 MB e não pode ser visualizado aqui.",
+    "attachmentPreviewNoSpace": "Falta espaço livre no dispositivo para visualizar o anexo.",
     "attachmentPreviewBinary": "Este anexo não contém texto legível e não pode ser visualizado aqui.",
     "attachmentPreviewTruncated": "Visualização limitada a 10.000 linhas e 100.000 caracteres.",
     "attachmentPreviewEmpty": "Este arquivo está vazio.",

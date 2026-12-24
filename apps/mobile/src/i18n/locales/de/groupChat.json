@@ -460,7 +460,7 @@
     "attachmentFailed": "Der Anhang konnte nicht geöffnet werden. Versuch es erneut.",
     "attachmentPreviewLoading": "Anhang wird geladen…",
     "attachmentPreviewFailed": "Die Vorschau dieses Anhangs konnte nicht geladen werden. Versuch es erneut.",
-    "attachmentPreviewTooLarge": "Diese Datei ist größer als 10 MB und kann hier nicht als Vorschau angezeigt werden.",
+    "attachmentPreviewNoSpace": "Auf deinem Gerät ist nicht genug Speicherplatz für die Vorschau frei.",
     "attachmentPreviewBinary": "Dieser Anhang enthält keinen lesbaren Text und kann hier nicht als Vorschau angezeigt werden.",
     "attachmentPreviewTruncated": "Die Vorschau ist auf 10.000 Zeilen und 100.000 Zeichen begrenzt.",
     "attachmentPreviewEmpty": "Diese Datei ist leer.",

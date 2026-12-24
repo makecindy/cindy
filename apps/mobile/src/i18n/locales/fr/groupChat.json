@@ -467,7 +467,7 @@
     "attachmentFailed": "Impossible d'ouvrir la pièce jointe. Réessayez.",
     "attachmentPreviewLoading": "Chargement de la pièce jointe…",
     "attachmentPreviewFailed": "Impossible de prévisualiser cette pièce jointe. Réessayez.",
-    "attachmentPreviewTooLarge": "Ce fichier dépasse 10 Mo et ne peut pas être prévisualisé ici.",
+    "attachmentPreviewNoSpace": "L’espace libre sur cet appareil est insuffisant pour afficher un aperçu de la pièce jointe.",
     "attachmentPreviewBinary": "Cette pièce jointe n'est pas du texte lisible et ne peut pas être prévisualisée ici.",
     "attachmentPreviewTruncated": "Aperçu limité à 10 000 lignes et 100 000 caractères.",
     "attachmentPreviewEmpty": "Ce fichier est vide.",

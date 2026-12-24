@@ -209,29 +209,91 @@ it('ignores duplicate requests and stale Android reads, and retries a failed chu
   expect(state.read).toHaveBeenLastCalledWith('second', { encoding: 'base64', position: 0, length: 4 });
 });
 
-it.each(['pdf', 'glb'])('keeps the Android %s limit and discards a pending read on unmount', async extension => {
-  state.platform.OS = 'android';
-  const limit = (extension === 'pdf' ? 30 : 50) * 1024 * 1024;
-  const show = (uri: string) => extension === 'pdf'
-    ? <PdfDocumentPreview uri={uri} />
-    : <ModelDocumentPreview uri={uri} name="test.glb" />;
-  state.size = limit + 1;
-  const view = render(show('oversize'));
+it.each(['ios', 'android'].flatMap(os => ['pdf', 'glb'].map(extension => ({ os, extension }))))(
+  'streams $extension past its old limit on $os and drops pending reads on close', async ({ os, extension }) => {
+    state.platform.OS = os;
+    state.size = (extension === 'pdf' ? 31 : 51) * 1024 * 1024;
+    const uri = 'file:///private/document.' + extension;
+    const view = render(extension === 'pdf'
+      ? <PdfDocumentPreview uri={uri} />
+      : <ModelDocumentPreview uri={uri} name="test.glb" />);
+    await act(async () => {});
+    expect(view.getByTestId('web')).toBeTruthy();
+    expect(state.html.length).toBeLessThan(32 * 1024);
+    expect(state.html).not.toContain(uri);
+    expect(state.load).not.toHaveBeenCalled();
+    let finish!: (value: string) => void;
+    state.read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const send = (data: string) => state.web.onMessage({ nativeEvent: { data } });
+    const length = 192 * 1024;
+    const position = extension === 'pdf' ? state.size - length : 0;
+    const request = extension === 'pdf' ? 'document-range:' + position + ':' + length : 'document-chunk:0';
+    await act(async () => {
+      send('document-range:-1:4');
+      send('document-range:1:0');
+      send('document-range:0:' + (length + 1));
+      send('document-range:' + state.size + ':1');
+      send('document-chunk:1');
+      send(request);
+      send(request);
+    });
+    expect(state.read).toHaveBeenCalledExactlyOnceWith(uri, { encoding: 'base64', position, length });
+    view.unmount();
+    await act(async () => finish('AQIDBA=='));
+    expect(state.inject).not.toHaveBeenCalled();
+  },
+);
+
+it('serializes nonsequential PDF ranges, splitting long spans and rejecting incomplete data', async () => {
+  state.size = 48 * 1024 * 1024;
+  const view = render(<PdfDocumentPreview uri="file:///report.pdf" />);
   await act(async () => {});
-  expect(view.getByText(extension === 'pdf' ? 'files.preview.oversize' : 'files.preview.readFailed')).toBeTruthy();
-  expect(view.queryByTestId('web')).toBeNull();
-  state.size = limit;
-  await act(async () => view.rerender(show('at-limit')));
-  expect(view.getByTestId('web')).toBeTruthy();
-  expect(state.html.length).toBeLessThan(32 * 1024);
-  expect(state.load).not.toHaveBeenCalled();
-  let finish!: (value: string) => void;
-  state.read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-  await act(async () => state.web.onMessage({ nativeEvent: { data: 'document-chunk:0' } }));
-  expect(state.read).toHaveBeenCalledExactlyOnceWith('at-limit', { encoding: 'base64', position: 0, length: 192 * 1024 });
-  view.unmount();
-  await act(async () => finish('AQIDBA=='));
-  expect(state.inject).not.toHaveBeenCalled();
+  const chunk = 192 * 1024;
+  const first = state.size - chunk - 2;
+  const delivered = vi.fn();
+  const posts: string[] = [];
+  class PDFDataRangeTransport {
+    constructor(readonly length: number) {}
+    onDataRange = delivered;
+  }
+  const getDocument = vi.fn((_options: { range: { requestDataRange(begin: number, end: number): void } }) =>
+    ({ promise: new Promise(() => {}) }));
+  const context = createContext({
+    atob, addEventListener: vi.fn(), document: { getElementById: vi.fn() },
+    IntersectionObserver: class {}, pdfjsLib: { getDocument, PDFDataRangeTransport },
+    window: { ReactNativeWebView: { postMessage: (data: string) => {
+      posts.push(data);
+      state.web.onMessage({ nativeEvent: { data } });
+    } } },
+  });
+  state.read.mockImplementation(async (_uri, { position, length }) => Buffer.alloc(length, position % 256).toString('base64'));
+  state.inject.mockImplementation(script => runInContext(script, context));
+  await act(async () => {
+    runInContext(state.html.slice(state.html.lastIndexOf('<script>') + 8, state.html.lastIndexOf('</script>')), context);
+    await new Promise(resolve => setImmediate(resolve));
+  });
+  expect(getDocument).toHaveBeenCalledWith(expect.objectContaining({
+    length: state.size, disableStream: true, disableAutoFetch: true, rangeChunkSize: chunk,
+  }));
+  const { range } = getDocument.mock.calls[0]![0];
+  expect(state.read).not.toHaveBeenCalled();
+  await act(async () => {
+    range.requestDataRange(first, state.size);
+    range.requestDataRange(1, 5);
+    await new Promise(resolve => setImmediate(resolve));
+  });
+  expect(posts).toEqual(['document-range:' + first + ':' + chunk, 'document-range:' + (first + chunk) + ':2', 'document-range:1:4']);
+  expect(delivered).toHaveBeenCalledTimes(2);
+  expect(delivered.mock.calls[0]![0]).toBe(first);
+  expect(delivered.mock.calls[0]![1].length).toBe(chunk + 2);
+  expect([...delivered.mock.calls[1]![1]]).toEqual([1, 1, 1, 1]);
+  state.read.mockResolvedValueOnce('QQ==');
+  await act(async () => {
+    range.requestDataRange(0, 10);
+    await new Promise(resolve => setImmediate(resolve));
+  });
+  expect(view.getByText('files.preview.readFailed')).toBeTruthy();
+  expect(delivered).toHaveBeenCalledTimes(2);
 });
 
 it('only shows pages and search results reported by the current Android PDF viewer', async () => {

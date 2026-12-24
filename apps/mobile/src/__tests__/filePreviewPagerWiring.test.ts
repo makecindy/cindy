@@ -35,8 +35,9 @@ describe('remote file preview pager wiring', () => {
 
   it('exposes source readiness only on the visible loaded text page', () => {
     const textPage = source.slice(source.indexOf('function TextPreviewPage('), source.indexOf('function ImagePreviewPage('));
-    const sourceList = textPage.match(/<TextDocumentPreview\s[\s\S]*?text=\{previewText\}[\s\S]*?lines=\{state\.lines\}[\s\S]*?testID=\{visible \? 'filePreview.sourceReady' : undefined\}/);
+    const sourceList = textPage.match(/<TextDocumentPreview\s[\s\S]*?text=\{previewText\}[\s\S]*?lines=\{previewLines \?\? undefined\}[\s\S]*?testID=\{visible \? 'filePreview.sourceReady' : undefined\}/);
     expect(sourceList).not.toBeNull();
+    expect(textPage).toMatch(/<PagedTextDocument\s[\s\S]*?pages=\{state.pages\}[\s\S]*?testID=\{visible \? 'filePreview.sourceReady' : undefined\}/);
     const loadingBranch = textPage.indexOf("state.status === 'loading' ? (");
     const unavailableBranch = textPage.indexOf("state.status === 'unavailable' ? (");
     expect(loadingBranch).toBeGreaterThanOrEqual(0);
@@ -69,7 +70,7 @@ describe('remote file preview pager wiring', () => {
     const reader = readSource('src/session/PdfDocumentPreview.tsx');
     expect(reader).toContain('key={webViewKey}');
     expect(reader).toContain('JSON.stringify([uri, retry, colors.surface, colors.textPrimary])');
-    expect(reader).toContain(': `${uri}:${retry}`');
+    expect(reader).toContain('useDocumentPreviewTransfer(previewData, html, web, usesPdfRanges(previewData))');
     expect(reader).toContain('source={{ html }}');
     expect(reader).toContain('injectedJavaScript={MARKDOWN_FILE_PAGER_SCRIPT}');
     expect(reader).not.toContain('navigation.count > 1 ? MARKDOWN_FILE_PAGER_SCRIPT');
@@ -131,7 +132,7 @@ const navPolicySource = readSource('src/session/htmlNavigationPolicy.ts');
 
 describe('HTML 渲染态的 WebView 约束', () => {
   it('显式给 baseUrl,不吃两端默认值不一致(Android 空串会吞掉页内锚点)', () => {
-    expect(htmlReaderSource).toContain("source={{ baseUrl: 'about:blank', html: guardedHtml }}");
+    expect(htmlReaderSource).toContain("source={previewUrl ? { uri: previewUrl } : { baseUrl: 'about:blank', html: guardedHtml }}");
   });
 
   it('回调是唯一导航决策点:originWhitelist 不得收窄', () => {
@@ -202,7 +203,7 @@ describe('HTML 生成物的渲染态接线', () => {
   it('markdown 与 HTML 共用同一套双态机(不再是 markdown 专用)', () => {
     expect(source).toContain("const richKind = richTextKindOf(item.relPath)");
     expect(source).toContain("useState<'rendered' | 'source'>(richKind ? 'rendered' : 'source')");
-    expect(source).toContain("const canRenderRich = richKind === 'html' || (richKind !== null && typeof ready?.content === 'string')");
+    expect(source).toContain("const canRenderRich = richKind === 'html' || (richKind !== null && (state.status === 'paged' || typeof ready?.content === 'string'))");
   });
 
   it('进 WebView 的判定必须吃 relPath(真实路径),不得吃 name(展示名)', () => {

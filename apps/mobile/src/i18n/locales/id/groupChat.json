@@ -460,7 +460,7 @@
     "attachmentFailed": "Gagal membuka lampiran. Coba lagi.",
     "attachmentPreviewLoading": "Memuat lampiran…",
     "attachmentPreviewFailed": "Lampiran ini tidak bisa dipratinjau. Coba lagi.",
-    "attachmentPreviewTooLarge": "Berkas ini lebih dari 10 MB dan tidak bisa dipratinjau di ponsel.",
+    "attachmentPreviewNoSpace": "Ruang kosong di perangkat tidak cukup untuk menampilkan pratinjau lampiran.",
     "attachmentPreviewBinary": "Lampiran ini bukan teks yang bisa dibaca dan tidak bisa dipratinjau.",
     "attachmentPreviewTruncated": "Pratinjau dibatasi 10.000 baris dan 100.000 karakter.",
     "attachmentPreviewEmpty": "Berkas ini kosong.",

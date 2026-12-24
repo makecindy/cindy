@@ -89,9 +89,10 @@ export function HtmlSnapshotReader({ preview, onError, webViewRef, viewportInset
   /> : null}{(!preview || paintedPreview !== preview) && loading ? <View key="loading" style={StyleSheet.absoluteFill} pointerEvents="none">{loading}</View> : null}</View></View>;
 }
 
-export function HtmlFileReader({ html, testID, javaScriptEnabled = true, onFailure }: { html: string; onFailure(): void; testID?: string; javaScriptEnabled?: boolean }) {
+export function HtmlFileReader({ html, previewUrl, testID, javaScriptEnabled = true, onFailure }: { html: string; previewUrl?: string; onFailure(): void; testID?: string; javaScriptEnabled?: boolean }) {
   const guardedHtml = useMemo(() => withHtmlPreviewCsp(html), [html]);
-  const renderer = useWebViewLifetime(guardedHtml);
+  const renderer = useWebViewLifetime(previewUrl ?? guardedHtml);
+  const fail = () => { if (renderer.finish()) onFailure(); };
   const documentSettledRef = useRef(false);
   const lastHtmlRef = useRef(guardedHtml);
   if (lastHtmlRef.current !== guardedHtml) {
@@ -99,22 +100,30 @@ export function HtmlFileReader({ html, testID, javaScriptEnabled = true, onFailu
     documentSettledRef.current = false;
   }
   const interceptNavigation = useCallback(
-    (request: ShouldStartLoadRequest) => interceptHtmlNavigation(request, documentSettledRef.current),
-    [],
+    (request: ShouldStartLoadRequest) => previewUrl
+      ? interceptSnapshotNavigation(request.url, previewUrl, ['/index.html'])
+      : interceptHtmlNavigation(request, documentSettledRef.current),
+    [previewUrl],
   );
   return (
     <View style={styles.fill} testID={testID}>
       <WebView
-        javaScriptEnabled={javaScriptEnabled}
+        javaScriptEnabled={!previewUrl && javaScriptEnabled}
         onShouldStartLoadWithRequest={interceptNavigation}
         onLoadEnd={() => { if (renderer.isCurrent()) documentSettledRef.current = true; }}
-        onRenderProcessGone={() => { if (renderer.finish()) onFailure(); }}
+        onRenderProcessGone={fail}
+        onContentProcessDidTerminate={fail}
+        onError={fail}
+        onHttpError={fail}
+        incognito
+        allowUniversalAccessFromFileURLs={false}
+        javaScriptCanOpenWindowsAutomatically={false}
         originWhitelist={['*']}
         scrollEnabled
         setSupportMultipleWindows={false}
         allowFileAccess={false}
         mediaCapturePermissionGrantType="deny"
-        source={{ baseUrl: 'about:blank', html: guardedHtml }}
+        source={previewUrl ? { uri: previewUrl } : { baseUrl: 'about:blank', html: guardedHtml }}
         style={styles.fill}
       />
     </View>
