@@ -1203,16 +1203,18 @@ interface SelectionMember extends SchedulableMember {
   id: string;
   snapshot?: StatusSnapshot;
   fingerprint?: string;
-  eligibleBeforeModel: boolean;
-  modelSupported: boolean;
+  otherwiseEligibleButUnsupported: boolean;
+  signedInAndSupportsModel: boolean;
   limited: boolean;
   rejections: PluginPoolRejection[];
   retryAt: number | null;
 }
 
 function unpinnedSelectionError(candidates: SelectionMember[], now: number, replacingDisabledAccount = false): Error {
-  const eligible = candidates.filter(member => member.eligibleBeforeModel);
-  if (eligible.length && eligible.every(member => !member.modelSupported)) return new PluginEngineAccountModelUnavailableError();
+  if (candidates.some(member => member.otherwiseEligibleButUnsupported)
+    && !candidates.some(member => member.signedInAndSupportsModel)) {
+    return new PluginEngineAccountModelUnavailableError();
+  }
   const reasons = [...new Set(candidates.flatMap(member => member.rejections))];
   if (replacingDisabledAccount) reasons.unshift('bound-disabled');
   if (!reasons.length) return new Error('No subscription account is available');
@@ -1336,8 +1338,8 @@ export async function acquirePluginEngineAccount(
         id: account.id,
         key: account.id,
         snapshot,
-        eligibleBeforeModel,
-        modelSupported,
+        otherwiseEligibleButUnsupported: eligibleBeforeModel && !modelSupported,
+        signedInAndSupportsModel: signedInFor(snapshot, account) && modelSupported,
         rejections,
         retryAt,
         ...(snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint ? { fingerprint: snapshot.status.fingerprint } : {}),

@@ -2292,6 +2292,22 @@ describe('plugin engine account pool', () => {
       expect(await visible()).toEqual([A, B]);
     });
 
+    it.each(['cooling', 'quota', 'verification'] as const)(
+      'explains %s when a blocked signed-in account offers the model', async reason => {
+        const { explained } = await arrange(['default', A, B], { [A]: reason });
+        h.status.set(A, {
+          ...h.status.get(A), state: 'signed-in', identity: { email: 'a@example.test' }, models: [model],
+        });
+        h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.test' }, models: ['other-model'] });
+        const message = await startMessage();
+        expect(message).toBe(explained(reason));
+        if (reason === 'quota') {
+          expect(decideProviderGroupFailure({ message }, 'start')).toMatchObject({ action: 'switch', cool: false });
+        }
+        expect(await visible()).toEqual([A, B]);
+      },
+    );
+
     it('reports overlapping quota and cooling with the later reset', async () => {
       const { until } = await arrange(['default', A], { [A]: 'quota' });
       (h.cooling[ENGINE] ??= {})[A] = { [`model:${model}`]: until + 60_000 };
