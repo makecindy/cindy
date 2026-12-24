@@ -21219,6 +21219,7 @@
     },
     "layout": {
       "new": "新開",
+      "newHint": "新開者尋常差事，不自動派與同伴",
       "automations": "自運",
       "markAllAsRead": "盡標已讀",
       "markedAsRead_one": "已標 {{count}} 次運行為已讀",

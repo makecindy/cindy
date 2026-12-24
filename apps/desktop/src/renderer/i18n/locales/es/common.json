@@ -21559,6 +21559,7 @@
     },
     "layout": {
       "new": "Nuevo",
+      "newHint": "Las tareas nuevas son tareas normales y no se asignan automáticamente a un amigo",
       "automations": "Automatizaciones",
       "markAllAsRead": "Marcar todo como leído",
       "markedAsRead_one": "Se marcó {{count}} ejecución como leída",
