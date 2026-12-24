@@ -162,6 +162,7 @@ interface Session {
   executorNotFoundBackoff: Map<string, { shareId: string; failures: number; retryAt: number; code: string }>;
   verifiedNativeAccountLists: Map<string, { confirmedAt: { wall: number; mono: number }; shareIds: Set<string> }>;
   transportControls: Map<string, TransportBackoffControl>;
+  retiredTaskRetryAt: Map<string, number>;
   parkedTransportSnapshots: Map<string, ParkedTransportSnapshot>;
   lastParkedListSequence: Map<string, number>;
   admissionEpoch: Map<string, number>;
@@ -252,6 +253,7 @@ function retire(state: Session): void {
   state.clients.clear(); state.leases.clear(); state.connections.clear(); state.sockets.clear();
   state.originBackoff = undefined; state.executorNotFoundBackoff.clear(); state.verifiedNativeAccountLists.clear();
   state.membershipReader = undefined; state.membershipChecks.clear();
+  state.retiredTaskRetryAt.clear();
   state.transportControls.clear(); state.parkedTransportSnapshots.clear(); state.lastParkedListSequence.clear(); state.admissionEpoch.clear(); state.hostOnline.clear(); state.guestStatus.clear(); state.listedGuestTasks.clear();
 }
 function providerAuthorityOwnerKey(): string {
@@ -277,6 +279,7 @@ function owner(forgettingRelayId?: string): Session {
     unavailableProviderOrigins: new Set(), providerListReads: new Set(),
     originSyncGeneration: 0, membershipChecks: new Map(),
     executorNotFoundBackoff: new Map(), verifiedNativeAccountLists: new Map(),
+    retiredTaskRetryAt: new Map(),
     transportControls: new Map(), parkedTransportSnapshots: new Map(), lastParkedListSequence: new Map(), admissionEpoch: new Map(), sharedTaskListSequence: 0, providerShareListSequence: 0, hostOnline: new Map(), guestStatus: new Map(), listedGuestTasks: new Map() };
   return session;
 }
@@ -511,6 +514,18 @@ function clearLocalTransportPark(state: Session, route: AgentNetSharingRoute): v
     if (hadLocalState) wakeTransportControl(state, key, true);
   }
 }
+function transferServerRetry(state: Session, key: string, next: AgentNetSharingRoute): InitialTransportControl | undefined {
+  const control = state.transportControls.get(key);
+  const serverRetryAt = control?.serverRetryAt ?? state.retiredTaskRetryAt.get(key) ?? 0;
+  state.retiredTaskRetryAt.delete(key);
+  if (!next.memberId || serverRetryAt <= Date.now()) return;
+  if (next.retired) {
+    if (next.kind === 'shared-task') state.retiredTaskRetryAt.set(key, serverRetryAt);
+    return;
+  }
+  return { serverRetryAt, retryAt: serverRetryAt,
+    lastStatus: control?.lastStatus ?? 429, lastCode: control?.lastCode ?? 'TOO_MANY_REQUESTS' };
+}
 function remember(state: Session, route: AgentNetSharingRoute, newAdmission = false, clearLocalPark = false): AgentNetSharingRoute {
   state.guard();
   if (!routeValid(route)) throw new Error('INVALID_AGENT_NET_SHARING_ROUTE');
@@ -521,11 +536,11 @@ function remember(state: Session, route: AgentNetSharingRoute, newAdmission = fa
   if (old) {
     const next = { ...old, ...route, aliases: { ...old.aliases, ...route.aliases } };
     const admissionChanged = old.memberId !== next.memberId || old.seed !== next.seed || old.retired !== next.retired;
-    const preservedControl = admissionChanged && next.memberId && !next.retired ? state.transportControls.get(key) : undefined;
-    const preservedServerRetryAt = preservedControl && preservedControl.serverRetryAt > Date.now() ? preservedControl.serverRetryAt : 0;
+    let initialControl: InitialTransportControl | undefined;
     if (JSON.stringify(old) !== JSON.stringify(next)) {
       save(state, { ...state.vault, routes: state.vault.routes.map(r => r === old ? next : r) }, route.v);
       if (admissionChanged) {
+        initialControl = transferServerRetry(state, key, next);
         if (route.kind === 'provider-share') clearExecutorNotFoundForShare(state, route.resourceId);
         if (route.kind === 'shared-task') state.listedGuestTasks.delete(route.resourceId);
         state.parkedTransportSnapshots.delete(key);
@@ -533,14 +548,6 @@ function remember(state: Session, route: AgentNetSharingRoute, newAdmission = fa
         dropConnection(state, key);
       }
     }
-    const initialControl: InitialTransportControl | undefined = admissionChanged && preservedServerRetryAt > 0
-      ? {
-          serverRetryAt: preservedServerRetryAt,
-          retryAt: preservedServerRetryAt,
-          lastStatus: preservedControl!.lastStatus,
-          lastCode: preservedControl!.lastCode,
-        }
-      : undefined;
     installRoute(state, next, initialControl);
     if (!admissionChanged && clearLocalPark) {
       if (route.kind === 'provider-share') clearExecutorNotFoundForShare(state, route.resourceId);
