@@ -184,9 +184,9 @@ vi.mock("react-native-reanimated", async () => {
     Easing: { bezier: () => undefined },
     cancelAnimation: native.cancel,
     runOnJS: (fn: unknown) => { native.keptByNative.push(fn); return fn; },
-    runOnUI: (fn: () => void) => () => {
-      if (native.uiQueue) native.uiQueue.push(fn);
-      else fn();
+    runOnUI: <Args extends unknown[]>(fn: (...args: Args) => void) => (...args: Args) => {
+      if (native.uiQueue) native.uiQueue.push(() => fn(...args));
+      else fn(...args);
     },
     withRepeat: (value: number) => value,
     withSpring: (value: number, config: { duration?: number; velocity?: number; overshootClamping?: boolean; stiffness?: number }, done?: (finished: boolean) => void) => { native.timings.push({ to: value, config: { duration: config?.duration ?? 0, ...(config as Record<string, unknown>) }, done }); return value; },
@@ -861,13 +861,89 @@ describe('shared Home drawer host', () => {
     }
     await act(async () => root.render(<Probe open />));
     expect(native.modalVisible).toBe(true);
+    expect(queue).toHaveLength(0);
+    await act(async () => native.modalOnShow?.());
     expect(reads).not.toHaveBeenCalled();
     expect(queue).toHaveLength(1);
     motion!.tracking.value = true;
     motion!.progress.value = 0.42;
-    queue.shift()!();
+    await act(async () => queue.shift()!());
     expect(motion!.progress.value).toBe(0.42);
     expect(native.timings).toHaveLength(0);
+  });
+  describe('opening the floating drawer from the button', () => {
+    let motion: ReturnType<typeof useSessionListDrawerMotion>;
+    const openings = () => native.timings.filter(timing => timing.to === 1);
+    function Scene({ open }: { open: boolean }) {
+      motion = useSessionListDrawerMotion();
+      return (
+        <SharedTaskListProvider>
+          <SessionListDrawer {...props} open={open} motion={motion} aboveSystemBar retainedHeight={900} />
+        </SharedTaskListProvider>
+      );
+    }
+    const render = (open: boolean) => act(async () => root.render(<Scene open={open} />));
+    const interactive = () => container.querySelector('[data-testid="sessionDrawer.panel"] > div')?.getAttribute('data-pointer-events');
+    beforeEach(async () => {
+      native.reduceMotion = false;
+      await render(false);
+      await act(async () => vi.advanceTimersByTime(0));
+    });
+    it('starts the slide once the Modal is on screen, so no frame plays behind it', async () => {
+      await render(true);
+      expect(native.modalVisible).toBe(true);
+      expect(openings()).toHaveLength(0);
+      expect(motion.progress.value).toBe(0);
+      await act(async () => native.modalOnShow?.());
+      expect(openings()).toHaveLength(1);
+    });
+    it('accepts touches during the slide and resumes list work only after it finishes', async () => {
+      await render(true);
+      await act(async () => native.modalOnShow?.());
+      expect(interactive()).toBe('auto');
+      expect(native.activeEffects).toBe(0);
+      await act(async () => openings()[0]!.done!(true));
+      expect(native.activeEffects).toBe(1);
+      expect(native.instances).toBe(1);
+    });
+    it('resumes list work when a drag interrupts the slide', async () => {
+      await render(true);
+      await act(async () => native.modalOnShow?.());
+      await act(async () => openings()[0]!.done!(false));
+      expect(native.activeEffects).toBe(1);
+    });
+    it('still slides in and resumes list work when native callbacks never arrive', async () => {
+      await render(true);
+      await act(async () => vi.advanceTimersByTime(600));
+      expect(openings()).toHaveLength(1);
+      expect(native.activeEffects).toBe(0);
+      await act(async () => vi.advanceTimersByTime(1000));
+      expect(native.activeEffects).toBe(1);
+    });
+    it('ignores the finished slide of an earlier opening', async () => {
+      await render(true);
+      await act(async () => native.modalOnShow?.());
+      const earlier = openings()[0]!;
+      await render(false);
+      await act(async () => vi.advanceTimersByTime(motionDuration.exit));
+      await act(async () => native.modalOnDismiss?.());
+      motion.progress.value = 0;
+      await render(true);
+      await act(async () => native.modalOnShow?.());
+      expect(openings()).toHaveLength(2);
+      await act(async () => earlier.done!(true));
+      expect(native.activeEffects).toBe(0);
+      await act(async () => openings()[1]!.done!(true));
+      expect(native.activeEffects).toBe(1);
+    });
+    it('shows the list at once when motion is reduced', async () => {
+      native.reduceMotion = true;
+      await render(true);
+      expect(motion.progress.value).toBe(1);
+      await act(async () => native.modalOnShow?.());
+      expect(openings()).toHaveLength(0);
+      expect(native.activeEffects).toBe(1);
+    });
   });
   it('drops a queued open animation once the drawer is closed again and samples the exit on the UI thread', async () => {
     native.reduceMotion = false;

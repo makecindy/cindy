@@ -30,6 +30,7 @@ import { useWallpaper } from '@/theme/wallpaper';
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
 const DRAWER_CLOSE_VELOCITY = -800;
 const DRAWER_EXIT_SPRING_WATCHDOG_MS = 1000;
+const DRAWER_OPEN_SPRING_WATCHDOG_MS = 1000;
 const FLOATING_MODAL_SETTLE_TIMEOUT_MS = 600;
 const DRAWER_OPEN_DISTANCE_RATIO = 1 / 3;
 const DRAWER_OPEN_VELOCITY = 800;
@@ -300,23 +301,67 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   useLayoutEffect(() => {
     if (open) dismissingRef.current = false;
   }, [open]);
+  const drawerStateConverged = presentedPersistent === persistent && !(handoff && !retainHome);
+  const showSurface = mounted && !collapsingColumn && !(sharedList && retainHome && persistent && !handoff);
+  const floatingModalVisible = showSurface && ((!persistent && aboveSystemBar) || !!handoff);
+  const showColumnOverlay = showSurface && (persistent || !aboveSystemBar);
+  const coordinateIosFloatingModal = Platform.OS === 'ios';
+  const [floatingModalHosted, setFloatingModalHosted] = useState(floatingModalVisible);
+  if (drawerStateConverged && floatingModalVisible && !floatingModalHosted) setFloatingModalHosted(true);
+  const [floatingModalPhase, setFloatingModalPhase] = useState<FloatingModalPhase>(
+    () => (floatingModalVisible ? (coordinateIosFloatingModal ? 'presenting' : 'presented') : 'idle'),
+  );
+  if (drawerStateConverged) {
+    if (coordinateIosFloatingModal) {
+      if (floatingModalVisible && floatingModalPhase === 'idle') setFloatingModalPhase('presenting');
+      else if (!floatingModalVisible && floatingModalPhase === 'presented') setFloatingModalPhase('dismissing');
+    } else {
+      const desiredPhase: FloatingModalPhase = floatingModalVisible ? 'presented' : 'idle';
+      if (floatingModalPhase !== desiredPhase) setFloatingModalPhase(desiredPhase);
+    }
+  }
+  const coordinatesFloatingModal = coordinateIosFloatingModal && !persistent && aboveSystemBar;
+  const holdsOpening = coordinatesFloatingModal && reduceMotion === false;
+  const awaitsFloatingModal = holdsOpening && floatingModalPhase !== 'presented';
+  const [openingSettled, setOpeningSettled] = useState(false);
+  if (!mounted && openingSettled) setOpeningSettled(false);
+  const openingAttemptRef = useRef(0);
+  const settleOpening = useStableCallback((attempt: number) => {
+    if (holdsOpening && attempt === openingAttemptRef.current) setOpeningSettled(true);
+  });
   const openIntent = useSharedValue(open);
   useLayoutEffect(() => {
     openIntent.value = open;
-    if (!open) return;
+    if (!open || awaitsFloatingModal) return;
+    const attempt = ++openingAttemptRef.current;
     runOnUI((animate: boolean) => {
       'worklet';
       if (!openIntent.value) return;
       closeVelocity.value = null;
-      if (tracking.value || settling.value) return;
+      if (tracking.value || settling.value) {
+        runOnJS(settleOpening)(attempt);
+        return;
+      }
       const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
       progress.value = effective;
       dragX.value = 0;
-      progress.value = animate && effective < 1
-        ? withSpring(1, mobileDrawerSpring)
-        : 1;
+      if (!animate || effective === 1) {
+        progress.value = 1;
+        runOnJS(settleOpening)(attempt);
+        return;
+      }
+      progress.value = withSpring(1, mobileDrawerSpring, () => {
+        'worklet';
+        runOnJS(settleOpening)(attempt);
+      });
     })(reduceMotion === false && !persistent && !dismissingRef.current);
-  }, [closeVelocity, dragX, open, openIntent, panelWidth, persistent, progress, reduceMotion, settling, tracking]);
+    const watchdog = holdsOpening
+      ? setTimeout(settleOpening, DRAWER_OPEN_SPRING_WATCHDOG_MS, attempt) : undefined;
+    return () => {
+      openingAttemptRef.current += 1;
+      clearTimeout(watchdog);
+    };
+  }, [awaitsFloatingModal, closeVelocity, dragX, holdsOpening, open, openIntent, panelWidth, persistent, progress, reduceMotion, settleOpening, settling, tracking]);
 
   useEffect(() => {
     if (open || !mountedRef.current) return;
@@ -520,28 +565,9 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
     highlightSidebarSelection={highlightSidebarSelection} newSessionInSystemBar={newSessionInSystemBar} newSessionInHeader={!persistent}
     onSelectSession={selectsSession ? selectHomeSession : undefined} runNavigation={runHomeNavigation} /></PaneEdgeInsetProvider>,
   [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, newSessionInSystemBar, persistent, rowSwipeInset, selectsSession, selectHomeSession, runHomeNavigation]);
-  const drawerStateConverged = presentedPersistent === persistent && !(handoff && !retainHome);
-  const showSurface = mounted && !collapsingColumn && !(sharedList && retainHome && persistent && !handoff);
-  const floatingModalVisible = showSurface && ((!persistent && aboveSystemBar) || !!handoff);
-  const showColumnOverlay = showSurface && (persistent || !aboveSystemBar);
-  const coordinateIosFloatingModal = Platform.OS === 'ios';
-  const [floatingModalHosted, setFloatingModalHosted] = useState(floatingModalVisible);
-  if (drawerStateConverged && floatingModalVisible && !floatingModalHosted) setFloatingModalHosted(true);
-  const [floatingModalPhase, setFloatingModalPhase] = useState<FloatingModalPhase>(
-    () => (floatingModalVisible ? (coordinateIosFloatingModal ? 'presenting' : 'presented') : 'idle'),
-  );
-  if (drawerStateConverged) {
-    if (coordinateIosFloatingModal) {
-      if (floatingModalVisible && floatingModalPhase === 'idle') setFloatingModalPhase('presenting');
-      else if (!floatingModalVisible && floatingModalPhase === 'presented') setFloatingModalPhase('dismissing');
-    } else {
-      const desiredPhase: FloatingModalPhase = floatingModalVisible ? 'presented' : 'idle';
-      if (floatingModalPhase !== desiredPhase) setFloatingModalPhase(desiredPhase);
-    }
-  }
-  const listActive = mounted && !collapsingColumn
-    && (!coordinateIosFloatingModal || persistent || !aboveSystemBar || floatingModalPhase === 'presented');
-  const contentInteractive = open && (!sharedList || !retainHome || listActive);
+  const surfaceReady = mounted && !collapsingColumn && (!coordinatesFloatingModal || floatingModalPhase === 'presented');
+  const listActive = surfaceReady && (!holdsOpening || openingSettled);
+  const contentInteractive = open && (!sharedList || !retainHome || surfaceReady);
   const [popupHost, setPopupHost] = useState<'idle' | 'presenting' | 'column' | 'drawer' | null>(persistent ? 'column' : 'idle');
   const nextPopupHost = persistent ? 'column'
     : open ? (contentInteractive ? 'drawer' : popupHost === 'idle' ? 'presenting' : popupHost)
