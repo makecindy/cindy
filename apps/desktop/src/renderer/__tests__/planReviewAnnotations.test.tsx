@@ -280,6 +280,25 @@ describe('计划审阅逐段批注', () => {
     expect(screen.queryByTestId('plan-selection-comment-entry')).toBeNull();
   });
 
+  it('聚焦选区引用时回车和 Escape 不会批准或取消计划', () => {
+    const onRespond = vi.fn();
+    const onCancel = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} onCancel={onCancel} />);
+
+    selectInPreview('First paragraph text');
+    const entry = screen.getByTestId('plan-selection-comment-entry');
+    const quote = within(entry).getByRole('blockquote');
+    quote.focus();
+    expect(document.activeElement).toBe(quote);
+
+    fireEvent.keyDown(quote, { key: 'Enter' });
+    fireEvent.keyDown(quote, { key: 'Escape' });
+
+    expect(onRespond).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(screen.getByTestId('plan-selection-comment-entry')).toBe(entry);
+  });
+
   it('半高预览中可用键盘聚焦多行引用并保存完整批注', () => {
     const quote = Array.from({ length: 30 }, (_, index) => String(index + 1)).join('\n');
     render(

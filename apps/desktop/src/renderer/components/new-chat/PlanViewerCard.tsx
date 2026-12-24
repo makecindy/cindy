@@ -414,6 +414,9 @@ export function PlanViewerCard({
                 <div className="flex items-start gap-2">
                   <blockquote
                     tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === 'Escape') e.stopPropagation();
+                    }}
                     className={cn(
                       'max-h-16 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words border-l-2 pl-2 text-12',
                       'border-[var(--plan-card-border)] text-[var(--plan-action-fb-text)]',
