@@ -20,6 +20,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   getSessionDeviceId: () => undefined,
   useRemoteProjectSessions: () => [],
+  subscribeRemoteSessionRemoval: () => () => {},
 }));
 
 vi.mock('../lib/openSideChatTab', () => ({

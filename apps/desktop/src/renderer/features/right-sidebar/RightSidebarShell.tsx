@@ -717,6 +717,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
       .filter((tab) => contentReady || pinnedTabIds.has(tab.id))
       .filter((tab) => tab.id === activeTabId || deferredMountedTabIds.has(tab.id))
       .map((tab) => ({ tab, sessionId, workdir, remoteHostId, deviceLinkDeviceId })),
+    inGroup,
   );
   const bodyHosts = [
     ...retainedHosts.filter((host) => pinnedTabIds.has(host.tab.id)),
