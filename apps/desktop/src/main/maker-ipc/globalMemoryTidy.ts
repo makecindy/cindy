@@ -132,6 +132,10 @@ function toFailureReason(value: unknown): TidyFailureReason {
   return TIDY_FAILURE_REASONS.find((reason) => reason === value) ?? 'failed';
 }
 
+function isDisplayableTime(value: unknown): value is number {
+  return typeof value === 'number' && !Number.isNaN(new Date(value).getTime());
+}
+
 function parseRecentRuns(value: unknown): GlobalMemoryTidyRunRecord[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry: unknown): GlobalMemoryTidyRunRecord[] => {
@@ -139,8 +143,8 @@ function parseRecentRuns(value: unknown): GlobalMemoryTidyRunRecord[] {
     const { trigger, startedAt, finishedAt, outcome, reason } = entry as Record<string, unknown>;
     if (trigger !== 'manual' && trigger !== 'scheduled') return [];
     if (outcome !== 'idle' && outcome !== 'updated' && outcome !== 'error') return [];
-    if (typeof startedAt !== 'number' || !Number.isFinite(startedAt)) return [];
-    if (typeof finishedAt !== 'number' || !Number.isFinite(finishedAt)) return [];
+    if (!isDisplayableTime(startedAt)) return [];
+    if (!isDisplayableTime(finishedAt)) return [];
     return [{ trigger, startedAt, finishedAt, outcome, ...(outcome === 'error' ? { reason: toFailureReason(reason) } : {}) }];
   }).slice(0, TIDY_HISTORY_LIMIT);
 }

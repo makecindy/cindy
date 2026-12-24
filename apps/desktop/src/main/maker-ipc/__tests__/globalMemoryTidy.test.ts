@@ -320,6 +320,7 @@ describe('globalMemoryTidy', () => {
     const saved = { trigger: 'manual', startedAt: 1, finishedAt: 2, outcome: 'error', reason: 'timeout' };
     await fs.writeFile(file, JSON.stringify({ version: 1, recentRuns: [
       null, 'x', { ...saved, trigger: 'other' }, { ...saved, startedAt: 'x' }, { ...saved, outcome: 'skipped' },
+      { ...saved, startedAt: 1e20 }, { ...saved, finishedAt: 1e20 }, { ...saved, startedAt: -1e20 },
       { ...saved, reason: 'raw detail', extra: 'raw detail' }, saved,
     ] }));
     expect((await coordinator.getStatus()).recentRuns).toEqual([{ ...saved, reason: 'failed' }, saved]);
