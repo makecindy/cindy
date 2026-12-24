@@ -622,13 +622,16 @@ function LocalPluginCatalogSource({
     items: Array<{ item: PluginMarketItem; source: PluginMarketInstallEntry } | { installedId: string }>;
   }>({ owner: catalogOwnerKey, items: [] });
   if (relatedMarketTrail.current.owner !== catalogOwnerKey) relatedMarketTrail.current = { owner: catalogOwnerKey, items: [] };
+  const showMyPlugins = searchParams.has('myPlugins');
+  const publishingId = showMyPlugins ? searchParams.get('contribution') : null;
   useEffect(() => {
+    if (publishingId && publishingId === location.state?.publicationLink) return;
     if (!marketDetail && !selectedId && !marketDetailRefreshing) {
       relatedMarketTrail.current.items.length = 0;
       marketDetailEntry.current = undefined;
       if (location.state?.pluginReview?.direct) clearPluginReviewLocation(location, navigate);
     }
-  }, [marketDetail, marketDetailRefreshing, selectedId, location, navigate]);
+  }, [marketDetail, marketDetailRefreshing, selectedId, publishingId, location, navigate]);
   const detailCache = marketDetailCacheFor(catalogOwnerKey);
   const activeDetailCacheRef = useRef(detailCache);
   const foregroundDetailRefresh = useRef<(() => Promise<void>) | null>(null);
@@ -1946,7 +1949,6 @@ function LocalPluginCatalogSource({
     await handleInstallMarketItem(target.marketId, 'retired_feature_replacement');
   };
 
-  const showMyPlugins = searchParams.has('myPlugins');
   useEffect(() => {
     if (!searchParams.has('contributionChild') && !searchParams.has('contributionTransfer')) return;
     const next = new URLSearchParams(searchParams); next.delete('contributionChild'); next.delete('contributionTransfer');
@@ -1957,7 +1959,6 @@ function LocalPluginCatalogSource({
   useEffect(() => {
     if (!showMyPlugins) return;
     marketDetailRequestRef.current += 1;
-    marketDetailEntry.current = undefined;
     setMarketDetailRefreshing(false);
     setSelectedId(null);
     setMarketDetail(null);
@@ -2134,7 +2135,6 @@ function LocalPluginCatalogSource({
   const checkingLocal = checkPublication && localId && !checked;
   const publication = contributor ? knownPublication ?? checked?.plugin : undefined;
   const publicationId = publication?.pluginId;
-  const publishingId = showMyPlugins ? searchParams.get('contribution') : null;
   const publicationNav = usePluginPublicationNavigation({
     owner: contributionOwner, publishingId, pluginId: publicationId, instanceId: selectedId,
     inCatalog: pluginCatalogVisible && !marketDetailRefreshing,
@@ -2203,9 +2203,10 @@ function LocalPluginCatalogSource({
     next.delete('contribution');
     next.delete('contributionChild');
     next.delete('contributionTransfer');
-    relatedMarketTrail.current.items.length = 0;
+    if (!previous) relatedMarketTrail.current.items.length = 0;
     if (instanceId && findInstalledGhostByInstanceId(ghosts, instanceId)) setSelectedId(instanceId);
-    else void handleSelectMarket(pluginId, 'market_detail', tab !== 'back');
+    else void handleSelectMarket(pluginId, previous ? visibleMarketEntry(pluginId) : 'market_detail',
+      tab !== 'back', previous ? 'back' : 'catalog');
     const reviews = tab === 'reviews' || previous?.showingReviews;
     setSearchParams(next, { replace: true, state: {
       publicationLink: pluginId, pluginReview: reviews ? { pluginId, direct: true } : undefined,

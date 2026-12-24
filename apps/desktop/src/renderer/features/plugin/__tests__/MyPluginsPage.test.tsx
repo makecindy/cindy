@@ -2192,6 +2192,24 @@ describe('installation state and published content', () => {
     expect(market.myReview).not.toHaveBeenCalled();
   });
 
+  it('restores a filtered preview found by manually paging before leaving publishing', async () => {
+    const cache: MyPluginsPageCache = {};
+    const api = reader();
+    const reviews = vi.fn(async (_, cursor) => ({
+      items: [{ id: cursor || 'first', text: cursor || 'First', version: '1.0.0', stars: cursor === 'Third rating' ? 1 : 4, updatedAt: at }],
+      summary: { count: 3, average: 3, distribution: { 1: 1, 2: 0, 3: 0, 4: 2, 5: 0 } },
+      nextCursor: !cursor ? 'Second rating' : cursor === 'Second rating' ? 'Third rating' : null,
+    }));
+    Object.assign(window.electronAPI.pluginMarket, { reviews });
+    const first = view(api, true, cache);
+    fireEvent.click(await screen.findByText(`${prefix}.lowRatings`));
+    fireEvent.click(await screen.findByText(`${prefix}.loadMore`));
+    await screen.findByText('Third rating');
+    first.unmount();
+    view(api, true, cache);
+    expect(await screen.findByText('Third rating')).toBeTruthy();
+  });
+
   it('restores expanded low ratings through the previously loaded page on return', async () => {
     const cache: MyPluginsPageCache = {};
     const api = reader();

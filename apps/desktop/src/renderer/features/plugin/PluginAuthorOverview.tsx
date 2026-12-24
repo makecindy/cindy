@@ -156,7 +156,7 @@ export function PluginAuthorOverview({ pluginId, publishedAt, version, refresh, 
     : { pluginId, metric: 'installs', expanded: false });
   const change = (next: Partial<AuthorPreferences>) => {
     const value = { ...view, ...next };
-    if (!value.expanded) delete value.loadedReviews;
+    if (!value.expanded && (value.filter ?? 'allRatings') === 'allRatings') delete value.loadedReviews;
     setView(value);
     onChange(value);
   };
@@ -177,10 +177,11 @@ export function PluginAuthorOverview({ pluginId, publishedAt, version, refresh, 
     items.length < distribution[1] + distribution[2]);
   const seeking = filter !== 'allRatings' && !items.length && more;
   const loaded = page?.items.length ?? 0;
-  const restoring = view.expanded && more && loaded < (view.loadedReviews ?? 0);
+  const rememberDepth = view.expanded || filter !== 'allRatings';
+  const restoring = more && loaded < (view.loadedReviews ?? 0);
   useEffect(() => {
-    if (view.expanded && loaded > (view.loadedReviews ?? 0)) change({ loadedReviews: loaded });
-  }, [view.expanded, loaded]);
+    if (rememberDepth && loaded > (view.loadedReviews ?? 0)) change({ loadedReviews: loaded });
+  }, [rememberDepth, loaded]);
   const [searchedNextPage, setSearchedNextPage] = useState(false);
   useEffect(() => { setSearchedNextPage(false); }, [filter, version, refresh]);
   useEffect(() => {

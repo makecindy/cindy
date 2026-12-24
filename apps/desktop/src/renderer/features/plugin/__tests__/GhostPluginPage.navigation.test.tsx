@@ -3029,6 +3029,44 @@ describe('plugin use details and independent author management', () => {
     fireEvent.click(await screen.findByRole('button', { name: `${prefix}.publishing` }));
     await screen.findByRole('heading', { name: 'Published snapshot name' });
   });
+  async function returnFromPublishing() {
+    fireEvent.click(await screen.findByRole('button', { name: `${prefix}.publishing` }));
+    await screen.findByRole('heading', { name: 'Published snapshot name' });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
+    await screen.findByRole('heading', { name: detail.name, level: 1 });
+  }
+
+  it('keeps the related plugin back path after returning from publishing', async () => {
+    setupAuthorReviews(false);
+    const origin = { ...detail, pluginId: 'origin', ghostId: 'origin', name: 'Origin Plugin',
+      manifest: { ...detail.manifest, id: 'origin' } };
+    const snapshot = window.electronAPI.pluginMarket.snapshot;
+    window.electronAPI.pluginMarket.snapshot = async () => ({ ...await snapshot(), items: [origin, detail] });
+    loadDetail.mockImplementation(async id => id === origin.pluginId ? origin : detail);
+    render(page('/plugins'));
+    fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+    fireEvent.click(await screen.findByRole('button', { name: origin.name }));
+    const more = await screen.findByRole('region', { name: 'settings.ghosts.detail.morePlugins' });
+    fireEvent.click(within(more).getByRole('button', { name: detail.name }));
+    await returnFromPublishing();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
+    expect(await screen.findByRole('heading', { name: origin.name, level: 1 })).toBeTruthy();
+  });
+
+  it('returns from publishing while a market install is pending', async () => {
+    setupAuthorReviews(false);
+    const install = vi.fn(() => new Promise<never>(() => {}));
+    Object.assign(window.electronAPI.pluginMarket, { install });
+    render(page('/plugins'));
+    await openFromCatalog();
+    const button = await screen.findByRole('button', { name: 'settings.ghosts.market.install' });
+    await waitFor(() => expect(button).toHaveProperty('disabled', false));
+    fireEvent.click(button);
+    await waitFor(() => expect(install).toHaveBeenCalledTimes(1));
+    await returnFromPublishing();
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+
   it('returns to the market reviews when the same plugin is installed', async () => {
     setupAuthorReviews(false);
     const installed: InstalledGhost = {
