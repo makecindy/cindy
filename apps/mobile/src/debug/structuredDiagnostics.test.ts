@@ -996,3 +996,303 @@ it('discards a crash read started under a previous account without queuing or ac
   expect(acknowledge).not.toHaveBeenCalled();
   expect(env.fetchMock).not.toHaveBeenCalled();
 });
+
+it('suppresses and acknowledges a bare synthetic native tombstone duplicate of an already-reported crash while deduplicating manual snapshots', async () => {
+  const crashAt = 1_699_999_950_000;
+  const stack = 'native-fault: tid=10630 signal=5 code=1\n#0 pc 31118f8 libmonochrome_64.so (BuildId: d015e4a38cd2eefc8c8d853b2972bb0d599114d1)';
+  const stored: StoredCrashDiagnosticsSnapshot = {
+    nativeCrashes: [
+      {
+        id: `exit:${crashAt}:10630`,
+        source: 'exit_info',
+        timestampMs: crashAt,
+        pid: 10630,
+        reason: 'native_crash',
+        status: 5,
+        foreground: true,
+        pssBucket: '256m-512m',
+        scene: 'active>background>active|other>home>session>home|heap=low|age=4s',
+        detailTrace: 'native-tombstone-signals: SIGTRAP',
+        autoReported: true,
+      },
+      {
+        id: `exit:${crashAt - 418}:10630`,
+        source: 'exit_info',
+        timestampMs: crashAt - 418,
+        pid: 10630,
+        reason: 'native_crash',
+        status: 0,
+        foreground: false,
+        detailTrace: stack,
+        autoReported: false,
+      },
+    ],
+    launchJsCrashes: [],
+  };
+  const acknowledge = vi.fn(async ({ nativeIds }: { nativeIds?: string[] }) => {
+    for (const item of stored.nativeCrashes) if (nativeIds?.includes(item.id)) item.autoReported = true;
+  });
+  const env = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => ({
+      nativeCrashes: stored.nativeCrashes.map((item) => ({ ...item })),
+      launchJsCrashes: [],
+    }),
+    acknowledgeStoredCrashes: acknowledge,
+  });
+  await env.diagnostics.start();
+  env.diagnostics.setAuthScope('acct-1');
+  await flushPromises();
+  expect(env.diagnostics.getState().pendingCount).toBe(0);
+  expect(env.fetchMock).not.toHaveBeenCalled();
+  expect(acknowledge).toHaveBeenCalledExactlyOnceWith({
+    nativeIds: [`exit:${crashAt - 418}:10630`],
+  });
+
+  const snapshotResult = await env.diagnostics.uploadRecord();
+  expect(snapshotResult.kind).toBe('uploaded');
+  const crashLogs = env.bodies().flatMap((body) => body.__logs__).filter((log) => log.code === 'NATIVE_PROCESS_CRASH');
+  expect(crashLogs).toHaveLength(1);
+  expect(JSON.parse(crashLogs[0]!.msg)).toMatchObject({
+    ts: crashAt,
+    stack,
+    meta: {
+      code: `exit:${crashAt}:10630`,
+      status: 5,
+      foreground: true,
+      kind: 'native_frames',
+      sizeBucket: '256m-512m',
+    },
+  });
+  env.diagnostics.dispose();
+
+  const oneShotEnv = setup({
+    platform: 'android',
+    preference: false,
+    readStoredCrashes: async () => ({
+      nativeCrashes: stored.nativeCrashes.map((item) => ({ ...item })),
+      launchJsCrashes: [],
+    }),
+  });
+  await oneShotEnv.diagnostics.start();
+  expect((await oneShotEnv.diagnostics.uploadRecord()).kind).toBe('uploaded');
+  const oneShotCrashes = oneShotEnv.bodies()[0]!.__logs__.filter((log) => log.code === 'NATIVE_PROCESS_CRASH');
+  expect(oneShotCrashes).toHaveLength(1);
+  expect(JSON.parse(oneShotCrashes[0]!.msg)).toMatchObject({
+    ts: crashAt,
+    stack,
+    meta: { code: `exit:${crashAt}:10630`, foreground: true, status: 5 },
+  });
+  oneShotEnv.diagnostics.dispose();
+});
+
+it('coalesces an unreported bare tombstone twin into its richer same-pid crash, upgrades trace, and acknowledges both ids on upload', async () => {
+  const crashAt = 1_699_999_960_000;
+  const stack = 'native-fault: tid=17348 signal=5 code=1\n#0 pc 31118f8 libmonochrome_64.so (BuildId: d015e4a38cd2eefc8c8d853b2972bb0d599114d1)';
+  const stored: StoredCrashDiagnosticsSnapshot = {
+    nativeCrashes: [
+      {
+        id: `exit:${crashAt - 248}:17348`,
+        source: 'exit_info',
+        timestampMs: crashAt - 248,
+        pid: 17348,
+        reason: 'native_crash',
+        status: 0,
+        foreground: false,
+        detailTrace: stack,
+        autoReported: false,
+      },
+      {
+        id: `exit:${crashAt}:17348`,
+        source: 'exit_info',
+        timestampMs: crashAt,
+        pid: 17348,
+        reason: 'native_crash',
+        status: 5,
+        foreground: true,
+        pssBucket: '512m-1g',
+        detailTrace: 'native-trace: missing',
+        autoReported: false,
+      },
+      {
+        id: `exit:${crashAt - 100}:22001`,
+        source: 'exit_info',
+        timestampMs: crashAt - 100,
+        pid: 22001,
+        reason: 'native_crash',
+        status: 0,
+        foreground: false,
+        detailTrace: 'native-tombstone-signals: SIGABRT',
+        autoReported: false,
+      },
+    ],
+    launchJsCrashes: [],
+  };
+  const acknowledge = vi.fn(async ({ nativeIds }: { nativeIds?: string[] }) => {
+    for (const item of stored.nativeCrashes) if (nativeIds?.includes(item.id)) item.autoReported = true;
+  });
+  const env = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => ({
+      nativeCrashes: stored.nativeCrashes.map((item) => ({ ...item })),
+      launchJsCrashes: [],
+    }),
+    acknowledgeStoredCrashes: acknowledge,
+  });
+  await env.diagnostics.start();
+  env.diagnostics.setAuthScope('acct-1');
+  await flushPromises();
+  expect(env.diagnostics.getState().pendingCount).toBe(2);
+  expect(acknowledge).not.toHaveBeenCalled();
+
+  await env.diagnostics.sendSnapshot();
+  const crashLogs = env.bodies().flatMap((body) => body.__logs__).filter((log) => log.code === 'NATIVE_PROCESS_CRASH');
+  expect(crashLogs).toHaveLength(2);
+  const byCode = new Map(crashLogs.map((log) => {
+    const parsed = JSON.parse(log.msg);
+    return [parsed.meta.code as string, parsed];
+  }));
+  expect(byCode.get(`exit:${crashAt}:17348`)).toMatchObject({
+    ts: crashAt,
+    stack,
+    meta: { foreground: true, status: 5, kind: 'native_frames', sizeBucket: '512m-1g' },
+  });
+  expect(byCode.get(`exit:${crashAt - 100}:22001`)).toMatchObject({
+    ts: crashAt - 100,
+    meta: { foreground: false, status: 0, kind: 'native_tokens' },
+  });
+  expect(acknowledge).toHaveBeenCalledOnce();
+  expect(new Set(acknowledge.mock.calls[0]![0].nativeIds)).toEqual(new Set([
+    `exit:${crashAt}:17348`,
+    `exit:${crashAt - 248}:17348`,
+    `exit:${crashAt - 100}:22001`,
+  ]));
+  env.diagnostics.dispose();
+});
+
+it('does not acknowledge a bare synthetic tombstone duplicate when consent is revoked before the crash read resolves', async () => {
+  const crashAt = 1_699_999_970_000;
+  let finish!: (stored: StoredCrashDiagnosticsSnapshot) => void;
+  const acknowledge = vi.fn();
+  const env = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: () => new Promise((resolve) => { finish = resolve; }),
+    acknowledgeStoredCrashes: acknowledge,
+  });
+  await env.diagnostics.start();
+  env.diagnostics.setAuthScope('acct-1');
+  await flushPromises();
+  env.setPermission('denied');
+  env.diagnostics.refreshCrashPermission(false);
+  finish({
+    nativeCrashes: [
+      {
+        id: `exit:${crashAt}:31348`,
+        source: 'exit_info',
+        timestampMs: crashAt,
+        pid: 31348,
+        reason: 'native_crash',
+        status: 5,
+        foreground: true,
+        pssBucket: '512m-1g',
+        autoReported: true,
+      },
+      {
+        id: `exit:${crashAt - 369}:31348`,
+        source: 'exit_info',
+        timestampMs: crashAt - 369,
+        pid: 31348,
+        reason: 'native_crash',
+        status: 0,
+        foreground: false,
+        autoReported: false,
+      },
+    ],
+    launchJsCrashes: [],
+  });
+  await flushPromises();
+  expect(env.diagnostics.getState().pendingCount).toBe(0);
+  expect(acknowledge).not.toHaveBeenCalled();
+  env.diagnostics.dispose();
+});
+
+it('upgrades an already-queued unreported native crash with stronger frames from a late bare tombstone twin before upload and acknowledges both ids', async () => {
+  const crashAt = 1_699_999_965_000;
+  const stack = 'native-fault: tid=29075 signal=5 code=1\n#0 pc 31118f8 libmonochrome_64.so (BuildId: d015e4a38cd2eefc8c8d853b2972bb0d599114d1)';
+  const primary = {
+    id: `exit:${crashAt}:29075`,
+    source: 'exit_info' as const,
+    timestampMs: crashAt,
+    pid: 29075,
+    reason: 'native_crash' as const,
+    status: 5,
+    foreground: true,
+    pssBucket: '512m-1g' as const,
+    detailTrace: 'native-trace: missing',
+    autoReported: false,
+  };
+  const twin = {
+    id: `exit:${crashAt - 350}:29075`,
+    source: 'exit_info' as const,
+    timestampMs: crashAt - 350,
+    pid: 29075,
+    reason: 'native_crash' as const,
+    status: 0,
+    foreground: false,
+    detailTrace: stack,
+    autoReported: false,
+  };
+
+  const first = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => ({ nativeCrashes: [{ ...primary }], launchJsCrashes: [] }),
+  });
+  first.diagnostics.setAuthScope('acct-1');
+  await first.diagnostics.start();
+  await flushPromises();
+  expect(first.diagnostics.getState().pendingCount).toBe(1);
+  first.fetchMock.mockResolvedValueOnce(response(503));
+  await first.scheduler.advance(2_000);
+  const savedQueue = first.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+  first.diagnostics.dispose();
+
+  const stored = [{ ...primary }, { ...twin }];
+  const acknowledge = vi.fn(async ({ nativeIds }: { nativeIds?: string[] }) => {
+    for (const item of stored) if (nativeIds?.includes(item.id)) item.autoReported = true;
+  });
+  const second = setup({
+    platform: 'android',
+    preference: true,
+    queue: savedQueue,
+    readStoredCrashes: async () => ({ nativeCrashes: stored.map((item) => ({ ...item })), launchJsCrashes: [] }),
+    acknowledgeStoredCrashes: acknowledge,
+  });
+  second.diagnostics.setAuthScope('acct-1');
+  await second.diagnostics.start();
+  await flushPromises();
+  expect(second.diagnostics.getState().pendingCount).toBe(1);
+  expect(acknowledge).not.toHaveBeenCalled();
+
+  const result = await second.diagnostics.sendSnapshot();
+  expect(result.kind).toBe('uploaded');
+  const crashLogs = second.bodies().flatMap((body) => body.__logs__).filter((log) => log.code === 'NATIVE_PROCESS_CRASH');
+  expect(crashLogs).toHaveLength(1);
+  expect(JSON.parse(crashLogs[0]!.msg)).toMatchObject({
+    ts: crashAt,
+    stack,
+    meta: {
+      code: primary.id,
+      status: 5,
+      foreground: true,
+      kind: 'native_frames',
+      sizeBucket: '512m-1g',
+    },
+  });
+  expect(acknowledge).toHaveBeenCalledOnce();
+  expect(new Set(acknowledge.mock.calls[0]![0].nativeIds)).toEqual(new Set([primary.id, twin.id]));
+  second.diagnostics.dispose();
+});

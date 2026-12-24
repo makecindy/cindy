@@ -28,6 +28,7 @@ import {
   type LaunchJsCrashRecord,
   type NativeCrashRecord,
   clearStoredCrashDiagnostics,
+  coalesceNativeCrashRecords,
   readStoredCrashDiagnostics,
 } from "./nativeCrashDiagnostics";
 
@@ -199,7 +200,7 @@ async function storedCrashDiagnosticEvents(): Promise<DiagnosticEvent[]> {
   try {
     const stored = await readStoredCrashDiagnostics();
     const projected: DiagnosticEvent[] = [];
-    for (const crash of stored.nativeCrashes) {
+    for (const crash of coalesceNativeCrashRecords(stored.nativeCrashes).records) {
       const event = projectNativeCrash(crash);
       if (event) projected.push(event);
     }
@@ -396,7 +397,7 @@ export async function exportDiagnostics(): Promise<void> {
     copyMobileDebugFiles(file);
     if (typeof file.writeSync === "function") {
       const stored = await readStoredCrashDiagnostics();
-      for (const crash of stored.nativeCrashes) {
+      for (const crash of coalesceNativeCrashRecords(stored.nativeCrashes).records) {
         const event = projectNativeCrash(crash);
         if (!event) continue;
         const line = serializeMobileDebugRecord("error", "lifecycle", [event.event, event.fields], event.at);

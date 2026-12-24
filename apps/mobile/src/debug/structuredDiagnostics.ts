@@ -31,7 +31,11 @@ import {
   buildNativeCrashDiagnostic,
   resetMobileHealthThrottle,
 } from './structuredDiagnosticEvents';
-import type { StoredCrashDiagnosticsSnapshot } from './nativeCrashDiagnostics';
+import {
+  coalesceNativeCrashRecords,
+  isStrongerNativeCrashEvidence,
+  type StoredCrashDiagnosticsSnapshot,
+} from './nativeCrashDiagnostics';
 import type { JsStallContext } from './runtimePressure';
 
 export const STRUCTURED_DIAGNOSTIC_FETCH_TIMEOUT_MS = 20_000;
@@ -247,7 +251,8 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
   let crashEpoch = 0;
   let crashSyncInFlight: Promise<void> | null = null;
   let oneShotInFlight = false;
-  const pendingCrashAckByEventKey = new Map<string, { kind: 'native' | 'js'; id: string }>();
+  const pendingCrashAckByEventKey = new Map<string, { kind: 'native' | 'js'; ids: string[] }>();
+  const upgradedCrashEvidenceByKey = new Map<string, { kind: string; stack?: string }>();
   let state: AutoDiagnosticsState = snapshotState();
 
   function crashEventKey({ code, ts, meta }: StructuredDiagnosticEventInput): string {
@@ -258,6 +263,27 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
 
   function resetInSessionCrashTracking(): void {
     pendingCrashAckByEventKey.clear();
+    upgradedCrashEvidenceByKey.clear();
+  }
+
+  function recordQueuedCrashUpgrade(
+    key: string,
+    queuedEvent: StructuredDiagnosticEventInput,
+    candidate: StructuredDiagnosticEventInput,
+  ): void {
+    const candidateKind = (candidate.meta as { kind?: unknown } | undefined)?.kind;
+    if (typeof candidateKind !== 'string') return;
+    const queuedKind = (queuedEvent.meta as { kind?: unknown } | undefined)?.kind;
+    const queuedStack = typeof queuedEvent.stack === 'string' ? queuedEvent.stack : undefined;
+    const candidateStack = typeof candidate.stack === 'string' ? candidate.stack : undefined;
+    const baseline = upgradedCrashEvidenceByKey.get(key) ?? {
+      kind: queuedKind,
+      stack: queuedStack,
+    };
+    const next = { kind: candidateKind, stack: candidateStack };
+    if (isStrongerNativeCrashEvidence(next, baseline)) {
+      upgradedCrashEvidenceByKey.set(key, next);
+    }
   }
 
   const rememberUploadCode = (batchId: string, uploadCode: string) => {
@@ -286,17 +312,35 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
 
   const sendBatch = baseSendBatch
     ? async (batch: StructuredDiagnosticBatch): Promise<StructuredDiagnosticSendResult> => {
-      const result = await baseSendBatch(batch);
-      if (result.ok && pendingCrashAckByEventKey.size > 0) {
+      const events = upgradedCrashEvidenceByKey.size > 0
+        ? batch.events.map((event) => {
+          const key = crashEventKey(event);
+          const upgrade = upgradedCrashEvidenceByKey.get(key);
+          if (!upgrade || !isStrongerNativeCrashEvidence(upgrade, { kind: event.meta?.kind, stack: event.stack })) {
+            return event;
+          }
+          return {
+            ...event,
+            ...(upgrade.stack !== undefined ? { stack: upgrade.stack } : {}),
+            meta: { ...event.meta, kind: upgrade.kind },
+          };
+        })
+        : batch.events;
+      const result = await baseSendBatch(events === batch.events ? batch : { ...batch, events });
+      if (result.ok && (pendingCrashAckByEventKey.size > 0 || upgradedCrashEvidenceByKey.size > 0)) {
         const nativeIds: string[] = [];
         const jsIds: string[] = [];
-        for (const event of batch.events) {
+        for (const event of events) {
           const key = crashEventKey(event);
+          const latestUpgrade = upgradedCrashEvidenceByKey.get(key);
+          if (latestUpgrade && !isStrongerNativeCrashEvidence(latestUpgrade, { kind: event.meta?.kind, stack: event.stack })) {
+            upgradedCrashEvidenceByKey.delete(key);
+          }
           const tracked = pendingCrashAckByEventKey.get(key);
           if (!tracked) continue;
           pendingCrashAckByEventKey.delete(key);
-          if (tracked.kind === 'native') nativeIds.push(tracked.id);
-          else jsIds.push(tracked.id);
+          if (tracked.kind === 'native') nativeIds.push(...tracked.ids);
+          else jsIds.push(...tracked.ids);
         }
         if ((nativeIds.length > 0 || jsIds.length > 0) && deps.acknowledgeStoredCrashes) {
           try {
@@ -468,25 +512,47 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       if (!await canCollectCrashes(epoch)) return;
       if (disposed || !ready || !effectiveEnabled() || !reporter) return;
       const now = deps.now();
-      const queuedKeys = new Set(
-        reporter.peekQueue().map((entry) => crashEventKey(entry.event)),
+      const queuedByKey = new Map<string, StructuredDiagnosticEventInput>(
+        reporter.peekQueue().map((entry) => [crashEventKey(entry.event), entry.event] as const),
       );
-      for (const record of stored.nativeCrashes) {
+      const coalescedNative = coalesceNativeCrashRecords(stored.nativeCrashes);
+      for (const record of coalescedNative.records) {
         if (record.autoReported) continue;
         const input = buildNativeCrashDiagnostic(record, now);
         const key = crashEventKey(input);
-        if (queuedKeys.has(key) || reporter.record(input)) {
-          pendingCrashAckByEventKey.set(key, { kind: 'native', id: record.id });
-          queuedKeys.add(key);
+        const queuedEvent = queuedByKey.get(key);
+        if (queuedEvent) {
+          recordQueuedCrashUpgrade(key, queuedEvent, input);
+        }
+        if (queuedEvent || reporter.record(input)) {
+          const existing = pendingCrashAckByEventKey.get(key);
+          const ids = new Set(existing?.kind === 'native' ? existing.ids : []);
+          ids.add(record.id);
+          for (const duplicateId of coalescedNative.duplicateIdsByRecordId.get(record.id) ?? []) {
+            ids.add(duplicateId);
+          }
+          pendingCrashAckByEventKey.set(key, { kind: 'native', ids: [...ids] });
+          if (!queuedEvent) queuedByKey.set(key, input);
         }
       }
       for (const record of stored.launchJsCrashes) {
         if (record.autoReported) continue;
         const input = buildLaunchJsCrashDiagnostic(record, now);
         const key = crashEventKey(input);
-        if (queuedKeys.has(key) || reporter.record(input)) {
-          pendingCrashAckByEventKey.set(key, { kind: 'js', id: record.id });
-          queuedKeys.add(key);
+        if (queuedByKey.has(key) || reporter.record(input)) {
+          pendingCrashAckByEventKey.set(key, { kind: 'js', ids: [record.id] });
+          queuedByKey.set(key, input);
+        }
+      }
+      if (
+        coalescedNative.alreadyReportedDuplicateIds.length > 0 &&
+        deps.acknowledgeStoredCrashes &&
+        epoch === crashEpoch &&
+        !disposed
+      ) {
+        try {
+          await deps.acknowledgeStoredCrashes({ nativeIds: coalescedNative.alreadyReportedDuplicateIds });
+        } catch {
         }
       }
     })();
@@ -547,7 +613,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       const stored = await safeReadStoredCrashes();
       if (disposed || epoch !== crashEpoch) return { kind: 'failed' };
       const crashEvents = [
-        ...stored.nativeCrashes.map((record) => buildNativeCrashDiagnostic(record, now)),
+        ...coalesceNativeCrashRecords(stored.nativeCrashes).records.map((record) => buildNativeCrashDiagnostic(record, now)),
         ...stored.launchJsCrashes.map((record) => buildLaunchJsCrashDiagnostic(record, now)),
       ]
         .map((input) => sanitizeStructuredDiagnosticEvent(input, { fallbackTs: now }))
@@ -606,18 +672,21 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       if (!await canCollectCrashes(epoch)) return { kind: 'consent-unknown' };
       if (disposed || !effectiveEnabled()) return { kind: 'disabled' };
       const now = deps.now();
-      const queuedKeys = new Set(
-        current.peekQueue().map((entry) => crashEventKey(entry.event)),
+      const queuedByKey = new Map<string, StructuredDiagnosticEventInput>(
+        current.peekQueue().map((entry) => [crashEventKey(entry.event), entry.event] as const),
       );
       const inputs = [
-        ...stored.nativeCrashes.map((record) => buildNativeCrashDiagnostic(record, now)),
+        ...coalesceNativeCrashRecords(stored.nativeCrashes).records.map((record) => buildNativeCrashDiagnostic(record, now)),
         ...stored.launchJsCrashes.map((record) => buildLaunchJsCrashDiagnostic(record, now)),
       ];
       for (const input of inputs) {
         const key = crashEventKey(input);
-        if (!queuedKeys.has(key)) {
+        const queuedEvent = queuedByKey.get(key);
+        if (queuedEvent) {
+          recordQueuedCrashUpgrade(key, queuedEvent, input);
+        } else {
           current.record(input);
-          queuedKeys.add(key);
+          queuedByKey.set(key, input);
         }
       }
     }

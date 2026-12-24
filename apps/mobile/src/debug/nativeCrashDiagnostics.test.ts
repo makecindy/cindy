@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   acknowledgeStoredCrashDiagnostics,
   clearStoredCrashDiagnostics,
+  coalesceNativeCrashRecords,
   createExpoLaunchCrashStorage,
   parseLaunchJsCrashRecords,
   parseNativeCrashRecords,
@@ -433,5 +434,204 @@ describe("native crash diagnostics parsing and storage", () => {
       nativeCrashes: [],
       launchJsCrashes: [],
     });
+  });
+
+  it("coalesces bare synthetic native tombstone duplicates of the same pid within the merge window without dropping distinct crashes", () => {
+    const base = 1_750_000_000_000;
+    const frames = "native-fault: tid=10630 signal=5 code=1\n#0 pc 31118f8 libmonochrome_64.so (BuildId: d015e4a38cd2eefc8c8d853b2972bb0d599114d1)";
+    const coalesced = coalesceNativeCrashRecords([
+      {
+        id: `exit:${base - 418}:10630`,
+        source: "exit_info",
+        timestampMs: base - 418,
+        pid: 10630,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        detailTrace: frames,
+        autoReported: false,
+      },
+      {
+        id: `exit:${base}:10630`,
+        source: "exit_info",
+        timestampMs: base,
+        pid: 10630,
+        reason: "native_crash",
+        status: 5,
+        foreground: true,
+        pssBucket: "256m-512m",
+        detailTrace: "native-tombstone-signals: SIGTRAP",
+        autoReported: true,
+      },
+      {
+        id: `exit:${base - 701}:7521`,
+        source: "exit_info",
+        timestampMs: base - 701,
+        pid: 7521,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        detailTrace: "native-tombstone-signals: SIGSEGV",
+        autoReported: true,
+      },
+      {
+        id: `exit:${base}:7521`,
+        source: "exit_info",
+        timestampMs: base,
+        pid: 7521,
+        reason: "native_crash",
+        status: 0,
+        foreground: true,
+        pssBucket: "512m-1g",
+        autoReported: true,
+      },
+      {
+        id: `exit:${base - 15_001}:10630`,
+        source: "exit_info",
+        timestampMs: base - 15_001,
+        pid: 10630,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        autoReported: false,
+      },
+      {
+        id: `exit:${base + 2_001}:10630`,
+        source: "exit_info",
+        timestampMs: base + 2_001,
+        pid: 10630,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        autoReported: false,
+      },
+      {
+        id: `exit:${base - 300}:99999`,
+        source: "exit_info",
+        timestampMs: base - 300,
+        pid: 99999,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        autoReported: false,
+      },
+      {
+        id: `exit:${base - 200}:44444`,
+        source: "exit_info",
+        timestampMs: base - 200,
+        pid: 44444,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        detailTrace: "native-trace: missing",
+        autoReported: false,
+      },
+      {
+        id: `exit:${base}:44444`,
+        source: "exit_info",
+        timestampMs: base,
+        pid: 44444,
+        reason: "native_crash",
+        status: 11,
+        foreground: false,
+        pssBucket: "128m-256m",
+        detailTrace: "native-tombstone-signals: SIGSEGV",
+        autoReported: false,
+      },
+    ]);
+
+    expect(coalesced.records.map((item) => item.id)).toEqual([
+      `exit:${base}:10630`,
+      `exit:${base}:7521`,
+      `exit:${base - 15_001}:10630`,
+      `exit:${base + 2_001}:10630`,
+      `exit:${base - 300}:99999`,
+      `exit:${base}:44444`,
+    ]);
+    expect(coalesced.records[0]!.detailTrace).toBe(frames);
+    expect(coalesced.records[1]!.detailTrace).toBe("native-tombstone-signals: SIGSEGV");
+    expect(coalesced.records[5]!.detailTrace).toBe("native-tombstone-signals: SIGSEGV");
+    expect(coalesced.alreadyReportedDuplicateIds).toEqual([`exit:${base - 418}:10630`]);
+    expect(coalesced.duplicateIdsByRecordId.get(`exit:${base}:44444`)).toEqual([`exit:${base - 200}:44444`]);
+  });
+
+  it("never downgrades verified native trace evidence with unallowlisted tokens or header-only fault markers", () => {
+    const base = 1_750_000_000_000;
+    const shortFrames = "native-fault: tid=500 signal=5 code=1\n#0 pc 100 libmonochrome_64.so (BuildId: d015e4a38cd2eefc8c8d853b2972bb0d599114d1)";
+    const longFrames = `${shortFrames}\n#1 pc 200 libart.so (BuildId: 298539d9daaea83188522f66332f547a)`;
+    const coalesced = coalesceNativeCrashRecords([
+      {
+        id: `exit:${base}:501`,
+        source: "exit_info",
+        timestampMs: base,
+        pid: 501,
+        reason: "native_crash",
+        status: 5,
+        foreground: true,
+        detailTrace: "native-tombstone-signals: SIGTRAP",
+        autoReported: false,
+      },
+      {
+        id: `exit:${base - 300}:501`,
+        source: "exit_info",
+        timestampMs: base - 300,
+        pid: 501,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        detailTrace: "native-fault: tid=501 signal=5 code=1",
+        autoReported: false,
+      },
+      {
+        id: `exit:${base}:502`,
+        source: "exit_info",
+        timestampMs: base,
+        pid: 502,
+        reason: "native_crash",
+        status: 5,
+        foreground: true,
+        detailTrace: "native-trace: truncated\nnative-tombstone-libs: libhermes.so",
+        autoReported: false,
+      },
+      {
+        id: `exit:${base - 300}:502`,
+        source: "exit_info",
+        timestampMs: base - 300,
+        pid: 502,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        detailTrace: "native-tombstone-system: libunallowlisted_vendor.so",
+        autoReported: false,
+      },
+      {
+        id: `exit:${base}:503`,
+        source: "exit_info",
+        timestampMs: base,
+        pid: 503,
+        reason: "native_crash",
+        status: 5,
+        foreground: true,
+        detailTrace: shortFrames,
+        autoReported: false,
+      },
+      {
+        id: `exit:${base - 300}:503`,
+        source: "exit_info",
+        timestampMs: base - 300,
+        pid: 503,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        detailTrace: longFrames,
+        autoReported: false,
+      },
+    ]);
+
+    expect(coalesced.records.map((item) => [item.id, item.detailTrace])).toEqual([
+      [`exit:${base}:501`, "native-tombstone-signals: SIGTRAP"],
+      [`exit:${base}:502`, "native-trace: truncated\nnative-tombstone-libs: libhermes.so"],
+      [`exit:${base}:503`, longFrames],
+    ]);
   });
 });

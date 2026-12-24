@@ -700,4 +700,65 @@ describe("local journal persistence", () => {
       native.setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
     }
   });
+
+  it("coalesces a bare synthetic tombstone twin in diagnosticSnapshot and exportDiagnostics so a single crash is not duplicated", async () => {
+    const now = Date.now();
+    const crashAt = now - 30_000;
+    const stack = "native-fault: tid=10630 signal=5 code=1\n#0 pc 31118f8 libmonochrome_64.so (BuildId: d015e4a38cd2eefc8c8d853b2972bb0d599114d1)";
+    const native = await import("./nativeCrashDiagnostics");
+    native.setCrashDiagnosticsTestOverrides({
+      nativeModule: () => ({
+        readCrashRecords: async () =>
+          JSON.stringify([
+            {
+              id: `exit:${crashAt}:10630`,
+              source: "exit_info",
+              timestampMs: crashAt,
+              pid: 10630,
+              reason: "native_crash",
+              status: 5,
+              foreground: true,
+              pssBucket: "256m-512m",
+              detailTrace: "native-tombstone-signals: SIGTRAP",
+              autoReported: true,
+            },
+            {
+              id: `exit:${crashAt - 418}:10630`,
+              source: "exit_info",
+              timestampMs: crashAt - 418,
+              pid: 10630,
+              reason: "native_crash",
+              status: 0,
+              foreground: false,
+              detailTrace: stack,
+              autoReported: false,
+            },
+          ]),
+      }),
+      launchStorage: null,
+    });
+    try {
+      const log = await import("./localDiagnostics");
+      const snapshot = (await log.diagnosticSnapshot()).filter((item) => item.event === "native crash");
+      expect(snapshot).toHaveLength(1);
+      expect(snapshot[0]).toMatchObject({
+        at: crashAt,
+        event: "native crash",
+        fields: {
+          exitId: `exit:${crashAt}:10630`,
+          reason: "native_crash",
+          status: 5,
+          foreground: "true",
+          trace: stack,
+        },
+      });
+      await log.exportDiagnostics();
+      expect(files.write).toHaveBeenCalledTimes(1);
+      const exported = String(files.write.mock.calls[0]![0]);
+      expect(exported).toContain(`exit:${crashAt}:10630`);
+      expect(exported).not.toContain(`exit:${crashAt - 418}:10630`);
+    } finally {
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
+    }
+  });
 });

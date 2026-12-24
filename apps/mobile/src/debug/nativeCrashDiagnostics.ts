@@ -7,7 +7,7 @@ import {
   safeJsErrorReason,
   type JsErrorComponent,
 } from "./diagnosticEvents";
-import { safeCrashScene, safeProcessEvidence } from "./androidCrashEvidence";
+import { crashEvidence, safeCrashScene, safeProcessEvidence } from "./androidCrashEvidence";
 import { mobileDebugLog } from "./mobileDebugLog";
 import { redactMobileDebugText } from "./mobileDebugRecord";
 
@@ -98,6 +98,8 @@ export interface LaunchCrashStorageAdapter {
 const MAX_STORED_RECORDS = 5;
 const MAX_NATIVE_RECORDS = 24;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const NATIVE_TOMBSTONE_MERGE_BEFORE_MS = 15_000;
+const NATIVE_TOMBSTONE_MERGE_AFTER_MS = 2_000;
 const MAX_DETAIL_TRACE_CHARS = 8192;
 const LAUNCH_JS_CRASH_FILE = "launch-js-crashes.json";
 const SAFE_CLASS_RE = /^[A-Za-z0-9_.$]{1,120}$/;
@@ -339,6 +341,119 @@ export function parseNativeCrashRecords(raw: unknown, now = Date.now()): NativeC
     if (records.length >= MAX_NATIVE_RECORDS) break;
   }
   return records;
+}
+
+export interface CoalescedNativeCrashRecords {
+  records: NativeCrashRecord[];
+  duplicateIdsByRecordId: Map<string, string[]>;
+  alreadyReportedDuplicateIds: string[];
+}
+
+function isBareNativeTombstoneRecord(record: NativeCrashRecord): boolean {
+  return (
+    record.source === "exit_info" &&
+    record.reason === "native_crash" &&
+    record.pid > 0 &&
+    record.status === 0 &&
+    record.foreground !== true &&
+    record.pssBucket === undefined &&
+    record.scene === undefined &&
+    record.origin === undefined &&
+    record.work === undefined &&
+    record.anr === undefined &&
+    record.resource === undefined &&
+    record.exceptionClass === undefined &&
+    record.threadName === undefined
+  );
+}
+
+function nativeEvidenceRank(kind: unknown, stack: unknown): readonly [number, number] {
+  const stackLen = typeof stack === "string" ? stack.length : 0;
+  if (kind === "native_frames" || kind === "native_frames_truncated") return [4, stackLen];
+  if (kind === "native_tokens" || kind === "native_tokens_truncated") return [3, stackLen];
+  if (typeof kind === "string" && kind.startsWith("native_trace_")) {
+    return [stackLen > 0 ? 2 : 1, stackLen];
+  }
+  return [0, 0];
+}
+
+export function isStrongerNativeCrashEvidence(
+  candidate: { kind?: unknown; stack?: unknown },
+  current: { kind?: unknown; stack?: unknown },
+): boolean {
+  const [candTier, candLen] = nativeEvidenceRank(candidate.kind, candidate.stack);
+  const [currTier, currLen] = nativeEvidenceRank(current.kind, current.stack);
+  return candTier > currTier || (candTier === currTier && candLen > currLen);
+}
+
+export function coalesceNativeCrashRecords(
+  records: readonly NativeCrashRecord[],
+): CoalescedNativeCrashRecords {
+  const primaries: NativeCrashRecord[] = [];
+  for (const record of records) {
+    if (record.source === "exit_info" && record.reason === "native_crash" && record.pid > 0 && !isBareNativeTombstoneRecord(record)) {
+      primaries.push(record);
+    }
+  }
+  const mergedTraceByPrimaryId = new Map<string, string>();
+  const duplicateIdsByRecordId = new Map<string, string[]>();
+  const alreadyReportedDuplicateIds: string[] = [];
+  const foldedIds = new Set<string>();
+
+  for (const record of records) {
+    if (!isBareNativeTombstoneRecord(record)) continue;
+    let bestPrimary: NativeCrashRecord | null = null;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (const primary of primaries) {
+      if (primary.pid !== record.pid || primary.id === record.id) continue;
+      const delta = primary.timestampMs - record.timestampMs;
+      if (delta < -NATIVE_TOMBSTONE_MERGE_AFTER_MS || delta > NATIVE_TOMBSTONE_MERGE_BEFORE_MS) continue;
+      const distance = Math.abs(delta);
+      if (
+        distance < bestDistance ||
+        (distance === bestDistance && bestPrimary !== null && (
+          primary.timestampMs > bestPrimary.timestampMs ||
+          (primary.timestampMs === bestPrimary.timestampMs && primary.id < bestPrimary.id)
+        ))
+      ) {
+        bestPrimary = primary;
+        bestDistance = distance;
+      }
+    }
+    if (!bestPrimary) continue;
+    foldedIds.add(record.id);
+    const currentTrace = mergedTraceByPrimaryId.get(bestPrimary.id) ?? bestPrimary.detailTrace;
+    if (
+      record.detailTrace &&
+      isStrongerNativeCrashEvidence(
+        crashEvidence("native_crash", record.detailTrace),
+        crashEvidence("native_crash", currentTrace),
+      )
+    ) {
+      mergedTraceByPrimaryId.set(bestPrimary.id, record.detailTrace);
+    }
+    if (!record.autoReported) {
+      if (bestPrimary.autoReported) {
+        alreadyReportedDuplicateIds.push(record.id);
+      } else {
+        const list = duplicateIdsByRecordId.get(bestPrimary.id) ?? [];
+        list.push(record.id);
+        duplicateIdsByRecordId.set(bestPrimary.id, list);
+      }
+    }
+  }
+
+  const output: NativeCrashRecord[] = [];
+  for (const record of records) {
+    if (foldedIds.has(record.id)) continue;
+    const upgradedTrace = mergedTraceByPrimaryId.get(record.id);
+    output.push(upgradedTrace !== undefined ? { ...record, detailTrace: upgradedTrace } : record);
+  }
+  return {
+    records: output,
+    duplicateIdsByRecordId,
+    alreadyReportedDuplicateIds,
+  };
 }
 
 export function parseLaunchJsCrashRecords(raw: unknown, now = Date.now()): LaunchJsCrashRecord[] {
