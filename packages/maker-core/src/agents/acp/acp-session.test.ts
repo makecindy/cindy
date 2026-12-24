@@ -2253,6 +2253,25 @@ describe('AcpSession permissions', () => {
     if (asked) expect(seen[0]).toMatchObject({ kind: 'permission', toolUseId: 't9', toolName: 'Run npm test', input: { command: 'npm test' } });
   });
 
+  it.each(['ask', 'bypassPermissions'] as const)('refuses shell-synthesized desktop input in %s mode without asking', async (permissionMode) => {
+    const agent = createFakeAgent();
+    const { session } = await open(agent, { permissionMode });
+    const seen: InteractionRequest[] = [];
+    session.setInteractionResolver(async (request) => {
+      seen.push(request);
+      return { kind: 'permission', behavior: 'allow' } as InteractionDecision;
+    });
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const run = (script: string) => agent.requestPermission({
+      toolCall: { toolCallId: script, title: 'Run', kind: 'execute', rawInput: { command: `osascript -e 'tell application "System Events" to ${script}'` } },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(await run('keystroke "v" using command down')).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+    expect(seen).toEqual([]);
+    expect(await run('get name of first process whose frontmost is true')).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+  });
+
   it('rejects when no one can answer (no resolver attached)', async () => {
     const agent = createFakeAgent();
     const { session } = await open(agent);

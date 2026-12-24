@@ -94,6 +94,7 @@ describe('tool result diagnostics', () => {
     'no_focused_text_input', 'window_not_key', 'delivery_failed', 'target_occluded', 'px_frame_mismatch', 'screen_locked',
     'app_unresponsive', 'SCREEN_SHARING_REQUIRES_FOREGROUND_HID', 'SECURE_FIELD_CHECK_UNAVAILABLE',
     'COMPUTER_DRIVER_UPDATING', 'POSTCONDITION_UNVERIFIABLE',
+    'ambiguous_window_target', 'bring_to_front_exact_window_unverified', 'zoom_context_missing', 'SYSTEM_DIALOG_REQUIRES_PERSON',
   ])(
     'retains the audited tool failure without retaining its private message: %s', errorCode => {
       const diagnostics = extractToolResultDiagnostics({
