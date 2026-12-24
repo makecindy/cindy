@@ -741,7 +741,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const groupId = '20000000-0000-4000-8000-000000000100';
     const beginCindy = vi.spyOn(cindy, 'beginScheduledCindyGroupDelivery').mockResolvedValue({
       targetRoute: { groupId, sender: 'assistant', threadRootId: null, botId: null, implicit: false },
-      finish: finishCindy, advancePersistentBinding: vi.fn(),
+      finish: finishCindy, advanceHostScheduleUpdate: vi.fn(),
     });
     try {
       const h = createSessionHarness(async () => ({ accepted: true }));
@@ -3095,7 +3095,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       schedulerFailureDetail: (message: string) => message,
       schedulerAutoResumeFailureListeners: new Map([['run', [{ quotaWait: { start: () => queue.startQuotaWait() } }]]]),
       schedulerAutoResumeRunKey: () => 'run',
-      inputCoordinator: { scheduledQuotaOrigin: () => undefined, getProviderGroupSwitchHoldId: () => null },
+      inputCoordinator: {
+        scheduledQuotaOrigin: () => undefined,
+        getProviderGroupSwitchHoldId: () => null,
+        isDirectAcpLeadUsageLimitRecovery: () => false,
+      },
       providerGroupService: { onTurnError },
       interruptedTurnAutoResumeGuard: guard,
       usageLimitAutoResume: { onTurnError: waitForReset },
@@ -3200,7 +3204,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         [SCHEDULER_TURN_ORIGIN.runId, [{ quotaWait: { start: waitB } }]],
       ]),
       schedulerAutoResumeRunKey: (_id: string, runId: string) => runId,
-      inputCoordinator: { scheduledQuotaOrigin: () => undefined, getProviderGroupSwitchHoldId: () => null },
+      inputCoordinator: {
+        scheduledQuotaOrigin: () => undefined,
+        getProviderGroupSwitchHoldId: () => null,
+        isDirectAcpLeadUsageLimitRecovery: () => false,
+      },
       providerGroupService: { onTurnError },
       interruptedTurnAutoResumeGuard: new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: { debug: vi.fn(), warn: vi.fn() } }),
       usageLimitAutoResume: { onTurnError: waitForReset },

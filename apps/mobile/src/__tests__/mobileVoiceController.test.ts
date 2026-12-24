@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/auth/secureStorage', () => ({
   getSecureItem: vi.fn(async () => null),
@@ -6,6 +6,7 @@ vi.mock('@/auth/secureStorage', () => ({
   deleteSecureItem: vi.fn(async () => undefined),
 }));
 import { DEFAULT_MOBILE_VOICE_LITELLM_BASE_URL } from '@/config/env';
+import { resetMobileHealthThrottle, setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
 import type {
   AsrEvent,
   AsrProvider,
@@ -1768,5 +1769,137 @@ describe('mobileVoiceController', () => {
     emitMicError?.(new Error('microphone interrupted'));
     await Promise.resolve();
     expect(retained).toHaveLength(0);
+  });
+
+  describe('failure diagnostics', () => {
+    const sink = vi.fn();
+    type StartAudio = NonNullable<Parameters<typeof createMobileVoiceControllerSession>[0]['startAudio']>;
+
+    beforeEach(() => {
+      sink.mockClear();
+      setStructuredDiagnosticSink(sink);
+    });
+
+    afterEach(() => {
+      setStructuredDiagnosticSink(null);
+    });
+
+    const quiet: StartAudio = async () => async () => undefined;
+    const speech: StartAudio = async ({ onChunk }) => {
+      onChunk({
+        pcm16: new Int16Array(6_000).fill(2_000).buffer,
+        trace: { capturedAt: 1, convertedAt: 2, chunkIndex: 1, sampleRate: 24_000, durationMs: 250 },
+      });
+      return async () => undefined;
+    };
+    function record(asr: AsrProvider, startAudio: StartAudio) {
+      return createMobileVoiceControllerSession({
+        credential: credential(), initialDraft: '', asr, refiner: null, startAudio,
+        requestedAt: Date.now() - 1_200, onDraftChanged: () => undefined,
+      });
+    }
+    function expectOnly(code: string, action: string, phase: string) {
+      expect(sink).toHaveBeenCalledOnce();
+      expect(sink.mock.calls[0]?.[0]).toMatchObject({ code, meta: { action, phase } });
+      expect(sink.mock.calls[0]?.[0].meta.durationMs).toBeGreaterThanOrEqual(1_200);
+      expect(JSON.stringify(sink.mock.calls)).not.toMatch(/private words|sk-mobile-voice|host-a/);
+    }
+
+    it('reports one recognition start failure by its error code', async () => {
+      const asr = new GatedStartAsrProvider();
+      asr.failStart(Object.assign(new Error('private words'), { code: 'UNAUTHENTICATED', status: 401 }));
+      await expect(record(asr, quiet).start()).rejects.toThrow();
+      expectOnly('MOBILE_VOICE_INPUT_FAILED', 'api_unauthenticated_401', 'asr');
+    });
+
+    it('reports a microphone that could not open', async () => {
+      const session = record(new FakeAsrProvider(), async () => { throw new Error('private words timed out'); });
+      await expect(session.start()).rejects.toThrow();
+      expectOnly('MOBILE_VOICE_INPUT_FAILED', 'timeout', 'microphone');
+    });
+
+    it('reports one capture interruption even when the user stops afterwards', async () => {
+      let interrupt: ((error: Error) => void) | undefined;
+      const session = record(new FakeAsrProvider(), async (input) => {
+        interrupt = input.onError;
+        return speech(input);
+      });
+      await session.start();
+      interrupt?.(new Error('Realtime voice input was interrupted by the system.'));
+      await expect(session.stop()).rejects.toThrow();
+      expectOnly('MOBILE_VOICE_INPUT_FAILED', 'system_interruption', 'microphone');
+    });
+
+    it('reports one failure when the microphone also stops after recognition broke', async () => {
+      let interrupt: ((error: Error) => void) | undefined;
+      const asr = new FakeAsrProvider();
+      const session = record(asr, async (input) => {
+        interrupt = input.onError;
+        return speech(input);
+      });
+      await session.start();
+      asr.emit({ type: 'disconnected', at: Date.now() });
+      resetMobileHealthThrottle();
+      interrupt?.(new Error('Realtime voice input was interrupted by the system.'));
+      await expect(session.stop()).rejects.toThrow();
+      expectOnly('MOBILE_VOICE_INPUT_FAILED', 'connection_interrupted', 'recognition');
+    });
+
+    it('separates a connection lost after text landed from one that lost everything said', async () => {
+      const kept = new FakeAsrProvider();
+      const session = record(kept, speech);
+      await session.start();
+      kept.emit({ type: 'disconnected', at: Date.now() });
+      await expect(session.stop()).rejects.toThrow();
+      expectOnly('MOBILE_VOICE_INPUT_FAILED', 'connection_interrupted', 'recognition');
+
+      sink.mockClear();
+      const lost = new FinalOnlyAsrProvider();
+      await record(lost, speech).start();
+      lost.emit({ type: 'disconnected', at: Date.now() });
+      expectOnly('MOBILE_VOICE_RESULT_LOST', 'connection_interrupted', 'recognition');
+    });
+
+    it('reports speech that ended without any text', async () => {
+      const session = record(new EmptyTranscriptAsrProvider(), speech);
+      await session.start();
+      await expect(session.stop({ stableWaitMs: 0 })).rejects.toThrow(mobileVoiceEmptyTranscriptError());
+      expectOnly('MOBILE_VOICE_RESULT_LOST', 'empty_transcript', 'recognition');
+    });
+
+    it('reports speech captured before recognition failed to connect as lost', async () => {
+      const asr = new GatedStartAsrProvider();
+      const starting = record(asr, speech).start();
+      await Promise.resolve();
+      asr.failStart(new Error('private words: socket closed'));
+      await expect(starting).rejects.toThrow();
+      expectOnly('MOBILE_VOICE_RESULT_LOST', 'connection', 'asr');
+    });
+
+    it('stays silent for silence, cancellation and denied permission', async () => {
+      const silent = record(new EmptyTranscriptAsrProvider(), quiet);
+      await silent.start();
+      await silent.stop();
+
+      const cancelledAsr = new FinalOnlyAsrProvider();
+      const cancelled = record(cancelledAsr, async (input) => {
+        await speech(input);
+        return async () => cancelledAsr.emit({ type: 'error', message: 'socket closed', at: Date.now() });
+      });
+      await cancelled.start();
+      await cancelled.cancel();
+
+      const connecting = new GatedStartAsrProvider();
+      const abandoned = record(connecting, speech);
+      const starting = abandoned.start();
+      await Promise.resolve();
+      await abandoned.cancel();
+      connecting.failStart(new Error('socket closed'));
+      await starting;
+
+      const denied = record(new FakeAsrProvider(), async () => { throw new Error('Microphone permission denied'); });
+      await expect(denied.start()).rejects.toThrow();
+      expect(sink).not.toHaveBeenCalled();
+    });
   });
 });

@@ -14,6 +14,7 @@ export const EMPTY_VOICE_OVERLAY_UPDATE: OverlayUpdate = {
 
 export interface MinimizedVoiceOverlay extends Transcript {
   startedAtMs: number;
+  expandable?: boolean;
   expand(): void;
   cancel(): void;
   stop(): void;

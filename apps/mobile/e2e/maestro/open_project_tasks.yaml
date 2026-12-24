@@ -1,0 +1,28 @@
+appId: ${APP_ID}
+---
+- extendedWaitUntil:
+    visible:
+      id: "devices.list"
+    timeout: 15000
+- scrollUntilVisible:
+    element:
+      id: "home.projectRow"
+      text: ".*${PROJECT_NAME}.*"
+    direction: DOWN
+    timeout: 20000
+    centerElement: true
+- longPressOn:
+    id: "home.projectRow"
+    text: ".*${PROJECT_NAME}.*"
+- extendedWaitUntil:
+    visible:
+      id: "home.projectOptions.allTasks"
+    timeout: 10000
+- tapOn:
+    id: "home.projectOptions.allTasks"
+- extendedWaitUntil:
+    visible:
+      id: "deviceDetail.projectSessionList"
+    timeout: 15000
+- assertVisible:
+    id: "deviceDetail.screen"
