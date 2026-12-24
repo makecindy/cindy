@@ -29314,7 +29314,8 @@
     "saveFailed": "Einstellungen nicht gespeichert. Versuche es erneut.",
     "archivedNotice": "Automatisch archivierte inaktive Aufgaben: {{count}}",
     "undo": "Rückgängig",
-    "undoFailed": "Rücknahme fehlgeschlagen. Stelle die Aufgaben im Archiv wieder her."
+    "undoFailed": "Rücknahme fehlgeschlagen. Stelle die Aufgaben im Archiv wieder her.",
+    "undoPartial": "{{restored}} von {{total}} Aufgaben wiederhergestellt. Prüfe das Archiv für die übrigen."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

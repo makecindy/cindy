@@ -29663,7 +29663,8 @@
     "saveFailed": "As definições não foram guardadas. Tente novamente.",
     "archivedNotice": "Tarefas inativas arquivadas automaticamente: {{count}}",
     "undo": "Anular",
-    "undoFailed": "Não foi possível anular. Restaure as tarefas a partir do arquivo."
+    "undoFailed": "Não foi possível anular. Restaure as tarefas a partir do arquivo.",
+    "undoPartial": "{{restored}} de {{total}} tarefas restauradas. Consulte o restante no arquivo."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

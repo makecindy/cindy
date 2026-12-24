@@ -29259,7 +29259,8 @@
     "saveFailed": "Pengaturan tidak tersimpan. Coba lagi.",
     "archivedNotice": "{{count}} tugas menganggur diarsipkan otomatis",
     "undo": "Batalkan",
-    "undoFailed": "Tidak bisa dibatalkan. Pulihkan tugasnya dari Diarsipkan."
+    "undoFailed": "Tidak bisa dibatalkan. Pulihkan tugasnya dari Diarsipkan.",
+    "undoPartial": "Memulihkan {{restored}} dari {{total}} tugas. Periksa Diarsipkan untuk sisanya."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

@@ -29664,7 +29664,8 @@
     "saveFailed": "As configurações não foram salvas. Tente novamente.",
     "archivedNotice": "Tarefas inativas arquivadas automaticamente: {{count}}",
     "undo": "Desfazer",
-    "undoFailed": "Não foi possível desfazer. Restaure as tarefas arquivadas."
+    "undoFailed": "Não foi possível desfazer. Restaure as tarefas arquivadas.",
+    "undoPartial": "{{restored}} de {{total}} tarefas restauradas. Veja o restante nas tarefas arquivadas."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

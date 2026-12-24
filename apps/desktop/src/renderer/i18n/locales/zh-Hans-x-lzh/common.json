@@ -29138,7 +29138,8 @@
     "saveFailed": "规制未存，请重行之。",
     "archivedNotice": "已自动封存 {{count}} 件闲置差事",
     "undo": "复原",
-    "undoFailed": "未能复原，请於已封存差事中恢复。"
+    "undoFailed": "未能复原，请於已封存差事中恢复。",
+    "undoPartial": "仅复原 {{restored}} / {{total}} 件差事，余者请於已封存差事中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

@@ -29133,7 +29133,8 @@
     "saveFailed": "設定未儲存，請重新操作。",
     "archivedNotice": "已自動歸檔 {{count}} 個閒置任務",
     "undo": "復原",
-    "undoFailed": "無法復原，請在已歸檔任務中恢復。"
+    "undoFailed": "無法復原，請在已歸檔任務中恢復。",
+    "undoPartial": "已恢復 {{restored}} / {{total}} 個任務，其餘請在已歸檔任務中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

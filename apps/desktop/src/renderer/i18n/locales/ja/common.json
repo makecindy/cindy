@@ -29138,7 +29138,8 @@
     "saveFailed": "設定を保存できませんでした。もう一度操作してください。",
     "archivedNotice": "未使用のタスクを自動アーカイブしました：{{count}}",
     "undo": "取り消す",
-    "undoFailed": "取り消せませんでした。アーカイブ済みのタスクから復元してください。"
+    "undoFailed": "取り消せませんでした。アーカイブ済みのタスクから復元してください。",
+    "undoPartial": "{{total}}件中{{restored}}件のタスクを復元しました。残りはアーカイブ済みのタスクで確認してください。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

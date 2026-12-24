@@ -29663,7 +29663,8 @@
     "saveFailed": "No se guardaron los ajustes. Inténtalo de nuevo.",
     "archivedNotice": "Tareas inactivas archivadas automáticamente: {{count}}",
     "undo": "Deshacer",
-    "undoFailed": "No se pudo deshacer. Restaura las tareas desde Archivadas."
+    "undoFailed": "No se pudo deshacer. Restaura las tareas desde Archivadas.",
+    "undoPartial": "Se restauraron {{restored}} de {{total}} tareas. Revisa Archivadas para el resto."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
