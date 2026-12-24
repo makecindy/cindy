@@ -10476,7 +10476,7 @@ export function registerGhostIpc(
           return stored;
         },
         remove: (id, key) => {
-          removeGhostSecret(id, key);
+          removeGhostSecret(id, key, { strict: true });
           getGhostSetupChangeBus().emit(id, { source: 'secret', ref: key });
         },
       },
