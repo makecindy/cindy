@@ -40,6 +40,7 @@ const SESSION_FIELD_WHITELIST = [
   'agentDeviceId',
   'source',
   'orcaRole',
+  'orcaLeadSessionId',
   'parentSessionId',
   'pinnedAt',
   'snoozedUntil',

@@ -30,7 +30,10 @@ vi.mock('@/features/device-link/mirrorCacheClient', () => ({
   cancelSessionListPersist: vi.fn(),
   clearCachedDevice: vi.fn(),
   clearMirrorCacheAccountState: vi.fn(),
+  isRemoteSessionVerifiedInSwitchIndex: vi.fn(() => false),
+  noteVerifiedRemoteSessions: vi.fn(),
   readCachedSessionList: vi.fn(async () => []),
+  removeVerifiedRemoteSession: vi.fn(),
   scheduleSessionListPersist: vi.fn(),
   sessionListOwnerTokensReady: () => true,
 }));

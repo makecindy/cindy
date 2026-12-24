@@ -7194,6 +7194,7 @@ export interface GhostTurnUsageSegment {
 export interface GhostEventSessionData {
   sessionId: string;
   workdir?: string;
+  deviceId?: string;
 }
 
 export interface GhostEventSessionUpdatedData extends GhostEventSessionData {
