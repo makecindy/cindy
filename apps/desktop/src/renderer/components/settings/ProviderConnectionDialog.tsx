@@ -2829,6 +2829,7 @@ export function ProviderConnectionDialog({
                         <div className="flex shrink-0 items-center gap-2">
                           {needsContextWindow && (
                             <Button type="button" variant="secondary" tone="quiet" size="sm"
+                              data-settings-search-action="Open the context limit field for this model in the current provider draft"
                               aria-label={`${t('settings.providers.connection.editContextWindow')} ${model.id}`}
                               onClick={() => {
                                 setManualModel(model.id);
@@ -2908,6 +2909,7 @@ export function ProviderConnectionDialog({
                         {(control) => (
                           <SettingsTextInput
                             {...control}
+                            data-settings-search-action="Enter the context limit for the manual model in the current provider draft"
                             surface="ivory"
                             inputMode="text"
                             maxLength={32}
@@ -2923,7 +2925,9 @@ export function ProviderConnectionDialog({
                       </FormField>
                     </>
                   )}
-                  <Button variant="secondary" disabled={!manualModel.trim()} onClick={() => {
+                  <Button variant="secondary"
+                    data-settings-search-action="Apply the manual model fields to the current provider draft"
+                    disabled={!manualModel.trim()} onClick={() => {
                     const trimmedContextWindow = manualContextWindow.trim();
                     let parsedContextWindow: number | undefined;
                     if (showManualContextWindow && trimmedContextWindow !== '') {
