@@ -2727,6 +2727,11 @@
         "width": "Content width",
         "hint": "A share of the space between the chat margins. Narrow panes adjust automatically."
       },
+      "selectionMenuPlacement": {
+        "label": "Text selection menu position",
+        "auto": "Automatic",
+        "below": "Prefer below"
+      },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
       "appIcon": {
@@ -5181,7 +5186,6 @@
           "pricing": "Pricing",
           "pricingLabel": "Pricing",
           "noPricing": "No pricing data for this route",
-          "mediaPrice": "{{price}} per million tokens, billed on actual usage",
           "perMtok": "/ million tokens",
           "discount": "Discount",
           "reasoningToggle": "Auto · Thinking on/off",
@@ -6592,6 +6596,8 @@
       },
       "emptySlot": "Not selected",
       "customHint": "Models are tried in your chosen order and also back up Auto-review when its built-in models are unavailable. Selected providers receive review context: messages and references, the agent's public text (reference only), task and action details (including blocked actions), identity and permissions, file paths, and operating system.",
+      "autoReviewBillingHint": "Cindy's app Auto-review tries its built-in review models before auxiliary models: the paid Cindy AI review model first, then available built-in OpenAI subscription review models. Changing only the auxiliary model therefore does not stop reviews from using your Cindy AI balance. A custom auxiliary chain is tried only after those built-in candidates are unavailable. An engine's own native review is separate from this app Auto-review.",
+      "autoReviewDisableCindyHint": "To use no Cindy AI at all, disable the Cindy AI provider in Model providers and, under Custom, choose models from other providers. Disabling a provider is global: that provider's models are unavailable everywhere, not only for review or auxiliary features, and the Automatic recommendations will not be available. Even then, available OpenAI subscription review models are still tried before your custom fallback.",
       "compatibilityHint": "Only compatible text models are listed. Image-only sources and unsupported protocols, including native Google, are omitted. For Gemini text, add the Google Gemini API connection with OpenAI Chat.",
       "claudeSubscriptionHint": "Claude subscriptions work in the built-in Claude Code engine. To use a Claude model here, choose a compatible provider configured with an API key. API usage is billed separately from your subscription.",
       "signInHint": "Sign in to Cindy to use the automatic recommendations. While signed out, choose a configured model from another provider under Custom.",
@@ -6804,6 +6810,15 @@
       "choose": "Choose directory",
       "clear": "Clear default",
       "failed": "Could not save the default working directory. Try again."
+    },
+    "taskEditor": {
+      "title": "External editor",
+      "label": "Preferred editor",
+      "hint": "Show a button next to the folder name in local sessions to open the current directory or worktree in this editor.",
+      "off": "Hide button",
+      "saveFailed": "Could not save editor preference",
+      "open": "Open current working directory with {{editor}}",
+      "openFailed": "Could not open this directory with {{editor}}. Make sure the app is installed and the directory still exists."
     },
     "linkOpen": {
       "title": "Open Links",
@@ -13488,7 +13503,7 @@
       "filterRgUnavailable": "ripgrep is not installed on the remote machine; file name filtering is unavailable",
       "filterIndexFailed": "File indexing failed",
       "filterTruncated": "Too many results. Showing the first {{limit}}; try a more specific keyword",
-      "deviceTooOld": "The remote device is running an older {{appName}} version that does not support remote file browsing. Update it and try again.",
+      "channelNotAllowed": "The remote device does not offer or allow remote file browsing",
       "loadFailed": "Failed to load the file tree",
       "unsupportedDropFile": "This file format cannot be previewed yet",
       "multipleDropFilesUnsupported": "Drop one file at a time"
@@ -20574,6 +20589,7 @@
       "addPrToHeader": "Add to Header",
       "prAlreadyInHeader": "Already in Header",
       "prAddedToHeader": "Added to the header — status follows this session.",
+      "prAssociated": "Associated with this session",
       "prAssociatedNotInHeader": "Linked, not in Header",
       "prSaved": "Link saved.",
       "prSavedNotInHeader": "Link saved. The header is full; pin this PR in the session header’s PR manager.",
