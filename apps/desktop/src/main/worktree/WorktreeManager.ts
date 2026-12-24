@@ -626,6 +626,36 @@ async function hasInheritedSparseCheckout(
 const BACKGROUND_CHECKOUT_EXCLUDES = ['.claude', '.sivi'] as const;
 const CHECKOUT_TIMEOUT_MS = 120_000;
 
+function parseCheckoutProgressLine(rawLine: string): MultiboxProgressUpdate | null {
+  const match = /^(?:Updating files|Checking out files):\s*(\d{1,3})%\s*\((\d+)\/(\d+)\)(?:,\s*([\d.]+\s*(?:bytes|[KMGT]i?B|B)(?:\s*\|\s*[\d.]+\s*(?:bytes|[KMGT]i?B|B)\/s)?))?/.exec(rawLine.trim());
+  if (!match) return null;
+  const rawPercent = Number(match[1]);
+  const filesDone = Number(match[2]);
+  const filesTotal = Number(match[3]);
+  if (!Number.isFinite(rawPercent) || rawPercent < 0 || rawPercent > 100
+    || !Number.isFinite(filesDone) || !Number.isFinite(filesTotal) || filesTotal <= 0) return null;
+  const bytesText = match[4]?.replace(/\s+/g, ' ').trim().slice(0, 48);
+  return {
+    phase: 'checkout',
+    percent: Math.round(rawPercent),
+    filesDone,
+    filesTotal,
+    ...(bytesText ? { bytesText } : {}),
+  };
+}
+
+function checkoutProgressGitOptions(
+  onProgress: ((progress: MultiboxProgressUpdate) => void) | undefined,
+): Pick<GitExecOpts, 'onStderrLine'> {
+  if (!onProgress) return {};
+  return {
+    onStderrLine: (line: string) => {
+      const update = parseCheckoutProgressLine(line);
+      if (update) onProgress(update);
+    },
+  };
+}
+
 async function hasPromisorRemote(baseRepo: string, signal?: AbortSignal): Promise<boolean> {
   const options = { signal, timeoutMs: CHECKOUT_TIMEOUT_MS, repairSafeDirectory: false };
   try {
@@ -661,7 +691,9 @@ async function needsBatchCheckout(worktreePath: string, deadlineAtMs: number, si
 }
 
 function checkoutPaths(worktreePath: string, paths: readonly string[], options: GitExecOpts, skipHook = false) {
-  const checkout = ['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths];
+  const checkout = paths.length === 1 && paths[0] === '.'
+    ? ['checkout', '--progress', '--no-recurse-submodules', 'HEAD']
+    : ['checkout', '--progress', '--no-recurse-submodules', 'HEAD', '--', ...paths];
   return gitExec(skipHook ? ['-c', 'core.hooksPath=.git', ...checkout] : checkout, worktreePath, {
     ...options,
     enableLongPaths: true,
@@ -708,6 +740,7 @@ async function stageCheckout(
   signal: AbortSignal,
   requireSelectiveCheckout: () => boolean,
   onQueueWaitStart: () => void,
+  onProgress?: (progress: MultiboxProgressUpdate) => void,
 ): Promise<{ fullCheckoutPromise: Promise<void> }> {
   const t0 = Date.now();
   throwIfCreateAborted(signal);
@@ -740,10 +773,11 @@ async function stageCheckout(
     try {
       await withCheckoutQueue(() => checkoutPaths(worktreePath, existingPaths, {
         disableAutoMaintenance: true,
-        timeoutMs: CHECKOUT_TIMEOUT_MS,
+        idleTimeoutMs: CHECKOUT_TIMEOUT_MS,
         extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
         onSpawn: onCheckoutChildSpawn,
         ...(signal ? { signal } : {}),
+        ...checkoutProgressGitOptions(onProgress),
       }), signal, onQueueWaitStart);
       checkedOut = existingPaths;
       log.info(
@@ -767,10 +801,11 @@ async function stageCheckout(
     worktreePath,
     {
       disableAutoMaintenance: true,
-      timeoutMs: CHECKOUT_TIMEOUT_MS,
+      idleTimeoutMs: CHECKOUT_TIMEOUT_MS,
       extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
       onSpawn: onCheckoutChildSpawn,
       ...(signal ? { signal } : {}),
+      ...checkoutProgressGitOptions(onProgress),
     },
     { checkedOut, selectiveCheckoutError },
   ), signal, onQueueWaitStart)
@@ -1915,6 +1950,13 @@ async function createWorktreeInner(
             }
           : undefined);
       const createGitOpts = signal ? { signal } : undefined;
+      const onWorktreeProgress = options?.onProgress;
+      const reportCheckoutProgress = onWorktreeProgress
+        ? (progress: MultiboxProgressUpdate) => {
+            assertWriteAllowed?.();
+            onWorktreeProgress(progress);
+          }
+        : undefined;
       let multiboxEnv: Record<string, string> | undefined;
       let multiboxWarnings: string[] | undefined;
       if (useMultibox) {
@@ -2013,13 +2055,13 @@ async function createWorktreeInner(
           ]);
           requireCompleteCheckout = sparse || Boolean(options?.awaitFullCheckout);
           if (requireCompleteCheckout) {
-            const remainingPartialMs = partialDeadline - performance.now();
             const gitOptions: GitExecOpts = {
               disableAutoMaintenance: true,
-              timeoutMs: CHECKOUT_TIMEOUT_MS,
+              idleTimeoutMs: CHECKOUT_TIMEOUT_MS,
               extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
               signal,
               onSpawn: (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
+              ...checkoutProgressGitOptions(reportCheckoutProgress),
             };
             await timed(resolvedSparseProfile ? 'sparse checkout' : 'full checkout', () => withCheckoutQueue(async () => {
               if (resolvedSparseProfile) {
@@ -2030,7 +2072,6 @@ async function createWorktreeInner(
                   () => { snap.checkoutIncomplete = false; },
                 );
               } else if (sparse || batchPartialCheckout) {
-                if (!sparse) gitOptions.deadlineAtMs = performance.now() + remainingPartialMs;
                 const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, gitOptions);
                 const head = stdout.trim();
                 await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, {
@@ -2058,6 +2099,7 @@ async function createWorktreeInner(
               bgAbortController!.signal,
               () => requireCompleteCheckout || Boolean(options?.strictSelectiveCheckout),
               () => { requireCompleteCheckout = true; },
+              reportCheckoutProgress,
             ));
             bgPromise = stageRes.fullCheckoutPromise
               .then(async () => {

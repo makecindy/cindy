@@ -138,7 +138,7 @@ describe('createWorktree naming authority', () => {
     });
   }
 
-  it('excludes queue waits but charges probes against the partial clone budget', async () => {
+  it('bounds partial clone probes while materialization uses the progress idle timeout', async () => {
     const queue = await import('../worktree/worktreeConcurrency');
     let now = 0;
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
@@ -163,10 +163,15 @@ describe('createWorktree naming authority', () => {
       }, { awaitFullCheckout: true })).resolves.toMatchObject({ ok: true });
       const calls = gitExecMock.mock.calls;
       const start = calls.findIndex(([args]) => args.includes('--missing=print'));
-      const deadlines = calls.slice(start, start + 5).map(([args, , opts]) => [args[0], opts?.deadlineAtMs]);
-      expect(deadlines).toEqual([
+      const probes = calls.slice(start, start + 2).map(([args, , opts]) => [args[0], opts?.deadlineAtMs]);
+      expect(probes).toEqual([
         ['rev-list', 120_000], ['--list-cmds=builtins', 120_000],
-        ['rev-parse', 245_000], ['read-tree', 245_000], ['hook', 245_000],
+      ]);
+      const materialization = calls.slice(start + 2, start + 5).map(([args, , opts]) => [
+        args[0], opts?.deadlineAtMs, opts?.idleTimeoutMs,
+      ]);
+      expect(materialization).toEqual([
+        ['rev-parse', undefined, 120_000], ['read-tree', undefined, 120_000], ['hook', undefined, 120_000],
       ]);
     } finally {
       admission.mockRestore();
@@ -350,24 +355,25 @@ describe('createWorktree naming authority', () => {
     await expect(create('long-paths')).resolves.toMatchObject({ ok: true });
     await manager.ensureBackgroundCheckoutReady('session-1');
     const checkouts = gitExecMock.mock.calls.filter(([args]) => args[0] === 'checkout');
-    expect(checkouts.map(([args, , opts]) => [args.slice(4), opts?.enableLongPaths])).toEqual([
+    expect(checkouts.map(([args, , opts]) => [args.slice(5), opts?.enableLongPaths])).toEqual([
       [['AGENTS.md'], true],
       [['.', ':(exclude).claude', ':(exclude).sivi'], true],
     ]);
   });
 
-  it('bounds checkout commands so a stalled background fetch cannot hold queue capacity forever', async () => {
+  it('bounds checkout commands with an idle watchdog so a stalled background fetch cannot hold queue capacity forever', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
-    const timeouts: number[] = [];
+    const idleTimeouts: number[] = [];
     const failures: Array<() => void> = [];
-    gitExecMock.mockImplementation((args: string[], cwd?: string, opts?: { timeoutMs?: number }) => {
+    gitExecMock.mockImplementation((args: string[], cwd?: string, opts?: { timeoutMs?: number; idleTimeoutMs?: number }) => {
       if (args[0] === 'ls-tree') return { stdout: 'AGENTS.md\n', stderr: '' };
       if (args[0] === 'checkout') {
-        expect(opts?.timeoutMs).toBe(120_000);
+        expect(opts?.timeoutMs).toBeUndefined();
+        expect(opts?.idleTimeoutMs).toBe(120_000);
         if (args.includes(':(exclude).sivi') && failures.length < 2) {
           return new Promise((_resolve, reject) => {
             failures.push(() => reject(new Error('checkout timed out after process cleanup')));
-            timeouts.push(opts!.timeoutMs!);
+            idleTimeouts.push(opts!.idleTimeoutMs!);
           });
         }
       }
@@ -377,7 +383,7 @@ describe('createWorktree naming authority', () => {
     try {
       await expect(create('stalled-one', 'stalled-one')).resolves.toMatchObject({ ok: true });
       await expect(create('stalled-two', 'stalled-two')).resolves.toMatchObject({ ok: true });
-      expect(timeouts).toEqual([120_000, 120_000]);
+      expect(idleTimeouts).toEqual([120_000, 120_000]);
       const next = create('after-timeout', 'after-timeout');
       failures.forEach(fail => fail());
       await expect(next).resolves.toMatchObject({ ok: true });
@@ -388,6 +394,75 @@ describe('createWorktree naming authority', () => {
     } finally {
       failures.forEach(fail => fail());
     }
+  });
+
+  it('streams checkout progress and uses an idle timeout for full checkout', async () => {
+    const previousGit = gitExecMock.getMockImplementation()!;
+    const progress: Array<import('../../shared/worktreeProvisioning').WorktreeProvisioningProgress> = [];
+    const checkoutCalls: Array<{ args: string[]; opts?: Record<string, unknown> }> = [];
+    gitExecMock.mockImplementation((args: string[], cwd?: string, opts?: Record<string, unknown>) => {
+      if (args[0] === 'checkout' && !args.includes('--')) {
+        checkoutCalls.push({ args, opts });
+        const onStderrLine = opts?.onStderrLine as ((line: string) => void) | undefined;
+        onStderrLine?.('Updating files:  35% (350/1000)');
+        onStderrLine?.('Checking out files:  70% (700/1000), 12.5 MiB | 3.0 MiB/s');
+        onStderrLine?.('Updating files: 100% (1000/1000), done.');
+        return { stdout: '', stderr: '' };
+      }
+      return previousGit(args, cwd, opts);
+    });
+
+    await expect(manager.createWorktree(
+      { sessionId: 'full-progress', baseRepo, name: 'full-progress', sourceBranch: 'main' },
+      { awaitFullCheckout: true, onProgress: (update) => progress.push(update) },
+    )).resolves.toMatchObject({ ok: true });
+
+    expect(checkoutCalls).toHaveLength(1);
+    expect(checkoutCalls[0]!.args).toEqual([
+      'checkout', '--progress', '--no-recurse-submodules', 'HEAD',
+    ]);
+    expect(checkoutCalls[0]!.opts).toMatchObject({ idleTimeoutMs: 120_000 });
+    expect(checkoutCalls[0]!.opts?.timeoutMs).toBeUndefined();
+    expect(checkoutCalls[0]!.opts?.deadlineAtMs).toBeUndefined();
+    expect(progress).toEqual([
+      { phase: 'checkout', percent: 35, filesDone: 350, filesTotal: 1000 },
+      { phase: 'checkout', percent: 70, filesDone: 700, filesTotal: 1000, bytesText: '12.5 MiB | 3.0 MiB/s' },
+      { phase: 'checkout', percent: 100, filesDone: 1000, filesTotal: 1000 },
+    ]);
+  });
+
+  it('streams checkout progress and uses an idle timeout for background checkout', async () => {
+    const previousGit = gitExecMock.getMockImplementation()!;
+    const progress: Array<import('../../shared/worktreeProvisioning').WorktreeProvisioningProgress> = [];
+    const checkoutCalls: Array<{ args: string[]; opts?: Record<string, unknown> }> = [];
+    gitExecMock.mockImplementation((args: string[], cwd?: string, opts?: Record<string, unknown>) => {
+      if (args[0] === 'ls-tree') return { stdout: 'AGENTS.md\n', stderr: '' };
+      if (args[0] === 'checkout') {
+        checkoutCalls.push({ args, opts });
+        if (args.includes(':(exclude).sivi')) {
+          const onStderrLine = opts?.onStderrLine as ((line: string) => void) | undefined;
+          onStderrLine?.('Updating files:  25% (250/1000)');
+          onStderrLine?.('Updating files:  75% (750/1000)');
+        }
+        return { stdout: '', stderr: '' };
+      }
+      return previousGit(args, cwd, opts);
+    });
+
+    await expect(manager.createWorktree(
+      { sessionId: 'bg-progress', baseRepo, name: 'bg-progress', sourceBranch: 'main' },
+      { onProgress: (update) => progress.push(update) },
+    )).resolves.toMatchObject({ ok: true });
+    await manager.ensureBackgroundCheckoutReady('bg-progress');
+
+    expect(checkoutCalls).toHaveLength(2);
+    expect(checkoutCalls.map(({ args }) => args[1])).toEqual(['--progress', '--progress']);
+    for (const { opts } of checkoutCalls) {
+      expect(opts).toMatchObject({ idleTimeoutMs: 120_000 });
+      expect(opts?.timeoutMs).toBeUndefined();
+      expect(opts?.deadlineAtMs).toBeUndefined();
+    }
+    expect(progress.map((update) => update.percent)).toEqual([25, 75]);
   });
 
   it('records the background checkout child and holds its lease until completion', async () => {
@@ -519,7 +594,7 @@ describe('createWorktree naming authority', () => {
     expect(commands.filter(args => args[0] === 'branch')).toEqual([['branch', '--all', '--format=%(refname)']]);
     expect(commands.some(args => args.includes('.sivi'))).toBe(false);
     expect(gitExecMock).toHaveBeenCalledWith(
-      ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'],
+      ['checkout', '--progress', '--no-recurse-submodules', 'HEAD'],
       expect.any(String),
       expect.objectContaining({ enableLongPaths: true }),
     );
@@ -603,7 +678,7 @@ describe('createWorktree naming authority', () => {
       finishCheckout = (fail) => (fail ? reject(new Error('checkout failed')) : resolve({ stdout: '', stderr: '' }));
     });
     gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
-      if (args[0] === 'checkout' && args.includes('.')) {
+      if (args[0] === 'checkout' && !args.includes('--')) {
         enteredCheckout();
         return checkout;
       }
@@ -710,7 +785,7 @@ describe('createWorktree naming authority', () => {
       if (args[0] === 'ls-tree') {
         return { stdout: 'AGENTS.md\n', stderr: '' };
       }
-      if (args[0] === 'checkout' && cwd === firstPath && args.includes('.')) {
+      if (args[0] === 'checkout' && cwd === firstPath && !args.includes('--')) {
         fullCheckoutEnv = opts?.extraEnv;
         enteredFirstCheckout();
         return firstCheckout;

@@ -76,7 +76,7 @@ afterEach(async () => {
 
 function checkoutFailure(stderr: string) {
   return new gitCommands.GitExecError({
-    args: ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.', ':(exclude).claude', ':(exclude).sivi'],
+    args: ['checkout', '--progress', '--no-recurse-submodules', 'HEAD', '--', '.', ':(exclude).claude', ':(exclude).sivi'],
     exitCode: 255, stdout: '', stderr,
   });
 }
