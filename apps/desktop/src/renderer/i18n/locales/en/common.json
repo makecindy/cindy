@@ -9751,6 +9751,10 @@
           "label": "Reload page",
           "description": "Reload the current page in the built-in browser"
         },
+        "browser-toggle-comment": {
+          "label": "Toggle page comment mode",
+          "description": "Enter or exit comment mode in the built-in browser"
+        },
         "cycle-permission-mode": {
           "label": "Cycle permission mode",
           "description": "Cycle the session permission mode while the composer is focused"

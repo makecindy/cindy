@@ -9848,6 +9848,10 @@
           "label": "Recarregar página",
           "description": "Recarregar a página atual no navegador integrado"
         },
+        "browser-toggle-comment": {
+          "label": "Alternar o modo de comentário",
+          "description": "Ativar ou desativar o modo de comentário no navegador integrado"
+        },
         "cycle-permission-mode": {
           "label": "Alternar modo de permissões",
           "description": "Alternar o modo de permissões da tarefa enquanto o editor de mensagens tem o foco"

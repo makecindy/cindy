@@ -6,6 +6,16 @@ import userEvent from '@testing-library/user-event';
 import type { WebviewTag } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as shortcuts from '@/lib/appShortcutStore';
+import { dispatchForwardedAppShortcut } from '@/lib/desktopShortcutCommands';
+import {
+  BROWSER_COMMENT_CANCEL_PENDING_CHANNEL,
+  BROWSER_COMMENT_COMMAND_RESULT_CHANNEL,
+  BROWSER_COMMENT_ELEMENT_SELECTED_CHANNEL,
+  BROWSER_COMMENT_ENTER_MODE_CHANNEL,
+  BROWSER_COMMENT_EXIT_MODE_CHANNEL,
+  type BrowserCommentCommandEnvelope,
+} from '../../../../../../shared/browserComment';
 import type { UseBrowserWebviewResult } from '../../../hooks/useBrowserWebview';
 import type { TabKindHostContext } from '../../../types';
 import {
@@ -185,6 +195,28 @@ function renderBrowserTab(
 }
 
 const bookmarkStorageKey = 'xdt:browserBookmarks:v1:none';
+
+function renderCommentTab() {
+  const webview = document.createElement('webview') as WebviewTag;
+  const send = vi.fn<(command: string, envelope: BrowserCommentCommandEnvelope) => void>();
+  Object.assign(webview, { send, tabIndex: 0 });
+  const wrapper = document.createElement('div');
+  wrapper.id = 'browser-webview-pool';
+  wrapper.appendChild(webview);
+  document.body.appendChild(wrapper);
+  poolMocks.currentWrapper = wrapper;
+  browserState = makeBrowserState({ wrapper, webview });
+  const view = render(renderBrowserTab(browserState.url));
+  const button = screen.getByRole('button', { name: 'rightSidebar.browser.comment' });
+  const emit = (channel: string, data: unknown) => {
+    webview.dispatchEvent(Object.assign(new Event('ipc-message'), { channel, args: [data] }));
+  };
+  const acknowledge = async (index = -1) => {
+    const [command, { requestId }] = send.mock.calls.at(index)!;
+    await act(async () => emit(BROWSER_COMMENT_COMMAND_RESULT_CHANNEL, { requestId, command, ok: true }));
+  };
+  return { webview, send, button, view, emit, acknowledge };
+}
 
 function seedStartPageBookmark() {
   const url = 'https://example.com/';
@@ -413,6 +445,69 @@ describe('BrowserTabBody navigation', () => {
       ownWebview.remove();
       close.mockRestore();
     }
+  });
+
+  it('accepts the rebound toggle from browser chrome and only its own visible guest', async () => {
+    const original = shortcuts.getAppShortcutCombos;
+    const shortcut = vi.spyOn(shortcuts, 'getAppShortcutCombos').mockImplementation((id) =>
+      id === 'browser-toggle-comment'
+        ? [{ code: 'KeyM', ctrl: true, alt: true, shift: true, meta: false }]
+        : original(id),
+    );
+    const keys = { key: 'M', code: 'KeyM', ctrlKey: true, altKey: true, shiftKey: true };
+    const other = render(createElement('webview', { tabIndex: 0 })).container.firstChild as HTMLElement;
+    try {
+      const { button, webview, send, view, acknowledge } = renderCommentTab();
+      act(() => other.focus());
+      expect(dispatchForwardedAppShortcut('browser-toggle-comment')).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: browserState.url }));
+      const input = screen.getByRole('textbox');
+      expect(fireEvent.keyDown(input, keys)).toBe(true);
+      fireEvent.keyDown(input, { key: 'Escape' });
+      expect(send).not.toHaveBeenCalled();
+      act(() => button.focus());
+      const modal = render(createElement('div', { role: 'dialog', 'aria-modal': true }));
+      expect(fireEvent.keyDown(button, keys)).toBe(true);
+      expect(send).not.toHaveBeenCalled();
+      modal.unmount();
+      expect(fireEvent.keyDown(button, keys)).toBe(false);
+      expect(send.mock.lastCall?.[0]).toBe(BROWSER_COMMENT_ENTER_MODE_CHANNEL);
+      await acknowledge();
+      act(() => {
+        webview.focus();
+        expect(dispatchForwardedAppShortcut('browser-toggle-comment')).toBe(true);
+      });
+      expect(send.mock.lastCall?.[0]).toBe(BROWSER_COMMENT_EXIT_MODE_CHANNEL);
+      view.rerender(renderBrowserTab(browserState.url, vi.fn(), false));
+      expect(dispatchForwardedAppShortcut('browser-toggle-comment')).toBe(false);
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      shortcut.mockRestore();
+    }
+  });
+
+  it('rejects comment toggles in a pending editor and keeps upstream Escape routing', async () => {
+    const { button, webview, send, emit, acknowledge } = renderCommentTab();
+    fireEvent.click(button);
+    await acknowledge();
+    act(() => emit(BROWSER_COMMENT_ELEMENT_SELECTED_CHANNEL, {
+      kind: 'element', point: { x: 20, y: 30 }, immediate: false, markerNumber: 1, designBaseline: null,
+    }));
+    const editor = screen.getByPlaceholderText('rightSidebar.browser.commentPlaceholder');
+    fireEvent.change(editor, { target: { value: 'Unsent feedback' } });
+    act(() => webview.focus());
+    expect(dispatchForwardedAppShortcut('browser-toggle-comment')).toBe(false);
+    act(() => editor.focus());
+    expect(screen.getByDisplayValue('Unsent feedback')).toBe(editor);
+    fireEvent.keyDown(editor, { key: 'Escape' });
+    expect(send.mock.lastCall?.[0]).toBe(BROWSER_COMMENT_CANCEL_PENDING_CHANNEL);
+    await acknowledge();
+    expect(screen.getByText('rightSidebar.browser.commentModeHint')).toBeTruthy();
+    const modal = render(createElement('div', { role: 'dialog', 'aria-modal': true }));
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'Escape' })).toBe(true);
+    modal.unmount();
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'Escape' })).toBe(false);
+    expect(send.mock.lastCall?.[0]).toBe(BROWSER_COMMENT_EXIT_MODE_CHANNEL);
   });
 
   it('only exposes page comments while a WebView generation exists', () => {

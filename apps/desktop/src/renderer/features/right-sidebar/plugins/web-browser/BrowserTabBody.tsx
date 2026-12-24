@@ -36,6 +36,7 @@ import { BookmarkStartPage } from './BrowserBookmarks';
 import { BrowserChrome, type BrowserChromeHandle } from './BrowserChrome';
 import { BrowserCommentPopover } from './BrowserCommentPopover';
 import {
+  hasBlockingEscapeOverlay,
   shouldBrowserCommentHandleHostEscape,
   shouldFocusWebviewForCommentSelection,
 } from './lib/browserCommentEscape';
@@ -225,7 +226,8 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   }
 
   const browserShortcutGuard = (e: KeyboardEvent): boolean => {
-    const target = e.target as HTMLElement | null;
+    const target = e.target;
+    if (target && !(target instanceof Element)) return false;
     if (target && !rootRef.current?.contains(target) && !wrapperRef.current?.contains(target))
       return false;
     if (
@@ -376,6 +378,23 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     goForward: handleGoForward,
   });
   const commentSupported = !isSidebarWindow() && Boolean(sessionId) && Boolean(browser.webview);
+
+  const selectingComment = comment.mode === 'starting' || comment.mode === 'selecting';
+  const commentKeysEnabled =
+    tabVisible && commentSupported && !showBookmarks && !browser.crash && !chromeOverlayOpen;
+  useAppShortcut(
+    'browser-toggle-comment',
+    (event) => {
+      if (
+        event.defaultPrevented || event.keyCode === 229 ||
+        !browserShortcutGuard(event) || hasBlockingEscapeOverlay(document)
+      ) return false;
+      if (!event.target && document.activeElement !== browser.webview) return false;
+      comment.toggle();
+      return true;
+    },
+    { enabled: commentKeysEnabled && (comment.mode === 'off' || selectingComment) },
+  );
 
   const handleRecover = useCallback(() => {
     if (browser.crash?.reason === 'unresponsive' || browser.crash?.reason === 'navigation-loop') {

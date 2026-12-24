@@ -9848,6 +9848,10 @@
           "label": "Recharger la page",
           "description": "Recharger la page actuelle dans le navigateur intégré"
         },
+        "browser-toggle-comment": {
+          "label": "Basculer le mode commentaire",
+          "description": "Activer ou désactiver le mode commentaire dans le navigateur intégré"
+        },
         "cycle-permission-mode": {
           "label": "Changer de mode d'autorisation",
           "description": "Faire défiler les modes d'autorisation de la tâche lorsque la zone de saisie a le focus"

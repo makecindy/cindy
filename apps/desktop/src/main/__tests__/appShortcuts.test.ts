@@ -178,6 +178,20 @@ describe('formatAppShortcutCombo', () => {
 });
 
 describe('overrides normalization and effective merge', () => {
+  it('offers page comments as an unbound, rebindable browser shortcut on every desktop', () => {
+    const id = 'browser-toggle-comment';
+    const definition = getAppShortcutDefinition(id);
+    expect(definition).toMatchObject({ scope: 'browser', group: 'browser', rebindable: true });
+    expect(definition.hiddenInSettings).not.toBe(true);
+    const binding = combo('KeyM', { ctrl: true, shift: true, alt: true });
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      expect(getEffectiveAppShortcuts({}, platform).get(id)).toEqual([]);
+      const overrides = normalizeAppShortcutOverrides({ [id]: binding }, platform);
+      expect(getEffectiveAppShortcuts(overrides, platform).get(id)).toEqual([binding]);
+      expect(findAppShortcutConflict(id, combo('F5'), {}, platform)).toBe('browser-reload');
+    }
+  });
+
   it('defines right sidebar tab cycling defaults with primary and fallback combos', () => {
     const mac = getEffectiveAppShortcuts({}, 'darwin');
     expect(mac.get('right-tab-prev')).toEqual([

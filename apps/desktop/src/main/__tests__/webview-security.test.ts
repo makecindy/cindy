@@ -375,6 +375,47 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
     }
   });
 
+  it('only consumes the comment binding in eligible guests and sends it to their own host', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-comments-'));
+    const store = new AppShortcutStore({ platform: 'win32', getFilePath: () => join(directory, 'keys.json') });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    try {
+      const host = makeContents(1);
+      const redirected = makeContents(2);
+      const popup = makeContents(41);
+      const guest = makeContents(42);
+      const eligible = vi.fn(() => false);
+      setRsbPopupHostResolver(() => redirected as never);
+      installBrowserGuestHandlers(host as never, popup as never);
+      installBrowserGuestHandlers(host as never, guest as never, eligible);
+      const press = (source: EventEmitter, extra = {}) => {
+        const event = { preventDefault: vi.fn() };
+        source.emit('before-input-event', event, {
+          type: 'keyDown', code: 'KeyM', meta: false, control: true, alt: true, shift: true, ...extra,
+        });
+        return event.preventDefault.mock.calls.length;
+      };
+      expect(press(guest)).toBe(0);
+      expect(store.setOverride('browser-toggle-comment', {
+        code: 'KeyM', ctrl: true, alt: true, shift: true, meta: false,
+      })).toBeNull();
+      expect(press(popup)).toBe(0);
+      expect(press(guest)).toBe(0);
+      expect(eligible).toHaveBeenCalledWith(host, guest);
+      eligible.mockReturnValue(true);
+      expect(press(guest, { isAutoRepeat: true })).toBe(0);
+      expect(press(guest, { isComposing: true })).toBe(0);
+      expect(press(guest)).toBe(1);
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'app-shortcut', shortcutId: 'browser-toggle-comment',
+      });
+      expect(redirected.send).not.toHaveBeenCalled();
+    } finally {
+      storeSpy.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('forwards only currently bound Buddy keys from a Windows guest outside recording', () => {
     const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-buddy-'));
     const store = new AppShortcutStore({ platform: 'win32', getFilePath: () => join(directory, 'keys.json') });
