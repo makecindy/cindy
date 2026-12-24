@@ -102,7 +102,7 @@ export interface UseMobileLocalAttachmentsResult {
   waitForPendingUploads: () => Promise<{ failedCount: number; abandoned: boolean }>;
   claimActiveUploads: () => ReturnType<MobileLocalAttachmentUploadController['claimableTasks']>;
   releaseClaimedUploads: (localIds: readonly string[]) => void;
-  waitForPastePlaceholdersSettled: () => Promise<void>;
+  waitForPastePlaceholdersSettled: () => Promise<string | undefined>;
   hasPastePlaceholders: () => boolean;
   getPendingUploadCount: () => number;
   hasAttachmentInput: () => boolean;
@@ -128,7 +128,7 @@ export function useMobileLocalAttachments(
   const [imageSelectionRevision, setImageSelectionRevision] = useState(0);
   const pastePlaceholderBatchesRef = useRef<number[]>([]);
   const pastePlaceholderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pastePlaceholderWaitersRef = useRef<(() => void)[]>([]);
+  const pastePlaceholderWaitersRef = useRef<((failure?: string) => void)[]>([]);
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const attachmentScopeGenerationRef = useRef(0);
@@ -142,13 +142,13 @@ export function useMobileLocalAttachments(
   const getPastePlaceholderTotal = () =>
     pastePlaceholderBatchesRef.current.reduce((sum, n) => sum + n, 0);
 
-  const flushPastePlaceholderWaiters = () => {
+  const flushPastePlaceholderWaiters = (failure?: string) => {
     const waiters = pastePlaceholderWaitersRef.current;
     pastePlaceholderWaitersRef.current = [];
-    for (const resolve of waiters) resolve();
+    for (const resolve of waiters) resolve(failure);
   };
 
-  const syncPastePlaceholders = () => {
+  const syncPastePlaceholders = (failure?: string) => {
     const total = getPastePlaceholderTotal();
     setPastePlaceholderCount(total);
     if (pastePlaceholderTimerRef.current) {
@@ -160,17 +160,17 @@ export function useMobileLocalAttachments(
         pastePlaceholderTimerRef.current = null;
         pastePlaceholderBatchesRef.current = [];
         setPastePlaceholderCount(0);
-        flushPastePlaceholderWaiters();
-        optionsRef.current.onError(t('composer.upload.pasteTimeout'));
+        const message = t('composer.upload.pasteTimeout');
+        flushPastePlaceholderWaiters(message);
+        optionsRef.current.onError(message);
       }, PASTE_PLACEHOLDER_TIMEOUT_MS);
-    } else {
-      flushPastePlaceholderWaiters();
     }
+    if (failure || total === 0) flushPastePlaceholderWaiters(failure);
   };
 
-  const waitForPastePlaceholders = (): Promise<void> => {
-    if (getPastePlaceholderTotal() === 0) return Promise.resolve();
-    return new Promise<void>((resolve) => {
+  const waitForPastePlaceholders = (): Promise<string | undefined> => {
+    if (getPastePlaceholderTotal() === 0) return Promise.resolve(undefined);
+    return new Promise<string | undefined>((resolve) => {
       pastePlaceholderWaitersRef.current.push(resolve);
     });
   };
@@ -182,17 +182,14 @@ export function useMobileLocalAttachments(
     syncPastePlaceholders();
   };
 
-  const shiftPastePlaceholderBatch = () => {
-    if (pastePlaceholderBatchesRef.current.length === 0) return;
-    pastePlaceholderBatchesRef.current.shift();
-    syncPastePlaceholders();
-  };
+  const shiftPastePlaceholderBatch = () => pastePlaceholderBatchesRef.current.shift();
 
   const failPastePlaceholders = () => {
-    if (!isAttachmentScopeActive()) return;
-    if (pastePlaceholderBatchesRef.current.length === 0) return;
+    if (!isAttachmentScopeActive() || pastePlaceholderBatchesRef.current.length === 0) return;
     shiftPastePlaceholderBatch();
-    optionsRef.current.onError(t('composer.upload.clipboardReadFailed'));
+    const message = t('composer.upload.clipboardReadFailed');
+    syncPastePlaceholders(message);
+    optionsRef.current.onError(message);
   };
 
   const uploadedSourcesRef = useRef(new Map<string, MobileLocalAttachmentUploadCandidate & { localId: string }>());
@@ -351,9 +348,10 @@ export function useMobileLocalAttachments(
 
   const waitForPendingUploadsInScope = async (): Promise<{ failedCount: number }> => {
     if (!isAttachmentScopeActive()) return { failedCount: 0 };
-    await waitForPastePlaceholders();
+    const pasteFailure = await waitForPastePlaceholders();
     if (!isAttachmentScopeActive()) return { failedCount: 0 };
     const result = await controller.waitForIdle();
+    if (pasteFailure) result.failedCount += 1;
     return isAttachmentScopeActive() ? result : { failedCount: 0 };
   };
 
@@ -365,11 +363,13 @@ export function useMobileLocalAttachments(
     - getPendingSlotCount()
   );
 
+  const attachmentLimitMessage = () => t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS });
+
   const claimAttachmentSlots = (): { remainingSlots: number } | null => {
     if (!isAttachmentScopeActive()) return null;
     const remainingSlots = getRemainingSlots();
     if (remainingSlots <= 0) {
-      optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
+      optionsRef.current.onError(attachmentLimitMessage());
       return null;
     }
     optionsRef.current.onError(null);
@@ -538,10 +538,11 @@ export function useMobileLocalAttachments(
       return;
     }
     for (const uri of ownedUris) pastedImageLocalUrisRef.current.add(uri);
-    const replacesPastePlaceholder = getPastePlaceholderTotal() > 0;
-    shiftPastePlaceholderBatch();
+    const expectedCount = shiftPastePlaceholderBatch();
+    let failure: string | undefined;
     const claimed = claimAttachmentSlots();
     if (!claimed) {
+      if (expectedCount !== undefined) syncPastePlaceholders(attachmentLimitMessage());
       void cleanupPastedImageLocalUris(ownedUris);
       return;
     }
@@ -550,7 +551,9 @@ export function useMobileLocalAttachments(
       const rejectedUris = uris.slice(claimed.remainingSlots).filter(isComposerPastedImageUri);
       if (rejectedUris.length > 0) void cleanupPastedImageLocalUris(rejectedUris);
       if (uris.length > claimed.remainingSlots) {
-        optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
+        failure = attachmentLimitMessage();
+      } else if (expectedCount !== undefined && uris.length < expectedCount) {
+        failure = t('composer.upload.clipboardReadFailed');
       }
       enqueueUploads(acceptedUris.map((uri, index) => {
         const classified = classifyPastedImageUri(uri);
@@ -567,10 +570,12 @@ export function useMobileLocalAttachments(
           },
           cleanupLocalUris: ownsLocalFile ? cleanupPastedImageLocalUris : undefined,
         };
-      }), { token: optionsRef.current.getAccessToken() }, replacesPastePlaceholder);
+      }), { token: optionsRef.current.getAccessToken() }, expectedCount !== undefined);
     } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
+      if (isAttachmentScopeActive()) failure = formatRemoteError(err);
     }
+    if (expectedCount !== undefined) syncPastePlaceholders(failure);
+    if (failure) optionsRef.current.onError(failure);
   };
 
   return {
@@ -642,7 +647,7 @@ export function useMobileLocalAttachments(
     },
     releaseClaimedUploads: controller.unclaim,
     waitForPastePlaceholdersSettled: () => (
-      isAttachmentScopeActive() ? waitForPastePlaceholders() : Promise.resolve()
+      isAttachmentScopeActive() ? waitForPastePlaceholders() : Promise.resolve(undefined)
     ),
     hasPastePlaceholders: () => isAttachmentScopeActive() && getPastePlaceholderTotal() > 0,
     getPendingUploadCount: () => (isAttachmentScopeActive() ? getPendingSlotCount() : 0),
