@@ -732,6 +732,7 @@ function mountVoiceOverlayEdit(platform: 'ios' | 'android' = 'android') {
     resolveVoiceDraftAtFinish, replaceComposerTextRange,
     applyTypedComposerChange, holdToTalkDriverDepsRef: { current: { applyTypedComposerChange } },
     requestAnimationFrame: nextFrame, sendLatestRef: { current: sendLatest },
+    sendVoiceBubble: (_transcript: string, run: (clientId?: string) => Promise<unknown>) => { void run('voice-bubble'); },
     outboxSessionAliveRef, sessionId: 'here', navigation,
   };
   const handle = pageCallback('handleHoldToTalkAction', bindings);
@@ -767,7 +768,9 @@ it('sends released words together with their polished text on both screens', () 
   const action = { type: 'send', text: '语音', lateRefinement };
   const existing = mountVoiceOverlayEdit('ios');
   existing.handle(action);
-  expect(existing.sendLatest).toHaveBeenCalledExactlyOnceWith({ documentOverride: textComposerDocument('a语音b'), lateRefinement });
+  expect(existing.sendLatest).toHaveBeenCalledExactlyOnceWith({
+    documentOverride: textComposerDocument('a语音b'), lateRefinement, clientId: 'voice-bubble',
+  });
 
   const attachmentsRef = { current: [] };
   const holdToTalkCreatePendingRef = { current: null };
@@ -778,13 +781,15 @@ it('sends released words together with their polished text on both screens', () 
     holdToTalkDraftSnapshotRef: { current: { initialDraft: '', initialSelection: { start: 0, end: 0 },
       initialAttachments: attachmentsRef.current, initialUploadCount: 0 } },
   })(action);
-  expect(holdToTalkCreatePendingRef.current).toEqual({ firstMessage: '语音', lateRefinement });
+  expect(holdToTalkCreatePendingRef.current).toEqual({ firstMessage: '语音', transcript: '语音', lateRefinement });
 });
 
 it('sends an unchanged original draft when a minimized recording heard no speech', () => {
   const composer = mountVoiceOverlayEdit('ios');
   composer.handle({ type: 'send', text: '' });
-  expect(composer.sendLatest).toHaveBeenCalledExactlyOnceWith({ documentOverride: textComposerDocument('ab') });
+  expect(composer.sendLatest).toHaveBeenCalledExactlyOnceWith({
+    documentOverride: textComposerDocument('ab'), clientId: 'voice-bubble',
+  });
 
   composer.sendLatest.mockClear();
   composer.applyTypedComposerChange(textComposerDocument('new draft'));
@@ -1097,6 +1102,16 @@ it('applies the final dictation document without focusing and keeps the remember
   expect(ref.current?.getSelection('voice suffix')).toEqual({ start: 5, end: 5 });
 });
 
+it('moves the caret past an appended quote without focusing the web editor', () => {
+  const { ref, page, send } = mount();
+  send({ type: 'ready' });
+  const document: ComposerDocument = { version: 1, nodes: [{ type: 'text', text: 'draft' }, { type: 'quote', quote: { text: 'quoted' } }] };
+  act(() => ref.current?.applyDocumentAndSetSelectionToEnd(document, { focus: false }));
+  expect(page.document).toEqual(document);
+  expect(page.applyDocument.mock.lastCall?.slice(1, 3)).toEqual([false, { nodeIndex: 2, offset: 0 }]);
+  expect(page.focus).not.toHaveBeenCalled();
+});
+
 it('restores a hidden dictation draft without focusing or losing its saved insertion end', () => {
   const { ref, page, send } = mount(true);
   send({ type: 'ready' });
@@ -1280,7 +1295,7 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
   await running;
 });
 
-it('keeps the polished words on their way to a new task it saves', async () => {
+it('keeps the polished words and the bubble already on screen when a new task is saved', async () => {
   const noop = () => undefined;
   const ref = <T,>(current: T) => ({ current });
   const persistNewSessionCreationDraft = vi.fn(async ({ record }: { record: DurableOutboxRecord }) => record);
@@ -1318,13 +1333,13 @@ it('keeps the polished words on their way to a new task it saves', async () => {
     voiceDictionaryLearningTrackerRef: ref(null), composerAnnotationsRef: ref(null), mobileDebugLog: noop,
   });
   const refinedText = Promise.resolve('Polished words');
-  await createMessageSession({ submittedText: 'spoken words', refinedText });
+  await createMessageSession({ submittedText: 'spoken words', refinedText }, 'voice-bubble');
   expect(setError).toHaveBeenCalledExactlyOnceWith(null);
   expect(replaceCreatedSessionRoute).toHaveBeenCalledOnce();
   const saved = persistNewSessionCreationDraft.mock.calls[0]![0].record;
   expect(saved.creation?.draft.firstMessage).toBe('spoken words');
   expect(lateVoiceRefinementPatch(saved)).toMatchObject({
-    item: { clientId: 'new-task-message', text: 'Polished words' }, creation: { draft: { firstMessage: 'Polished words' } },
+    item: { clientId: 'voice-bubble', text: 'Polished words' }, creation: { draft: { firstMessage: 'Polished words' } },
   });
 });
 

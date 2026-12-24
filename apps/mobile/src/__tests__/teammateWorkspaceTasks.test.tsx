@@ -60,6 +60,7 @@ vi.mock('@/session/sessionList', () => ({
 
 const {
   classifyMobileTeammateTasks,
+  groupAssistantSessionKeysOf,
   groupHomeTeammateTasks,
   omitClaimedTeammateTasks,
   sameTeammateTaskGroupingMaps,
@@ -582,8 +583,9 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
       createdBySession: { kind: 'session', sessionId: 'main-bot-1', botId: 'bot-1' },
     });
 
+    const allSessions = [groupMain, groupChild, groupSnoozed, groupHandled, partnerGroupTask, partnerSnoozed, partnerPinned];
     const classifyAt = (nowMs: number) => groupHomeTeammateTasks({
-      sessions: [groupMain, groupChild, groupSnoozed, groupHandled, partnerGroupTask, partnerSnoozed, partnerPinned],
+      sessions: allSessions,
       teammates: [teammateRow],
       groups: [groupRow],
       cloudIds: new Set(),
@@ -655,6 +657,9 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     expect(mutedGrouped.byGroupId.get('group-1')?.sidebarTasks.map((t) => t.session.id)).toEqual(['group-cindy-main']);
     expect(mutedGrouped.claimedSessionKeys.has('mac-1:group-cindy-silent')).toBe(true);
     expect(mutedGrouped.claimedSessionKeys.has('mac-1:group-cindy-pinned')).toBe(false);
+    expect(groupAssistantSessionKeysOf({
+      sessions: allSessions, teammates: [teammateRow], groups: [groupRow], cloudIds: new Set(), cindyIds: new Set(),
+    })).toEqual(grouped.groupAssistantSessionKeys);
     expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-main')).toBe(true);
     expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-child')).toBe(true);
     expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(true);

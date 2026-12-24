@@ -26,6 +26,9 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/device-link/keepAwakePowerMonitor.ts"
+  - "apps/desktop/src/main/device-link/power-blocker.ts"
+  - "apps/desktop/src/renderer/components/settings/AwayFromComputerSection.tsx"
   - "apps/remote-daemon/src/platform/windowsPrivacy.ts"
   - "apps/desktop/native/remote-desktop/windows-input/src/standby.rs"
   - "apps/desktop/src/main/remote-desktop/desktopFilesTransportCore.ts"
@@ -98,6 +101,14 @@ If tapping a menu item doesn’t open its submenu, go to **Controls → Input mo
 ## If Windows asks for network access after an update
 
 Windows Firewall matches app rules by the full path to the program. The remote desktop standby service now runs `daemon-node.exe` and `cindy-remote-media.exe` from fixed locations across updates. Windows may still prompt you the first time you use it or when you upgrade from an older version (existing installations switch to the fixed Node path on the next standby service restart). Follow the security requirements for your network. Cindy leaves your firewall rules unchanged.
+
+## Keep the computer awake while you are away
+
+On the computer you want to access, open **Settings → General → When You're Away**. On a Mac or Windows PC where Cindy detects a battery, choose the plugged-in sleep behavior and set **Keep awake on battery power** separately. Cindy applies the matching setting when the power source changes. Computers without a detected battery use the single sleep setting.
+
+When the away privacy screen is enabled, it keeps the computer awake on either power source. Your sleep settings apply again when you turn the away privacy screen off.
+
+On a Mac, after turning on the privacy screen you can also choose **Privacy screen appearance**: **Default** shows the illustration, logo, and status, and **Solid black** shows only a black screen.
 
 ## When a Windows PC cannot confirm the privacy screen
 

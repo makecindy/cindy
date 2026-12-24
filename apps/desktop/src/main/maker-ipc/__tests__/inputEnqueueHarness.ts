@@ -16,6 +16,7 @@ import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.j
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
 import { classifyNetworkRecoveryReason, isHardOfflineFailure } from '../networkRecoveryAutoResume.js';
+import { readStructuredUsageResetAt } from '../../goal-host/usageLimit.js';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines.js';
@@ -100,6 +101,7 @@ export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unkn
     mixedProviderCanRetryTurn: () => true,
     workerInputs: new WeakSet<object>(),
     modelGroupInputs: new WeakMap<object, string>(),
+    readStructuredUsageResetAt,
     ...bindings,
     waitForUsageLimitAfterGroup: fallback,
   };
@@ -265,6 +267,7 @@ export function createRemoteCompactHarness(
 export interface CodexImageRoute {
   model: Partial<CatalogModel> & { id: string };
   pinnedImageInput?: boolean;
+  beforeRead?: () => Promise<void>;
   row?: Record<string, unknown>;
   switching?: 'control' | 'agent' | 'restored-agent' | 'during-check';
   modelGroupBound?: boolean;
@@ -286,9 +289,12 @@ function createImageGateBindings(route: CodexImageRoute | undefined) {
       { ...route.model, selectedInterface: selection } as CatalogModel);
   }
   return {
-    getSessionRowSnapshot: async () => route
-      ? { source: 'desktop', status: 'active', agentKind: 'codex', providerId, model: route.model.id, ...route.row }
-      : null,
+    getSessionRowSnapshot: async () => {
+      await route?.beforeRead?.();
+      return route
+        ? { source: 'desktop', status: 'active', agentKind: 'codex', providerId, model: route.model.id, ...route.row }
+        : null;
+    },
     getSessionRuntimeControlSnapshot: () => ({ generation, pending: route?.switching === 'control' }),
     agentSwitchPending: {
       get: (id: string) => pendingSwitches.get(id),
@@ -340,6 +346,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
   assertBotDmThreadInputAllowed?: (sid: string) => Promise<void>;
+  noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
+  wasPersisted?: (sid: string, clientId: string) => boolean;
   prepareAutoTitle?: (sid: string) => Promise<() => void>;
   getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
@@ -400,7 +408,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(),
     getMakerIfReady: () => null,
     beginRemoteSendTrace: noop,
-    remoteInputClientIdWasPersisted: () => false,
+    remoteInputClientIdWasPersisted: options.wasPersisted ?? (() => false),
     hasInputDeliveryCancellation: () => false,
     awaitAgentInputQueueSnapshotPersistence: options.awaitQueuePersistence ?? noop,
     materializeQueuedOssAttachmentsDeferred: (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
@@ -410,6 +418,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     stampTrustedDeviceLinkQueuedOrigin,
     stampMobileClientOrigin,
     isAutomaticInputOriginKind,
+    noteStartupUserInput: options.noteStartupUserInput ?? noop,
     getAgentInputAttachmentBlockType,
     ...createImageGateBindings(options.codexImageRoute),
     prepareDeviceLinkAutoTitle: options.prepareAutoTitle ?? (async () => noop),

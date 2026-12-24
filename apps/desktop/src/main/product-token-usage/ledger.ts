@@ -1,42 +1,18 @@
 import { createHmac } from 'node:crypto';
-import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, type Catalog } from '@cindy/model-providers';
+import {
+  BUNDLED_CATALOG,
+  catalogModelIdentity,
+  ORG_BYOK_PREFIX,
+  PROVIDER_MODEL_CATALOG,
+  stripContextWindowSuffix,
+  type Catalog,
+  type ModelIdentityResolver,
+} from '@cindy/model-providers';
 import type { DbClient } from '../localDb/client/DbClient.js';
-import { BYOK_PREFIX, LAST_RESORT_TIER, modelCandidates } from '../../shared/usageModelIdentity.js';
-import { decodeAcpLedgerModel, MODEL_FAMILY_RE, normalizeHarness, PLUGIN_SOURCE_RE } from './dimensions.js';
+import { decodeAcpLedgerModel, normalizeHarness, PLUGIN_SOURCE_RE } from './dimensions.js';
 
 export type Counts = [number, number, number, number];
 export type ModelFamily = string;
-const KNOWN_MODEL_FAMILIES = new Set([
-  'anthropic',
-  'openai',
-  'google',
-  'deepseek',
-  'xai',
-  'qwen',
-  'glm',
-  'minimax',
-  'kimi',
-  'seed',
-  'hunyuan',
-  'mimo',
-  'meta',
-  'nvidia',
-  'mistral', 'amazon', 'cohere', 'stepfun', 'baichuan', 'yi', 'perplexity',
-  'microsoft', 'ibm', 'poolside', 'iflytek',
-]);
-const FAMILY_ALIASES: Readonly<Record<string, string>> = {
-  claude: 'anthropic', 'anthropic-claude': 'anthropic',
-  gpt: 'openai', codex: 'openai', chatgpt: 'openai',
-  gemini: 'google', 'x-ai': 'xai', 'x-ai-grok': 'xai', grok: 'xai',
-  'deepseek-ai': 'deepseek', alibaba: 'qwen', 'z-ai': 'glm', zhipu: 'glm', 'zai-org': 'glm',
-  moonshotai: 'kimi', moonshot: 'kimi', bytedance: 'seed', 'bytedance-seed': 'seed',
-  tencent: 'hunyuan', xiaomi: 'mimo', xiaomimimo: 'mimo', 'meta-llama': 'meta',
-  mistralai: 'mistral', '01-ai': 'yi',
-};
-function canonicalFamily(raw?: string): string | undefined {
-  const key = raw?.trim().toLowerCase();
-  if (key && MODEL_FAMILY_RE.test(key)) return Object.hasOwn(FAMILY_ALIASES, key) ? FAMILY_ALIASES[key] : key;
-}
 interface LedgerRow {
   day: string;
   provider: string;
@@ -107,37 +83,21 @@ export function readAccountFirstDay(
   );
 }
 
-const BUILTIN_PUBLIC_MODELS = [
-  'cindy/auto-review',
-  'cindy/web-search',
-  'codex-auto-review',
-  'text-embedding-3-small',
-  'text-embedding-3-large',
-  'gemini-embedding-2-preview',
-  'voyage/voyage-4',
-  'voyage/voyage-4-large',
-  'voyage/voyage-code-3',
-  'voyage/voyage-context-3',
-  'voyage/voyage-context-4',
-] as const;
-
 interface PublicCatalogIndex {
   sources: Set<string>;
   models: Map<string, string>;
   modelsLower: Map<string, string>;
   exactRoutes: Map<string, string>;
   registeredModels: Map<string, string>;
-  families: Map<string, string | null>;
-  publicFamilies: Set<string>;
 }
 
 function addCatalogToIndex(catalog: Catalog, index: PublicCatalogIndex) {
-  const { sources, models, exactRoutes, registeredModels, families, publicFamilies } = index;
+  const { sources, models, exactRoutes, registeredModels } = index;
   for (const preset of catalog.presets ?? []) sources.add('preset:' + preset.id);
   for (const provider of catalog.providers ?? []) {
     for (const entries of Object.values(provider.models ?? {})) {
       for (const m of entries) {
-        const bare = m.id.replace(/\[\d+[km]\]$/i, '');
+        const bare = stripContextWindowSuffix(m.id);
         models.set(bare, bare);
       }
     }
@@ -148,40 +108,21 @@ function addCatalogToIndex(catalog: Catalog, index: PublicCatalogIndex) {
       ...Object.values(preset.runtimes ?? {}).flatMap((rt) => rt?.models ?? []),
     ];
     for (const m of presetModels) {
-      const bare = m.id.replace(/\[\d+[km]\]$/i, '');
+      const bare = stripContextWindowSuffix(m.id);
       models.set(bare, bare);
     }
   }
   const registry = catalog.modelRegistry;
-  const baseFamilies = new Map<string, string>();
-  const groupFamilies = new Map<string, string | null>();
+  for (const m of registry?.modelIdentity?.models ?? []) models.set(m.id, m.id);
   const baseAliases = new Map<string, string | null>();
-  function associate(target: Map<string, string | null>, key: string, family: string) {
-    const lower = key.toLowerCase();
-    target.set(lower, target.has(lower) && target.get(lower) !== family ? null : family);
-  }
   for (const base of registry?.baseModels ?? []) {
     for (const alias of [base.id, ...(base.aliases ?? []), base.id.split('/').at(-1)!]) {
-      associate(baseAliases, alias, base.id);
+      const lower = alias.toLowerCase();
+      baseAliases.set(lower, baseAliases.has(lower) && baseAliases.get(lower) !== base.id ? null : base.id);
     }
-    const prefix = base.id.includes('/') ? canonicalFamily(base.id.split('/')[0]) : undefined;
-    if (!prefix) continue;
-    baseFamilies.set(base.id.toLowerCase(), prefix);
-    publicFamilies.add(prefix);
-    if (base.defaults.group) associate(groupFamilies, base.defaults.group, prefix);
-  }
-  for (const base of registry?.baseModels ?? []) {
-    const group = canonicalFamily(base.defaults.group);
-    const groupFamily = group ? groupFamilies.get(base.defaults.group!.trim().toLowerCase()) : undefined;
-    const family = baseFamilies.get(base.id.toLowerCase()) ??
-      (groupFamily === undefined && group && KNOWN_MODEL_FAMILIES.has(group) ? group : groupFamily);
-    if (!family) continue;
-    baseFamilies.set(base.id.toLowerCase(), family);
-    for (const alias of [base.id, ...(base.aliases ?? [])]) associate(families, alias, family);
   }
   const routeAliases = new Map<string, string>();
   for (const m of registry?.models ?? []) {
-    const family = m.modelRef ? baseFamilies.get(m.modelRef.toLowerCase()) : undefined;
     for (const alias of [
       m.id,
       m.id.split('/').slice(1).join('/'),
@@ -190,7 +131,6 @@ function addCatalogToIndex(catalog: Catalog, index: PublicCatalogIndex) {
       if (!alias) continue;
       const prior = routeAliases.get(alias);
       routeAliases.set(alias, prior && prior !== m.id ? alias : m.id);
-      if (family) associate(families, alias, family);
     }
   }
   for (const [alias, id] of routeAliases) {
@@ -214,8 +154,6 @@ function getPublicIndex(officialCatalog: Catalog = BUNDLED_CATALOG): PublicCatal
     modelsLower: new Map(),
     exactRoutes: new Map(),
     registeredModels: new Map(),
-    families: new Map(),
-    publicFamilies: new Set(KNOWN_MODEL_FAMILIES),
   };
   const { models } = index;
   for (const [provider, entries] of Object.entries(PROVIDER_MODEL_CATALOG.providers)) {
@@ -224,7 +162,6 @@ function getPublicIndex(officialCatalog: Catalog = BUNDLED_CATALOG): PublicCatal
       models.set(provider + '/' + m.id, m.id);
     }
   }
-  for (const id of BUILTIN_PUBLIC_MODELS) models.set(id, id);
   addCatalogToIndex(BUNDLED_CATALOG, index);
   if (officialCatalog !== BUNDLED_CATALOG) {
     addCatalogToIndex(officialCatalog, index);
@@ -253,134 +190,41 @@ function matchPublicCatalog(index: PublicCatalogIndex, candidates: Iterable<stri
 export function publicModel(raw: string, officialCatalog: Catalog = BUNDLED_CATALOG): string {
   raw = raw.trim();
   if (!raw || raw.toLowerCase() === 'unknown') return 'unknown';
-  if (BYOK_PREFIX.test(raw)) return 'byok';
+  if (ORG_BYOK_PREFIX.test(raw)) return 'byok';
   const index = getPublicIndex(officialCatalog);
-  const exact = matchPublicCatalog(index, modelCandidates([raw], 'aliases'));
-  if (exact) return exact;
-  const candidates = [...modelCandidates([raw])];
-  const variant = matchPublicCatalog(index, candidates);
-  if (variant) return variant;
-  const fallback = candidates.map(candidate => candidate.replace(LAST_RESORT_TIER, ''))
-    .filter((candidate, position) => candidate !== candidates[position]);
-  return matchPublicCatalog(index, modelCandidates(fallback)) ?? 'other';
-}
-
-export function inferPublicModelFamily(rawModel: string): ModelFamily {
-  const trimmed = rawModel.trim().toLowerCase();
-  if (!trimmed || trimmed === 'unknown') return 'unknown';
-  if (trimmed === 'other') return 'other';
-  if (trimmed === 'auto' || trimmed.startsWith('cindy/')) return 'cindy';
-  const raw = trimmed.replace(BYOK_PREFIX, '');
-  const prefix = canonicalFamily(raw.split(/[/.]/)[0]);
-  if (prefix && KNOWN_MODEL_FAMILIES.has(prefix) && /[/.]/.test(raw)) return prefix;
-  if (
-    raw.startsWith('anthropic/') ||
-    raw.startsWith('anthropic-claude/') ||
-    /(?:^|[/._-])(claude|opus|sonnet|haiku|fable|mythos)(?:$|[/._\s-])/.test(raw)
-  ) {
-    return 'anthropic';
-  }
-  if (
-    raw.startsWith('openai/') ||
-    raw.startsWith('chatgpt/') ||
-    raw.startsWith('codex/') ||
-    raw.startsWith('codex-') ||
-    /(?:^|[/._-])(gpt|chatgpt|codex|o[134](?:-mini|-pro)?|text-embedding)(?:$|[/._\s-])/.test(raw)
-  ) {
-    return 'openai';
-  }
-  if (
-    raw.startsWith('google/') ||
-    /(?:^|[/._-])(gemini|gemma|antigravity|lyria|deep-research)(?:$|[/._\s-])/.test(raw)
-  ) {
-    return 'google';
-  }
-  if (raw.startsWith('deepseek/') || raw.startsWith('deepseek-ai/') || raw.includes('deepseek')) {
-    return 'deepseek';
-  }
-  if (
-    raw.startsWith('xai/') ||
-    raw.startsWith('x-ai/') ||
-    raw.startsWith('x-ai-grok/') ||
-    /(?:^|[/._-])grok(?:$|[/._\s-])/.test(raw)
-  ) {
-    return 'xai';
-  }
-  if (raw.startsWith('qwen/') || /(?:^|[/._-])qwen/.test(raw)) {
-    return 'qwen';
-  }
-  if (
-    raw.startsWith('z-ai/') ||
-    raw.startsWith('zai-org/') ||
-    raw.startsWith('zhipu') ||
-    /(?:^|[/._-])glm(?:$|[/._\s-])/.test(raw)
-  ) {
-    return 'glm';
-  }
-  if (raw.startsWith('minimax/') || raw.includes('minimax')) {
-    return 'minimax';
-  }
-  if (
-    raw.startsWith('moonshot/') ||
-    raw.startsWith('moonshotai/') ||
-    raw.startsWith('moonshot-kimi') ||
-    /(?:^|[/._-])(kimi|k2(?:\.\d+)?|k3(?:\.\d+)?)(?:$|[/._\s-])/.test(raw)
-  ) {
-    return 'kimi';
-  }
-  if (
-    raw.startsWith('bytedance-seed/') ||
-    raw.startsWith('bytedance/') ||
-    /(?:^|[/._-])(doubao|seed-\d|ark-code)/.test(raw)
-  ) {
-    return 'seed';
-  }
-  if (
-    raw.startsWith('tencent/') ||
-    /(?:^|[/._-])(hunyuan|hy[34]|tc-code)(?:$|[/._\s-])/.test(raw)
-  ) {
-    return 'hunyuan';
-  }
-  if (
-    raw.startsWith('xiaomi/') ||
-    raw.startsWith('xiaomimimo/') ||
-    /(?:^|[/._-])mimo(?:$|[/._\s-])/.test(raw)
-  ) {
-    return 'mimo';
-  }
-  if (raw.startsWith('nvidia/') || raw.includes('nemotron')) {
-    return 'nvidia';
-  }
-  if (
-    raw.startsWith('meta/') ||
-    raw.startsWith('meta-llama/') ||
-    /(?:^|[._/])meta\.llama[34](?:$|[-._/])/.test(raw) ||
-    /(?:^|[/._-])(llama|muse)(?:$|[/._\s-])/.test(raw)
-  ) {
-    return 'meta';
+  const identity = catalogModelIdentity(officialCatalog);
+  for (const stripHosts of [false, true]) {
+    const { aliases, primary, secondary } = identity.candidates(raw, stripHosts);
+    const match = matchPublicCatalog(index, aliases) ??
+      matchPublicCatalog(index, primary) ??
+      matchPublicCatalog(index, secondary);
+    if (match) return match;
   }
   return 'other';
 }
 
-function mapMagpieOwnerToFamily(rawOwner: string): ModelFamily | undefined {
-  const owner = rawOwner.trim().toLowerCase();
-  if (!owner) return undefined;
-  if (/^magpie(?:$|[._-])/.test(owner)) return 'mixed';
-  if (/^(?:anthropic|claude)(?:$|[._-])/.test(owner)) return 'anthropic';
-  if (/^(?:openai|chatgpt|codex)(?:$|[._-])/.test(owner)) return 'openai';
-  if (/^(?:google|gemini|vertex(?:ai)?)(?:$|[._-])/.test(owner)) return 'google';
-  if (/^deepseek(?:$|[._-])/.test(owner)) return 'deepseek';
-  if (/^(?:x-?ai|grok)(?:$|[._-])/.test(owner)) return 'xai';
-  if (/^(?:qwen|dashscope|bailian|alibaba)(?:$|[._-])/.test(owner)) return 'qwen';
-  if (/^(?:zhipu|z-?ai|zai-org|bigmodel|glm)(?:$|[._-])/.test(owner)) return 'glm';
-  if (/^minimax(?:$|[._-])/.test(owner)) return 'minimax';
-  if (/^(?:moonshot(?:ai)?|kimi)(?:$|[._-])/.test(owner)) return 'kimi';
-  if (/^(?:bytedance(?:-seed)?|volcengine|doubao|seed)(?:$|[._-])/.test(owner)) return 'seed';
-  if (/^(?:tencent|hunyuan)(?:$|[._-])/.test(owner)) return 'hunyuan';
-  if (/^(?:xiaomi(?:mimo)?|mimo)(?:$|[._-])/.test(owner)) return 'mimo';
-  if (/^(?:meta(?:-llama)?)(?:$|[._-])/.test(owner)) return 'meta';
-  if (/^nvidia(?:$|[._-])/.test(owner)) return 'nvidia';
-  return undefined;
+export function publicModelFamily(model: string, officialCatalog: Catalog = BUNDLED_CATALOG): ModelFamily {
+  return catalogModelIdentity(officialCatalog).resolver.family(model);
+}
+
+function classifiedFamily(family: string | undefined): ModelFamily | undefined {
+  return family === 'other' || family === 'unknown' ? undefined : family;
+}
+
+function knownFamily(resolver: ModelIdentityResolver, name: string): ModelFamily | undefined {
+  return classifiedFamily(resolver.familyOf(name)) ?? classifiedFamily(resolver.familyOf(name.split(/[._-]/)[0]));
+}
+
+function magpieOwnersFamily(resolver: ModelIdentityResolver, owners: readonly string[]): ModelFamily | undefined {
+  const families = new Set<ModelFamily>();
+  for (const raw of owners) {
+    const owner = raw.trim().toLowerCase();
+    if (!owner) continue;
+    if (/^magpie(?:$|[._-])/.test(owner)) return 'mixed';
+    const family = knownFamily(resolver, owner);
+    if (family) families.add(family);
+  }
+  return families.size > 1 ? 'mixed' : [...families][0];
 }
 
 export function resolveModelFamily(
@@ -392,30 +236,17 @@ export function resolveModelFamily(
 ): ModelFamily {
   if (publicModelId === 'unknown') return 'unknown';
   if (publicModelId === 'auto') return 'cindy';
-  if (magpieOwners?.length) {
-    const families = new Set<ModelFamily>();
-    for (const owner of magpieOwners) {
-      const mapped = mapMagpieOwnerToFamily(owner);
-      if (mapped === 'mixed') return 'mixed';
-      if (mapped) families.add(mapped);
-    }
-    if (families.size > 1) return 'mixed';
-    if (families.size === 1) return [...families][0]!;
-  }
-  if (publicModelId.startsWith('cindy/')) return 'cindy';
-  const index = getPublicIndex(officialCatalog);
-  const unwrapped = rawModel.trim().replace(BYOK_PREFIX, '');
-  const lookup = publicModelId === 'other' || publicModelId === 'byok' ? unwrapped : publicModelId;
-  const knownFamily = index.families.get(lookup.toLowerCase()) ??
-    index.families.get(publicModel(unwrapped, officialCatalog).toLowerCase());
-  if (knownFamily) return knownFamily;
-  const hint = publicModelFamilyHint(group, officialCatalog);
-  return hint ?? inferPublicModelFamily(lookup);
+  const { resolver } = catalogModelIdentity(officialCatalog);
+  const familyHint = (magpieOwners?.length ? magpieOwnersFamily(resolver, magpieOwners) : undefined) ??
+    publicModelFamilyHint(group, officialCatalog);
+  const model = publicModelId === 'other' || publicModelId === 'byok'
+    ? rawModel.trim().replace(ORG_BYOK_PREFIX, '')
+    : publicModelId;
+  return resolver.family(model, { familyHint });
 }
 
 export function publicModelFamilyHint(group: string | undefined, officialCatalog: Catalog): string | undefined {
-  const hint = canonicalFamily(group);
-  if (hint && getPublicIndex(officialCatalog).publicFamilies.has(hint)) return hint;
+  return group?.trim() ? classifiedFamily(catalogModelIdentity(officialCatalog).resolver.familyOf(group)) : undefined;
 }
 
 function digest(secret: string, parts: string[]) {
