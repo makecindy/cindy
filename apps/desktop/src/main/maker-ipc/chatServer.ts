@@ -174,6 +174,7 @@ const CHANGE_COALESCE_MS = 150;
 const PROFILE_REFRESH_MS = 300_000;
 const SNAPSHOT_REUSE_MS = 30_000;
 const SUMMARY_REUSE_MS = 60_000;
+const LIVE_SETTLED_SUMMARY_REUSE_MS = 300_000;
 const SUMMARY_CONCURRENCY = 8;
 const isListTransportFailure = (error: unknown) => error instanceof ChatOfflineError || isRetryableProbeTransportError(error);
 export const REACTION_REVISION_MESSAGE_LIMIT = 500;
@@ -711,7 +712,10 @@ function createChatServer(
     get findRegistered() { return deps.findProjectDirsForRepo; },
     get validate() { return deps.validateProjectDir; },
   });
-  const unsubscribeProjects = onProjectCatalogChanged(projectFolders.invalidate);
+  const unsubscribeProjects = onProjectCatalogChanged(() => {
+    projectFolders.invalidate();
+    summaries.clear();
+  });
   let profileFailures = new Map<string, unknown>();
   let profileRefreshedAt = 0;
   const rooms = new Map<string, string>();
@@ -3783,7 +3787,9 @@ function createChatServer(
     const head = typeof room.head === 'string' && /^\d+$/.test(room.head) ? room.head : null;
     const key = head === null ? null : JSON.stringify([head, room.revision, room.updated_at, room.external === true, room.org_name ?? null, generation(room.id), registryKey]);
     const known = summaries.get(room.id);
-    if (key !== null && known?.key === key && Date.now() - known.at < SUMMARY_REUSE_MS
+    const reuseMs = known && hasLiveSubscription(room.id) && known.value.round.status === 'idle' && !known.value.openPlan
+      && known.value.teammateActivity?.phase === 'idle' ? LIVE_SETTLED_SUMMARY_REUSE_MS : SUMMARY_REUSE_MS;
+    if (key !== null && known?.key === key && Date.now() - known.at < reuseMs
       && !(known.value.metadataRetryAt && Date.now() >= known.value.metadataRetryAt)) return known.value;
     const loadSummary = async (): Promise<BotGroupDetail> => {
       backgroundGate.check();

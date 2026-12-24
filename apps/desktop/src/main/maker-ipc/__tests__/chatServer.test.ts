@@ -138,6 +138,7 @@ import { buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/make
 import { buildBotGroupCapabilityNotice, botGroupQuoteFromMessage, buildBotGroupQuoteCard, buildBotGroupTaskCard, buildBotGroupThreadShareCard } from '../../../shared/botGroupChat.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
 import type { ChatHistoryState } from '@cindy/maker-shared/chat-history';
+import { emitProjectCatalogChanged } from '../../projectCatalogEvents.js';
 const realReplyFiles = await vi.importActual<typeof import('../chatServerReplyFiles.js')>('../chatServerReplyFiles.js');
 const realReplyFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
 
@@ -7879,6 +7880,62 @@ describe('Chat Server result delivery and refresh', () => {
       expect(result.ok && result.groups.map(group => group.id)).toEqual([roomId, second]);
       expect(routesSince(moved).filter(call => call.includes(roomId))).toEqual([]);
       expect(routesSince(moved).filter(call => call.includes(`${second}/snapshot`))).toHaveLength(1);
+    });
+
+    function settledSidebar(executions: unknown[] = []) {
+      fixture.handle.mockImplementation(route => {
+        if (route === '/conversations?limit=100') return { body: [{ ...room(roomId), head: '5' }] };
+        if (route.endsWith('/snapshot')) return snapshotOf();
+        if (route.endsWith(`${roomId}/executions`)) return { body: executions };
+        return response(route);
+      });
+    }
+    const summaryRereads = (from: number) => routesSince(from).filter(call => call === `GET /conversations/${roomId}/executions`).length;
+
+    it('keeps a settled sidebar summary the realtime connection follows for five minutes while its head stays put', async () => {
+      settledSidebar();
+      await live();
+      expect((await service.listGroups()).ok).toBe(true);
+      vi.setSystemTime(Date.now() + 61_000);
+      let from = fixture.handle.mock.calls.length;
+      expect((await service.listGroups()).ok).toBe(true);
+      expect(routesSince(from)).toEqual(['GET /conversations?limit=100']);
+      vi.setSystemTime(Date.now() + 240_000);
+      from = fixture.handle.mock.calls.length;
+      expect((await service.listGroups()).ok).toBe(true);
+      expect(summaryRereads(from)).toBe(1);
+    });
+
+    it('re-reads a sidebar summary after a minute once the realtime connection stops following the room', async () => {
+      settledSidebar();
+      const socket = await live();
+      expect((await service.listGroups()).ok).toBe(true);
+      socket.emit('close');
+      vi.setSystemTime(Date.now() + 61_000);
+      const from = fixture.handle.mock.calls.length;
+      expect((await service.listGroups()).ok).toBe(true);
+      expect(summaryRereads(from)).toBe(1);
+    });
+
+    it('keeps re-reading a followed room with work in flight every minute', async () => {
+      settledSidebar([{ ...execution, status: 'running' }]);
+      await live();
+      const first = await service.listGroups();
+      expect(first.ok && first.groups[0]!.round?.status).toBe('running');
+      vi.setSystemTime(Date.now() + 61_000);
+      const from = fixture.handle.mock.calls.length;
+      expect((await service.listGroups()).ok).toBe(true);
+      expect(summaryRereads(from)).toBe(1);
+    });
+
+    it('re-reads cached sidebar summaries when the project catalog changes', async () => {
+      settledSidebar();
+      await live();
+      expect((await service.listGroups()).ok).toBe(true);
+      emitProjectCatalogChanged();
+      const from = fixture.handle.mock.calls.length;
+      expect((await service.listGroups()).ok).toBe(true);
+      expect(summaryRereads(from)).toBe(1);
     });
 
     it('claims newly queued work from its realtime notice instead of waiting for the poll', async () => {
