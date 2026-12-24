@@ -20,6 +20,8 @@ import {
   guardTrustedAppRendererIpcOnEvent,
   isTrustedAppRendererWindow,
 } from './security/trustedAppRenderer.js';
+import { installProviderImportDialog } from './host-window-adapters/providerImport.desktop.js';
+import { installCardMailAttachmentPickerDialog } from './host-window-adapters/cardMailAttachmentPicker.desktop.js';
 import { WindowDecisionBridge } from './windowConfirmationBridge.js';
 
 type MainConfirmationPayload = Omit<MainConfirmationRequest, 'requestId'>;
@@ -111,6 +113,8 @@ export function cancelAllMainConfirmations(): void {
 }
 
 export function registerMainConfirmationIpc(): void {
+  installProviderImportDialog(confirmInWindow);
+  installCardMailAttachmentPickerDialog();
   unsubscribeSessionInvalidated?.();
   unsubscribeSessionInvalidated = onAppSessionInvalidated(() => {
     cancelAllMainConfirmations();

@@ -62,6 +62,7 @@ import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_CHANNELS,
 } from './remoteResources.js';
+import { REMOTE_PLUGIN_CALL_INVOKE_CHANNEL } from './remotePluginCall.js';
 
 export const DL_SUBSCRIBE_CHANNEL = 'device-link:subscribe';
 export const DL_UNSUBSCRIBE_CHANNEL = 'device-link:unsubscribe';
@@ -210,6 +211,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'local-db:messages:view-intent',
   'local-db:messages:around',
   'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'local-db:messages:estimatedSessionValue',
   'local-db:recent-workdirs:list',
   'local-db:project-aliases:list',
@@ -307,6 +309,7 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   ORCA_EXECUTION_DEVICES_CHANNEL,
+  REMOTE_PLUGIN_CALL_INVOKE_CHANNEL,
   MACHINE_STATUS_CHANNEL,
   COMPANION_CLOUD_CAPS_CHANNEL,
   COMPANION_LIVE_CHANNEL,

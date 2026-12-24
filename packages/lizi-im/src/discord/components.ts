@@ -1,5 +1,5 @@
-import { ButtonStyle, ComponentType } from 'discord.js';
-import type { EmbedData } from 'discord.js';
+import { loadDiscord } from './sdk.js';
+import type { ButtonStyle, ComponentType, EmbedData } from 'discord.js';
 
 import type {
   IMCardActionEvent,
@@ -53,6 +53,7 @@ export function buildCardMessage(
   spec: InteractiveCardSpec,
   opts: BuildCardMessageOptions = {},
 ): { embeds: [EmbedData]; components: DiscordActionRowData[] } {
+  const { ComponentType } = loadDiscord();
   const { text } = markdownToDiscord(spec.body);
   const embed: EmbedData = {
     ...(spec.title ? { title: capEmbedTitle(spec.title) } : {}),
@@ -100,6 +101,7 @@ export function parseInteraction(i: ButtonInteractionLike): IMCardActionEvent | 
 }
 
 function buttonStyle(type: 'primary' | 'default' | 'danger' | undefined): ButtonStyle {
+  const { ButtonStyle } = loadDiscord();
   if (type === 'primary') return ButtonStyle.Primary;
   if (type === 'danger') return ButtonStyle.Danger;
   return ButtonStyle.Secondary;

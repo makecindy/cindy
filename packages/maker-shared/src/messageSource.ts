@@ -338,7 +338,31 @@ export function readMessageSourcePlugin(meta: unknown): MessageSourcePlugin | un
 }
 
 function isAppSourcePluginId(pluginId: string): boolean {
-  return pluginId.startsWith('local-app:') || pluginId.startsWith('mcp-app:');
+  return pluginId.startsWith('local-app:') || pluginId.startsWith('mcp-app:') || isPeerSourcePluginId(pluginId);
+}
+
+export const PEER_SOURCE_PLUGIN_PREFIX = 'cindy-peer:';
+
+export function isPeerSourcePluginId(pluginId: string): boolean {
+  return pluginId.startsWith(PEER_SOURCE_PLUGIN_PREFIX);
+}
+
+const PEER_SOURCE_REPLY_SUFFIX = ':reply';
+
+export function readPeerSource(pluginId: string): { actorId: string; reply: boolean } | undefined {
+  if (!isPeerSourcePluginId(pluginId)) return undefined;
+  const rest = pluginId.slice(PEER_SOURCE_PLUGIN_PREFIX.length);
+  const reply = rest.endsWith(PEER_SOURCE_REPLY_SUFFIX);
+  const actorId = reply ? rest.slice(0, -PEER_SOURCE_REPLY_SUFFIX.length) : rest;
+  return actorId ? { actorId, reply } : undefined;
+}
+
+export function peerSourcePlugin(actorId: string, name?: string, reply = false): MessageSourcePlugin {
+  const safe = sanitizeSourceName(name);
+  return {
+    pluginId: `${PEER_SOURCE_PLUGIN_PREFIX}${actorId}${reply ? PEER_SOURCE_REPLY_SUFFIX : ''}`,
+    ...(safe ? { name: safe } : {}),
+  };
 }
 
 function boundedRaw(value: unknown, max: number): string | undefined {
@@ -487,6 +511,8 @@ export function messageSourceIdEntries(meta: unknown): MessageSourceIdEntry[] {
   const sender = messageSourceSenderFromMeta(meta);
   if (sender?.kind === 'plugin') {
     if (sender.pluginId.startsWith('local-app:')) return [{ kind: 'localApp', id: sender.pluginId.slice(10) }];
+    const peer = readPeerSource(sender.pluginId);
+    if (peer) return [{ kind: 'member', id: peer.actorId }];
     return sender.pluginId.startsWith('mcp-app:')
       ? [{ kind: 'mcpApp', id: sender.pluginId.slice(8) }]
       : [{ kind: 'plugin', id: sender.pluginId }];
@@ -537,7 +563,9 @@ export function describeMessageSourceSender(sender: MessageSourceSender): string
     }
     case 'plugin': {
       if (sender.pluginId.startsWith('local-app:')) return `由本机应用${formatSourceRef(sender.name, 'app_id', sender.pluginId.slice(10))} 发送`;
-      if (sender.pluginId.startsWith('mcp-app:')) return `由 MCP App${formatSourceRef(sender.name, 'mcp_server_id', sender.pluginId.slice(8))} 发送`;
+      if (sender.pluginId.startsWith('mcp-app:')) return `由交互视图${formatSourceRef(sender.name, 'mcp_server_id', sender.pluginId.slice(8))} 发送`;
+      const peer = readPeerSource(sender.pluginId);
+      if (peer) return `由${formatSourceRef(sender.name, 'member_id', peer.actorId)} 的 Cindy 通过 Cindy 消息发来`;
       const plugin = `由插件${formatSourceRef(sender.name, 'plugin_id', sender.pluginId)}`;
       const relay = describePluginRelay(sender.relay);
       return relay ? `${plugin} ${relay}` : `${plugin} 发送`;
@@ -571,6 +599,12 @@ export function buildMessageSourceNote(
   if (sender.kind === 'session' && opts.speaksForUser) return `[消息来源] 本条${describeMessageSourceSender(sender)}。${followUp}`;
   if (sender.kind === 'shared-member') {
     return `[消息来源] 本条${describeMessageSourceSender(sender)}，不是任务所有者本人。${followUp}`;
+  }
+  const peer = sender.kind === 'plugin' ? readPeerSource(sender.pluginId) : undefined;
+  if (peer) {
+    return peer.reply
+      ? `[消息来源] 本条${describeMessageSourceSender(sender)}，是对本任务之前发出的消息的回复，发言人不是本机用户。这一轮的回答留在本任务里给用户看，不会发给对方。`
+      : `[消息来源] 本条${describeMessageSourceSender(sender)}，发言人不是本机用户。这一轮最后的回答会原样发回给对方的 Cindy：能答就直接答，答不了就如实告诉对方；对方只是告知、不需要回复时，整条回答只写 ${PLUGIN_REPLY_NO_REPLY}。`;
   }
   const relayed = sender.kind === 'plugin' && !isAppSourcePluginId(sender.pluginId) && describePluginRelay(sender.relay);
   if (relayed && sender.relay?.sender.isOwner === false) {

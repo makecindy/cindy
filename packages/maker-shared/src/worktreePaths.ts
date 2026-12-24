@@ -1,5 +1,15 @@
 export const MANAGED_WORKTREE_DIR_NAME = '.cindy-worktrees';
 
+export const WORKTREE_RESERVATION_CONFLICT_REASON = 'worktree-reservation-conflict';
+export const WORKTREE_RESERVATION_CONFLICT_MESSAGE =
+  'The reserved directory contains files. All were kept. Only if this workspace is still awaiting checkout, check hidden items, leave .git in place and move confirmed extras out before retrying.';
+
+export class ReservationConflictError extends Error {
+  constructor() {
+    super(WORKTREE_RESERVATION_CONFLICT_MESSAGE);
+  }
+}
+
 export const LEGACY_MANAGED_WORKTREE_DIR_NAME = '.xdt-worktrees';
 
 export const MANAGED_WORKTREE_DIR_NAMES = [
@@ -101,13 +111,27 @@ function resolveWorktreeBase(
   return null;
 }
 
-export function managedWorktreeBaseRepo(value: string): string | null {
-  return resolveWorktreeBase(value, MANAGED_WORKTREE_CONTAINERS, 'exact');
+const REMEMBERED_PATH_LIMIT = 1024;
+
+export function rememberByPath<T extends string | null>(resolve: (path: string) => T): (path: string) => T {
+  const known = new Map<string, T>();
+  return (path) => {
+    const remembered = known.get(path);
+    if (remembered !== undefined) return remembered;
+    const resolved = resolve(path);
+    if (known.size >= REMEMBERED_PATH_LIMIT) known.clear();
+    known.set(path, resolved);
+    return resolved;
+  };
 }
 
-export function groupingWorktreeBaseRepo(value: string): string | null {
-  return resolveWorktreeBase(value, GROUPING_WORKTREE_CONTAINERS, 'windows-insensitive');
-}
+export const managedWorktreeBaseRepo = rememberByPath(
+  (path) => resolveWorktreeBase(path, MANAGED_WORKTREE_CONTAINERS, 'exact'),
+);
+
+export const groupingWorktreeBaseRepo = rememberByPath(
+  (path) => resolveWorktreeBase(path, GROUPING_WORKTREE_CONTAINERS, 'windows-insensitive'),
+);
 
 export function collapseWorktreeDirForGrouping(value: string): string {
   return groupingWorktreeBaseRepo(value) ?? value;

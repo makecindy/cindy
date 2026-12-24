@@ -24,7 +24,8 @@ interface Flake {
   wakeY: number;
 }
 
-const FRAME_MS = 1000 / 60 - 1;
+const IDLE_FRAME_MS = 1000 / 30 - 1;
+const POINTER_FRAME_MS = 1000 / 60 - 1;
 const MAX_GAP_MS = 100;
 const WAKE_RADIUS = 118;
 
@@ -152,6 +153,21 @@ let raf = 0;
 let lastTime = 0;
 let elapsed = 0;
 const pointer = { active: false, moved: false, nextX: 0, nextY: 0, x: 0, y: 0, vx: 0, vy: 0 };
+const CPU_RASTERIZER = /swiftshader|llvmpipe|basic render/i;
+let cpuRasterized = false;
+
+function detectCpuRasterizer(): boolean {
+  try {
+    const gl = new OffscreenCanvas(1, 1).getContext('webgl', { antialias: false, depth: false, powerPreference: 'low-power' });
+    if (!gl) return false;
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer: unknown = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : '';
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return typeof renderer === 'string' && CPU_RASTERIZER.test(renderer);
+  } catch {
+    return false;
+  }
+}
 
 function resize(nextW: number, nextH: number) {
   nextW = Math.max(1, Math.round(nextW));
@@ -202,7 +218,7 @@ function trackPointer(dt: number) {
 function step(now: number) {
   raf = requestAnimationFrame(step);
   const gap = now - lastTime;
-  if (lastTime && gap < FRAME_MS) return;
+  if (lastTime && gap < (pointer.moved ? POINTER_FRAME_MS : IDLE_FRAME_MS)) return;
   const dt = lastTime && gap < MAX_GAP_MS ? gap / 1000 : 1 / 60;
   lastTime = now;
   elapsed += dt;
@@ -254,7 +270,7 @@ function step(now: number) {
 }
 
 function setRunning(running: boolean) {
-  if (!running) {
+  if (!running || cpuRasterized) {
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
     pointer.active = false;
@@ -274,6 +290,7 @@ self.addEventListener('message', (event: MessageEvent<WinterSnowMessage>) => {
   if (message.type === 'init') {
     canvas = message.canvas;
     ctx = canvas.getContext('2d');
+    cpuRasterized = detectCpuRasterizer();
     resize(message.width, message.height);
     setRunning(message.running);
   } else if (message.type === 'size') {

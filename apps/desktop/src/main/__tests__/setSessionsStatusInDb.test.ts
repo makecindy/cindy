@@ -403,7 +403,7 @@ describe('setSessionsStatusInDb', () => {
     expect(h.tapWindowBroadcast).toHaveBeenCalledTimes(2);
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 's1',
-      patch: { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null },
+      patch: { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null, lastTurnInboxPolicy: null },
     });
     expect(h.webContentsSend).toHaveBeenCalledTimes(2);
     expect(result).toEqual([
@@ -1103,5 +1103,60 @@ describe('archiveSessionsSafely', () => {
         },
       ],
     ]);
+  });
+
+  it('allows safe archive with modern remote sessions subscription while protecting remote-viewed, host-drafted, and legacy-unknown tasks', async () => {
+    const { mergeRemoteArchiveProtection } = await import('../task-management/remoteProtectionCore.js');
+    const subscriptions = await import('../device-link/subscriptions.js');
+    subscriptions.__testing.reset();
+    try {
+      let hostDrafts: string[] = ['host-draft'];
+      configureTaskArchiveRuntime({
+        busy: () => false,
+        waiting: () => false,
+        pending: async () => false,
+      });
+      configureTaskArchivePlatform({
+        canRun: () => true,
+        protection: () =>
+          mergeRemoteArchiveProtection(
+            { ready: true, viewed: new Set(), drafts: new Set() },
+            {
+              readRemoteSubscriptionProtection: subscriptions.getRemoteArchiveProtection,
+              readHostDraftSessionKeys: () => hostDrafts,
+            },
+          ),
+        notice: vi.fn(),
+        settingsChanged: vi.fn(),
+      });
+      const handoffMeta = JSON.stringify({ origin: { kind: 'session', senderSessionId: 'bot-main' } });
+      h.queryOne.mockImplementation(async (sql: string, params: unknown[]) => {
+        const id = String(params?.[0] ?? '');
+        if (sql.includes('FROM sessions s')) return baseRow(id);
+        if (sql.includes('SELECT role FROM messages')) return { role: 'assistant' };
+        return undefined;
+      });
+      h.query.mockResolvedValue([{ agentMeta: handoffMeta }]);
+      h.tx.mockResolvedValueOnce([
+        { sessionId: 'clean', title: 'Done', workingDir: '/tmp/p', status: 'archived', workspaceKind: 'project', archivedAt: 2_000 },
+      ]);
+
+      subscriptions.subscribe('phone', ['sessions', 'session:remote-viewed'], 'Phone');
+      const modernResult = await archiveSessionsSafely(['clean', 'remote-viewed', 'host-draft']);
+      expect(modernResult.changed.map((row) => row.sessionId)).toEqual(['clean']);
+      expect(modernResult.skipped).toEqual([
+        { sessionId: 'remote-viewed', reason: 'viewed' },
+        { sessionId: 'host-draft', reason: 'draft' },
+      ]);
+
+      subscriptions.subscribe('legacy', [subscriptions.LEGACY_TOPIC], 'Legacy');
+      const legacyResult = await archiveSessionsSafely(['clean-2']);
+      expect(legacyResult.changed).toEqual([]);
+      expect(legacyResult.skipped).toEqual([{ sessionId: 'clean-2', reason: 'unknown' }]);
+
+      hostDrafts = [];
+    } finally {
+      subscriptions.__testing.reset();
+    }
   });
 });

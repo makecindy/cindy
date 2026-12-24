@@ -1,3 +1,4 @@
+import type { OrcaWorkerFormValue } from './orcaTeam';
 import { parseAttachmentOssRef } from '@cindy/device-link';
 import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
@@ -323,6 +324,7 @@ export interface DurableOutboxRecord {
     failureKind?: OutboxCreationFailureKind;
     modelRoute?: DurableCreationModelRouteIntent;
     worktree?: DurableCreationWorktreeIntent;
+    collabDraft?: OrcaWorkerFormValue | null;
     orcaEnable?: MobileOrcaEnableOptions;
     collabApplied?: boolean;
   };
@@ -633,8 +635,9 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
           key.startsWith(PREFIX + encodeURIComponent(owner) + "/"),
         );
         const loaded: DurableOutboxRecord[] = [];
-        for (const key of keys) {
-          const raw = await storage.getItem(key);
+        const raws = await Promise.all(keys.map((key) => storage.getItem(key)));
+        for (const [index, key] of keys.entries()) {
+          const raw = raws[index];
           if (!raw) continue;
           let record: unknown;
           try {

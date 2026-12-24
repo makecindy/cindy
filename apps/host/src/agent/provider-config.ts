@@ -16,7 +16,7 @@ import { createProviderService } from '../../../desktop/src/main/maker-host/prov
 import { hasCustomProviderCredential } from '../../../desktop/src/main/maker-host/provider-connection-state.js';
 import { withoutProviderHeaderCredentials } from '../../../desktop/src/main/maker-host/provider-public-view.js';
 import { loadCatalogWithSource, storedCustomProviderId, type CatalogSourceConfig } from '@cindy/model-providers';
-import { createGenericOAuthService, type GenericOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
+import { createGenericOAuthService, type GuardedOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
 import { createGrokOAuthService } from '../../../desktop/src/main/maker-host/grok-oauth-login.js';
 import { holdGrokLoginWrites } from './xai-held-login.js';
 import { holdClaudeStatusProbe, holdCredentialFetch, holdRecipeSecrets } from './held-credentials.js';
@@ -111,11 +111,11 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     try { return options.credentials.decrypt(encrypted); }
     catch { throw new Error('Provider credential cannot be decrypted'); }
   };
-  const oauthStorage: GenericOAuthStorage = {
+  const oauthStorage: GuardedOAuthStorage = {
     read: id => { check(); try { return readStrict(providerOAuthStorageKey(id)); } catch { return null; } },
     readStrict: id => readStrict(providerOAuthStorageKey(id)),
-    write: (id, value) => { options.credentials.write(key(providerOAuthStorageKey(id)), value); return true; },
-    remove: id => { options.credentials.remove(key(providerOAuthStorageKey(id))); return true; },
+    write: (id, value, guard) => { options.credentials.write(key(providerOAuthStorageKey(id)), value, guard); return true; },
+    remove: (id, guard) => { options.credentials.remove(key(providerOAuthStorageKey(id)), guard); return true; },
   };
   const builtinStore: Pick<ProviderSecretStore, 'get' | 'set' | 'remove'> = {
     get: id => { check(); return options.credentials.read(key(providerSecretStorageKey(id))); },
@@ -308,8 +308,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         },
       });
       check();
-      setActiveCatalog(result.catalog, { authorityCatalog: result.authorityCatalog,
-        capabilityEvidence: result.capabilityEvidence, unverifiedXdMediaKinds: result.unverifiedXdMediaKinds });
+      setActiveCatalog(result.catalog, result);
       await list();
     },
     async publicViews(gatewayConnected = false, viewOptions: { readOnly?: boolean; onByokUnavailable?: () => void } = {}) {

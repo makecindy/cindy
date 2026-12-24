@@ -156,6 +156,7 @@ function Fixture({ kind }: { kind: string }) {
             <PendingQueueBubble pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
               key={entry.clientId}
               entry={entry}
+              missingWorkdirClientId={kind === 'missing-workdir' ? 'first' : undefined}
               index={index}
               count={queue.length}
               editingClientId={editing}
@@ -316,7 +317,7 @@ void mountPage({
       getDevices: async () => [],
       listDevices: async () => [],
     },
-    ghosts: { listSync: () => ({ ghosts: [] }) },
+    ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghostsChanged') },
   },
   render: (ctx) => <Fixture kind={ctx.case} />,
 });

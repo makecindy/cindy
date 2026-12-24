@@ -2,6 +2,7 @@ import {
   AUTO_REVIEW_LEAD_REVOKED,
   createAutoReviewIntentProjection,
   type AutoReviewHistoryMessage,
+  type AutoReviewQuotedMessage,
   type OrcaLeadRevocation,
 } from '@cindy/maker-shared/auto-review-intent';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT } from '@cindy/maker-core';
@@ -31,6 +32,8 @@ export async function restoreAutoReviewSteerIntent(
     readonly sourcePlugin?: unknown;
     readonly sharedTaskAuthor?: unknown;
     readonly feishuGuestScope?: unknown;
+    readonly peerInbox?: unknown;
+    readonly botTaskCoordination?: unknown;
     readonly channelGuestInput?: true;
   },
   readHistory: () => Promise<AutoReviewHistory>,
@@ -52,51 +55,48 @@ export async function restoreAutoReviewSteerIntent(
   if (typeof text !== 'string') return undefined;
   const history = await readHistory().catch(() => []);
   options.signal?.throwIfAborted();
+  const untrustedInput = intentProjection.isUntrustedSource(options);
+  const guestInput = Boolean(options.sourcePlugin || options.feishuGuestScope || options.channelGuestInput);
+  const attachments = typeof content === 'string' || untrustedInput
+    ? [] : content.filter((block) => block.type === 'image' || block.type === 'file');
+  const hasAttachments = typeof content !== 'string'
+    && content.some((block) => block.type === 'image' || block.type === 'file');
   const current = {
-    clientId: '',
-    authoredText: text,
-    content: typeof content === 'string' || content.every((block) => block.type === 'text')
-      ? { text } : [],
+    clientId: '', authoredText: text, content: { text, files: attachments },
+    discardEarlier: untrustedInput && hasAttachments,
   };
   if ('messages' in history && history.activeTurnInterrupted === true) {
-    if (
-      options.sourcePlugin ||
-      options.feishuGuestScope ||
-      options.channelGuestInput
-    ) {
-      return restoreInterruptedContinuationIntent(history);
-    }
+    if (guestInput) return restoreInterruptedContinuationIntent(history);
     return restoreInterruptedContinuationIntent(history, current);
   }
   return restoreAutoReviewUserIntent(history, current);
 }
 
 export const readAutoReviewUserText = intentProjection.readText;
+export const isAttachmentOnlyContent = intentProjection.isAttachmentOnlyContent;
+export const isUntrustedInputSource = intentProjection.isUntrustedSource;
 
-export function currentAutoReviewResourceIntent(
-  content: unknown,
-  source: UserMessage['content'],
-): string {
+function parsePersistedResourceEnvelope(content: unknown): Record<string, unknown> | null {
   if (typeof content === 'string') {
+    const trimmed = content.trimStart();
+    if (!trimmed.startsWith('{')) return null;
     try {
       content = JSON.parse(content);
     } catch {
-      return '';
+      return null;
     }
   }
-  if (!content || typeof content !== 'object' || Array.isArray(content)) return '';
-  const value = content as Record<string, unknown>;
-  if (typeof value.text !== 'string') return '';
-  const wireText =
-    typeof source === 'string'
-      ? source
-      : source
-          .filter((block) => block.type === 'text')
-          .map((block) => block.text)
-          .join('\n');
-  if (value.text !== wireText && projectPersistedAgentFacingUserText(content) !== wireText) return '';
+  if (!content || typeof content !== 'object' || Array.isArray(content)) return null;
+  return content as Record<string, unknown>;
+}
+
+function readTextOutsideAgentReferences(value: Record<string, unknown>): {
+  text: string;
+  referenceCount: number;
+} | null {
+  if (typeof value.text !== 'string') return null;
   const references = readAgentInputReferences(value.agentReferences, value.text);
-  if (Array.isArray(value.agentReferences) && references.length !== value.agentReferences.length) return '';
+  if (Array.isArray(value.agentReferences) && references.length !== value.agentReferences.length) return null;
   const parts: string[] = [];
   let cursor = 0;
   for (const reference of references) {
@@ -104,10 +104,45 @@ export function currentAutoReviewResourceIntent(
     cursor = reference.end;
   }
   parts.push(value.text.slice(cursor));
-  const textOutsideReferences = parts.join('');
-  const segments = value.quotesEncoded === true ? parseChatQuoteSegments(textOutsideReferences) : undefined;
-  const authoredText = segments ? joinChatQuoteTextSegments(segments) : textOutsideReferences;
-  if ((references.length > 0 || segments?.some(segment => segment.kind === 'quote')) &&
+  return { text: parts.join(''), referenceCount: references.length };
+}
+
+export function extractAutoReviewComposerQuotes(content: unknown): AutoReviewQuotedMessage[] {
+  const value = parsePersistedResourceEnvelope(content);
+  if (!value || value.quotesEncoded !== true) return [];
+  const parsed = readTextOutsideAgentReferences(value);
+  if (!parsed) return [];
+  const quotes: AutoReviewQuotedMessage[] = [];
+  const seen = new Set<string>();
+  for (const segment of parseChatQuoteSegments(parsed.text)) {
+    if (segment.kind !== 'quote') continue;
+    const text = segment.quote.text.trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    quotes.push({ author: '', text });
+  }
+  return quotes;
+}
+
+export function currentAutoReviewResourceIntent(
+  content: unknown,
+  source: UserMessage['content'],
+): string {
+  const value = parsePersistedResourceEnvelope(content);
+  if (!value || typeof value.text !== 'string') return '';
+  const wireText =
+    typeof source === 'string'
+      ? source
+      : source
+          .filter((block) => block.type === 'text')
+          .map((block) => block.text)
+          .join('\n');
+  if (value.text !== wireText && projectPersistedAgentFacingUserText(value) !== wireText) return '';
+  const parsed = readTextOutsideAgentReferences(value);
+  if (!parsed) return '';
+  const segments = value.quotesEncoded === true ? parseChatQuoteSegments(parsed.text) : undefined;
+  const authoredText = segments ? joinChatQuoteTextSegments(segments) : parsed.text;
+  if ((parsed.referenceCount > 0 || segments?.some(segment => segment.kind === 'quote')) &&
       authoredText.split(/\r?\n/).every(line => /^[ \t]*(?:[-+*•]|[1-9]\d*[.)、])?[ \t]*$/.test(line))) return '';
   return authoredText;
 }

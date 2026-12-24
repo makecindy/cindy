@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "Year in review",
+    "poster": "Poster",
+    "share": "Share video",
+    "templates": "Templates",
+    "done": "Done",
+    "saved": "Saved to photos",
+    "connect": "Connect a computer to sync usage history",
+    "partial": "Some computers haven’t synced",
+    "retry": "Retry",
+    "failed": "Could not save. Check permissions or try without music.",
+    "hint": "Swipe up for templates, sideways for chapters. Hold to pause.",
+    "single": "Selected computer",
+    "invite": "Your {{year}} recap",
+    "daysTogether": "{{days}} days with Cindy",
+    "oneDay": "A day with Cindy",
+    "save": "Save video",
+    "empty": "No usage",
+    "watch": "{{year}} in review"
+  },
   "widgetGuideAction": "Add widget",
   "widgetGuideIntro": "Widgets are small cards on your Home Screen. See your remaining quota and today’s token usage without opening Cindy.",
   "widgetGuideExample": "A Cindy widget beside app icons on a phone’s Home Screen.",
@@ -11,6 +31,8 @@
   "widgetGuideDismiss": "Got it",
   "usageOther": "Other",
   "usageTitle": "Usage overview",
+  "usageAutomatic": "Automatic",
+  "usageAutomaticAway": "Can't reach {{name}} right now",
   "usageAllComputers": "All computers",
   "usageAllWaitingNotice": "Waiting for data: {{names}}",
   "usageAllOutdatedNotice": "Update Cindy on: {{names}}",
@@ -30,6 +52,7 @@
     "title": "Device Management",
     "openDevice": "View details for {{name}}",
     "details": "Device details",
+    "savedDetails": "Saved details",
     "retry": "Retry",
     "unknown": "Not available",
     "notFound": "This device is no longer in your account.",
@@ -759,7 +782,9 @@
         "automations": "Automation sessions",
         "taskCreated": "Sessions from other sessions",
         "teammates": "Buddy sessions",
-        "im": "IM sessions"
+        "im": "IM sessions",
+        "taskSuggestions": "Session suggestions",
+        "inboxClearedHint": "Inbox clear message"
       },
       "taskInfoSection": {
         "identity": "Session markers",
@@ -832,6 +857,7 @@
     },
     "viewAllConversations": "View all {{count}} sessions",
     "viewAllRuns": "View all {{count}} runs",
+    "viewAllRunsEntry": "View all runs",
     "preview": {
       "needAttention": "{{count}} need attention",
       "waiting": "{{count}} waiting",
@@ -1126,6 +1152,7 @@
     "artifacts": "Artifacts",
     "direct": "Buddy Messages",
     "settings": "Models & Permissions",
+    "confirmToggleOff": "Turn Off",
     "search": "Search Messages",
     "models": "Model Chain",
     "permissions": "Operation Permissions",

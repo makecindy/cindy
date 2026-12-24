@@ -107,7 +107,11 @@ export class AppShortcutStore {
   inspectHost() { return this.hostFile().inspect(); }
 
   async commitHost(overrides: AppShortcutOverrides, editableIds: readonly AppShortcutId[], options: OverrideSettingsCommitOptions) {
-    const { receipt, applicationFailed } = await this.commitOverridesAtomic(previous => {
+    const file = this.hostFile();
+    let applicationFailed = false;
+    file.onChanged(() => { applicationFailed = this.applyPublishedOverrides(file.read().overrides); });
+    const receipt = await file.commitAtomic(state => {
+      const previous = (state.value.overrides ?? {}) as AppShortcutOverrides;
       const next = { ...previous };
       for (const id of editableIds) delete next[id];
       Object.assign(next, overrides);
@@ -117,41 +121,22 @@ export class AppShortcutStore {
         if (reason) throw new Error(`Shortcut ${reason}`);
       }
       if (this.restoredDefaultConflicts(next, editableIds).length) throw new Error('Shortcut conflict');
-      return next;
+      return {
+        set: { version: 1, overrides: next },
+        prepareWrite: () => this.reserveForPublication(previous, next),
+      };
     }, options);
     return { ...receipt, applicationFailed };
   }
 
-  private async commitOverridesAtomic(
-    select: (previous: AppShortcutOverrides) => AppShortcutOverrides | null,
-    options?: OverrideSettingsCommitOptions,
-  ) {
-    const file = this.hostFile();
+  private applyPublishedOverrides(stored: unknown): boolean {
+    this.stamp = fileStamp(this.options.getFilePath());
+    this.overrides = normalizeAppShortcutOverrides(stored, this.options.platform);
+    const snapshot = { ...this.overrides };
     let applicationFailed = false;
-    let written = false;
-
-    file.onChanged(() => {
-      written = true;
-      this.stamp = fileStamp(this.options.getFilePath());
-      this.overrides = normalizeAppShortcutOverrides(file.read().overrides, this.options.platform);
-      const snapshot = { ...this.overrides };
-      try { this.options.onChanged?.(snapshot); } catch { applicationFailed = true; }
-      for (const listener of this.changeListeners) { try { listener(snapshot); } catch { applicationFailed = true; } }
-    });
-    const receipt = await file.commitAtomic(state => {
-      const previous = (state.value.overrides ?? {}) as AppShortcutOverrides;
-      const current = select(previous);
-      if (!current) return {};
-      return {
-        set: { version: 1, overrides: current },
-        prepareWrite: () => {
-          const undo = this.prepareGlobalShortcuts(previous, current);
-          if (typeof undo === 'object') throw new HostSettingsError('APP_SHORTCUT_UNAVAILABLE');
-          return undo;
-        },
-      };
-    }, options);
-    return { receipt, applicationFailed, written };
+    try { this.options.onChanged?.(snapshot); } catch { applicationFailed = true; }
+    for (const listener of this.changeListeners) { try { listener(snapshot); } catch { applicationFailed = true; } }
+    return applicationFailed;
   }
 
   subscribe(listener: (overrides: AppShortcutOverrides) => void): () => void {
@@ -208,6 +193,12 @@ export class AppShortcutStore {
 
   private currentVoiceShortcut(): AppShortcutCombo | null {
     return this.options.getVoiceShortcut ? this.options.getVoiceShortcut() : this.voiceCombo;
+  }
+
+  private reserveForPublication(previous: AppShortcutOverrides, next: AppShortcutOverrides) {
+    const undo = this.prepareGlobalShortcuts(previous, next);
+    if (typeof undo === 'object') throw new HostSettingsError('APP_SHORTCUT_UNAVAILABLE');
+    return undo;
   }
 
   setOverride(id: unknown, combo: unknown): AppShortcutOverrideRejection | null {
@@ -293,9 +284,12 @@ export class AppShortcutStore {
         }
         return out;
       },
-      applyPatch: async (select) => {
-        const { written } = await this.commitOverridesAtomic(previous => {
-          const current = normalizeAppShortcutOverrides(previous, this.options.platform);
+      applyPatch: async (select, assertWritable, publishLocked, reportWritten) => {
+        const accepted: string[] = [];
+        const file = this.hostFile();
+        file.onChanged(() => { this.applyPublishedOverrides(file.read().overrides); });
+        await file.updateAtomic((state) => {
+          const current = normalizeAppShortcutOverrides(state.value.overrides, this.options.platform);
           const customizedHere: Record<string, unknown> = {};
           for (const [id, combo] of Object.entries(current)) {
             if (combo !== undefined) customizedHere[id] = combo === null ? null : { ...combo };
@@ -303,18 +297,27 @@ export class AppShortcutStore {
           const requested = select(customizedHere);
           const next: AppShortcutOverrides = { ...current };
           const voice = this.currentVoiceShortcut();
-          let changed = false;
           for (const [id, rawCombo] of Object.entries(requested)) {
             if (Object.prototype.hasOwnProperty.call(current, id)) continue;
             if (!isAppShortcutId(id) || this.validateOverride(id, rawCombo, next) !== null) continue;
             const combo = normalizeAppShortcutCombo(rawCombo);
             if (combo && voice && appShortcutCombosEqual(combo, voice) && getAppShortcutDefinition(id).scope !== 'global') continue;
             next[id] = combo;
-            changed = true;
+            accepted.push(id);
           }
-          return changed ? next : null;
+          if (!accepted.length) return null;
+          return { version: 1, overrides: next };
+        }, {
+          preserveDefaults: true,
+          assertWritable,
+          publishLocked,
+          prepareWrite: (state, patch) => this.reserveForPublication(
+            normalizeAppShortcutOverrides(state.value.overrides, this.options.platform),
+            normalizeAppShortcutOverrides(patch.overrides, this.options.platform),
+          ),
         });
-        return written;
+        reportWritten?.(accepted);
+        return accepted.length > 0;
       },
     };
   }

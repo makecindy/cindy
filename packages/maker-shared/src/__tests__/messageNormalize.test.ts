@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import fc from 'fast-check';
 import { buildAgentTaskCardModel, isAgentTaskToolName } from '../agentTask.js';
 import {
   buildMessageToolResultPairing,
@@ -6,6 +7,7 @@ import {
   messageNormalizeKey,
   parseMessageToolUse,
   sortMessagesByCreatedAt,
+  type MessageNormalizeSourceMessageLike,
 } from '../messageNormalize.js';
 
 interface FixtureMessage {
@@ -53,6 +55,16 @@ describe('message normalize shared model', () => {
     expect(parseMessageToolUse({ role: 'tool_use', content: {
       toolName: 'cindy_mcp_call_tool', input: { server: 'custom', tool: 'status' },
     } })).toMatchObject({ toolName: 'mcp:custom:status', input: {} });
+  });
+
+  it.each(['mcp:cindy:call_tool', 'mcp__cindy__call_tool'])('unwraps Codex Cindy multiplexed calls for %s', toolName => {
+    const args = { ghost_id: 'demo', tool: 'show', args: { value: 1 } };
+    expect(parseMessageToolUse(message({ id: 'codex', role: 'tool_use', content: {
+      toolName, input: { name: 'ghost_call', args },
+    } }))).toMatchObject({ toolName: 'mcp:cindy:ghost_call', input: args });
+    expect(parseMessageToolUse(message({ id: 'bad', role: 'tool_use', content: {
+      toolName, input: { name: 'ghost_call', args, extra: true },
+    } }))).toMatchObject({ toolName, input: { name: 'ghost_call', args, extra: true } });
   });
 
   it.each([null, [], {}, { server: 'cindy' }, { server: 'cindy', tool: 'ghost_call', args: [] }])(
@@ -341,5 +353,228 @@ describe('message normalize shared model', () => {
 
     expect(pairing.resultContentFor(sorted[0], orcaTool)).toBeUndefined();
     expect(pairing.hasResultFor(sorted[0], orcaTool)).toBe(true);
+  });
+});
+
+interface SortRow {
+  id: string;
+  role: string;
+  content: unknown;
+  createdAt?: string;
+}
+
+const TURN_BASE_MS = Date.parse('2026-12-20T10:00:00.000Z');
+
+function streamingTurnRows(count = 300): SortRow[] {
+  const rows: SortRow[] = [];
+  let ms = TURN_BASE_MS;
+  for (let index = 0; index < count; index += 1) {
+    if (index % 15 !== 0) ms += 4 + (index % 7) * 11;
+    rows.push({
+      id: `row-${index}`,
+      role: index % 3 === 0 ? 'tool_use' : 'tool_result',
+      content: { text: 'x'.repeat(20) },
+      createdAt: index % 50 === 25 ? undefined : new Date(ms).toISOString(),
+    });
+  }
+  return shuffledRows(rows);
+}
+
+function shuffledRows<T>(rows: readonly T[]): T[] {
+  const out = rows.slice();
+  let seed = 20261222;
+  const next = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let index = out.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(next() * (index + 1));
+    [out[index], out[swap]] = [out[swap], out[index]];
+  }
+  return out;
+}
+
+function referenceCreatedAtSort<T extends MessageNormalizeSourceMessageLike>(messages: readonly T[]): T[] {
+  return messages
+    .map((message, index) => ({ message, index }))
+    .sort((a, b) => {
+      const byTime = String(a.message.createdAt ?? '').localeCompare(String(b.message.createdAt ?? ''));
+      return byTime === 0 ? a.index - b.index : byTime;
+    })
+    .map(({ message }) => message);
+}
+
+function localeCompareCalls(run: () => void): number {
+  const spy = vi.spyOn(String.prototype, 'localeCompare');
+  try {
+    run();
+    return spy.mock.calls.length;
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+const rowIds = (rows: readonly SortRow[]) => rows.map((row) => row.id);
+
+describe('sortMessagesByCreatedAt across streaming batches', () => {
+  it('orders a shuffled 300-row turn exactly like the reference and keeps equal createdAt in input order', () => {
+    const rows = streamingTurnRows();
+    const reference = referenceCreatedAtSort(rows);
+    const tiedValues = new Set(rows.map((row) => row.createdAt)
+      .filter((value, index, all) => all.indexOf(value) !== index));
+    expect(tiedValues.size).toBeGreaterThan(10);
+    expect(rows.filter((row) => row.createdAt === undefined).length).toBe(6);
+    expect(rows.some((row, index) => reference.indexOf(row) < index)).toBe(true);
+
+    expect(rowIds(sortMessagesByCreatedAt(rows))).toEqual(rowIds(reference));
+    for (const createdAt of tiedValues) {
+      const expected = rows.filter((row) => row.createdAt === createdAt);
+      expect(sortMessagesByCreatedAt(rows).filter((row) => row.createdAt === createdAt)).toEqual(expected);
+    }
+  });
+
+  it('does not compare again when the next batch has the same createdAt sequence', () => {
+    const rows = streamingTurnRows();
+    const expected = rowIds(referenceCreatedAtSort(rows));
+    const first = sortMessagesByCreatedAt(rows);
+    expect(rowIds(first)).toEqual(expected);
+    const output: SortRow[][] = [];
+
+    const calls = localeCompareCalls(() => {
+      output.push(sortMessagesByCreatedAt(rows.slice()));
+    });
+
+    expect(calls).toBe(0);
+    expect(rowIds(output[0])).toEqual(expected);
+    expect(output[0]).not.toBe(first);
+    expect(output[0].every((row, index) => row === first[index])).toBe(true);
+  });
+
+  it('applies the kept order to the rows of the new batch', () => {
+    const rows = streamingTurnRows();
+    sortMessagesByCreatedAt(rows);
+    const streamedIndex = rows.length - 1;
+    const batch = rows.slice();
+    batch[streamedIndex] = { ...rows[streamedIndex], content: 'streamed' };
+    const output: SortRow[][] = [];
+
+    const calls = localeCompareCalls(() => {
+      output.push(sortMessagesByCreatedAt(batch));
+    });
+
+    expect(calls).toBe(0);
+    expect(rowIds(output[0])).toEqual(rowIds(referenceCreatedAtSort(batch)));
+    expect(output[0].filter((row) => row.content === 'streamed')).toHaveLength(1);
+    expect(output[0].every((row) => batch.includes(row))).toBe(true);
+  });
+
+  it('keeps the order across a single-row call in between', () => {
+    const rows = streamingTurnRows();
+    const expected = rowIds(referenceCreatedAtSort(rows));
+    sortMessagesByCreatedAt(rows);
+    const single = rows.slice(0, 1);
+    const output: SortRow[][] = [];
+
+    const calls = localeCompareCalls(() => {
+      output.push(sortMessagesByCreatedAt(single), sortMessagesByCreatedAt(rows.slice()));
+    });
+
+    expect(output[0]).toEqual(single);
+    expect(calls).toBe(0);
+    expect(rowIds(output[1])).toEqual(expected);
+  });
+
+  it('sorts again when createdAt changes in place on the same array', () => {
+    const rows = streamingTurnRows();
+    sortMessagesByCreatedAt(rows);
+    const changedRow = rows[7];
+    changedRow.createdAt = new Date(TURN_BASE_MS - 60_000).toISOString();
+    const output: SortRow[][] = [];
+
+    const calls = localeCompareCalls(() => {
+      output.push(sortMessagesByCreatedAt(rows));
+    });
+
+    expect(calls).toBeGreaterThan(0);
+    expect(rowIds(output[0])).toEqual(rowIds(referenceCreatedAtSort(rows)));
+    expect(output[0].filter((row) => row.createdAt !== undefined)[0]).toBe(changedRow);
+    expect(output[0].filter((row) => row.id === changedRow.id)).toEqual([changedRow]);
+  });
+
+  it('places by current position when the same array now holds other rows', () => {
+    const rows: SortRow[] = [
+      { id: 'b', role: 'assistant', content: null, createdAt: '2026-12-20T10:00:02.000Z' },
+      { id: 'a', role: 'assistant', content: null, createdAt: '2026-12-20T10:00:02.000Z' },
+      { id: 'c', role: 'assistant', content: null, createdAt: '2026-12-20T10:00:01.000Z' },
+    ];
+    expect(rowIds(sortMessagesByCreatedAt(rows))).toEqual(['c', 'b', 'a']);
+
+    [rows[0], rows[1]] = [rows[1], rows[0]];
+    const output = sortMessagesByCreatedAt(rows);
+
+    expect(rowIds(output)).toEqual(['c', 'a', 'b']);
+    expect(output[1]).toBe(rows[0]);
+    expect(output[2]).toBe(rows[1]);
+  });
+
+  it('returns a fresh array on every call, so callers may keep or change it', () => {
+    const rows = streamingTurnRows();
+    const expected = rowIds(referenceCreatedAtSort(rows));
+    const first = sortMessagesByCreatedAt(rows);
+    first.reverse();
+    first.length = 0;
+
+    const second = sortMessagesByCreatedAt(rows);
+
+    expect(rowIds(second)).toEqual(expected);
+    expect(second).not.toBe(first);
+    expect(sortMessagesByCreatedAt([])).toEqual([]);
+    const single = rows.slice(0, 1);
+    expect(sortMessagesByCreatedAt(single)).not.toBe(single);
+    expect(sortMessagesByCreatedAt(single)).toEqual(single);
+  });
+
+  it('always matches the reference sort across repeated, interleaved and mutated calls', () => {
+    const createdAtValue = fc.oneof(
+      fc.constantFrom(
+        undefined,
+        '',
+        '2026-12-20T10:00:00.000Z',
+        '2026-12-20t10:00:00.000z',
+        '2026-12-20 10:00:00',
+      ),
+      fc.array(fc.constantFrom(...'0123456789-:T.tZ z+,'.split('')), { maxLength: 10 }).map((chars) => chars.join('')),
+    );
+    let nextRowId = 0;
+    const rowList = fc.array(createdAtValue, { maxLength: 8 }).map((values) => values.map((createdAt) => ({
+      id: `row-${nextRowId++}`,
+      role: 'assistant',
+      content: null,
+      createdAt,
+    })));
+
+    fc.assert(
+      fc.property(rowList, rowList, createdAtValue, fc.nat(), fc.nat(), fc.nat(), (first, second, changed, a, b, c) => {
+        const check = (rows: SortRow[]) => {
+          const expected = rowIds(referenceCreatedAtSort(rows));
+          expect(rowIds(sortMessagesByCreatedAt(rows))).toEqual(expected);
+          return expected;
+        };
+        const firstIds = check(first);
+        check(first);
+        check(second);
+        expect(rowIds(sortMessagesByCreatedAt(first.slice()))).toEqual(firstIds);
+        if (first.length === 0) return;
+        first[a % first.length].createdAt = changed;
+        check(first);
+        check(second);
+        [first[b % first.length], first[c % first.length]] = [first[c % first.length], first[b % first.length]];
+        check(first);
+        const replaced = first.map((row, index) => (index === b % first.length ? { ...row, content: 'streamed' } : row));
+        expect(rowIds(sortMessagesByCreatedAt(replaced))).toEqual(rowIds(referenceCreatedAtSort(replaced)));
+        expect(sortMessagesByCreatedAt(replaced).filter((row) => row.content === 'streamed')).toHaveLength(1);
+      }),
+      { seed: 20261222, numRuns: 1000 },
+    );
   });
 });

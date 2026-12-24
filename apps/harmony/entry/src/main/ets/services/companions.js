@@ -1,13 +1,13 @@
 import cryptoFramework from '@ohos.security.cryptoFramework';
 import util from '@ohos.util';
 import { CompanionAvatars, portraitFields, publicAvatar } from './companionAvatar';
-import { BOT_GROUP_CLIENT_PRIMITIVES, resolveTeammateStatus, isManagedBotAvatarUrl, chatApiBaseUrl, REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './protocol.generated';
+import { BOT_GROUP_CLIENT_PRIMITIVES, formatBotMessageGroupTime, resolveTeammateStatus, isManagedBotAvatarUrl, chatApiBaseUrl, REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './protocol.generated';
 import { feedbackText, feedbackError } from './interfaceFeedback';
 import { request } from './platform';
 
 import { serverMessage, compareRoomRows, conversationRows } from './companionTimeline';
 import { RoomActions } from './roomActions';
-import { ServerGroups, hasUnreadMention, unreadCount, chatId, chatCursor, cloudMessageBody, singleLinePreview, lostRoom } from './groupChats';
+import { ServerGroups, hasUnreadMention, unreadCount, chatId, chatCursor, cloudMessageBody, singleLinePreview, topicReplies, compareTopicRoots, lostRoom } from './groupChats';
 const rowKey = (host, bot) => JSON.stringify([host, bot]);
 const collection = 'teammates';
 const descriptor = locale => ({ protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['session-link', 'status'], locale });
@@ -73,7 +73,7 @@ export class Companions {
   rows() {
     const homes = new Map(this.actors.map(a => [a.externalId, a]));
     const rows = new Map();
-    for (const { profile, memberNames, unreadByThread, mentionedSeqs, previewFromMainPage, ...row } of this.groups.rows.values()) {
+    for (const { profile, memberNames, unreadByThread, mentionedSeqs, previewFromMainPage, topicReplies, topicRoots, ...row } of this.groups.rows.values()) {
       if (!this.groups.personal.hidden(row.id)) rows.set(row.key, row);
     }
     const listedGroups = new Set(this.groups.known);
@@ -301,6 +301,7 @@ export class Companions {
     this.app.show({ creationHosts, companions: rows, ...(selected?.group ? { cloudCompanion: selected } : {}),
       cloudProfile: this.groupProfile(this.open), companionError: !!(this.error || this.groups.error) ||
       [...this.app.home.peers.values()].some(peer => peer.bots?.error || peer.groups?.error) });
+    if (room && this.open === room && room.group && !room.host && !room.thread && room.topicReplies !== this.groups.rows.get(room.id)?.topicReplies) this.present(room);
     if (room?.waitingForHost && selected && !selected.actor && !selected.group && !room.moving && this.app.available(selected.host)) {
       room.waitingForHost = false;
       this.app.openCompanion(selected.key, room).catch(error => { if (this.open === room) this.app.report(error); });
@@ -349,7 +350,17 @@ export class Companions {
     return true;
   }
   present(room) {
-    const rows = [...room.messages.values()];
+    const replies = room.group && !room.host && !room.thread ? this.groups.rows.get(room.id)?.topicReplies : undefined;
+    room.topicReplies = replies;
+    const rows = Array.from(room.messages.values(), row => {
+      if (!replies || !(row.replyCount > 0)) return row;
+      const latest = replies.get(row.id);
+      const topicReplies = latest && row.replyCount >= latest.length ? latest.map(reply => {
+        const at = Date.parse(reply.createdAt);
+        return Number.isFinite(at) ? { ...reply, time: formatBotMessageGroupTime(at, this.app.locale) } : reply;
+      }) : [];
+      return { ...row, topicReplies };
+    });
     if (!room.host || !room.group) rows.sort((a,b) => compareRoomRows(a,b,!room.group));
     this.app.show({ cloudMessages: conversationRows(rows, this.app.locale, room.group && !room.thread, !room.group), cloudOlder: !!room.before });
   }
@@ -462,9 +473,22 @@ export class Companions {
         this.openedDirectRooms.set(room.actor, result.id);
       }
       const activity = room.group && !room.thread && !older ? this.api('/conversations/' + room.id + '/executions').catch(() => undefined) : undefined;
+      const clearBoundaryFetch = !room.group && !older && room.actor
+        ? this.api('/preferences?key=' + encodeURIComponent('companion.session-clear.v1'), undefined, 'GET', room.actor).catch(() => undefined)
+        : undefined;
       const page = await this.api('/conversations/' + room.id + '/messages?limit=100' + (room.thread ? '&threadRootId=' + room.thread : '') + (older ? '&before=' + room.before : ''));
       if (!current()) return;
       if (!Array.isArray(page)) throw feedbackError('room_history_invalid');
+      if (clearBoundaryFetch) {
+        const rows = await clearBoundaryFetch;
+        if (!current()) return;
+        const entry = Array.isArray(rows) ? rows.find(item => item && item.key === 'companion.session-clear.v1') : undefined;
+        const ms = entry?.value && typeof entry.value === 'object' ? entry.value.clearedAtMs : null;
+        if (typeof ms === 'number' && Number.isSafeInteger(ms) && ms > 0) {
+          room.clearedAt = typeof room.clearedAt === 'number' ? Math.max(room.clearedAt, ms) : ms;
+        }
+      }
+      const clearBoundary = !room.group && typeof room.clearedAt === 'number' ? room.clearedAt : null;
       const before = page.length === 100 ? page[99]?.seq : null;
       if (before !== null && (!chatCursor(before) || (older && BigInt(before) >= BigInt(room.before)))) throw feedbackError('room_history_invalid');
       const retain = !older && room.loadedOlder && before;
@@ -476,12 +500,25 @@ export class Companions {
         room.gap = { before: room.before, previousHead };
       }
       if (!older && !before) room.gap = undefined;
+      let hitClearBoundary = false;
       if (!older) {
-        for (const [id, old] of room.messages) if (!retain || BigInt(old.seq) >= BigInt(before)) room.messages.delete(id);
+        for (const [id, old] of room.messages) {
+          const cleared = clearBoundary !== null && old.time <= clearBoundary;
+          if (cleared) hitClearBoundary = true;
+          if (!retain || BigInt(old.seq) >= BigInt(before) || cleared) {
+            room.messages.delete(id);
+          }
+        }
         if (!retain) room.loadedOlder = false;
       }
       for (const message of page) {
         if (!message?.id || !chatCursor(message.seq)) continue;
+        const messageTime = Date.parse(message.createdAt);
+        if (clearBoundary !== null && Number.isFinite(messageTime) && messageTime <= clearBoundary) {
+          room.messages.delete(message.id);
+          hitClearBoundary = true;
+          continue;
+        }
         if (message.deleted || (message.threadRootId || '') !== (room.thread || '') || (!room.group && message.origin === 'system')) {
           room.messages.delete(message.id); continue;
         }
@@ -489,11 +526,25 @@ export class Companions {
         if (row) room.messages.set(row.id, row);
         else room.messages.delete(message.id);
       }
+      const group = room.group ? this.groups.rows.get(room.id) : undefined;
+      if (group?.topicReplies) {
+        if (!room.thread) compareTopicRoots(group, page);
+        else if (!older) {
+          const latest = topicReplies(page, group.memberNames).get(room.thread);
+          if (latest) group.topicReplies.set(room.thread, latest);
+          else group.topicReplies.delete(room.thread);
+          group.topicRoots.delete(room.thread);
+        }
+      }
       if (older) room.loadedOlder = true;
-      if (reachedGap) {
+      const nextBefore = hitClearBoundary ? null : before;
+      if (hitClearBoundary) {
+        room.before = null;
+        room.gap = undefined;
+      } else if (reachedGap) {
         room.before = room.gap.before;
         room.gap = undefined;
-      } else if (!retain || !overlaps) room.before = before;
+      } else if (!retain || !overlaps) room.before = nextBefore;
       this.present(room);
       if (activity) {
         const executions = await activity;

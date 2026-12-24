@@ -810,7 +810,11 @@ describe('Auto-review wiring: lightweight reviewer controls gray actions', () =>
     await handle.steer!({ type: 'user', content: 'Send this.' }, source('/tmp/attachment-b.txt'));
     expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
     expect(reviewer).toHaveBeenCalledTimes(2);
-    expect(reviewer.mock.calls[0][0].userIntent).toBe(reviewer.mock.calls[1][0].userIntent);
+    const currentUserReferences = { attachments: { images: 0, files: 1 } };
+    expect(reviewer.mock.calls.map(([request]) => request.userIntent)).toEqual([
+      { earlierUserMessages: [], currentUserMessage: 'Send this.', currentUserReferences },
+      { earlierUserMessages: ['Send this.'], currentUserMessage: 'Send this.', currentUserReferences },
+    ]);
     release({ verdict });
     expect(await old).toMatchObject({ verdict: 'block', reason: expect.stringContaining('User instructions changed') });
     await handle.close();
@@ -1078,6 +1082,8 @@ describe('Auto-review wiring: reviewer outages surface once per session', () => 
     'hook_interaction_timeout',
     'no_resolver_attached',
     'resolver_threw',
+    'owner_changed',
+    'session_replaced',
     'card send failed: slack timeout',
   ] as const)('does not treat a missing confirmation as a user rejection after auto-review fails (%s)', async (reason) => {
     const { handle, canUseTool } = await startSession('auto', {

@@ -10,6 +10,9 @@ const h = vi.hoisted(() => ({
   migrate: vi.fn(),
   place: vi.fn(),
 }));
+vi.mock('../../subscription-accounts/quotaWriterCore.js', () => ({
+  withDesktopSubscriptionWriter: <T>(work: () => Promise<T>) => work(),
+}));
 vi.mock('../runtime.js', () => ({ runSubscriptionAccountCommand: h.run, readSubscriptionPool: h.readPool }));
 vi.mock('../store.js', () => ({ readAccountBinding: h.binding, migrateLegacyCodexAccounts: h.migrate,
   readLegacyCodexAccountId: () => 'imported' }));

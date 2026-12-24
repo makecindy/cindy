@@ -126,8 +126,16 @@ export interface DeviceLinkState {
   controlledBy: ControlledByDevice[];
   revokedControllers: string[];
   disabledControlDeviceIds: string[];
+  revokedByRemoteDeviceIds?: string[];
   unresponsiveDeviceIds: string[];
   untrustedTransportDeviceIds?: string[];
+}
+
+export interface DeviceRejoinHints {
+  target?: string;
+  phones: string[];
+  computers: string[];
+  uncertain: boolean;
 }
 
 export interface DeviceLinkDeviceView {

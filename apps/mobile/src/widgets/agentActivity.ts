@@ -1,5 +1,5 @@
 import { isSharedTaskPeer, type HostTaskActivityCompanion } from '@cindy/device-link';
-import { isTeammateOwnInboxTask, taskInboxSection, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { isTeammateOwnInboxTask, parseTurnInboxPolicy, taskInboxSection, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
   isSessionProjectNotificationsMuted,
   type ProjectAliasesByDevice,
@@ -195,8 +195,9 @@ function collectFilteredActivityCandidates(
     const projectMuted = Boolean(
       options?.projectAliases && isSessionProjectNotificationsMuted(session, options.projectAliases),
     );
-    const silentCompletion = activity?.turnInboxPolicy === 'silent'
-      || (projectMuted && activity?.turnInboxPolicy !== 'notify');
+    const turnInboxPolicy = activity?.turnInboxPolicy ?? parseTurnInboxPolicy(session.lastTurnInboxPolicy) ?? undefined;
+    const silentCompletion = turnInboxPolicy === 'silent'
+      || (projectMuted && turnInboxPolicy !== 'notify');
     const isUnread = activity?.phase === 'completed' && activity.attention === true && !silentCompletion;
 
     if (scope?.taskListMode === 'inbox' && !session.pinnedAt) {
@@ -205,7 +206,7 @@ function collectFilteredActivityCandidates(
         running,
         unread: isUnread,
         teammate: isTeammateOwnInboxTask(session),
-        turnInboxPolicy: activity?.turnInboxPolicy,
+        turnInboxPolicy,
         projectMuted,
       }, nowMs);
       if (section !== 'inbox' && section !== 'working') return [];
@@ -233,6 +234,8 @@ export function projectTaskBadgeCounts(
   let unreadCount = 0;
   let runningCount = 0;
   for (const candidate of candidates) {
+    if (candidate.status === 'completed' && candidate.session.orcaRemoteLead != null
+        && !options?.visibleWorkerIds?.has(candidate.session.id)) continue;
     if (candidate.status === 'attention') waitingCount += 1;
     else if (candidate.status === 'error' || candidate.status === 'completed') unreadCount += 1;
     else if (candidate.status === 'running') runningCount += 1;

@@ -1,4 +1,5 @@
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
+import { WAVE4_MARKET_INSTALL_IPC } from './marketInstalls.js';
 
 const text = { type: 'string' } as const;
 const nullable = { ...text, nullable: true } as const;
@@ -53,7 +54,7 @@ const item = {
     usageCountLast7Days: optional(text) })),
   downloadStatistics: optional(object({ requestCount: text, last7DaysRequestCount: optional(text) })),
   sortValue: optional(oneOf(count, text)), pluginId: text, ghostId: text, namespace: optional(nullable),
-  name: text, description: nullable, author: nullable, marketCategory: optional(text),
+  name: text, description: nullable, whenToUse: optional(nullable), author: nullable, marketCategory: optional(text),
   publisherKind: optional({ ...choice('official', 'personal'), nullable: true }), installedAuthor: optional(nullable),
   scope: choice('public', 'organization', 'personal'), organizationId: nullable, defaultInstall: flag,
   organizationAdopted: yes, releaseId: text, version: text, sizeBytes: optional(count), publishedAt: text,
@@ -89,23 +90,53 @@ const review = { ...reviewInput, id: text, version: text, createdAt: text, updat
 const own = object({ ...review, textModerationStatus: optional(choice('pending', 'approved', 'rejected')) });
 const summary = object({ ...rating, distribution: object({ '1': count, '2': count, '3': count, '4': count, '5': count }) });
 const icon = { pluginId: id, expectedIconKey: { ...text, maxLength: 64 } };
+const shareOptions = object({ includeAttribution: flag });
+const shareContent = object({
+  title: text, url: text, imageSvg: text,
+  attribution: optional(object({ displayName: text })),
+});
+const localShareBinding = object({
+  version: { ...text, nonBlank: true, maxLength: 128 },
+  approvalToken: { ...text, nonBlank: true, maxLength: 256 },
+});
+const localShareSnapshot = object({
+  schemaVersion: count, snapshotId: text, ghostId: text, name: text,
+  description: nullable, author: nullable, version: text, sha256: text,
+  contentSha256: optional(text), sizeBytes: count, createdAt: text, icon: nullable,
+});
+const localShareId = { ...text, nonBlank: true, maxLength: 128 };
+const instanceId = { ...text, nonBlank: true, maxLength: 256 };
 const read = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer',
   nativeOnly: true, documentScope: 'connection', access: 'read' } as const;
+const write = { ...read, access: 'write', awaitsAcceptedWork: true } as const;
+
+const removalNotice = { ...object({ count, name: nullable }), nullable: true } as const;
 
 export const WAVE4_MARKET_IPC: readonly HostIpcEntry[] = [
+  { ...write, channel: 'plugin-market:consume-removal-notice', params: [], result: removalNotice },
   { ...read, channel: 'plugin-market:detail', params: [id, optional(object({
     includeReadme: optional(flag), includeUpdates: optional(flag),
   }))], result: detail },
+  ...WAVE4_MARKET_INSTALL_IPC,
   listSources,
   { ...read, channel: 'plugin-market:local-icons', params: [{ ...array(object(icon)), maxItems: 8 }],
     result: array(oneOf(object({ ...icon, status: choice('loaded'), dataUrl: text }), object({ ...icon, status: choice('missing', 'retryable') }))) },
+  { ...read, channel: 'plugin-market:local-share-detail', params: [localShareId], result: localShareSnapshot },
   { ...read, channel: 'plugin-market:lookup', params: [array(text)], result: object(snapshot) },
   { ...read, channel: 'plugin-market:my-review', params: [target], result: object({ review: { ...own, nullable: true }, authorPreview: author }) },
+  { ...write, channel: 'plugin-market:prepare-local-share', timeoutMs: 150_000,
+    params: [instanceId, localShareId, shareOptions, localShareBinding, flag],
+    result: oneOf(shareContent, object({ confirmationRequired: { ...flag, literal: true } })) },
+  { ...write, channel: 'plugin-market:prepare-share', timeoutMs: 60_000,
+    params: [id, optional(shareOptions)], result: shareContent },
   { ...read, channel: 'plugin-market:put-my-review', access: 'write', params: [target, object(reviewInput)], result: object({ review: own, summary }) },
   { ...read, channel: 'plugin-market:query', params: [query], result: page },
   { ...read, channel: 'plugin-market:recommendations', params: [optional(array(text))], result: array(object(item)) },
+  { ...write, channel: 'plugin-market:release-local-share', params: [localShareId], result: { type: 'void' } },
   { ...read, channel: 'plugin-market:review-target', params: [oneOf(object({ instanceId: id }), object({ pluginId: id }))], result: target },
   { ...read, channel: 'plugin-market:reviews', params: [target, optional({ ...nullable, nonBlank: true, maxLength: 4096 })],
     result: object({ items: array(object(review)), nextCursor: nullable, summary }) },
+  { ...read, channel: 'plugin-market:reviews:v2', params: [target, { ...nullable, nonBlank: true, maxLength: 4096 }, flag],
+    result: object({ items: array(object(review)), nextCursor: nullable, summary, textCount: optional(count) }) },
   { ...read, channel: 'plugin-market:snapshot', params: [], result: object(snapshot) },
 ];

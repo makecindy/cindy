@@ -70,6 +70,10 @@ export function activityFields(signal, interrupted, schedule) {
   };
 }
 
+export function isHomeTaskListSession(row) {
+  return row.orcaRole !== 'worker' && row.orcaRemoteLead == null;
+}
+
 export function homeTask(row, signal, schedule) {
   const interrupted = hasPendingSessionInterruption(row);
   const money = resolveSessionTotalMoney(row);
@@ -97,6 +101,7 @@ export function homeTask(row, signal, schedule) {
     ...(schedule?.allStopped ? { scheduleStopped: true } : {}),
     snoozedAt: row.snoozedAt, snoozedUntil: row.snoozedUntil, userSendAt: row.userSendAt,
     ...('inboxHandledAt' in row ? { inboxHandledAt: row.inboxHandledAt } : {}),
+    ...(row.lastTurnInboxPolicy === 'silent' || row.lastTurnInboxPolicy === 'notify' ? { lastTurnInboxPolicy: row.lastTurnInboxPolicy } : {}),
     ...(row.lastActivityAt ? { lastActivityAt: row.lastActivityAt } : {}),
     ...(row.archivedAt ? { archivedAt: row.archivedAt } : {}),
     remoteHostId: row.remoteHostId || '',

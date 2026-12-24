@@ -7,7 +7,7 @@ import { isTopLevelTitleAssistant } from '../localDb/latestMessageText.logic.js'
 import { getDbClient } from '../localDb/client/current.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import { createHash } from 'node:crypto';
-import { CompanionCallDialogue } from './dialogue.js';
+import { CompanionCallDialogue, CompanionSpeechUnsupportedError } from './dialogue.js';
 import {
   normalizeRealtimeVoiceSelection,
   normalizeRealtimeVoiceTier,
@@ -489,6 +489,8 @@ export function registerVoiceConversationIpc(deps: {
           throwIpcError('VOICE_QUOTA_EXCEEDED', 'Voice conversation quota exhausted.');
         if (error instanceof Error && error.message === 'busy')
           throwIpcError('VOICE_CONVERSATION_BUSY', 'Another voice session is using the microphone.');
+        if (error instanceof CompanionSpeechUnsupportedError)
+          throwIpcError('VOICE_MODEL_UNAVAILABLE', 'This companion does not support speech synthesis calls.');
         if (error instanceof Error && error.message === 'remote_model_unavailable')
           throwIpcError('VOICE_MODEL_UNAVAILABLE', 'Voice conversation model is not configured on the host.');
         if (error instanceof Error && error.message === 'remote_unsupported_host')

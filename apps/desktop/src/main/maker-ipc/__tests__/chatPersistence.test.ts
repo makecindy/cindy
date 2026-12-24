@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -391,6 +391,24 @@ it('restores a companion broadcast unchanged for a lost-receipt retry', async ()
     .read(restored!.input.clientId, restored!.signature as string)).toMatchObject({ receipt: 'broadcast-receipt' });
 });
 
+it('forgets only matching room entries while preserving confirmed receipts and other rooms', () => {
+  const owner = state.owner;
+  const journal = chatSendJournal<{ text: string }>('https://chat.example', () => state.owner === owner);
+  journal.save('k-room-a', 'sig-a', { text: 'a' }, 'room-a');
+  journal.save('k-room-b', 'sig-b', { text: 'b' }, 'room-b');
+  journal.save('k-confirmed', 'sig-c', { text: 'c' }, 'room-a');
+  journal.confirm('k-confirmed', 'sig-c', 'receipt-c');
+
+  journal.forgetRoom('room-a');
+  expect(journal.read('k-room-a', 'sig-a')).toBeNull();
+  expect(journal.read('k-room-b', 'sig-b')).toMatchObject({ intent: { text: 'b' } });
+  expect(journal.read('k-confirmed', 'sig-c')).toMatchObject({ receipt: 'receipt-c' });
+
+  journal.forgetRoom('room-b');
+  expect(journal.read('k-room-b', 'sig-b')).toBeNull();
+  expect(journal.read('k-confirmed', 'sig-c')).toMatchObject({ receipt: 'receipt-c' });
+});
+
 it('persists room thread index across restarts, fences owners and removes revoked rooms', async () => {
   const owner = state.owner;
   const current = () => state.owner === owner;
@@ -443,6 +461,45 @@ it('persists room thread index across restarts, fences owners and removes revoke
   writeFileSync(path.join(legacyDir, subDir!, file!), JSON.stringify({ ...index, version: 1 }));
   expect(await createChatThreadIndexCache('https://chat.example', () => 'actor-1', current).load(roomId)).toBeNull();
   legacyCache.dispose();
+  const writer = { live: true };
+  const guarded = createChatThreadIndexCache('https://chat.example', () => 'actor-3', current, 'guarded-thread-index');
+  guarded.save(roomId, index, () => writer.live);
+  guarded.save(roomId, { ...index, cursor: '300' });
+  writer.live = false;
+  await guarded.flush();
+  expect(existsSync(path.join(state.root, owner.dataOwnerId, 'guarded-thread-index'))).toBe(false);
+  expect(guarded.peek(roomId)).toBeUndefined();
+  guarded.save(roomId, { ...index, cursor: '301' }, () => true);
+  await guarded.flush();
+  expect(await createChatThreadIndexCache('https://chat.example', () => 'actor-3', current, 'guarded-thread-index').load(roomId))
+    .toEqual({ ...index, cursor: '301' });
+  guarded.dispose();
+
+  const revocable = createChatThreadIndexCache('https://chat.example', () => 'actor-4', current, 'revoked-thread-index');
+  const onDisk = () => createChatThreadIndexCache('https://chat.example', () => 'actor-4', current, 'revoked-thread-index').load(roomId);
+  revocable.save(roomId, index);
+  expect(revocable.peek(roomId)).toEqual(index);
+  await revocable.flush();
+  const peeked = { live: true };
+  revocable.save(roomId, { ...index, cursor: '400' }, () => peeked.live);
+  peeked.live = false;
+  expect(revocable.peek(roomId)).toBeUndefined();
+  const loaded = { live: true };
+  revocable.save(roomId, { ...index, cursor: '401' }, () => loaded.live);
+  loaded.live = false;
+  expect(await revocable.load(roomId)).toEqual(index);
+  const derived = { live: true };
+  revocable.save(roomId, { ...index, cursor: '402' }, () => derived.live);
+  derived.live = false;
+  revocable.save(roomId, { ...index, cursor: '403' });
+  expect(revocable.peek(roomId)).toBeUndefined();
+  await revocable.flush();
+  expect(await onDisk()).toEqual(index);
+  revocable.save(roomId, { ...index, cursor: '404' });
+  expect(revocable.peek(roomId)?.cursor).toBe('404');
+  await revocable.flush();
+  expect((await onDisk())?.cursor).toBe('404');
+  revocable.dispose();
   state.owner = { dataOwnerId: 'b', generation: 2 };
   expect(await restarted.load(roomId)).toBeNull();
   restarted.dispose();

@@ -221,9 +221,11 @@ test('local window and device settings keep their real owner', () => {
   }
   const resume = classify({ channel: 'setup-migration:reload-resume', kind: 'invoke', file: main('setup-migration/register.ts') }, contract);
   assert.deepEqual([resume.category, isWindowClass(resume), isHostWork(resume), isDebt(resume)], ['W', true, false, false]);
-  for (const neighbor of ['setup-migration:apply', 'setup-migration:preview', 'setup-migration:reload-resume-x']) {
+  for (const neighbor of ['setup-migration:preview', 'setup-migration:reload-resume-x']) {
     assert.equal(owner({ channel: neighbor, file: main('setup-migration/register.ts') }), 'A', neighbor);
   }
+  const apply = classify({ channel: 'setup-migration:apply', kind: 'invoke', file: main('setup-migration/register.ts') }, contract);
+  assert.deepEqual([apply.category, apply.sub, isWindowClass(apply), isHostWork(apply)], ['C', 'two-phase', true, false]);
   for (const channel of ['ghosts:take-pending-install', 'setup-migration:state']) {
     const row = classify({ channel, file: main('bootstrap-electron.ts') }, contract);
     assert.deepEqual([row.category, row.sub, isWindowClass(row), isHostWork(row)], ['C', 'two-phase', true, false], channel);
@@ -231,11 +233,13 @@ test('local window and device settings keep their real owner', () => {
   assert.equal(owner({ channel: 'maker:issues:snapshot-mine', file: main('maker-ipc/my-issues.ts') }), 'A');
 });
 
-test('completed companion and draft device invokes require a bound provider and the complete argument list', () => {
+test('completed companion, review and draft device invokes require a bound provider and the complete argument list', () => {
   const companion = ['caps', 'targets', 'hand-over', 'flush'].map(name => `maker:companion-cloud:${name}`);
   const draft = 'maker:composer-draft:get';
-  const rows = [...companion, draft].map(channel => {
-    const registration = { channel, kind: 'invoke', file: main('maker-ipc/register.ts') };
+  const review = 'git-review:remote-op';
+  const live = 'maker:companion-live:read';
+  const rows = [live, ...companion, draft, review].map(channel => {
+    const registration = { channel, kind: 'invoke', file: main(channel === review ? 'git-review/device-op.ts' : 'maker-ipc/register.ts') };
     const classification = classify(registration, contract);
     assert.equal(classification.sub, 'device-link', channel);
     assert.equal(isDebt(classification), false);
@@ -246,11 +250,26 @@ test('completed companion and draft device invokes require a bound provider and 
     assert.notEqual(owner({ channel: neighbor, file: main('maker-ipc/register.ts') }), 'C:device-link');
   }
 
+  assert.notEqual(owner({ channel: review, file: main('maker-ipc/register.ts') }), 'C:device-link');
+  assert.notEqual(owner({ channel: review + '-next', file: main('git-review/device-op.ts') }), 'C:device-link');
   assert.deepEqual(verifyDeviceInvokes(rows), []);
   for (const [file, before, after, affected] of [
+    ['main.ts', 'entry: companionEntry, pending: interactions.pending', 'entry: companionEntry, pending: other', [live]],
+    ['device-link.ts', 'companionLive?.sendGuard(peer, result)', 'undefined', [live]],
+    ['assembly/companion-live.ts', 'scope.read(args[0])', 'scope.read(undefined)', [live]],
+    ['agent/companionLiveCore.ts', 'inputQueue.drainHistories()', 'Promise.resolve()', [live]],
     ['main.ts', 'companionControl: {', 'removedControl: {', companion],
     ['device-link.ts', 'handler(undefined, ...args)', 'handler(undefined)', companion],
     ['agent/companion-runtime.ts', 'active.transfer(botId, target, options)', 'active.transfer(botId, target)', ['maker:companion-cloud:hand-over']],
+    ['device-link.ts', 'dispatch.wireInboundDispatch(reviewTransport)', 'dispatch.wireInboundDispatch(historyQuery.transport)', [review]],
+    ['device-link.ts', 'registry, transport: historyQuery.transport', 'registry: other, transport: historyQuery.transport', [review]],
+    ['assembly/wiring/worktrees.ts', 'wireGitReviewSource(ports)', 'wireGitReviewSource(other)', [review]],
+    ['assembly/device-git-review.ts', 'target.prepare()', 'unverified()', [review]],
+    ['assembly/device-git-review.ts', 'registry.register(GIT_REVIEW_REMOTE_OP_CHANNEL, review.invoke)', 'registry.register(GIT_REVIEW_REMOTE_OP_CHANNEL, other)', [review]],
+    ['agent/deviceReviewTransportCore.ts', 'entry.request.assertInvocation()', 'noop()', [review]],
+    ['agent/deviceReviewTransportCore.ts', 'receipt.valid()', 'true', [review]],
+    ['agent/deviceReviewTransportCore.ts', '{ isAuthorized, revokedPayload: denied }', 'guard', [review]],
+    ['assembly/git-review-commands-stage5.ts', 'isGitReviewReadOp(args?.op)', 'true', [review]],
     ['agent/composer-drafts.ts', 'store.get(sessionKey, true)', 'store.get(sessionKey)', [draft]],
     ['device-link.ts', 'getHostComposerDraft(sessionKey)', 'getHostComposerDraft(undefined)', [draft]],
   ]) {
@@ -842,7 +861,7 @@ test('scanIpcRegistrations resolves wrapper/object-map patterns and fails closed
 
 test('device-link and retained Desktop entries keep their individual owners', () => {
   const expected = [
-    ...['maker:session:handoff', 'maker:session-in-turn', 'maker:machine:status', 'maker:model-catalog:read']
+    ...['desktop-cmd:run', 'maker:session:handoff', 'maker:session-in-turn', 'maker:machine:status', 'maker:model-catalog:read']
       .map(channel => [channel, 'C', 'device-link']),
     ...['maker:steer', 'maker:run', 'maker:list-customizations', 'maker:export-session-html',
       'workspace:scan-at-resources', 'workspace:scan-slash-commands'].map(channel => [channel, 'legacy']),
@@ -871,6 +890,7 @@ test('remote coverage requires the Host registry and both delegated registrars',
   const host = `
     function createHostDeviceLink() {
       const ipcRegistry = { handle: (channel, handler) => registry.register(channel, args => handler(undefined, ...args)) };
+      registry.register('desktop-cmd:run', handler);
       registry.register('maker:session-in-turn', handler);
       registry.register('maker:machine:status', handler);
       registerSessionHandoffHandlers(ipcRegistry, deps);
@@ -890,7 +910,7 @@ test('remote coverage requires the Host registry and both delegated registrars',
       expr => ts.isStringLiteral(expr) ? [expr.text] : null);
   }
   assert.deepEqual(issues(host), []);
-  for (const channel of ['maker:session-in-turn', 'maker:machine:status']) {
+  for (const channel of ['desktop-cmd:run', 'maker:session-in-turn', 'maker:machine:status']) {
     assert.deepEqual(issues(host.replace(channel, 'some:other-channel')), [channel + ': missing Host device-link registration']);
   }
   for (const [channel, result] of [
@@ -1406,7 +1426,7 @@ test('device ownership requires the production factory port, shared handler and 
     assert.ok(text.includes(edit[0]), edit[0]);
     return text.replace(edit[0], edit[1]);
   });
-  assert.deepEqual([...connected].sort(), ['local-db:history:messages', 'local-db:messages:view-intent',
+  assert.deepEqual([...connected].sort(), ['local-db:history:messages', 'local-db:history:query', 'local-db:messages:view-intent',
     'local-db:orca-workflows:get-by-lead', 'local-db:sessions:delete-status:v1',
     'maker:apply-new-maker-draft-pref', 'maker:apply-new-maker-worktree-pref', 'maker:get-new-maker-defaults',
     'maker:orca:remote-worker:worktree:v1',
@@ -1421,6 +1441,8 @@ test('each device-link route loses ownership when its own guard or implementatio
     ['maker:remote-resources:invoke', 'apps/host/src/device-link.ts', 'remoteResourceContext(REMOTE_RESOURCE_INVOKE_CHANNEL)', 'remoteResourceContext(REMOTE_RESOURCE_GET_CHANNEL)'],
     ['local-db:history:messages', 'apps/host/src/device-link.ts', 'assertSameAccountHistoryAccess();\n    return readRemoteHistory', 'return readRemoteHistory'],
     ['local-db:messages:view-intent', 'apps/host/src/device-link.ts', '?.historyView?.setExpanded(keys)', '?.historyView?.toString()'],
+    ['local-db:history:query', 'apps/host/src/device-link.ts', 'return historyQuery.query(request);', 'return historyQuery.transport;'],
+    ['local-db:history:query', 'apps/host/src/main.ts', 'dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,', 'dispatchHistoryQuery: undefined,'],
     ['maker:get-new-maker-defaults', 'apps/host/src/device-link.ts', 'await getHostNewMakerDefaults(kind)', 'await Promise.resolve(kind)'],
     ['maker:apply-new-maker-draft-pref', 'apps/host/src/device-link.ts', 'refuseWhileHeld();\n    const result = await applyHostNewMakerDraftPref', 'const result = await applyHostNewMakerDraftPref'],
     ['maker:orca:remote-worker:archive', 'apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts', '    archive: (raw', '    archived: (raw'],
@@ -1776,6 +1798,34 @@ test('the real ghost development entry requires the unpackaged Electron app in e
   assert.equal(owner({ ...row, kind: 'event' }), 'A');
   assert.equal(owner({ ...row, file: main('other.ts') }), 'A');
   assert.equal(owner({ ...row, channel: channel + '-other' }), 'A');
+});
+
+test('the real ghost-pipe:ping entry requires the attached-mode ownership guard while ghost-pipe:send stays A', () => {
+  const file = 'cindy-brain/index.ts', channel = 'ghost-pipe:ping';
+  const source = fs.readFileSync(new URL('../../' + main(file), import.meta.url), 'utf8');
+  const scanned = scanDesktopFixture(source, file).rows;
+  assert.equal(scanned.find(row => row.channel === channel)?.category, 'B');
+  assert.equal(scanned.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const category = text => scanDesktopFixture(text, file).rows.find(row => row.channel === channel)?.category;
+  const imports = "import { ipcMain } from 'electron';\n"
+    + "import { isHostClientMode } from '../host-client-mode.js';\n"
+    + "import { assertEmbeddedPluginPipeOwner } from './pluginPipeOwnershipCore.js';\n";
+  const guarded = "ipcMain.handle('ghost-pipe:ping', () => { assertEmbeddedPluginPipeOwner(isHostClientMode()); return { ok: true }; });";
+  assert.equal(category(imports + guarded), 'B');
+  for (const body of [
+    "ipcMain.handle('ghost-pipe:ping', () => ({ ok: true }));",
+    "ipcMain.handle('ghost-pipe:ping', () => { assertEmbeddedPluginPipeOwner(false); return { ok: true }; });",
+    "ipcMain.handle('ghost-pipe:ping', () => { const x = 1; assertEmbeddedPluginPipeOwner(isHostClientMode()); return x; });",
+    guarded + "\nipcMain.handle('ghost-pipe:ping', () => ({ ok: true }));",
+    '{ const isHostClientMode = () => false; ' + guarded + ' }',
+    '{ const assertEmbeddedPluginPipeOwner = () => {}; ' + guarded + ' }',
+  ]) {
+    assert.equal(category(imports + body), 'A', body);
+  }
+  const row = { file: main(file), channel, embeddedPluginPipeOnly: true };
+  assert.equal(owner({ ...row, kind: 'event' }), 'A');
+  assert.equal(owner({ ...row, file: main('other.ts') }), 'A');
+  assert.equal(owner({ ...row, channel: 'ghost-pipe:send' }), 'A');
 });
 
 test('client reachability of the retired device debts is checked against recorded snapshots', () => {

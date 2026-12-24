@@ -19,6 +19,7 @@ import {
 } from '../workingDirHistoryFilter';
 import { listSessionsForHistory, listWorkdirsForHistory } from '../chatHistoryReader';
 import { readTeammateDirectory } from '../teammateDirectory';
+import * as dialogueWorkspaceSettings from '../../dialogue-workspace-settings';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import * as schema from '../schema';
@@ -75,6 +76,7 @@ function createLocalDb(): Database.Database {
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER,
@@ -118,10 +120,11 @@ function insertSession(
   id: string,
   workingDir: string | null,
   createdAt: number,
+  agentKind: 'cc' | 'codex' | 'pi' | 'acp' = 'cc',
 ): void {
   db.prepare(
-    `INSERT INTO sessions (id, working_dir, created_at, updated_at) VALUES (?, ?, ?, ?)`,
-  ).run(id, workingDir, createdAt, createdAt);
+    `INSERT INTO sessions (id, working_dir, agent_kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+  ).run(id, workingDir, agentKind, createdAt, createdAt);
 }
 
 let openDb: Database.Database | null = null;
@@ -134,6 +137,7 @@ function useDb(): Database.Database {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   clearCurrentDbClient();
   openDb?.close();
   openDb = null;
@@ -299,5 +303,141 @@ describe('listWorkdirsForHistory cursor pagination', () => {
       expect(seen.sort()).toEqual(['/repo/B', '/repo/C', '/repo/a'].sort());
       expect(new Set(seen).size).toBe(3);
     }
+  });
+});
+
+describe('Windows drive-letter case-insensitive history matching', () => {
+  it('matches drive-letter case, intermediate folder case, and mixed slashes on win32', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const db = useDb();
+    insertSession(db, 's1', 'D:/Users/Alice/Project-001', 1_000, 'cc');
+    insertSession(db, 's2', 'd:\\Users\\Alice\\Project-001', 2_000, 'codex');
+    insertSession(db, 's3', 'D:\\users\\alice\\project-001\\', 3_000, 'pi');
+    insertSession(db, 's4', '\\\\?\\d:\\USERS\\ALICE\\PROJECT-001', 4_000, 'cc');
+    insertSession(db, 'other', 'D:/Users/Alice/Project-002', 5_000, 'cc');
+
+    const expectedStored = [
+      'D:/Users/Alice/Project-001',
+      'd:\\Users\\Alice\\Project-001',
+      'D:\\users\\alice\\project-001\\',
+      '\\\\?\\d:\\USERS\\ALICE\\PROJECT-001',
+    ].sort();
+
+    expect((await resolveStoredWorkingDirCandidates('D:/Users/Alice/Project-001')).sort()).toEqual(
+      expectedStored,
+    );
+    expect((await resolveStoredWorkingDirCandidates('d:\\users\\alice\\project-001')).sort()).toEqual(
+      expectedStored,
+    );
+
+    const sessionsPage = await listSessionsForHistory({
+      workdir: 'D:\\Users\\Alice\\Project-001',
+      fromMs: null,
+      toMs: null,
+      agentKind: null,
+      includeDeleted: false,
+      limit: 10,
+      cursor: null,
+      order: 'desc',
+    });
+    expect(sessionsPage.items.map((s) => s.id).sort()).toEqual(['s1', 's2', 's3', 's4']);
+  });
+
+  it('merges drive-letter case variants in listWorkdirsForHistory using the most recently used spelling regardless of sort order', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const db = useDb();
+    insertSession(db, 's1', 'd:/users/alice/project-001', 1_000, 'cc');
+    insertSession(db, 's2', 'D:\\Users\\Alice\\Project-001', 3_000, 'codex');
+    insertSession(db, 's3', 'D:/users/Alice/project-001/', 2_000, 'pi');
+
+    for (const order of ['desc', 'asc'] as const) {
+      const page = await listWorkdirsForHistory({ limit: 10, cursor: null, order });
+      expect(page.items).toHaveLength(1);
+      expect(page.items[0]).toEqual({
+        workingDir: 'D:/Users/Alice/Project-001',
+        sessionCount: 3,
+        firstSessionAt: 1_000,
+        lastSessionAt: 3_000,
+        agentKinds: expect.arrayContaining(['cc', 'codex', 'pi']),
+      });
+      expect(page.items[0]!.agentKinds).toHaveLength(3);
+    }
+  });
+
+  it('uses deterministic tie-breaking when merged drive-letter variants share the same lastSessionAt', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const db = useDb();
+    insertSession(db, 's1', 'd:/Users/Alice/Repo', 5_000);
+    insertSession(db, 's2', 'D:/Users/Alice/Repo', 5_000);
+
+    const descPage = await listWorkdirsForHistory({ limit: 10, cursor: null, order: 'desc' });
+    const ascPage = await listWorkdirsForHistory({ limit: 10, cursor: null, order: 'asc' });
+    expect(descPage.items).toHaveLength(1);
+    expect(ascPage.items).toHaveLength(1);
+    expect(descPage.items[0]!.workingDir).toBe('D:/Users/Alice/Repo');
+    expect(ascPage.items[0]!.workingDir).toBe('D:/Users/Alice/Repo');
+  });
+
+  it('finds every spelling when the project is the dialogue root itself on win32', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    vi.spyOn(dialogueWorkspaceSettings, 'dialogueWorkspaceRoots').mockReturnValue(['D:\\Work']);
+    const db = useDb();
+    insertSession(db, 'upper', 'D:/Work', 1000);
+    insertSession(db, 'lower', 'd:/work', 2000);
+
+    const workdirs = await listWorkdirsForHistory({ limit: 50, cursor: null, order: 'desc' });
+    expect(workdirs.items).toMatchObject([{ workingDir: 'd:/work', sessionCount: 2 }]);
+    expect((await resolveStoredWorkingDirCandidates('d:/work')).sort()).toEqual(['D:/Work', 'd:/work']);
+  });
+
+  it('keeps WSL paths and regular UNC shares case-sensitive on win32', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const db = useDb();
+    insertSession(db, 'wsl1', '\\\\wsl$\\Ubuntu\\home\\Alice\\Repo', 1_000);
+    insertSession(db, 'wsl2', '\\\\wsl$\\Ubuntu\\home\\alice\\repo', 2_000);
+    insertSession(db, 'wsll1', '\\\\wsl.localhost\\Ubuntu\\home\\Alice\\Repo', 3_000);
+    insertSession(db, 'wsll2', '\\\\wsl.localhost\\Ubuntu\\home\\alice\\repo', 4_000);
+    insertSession(db, 'unc1', '\\\\server\\share\\Repo', 5_000);
+    insertSession(db, 'unc2', '\\\\server\\share\\repo', 6_000);
+
+    expect(await resolveStoredWorkingDirCandidates('\\\\wsl$\\Ubuntu\\home\\Alice\\Repo')).toEqual([
+      '\\\\wsl$\\Ubuntu\\home\\Alice\\Repo',
+    ]);
+    expect(await resolveStoredWorkingDirCandidates('\\\\wsl.localhost\\Ubuntu\\home\\Alice\\Repo')).toEqual([
+      '\\\\wsl.localhost\\Ubuntu\\home\\Alice\\Repo',
+    ]);
+    expect(await resolveStoredWorkingDirCandidates('\\\\server\\share\\Repo')).toEqual([
+      '\\\\server\\share\\Repo',
+    ]);
+
+    const page = await listWorkdirsForHistory({ limit: 10, cursor: null, order: 'desc' });
+    expect(page.items.map((w) => w.workingDir).sort()).toEqual([
+      '//server/share/Repo',
+      '//server/share/repo',
+      '//wsl$/Ubuntu/home/Alice/Repo',
+      '//wsl$/Ubuntu/home/alice/repo',
+      '//wsl.localhost/Ubuntu/home/Alice/Repo',
+      '//wsl.localhost/Ubuntu/home/alice/repo',
+    ]);
+  });
+
+  it.each(['darwin', 'linux'] as const)('preserves exact case-sensitive matching on %s', async (platform) => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+    const db = useDb();
+    insertSession(db, 'p1', '/repo/Foo', 1_000);
+    insertSession(db, 'p2', '/repo/foo', 2_000);
+    insertSession(db, 'w1', 'D:/Project-001', 3_000);
+    insertSession(db, 'w2', 'd:/project-001', 4_000);
+
+    expect(await resolveStoredWorkingDirCandidates('/repo/Foo')).toEqual(['/repo/Foo']);
+    expect(await resolveStoredWorkingDirCandidates('D:/Project-001')).toEqual(['D:/Project-001']);
+
+    const page = await listWorkdirsForHistory({ limit: 10, cursor: null, order: 'desc' });
+    expect(page.items.map((w) => w.workingDir).sort()).toEqual([
+      '/repo/Foo',
+      '/repo/foo',
+      'D:/Project-001',
+      'd:/project-001',
+    ]);
   });
 });

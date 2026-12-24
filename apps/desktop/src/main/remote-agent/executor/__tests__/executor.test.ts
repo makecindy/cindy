@@ -872,10 +872,14 @@ describe.runIf(posix)('Claude Code style Bash', () => {
   it('keeps the working directory between calls, but resets it when it leaves the project', async () => {
     const { executor } = makeExecutor();
     fs.mkdirSync(path.join(project, 'sub'));
-    expect(text(await executor.callTool('Bash', { command: 'cd sub && pwd' }))).toBe(path.join(project, 'sub'));
+    const inside = text(await executor.callTool('Bash', { command: 'cd sub && pwd' }));
+    expect(inside).toBe(path.join(project, 'sub'));
+    expect(inside).not.toContain('reset to the project directory');
     expect(text(await executor.callTool('Bash', { command: 'pwd' }))).toBe(path.join(project, 'sub'));
     const reset = text(await executor.callTool('Bash', { command: `cd ${outside}` }));
-    expect(reset).toContain(`Shell cwd was reset to ${project}`);
+    expect(reset).toContain(
+      `Shell working directory was outside the project and was reset to the project directory: ${project}`,
+    );
     expect(text(await executor.callTool('Bash', { command: 'pwd' }))).toBe(project);
     expect(opaque).toBe(4);
   });
@@ -896,6 +900,29 @@ describe.runIf(posix)('Claude Code style Bash', () => {
     expect(long.length).toBeLessThan(31_000);
     expect(long).toContain('lines truncated');
     expect(long.endsWith('END')).toBe(true);
+  });
+
+  it.runIf(posix)('interrupts active Bash and exec.run commands when their executor closes', async () => {
+    const { executor } = makeExecutor();
+    const fallback = new AbortController();
+    const shell = executor.callTool('Bash', { command: 'echo ready > bash-ready; sleep 30' }, fallback.signal);
+    const raw = executor.handle('exec.run', { command: 'echo ready > raw-ready; sleep 30' }, fallback.signal);
+    const settled = vi.fn();
+    const both = Promise.all([shell, raw]).then(([bash, pi]) => settled(text(bash), pi));
+    try {
+      await vi.waitFor(() => {
+        expect(fs.readdirSync(project)).toEqual(expect.arrayContaining(['bash-ready', 'raw-ready']));
+      });
+      await executor.close();
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(
+        expect.stringContaining('interrupted'), expect.objectContaining({ aborted: true }),
+      ));
+      expect(fallback.signal.aborted).toBe(false);
+    } finally {
+      fallback.abort();
+      await both;
+      await executor.close();
+    }
   });
 
   it('stops the whole process group when a command is interrupted', async () => {

@@ -95,9 +95,13 @@ describe('AppShortcutStore', () => {
     const voice = combo('KeyU', { ctrl: true, alt: true });
     const other = combo('F17');
     store.setVoiceShortcut(voice);
-    await expect(store.portableSettings().applyPatch(() => ({ 'toggle-sidebar': voice, 'copy-session-link': other }))).resolves.toBe(true);
+    const reportWritten = vi.fn();
+    const portable = store.portableSettings();
+    await expect(portable.applyPatch(() => ({ 'toggle-sidebar': voice, 'copy-session-link': other }), undefined, undefined, reportWritten)).resolves.toBe(true);
+    expect(reportWritten).toHaveBeenLastCalledWith(['copy-session-link']);
     expect(makeStore('win32').getOverrides()).toEqual({ 'copy-session-link': other });
-    await expect(store.portableSettings().applyPatch(() => ({ 'toggle-sidebar': voice }))).resolves.toBe(false);
+    await expect(portable.applyPatch(() => ({ 'toggle-sidebar': voice }), undefined, undefined, reportWritten)).resolves.toBe(false);
+    expect(reportWritten).toHaveBeenLastCalledWith([]);
   });
 
   it.each(['win32', 'darwin'])('preserves a saved main-window binding across restart and reset on %s', (platform) => {

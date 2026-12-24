@@ -246,6 +246,7 @@ export async function createDiscordPlatformFixture({ additionalToken, beforeRead
     get opens() { return opens; },
     get resumes() { return resumes; },
     get connected() { return sockets.size; },
+    dmTexts() { return [...posted.values()].filter(entry => entry.channel_id === dm.id).map(entry => entry.content); },
     setMessagePostStatus(status) { messagePostStatus = status; },
     async useProxiedGateway(t) {
       proxy = await startGatewayProxy(t, acceptUpgrade);

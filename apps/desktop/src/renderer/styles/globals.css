@@ -11,6 +11,12 @@
   initial-value: 0px;
 }
 
+@property --wallpaper-composer-height {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 200px;
+}
+
 @font-face {
   font-family: 'PingFang SC';
   src: local('PingFangSC-Regular');
@@ -151,6 +157,7 @@
   }
 
   body {
+    --removed-body-scroll-bar-size: 0px;
     background-color: hsl(var(--background));
     color: hsl(var(--foreground));
     margin: 0;
@@ -363,7 +370,7 @@ html:lang(ko) {
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror :is(ul, ol) {
   margin: 0;
-  --composer-list-padding: 1.5em;
+  --composer-list-padding: max(1.5em, 3ch);
   --composer-list-marker-extra: 0em;
   padding-inline-start: 0;
 }
@@ -371,28 +378,28 @@ html:lang(ko) {
   --composer-list-marker-extra: 0.7em;
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='2'] {
-  --composer-list-padding: 2.2em;
+  --composer-list-padding: max(2.2em, 4ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='3'] {
-  --composer-list-padding: 2.8em;
+  --composer-list-padding: max(2.8em, 5ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='4'] {
-  --composer-list-padding: 3.4em;
+  --composer-list-padding: max(3.4em, 6ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='5'] {
-  --composer-list-padding: 4em;
+  --composer-list-padding: max(4em, 7ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='6'] {
-  --composer-list-padding: 4.6em;
+  --composer-list-padding: max(4.6em, 8ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='7'] {
-  --composer-list-padding: 5.2em;
+  --composer-list-padding: max(5.2em, 9ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='8'] {
-  --composer-list-padding: 5.8em;
+  --composer-list-padding: max(5.8em, 10ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='9'] {
-  --composer-list-padding: 6.4em;
+  --composer-list-padding: max(6.4em, 11ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ul {
   list-style-type: disc;
@@ -425,25 +432,25 @@ html:lang(ko) {
   display: block;
   box-sizing: border-box;
   width: 100%;
-  padding-left: calc(1em + var(--composer-list-hang, 1.25em));
+  padding-inline-start: calc(1em + var(--composer-list-hang, 1.25em));
   text-indent: var(--composer-list-hang-negative, -1.25em);
   overflow-wrap: anywhere;
 }
 .ProseMirror .composer-list-prefix-indent {
-  padding-left: 1em;
+  padding-inline-start: 1em;
 }
 .ProseMirror .composer-list-fallback-container {
   display: block;
   box-sizing: border-box;
   width: 100%;
-  padding-left: calc(1em + var(--composer-list-fallback-indent, 1.25em));
+  padding-inline-start: calc(1em + var(--composer-list-fallback-indent, 1.25em));
   overflow-wrap: anywhere;
 }
 .ProseMirror .composer-list-fallback-prefix {
   display: inline-block;
   box-sizing: border-box;
   width: var(--composer-list-fallback-indent, 1.25em);
-  margin-left: calc(0px - var(--composer-list-fallback-indent, 1.25em));
+  margin-inline-start: calc(0px - var(--composer-list-fallback-indent, 1.25em));
   white-space: pre;
   vertical-align: top;
 }
@@ -455,7 +462,7 @@ html:lang(ko) {
   display: inline-block;
   box-sizing: border-box;
   width: calc(100% + 1em + var(--composer-list-fallback-indent, 1.25em));
-  margin-left: calc(-1em - var(--composer-list-fallback-indent, 1.25em));
+  margin-inline-start: calc(-1em - var(--composer-list-fallback-indent, 1.25em));
   vertical-align: top;
   overflow-wrap: anywhere;
 }
@@ -466,7 +473,7 @@ html:lang(ko) {
   display: inline-block;
   box-sizing: border-box;
   width: 100%;
-  padding-left: calc(1em + var(--composer-list-hang, 1.25em));
+  padding-inline-start: calc(1em + var(--composer-list-hang, 1.25em));
   text-indent: var(--composer-list-hang-negative, -1.25em);
   vertical-align: top;
   overflow-wrap: anywhere;
@@ -476,22 +483,22 @@ html:lang(ko) {
 }
 .ProseMirror .composer-list-block-indent.composer-list-quote,
 .ProseMirror .composer-list-line-indent.composer-list-quote {
-  padding-left: var(--composer-list-hang, 1.25em);
+  padding-inline-start: var(--composer-list-hang, 1.25em);
 }
 .ProseMirror .composer-list-long-run-marker.composer-list-quote {
   width: var(--composer-list-hang, 1.25em);
-  padding-left: 0;
+  padding-inline-start: 0;
 }
 .ProseMirror .composer-list-long-run-body.composer-list-quote {
   width: calc(100% - var(--composer-list-hang, 1.25em));
   max-width: calc(100% - var(--composer-list-hang, 1.25em));
 }
 .ProseMirror .composer-list-fallback-container.composer-list-quote-container {
-  padding-left: var(--composer-list-fallback-indent, 1.25em);
+  padding-inline-start: var(--composer-list-fallback-indent, 1.25em);
 }
 .ProseMirror .composer-list-quote-container .composer-list-fallback-unindented {
   width: calc(100% + var(--composer-list-fallback-indent, 1.25em));
-  margin-left: calc(0px - var(--composer-list-fallback-indent, 1.25em));
+  margin-inline-start: calc(0px - var(--composer-list-fallback-indent, 1.25em));
 }
 .ProseMirror .composer-list-tab-indent {
   tab-size: 8ch;
@@ -563,7 +570,7 @@ html:lang(ko) {
   display: inline-block;
   box-sizing: border-box;
   width: calc(1em + var(--composer-list-hang, 1.25em));
-  padding-left: 1em;
+  padding-inline-start: 1em;
   overflow: visible;
   white-space: nowrap;
   vertical-align: top;
@@ -1220,22 +1227,22 @@ body.resizing-pane [data-ghost-webview] {
 .work-step-sheen {
   --sheen-width: 0.32;
   position: absolute;
-  inset: 0 auto 0 0;
-  width: calc(100% * var(--sheen-width));
+  inset: 0;
   overflow: hidden;
   pointer-events: none;
   user-select: none;
   color: var(--text-primary);
   mask-image: linear-gradient(90deg, transparent, currentColor 35%, currentColor 65%, transparent);
+  mask-size: calc(100% * var(--sheen-width)) 100%;
+  mask-repeat: no-repeat;
   animation: work-step-sheen 2.4s linear infinite;
 }
 .work-step-sheen-text {
   position: absolute;
-  inset: 0 auto 0 0;
+  inset: 0;
   display: flex;
   align-items: center;
   gap: 0.375rem;
-  width: calc(100% / var(--sheen-width));
   animation: work-step-sheen-text 2.4s linear infinite;
 }
 .work-step-sheen-text * {
@@ -1245,8 +1252,8 @@ body.resizing-pane [data-ghost-webview] {
 }
 .work-step-sheen-text [data-sheen-text]::before { content: attr(data-sheen-text); }
 @keyframes work-step-sheen {
-  from { transform: translateX(-100%); }
-  60%, to { transform: translateX(calc(100% / var(--sheen-width))); }
+  from { transform: translateX(calc(-100% * var(--sheen-width))); }
+  60%, to { transform: translateX(100%); }
 }
 @keyframes work-step-sheen-text {
   from { transform: translateX(calc(100% * var(--sheen-width))); }
@@ -1978,37 +1985,9 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-.plugin-review-motion {
-  --review-travel: 260ms;
-  --review-ease: cubic-bezier(0.22, 0, 0.28, 1);
-}
-
-.plugin-review-collapse.plugin-review-collapse {
-  transition-duration: var(--review-travel);
-  transition-timing-function: var(--review-ease);
-}
-
-.plugin-review-collapse > :first-child {
-  transition-duration: var(--review-travel);
-  transition-timing-function: var(--review-ease);
-}
-
 .plugin-review-glyph,
 .plugin-review-star {
   display: inline-flex;
-}
-
-.plugin-review-motion[data-review-closing='true'] {
-  --review-ease: cubic-bezier(0.72, 0, 0.78, 1);
-}
-
-.plugin-review-detail-saved {
-  position: absolute;
-  right: 100%;
-  display: inline-flex;
-  pointer-events: none;
-  color: var(--status-success);
-  animation: plugin-review-confirm var(--review-travel) var(--review-ease) both;
 }
 
 .plugin-detail-reviews-scroll {
@@ -2025,10 +2004,6 @@ body.resizing-pane [data-ghost-webview] {
 
 .plugin-detail-reviews-scroll[data-scrolled] {
   mask-image: linear-gradient(transparent 2px, black 16px);
-}
-
-.plugin-review-motion[data-reduced='true'] .plugin-review-detail-saved {
-  animation-duration: var(--motion-instant);
 }
 
 .plugin-review-star {
@@ -2055,11 +2030,6 @@ body.resizing-pane [data-ghost-webview] {
   pointer-events: none;
   content: '';
   animation: plugin-review-halo 175ms var(--motion-ease-out) calc(var(--review-i) * 26ms) both;
-}
-
-@keyframes plugin-review-confirm {
-  0%, 100% { opacity: 0; }
-  25%, 64% { opacity: 1; }
 }
 
 @keyframes plugin-review-ink {
@@ -2136,8 +2106,6 @@ body.resizing-pane [data-ghost-webview] {
 @media (prefers-reduced-motion: reduce) {
   [data-five-entered='true']:not([data-reduced='true']) .plugin-review-star-icon { animation: none; }
   .plugin-review-five-echo { display: none; }
-  .plugin-review-collapse.plugin-review-collapse,
-  .plugin-review-collapse > :first-child { transition: none; }
   .plugin-review-star:is([data-preview], [data-pop]),
   .plugin-review-star:is([data-preview], [data-pop]) svg,
   .plugin-review-star[data-halo]::after {
@@ -3368,7 +3336,10 @@ html[data-plugin-ui-hidden~='windowControls'] [data-plugin-ui-element='windowCon
     transform: translate(-50%, -50%);
   }
 }
-body[style*='pointer-events: none'] > [data-toast-container] * {
+body:has(> [data-confirm-dialog-overlay]) > #root {
+  pointer-events: auto;
+}
+body[style*='pointer-events: none'] > [data-toast-container] .pointer-events-auto {
   pointer-events: none;
 }
 @layer components {
@@ -3614,7 +3585,7 @@ html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-
   object-fit: cover;
   opacity: calc(100% - var(--app-wallpaper-veil));
 }
-html:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true']) .wallpaper-message-viewport [data-scroll-container] {
+html:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true']) .wallpaper-message-viewport [data-wallpaper-scroll] {
   mask-image: linear-gradient(to bottom, black calc(100% - var(--wallpaper-composer-height)), transparent calc(100% - var(--wallpaper-composer-height) + 32px));
 }
 html:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true']) :is(.wallpaper-composer-zone, .wallpaper-composer-fade) {
@@ -3656,7 +3627,7 @@ html:is([data-theme='cindy-light'], [data-theme='cindy-dark'])[data-desktop-back
 html[data-desktop-background='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade) {
   background: transparent;
 }
-html[data-desktop-background='true'] .wallpaper-message-viewport [data-scroll-container] {
+html[data-desktop-background='true'] .wallpaper-message-viewport [data-wallpaper-scroll] {
   mask-image: linear-gradient(to bottom, black calc(100% - var(--wallpaper-composer-height)), transparent calc(100% - var(--wallpaper-composer-height) + 32px));
 }
 

@@ -1,13 +1,15 @@
+import { observeRelayEvent } from '../debug/androidCrashWork';
 import * as Network from 'expo-network';
 import { notifyPeerDeliveryRecovery } from './peerDeliveryRecovery';
 import { subscribeAppForegroundState } from '@/platform/appForegroundState';
 import {
   AgentNetMembership, AgentNetSocket, NativeTransport, isIpv4Literal, isUsableIpv6Candidate,
   resolveUdpServerCandidatesPortable, resolveUdpServerPortable,
-  type SessionConfig, type SessionHandle,
+  type AgentNetRtcRetryMemory, type SessionConfig, type SessionHandle,
 } from '@cindy/agent-net/portable';
-import { agentNetStunServer } from '@cindy/agent-net-protocol';
+import { agentNetStunServer, extractDateHeader, syncAgentNetClockOffset } from '@cindy/agent-net-protocol';
 import { getOfficialAgentNetPeerBase } from '@cindy/maker-shared/client-endpoints';
+import { resetPlaybackRates } from './peerVideoQuality';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { getOfficialAgentNetApiBaseUrl, getOfficialDeviceLinkApiBaseUrl } from '@/config/env';
 import { apiFetchRaw } from '@/api/client';
@@ -35,6 +37,7 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 let current: { socket: AgentNetSocket; guard(): void; liveDirectory: boolean } | null = null;
 let mobileWebRtc: ReturnType<typeof createMobileAgentNetWebRtc>;
+const webRtcRetries: AgentNetRtcRetryMemory = new Map();
 let openAttempt = 0;
 const pendingMediaDirectory = new Set<Promise<unknown>>();
 const mediaWaiters = new Set<() => void>();
@@ -145,6 +148,8 @@ export function mobileAgentNetDirectStalled(peer: string): void {
 export function mobileAgentNetPeerConnectedAt(peer: string): number | null { return peerConnectedAt.get(peer) ?? null; }
 export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: boolean }): void {
   if (options?.routeChanged) {
+    resetPlaybackRates();
+    webRtcRetries.clear();
     mobileWebRtc?.suspend();
     rememberedDirect.clear();
     lastKnownLocalIp = null;
@@ -198,7 +203,8 @@ function readRelayInfo(base: string): Promise<RelayInfo> {
   entry.pending = (async () => {
     let interval = RELAY_INFO_RETRY_MS;
     try {
-      const response = await fetch(base + '/api/agent-net/info', { signal: abort.signal });
+      const response = await fetch(base + '/api/agent-net/info', { redirect: 'error', signal: abort.signal });
+      if (!response.redirected) syncAgentNetClockOffset(base, extractDateHeader(response.headers));
       if (response.ok) {
         const info = await response.json();
         entry.selfHosted = info?.mode === 'self-hosted';
@@ -327,6 +333,7 @@ export function verifyMobileAgentNetTransportProof(peer: string, requestId: stri
   return false;
 }
 export function stopMobileAgentNetRuntime(): void {
+  resetPlaybackRates();
   openAttempt++;
   mobileWebRtc?.dispose();
   mobileWebRtc = undefined;
@@ -334,6 +341,7 @@ export function stopMobileAgentNetRuntime(): void {
   clearMobileAgentNetRefusal();
   const previous = current; current = null;
   previous?.socket.close();
+  webRtcRetries.clear();
   notifyMediaWaiters();
   peerConnectedAt.clear();
   attestationLogAt.clear();
@@ -560,6 +568,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       },
       onRelayConnected: (connectAttempt) => {
         if (attempt !== openAttempt) return;
+        if (receivedLiveDirectory) observeRelayEvent('reconnected');
         relayReconnected = receivedLiveDirectory;
         const route = current?.socket.relayRoute?.();
         mobileDebugLog('info', 'device-link', 'agent-net relay connected', {
@@ -569,6 +578,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       },
       onRelayConnectFailed: (reason, connectAttempt, retryMs) => {
         if (attempt !== openAttempt) return;
+        if (retryMs > 0) observeRelayEvent('retry');
         if (connectAttempt === 1 || connectAttempt === 3 || connectAttempt % 10 === 0) {
           mobileDebugLog('warn', 'device-link', 'agent-net relay connect failed', {
             reason,
@@ -629,7 +639,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
             engine,
             {
               ...transportOptions,
-              ...(rtc ? { webrtcRuntime: rtc, webrtcRole: 'initiator' } : {}),
+              ...(rtc ? { webrtcRuntime: rtc, webrtcRole: 'initiator', webrtcRetryMemory: webRtcRetries } : {}),
               onLog,
               ...(resolveUdpServer ? { resolveUdpServer } : {}),
               ...(resolveUdpServerCandidates ? { resolveUdpServerCandidates } : {}),

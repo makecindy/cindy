@@ -16,6 +16,21 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
     db.prepare('UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?').run(sessionId);
   };
 
+  if (action === 'shareHandoff') {
+    const sessionId = required(body.sessionId, 'sessionId');
+    const origin = required(body.shareOriginId, 'shareOriginId');
+    const now = finite(body.now, 'now');
+    const result = db.prepare(`
+      INSERT INTO session_imports (session_id, source, source_session_id, mode, status, imported_at, updated_at)
+      VALUES (?, 'shared', ?, 'handoff', 'ready', ?, ?)
+      ON CONFLICT(source, source_session_id) DO UPDATE SET
+        session_id = excluded.session_id, imported_at = excluded.imported_at, updated_at = excluded.updated_at
+      WHERE EXISTS (SELECT 1 FROM sessions WHERE id = session_imports.session_id AND status = 'deleted')
+    `).run(sessionId, origin, now, now);
+    if (!result.changes) throw Object.assign(new Error('Share already imported'), { code: 'SHARE_CONFLICT' });
+    return;
+  }
+
   if (action === 'begin') {
     const s = body.session as Record<string, unknown>;
     const r = body.record as Record<string, unknown>;

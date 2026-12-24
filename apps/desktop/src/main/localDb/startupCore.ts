@@ -1,7 +1,7 @@
 import { installDeletedTaskVectorCleanup } from './deletedTaskVectors.js';
 import fs from 'node:fs';
 import { ownerScopedPath } from '../dataOwnerPath.js';
-import { recoverWorkspaceMovesAtStartup, type WorkspaceMaintenanceCheck } from '../workspace-migration/service.js';
+import { recoverWorkspaceMovesAtStartup, type WorkspaceMaintenanceStartupCheck } from '../workspace-migration/service.js';
 import { repairImportedSessionTitlesAtStartup } from '../session-import/titleRepair.js';
 
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
@@ -21,7 +21,7 @@ import { ensureCjkFtsTempTriggersInstalled } from './registerCjkSeg';
 import { installHistorySessionWriteCounters } from './historySessionWrites.js';
 import { acquireSchemaStartupLease, type SchemaMigrationLease } from './schemaMigrationLease';
 import { runSchemaStartupPolicy } from './schemaStartupPolicy';
-import { configureSqliteVecExtPath, loadSqliteVec } from './sqliteVecLoader';
+import { configureSqliteVecExtPath, loadSqliteVec, resetSqliteVecState } from './sqliteVecLoader';
 import * as schema from './schema';
 
 export type OwnerDatabaseErrorCode = 'DB_SCHEMA_LOCKED' | 'MIGRATE_FAILED' | 'DB_INIT_FAILED';
@@ -41,7 +41,10 @@ export interface OpenOwnerDatabaseOptions {
   ownerId: string;
   isPackaged: boolean;
   drizzleDir: string;
-  checkMaintenance?: WorkspaceMaintenanceCheck;
+  checkMaintenance?: WorkspaceMaintenanceStartupCheck;
+  runStartupSlimming?: (args: {
+    userDataDir: string; dbFilePath: string; ownerId: string; leaseKind: 'reader' | 'writer'; sqliteVecExtPath?: string; assertAdmission?: () => void;
+  }) => Promise<{ handled: boolean; originalDatabaseReady: boolean }>;
   sqliteVecExtPath?: string;
   admission?: AdmissionLease;
 }
@@ -72,6 +75,19 @@ export async function openOwnerDatabase(
   if (!fs.existsSync(drizzleDir)) {
     throw new OwnerDatabaseError('MIGRATE_FAILED', `drizzle directory not found: ${drizzleDir}`);
   }
+  const assertAdmission = options.admission
+    ? () => {
+        options.admission!.assertCurrent();
+        if (options.admission!.profile !== fs.realpathSync(userDataDir)) throw new Error('HANDOVER_UNVERIFIED');
+      }
+    : undefined;
+  try {
+    assertAdmission?.();
+  } catch (error) {
+    throw error instanceof OwnerDatabaseError
+      ? error
+      : new OwnerDatabaseError('MIGRATE_FAILED', error instanceof Error ? error.message : String(error));
+  }
   configureMigrationRuntime({ drizzleDir, isPackaged });
   if (sqliteVecExtPath) configureSqliteVecExtPath(sqliteVecExtPath);
 
@@ -91,7 +107,15 @@ export async function openOwnerDatabase(
   let writerLease: SchemaMigrationLease | null = lease.kind === 'writer' ? lease.lease : null;
   let db: Database.Database | null = null;
   try {
+    assertAdmission?.();
     await recoverWorkspaceMovesAtStartup(ownerScopedPath(userDataDir, ownerId), lease.kind === 'writer', undefined, options.checkMaintenance);
+    assertAdmission?.();
+    if (options.runStartupSlimming) {
+      const slimming = await options.runStartupSlimming({ userDataDir, dbFilePath: dbPath, ownerId, leaseKind: lease.kind, sqliteVecExtPath, assertAdmission });
+      if (slimming.handled && lease.kind === 'writer') resetSqliteVecState();
+      if (!slimming.originalDatabaseReady) throw new OwnerDatabaseError('DB_INIT_FAILED', 'DB_SLIMMING_RECOVERY_FAILED');
+    }
+    assertAdmission?.();
     if (writerLease) prepareModelDefaultsProfile(dbPath);
     db = createBetterSqliteDatabase(dbPath);
     applyPragmas(db);
@@ -102,10 +126,7 @@ export async function openOwnerDatabase(
       sharedPassive: false,
       checkCompatibility: () => checkMigrationCompatibility(db!, drizzleDir, dbPath),
       prepareRuntimeManifest: () => {
-        if (options.admission) {
-          options.admission.assertCurrent();
-          if (options.admission.profile !== fs.realpathSync(userDataDir)) throw new Error('HANDOVER_UNVERIFIED');
-        }
+        assertAdmission?.();
         prepareMigrationRuntimeManifest(dbPath, drizzleDir, readSchemaVersion(db!), !!options.admission);
       },
       runMigrations: () => runMigrations(db!, dbPath),
@@ -130,11 +151,15 @@ export async function openOwnerDatabase(
       db?.close();
     } catch {
     }
-    writerLease?.release();
-    lease.lease.release();
+    const releaseLeases = () => { writerLease?.release(); lease.lease.release(); };
+    const termination = error && typeof error === 'object' && 'terminationConfirmed' in error && error.terminationConfirmed instanceof Promise
+      ? error.terminationConfirmed : null;
+    if (termination) void termination.then(releaseLeases, releaseLeases);
+    else releaseLeases();
     if (error instanceof OwnerDatabaseError) throw error;
     const message = error instanceof Error ? error.message : String(error);
-    const migrationBusy = ['MIGRATION_BUSY', 'WORKSPACE_MOVE_IN_PROGRESS', 'WORKSPACE_MOVE_REQUIRES_EXCLUSIVE_STARTUP'].includes(message);
+    const migrationBusy = ['MIGRATION_BUSY', 'WORKSPACE_MOVE_IN_PROGRESS', 'WORKSPACE_MOVE_REQUIRES_EXCLUSIVE_STARTUP',
+      'DB_SLIMMING_RECOVERY_REQUIRES_WRITER_LEASE'].includes(message);
     throw new OwnerDatabaseError(migrationBusy ? 'DB_SCHEMA_LOCKED' : 'MIGRATE_FAILED', message);
   }
 }

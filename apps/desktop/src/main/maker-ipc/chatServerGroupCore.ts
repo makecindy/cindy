@@ -1,23 +1,27 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
-  BOT_GROUP_ASSISTANT_AVATAR, BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_MAX_MEMBERS, BOT_GROUP_NAME_MAX_CHARS,
+  BOT_GROUP_ASSISTANT_AVATAR, BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_JOIN_REQUEST_REASON_MAX_CHARS,
+  BOT_GROUP_MAX_MEMBERS, BOT_GROUP_NAME_MAX_CHARS,
   BOT_GROUP_SLOWMODE_MAX_SECONDS, botGroupPictureUrl,
-  botGroupMessageHeadline, botGroupMessageSummaryText, canDeleteBotGroupMessage, canLockBotGroupTopic,
+  botGroupMessageHeadline, botGroupMessageSummaryText, botGroupOwnWords, canDeleteBotGroupMessage, canLockBotGroupTopic,
   chatGroupNotificationPreference,
   groupAssistantNoticeCode, groupAssistantNoticeReason, isBotGroupAssistantNoticeHidden,
-  normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle,
+  normalizeBotGroupJoinNote, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle,
   readBotGroupAssistantNotice, readBotGroupCapabilityNotice, readBotGroupChatModeChangeEvent,
   readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupProcessCard, readBotGroupQuote, readBotGroupQuoteCard,
   readBotGroupTaskCard, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
-  type BotGroupAttachment, type BotGroupChatMode, type BotGroupMemberView, type BotGroupMessageView,
-  type BotGroupThreadShareView, type BotGroupTopicPostPermission, type GroupRepository,
+  resolveBotGroupBotInvitePermission, resolveBotGroupMemberInvitePermission, stripBotGroupAttachmentLinks,
+  type BotGroupAttachment, type BotGroupChatMode, type BotGroupInvitePermission, type BotGroupJoinScope,
+  type BotGroupJoinVerification, type BotGroupMemberView, type BotGroupMessageView,
+  type BotGroupOrgPolicyLocks, type BotGroupThreadShareView, type BotGroupTopicPostPermission,
+  type ChatJoinRequestItem, type ChatJoinRequestPage, type GroupRepository,
 } from '@cindy/maker-shared/botGroupChat';
 import {
   BOT_GROUP_BROADCAST_MENTION_LABELS, stripLeadingBotGroupMentions, type BotGroupMentionMember,
 } from '@cindy/maker-shared/botGroupMentions';
 import {
-  chatGroupHumanDisplayName, chatGroupInvitationActor, chatGroupManagementActor, chatGroupMemberName, chatGroupOwnerName,
+  chatGroupCanInviteBots, chatGroupHumanDisplayName, chatGroupInvitationActor, chatGroupManagementActor, chatGroupMemberName, chatGroupOwnerName,
   chatGroupOwnCompanionRemoval, chatGroupQualifiedMemberName, botGroupListMessage, botGroupListTaskTitle,
 } from '@cindy/maker-shared/botGroupPresentation';
 import { isUnreadGroupMentionForSelf } from '@cindy/maker-shared/teammate-status';
@@ -65,7 +69,7 @@ export function applyActorChangedEvent(
   return true;
 }
 export interface Member { id: string; kind: 'human' | 'bot' | 'integration'; name: string; state: string; role: 'owner' | 'admin' | 'member' | 'guest';
-  displayName: string; avatar: string | null; groupAvatar?: string | null; defaultAvatarUrl?: string | null; nickname: string | null; ownerActorId: string; ownerName: string;
+  displayName?: string; avatar: string | null; groupAvatar?: string | null; defaultAvatarUrl?: string | null; nickname: string | null; ownerActorId: string; ownerName: string;
   orgName?: string | null; department?: string | null; departmentPath?: string | null; external?: boolean; showOrgName?: boolean;
   guestAccess: 'none' | 'chat' | 'tools'; accessRevision: number;
   assistant?: boolean }
@@ -89,6 +93,12 @@ export interface Room {
   chat_mode_changed_seq?: string | null;
   slowmode_seconds?: number | null; topic_post_slowmode_seconds?: number | null;
   allow_mention_all_bots?: boolean; allow_member_mention_all?: boolean; allow_member_invites?: boolean; created_at: string; updated_at: string; revision: number; archived: boolean; dissolved_at?: string | null; organizer_id?: string | null; kind?: string;
+  join_scope?: BotGroupJoinScope;
+  join_verification?: BotGroupJoinVerification;
+  member_invite_permission?: BotGroupInvitePermission;
+  bot_invite_permission?: BotGroupInvitePermission;
+  pending_join_request_count?: number;
+  org_policy_locks?: BotGroupOrgPolicyLocks | null;
   org_id?: string | null; org_name?: string | null; external?: boolean;
   project?: GroupRepository | null;
   assistant?: boolean;
@@ -146,12 +156,12 @@ export const bodyBlocks = (m: Message) => m.content.filter(b => !readBotGroupPro
   && !(m.author.kind === 'bot' && (readBotGroupTaskCard(b) || readBotGroupLiveTaskCard(b))));
 const contentText = (m: Message, forModel: boolean) => m.deleted ? '（消息已删除）' : forModel && readBotGroupCapabilityNotice(m) ? '' : readImportedBotGroupRuntimeFailureCode(m) ? '' : bodyBlocks(m)
   .flatMap(b => b.type !== 'media' ? [b.text ?? b.fallback ?? ''] : forModel ? [b.text ?? b.fallback ?? `[附件: ${b.caption ?? '文件'}]`] : []).join('\n');
-export const bodyText = (m: Message) => readBotGroupThreadShareCard(m) ? '' : contentText(m, true);
+export const bodyText = (m: Message) => readBotGroupThreadShareCard(m) ? '' : stripBotGroupAttachmentLinks(contentText(m, true));
 export const titleWords = (m?: Message) => {
   if (!m || m.deleted || m.origin === 'system') return '';
   const titled = normalizeBotGroupTopicTitle(m.title);
   if (titled) return titled;
-  return m.content.filter(block => block.type === 'text').map(block => block.text).join(' ').trim();
+  return m.content.filter(block => block.type === 'text').map(block => botGroupOwnWords(block.text ?? '')).join(' ').trim();
 };
 
 function titleMentionMembers(members: readonly Member[], labelOf: (member: Member, all: readonly Member[]) => string): BotGroupMentionMember[] {
@@ -203,6 +213,7 @@ export function chatGroupCapabilities(me: ChatMe): GroupCapabilities {
     supportsDissolveHide: caps?.groupDissolveHide === 1,
     supportsSlowmode: caps?.groupSlowmode === 1,
     supportsTopicLock: caps?.groupTopicLock === 1,
+    supportsJoinControl: caps?.groupJoinControl === 1,
   };
 }
 
@@ -238,6 +249,7 @@ interface GroupCapabilities {
   supportsMessageDelete?: boolean;
   supportsSlowmode?: boolean;
   supportsTopicLock?: boolean;
+  supportsJoinControl?: boolean;
 }
 
 export function createChatGroupProjection(ports: {
@@ -429,10 +441,34 @@ export function createChatGroupProjection(ports: {
     const supportsMessageDelete = !direct && capabilities.supportsMessageDelete === true;
     const supportsSlowmode = !direct && capabilities.supportsSlowmode === true;
     const supportsTopicLock = !direct && capabilities.supportsTopicLock === true;
+    const supportsJoinControl = !direct && capabilities.supportsJoinControl === true;
     const supportsGroupAvatar = !direct && capabilities.supportsGroupAvatar === true;
     const publicAddress = direct ? null : chatGroupPublicAddress(s.room, supportsPublicAddress);
     const avatarUrl = chatGroupAvatarUrl(s.room, supportsGroupAvatar);
     const selfId = ports.selfId();
+    const isOrgGroup = Boolean(s.room.org_id || s.room.org_name);
+    const memberInvitePermission = resolveBotGroupMemberInvitePermission({
+      memberInvitePermission: s.room.member_invite_permission,
+      allowMemberInvites: s.room.allow_member_invites,
+    });
+    const botInvitePermission = resolveBotGroupBotInvitePermission({
+      botInvitePermission: s.room.bot_invite_permission,
+      isOrgGroup,
+    });
+    const joinScope: BotGroupJoinScope = s.room.join_scope === 'org_only' ? 'org_only' : 'any';
+    const joinVerification: BotGroupJoinVerification = s.room.join_verification === 'external_approval'
+      || s.room.join_verification === 'approval_required'
+      || s.room.join_verification === 'closed'
+      ? s.room.join_verification
+      : 'open';
+    const pendingJoinRequestCount = typeof s.room.pending_join_request_count === 'number'
+      && Number.isSafeInteger(s.room.pending_join_request_count)
+      && s.room.pending_join_request_count >= 0
+      ? s.room.pending_join_request_count
+      : undefined;
+    const orgPolicyLocks = s.room.org_policy_locks && typeof s.room.org_policy_locks === 'object'
+      ? s.room.org_policy_locks
+      : undefined;
     const ownerMembers = direct ? [] : s.room.assistant === false ? s.members.filter(m => !isAssistant(m)) : s.members;
     const readByKey = s.reads ? new Map(s.reads.map(read => [read.thread_key, read])) : null;
     const unread = readByKey
@@ -478,10 +514,22 @@ export function createChatGroupProjection(ports: {
         topicPostSlowmodeSeconds: normalizeBotGroupSlowmodeSeconds(s.room.topic_post_slowmode_seconds),
       } : {}),
       ...(supportsTopicLock ? { supportsTopicLock: true } : {}),
+      ...(supportsJoinControl ? {
+        supportsJoinControl: true,
+        joinScope,
+        joinVerification,
+        memberInvitePermission,
+        botInvitePermission,
+        canInviteBots: !s.room.archived && !s.room.dissolved_at && chatGroupCanInviteBots(s.members, selfId, botInvitePermission),
+        ...(pendingJoinRequestCount !== undefined ? { pendingJoinRequestCount } : {}),
+        ...(orgPolicyLocks ? { orgPolicyLocks } : {}),
+      } : {}),
       dissolvedAt: s.room.dissolved_at ?? null, archived: s.room.archived, selfActorId: selfId, topic: s.room.topic,
       description: s.room.description, revision: s.room.revision,
       canInvite: !direct && !s.room.archived && !s.room.dissolved_at && (!!publicAddress || !!chatGroupInvitationActor(s.members, selfId,
-        supportsMemberInvites && s.room.kind === 'group' && s.room.allow_member_invites === true)),
+        supportsJoinControl
+          ? memberInvitePermission
+          : (supportsMemberInvites && s.room.kind === 'group' && s.room.allow_member_invites === true))),
       ...(publicAddress ? { publicAddress } : {}),
       ...(!direct && independentReplies ? { independentReplies: true } : {}),
       id: s.room.id, name: direct ? s.members.filter(m => m.state === 'joined' && m.id !== selfId)
@@ -554,6 +602,11 @@ export const groupUpdateInput = z.object({
   chatMode: z.enum(['standard', 'topic']).optional(), topicPostPermission: z.enum(['all', 'managers']).optional(),
   slowmodeSeconds: z.number().int().min(0).max(BOT_GROUP_SLOWMODE_MAX_SECONDS).optional(),
   topicPostSlowmodeSeconds: z.number().int().min(0).max(BOT_GROUP_SLOWMODE_MAX_SECONDS).optional(),
+  joinScope: z.enum(['any', 'org_only']).optional(),
+  joinVerification: z.enum(['open', 'external_approval', 'approval_required', 'closed']).optional(),
+  memberInvitePermission: z.enum(['managers_only', 'org_members', 'all_members']).optional(),
+  botInvitePermission: z.enum(['managers_only', 'org_members', 'all_members']).optional(),
+  disablePublicAddress: z.boolean().optional(),
   organizerBotId: z.string().nullable().optional(), expectedRevision: z.number().int().positive().optional(),
   projectDir: z.string().max(4096).nullable().optional(), autoContinue: z.boolean().optional(),
   repository: z.string().trim().max(600).nullable().optional(),
@@ -572,9 +625,27 @@ export const groupActionInput = z.discriminatedUnion('type', [
     chatMode: z.enum(['standard', 'topic']).optional(), topicPostPermission: z.enum(['all', 'managers']).optional(),
     slowmodeSeconds: z.number().int().min(0).max(BOT_GROUP_SLOWMODE_MAX_SECONDS).optional(),
     topicPostSlowmodeSeconds: z.number().int().min(0).max(BOT_GROUP_SLOWMODE_MAX_SECONDS).optional(),
+    joinScope: z.enum(['any', 'org_only']).optional(),
+    joinVerification: z.enum(['open', 'external_approval', 'approval_required', 'closed']).optional(),
+    memberInvitePermission: z.enum(['managers_only', 'org_members', 'all_members']).optional(),
+    botInvitePermission: z.enum(['managers_only', 'org_members', 'all_members']).optional(),
+    disablePublicAddress: z.boolean().optional(),
     assistant: z.boolean().optional(), expectedRevision: z.number().int().positive() }).strict(),
   z.object({ type: z.literal('deleteMessage'), messageId: chatId }).strict(),
   z.object({ type: z.literal('lockTopic'), messageId: chatId, locked: z.boolean() }).strict(),
+  z.object({
+    type: z.literal('listJoinRequests'),
+    status: z.literal('pending').optional(),
+    before: z.string().max(128).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  }).strict(),
+  z.object({ type: z.literal('withdrawJoinRequest') }).strict(),
+  z.object({
+    type: z.literal('decideJoinRequest'),
+    requestId: chatId,
+    decision: z.enum(['approve', 'reject', 'reject_and_ban']),
+    reason: z.string().max(BOT_GROUP_JOIN_REQUEST_REASON_MAX_CHARS).optional(),
+  }).strict(),
   actorAction.extend({ type: z.literal('avatar'), avatar: z.discriminatedUnion('type', [
     z.object({ type: z.literal('keep') }).strict(), z.object({ type: z.literal('reset') }).strict(),
     z.object({ type: z.literal('set'), data: z.instanceof(Uint8Array), mimeType: z.string() }).strict(),
@@ -601,16 +672,68 @@ type GroupAction = Exclude<z.infer<typeof groupActionInput>,
 type GroupUpdate = z.infer<typeof groupUpdateInput>;
 type ManageCapabilities = Pick<GroupCapabilities, 'supportsDissolve' | 'supportsOwnerTransferLeave' | 'supportsDissolveHide' |
   'supportsNotificationSettings' | 'supportsMemberInvites' | 'supportsMemberMentionAll' | 'supportsMentionAudiences' |
-  'groupAssistant' | 'supportsBotReplyInThread' | 'supportsTopicMode' | 'supportsMessageDelete' | 'supportsSlowmode' | 'supportsTopicLock'>;
+  'groupAssistant' | 'supportsBotReplyInThread' | 'supportsTopicMode' | 'supportsMessageDelete' | 'supportsSlowmode' | 'supportsTopicLock' |
+  'supportsJoinControl'>;
 
-function checkSettings(settings: Pick<GroupUpdate, 'allowMemberInvites' | 'allowMemberMentionAll' | 'allowMentionAllBots' | 'botReplyInThread' | 'chatMode' | 'topicPostPermission' | 'slowmodeSeconds' | 'topicPostSlowmodeSeconds'>,
+function checkSettings(settings: Pick<GroupUpdate, 'allowMemberInvites' | 'allowMemberMentionAll' | 'allowMentionAllBots' | 'botReplyInThread' | 'chatMode' | 'topicPostPermission' | 'slowmodeSeconds' | 'topicPostSlowmodeSeconds' | 'joinScope' | 'joinVerification' | 'memberInvitePermission' | 'botInvitePermission' | 'disablePublicAddress'>,
   capabilities: ManageCapabilities): void {
   if ((settings.allowMemberInvites !== undefined && !capabilities.supportsMemberInvites)
     || (settings.botReplyInThread !== undefined && !capabilities.supportsBotReplyInThread)
     || (settings.allowMemberMentionAll !== undefined && !capabilities.supportsMemberMentionAll)
     || (settings.allowMentionAllBots !== undefined && !capabilities.supportsMentionAudiences)
     || ((settings.chatMode !== undefined || settings.topicPostPermission !== undefined) && !capabilities.supportsTopicMode)
-    || ((settings.slowmodeSeconds !== undefined || settings.topicPostSlowmodeSeconds !== undefined) && !capabilities.supportsSlowmode)) throw new Error('CHAT_UNAVAILABLE');
+    || ((settings.slowmodeSeconds !== undefined || settings.topicPostSlowmodeSeconds !== undefined) && !capabilities.supportsSlowmode)
+    || ((settings.joinScope !== undefined || settings.joinVerification !== undefined || settings.memberInvitePermission !== undefined
+      || settings.botInvitePermission !== undefined || settings.disablePublicAddress !== undefined) && !capabilities.supportsJoinControl)) throw new Error('CHAT_UNAVAILABLE');
+}
+
+const joinRequestItemSchema = z.object({
+  id: chatId,
+  groupId: chatId.optional(),
+  status: z.enum(['pending', 'approved', 'rejected', 'withdrawn', 'expired']),
+  actorId: chatId,
+  displayName: z.string(),
+  avatarUrl: z.string().nullable().optional(),
+  orgName: z.string().nullable().optional(),
+  department: z.string().nullable().optional(),
+  external: z.boolean().optional(),
+  sourceKind: z.enum(['invite_link', 'public_address']).optional(),
+  inviterName: z.string().nullable().optional(),
+  note: z.string().nullable().optional(),
+  createdAt: z.string(),
+  expiresAt: z.string().nullable().optional(),
+});
+
+const joinRequestPageSchema = z.object({
+  requests: z.array(joinRequestItemSchema),
+  hasMore: z.boolean().optional(),
+  nextBefore: z.string().nullable().optional(),
+});
+
+function parseJoinRequestPage(room: string, value: unknown): ChatJoinRequestPage {
+  const parsed = joinRequestPageSchema.safeParse(value);
+  if (!parsed.success) throw new Error('CHAT_RESPONSE_INVALID');
+  const requests: ChatJoinRequestItem[] = parsed.data.requests.map(item => ({
+    id: item.id,
+    groupId: item.groupId ?? room,
+    status: item.status,
+    actorId: item.actorId,
+    displayName: item.displayName,
+    ...(item.avatarUrl !== undefined ? { avatarUrl: item.avatarUrl } : {}),
+    ...(item.orgName !== undefined ? { orgName: item.orgName } : {}),
+    ...(item.department !== undefined ? { department: item.department } : {}),
+    ...(item.external === true ? { external: true } : {}),
+    sourceKind: item.sourceKind ?? 'invite_link',
+    ...(item.inviterName !== undefined ? { inviterName: item.inviterName } : {}),
+    ...(item.note !== undefined ? { note: item.note } : {}),
+    createdAt: item.createdAt,
+    ...(item.expiresAt !== undefined ? { expiresAt: item.expiresAt } : {}),
+  }));
+  return {
+    requests,
+    hasMore: parsed.data.hasMore === true,
+    nextBefore: parsed.data.nextBefore ?? null,
+  };
 }
 
 export function createChatGroupManagement(ports: {
@@ -662,7 +785,13 @@ export function createChatGroupManagement(ports: {
           allowMemberInvites: input.allowMemberInvites, botReplyInThread: input.botReplyInThread, chatMode: input.chatMode,
           topicPostPermission: input.topicPostPermission,
           slowmodeSeconds: input.slowmodeSeconds,
-          topicPostSlowmodeSeconds: input.topicPostSlowmodeSeconds, project,
+          topicPostSlowmodeSeconds: input.topicPostSlowmodeSeconds,
+          joinScope: input.joinScope,
+          joinVerification: input.joinVerification,
+          memberInvitePermission: input.memberInvitePermission,
+          botInvitePermission: input.botInvitePermission,
+          disablePublicAddress: input.disablePublicAddress,
+          project,
         };
         const fields = Object.entries(patch).filter(([, value]) => value !== undefined);
         if (!fields.length) return;
@@ -788,6 +917,34 @@ export function createChatGroupManagement(ports: {
           locked: action.locked,
         }, manager(s));
         return;
+      }
+      if (action.type === 'listJoinRequests') {
+        if (!capabilities.supportsJoinControl) throw new Error('CHAT_UNAVAILABLE');
+        const s = await ports.recentSnapshot(room);
+        const actorId = manager(s);
+        if (!actorId) throw new Error('ROLE_REQUIRED');
+        const query = new URLSearchParams();
+        query.set('status', action.status ?? 'pending');
+        if (action.before) query.set('before', action.before);
+        if (action.limit !== undefined) query.set('limit', String(action.limit));
+        const raw = await request<unknown>(`${route}/join-requests?${query}`, 'GET', undefined, actorId);
+        return { joinRequests: parseJoinRequestPage(room, raw) };
+      }
+      if (action.type === 'withdrawJoinRequest') {
+        if (!capabilities.supportsJoinControl) throw new Error('CHAT_UNAVAILABLE');
+        return await request(`${route}/join-requests/mine`, 'DELETE', { operationId: randomUUID() });
+      }
+      if (action.type === 'decideJoinRequest') {
+        if (!capabilities.supportsJoinControl) throw new Error('CHAT_UNAVAILABLE');
+        const s = await ports.recentSnapshot(room);
+        const actorId = manager(s);
+        if (!actorId) throw new Error('ROLE_REQUIRED');
+        const reason = normalizeBotGroupJoinNote(action.reason, BOT_GROUP_JOIN_REQUEST_REASON_MAX_CHARS);
+        return await request(`${route}/join-requests/${action.requestId}/decide`, 'POST', {
+          operationId: randomUUID(),
+          decision: action.decision,
+          ...(reason ? { reason } : {}),
+        }, actorId);
       }
       if (action.type === 'update') {
         checkSettings(action, capabilities);

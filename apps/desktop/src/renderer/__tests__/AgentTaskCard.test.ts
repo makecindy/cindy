@@ -542,6 +542,7 @@ describe('AgentTaskCard', () => {
   it.each([
     ['claude-code', 'Agent'],
     ['codex', 'collab:spawnAgent'],
+    ['acp', 'acp:subagent'],
   ] as const)('keeps inline details and opens the supported %s run', (provider, toolName) => {
     openSubagentsTabMock.mockClear();
     const { container } = render(
@@ -576,6 +577,54 @@ describe('AgentTaskCard', () => {
     act(() => inlineToggle!.click());
     expect(openSubagentsTabMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['history', 'Count the rows', undefined, 'Verified 42 by the child', undefined],
+    ['live', undefined, 'Count the rows', undefined, 'Verified 42 by the child'],
+  ] as const)(
+    'expands an ACP subagent card with its description and final result inline on %s when the panel is unreachable',
+    (_mode, updateDescription, inputDescription, result, updateSummary) => {
+      openSubagentsTabMock.mockClear();
+      const { container } = render(
+        withPanelHost(
+          'lead-session',
+          React.createElement(AgentTaskCard, {
+            sessionId: 'worker-session',
+            toolCall: {
+              clientId: 'acp-card',
+              role: 'tool_use',
+              content: '',
+              toolName: 'acp:subagent',
+              toolUseId: 'acp-subagent-1',
+              toolInput: {
+                name: 'Counter',
+                ...(inputDescription ? { description: inputDescription } : {}),
+              },
+            },
+            update: {
+              provider: 'acp',
+              taskId: 'acp-subagent-1',
+              parentToolUseId: 'acp-subagent-1',
+              status: 'completed',
+              title: 'Counter',
+              ...(updateDescription ? { description: updateDescription } : {}),
+              ...(updateSummary ? { summary: updateSummary } : {}),
+            },
+            ...(result ? { result } : {}),
+          }),
+        ),
+      );
+      expect(container.querySelector('[data-agent-task-open-subagents="true"]')).toBeNull();
+      const toggle = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
+      expect(toggle).not.toBeNull();
+      act(() => {
+        toggle!.click();
+      });
+      expect(openSubagentsTabMock).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('Count the rows');
+      expect(container.textContent).toContain('Verified 42 by the child');
+    },
+  );
 
   const headerButton = (container: HTMLElement) =>
     container.querySelector<HTMLButtonElement>('button[aria-label="chat.agentTask.openInPanel"]');

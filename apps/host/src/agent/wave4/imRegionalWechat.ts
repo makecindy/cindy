@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { TencentIlinkTransport } from '@cindy/wechat-ilink';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
@@ -16,11 +17,15 @@ import { readWechatChannelSettings, resolveWechatWorkingDir } from '../../../../
 import { WECHAT_AUTH_BASE_URL, type WechatIM } from '../../../../desktop/src/main/im/wechat/WechatIMCore.js';
 import { createImOrchestrator, type ImOrchestrator } from '../../../../desktop/src/main/im/shared/orchestrator.js';
 import { resetImSessionToChannelDefaults } from '../../../../desktop/src/main/im/shared/channelDefaultRouteSync.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import type { createRequestDocumentRegistry, DocumentRegistration } from '../../assembly/request-document.js';
 import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
 import { createHostDomesticSources, type HostDomesticSources } from '../im-electron-decoupled-sources.js';
 import { holdImAccountBoundary } from './imAccountBoundaryOwners.js';
+import { createImRegionalPush, type SendToDocument } from './imRegionalPush.js';
 import { createImRegionalReadRuntime, type ImRegionalReadPorts } from './imRegionalReadRuntime.js';
 import { createImRegionalNotification } from './imRegionalNotification.js';
+import { isTerminalWechatAuthPhase, sendWechatAuthorizationUrl } from './wechatAuthorizationPush.js';
 
 type Grant = NonNullable<Awaited<ReturnType<ReturnType<typeof createRegionalOwnership>['take']>>['lease']>;
 type Turn = Parameters<WechatIM['attachTurnRuntime']>[0];
@@ -38,7 +43,19 @@ type Ports = ImRegionalReadPorts & Pick<HostDomesticSources, 'providers' | 'fetc
   isCompatibilityDisabled(): boolean;
   config: Turn['config'];
   publishExpiry: Turn['publishExpiry'];
+  captureDocument?: ReturnType<typeof createRequestDocumentRegistry>['capture'];
+  sendToDocument?: SendToDocument;
+  canSendToDocument?(registration: DocumentRegistration, channel: string): boolean;
 };
+
+interface ActiveWechatAuth {
+  readonly attemptId: string;
+  readonly callerDocument: string;
+  readonly registration: DocumentRegistration;
+  readonly abort: AbortController;
+  readonly detachDoc: () => void;
+  committed: boolean;
+}
 
 export type RegionalWechatBinding = Pick<Ports, 'host' | 'settings' | 'isCompatibilityDisabled' | 'publishExpiry' | 'config' | 'fetch' | 'version'> & {
   bind(runtime: WechatIM, track: <T>(operation: Promise<T>) => Promise<T>): void;
@@ -64,8 +81,18 @@ export function createImRegionalWechat(ports: Ports) {
   let phase: 'cold' | 'starting' | 'ready' | 'closing' | 'closed' = 'cold';
   let source: Source | undefined, notification: Notification | undefined, turns: ImOrchestrator | undefined;
   let startup: Promise<void> | undefined, shutdown: Promise<void> | undefined;
+  let wechatPush: ReturnType<typeof createImRegionalPush> | undefined;
+  let activeAuth: ActiveWechatAuth | undefined;
   let grant: Grant, delivery: () => void, writable: () => void;
   let disposed = false;
+
+  function clearActiveAuth(target?: ActiveWechatAuth, abortAttempt = false): void {
+    const currentAuth = target ?? activeAuth;
+    if (!currentAuth) return;
+    if (activeAuth === currentAuth) activeAuth = undefined;
+    currentAuth.detachDoc();
+    if (abortAttempt && !currentAuth.abort.signal.aborted) currentAuth.abort.abort();
+  }
 
   function track<T>(work: Promise<T>) {
     pending.add(work);
@@ -153,11 +180,37 @@ export function createImRegionalWechat(ports: Ports) {
       readOnlyRecovery: true, isAvailable: () => true,
       encrypt(value) { writable(); return credentials.encrypt(value); },
       decrypt(value) { writable(); return credentials.decrypt(value); } });
+    wechatPush = ports.sendToDocument ? createImRegionalPush({
+      currentLease() {
+        try {
+          delivery();
+          return { account: owner, generation: stamp.ownerGeneration, realm, epoch: grant.epoch };
+        } catch {
+          return null;
+        }
+      },
+      currentInstance: kind => kind === 'wechatBot' ? source?.runtime ?? null : null,
+      sendToDocument: ports.sendToDocument,
+    }) : undefined;
     const service = createHostDomesticSources({
       account, authority, providers: ports.providers, fetch: ports.fetch, notification, track,
       botFor: () => 'personal', settings: { ...bound.settings, withLocks: withBotProfileLocks },
       wechat: {
-        host: { ...bound.host, secrets: store.secrets }, instanceScope,
+        host: {
+          ...bound.host,
+          secrets: store.secrets,
+          ipc: {
+            ...bound.host.ipc,
+            broadcast(channel, payload) {
+              if (channel === 'wechatBot:state-changed') {
+                if (activeAuth?.committed && isTerminalWechatAuthPhase(payload)) clearActiveAuth(activeAuth);
+                if (source) wechatPush?.publish(channel, source.runtime, payload);
+              }
+              bound.host.ipc.broadcast(channel, payload);
+            },
+          },
+        },
+        instanceScope,
         getDbClient() { identity(); return client; },
         isCompatibilityDisabled: () => bound.isCompatibilityDisabled(),
         captureAccountGeneration: () => lease.epoch,
@@ -204,7 +257,7 @@ export function createImRegionalWechat(ports: Ports) {
                   if (bound.isCompatibilityDisabled()) closed();
                   claim?.assertCurrent();
                 }
-                if (binding && !client.withMemberDatabase?.(db => db.prepare(
+                if (binding && !isStop && !client.withMemberDatabase?.(db => db.prepare(
                   'SELECT 1 FROM wechat_sync_state WHERE is_active = 1 AND binding_epoch = ?',
                 ).get(binding.bindingEpoch))) closed();
                 init.signal?.throwIfAborted();
@@ -245,6 +298,8 @@ export function createImRegionalWechat(ports: Ports) {
   }
 
   async function drain() {
+    clearActiveAuth(undefined, true);
+    wechatPush?.close();
     await startup?.catch(() => {});
 
     const stopped = await Promise.allSettled([source?.runtime.dispose(), notification?.retire()]);
@@ -288,8 +343,7 @@ export function createImRegionalWechat(ports: Ports) {
       return value;
     }
     if (phase !== 'ready' || !source || ctx.caller !== 'local' || !ctx.callerDocument ||
-        !ctx.registerReplyCheck || !ctx.assertCallerAuthorized || channel === 'wechatBot:authorize' ||
-        channel === 'wechatBot:cancel-authorization') closed();
+        !ctx.registerReplyCheck || !ctx.assertCallerAuthorized) closed();
     const lifetime = getHostDocumentLifetime(ctx);
     const { callerDocument, signal, assertCallerAuthorized } = ctx;
     const check = () => {
@@ -300,9 +354,118 @@ export function createImRegionalWechat(ports: Ports) {
     };
     check();
     ctx.registerReplyCheck(() => { try { check(); return true; } catch { return false; } });
+    const current = source;
+    if (channel === 'wechatBot:authorize' || channel === 'wechatBot:cancel-authorization') {
+      if (!ports.captureDocument || !ports.sendToDocument) closed();
+      const docScope = ports.captureDocument(ctx, () => ports.readOwnerStamp(), { assertCurrent: delivery });
+      if (!docScope) closed();
+      const docCheck = () => {
+        check();
+        docScope.assertCurrent();
+      };
+      docCheck();
+      ctx.registerReplyCheck(() => { try { docCheck(); return true; } catch { return false; } });
+      writable();
+      if (channel === 'wechatBot:cancel-authorization') {
+        if (activeAuth && !activeAuth.registration.signal.aborted
+          && (activeAuth.callerDocument !== callerDocument || activeAuth.registration !== docScope.registration)) {
+          throwIpcError('PERMISSION_DENIED', 'Wrong WeChat authorization document');
+        }
+        clearActiveAuth(undefined, true);
+        const cancelRequest = {
+          operationId,
+          signal: AbortSignal.any([lifetime, signal, grant.signal]),
+          assertCurrent() { docCheck(); writable(); },
+          assertDeliveryCurrent: docCheck,
+        };
+        return track(requests.run(cancelRequest, () => current.invoke(channel, args, undefined, cancelRequest)));
+      }
+      if (activeAuth && !activeAuth.registration.signal.aborted
+        && (activeAuth.callerDocument !== callerDocument || activeAuth.registration !== docScope.registration)) {
+        throwIpcError('PERMISSION_DENIED', 'Another document is already authorizing WeChat');
+      }
+      if (ports.canSendToDocument && (
+        !ports.canSendToDocument(docScope.registration, 'wechatBot:authorization-url')
+        || !ports.canSendToDocument(docScope.registration, 'wechatBot:state-changed')
+      )) {
+        throwIpcError('PRECONDITION_FAILED', 'WECHAT_AUTHORIZATION_SCREEN_UNAVAILABLE');
+      }
+      if (activeAuth) {
+        clearActiveAuth(activeAuth, true);
+        try { current.runtime.cancelAuthorization(); } catch {}
+      }
+      wechatPush?.subscribe('wechatBot', docScope, current.runtime);
+      const attemptAbort = new AbortController();
+      const registration = docScope.registration;
+      const onDocAbort = () => {
+        if (activeAuth === attempt) clearActiveAuth(attempt, true);
+        try { current.runtime.cancelAuthorization(); } catch {}
+      };
+      registration.signal.addEventListener('abort', onDocAbort, { once: true });
+      const attempt: ActiveWechatAuth = {
+        attemptId: randomUUID(),
+        callerDocument,
+        registration,
+        abort: attemptAbort,
+        detachDoc: () => registration.signal.removeEventListener('abort', onDocAbort),
+        committed: false,
+      };
+      const onReqAbort = () => {
+        if (!attempt.committed && activeAuth === attempt) clearActiveAuth(attempt, true);
+      };
+      signal.addEventListener('abort', onReqAbort, { once: true });
+      activeAuth = attempt;
+      const authRequest = {
+        operationId,
+        signal: AbortSignal.any([registration.signal, ending.signal, grant.signal, attemptAbort.signal]),
+        assertCurrent() {
+          writable();
+          if (!attempt.committed) docCheck();
+          if (attemptAbort.signal.aborted || registration.signal.aborted || activeAuth !== attempt) closed();
+        },
+        assertDeliveryCurrent() {
+          delivery();
+          if (!attempt.committed) docCheck();
+          if (registration.signal.aborted) closed();
+        },
+      };
+      let opened = 0;
+      const sendToDoc = ports.sendToDocument;
+      const opener = async (rawUrl: string) => {
+        const refreshed = opened > 0;
+        opened += 1;
+        try {
+          await sendWechatAuthorizationUrl(sendToDoc, registration, attempt.attemptId, rawUrl, refreshed, () => {
+            authRequest.assertCurrent();
+          });
+        } catch (error) {
+          if (activeAuth === attempt) clearActiveAuth(attempt, true);
+          throw error;
+        }
+      };
+      return track(requests.run(authRequest, async () => {
+        try {
+          const result = await current.invoke(channel, args, opener, authRequest);
+          attempt.committed = true;
+          signal.removeEventListener('abort', onReqAbort);
+          docCheck();
+          return result;
+        } catch (error) {
+          signal.removeEventListener('abort', onReqAbort);
+          if (!attempt.committed && activeAuth === attempt) clearActiveAuth(attempt, true);
+          throw error;
+        }
+      }));
+    }
+    if (channel === 'wechatBot:get-state' && ports.captureDocument && wechatPush) {
+      try {
+        const docScope = ports.captureDocument(ctx, () => ports.readOwnerStamp(), { assertCurrent: delivery });
+        if (docScope) wechatPush.subscribe('wechatBot', docScope, current.runtime);
+      } catch {}
+    }
+    if (channel === 'wechatBot:unbind') clearActiveAuth(undefined, true);
     const request = { operationId, signal: AbortSignal.any([lifetime, signal, grant.signal]),
       assertCurrent() { check(); writable(); }, assertDeliveryCurrent: check };
-    const current = source;
     return track(requests.run(request, async () => binding && channel.startsWith('wechatBot:')
       ? binding.dispatch(channel, args) : current.invoke(channel, args, undefined, request)));
   }

@@ -1,4 +1,7 @@
-import { distinguishDesktopDisplays } from "./remoteDesktop.js";
+import {
+  desktopPermissionReady,
+  distinguishDesktopDisplays,
+} from "./remoteDesktop.js";
 import type {
   RemoteDesktopCapabilities,
   RemoteDesktopDisplayMode,
@@ -10,6 +13,42 @@ import type {
 export const REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS = 60_000;
 const PRIVACY_CONFIRMATION_TIMEOUT_MS = 12_000;
 const PRIVACY_RETIRE_TIMEOUT_MS = 2_000;
+const PRIVACY_START_UNSUPPORTED = Symbol.for(
+  "cindy.remoteDesktop.privacyStartUnsupported",
+);
+
+type PrivacyStartUnsupportedError = Error & {
+  [PRIVACY_START_UNSUPPORTED]?: true;
+};
+
+function createPrivacyStartUnsupportedError(): Error {
+  const error = new Error(
+    "DESKTOP_PRIVACY_UNAVAILABLE",
+  ) as PrivacyStartUnsupportedError;
+  Object.defineProperty(error, PRIVACY_START_UNSUPPORTED, {
+    value: true,
+    enumerable: false,
+  });
+  return error;
+}
+
+export function supportsRemoteDesktopPrivacyStart(
+  caps: RemoteDesktopCapabilities | null | undefined,
+): boolean {
+  return (
+    caps?.canControl === true &&
+    caps.autoControl === true &&
+    caps.privacyScreen === true &&
+    caps.privacyScreenOnStart === true
+  );
+}
+
+export function isRemoteDesktopPrivacyStartUnsupported(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as PrivacyStartUnsupportedError)[PRIVACY_START_UNSUPPORTED] === true
+  );
+}
 
 async function withPrivacyDeadline<T>(
   pending: Promise<T>,
@@ -49,6 +88,8 @@ export type DesktopViewerRequest = <T>(
 
 interface ViewerConnectOptions {
   displayId?: string;
+  requireDisplay?: boolean;
+  multiDisplay?: boolean;
   resume?: boolean;
   takeover?: boolean;
   isCurrent: () => boolean;
@@ -65,6 +106,8 @@ export class RemoteDesktopViewerSession {
   private generation = 0;
   private active: RemoteDesktopLease | null = null;
   private windowDisplays: Set<string> | null = null;
+  private canSwitchInputSource = false;
+  private switchableDisplays: Set<string> | null = null;
   private lastWindowSerial = -1;
   private controlPending: Promise<unknown> | null = null;
   private controlGeneration = 0;
@@ -138,16 +181,30 @@ export class RemoteDesktopViewerSession {
       protectedStart !== false &&
       (protectedStart !== true ||
         options.control !== true ||
-        caps.canControl !== true ||
-        caps.autoControl !== true ||
-        caps.privacyScreen !== true ||
-        caps.privacyScreenOnStart !== true)
-    )
-      throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+        !supportsRemoteDesktopPrivacyStart(caps))
+    ) {
+      const unsupported =
+        protectedStart === true &&
+        options.control === true &&
+        caps.platform === "win32" &&
+        caps.canControl === true &&
+        caps.autoControl === true &&
+        caps.privacyScreen === true &&
+        caps.displays.length > 0 &&
+        (!caps.permissions ||
+          (desktopPermissionReady(caps.permissions.screenRecording) &&
+            desktopPermissionReady(caps.permissions.accessibility))) &&
+        caps.privacyScreenOnStart !== true;
+      throw unsupported
+        ? createPrivacyStartUnsupportedError()
+        : new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+    }
     const display = options.screen
       ? { id: "live-screen" }
-      : (caps.displays.find((d) => d.id === options.displayId) ??
-        caps.displays[0]);
+      : options.requireDisplay && options.displayId !== undefined
+        ? caps.displays.find((d) => d.id === options.displayId)
+        : (caps.displays.find((d) => d.id === options.displayId) ??
+          caps.displays[0]);
     if (protectedStart && options.displayId !== undefined && display?.id !== options.displayId)
       throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
     if (!display) throw new Error("DESKTOP_DISPLAY_MISSING");
@@ -184,6 +241,9 @@ export class RemoteDesktopViewerSession {
             : options.resume
               ? { resume: true }
               : {}),
+          ...(options.multiDisplay && caps.multiDisplay === true && !options.handoff && !options.screen
+            ? { multiDisplay: true }
+            : {}),
           ...(options.control && caps.autoControl && caps.canControl
             ? { control: true }
             : {}),
@@ -254,9 +314,16 @@ export class RemoteDesktopViewerSession {
     }
     lease.controlling = lease.controlling === true;
     this.active = lease;
-    this.windowDisplays = caps.windowDisplay === true && !lease.window && !lease.screen
+    const displayIds = !lease.window && !lease.screen
       ? new Set(caps.displays.map((display) => display.id))
       : null;
+    this.windowDisplays = caps.windowDisplay === true ? displayIds : null;
+    this.switchableDisplays =
+      !lease.privacyActive &&
+      (caps.windowDisplay === true || caps.multiDisplay === true)
+        ? displayIds
+        : null;
+    this.canSwitchInputSource = caps.switchInputSource === true && !lease.screen;
     this.lastWindowSerial = -1;
     return { caps, lease };
   }
@@ -340,7 +407,8 @@ export class RemoteDesktopViewerSession {
   async switchDisplay(displayId: string, serial?: number): Promise<RemoteDesktopLease | null> {
     const lease = this.active;
     if (!lease?.controlling) throw new Error("DESKTOP_VIEW_ONLY");
-    if (!this.windowDisplays?.has(displayId) || this.controlPending) return null;
+    const allowed = serial === undefined ? this.switchableDisplays : this.windowDisplays;
+    if (lease.privacyActive || !allowed?.has(displayId) || this.controlPending) return null;
     const generation = ++this.controlGeneration;
     const check = () => {
       if (this.active !== lease || generation !== this.controlGeneration || !lease.controlling)
@@ -382,6 +450,22 @@ export class RemoteDesktopViewerSession {
     );
     check();
     return result?.moved === true;
+  }
+
+  async switchInputSource(): Promise<boolean> {
+    const lease = this.active;
+    if (!lease?.controlling || !this.canSwitchInputSource || this.controlPending)
+      return false;
+    const check = () => {
+      if (this.active !== lease || !lease.controlling || this.controlPending)
+        throw new Error("DESKTOP_LEASE_EXPIRED");
+    };
+    const result = await this.request<{ switched: boolean }>(
+      { op: "switchInputSource", lease: lease.lease },
+      check,
+    );
+    check();
+    return result?.switched === true;
   }
 
   async fitDisplay(
@@ -477,6 +561,8 @@ export class RemoteDesktopViewerSession {
     const lease = this.active;
     this.active = null;
     this.windowDisplays = null;
+    this.switchableDisplays = null;
+    this.canSwitchInputSource = false;
     this.controlPending = null;
     this.controlGeneration++;
     this.releaseUnconfirmed = false;
@@ -512,6 +598,8 @@ export function handoffWindowCapabilities(
     ...(caps.backgroundViewing ? { backgroundViewing: true } : {}),
     ...(caps.cursorOverlay ? { cursorOverlay: true } : {}),
     ...(caps.viewerHidden ? { viewerHidden: true } : {}),
+    ...(caps.extendedKeys ? { extendedKeys: true } : {}),
+    ...(caps.switchInputSource ? { switchInputSource: true } : {}),
     handoffWindow: true,
   };
 }

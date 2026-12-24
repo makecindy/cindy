@@ -37,7 +37,7 @@ vi.mock('../useBotGroupVoiceInput', () => {
 }) }; });
 
 const mocks = vi.hoisted(() => ({
-  status: vi.fn(), react: vi.fn(), reactors: vi.fn(), readers: vi.fn(), thread: vi.fn(), followThread: vi.fn(), reply: vi.fn(), createInvite: vi.fn(), previewInvite: vi.fn(), acceptInvite: vi.fn(), manage: vi.fn(),
+  status: vi.fn(), react: vi.fn(), reactorsPage: vi.fn(), readers: vi.fn(), thread: vi.fn(), followThread: vi.fn(), reply: vi.fn(), createInvite: vi.fn(), previewInvite: vi.fn(), acceptInvite: vi.fn(), manage: vi.fn(),
   mask: vi.fn(), mentions: vi.fn(), refresh: vi.fn(), shareToMain: vi.fn(), ownerCurrent: true,
   owner: { dataOwnerId: 'account-a' as string | null, generation: 1 },
   materialize: vi.fn(async (files: readonly AttachedFile[]) => [...files]),
@@ -76,14 +76,14 @@ beforeEach(() => {
   mocks.mask.mockResolvedValue({ ok: false, errorCode: 'UNSUPPORTED_OPERATION' });
   mocks.mentions.mockResolvedValue({ ok: true, mentions: [{ messageId: 'question', sequence: '1' }], hasMore: false });
   mocks.react.mockResolvedValue({ ok: true });
-  mocks.reactors.mockResolvedValue({ ok: true, reactors: [] });
+  mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: [] });
   mocks.readers.mockResolvedValue({ ok: true, readers: { messageId: 'm1', eligibleCount: 1, readCount: 0, listed: true, readers: [] } });
   mocks.thread.mockResolvedValue({ ok: true, root: message, replies: [], hasMore: false });
   mocks.createInvite.mockResolvedValue({ ok: true, link: 'cindy://chat-invite/test', expiresAt: '' });
   mocks.previewInvite.mockResolvedValue({ ok: true, groupId: 'room', name: 'Invited group', inviterName: 'Host' });
   mocks.acceptInvite.mockResolvedValue({ ok: true, groupId: 'room' });
   mocks.manage.mockResolvedValue({ ok: true });
-  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { onSelectionContextMenuAddToChat: () => () => {}, maker: {
     chatServer: mocks, onBotGroupChanged: () => () => {},
   } } });
 });
@@ -275,6 +275,7 @@ describe('chat interaction controls', () => {
       Object.defineProperty(window, 'electronAPI', {
         configurable: true,
         value: {
+          onSelectionContextMenuAddToChat: () => () => {},
           onAuthStateChange: (cb: NonNullable<typeof authChanged>) => {
             authChanged = cb;
             return () => { if (authChanged === cb) authChanged = undefined; };
@@ -336,6 +337,7 @@ describe('chat interaction controls', () => {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
+        onSelectionContextMenuAddToChat: () => () => {},
         onAuthStateChange: (cb: NonNullable<typeof authChanged>) => {
           authChanged = cb;
           return () => { if (authChanged === cb) authChanged = undefined; };
@@ -1050,12 +1052,13 @@ describe('chat interaction controls', () => {
     expect(fireEvent.mouseDown(sendButton)).toBe(true);
   });
 
-  it('closes from the square button surface outside the icon and retains the standard focus treatment', () => {
+  it('closes from the square hit area and uses the rounded chrome hover treatment', () => {
     const onClose = vi.fn();
     render(<ChatThreadPanel group={group} rootId="root" onClose={onClose} />);
     const close = screen.getByRole('button', { name: 'bots.close' });
     expect(close.className).toContain('w-8 rounded-none px-0');
-    expect(close.className).toContain('[&::before]:rounded-full');
+    expect(close.classList.contains('[&.cindy-button::before]:rounded-full')).toBe(true);
+    expect(close.classList.contains('enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)]')).toBe(true);
     expect(close.className).toContain('focus-visible:ring-2');
     expect(close.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
     fireEvent.click(close, { clientX: 1, clientY: 1 });
@@ -1229,7 +1232,7 @@ describe('chat interaction controls', () => {
       ? new Promise(resolve => { olderReads.push(resolve); })
       : Promise.resolve({ ok: true, root: message, replies: [latest], hasMore: true }));
     let push!: (event: { groupId: string }, stamp: unknown) => void;
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { onSelectionContextMenuAddToChat: () => () => {}, maker: {
       chatServer: mocks, onBotGroupChanged: (listener: typeof push) => { push = listener; return () => {}; },
     } } });
 
@@ -1479,14 +1482,14 @@ describe('chat interaction controls', () => {
     const rerender = (revisions: Pick<BotGroupDetail, 'reactionRevision' | 'reactionRevisions'>) =>
       view.rerender(<Tooltip.Provider>{thread(revisions)}</Tooltip.Provider>);
     await screen.findByRole('button', { name: k('reactionCount') });
-    await waitFor(() => expect(mocks.reactors).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.reactorsPage).toHaveBeenCalledTimes(1));
     rerender({ reactionRevision: 0, reactionRevisions: { root: 1, other: 1 } });
     await act(async () => {});
-    expect(mocks.reactors).toHaveBeenCalledTimes(1);
+    expect(mocks.reactorsPage).toHaveBeenCalledTimes(1);
     rerender({ reactionRevision: 0, reactionRevisions: { root: 2, other: 1 } });
-    await waitFor(() => expect(mocks.reactors).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.reactorsPage).toHaveBeenCalledTimes(2));
     rerender({ reactionRevision: 1, reactionRevisions: {} });
-    await waitFor(() => expect(mocks.reactors).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(mocks.reactorsPage).toHaveBeenCalledTimes(3));
   });
 
   it('uses the refreshed Thread root reaction state while the main timeline remains stale', async () => {

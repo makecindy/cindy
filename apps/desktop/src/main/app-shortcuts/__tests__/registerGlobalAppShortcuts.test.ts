@@ -83,6 +83,7 @@ function commitHostBinding(code: string | ReturnType<typeof key>) {
 describe('desktop global shortcuts', () => {
   const showMainWindow = vi.fn();
   const captureRegion = vi.fn();
+  const originalDirectory = getUserDataDir();
   let stop: (() => void) | undefined;
   beforeAll(() => {
     registerAppShortcutIpc();
@@ -97,6 +98,7 @@ describe('desktop global shortcuts', () => {
   beforeEach(async () => {
     vi.stubEnv('XDT_DISABLE_GLOBAL_SHORTCUTS', '');
     native.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-shortcut-'));
+    configureUserDataDir(native.directory);
     native.keys.clear();
     native.focusedWindow.webContents.send.mockClear();
     showMainWindow.mockClear();
@@ -109,6 +111,7 @@ describe('desktop global shortcuts', () => {
     stop?.();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    configureUserDataDir(originalDirectory);
     fs.rmSync(native.directory, { recursive: true, force: true });
   });
 
@@ -169,9 +172,7 @@ describe('desktop global shortcuts', () => {
     vi.stubEnv('DISPLAY', ':0');
     vi.stubEnv('WAYLAND_DISPLAY', '');
     vi.stubEnv('XDG_SESSION_TYPE', 'x11');
-    const originalDirectory = getUserDataDir();
     const originalSession = getActiveAppSession();
-    configureUserDataDir(native.directory);
     const combo = { ...key('KeyU'), ctrl: true, alt: true };
     const accelerator = 'Ctrl+Alt+U';
     const voiceKey = { code: 'KeyU', key: 'u', modifiers: { ctrl: true, alt: true, meta: false, shift: false, fn: false } };
@@ -220,21 +221,18 @@ describe('desktop global shortcuts', () => {
       stop?.();
       stop = undefined;
       commitVolatileAppSession(originalSession.mode, originalSession.dataOwnerId);
-      configureUserDataDir(originalDirectory);
       vi.useRealTimers();
     }
   });
 
   it('restores the main window key when the next X11 account uses a different bare voice function key', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    const originalDirectory = getUserDataDir();
     const originalSession = getActiveAppSession();
     vi.useFakeTimers();
     vi.stubEnv('DISPLAY', ':0');
     vi.stubEnv('WAYLAND_DISPLAY', '');
     vi.stubEnv('XDG_SESSION_TYPE', 'x11');
     Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
-    configureUserDataDir(native.directory);
     const startListener = vi.spyOn(LinuxX11FunctionKeyShortcutListener.prototype, 'setShortcut').mockResolvedValue({ ok: true });
     const selectVoice = (owner: string, code: string) => {
       commitVolatileAppSession('cloud', owner);
@@ -269,7 +267,6 @@ describe('desktop global shortcuts', () => {
       await applyVoice();
       Object.defineProperty(process, 'platform', platform);
       commitVolatileAppSession(originalSession.mode, originalSession.dataOwnerId);
-      configureUserDataDir(originalDirectory);
       vi.useRealTimers();
     }
   });
@@ -470,11 +467,20 @@ describe('desktop global shortcuts', () => {
     }
   });
 
-  it('reserves a migrated key through disk replacement and releases it on failure', async () => {
+  it('reserves a migrated key only after authorization and reports it only after the file is replaced', async () => {
     stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
-    const apply = (code: string) => appShortcutsPortableSettings.applyPatch(() => ({
-      'show-main-window': key(code),
-    }));
+    const select = vi.fn((code: string) => ({ 'show-main-window': key(code) }));
+    const reportWritten = vi.fn();
+    const apply = (code: string, publishLocked?: (publish: () => void) => Promise<void>) =>
+      appShortcutsPortableSettings.applyPatch(() => select(code), undefined, publishLocked, reportWritten);
+    const original = disk();
+    await expect(apply('F19', async () => {
+      expect(select).not.toHaveBeenCalled();
+      expect(native.keys.has('F19')).toBe(false);
+      throw new Error('migration retired');
+    })).rejects.toThrow('migration retired');
+    expect(disk()).toEqual(original);
+    expect(reportWritten).not.toHaveBeenCalled();
     vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
       expect(native.keys.has('F19')).toBe(true);
       throw new Error('disk full');
@@ -482,8 +488,10 @@ describe('desktop global shortcuts', () => {
     await expect(apply('F19')).rejects.toThrow('disk full');
     expect(native.keys.has('F19')).toBe(false);
     expect(disk()['show-main-window']).toBeUndefined();
+    expect(reportWritten).not.toHaveBeenCalled();
     expect(await apply('F19')).toBe(true);
     expect(await apply('F20')).toBe(false);
+    expect(reportWritten.mock.calls).toEqual([[['show-main-window']], [[]]]);
     expect(disk()['show-main-window']).toEqual(key('F19'));
     native.keys.get('F19')!();
     expect(showMainWindow).toHaveBeenCalledOnce();

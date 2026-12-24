@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import {
   MODEL_GROUP_SOURCE_PREFERENCE_LIMIT,
   DEFAULT_MODEL_GROUP_TIER,
@@ -20,7 +22,7 @@ import { ownerScopedPath } from '../ownerContext.js';
 
 const log = desktopMakerLogger.child('model-groups-store');
 
-const STORED_KEYS = ['routes', 'sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoReservePercent', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
+const STORED_KEYS = ['routes', 'sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoReservePercent', 'autoEffort', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
 
 function storedOverrides(next: ModelGroupsConfig): Partial<ModelGroupsConfig> {
   return {
@@ -31,6 +33,7 @@ function storedOverrides(next: ModelGroupsConfig): Partial<ModelGroupsConfig> {
     ...(next.autoStrategy && Object.keys(next.autoStrategy).length > 0 ? { autoStrategy: next.autoStrategy } : {}),
     ...(next.autoSwitchOff?.length ? { autoSwitchOff: next.autoSwitchOff } : {}),
     ...(next.autoReservePercent && Object.keys(next.autoReservePercent).length > 0 ? { autoReservePercent: next.autoReservePercent } : {}),
+    ...(next.autoEffort && Object.keys(next.autoEffort).length > 0 ? { autoEffort: next.autoEffort } : {}),
     ...(next.autoSources && Object.keys(next.autoSources).length > 0 ? { autoSources: next.autoSources } : {}),
     ...(next.autoExceptions && Object.keys(next.autoExceptions).length > 0 ? { autoExceptions: next.autoExceptions } : {}),
     ...(next.autoModelShown && Object.keys(next.autoModelShown).length > 0 ? { autoModelShown: next.autoModelShown } : {}),
@@ -53,10 +56,29 @@ const ownerScope = () => ownerScopedPath('model-groups.json');
 let catalog: { scope: string; value: SourceCatalog } | null = null;
 let effective: { stored: ModelGroupsConfig; catalog: SourceCatalog | null; config: ModelGroupsConfig } | null = null;
 let forSelected: { stored: ModelGroupsConfig; catalog: SourceCatalog | null; config: ModelGroupsConfig } | null = null;
+const remoteCatalogListeners = new Set<() => void>();
 
+export function onModelGroupRemoteCatalogChanged(listener: () => void): () => void {
+  remoteCatalogListeners.add(listener);
+  return () => remoteCatalogListeners.delete(listener);
+}
 
-export function setModelGroupSourceCatalog(value: SourceCatalog): void {
-  catalog = { scope: ownerScope(), value };
+function sameRemoteSources(a?: ReadonlyMap<string, unknown>, b?: ReadonlyMap<string, unknown>): boolean {
+  return a === b || (!a?.size && !b?.size) || isDeepStrictEqual(a, b);
+}
+
+export function setModelGroupSourceCatalog(value: SourceCatalog, retryOnDisplay = false): void {
+  const scope = ownerScope();
+  const previous = catalog?.scope === scope ? catalog.value : null;
+  catalog = { scope, value };
+  if (remoteCatalogListeners.size === 0) return;
+  if (!retryOnDisplay && sameRemoteSources(previous?.remote, value.remote)
+    && sameRemoteSources(previous?.remotePluginEngines, value.remotePluginEngines)) return;
+  for (const listener of remoteCatalogListeners) listener();
+}
+
+export function readModelGroupSourceCatalog(): SourceCatalog | null {
+  return catalog?.scope === ownerScope() ? catalog.value : null;
 }
 
 export function onModelGroupsStoredChanged(listener: () => void): () => void {
@@ -90,7 +112,7 @@ export function hasModelGroup(groupId: string): boolean {
   return findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: groupId }) !== null;
 }
 
-export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoReservePercent', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
+export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoReservePercent', 'autoEffort', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
 export type ModelGroupsKeptField = typeof MODEL_GROUPS_KEPT_FIELDS[number];
 
 function applySourceRowEdit(
@@ -193,6 +215,7 @@ function modelGroupsPatch(
     autoStrategy: pick('autoStrategy') ?? {},
     autoSwitchOff: pick('autoSwitchOff') ?? [],
     autoReservePercent: pick('autoReservePercent') ?? {},
+    autoEffort: pick('autoEffort') ?? {},
     autoSources: pick('autoSources') ?? {},
     autoExceptions: pick('autoExceptions') ?? {},
     autoModelShown: pick('autoModelShown') ?? {},

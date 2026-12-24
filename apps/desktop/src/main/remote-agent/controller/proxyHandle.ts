@@ -249,6 +249,11 @@ export interface SharedReconnectSendEvidence {
   failure?: { kind: 'preparation' | 'rejected' | 'not-written' | 'unconfirmed'; error: unknown };
 }
 
+export interface SharedAccessTeardown extends AgentSessionTeardownOptions {
+  reason: 'account-boundary';
+  sharedAccessEnd: 'shared-grant-expired' | 'shared-permission-changed';
+}
+
 export interface RemoteHandleDeps {
   runId?: string;
   sendDiagnosticHop?: RemoteSendHop;
@@ -297,8 +302,8 @@ export interface RemoteAgentHandleController {
   emitLocalEvent(event: AgentEvent): void;
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest): Promise<RemoteAgentReply> | null;
-  onClosed(reason: string, message?: string, runId?: string): void;
-  onInterrupted(close: { reason: string; runId: string; endedRun?: 'native' | 'manual' }, onUnsettled?: () => void): void;
+  onClosed(reason: string, message?: string, runId?: string, errorCode?: string): void;
+  onInterrupted(close: { reason: string; runId: string; endedRun?: 'native' | 'manual' | 'unclaimed' }, onUnsettled?: () => void): void;
   onIdleReclaimed(onDrained: (unfinished: boolean) => void): void;
   afterQueuedEvents(onDrained: () => void): void;
   hasActiveTurn(): boolean;
@@ -456,7 +461,28 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     return disposal;
   };
 
-  const teardown = async (mode: 'close' | 'detach', opts?: AgentSessionTeardownOptions) => {
+  const endSharedTurn = (reason: SharedAccessTeardown['sharedAccessEnd']) => {
+    if (disposed || !hasActiveProductTurn()) return;
+    const owner = sendOwnerOptions;
+    const wasTerminal = terminalEventDelivered;
+    interruption += 1;
+    lastCloseDiagnostic = { reason, recoveryReason: REMOTE_RUN_MANUAL_RECOVERY_REASON };
+    return (): AgentEvent | undefined => {
+      const observed = readSessionSendTerminalStatus(owner);
+      if (abortRequested || observed === 'settled' || (observed === undefined && wasTerminal)) return;
+      terminalEventDelivered = true;
+      return markSessionSendTerminal(owner, { type: 'error', source: eventSource, data: {
+        message: reason === 'shared-grant-expired'
+          ? '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task authorization expired. Check existing results before continuing.'
+          : '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task access changed. Check existing results before continuing.',
+        reason: REMOTE_RUN_MANUAL_RECOVERY_REASON, isTerminal: true, remoteCloseReason: reason,
+        sdkError: `Shared task interrupted (${reason})`,
+      } });
+    };
+  };
+
+  const teardown = async (mode: 'close' | 'detach', opts?: AgentSessionTeardownOptions | SharedAccessTeardown) => {
+    const finalEvent = opts && 'sharedAccessEnd' in opts ? endSharedTurn(opts.sharedAccessEnd) : undefined;
     teardownRequested = true;
     activeTurn = false;
     deps.cancelPendingConfirmations?.();
@@ -465,7 +491,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     if (reason === 'account-boundary') {
       const [remote, local] = await Promise.allSettled([
         Promise.resolve().then(() => link.close(mode, wireReason)),
-        dispose(),
+        dispose(finalEvent),
       ]);
       if (remote.status === 'rejected') {
         deps.log?.warn('remote agent: account-boundary close notification failed', {
@@ -1159,7 +1185,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         onUnsettled?.();
         if (sendOwnerOptions === ownerOptions) terminalEventDelivered = true;
         return [markSessionSendTerminal(ownerOptions, { type: 'error', source: eventSource, data: {
-          message: endedRun === 'manual'
+          message: endedRun === 'manual' || endedRun === 'unclaimed'
             ? '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.'
             : '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
           reason: interruptionReason, isTerminal: true,
@@ -1168,9 +1194,11 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         } }), { type: 'done', source: eventSource, data: { reason: interruptionReason } }];
       });
     },
-    onClosed(reason, message, runId = deps.client?.runId) {
+    onClosed(reason, message, runId = deps.client?.runId, errorCode) {
       if (disposed) return;
-      lastCloseDiagnostic = { reason, ...(runId ? { runId } : {}) };
+      const recoveryReason = reason === 'read-failed' && errorCode === 'REMOTE_AGENT_SHARE_UNAVAILABLE'
+        ? REMOTE_RUN_MANUAL_RECOVERY_REASON : undefined;
+      lastCloseDiagnostic = { reason, ...(runId ? { runId } : {}), recoveryReason };
       const pendingAccountMessage = claude && !liveQuotaProgress?.cancelled && !liveQuotaProgress?.observed
         ? accountErrorMessage(liveQuotaProgress?.deferredAccountError) : undefined;
       for (const projected of projection.flush()) queue.push(projected);
@@ -1197,8 +1225,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
               remoteCloseReason: reason,
               ...(runId ? { remoteRunId: runId } : {}),
               sdkError: `Remote agent stream closed (${reason})${runId ? `; runId: ${runId}` : ''}`,
-              reason: reason === 'controller-disconnected' ? 'user-revoked'
-                : reason === 'unreachable' ? 'remote_agent_lost' : 'remote_agent_closed',
+              reason: recoveryReason ?? (reason === 'controller-disconnected' ? 'user-revoked'
+                : reason === 'unreachable' ? 'remote_agent_lost' : 'remote_agent_closed'),
             },
             source: eventSource,
           });

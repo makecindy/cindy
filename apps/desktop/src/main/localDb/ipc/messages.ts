@@ -21,6 +21,7 @@ import {
   lt,
   gt,
   desc,
+  inArray,
   isNull,
   or,
   sql,
@@ -33,6 +34,7 @@ import { projectMcpAppHistory } from '../../mcp-apps/history.js';
 import { getDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import { latestVisiblePreviewRow } from '../latestMessageText';
+import { parseNavIndexPageOptions, readSessionNavIndex } from '../messageNavIndex';
 import { finishMessageEdit, publishMessagePreview } from './messageEditExecutionCore.js';
 import { dailySessionUsage, messages, sessions } from '../schema';
 import { messageRowid, supersedeRetriedUserTurnWithPorts } from '../retriedUserTurnSupersede.js';
@@ -63,6 +65,7 @@ import {
   mergeDismissedIntoErrorContent,
 } from '../../../shared/interruptedTurn.js';
 import { turnEstimateAmounts } from '../../../shared/turnEstimateAmounts.js';
+import { mediaValueEstimates } from '../../../shared/mediaValueEstimates.js';
 import { readSessionCostDetails } from '../../usage/sessionCostDetails.js';
 import {
   addCompatibleRegionalMoney,
@@ -94,7 +97,7 @@ import { hasTaskChangeListener, publishTaskChange } from '../taskEvents.js';
 import { createMessageClearRecovery } from '../messageClearRecovery.js';
 import { markLatestAgentHandoffConsumedWithPorts } from '../agentHandoffPendingQueries.js';
 
-export { listMessagesForAgentHandoff, readAgentHandoffHistoryPage, readAutoReviewHistoryPage } from '../agentHandoffHistory.js';
+export { listMessagesForAgentHandoff, readAgentHandoffHistoryPage, readReplayHistoryPage, readAutoReviewHistoryPage } from '../agentHandoffHistory.js';
 export { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../contextRebuildQueries.js';
 export { findForkParentSessionId, findPendingAgentHandoff, findPendingForkOrigin } from '../agentHandoffPendingQueries.js';
 
@@ -380,6 +383,12 @@ export function registerMessageIpc(
     },
   );
 
+  ipcMain.handle('local-db:messages:nav-index', async (event, sessionId: unknown, opts?: unknown) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    const sid = requireString(sessionId, 'sessionId');
+    return readSessionNavIndex(sid, parseNavIndexPageOptions(opts));
+  });
+
   ipcMain.handle('local-db:messages:estimatedSessionValue', async (_e, sessionId: unknown, options?: { includeBreakdown?: boolean; clientId?: unknown }) => {
     const sid = requireString(sessionId, 'sessionId');
     if (options?.includeBreakdown === true && options.clientId !== undefined) {
@@ -411,13 +420,14 @@ export function registerMessageIpc(
     const rows = await db
       .select({
         clientId: messages.clientId,
+        role: messages.role,
         agentMeta: messages.agentMeta,
       })
       .from(messages)
       .where(
         and(
           eq(messages.sessionId, sid),
-          eq(messages.role, 'assistant'),
+          inArray(messages.role, ['assistant', 'user']),
           isNull(messages.rewindAt),
           ...visibleConds,
         ),
@@ -1218,7 +1228,7 @@ export async function updateAgentMeta(
 }
 
 export function extractEstimatedSessionValueEntries(
-  rows: Array<{ clientId: string; agentMeta: string | null }>,
+  rows: Array<{ clientId: string; agentMeta: string | null; role?: string }>,
 ): EstimatedSessionValueEntry[] {
   const entries: EstimatedSessionValueEntry[] = [];
   for (const row of rows) {
@@ -1233,6 +1243,12 @@ export function extractEstimatedSessionValueEntries(
       continue;
     }
     if (!meta) continue;
+    if (row.role === 'user') {
+      const [media, ...moreMedia] = mediaValueEstimates(meta);
+      if (media) entries.push({ clientId: row.clientId, money: media, ...(moreMedia.length ? { additionalEstimates: moreMedia } : {}) });
+      continue;
+    }
+    if (row.role !== undefined && row.role !== 'assistant') continue;
     const [money, ...additionalEstimates] = turnEstimateAmounts(meta);
     if (!money) continue;
     entries.push({

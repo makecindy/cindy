@@ -82,7 +82,8 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { ghostPluginSummary } from './lib/ghostPluginDetailModel';
-import { ghostPrimaryAction } from './lib/ghostPluginViewModel';
+import { ghostPluginIconSource, ghostPrimaryAction } from './lib/ghostPluginViewModel';
+import { useProjectedInstalledPluginIcon } from './lib/usePluginMarketIcon';
 import { PluginIdentityUseRow } from './PluginIdentityUseRow';
 import { PluginLimitedList, PluginPermissionList, usePluginPermissionFacts, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
 import {
@@ -269,6 +270,11 @@ export function GhostPluginDetailView({
   const localShareAvailable = !remote && ghost?.publishingSource?.kind === 'local' &&
     ghost.approval.state === 'approved' && ghost.namespaceState === 'confirmed' && (ghost.namespace === null || ghost.namespace === 'local') &&
     !ghost.builtin;
+  const detailIcon = useProjectedInstalledPluginIcon({
+    iconDataUrl: detail.iconDataUrl,
+    localIconDataUrl: ghostPluginIconSource(ghost?.iconDataUrl),
+    marketItem,
+  });
 
   if (shareManageEngine) {
     return (
@@ -293,7 +299,7 @@ export function GhostPluginDetailView({
 
   return (
     <PluginDetailReviewNavigation identity={`installed:${detail.id}`}
-      onShowDetails={onShowDetails}
+      marketItem={marketItem} onShowDetails={onShowDetails}
       pluginId={!remote && marketItem?.sourceType === 'server' ? marketItem.pluginId : undefined}
       name={detail.name} installedVersion={detail.version} onChanged={onReviewChanged}>
     {({ openReviews, showShortcut, leaveDetail, renderDetails }) => (
@@ -309,7 +315,7 @@ export function GhostPluginDetailView({
           {openReviews ? <span hidden={!showShortcut} className={showShortcut ? undefined : 'hidden'}>
             <Button variant="secondary" size="sm" onClick={openReviews}>{t('settings.ghosts.reviews.view')}</Button>
           </span> : null}
-          {sharePluginId ? <PluginShareButton pluginId={sharePluginId} /> : localShareAvailable && ghost ? <PluginShareButton ghost={ghost} /> : null}
+          {sharePluginId ? <PluginShareButton pluginId={sharePluginId} allowReview={!remote} onReviewChanged={onReviewChanged} /> : localShareAvailable && ghost ? <PluginShareButton ghost={ghost} /> : null}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Tip text={t('settings.ghosts.detail.moreActions')}>
@@ -378,8 +384,15 @@ export function GhostPluginDetailView({
           byokManaged={Boolean(detail.byokManagedBy)}
           installationPending={installationPending}
           versionLabel={updateVersion ? 'installed' : 'current'}
-          iconDataUrl={detail.iconDataUrl}
-          onIconLoadError={onIconLoadError}
+          iconDataUrl={detailIcon.iconDataUrl}
+          placeholderIconDataUrl={detailIcon.placeholderIconDataUrl}
+          iconAbsent={detailIcon.iconAbsent}
+          onIconLoad={detailIcon.onIconLoad}
+          onIconLoadError={
+            detailIcon.onIconLoadError
+              ? () => detailIcon.onIconLoadError?.(onIconLoadError)
+              : onIconLoadError
+          }
           sourceNotice={byokProviderNames ? (
             <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
               <span>{t('newChat.pluginEngines.byokManagedInstallation')}</span> · <span>{t('newChat.pluginEngines.byokManaged', { name: byokProviderNames })}</span>

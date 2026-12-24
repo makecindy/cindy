@@ -6,16 +6,34 @@ import { createLogger } from '@/lib/logger';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
 import { toast } from '@/lib/toast';
-import { extendSessionHistoryLocation, locateSessionHistoryHit, type SessionHistoryLocation } from '../lib/sessionHistoryLocation';
+import {
+  extendSessionHistoryLocation,
+  locateSessionHistoryHit,
+  locateSessionNavTarget,
+  type SessionHistoryLocation,
+} from '../lib/sessionHistoryLocation';
 
 const log = createLogger('CCAgentSessionView');
+const pendingHistorySearchCancelers = new Map<string, Set<() => void>>();
+
+export function cancelPendingHistorySearch(sessionId: string): void {
+  const listeners = pendingHistorySearchCancelers.get(sessionId);
+  if (!listeners) return;
+  for (const listener of [...listeners]) {
+    listener();
+  }
+}
 
 export function useSessionMessageNavigation(
   sessionId: string | undefined,
   clearedAt: string | null | undefined,
   searchBoundary: number | undefined,
   isBotSearch: boolean,
+  options?: {
+    locateCloudMessage?: (clientId: string) => Promise<boolean>;
+  },
 ) {
+  const locateCloudMessage = options?.locateCloudMessage;
   const { t } = useTranslation();
   const [focusedMessageTarget, setFocusedMessageTarget] = useState<{
     clientId: string;
@@ -30,6 +48,7 @@ export function useSessionMessageNavigation(
   useEffect(() => { setFocusedMessageTarget(null); }, [sessionId]);
 
   const searchGeneration = useRef(0);
+  const pendingHistorySearchGeneration = useRef<number | null>(null);
   const [readingLocation, setReadingLocation] = useState<SessionHistoryLocation | null>(null);
   const readingRef = useRef<SessionHistoryLocation | null>(null);
   const changeReadingLocation = useCallback((next: SessionHistoryLocation | null) => {
@@ -45,6 +64,42 @@ export function useSessionMessageNavigation(
       readingRef.current = null;
     };
   }, [sessionId, clearedAt, searchBoundary, isBotSearch, changeReadingLocation]);
+  const exitReadingLocation = useCallback(() => {
+    searchGeneration.current++;
+    setFocusedMessageTarget(null);
+    changeReadingLocation(null);
+  }, [changeReadingLocation]);
+  const locateNavRailTarget = useCallback(
+    async (clientId: string, isCurrent?: () => boolean): Promise<boolean> => {
+      if (!sessionId) return false;
+      const generation = ++searchGeneration.current;
+      const current = () =>
+        generation === searchGeneration.current && (isCurrent ? isCurrent() : true);
+      try {
+        const result = await locateSessionNavTarget(
+          sessionId,
+          clientId,
+          searchBoundary,
+          readingRef.current,
+          current,
+        );
+        if (!current()) return false;
+        if (!result) {
+          toast.error(t('ccAgent.search.jumpFailed'));
+          return false;
+        }
+        changeReadingLocation(result.location);
+        return true;
+      } catch (error) {
+        if (current()) {
+          log.warn('Failed to locate nav rail target:', error);
+          toast.error(t('ccAgent.search.jumpFailed'));
+        }
+        return false;
+      }
+    },
+    [sessionId, searchBoundary, changeReadingLocation, t],
+  );
   const resumeTimeline = useCallback(async (anchor?: ChatMessage) => {
     const reading = readingRef.current;
     if (!reading) return;
@@ -65,19 +120,53 @@ export function useSessionMessageNavigation(
   useEffect(() => {
     if (!sessionId) return;
     let cancelled = false;
+    const cancelPending = () => {
+      if (
+        pendingHistorySearchGeneration.current === null ||
+        pendingHistorySearchGeneration.current !== searchGeneration.current
+      ) {
+        return;
+      }
+      pendingHistorySearchGeneration.current = null;
+      searchGeneration.current++;
+    };
+    let listeners = pendingHistorySearchCancelers.get(sessionId);
+    if (!listeners) {
+      listeners = new Set();
+      pendingHistorySearchCancelers.set(sessionId, listeners);
+    }
+    listeners.add(cancelPending);
     const unsubscribe = subscribeChatTaskFocus((focusSessionId, clientId, source) => {
       if (cancelled || focusSessionId !== sessionId) return;
       const generation = ++searchGeneration.current;
       const current = () => !cancelled && generation === searchGeneration.current;
       if (source === 'history-search') {
+        pendingHistorySearchGeneration.current = generation;
         void locateSessionHistoryHit(sessionId, clientId, searchBoundary, isBotSearch, readingRef.current, current)
-          .then(result => {
+          .then(async (result) => {
             if (!current()) return;
-            if (!result) throw new Error('Search hit unavailable');
-            changeReadingLocation(result.location);
-            requestFocusMessage(clientId);
+            if (result) {
+              changeReadingLocation(result.location);
+              requestFocusMessage(clientId);
+              return;
+            }
+            if (clientId.startsWith('cloud-history:') && locateCloudMessage) {
+              const found = await locateCloudMessage(clientId);
+              if (!current()) return;
+              if (found) {
+                changeReadingLocation(null);
+                requestFocusMessage(clientId);
+                return;
+              }
+            }
+            throw new Error('Search hit unavailable');
           })
-          .catch(() => { if (current()) toast.error(t('ccAgent.search.jumpFailed')); });
+          .catch(() => { if (current()) toast.error(t('ccAgent.search.jumpFailed')); })
+          .finally(() => {
+            if (pendingHistorySearchGeneration.current === generation) {
+              pendingHistorySearchGeneration.current = null;
+            }
+          });
         return;
       }
       changeReadingLocation(null);
@@ -107,9 +196,12 @@ export function useSessionMessageNavigation(
     });
     return () => {
       cancelled = true;
+      pendingHistorySearchGeneration.current = null;
+      listeners.delete(cancelPending);
+      if (listeners.size === 0) pendingHistorySearchCancelers.delete(sessionId);
       unsubscribe();
     };
-  }, [requestFocusMessage, sessionId, t, searchBoundary, isBotSearch, changeReadingLocation]);
+  }, [requestFocusMessage, sessionId, t, searchBoundary, isBotSearch, changeReadingLocation, locateCloudMessage]);
 
   const jumpToSearchHit = useCallback((jump: ConversationSearchJump, consume: () => void) => {
     if (!sessionId || jump.sessionId !== sessionId) return;
@@ -129,6 +221,20 @@ export function useSessionMessageNavigation(
       }
       consume();
     };
+    const tryCloudFallback = () => {
+      if (!jump.messageClientId.startsWith('cloud-history:') || !locateCloudMessage) {
+        finish();
+        return;
+      }
+      void locateCloudMessage(jump.messageClientId).then(
+        found => finish(found ? jump.messageClientId : undefined),
+        error => {
+          if (cancelled) return;
+          if (generation === searchGeneration.current) log.warn('Failed to load cloud search hit context:', error);
+          finish();
+        },
+      );
+    };
     if (canFocusWithoutJumpLoad(makerChatStore.getSnapshot(sessionId), jump.messageClientId)) {
       finish(jump.messageClientId);
       return;
@@ -137,15 +243,29 @@ export function useSessionMessageNavigation(
       ? makerChatStore.loadAroundMessageClientId
       : makerChatStore.loadAroundMessage;
     void loadAround(sessionId, jump.messageId, { radius: 60 }).then(
-      message => finish(message?.clientId),
+      message => {
+        if (message?.clientId) {
+          finish(message.clientId);
+          return;
+        }
+        tryCloudFallback();
+      },
       error => {
         if (cancelled) return;
         if (generation === searchGeneration.current) log.warn('Failed to load search hit context:', error);
-        finish();
+        tryCloudFallback();
       },
     );
     return () => { cancelled = true; };
-  }, [sessionId, changeReadingLocation, requestFocusMessage, t]);
+  }, [sessionId, changeReadingLocation, requestFocusMessage, t, locateCloudMessage]);
 
-  return { focusedMessageTarget, requestFocusMessage, readingLocation, resumeTimeline, jumpToSearchHit };
+  return {
+    focusedMessageTarget,
+    requestFocusMessage,
+    readingLocation,
+    resumeTimeline,
+    exitReadingLocation,
+    locateNavRailTarget,
+    jumpToSearchHit,
+  };
 }

@@ -147,6 +147,15 @@ it('wires cindy-media:chat-attachments-clear in host proxy while keeping embedde
   expect(embeddedStart).toBeGreaterThan(proxyEnd);
 });
 
+describe('Host owner-scoped desktop events', () => {
+  it('forwards active owner events only outside account transitions', () => {
+    const bootstrap = read(path.join(desktopMain, 'bootstrap-electron.ts'));
+    expect(bootstrap).toMatch(
+      /if \(isHostActiveOwnerPush\(channel\)\) \{\s*if \(!authManager\.getAuthState\(\)\.ownerBoundaryPending\) deliverPluginPush\(channel, payload, ownerStamp\);\s*return;/,
+    );
+  });
+});
+
 describe('Host main.ts wiring', () => {
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
@@ -167,6 +176,22 @@ describe('Host main.ts wiring', () => {
     assert.match(host, /import \{ createRuntimePluginHost, [^\n]+ from '\.\.\/\.\.\/\.\.\/desktop\/src\/main\/cindy-brain\/runtimePluginHostCore\.js'/);
     assert.match(desktop, /return createRuntimePluginHost\(/);
     assert.match(host, /const taskPlugins = createRuntimePluginHost\(/);
+  });
+
+  it('runs Host video settlement recovery on the plugin runtime lifecycle and restarts it when model access changes', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const runtime = read(path.join(hostSrc, 'plugins/runtime.ts'));
+    assert.ok(main.includes('listProviders.noteCredentialStatus(status);\n      plugins?.noteModelAccessChanged();'));
+    assert.equal(main.split('settlement.st').length - 1, 0, 'main.ts leaves the settlement lifecycle to the plugin runtime');
+    for (const point of [
+      'desktopPause = pause;\n    options.cindyVideos?.settlement.stop();',
+      'taskOrigins.reset(true);\n        options.cindyVideos?.settlement.start();',
+      'async function dispose() {\n    closed = true;\n    options.cindyVideos?.settlement.stop();',
+      'options.cindyVideos?.settlement.start();\n  return {\n',
+      'if (!closed && !desktopPause && !restoring) options.cindyVideos?.settlement.start();',
+    ]) assert.ok(runtime.includes(point), point);
+    const teardown = main.slice(main.indexOf('const stopPlugins = plugins?.close();'));
+    assert.ok(teardown.indexOf('const stopPlugins = plugins?.close();') < teardown.indexOf('closeStorage?.()'), 'plugin dispose stops settlement before storage closes');
   });
 
   it('registers platform providers once through the shared Host tools list', () => {
@@ -198,7 +223,7 @@ describe('Host main.ts wiring', () => {
     for (const teardown of ['beginHostOwnerHandoff()', 'pauseOwnerRequests()', 'interactionBroker.dispose()', 'disposeOwnerRuntime']) {
       assert.ok(invalidate.indexOf(teardown) > invalidateBoundary, `${teardown} runs inside the invalidation boundary`);
     }
-    const stop = main.slice(main.indexOf('const stop = () => {'), main.indexOf("process.once('SIGINT', stop);"));
+    const stop = main.slice(main.indexOf('const runStop = (owner: HostStopOwner) => {'), main.indexOf('const hostStop = assembleHostStop('));
     const stopBoundary = call(stop, 'finishHostShutdown(');
     assert.ok(stopBoundary.startsWith('finishHostShutdown(ownerBoundary,server,{'));
     assert.ok(stopBoundary.includes('handoff:()=>beginHostOwnerHandoff()'));
@@ -246,7 +271,7 @@ describe('Host main.ts wiring', () => {
     assert.ok(main.includes("import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';\n"));
     assert.equal(main.split('startHostSystemProxySettings()').length - 1, 1);
     assert.ok(main.includes("const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'\n  ? startHostSystemProxySettings().catch("));
-    assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    await runLoginCommand(process.argv.slice(3));"));
+    assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    if (unattended) await assertUnattendedDesktopIdle(unattended);\n    await runLoginCommand(process.argv.slice(3));"));
     assert.ok(main.includes("} else if (command === 'pi') {\n  try {\n    await proxyWarmup;\n    const dataDir = resolveHostDataDir();"));
     assert.match(main, /startup = \(async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
     const rules = read(path.join(hostSrc, 'macos-system-proxy.ts'));
@@ -285,7 +310,7 @@ describe('Host main.ts wiring', () => {
     const callers = sources.filter(file => read(file).includes('reapCodexToolTreesSync('));
     assert.deepEqual(callers, [path.join(hostSrc, 'main.ts')]);
     assert.equal(main.split('reapCodexToolTreesSync(').length - 1, 1);
-    const stop = main.slice(main.indexOf('const stop = () => {'), main.indexOf("process.once('SIGINT', stop);"));
+    const stop = main.slice(main.indexOf('const runStop = (owner: HostStopOwner) => {'), main.indexOf('const hostStop = assembleHostStop('));
     assert.ok(stop.includes('reapCodexToolTreesSync();'));
     assert.ok(stop.indexOf('reapCodexToolTreesSync();') < stop.indexOf('await disposeOwnerRuntime();'));
     const dispose = main.slice(main.indexOf('async function disposeOwnerRuntime('));
@@ -713,7 +738,7 @@ describe('shared turn files moved out of register.ts', () => {
     const start = silentStopTurnEndSource.indexOf('export async function handleSilentStopTurnEndWithPorts(');
     const continuation = silentStopTurnEndSource.slice(start);
     const first = continuation.indexOf('productTurnWallClockTracker.preserveForContinuation(session.id);');
-    const second = continuation.indexOf('const sendResult = await session.sendHostTurnContinuation(');
+    const second = continuation.indexOf('await session.sendHostTurnContinuation(');
     expect(first).toBeGreaterThanOrEqual(0);
     expect(second).toBeGreaterThanOrEqual(0);
     expect(first).toBeLessThan(second);
@@ -736,7 +761,7 @@ describe('shared turn files moved out of register.ts', () => {
     expect(end).toBeGreaterThan(start);
     const resumeBlock = silentStopTurnEndSource.slice(start, end);
     expect(resumeBlock).toContain('bindSilentStopContinuationGeneration(session.id');
-    expect(resumeBlock).toContain('...binding.sendOpts,');
+    expect(resumeBlock).toContain('binding.sendOpts.onTurnReserved(reserved);');
     expect(resumeBlock.match(/binding\.rollbackBinding\(\);/g)).toHaveLength(2);
   });
 });
@@ -790,7 +815,7 @@ describe('event types the desktop pipeline acts on, classified for the Host', ()
     'codex/usage_receipt': {
       host: 'usage-recording.ts records account_usage receipts via the shared sessionCodexTurnUsageCore.ts',
     },
-    compact_boundary: { host: 'turn-executor.mjs wireNotes.reset' },
+    compact_boundary: { host: 'turn-executor.mjs wireNotes.compact' },
     done: {
       host: 'turn-executor.mjs finish: flush, Codex plan, change record, Git savepoint, turn end',
       gaps: ['A9 turn-end seal', 'A10 last activity', 'A13 list preview and pinned summary', 'checkpoint 4 and 5 (auto-resume)'],
@@ -1520,4 +1545,71 @@ describe('desktop modules the Host loads that read the build region, classified 
     expect([...collected].filter(key => !keys.includes(key)).sort(), 'region readers missing from desktop-region-readers.ts').toEqual([]);
     expect(keys.filter(key => !collected.has(key)), 'entries that no longer read the region').toEqual([]);
   }, 60_000);
+});
+
+describe('Desktop provider writers', () => {
+  const source = (file: string) => read(path.resolve(hostSrc, '../../desktop/src/main', file + '.ts'));
+  const group = (name: string) => source('provider-group/' + name);
+
+  it('share the subscription writer for settings, remote decisions, reshare and binding mutations', () => {
+    for (const name of ['ipc', 'reshareRuntime']) assert.match(group(name), /withWriter: withDesktopSubscriptionWriter/);
+    assert.match(group('commandDispatchCore'), /return ports.withWriter\(run\)/);
+    assert.match(group('management'), /'manage-group' \? withDesktopSubscriptionWriter\(execute\)/);
+    assert.equal(group('remoteRegistration').match(/=> withDesktopSubscriptionWriter\(/g)?.length, 2);
+    assert.match(group('store'), /desktopSubscriptionMutation\(view.writeProviderGroup\)/);
+    assert.match(group('bindings.desktop'), /desktopSubscriptionMutation\(bindings.writeProviderGroupBinding\)/);
+    assert.match(source('subscription-accounts/service'), /return withDesktopSubscriptionWriter\(execute\)/);
+    assert.match(source('subscription-accounts/existingLogins'), /attach: .* => withDesktopSubscriptionWriter\(/);
+  });
+
+  it('route every provider file write through the drainable barrier', () => {
+    for (const name of ['sessionPrefs', 'coolingStore']) assert.doesNotMatch(group(name), /await store\.updateAtomic\(|return store\.updateAtomic\(\(/);
+    for (const file of ['subscription-accounts/store', 'subscription-accounts/apiKeyMembers']) {
+      assert.doesNotMatch(source(file), /await store\.updateAtomic\(/);
+      assert.match(source(file), /runDesktopProviderWork\(\(\) => store\.updateAtomic\(\.\.\.args\)\)/);
+    }
+    assert.match(group('ipc'), /runDesktopProviderWork\(\(\) => dispatch\(raw\)\)/);
+    assert.match(group('remoteRegistration'), /handle: \(controller, raw\) => runDesktopProviderWork\(/);
+    assert.match(group('management'), /await runDesktopProviderWork\(/);
+    assert.match(source('subscription-accounts/runtime'), /requireProviderIdle\('subscription'/);
+    assert.match(group('reshareRuntime'), /requireProviderIdle\('reshare'/);
+    const writer = source('subscription-accounts/quotaWriterCore');
+    assert.match(writer, /side === 'desktop' \? holdDesktopProviderWork\(\)/);
+    assert.match(writer, /if \(side === 'desktop'\) assertDesktopProviderOpen\(\)/);
+  });
+
+  it('cover placement, repair, plugin engine, usage sequence, account hold and fast policy files with the same barrier', () => {
+    for (const file of ['subscription-accounts/placement', 'plugin-engine-accounts/store']) {
+      assert.doesNotMatch(source(file), /await (file|store)\.updateAtomic\(/);
+      assert.match(source(file), /runDesktopProviderWork\(\(\) => (file|store)\.updateAtomic\(\.\.\.args\)\)/);
+    }
+    assert.match(source('subscription-accounts/upgradeSplitRepair'), /runDesktopProviderWork\(\(\) => file\.updateAtomic\(/);
+    for (const name of ['usageSeqStore', 'localOpenAiAccountsCore']) assert.match(group(name), /runDesktopProviderWork\(\(\) => store\.updateAtomic\(/);
+    assert.match(group('coolingStore'), /runDesktopProviderWork\(\(\) => pluginEngineAccountStore\.updateAtomic\(/);
+    const fast = group('fastPolicyStore');
+    assert.equal(fast.match(/createOverrideSettingsFile</g)?.length, fast.match(/barred\(createOverrideSettingsFile</g)?.length);
+    assert.match(source('subscription-accounts/service'), /isPluginEngineProviderIdShape\(command\.providerId\)\) return runDesktopProviderWork\(execute\)/);
+    assert.doesNotMatch(source('subscription-accounts/runtime'), /function currentRuntime\(\): OwnerRuntime \{\n\s*assertDesktopProviderOpen/);
+    const shared = new Set(['provider-group/storeCore.ts', 'provider-group/bindings.ts']);
+    const unguarded: string[] = [];
+    for (const root of ['provider-group', 'subscription-accounts', 'plugin-engine-accounts']) {
+      const dir = path.resolve(hostSrc, '../../desktop/src/main', root);
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith('.ts') || shared.has(`${root}/${name}`)) continue;
+        const text = read(path.join(dir, name));
+        if (/createOverrideSettingsFile[<(]/.test(text) && !/from '(\.\.\/provider-group)?\.?\/?writeBarrierCore\.js'/.test(text)) unguarded.push(`${root}/${name}`);
+      }
+    }
+    assert.deepEqual(unguarded, []);
+  });
+
+  it('keep Host provider group writes behind one storage assembly', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    assert.match(main, /= createHostGroupStorage\(\(\) => null\);/);
+    assert.doesNotMatch(main, /createProviderGroupStore\(|createProviderGroupBindings\(/);
+    assert.match(read(path.join(hostSrc, 'assembly/provider-group-storage.ts')), /acquireSubscriptionWriter\('host', current\)/);
+    const storage = read(path.join(hostSrc, 'assembly/provider-group-storage.ts'));
+    for (const name of ['completeProviderGroupBindingCleanup', 'completeProviderGroupReshareCleanup']) assert.match(storage, new RegExp(`${name}: guarded\\(store\\.${name}\\)`));
+    for (const name of ['writeProviderGroupBinding', 'markProviderGroupReleased', 'pruneProviderGroupBindings']) assert.match(storage, new RegExp(`${name}: guarded\\(raw\\.${name}\\)`));
+  });
 });

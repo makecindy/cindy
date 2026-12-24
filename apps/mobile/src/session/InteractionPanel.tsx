@@ -3,10 +3,12 @@ import type { ScrollViewInstance } from 'react-native';
 import { IssueConfirmCard, type MobileIssueConfirmRequest } from './IssueConfirmCard';
 import { clearIssueConfirmDraft, clearPluginPublishDraft } from './interactionDraftStore';
 import {
+  PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
   askAnswerError,
   askQuestionOptions,
   encodeSingleSelectAnswer,
+  hasPluginInstallAlwaysAllowForge,
   matchSpokenAskOptionIndices,
   parseRecommendedOptionLabel,
   type AskQuestionContextTarget,
@@ -1013,7 +1015,27 @@ function PermissionCard({
       variant="secondary"
     />
   );
-  const alwaysButton = !isPluginInstall && permissionState.canShowAlwaysAllow ? (
+  const canAlwaysAllowForgePlugin =
+    isPluginInstall &&
+    allowTrustShare &&
+    !installSourceUnverified &&
+    (isFirstInstall || !installSummary) &&
+    hasPluginInstallAlwaysAllowForge(item.request.suggestions);
+  const alwaysButton = canAlwaysAllowForgePlugin ? (
+    <ResolveButton
+      key="always"
+      accessibilityLabel={t('interaction.permission.alwaysAllowForgePluginAccessibility')}
+      busy={busy}
+      label={t('interaction.permission.alwaysAllowForgePlugin')}
+      onPress={() => onDecision(
+        buildPermissionDecision('allow', { permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE] }),
+      )}
+      requestId={requestId}
+      touchStyle={resolveButtonLayoutStyle(touchLayout, 'secondary', companion)}
+      testID="interaction.permission.alwaysAllowButton"
+      variant="secondary"
+    />
+  ) : !isPluginInstall && permissionState.canShowAlwaysAllow ? (
     <ResolveButton
       key="always"
       accessibilityLabel={t('interaction.permission.alwaysAllowAccessibility')}
@@ -1172,9 +1194,9 @@ function PermissionEvidence({
   const { colors } = useTheme();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const fields = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-  const facts = Object.entries(fields).filter((entry): entry is [string, string] =>
-    typeof entry[1] === 'string' && ['path', 'file_path', 'url', 'command', 'ghost_id', 'tool'].includes(entry[0]));
-  const fullDetails = Object.keys(fields).length ? JSON.stringify(fields, null, 2) : presentation.code;
+  const facts = useMemo(() => Object.entries(fields).filter((entry): entry is [string, string] =>
+    typeof entry[1] === 'string' && ['path', 'file_path', 'url', 'command', 'ghost_id', 'tool'].includes(entry[0])), [input]);
+  const fullDetails = useMemo(() => (Object.keys(fields).length ? JSON.stringify(fields, null, 2) : presentation.code), [input, presentation.code]);
   if (companion) {
     const primaryKey = ['command', 'url', 'file_path', 'path'].find((key) => facts.some(([name]) => name === key));
     const primary = facts.find(([name]) => name === primaryKey)?.[1] ?? null;
@@ -1378,13 +1400,13 @@ function AskUserQuestionForm({
   }, mobilePresentationLocalizer), [currentIndex, i18nInstance.language, questions]);
   const current = presentation.current;
   const isWithdrawn = typeof item.request.withdrawalReason === 'string';
-  const isLiveAsync = item.request.delivery === 'async' && !isWithdrawn;
+  const allowCombinedSingleAnswer = !isWithdrawn;
   const restoreSelection = useCallback((question: AskQuestion, answer: string | undefined) => {
     const options = isWithdrawn ? [] : askQuestionOptions(question);
     return selectionFromAnswer({ ...question, options }, answer, {
-      allowSingleSelectSupplement: isLiveAsync && !question.answerConstraints,
+      allowSingleSelectSupplement: allowCombinedSingleAnswer && !question.answerConstraints,
     });
-  }, [isLiveAsync, isWithdrawn]);
+  }, [allowCombinedSingleAnswer, isWithdrawn]);
   const freeTextOnly = !!current && (isWithdrawn || askQuestionOptions(current).length === 0);
   const reportTrailingInset = useContext(PendingAnswerTrailingInsetContext);
   const answerLayoutRef = useRef({ cardHeight: 0, composerBottom: 0 });
@@ -1472,7 +1494,7 @@ function AskUserQuestionForm({
   const options = isWithdrawn ? [] : askQuestionOptions(current);
   optionsLengthRef.current = options.length;
   const isMulti = !isWithdrawn && current.multiSelect === true;
-  const canCombineSingleAnswer = isLiveAsync && !isMulti && options.length > 0 && !current.answerConstraints;
+  const canCombineSingleAnswer = allowCombinedSingleAnswer && !isMulti && options.length > 0 && !current.answerConstraints;
   const currentAnswerKey = answerKey(current);
   const existingAnswer = answers[currentAnswerKey];
   const trimmedCustomInput = customInput.trim();
@@ -1670,7 +1692,13 @@ function AskUserQuestionForm({
     const answer = choices[matches[0]]?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
     if (answer) {
       onStartAnswer();
-      advance(isMulti ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput) : answer);
+      advance(
+        isMulti
+          ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput)
+          : canCombineSingleAnswer
+            ? encodeSingleSelectAnswer(answer, customInput.trim())
+            : answer,
+      );
     }
   };
   useEffect(() => {

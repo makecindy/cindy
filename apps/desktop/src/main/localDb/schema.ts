@@ -101,6 +101,7 @@ const SESSION_SOURCES = [
   'dingtalk',
   'wecom',
   'wecom-hook',
+  'dingtalk-hook',
   'imessage',
   'scheduler',
   'learn',
@@ -201,6 +202,7 @@ export const sessions = sqliteTable(
     activeTurnStartedAt: integer('active_turn_started_at'),
     activeTurnPid: integer('active_turn_pid'),
     lastTurnEndedAt: integer('last_turn_ended_at'),
+    lastTurnInboxPolicy: text('last_turn_inbox_policy', { enum: ['silent', 'notify'] }),
     listPreview: text('list_preview'),
     listPreviewRole: text('list_preview_role'),
     listMessageCount: integer('list_message_count'),
@@ -714,6 +716,15 @@ export const messages = sqliteTable(
     idxActiveErrorTail: index('idx_messages_active_error_tail')
       .on(t.sessionId, t.createdAt)
       .where(sql`${t.role} = 'error' AND ${t.rewindAt} IS NULL`),
+    idxSessionBoundary: index('idx_messages_session_boundary')
+      .on(t.sessionId, t.createdAt)
+      .where(sql`${t.role} IN ('context_rebuild', 'agent_switch')`),
+    idxSessionVisible: index('idx_messages_session_visible')
+      .on(t.sessionId, t.createdAt)
+      .where(sql`${t.role} IN ('user', 'assistant') AND ${t.rewindAt} IS NULL`),
+    idxSessionAuthority: index('idx_messages_session_authority')
+      .on(t.sessionId, t.createdAt)
+      .where(sql`${t.role} IN ('user', 'ask_user', 'plan_review') AND ${t.rewindAt} IS NULL`),
   }),
 );
 

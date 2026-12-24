@@ -43,7 +43,7 @@ export function projectMobileToolResult(content: unknown): unknown {
     const source = parseToolResultPayload(content) ?? {};
     const files = extractPayloadToolResultFiles(content);
     const referenceKeys = [
-      'xdt_image_url', 'xdt_video_url', 'xdt_image_urls', 'xdt_video_urls',
+      'xdt_delivered_files', 'xdt_saved_files', 'xdt_image_url', 'xdt_video_url', 'xdt_image_urls', 'xdt_video_urls',
       'xdt_audio_urls', 'xdt_audio_tracks', '_xdt_audio_tracks', 'xdt_media_produced',
     ];
     if (files.length || extractPayloadToolCardIds(content).length
@@ -57,7 +57,7 @@ export function projectMobileToolResult(content: unknown): unknown {
         delete projected[key];
         return false;
       };
-      for (const key of ['_xdt_render_image', 'xdt_images_in_card', 'xdt_audio_in_card', 'xdt_card_turn_end']) {
+      for (const key of ['ok', '_xdt_render_image', 'xdt_images_in_card', 'xdt_audio_in_card', 'xdt_card_turn_end']) {
         if (typeof source[key] === 'boolean') add(key, source[key]);
       }
       for (const key of ['xdt_card_id', 'xdt_anchor_card_id', 'xdt_image_url', 'xdt_video_url']) {
@@ -79,9 +79,9 @@ export function projectMobileToolResult(content: unknown): unknown {
       for (const key of referenceKeys) {
         if (Array.isArray(source[key])) addArray(key, source[key]);
       }
-      if (files.length) addArray('_xdt_model_files', files.map((file) => ({ url: file.url, name: file.title })));
+      if (files.length && !projected.xdt_delivered_files && !projected.xdt_saved_files) addArray('_xdt_model_files', files.map((file) => ({ url: file.url, name: file.title })));
       add('_xdt_actions', source._xdt_actions);
-      for (const key of ['ok', 'status', 'errorCode', 'summary', 'message', 'note', 'text']) {
+      for (const key of ['status', 'errorCode', 'summary', 'message', 'note', 'text']) {
         const value = source[key];
         if (typeof value === 'string') add(key, value.length > 1024 ? value.slice(0, 1024) + TRUNCATION_SUFFIX : value);
         else if (typeof value === 'boolean' || typeof value === 'number') add(key, value);
