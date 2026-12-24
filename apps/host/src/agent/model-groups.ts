@@ -1,3 +1,4 @@
+import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq } from 'drizzle-orm';
 import type { ProviderView } from '@cindy/model-providers';
@@ -264,6 +265,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
   });
 
   const runtime = createModelGroupRuntime({
+    readSourceDisableOverrides: () => readModelDisableOverrides(),
     scope: () => activeOwnerScopeKey(),
     localViews: () => ports.listProviderViews(),
     localAgents: () => ports.listLocalAgents(),
@@ -591,6 +593,14 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     readAutoSwitchMode,
     readFallbackCandidate,
     readBeforeSendSessionRow,
+    async isChannelBoundSourceDisabled(sessionId: string): Promise<boolean> {
+      const row = await readBeforeSendSessionRow(sessionId);
+      if (!row || row.scheduledModelBaseline || !row.providerId || !row.model
+        || (row.agentKind !== 'cc' && row.agentKind !== 'codex' && row.agentKind !== 'pi' && row.agentKind !== 'acp')) return false;
+      return runtime.isBoundSourceDisabled(sessionId, {
+        ...row, agentKind: row.agentKind, providerId: row.providerId, model: row.model,
+      });
+    },
     evaluateTurnRouting: runtime.evaluateTurnRouting,
     resolveBoundScheduleModelGroup,
     pickModelGroupRoute: runtime.pickModelGroupRoute,

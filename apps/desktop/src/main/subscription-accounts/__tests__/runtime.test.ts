@@ -8148,10 +8148,14 @@ describe('native account assignment on the executing computer', () => {
         sevenDay: { utilization: dir.endsWith('second') ? 60 : 10, resetsAt },
       },
     }));
+    h.read.mockImplementation(async (_provider: string, dir: string) => ({
+      authenticated: true, identity: dir, plan: 'team', planTier: dir.endsWith('second') ? 'max_5x' : 'pro', planDisplayName: 'Team',
+    }));
     const shared = await readSubscriptionPoolAccountUsages(providerId);
     expect(shared).toEqual([
       expect.objectContaining({
         kind: 'anthropic',
+        account: { plan: 'team', planTier: 'max_5x', planDisplayName: 'Team', planType: undefined },
         usage: expect.objectContaining({
           claudeUsage: expect.objectContaining({
             fiveHour: expect.objectContaining({ utilization: 35 }),

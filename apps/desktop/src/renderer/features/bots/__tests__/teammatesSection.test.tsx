@@ -1319,6 +1319,25 @@ describe('TeammatesSection rows', () => {
     expect(mocks.setBotPinned).toHaveBeenCalledExactlyOnceWith('bot-1', true);
   });
 
+  it('does not hide a teammate when a press on Open in New Window ends on Hide', async () => {
+    mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
+    await renderSidebar();
+    fireEvent.contextMenu(screen.getByText('PR steward'));
+    const open = await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' });
+    const hide = screen.getByRole('menuitem', { name: 'bots.list.hide' });
+    const primary = { bubbles: true, cancelable: true, button: 0 };
+
+    fireEvent(open, new MouseEvent('pointerdown', primary));
+    fireEvent(hide, new MouseEvent('pointerup', primary));
+    expect(mocks.setBotHidden).not.toHaveBeenCalled();
+    expect(screen.getByRole('menu')).toBeTruthy();
+
+    fireEvent(hide, new MouseEvent('pointerdown', primary));
+    fireEvent(hide, new MouseEvent('pointerup', primary));
+    fireEvent.click(hide);
+    expect(mocks.setBotHidden).toHaveBeenCalledExactlyOnceWith('bot-1', true);
+  });
+
   it('supports keyboard selection and restores row focus when dismissed', async () => {
     mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
     await renderSidebar();
