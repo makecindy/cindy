@@ -44,6 +44,8 @@ Within a tier, routing considers remaining quota, concurrent sessions and recent
 
 To use a subscription before a metered connection, set the subscription to **Primary** and the metered connection to **Fallback**.
 
+When a plugin model runs out of quota during a turn, other models on the same connection can still take over. If the connection itself is unavailable, automatic switching skips its models.
+
 If a turn hits an account limit after an automatic switch to a plugin source, the notice names the source used for the failed turn. When Cindy cannot confirm the source, the notice still shows the reset time if known.
 
 If a computer disconnects while running a task you sent from a chat app and that run is gone after reconnecting, a model group with automatic switching moves to another source, reviews the progress and continues. Cindy stops and waits for you if shared access has ended, the task is paused or you have sent a new message.
