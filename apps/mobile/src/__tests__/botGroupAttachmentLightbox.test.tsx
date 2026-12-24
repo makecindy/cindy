@@ -788,3 +788,37 @@ it('authorizes the selected attachment only, skips unavailable items and keeps d
   expect(title()).toBe('1 / 3');
   expect(resolveServerMedia.mock.calls.map(([id]) => id)).toEqual(['report', 'last', 'report', 'first']);
 });
+
+it('does not present system sharing after closing a mixed-attachment gallery', async () => {
+  const { downloadRemoteMediaShareTemp } = await import('@/session/remoteMediaDiskCacheExpo');
+  const { shareAsync } = await import('expo-sharing');
+  vi.mocked(shareAsync).mockClear();
+  let finish!: (uri: string) => void;
+  vi.mocked(downloadRemoteMediaShareTemp).mockImplementationOnce(() =>
+    new Promise<string>((resolve) => { finish = resolve; }));
+  const attachments = [
+    { ...serverAttachment, id: 'first', name: 'first.png' },
+    { ...serverAttachment, id: 'blocked', name: 'busy.png', state: 'unavailable' as const },
+    { ...serverAttachment, id: 'report', name: 'report.pdf' },
+    { ...serverAttachment, id: 'picture', name: 'picture.png' },
+  ];
+  const resolveServerMedia = vi.fn(async (id: string) => ({
+    ...attachments.find(item => item.id === id)!,
+    url: 'https://chat.example.invalid/' + id,
+    category: id === 'report' ? 'file' as const : 'image' as const,
+    mimeType: id === 'report' ? 'application/pdf' : 'image/png',
+  }));
+  const container = await render({ attachments, resolveServerMedia, previewServerImages: false });
+  const viewer = () => container.querySelector('[data-testid="message.imageLightbox"]');
+  await click(container.querySelector('[data-testid="message.filePreviewButton.pdf"]'));
+  await click(viewer()?.querySelector('[data-testid="preview.next"]'));
+  const uri = 'https://chat.example.invalid/picture';
+  expect(viewer()?.querySelector('img')?.getAttribute('src')).toBe(uri);
+  act(() => runtime.imageEvents.get(uri)!.onLoad?.({ source: { width: 800, height: 400 } }));
+  await click(viewer()?.querySelector('[data-testid="message.imageLightboxShareButton"]'));
+  expect(finish).toBeTypeOf('function');
+  await click(container.querySelector('[data-testid="message.imageLightboxCloseButton"]'));
+  expect(viewer()).toBeNull();
+  await act(async () => finish('file:///synthetic/picture.png'));
+  expect(shareAsync).not.toHaveBeenCalled();
+});
