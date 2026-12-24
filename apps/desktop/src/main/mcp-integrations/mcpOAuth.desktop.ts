@@ -4,7 +4,7 @@ import type { CustomMcpConfig } from '../../shared/customMcp.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { getCustomMcpServer } from '../maker-host/custom-mcp-store.desktop.js';
 import { AppConnection } from '../mcp-apps/connection.js';
-import type { McpOAuth } from '../mcp-apps/oauth.js';
+import { authorizedFetch, login, type McpOAuth } from '../mcp-apps/oauth.js';
 import { oauthSecureStorageAvailable } from '../plugin-oauth/identityStore.js';
 import { customMcpOAuthStorage, readCustomMcpToken } from '../secrets/providerSecretStore.js';
 import { createLogger } from '../logger.js';
@@ -44,7 +44,7 @@ export function desktopMcpOAuth(config: CustomMcpConfig): McpOAuth | undefined {
   };
   const ports: McpOAuth & { binding: string } = {
     binding,
-    now: Date.now,
+    login, fetch: authorizedFetch, now: Date.now,
     read() {
       assertCurrent();
       const raw = store.read();

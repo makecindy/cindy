@@ -1,5 +1,5 @@
 import { extractWWWAuthenticateParams } from '@modelcontextprotocol/sdk/client/auth.js';
-import { authorizedFetch, login, type McpOAuth } from './oauth.js';
+import type { McpOAuth } from './oauth.js';
 import type { FetchLike, Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
@@ -216,7 +216,7 @@ export class AppConnection {
     }
     const challenge = this.challenge;
     this.challenge = undefined;
-    await login(new URL(url), oauth, challenge);
+    await oauth.login(new URL(url), oauth, challenge);
     await this.getClient();
   }
 
@@ -236,7 +236,7 @@ export class AppConnection {
       const trackedFetch: FetchLike = async (input, init) => {
         try {
           const oauth = !this.config.plugin && !Object.keys(this.config.headers ?? {}).length && this.config.oauth;
-          const response = oauth && url ? await authorizedFetch(url, oauth, input, init) : await fetch(input, init);
+          const response = oauth && url ? await oauth.fetch(url, oauth, input, init) : await fetch(input, init);
           if (oauth && response.status === 401 && !response.redirected) {
             this.challenge = extractWWWAuthenticateParams(response);
           }

@@ -563,7 +563,6 @@ export function removeCustomProviderHeaders(
   }
 }
 
-// Private to main. Do not expose OAuth grants through the renderer token namespace.
 export function customMcpOAuthStorage(digest: string) {
   const key = 'private_mcp_oauth_' + digest;
   const physical = resolveOwnerScopedSecretStorageKey(key);

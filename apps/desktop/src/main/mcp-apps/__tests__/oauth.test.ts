@@ -2,6 +2,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
+import { authorizedFetch, login } from '../oauth.js';
 import { AppConnection } from '../connection.js';
 
 it.each(['http', 'sse'] as const)('authorizes %s once, renews credentials and requires consent after revocation', async transport => {
@@ -58,6 +59,7 @@ it.each(['http', 'sse'] as const)('authorizes %s once, renews credentials and re
   let now = Date.now();
   const config = { id: 'assets', transport, url: origin + '/mcp' };
   const oauth = {
+    login, fetch: authorizedFetch,
     read: () => saved, write: (value: string) => { saved = value; }, now: () => now,
     open: async (url: URL) => {
       opens++;

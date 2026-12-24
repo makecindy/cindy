@@ -9,6 +9,8 @@ import {
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 
 export interface McpOAuth {
+  login: typeof login;
+  fetch: typeof authorizedFetch;
   read(): string;
   write(value: string): void;
   open(url: URL): Promise<void>;

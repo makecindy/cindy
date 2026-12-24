@@ -17,7 +17,7 @@ import { SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { McpServerDialog } from './McpServerDialog';
 import { McpDuplicateNotice } from './McpDuplicateNotice';
 
-import type { CustomMcpConfig, CustomMcpListEntry } from '@/../shared/customMcp';
+import type { CustomMcpConfig } from '@/../shared/customMcp';
 
 type DialogState = { mode: 'create' } | { mode: 'edit'; config: CustomMcpConfig } | null;
 
@@ -53,7 +53,7 @@ export function McpRow({
   onDelete,
   actions,
 }: {
-  config: CustomMcpListEntry;
+  config: CustomMcpConfig & { oauthState?: 'connected' | 'available' };
   description?: string;
   onEdit?: () => void;
   onDelete?: () => void;
