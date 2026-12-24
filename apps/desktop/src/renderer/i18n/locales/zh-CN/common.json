@@ -5126,6 +5126,7 @@
             "defaultBadge": "默认",
             "sliderAria": "调整自动压缩触发阈值",
             "restoreAria": "恢复自动压缩比例的默认设置",
+            "codexCeiling": "Codex 的自动压缩阈值最高为总窗口的 {{max}}%。",
             "nativeValue": "引擎原生"
           },
           "antigravityHydrogenDescription": "为日常编程和快速执行而设计。",
@@ -9192,6 +9193,10 @@
         "searchPlaceholderChannels": "按频道名搜索",
         "emptyLocal": "还没有记录到机器人所在的群。在群里 @ 机器人说一句话后，这里就会列出这个群。",
         "emptyChannels": "还没有开放的频道。先在「服务器频道」里打开机器人要工作的频道。",
+        "topicVideos": {
+          "label": "接收话题中引用的视频",
+          "hint": "在本群话题里回复视频并 @ 机器人，Cindy 会优先附上该视频（最多 30 MB）。单独发视频不会触发任务。"
+        },
         "members": {
           "label": "群成员也能提问",
           "hint": "开启后，群里其他成员 @ 机器人也会得到回答，用这个群的项目和模型。他们的提问最高按「自动审批」执行，要动手的操作仍要你确认；你自己的提问照这个群的权限。",
@@ -21548,6 +21553,7 @@
       },
       "renameFailed": "重命名失败",
       "pinFailed": "操作失败",
+      "projectPinSaveFailed": "未能保存项目置顶状态。若反复发生，可在设置的「关于」中上传日志",
       "muteNotificationsFailed": "更新通知设置失败",
       "deleteFailed": "删除失败，请重试",
       "deleteUnconfirmed": "暂未确认删除，请稍后刷新任务列表查看",
@@ -27646,6 +27652,8 @@
     "reading": "正在读取「{{name}}」上的设置…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "「{{name}}」上的 Cindy 版本较旧，不支持迁移。更新那台电脑上的 Cindy 后再试",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "无法读取设置。请检查本机连接后重试。",
+      "SETUP_READ_FAILED": "无法读取「{{name}}」的设置。请重试。",
       "SETUP_SOURCE_UNAVAILABLE": "未能读取「{{name}}」上的设置。迁移需要那台电脑在线，并开启「允许同账号设备控制本机」",
       "SETUP_SNAPSHOT_INVALID": "「{{name}}」返回的设置无法识别。两台电脑的 Cindy 版本不同时会出现这种情况，更新到同一版本后再试",
       "SETUP_PLAN_EXPIRED": "迁移清单已过期，需要重新读取「{{name}}」上的设置",
