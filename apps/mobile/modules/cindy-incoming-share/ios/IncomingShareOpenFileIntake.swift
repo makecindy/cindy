@@ -13,6 +13,12 @@ final class IncomingShareOpenFileFailureNotice: @unchecked Sendable {
     lock.unlock()
   }
 
+  func clear() {
+    lock.lock()
+    pending = false
+    lock.unlock()
+  }
+
   func consume() -> Bool {
     lock.lock()
     let wasPending = pending
@@ -39,8 +45,13 @@ enum IncomingShareOpenFileIntake {
     to failures: IncomingShareOpenFileFailureNotice,
     notifyUpdated: () -> Void
   ) {
-    if case .failed(let reason) = outcome, reason != "cancelled" || backgroundTimeExpired {
+    switch outcome {
+    case .success:
+      failures.clear()
+    case .failed(let reason) where reason != "cancelled" || backgroundTimeExpired:
       failures.record()
+    case .failed:
+      break
     }
     notifyUpdated()
   }

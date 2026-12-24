@@ -171,6 +171,12 @@ enum IncomingShareOpenFileTest {
     precondition(updates == 6, "A failed import must wake the app so it can show the notice")
     precondition(failures.consume(), "A failed import must be reported to the app")
     precondition(!failures.consume(), "One reported failure must be shown only once")
+    IncomingShareOpenFileIntake.report(privateOutcome, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(inboxOutcome, to: failures) { updates += 1 }
+    precondition(!failures.consume(), "A later successful import clears an unshown earlier failure")
+    IncomingShareOpenFileIntake.report(privateOutcome, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(slotCancelOutcome, to: failures) { updates += 1 }
+    precondition(failures.consume(), "A later explicit cancel keeps an unshown earlier failure")
 
     precondition(IncomingShareOpenFileIntake.sanitizeFileName("../a/b\u{0007}c.txt") == "b_c.txt")
     precondition(IncomingShareOpenFileIntake.sanitizeFileName("..").count == 36)
