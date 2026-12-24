@@ -1453,3 +1453,59 @@ it('suppresses iOS initialScrollTargetId while hidden, searching, pending, or af
   await act(async () => root.render(createElement(IosModelPickerView, { ...baseProps, filter: 'all' } as any)));
   expect(target()).toBeNull();
 });
+
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'renders all 5 OpenCode provider pool labels and percentages on %s',
+  async (_platform, Component) => {
+    const groups = [
+      { id: 'label:opencode go', label: 'OpenCode Go', remaining: 82, level: 'normal' as const, summary: '82% · 1h', accessibilityLabel: 'OpenCode Go · 82%' },
+      { id: 'label:kimi', label: 'Kimi', remaining: 60, level: 'normal' as const, summary: '60% · 1h', accessibilityLabel: 'Kimi · 60%' },
+      { id: 'label:zhipu glm', label: 'Zhipu GLM', remaining: 35, level: 'normal' as const, summary: '35% · 1h', accessibilityLabel: 'Zhipu GLM · 35%' },
+      { id: 'label:minimax', label: 'MiniMax', remaining: 48, level: 'normal' as const, summary: '48% · 1h', accessibilityLabel: 'MiniMax · 48%' },
+      { id: 'label:copilot', label: 'Copilot', remaining: 0, level: 'crit' as const, summary: '0% · 2h', accessibilityLabel: 'Copilot · 0%' },
+    ];
+    await act(async () => root.render(createElement(Component, {
+      visible: true,
+      testID: 'picker',
+      title: 'Models',
+      query: '',
+      filter: 'all',
+      filters: [],
+      groups: [],
+      onClose: vi.fn(),
+      onQuery: vi.fn(),
+      onFilter: vi.fn(),
+      pluginEngines: {
+        onSelect: vi.fn(),
+        groups: [{
+          key: 'plugin-engine:opencode-provider:opencode',
+          providerId: 'acp-plugin:opencode-provider:opencode',
+          title: 'OpenCode Provider',
+          quota: {
+            summary: 'OpenCode Go 82% · Kimi 60% · Zhipu GLM 35% · MiniMax 48% · Copilot 0%',
+            level: 'warn',
+            accessibilityLabel: groups.map((g) => g.accessibilityLabel).join(' · '),
+            isMultiGroup: true,
+            groups,
+          },
+          rows: [{
+            key: 'acp-plugin:opencode-provider:opencode#glm-5',
+            providerId: 'acp-plugin:opencode-provider:opencode',
+            modelId: 'glm-5',
+            title: 'Zhipu GLM / GLM-5',
+            effort: null,
+            efforts: [],
+            effortLabel: '',
+            selected: true,
+            disabled: false,
+          }],
+        }],
+      },
+    } as any)));
+
+    for (const pool of groups) {
+      expect(host.textContent).toContain(pool.label);
+      expect(host.textContent).toContain(`${pool.remaining}%`);
+    }
+  },
+);

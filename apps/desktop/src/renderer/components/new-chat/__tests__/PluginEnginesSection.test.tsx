@@ -115,6 +115,7 @@ vi.mock('@/hooks/useDevicesProviders', () => {
 });
 
 import { ModelSelector, ModelSelectorContent } from '../ModelSelector';
+import { PLUGIN_RAIL_POOL_ROTATE_INTERVAL_MS } from '../UnifiedModelRail';
 import { MixedBalanceLookupProvider } from '../MixedBalance';
 import { PluginEnginesSection } from '../PluginEnginesSection';
 import { PermissionSelector } from '../PermissionSelector';
@@ -2942,6 +2943,374 @@ describe('a task running on a plugin engine', () => {
       expect(soonHeader.querySelector('[data-pool-reset-time]')).not.toBeNull();
     } finally {
       window.electronAPI = prevApi;
+    }
+  });
+});
+
+describe('UnifiedModelRail multi-pool quota rotation', () => {
+  const flushAsync = async () => {
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+  };
+
+  it('rotates 5 OpenCode provider pools every 8s including 0% pools without monopolizing, updates tooltip and quiet ARIA', async () => {
+    vi.useFakeTimers();
+    const now = new Date('2026-12-21T12:00:00Z').getTime();
+    vi.setSystemTime(now);
+    const prevApi = window.electronAPI;
+    const getPluginEngineUsage = vi.fn(async () => ({
+      updatedAt: now,
+      windows: [
+        { label: 'OpenCode Go · 5h', remainingPercent: 82, windowMinutes: 300, resetsAt: now + 3_600_000, models: ['go-fast'] },
+        { label: 'Kimi · 5h', remainingPercent: 60, windowMinutes: 300, resetsAt: now + 4_000_000, models: ['kimi-k2'] },
+        { label: 'Zhipu GLM · 5h', remainingPercent: 35, windowMinutes: 300, resetsAt: now + 5_000_000, models: ['glm-5'] },
+        { label: 'MiniMax · 5h', remainingPercent: 48, windowMinutes: 300, resetsAt: now + 6_000_000, models: ['minimax-m1'] },
+        { label: 'Copilot · premium', remainingPercent: 0, resetsAt: now + 7_200_000, models: ['gpt-5'] },
+      ],
+    }));
+    window.electronAPI = {
+      ...(prevApi ?? {}),
+      maker: { ...(prevApi?.maker ?? {}), getPluginEngineUsage },
+    } as typeof window.electronAPI;
+    try {
+      const openCodeEngine = engine('oc-rot-5:opencode', 'OpenCode Provider', {
+        reportsUsage: true,
+        models: [
+          { id: 'go-fast', displayName: 'OpenCode Go / Fast' },
+          { id: 'kimi-k2', displayName: 'Kimi / K2' },
+          { id: 'glm-5', displayName: 'Zhipu GLM / GLM-5' },
+          { id: 'minimax-m1', displayName: 'MiniMax / M1' },
+          { id: 'gpt-5', displayName: 'GitHub Copilot / GPT-5' },
+        ],
+      });
+      renderDraftPicker({
+        engines: [openCodeEngine],
+        active: { providerId: openCodeEngine.providerId, modelId: 'glm-5' },
+        onSelect: vi.fn(),
+      });
+      await flushAsync();
+
+      const railTab = screen.getByRole('button', { name: 'OpenCode Provider' });
+      expect(railTab.getAttribute('aria-live')).toBeNull();
+      expect(railTab.closest('[aria-live]')).toBeNull();
+
+      const expectedSequence = [
+        { label: 'Zhipu GLM', remaining: '35' },
+        { label: 'MiniMax', remaining: '48' },
+        { label: 'Copilot', remaining: '0' },
+        { label: 'OpenCode Go', remaining: '82' },
+        { label: 'Kimi', remaining: '60' },
+        { label: 'Zhipu GLM', remaining: '35' },
+      ];
+      for (let step = 0; step < expectedSequence.length; step += 1) {
+        const current = expectedSequence[step]!;
+        expect(railTab.getAttribute('data-quota-pool-label')).toBe(current.label);
+        expect(railTab.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe(current.remaining);
+        expect(railTab.getAttribute('aria-description')).toContain(current.label);
+        if (step < expectedSequence.length - 1) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(PLUGIN_RAIL_POOL_ROTATE_INTERVAL_MS);
+          });
+        }
+      }
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PLUGIN_RAIL_POOL_ROTATE_INTERVAL_MS * 2);
+      });
+      expect(railTab.getAttribute('data-quota-pool-label')).toBe('Copilot');
+      fireEvent.focus(railTab);
+      await flushAsync();
+      const tooltip = screen.getByRole('tooltip');
+      expect(tooltip.querySelector('[data-plugin-active-pool]')?.textContent).toContain('Copilot');
+      expect(tooltip.textContent).toContain('OpenCode Go');
+      expect(tooltip.textContent).toContain('Kimi');
+      expect(tooltip.textContent).toContain('Zhipu GLM');
+      expect(tooltip.textContent).toContain('MiniMax');
+      expect(tooltip.textContent).toContain('Copilot');
+    } finally {
+      cleanup();
+      window.electronAPI = prevApi;
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps single-pool and all-expired engines static without rotation timers and clears timer when shrinking 2 -> 1', async () => {
+    vi.useFakeTimers();
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
+    const now = new Date('2026-12-21T12:00:00Z').getTime();
+    vi.setSystemTime(now);
+    const prevApi = window.electronAPI;
+    let phase: 'single' | 'expired' | 'two' | 'one-left' = 'single';
+    const getPluginEngineUsage = vi.fn(async () => {
+      const currentNow = Date.now();
+      if (phase === 'single') {
+        return {
+          updatedAt: currentNow,
+          windows: [{ label: 'Weekly', remainingPercent: 72, windowMinutes: 10080, resetsAt: currentNow + 86_400_000 }],
+        };
+      }
+      if (phase === 'expired') {
+        return {
+          updatedAt: currentNow,
+          windows: [
+            { label: 'Kimi · 5h', remainingPercent: 20, resetsAt: currentNow - 1_000 },
+            { label: 'MiniMax · 5h', remainingPercent: 10, resetsAt: currentNow - 2_000 },
+          ],
+        };
+      }
+      if (phase === 'two') {
+        return {
+          updatedAt: currentNow,
+          windows: [
+            { label: 'OpenCode Go · 5h', remainingPercent: 40, resetsAt: currentNow + 10_000, models: ['go-fast'] },
+            { label: 'Kimi · 5h', remainingPercent: 80, resetsAt: currentNow + 3_600_000, models: ['kimi-k2'] },
+          ],
+        };
+      }
+      return {
+        updatedAt: currentNow,
+        windows: [
+          { label: 'OpenCode Go · 5h', remainingPercent: 40, resetsAt: currentNow - 1_000, models: ['go-fast'] },
+          { label: 'Kimi · 5h', remainingPercent: 80, resetsAt: currentNow + 3_600_000, models: ['kimi-k2'] },
+        ],
+      };
+    });
+    window.electronAPI = {
+      ...(prevApi ?? {}),
+      maker: { ...(prevApi?.maker ?? {}), getPluginEngineUsage },
+    } as typeof window.electronAPI;
+    try {
+      const singleEngine = engine('oc-rot-single:opencode', 'Single Pool', {
+        reportsUsage: true,
+        models: [{ id: 'm1', displayName: 'M1' }],
+      });
+      const singleView = renderDraftPicker({
+        engines: [singleEngine],
+        active: { providerId: singleEngine.providerId, modelId: 'm1' },
+        onSelect: vi.fn(),
+      });
+      await flushAsync();
+      const singleBtn = screen.getByRole('button', { name: 'Single Pool' });
+      expect(singleBtn.getAttribute('data-quota-pool-id')).toBeNull();
+      expect(singleBtn.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('72');
+      expect(setIntervalSpy.mock.calls.filter((c) => c[1] === PLUGIN_RAIL_POOL_ROTATE_INTERVAL_MS)).toHaveLength(0);
+      singleView.unmount();
+
+      phase = 'expired';
+      const expiredEngine = engine('oc-rot-exp:opencode', 'Expired Engine', {
+        reportsUsage: true,
+        models: [{ id: 'm2', displayName: 'M2' }],
+      });
+      const expiredView = renderDraftPicker({
+        engines: [expiredEngine],
+        active: { providerId: expiredEngine.providerId, modelId: 'm2' },
+        onSelect: vi.fn(),
+      });
+      await flushAsync();
+      const expiredBtn = screen.getByRole('button', { name: 'Expired Engine' });
+      expect(expiredBtn.querySelector('[data-weekly-remaining]')).toBeNull();
+      expect(expiredBtn.getAttribute('data-quota-pool-id')).toBeNull();
+      expect(setIntervalSpy.mock.calls.filter((c) => c[1] === PLUGIN_RAIL_POOL_ROTATE_INTERVAL_MS)).toHaveLength(0);
+      expiredView.unmount();
+
+      phase = 'two';
+      const shrinkEngine = engine('oc-rot-shrink:opencode', 'Shrink Engine', {
+        reportsUsage: true,
+        models: [
+          { id: 'go-fast', displayName: 'OpenCode Go / Fast' },
+          { id: 'kimi-k2', displayName: 'Kimi / K2' },
+        ],
+      });
+      const shrinkProps = {
+        engines: [shrinkEngine],
+        active: { providerId: shrinkEngine.providerId, modelId: 'go-fast' },
+        onSelect: vi.fn(),
+      };
+      const shrinkView = renderDraftPicker(shrinkProps);
+      await flushAsync();
+      const shrinkBtn = screen.getByRole('button', { name: 'Shrink Engine' });
+      expect(shrinkBtn.getAttribute('data-quota-pool-label')).toBe('OpenCode Go');
+      const rotationTimerCalls = setIntervalSpy.mock.results.filter(
+        (_r, idx) => setIntervalSpy.mock.calls[idx]?.[1] === PLUGIN_RAIL_POOL_ROTATE_INTERVAL_MS,
+      );
+      expect(rotationTimerCalls).toHaveLength(1);
+      const timerHandle = rotationTimerCalls[0]!.value;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PLUGIN_RAIL_POOL_ROTATE_INTERVAL_MS);
+      });
+      expect(shrinkBtn.getAttribute('data-quota-pool-label')).toBe('Kimi');
+
+      phase = 'one-left';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+        window.dispatchEvent(new Event('focus'));
+      });
+      await flushAsync();
+      expect(clearIntervalSpy).toHaveBeenCalledWith(timerHandle);
+      expect(shrinkBtn.getAttribute('data-quota-pool-id')).toBeNull();
+      expect(shrinkBtn.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('80');
+      shrinkView.unmount();
+    } finally {
+      cleanup();
+      setIntervalSpy.mockRestore();
+      clearIntervalSpy.mockRestore();
+      window.electronAPI = prevApi;
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps timer stability across non-structural re-renders and cleans up on engine change or unmount', async () => {
+    vi.useFakeTimers();
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
+    const now = new Date('2026-12-21T12:00:00Z').getTime();
+    vi.setSystemTime(now);
+    const prevApi = window.electronAPI;
+    const getPluginEngineUsage = vi.fn(async (key: string) => {
+      if (key === 'oc-rot-next:opencode') {
+        return {
+          updatedAt: Date.now(),
+          windows: [
+            { label: 'Zhipu GLM · 5h', remainingPercent: 50, resetsAt: now + 3_600_000 },
+            { label: 'MiniMax · 5h', remainingPercent: 90, resetsAt: now + 3_600_000 },
+          ],
+        };
+      }
+      return {
+        updatedAt: Date.now(),
+        windows: [
+          { label: 'OpenCode Go · 5h', remainingPercent: 30, resetsAt: now + 3_600_000 },
+          { label: 'Kimi · 5h', remainingPercent: 75, resetsAt: now + 3_600_000 },
+        ],
+      };
+    });
+    window.electronAPI = {
+      ...(prevApi ?? {}),
+      maker: { ...(prevApi?.maker ?? {}), getPluginEngineUsage },
+    } as typeof window.electronAPI;
+    try {
+      const firstEngine = engine('oc-rot-stable:opencode', 'Stable One', {
+        reportsUsage: true,
+        models: [{ id: 'm1', displayName: 'M1' }],
+      });
+      const secondEngine = engine('oc-rot-next:opencode', 'Stable Two', {
+        reportsUsage: true,
+        models: [{ id: 'm2', displayName: 'M2' }],
+      });
+      const view = renderDraftPicker({
+        engines: [firstEngine],
+        active: { providerId: firstEngine.providerId, modelId: 'm1' },
+        onSelect: vi.fn(),
+      });
+      await flushAsync();
+      const firstBtn = screen.getByRole('button', { name: 'Stable One' });
+      expect(firstBtn.getAttribute('data-quota-pool-label')).toBe('OpenCode Go');
+      const initialRotIntervals = setIntervalSpy.mock.calls.filter((c) => c[1] === PLUGIN_RAIL_POOL_ROTATE_INTERVAL_MS).length;
+      expect(initialRotIntervals).toBe(1);
+      const firstHandle = setIntervalSpy.mock.results.find(
+        (_r, idx) => setIntervalSpy.mock.calls[idx]?.[1] === PLUGIN_RAIL_POOL_ROTATE_INTERVAL_MS,
+      )!.value;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      view.rerender(draftPickerElement({
+        engines: [{
+          ...firstEngine,
+          models: [...firstEngine.models, { id: 'm1b', displayName: 'M1b' }],
+        }],
+        active: { providerId: firstEngine.providerId, modelId: 'm1b' },
+        onSelect: vi.fn(),
+      }));
+      await flushAsync();
+      expect(setIntervalSpy.mock.calls.filter((c) => c[1] === PLUGIN_RAIL_POOL_ROTATE_INTERVAL_MS)).toHaveLength(1);
+      expect(firstBtn.getAttribute('data-quota-pool-label')).toBe('OpenCode Go');
+      expect(firstBtn.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('30');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(firstBtn.getAttribute('data-quota-pool-label')).toBe('Kimi');
+
+      view.rerender(draftPickerElement({
+        engines: [secondEngine],
+        active: { providerId: secondEngine.providerId, modelId: 'm2' },
+        onSelect: vi.fn(),
+      }));
+      await flushAsync();
+      expect(clearIntervalSpy).toHaveBeenCalledWith(firstHandle);
+      const allRotHandles = setIntervalSpy.mock.results
+        .filter((_r, idx) => setIntervalSpy.mock.calls[idx]?.[1] === PLUGIN_RAIL_POOL_ROTATE_INTERVAL_MS)
+        .map((r) => r.value);
+      expect(allRotHandles).toHaveLength(2);
+      view.unmount();
+      expect(clearIntervalSpy).toHaveBeenCalledWith(allRotHandles[1]);
+    } finally {
+      cleanup();
+      setIntervalSpy.mockRestore();
+      clearIntervalSpy.mockRestore();
+      window.electronAPI = prevApi;
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves Antigravity 2-pool short labels, warning markers, and full tooltip while rotating', async () => {
+    vi.useFakeTimers();
+    const now = new Date('2026-12-21T12:00:00Z').getTime();
+    vi.setSystemTime(now);
+    const prevApi = window.electronAPI;
+    const getPluginEngineUsage = vi.fn(async () => ({
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 8, windowMinutes: 300, resetsAt: now + 4.5 * 3_600_000 },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 84, windowMinutes: 10080, resetsAt: now + 6 * 86_400_000 },
+      ],
+    }));
+    window.electronAPI = {
+      ...(prevApi ?? {}),
+      maker: { ...(prevApi?.maker ?? {}), getPluginEngineUsage },
+    } as typeof window.electronAPI;
+    try {
+      const agyRot = engine('agy-rot:agy', 'Antigravity', {
+        reportsUsage: true,
+        models: [
+          { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+          { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' },
+        ],
+      });
+      renderDraftPicker({
+        engines: [agyRot],
+        active: { providerId: agyRot.providerId, modelId: 'gemini-4-neon' },
+        onSelect: vi.fn(),
+      });
+      await flushAsync();
+      const railTab = screen.getByRole('button', { name: 'Antigravity' });
+      expect(railTab.getAttribute('data-quota-pool-label')).toBe('Gemini');
+      expect(railTab.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('8');
+      expect(railTab.querySelector('[data-quota-warning="low"]')).toBeTruthy();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PLUGIN_RAIL_POOL_ROTATE_INTERVAL_MS);
+      });
+      expect(railTab.getAttribute('data-quota-pool-label')).toBe('Claude & GPT');
+      expect(railTab.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('84');
+      expect(railTab.querySelector('[data-quota-warning="low"]')).toBeTruthy();
+
+      fireEvent.focus(railTab);
+      await flushAsync();
+      const tooltip = screen.getByRole('tooltip');
+      expect(tooltip.querySelector('[data-plugin-active-pool]')?.textContent).toContain('Claude & GPT');
+      expect(tooltip.textContent).toContain('Gemini Models');
+      expect(tooltip.textContent).toContain('Claude and GPT models');
+    } finally {
+      cleanup();
+      window.electronAPI = prevApi;
+      vi.useRealTimers();
     }
   });
 });

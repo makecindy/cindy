@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSelectedSourceIconScheme } from '@/hooks/useSelectedSourceIconScheme';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { isCopilotUsageProvider } from '../../../shared/copilotUsage';
@@ -355,6 +355,8 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: NonNul
   </ModelPickerAccountProvider>;
 }
 
+export const PLUGIN_RAIL_POOL_ROTATE_INTERVAL_MS = 8_000;
+
 function PluginEngineQuotaButtonContent(props: RailButtonProps & { pluginEngine: NonNullable<RailButtonProps['pluginEngine']>; sharedAccount?: ReturnType<typeof usePluginAccountPreview> }) {
   const { t, i18n } = useTranslation();
   const selfDeviceId = useOptionalAuthDeviceId();
@@ -389,11 +391,41 @@ function PluginEngineQuotaButtonContent(props: RailButtonProps & { pluginEngine:
       : peekPluginEngineUsage(ownerForPeek, usageDeviceId, props.pluginEngine.key);
   const pools = pickPluginEngineQuotaPools(usage, now);
   const availablePools = pools ? pools.filter((pool) => !pool.overview.limited) : null;
-  const barPool = pools
+  const initialPool = pools
     ? (availablePools && availablePools.length > 0 ? availablePools : pools).reduce((lowest, pool) =>
         pool.remaining < lowest.remaining ? pool : lowest,
       )
     : null;
+  const initialPoolIndex = initialPool && pools ? Math.max(0, pools.indexOf(initialPool)) : 0;
+  const poolCount = pools?.length ?? 0;
+  const rotationKey = poolCount > 1 ? `${targetKey}\0${pools!.map((pool) => pool.id).join('\0')}` : '';
+  const initialPoolIndexRef = useRef(initialPoolIndex);
+  useEffect(() => {
+    initialPoolIndexRef.current = initialPoolIndex;
+  });
+  const [poolRotation, setPoolRotation] = useState<{ key: string; index: number } | null>(null);
+  useEffect(() => {
+    if (!rotationKey || poolCount <= 1) {
+      setPoolRotation(null);
+      return;
+    }
+    const startIndex = initialPoolIndexRef.current % poolCount;
+    setPoolRotation((prev) => (prev?.key === rotationKey ? prev : { key: rotationKey, index: startIndex }));
+    const timer = setInterval(() => {
+      setPoolRotation((prev) => {
+        const currentIndex = prev?.key === rotationKey ? prev.index : startIndex;
+        return { key: rotationKey, index: (currentIndex + 1) % poolCount };
+      });
+    }, PLUGIN_RAIL_POOL_ROTATE_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [rotationKey, poolCount]);
+
+  const activePool = pools && pools.length > 0
+    ? (poolCount > 1 && poolRotation?.key === rotationKey
+        ? pools[poolRotation.index % poolCount]!
+        : pools[initialPoolIndex]!)
+    : null;
+  const barPool = activePool;
   const shortLowPool = availablePools
     ?.filter((pool) => pool.overview.shortLow && pool.overview.shortWindow)
     .reduce<PluginEngineQuotaPool | null>(
@@ -474,10 +506,14 @@ function PluginEngineQuotaButtonContent(props: RailButtonProps & { pluginEngine:
     ),
     ...balances,
   ];
+  const pluginActivePool = activePool && poolCount > 1
+    ? { id: activePool.id, label: activePool.label, remaining: activePool.remaining }
+    : null;
   return (
     <RailButtonView
       {...props}
       quota={quota}
+      pluginActivePool={pluginActivePool}
       pluginWarning={pluginWarning}
       pluginResetSoon={!!subOverview?.resetSoonCount}
       pluginTooltipLines={pluginTooltipLines.length > 0 ? pluginTooltipLines : undefined}
@@ -537,6 +573,7 @@ function RailButtonView({
   quota: ownQuota,
   zhipuPlanLabel,
   pool,
+  pluginActivePool,
   pluginWarning,
   pluginResetSoon = false,
   pluginTooltipLines,
@@ -545,6 +582,7 @@ function RailButtonView({
   quota?: ReturnType<typeof useProviderWeeklyQuota>;
   zhipuPlanLabel?: string | null;
   pool?: ModelPoolQuota | null;
+  pluginActivePool?: { id: string; label: string; remaining: number } | null;
   pluginWarning?: { kind: 'limited' | 'low'; label: string } | null;
   pluginResetSoon?: boolean;
   pluginTooltipLines?: string[];
@@ -576,8 +614,8 @@ function RailButtonView({
     : remaining === null
       ? null
       : showDualLayer && isShortThrottled
-        ? `${t('quotaCard.remainingPercent', { percent: remaining })} · ${t('modelGroups.balance.cycleRemaining', { percent: cycleRemaining })}`
-        : `${t(mixed?.left == null ? ownQuota?.labelKey ?? quotaLabelKey : quotaLabelKey)} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
+        ? `${pluginActivePool ? `${pluginActivePool.label} · ` : ''}${t('quotaCard.remainingPercent', { percent: remaining })} · ${t('modelGroups.balance.cycleRemaining', { percent: cycleRemaining })}`
+        : `${pluginActivePool ? pluginActivePool.label : t(mixed?.left == null ? ownQuota?.labelKey ?? quotaLabelKey : quotaLabelKey)} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
   const reset = formatQuotaResetCountdown(quota?.resetsAt, nowMs, t);
   const zhipuWindows = mixed?.left == null ? ownQuota?.zhipuPlan?.windows : undefined;
   const showZhipuPlan = mixed?.left == null && (zhipuPlanLabel || zhipuWindows?.length);
@@ -622,6 +660,11 @@ function RailButtonView({
   ) : pluginTooltipLines?.length ? (
     <div className="space-y-1">
       <div>{displayLabel}</div>
+      {pluginActivePool && quotaLabel && (
+        <div data-plugin-active-pool="" className="font-medium text-[var(--text-primary)]">
+          {quotaLabel}
+        </div>
+      )}
       {pluginTooltipLines.map((line, index) => (
         <div key={index}>{line}</div>
       ))}
@@ -658,6 +701,8 @@ function RailButtonView({
         aria-description={description || undefined}
         aria-pressed={isActive}
         data-rail-item={itemKey}
+        data-quota-pool-id={pluginActivePool?.id}
+        data-quota-pool-label={pluginActivePool?.label}
         className={cn(
           'relative flex h-[38px] w-[34px] shrink-0 flex-col items-center justify-center rounded-lg transition-colors',
           isActive
