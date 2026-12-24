@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it, expect } from 'vitest';
 import { app, BrowserWindow } from 'electron';
 import { previewProviderImport } from '../provider-import/providerImport';
 import { registerWindowsDeepLinkName } from '../deepLinkWindowsRegistration';
+import { createWindowsDeepLinkHandoff, deepLinkRequestData } from '../windowsDeepLinkHandoff';
 import { DEEP_LINK_SCHEMES } from '../../shared/deepLinkSchemes';
 
 vi.mock('electron', () => ({
@@ -19,6 +20,7 @@ vi.mock('../device-link/broadcast-tap', () => ({
 }));
 
 import { vi } from 'vitest';
+import { resolveDesktopLaunchAction } from '../desktopLaunchArgv';
 import { openMcpAppCindyLink, parseMcpAppCindyLink } from '../mcp-apps/cindyLinks';
 import {
   parseDeepLink,
@@ -699,6 +701,71 @@ describe('dual scheme (cindy primary + legacy xdt-maker)', () => {
     );
     expect(buildProjectDeepLink('/tmp/x')).toBe('cindy://project/%2Ftmp%2Fx');
     expect(buildFocusDeepLink('google-auth')).toBe('cindy://focus/google-auth');
+  });
+});
+
+describe('Windows protocol activation', () => {
+  afterEach(() => {
+    setDeepLinkMainWindow(null);
+    takePendingDeepLink();
+  });
+
+  it.each(['cindy://', 'Cindy://', 'CINDY://focus/ghost-oauth', 'Cindy://session/Task-A?device=PC&message=M%202'])(
+    'activates a hidden elevated primary via the fallback alone for %s', url => {
+      const win = {
+        isDestroyed: () => false, isVisible: () => false, isMinimized: () => true,
+        show: vi.fn(), restore: vi.fn(), focus: vi.fn(), moveTop: vi.fn(), setAlwaysOnTop: vi.fn(),
+        webContents: { isLoading: () => false, send: vi.fn() },
+      };
+      setDeepLinkMainWindow(win as unknown as BrowserWindow);
+      let receive: (message: string) => void;
+      const makeHandoff = (elevated: boolean) => createWindowsDeepLinkHandoff({
+        lockScopeDir: 'C:/fixture/profile',
+        native: {
+          isProcessElevated: () => elevated,
+          startDeepLinkServer: (_, callback) => { receive = callback; return { close: vi.fn() }; },
+          sendDeepLink: (_, message) => { receive(message); return true; },
+        },
+        isDeepLink: value => findDeepLinkInArgv([value]) !== null,
+        dispatch: handleIncomingDeepLink,
+        onFailure: stage => { throw new Error(stage); },
+      });
+      const primary = makeHandoff(true);
+      primary.start();
+      const argv = ['Cindy.exe', url];
+      const startup = findDeepLinkInArgv(argv);
+      const data = deepLinkRequestData();
+      expect(startup && makeHandoff(false).forward(startup, data)).toBe(true);
+      expect(win.show).toHaveBeenCalledOnce();
+      expect(win.restore).toHaveBeenCalledOnce();
+      expect(win.focus).toHaveBeenCalledOnce();
+      if (process.platform === 'win32') expect(win.moveTop).toHaveBeenCalledOnce();
+      primary.dispatch(url, data, 'second-instance');
+      expect(win.focus).toHaveBeenCalledOnce();
+      if (url.includes('/session/')) {
+        expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith('deep-link:navigate',
+          { type: 'session', id: 'Task-A', deviceId: 'PC', messageClientId: 'M 2' });
+      } else expect(win.webContents.send).not.toHaveBeenCalled();
+      expect(takePendingDeepLink()).toBeNull();
+      primary.close();
+    },
+  );
+
+  it('preserves the route and encoded value through argv selection, redaction and cold start', () => {
+    const argv = ['Cindy.exe', 'CINDY://ask?prompt=private', 'XdT-MaKeR://session/Task%2FA?device=PC'];
+    const action = resolveDesktopLaunchAction(argv);
+    if (action?.type !== 'deep-link') throw new Error('Missing launch URL');
+    redactConsumedDeepLinkInArgv(argv, action.url);
+    expect(argv).toEqual(['Cindy.exe', 'cindy://consumed', 'cindy://consumed']);
+    handleIncomingDeepLink(action.url, 'cold-start-argv');
+    expect(takePendingDeepLink()).toEqual({ type: 'session', id: 'Task/A', deviceId: 'PC' });
+    expect(takePendingDeepLink()).toBeNull();
+  });
+
+  it('does not accept other schemes, embedded arguments or unknown routes', () => {
+    expect(findDeepLinkInArgv(['CINDY-MEDIA://x', '--url=Cindy://', 'CindyCN://', 'Cindy:/', 'XDT-MAKER://'])).toBeNull();
+    handleIncomingDeepLink('Cindy://SESSION/Task-A', 'second-instance');
+    expect(takePendingDeepLink()).toBeNull();
   });
 });
 
