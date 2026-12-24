@@ -382,9 +382,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
   const remember = async (lease: Lease) => {
     const previous = leases.get(lease.key);
     if (previous && previous !== lease) await endLease(previous, 'replaced', false);
-    for (const other of [...leases.values()]) {
-      if (!usable(other.current)) void endLease(other, monotonic() >= other.current.leaseDeadline ? 'expired' : 'revoked', true);
-    }
+    sweep();
     while (leases.size >= PROVIDER_SHARE_TASK_EXECUTOR_LIMITS.grants) {
       const idle = [...leases.values()].find(other => !wanted(other));
       if (!idle) throw recoveryError('allocation', 'capacity');

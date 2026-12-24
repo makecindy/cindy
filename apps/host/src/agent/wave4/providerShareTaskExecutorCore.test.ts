@@ -827,3 +827,49 @@ test('续租临时失败后租约到期，撤回属主的最新代次', async t 
   await h.advance(LEASE);
   assert.deepEqual(h.state.releases.map(r => r.generation), [GEN(2)]);
 });
+
+test('别的会话交接时，换链续租保留有效访问，但不保留已失权或过期的租约', async t => {
+  for (const status of ['valid', 'revoked', 'expired'] as const) {
+    await t.test(status, async st => {
+      const h = await grantedLease(st);
+      const ends: string[] = [];
+      h.executor.onEnded((id, _member, reason) => { if (id === 's1') ends.push(reason); });
+      let unblock!: () => void;
+      const gate = new Promise<void>(resolve => { unblock = resolve; });
+      let paused = false;
+      h.state.replies.push(granted('exec-1', GEN(2)), granted('exec-2', GEN(3)));
+      h.state.openHook = async peer => {
+        if (peer !== exec('exec-1')) return;
+        h.state.stamps.set(peer, 'exec-rebuilt');
+        paused = true;
+        await gate;
+      };
+      try {
+        await h.advance(RENEW_AT);
+        assert.ok(paused);
+        assert.throws(() => h.first.assertCurrent(), refused);
+        await h.invalidate();
+        assert.deepEqual(ends, []);
+        if (status === 'revoked') h.state.epoch++;
+        if (status === 'expired') h.state.mono += LEASE - RENEW_AT + 1;
+        await h.executor.handoff('s2', TARGET, noop, new AbortController().signal, TASK);
+        h.executor.authorization('s2', TARGET.memberKey)!.assertCurrent();
+        assert.equal(ends.length, status === 'valid' ? 0 : 1);
+      } finally {
+        unblock();
+        await settle();
+      }
+      const renewed = h.executor.authorization('s1', TARGET.memberKey);
+      assert.throws(() => h.first.assertCurrent(), refused);
+      if (status === 'valid') {
+        assert.deepEqual(h.state.releases, []);
+        assert.deepEqual(ends, []);
+        assert.equal(renewed?.generation, GEN(2));
+        renewed!.assertCurrent();
+      } else {
+        assert.equal(renewed, null);
+        assert.equal(ends.length, 1);
+      }
+    });
+  }
+});
