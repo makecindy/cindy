@@ -1,18 +1,11 @@
+import type { PluginModelSelection } from '@cindy/device-link';
 import type { CreatePluginPageTask, UpdatePluginPageTask } from '@cindy/plugin-protocol';
 export type { PluginImBindingView, PluginPageTaskView } from '@cindy/plugin-protocol';
 import type { MessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
 import type { PluginMessageAttachment } from './pluginAttachments.js';
 import type { BotImPluginPairingCandidate, BotImPluginStatusKind } from './botImConnection.js';
 export type PluginTaskMessageRelay = MessageSourcePluginRelay;
-export interface PluginTaskRoute {
-  agentDeviceId?: string;
-  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
-  providerId: string;
-  model: string;
-  effort: string;
-  fastMode: boolean | 'ultrafast';
-  modelGroup?: string;
-}
+export type PluginTaskRoute = PluginModelSelection;
 export function isPluginTaskAgentDeviceId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value) && value !== 'local';
 }

@@ -490,6 +490,10 @@ if (!selection.ok) return;
 const task = await cindy.tasks.create({ requestKey, title, route: selection.route });
 // 同一 task 的发送、查结果和取消仍走 cindy.tasks，保留 taskId / runId / requestKey。
 ```
+智能路由的选模结果请完整传给 `tasks.create` 或 `tasks.setModel`。有 `modelGroup` 时，可选的
+`routeTaskEffort` 只作用于该任务。Host 重新选来源时按该档位适配，不改路由设置。旧选择没有这个字段，继续跟随路由。
+固定模型请只传选择器给出的 `effort`，不要添加 `routeTaskEffort`。
+
 当 `capabilities().pluginDefaultModel === true` 时，持续复用任务的插件可在每次新输入前调用
 `setModel({taskId, expectedRevision, route:'plugin-default'})`。Host 当次读取本插件有效的任务模型设置（隐藏卡片时忽略旧值），
 复用 create 的模型解析规则（未指定时跟随系统辅助模型，优先 Pi 引擎与较低推理强度，最后才是当前新任务选择），只同步模型、来源、引擎、强度和 Fast，

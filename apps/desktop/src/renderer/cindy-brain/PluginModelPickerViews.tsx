@@ -22,11 +22,33 @@ import {
   type PluginModelPickerRoute,
 } from '../../shared/pluginModelPicker';
 
-type MergedPickContext = { effort?: string; fastMode?: true | 'ultrafast' };
+type MergedPickContext = { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' };
+
+function pluginGroupOptions(
+  config: typeof MODEL_GROUPS_DEFAULTS,
+  route: PluginModelPickerRoute | undefined,
+  pick: (selection: ModelGroupSelection, context?: MergedPickContext) => Promise<boolean>,
+  supportsRouteTaskEffort: boolean,
+) {
+  const active = route?.modelGroup && config.routes.some((r) => r.id === route.modelGroup)
+    ? { type: 'route' as const, id: route.modelGroup }
+    : null;
+  const pickEffort = (selection: ModelGroupSelection, effort?: string | null) =>
+    pick(selection, effort ? { effort, taskEffort: true } : undefined);
+  return {
+    config,
+    active,
+    onSelect: (selection: ModelGroupSelection) =>
+      pickEffort(selection, active?.id === selection.id ? route?.routeTaskEffort : undefined),
+    onPickMerged: pick,
+    ...(supportsRouteTaskEffort ? { rowTaskEffort: { value: route?.routeTaskEffort, onPick: pickEffort } } : {}),
+  };
+}
 
 function routeFromModelGroup(
   resolved: Extract<ModelGroupResolveResult, { outcome: 'routed' }>,
   modelGroup: string,
+  context?: MergedPickContext,
 ): PluginModelPickerRoute {
   const isAcp = resolved.route.agentKind === 'acp';
   return {
@@ -37,6 +59,7 @@ function routeFromModelGroup(
     effort: resolved.route.effort ?? '',
     fastMode: isAcp ? false : (resolved.route.fastMode ?? false),
     modelGroup,
+    ...(context?.taskEffort && context.effort ? { routeTaskEffort: context.effort } : {}),
   };
 }
 
@@ -88,7 +111,7 @@ export function PluginModelPickerPopover({
       setError(true);
       return false;
     }
-    const next = routeFromModelGroup(resolved, selection.id);
+    const next = routeFromModelGroup(resolved, selection.id, request.supportsRouteTaskEffort ? context : undefined);
     update(next);
     return answer(next);
   };
@@ -281,14 +304,7 @@ export function PluginModelPickerPopover({
           fastMode={isAcpRoute ? false : (route?.fastMode ?? false)}
           unifiedAgents={agents}
           pluginEngines={pluginEngines}
-          modelGroups={{
-            config: localGroupsConfig,
-            active: route?.modelGroup && localGroupsConfig.routes.some((r) => r.id === route.modelGroup)
-              ? { type: 'route', id: route.modelGroup }
-              : null,
-            onSelect: (selection) => pickPopoverGroup(selection),
-            onPickMerged: (selection, context) => pickPopoverGroup(selection, context),
-          }}
+          modelGroups={pluginGroupOptions(localGroupsConfig, route, pickPopoverGroup, request.supportsRouteTaskEffort === true)}
           onModelChange={() => false}
           onEffortChange={(effort) => {
             if (draft.current) update({ ...draft.current, effort });
@@ -334,6 +350,7 @@ export function PluginModelPickerDialog({
   const localGroups = useModelGroups(!deviceId);
   const remoteGroups = useDeviceModelGroups(deviceId ?? null, !!deviceId);
   const dialogGroupsConfig = deviceId ? remoteGroups.config ?? MODEL_GROUPS_DEFAULTS : localGroups.config;
+  const supportsRouteTaskEffort = request.supportsRouteTaskEffort === true;
   const dialogGroupsAvailable = !deviceId || !!remoteGroups.config;
   const agents = useModelPickerAgents(
     route?.agentKind === 'cc' ? 'claude-code' : (route?.agentKind === 'codex' || route?.agentKind === 'pi' ? route.agentKind : 'codex'),
@@ -388,7 +405,7 @@ export function PluginModelPickerDialog({
       setError(true);
       return false;
     }
-    return edit(routeFromModelGroup(resolved, selection.id));
+    return edit(routeFromModelGroup(resolved, selection.id, supportsRouteTaskEffort ? context : undefined));
   };
   const answer = async (value: PluginModelPickerRoute | null) => {
     if (lock.current) return;
@@ -441,15 +458,7 @@ export function PluginModelPickerDialog({
             pluginEngines={pluginEngines}
             readModelGroupDevices={deviceId ? remoteGroups.read : undefined}
             {...(dialogGroupsAvailable ? {
-              modelGroups: {
-                config: dialogGroupsConfig,
-                active: route?.modelGroup && dialogGroupsConfig.routes.some((r) => r.id === route.modelGroup)
-                  ? { type: 'route' as const, id: route.modelGroup }
-                  : null,
-                onSelect: (selection: ModelGroupSelection) => pickDialogGroup(selection),
-                onPickMerged: (selection: ModelGroupSelection, context: MergedPickContext) =>
-                  pickDialogGroup(selection, context),
-              },
+              modelGroups: pluginGroupOptions(dialogGroupsConfig, route, pickDialogGroup, supportsRouteTaskEffort),
             } : {})}
             onModelChange={() => false}
             onEffortChange={(effort) => {

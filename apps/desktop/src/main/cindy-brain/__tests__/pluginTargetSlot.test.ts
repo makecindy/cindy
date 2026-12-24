@@ -598,6 +598,7 @@ describe('plugin target queries and delivery', () => {
     { agentDeviceId: 'share:provider' },
     { modelGroup: 'src:shared-model' },
     { agentDeviceId: 'share:provider', modelGroup: 'src:shared-model' },
+    { modelGroup: 'writing', routeTaskEffort: 'xhigh' },
   ])('preserves the complete project model selection %j across creation and replay', async selection => {
     const f = fixture();
     const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: 'high', fastMode: false, ...selection };
@@ -632,6 +633,7 @@ describe('plugin target queries and delivery', () => {
     { agentDeviceId: 'other computer' }, { agentDeviceId: 'x'.repeat(129) },
     { modelGroup: null }, { modelGroup: '' }, { modelGroup: ' ' },
     { modelGroup: 'x'.repeat(129) }, { modelGroup: 'group\0id' },
+    { routeTaskEffort: 'high' }, { modelGroup: 'writing', routeTaskEffort: 'unknown' },
   ])('rejects invalid project model source or group %j before reserving a request', async selection => {
     const f = fixture();
     const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: '', fastMode: false, ...selection };

@@ -20,7 +20,7 @@ const route: PluginTaskRoute = {
   effort: 'high',
   fastMode: 'ultrafast',
 };
-function setup() {
+function setup(supportsRouteTaskEffort = false) {
   let installation = 'owner-a:revision-1',
     now = 1_000;
   const ghost = { enabled: true, manifest: { name: 'Example' } } as InstalledGhost;
@@ -39,6 +39,7 @@ function setup() {
     },
   }));
   const picker = new GhostModelPicker({
+    supportsRouteTaskEffort,
     getGhost: () => ghost,
     installation: () => installation,
     target,
@@ -149,6 +150,20 @@ describe('plugin page picker bridge', () => {
 });
 
 describe('Host plugin model picker', () => {
+  it('round trips the requested task effort separately from the concrete source effort', async () => {
+    const h = setup(true);
+    const initial = { ...route, modelGroup: 'writing', routeTaskEffort: 'xhigh' };
+    const result = h.picker.request('plugin', { initial });
+    const req = h.sent[0];
+    expect(req).toMatchObject({ supportsRouteTaskEffort: true, initial });
+    for (const invalid of [{ ...route, routeTaskEffort: 'high' }, { ...initial, routeTaskEffort: 'invalid' }]) {
+      expect(await h.picker.resolve(7, req.requestId, invalid)).toEqual({ handled: true, accepted: false });
+    }
+    expect(h.available).not.toHaveBeenCalled();
+    await h.picker.resolve(7, req.requestId, initial);
+    expect(await result).toEqual({ ok: true, route: initial });
+  });
+
   it('returns a complete configuration only to the originating installation after its Host window answers', async () => {
     const h = setup(),
       result = h.picker.request('plugin', { initial: route });

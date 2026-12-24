@@ -19089,8 +19089,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return { alias, workingDir, matches, approval };
     };
     const pendingPluginGroupStarts = new Map<string, { groupId: string; token: string }>();
-    const pluginGroupKey = (pluginId: string, route: PluginTaskRoute) =>
-      `${pluginId}\u0000${route.agentKind}\u0000${route.providerId}\u0000${route.model}\u0000${route.agentDeviceId ?? ''}`;
+    const pluginGroupKey = (pluginId: string, route: PluginTaskRoute, groupId: string, routeTaskEffort?: string) =>
+      JSON.stringify([pluginId, groupId, routeTaskEffort, route.agentKind, route.providerId, route.model, route.agentDeviceId]);
     const resolveRoute = async (
       pluginId: string,
       requested?: PluginTaskRoute,
@@ -19103,6 +19103,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (requestedGroupId) {
         const prepared = await modelGroupSessionStart.prepare(requestedGroupId, {
           keptModelName: requested?.model || defaults?.model || '',
+          ...(requested?.routeTaskEffort ? { context: { effort: requested.routeTaskEffort, taskEffort: true as const } } : {}),
         }).catch(() => null);
         assertPlugin(pluginId);
         if (prepared?.route) {
@@ -19133,14 +19134,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               agentKind: prepared.route.agentKind,
               providerId: prepared.route.providerId,
               model: prepared.route.model,
-              effort: prepared.route.effort ?? requested?.effort ?? defaults?.effort ?? '',
+              effort: prepared.route.effort ?? (requested?.routeTaskEffort ? '' : requested?.effort ?? defaults?.effort ?? ''),
               fastMode: prepared.route.fastMode ?? requested?.fastMode ?? defaults?.fastMode ?? false,
               ...(prepared.route.agentDeviceId ? { agentDeviceId: prepared.route.agentDeviceId } : {}),
             };
           }
           if (picked) {
-            if (purpose === 'switch') return { ...picked, modelGroup: requestedGroupId };
-            pendingPluginGroupStarts.set(pluginGroupKey(pluginId, picked), { groupId: requestedGroupId, token: prepared.token });
+            const routeTaskEffort = requested?.routeTaskEffort;
+            if (purpose === 'switch') return { ...picked, modelGroup: requestedGroupId, ...(routeTaskEffort ? { routeTaskEffort } : {}) };
+            pendingPluginGroupStarts.set(pluginGroupKey(pluginId, picked, requestedGroupId, routeTaskEffort), {
+              groupId: requestedGroupId, token: prepared.token,
+            });
             if (pendingPluginGroupStarts.size > 64) {
               const oldest = pendingPluginGroupStarts.keys().next().value;
               if (oldest !== undefined) pendingPluginGroupStarts.delete(oldest);
@@ -19149,7 +19153,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
         }
       }
-      const { modelGroup: _reqGroup, ...requestedConcrete } = requested ?? ({} as PluginTaskRoute);
+      const { modelGroup: _reqGroup, routeTaskEffort: _reqEffort, ...requestedConcrete } = requested ?? ({} as PluginTaskRoute);
       const remote = requested ? (requestedConcrete.agentDeviceId ? requestedConcrete : null) : savedPluginTaskRemoteRoute(defaults ?? {});
       if (remote) {
         return resolveRemotePluginTaskRoute(remote, {
@@ -19294,7 +19298,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             isProviderDisabled(readModelDisableOverrides(), remoteProviderDisableKey(deviceId, providerId)),
         });
         if (config.modelGroup && config.modelGroupStart) {
-          pendingPluginGroupStarts.set(pluginGroupKey(pluginId, resolved.route), {
+          pendingPluginGroupStarts.set(pluginGroupKey(pluginId, resolved.route, config.modelGroup), {
             groupId: config.modelGroup,
             token: config.modelGroupStart,
           });
@@ -19406,7 +19410,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (route.modelGroup) {
           assertCurrent();
           const pickedKey = modelGroupCandidateKey(route);
-          if (bindModelGroupSession(taskId, { type: 'route', id: route.modelGroup }, pickedKey)) {
+          const effortBinding = route.routeTaskEffort ? { taskEffort: true, taskEffortLevel: route.routeTaskEffort } : undefined;
+          if (bindModelGroupSession(taskId, { type: 'route', id: route.modelGroup }, pickedKey, Date.now(), effortBinding)) {
             agentSwitchPending.markModelGroupPick(taskId, pickedKey);
           }
         } else if (options?.detachModelGroup && peekModelGroupSessionBinding(taskId)) {
@@ -19447,9 +19452,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const { modelGroup: _routeGroup, ...concreteRoute } = route;
         const concreteKeys = ['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId'] as const;
         const activeGroupId = requestedRoute ? requestedRoute.modelGroup : cfg?.modelGroup;
-        const pendingGroup = activeGroupId ? pendingPluginGroupStarts.get(pluginGroupKey(pluginId, concreteRoute)) : undefined;
-        if (pendingGroup && activeGroupId === pendingGroup.groupId) {
-          pendingPluginGroupStarts.delete(pluginGroupKey(pluginId, concreteRoute));
+        const pendingKey = activeGroupId ? pluginGroupKey(pluginId, concreteRoute, activeGroupId, requestedRoute?.routeTaskEffort) : undefined;
+        const pendingGroup = pendingKey ? pendingPluginGroupStarts.get(pendingKey) : undefined;
+        if (pendingKey && pendingGroup && activeGroupId === pendingGroup.groupId) {
+          pendingPluginGroupStarts.delete(pendingKey);
           const verified = await resolveRoute(pluginId, concreteRoute, callId);
           if (concreteKeys.some(key => verified[key] !== concreteRoute[key]))
             throw new PluginTaskError('ROUTE_UNAVAILABLE', 'Plugin task route changed');

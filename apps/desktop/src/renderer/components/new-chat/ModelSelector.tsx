@@ -113,7 +113,7 @@ import {
   useModelSelectorSmartRouting,
 } from './modelSelectorSmartRouting';
 import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
-import { buildModelGroupPickerRows, matchModelGroupRows, MODEL_GROUP_EFFORTS, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupQuickEffortConfig, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
+import { buildModelGroupPickerRows, draftModelGroupEffort, matchModelGroupRows, MODEL_GROUP_EFFORTS, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupQuickEffortConfig, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import {
   isHostModelXaiSubscription,
@@ -5421,28 +5421,8 @@ export function ModelSelector({
         : modelGroups?.config
       )?.routes.find((item) => item.id === active.id);
       if (!route || route.parent) return null;
-      const routeDefault = modelGroupRouteEffort(route) as Effort;
-      const hasSourceOverrides = modelGroupUniformEffort(route) !== routeDefault;
-      const activeEffortValue = routeTaskEffort ?? routeDefault;
       return {
-        label: routeLabelOf(activeEffortValue),
-        title: t('newChat.modelSelector.unified.routeTaskEffort', { name: route.name }),
-        efforts: MODEL_GROUP_EFFORTS as readonly Effort[],
-        effort: activeEffortValue,
-        recommended: routeDefault,
-        recommendedLabel: routeDefaultLabel,
-        canCommitCurrent: hasSourceOverrides && routeTaskEffort === null,
-        ...(hasSourceOverrides && routeTaskEffort !== null
-          ? {
-              resetAction: {
-                label: t('modelGroups.settings.sourceEffortFollow'),
-                onClick: () => control.onChange(null),
-              },
-            }
-          : {}),
-        labelOf: routeLabelOf,
-        onEffortChange: (value: Effort) => control.onChange(value === routeDefault && !hasSourceOverrides ? null : value),
-        hint: t('modelGroups.picker.draftEffortHint'),
+        ...draftModelGroupEffort(t, route, routeTaskEffort, control.onChange),
         action: routeSettingsAction(route.id, active.deviceId),
         disabled: switching || disabled,
       };

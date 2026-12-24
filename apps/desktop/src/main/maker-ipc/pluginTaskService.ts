@@ -675,7 +675,10 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         const rawRoute = override?.route ?? project?.route ?? await deps.resolveRoute(pluginId, request.route, request.callId);
         const { modelGroup: resolvedGroup, ...route } = rawRoute;
         const requestedGroup = project ? (request.imOverride?.route?.modelGroup ?? resolvedGroup) : undefined;
-        const projectRoute = requestedGroup ? { ...route, modelGroup: requestedGroup } : route;
+        const routeTaskEffort = request.imOverride?.route?.routeTaskEffort;
+        const projectRoute = requestedGroup
+          ? { ...route, modelGroup: requestedGroup, ...(routeTaskEffort ? { routeTaskEffort } : {}) }
+          : route;
         deps.assertCurrent();
         deps.assertAuthorized(pluginId);
         targetContext?.assertCurrent();

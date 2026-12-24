@@ -7,6 +7,7 @@ import type {
   PluginTargetRequest,
   PluginTargetView,
 } from '../../shared/pluginTargets.js';
+import { isModelGroupTaskEffort } from '../../shared/modelGroups.js';
 import { isPluginTaskAgentDeviceId, isPluginTaskPermissionMode, type PluginTaskPermissionMode, type PluginTaskRoute } from '../../shared/pluginTasks.js';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { validPluginMessageContext } from '../../shared/pluginMessage.js';
@@ -225,6 +226,7 @@ export class PluginTargetSlot {
       if (
         target.kind !== 'project' || !route || !['cc', 'codex', 'pi', 'acp'].includes(route.agentKind) ||
         (route.agentDeviceId !== undefined && !isPluginTaskAgentDeviceId(route.agentDeviceId)) ||
+        (route.routeTaskEffort !== undefined && (!route.modelGroup || !isModelGroupTaskEffort(route.routeTaskEffort))) ||
         (route.modelGroup !== undefined && (!keyString(route.modelGroup) || route.modelGroup.length > 128 || !route.modelGroup.trim())) ||
         !keyString(route.providerId) || (route.agentKind === 'acp' && (!route.providerId.startsWith('acp-plugin:') || route.fastMode !== false)) ||
         typeof route.model !== 'string' || !route.model.trim() ||
@@ -240,6 +242,7 @@ export class PluginTargetSlot {
       ...legacyRoute!,
       ...(request.route.agentDeviceId !== undefined ? { agentDeviceId: request.route.agentDeviceId } : {}),
       ...(request.route.modelGroup !== undefined ? { modelGroup: request.route.modelGroup } : {}),
+      ...(request.route.routeTaskEffort !== undefined ? { routeTaskEffort: request.route.routeTaskEffort } : {}),
     };
     return withParsedPluginMessageAttachments(request.attachments, async images => {
       const contentIdentity = [target.kind, target.id, request.text, request.title, route, delivery,

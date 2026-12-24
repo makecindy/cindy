@@ -5280,6 +5280,7 @@ export function attachGhostPageModelPicker(host: WebContents, guest: WebContents
 }
 export function getGhostModelPicker(): GhostModelPicker {
   return modelPickerSingleton ??= new GhostModelPicker({
+    supportsRouteTaskEffort: true,
     getGhost: findGhostForInstanceId,
     installation: ghostInstallMutationTargetFor,
     target: (ghostId, mobilePageId) => {

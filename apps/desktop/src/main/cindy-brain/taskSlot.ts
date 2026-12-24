@@ -1,8 +1,9 @@
+import { isPluginModelPickerRoute } from '../../shared/pluginModelPicker.js';
 import { ghostDeclaresHiddenTasks, type InstalledGhost } from '../../shared/ghost.js';
 import type { PluginTaskRequest, PluginTaskResult } from '../../shared/pluginTasks.js';
 import { BOT_IM_PLUGIN_STATUSES, isPluginImExternalId, normalizePluginImPairingCandidates, PLUGIN_IM_GROUP_TOOLS_SUPPORTED } from '../../shared/botImConnection.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { isPluginTaskPermissionMode, isPluginTeamPlanWithinBudget, isPluginTeamWorkerPermissionMode, PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS } from '../../shared/pluginTasks.js';
+import { isPluginTaskAgentDeviceId, isPluginTaskPermissionMode, isPluginTeamPlanWithinBudget, isPluginTeamWorkerPermissionMode, PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS } from '../../shared/pluginTasks.js';
 import { hasPluginTaskApproval, hasPluginTargetApproval } from './taskCapability.js';
 import {
   PLUGIN_ATTACHMENT_KINDS,
@@ -217,24 +218,7 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
   }
   if (value.route !== undefined && !pluginDefault) {
     const r = value.route;
-    if (
-      !object(r) ||
-      Object.keys(r).some(
-        (k) => !['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId', 'modelGroup'].includes(k),
-      )
-    )
-      return false;
-    if (
-      (r.agentDeviceId !== undefined && (typeof r.agentDeviceId !== 'string' ||
-        !/^[A-Za-z0-9_.:-]{1,128}$/.test(r.agentDeviceId) || r.agentDeviceId === 'local')) ||
-      (r.modelGroup !== undefined && !text(r.modelGroup, 128)) ||
-      !['cc', 'codex', 'pi', 'acp'].includes(String(r.agentKind)) ||
-      !text(r.providerId, 128) ||
-      (r.agentKind === 'acp' && (!(r.providerId as string).startsWith('acp-plugin:') || r.fastMode !== false)) ||
-      !text(r.model, 256) ||
-      (typeof r.effort !== 'string' || r.effort.length > 32) ||
-      (typeof r.fastMode !== 'boolean' && r.fastMode !== 'ultrafast')
-    )
+    if (!isPluginModelPickerRoute(r) || (r.agentDeviceId !== undefined && !isPluginTaskAgentDeviceId(r.agentDeviceId)))
       return false;
   }
   return true;

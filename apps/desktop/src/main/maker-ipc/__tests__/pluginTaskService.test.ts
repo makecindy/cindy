@@ -2734,8 +2734,12 @@ it('an open plugin selection without a source session follows the auxiliary chai
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
   const resolveStart = source.indexOf('    const resolveRoute = async');
   const resolve = source.slice(resolveStart, source.indexOf('    const readExecution', resolveStart));
-  const run = (candidates: Array<{ agentKind: 'codex'; providerId: string; model: string }>, config = {}, sourceSessionId?: string, requested?: PluginTaskRoute) => {
+  const prepare = vi.fn(async () => ({
+    route: { agentKind: 'codex', providerId: 'best', model: 'fresh', effort: 'medium' }, token: 'prepared',
+  }));
+  const run = (candidates: Array<{ agentKind: 'codex'; providerId: string; model: string }>, config = {}, sourceSessionId?: string, requested?: PluginTaskRoute, purpose?: 'switch') => {
     const deps = { getPluginTaskDefaults: () => config, getSelectedNewMakerRoute: () => selected,
+      modelGroupSessionStart: { prepare }, pendingPluginGroupStarts: new Map(), pluginGroupKey: () => 'group',
       activeOwnerScopeKey: () => 'owner', assertPlugin: () => {}, getPluginTaskSourceSessionId: () => sourceSessionId,
       resolveSessionExecution: resolver, PluginTaskError, routeUnavailable: () => { throw Error('unavailable'); },
       getEffectiveAuxiliaryModelRefs: () => ['chain'], getEffectiveAuxiliaryModelChainSnapshot: () => 'chain',
@@ -2754,7 +2758,7 @@ it('an open plugin selection without a source session follows the auxiliary chai
       maker: { getSessionMeta: async () => null },
       resolveRemotePluginTaskRoute: async (route: PluginTaskRoute) => ({ ...route, viaRemoteCatalog: true }) };
     const js = ts.transpileModule(`${resolve}\nreturn resolveRoute;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    return new Function(...Object.keys(deps), js)(...Object.values(deps))('p', requested) as Promise<{ model: string; effort: string }>;
+    return new Function(...Object.keys(deps), js)(...Object.values(deps))('p', requested, undefined, purpose) as Promise<PluginTaskRoute>;
   };
   await expect(run([{ agentKind: 'codex', providerId: f.route.providerId, model: 'missing' }, { agentKind: 'codex', providerId: f.route.providerId, model: 'cheap' }]))
     .resolves.toMatchObject({ model: 'cheap', effort: 'low', agentKind: 'codex' });
@@ -2775,6 +2779,18 @@ it('an open plugin selection without a source session follows the auxiliary chai
   await expect(run([{ agentKind: 'codex', providerId: f.route.providerId, model: 'cheap' }], savedRemote))
     .resolves.toEqual({ ...savedRemote, effort: '', fastMode: false, viaRemoteCatalog: true });
   const explicitLocal = { agentKind: 'codex' as const, providerId: f.route.providerId, model: 'next', effort: 'high', fastMode: false };
+  const group = { ...explicitLocal, modelGroup: 'daily' };
+  const picked = { agentKind: 'codex', providerId: 'best', model: 'fresh', effort: 'medium', fastMode: false };
+  await expect(run([], {}, undefined, group)).resolves.toEqual(picked);
+  expect(prepare).toHaveBeenCalledExactlyOnceWith('daily', { keptModelName: 'next' });
+  const chosen = { ...group, routeTaskEffort: 'xhigh' };
+  await expect(run([], {}, undefined, chosen)).resolves.toEqual(picked);
+  expect(prepare).toHaveBeenLastCalledWith('daily', {
+    keptModelName: 'next', context: { taskEffort: true, effort: 'xhigh' },
+  });
+  await expect(run([], {}, undefined, chosen, 'switch')).resolves.toEqual({
+    ...picked, modelGroup: 'daily', routeTaskEffort: 'xhigh',
+  });
   const local = await run([], savedRemote, undefined, explicitLocal);
   expect(local).toMatchObject({ model: 'next', providerId: f.route.providerId });
   expect(local).not.toHaveProperty('agentDeviceId');
