@@ -329,6 +329,13 @@ export function applyClaudeContextWindow(
     const windowScale = activeContextWindow !== undefined && activeContextWindow > 0
       ? Math.min(1, activeContextWindow / 100_000) : 1;
     env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = String(configuredCompactPct * windowScale);
+  } else if (
+    activeContextWindow !== undefined
+    && Number.isFinite(activeContextWindow)
+    && activeContextWindow > 0
+    && activeContextWindow < 100_000
+  ) {
+    env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = String(Math.max(1, Math.round((activeContextWindow / 100_000) * 100)));
   } else {
     delete env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE;
   }

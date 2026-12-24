@@ -346,6 +346,39 @@ describe('setup migration service', () => {
     await expect(service.preview('dev-old', 1)).rejects.toMatchObject({ code: 'SETUP_SOURCE_OUTDATED' });
   });
 
+  describe.each(['caps', 'snapshot'])('preview failure during %s', (action) => {
+    it.each([
+      ['SETUP_LOCAL_CONNECTION_UNAVAILABLE', 'SETUP_LOCAL_CONNECTION_UNAVAILABLE'],
+      ['DEVICE_OFFLINE', 'SETUP_SOURCE_UNAVAILABLE'],
+      ['INVOKE_TIMEOUT', 'SETUP_SOURCE_UNAVAILABLE'],
+      ['REMOTE_DISABLED', 'SETUP_SOURCE_UNAVAILABLE'],
+      ['CHANNEL_NOT_ALLOWED', 'SETUP_SOURCE_OUTDATED'],
+      ['NOT_CONNECTED', 'SETUP_READ_FAILED'],
+      [undefined, 'SETUP_READ_FAILED'],
+    ])('maps %s to %s', async (code, expected) => {
+      const { service } = harness({
+        invokeRemote: async (_id, request) => {
+          if (request.action === action) throw Object.assign(new Error('read failed'), { code });
+          return { setupSnapshot: 1 };
+        },
+      });
+      await expect(service.preview('dev-old', 1)).rejects.toMatchObject({ code: expected });
+    });
+  });
+
+  it('keeps a local connection failure eligible for retry without marking the source offline', async () => {
+    const { service, state } = harness({
+      invokeRemote: async () => {
+        throw Object.assign(new Error('local connection unavailable'), { code: 'SETUP_LOCAL_CONNECTION_UNAVAILABLE' });
+      },
+    });
+    const guide = await service.firstRunGuide();
+    const source = guide.otherDesktops?.find(item => item.deviceId === 'dev-old');
+    expect(source).toMatchObject({ online: true });
+    expect(source?.unavailable).toBeUndefined();
+    expect(state().pendingMigrationOffer).toBe(true);
+  });
+
   it('reports an unreadable reply as invalid, not as a working snapshot', async () => {
     const { service } = harness({
       invokeRemote: async (_id, request) => (request.action === 'caps' ? { setupSnapshot: 1 } : { version: 99 }),

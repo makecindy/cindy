@@ -187,6 +187,7 @@ const core = {
   ...group('windowBehavior', { windowsCloseBehavior: z.enum(['quit', 'tray']).nullable() }, 'general', 'WindowBehaviorSection', 'shared/windowBehavior.ts#WindowsCloseBehavior', 'cloudDesktop', 'immediate', 'value', ['win32']),
   ...group('windowBehavior', { linuxCloseBehavior: z.enum(['quit', 'minimize']).nullable() }, 'general', 'WindowBehaviorSection', 'shared/windowBehavior.ts#LinuxCloseBehavior', 'cloudDesktop', 'immediate', 'value', ['linux']),
   ...group('deviceLink', { remoteDesktopEnabled: bool, remoteControlEnabled: bool, keepAwake: bool }, 'remote-control', 'RemoteControlSection', 'main/device-link/settings-store.ts', 'profile', 'nextConnection'),
+  ...group('deviceLink', { keepAwakeOnBattery: bool }, 'general', 'AwayFromComputerSection', 'main/device-link/settings-store.ts'),
   ...group('updateChannel', { enableBeta: bool }, 'about', 'BetaChannelCell', 'shared/updateChannelCapability.ts', 'profile', 'nextConnection'),
   ...group('autoUpdate', { autoRelaunchOnIdle: bool }, 'about', 'AboutSection', 'main/auto-update-settings-store.ts'),
   ...group('analytics', { analyticsEnabled: bool }, 'about', 'AboutSection', 'shared/analyticsSettings.ts'),
