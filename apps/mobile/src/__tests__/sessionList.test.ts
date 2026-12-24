@@ -29,7 +29,9 @@ beforeAll(async () => {
 });
 
 it('translates repeated list labels once per build and refreshes on language changes', async () => {
-  const spy = vi.spyOn(i18n, 't');
+  const { translator } = i18n as unknown as { translator: { translate: (...args: unknown[]) => unknown } };
+  i18n.addResource('zh-CN', 'common', 'sessionListTest.reset', '');
+  const spy = vi.spyOn(translator, 'translate');
   try {
     const translate = createSessionListTranslator();
     const first = translate('devices.detail.filter.active');

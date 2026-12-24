@@ -83,6 +83,7 @@ import type {
   PiModelApi,
   ProviderView,
 } from '@cindy/model-providers';
+import { recognizedModelFamily } from '@cindy/model-providers/model-identity';
 
 import { isLocalRuntimeBetaProviderId, isManagedSidecarProviderId, MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime';
 import { MANAGED_LLAMACPP_PROVIDER_ID, supportsLlamaCppMillionContext, llamaCppMaxContextSize } from '../../../shared/llamaCpp';
@@ -629,7 +630,10 @@ export function ModelAdvancedDrawer({
         : classifyVisionCapability(primaryModel.id);
   const imageDefaultFor = (candidate: CatalogModel, agent: AgentKind, ignoreOverride = false) => {
     const details = subscriptionPlanModelDetails(provider, agent, candidate);
-    if (details) return details.imageInput ?? details.modalities?.input.includes('image') ?? null;
+    if (details) {
+      if (!ignoreOverride && details.imageInputBaseline !== undefined) return details.imageInputBaseline;
+      return details.imageInput ?? details.modalities?.input.includes('image') ?? null;
+    }
     return modelImageInputDefault(ignoreOverride ? { ...candidate, imageInputDefault: undefined } : candidate, row.id);
   };
   const imageInputDefault = imageDefaultFor(primaryModel, primaryAgent);
@@ -1033,13 +1037,13 @@ export function ModelAdvancedDrawer({
                     const contextLimitPresets = !supportsMillionContext && presetDefaultWindow > 0 && routeWindow > 0
                       ? buildContextWindowBudgetOptions({ defaultWindow: presetDefaultWindow, maxWindow: routeWindow })
                       : [];
-                    const isGptContextHint = /^(?:(?:openai-codex|codex|openai|chatgpt)\/)?gpt-/.test(primaryModel.id)
+                    const isGptContextHint = recognizedModelFamily(primaryModel.id) === 'openai' && /^gpt-/.test(primaryModel.id.split('/').at(-1)!)
                       && provider.source !== 'user'
                       && ['openai', 'xd'].includes(provider.id);
                     const isClaudeContextHint = !isGptContextHint
                       && presetDefaultWindow > 0
                       && routeWindow > presetDefaultWindow
-                      && (primaryModel.group === 'anthropic' || /^(?:anthropic\/)?claude-/i.test(primaryModel.id));
+                      && (primaryModel.group === 'anthropic' || recognizedModelFamily(primaryModel.id) === 'anthropic');
                     return (
                     <Section
                       id={providersSettings.modelContextLimit.targetId}

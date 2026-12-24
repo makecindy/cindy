@@ -807,6 +807,7 @@ export interface HostEventBridgeInput {
   readonly onRightSidebarTabsChanged?: (event: unknown) => void;
   readonly onSubagentRunsChanged?: (event: unknown) => void;
   readonly onProjectAliasesChanged?: (event: { catalogChanged?: boolean }) => void;
+  readonly onTaskTagsChanged?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onInputProjection?: (projection: unknown) => void;
   readonly onInteractionRequest?: (payload: unknown) => void;
   readonly onInteractionDismissed?: (payload: unknown) => void;
@@ -964,6 +965,8 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
         input.onSubagentRunsChanged?.(payload);
       } else if (payload?.type === 'project_aliases_changed') {
         input.onProjectAliasesChanged?.(payload);
+      } else if (payload?.type === 'task_tags_changed') {
+        input.onTaskTagsChanged?.(payload.payload, payload.ownerStamp);
       } else {
         input.broadcast(payload);
       }

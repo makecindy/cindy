@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
-import { hasVisibleHistoryResult, projectHistoryView } from '../historyViewProjection.js';
+import { hasVisibleHistoryResult, isHistoryDetailTool, projectHistoryView, resolveHistoryToolName } from '../historyViewProjection.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../syntheticTrigger.js';
 import { withToolProcessMedia } from '../toolProcessMedia.js';
 import { historyCacheReceiptFollows, historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, nextHistoryCacheReceipt, readHistoryWorkDetails, type HistoryMessageSource } from '../historyView.js';
@@ -1666,5 +1666,49 @@ describe('history projection properties from fix history', () => {
       expect(idleWork.summary.hasRunningTools).toBeUndefined();
       expect(idleWork.summary.preview).toBeUndefined();
     }
+  });
+
+  it('exempts strict cindy_orca call_tool create_worker, create_workers, and send_to_worker from detail-only folding while folding malformed payloads', () => {
+    for (const toolName of ['mcp__cindy_orca__call_tool', 'mcp:cindy_orca:call_tool']) {
+      for (const inner of ['create_worker', 'create_workers', 'send_to_worker']) {
+        expect(resolveHistoryToolName(toolName, { name: inner, args: { label: 'w1' } })).toBe(`mcp:cindy_orca:${inner}`);
+        expect(resolveHistoryToolName(toolName, { name: inner })).toBe(`mcp:cindy_orca:${inner}`);
+        expect(isHistoryDetailTool(toolName, { name: inner, args: { label: 'w1' } })).toBe(false);
+        expect(isHistoryDetailTool(toolName, { name: inner })).toBe(false);
+
+        const rows: HistoryMessageSource[] = [
+          row(1, 'user', 'delegate'),
+          row(2, 'tool_use', { toolName, toolUseId: 'orca-1', input: { name: inner, args: { label: 'w1' } } }),
+          { ...row(3, 'tool_result', '{"ok":true}'), toolUseId: 'orca-1' },
+          row(4, 'assistant', 'dispatched'),
+        ];
+        const projected = projectHistoryView(rows, false, true);
+        expect(projected.some((item) => item.type === 'work')).toBe(false);
+      }
+    }
+
+    const malformedCases: Array<[string, unknown]> = [
+      ['mcp__cindy_orca__call_tool', undefined],
+      ['mcp__cindy_orca__call_tool', { name: ' create_worker', args: {} }],
+      ['mcp__cindy_orca__call_tool', { name: 'create_worker', args: {}, extra: 1 }],
+      ['mcp__cindy_orca__call_tool', { name: 'create_worker', args: null }],
+      ['mcp__cindy_orca__call_tool', { name: 'create_worker', args: [] }],
+      ['mcp__cindy_orca__call_tool', { name: 'list_workers', args: {} }],
+      ['mcp__other__call_tool', { name: 'create_worker', args: {} }],
+    ];
+    for (const [toolName, input] of malformedCases) {
+      expect(resolveHistoryToolName(toolName, input)).toBe(toolName);
+      expect(isHistoryDetailTool(toolName, input)).toBe(true);
+      const rows: HistoryMessageSource[] = [
+        row(1, 'user', 'check'),
+        row(2, 'tool_use', { toolName, toolUseId: 'orca-bad', input }),
+        { ...row(3, 'tool_result', '{"ok":true}'), toolUseId: 'orca-bad' },
+        row(4, 'assistant', 'done'),
+      ];
+      const projected = projectHistoryView(rows, false, true);
+      expect(projected.some((item) => item.type === 'work')).toBe(true);
+    }
+    expect(resolveHistoryToolName('mcp:other:call_tool', { name: 'create_worker', args: {} })).toBe('mcp:other:call_tool');
+    expect(resolveHistoryToolName('Read', { name: 'create_worker', args: {} })).toBe('Read');
   });
 });

@@ -1,0 +1,9 @@
+{
+  "error": {
+    "http_code": "400",
+    "message": "invalid params, content[0].text is empty for type=text (2013)",
+    "type": "bad_request_error"
+  },
+  "request_id": "00000000-0000-4000-8000-000000000009",
+  "type": "error"
+}

@@ -1,3 +1,4 @@
+import { hasWebpAnimation } from '@/lib/webpAnimation';
 import {
   avatarCropDrawRect,
   avatarOutputSize,
@@ -8,6 +9,7 @@ import {
 export interface AvatarSource {
   bitmap: ImageBitmap;
   size: AvatarImageSize;
+  animatedWebp?: { dataUrl: string; byteLength: number };
 }
 
 export interface AvatarExport {
@@ -21,14 +23,14 @@ export type AvatarExportMime = 'image/png' | 'image/jpeg';
 export const AVATAR_SOURCE_MAX_EDGE = 4096;
 const JPEG_QUALITY = 0.92;
 
-function dataUrlToBlob(dataUrl: string): Blob {
+function decodeAvatarDataUrl(dataUrl: string) {
   const comma = dataUrl.indexOf(',');
   const header = dataUrl.slice(0, comma);
   const mime = /^data:([^;,]+)/.exec(header)?.[1] ?? 'application/octet-stream';
   const binary = atob(dataUrl.slice(comma + 1));
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return new Blob([bytes], { type: mime });
+  return { blob: new Blob([bytes], { type: mime }), bytes };
 }
 
 export function fitAvatarSourceSize(size: AvatarImageSize, maxEdge = AVATAR_SOURCE_MAX_EDGE) {
@@ -51,9 +53,18 @@ function probeAvatarImageSize(blob: Blob): Promise<AvatarImageSize> {
   }).finally(() => URL.revokeObjectURL(url));
 }
 
-export async function loadAvatarSource(dataUrl: string): Promise<AvatarSource> {
-  const bitmap = await decodeResizedImage(dataUrlToBlob(dataUrl), AVATAR_SOURCE_MAX_EDGE);
-  return { bitmap, size: { width: bitmap.width, height: bitmap.height } };
+export async function loadAvatarSource(
+  dataUrl: string,
+  options?: { detectAnimation?: boolean; knownAnimated?: boolean },
+): Promise<AvatarSource> {
+  const { blob, bytes } = decodeAvatarDataUrl(dataUrl);
+  const animated = options?.knownAnimated
+    || (options?.detectAnimation && await hasWebpAnimation(bytes).catch(() => undefined));
+  const animatedWebp = animated
+    ? { dataUrl: dataUrl.replace(/^data:[^;,]+/, 'data:image/webp'), byteLength: bytes.byteLength }
+    : undefined;
+  const bitmap = await decodeResizedImage(blob, AVATAR_SOURCE_MAX_EDGE);
+  return { bitmap, size: { width: bitmap.width, height: bitmap.height }, animatedWebp };
 }
 
 export async function decodeResizedImage(blob: Blob, maxEdge: number): Promise<ImageBitmap> {
