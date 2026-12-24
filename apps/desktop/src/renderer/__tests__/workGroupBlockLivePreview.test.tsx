@@ -134,7 +134,7 @@ function clickGroup(label: string) {
   fireEvent.click(button);
 }
 
-function samplingTimeline(input: RenderItem[], streaming: boolean, onJumpToMessage?: (clientId: string) => void) {
+function samplingTimeline(input: RenderItem[], streaming: boolean, onJumpToMessage?: (clientId: string) => void, runningPreviewFolded = false) {
   const blockChild = (item: WorkGroupChildItem): WorkGroupChild => {
     if (item.type === 'work_group') return { kind: 'group', key: item.key,
       blockId: `work:${item.key.slice('work-'.length)}`, durationMs: item.durationMs, isStreaming: item.isStreaming,
@@ -148,7 +148,8 @@ function samplingTimeline(input: RenderItem[], streaming: boolean, onJumpToMessa
     if (item.type === 'work_group') return createElement('section', { key: item.key, 'data-testid': item.key },
       createElement(WorkGroupBlock, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, blockId: `work:${item.key.slice('work-'.length)}`, isStreaming: item.isStreaming,
         durationMs: item.durationMs, childItems: item.children.map(blockChild),
-        summary: item.key.startsWith('work-summary-'), openTail: item.openTail, onJumpToMessage }));
+        summary: item.key.startsWith('work-summary-'), openTail: item.openTail, onJumpToMessage,
+        runningPreviewFolded }));
     if (item.type === 'message') return createElement('p', { key: item.key, 'data-testid': item.key }, item.message.content);
     throw new Error('Unexpected sampling fixture item');
   }));
@@ -1106,5 +1107,84 @@ describe('WorkGroupBlock — running background tools inside a collapsed active-
     expect(row?.textContent).toBe('c-bg');
     expect(row?.getAttribute('data-descriptor')).toBe('command');
     expect(row?.getAttribute('aria-label')).toBe('chat.agentActionRow.status.running');
+  });
+});
+
+
+describe('WorkGroupBlock — folded running preview', () => {
+  const message = (id: string, role: ChatMessage['role'], content: string,
+    extra: Partial<ChatMessage> = {}): RenderItem => ({ type: 'message', key: id,
+    message: { clientId: id, role, content, ...extra } });
+  const segment = (id: string, command: string, result?: string): RenderItem => ({
+    type: 'tool_segment', key: `seg-${id}`, toolCalls: [mkTool(id, command)],
+    resultMap: new Map(result === undefined ? [] : [[id, result]]),
+    settledIds: new Set(result === undefined ? [] : [id]), resultTsMap: new Map(),
+  });
+
+  it('keeps only the running header until expanded, then reveals live steps and folds back', async () => {
+    const childItems: WorkGroupChild[] = [
+      tools('seg-1', [mkTool('t1', 'git status')]),
+      thinking(mkThinking('th1', 'checking the state')),
+    ];
+    render(createElement(WorkGroupBlock, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      blockId: 'work:folded-running',
+      isStreaming: true,
+      childItems,
+      runningPreviewFolded: true,
+    }));
+    const header = screen.getByText('chat.workGroup.working').closest('button');
+    if (!header) throw new Error('Missing work-group header');
+    expect(header.hasAttribute('disabled')).toBe(false);
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('[data-live-work-preview]')).toBeNull();
+    expect(screen.queryAllByTestId('direct-tool')).toHaveLength(0);
+    expect(screen.queryByText('checking the state')).toBeNull();
+
+    fireEvent.click(header);
+    expect(header.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getAllByTestId('direct-tool').map((node) => node.textContent)).toEqual(['git status']);
+    expect(screen.getByText('checking the state')).toBeTruthy();
+
+    fireEvent.click(header);
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+    await waitFor(() => expect(screen.queryAllByTestId('direct-tool')).toHaveLength(0));
+    expect(document.querySelector('[data-live-work-preview]')).toBeNull();
+  });
+
+  it('keeps a folded running summary quiet and reveals the live tail phase when expanded', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    const running = [message('u1', 'user', 'Fix the build'),
+      segment('t1', 'git status', 'clean'), segment('t2', 'pnpm build', 'Error: exit code 2'),
+      message('p1', 'assistant', 'The build fails; checking the config.'), segment('t3', 'pnpm test')];
+    const view = render(samplingTimeline(running, true, undefined, true));
+    const fold = screen.getByTestId('work-summary-t1');
+    expect(screen.getAllByText('chat.workGroup.working')).toHaveLength(1);
+    expect(screen.getByTestId('assistant-progress').textContent).toBe('The build fails; checking the config.');
+    expect(screen.queryAllByTestId('direct-tool')).toHaveLength(0);
+    expect(fold.querySelector('[data-live-work-preview]')).toBeNull();
+
+    fireEvent.click(fold.querySelector('button')!);
+    expect(screen.getAllByTestId('direct-tool').map((node) => node.textContent))
+      .toEqual(['pnpm test']);
+    expect(screen.getAllByText('chat.workGroup.working')).toHaveLength(2);
+
+    fireEvent.click(fold.querySelector('button')!);
+    await waitFor(() => expect(screen.queryAllByTestId('direct-tool')).toHaveLength(0));
+    view.unmount();
+  });
+
+  it('keeps the quiet running header after completion folds into the worked summary', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    const running = [message('u1', 'user', 'Fix the build'),
+      segment('t1', 'git status', 'clean'), segment('t2', 'pnpm build', 'Error: exit code 2'),
+      message('p1', 'assistant', 'The build fails; checking the config.'), segment('t3', 'pnpm test')];
+    const view = render(samplingTimeline(running, true, undefined, true));
+    expect(screen.queryAllByTestId('direct-tool')).toHaveLength(0);
+    view.rerender(samplingTimeline([...running.slice(0, -1), segment('t3', 'pnpm test', 'ok'),
+      message('final', 'assistant', 'Fixed the config.', { turnCompleted: true })], false, undefined, true));
+    expect(screen.queryAllByTestId('direct-tool')).toHaveLength(0);
+    expect(screen.getByText('Fixed the config.')).toBeTruthy();
+    expect(screen.getByTestId('work-summary-t1').querySelector('button')!.getAttribute('aria-expanded')).toBe('false');
   });
 });

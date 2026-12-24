@@ -436,3 +436,47 @@ describe('message detail lifecycle', () => {
     } finally { u.unmount(); }
   });
 });
+
+describe('folded running work preview', () => {
+  it('shows only the running header until tapped and keeps host lines while details load', () => {
+    const release = vi.fn();
+    const setVisible = vi.fn(() => release);
+    const item: any = { type: 'work_group', key: 'work', children: [{ type: 'message', key: 'detail' }],
+      isStreaming: true, durationMs: 0,
+      deferred: { owner: 'host', key: 'work', setVisible, awaitingDetails: true,
+        lines: [{ key: 'line', kind: 'thinking', text: 'Reading' }] } };
+    const h = mount('WorkGroupCard', { item, actions: {}, runningPreviewFolded: true });
+    try {
+      expect(h.host.querySelector('[data-testid="message.workLine"]')).toBeNull();
+      expect(h.host.textContent).not.toContain('Reading');
+      const toggle = h.host.querySelector<HTMLButtonElement>('[data-testid="message.workGroupToggle"]')!;
+      act(() => toggle.click());
+      expect(setVisible).toHaveBeenLastCalledWith(true, true);
+      expect(h.host.textContent).toContain('Reading');
+      expect(child).not.toHaveBeenCalled();
+      h.update({ item: { ...item, deferred: { ...item.deferred, awaitingDetails: false } }, actions: {},
+        runningPreviewFolded: true });
+      expect(h.host.textContent).toContain('detail');
+      expect(h.host.textContent).not.toContain('Reading');
+    } finally { h.unmount(); }
+    expect(release).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a folded running summary tail hidden until the summary is expanded', () => {
+    const summaryItem: any = {
+      type: 'work_group', key: 'work-summary-running', isStreaming: true, openTail: 1, durationMs: 8000,
+      children: [
+        { type: 'work_group', key: 'work-phase-1', isStreaming: false, durationMs: 3000, children: [] },
+        { type: 'work_group', key: 'work-phase-2', isStreaming: true, durationMs: 1000,
+          deferred: { lines: [{ kind: 'thinking', key: 'line-tail', text: 'Live detail' }] }, children: [] },
+      ],
+    };
+    const h = mount('WorkGroupCard', { item: summaryItem, actions: {}, runningPreviewFolded: true });
+    try {
+      expect(h.host.querySelectorAll('[data-testid="message.workLine"]')).toHaveLength(0);
+      expect(h.host.textContent).not.toContain('Live detail');
+      act(() => h.host.querySelector<HTMLButtonElement>('[data-testid="message.workGroupToggle"]')!.click());
+      expect(child).toHaveBeenCalled();
+    } finally { h.unmount(); }
+  });
+});
