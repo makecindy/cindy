@@ -236,6 +236,9 @@
   },
   "subscriptionAccountError": {
     "poolCooling": "此模型的訂閱帳號正在冷卻。請在冷卻結束後重試。",
+    "poolModelUnsupported": "這台電腦上已登入的帳號都不提供所選模型。",
+    "poolStatusUnavailable": "無法確認訂閱帳號狀態，請重試。",
+    "poolBoundDisabled": "此任務綁定的訂閱帳號已停用或移除，且沒有可用的替代帳號。",
     "poolVerification": "請在執行任務的電腦上開啟模型供應商設定，完成訂閱帳號驗證後重試。",
     "unreachable": "暫時無法連上 Codex 帳號服務。",
     "rechecking": "暫時無法連上 Codex 帳號服務，將於 {{resetAt}} 自動重試。",

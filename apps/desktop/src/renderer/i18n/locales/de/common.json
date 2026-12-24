@@ -20892,6 +20892,9 @@
     },
     "subscriptionAccountError": {
       "poolCooling": "Die Konten für dieses Modell befinden sich in einer Wartezeit. Versuche es danach erneut.",
+      "poolModelUnsupported": "Keines der auf diesem Computer angemeldeten Konten bietet das ausgewählte Modell an.",
+      "poolStatusUnavailable": "Der Status des Abonnementkontos konnte nicht bestätigt werden. Bitte versuche es erneut.",
+      "poolBoundDisabled": "Das Abonnementkonto der Aufgabe wurde deaktiviert oder entfernt. Es gibt kein Ersatzkonto.",
       "poolVerification": "Öffne auf dem Computer, auf dem die Aufgabe läuft, die Modellanbieter-Einstellungen. Schließe die Kontoverifizierung ab und versuche es erneut.",
       "unreachable": "Der Codex-Kontodienst ist vorübergehend nicht erreichbar.",
       "rechecking": "Der Codex-Kontodienst ist vorübergehend nicht erreichbar. Neuer Versuch um {{resetAt}}.",

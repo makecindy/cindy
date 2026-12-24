@@ -21111,6 +21111,9 @@
     },
     "subscriptionAccountError": {
       "poolCooling": "As contas deste modelo estão num período de espera. Tente novamente quando terminar.",
+      "poolModelUnsupported": "Nenhuma das contas com sessão iniciada neste computador disponibiliza o modelo selecionado.",
+      "poolStatusUnavailable": "Não foi possível confirmar o estado da conta de subscrição. Tente novamente.",
+      "poolBoundDisabled": "A conta de subscrição da tarefa foi desativada ou removida e não existe uma conta de substituição disponível.",
       "poolVerification": "Abra as definições do fornecedor de modelos no computador que executa a tarefa, conclua a verificação da conta e tente novamente.",
       "unreachable": "O serviço de contas do Codex está temporariamente indisponível.",
       "rechecking": "O serviço de contas do Codex está temporariamente indisponível. Nova tentativa às {{resetAt}}.",

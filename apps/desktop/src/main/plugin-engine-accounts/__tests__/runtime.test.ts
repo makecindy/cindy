@@ -1739,7 +1739,7 @@ describe('plugin engine account pool', () => {
     await updatePluginEnginePool(ENGINE, pool => ({
       ...pool, accounts: pool.accounts.map(account => account.id === moved ? { ...account, paused: true } : account),
     }));
-    await expect(preparePluginEngineAccountForSend('t1', deps)).rejects.toThrow('No subscription account is available');
+    await expect(preparePluginEngineAccountForSend('t1', deps)).rejects.toThrow('[PLUGIN_ENGINE_POOL_UNAVAILABLE] bound-disabled+cooling');
   });
 
   it.each(['limited', 'paused'] as const)('leaves a %s routed account to Smart Routing at send and startup', async (reason) => {
@@ -2180,7 +2180,7 @@ describe('plugin engine account pool', () => {
     const start = vi.fn();
     const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
     await expect(agent.startSession({ providerId: PROVIDER, sessionId: 'model-unavailable', model: 'missing', workingDir: '/w' }))
-      .rejects.toMatchObject({ name: 'AgentStartupStoppedError', code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE', message: 'No subscription account is available' });
+      .rejects.toMatchObject({ name: 'AgentStartupStoppedError', code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE', message: 'None of the signed-in accounts on this computer offer the selected model.' });
     expect(start).not.toHaveBeenCalled();
     expect(readPluginEngineBinding(ENGINE, 'task:model-unavailable')).toBeUndefined();
   });
@@ -2216,10 +2216,15 @@ describe('plugin engine account pool', () => {
       resetPluginEngineAccountsRuntimeForTests();
       const start = vi.fn();
       const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
-      const reason = scenario.startsWith('quota') ? 'quota' : scenario;
+      const reason = ({
+        mixed: 'login+verification',
+        unknown: 'status-unavailable',
+        'mismatch and verification': 'login',
+        'login and cooling': 'login+cooling',
+      } as Record<string, string>)[scenario] ?? (scenario.startsWith('quota') ? 'quota' : scenario);
       let message = 'No subscription account is available';
-      if (['quota', 'cooling', 'login', 'verification'].includes(reason)) {
-        const reset = scenario === 'cooling' || scenario === 'quota with reset' ? `\nresetAtMs=${firstRetry}` : '';
+      if (scenario !== 'empty') {
+        const reset = scenario === 'cooling' || scenario === 'login and cooling' || scenario === 'quota with reset' ? `\nresetAtMs=${firstRetry}` : '';
         message = `[PLUGIN_ENGINE_POOL_UNAVAILABLE] ${reason}${reset}\nCause: Error: ${message}`;
       }
       await expect(agent.startSession({ providerId: PROVIDER, sessionId: 'first-send', model, workingDir: '/w' }))
@@ -2247,8 +2252,8 @@ describe('plugin engine account pool', () => {
       }
       resetPluginEngineAccountsRuntimeForTests();
       const explained = (reason: string) => `[PLUGIN_ENGINE_POOL_UNAVAILABLE] ${reason}`
-        + (reason === 'cooling' || reason === 'quota' ? `\nresetAtMs=${until}` : '') + `\nCause: Error: ${generic}`;
-      return { explained };
+        + (reason.includes('cooling') || reason === 'quota' ? `\nresetAtMs=${until}` : '') + `\nCause: Error: ${generic}`;
+      return { explained, until };
     };
     const startMessage = async () => {
       const start = vi.fn();
@@ -2281,10 +2286,39 @@ describe('plugin engine account pool', () => {
       expect(await startMessage()).toBe(explained('cooling'));
     });
 
-    it('stays generic when visible accounts have different reasons', async () => {
-      await arrange(['default', A, B], { [A]: 'cooling', [B]: 'verification' });
-      expect(await startMessage()).toBe(generic);
+    it('explains different reasons on visible accounts', async () => {
+      const { explained } = await arrange(['default', A, B], { [A]: 'cooling', [B]: 'verification' });
+      expect(await startMessage()).toBe(explained('cooling+verification'));
       expect(await visible()).toEqual([A, B]);
+    });
+
+    it('reports overlapping quota and cooling with the later reset', async () => {
+      const { until } = await arrange(['default', A], { [A]: 'quota' });
+      (h.cooling[ENGINE] ??= {})[A] = { [`model:${model}`]: until + 60_000 };
+      expect(await startMessage()).toBe(`[PLUGIN_ENGINE_POOL_UNAVAILABLE] quota+cooling
+resetAtMs=${until + 60_000}
+Cause: Error: ${generic}`);
+    });
+
+    it('reports a login in progress', async () => {
+      const { explained } = await arrange([A], { [A]: 'login' });
+      let completeLogin!: () => void;
+      h.login.mockImplementationOnce(() => new Promise(resolve => {
+        completeLogin = () => {
+          h.status.set(A, { state: 'signed-in' });
+          resolve({ ok: true });
+        };
+      }));
+      const login = runPluginEngineAccountCommand({
+        action: 'login', providerId: PROVIDER, accountId: A, loginKey: 'active', methodId: 'api-key', secret: 'sk',
+      });
+      try {
+        await vi.waitFor(() => expect(h.login).toHaveBeenCalled());
+        expect(await startMessage()).toBe(explained('signing-in'));
+      } finally {
+        completeLogin?.();
+        await login;
+      }
     });
 
     it('still asks for login when the hidden account is the only candidate left', async () => {
@@ -2293,12 +2327,12 @@ describe('plugin engine account pool', () => {
     });
 
     it.each(['known identity', 'task binding'] as const)('counts a signed-out default account kept visible by its %s', async evidence => {
-      await arrange(['default', A], { [A]: 'cooling' });
+      const { explained } = await arrange(['default', A], { [A]: 'cooling' });
       if (evidence === 'task binding') await writePluginEngineBindings(ENGINE, ['task:other'], 'default', PROVIDER);
       else await updatePluginEnginePool(ENGINE, pool => ({
         ...pool, accounts: pool.accounts.map(account => account.id === 'default' ? { ...account, lastConfirmedIdentity: 'old@example.test' } : account),
       }));
-      expect(await startMessage()).toBe(generic);
+      expect(await startMessage()).toBe(explained('login+cooling'));
       expect(await visible()).toEqual(['default', A]);
     });
 
@@ -2495,7 +2529,7 @@ describe('plugin engine account pool', () => {
     }));
     h.harnesses = [];
     expect(await canSwitchPluginEngineTaskAccount('remote-t1', deps.readSession, invokeRemote)).toBe(false);
-    await expect(preparePluginEngineAccountForSend('remote-t1', deps)).rejects.toThrow('No subscription account is available');
+    await expect(preparePluginEngineAccountForSend('remote-t1', deps)).rejects.toThrow('[PLUGIN_ENGINE_POOL_UNAVAILABLE] bound-disabled');
     expect(rebuild).toHaveBeenCalledOnce();
 
     h.harnesses = executorHarnesses;

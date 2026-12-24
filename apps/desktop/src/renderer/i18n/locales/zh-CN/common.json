@@ -20776,6 +20776,9 @@
     },
     "subscriptionAccountError": {
       "poolCooling": "此模型的订阅账号正在冷却。请在冷却结束后重试。",
+      "poolModelUnsupported": "这台电脑上已登录的账号都不提供所选模型。",
+      "poolStatusUnavailable": "无法确认订阅账号状态，请重试。",
+      "poolBoundDisabled": "此任务绑定的订阅账号已停用或移除，且没有可用的替代账号。",
       "poolVerification": "请在执行任务的电脑上打开模型供应商设置，完成订阅账号验证后重试。",
       "unreachable": "暂时连不上 Codex 账号服务。",
       "rechecking": "暂时连不上 Codex 账号服务，将于 {{resetAt}} 自动重试。",

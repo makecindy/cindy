@@ -236,6 +236,9 @@
   },
   "subscriptionAccountError": {
     "poolCooling": "Akun untuk model ini sedang dalam masa tunggu. Coba lagi setelah masa tunggu berakhir.",
+    "poolModelUnsupported": "Tidak ada akun yang masuk di komputer ini yang menyediakan model yang dipilih.",
+    "poolStatusUnavailable": "Status akun langganan tidak dapat dikonfirmasi. Silakan coba lagi.",
+    "poolBoundDisabled": "Akun langganan untuk tugas ini dinonaktifkan atau dihapus, dan tidak ada akun pengganti.",
     "poolVerification": "Buka pengaturan penyedia model di komputer yang menjalankan tugas, selesaikan verifikasi akun, lalu coba lagi.",
     "unreachable": "Layanan akun Codex sementara tidak terjangkau.",
     "rechecking": "Layanan akun Codex sementara tidak terjangkau. Mencoba lagi pada {{resetAt}}.",

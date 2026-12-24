@@ -46,6 +46,8 @@ Open **Settings → Model Providers** and choose a source you have access to.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
 
+If a task cannot start with a plugin subscription, check the error in the conversation. It can show that the signed-in accounts on the computer running the task do not offer the selected model, or explain why the accounts are unavailable. If it shows a recovery time, use it to decide when to retry.
+
 ## Why don’t I see a year in review card?
 
 From December 15 through January 7, Cindy shows an invitation on the desktop new task page and mobile home screen if you had token usage on at least seven days in the year being reviewed. The days can be spread out. Using multiple computers on the same day counts once.

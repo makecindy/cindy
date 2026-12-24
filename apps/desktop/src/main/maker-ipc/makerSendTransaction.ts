@@ -855,9 +855,9 @@ function actionRequiredStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'REH
 }
 
 function startupFailureMessage(error: unknown, fallback: string): string {
-  if (error instanceof PluginEngineAccountModelUnavailableError) {
-    return `[MODEL_SELECTION_UNAVAILABLE] ${error.message}`;
-  }
+  const cause = error instanceof AgentStartupStoppedError ? error.cause : error;
+  if (cause instanceof PluginEngineAccountModelUnavailableError)
+    return `[MODEL_SELECTION_UNAVAILABLE] ${cause.message}`;
   if (error instanceof DeviceLinkError) {
     if (error.code === 'CHANNEL_NOT_ALLOWED' || remoteAgentLinkGuidanceCode(error.code)) {
       return remoteAgentLinkError(error).message;
