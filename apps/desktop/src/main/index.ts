@@ -81,6 +81,7 @@ if (isPackagedNativeAbiSmoke()) {
 }
 
 async function startDesktop(): Promise<void> {
+  bufferCindyVersionOpenEvents();
   clearInheritedServiceAttachment(process.env);
   registerGpuCompositingBroadcast();
   const instanceConfig = initializeInstanceConfig();
@@ -198,7 +199,6 @@ async function startDesktop(): Promise<void> {
       }
       const businessProfile = service?.profile ?? linuxTarget ?? source;
       earlyGpuPolicy = configureGpu(false, businessProfile);
-      bufferCindyVersionOpenEvents();
       let attachedScope: string | undefined;
       if (service) {
         const release = expectedRelease ?? desktopServiceRelease(process.resourcesPath, app.getVersion(), service.region, handover.record);

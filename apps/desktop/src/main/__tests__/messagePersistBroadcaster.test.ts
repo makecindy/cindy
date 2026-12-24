@@ -2168,6 +2168,34 @@ describe('tool_result 顺序:先 tool_result(摘要)后 tool_result_full(全文)
     );
     expect(updateMessageContent).toHaveBeenCalledWith(SESSION, r1!.persistId, r2!.content);
   });
+
+  it('剥离 tool_result 摘要和全文中的 NUL 后再落库，保留换行、制表符和 ANSI', async () => {
+    vi.clearAllMocks();
+    const r1 = onToolResultEvent(SESSION, { summary: 'summary\u0000\u0000text', toolUseIds: ['tu_nul'] }, null);
+    expect(r1).toEqual({ persistId: expect.any(String), content: 'summarytext' });
+
+    const r2 = onToolResultFullEvent(
+      SESSION,
+      { toolUseId: 'tu_nul', fullText: 'foo\u0000\u0000bar\n\t\x1b[31mred\x1b[0m' },
+      null,
+    );
+    expect(r2).toEqual({
+      persistId: r1!.persistId,
+      content: 'foobar\n\t\x1b[31mred\x1b[0m',
+    });
+
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledWith(
+      SESSION,
+      expect.objectContaining({ clientId: r1!.persistId, role: 'tool_result', content: 'summarytext' }),
+      broadcastGuard(),
+    );
+    expect(updateMessageContent).toHaveBeenCalledWith(
+      SESSION,
+      r1!.persistId,
+      'foobar\n\t\x1b[31mred\x1b[0m',
+    );
+  });
 });
 
 describe('background tool_result persistence', () => {
