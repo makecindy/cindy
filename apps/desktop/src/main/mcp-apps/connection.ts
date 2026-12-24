@@ -211,8 +211,6 @@ export class AppConnection {
     while (!this.challenge) {
       try {
         const client = await this.getClient();
-        // A valid grant hides the challenge. Probe without credentials, keeping
-        // the previous grant intact until the browser flow succeeds.
         await client.close();
         const probe = new AppConnection({ ...this.config, oauth: { ...oauth, read: () => '' } });
         try {
