@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs, readdirSync, statSync } from 'node:fs';
+import { isIP } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import SSHConfig from 'ssh-config';
@@ -9,12 +10,15 @@ import {
   resolveIdentityFingerprints,
   type IdentityFingerprintResolution,
 } from './sshAuthentication.js';
-import type { HostConfig } from './types.js';
+import type { HostConfig, ProxyJumpHop, SshAuthenticationMetadata } from './types.js';
 
 const DEFAULT_PORT = 22;
 const MAX_INCLUDE_DEPTH = 16;
 const MAX_INCLUDE_FILES = 64;
 const MAX_INCLUDE_BYTES = 1024 * 1024;
+const MAX_PROXY_JUMP_HOPS = 16;
+const PROXY_COMMAND_UNSUPPORTED_REASON =
+  'Cindy does not support ProxyCommand because it executes a local command and requires per-command confirmation; remove ProxyCommand, or use ProxyJump for jump hosts';
 const AUTH_MARKER_PREFIX = '# xdt-maker:auth=';
 export const MANAGED_CONFIG_MARKER = '# xdt-maker:managed=v1';
 export const MANAGED_CONFIG_OWNERSHIP_REQUIRED_CODE = 'SSH_CONFIG_OWNERSHIP_REQUIRED';
@@ -474,13 +478,31 @@ async function walkFile(
       || name === 'securitykeyprovider') {
       state.directives.push({
         name,
-        value: firstWordOrRaw(directive.value),
+        value: name === 'proxyjump' || name === 'proxycommand'
+          ? fullDirectiveValue(directive.value)
+          : firstWordOrRaw(directive.value),
         scope,
         order: state.order++,
       });
     }
   }
 }
+
+interface BuiltHostBase {
+  config: HostConfig;
+  proxyJumpRaw?: string;
+}
+
+interface ProxyJumpSpec {
+  host: string;
+  user?: string;
+  port?: number;
+}
+
+type ProxyJumpDirectiveParse =
+  | { kind: 'none' }
+  | { kind: 'hops'; hops: ProxyJumpSpec[] }
+  | { kind: 'error'; error: string };
 
 async function buildHosts(
   state: WalkState,
@@ -497,197 +519,442 @@ async function buildHosts(
     }
   }
 
+  const baseCache = new Map<string, Promise<BuiltHostBase>>();
+  const getBaseHost = (alias: string): Promise<BuiltHostBase> => {
+    let pending = baseCache.get(alias);
+    if (!pending) {
+      pending = buildHostBase(alias, state, managedComparable, fingerprintCache);
+      baseCache.set(alias, pending);
+    }
+    return pending;
+  };
+
   const hosts: HostConfig[] = [];
   for (const alias of aliases) {
-    const introducing = state.declarations.filter((declaration) =>
-      declaration.patterns.some((pattern) => pattern === alias));
-    const firstIntroducing = introducing[0];
-    const identityDirectives = matchingDirectives(state.directives, alias, 'identityfile');
-    const introducingIdentity = identityDirectives.find((directive) =>
-      directive.scope.kind === 'host'
-      && directive.scope.declaration === firstIntroducing
-      && directive.value.toLowerCase() !== 'none')?.value;
-    const marker = firstIntroducing?.marker ?? null;
-    const matchMayAffectHost = state.matches.some((declaration) =>
-      declaration.hasDirectives
-      && matchExpressionMayApplyToAlias(declaration.expression, alias));
-    const conditionalIncludeMayAffectHost = state.skippedConditionalIncludes.some(
-      ({ scope }) => scopeMatches(scope, alias),
+    const baseResult = await getBaseHost(alias);
+    const chain = await resolveProxyJumpChain(
+      alias,
+      [alias],
+      { remaining: MAX_PROXY_JUMP_HOPS },
+      getBaseHost,
     );
-    const authMethod = marker ?? 'agent';
-    const identityRaw = marker === 'key'
-      ? introducingIdentity
-      : marker === 'agent'
-        ? introducingIdentity
-        : undefined;
-    const hostnameRaw = firstMatchingDirective(state.directives, alias, 'hostname');
-    const hostnameExpansion = hostnameRaw === undefined
-      ? { hostname: alias }
-      : expandHostNameTokens(hostnameRaw, alias);
-    const unsupportedHostNameToken = hostnameExpansion.unsupportedToken;
-    if (hostnameExpansion.unsupportedToken !== undefined) {
-      state.warnings.push(
-        `SSH host ${JSON.stringify(alias)} remains listed but unsupported because HostName uses token `
-        + `${JSON.stringify(hostnameExpansion.unsupportedToken)}.`,
-      );
+    let config = baseResult.config;
+    if (chain.unsupportedReason) {
+      config = withUnsupportedReason(config, chain.unsupportedReason);
     }
-    const hostname = hostnameExpansion.hostname ?? alias;
-    const user = firstMatchingDirective(state.directives, alias, 'user')
-      ?? os.userInfo().username;
-    const port = parseIntSafe(firstMatchingDirective(state.directives, alias, 'port'), DEFAULT_PORT);
-
-    const uniquelyManaged = managedComparable !== null
-      && introducing.length === 1
-      && firstIntroducing?.patterns.length === 1
-      && pathsEqual(firstIntroducing.physicalPath, managedComparable);
-    const managedOwnership = uniquelyManaged && state.managedConfigOwned;
-    const managedAliasConflict = state.managedConfigOwned && managedComparable !== null
-      && introducing.some((declaration) => pathsEqual(declaration.physicalPath, managedComparable))
-      && introducing.some((declaration) => !pathsEqual(declaration.physicalPath, managedComparable));
-    const ownManagedBlock = (scope: Scope): boolean =>
-      managedOwnership && scope.kind === 'host' && scope.declaration === firstIntroducing;
-    const userKnownHostsFile = firstMatchingDirective(state.directives, alias, 'userknownhostsfile', ownManagedBlock);
-    const pinnedHostKeyAlias = firstMatchingDirective(state.directives, alias, 'hostkeyalias', ownManagedBlock);
-    const strictHostKeyChecking = firstMatchingDirective(
-      state.directives,
-      alias,
-      'stricthostkeychecking',
-      ownManagedBlock,
-    )?.toLowerCase() === 'yes';
-
-    const identityFileDirectiveSeen = identityDirectives.length > 0;
-    const identityFileNoneSeen = identityDirectives.some(
-      (directive) => directive.value.toLowerCase() === 'none',
-    );
-    const identityContext: IdentityFileTokenContext = {
-      alias,
-      hostname,
-      user,
-      port,
-      hostKeyAlias: firstMatchingDirective(state.directives, alias, 'hostkeyalias'),
-      proxyJump: firstMatchingDirective(state.directives, alias, 'proxyjump'),
-    };
-    const concreteIdentityDirectives = identityDirectives
-      .filter((directive) => directive.value.toLowerCase() !== 'none');
-    const explicitIdentityFiles: string[] = [];
-    let unsupportedIdentityToken: string | undefined;
-    for (const directive of concreteIdentityDirectives) {
-      const expansion = expandIdentityFile(directive.value, identityContext);
-      if ('unsupportedToken' in expansion) {
-        unsupportedIdentityToken = expansion.unsupportedToken;
-        break;
-      }
-      explicitIdentityFiles.push(expansion.filePath);
+    if (chain.hops.length > 0) {
+      config = { ...config, proxyJump: chain.hops };
     }
-    if (unsupportedIdentityToken !== undefined) {
-      state.warnings.push(
-        `SSH host ${JSON.stringify(alias)} remains listed but unsupported because IdentityFile uses token `
-        + `${JSON.stringify(unsupportedIdentityToken)}.`,
-      );
-    }
-    const introducingIdentityIndex = identityRaw === undefined
-      ? -1
-      : concreteIdentityDirectives.findIndex((directive) => directive.value === identityRaw);
-    const identityFile = introducingIdentityIndex >= 0
-      ? explicitIdentityFiles[introducingIdentityIndex]
-      : undefined;
-    const identitiesOnlyRaw = firstMatchingDirective(
-      state.directives,
-      alias,
-      'identitiesonly',
-    );
-    const identitiesOnly = identitiesOnlyRaw?.toLowerCase() === 'yes';
-    const configuredIdentityFiles = identityFileDirectiveSeen
-      ? explicitIdentityFiles
-      : identitiesOnly
-        ? defaultIdentityPaths()
-        : [];
-    const canonicalizeHostname = firstMatchingDirective(
-      state.directives,
-      alias,
-      'canonicalizehostname',
-    )?.toLowerCase();
-    let unsupportedReason = state.incompleteUnconditionalInclude
-      ? 'Cindy could not completely expand an unconditional Include'
-      : matchMayAffectHost
-        ? 'Cindy does not evaluate a Match block that may affect this SSH host'
-        : conditionalIncludeMayAffectHost
-          ? 'Cindy does not expand a conditional Include that may affect this SSH host'
-          : canonicalizeHostname !== undefined && canonicalizeHostname !== 'no'
-            ? canonicalizeHostname === 'yes' || canonicalizeHostname === 'always'
-              ? 'Cindy does not implement OpenSSH hostname canonicalization'
-              : `unsupported CanonicalizeHostname value: ${canonicalizeHostname}`
-            : unsupportedHostNameToken !== undefined
-              ? `unsupported HostName token: ${unsupportedHostNameToken}`
-              : unsupportedIdentityToken !== undefined
-                ? `unsupported IdentityFile token: ${unsupportedIdentityToken}`
-                : identitiesOnlyRaw !== undefined
-                  && identitiesOnlyRaw.toLowerCase() !== 'yes'
-                  && identitiesOnlyRaw.toLowerCase() !== 'no'
-                  ? `unsupported IdentitiesOnly value: ${identitiesOnlyRaw}`
-                  : undefined;
-    const unsupportedTransportDirectives = ['proxyjump', 'proxycommand']
-      .filter((name) => {
-        const value = firstMatchingDirective(state.directives, alias, name);
-        return value !== undefined && value.toLowerCase() !== 'none';
-      });
-    if (unsupportedTransportDirectives.length > 0) {
-      unsupportedReason ??= `Cindy does not support ${unsupportedTransportDirectives.join(' / ')} transport configuration`;
-    }
-    const unsupportedAgentDirectives = [
-      'certificatefile',
-      'pkcs11provider',
-      'securitykeyprovider',
-    ].filter((name) => matchingDirectives(state.directives, alias, name).length > 0);
-    if (authMethod === 'agent' && unsupportedAgentDirectives.length > 0) {
-      if (identitiesOnly) {
-        unsupportedReason ??= `Cindy cannot enforce IdentitiesOnly with ${unsupportedAgentDirectives.join(', ')}`;
-      } else {
-        state.warnings.push(
-          `Host ${alias}: ${unsupportedAgentDirectives.join(', ')} is not interpreted by Cindy; SSH Agent will be used.`,
-        );
-      }
-    }
-    let allowedAgentFingerprints: string[] | undefined;
-    if (authMethod === 'agent' && identitiesOnly && !unsupportedReason) {
-      const resolved = await resolveCompleteFingerprintSet(
-        configuredIdentityFiles,
-        !identityFileDirectiveSeen,
-        fingerprintCache,
-        state.observePath,
-      );
-      allowedAgentFingerprints = resolved.fingerprints;
-      unsupportedReason = resolved.unsupportedReason;
-    }
-
-    hosts.push({
-      id: alias,
-      hostname,
-      port,
-      user,
-      authMethod,
-      identityFile,
-      sshAuthentication: {
-        ...(marker ? { marker } : {}),
-        identitiesOnly,
-        ...(firstMatchingDirective(state.directives, alias, 'identityagent') !== undefined
-          ? { identityAgent: firstMatchingDirective(state.directives, alias, 'identityagent') }
-          : {}),
-        configuredIdentityFiles,
-        identityFileDirectiveSeen,
-        identityFileNoneSeen,
-        ...(allowedAgentFingerprints ? { allowedAgentFingerprints } : {}),
-        ...(unsupportedReason ? { unsupportedReason } : {}),
-      },
-      source: 'ssh-config' as const,
-      managedByCindy: managedOwnership,
-      ...(managedAliasConflict ? { managedAliasConflict: true } : {}),
-      ...(userKnownHostsFile ? { userKnownHostsFile } : {}),
-      ...(pinnedHostKeyAlias ? { hostKeyAlias: pinnedHostKeyAlias } : {}),
-      ...(strictHostKeyChecking ? { strictHostKeyChecking: true } : {}),
-    });
+    hosts.push(config);
   }
   return hosts;
+}
+
+async function buildHostBase(
+  alias: string,
+  state: WalkState,
+  managedComparable: string | null,
+  fingerprintCache: Map<string, Promise<IdentityFingerprintResolution>>,
+): Promise<BuiltHostBase> {
+  const introducing = state.declarations.filter((declaration) =>
+    declaration.patterns.some((pattern) => pattern === alias));
+  const firstIntroducing = introducing[0];
+  const identityDirectives = matchingDirectives(state.directives, alias, 'identityfile');
+  const introducingIdentity = identityDirectives.find((directive) =>
+    directive.scope.kind === 'host'
+    && directive.scope.declaration === firstIntroducing
+    && directive.value.toLowerCase() !== 'none')?.value;
+  const marker = firstIntroducing?.marker ?? null;
+  const matchMayAffectHost = state.matches.some((declaration) =>
+    declaration.hasDirectives
+    && matchExpressionMayApplyToAlias(declaration.expression, alias));
+  const conditionalIncludeMayAffectHost = state.skippedConditionalIncludes.some(
+    ({ scope }) => scopeMatches(scope, alias),
+  );
+  const authMethod = marker ?? 'agent';
+  const identityRaw = marker === 'key'
+    ? introducingIdentity
+    : marker === 'agent'
+      ? introducingIdentity
+      : undefined;
+  const hostnameRaw = firstMatchingDirective(state.directives, alias, 'hostname');
+  const hostnameExpansion = hostnameRaw === undefined
+    ? { hostname: alias }
+    : expandHostNameTokens(hostnameRaw, alias);
+  const unsupportedHostNameToken = hostnameExpansion.unsupportedToken;
+  if (hostnameExpansion.unsupportedToken !== undefined) {
+    state.warnings.push(
+      `SSH host ${JSON.stringify(alias)} remains listed but unsupported because HostName uses token `
+      + `${JSON.stringify(hostnameExpansion.unsupportedToken)}.`,
+    );
+  }
+  const hostname = hostnameExpansion.hostname ?? alias;
+  const user = firstMatchingDirective(state.directives, alias, 'user')
+    ?? os.userInfo().username;
+  const port = parseIntSafe(firstMatchingDirective(state.directives, alias, 'port'), DEFAULT_PORT);
+
+  const uniquelyManaged = managedComparable !== null
+    && introducing.length === 1
+    && firstIntroducing?.patterns.length === 1
+    && pathsEqual(firstIntroducing.physicalPath, managedComparable);
+  const managedOwnership = uniquelyManaged && state.managedConfigOwned;
+  const managedAliasConflict = state.managedConfigOwned && managedComparable !== null
+    && introducing.some((declaration) => pathsEqual(declaration.physicalPath, managedComparable))
+    && introducing.some((declaration) => !pathsEqual(declaration.physicalPath, managedComparable));
+  const ownManagedBlock = (scope: Scope): boolean =>
+    managedOwnership && scope.kind === 'host' && scope.declaration === firstIntroducing;
+  const userKnownHostsFile = firstMatchingDirective(state.directives, alias, 'userknownhostsfile', ownManagedBlock);
+  const pinnedHostKeyAlias = firstMatchingDirective(state.directives, alias, 'hostkeyalias', ownManagedBlock);
+  const strictHostKeyChecking = firstMatchingDirective(
+    state.directives,
+    alias,
+    'stricthostkeychecking',
+    ownManagedBlock,
+  )?.toLowerCase() === 'yes';
+
+  const identityFileDirectiveSeen = identityDirectives.length > 0;
+  const identityFileNoneSeen = identityDirectives.some(
+    (directive) => directive.value.toLowerCase() === 'none',
+  );
+  const proxyJumpRaw = firstMatchingDirective(state.directives, alias, 'proxyjump');
+  const proxyCommandRaw = firstMatchingDirective(state.directives, alias, 'proxycommand');
+  const identityContext: IdentityFileTokenContext = {
+    alias,
+    hostname,
+    user,
+    port,
+    hostKeyAlias: firstMatchingDirective(state.directives, alias, 'hostkeyalias'),
+    proxyJump: proxyJumpRaw,
+  };
+  const concreteIdentityDirectives = identityDirectives
+    .filter((directive) => directive.value.toLowerCase() !== 'none');
+  const explicitIdentityFiles: string[] = [];
+  let unsupportedIdentityToken: string | undefined;
+  for (const directive of concreteIdentityDirectives) {
+    const expansion = expandIdentityFile(directive.value, identityContext);
+    if ('unsupportedToken' in expansion) {
+      unsupportedIdentityToken = expansion.unsupportedToken;
+      break;
+    }
+    explicitIdentityFiles.push(expansion.filePath);
+  }
+  if (unsupportedIdentityToken !== undefined) {
+    state.warnings.push(
+      `SSH host ${JSON.stringify(alias)} remains listed but unsupported because IdentityFile uses token `
+      + `${JSON.stringify(unsupportedIdentityToken)}.`,
+    );
+  }
+  const introducingIdentityIndex = identityRaw === undefined
+    ? -1
+    : concreteIdentityDirectives.findIndex((directive) => directive.value === identityRaw);
+  const identityFile = introducingIdentityIndex >= 0
+    ? explicitIdentityFiles[introducingIdentityIndex]
+    : undefined;
+  const identitiesOnlyRaw = firstMatchingDirective(
+    state.directives,
+    alias,
+    'identitiesonly',
+  );
+  const identitiesOnly = identitiesOnlyRaw?.toLowerCase() === 'yes';
+  const configuredIdentityFiles = identityFileDirectiveSeen
+    ? explicitIdentityFiles
+    : identitiesOnly
+      ? defaultIdentityPaths()
+      : [];
+  const canonicalizeHostname = firstMatchingDirective(
+    state.directives,
+    alias,
+    'canonicalizehostname',
+  )?.toLowerCase();
+  let unsupportedReason = state.incompleteUnconditionalInclude
+    ? 'Cindy could not completely expand an unconditional Include'
+    : matchMayAffectHost
+      ? 'Cindy does not evaluate a Match block that may affect this SSH host'
+      : conditionalIncludeMayAffectHost
+        ? 'Cindy does not expand a conditional Include that may affect this SSH host'
+        : canonicalizeHostname !== undefined && canonicalizeHostname !== 'no'
+          ? canonicalizeHostname === 'yes' || canonicalizeHostname === 'always'
+            ? 'Cindy does not implement OpenSSH hostname canonicalization'
+            : `unsupported CanonicalizeHostname value: ${canonicalizeHostname}`
+          : unsupportedHostNameToken !== undefined
+            ? `unsupported HostName token: ${unsupportedHostNameToken}`
+            : unsupportedIdentityToken !== undefined
+              ? `unsupported IdentityFile token: ${unsupportedIdentityToken}`
+              : identitiesOnlyRaw !== undefined
+                && identitiesOnlyRaw.toLowerCase() !== 'yes'
+                && identitiesOnlyRaw.toLowerCase() !== 'no'
+                ? `unsupported IdentitiesOnly value: ${identitiesOnlyRaw}`
+                : undefined;
+  if (proxyCommandRaw !== undefined && !isTransportNone(proxyCommandRaw)) {
+    unsupportedReason ??= PROXY_COMMAND_UNSUPPORTED_REASON;
+  }
+  const unsupportedAgentDirectives = [
+    'certificatefile',
+    'pkcs11provider',
+    'securitykeyprovider',
+  ].filter((name) => matchingDirectives(state.directives, alias, name).length > 0);
+  if (authMethod === 'agent' && unsupportedAgentDirectives.length > 0) {
+    if (identitiesOnly) {
+      unsupportedReason ??= `Cindy cannot enforce IdentitiesOnly with ${unsupportedAgentDirectives.join(', ')}`;
+    } else {
+      state.warnings.push(
+        `Host ${alias}: ${unsupportedAgentDirectives.join(', ')} is not interpreted by Cindy; SSH Agent will be used.`,
+      );
+    }
+  }
+  let allowedAgentFingerprints: string[] | undefined;
+  if (authMethod === 'agent' && identitiesOnly && !unsupportedReason) {
+    const resolved = await resolveCompleteFingerprintSet(
+      configuredIdentityFiles,
+      !identityFileDirectiveSeen,
+      fingerprintCache,
+      state.observePath,
+    );
+    allowedAgentFingerprints = resolved.fingerprints;
+    unsupportedReason = resolved.unsupportedReason;
+  }
+  const identityAgent = firstMatchingDirective(state.directives, alias, 'identityagent');
+  const config: HostConfig = {
+    id: alias,
+    hostname,
+    port,
+    user,
+    authMethod,
+    identityFile,
+    sshAuthentication: {
+      ...(marker ? { marker } : {}),
+      identitiesOnly,
+      ...(identityAgent !== undefined ? { identityAgent } : {}),
+      configuredIdentityFiles,
+      identityFileDirectiveSeen,
+      identityFileNoneSeen,
+      ...(allowedAgentFingerprints ? { allowedAgentFingerprints } : {}),
+      ...(unsupportedReason ? { unsupportedReason } : {}),
+    },
+    source: 'ssh-config' as const,
+    managedByCindy: managedOwnership,
+    ...(managedAliasConflict ? { managedAliasConflict: true } : {}),
+    ...(userKnownHostsFile ? { userKnownHostsFile } : {}),
+    ...(pinnedHostKeyAlias ? { hostKeyAlias: pinnedHostKeyAlias } : {}),
+    ...(strictHostKeyChecking ? { strictHostKeyChecking: true } : {}),
+  };
+  return { config, ...(proxyJumpRaw !== undefined ? { proxyJumpRaw } : {}) };
+}
+
+async function resolveProxyJumpChain(
+  alias: string,
+  path: readonly string[],
+  budget: { remaining: number },
+  getBaseHost: (alias: string) => Promise<BuiltHostBase>,
+): Promise<{ hops: ProxyJumpHop[]; unsupportedReason?: string }> {
+  const base = await getBaseHost(alias);
+  if (base.proxyJumpRaw === undefined) return { hops: [] };
+  const parsed = parseProxyJumpDirective(base.proxyJumpRaw);
+  if (parsed.kind === 'none') return { hops: [] };
+  if (parsed.kind === 'error') return { hops: [], unsupportedReason: parsed.error };
+  const hops: ProxyJumpHop[] = [];
+  let unsupportedReason: string | undefined;
+  for (const spec of parsed.hops) {
+    const hopAlias = spec.host;
+    if (path.includes(hopAlias)) {
+      const cycle = [...path, hopAlias].join(' -> ');
+      return { hops, unsupportedReason: `ProxyJump cycle detected: ${cycle}` };
+    }
+    if (budget.remaining <= 0) {
+      return { hops, unsupportedReason: `ProxyJump chain exceeds ${MAX_PROXY_JUMP_HOPS} hops` };
+    }
+    budget.remaining -= 1;
+    const hopBase = await getBaseHost(hopAlias);
+    const own = await resolveProxyJumpChain(hopAlias, [...path, hopAlias], budget, getBaseHost);
+    for (const upstream of own.hops) hops.push(upstream);
+    if (own.unsupportedReason) {
+      unsupportedReason ??= `ProxyJump hop "${hopAlias}" (${hopBase.config.hostname}) is unsupported: ${own.unsupportedReason}`;
+    }
+    let hopConfig = cloneProxyJumpHop(hopBase.config, hopAlias, spec);
+    if (own.unsupportedReason) {
+      hopConfig = withUnsupportedReason(hopConfig, own.unsupportedReason);
+    }
+    const hopUnsupported = hopConfig.sshAuthentication?.unsupportedReason;
+    if (hopUnsupported) {
+      unsupportedReason ??= `ProxyJump hop "${hopAlias}" (${hopConfig.hostname}) is unsupported: ${hopUnsupported}`;
+    }
+    hops.push(hopConfig);
+  }
+  return { hops, ...(unsupportedReason ? { unsupportedReason } : {}) };
+}
+
+function cloneSshAuthentication(metadata: SshAuthenticationMetadata): SshAuthenticationMetadata {
+  return {
+    ...metadata,
+    configuredIdentityFiles: [...metadata.configuredIdentityFiles],
+    ...(metadata.allowedAgentFingerprints
+      ? { allowedAgentFingerprints: [...metadata.allowedAgentFingerprints] }
+      : {}),
+  };
+}
+
+function cloneProxyJumpHop(base: HostConfig, alias: string, spec: ProxyJumpSpec): ProxyJumpHop {
+  return {
+    id: alias,
+    hostname: base.hostname,
+    port: spec.port ?? base.port,
+    user: spec.user ?? base.user,
+    authMethod: base.authMethod,
+    ...(base.identityFile !== undefined ? { identityFile: base.identityFile } : {}),
+    ...(base.sshAuthentication
+      ? { sshAuthentication: cloneSshAuthentication(base.sshAuthentication) }
+      : {}),
+    ...(base.hostKeyAlias !== undefined ? { hostKeyAlias: base.hostKeyAlias } : {}),
+    ...(base.strictHostKeyChecking !== undefined
+      ? { strictHostKeyChecking: base.strictHostKeyChecking }
+      : {}),
+    ...(base.userKnownHostsFile !== undefined
+      ? { userKnownHostsFile: base.userKnownHostsFile }
+      : {}),
+  };
+}
+
+function withUnsupportedReason<T extends HostConfig | ProxyJumpHop>(config: T, reason: string): T {
+  const metadata = config.sshAuthentication;
+  const existing = metadata?.unsupportedReason;
+  if (existing === reason || (existing && existing.includes(reason))) return config;
+  const nextReason = existing ? `${existing}; ${reason}` : reason;
+  const nextMetadata: SshAuthenticationMetadata = metadata
+    ? { ...cloneSshAuthentication(metadata), unsupportedReason: nextReason }
+    : {
+        identitiesOnly: false,
+        configuredIdentityFiles: [],
+        identityFileDirectiveSeen: false,
+        identityFileNoneSeen: false,
+        unsupportedReason: nextReason,
+      };
+  return { ...config, sshAuthentication: nextMetadata } as T;
+}
+
+function isTransportNone(value: string): boolean {
+  return value.trim().toLowerCase() === 'none';
+}
+
+function parsePortValue(value: string): number | undefined {
+  if (!/^\d{1,5}$/.test(value)) return undefined;
+  const port = Number(value);
+  return port >= 1 && port <= 65535 ? port : undefined;
+}
+
+function isValidJumpUser(user: string): boolean {
+  return user.length > 0 && !/[\s@/\\:\[\]#?*,]/.test(user);
+}
+
+function isValidJumpHost(host: string): boolean {
+  return host.length > 0
+    && host !== '.'
+    && host !== '..'
+    && !/[\s@/\\\[\]#?*,*]/.test(host);
+}
+
+function isValidBracketedIpv6(host: string): boolean {
+  const zoneIndex = host.indexOf('%');
+  const address = zoneIndex >= 0 ? host.slice(0, zoneIndex) : host;
+  const zone = zoneIndex >= 0 ? host.slice(zoneIndex + 1) : undefined;
+  if (zoneIndex >= 0 && (!zone || !/^[A-Za-z0-9_.-]+$/.test(zone))) return false;
+  return isIP(address) === 6;
+}
+
+function parseProxyJumpHop(rawHop: string, index: number): { spec: ProxyJumpSpec } | { error: string } {
+  const atIndex = rawHop.indexOf('@');
+  if (atIndex !== rawHop.lastIndexOf('@')) {
+    return { error: `invalid ProxyJump configuration: hop #${index + 1} has an invalid user@host syntax` };
+  }
+  let user: string | undefined;
+  let hostPort = rawHop;
+  if (atIndex >= 0) {
+    user = rawHop.slice(0, atIndex);
+    hostPort = rawHop.slice(atIndex + 1);
+    if (!isValidJumpUser(user)) {
+      return { error: `invalid ProxyJump configuration: hop #${index + 1} has an invalid user` };
+    }
+  }
+  if (!hostPort) {
+    return { error: `invalid ProxyJump configuration: hop #${index + 1} has an empty host` };
+  }
+  let host: string;
+  let port: number | undefined;
+  if (hostPort.startsWith('[')) {
+    const closeIndex = hostPort.indexOf(']');
+    if (closeIndex < 0) {
+      return { error: `invalid ProxyJump configuration: hop #${index + 1} has an unclosed IPv6 bracket` };
+    }
+    host = hostPort.slice(1, closeIndex);
+    if (!isValidBracketedIpv6(host)) {
+      return { error: `invalid ProxyJump configuration: hop #${index + 1} has an invalid bracketed IPv6 host` };
+    }
+    const remainder = hostPort.slice(closeIndex + 1);
+    if (remainder) {
+      if (!remainder.startsWith(':')) {
+        return { error: `invalid ProxyJump configuration: hop #${index + 1} has invalid trailing syntax` };
+      }
+      port = parsePortValue(remainder.slice(1));
+      if (port === undefined) {
+        return { error: `invalid ProxyJump configuration: hop #${index + 1} has an invalid port` };
+      }
+    }
+  } else {
+    if (hostPort.includes('[') || hostPort.includes(']')) {
+      return { error: `invalid ProxyJump configuration: hop #${index + 1} has invalid bracket syntax` };
+    }
+    const firstColon = hostPort.indexOf(':');
+    if (firstColon >= 0) {
+      if (hostPort.indexOf(':', firstColon + 1) >= 0) {
+        return { error: `invalid ProxyJump configuration: hop #${index + 1} must enclose IPv6 hosts in brackets` };
+      }
+      host = hostPort.slice(0, firstColon);
+      if (!host) {
+        return { error: `invalid ProxyJump configuration: hop #${index + 1} has an empty host` };
+      }
+      port = parsePortValue(hostPort.slice(firstColon + 1));
+      if (port === undefined) {
+        return { error: `invalid ProxyJump configuration: hop #${index + 1} has an invalid port` };
+      }
+    } else {
+      host = hostPort;
+    }
+    if (!isValidJumpHost(host)) {
+      return { error: `invalid ProxyJump configuration: hop #${index + 1} has an invalid host` };
+    }
+  }
+  return {
+    spec: {
+      host,
+      ...(user !== undefined ? { user } : {}),
+      ...(port !== undefined ? { port } : {}),
+    },
+  };
+}
+
+function parseProxyJumpDirective(raw: string): ProxyJumpDirectiveParse {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { kind: 'error', error: 'invalid ProxyJump configuration: value is empty' };
+  }
+  if (isTransportNone(trimmed)) return { kind: 'none' };
+  const parts = trimmed.split(',');
+  const hops: ProxyJumpSpec[] = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index]!.trim();
+    if (!part) {
+      return { kind: 'error', error: `invalid ProxyJump configuration: hop #${index + 1} is empty` };
+    }
+    if (isTransportNone(part)) {
+      return { kind: 'error', error: 'invalid ProxyJump configuration: none cannot be combined with jump hosts' };
+    }
+    if (/\s/.test(part)) {
+      return { kind: 'error', error: `invalid ProxyJump configuration: hop #${index + 1} contains whitespace` };
+    }
+    const parsed = parseProxyJumpHop(part, index);
+    if ('error' in parsed) return { kind: 'error', error: parsed.error };
+    hops.push(parsed.spec);
+  }
+  return { kind: 'hops', hops };
 }
 
 async function resolveCompleteFingerprintSet(
@@ -875,6 +1142,10 @@ function splitWords(value: string): string[] {
 
 function firstWordOrRaw(value: string): string {
   return splitWords(value)[0] ?? value.trim();
+}
+
+function fullDirectiveValue(value: string): string {
+  return splitWords(value).join(' ');
 }
 
 function parseAuthMarker(comment: string): AuthMarker | null {

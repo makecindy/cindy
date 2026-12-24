@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { ConnectionPool } from '../ConnectionPool.js';
-import type { HostConfig } from '../types.js';
+import type { HostConfig, ProxyJumpHop } from '../types.js';
 
 const logger = {
   debug: vi.fn(),
@@ -109,5 +109,87 @@ describe('ConnectionPool.hydrate', () => {
     await pool.hydrate([next]);
 
     expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+});
+
+function hop(overrides: Partial<ProxyJumpHop> = {}): ProxyJumpHop {
+  return {
+    id: 'bastion',
+    hostname: '192.0.2.2',
+    port: 22,
+    user: 'jump',
+    authMethod: 'agent',
+    ...overrides,
+  };
+}
+
+function targetWithHop(overrides: Partial<ProxyJumpHop> = {}): HostConfig {
+  return { ...host('lab'), proxyJump: [hop(overrides)] };
+}
+
+describe('ConnectionPool ProxyJump change detection', () => {
+  it('does not disconnect when the resolved ProxyJump chain is unchanged', async () => {
+    const pool = new ConnectionPool({ logger });
+    const existing = pool.add(targetWithHop());
+    const disconnect = vi.spyOn(existing, 'disconnect').mockResolvedValue();
+
+    await pool.hydrate([targetWithHop()]);
+
+    expect(disconnect).not.toHaveBeenCalled();
+  });
+
+  const changedHopCases: Array<[string, Partial<ProxyJumpHop>]> = [
+    ['hostname', { hostname: '192.0.2.99' }],
+    ['port', { port: 2222 }],
+    ['user', { user: 'other-jump' }],
+    ['hostKeyAlias', { hostKeyAlias: 'bastion-pinned' }],
+    ['strictHostKeyChecking', { strictHostKeyChecking: true }],
+    ['identityFile auth', { authMethod: 'key', identityFile: '/tmp/bastion.key' }],
+    ['identityAgent auth', {
+      sshAuthentication: {
+        identitiesOnly: false,
+        identityAgent: '/tmp/agent-b.sock',
+        configuredIdentityFiles: [],
+        identityFileDirectiveSeen: false,
+        identityFileNoneSeen: false,
+      },
+    }],
+    ['unsupportedReason', {
+      sshAuthentication: {
+        identitiesOnly: false,
+        configuredIdentityFiles: [],
+        identityFileDirectiveSeen: false,
+        identityFileNoneSeen: false,
+        unsupportedReason: 'ProxyJump hop "bastion" is unsupported',
+      },
+    }],
+  ];
+  it.each(changedHopCases)('disconnects when a ProxyJump hop %s changes', async (_label, overrides) => {
+    const pool = new ConnectionPool({ logger });
+    const existing = pool.add(targetWithHop());
+    const disconnect = vi.spyOn(existing, 'disconnect').mockResolvedValue();
+
+    await pool.hydrate([targetWithHop(overrides)]);
+
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(pool.get('lab')?.config.proxyJump?.[0]).toMatchObject(overrides);
+    await pool.dispose();
+  });
+
+  it('disconnects when a hop is added, removed, or reordered', async () => {
+    const pool = new ConnectionPool({ logger });
+    const first = { ...host('lab'), proxyJump: [hop({ id: 'a' }), hop({ id: 'b' })] };
+    const existing = pool.add(first);
+    const disconnect = vi.spyOn(existing, 'disconnect').mockResolvedValue();
+
+    await pool.hydrate([{ ...host('lab'), proxyJump: [hop({ id: 'b' }), hop({ id: 'a' })] }]);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+
+    await pool.hydrate([{ ...host('lab'), proxyJump: [hop({ id: 'a' }), hop({ id: 'b' }), hop({ id: 'c' })] }]);
+    expect(disconnect).toHaveBeenCalledTimes(2);
+
+    await pool.hydrate([host('lab')]);
+    expect(disconnect).toHaveBeenCalledTimes(3);
+    await pool.dispose();
   });
 });

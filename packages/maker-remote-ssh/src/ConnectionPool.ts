@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { RemoteHost, type ConnectOpts, type RemoteHostDeps, type StatusListener } from './RemoteHost.js';
 import type { HostKeyStore } from './hostKeys.js';
 import { effectiveAuthenticationFingerprint } from './sshAuthentication.js';
-import type { HostConfig, HostSnapshot } from './types.js';
+import type { HostConfig, HostConnectionConfig, HostSnapshot } from './types.js';
 
 export interface ConnectionPoolDeps {
   logger: RemoteHostDeps['logger'];
@@ -124,10 +124,24 @@ export class ConnectionPool {
   }
 }
 
+function proxyJumpIdentity(hop: HostConnectionConfig): unknown[] {
+  return [
+    hop.id,
+    hop.hostname,
+    hop.port,
+    hop.user,
+    hop.hostKeyAlias ?? null,
+    hop.strictHostKeyChecking === true,
+    effectiveAuthenticationFingerprint(hop),
+    hop.sshAuthentication?.unsupportedReason ?? null,
+  ];
+}
+
 export function connectionIdentity(config: HostConfig): string {
   return JSON.stringify([
     config.hostname, config.port, config.user, config.hostKeyAlias,
     config.strictHostKeyChecking, effectiveAuthenticationFingerprint(config),
+    (config.proxyJump ?? []).map(proxyJumpIdentity),
   ]);
 }
 

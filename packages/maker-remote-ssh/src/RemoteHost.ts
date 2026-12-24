@@ -6,11 +6,12 @@ import { StringDecoder } from 'node:string_decoder';
 import type { Client, ConnectConfig, ClientChannel, TcpConnectionDetails } from 'ssh2';
 import { loadSsh2 } from './loadSsh2.js';
 
-import type { AuthFailureDetail, HostConfig, HostSnapshot, RemoteStatus } from './types.js';
+import type { AuthFailureDetail, HostConfig, HostConnectionConfig, HostSnapshot, ProxyJumpHop, RemoteStatus } from './types.js';
 import { resolveAuth, type AgentAuthOutcome, type ResolvedAuth } from './credentials.js';
 import type { AgentUnavailableReason } from './sshAuthentication.js';
 import { type HostKeyStore, hostKeyFingerprint, hostKeyId, decideHostKey } from './hostKeys.js';
 import { dialTimeoutError } from './dialTimeout.js';
+import { redactSshSensitiveText } from './sshRedaction.js';
 
 export interface RemoteHostDeps {
   logger: {
@@ -21,7 +22,7 @@ export interface RemoteHostDeps {
   };
   hostKeys?: HostKeyStore;
   captureDialAdmission?: () => () => void;
-  requestPassphrase?: (config: HostConfig, signal: AbortSignal) => Promise<string | null>;
+  requestPassphrase?: (config: HostConnectionConfig, signal: AbortSignal) => Promise<string | null>;
   captureReconnectTarget?: (config: HostConfig) => Promise<() => void>;
   formatHostKeyError?: (details: HostKeyErrorDetails) => string;
   formatAgentUnavailableError?: (reason?: AgentUnavailableReason) => string;
@@ -62,6 +63,66 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 const RECONNECT_BASE_DELAY_MS = 1_000;
 
 type HostKeyCandidate = { key: string; expected: string | null; fingerprint: string };
+
+type JumpConnectionStream = {
+  destroy?: () => void;
+  end?: () => void;
+  close?: () => void;
+};
+
+interface JumpConnectionResources {
+  clients: Client[];
+  channels: JumpConnectionStream[];
+  cleaned: boolean;
+  cancel: AbortController;
+}
+
+interface AttemptFailureError extends Error {
+  sshFailureRecorded?: boolean;
+}
+
+interface ProxyJumpAttemptContext {
+  signal: AbortSignal;
+  options: ConnectOpts | undefined;
+  trust: { allowFirstTrust: boolean; trustedOnFirstUse: boolean };
+  isCurrentAttempt: () => boolean;
+  assertAdmitted: () => void;
+  dialAdmissionCaptured: boolean;
+  resources: JumpConnectionResources;
+  onHopLost: (hop: ProxyJumpHop, hopIndex: number, cause?: Error) => void;
+}
+
+function cloneAuthenticationMetadata(
+  metadata: NonNullable<HostConnectionConfig['sshAuthentication']>,
+): NonNullable<HostConnectionConfig['sshAuthentication']> {
+  return {
+    ...metadata,
+    configuredIdentityFiles: [...metadata.configuredIdentityFiles],
+    ...(metadata.allowedAgentFingerprints
+      ? { allowedAgentFingerprints: [...metadata.allowedAgentFingerprints] }
+      : {}),
+  };
+}
+
+function cloneHostConnection(config: HostConnectionConfig): HostConnectionConfig {
+  return {
+    ...config,
+    ...(config.sshAuthentication
+      ? { sshAuthentication: cloneAuthenticationMetadata(config.sshAuthentication) }
+      : {}),
+  };
+}
+
+function cloneHostConfig(config: HostConfig): HostConfig {
+  return {
+    ...cloneHostConnection(config),
+    ...(config.displayName !== undefined ? { displayName: config.displayName } : {}),
+    source: config.source,
+    managedByCindy: config.managedByCindy,
+    ...(config.managedAliasConflict ? { managedAliasConflict: true } : {}),
+    ...(config.proxyJump ? { proxyJump: config.proxyJump.map((hop) => ({ ...cloneHostConnection(hop) })) } : {}),
+  };
+}
 
 export interface ConnectOpts {
   allowFirstTrust?: boolean;
@@ -209,7 +270,7 @@ export function describeIdentityPath(identityPath: string, homeDir: string = os.
   return path.basename(trimmed);
 }
 
-function pinnedIdentityFilesFor(cfg: HostConfig, explicit?: readonly string[]): string[] {
+function pinnedIdentityFilesFor(cfg: HostConnectionConfig, explicit?: readonly string[]): string[] {
   if (explicit) return [...explicit];
   if (cfg.authMethod === 'agent') {
     if ((cfg.sshAuthentication?.allowedAgentFingerprints?.length ?? 0) > 0) {
@@ -244,7 +305,7 @@ export interface AuthFailureHintOptions {
 }
 
 export function authFailureDetail(
-  cfg: HostConfig,
+  cfg: HostConnectionConfig,
   options: AuthFailureHintOptions = {},
 ): AuthFailureDetail {
   const portArg = cfg.port && cfg.port !== 22 ? `-p ${cfg.port} ` : '';
@@ -320,7 +381,7 @@ export function formatAuthFailureHint(detail: AuthFailureDetail): string {
   }
 }
 
-export function authFailureHint(cfg: HostConfig, options: AuthFailureHintOptions = {}): string {
+export function authFailureHint(cfg: HostConnectionConfig, options: AuthFailureHintOptions = {}): string {
   return formatAuthFailureHint(authFailureDetail(cfg, options));
 }
 
@@ -426,6 +487,7 @@ export class RemoteHost {
   private verifiedHostKey: { key: string; fingerprint: string } | null = null;
   private forwards = new Map<string, ForwardRecord>();
   private forwardListenerClient: Client | null = null;
+  private activeJumpConnections: JumpConnectionResources | null = null;
 
   private readonly captureDialAdmission?: RemoteHostDeps['captureDialAdmission'];
   private readonly requestPassphrase?: RemoteHostDeps['requestPassphrase'];
@@ -556,6 +618,7 @@ export class RemoteHost {
     this.verifiedHostKey = null;
     this.clearReconnectTimer();
     this.markForwardsDisarmed();
+    this.cleanupJumpResources();
     if (this.client) {
       try {
         this.client.end();
@@ -1085,6 +1148,7 @@ export class RemoteHost {
     trust: { allowFirstTrust: boolean; trustedOnFirstUse: boolean },
     strict = false,
     confirm?: (candidate: HostKeyCandidate, isCurrent: () => boolean) => Promise<boolean>,
+    recordVerifiedHostKey = true,
   ): Promise<boolean> {
     if (!isCurrentAttempt()) return false;
     const store = this.hostKeys;
@@ -1118,15 +1182,30 @@ export class RemoteHost {
 
     const decision = decideHostKey(stored, presented);
     if (decision === 'match') {
-      this.verifiedHostKey = { key: storeKey, fingerprint: presented };
+      if (recordVerifiedHostKey) this.verifiedHostKey = { key: storeKey, fingerprint: presented };
       return true;
     }
-    if (confirm && (!strict || stored !== null) && await confirm({ key: storeKey, expected: stored, fingerprint: presented }, isCurrentAttempt)) {
+    let confirmAttempted = false;
+    if (confirm && (!strict || stored !== null)) {
+      confirmAttempted = true;
+      const confirmed = await confirm(
+        { key: storeKey, expected: stored, fingerprint: presented },
+        isCurrentAttempt,
+      );
       if (!isCurrentAttempt()) return false;
-      this.verifiedHostKey = { key: storeKey, fingerprint: presented };
-      return true;
+      if (confirmed) {
+        if (recordVerifiedHostKey) this.verifiedHostKey = { key: storeKey, fingerprint: presented };
+        return true;
+      }
     }
     if (decision === 'trust-new') {
+      if (confirmAttempted) {
+        if (isCurrentAttempt()) {
+          this.hostKeyUnverified = true;
+          this.hostKeyError = unverifiedHostError().message;
+        }
+        return false;
+      }
       if (!trust.allowFirstTrust || strict) {
         this.hostKeyUnverified = true;
         this.hostKeyError = unverifiedHostError().message;
@@ -1149,7 +1228,7 @@ export class RemoteHost {
         return false;
       }
       if (!isCurrentAttempt()) return false;
-      this.verifiedHostKey = { key: storeKey, fingerprint: presented };
+      if (recordVerifiedHostKey) this.verifiedHostKey = { key: storeKey, fingerprint: presented };
       trust.trustedOnFirstUse = true;
       this.log.info('ssh host key trusted on first use', {
         id: this.id,
@@ -1226,6 +1305,7 @@ export class RemoteHost {
     this.reconnectAttempts = 0;
     this.verifiedHostKey = null;
     this.markForwardsDisarmed();
+    this.cleanupJumpResources();
     if (this.client) {
       const staleClient = this.client;
       this.client = null;
@@ -1271,6 +1351,592 @@ export class RemoteHost {
       `Connection refused.${recovery}`;
   }
 
+  private cleanupJumpResources(
+    resources: JumpConnectionResources | null = this.activeJumpConnections,
+  ): void {
+    if (!resources || resources.cleaned) return;
+    resources.cleaned = true;
+    resources.cancel.abort();
+    for (const channel of resources.channels.splice(0)) {
+      this.closeJumpChannel(channel);
+    }
+    for (const client of resources.clients.splice(0)) {
+      try {
+        client.end();
+      } catch {
+      }
+      try {
+        if (typeof client.destroy === 'function') client.destroy();
+      } catch {
+      }
+    }
+    if (this.activeJumpConnections === resources) {
+      this.activeJumpConnections = null;
+    }
+  }
+
+  private closeJumpChannel(channel: JumpConnectionStream): void {
+    try {
+      if (typeof channel.destroy === 'function') channel.destroy();
+      else if (typeof channel.close === 'function') channel.close();
+      else channel.end?.();
+    } catch {
+    }
+  }
+
+  private hopContextLabel(hop: HostConnectionConfig, hopIndex: number): string {
+    return `ProxyJump hop #${hopIndex + 1} "${hop.id}" (${hop.hostname}:${hop.port})`;
+  }
+
+  private finalizeHopFailure(
+    error: Error,
+    hop: HostConnectionConfig,
+    hopIndex: number,
+    details: {
+      lastAuthFailure?: AuthFailureDetail;
+      setLastAuthError?: boolean;
+      logContext?: Record<string, unknown>;
+    },
+  ): Error {
+    const label = this.hopContextLabel(hop, hopIndex);
+    const safeMessage = redactSshSensitiveText(hop, error.message);
+    const message = safeMessage.includes(label) ? safeMessage : `${label}: ${safeMessage}`;
+    let annotated = error;
+    if (annotated.message !== message) {
+      const source = annotated as Error & {
+        code?: unknown;
+        agentUnavailableReason?: unknown;
+        cause?: unknown;
+      };
+      const wrapped = new Error(message) as Error & {
+        code?: unknown;
+        agentUnavailableReason?: unknown;
+        cause?: unknown;
+      };
+      if (source.code !== undefined) wrapped.code = source.code;
+      if (source.agentUnavailableReason !== undefined) {
+        wrapped.agentUnavailableReason = source.agentUnavailableReason;
+      }
+      const sourceCause = source.cause ?? source;
+      if (sourceCause instanceof Error) {
+        const causeMessage = redactSshSensitiveText(hop, sourceCause.message);
+        if (causeMessage !== sourceCause.message) {
+          const sourceCauseCode = (sourceCause as { code?: unknown }).code;
+          const safeCause = Object.assign(new Error(causeMessage), {
+            name: sourceCause.name,
+            ...(typeof sourceCauseCode === 'string' ? { code: sourceCauseCode } : {}),
+          });
+          wrapped.cause = safeCause;
+        } else {
+          wrapped.cause = sourceCause;
+        }
+      } else {
+        wrapped.cause = sourceCause;
+      }
+      annotated = wrapped;
+    }
+    (annotated as AttemptFailureError).sshFailureRecorded = true;
+    this.lastError = annotated.message;
+    this.lastAuthFailure = details.lastAuthFailure;
+    if (details.setLastAuthError) this.lastAuthError = annotated;
+    this.setStatus('failed');
+    this.log.warn('ssh connect failed', {
+      id: this.id,
+      error: annotated.message,
+      hop: hop.id,
+      hopHostname: hop.hostname,
+      hopPort: hop.port,
+      hopIndex: hopIndex + 1,
+      ...details.logContext,
+    });
+    return annotated;
+  }
+
+  private hopConnectionFailure(
+    hop: ProxyJumpHop,
+    hopIndex: number,
+    auth: ResolvedAuth,
+    details: {
+      cause: Error;
+      tcpConnected: boolean;
+      handshakeCompleted: boolean;
+      agentOutcome?: AgentAuthOutcome | null;
+      closedBeforeReady?: boolean;
+    },
+  ): Error {
+    const cause = details.cause;
+    if (this.hostKeyError) {
+      const rejection = this.hostKeyRejection() ?? new Error(this.hostKeyError);
+      const failure = this.finalizeHopFailure(rejection, hop, hopIndex, {
+        lastAuthFailure: undefined,
+      });
+      this.hostKeyError = failure.message;
+      return failure;
+    }
+    const agentError = (cause as Error & { level?: string }).level === 'agent'
+      ? agentUnavailableError(
+          cause,
+          this.formatAgentUnavailableError,
+          hop.sshAuthentication?.identityAgent !== undefined ? 'endpoint-unavailable' : undefined,
+        )
+      : undefined;
+    if (agentError) {
+      return this.finalizeHopFailure(agentError, hop, hopIndex, {
+        lastAuthFailure: undefined,
+      });
+    }
+    const dialTimeout = details.closedBeforeReady
+      ? null
+      : dialTimeoutError({
+          cause,
+          tcpConnected: details.tcpConnected,
+          handshakeCompleted: details.handshakeCompleted,
+          host: hop.hostname,
+          port: hop.port,
+        });
+    if (dialTimeout) {
+      return this.finalizeHopFailure(dialTimeout, hop, hopIndex, {
+        lastAuthFailure: undefined,
+        logContext: { dialStage: dialTimeout.code },
+      });
+    }
+    if (!details.closedBeforeReady && isAuthFailure(cause.message)) {
+      const label = this.hopContextLabel(hop, hopIndex);
+      const lastAuthFailure = authFailureDetail(hop, {
+        cause: redactSshSensitiveText(hop, `${label}: ${cause.message}`),
+        pinnedIdentityFiles: auth.pinnedIdentityFiles,
+        agentOutcome: details.agentOutcome ?? null,
+      });
+      const failure = this.finalizeHopFailure(new Error(formatAuthFailureHint(lastAuthFailure)), hop, hopIndex, {
+        lastAuthFailure,
+      });
+      failure.cause = cause;
+      return failure;
+    }
+    const error = details.closedBeforeReady ? new Error('connection closed before ready') : cause;
+    return this.finalizeHopFailure(error, hop, hopIndex, {
+      lastAuthFailure: undefined,
+    });
+  }
+
+  private async connectJumpHop(
+    hop: ProxyJumpHop,
+    hopIndex: number,
+    ssh2: typeof import('ssh2'),
+    sock: JumpConnectionStream | undefined,
+    context: ProxyJumpAttemptContext,
+  ): Promise<Client> {
+    const stageConfig = cloneHostConnection(hop);
+    let auth: ResolvedAuth;
+    try {
+      auth = await resolveAuth(stageConfig, context.dialAdmissionCaptured ? async () => {
+        context.assertAdmitted();
+        const passphrase = await this.requestPassphrase?.(stageConfig, context.signal);
+        context.assertAdmitted();
+        if (!context.isCurrentAttempt()) throw cancelledError();
+        return passphrase ?? null;
+      } : undefined);
+    } catch (err) {
+      if (!context.isCurrentAttempt()) throw cancelledError();
+      if (context.signal.aborted) {
+        if (context.isCurrentAttempt()) void this.disconnect();
+        throw cancelledError();
+      }
+      const raw = err instanceof Error ? err : new Error(String(err));
+      const wrapped = (raw as { code?: string }).code === 'SSH_AGENT_UNAVAILABLE'
+        ? agentUnavailableError(raw, this.formatAgentUnavailableError,
+            (raw as Error & { agentUnavailableReason?: AgentUnavailableReason }).agentUnavailableReason)
+        : raw;
+      const failure = this.finalizeHopFailure(wrapped, hop, hopIndex, {
+        lastAuthFailure: undefined,
+        setLastAuthError: true,
+      });
+      throw failure;
+    }
+    if (!context.isCurrentAttempt()) throw cancelledError();
+    if (context.signal.aborted) {
+      if (context.isCurrentAttempt()) void this.disconnect();
+      throw cancelledError();
+    }
+    try {
+      context.assertAdmitted();
+    } catch (error) {
+      this.setStatus('failed');
+      throw error;
+    }
+    if (context.resources.cleaned) throw cancelledError();
+
+    const attemptHostKeyId = hostKeyId(hop.hostname, hop.port, hop.hostKeyAlias);
+    const strictHostKey = hop.strictHostKeyChecking === true;
+    const client = new ssh2.Client();
+    context.resources.clients.push(client);
+    const handshake = new AbortController();
+    let accepted = false;
+    let settled = false;
+    let lost = false;
+    let tcpConnected = false;
+    let handshakeCompleted = false;
+    const isActiveHop = (): boolean => context.isCurrentAttempt() && !context.resources.cleaned;
+    const isActiveAccepted = (): boolean =>
+      accepted && isActiveHop() && context.resources.clients.includes(client);
+    const canVerify = (): boolean => {
+      if (!isActiveHop()) return false;
+      if (accepted) return true;
+      try {
+        context.assertAdmitted();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const connectConfig: ConnectConfig = {
+      host: hop.hostname,
+      port: hop.port,
+      username: hop.user,
+      readyTimeout: context.options?.confirmHostKey ? 120_000 : READY_TIMEOUT_MS,
+      keepaliveInterval: KEEPALIVE_INTERVAL_MS,
+      keepaliveCountMax: KEEPALIVE_COUNT_MAX,
+      hostVerifier: (hostKey: Buffer, verify: (valid: boolean) => void): void => {
+        if (!canVerify()) {
+          verify(false);
+          return;
+        }
+        const confirm = !accepted && context.options?.confirmHostKey;
+        void this.verifyHostKey(
+          hostKey,
+          attemptHostKeyId,
+          canVerify,
+          context.trust,
+          strictHostKey,
+          confirm
+            ? (candidate, isCurrent) => confirm(candidate, isCurrent, handshake.signal)
+            : undefined,
+          false,
+        ).then(
+          (valid) => verify(canVerify() && valid),
+          () => verify(false),
+        );
+      },
+      ...(auth.agent ? { agent: auth.agent } : {}),
+      ...(auth.privateKey ? { privateKey: auth.privateKey } : {}),
+      ...(auth.passphrase ? { passphrase: auth.passphrase } : {}),
+    };
+    if (sock) {
+      (connectConfig as unknown as { sock?: JumpConnectionStream }).sock = sock;
+    }
+
+    this.log.debug('ssh proxyjump hop connecting', {
+      id: this.id,
+      hop: hop.id,
+      hostname: hop.hostname,
+      port: hop.port,
+      hopIndex: hopIndex + 1,
+      auth: auth.label,
+      viaSock: sock !== undefined,
+    });
+
+    let detachAbort: (() => void) | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let removeAbort = (): void => {};
+        const destroyStageClient = (): void => {
+          try {
+            if (typeof client.destroy === 'function') client.destroy();
+            else client.end();
+          } catch {
+          }
+        };
+        const onAbort = (): void => {
+          if (settled) return;
+          settled = true;
+          handshake.abort();
+          removeAbort();
+          destroyStageClient();
+          if (context.isCurrentAttempt()) void this.disconnect();
+          reject(cancelledError());
+        };
+        const onResourcesCancel = (): void => {
+          if (settled) return;
+          settled = true;
+          handshake.abort();
+          removeAbort();
+          destroyStageClient();
+          reject(cancelledError());
+        };
+        const onReady = (): void => {
+          if (settled) return;
+          if (!canVerify()) {
+            onAbort();
+            return;
+          }
+          settled = true;
+          accepted = true;
+          removeAbort();
+          this.log.debug('ssh proxyjump hop ready', {
+            id: this.id,
+            hop: hop.id,
+            hostname: hop.hostname,
+            port: hop.port,
+            hopIndex: hopIndex + 1,
+            auth: auth.label,
+          });
+          resolve();
+        };
+        const onError = (err: Error): void => {
+          if (!isActiveHop()) {
+            if (settled) return;
+            settled = true;
+            handshake.abort();
+            removeAbort();
+            destroyStageClient();
+            reject(cancelledError());
+            return;
+          }
+          if (settled) {
+            if (!isActiveAccepted() || lost) return;
+            lost = true;
+            context.onHopLost(hop, hopIndex, err);
+            return;
+          }
+          const failure = this.hopConnectionFailure(hop, hopIndex, auth, {
+            cause: err,
+            tcpConnected,
+            handshakeCompleted,
+            agentOutcome: auth.readAgentAuthOutcome?.() ?? null,
+          });
+          settled = true;
+          handshake.abort();
+          removeAbort();
+          destroyStageClient();
+          reject(failure);
+        };
+        const onClose = (): void => {
+          if (!isActiveHop()) {
+            if (settled) return;
+            settled = true;
+            handshake.abort();
+            removeAbort();
+            reject(cancelledError());
+            return;
+          }
+          if (settled) {
+            if (!isActiveAccepted() || lost) return;
+            lost = true;
+            context.onHopLost(hop, hopIndex);
+            return;
+          }
+          const failure = this.hopConnectionFailure(hop, hopIndex, auth, {
+            cause: new Error('connection closed before ready'),
+            tcpConnected,
+            handshakeCompleted,
+            agentOutcome: auth.readAgentAuthOutcome?.() ?? null,
+            closedBeforeReady: true,
+          });
+          settled = true;
+          handshake.abort();
+          removeAbort();
+          destroyStageClient();
+          reject(failure);
+        };
+        removeAbort = (): void => {
+          context.signal.removeEventListener('abort', onAbort);
+          context.resources.cancel.signal.removeEventListener('abort', onResourcesCancel);
+        };
+        client.on('connect', () => {
+          tcpConnected = true;
+        });
+        client.on('handshake', () => {
+          handshakeCompleted = true;
+          if (!settled && isActiveHop()) this.setStatus('authenticating');
+        });
+        client.on('ready', onReady);
+        client.on('error', (err: Error) => onError(err));
+        client.on('close', onClose);
+        if (context.signal.aborted) {
+          onAbort();
+          return;
+        }
+        if (context.resources.cancel.signal.aborted) {
+          onResourcesCancel();
+          return;
+        }
+        context.signal.addEventListener('abort', onAbort, { once: true });
+        context.resources.cancel.signal.addEventListener('abort', onResourcesCancel, { once: true });
+        detachAbort = removeAbort;
+        try {
+          context.assertAdmitted();
+          if (!context.isCurrentAttempt()) throw cancelledError();
+          client.connect(connectConfig);
+        } catch (err) {
+          onError(err as Error);
+        } finally {
+          delete auth.passphrase;
+          delete connectConfig.passphrase;
+        }
+      });
+    } finally {
+      detachAbort?.();
+      delete auth.passphrase;
+      delete connectConfig.passphrase;
+    }
+    return client;
+  }
+
+  private async forwardHopChannel(params: {
+    sourceClient: Client;
+    sourceHop: ProxyJumpHop;
+    sourceHopIndex: number;
+    destination: HostConnectionConfig;
+    destinationKind: 'hop' | 'target';
+    destinationHopIndex?: number;
+    signal: AbortSignal;
+    isCurrentAttempt: () => boolean;
+    resources: JumpConnectionResources;
+    assertAdmitted: () => void;
+  }): Promise<JumpConnectionStream> {
+    const destinationLabel = params.destinationKind === 'hop'
+      ? this.hopContextLabel(params.destination, params.destinationHopIndex ?? 0)
+      : `target "${params.destination.id}" (${params.destination.hostname}:${params.destination.port})`;
+    return await new Promise<JumpConnectionStream>((resolve, reject) => {
+      let settled = false;
+      let timer: NodeJS.Timeout | undefined;
+      let cleanup = (): void => {};
+      const fail = (error: Error): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(this.finalizeHopFailure(error, params.sourceHop, params.sourceHopIndex, {
+          lastAuthFailure: undefined,
+        }));
+      };
+      const onAbort = (): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (params.isCurrentAttempt()) void this.disconnect();
+        reject(cancelledError());
+      };
+      const onResourcesCancel = (): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(cancelledError());
+      };
+      cleanup = (): void => {
+        params.signal.removeEventListener('abort', onAbort);
+        params.resources.cancel.signal.removeEventListener('abort', onResourcesCancel);
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+      };
+      if (params.signal.aborted) {
+        onAbort();
+        return;
+      }
+      if (params.resources.cancel.signal.aborted) {
+        onResourcesCancel();
+        return;
+      }
+      params.signal.addEventListener('abort', onAbort, { once: true });
+      params.resources.cancel.signal.addEventListener('abort', onResourcesCancel, { once: true });
+      timer = setTimeout(() => {
+        fail(new Error(
+          `${this.hopContextLabel(params.sourceHop, params.sourceHopIndex)} could not forward to ${destinationLabel}: timed out`,
+        ));
+      }, READY_TIMEOUT_MS);
+      timer.unref?.();
+      try {
+        params.assertAdmitted();
+        if (!params.isCurrentAttempt()) throw cancelledError();
+        if (typeof params.sourceClient.forwardOut !== 'function') {
+          throw new Error('SSH client does not support port forwarding');
+        }
+        params.sourceClient.forwardOut(
+          '127.0.0.1',
+          0,
+          params.destination.hostname,
+          params.destination.port,
+          (err, channel) => {
+            const stream = channel as unknown as JumpConnectionStream | undefined;
+            if (settled) {
+              if (stream) this.closeJumpChannel(stream);
+              return;
+            }
+            if (err || !stream) {
+              fail(new Error(
+                `${this.hopContextLabel(params.sourceHop, params.sourceHopIndex)} could not forward to ${destinationLabel}: ${err?.message ?? 'no channel returned'}`,
+              ));
+              return;
+            }
+            if (!params.isCurrentAttempt() || params.resources.cleaned) {
+              settled = true;
+              cleanup();
+              this.closeJumpChannel(stream);
+              reject(cancelledError());
+              return;
+            }
+            try {
+              params.assertAdmitted();
+            } catch (error) {
+              settled = true;
+              cleanup();
+              this.closeJumpChannel(stream);
+              reject(error);
+              return;
+            }
+            settled = true;
+            cleanup();
+            params.resources.channels.push(stream);
+            resolve(stream);
+          },
+        );
+      } catch (error) {
+        if (params.signal.aborted) {
+          onAbort();
+          return;
+        }
+        if (!params.isCurrentAttempt()) {
+          if (!settled) {
+            settled = true;
+            cleanup();
+            reject(cancelledError());
+          }
+          return;
+        }
+        fail(error as Error);
+      }
+    });
+  }
+
+  private handlePostReadyJumpLoss(message: string): void {
+    this.lastError = message;
+    this.lastAuthFailure = undefined;
+    const target = this.client;
+    this.client = null;
+    this.verifiedHostKey = null;
+    this.markForwardsDisarmed();
+    this.cleanupJumpResources();
+    if (target) {
+      try {
+        if (typeof target.destroy === 'function') target.destroy();
+        else target.end();
+      } catch {
+      }
+      try {
+        target.end();
+      } catch {
+      }
+    }
+    this.log.warn('ssh post-ready error', {
+      id: this.id,
+      error: message,
+      jumpLost: true,
+    });
+    this.handlePostReadyClose();
+  }
+
   private async doConnect(options: ConnectOpts | undefined, signal: AbortSignal): Promise<void> {
     const assertDial = this.captureDialAdmission?.();
     const assertAdmitted = () => { signal.throwIfAborted(); assertDial?.(); };
@@ -1278,26 +1944,10 @@ export class RemoteHost {
     const trust = this.connectionTrust;
     const attemptEpoch = ++this.connectionEpoch;
     const isCurrentAttempt = (): boolean => !this.disposed && attemptEpoch === this.connectionEpoch;
-    const attemptConfig: HostConfig = {
-      ...this.cfg,
-      ...(this.cfg.sshAuthentication
-        ? {
-            sshAuthentication: {
-              ...this.cfg.sshAuthentication,
-              configuredIdentityFiles: [
-                ...this.cfg.sshAuthentication.configuredIdentityFiles,
-              ],
-              ...(this.cfg.sshAuthentication.allowedAgentFingerprints
-                ? {
-                    allowedAgentFingerprints: [
-                      ...this.cfg.sshAuthentication.allowedAgentFingerprints,
-                    ],
-                  }
-                : {}),
-            },
-          }
-        : {}),
-    };
+    const attemptConfig = cloneHostConfig(this.cfg);
+    const hops: ProxyJumpHop[] = (attemptConfig.proxyJump ?? []).map((hop) => ({
+      ...cloneHostConnection(hop),
+    }));
     this.setStatus('connecting');
     this.hostKeyError = null;
     this.hostKeyUnverified = false;
@@ -1305,26 +1955,157 @@ export class RemoteHost {
     this.verifiedHostKey = null;
     this.lastAuthError = null;
 
+    this.cleanupJumpResources();
+    const resources: JumpConnectionResources = {
+      clients: [],
+      channels: [],
+      cleaned: false,
+      cancel: new AbortController(),
+    };
+    this.activeJumpConnections = resources;
+    let targetReady = false;
+    let targetFailFromJump: ((error: Error) => void) | undefined;
+    let chainLossReject: ((error: Error) => void) | undefined;
+    const chainLoss = new Promise<never>((_, reject) => { chainLossReject = reject; });
+    void chainLoss.catch(() => undefined);
+    const raceChainLoss = <T>(operation: Promise<T>): Promise<T> =>
+      Promise.race([operation, chainLoss]);
+    const onHopLost = (hop: ProxyJumpHop, hopIndex: number, cause?: Error): void => {
+      if (!isCurrentAttempt() || resources.cleaned) return;
+      const label = this.hopContextLabel(hop, hopIndex);
+      const reason = cause?.message ? `: ${redactSshSensitiveText(hop, cause.message)}` : '';
+      const message = `${label} disconnected${reason}`;
+      if (targetReady) {
+        this.handlePostReadyJumpLoss(message);
+        return;
+      }
+      const error = new Error(message);
+      if (targetFailFromJump) {
+        targetFailFromJump(error);
+        return;
+      }
+      const failure = this.finalizeHopFailure(error, hop, hopIndex, {
+        lastAuthFailure: undefined,
+        logContext: { jumpLost: true },
+      });
+      chainLossReject?.(failure);
+    };
+    const hopAttemptContext: ProxyJumpAttemptContext = {
+      signal,
+      options,
+      trust,
+      isCurrentAttempt,
+      assertAdmitted,
+      dialAdmissionCaptured: assertDial !== undefined,
+      resources,
+      onHopLost,
+    };
+
     let auth: ResolvedAuth;
     let ssh2: typeof import('ssh2');
     let assertReconnectCurrent: (() => void) | undefined;
+    let targetSock: JumpConnectionStream | undefined;
     try {
       if (!options && this.captureReconnectTarget) {
         assertReconnectCurrent = await this.captureReconnectTarget(attemptConfig);
         if (!isCurrentAttempt()) throw cancelledError();
         assertAdmitted();
       }
-      auth = await resolveAuth(attemptConfig, assertDial ? async () => {
-        assertAdmitted();
-        const passphrase = await this.requestPassphrase?.(attemptConfig, signal);
-        assertAdmitted();
+      if (hops.length === 0) {
+        auth = await resolveAuth(attemptConfig, assertDial ? async () => {
+          assertAdmitted();
+          const passphrase = await this.requestPassphrase?.(attemptConfig, signal);
+          assertAdmitted();
+          if (!isCurrentAttempt()) throw cancelledError();
+          return passphrase ?? null;
+        } : undefined);
         if (!isCurrentAttempt()) throw cancelledError();
-        return passphrase ?? null;
-      } : undefined);
-      if (!isCurrentAttempt()) throw cancelledError();
-      ssh2 = await loadSsh2();
+        ssh2 = await loadSsh2();
+      } else {
+        const unsupportedHopIndex = hops.findIndex(
+          (hop) => hop.sshAuthentication?.unsupportedReason,
+        );
+        if (unsupportedHopIndex >= 0) {
+          const hop = hops[unsupportedHopIndex]!;
+          const reason = hop.sshAuthentication!.unsupportedReason!;
+          const error = Object.assign(new Error(
+            `SSH config authentication is outside Cindy's supported subset: ${reason}. `
+            + 'Terminal ssh may still work with this configuration.',
+          ), { code: 'SSH_CONFIG_AUTH_UNSUPPORTED' });
+          throw this.finalizeHopFailure(error, hop, unsupportedHopIndex, {
+            lastAuthFailure: undefined,
+            setLastAuthError: true,
+          });
+        }
+        if (attemptConfig.sshAuthentication?.unsupportedReason) {
+          await resolveAuth(attemptConfig);
+        }
+        ssh2 = await loadSsh2();
+        if (!isCurrentAttempt()) throw cancelledError();
+        assertAdmitted();
+        let previous: { client: Client; hop: ProxyJumpHop; index: number } | undefined;
+        for (let index = 0; index < hops.length; index += 1) {
+          if (!isCurrentAttempt()) throw cancelledError();
+          assertAdmitted();
+          const hop = hops[index]!;
+          let sock: JumpConnectionStream | undefined;
+          if (previous) {
+            sock = await raceChainLoss(this.forwardHopChannel({
+              sourceClient: previous.client,
+              sourceHop: previous.hop,
+              sourceHopIndex: previous.index,
+              destination: hop,
+              destinationKind: 'hop',
+              destinationHopIndex: index,
+              signal,
+              isCurrentAttempt,
+              resources,
+              assertAdmitted,
+            }));
+          }
+          const client = await raceChainLoss(this.connectJumpHop(
+            hop,
+            index,
+            ssh2,
+            sock,
+            hopAttemptContext,
+          ));
+          previous = { client, hop, index };
+        }
+        if (previous) {
+          targetSock = await raceChainLoss(this.forwardHopChannel({
+            sourceClient: previous.client,
+            sourceHop: previous.hop,
+            sourceHopIndex: previous.index,
+            destination: attemptConfig,
+            destinationKind: 'target',
+            signal,
+            isCurrentAttempt,
+            resources,
+            assertAdmitted,
+          }));
+        }
+        auth = await raceChainLoss(resolveAuth(attemptConfig, assertDial ? async () => {
+          assertAdmitted();
+          const passphrase = await this.requestPassphrase?.(attemptConfig, signal);
+          assertAdmitted();
+          if (!isCurrentAttempt()) throw cancelledError();
+          return passphrase ?? null;
+        } : undefined));
+        if (!isCurrentAttempt()) throw cancelledError();
+        if (signal.aborted) {
+          if (isCurrentAttempt()) void this.disconnect();
+          throw cancelledError();
+        }
+      }
     } catch (err) {
+      this.cleanupJumpResources(resources);
       if (!isCurrentAttempt()) throw cancelledError();
+      if (signal.aborted) {
+        void this.disconnect();
+        throw cancelledError();
+      }
+      if ((err as AttemptFailureError).sshFailureRecorded) throw err;
       const authError = (err as { code?: string }).code === 'SSH_AGENT_UNAVAILABLE'
         ? agentUnavailableError(err as Error, this.formatAgentUnavailableError,
           (err as Error & { agentUnavailableReason?: AgentUnavailableReason }).agentUnavailableReason)
@@ -1337,10 +2118,17 @@ export class RemoteHost {
       throw authError;
     }
 
-    if (!isCurrentAttempt()) throw cancelledError();
+    if (!isCurrentAttempt()) {
+      this.cleanupJumpResources(resources);
+      throw cancelledError();
+    }
 
     try { assertAdmitted(); }
-    catch (error) { this.setStatus('failed'); throw error; }
+    catch (error) {
+      this.cleanupJumpResources(resources);
+      this.setStatus('failed');
+      throw error;
+    }
     const attemptHostKeyId = hostKeyId(
       attemptConfig.hostname,
       attemptConfig.port,
@@ -1383,168 +2171,200 @@ export class RemoteHost {
       ...(auth.privateKey ? { privateKey: auth.privateKey } : {}),
       ...(auth.passphrase ? { passphrase: auth.passphrase } : {}),
     };
+    if (targetSock) {
+      (connectConfig as unknown as { sock?: JumpConnectionStream }).sock = targetSock;
+    }
 
     this.log.debug('ssh connecting', {
       id: this.id,
       hostname: attemptConfig.hostname,
       port: attemptConfig.port,
       auth: auth.label,
+      proxyJumpHops: hops.length,
     });
 
     let detachAbort: (() => void) | undefined;
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      let refusedBeforeDial = true;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        let refusedBeforeDial = true;
 
-      const teardownUnacceptedClient = () => {
-        if (this.client === client) this.client = null;
-        if (refusedBeforeDial) return;
-        try {
-          if (typeof client.destroy === 'function') client.destroy();
-          else client.end();
-        } catch {
-        }
-      };
-
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        handshake.abort();
-        if (isCurrentAttempt()) {
-          void this.disconnect();
-        } else {
-          teardownUnacceptedClient();
-        }
-        reject(cancelledError());
-      };
-      const onReady = () => {
-        if (settled) return;
-        if (!canVerify()) { onAbort(); return; }
-        settled = true;
-        accepted = true;
-        this.lastError = undefined;
-        this.lastAuthFailure = undefined;
-        this.lastAuthLabel = auth.label;
-        this.reconnectAttempts = 0;
-        this.networkRecoveryArmed = false;
-        this.readySinceConnect = true;
-        this.setStatus('ready');
-        this.log.info('ssh ready', { id: this.id, auth: auth.label });
-        void this.rearmForwards();
-        resolve();
-      };
-
-      const onError = (err: Error, preDialRefusal = false) => {
-        if (!isCurrentAttempt()) {
-          if (!settled) {
-            settled = true;
-            handshake.abort();
-            teardownUnacceptedClient();
-            reject(cancelledError());
+        const teardownUnacceptedClient = () => {
+          if (this.client === client) this.client = null;
+          if (refusedBeforeDial) return;
+          try {
+            if (typeof client.destroy === 'function') client.destroy();
+            else client.end();
+          } catch {
           }
-          return;
-        }
-        if (settled) {
-          if (!isActiveAccepted()) return;
-          this.handlePostReadyError(err);
-          return;
-        }
-        settled = true;
-        handshake.abort();
-        const dialTimeout = dialTimeoutError({
-          cause: err,
-          tcpConnected,
-          handshakeCompleted,
-          host: attemptConfig.hostname,
-          port: attemptConfig.port,
-        });
-        const agentError = !this.hostKeyError && (err as Error & { level?: string }).level === 'agent'
-          ? agentUnavailableError(err, this.formatAgentUnavailableError,
-            attemptConfig.sshAuthentication?.identityAgent !== undefined ? 'endpoint-unavailable' : undefined)
-          : undefined;
-        this.lastAuthFailure = !this.hostKeyError && !agentError && isAuthFailure(err.message)
-          ? authFailureDetail(attemptConfig, {
-              cause: err.message,
-              pinnedIdentityFiles: auth.pinnedIdentityFiles,
-              agentOutcome: auth.readAgentAuthOutcome?.() ?? null,
-            })
-          : undefined;
-        this.lastError = this.hostKeyError
-          ? this.hostKeyError
-          : agentError
-            ? agentError.message
-            : this.lastAuthFailure
-              ? formatAuthFailureHint(this.lastAuthFailure)
-              : dialTimeout
-                ? dialTimeout.message
-                : err.message;
-        teardownUnacceptedClient();
-        this.setStatus('failed');
-        this.log.warn('ssh connect failed', {
-          id: this.id,
-          error: err.message,
-          ...(dialTimeout ? { dialStage: dialTimeout.code } : {}),
-          ...connectFailureHint(err),
-        });
-        if (preDialRefusal) {
-          reject(err);
-          return;
-        }
-        const rejectErr = agentError ?? this.hostKeyRejection() ?? dialTimeout ?? new Error(this.lastError);
-        (rejectErr as Error & { cause?: unknown }).cause = err;
-        reject(rejectErr);
-      };
+        };
 
-      const onClose = () => {
-        if (!isCurrentAttempt()) {
-          if (!settled) {
-            settled = true;
-            handshake.abort();
-            teardownUnacceptedClient();
-            reject(cancelledError());
-          }
-          return;
-        }
-        if (!settled) {
+        const onJumpFailure = (err: Error) => {
+          if (settled) return;
           settled = true;
           handshake.abort();
-          const msg = this.hostKeyError ?? 'connection closed before ready';
-          this.lastError = msg;
+          teardownUnacceptedClient();
+          this.lastError = err.message;
           this.lastAuthFailure = undefined;
-          if (this.client === client) this.client = null;
+          this.lastAuthError = null;
           this.setStatus('failed');
-          reject(this.hostKeyRejection() ?? new Error(msg));
-          return;
+          this.log.warn('ssh connect failed', {
+            id: this.id,
+            error: err.message,
+            jumpLost: true,
+          });
+          (err as AttemptFailureError).sshFailureRecorded = true;
+          reject(err);
+        };
+        targetFailFromJump = onJumpFailure;
+
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          handshake.abort();
+          if (isCurrentAttempt()) {
+            void this.disconnect();
+          } else {
+            teardownUnacceptedClient();
+          }
+          reject(cancelledError());
+        };
+        const onReady = () => {
+          if (settled) return;
+          if (!canVerify()) { onAbort(); return; }
+          settled = true;
+          accepted = true;
+          targetReady = true;
+          this.lastError = undefined;
+          this.lastAuthFailure = undefined;
+          this.lastAuthLabel = auth.label;
+          this.reconnectAttempts = 0;
+          this.networkRecoveryArmed = false;
+          this.readySinceConnect = true;
+          this.setStatus('ready');
+          this.log.info('ssh ready', { id: this.id, auth: auth.label });
+          void this.rearmForwards();
+          resolve();
+        };
+
+        const onError = (err: Error, preDialRefusal = false) => {
+          if (!isCurrentAttempt()) {
+            if (!settled) {
+              settled = true;
+              handshake.abort();
+              teardownUnacceptedClient();
+              reject(cancelledError());
+            }
+            return;
+          }
+          if (settled) {
+            if (!isActiveAccepted()) return;
+            this.handlePostReadyError(err);
+            return;
+          }
+          settled = true;
+          handshake.abort();
+          const dialTimeout = dialTimeoutError({
+            cause: err,
+            tcpConnected,
+            handshakeCompleted,
+            host: attemptConfig.hostname,
+            port: attemptConfig.port,
+          });
+          const agentError = !this.hostKeyError && (err as Error & { level?: string }).level === 'agent'
+            ? agentUnavailableError(err, this.formatAgentUnavailableError,
+              attemptConfig.sshAuthentication?.identityAgent !== undefined ? 'endpoint-unavailable' : undefined)
+            : undefined;
+          this.lastAuthFailure = !this.hostKeyError && !agentError && isAuthFailure(err.message)
+            ? authFailureDetail(attemptConfig, {
+                cause: err.message,
+                pinnedIdentityFiles: auth.pinnedIdentityFiles,
+                agentOutcome: auth.readAgentAuthOutcome?.() ?? null,
+              })
+            : undefined;
+          this.lastError = this.hostKeyError
+            ? this.hostKeyError
+            : agentError
+              ? agentError.message
+              : this.lastAuthFailure
+                ? formatAuthFailureHint(this.lastAuthFailure)
+                : dialTimeout
+                  ? dialTimeout.message
+                  : err.message;
+          teardownUnacceptedClient();
+          this.setStatus('failed');
+          this.log.warn('ssh connect failed', {
+            id: this.id,
+            error: err.message,
+            ...(dialTimeout ? { dialStage: dialTimeout.code } : {}),
+            ...connectFailureHint(err),
+          });
+          if (preDialRefusal) {
+            reject(err);
+            return;
+          }
+          const rejectErr = agentError ?? this.hostKeyRejection() ?? dialTimeout ?? new Error(this.lastError);
+          (rejectErr as Error & { cause?: unknown }).cause = err;
+          reject(rejectErr);
+        };
+
+        const onClose = () => {
+          if (!isCurrentAttempt()) {
+            if (!settled) {
+              settled = true;
+              handshake.abort();
+              teardownUnacceptedClient();
+              reject(cancelledError());
+            }
+            return;
+          }
+          if (!settled) {
+            settled = true;
+            handshake.abort();
+            const msg = this.hostKeyError ?? 'connection closed before ready';
+            this.lastError = msg;
+            this.lastAuthFailure = undefined;
+            if (this.client === client) this.client = null;
+            this.setStatus('failed');
+            reject(this.hostKeyRejection() ?? new Error(msg));
+            return;
+          }
+          if (!isActiveAccepted()) return;
+          this.handlePostReadyClose();
+        };
+
+        client.on('connect', () => {
+          tcpConnected = true;
+        });
+        client.on('handshake', () => {
+          handshakeCompleted = true;
+          if (!settled && isCurrentAttempt()) this.setStatus('authenticating');
+        });
+        client.on('ready', onReady);
+        client.on('error', (err: Error) => onError(err, false));
+        client.on('close', onClose);
+        signal.addEventListener('abort', onAbort, { once: true });
+        detachAbort = () => signal.removeEventListener('abort', onAbort);
+
+        try {
+          assertReconnectCurrent?.();
+          assertAdmitted();
+          refusedBeforeDial = false;
+          client.connect(connectConfig);
+        } catch (err) {
+          onError(err as Error, refusedBeforeDial);
+        } finally {
+          delete auth.passphrase;
+          delete connectConfig.passphrase;
         }
-        if (!isActiveAccepted()) return;
-        this.handlePostReadyClose();
-      };
-
-      client.on('connect', () => {
-        tcpConnected = true;
       });
-      client.on('handshake', () => {
-        handshakeCompleted = true;
-        if (!settled && isCurrentAttempt()) this.setStatus('authenticating');
-      });
-      client.on('ready', onReady);
-      client.on('error', (err: Error) => onError(err, false));
-      client.on('close', onClose);
-      signal.addEventListener('abort', onAbort, { once: true });
-      detachAbort = () => signal.removeEventListener('abort', onAbort);
-
-      try {
-        assertReconnectCurrent?.();
-        assertAdmitted();
-        refusedBeforeDial = false;
-        client.connect(connectConfig);
-      } catch (err) {
-        onError(err as Error, refusedBeforeDial);
-      } finally {
-        delete auth.passphrase;
-        delete connectConfig.passphrase;
-      }
-    }).finally(() => detachAbort?.());
+    } catch (err) {
+      this.cleanupJumpResources(resources);
+      throw err;
+    } finally {
+      detachAbort?.();
+      targetFailFromJump = undefined;
+    }
   }
 
   private startConnectAttempt(options?: ConnectOpts): Promise<void> {
@@ -1571,9 +2391,21 @@ export class RemoteHost {
   }
 
   private handlePostReadyClose(): void {
+    const target = this.client;
     this.client = null;
+    if (target) {
+      try {
+        target.end();
+      } catch {
+      }
+      try {
+        if (typeof target.destroy === 'function') target.destroy();
+      } catch {
+      }
+    }
     this.verifiedHostKey = null;
     this.markForwardsDisarmed();
+    this.cleanupJumpResources();
     if (this.userDisconnected) {
       this.setStatus('disconnected');
       return;

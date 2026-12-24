@@ -21,21 +21,27 @@ export interface SshAuthenticationMetadata {
   unsupportedReason?: string;
 }
 
-export interface HostConfig {
+export interface HostConnectionConfig {
   id: string;
-  displayName?: string;
   hostname: string;
   port: number;
   user: string;
   authMethod: AuthMethod;
   identityFile?: string;
   sshAuthentication?: SshAuthenticationMetadata;
-  source: HostSource;
-  managedByCindy: boolean;
-  managedAliasConflict?: boolean;
   hostKeyAlias?: string;
   strictHostKeyChecking?: boolean;
   userKnownHostsFile?: string;
+}
+
+export interface ProxyJumpHop extends HostConnectionConfig {}
+
+export interface HostConfig extends HostConnectionConfig {
+  displayName?: string;
+  source: HostSource;
+  managedByCindy: boolean;
+  managedAliasConflict?: boolean;
+  proxyJump?: ProxyJumpHop[];
 }
 
 export interface HostKeyMismatch {
