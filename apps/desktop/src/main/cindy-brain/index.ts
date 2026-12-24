@@ -1880,6 +1880,7 @@ export function suspendCindyAccountGhosts(): void {
     if (!ghostRequiresCindyAccount(ghost.manifest)) continue;
     const key = installedGhostStoragePart(ghost);
     cancelCardActionPendingForGhost(key);
+    endGhostSessionActivityForRuntime(key);
     runtimeSingleton.stop(key);
     getGhostNodeRuntimeBroker().stop(key);
   }
@@ -1890,6 +1891,7 @@ export async function interruptGhostCallsForAccountBoundary(): Promise<void> {
   try { await pluginRetirement.retireAllForAccountBoundary(); } catch (error) { failures.push(error); }
   try {
     clearCardActionPending();
+    clearGhostSessionActivity(false);
     taskEventIndex.replace([]);
     setTaskChangeListener(undefined);
     managerSingleton?.disposeNotificationIndex();
@@ -1906,6 +1908,7 @@ export async function interruptGhostCallsForAccountBoundary(): Promise<void> {
     installConsentWindowBridge.cancelAll();
     abortAllGhostInstallConsentPrompts();
     runtimeSingleton?.destroyAll();
+    clearGhostSessionActivity(false);
     fsSlotSingleton?.disposeAll();
     await networkSlotSingleton?.disposeAll();
     resetNodeRuntimeBrokerForAccountBoundary();
@@ -1940,6 +1943,7 @@ function listGhostOwnerProjectionRoots(): string[] {
 
 export async function suspendAllGhosts(): Promise<void> {
   clearCardActionPending();
+  clearGhostSessionActivity(false);
   await revokePluginAppServers();
   runtimeSingleton?.destroyAll();
   ghostIdleReaperSingleton?.reset();
@@ -2934,6 +2938,7 @@ const pluginRetirement = new PluginRetirement({
   },
   invalidate: id => {
     cancelCardActionPendingForGhost(id);
+    endGhostSessionActivityForRuntime(id);
     getGhostGrantConfirmBridge()?.invalidate(id);
     getGhostConfirmDialogBridge()?.invalidate(id);
     getGhostFormDialogBridge()?.invalidate(id);
@@ -3006,6 +3011,7 @@ export function getGhostRuntime(): GhostRuntime {
         if (state === 'running') noteGhostRuntimeActivity(storagePart);
         if (['off', 'stopping', 'crashed', 'fused'].includes(state)) {
           cancelCardActionPendingForGhost(storagePart);
+          endGhostSessionActivityForRuntime(storagePart);
           hostToolPollGuardSingleton?.clearPlugin(storagePart);
           pluginDeviceSync.invalidate(storagePart);
           pluginLiveScreenViews.invalidate(storagePart);
@@ -3133,7 +3139,7 @@ export function getPendingGhostCallSessionIds(pluginId: string, callId?: string)
     pendingCallSessionIdFor: (id, cid) => dispatcherSingleton!.pendingCallSessionIdFor(id, cid),
     pendingCallSessionIdsFor: (id) => dispatcherSingleton!.pendingCallSessionIdsFor(id),
     hasActiveUserGesture: (id) => errandSlotSingleton?.hasActiveUserGesture(id) === true,
-    isSessionCardActionBusy: (sid) => sessionActivityTrackerSingleton?.isSessionBusy(sid) === true,
+    isSessionCardActionBusy: (sid) => activeGhostSessionActivityTracker()?.isSessionBusy(sid) === true,
   });
 }
 
@@ -3204,7 +3210,7 @@ export function hasAdditionalGhostActivity(ghostId: string): boolean {
     fsSlotSingleton?.hasInFlightRequests(ghostId) === true ||
     networkSlotSingleton?.hasInFlightRequests(ghostId) === true ||
     isGhostHandoffBusy(ghostId) ||
-    sessionActivityTrackerSingleton?.hasActivityForRuntime(ghostId) === true ||
+    activeGhostSessionActivityTracker()?.hasActivityForRuntime(ghostId) === true ||
     nodeRuntimeBrokerSingleton?.hasPendingRequestsFor(ghostId) === true ||
     hasActivePluginAppInstance(ghostId) ||
     liveScreenHostSingleton?.hasActiveScreenFor(ghostId) === true ||
@@ -3484,6 +3490,7 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
       hostToolRequest: requestPluginHostToolCall,
       onStopped: (id) => {
         cancelCardActionPendingForGhost(id);
+        endGhostSessionActivityForRuntime(id);
         disposePluginRuntimeHostServices(id);
       },
       networkRequest: (id, request) => request.op === 'fetch'
@@ -3546,18 +3553,52 @@ export const GHOST_CARD_UPDATED_CHANNEL = 'ghosts:card-updated';
 
 export const GHOST_SESSION_ACTIVITY_CHANNEL = 'ghosts:session-activity';
 
-let sessionActivityTrackerSingleton: GhostSessionActivityTracker | null = null;
+let sessionActivityTrackerSingleton: { owner: ActiveAppSession; tracker: GhostSessionActivityTracker } | null = null;
+
+function activeGhostSessionActivityTracker(): GhostSessionActivityTracker | null {
+  const active = sessionActivityTrackerSingleton;
+  if (!active || !isSameGhostMutationOwner(active.owner)) return null;
+  return active.tracker;
+}
+
+function clearGhostSessionActivity(broadcast = false): void {
+  const previous = sessionActivityTrackerSingleton;
+  sessionActivityTrackerSingleton = null;
+  if (!previous) return;
+  previous.tracker.clear({ broadcast });
+}
+
+function clearStaleGhostSessionActivity(): void {
+  const active = sessionActivityTrackerSingleton;
+  if (active && !isSameAppSession(active.owner, getActiveAppSession())) {
+    clearGhostSessionActivity(false);
+  }
+}
 
 export function getGhostSessionActivityTracker(): GhostSessionActivityTracker {
-  if (!sessionActivityTrackerSingleton) {
-    sessionActivityTrackerSingleton = new GhostSessionActivityTracker({
-      broadcast: (sessionId, busy) => {
-        broadcastGhostWindowPush(GHOST_SESSION_ACTIVITY_CHANNEL, { sessionId, busy });
-      },
-      log,
-    });
+  const owner = getActiveAppSession();
+  if (sessionActivityTrackerSingleton && isSameAppSession(sessionActivityTrackerSingleton.owner, owner)) {
+    return sessionActivityTrackerSingleton.tracker;
   }
-  return sessionActivityTrackerSingleton;
+  clearGhostSessionActivity(false);
+  const stamp = getGhostOwnerPushStamp();
+  const tracker = new GhostSessionActivityTracker({
+    broadcast: (sessionId, busy) => {
+      if (sessionActivityTrackerSingleton?.tracker !== tracker || !isSameGhostMutationOwner(owner)) return;
+      broadcastGhostWindowPush(GHOST_SESSION_ACTIVITY_CHANNEL, { sessionId, busy }, stamp);
+    },
+    log,
+  });
+  sessionActivityTrackerSingleton = { owner, tracker };
+  return tracker;
+}
+
+function endGhostSessionActivityForClick(key: string): void {
+  activeGhostSessionActivityTracker()?.endIfNotWorking(key);
+}
+
+function endGhostSessionActivityForRuntime(ghostId: string): void {
+  activeGhostSessionActivityTracker()?.endRuntime(ghostId);
 }
 
 let cardServiceSingleton: GhostCardService | null = null;
@@ -3580,8 +3621,21 @@ export function getGhostCardService(): GhostCardService {
       broadcast: (payload) => {
         broadcastGhostWindowPush(GHOST_CARD_UPDATED_CHANNEL, payload);
       },
-      onActivity: ({ callId, ghostId, sessionId, state }) =>
-        getGhostSessionActivityTracker().noteCardUpdate(callId, sessionId, state, ghostId),
+      onActivity: ({ callId, ghostId, sessionId, state }) => {
+        if (isAppSessionBoundaryPending()) return;
+        const activePending = cardActionPendingSingleton;
+        const deferInPlaceClickEnd = state === 'done'
+          && !!activePending
+          && isSameGhostMutationOwner(activePending.owner)
+          && activePending.tracker.hasActiveClick(callId);
+        getGhostSessionActivityTracker().noteCardUpdate(
+          callId,
+          sessionId,
+          state,
+          ghostId,
+          deferInPlaceClickEnd ? { deferInPlaceClickEnd: true } : undefined,
+        );
+      },
       log,
     });
   }
@@ -3597,6 +3651,7 @@ function clearCardActionPending(): void {
   const previous = cardActionPendingSingleton;
   cardActionPendingSingleton = null;
   previous?.tracker.clear();
+  clearStaleGhostSessionActivity();
 }
 
 function cancelCardActionPendingForGhost(ghostId: string): void {
@@ -3622,6 +3677,18 @@ export function getCardActionPendingTracker(): CardActionPendingTracker {
       if (!pending) cardReplies.forget(callId);
       broadcastGhostWindowPush(GHOST_CARD_PENDING_CHANNEL, { callId, pending }, stamp);
       notifyGhostCardRemoteChanged(sessionId, callId);
+    },
+    onSettled: ({ spawnCallId, activityKey, reason }) => {
+      if (cardActionPendingSingleton?.tracker !== tracker || !isSameGhostMutationOwner(owner)) return;
+      if (
+        reason === 'ack-done' ||
+        reason === 'ack-rejected' ||
+        reason === 'unconfirmed' ||
+        reason === 'cancelled' ||
+        reason === 'card-updated'
+      ) {
+        endGhostSessionActivityForClick(activityKey ?? spawnCallId);
+      }
     },
     log,
   });
@@ -9758,6 +9825,7 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
         pluginDownloads.revokeConfirmations(storagePart);
         clearPluginImPairingCandidates(storagePart);
         cancelCardActionPendingForGhost(storagePart);
+        endGhostSessionActivityForRuntime(storagePart);
         modelPickerSingleton?.cancel(storagePart);
         getGhostRuntime().stop(storagePart);
         getGhostNodeRuntimeBroker().stop(storagePart);

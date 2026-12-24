@@ -17,6 +17,7 @@ interface ActivityEntry {
   runtimeId?: string;
   timer: unknown;
   updated?: boolean;
+  working?: boolean;
 }
 
 export class GhostSessionActivityTracker {
@@ -76,15 +77,22 @@ export class GhostSessionActivityTracker {
     }
   }
 
-  noteCardUpdate(key: string, sessionId: string | null, state: 'working' | 'done' | null, runtimeId?: string): void {
+  noteCardUpdate(
+    key: string,
+    sessionId: string | null,
+    state: 'working' | 'done' | null,
+    runtimeId?: string,
+    options?: { deferInPlaceClickEnd?: boolean },
+  ): void {
     if (state === 'done') {
       this.end(key);
-      this.endClicksAnsweredInPlace(key);
+      if (!options?.deferInPlaceClickEnd) this.endClicksAnsweredInPlace(key);
       return;
     }
     const existing = this.entries.get(key);
     if (existing) {
       existing.updated = true;
+      if (state === 'working') existing.working = true;
       this.cancel(existing.timer);
       existing.timer = this.armTtl(key);
       return;
@@ -92,7 +100,10 @@ export class GhostSessionActivityTracker {
     if (state === 'working' && sessionId) {
       this.begin(key, sessionId, runtimeId);
       const entry = this.entries.get(key);
-      if (entry) entry.updated = true;
+      if (entry) {
+        entry.updated = true;
+        entry.working = true;
+      }
     }
   }
 
@@ -104,6 +115,32 @@ export class GhostSessionActivityTracker {
         this.end(key);
         return;
       }
+    }
+  }
+
+  endIfNotWorking(key: string): void {
+    const entry = this.entries.get(key);
+    if (!entry || entry.working) return;
+    this.end(key);
+  }
+
+  endRuntime(runtimeId: string): void {
+    for (const [key, entry] of [...this.entries]) {
+      if (entry.runtimeId === runtimeId) this.end(key);
+    }
+  }
+
+  clear(options?: { broadcast?: boolean }): void {
+    const broadcast = options?.broadcast !== false;
+    const sessions = broadcast ? [...this.sessionKeys.keys()] : [];
+    for (const entry of this.entries.values()) {
+      this.cancel(entry.timer);
+    }
+    this.entries.clear();
+    this.sessionKeys.clear();
+    for (const sessionId of sessions) {
+      this.deps.log?.debug('ghost session activity: idle', { sessionId });
+      this.deps.broadcast(sessionId, false);
     }
   }
 

@@ -134,6 +134,83 @@ describe('GhostSessionActivityTracker', () => {
     expect(tracker.isSessionBusy('s1')).toBe(false);
   });
 
+  it('根卡 working 心跳不盲删未供片点击;deferInPlaceClickEnd 时根卡 done 只结束根卡自身', () => {
+    const { tracker, broadcast } = makeTracker();
+    tracker.noteCardUpdate('root', 's1', 'working', 'github');
+    tracker.begin('root::sp1', 's1', 'github');
+    expect(tracker.activeCount()).toBe(2);
+
+    tracker.noteCardUpdate('root', 's1', 'working', 'github');
+    expect(tracker.activeCount()).toBe(2);
+    expect(broadcast).toHaveBeenCalledTimes(1);
+
+    tracker.noteCardUpdate('root', 's1', 'done', 'github', { deferInPlaceClickEnd: true });
+    expect(tracker.activeCount()).toBe(1);
+    expect(tracker.isSessionBusy('s1')).toBe(true);
+
+    tracker.endIfNotWorking('root::sp1');
+    expect(tracker.activeCount()).toBe(0);
+    expect(tracker.isSessionBusy('s1')).toBe(false);
+    expect(broadcast).toHaveBeenCalledTimes(2);
+    expect(broadcast).toHaveBeenLastCalledWith('s1', false);
+  });
+
+  it('endIfNotWorking 结束未声明 working 的点击活动,保留显式 working 过程卡', () => {
+    const { tracker, broadcast } = makeTracker();
+    tracker.begin('root::sp1', 's1', 'play');
+    tracker.endIfNotWorking('root::sp1');
+    expect(tracker.activeCount()).toBe(0);
+    expect(tracker.isSessionBusy('s1')).toBe(false);
+
+    tracker.begin('form-card', 's1', 'mail');
+    tracker.noteCardUpdate('form-card', 's1', null, 'mail');
+    tracker.endIfNotWorking('form-card');
+    expect(tracker.activeCount()).toBe(0);
+    expect(tracker.isSessionBusy('s1')).toBe(false);
+
+    tracker.begin('root::sp2', 's1', 'mivo');
+    tracker.noteCardUpdate('root::sp2', 's1', 'working', 'mivo');
+    tracker.endIfNotWorking('root::sp2');
+    expect(tracker.activeCount()).toBe(1);
+    expect(tracker.isSessionBusy('s1')).toBe(true);
+    expect(broadcast).toHaveBeenLastCalledWith('s1', true);
+  });
+
+  it('endRuntime 仅清理目标插件的活动并熄灭对应会话呼吸', () => {
+    const { tracker, broadcast, pendingTimerIds } = makeTracker();
+    tracker.begin('a1', 's1', 'plugin-a');
+    tracker.noteCardUpdate('a2', 's1', 'working', 'plugin-a');
+    tracker.begin('b1', 's2', 'plugin-b');
+
+    tracker.endRuntime('plugin-a');
+    expect(tracker.hasActivityForRuntime('plugin-a')).toBe(false);
+    expect(tracker.isSessionBusy('s1')).toBe(false);
+    expect(tracker.hasActivityForRuntime('plugin-b')).toBe(true);
+    expect(tracker.isSessionBusy('s2')).toBe(true);
+    expect(pendingTimerIds()).toHaveLength(1);
+    expect(broadcast).toHaveBeenCalledWith('s1', false);
+    expect(broadcast).not.toHaveBeenCalledWith('s2', false);
+  });
+
+  it('clear 取消全部定时器,切号静默清理时不向新会话广播 idle', () => {
+    const { tracker, broadcast, pendingTimerIds } = makeTracker();
+    tracker.begin('k1', 's1', 'plugin-a');
+    tracker.begin('k2', 's2', 'plugin-b');
+    broadcast.mockClear();
+
+    tracker.clear({ broadcast: false });
+    expect(tracker.activeCount()).toBe(0);
+    expect(tracker.anySessionBusy()).toBe(false);
+    expect(pendingTimerIds()).toHaveLength(0);
+    expect(broadcast).not.toHaveBeenCalled();
+
+    tracker.begin('k3', 's3', 'plugin-a');
+    broadcast.mockClear();
+    tracker.clear();
+    expect(tracker.activeCount()).toBe(0);
+    expect(broadcast).toHaveBeenCalledExactlyOnceWith('s3', false);
+  });
+
   it('TTL 静默超时兜底熄呼吸', () => {
     const { tracker, broadcast, pendingTimerIds, fire } = makeTracker();
     tracker.begin('k1', 's1');

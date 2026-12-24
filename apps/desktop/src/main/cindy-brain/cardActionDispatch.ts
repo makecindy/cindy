@@ -32,7 +32,7 @@ export interface CardActionDispatchDeps {
   prepareMailUpload?: typeof prepareMailAttachmentUpload;
   pending?: {
     isLocked(callId: string): boolean;
-    begin(input: { callId: string; spawnCallId: string; ghostId: string; sessionId: string | null; actionId: string; label?: string }): string;
+    begin(input: { callId: string; spawnCallId: string; activityKey?: string; ghostId: string; sessionId: string | null; actionId: string; label?: string }): string;
     cancel(callId: string, clickId: string): void;
   };
   log?: {
@@ -187,7 +187,8 @@ export class GhostCardActionDispatcher {
       this.deps.reopenForAction(spawnCallId, { ghostId, sessionId });
     }
 
-    const clickId = pending?.begin({ callId, spawnCallId, ghostId, sessionId, actionId, ...(pendingLabel ? { label: pendingLabel } : {}) });
+    const activityKey = fields ? callId : spawnCallId;
+    const clickId = pending?.begin({ callId, spawnCallId, activityKey, ghostId, sessionId, actionId, ...(pendingLabel ? { label: pendingLabel } : {}) });
     let delivered = false;
     try {
       try {
@@ -249,7 +250,7 @@ export class GhostCardActionDispatcher {
 
       if (!change && ownerUsable()) this.deps.onDelivered?.(ghostId, sessionId);
 
-      if (sessionId && !change && ownerUsable()) this.deps.onActivityStart?.(fields ? callId : spawnCallId, sessionId, ghostId);
+      if (sessionId && !change && ownerUsable()) this.deps.onActivityStart?.(activityKey, sessionId, ghostId);
 
       if (!change) this.deps.log?.info('card-action delivered', { ghostId, callId, actionId, spawnCallId });
       return { ok: true };

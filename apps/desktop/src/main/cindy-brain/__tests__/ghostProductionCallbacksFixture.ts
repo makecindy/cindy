@@ -238,6 +238,12 @@ export function createGhostProductionCallbacks<Result>(options: {
   return (deps) => {
     const merged = { ...productionIdentityDeps, ...instanceLookupDeps(deps),
       cancelCardActionPendingForGhost: () => {},
+      activeGhostSessionActivityTracker: () => null,
+      endGhostSessionActivityForClick: () => {},
+      endGhostSessionActivityForRuntime: () => {},
+      clearGhostSessionActivity: () => {},
+      clearStaleGhostSessionActivity: () => {},
+      isAppSessionBoundaryPending: () => false,
       cardReplies: interactionCore.createCardReplyOwnership(), cardTarget: new AsyncLocalStorage(),
       invocationRuntimeGenerations: new Map(), onAppSessionInvalidated: () => {},
       notifyLocalPluginCatalogChangeListeners: () => {},
