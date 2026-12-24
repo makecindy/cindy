@@ -459,7 +459,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             return {
               hasTarget: delivery.targetRoute !== null,
               finish: delivery.finish,
-              advancePersistentBinding: delivery.advancePersistentBinding,
+              advanceHostScheduleUpdate: delivery.advanceHostScheduleUpdate,
             };
           },
           didSystemSuspendSince: () => undefined,

@@ -1102,7 +1102,7 @@ async function prepareAndStartRemoteAgentSession(
               relay?.reset();
               linkState = unfinished ? 'closed' : 'released';
               idleReclaimedByHost = !unfinished;
-              if (unfinished) controller?.onClosed(reason, error?.message, client.runId);
+              if (unfinished) controller?.onClosed(reason, error?.message, client.runId, error?.code);
               else {
                 resetPluginEngineBackground();
                 controller?.onState({ turnRunning: false, preparing: false });
@@ -1135,7 +1135,7 @@ async function prepareAndStartRemoteAgentSession(
           return;
         }
         linkState = 'closed';
-        if (controller) controller.onClosed(reason, error?.message, client.runId);
+        if (controller) controller.onClosed(reason, error?.message, client.runId, error?.code);
         else void disposeLocal();
       },
       walkApproval: () => isCurrent() ? relay?.walkApproval() : undefined,

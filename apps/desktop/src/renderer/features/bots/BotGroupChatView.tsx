@@ -2473,6 +2473,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   selfActorId={group.selfActorId}
                   locale={locale}
                   shareScope={shareScope}
+                  sidebarSessionId={rightSidebarHost && !direct && group.serverBacked ? botGroupSidebarSessionId(group.id) : undefined}
                   sharing={sharing}
                   reactionGroupId={group.serverBacked && !direct ? group.id : undefined}
                   attachmentGroupId={group.serverBacked ? group.id : undefined}

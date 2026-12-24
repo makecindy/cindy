@@ -509,7 +509,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
       await ports.runtime().refreshAutoModelGroupRoutes({ waitRemote: false });
       const entry = readModelGroupSessionBinding(sessionId);
       const saved = await ports.readSessionModelChoice?.(sessionId);
-      if (saved?.choice.kind === 'manual') return null;
+      if (saved?.choice.kind === 'manual' && saved.choice.intent.runtimeSource !== 'agent') return null;
       if (saved?.choice.kind === 'applied' && !saved.choice.binding) return null;
       const applied = saved?.choice.kind === 'applied' ? saved.choice.binding : null;
       const current = await ports.readSessionTarget(sessionId);

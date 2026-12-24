@@ -5182,6 +5182,8 @@
           "close": "Cerrar",
           "saved": "Estimación de precio API guardada",
           "invalid": "Ingrese precios de entrada y salida válidos y no negativos",
+          "invalidFields": "{{fields}}: ingrese un precio válido y no negativo",
+          "invalidSeparator": "{{fields}}: use un punto decimal en el precio, por ejemplo 0.8",
           "loadFailed": "No se pudo cargar la estimación del precio. Por favor inténtalo de nuevo.",
           "saveFailed": "No se pudo guardar la estimación del precio. Por favor inténtalo de nuevo.",
           "timeOfUse": "Tarifas por franja horaria (punta/valle)",
@@ -12218,6 +12220,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (con alimentación de CA)",
+      "keepAwakeOnBattery": "Mantener el equipo activo con batería",
+      "batteryHint": "Desactiva esta opción para usar la configuración de suspensión del sistema cuando el equipo funcione con batería.",
+      "batteryPrivacyHint": "La pantalla de privacidad mantiene el equipo activo también con batería.",
       "title": "Cuando no estás",
       "mode": {
         "system": {
@@ -12871,6 +12877,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tarea {{cost}}",
     "sessionEstimateLabel": "Coste estimado de la tarea {{cost}}",
+    "sessionValueEstimateLabel": "Valor est. {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19836,6 +19843,9 @@
       "attachmentSourceUnavailableNamed": "El archivo adjunto «{{name}}» ya no está disponible",
       "attachmentSourceUnavailable": "Hay un archivo adjunto que ya no está disponible",
       "attachmentSourceUnavailableRecovery": "Quita el archivo adjunto o vuelve a añadirlo antes de enviar el mensaje.",
+      "workdirMissing": "El directorio de trabajo de esta tarea ya no existe, así que tu mensaje no se envió.",
+      "workdirMissingQueuedRecovery": "Tu mensaje sigue guardado. Restaura el directorio y selecciona «Reintentar» para enviarlo tal cual, o inicia una nueva tarea para continuar.",
+      "workdirMissingRecovery": "Restaura el directorio antes de reintentar o inicia una nueva tarea para continuar.",
       "attachmentAccessDeniedRecovery": "Guarda una copia en Descargas o en otra carpeta accesible, quita el archivo adjunto original y agrega la copia con el botón de adjuntar antes de volver a enviar.",
       "providerSafetyRefusalWithProvider": "La política de seguridad de {{provider}} bloqueó esta respuesta. Ajusta tu solicitud o cambia de modelo y vuelve a intentarlo.",
       "overloadRetryingWithProvider": "{{provider}} está ocupado temporalmente. Reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
@@ -22005,6 +22015,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Añadir carpeta como proyecto",
         "menu": "Menú del proyecto {{name}}",
         "previewFailed": "No se pudieron cargar las tareas de este proyecto. Vuelve a intentarlo.",
         "remotePreviewFailed": "No se pudieron leer las tareas del proyecto remoto. Comprueba la conexión y actualiza Cindy en el equipo remoto.",
@@ -23347,7 +23358,8 @@
         "finishSendToGroup": "Enviar al grupo de Cindy",
         "groupPickerPlaceholder": "Elegir grupo",
         "groupSenderAssistant": "@Cindy",
-        "device": "Equipo"
+        "device": "Equipo",
+        "timezone": "Zona horaria"
       },
       "runSession": {
         "label": "Tarea de ejecución",
@@ -23666,7 +23678,13 @@
       },
       "runSettings": "Ajustes de ejecución",
       "deviceOfflineWarning": "{{device}} está sin conexión. Tu borrador se conserva y podrás guardarlo al reconectarse.",
-      "remoteWorkingDirPlaceholder": "Introduce una ruta de carpeta en el equipo de destino"
+      "remoteWorkingDirPlaceholder": "Introduce una ruta de carpeta en el equipo de destino",
+      "timezone": {
+        "common": "Zonas horarias comunes",
+        "all": "Todas las zonas horarias",
+        "searchPlaceholder": "Buscar zonas horarias…",
+        "noResults": "No hay zonas horarias coincidentes"
+      }
     },
     "chips": {
       "selectProject": "Seleccionar proyecto",
@@ -29112,6 +29130,7 @@
       "retiredStrategies": "Ya no se ofrece",
       "effort": "Intensidad de razonamiento",
       "effortHint": "Valor predeterminado para fuentes que siguen la ruta; si un modelo no admite un nivel, usa el más cercano compatible.",
+      "autoEffortFollow": "Seguir el modelo",
       "weight": "Peso",
       "weightAria": "Peso de «{{name}}»",
       "invalidKey": "Clave API no válida",
