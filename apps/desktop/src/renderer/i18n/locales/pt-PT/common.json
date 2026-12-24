@@ -2229,6 +2229,8 @@
       "tasks": "Tarefas",
       "tokenUnit": "tokens",
       "noTasksToday": "Ainda sem tarefas hoje",
+      "pinPanel": "Fixar cartão",
+      "unpinPanel": "Desafixar cartão",
       "tabUnread": "Não lida",
       "tabOngoing": "Em curso",
       "tabUsage": "Utilização de hoje",
@@ -2775,19 +2777,6 @@
       },
       "title": "Aspeto",
       "modeLabel": "Modo de aspeto",
-      "limitedAppearance": {
-        "label": "Efeitos da interface",
-        "mascot": "Gato festivo",
-        "options": {
-          "off": "Nenhum",
-          "christmas": "Natal branco"
-        },
-        "menu": {
-          "hideMascot": "Ocultar gato",
-          "closeAll": "Desativar tudo",
-          "openSettings": "Abrir definições de aspeto"
-        }
-      },
       "appIcon": {
         "label": "Ícone da Dock",
         "description": "Escolha o ícone que a app utiliza na Dock",
@@ -3119,6 +3108,12 @@
           "label": "Mostrar ecrã de privacidade após",
           "hint": "Tempo sem tocar no teclado nem no rato antes de mostrar o ecrã de privacidade. Por predefinição, o tempo após o qual o sistema desliga o ecrã.",
           "system": "Tempo de desligar o ecrã"
+        },
+        "appearance": {
+          "label": "Aspeto do ecrã de privacidade",
+          "hint": "A predefinição mostra a ilustração, o logótipo e o estado. Preto total mostra apenas um ecrã preto.",
+          "default": "Predefinição",
+          "black": "Preto total"
         },
         "hintWindows": "Impede que o computador entre em suspensão por inatividade. O ecrã permanece ligado enquanto há tarefas deste computador em execução ou prestes a começar. Sem tarefas, ainda pode desligar-se ou bloquear. Na sua ausência, um ecrã de privacidade tapa o ecrã e a IA pode continuar a trabalhar enquanto este não estiver bloqueado; premir uma tecla ou clicar bloqueia.",
         "hintLinux": "O sistema deixa de desligar e bloquear o ecrã por si. Na sua ausência, um ecrã de privacidade tapa-o para a IA continuar a trabalhar; premir uma tecla ou clicar bloqueia.",
@@ -3884,7 +3879,8 @@
             "hint": "Escolha o formato de mensagem implementado pelo serviço ASR.",
             "ariaLabel": "Protocolo ASR em tempo real personalizado",
             "openai": "Transcrição OpenAI",
-            "qwen": "ASR em tempo real Qwen"
+            "qwen": "ASR em tempo real Qwen",
+            "openaiHttpBatch": "Lote HTTP compatível com OpenAI"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3895,7 +3891,8 @@
           "model": {
             "label": "Modelo ASR",
             "hint": "O modelo exato de reconhecimento de voz aceite por este serviço.",
-            "placeholder": "ID do modelo de reconhecimento de voz"
+            "placeholder": "ID do modelo de reconhecimento de voz",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "Chave de API do ASR",
@@ -3906,7 +3903,25 @@
             "savedPlaceholder": "Chave guardada — introduza um novo valor para a substituir",
             "clear": "Remover chave"
           },
-          "save": "Guardar serviço de voz"
+          "save": "Guardar serviço de voz",
+          "httpBatchNotice": "Chama um endpoint compatível com OpenAI POST /v1/audio/transcriptions ao parar a gravação. Pode indicar um URL e chave dedicados ou reutilizar um fornecedor compatível já configurado.",
+          "providerSource": {
+            "label": "Origem da ligação",
+            "hint": "Introduza um URL HTTP e chave dedicados ou reutilize um fornecedor compatível com OpenAI configurado.",
+            "ariaLabel": "Origem da ligação de ASR em lote HTTP personalizada",
+            "standalone": "URL e chave API próprios",
+            "standaloneHint": "Usa o URL e a chave API encriptada localmente abaixo",
+            "unsupported": "Este fornecedor de modelos não suporta transcrição em lote HTTP.",
+            "missingKey": "Não existe chave API guardada para este fornecedor de modelos.",
+            "unavailable": "O fornecedor selecionado não está disponível ou já não está configurado.",
+            "activeEndpoint": "A reutilizar credenciais e endereço do fornecedor selecionado: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "URL base ou URL do endpoint",
+            "hint": "Introduza um URL base https:// (http:// apenas para loopback local) ou o URL completo /v1/audio/transcriptions. /v1 não é duplicado.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Introduza um URL https:// válido (http:// apenas para loopback local) sem credenciais, #fragmento ou parâmetros de consulta não suportados."
+          }
         },
         "credential": {
           "gatewayKey": "Requer que o seu gateway de IA suporte esta rota ASR em tempo real",
@@ -3920,7 +3935,8 @@
           "elevenlabsMissing": "Não foi configurada nenhuma chave ElevenLabs (variável de ambiente); este modelo está indisponível.",
           "customAsrConfigMissing": "Preencha e guarde as definições do serviço ASR em tempo real antes de iniciar a entrada de voz.",
           "customAsrKeyMissing": "Adicione e guarde uma chave de API para o serviço ASR em tempo real personalizado.",
-          "codexRealtimeUnsupported": "A sessão do Codex não pode ser usada para reconhecimento de voz em tempo real. Escolha um serviço ASR suportado."
+          "codexRealtimeUnsupported": "A sessão do Codex não pode ser usada para reconhecimento de voz em tempo real. Escolha um serviço ASR suportado.",
+          "customAsrProviderUnavailable": "O fornecedor de modelos selecionado não está disponível ou não suporta transcrição em lote HTTP."
         },
         "manageProviders": "Abrir fornecedores de modelos",
         "reset": "Repor predefinição",
@@ -5772,7 +5788,13 @@
         "manualAdd": "Adicionar um modelo manualmente",
         "manualId": "ID do modelo",
         "saveProvider": "Guardar fornecedor",
-        "removeModel": "Remover modelo"
+        "removeModel": "Remover modelo",
+        "manualContextWindow": "Limite de contexto (opcional)",
+        "manualContextWindowHint": "Introduza tokens, K ou M consoante a capacidade real do modelo. Deixe em branco se não souber.",
+        "manualContextWindowUnverified": "Janela de contexto não verificada",
+        "manualContextWindowUnverifiedHint": "A janela de contexto não está verificada. Opcional aqui — também pode defini-la depois em “Definições avançadas” do modelo.",
+        "editContextWindow": "Definir limite",
+        "manualContextWindowValue": "Limite de contexto: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Gerido pela sua organização",
@@ -12103,6 +12125,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Guardar e iniciar sessão com OAuth",
+      "oauthSignIn": "Iniciar sessão com OAuth",
+      "oauthConnected": "OAuth ligado",
+      "oauthFailed": "Configuração guardada. Falha ao iniciar sessão com OAuth. Verifique o endereço e tente de novo.",
+      "oauthRemote": "Para OAuth, inicie sessão neste computador em Definições → Ferramentas externas.",
       "title": "Ferramentas externas",
       "subtitle": "Ligue os seus próprios servidores MCP remotos. Os servidores HTTP/Streamable HTTP funcionam com Claude e Codex; SSE apenas com Claude.",
       "cancel": "Cancelar",
@@ -18752,6 +18779,7 @@
       "taskInactive": "Esta tarefa não pode receber mensagens de momento.",
       "inputNotSupported": "Este computador não permite enviar este tipo de mensagem para a tarefa.",
       "taskClearedBeforeSend": "A tarefa foi limpa ou está a ser limpa. A mensagem continua guardada neste dispositivo.",
+      "pluginEngineLeadOnly": "O outro computador só aceita mensagens para esta tarefa com motor de plugin enviadas a partir do computador do Lead.",
       "invalidInput": "O computador rejeitou a mensagem porque o conteúdo é inválido.",
       "maintenanceRetry": "O anfitrião está a preparar a manutenção. O rascunho foi guardado. Tente novamente mais tarde.",
       "profileInUseByDesktop": "Estes dados estão a ser usados pela aplicação de computador da Cindy, que está a ser executada sozinha. Fecha-a e envia novamente.",
@@ -19897,6 +19925,8 @@
       "sharedTurnBusy": "A mensagem não foi enviada. O computador que executa o Agent ainda está a processar a mensagem anterior. Tente novamente dentro de momentos.",
       "sharedTurnStopped": "A mensagem não foi enviada. O computador que executa o Agent interrompeu-a antes do envio.",
       "acpPluginUpdateInterrupted": "O plugin do motor foi parado para uma atualização, interrompendo esta resposta. Podes continuar nesta tarefa depois de reiniciar.",
+      "acpInlineMediaLimit": "O tamanho total das imagens e de outros conteúdos multimédia desta conversa excede o limite do motor.",
+      "continueWithText": "Continuar só com texto",
       "acpExecutorStepInterrupted": "O motor do plugin encontrou um erro interno de estado de execução, interrompendo esta resposta. Tente novamente ou continue nesta tarefa para iniciar um novo processo do motor.",
       "byokModelRelayRevoked": "A autorização para utilizar os modelos BYOK da empresa deixou de ser válida. Verifique se ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este motor de plugin para o modelo. Escolhe outro modelo para continuar.",
@@ -21773,6 +21803,7 @@
         "acp": "Motor de plugin"
       },
       "filterGroupBy": {
+        "worktree": "Worktree",
         "project": "Projeto",
         "flat": "Lista simples",
         "device": "Dispositivo",
@@ -21781,6 +21812,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Dentro de cada projeto por worktree",
         "device": "Nível exterior",
         "dialogue": "Tarefas sem projeto",
         "automation": "Execuções de automatizações",
@@ -22238,6 +22270,7 @@
       },
       "railNavCount": "{{count}} tarefas",
       "groupSummary": {
+        "worktree": "Worktree",
         "project": "Projeto",
         "dialogue": "Conversa",
         "automation": "Automatização",
@@ -26152,6 +26185,7 @@
       "cleared": "Objetivo removido"
     },
     "wake": "Acordar objetivo",
+    "wakeByMessage": "Envie uma mensagem para continuar.",
     "networkResumeNotice": "Rede restabelecida — a retomar o objetivo"
   },
   "review": {

@@ -52,6 +52,7 @@ import {
   registerPendingPrecreatedWorktree,
 } from './precreatedWorktreeRecovery';
 import { remoteSessionStore } from './remoteSessionStore';
+import { withIsoSessionTimes } from './sessionTimestamps';
 
 type UpdateOutboxRecord = (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>;
 
@@ -787,16 +788,17 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
       rememberOrcaFailure(currentRecord.item.sessionId, response.orcaError);
     }
     const createdSession = response.session as RemoteSession | undefined;
+    const row = sessionStore.getSessions()
+      .find((session) => session.id === currentRecord.item.sessionId && session.deviceLinkDeviceId === currentRecord.deviceId);
     if (createdSession?.id === currentRecord.item.sessionId) {
+      const queuedAt = new Date(currentRecord.createdAt).toISOString();
       sessionStore.upsertDeviceSession(currentRecord.deviceId, currentRecord.creation?.deviceName ?? '', {
-        ...createdSession,
+        ...withIsoSessionTimes(createdSession, row ?? { userSendAt: null, createdAt: queuedAt, updatedAt: queuedAt }),
         ...(createdSession.source === undefined ? { source: null } : {}),
         pendingLocalCreation: false,
         creationPreviewOnly: false,
       });
     } else {
-      const row = sessionStore.getSessions()
-        .find((session) => session.id === currentRecord.item.sessionId && session.deviceLinkDeviceId === currentRecord.deviceId);
       sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
         pendingLocalCreation: false,
         creationPreviewOnly: false,

@@ -1,3 +1,4 @@
+import { AsrRecoveryWindow } from './asrRecoveryWindow';
 import { BufferedAsrProvider } from './BufferedAsrProvider';
 import type { AsrEvent, AsrProvider, AudioTrace } from './types';
 
@@ -38,7 +39,6 @@ export type HybridAsrProviderOptions = {
 const DEFAULT_CLOUD_FLUSH_BUDGET_MS = 4_000;
 const DEFAULT_LOCAL_FLUSH_BUDGET_MS = 1_200;
 const DEFAULT_CLOUD_RECOVER_TIMEOUT_MS = 3_000;
-const CLOUD_RECOVER_WINDOW_MS = 60_000;
 
 export class HybridAsrProvider implements AsrProvider {
   private readonly cloud: BufferedAsrProvider;
@@ -69,7 +69,9 @@ export class HybridAsrProvider implements AsrProvider {
   private lastEmittedStable = '';
   private cloudStartPromise: Promise<void> | null = null;
   private localStartPromise: Promise<void> | null = null;
-  private lastCloudRecoverAt = Number.NEGATIVE_INFINITY;
+  private interrupted = false;
+  private delegatedRecovery = false;
+  private readonly cloudRecoveryWindow = new AsrRecoveryWindow(1);
   private cloudRecovering: Promise<boolean> | null = null;
   private cloudTranscriptObservedForRun = false;
 
@@ -110,8 +112,33 @@ export class HybridAsrProvider implements AsrProvider {
     };
   }
 
+  get activeProviderKind() {
+    return this.cloud.activeProviderKind;
+  }
+
+  get retryCount(): number {
+    return this.cloud.retryCount;
+  }
+
+  interrupt(): void {
+    this.interrupted = true;
+    this.cloud.interrupt();
+    this.local.interrupt();
+    if (!this.cloudReady || this.cloudRecovering || this.delegatedRecovery) this.cloudFailed = true;
+    if (!this.localReady) this.localFailed = true;
+  }
+
+  finalizeInterruption(): void {
+    if (this.stopped || !this.interrupted || this.localFailed) return;
+    const local = submissionCandidate(this.localLatest);
+    const cloud = submissionCandidate(this.cloudLatest);
+    if (local?.type === 'stable' && (!cloud?.text.trim() || cloudBehindLocal(cloud, local))) {
+      this.emitFinal(local.text.trim());
+    }
+  }
+
   get recover(): (() => Promise<void>) | undefined {
-    if (this.fallbackActivated || typeof this.cloud.recover !== 'function') return undefined;
+    if (this.interrupted || this.cloudRecovering || this.fallbackActivated || typeof this.cloud.recover !== 'function') return undefined;
     return () => this.recoverCloudLane();
   }
 
@@ -128,6 +155,8 @@ export class HybridAsrProvider implements AsrProvider {
     this.runToken += 1;
     const token = this.runToken;
     this.stopped = false;
+    this.interrupted = false;
+    this.delegatedRecovery = false;
     this.cloudReady = false;
     this.cloudFailed = false;
     this.cloudError = null;
@@ -141,7 +170,7 @@ export class HybridAsrProvider implements AsrProvider {
     this.cloudLatest = null;
     this.localLatest = null;
     this.lastEmittedStable = '';
-    this.lastCloudRecoverAt = Number.NEGATIVE_INFINITY;
+    this.cloudRecoveryWindow.reset();
     this.cloudRecovering = null;
     this.cloudTranscriptObservedForRun = false;
 
@@ -149,12 +178,12 @@ export class HybridAsrProvider implements AsrProvider {
     let localSettled = false;
 
     const cloudPromise = this.cloud.start().then(() => {
-      if (token !== this.runToken) return;
+      if (token !== this.runToken || this.interrupted) return;
       cloudSettled = true;
       this.cloudReady = true;
       this.emitStatus();
     }, (error: unknown) => {
-      if (token !== this.runToken) return;
+      if (token !== this.runToken || this.interrupted) return;
       cloudSettled = true;
       this.cloudFailed = true;
       this.cloudError = toError(error);
@@ -167,7 +196,7 @@ export class HybridAsrProvider implements AsrProvider {
     });
 
     const localPromise = this.local.start().then(() => {
-      if (token !== this.runToken) return;
+      if (token !== this.runToken || this.interrupted) return;
       localSettled = true;
       this.localReady = true;
       if (this.cloudFailed) {
@@ -176,7 +205,7 @@ export class HybridAsrProvider implements AsrProvider {
         this.emitStatus();
       }
     }, (error: unknown) => {
-      if (token !== this.runToken) return;
+      if (token !== this.runToken || this.interrupted) return;
       localSettled = true;
       this.localFailed = true;
       this.localError = toError(error);
@@ -409,7 +438,7 @@ export class HybridAsrProvider implements AsrProvider {
     event: AsrEvent,
     token: number,
   ): void {
-    if (this.cloudRecovering) return;
+    if (this.interrupted || this.cloudRecovering || this.delegatedRecovery) return;
 
     if (!this.localReady || this.localFailed) {
       this.cloudError = event.type === 'error'
@@ -423,20 +452,15 @@ export class HybridAsrProvider implements AsrProvider {
       return;
     }
 
-    const now = performance.now();
-    if (
-      !this.fallbackActivated
-      && now - this.lastCloudRecoverAt >= CLOUD_RECOVER_WINDOW_MS
-      && typeof this.cloud.recover === 'function'
-    ) {
-      this.lastCloudRecoverAt = now;
+    if (!this.fallbackActivated && this.cloudRecoveryWindow.available && typeof this.cloud.recover === 'function') {
+      this.cloudRecoveryWindow.recordAttempt();
       const recoverPromise = raceTimeout(
         this.cloud.recover().then(() => true, () => false),
         DEFAULT_CLOUD_RECOVER_TIMEOUT_MS,
       ).then((outcome) => outcome === true);
       this.cloudRecovering = recoverPromise;
       void recoverPromise.then((recovered) => {
-        if (token !== this.runToken || this.stopped) return;
+        if (token !== this.runToken || this.stopped || this.interrupted) return;
         this.cloudRecovering = null;
         if (recovered) {
           this.cloudFailed = false;
@@ -463,17 +487,23 @@ export class HybridAsrProvider implements AsrProvider {
 
   private async recoverCloudLane(): Promise<void> {
     if (typeof this.cloud.recover !== 'function') return;
+    const token = this.runToken;
+    this.delegatedRecovery = true;
     try {
       await this.cloud.recover();
+      if (token !== this.runToken || this.interrupted) return;
       this.cloudFailed = false;
       this.cloudError = null;
       this.cloudReady = true;
       this.emitStatus();
     } catch (error) {
+      if (token !== this.runToken || this.interrupted) return;
       this.cloudFailed = true;
       this.cloudError = toError(error);
       this.emitStatus();
       throw error;
+    } finally {
+      if (token === this.runToken) this.delegatedRecovery = false;
     }
   }
 

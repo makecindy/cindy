@@ -2159,6 +2159,8 @@
       "tasks": "タスク",
       "tokenUnit": "token",
       "noTasksToday": "今日のタスクはまだありません",
+      "pinPanel": "カードを固定",
+      "unpinPanel": "カードの固定を解除",
       "tabUnread": "未読",
       "tabOngoing": "進行中",
       "tabUsage": "今日の使用量",
@@ -2689,19 +2691,6 @@
       },
       "title": "外観",
       "modeLabel": "表示モード",
-      "limitedAppearance": {
-        "label": "画面エフェクト",
-        "mascot": "ホリデーの猫",
-        "options": {
-          "off": "なし",
-          "christmas": "ホワイトクリスマス"
-        },
-        "menu": {
-          "hideMascot": "猫を非表示",
-          "closeAll": "すべてオフ",
-          "openSettings": "外観設定を開く"
-        }
-      },
       "appIcon": {
         "label": "Dock アイコン",
         "description": "Dock に表示するアプリのアイコンを選択します",
@@ -3033,6 +3022,12 @@
           "label": "プライバシースクリーンを表示するまでの時間",
           "hint": "キーボードとマウスにこの時間触れなかったときにプライバシースクリーンを表示します。デフォルトはシステムの画面オフの時間です。",
           "system": "画面オフの時間"
+        },
+        "appearance": {
+          "label": "プライバシースクリーンの外観",
+          "hint": "デフォルトではイラスト、ロゴ、状態が表示されます。真っ黒では黒い画面だけを表示します。",
+          "default": "デフォルト",
+          "black": "真っ黒"
         },
         "hintWindows": "操作がなくてもパソコンがスリープしないようにします。このパソコンのタスクの実行中や開始直前は、画面をオンに保ちます。タスクがないときは、画面がオフになったりロックされたりすることがあります。離席中はプライバシースクリーンが画面を覆い、画面がロックされていない間は AI が作業を続けられます。キーを押すかクリックするとロックされます。",
         "hintLinux": "システムが自動で画面をオフにしたりロックしたりしなくなります。離席中はプライバシースクリーンが画面を覆い、AI は作業を続けます。キーを押すかクリックするとロックされます。",
@@ -3798,7 +3793,8 @@
             "hint": "ASR サービスが実装しているメッセージ形式を選択します。",
             "ariaLabel": "カスタムリアルタイム ASR プロトコル",
             "openai": "OpenAI 文字起こし",
-            "qwen": "Qwen リアルタイム ASR"
+            "qwen": "Qwen リアルタイム ASR",
+            "openaiHttpBatch": "OpenAI 互換 HTTP バッチ文字起こし"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3809,7 +3805,8 @@
           "model": {
             "label": "ASR モデル",
             "hint": "サービスが受け付ける音声認識モデル ID を入力します。",
-            "placeholder": "音声認識モデル ID"
+            "placeholder": "音声認識モデル ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API キー",
@@ -3820,7 +3817,25 @@
             "savedPlaceholder": "キーは保存済みです。新しい値で置き換えられます",
             "clear": "キーを削除"
           },
-          "save": "音声サービスを保存"
+          "save": "音声サービスを保存",
+          "httpBatchNotice": "録音終了後に OpenAI 互換の POST /v1/audio/transcriptions エンドポイントを呼び出します。専用の URL とキーを入力するか、設定済みの OpenAI 互換モデルプロバイダーを再利用できます。",
+          "providerSource": {
+            "label": "接続元",
+            "hint": "専用の HTTP URL とキーを入力するか、設定済みの OpenAI 互換モデルプロバイダーを再利用します。",
+            "ariaLabel": "カスタム HTTP バッチ ASR の接続元",
+            "standalone": "カスタム URL と API キー",
+            "standaloneHint": "下で設定した URL とローカル暗号化保存された API キーを使用",
+            "unsupported": "このモデルプロバイダーは HTTP バッチ文字起こしに対応していません。",
+            "missingKey": "このモデルプロバイダーには API キーが保存されていません。",
+            "unavailable": "選択したモデルプロバイダーは利用できないか、設定されていません。",
+            "activeEndpoint": "選択したモデルプロバイダーの認証情報とアドレスを再利用: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "ベース URL またはエンドポイント URL",
+            "hint": "https:// のベース URL（ローカルループバックのみ http:// 可）または /v1/audio/transcriptions の完全な URL を入力します。/v1 は重複しません。",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "認証情報・#フラグメント・未対応のクエリパラメーターを含まない有効な https:// URL（ローカルループバックのみ http:// 可）を入力してください。"
+          }
         },
         "credential": {
           "gatewayKey": "AI ゲートウェイが選択したリアルタイム ASR ルートに対応している必要があります",
@@ -3834,7 +3849,8 @@
           "elevenlabsMissing": "ElevenLabs キー（環境変数）が未設定のため、このモデルは使用できません。",
           "customAsrConfigMissing": "音声入力を開始する前に、リアルタイム ASR サービスの設定をすべて入力して保存してください。",
           "customAsrKeyMissing": "カスタムリアルタイム ASR サービスの API キーを入力して保存してください。",
-          "codexRealtimeUnsupported": "Codex ログインはリアルタイム音声認識には使用できません。対応する ASR サービスを選択してください。"
+          "codexRealtimeUnsupported": "Codex ログインはリアルタイム音声認識には使用できません。対応する ASR サービスを選択してください。",
+          "customAsrProviderUnavailable": "選択したモデルプロバイダーは利用できないか、HTTP バッチ文字起こしに対応していません。"
         },
         "manageProviders": "モデルプロバイダーを開く",
         "reset": "既定に戻す",
@@ -5633,7 +5649,13 @@
         "manualAdd": "モデルを手動で追加",
         "manualId": "モデル ID",
         "saveProvider": "プロバイダーを保存",
-        "removeModel": "モデルを削除"
+        "removeModel": "モデルを削除",
+        "manualContextWindow": "コンテキスト上限（任意）",
+        "manualContextWindowHint": "モデルの実際の容量に応じてトークン数、または K・M を入力してください。不明な場合は空欄のままで構いません。",
+        "manualContextWindowUnverified": "コンテキストウィンドウ未確認",
+        "manualContextWindowUnverifiedHint": "コンテキストウィンドウは未確認です。ここで任意に入力するか、保存後にモデルの「詳細設定」から設定できます。",
+        "editContextWindow": "上限を設定",
+        "manualContextWindowValue": "コンテキスト上限: {{tokens}} tokens"
       },
       "byok": {
         "managed": "組織が接続とモデルを管理",
@@ -11931,6 +11953,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "保存して OAuth でログイン",
+      "oauthSignIn": "OAuth でログイン",
+      "oauthConnected": "OAuth 接続済み",
+      "oauthFailed": "保存しました。OAuth ログインに失敗しました。URL を確認して再試行してください。",
+      "oauthRemote": "OAuth が必要な場合は、この端末の設定 → 外部ツールでログインしてください。",
       "title": "外部ツール",
       "subtitle": "独自のリモート MCP サーバーを接続します。HTTP / Streamable HTTP サーバーは Claude と Codex の両方で利用できます。SSE は Claude 専用です。",
       "cancel": "キャンセル",
@@ -18488,6 +18515,7 @@
       "taskInactive": "このタスクは現在メッセージを受信できません。",
       "inputNotSupported": "このコンピューターでは、このタスクにこの種類のメッセージを送信できません。",
       "taskClearedBeforeSend": "タスクはクリア済みか、クリア中です。メッセージはこの端末に保存されています。",
+      "pluginEngineLeadOnly": "相手のコンピューターは、このプラグインエンジンのタスクへのメッセージを Lead の端末からのみ受け付けます。",
       "invalidInput": "内容が無効なため、コンピューターはメッセージを受け付けませんでした。",
       "maintenanceRetry": "ホストはメンテナンスの準備中です。下書きは保持されています。しばらくしてから再試行してください。",
       "profileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",
@@ -19630,6 +19658,8 @@
       "sharedTurnBusy": "メッセージは送信されませんでした。Agent を実行しているパソコンが前のメッセージをまだ処理しています。しばらくしてから再試行してください。",
       "sharedTurnStopped": "メッセージは送信されませんでした。Agent を実行しているパソコンが送信前に停止しました。",
       "acpPluginUpdateInterrupted": "エンジンプラグインの更新で、この応答が中断されました。プラグインの再起動後、元のタスクで続行できます。",
+      "acpInlineMediaLimit": "この会話の画像などのメディアの合計サイズがエンジンの上限を超えています。",
+      "continueWithText": "テキストのみで続ける",
       "acpExecutorStepInterrupted": "プラグインエンジンで内部実行状態のエラーが発生し、この応答が中断されました。このタスクで再試行または続行すると、新しいエンジンプロセスで再開できます。",
       "byokModelRelayRevoked": "組織の BYOK モデルを利用する権限が無効になりました。引き続き利用できることを確認してから、もう一度お試しください。",
       "byokPluginBindingRemoved": "管理者がこのモデルでのプラグインエンジンを無効にしました。続けるには別のモデルを選んでください。",
@@ -21428,6 +21458,7 @@
         "acp": "プラグインエンジン"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "プロジェクト",
         "flat": "フラット表示",
         "device": "デバイス",
@@ -21436,6 +21467,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "プロジェクト内で worktree ごとに表示",
         "device": "最上位",
         "dialogue": "プロジェクトのないタスク",
         "automation": "自動化の実行",
@@ -21884,6 +21916,7 @@
       },
       "railNavCount": "{{count}} 件のタスク",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "プロジェクト",
         "dialogue": "チャット",
         "automation": "自動化",
@@ -25710,6 +25743,7 @@
       "cleared": "目標をクリアしました"
     },
     "wake": "目標を起こす",
+    "wakeByMessage": "メッセージを送信すると続行できます。",
     "networkResumeNotice": "ネットワークが復旧しました。目標を再開します"
   },
   "review": {

@@ -2191,6 +2191,8 @@
       "tasks": "Tugas",
       "tokenUnit": "token",
       "noTasksToday": "Belum ada tugas hari ini",
+      "pinPanel": "Sematkan kartu",
+      "unpinPanel": "Lepas sematan kartu",
       "tabUnread": "Belum dibaca",
       "tabOngoing": "Sedang berjalan",
       "tabUsage": "Penggunaan hari ini",
@@ -2724,19 +2726,6 @@
       },
       "title": "Tampilan",
       "modeLabel": "Mode tampilan",
-      "limitedAppearance": {
-        "label": "Efek antarmuka",
-        "mascot": "Kucing liburan",
-        "options": {
-          "off": "Tidak ada",
-          "christmas": "Natal bersalju"
-        },
-        "menu": {
-          "hideMascot": "Sembunyikan kucing",
-          "closeAll": "Matikan semua",
-          "openSettings": "Buka pengaturan tampilan"
-        }
-      },
       "appIcon": {
         "label": "Ikon Dock",
         "description": "Pilih ikon yang dipakai aplikasi di Dock",
@@ -3068,6 +3057,12 @@
           "label": "Tutup layar setelah",
           "hint": "Berapa lama keyboard dan mouse tidak disentuh saat AI bekerja sebelum penutup layar muncul. Default sama dengan waktu mati layar sistem.",
           "system": "Waktu layar mati"
+        },
+        "appearance": {
+          "label": "Tampilan penutup layar",
+          "hint": "Default menampilkan ilustrasi, logo, dan status. Hitam pekat hanya menampilkan layar hitam.",
+          "default": "Default",
+          "black": "Hitam pekat"
         },
         "hintWindows": "Mencegah komputer tidur saat tidak dipakai. Layar tetap menyala saat tugas di komputer ini berjalan atau akan segera dimulai. Tanpa tugas, layar masih bisa mati atau terkunci. Saat kamu pergi, penutup layar menutupi layar dan AI bisa terus bekerja selama layar tidak terkunci; menekan tombol atau mengeklik akan menguncinya.",
         "hintLinux": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
@@ -3833,7 +3828,8 @@
             "hint": "Pilih format pesan yang benar-benar diterapkan layanan ASR.",
             "ariaLabel": "Protokol ASR real-time kustom",
             "openai": "Protokol transkripsi OpenAI",
-            "qwen": "ASR real-time Qwen"
+            "qwen": "ASR real-time Qwen",
+            "openaiHttpBatch": "Batch HTTP kompatibel OpenAI"
           },
           "websocketUrl": {
             "label": "Alamat WebSocket",
@@ -3844,7 +3840,8 @@
           "model": {
             "label": "Model ASR",
             "hint": "Isi ID model pengenalan suara yang benar-benar diterima layanan ini.",
-            "placeholder": "ID model pengenalan suara"
+            "placeholder": "ID model pengenalan suara",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API key",
@@ -3855,7 +3852,25 @@
             "savedPlaceholder": "Key tersimpan — isi nilai baru untuk menggantinya",
             "clear": "Hapus key"
           },
-          "save": "Simpan layanan suara"
+          "save": "Simpan layanan suara",
+          "httpBatchNotice": "Memanggil endpoint POST /v1/audio/transcriptions yang kompatibel dengan OpenAI setelah rekaman berhenti. Masukkan URL dan kunci khusus atau gunakan kembali penyedia model yang sudah dikonfigurasi.",
+          "providerSource": {
+            "label": "Sumber koneksi",
+            "hint": "Masukkan URL HTTP dan kunci khusus atau gunakan kembali penyedia model kompatibel OpenAI.",
+            "ariaLabel": "Sumber koneksi ASR batch HTTP kustom",
+            "standalone": "URL dan kunci API kustom",
+            "standaloneHint": "Menggunakan URL dan kunci API terenkripsi lokal di bawah",
+            "unsupported": "Penyedia model ini tidak mendukung transkripsi batch HTTP.",
+            "missingKey": "Belum ada kunci API yang tersimpan untuk penyedia model ini.",
+            "unavailable": "Penyedia model yang dipilih tidak tersedia atau sudah tidak dikonfigurasi.",
+            "activeEndpoint": "Menggunakan kembali kredensial dan alamat dari penyedia model: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "URL dasar atau URL endpoint",
+            "hint": "Masukkan URL dasar https:// (http:// hanya untuk loopback lokal) atau URL /v1/audio/transcriptions lengkap. /v1 tidak akan diduplikasi.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Masukkan URL https:// yang valid (http:// hanya untuk loopback lokal) tanpa kredensial, #fragmen, atau parameter kueri yang tidak didukung."
+          }
         },
         "credential": {
           "gatewayKey": "Perlu gateway AI yang mendukung rute ASR real-time yang dipilih",
@@ -3869,7 +3884,8 @@
           "elevenlabsMissing": "ElevenLabs key (variabel lingkungan) belum dikonfigurasi; model ini tidak bisa dipakai.",
           "customAsrConfigMissing": "Lengkapi dan simpan pengaturan layanan ASR real-time dulu, baru mulai input suara.",
           "customAsrKeyMissing": "Isi dan simpan API key untuk layanan ASR real-time kustom.",
-          "codexRealtimeUnsupported": "Login Codex tidak bisa dipakai untuk pengenalan suara real-time. Pilih layanan ASR yang didukung."
+          "codexRealtimeUnsupported": "Login Codex tidak bisa dipakai untuk pengenalan suara real-time. Pilih layanan ASR yang didukung.",
+          "customAsrProviderUnavailable": "Penyedia model yang dipilih tidak tersedia atau tidak mendukung transkripsi batch HTTP."
         },
         "manageProviders": "Buka penyedia model",
         "reset": "Pulihkan default",
@@ -5681,7 +5697,13 @@
         "manualAdd": "Tambah model secara manual",
         "manualId": "Model ID",
         "saveProvider": "Simpan penyedia",
-        "removeModel": "Hapus model"
+        "removeModel": "Hapus model",
+        "manualContextWindow": "Batas konteks (opsional)",
+        "manualContextWindowHint": "Masukkan jumlah token, K, atau M sesuai kapasitas asli model. Biarkan kosong jika tidak diketahui.",
+        "manualContextWindowUnverified": "Jendela konteks belum diverifikasi",
+        "manualContextWindowUnverifiedHint": "Jendela konteks belum diverifikasi. Opsional di sini — bisa juga diatur nanti di “Pengaturan lanjutan” model.",
+        "editContextWindow": "Atur batas",
+        "manualContextWindowValue": "Batas konteks: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Dikelola oleh organisasimu",
@@ -11978,6 +12000,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Simpan dan masuk dengan OAuth",
+      "oauthSignIn": "Masuk dengan OAuth",
+      "oauthConnected": "OAuth terhubung",
+      "oauthFailed": "Tersimpan. Gagal masuk dengan OAuth. Periksa alamat dan coba lagi.",
+      "oauthRemote": "Untuk OAuth, masuk di komputer ini melalui Pengaturan → Alat eksternal.",
       "title": "Alat eksternal",
       "subtitle": "Hubungkan server MCP jarak jauh milikmu sendiri. Server HTTP / Streamable HTTP bisa dipanggil oleh Claude maupun Codex; SSE hanya mendukung Claude.",
       "cancel": "Batal",
@@ -18556,6 +18583,7 @@
       "taskInactive": "Tugas ini belum bisa menerima pesan saat ini.",
       "inputNotSupported": "Komputer ini tidak mendukung pengiriman jenis pesan ini ke tugas.",
       "taskClearedBeforeSend": "Tugas dibersihkan atau sedang dibersihkan. Pesan tetap tersimpan di perangkat ini.",
+      "pluginEngineLeadOnly": "Komputer tersebut hanya menerima pesan untuk tugas mesin plugin ini dari komputer Lead.",
       "invalidInput": "Komputer menolak pesan karena isinya tidak valid.",
       "maintenanceRetry": "Layanan latar belakang Cindy sedang bersiap untuk pemeliharaan. Draf Anda tetap tersimpan. Coba lagi nanti.",
       "profileInUseByDesktop": "Data ini sedang dipakai aplikasi Cindy desktop yang berjalan sendiri. Tutup aplikasi itu, lalu kirim lagi.",
@@ -19714,6 +19742,8 @@
       "sharedTurnBusy": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent masih memproses pesan sebelumnya. Coba lagi sebentar lagi.",
       "sharedTurnStopped": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent menghentikannya sebelum dikirim.",
       "acpPluginUpdateInterrupted": "Plugin engine dihentikan untuk pembaruan sehingga balasan ini terputus. Anda dapat melanjutkan tugas ini setelah Plugin dimulai ulang.",
+      "acpInlineMediaLimit": "Ukuran total gambar dan media lain dalam percakapan ini melebihi batas mesin.",
+      "continueWithText": "Lanjutkan dengan teks saja",
       "acpExecutorStepInterrupted": "Mesin Plugin mengalami kesalahan status eksekusi internal sehingga balasan ini terputus. Coba lagi atau lanjutkan di tugas ini untuk memulai proses mesin yang baru.",
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
@@ -21521,6 +21551,7 @@
         "acp": "Mesin plugin"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "Proyek",
         "flat": "Daftar datar",
         "device": "Perangkat",
@@ -21529,6 +21560,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Di dalam setiap proyek menurut worktree",
         "device": "Paling luar",
         "dialogue": "Tugas tanpa proyek",
         "automation": "Jalan otomasi",
@@ -21977,6 +22009,7 @@
       },
       "railNavCount": "{{count}} tugas",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "Proyek",
         "dialogue": "Obrolan",
         "automation": "Otomatisasi",
@@ -25811,6 +25844,7 @@
       "cleared": "Tujuan dihapus"
     },
     "wake": "Wake goal",
+    "wakeByMessage": "Kirim pesan untuk melanjutkan.",
     "networkResumeNotice": "Jaringan pulih — melanjutkan target"
   },
   "review": {

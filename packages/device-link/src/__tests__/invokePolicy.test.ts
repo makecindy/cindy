@@ -21,6 +21,7 @@ import {
   SSH_TUNNEL_CHANNEL,
   isControllerCoalescibleListingChannel,
   isPeerResetRetryableReadChannel,
+  isRetirableReadChannel,
   isCompletedInvokeRetryableReadChannel,
   normalizeRemoteListingArgsKey,
   resolveRemoteInvokeTimeoutMs,
@@ -125,10 +126,49 @@ describe('remote invoke policy boundaries', () => {
     },
   );
 
-  it('preserves schedule index coalescing without enabling peer-reset retries', () => {
+  it.each([
+    'maker:remote-resources:list', 'maker:remote-resources:manifest', 'maker:schedule:list',
+    'maker:schedule:list-sidebar-index-runs', 'sidebar-settings:get-project-aliases',
+    'local-db:project-aliases:list', 'local-db:sessions:interrupted-pending', 'maker:session-in-turn',
+    'maker:get-capabilities', 'maker:list-available-agents', 'maker:session-background-tasks:list',
+    'maker:background-task:output-tail', 'maker:get-workflow-progress',
+  ])('retries and retires the %s snapshot after a peer reset', channel => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has(channel)).toBe(true);
+    expect(isPeerResetRetryableInvoke(channel, [])).toBe(true);
+    expect(isRetirableReadChannel(channel)).toBe(true);
+  });
+
+  it('reissues history snapshots without attaching a shrinking deadline to direct-to-relay retransmissions', () => {
+    const channel = 'local-db:history:query';
+    expect(REMOTE_INVOKE_ALLOWLIST.has(channel)).toBe(true);
+    expect(isPeerResetRetryableInvoke(channel, [])).toBe(true);
+    expect(isRetirableReadChannel(channel)).toBe(false);
+  });
+
+  it('preserves schedule index coalescing and allows a new read after a reset', () => {
     const channel = 'maker:schedule:list-sidebar-index-runs';
     expect(canCoalesceRemoteListing({ channel, args: [] })).toBe(true);
-    expect(isPeerResetRetryableReadChannel(channel)).toBe(false);
+    expect(isPeerResetRetryableReadChannel(channel)).toBe(true);
+    expect(isCompletedInvokeRetryableReadChannel(channel)).toBe(false);
+  });
+
+  it.each([
+    'device-link:subscribe', 'device-link:unsubscribe', 'device-link:wol:wake:v1', 'maker:send',
+    'maker:remote-resources:get', 'maker:remote-resources:invoke', 'maker:subscription-accounts',
+    'maker:usage:account', 'maker:schedule:run-now', 'maker:schedule:mark-run-read', 'maker:refresh-plugin-engines',
+  ])('keeps %s out of unordered reads and result retirement', channel => {
+    expect(isPeerResetRetryableInvoke(channel, [{ topics: ['sessions'], action: 'login', op: 'wake' }])).toBe(false);
+    expect(isRetirableReadChannel(channel)).toBe(false);
+  });
+
+  it('limits catalog retries to snapshots without live probes or model discovery', () => {
+    expect(isPeerResetRetryableInvoke('maker:provider:list', [])).toBe(true);
+    expect(isPeerResetRetryableInvoke('maker:provider:list', [{ liveShareCatalog: true }])).toBe(false);
+    expect(isPeerResetRetryableInvoke('maker:provider:list', [{ [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: true }])).toBe(false);
+    expect(isPeerResetRetryableInvoke('maker:list-plugin-engines', [])).toBe(true);
+    expect(isPeerResetRetryableInvoke('maker:list-plugin-engines', [{ includeIcons: false }])).toBe(false);
+    expect(isRetirableReadChannel('maker:list-plugin-engines')).toBe(false);
+    expect(isRetirableReadChannel('maker:provider:list')).toBe(false);
   });
 
   it('keeps remote resource listings, model catalog reads and project icon reads at background priority so foreground task reads are not starved', () => {
