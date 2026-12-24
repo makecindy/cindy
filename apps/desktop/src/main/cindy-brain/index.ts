@@ -1872,6 +1872,7 @@ export function suspendCindyAccountGhosts(): void {
   for (const ghost of managerSingleton?.list() ?? []) {
     if (!ghostRequiresCindyAccount(ghost.manifest)) continue;
     const key = installedGhostStoragePart(ghost);
+    cancelCardActionPendingForGhost(key);
     runtimeSingleton.stop(key);
     getGhostNodeRuntimeBroker().stop(key);
   }
@@ -2925,6 +2926,7 @@ const pluginRetirement = new PluginRetirement({
     return { owner: JSON.stringify([activeOwnerScopeKey(), getActiveDataOwnerPushStamp().ownerGeneration]), revision: target.approval.revision };
   },
   invalidate: id => {
+    cancelCardActionPendingForGhost(id);
     getGhostGrantConfirmBridge()?.invalidate(id);
     getGhostConfirmDialogBridge()?.invalidate(id);
     getGhostFormDialogBridge()?.invalidate(id);
@@ -2989,6 +2991,7 @@ export function getGhostRuntime(): GhostRuntime {
         getGhostIdleReaper().onRuntimeStateChanged(storagePart, state);
         if (state === 'running') noteGhostRuntimeActivity(storagePart);
         if (['off', 'stopping', 'crashed', 'fused'].includes(state)) {
+          cancelCardActionPendingForGhost(storagePart);
           hostToolPollGuardSingleton?.clearPlugin(storagePart);
           pluginDeviceSync.invalidate(storagePart);
           pluginLiveScreenViews.invalidate(storagePart);
@@ -3465,7 +3468,10 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
       authenticatedFetch: (ghostId, request, authorization, assertCurrent, signal) =>
         getGhostNetworkSlot().handleAuthenticatedNodeFetch(ghostId, request, authorization, assertCurrent, signal),
       hostToolRequest: requestPluginHostToolCall,
-      onStopped: (id) => disposePluginRuntimeHostServices(id),
+      onStopped: (id) => {
+        cancelCardActionPendingForGhost(id);
+        disposePluginRuntimeHostServices(id);
+      },
       networkRequest: (id, request) => request.op === 'fetch'
         ? getGhostNetworkSlot().handleFetchRequest(id, request)
         : getGhostNetworkSlot().handleNetworkRequest(id, request),
@@ -3577,6 +3583,12 @@ function clearCardActionPending(): void {
   const previous = cardActionPendingSingleton;
   cardActionPendingSingleton = null;
   previous?.tracker.clear();
+}
+
+function cancelCardActionPendingForGhost(ghostId: string): void {
+  const active = cardActionPendingSingleton;
+  if (!active || !isSameGhostMutationOwner(active.owner)) return;
+  active.tracker.cancelGhost(ghostId);
 }
 
 export function getCardActionPendingTracker(): CardActionPendingTracker {
@@ -9729,6 +9741,7 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       stop: async storagePart => {
         pluginDownloads.revokeConfirmations(storagePart);
         clearPluginImPairingCandidates(storagePart);
+        cancelCardActionPendingForGhost(storagePart);
         modelPickerSingleton?.cancel(storagePart);
         getGhostRuntime().stop(storagePart);
         getGhostNodeRuntimeBroker().stop(storagePart);
