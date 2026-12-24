@@ -27,7 +27,7 @@ import { normalizeDeviceLinkSetModelWireArgs } from './setModelWireArgs.js';
 import { CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1 } from '@cindy/device-link';
 import { resolveCurrentSetModelProviderId, resolveSetModelGuardProviderId, resolveExclusiveSetModelReroute } from '../maker-host/model-route-guard.js';
 import { readSshCodexModelList, assertSshCodexModel } from '../remote-ssh/codex-model-list.js';
-import { projectPendingAgentSwitchIntent, rememberExplicitAgentSelection } from './sessionAgentSwitchHandler.js';
+import { isExplicitAgentSwitchIntent, projectPendingAgentSwitchIntent, rememberExplicitAgentSelection } from './sessionAgentSwitchHandler.js';
 import { assertStoredLocalModelAvailable } from './modelRouteAdmission.js';
 import { closeRejectedRuntimeAndRestoreControlStores, applyRuntimeSetModelChange } from './runtimeSetModel.js';
 import { getSessionLastLiveUsage } from './sessionLastLiveUsage.js';
@@ -2061,11 +2061,20 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           }
         }
         if (result.status === 'deferred' && internalOptions.modelChoiceCommit) return response;
+        const appliedToolModelChoice = result.status === 'applied' && internalOptions.source === 'agent' &&
+          routeExplicit && runtimeAgentKind === 'claude-code' && !runtimeStatus.remoteHostId &&
+          currentProviderId === targetRouteProviderId && runtimeStatus.model !== model &&
+          isExplicitAgentSwitchIntent({
+            runtimeSource: internalOptions.source,
+            configStaged: internalOptions.configStaged,
+            routeChangeAttribution: internalOptions.routeChangeAttribution,
+          });
         let persistedRoute = result.persistedRoute === true;
         if (
           !persistedRoute &&
           (modelWindowRebuilt ||
             (runtimeAgentKind === 'pi' && (runtimeRouteChanged || piConfigurationRefresh)) ||
+            appliedToolModelChoice ||
             internalOptions.persistRenamedSessionModel === true ||
             internalOptions.persistRoute === true ||
             (internalOptions.source === 'user' && (isDeviceLinkInvoke() || atomicSelection)))
