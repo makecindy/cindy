@@ -1,3 +1,7 @@
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { isSharedTaskHostedHere } from '@/features/device-link/ownedSharedTasks';
+import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import type { Message } from '@/lib/ccAgent.types';
 import { stripChatQuoteMarkerLines } from '@/lib/chatQuotes';
 import { parseUserContent } from '@/lib/imageRef';
@@ -51,11 +55,22 @@ export function sessionMessageDisplayText(
   return null;
 }
 
+function readsFromLinkedDevice(sessionId: string, deviceId: string): boolean {
+  const source = getSessionDeviceId(sessionId);
+  return deviceId === 'local' || deviceId === getCurrentAuthDeviceId() || isSharedTaskHostedHere(deviceId, sessionId)
+    ? source === undefined
+    : source === deviceId;
+}
+
 export async function resolveSessionMessageText(
   sessionId: string,
   clientId: string,
+  deviceId?: string | null,
 ): Promise<string | null> {
+  const owner = getDataOwnerGeneration();
+  if (deviceId && !readsFromLinkedDevice(sessionId, deviceId)) return null;
   const rows = await aroundMessagesByClientIdFor(sessionId, clientId, { radius: 0 });
+  if (deviceId && (!isDataOwnerGenerationCurrent(owner) || !readsFromLinkedDevice(sessionId, deviceId))) return null;
   const target = rows.find((message) => message.clientId === clientId);
   return target ? sessionMessageDisplayText(target) : null;
 }

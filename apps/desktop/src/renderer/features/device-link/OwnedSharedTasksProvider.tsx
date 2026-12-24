@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { startSharedTaskListPoller, type SharedTaskOwnedItem } from '@cindy/device-link';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
-import { OwnedSharedTasksContext } from './ownedSharedTasks';
+import { OwnedSharedTasksContext, publishOwnedSharedTasks } from './ownedSharedTasks';
 import { revokedDevicesStore } from './revokedDevicesStore';
 import { useDeviceLinkDeviceList } from './useDeviceLinkDeviceList';
 import {
@@ -135,5 +135,10 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
   }, [isAuthenticated, dataOwnerId, generation, waitingForAssignment]);
   const owned = isAuthenticated && !waitingForAssignment && snapshot?.tasks.length && isDataOwnerGenerationCurrent(snapshot.owner)
     ? snapshot.tasks : EMPTY_TASKS;
+  const confirmed = owned === EMPTY_TASKS ? null : snapshot ?? null;
+  useLayoutEffect(() => {
+    publishOwnedSharedTasks(confirmed);
+    return () => publishOwnedSharedTasks(null);
+  }, [confirmed]);
   return <OwnedSharedTasksContext.Provider value={owned}>{children}</OwnedSharedTasksContext.Provider>;
 }

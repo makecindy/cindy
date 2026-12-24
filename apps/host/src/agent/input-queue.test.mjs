@@ -11,6 +11,7 @@ import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-lin
 import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
@@ -8283,6 +8284,48 @@ test('Host plain session links require a matching local device before suggesting
     assert.doesNotMatch(wire, /get_chat_history/);
     assert.match(wire, /cross-computer reading is unavailable/);
   }
+});
+
+test('Host sends its own message body only for links to this device', async t => {
+  let localDeviceId = 'host-A';
+  const h = createHarness({ getLocalDeviceId: () => localDeviceId });
+  t.after(() => h.queue.dispose());
+  const { sessions, messages } = await import('../../../desktop/src/main/localDb/schema.ts');
+  const { eq } = await import('drizzle-orm');
+  const db = unitDatabase.drizzle;
+  await db.insert(sessions).values({ id: 'quoted-source', title: 'Quoted', workingDir: '/tmp', model: 'fixture', createdAt: 1, updatedAt: 1 });
+  await db.insert(messages).values({ id: 'quoted-row', clientId: 'quoted-message', sessionId: 'quoted-source', role: 'assistant', content: 'Host body', createdAt: 100 });
+  t.after(async () => {
+    await db.delete(messages).where(eq(messages.sessionId, 'quoted-source'));
+    await db.delete(sessions).where(eq(sessions.id, 'quoted-source'));
+  });
+  let count = 0;
+  const send = async (device, captured) => {
+    const id = 'quoting-task-' + count++;
+    const href = 'cindy://session/quoted-source?message=quoted-message' + (device ? '&device=' + encodeURIComponent(device) : '');
+    const agentReferences = [{ kind: 'message', start: 0, end: href.length, href,
+      sessionId: 'quoted-source', messageClientId: 'quoted-message', ...(captured ? { text: captured } : {}) }];
+    await enqueue(h, id, { clientId: id + '-ref', text: href, agentReferences, persistedContent: JSON.stringify({ text: href, agentReferences }) });
+    const wire = h.maker.getSession(id).sent[0];
+    const saved = JSON.parse(h.persisted.find(row => row.clientId === id + '-ref').content);
+    assert.equal(saved.text, href);
+    const body = wire.match(/Content:\n(.*)\n/)[1];
+    assert.equal(saved.agentReferences[0].text ?? '(message content unavailable)', body);
+    return body;
+  };
+  const unavailable = '(message content unavailable)';
+  assert.equal(await send('host-B', 'Other body'), 'Other body');
+  assert.equal(await send('host-B'), unavailable);
+  assert.equal(await send(sharedTaskHostPeer('task-1', 'host-B'), 'Other body'), 'Other body');
+  assert.equal(await send('host-A', 'Captured body'), 'Host body');
+  assert.equal(await send(sharedTaskHostPeer('task-1', 'host-A'), 'Captured body'), 'Host body');
+  assert.equal(await send(undefined, 'Captured body'), 'Host body');
+  localDeviceId = null;
+  assert.equal(await send('host-A', 'Captured body'), unavailable);
+  localDeviceId = 'host-A';
+  await db.update(messages).set({ rewindAt: 200 }).where(eq(messages.id, 'quoted-row'));
+  assert.equal(await send('host-A', 'Captured body'), unavailable);
+  assert.equal(await send(sharedTaskHostPeer('task-1', 'host-A'), 'Captured body'), unavailable);
 });
 
 test('Host session links follow device changes while waiting on the same task', { timeout: ENQUEUE_EVENT_LIMIT_MS }, async t => {
