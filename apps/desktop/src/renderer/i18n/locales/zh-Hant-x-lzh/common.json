@@ -21659,6 +21659,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "將此目錄添為專案",
         "menu": "「{{name}}」專案之目",
         "previewFailed": "未能讀取此專案諸務，請再試。",
         "remotePreviewFailed": "遠機專案之差事未得讀取。請察連線，並核遠機 Cindy 是否為新版。",

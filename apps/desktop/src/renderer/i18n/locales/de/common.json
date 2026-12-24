@@ -21775,6 +21775,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Ordner als Projekt hinzufügen",
         "menu": "Projektmenü für {{name}}",
         "previewFailed": "Die Aufgaben dieses Projekts konnten nicht geladen werden. Versuche es erneut.",
         "remotePreviewFailed": "Die Aufgaben des Remote-Projekts konnten nicht geladen werden. Prüfe die Verbindung und die Cindy-Version auf dem anderen Computer.",
