@@ -1,7 +1,7 @@
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
 import { Select } from '@/components/ui/select';
-import { duplicateSubscriptionProviders, listedSourceFolds, openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
+import { duplicateSubscriptionProviders, isLoopbackProviderUrl, listedSourceFolds, openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
 import { isProviderConnectionIcon, isProviderLogoKind } from '@cindy/model-providers/branding';
 import { useSettingsSubpageBack } from './useSettingsEscape';
 import { useRoutingReturn } from './useRoutingReturn';
@@ -3230,7 +3230,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         let failureCode: ProviderErrorCode | undefined;
         let flashAccessRevoked = false;
         const refreshedAgents = new Set<AgentKind>();
-        let catalogsComplete = p.auth.method === 'apiKey';
+        const loopbackNoAuth = p.auth.method === 'none' && p.agents.length > 0 && p.agents.every((agent) => {
+          const routing = p.routing[agent];
+          return !!routing
+            && isLoopbackProviderUrl(routing.upstream)
+            && (routing.modelsUrl === undefined || isLoopbackProviderUrl(routing.modelsUrl));
+        });
+        let catalogsComplete = p.auth.method === 'apiKey' || loopbackNoAuth;
         let withdrawnSuspicious = false;
         const withdrawn = new Map<string, { id: string; name: string; agents: AgentKind[] }>();
         const absentByAgent = new Map<AgentKind, Set<string>>();

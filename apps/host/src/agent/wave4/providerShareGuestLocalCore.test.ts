@@ -18,6 +18,7 @@ import { createHostAgentNetShareRoutes, type HostAgentNetShareRoutesInput } from
 import type { HostReceivedShareAccess } from './providerShareAccessCore.js';
 import {
   createProviderShareGuestLocal,
+  type ProviderShareGuestLocalCrossRegion,
   type ProviderShareGuestLocalNetwork,
   type ProviderShareGuestLocalPrefs,
   type ProviderShareGuestLocalSources,
@@ -141,7 +142,7 @@ test('the guest request actions are assembled but no production module loads the
     }
   };
   walk(src);
-  assert.deepEqual(importers, [path.join('assembly', 'provider-share-command.ts')]);
+  assert.deepEqual(importers.sort(), [path.join('assembly', 'provider-share-command.ts'), path.join('assembly', 'provider-share-guest-cross-region.ts')]);
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
 });
 
@@ -175,13 +176,13 @@ test('missing received shares, service or preferences refuse before any request 
 
 test('cross-region, encrypted and non-link invitations are refused explicitly', async () => {
   const foreign = fixture();
-  await assert.rejects(foreign.prepare({ action: 'preview', link: buildProviderShareLink(invitation, 'https://other.fixture.invalid') }), code('UNSUPPORTED_CAPABILITY'));
+  await assert.rejects(commit(await foreign.prepare({ action: 'preview', link: buildProviderShareLink(invitation, 'https://other.fixture.invalid') })), code('UNSUPPORTED_CAPABILITY'));
   await assert.rejects(commit(await foreign.prepare({ action: 'send-request', link: buildProviderShareLink(invitation, 'https://other.fixture.invalid') })), code('UNSUPPORTED_CAPABILITY'));
   const agentNet = buildAgentNetSharingInvitation({
     v: 2, kind: 'provider-share', invitation, networkId: 'network-1', rootPublicKey: 'A'.repeat(43),
     resourceId: 'share-1', hostDeviceId: 'host-1', region: 'global',
   }, server);
-  await assert.rejects(foreign.prepare({ action: 'preview', link: agentNet }), code('UNSUPPORTED_CAPABILITY'));
+  await assert.rejects(commit(await foreign.prepare({ action: 'preview', link: agentNet })), code('UNSUPPORTED_CAPABILITY'));
   await assert.rejects(foreign.prepare({ action: 'preview', link: 'not a link' }), code('INVALID_PARAMS'));
   assert.deepEqual(foreign.log, []);
   const encrypted = fixture();
@@ -406,9 +407,8 @@ test('an encrypted v2 link is previewed, requested, withdrawn and left over its 
   t.after(a.cleanup);
   const f = fixture({ agentNet: () => a.port });
   const v2 = a.link(relayRoute);
-  const preview = await f.prepare({ action: 'preview', link: v2 });
-  assert.ok('result' in preview);
-  assert.equal((preview.result as { shareId: string }).shareId, 'share-1');
+  const preview = await commit(await f.prepare({ action: 'preview', link: v2 }));
+  assert.equal((preview as { shareId: string }).shareId, 'share-1');
   assert.deepEqual(a.stored()?.aliases, { invitations: [createHash('sha256').update(invitation).digest('hex')] });
   assert.equal(a.stored()?.guest, true);
   const sent = await commit(await f.prepare({ action: 'send-request', link: v2 }));
@@ -474,14 +474,14 @@ test('an encrypted link to our own relay or answering for another share writes n
     certificate: { networkId: 'private:mine' } } as unknown as AgentNetClient) });
   t.after(own.cleanup);
   const mine = fixture({ agentNet: () => own.port });
-  await assert.rejects(mine.prepare({ action: 'preview', link: own.link({ ...relayRoute, v: 3, networkId: 'private:mine' }) }), code('PROVIDER_SHARE_SELF'));
+  await assert.rejects((async () => commit(await mine.prepare({ action: 'preview', link: own.link({ ...relayRoute, v: 3, networkId: 'private:mine' }) })))(), code('PROVIDER_SHARE_SELF'));
   assert.deepEqual(own.relayed, []);
 
   const a = agentNetFixture();
   t.after(a.cleanup);
   a.replies['POST /api/device-link/provider-shares/preview'] = { ...a.replies['POST /api/device-link/provider-shares/preview'] as object, shareId: 'share-2' };
   const f = fixture({ agentNet: () => a.port });
-  await assert.rejects(f.prepare({ action: 'preview', link: a.link(relayRoute) }), /AGENT_NET_SHARING_ROUTE_CONFLICT/);
+  await assert.rejects((async () => commit(await f.prepare({ action: 'preview', link: a.link(relayRoute) })))(), /AGENT_NET_SHARING_ROUTE_CONFLICT/);
   await assert.rejects(commit(await f.prepare({ action: 'send-request', link: a.link(relayRoute) })), /AGENT_NET_SHARING_ROUTE_CONFLICT/);
   assert.equal(a.stored(), null);
   assert.equal(a.relayed.some(entry => entry.includes('/requests')), false);
@@ -532,4 +532,92 @@ test('a caller change while the relay client prepares the request still stops it
   await assert.rejects(commit(await f.prepare({ action: 'send-request', link: a.link(relayRoute) }),
     () => { if (preparing) throw createIpcError('PRECONDITION_FAILED', 'document retired'); }), code('PRECONDITION_FAILED'));
   assert.deepEqual(a.relayed, []);
+});
+
+const peerLink = buildProviderShareLink(invitation, 'https://peer.fixture.invalid');
+const crossToken = 'T'.repeat(43);
+
+function crossAdapter() {
+  const calls: string[] = [];
+  const adapter: ProviderShareGuestLocalCrossRegion = {
+    async resolve(intent) { calls.push(`resolve:${intent.server}`); return 'cn'; },
+    requests: (guard, background) => ({
+      async preview(region) {
+        guard();
+        calls.push(`preview:${region}`);
+        return { shareId: 'share-x', providerId: 'openai', providerLabel: 'P', deviceName: 'Desk', state: 'unused',
+          owner: { displayName: 'O', avatarUrl: null, region: 'cn' }, expiresAt: '2030-01-01T00:00:00.000Z' };
+      },
+      async sendRequest(region) {
+        guard();
+        calls.push(`send:${region}`);
+        return { state: { requestId: 'request-x', status: 'pending', pairingCode: '1234', expiresAt: '2030-01-01T00:00:00.000Z' }, requestToken: crossToken };
+      },
+      async getRequest(region, requestId, token) {
+        background();
+        calls.push(`get:${region}:${requestId}:${token === crossToken}`);
+        return { requestId, status: 'pending', pairingCode: '1234', expiresAt: '2030-01-01T00:00:00.000Z' };
+      },
+      async withdraw(region, requestId, token) { guard(); calls.push(`withdraw:${region}:${requestId}:${token === crossToken}`); },
+      async leave(memberId, onLeft) { guard(); calls.push(`leave:${memberId}`); onLeft(); return true; },
+      async refresh(region) { calls.push(`refresh:${region}`); },
+      async waitForReceived() { return true; },
+    }),
+  };
+  return { calls, adapter };
+}
+
+test('a cross-region link goes through the peer adapter as writes, and the request token follows the request', async () => {
+  const cross = crossAdapter();
+  const f = fixture({ crossRegion: () => cross.adapter });
+  const local = await f.prepare({ action: 'preview', link });
+  assert.ok('result' in local, 'a same-region server preview still writes nothing and stays a read');
+  const preview = await f.prepare({ action: 'preview', link: peerLink });
+  assert.ok('commit' in preview, 'a cross-region preview can write the region marker, so it goes through the write gate');
+  assert.deepEqual(cross.calls, []);
+  assert.equal(((await commit(preview)) as { shareId: string }).shareId, 'share-x');
+  const sent = await commit(await f.prepare({ action: 'send-request', link: peerLink }));
+  assert.equal((sent as { requestId: string }).requestId, 'request-x');
+  const status = await f.prepare({ action: 'get-request', requestId: 'request-x' });
+  assert.ok('result' in status);
+  await commit(await f.prepare({ action: 'withdraw', requestId: 'request-x' }));
+  assert.deepEqual(cross.calls, [
+    'resolve:https://peer.fixture.invalid', 'preview:cn',
+    'resolve:https://peer.fixture.invalid', 'preview:cn', 'send:cn',
+    'get:cn:request-x:true', 'withdraw:cn:request-x:true',
+  ]);
+  assert.deepEqual(f.log, ['POST /api/device-link/provider-shares/preview']);
+});
+
+test('a hold or a replaced peer adapter stops a cross-region write before it reaches the peer', async () => {
+  const cross = crossAdapter();
+  const f = fixture({ crossRegion: () => cross.adapter });
+  const held = await f.prepare({ action: 'send-request', link: peerLink });
+  await assert.rejects(commit(held, () => { throw createIpcError('PRECONDITION_FAILED', 'held'); }), code('PRECONDITION_FAILED'));
+  let current: ProviderShareGuestLocalCrossRegion = cross.adapter;
+  const g = fixture({ crossRegion: () => current });
+  const prepared = await g.prepare({ action: 'send-request', link: peerLink });
+  current = crossAdapter().adapter;
+  await assert.rejects(commit(prepared), code('PRECONDITION_FAILED'));
+  assert.deepEqual(cross.calls, []);
+});
+
+test('leaving a cross-region membership forgets the consent first and never asks the local service', async () => {
+  const cross = crossAdapter();
+  const f = fixture({ crossRegion: () => cross.adapter });
+  await commit(await f.prepare({ action: 'leave', memberId: 'member-1' }));
+  assert.deepEqual(f.log, ['forget:share-1']);
+  assert.deepEqual(cross.calls, ['leave:member-1']);
+
+  const failing = crossAdapter();
+  const g = fixture({
+    crossRegion: () => failing.adapter,
+    prefs: {
+      async forget() { throw new Error('disk full'); },
+      async setCredentialConsent() {},
+      credentialConsentSkipped: () => false,
+    },
+  });
+  await assert.rejects(commit(await g.prepare({ action: 'leave', memberId: 'member-1' })), code('INTERNAL'));
+  assert.deepEqual(failing.calls, [], 'a consent that could not be forgotten keeps the membership');
 });
