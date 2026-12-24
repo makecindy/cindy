@@ -6714,9 +6714,9 @@ function AgentTaskStatusIcon({ status, size = iconSize.md }: { status: AgentTask
   );
 }
 
-function buildAgentTaskMeta(model: AgentTaskCardModel): string[] {
+function buildAgentTaskMeta(model: AgentTaskCardModel, displayProvider = model.provider): string[] {
   const reported = subagentActivityLabelKey(model.reportedActivity);
-  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status)];
+  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[displayProvider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status)];
   if (typeof model.totalTokens === 'number') parts.push(`${formatCompactTokens(model.totalTokens)} tokens`);
   if (typeof model.toolUses === 'number') parts.push(i18n.t('message.renderer.toolUseCount', { n: model.toolUses }));
   if (typeof model.durationMs === 'number') parts.push(formatLocalizedDuration(model.durationMs));
@@ -6771,7 +6771,8 @@ function AgentTaskCard({
   const title = model.title
     ? `${t('message.renderer.subagent')} · ${model.title}`
     : t('message.renderer.subagentTaskTitle');
-  const subtitle = buildAgentTaskMeta(model).join(' · ');
+  const usesAcpTaskCaption = !item.update && tool?.acp?.kind === 'think' && tool.toolName === 'Task';
+  const subtitle = buildAgentTaskMeta(model, usesAcpTaskCaption ? 'acp' : model.provider).join(' · ');
   const layout = useMemo(
     () => buildMessageHierarchyLayout({ screenWidth, summaryCount: 0 }),
     [screenWidth],
