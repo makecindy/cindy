@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -159,7 +159,8 @@ export default function VoiceSettingsScreen() {
   const [dictionaryRevision, setDictionaryRevision] = useState(0);
   const [cachedHostIds, setCachedHostIds] = useState<string[]>([]);
 
-  const epochRef = useRef(0);
+  const pageEpochRef = useRef(0);
+  const loadEpochRef = useRef(0);
   const savingRef = useRef(false);
 
   useEffect(() => {
@@ -223,6 +224,13 @@ export default function VoiceSettingsScreen() {
   const data = loadedSettings?.deviceId === deviceId ? loadedSettings?.data : undefined;
   const draftSpeechSelection = speechDraft?.deviceId === deviceId ? speechDraft?.selection : undefined;
 
+  useLayoutEffect(() => {
+    savingRef.current = false;
+    setSaving(false);
+    setSaveError(false);
+    return () => { ++pageEpochRef.current; };
+  }, [accountGeneration, deviceId, activeDevice?.online]);
+
   const loadSettings = useCallback(async () => {
     if (!activeDevice) {
       setLoadedSettings(null);
@@ -233,22 +241,28 @@ export default function VoiceSettingsScreen() {
       setErrorKind('offline');
       return;
     }
-    const epoch = ++epochRef.current;
+    const pageEpoch = pageEpochRef.current;
+    const loadEpoch = ++loadEpochRef.current;
     const soundScopeEpoch = getMobileVoiceInteractionSoundScopeEpoch();
+    const isCurrentScope = () => soundScopeEpoch === getMobileVoiceInteractionSoundScopeEpoch();
+    const isCurrentLoad = () => isCurrentScope() &&
+      pageEpochRef.current === pageEpoch && loadEpochRef.current === loadEpoch;
     const acceptSound = beginMobileVoiceInteractionSoundRead(activeDevice.deviceId);
     setLoading(true);
     setErrorKind(null);
     setSaveError(false);
     try {
       await openLink(activeDevice.deviceId);
+      if (!isCurrentLoad()) return;
       const raw = await invoke(activeDevice.deviceId, DL_VOICE_CALL_CHANNEL, [
         { op: 'get-settings' },
       ]);
-      if (epochRef.current !== epoch || soundScopeEpoch !== getMobileVoiceInteractionSoundScopeEpoch()) return;
+      if (!isCurrentScope()) return;
       const parsed = parseRemoteVoiceSettingsResult(raw);
       if (parsed && typeof parsed.playInteractionSound === 'boolean') {
         acceptSound(parsed.playInteractionSound);
       }
+      if (!isCurrentLoad()) return;
       if (!parsed || !isRemoteVoiceSettingsV2(parsed)) {
         setLoadedSettings(null);
         setErrorKind('unsupported_host');
@@ -262,10 +276,10 @@ export default function VoiceSettingsScreen() {
           : parsed,
       });
     } catch (cause) {
-      if (epochRef.current !== epoch) return;
+      if (!isCurrentLoad()) return;
       setErrorKind(classifyRemoteVoiceSettingsError(cause));
     } finally {
-      if (epochRef.current === epoch) setLoading(false);
+      if (isCurrentLoad()) setLoading(false);
     }
   }, [activeDevice, invoke, openLink]);
 
@@ -281,8 +295,7 @@ export default function VoiceSettingsScreen() {
       setLoading(false);
       setErrorKind('offline');
     }
-    return () => { ++epochRef.current; };
-  }, [activeDevice?.deviceId, activeDevice?.online, loadSettings]);
+  }, [accountGeneration, activeDevice?.deviceId, activeDevice?.online, loadSettings]);
 
   const persistGlobal = useCallback(
     async (patch: {
@@ -299,18 +312,22 @@ export default function VoiceSettingsScreen() {
       savingRef.current = true;
       setSaving(true);
       setSaveError(false);
-      const epoch = epochRef.current;
+      const pageEpoch = pageEpochRef.current;
       const soundScopeEpoch = getMobileVoiceInteractionSoundScopeEpoch();
+      const isCurrentScope = () => soundScopeEpoch === getMobileVoiceInteractionSoundScopeEpoch();
+      const isCurrentPage = () => isCurrentScope() && pageEpochRef.current === pageEpoch;
       try {
         await openLink(activeDevice.deviceId);
+        if (!isCurrentScope()) return;
         const raw = await invoke(activeDevice.deviceId, DL_VOICE_CALL_CHANNEL, [
           { op: 'set-settings', scope: 'global', ...patch },
         ]);
-        if (epochRef.current !== epoch || soundScopeEpoch !== getMobileVoiceInteractionSoundScopeEpoch()) return;
+        if (!isCurrentScope()) return;
         const parsed = parseRemoteVoiceSettingsResult(raw);
         if (parsed && typeof parsed.playInteractionSound === 'boolean') {
           void setMobileVoiceInteractionSound(activeDevice.deviceId, parsed.playInteractionSound);
         }
+        if (!isCurrentPage()) return;
         if (parsed && isRemoteVoiceSettingsV2(parsed)) {
           setLoadedSettings({ deviceId: activeDevice.deviceId, data: parsed });
           setCustomTierOpen(false);
@@ -325,13 +342,15 @@ export default function VoiceSettingsScreen() {
           setSaveError(true);
         }
       } catch (cause) {
-        if (epochRef.current !== epoch) return;
+        if (!isCurrentPage()) return;
         const kind = classifyRemoteVoiceSettingsError(cause);
         if (kind === 'unsupported_host') setErrorKind('unsupported_host');
         else setSaveError(true);
       } finally {
-        savingRef.current = false;
-        setSaving(false);
+        if (isCurrentPage()) {
+          savingRef.current = false;
+          setSaving(false);
+        }
       }
     },
     [activeDevice, invoke, openLink],
