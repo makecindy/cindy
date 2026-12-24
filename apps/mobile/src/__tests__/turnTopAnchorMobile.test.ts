@@ -911,6 +911,7 @@ function productionHarness(options: {
     scheduleHistoryPrependUserHandoffSettle: vi.fn(),
     scheduleAndroidHistoryPrependCommitCheck: vi.fn(),
     noteAndroidNativeMvcpActivity: vi.fn(),
+    restoreSidebarPosition: vi.fn(),
     scheduleQueuedLoadEarlierFlush: vi.fn(),
     scheduleStickyShareCheck: vi.fn(),
     scheduleHistoryAnchorRestore: vi.fn(),
