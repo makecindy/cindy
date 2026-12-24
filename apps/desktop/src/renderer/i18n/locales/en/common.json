@@ -171,6 +171,14 @@
       "throttled": "The balance was just refreshed. Retry a bit later.",
       "unknown": "Cindy cannot load the provider balance. Retry later."
     },
+    "vercel": {
+      "balance": "Team API balance {{amount}}",
+      "passRemaining": "Token Pass remaining {{amount}}",
+      "passUnreadable": "Token Pass balance is currently unreadable",
+      "passResetsAt": "Token Pass resets {{at}}",
+      "windowUsed": "5-hour window used {{used}} / {{limit}}",
+      "windowResetsAt": "5-hour window resets {{at}}"
+    },
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} credits remaining"
     },
@@ -4442,6 +4450,8 @@
         "modelFilterAll": "All models",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Next turn → {{target}}",
+        "nextTurnDisabledSource": "Source disabled · Switches automatically on next turn",
+        "nextTurnDisabledModel": "Model disabled · Switches automatically on next turn",
         "count": {
           "running_one": "{{count}} running",
           "running_other": "{{count}} running",
@@ -6777,6 +6787,15 @@
       "options": {
         "sidebar": "Built-In Browser",
         "external": "System Default Browser"
+      },
+      "preview": {
+        "label": "Media and files",
+        "description": "Default view for images, videos, audio, documents, spreadsheets, PDFs, diagrams, and 3D models.",
+        "ariaLabel": "Choose default view for media and files",
+        "options": {
+          "modal": "Popup preview",
+          "sidebar": "Sidebar"
+        }
       }
     },
     "streamFade": {
@@ -11482,7 +11501,19 @@
         "stars_other": "{{count}} stars",
         "textOptional": "Review text (optional)",
         "howWasIt": "How did it go?",
-        "experiencePrompt": "What did you use it for? What worked well or got in the way? (optional)",
+        "addExperience": "Add a note about your experience…",
+        "experiencePrompt": "Took me a bit to set up, but it’s easy to use now.",
+        "sharePrompt": "I used to switch between three windows for this.",
+        "uninstallPrompt": "I wanted to do it all at once, but I had to go one by one.",
+        "quick": "Rate this plugin",
+        "writeOne": "Add a note",
+        "pickStars": "Pick a star rating first",
+        "publicNote": "Text goes public after review",
+        "uninstallNote": "Submitted on uninstall. Comments on public plugins are moderated.",
+        "submitFailed": "Couldn’t submit your review.",
+        "sent": "Submitted",
+        "tabWithCount": "Reviews ({{count}})",
+        "textOnly": "Written reviews only ({{count}})",
         "submit": "Submit review",
         "update": "Update review",
         "cancel": "Cancel",
@@ -12735,6 +12766,7 @@
     "monthlyLimitLabel": "Cycle {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Session {{cost}}",
+    "sessionEstimateLabel": "Estimated session cost {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12822,6 +12854,7 @@
     "extraUsageEnabled": "Extra usage enabled",
     "costLine": "Cost this message: {{cost}}",
     "valueLine": "Token value this message: {{cost}}",
+    "estimateLine": "Estimated cost this message: {{cost}}",
     "noBilledCost": "Cost unavailable for this message; showing usage only",
     "latestMessageTitle": "Latest message",
     "turnCostUnavailable": "Cost unavailable for this message",
@@ -16065,7 +16098,7 @@
         "reactions": "Emoji reactions",
         "reactionsHint": "Automatically react to incoming messages with an emoji.",
         "progressCard": "Progress card",
-        "progressCardHint": "Turn off to skip progress cards and get the result in a new message when it’s ready.",
+        "progressCardHint": "Turn off to hide progress. Replies are usually sent in a new message after the work is finished. Before asking a question or requesting confirmation, some of the reply text may still be sent.",
         "saveFailed": "Couldn’t save. Try again."
       },
       "externalNote": "After binding, Telegram and Feishu/Lark accept private messages only from the owner. Groups follow each platform’s participation settings and {{name}}’s tool permissions. Separate sessions share files and memory.",
@@ -18413,6 +18446,7 @@
       "waitingForDevice": "Not sent · Will send when the other computer reconnects",
       "stopping": "Stopping…",
       "queued": "Queued",
+      "workdirMissing": "Not sent – working directory missing",
       "editingInComposer": "Editing in the input box below…",
       "moveUp": "Move earlier",
       "moveDown": "Move later",
@@ -19404,6 +19438,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "{{count}} tool use",
       "toolUses_other": "{{count}} tool uses",
+      "requestedCount": "Requested: {{count}}",
       "lastTool": "Last tool: {{tool}}",
       "outputFile": "Output: {{path}}",
       "runningFor": "Running for {{duration}}",
@@ -20325,6 +20360,10 @@
       "openLink": "Open link",
       "anchorNotFound": "Heading not found",
       "openInSidebarBrowser": "Open in sidebar",
+      "openInPopupPreview": "Open in popup",
+      "openInSidebarBrowserTip": "Open in sidebar (default changeable in Settings)",
+      "sidebarPreviewSettingHint": "Set sidebar as the default for media and files in Settings",
+      "openPreviewSettings": "Open Settings",
       "openInSidebarFileBrowser": "Locate in file list",
       "openInSidebarFileBrowserFailed": "Failed to open in sidebar file browser",
       "openInSidebarFileBrowserOutsideWorkdir": "This file is outside the current session working directory and cannot be located in the sidebar file browser",
@@ -25408,6 +25447,7 @@
       "enableBotCollabDescription": "Create a dedicated collaboration session led by {{name}}, and pick a buddy or Worker to join.",
       "companionLeadDefaultTitle": "{{name}} · Collaboration",
       "companionGoalLabel": "What should we work on together?",
+      "companionGoalRequired": "Enter what you want to work on together.",
       "carrySourceContext": "Include recent chat with {{name}} ({{count}} msgs)",
       "companionGoalPlaceholderWithContext": "Describe the goal or assignment (leave blank to continue from recent chat with {{name}})",
       "companionGoalPlaceholderNoContext": "Describe what you want to work on together or assign…",
@@ -28209,6 +28249,7 @@
     "additional": "Additional fees",
     "unknownModel": "Model not recorded",
     "estimate": "Estimated value",
+    "estimatedCost": "Estimated cost",
     "charged": "Usage charge",
     "loading": "Loading details…",
     "unavailable": "Details are unavailable for this record.",
@@ -28906,8 +28947,10 @@
     "turnSwitch": {
       "alignment": "Switched from {{from}} to {{to}} to match the route ratio",
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
-      "sourceDisabled": "You turned off {{source}} in Smart routing; switched to another source automatically",
-      "sourceDisabledCredits": "You turned off {{source}} in Smart routing; switched to another source automatically. This session is using credits",
+      "sourceDisabled": "{{source}} is disabled. Switched to another source automatically",
+      "sourceDisabledCredits": "{{source}} is disabled. Switched to another source automatically. This session is using credits",
+      "modelDisabled": "The model {{source}} is disabled. Switched to another source automatically",
+      "modelDisabledCredits": "The model {{source}} is disabled. Switched to another source automatically. This session is using credits",
       "imageInput": "Message includes images; switched to a vision-capable source",
       "cacheExpired": "Session resumed after a long break; re-selected source by route"
     },

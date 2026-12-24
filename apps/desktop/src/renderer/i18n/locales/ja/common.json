@@ -171,6 +171,14 @@
       "throttled": "残高は更新されたばかりです。少し待ってから再試行してください。",
       "unknown": "プロバイダーの残高を読み込めませんでした。後でもう一度お試しください。"
     },
+    "vercel": {
+      "balance": "チームの API 残高 {{amount}}",
+      "passRemaining": "Token Pass の残り {{amount}}",
+      "passUnreadable": "Token Pass の残高は現在読み取れません",
+      "passResetsAt": "Token Pass のリセット時刻 {{at}}",
+      "windowUsed": "5 時間枠の使用済み {{used}} / {{limit}}",
+      "windowResetsAt": "5 時間枠のリセット時刻 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "残り {{remaining}} / {{total}} credits"
     },
@@ -4393,6 +4401,8 @@
         "modelFilterAll": "すべてのモデル",
         "modelFilterTotal": "{{shown}} / {{total}} 件",
         "nextTurnTarget": "次のターン → {{target}}",
+        "nextTurnDisabledSource": "ソースが無効です · 次のターンで自動的に切り替わります",
+        "nextTurnDisabledModel": "モデルが無効です · 次のターンで自動的にソースが切り替わります",
         "count": {
           "running_other": "{{count}} 件実行中",
           "awaiting_other": "{{count}} 件対応待ち",
@@ -6716,6 +6726,15 @@
       "options": {
         "sidebar": "内蔵ブラウザー",
         "external": "システムの既定ブラウザー"
+      },
+      "preview": {
+        "label": "メディアとファイル",
+        "description": "画像、動画、音声、ドキュメント、表計算、PDF、図、3D モデルの既定の表示方法。",
+        "ariaLabel": "メディアとファイルの既定の表示方法を選択",
+        "options": {
+          "modal": "ポップアップ",
+          "sidebar": "サイドバー"
+        }
       }
     },
     "streamFade": {
@@ -11419,7 +11438,19 @@
         "stars_other": "星{{count}}つ",
         "textOptional": "レビュー本文（任意）",
         "howWasIt": "使い心地はいかがでしたか？",
-        "experiencePrompt": "何に使いましたか？ 便利だった点や困った点を教えてください（任意）",
+        "addExperience": "使ってみた感想をひとこと…",
+        "experiencePrompt": "最初の設定でちょっと迷ったけど、慣れると使いやすい",
+        "sharePrompt": "前は何度もウィンドウを切り替えてたんだよね",
+        "uninstallPrompt": "まとめてやりたかったけど、ひとつずつしかできなかった",
+        "quick": "評価する",
+        "writeOne": "ひとこと書く",
+        "pickStars": "先に星を選んでください",
+        "publicNote": "コメントは審査後に公開",
+        "uninstallNote": "アンインストール時に送信。公開プラグインのコメントは審査対象です。",
+        "submitFailed": "評価を送信できませんでした。",
+        "sent": "送信済み",
+        "tabWithCount": "レビュー（{{count}}）",
+        "textOnly": "コメント付きのみ（{{count}}）",
         "submit": "レビューを投稿",
         "update": "レビューを更新",
         "cancel": "キャンセル",
@@ -12672,6 +12703,7 @@
     "monthlyLimitLabel": "今期 {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "タスク {{cost}}",
+    "sessionEstimateLabel": "タスクの推定費用 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12759,6 +12791,7 @@
     "extraUsageEnabled": "追加使用量が有効です",
     "costLine": "このメッセージの消費: {{cost}}",
     "valueLine": "このメッセージのトークン価値: {{cost}}",
+    "estimateLine": "このメッセージの推定費用：{{cost}}",
     "noBilledCost": "このメッセージの料金は現在取得できないため、使用量のみ表示しています",
     "latestMessageTitle": "直近のメッセージ",
     "turnCostUnavailable": "このメッセージの料金は現在見積もれません",
@@ -16000,7 +16033,7 @@
         "reactions": "絵文字リアクション",
         "reactionsHint": "メッセージを受信したときに絵文字で自動的に反応します。",
         "progressCard": "進捗カード",
-        "progressCardHint": "オフにすると進捗を表示せず、タスク完了時に新しいメッセージで結果を送信します。",
+        "progressCardHint": "オフにすると進捗を表示しません。返信は通常、タスク完了後に新しいメッセージで届きます。質問や確認の依頼の前に、返信の一部の文章が先に送信される場合があります。",
         "saveFailed": "保存できませんでした。もう一度お試しください。"
       },
       "externalNote": "連携後、Telegram と Feishu/Lark の個別メッセージはオーナーからのみ受け付けます。グループへの参加は各プラットフォームの設定に従い、ツールは {{name}} の権限で動作します。別々のタスクでも資料とメモリは共有されます。",
@@ -18324,6 +18357,7 @@
       "waitingForDevice": "未送信 · もう一方のコンピュータが再接続したら送信します",
       "stopping": "停止処理中",
       "queued": "順番待ち",
+      "workdirMissing": "作業フォルダが見つからないため未送信",
       "editingInComposer": "下の入力欄で編集中…",
       "moveUp": "1つ前へ",
       "moveDown": "1つ後ろへ",
@@ -19303,6 +19337,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "ツール呼び出し {{count}} 回",
       "toolUses_other": "ツール呼び出し {{count}} 回",
+      "requestedCount": "要求: {{count}} 件",
       "lastTool": "最後のツール：{{tool}}",
       "outputFile": "出力: {{path}}",
       "runningFor": "実行時間 {{duration}}",
@@ -20220,6 +20255,10 @@
       "openLink": "リンクを開く",
       "anchorNotFound": "対応する見出しが見つかりません",
       "openInSidebarBrowser": "サイドバーで開く",
+      "openInPopupPreview": "ポップアップで表示",
+      "openInSidebarBrowserTip": "サイドバーで開く（設定で既定を変更可能）",
+      "sidebarPreviewSettingHint": "設定でメディアとファイルの既定をサイドバー表示に変更できます",
+      "openPreviewSettings": "設定を開く",
       "openInSidebarFileBrowser": "ファイル一覧で表示",
       "openInSidebarFileBrowserFailed": "サイドバーのファイルブラウザで開けませんでした",
       "openInSidebarFileBrowserOutsideWorkdir": "このファイルは現在のタスク作業ディレクトリ外にあるため、サイドバーのファイルブラウザで特定できません",
@@ -25263,6 +25302,7 @@
       "enableBotCollabDescription": "{{name}} がリードする独立した共同作業タスクを作成し、仲間または Worker を選んで参加させます。",
       "companionLeadDefaultTitle": "{{name}} · 共同作業",
       "companionGoalLabel": "今回の共同作業の内容",
+      "companionGoalRequired": "今回の共同作業の内容を入力してください。",
       "carrySourceContext": "{{name}} との直近の会話を引き継ぐ（{{count}} 件）",
       "companionGoalPlaceholderWithContext": "目標や担当内容を記入（空欄の場合は {{name}} との直近の会話を引き継ぎます）",
       "companionGoalPlaceholderNoContext": "一緒に取り組みたい内容や依頼したいことを記入…",
@@ -28047,6 +28087,7 @@
     "additional": "追加費用",
     "unknownModel": "モデル未記録",
     "estimate": "推定価値",
+    "estimatedCost": "推定費用",
     "charged": "従量料金",
     "loading": "内訳を読み込み中…",
     "unavailable": "この記録の内訳は取得できません。",
@@ -28732,8 +28773,10 @@
     "turnSwitch": {
       "alignment": "ルートの比率に合わせて {{from}} から {{to}} に切り替えました",
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
-      "sourceDisabled": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました",
-      "sourceDisabledCredits": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました。今回は credits を使っています",
+      "sourceDisabled": "{{source}} が無効なため、別のソースに自動で切り替えました",
+      "sourceDisabledCredits": "{{source}} が無効なため、別のソースに自動で切り替えました。今回は credits を使っています",
+      "modelDisabled": "モデル {{source}} が無効なため、別のソースに自動で切り替えました",
+      "modelDisabledCredits": "モデル {{source}} が無効なため、別のソースに自動で切り替えました。今回は credits を使っています",
       "imageInput": "画像が含まれているため、画像対応ソースへ自動で切り替えました",
       "cacheExpired": "しばらく間が空いたため、ルートに沿ってソースを選び直しました"
     },

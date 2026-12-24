@@ -171,6 +171,14 @@
       "throttled": "El saldo acaba de actualizarse. Vuelve a intentarlo un poco más tarde.",
       "unknown": "Cindy no puede cargar el saldo del proveedor. Vuelve a intentarlo más tarde."
     },
+    "vercel": {
+      "balance": "Saldo de API del equipo {{amount}}",
+      "passRemaining": "Token Pass restante {{amount}}",
+      "passUnreadable": "El saldo de Token Pass no se puede leer en este momento",
+      "passResetsAt": "Token Pass se restablece {{at}}",
+      "windowUsed": "Ventana de 5 horas: usado {{used}} / {{limit}}",
+      "windowResetsAt": "La ventana de 5 horas se restablece {{at}}"
+    },
     "commandCode": {
       "creditsLine": "Quedan {{remaining}} / {{total}} créditos"
     },
@@ -4501,6 +4509,8 @@
         "modelFilterAll": "Todos los modelos",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Próximo turno → {{target}}",
+        "nextTurnDisabledSource": "Fuente desactivada · Cambio automático en el próximo turno",
+        "nextTurnDisabledModel": "Modelo desactivado · Cambio automático en el próximo turno",
         "count": {
           "running_many": "{{count}} en ejecución",
           "running_one": "{{count}} en ejecución",
@@ -6857,6 +6867,15 @@
       "options": {
         "sidebar": "Navegador incorporado",
         "external": "Navegador predeterminado del sistema"
+      },
+      "preview": {
+        "label": "Archivos y medios",
+        "description": "Vista predeterminada para imágenes, videos, audio, documentos, hojas de cálculo, PDF, diagramas y modelos 3D.",
+        "ariaLabel": "Elegir vista predeterminada para archivos y medios",
+        "options": {
+          "modal": "Vista emergente",
+          "sidebar": "Barra lateral"
+        }
       }
     },
     "streamFade": {
@@ -11586,7 +11605,19 @@
         "stars_many": "{{count}} estrellas",
         "textOptional": "Texto de la reseña (opcional)",
         "howWasIt": "¿Cómo te fue?",
-        "experiencePrompt": "¿Para qué lo usaste? ¿Qué te resultó fácil o difícil? (opcional)",
+        "addExperience": "Añade un comentario sobre tu experiencia…",
+        "experiencePrompt": "Al principio me costó configurarlo, pero ahora va bien.",
+        "sharePrompt": "Antes tenía que ir de una ventana a otra.",
+        "uninstallPrompt": "Quería hacerlo todo de una vez, pero solo se puede de uno en uno.",
+        "quick": "Valorar",
+        "writeOne": "Escribir algo",
+        "pickStars": "Elige las estrellas",
+        "publicNote": "Texto público tras revisión",
+        "uninstallNote": "Se envía al desinstalar. Los comentarios de plugins públicos se moderan.",
+        "submitFailed": "No se pudo enviar tu valoración.",
+        "sent": "Enviado",
+        "tabWithCount": "Reseñas ({{count}})",
+        "textOnly": "Solo reseñas con texto ({{count}})",
         "submit": "Enviar reseña",
         "update": "Actualizar reseña",
         "cancel": "Cancelar",
@@ -12839,6 +12870,7 @@
     "monthlyLimitLabel": "Ciclo {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tarea {{cost}}",
+    "sessionEstimateLabel": "Coste estimado de la tarea {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12926,6 +12958,7 @@
     "extraUsageEnabled": "Uso adicional habilitado",
     "costLine": "Costo de este mensaje: {{cost}}",
     "valueLine": "Valor de los tokens de este mensaje: {{cost}}",
+    "estimateLine": "Coste estimado de este mensaje: {{cost}}",
     "noBilledCost": "El costo de este mensaje no está disponible; solo se muestra el uso",
     "latestMessageTitle": "Último mensaje",
     "turnCostUnavailable": "Costo no disponible para este mensaje",
@@ -16217,7 +16250,7 @@
         "reactions": "Reacciones con emojis",
         "reactionsHint": "Reaccionar automáticamente a los mensajes con un emoji.",
         "progressCard": "Tarjeta de progreso",
-        "progressCardHint": "Desactívala para ocultar el progreso y recibir el resultado en un mensaje nuevo al terminar la tarea.",
+        "progressCardHint": "Desactívala para ocultar el progreso. La respuesta suele llegar en un mensaje nuevo al terminar la tarea. Antes de hacer una pregunta o pedir confirmación, aún es posible que se envíe parte del texto de la respuesta.",
         "saveFailed": "No se pudo guardar. Inténtalo de nuevo."
       },
       "externalNote": "Tras la vinculación, Telegram y Feishu/Lark solo aceptan mensajes privados del propietario. Los grupos siguen la configuración de participación de cada plataforma y los permisos de herramientas de {{name}}. Las tareas separadas comparten archivos y memoria.",
@@ -18583,6 +18616,7 @@
       "waitingForDevice": "Sin enviar · Se enviará cuando el otro equipo se reconecte",
       "stopping": "Parando",
       "queued": "En cola",
+      "workdirMissing": "Sin enviar, falta la carpeta de trabajo",
       "editingInComposer": "Editando en el cuadro de entrada a continuación…",
       "moveUp": "Mover antes",
       "moveDown": "Mover más tarde",
@@ -19554,6 +19588,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "{{count}} uso de herramienta",
       "toolUses_other": "{{count}} usos de herramientas",
+      "requestedCount": "Solicitadas: {{count}}",
       "lastTool": "Última herramienta: {{tool}}",
       "outputFile": "Salida: {{path}}",
       "runningFor": "En ejecución desde hace {{duration}}",
@@ -20498,6 +20533,10 @@
       "openLink": "Abrir enlace",
       "anchorNotFound": "No se encontró el encabezado",
       "openInSidebarBrowser": "Abrir en la barra lateral",
+      "openInPopupPreview": "Abrir en vista emergente",
+      "openInSidebarBrowserTip": "Abrir en la barra lateral (cambiable en Configuración)",
+      "sidebarPreviewSettingHint": "Puedes elegir la barra lateral como predeterminada para archivos y medios en Configuración",
+      "openPreviewSettings": "Abrir configuración",
       "openInSidebarFileBrowser": "Localizar en la lista de archivos",
       "openInSidebarFileBrowserFailed": "No se pudo abrir en el explorador de archivos de la barra lateral",
       "openInSidebarFileBrowserOutsideWorkdir": "Este archivo está fuera del directorio de trabajo de la tarea actual y no se puede localizar en el explorador de archivos de la barra lateral",
@@ -25698,6 +25737,7 @@
       "enableBotCollabDescription": "Crea una tarea de colaboración independiente dirigida por {{name}} y elige un Amigo o un Worker para unirse.",
       "companionLeadDefaultTitle": "{{name}} · Colaboración",
       "companionGoalLabel": "¿En qué trabajarán juntos?",
+      "companionGoalRequired": "Indica en qué quieres trabajar en equipo.",
       "carrySourceContext": "Incluir chat reciente con {{name}} ({{count}} msgs)",
       "companionGoalPlaceholderWithContext": "Describe el objetivo o tarea (déjalo vacío para continuar desde el chat reciente con {{name}})",
       "companionGoalPlaceholderNoContext": "Describe la tarea o lo que quieres asignar…",
@@ -28541,6 +28581,7 @@
     "additional": "Cargos adicionales",
     "unknownModel": "Modelo no registrado",
     "estimate": "Valor estimado",
+    "estimatedCost": "Coste estimado",
     "charged": "Cargo por uso",
     "loading": "Cargando detalles…",
     "unavailable": "Los detalles de este registro no están disponibles.",
@@ -29255,8 +29296,10 @@
     "turnSwitch": {
       "alignment": "Se cambió de {{from}} a {{to}} para ajustar la proporción de la ruta",
       "preflightUnavailable": "Fuente actual no disponible o sin cuota; cambiado antes de enviar",
-      "sourceDisabled": "Desactivaste {{source}} en Enrutamiento inteligente; se cambió a otra fuente automáticamente",
-      "sourceDisabledCredits": "Desactivaste {{source}} en Enrutamiento inteligente; se cambió a otra fuente automáticamente. Esta vez se usan créditos",
+      "sourceDisabled": "{{source}} está desactivada. Se cambió automáticamente a otra fuente",
+      "sourceDisabledCredits": "{{source}} está desactivada. Se cambió automáticamente a otra fuente. Esta vez se usan créditos",
+      "modelDisabled": "El modelo {{source}} está desactivado. Se cambió automáticamente a otra fuente",
+      "modelDisabledCredits": "El modelo {{source}} está desactivado. Se cambió automáticamente a otra fuente. Esta vez se usan créditos",
       "imageInput": "El mensaje incluye imágenes; cambiado a una fuente con visión",
       "cacheExpired": "Tarea retomada tras una pausa larga; fuente reelegida según la ruta"
     },
