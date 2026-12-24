@@ -2028,16 +2028,19 @@ export function createTurnExecutor(deps) {
         }
         deps.hub.publish({ type: 'turn_stopped', sessionId: id });
         if (turn && !deps.isStoppingRuntime()) turn.userAbortSettled = true;
-        if (turn?.running && !turn.terminal) await new Promise(resolve => setImmediate(resolve));
+        const canCloseStoppedMarker = () => turn?.userAbortSettled && (turn.markerWritten || turn.carriesUnclosedUndispatchedMarker)
+          && !turn.endDurable && !turn.assertMarkerCurrent && turns.get(id) === turn && deps.isCurrent();
+        const closeStoppedMarker = beforeClose => closeOrdinaryMarkerWithoutFinish(id, turn, failure => {
+          log.warn('stopped turn marker end failed', { sessionId: id, error: errorText(failure) });
+        }, beforeClose);
+        if (turn?.running && !turn.terminal) {
+          const arrivedEvents = new Promise(resolve => setImmediate(resolve));
+          if (canCloseStoppedMarker()) void closeStoppedMarker(() => arrivedEvents.then(() => deps.isStoppingRuntime()));
+          await arrivedEvents;
+        }
         if (turn && session?.isTurnRunning?.() !== true &&
             !(turn.exclusiveKind === 'Learn' && session?.hasStartedClosing?.())) await finish(id, turn);
-        else if (turn?.userAbortSettled && (turn.markerWritten || turn.carriesUnclosedUndispatchedMarker)
-          && !turn.terminal && !turn.endDurable
-          && !turn.assertMarkerCurrent && turns.get(id) === turn && deps.isCurrent()) {
-          await closeOrdinaryMarkerWithoutFinish(id, turn, failure => {
-            log.warn('stopped turn marker end failed', { sessionId: id, error: errorText(failure) });
-          });
-        }
+        else if (canCloseStoppedMarker() && !turn.terminal) await closeStoppedMarker();
         if (session) confirmLearnDrain(turn, session, histories.get(id));
       };
       if (!learn) return stop();

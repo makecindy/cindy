@@ -9803,6 +9803,41 @@ test('real send transaction: active user stop after onProviderDispatch with an u
   }
 });
 
+test('a user stop still closes the marker when the Host starts quitting before the engine reports the end', async t => {
+  for (const doneArrives of [false, true]) {
+    for (const resumed of [false, true]) {
+      const id = `user-stop-then-quit-${doneArrives}-${resumed}`;
+      const task = await undispatchedMarkerTask(id, { previousStart: resumed ? Date.now() - 60_000 : null });
+      const { maker, handles } = createRealMarkerMaker(t);
+      const h = createHarness({ ...task.deps, getMaker: () => maker });
+      t.after(() => h.queue.dispose());
+      await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+      await waitFor(() => handles[0]?.sent.length === 1);
+      assert.equal(isMarkerOpen(await task.marker()), true);
+      let quitting;
+      const offHubEvent = h.onHubEvent(event => {
+        if (event.type !== 'turn_stopped') return;
+        offHubEvent();
+        queueMicrotask(() => {
+          quitting = beginSessionTurnEndedSuppression();
+          h.queue.beginStop();
+          if (doneArrives) handles[0].emit({ type: 'done', data: {} });
+        });
+      });
+      try {
+        await h.queue.stop(id);
+        assert.ok(quitting, 'quitting starts while the stop is still settling');
+        await h.queue.dispose();
+      } finally {
+        quitting?.();
+      }
+      const label = `doneArrives=${doneArrives} resumed=${resumed}`;
+      assert.equal(isMarkerOpen(await task.marker()), false, `${label} ${JSON.stringify(await task.marker())}`);
+      assert.equal(await task.restartContinuations(), 0, label);
+    }
+  }
+});
+
 test('real send transaction: unknown handle.send failure cancelled by shutdown keeps the marker open', async t => {
   const id = 'real-tx-shutdown-mid-send';
   const task = await undispatchedMarkerTask(id);
