@@ -1518,6 +1518,58 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     },
   );
 
+  it('treats a handled worktree task as archived in detail header and reopens it via inboxHandled instead of archiving', async () => {
+    setDataOwnerGeneration('fixture-owner', 1);
+    const handledAt = '2026-12-06T09:45:00Z';
+    const task = makeSession({
+      id: 't-wt-handled',
+      title: 'Handled worktree task',
+      worktreePath: '/repo/.cindy-worktrees/feat-wt',
+      userSendAt: '2026-12-06T09:40:00Z',
+      lastActivityAt: handledAt,
+      inboxHandledAt: handledAt,
+      lastTurnInboxPolicy: 'silent',
+    });
+    const patchMeta = vi.spyOn(sessionService, 'patchMeta').mockResolvedValue({
+      ...task,
+      inboxHandledAt: null,
+      lastTurnInboxPolicy: null,
+    });
+    try {
+      const summary = classifyBotWorkspaceTasks([task], new Set(), new Map(), new Map(), () => null);
+      expect(summary.sidebarTasks).toHaveLength(0);
+      expect(summary.archived.map((item) => item.session.id)).toEqual(['t-wt-handled']);
+      const taskItem = summary.archived[0]!;
+      render(
+        <BotTaskDetailPane
+          rootSessionId="root-s1"
+          bot={{ id: 'bot-1', name: 'Cindy' }}
+          selectedTaskId={task.id}
+          selectedTaskDeviceId={null}
+          taskItem={taskItem}
+          allTasks={[taskItem]}
+          viewVisible
+          onBack={() => {}}
+          onSelectTask={() => {}}
+        />,
+      );
+
+      const restoreButton = screen.getByTestId('bot-glance-task-complete');
+      expect(restoreButton.textContent).toContain('ccAgent.sidebar.inbox.restore');
+      await act(async () => fireEvent.click(restoreButton));
+
+      await waitFor(() => expect(patchMeta).toHaveBeenCalledWith(
+        task.id,
+        { inboxHandled: { reopen: handledAt } },
+        { kind: 'local' },
+      ));
+      expect(h.runSessionAction).not.toHaveBeenCalled();
+      expect(h.unarchiveSession).not.toHaveBeenCalled();
+    } finally {
+      patchMeta.mockRestore();
+    }
+  });
+
   it('switches cleanly between the 3 in-panel sub-tabs without a duplicate outputs tab', () => {
     render(
       <BotGlanceTabBody
@@ -2514,6 +2566,71 @@ describe('BotSidebarNestedTasks', () => {
       'textContent',
       'bots.collab.status.failed · bots.avatarStatus.awaiting · bots.workspace.inProgress · bots.glance.unread',
     );
+  });
+
+  it('keeps collapsed SectionCollapse clip wrappers padding-free so collapsed nested tasks reserve zero height', () => {
+    const session = makeSession({
+      id: 'collapsed-spacing-task',
+      title: 'Collapsed spacing task',
+      userSendAt: '2026-12-06T09:40:00Z',
+    });
+    const summary = classifyBotWorkspaceTasks(
+      [session],
+      new Set(['collapsed-spacing-task']),
+      new Map(),
+      new Map(),
+      () => null,
+    );
+    const { container, rerender } = render(
+      <BotSidebarNestedTasks
+        partnerRoute={null}
+        partnerSelected={false}
+        cloudHome={false}
+        summary={summary}
+        expanded={false}
+        activeTaskId={null}
+        now={Date.now()}
+      />,
+    );
+
+    const collapsedClip = container.querySelector('[data-sidebar-section-clip]')!;
+    expect(collapsedClip.getAttribute('data-sidebar-section-collapsed')).toBe('true');
+    expect(collapsedClip.className).not.toMatch(/\bp[tby]?-/);
+    expect(container.querySelector('[data-testid="bot-nested-tasks"]')).toBeNull();
+
+    rerender(
+      <BotSidebarNestedTasks
+        partnerRoute={null}
+        partnerSelected={false}
+        cloudHome={false}
+        summary={summary}
+        expanded
+        activeTaskId={null}
+        now={Date.now()}
+      />,
+    );
+    expect(screen.getByTestId('bot-nested-tasks').className).toContain('pt-1 pb-1');
+
+    const entries = summary.sidebarTasks.map((item) => ({
+      partnerKey: 'local:bot-1',
+      bot: { id: 'bot-1', name: 'Cindy', sessionId: 'root-s1' },
+      partnerRoute: '/bots/bot-1/session/root-s1',
+      partnerSelected: false,
+      cloudHome: false,
+      item,
+    }));
+    const strip = render(
+      <BotIconStripActiveTasks
+        entries={entries}
+        expanded={false}
+        activeTaskId={null}
+        now={Date.now()}
+        onToggleExpand={vi.fn()}
+      />,
+    );
+    const stripClip = strip.container.querySelector('[data-sidebar-section-clip]')!;
+    expect(stripClip.getAttribute('data-sidebar-section-collapsed')).toBe('true');
+    expect(stripClip.className).not.toMatch(/\bp[tby]?-/);
   });
 });
 
