@@ -51,6 +51,7 @@ import type { ContextOverflowRolloverDeps } from '../../maker-ipc/contextOverflo
 import { RemoteConnectionPool } from '../controller/connectionPool';
 import { getDeviceLinkInvokeContext, runOutsideSharedTaskInvokeContext } from '../../device-link/invoke-context';
 import { admitMobileBoundByokSelection } from '../../maker-ipc/mobileBoundByok';
+import { prepareDispatcherReply } from '../../maker-ipc/archivedDispatcherRestoreCore.js';
 import { remoteRunResume } from '../controller/readRecovery';
 import { RemoteAgentRemoteError } from '../controller/runClient';
 import { hostRewritesResumeId, probeSharedReconnectQuota, startRemoteAgentSession, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture, type StartRemoteAgentDeps } from '../controller/startRemote';
@@ -198,6 +199,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     handoffProvisioningHolder: null,
     withSendToSessionLock,
     withSendToSessionLockAndWake,
+    prepareDispatcherReply, turnNotificationRegistry: { getActiveRecord: noop },
     scheduledModelScope: { restoreBeforeSend: none }, agentSwitchPending: new Map(), BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
     prepareUnhealthySessionForSend: none, notifyAgentIslandUserPrompt: noop, dispatchAgentIslandUserPrompt: noop,
     rollbackAgentIslandUserPrompt: noop, commitAgentIslandUserPrompt: noop, runAcceptedCallback: none,
