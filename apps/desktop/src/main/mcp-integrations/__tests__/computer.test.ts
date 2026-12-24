@@ -175,6 +175,8 @@ import {
   clearStaleCuaInstallLock,
   extractCurlOutputPath,
   installIdleTimeoutForPlatform,
+  installHardTimeoutForPlatform,
+  getInstallCommand,
   matchAssetSizeByFilename,
   updateComputerDriver,
   autoUpdateComputerDriver,
@@ -7502,5 +7504,24 @@ describe('review follow-ups: published-version discovery and Windows idle timeou
     expect(installIdleTimeoutForPlatform('win32')).toBe(1_800_000);
     expect(installIdleTimeoutForPlatform('darwin')).toBe(180_000);
     expect(installIdleTimeoutForPlatform('linux')).toBe(180_000);
+  });
+
+  it('caps background update installs on Windows at ten minutes while manual installs keep the hard cap', () => {
+    expect(installHardTimeoutForPlatform('win32', true)).toBe(600_000);
+    expect(installHardTimeoutForPlatform('win32', false)).toBe(1_800_000);
+    expect(installHardTimeoutForPlatform('darwin', true)).toBe(1_800_000);
+  });
+
+  it('keeps autostart out of Windows background update install commands via explicit install roots', () => {
+    setPlatform('win32');
+    const manual = getInstallCommand(false, false);
+    const background = getInstallCommand(false, true);
+    expect(manual).not.toContain('CUA_DRIVER_RS_INSTALL_DIR');
+    expect(manual).not.toContain('CUA_DRIVER_RS_HOME');
+    expect(background).toContain("Join-Path $env:LOCALAPPDATA 'Programs\\Cua\\cua-driver\\bin'");
+    expect(background).toContain("Join-Path $env:USERPROFILE '.cua-driver'");
+    expect(background.indexOf('CUA_DRIVER_RS_INSTALL_DIR')).toBeLessThan(background.indexOf('$cuaScript'));
+    setPlatform('darwin');
+    expect(getInstallCommand(false, true)).not.toContain('CUA_DRIVER_RS_INSTALL_DIR');
   });
 });
