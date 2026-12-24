@@ -17,6 +17,7 @@ import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { checkImportDirectory } from './checkImportDirectory.js';
 import { buildImportHandoffMarker } from './handoff.js';
 import { invalidateImportScan, resolveSourceSessions } from './scan.js';
+import { terminalRevision, type TerminalCopy } from './terminalRelay.js';
 import { adapterFor } from './sources/index.js';
 import type {
   ImportItemIssue,
@@ -39,6 +40,7 @@ class ImportEmptyError extends Error {
 }
 
 interface Job {
+  terminal?: TerminalCopy;
   view: ImportJobView;
   owner: string;
   dbEpoch: number | null;
@@ -123,7 +125,7 @@ function persist(job: Job, required = false, view = job.controller.signal.aborte
     fs.mkdirSync(dir, { recursive: true });
     atomicWriteFileSync(
       importPath(path.join(job.receiptDir, `${job.view.requestId}.json`)),
-      JSON.stringify({ keys: job.keys, view, ...(abandoned.length ? { abandoned } : {}) }),
+      JSON.stringify({ keys: job.keys, view, terminal: job.terminal, ...(abandoned.length ? { abandoned } : {}) }),
     );
     return true;
   } catch (err) {
@@ -270,7 +272,9 @@ async function importOne(
   const signal = job.controller.signal;
   item.status = 'running';
   emit(job);
-  const sessionId = item.sessionId ?? await pickSessionId(source.source, source.sourceSessionId);
+  const sessionId = item.sessionId ?? (job.terminal
+    ? importSessionId(source.source, job.view.requestId)
+    : await pickSessionId(source.source, source.sourceSessionId));
   if (signal.aborted) return;
   const route = await job.runtime.resolveRoute(adapter.native, adapter.preferredPluginEngine, pickPluginEngineRoute);
   if (signal.aborted) return;
@@ -284,6 +288,7 @@ async function importOne(
   item.harness = route.agentKind;
   item.harnessLabel = route.harnessLabel ?? null;
   try {
+    if (job.terminal && job.terminal.revision !== await terminalRevision(source)) throw new Error('Terminal history changed');
     const exists = source.dialogue || !source.cwd || await checkDirectory(source.cwd);
     const directoryIssue = exists === null ? 'directory-unconfirmed' : exists ? null : 'missing-dir';
     if (signal.aborted) throw new Error('cancelled');
@@ -309,8 +314,8 @@ async function importOne(
       },
       record: {
         source: source.source,
-        sourceSessionId: source.sourceSessionId,
-        fingerprint: `${source.sizeBytes}:${source.updatedAt}`,
+        sourceSessionId: job.terminal?.recordId ?? source.sourceSessionId,
+        fingerprint: job.terminal?.revision ?? `${source.sizeBytes}:${source.updatedAt}`,
         version: source.unsupportedVersion ?? null,
         mode: adapter.native ? 'native' : 'handoff',
         originalCwd: source.cwd,
@@ -319,10 +324,11 @@ async function importOne(
     });
 
     let materialized: NativeMaterialization | null = null;
-    if (adapter.native && adapter.materialize && !source.conversationOnly) {
+    if (adapter.native && adapter.materialize && (!source.conversationOnly || job.terminal)) {
       item.step = 'copy';
       emit(job);
       materialized = await adapter.materialize(source, {
+        independentCopy: !!job.terminal,
         cindySessionId: sessionId,
         ownerId: job.ownerId, assertCurrent: job.request.preSend, pathFor: importExecution.getStore()?.pathFor,
         signal,
@@ -378,6 +384,7 @@ async function importOne(
       }
     }
     job.request.preSend();
+    if (job.terminal && mode !== 'native') throw new Error('Independent terminal copy unavailable');
     await writeImportCards({
       sessionId,
       agentKind: adapter.native ? route.agentKind : null,
@@ -402,6 +409,7 @@ async function importOne(
       });
     }
     if (signal.aborted) throw new Error('cancelled');
+    if (job.terminal && job.terminal.revision !== await terminalRevision(source)) throw new Error('Terminal history changed');
     job.request.preSend();
     await runImportTx({
       action: 'commit',
@@ -518,7 +526,7 @@ async function runJob(job: Job): Promise<void> {
   });
 }
 
-export async function startImport(keys: string[]): Promise<ImportJobView> {
+export async function startImport(keys: string[], terminal?: TerminalCopy): Promise<ImportJobView> {
   const request = captureImportRequest();
   const scope = JSON.stringify([request.owner, request.epoch]);
   const reservedKeys = reservations.get(scope) ?? new Set<string>();
@@ -528,6 +536,7 @@ export async function startImport(keys: string[]): Promise<ImportJobView> {
     for (const item of other.view.items) if (isPendingItem(item)) inFlight.add(item.key);
   }
   const unique = [...new Set(keys)].filter((k) => !inFlight.has(k));
+  if (terminal && (keys.length !== 1 || unique.length !== 1)) throw new Error('Terminal import already in progress');
   if (unique.length === 0) {
     const running = [...jobs.values()].find((j) => ownerCurrent(j) && j.view.status === 'running' && keys.some((k) => j.keys.includes(k)));
     if (running) return running.view;
@@ -535,15 +544,15 @@ export async function startImport(keys: string[]): Promise<ImportJobView> {
   reservations.set(scope, reservedKeys);
   for (const k of unique) reservedKeys.add(k);
   try {
-    return await withImportRequest(request, () => createJob(unique));
+    return await withImportRequest(request, () => createJob(unique, terminal));
   } finally {
     for (const k of unique) reservedKeys.delete(k);
     if (!reservedKeys.size) reservations.delete(scope);
   }
 }
 
-async function createJob(unique: string[]): Promise<ImportJobView> {
-  const sources = await resolveSourceSessions(unique);
+async function createJob(unique: string[], terminal?: TerminalCopy): Promise<ImportJobView> {
+  const sources = await resolveSourceSessions(unique, { includeImported: !!terminal });
   const runtime = await importRuntime();
   currentImportRequest()?.preSend();
   const view: ImportJobView = {
@@ -568,6 +577,7 @@ async function createJob(unique: string[]): Promise<ImportJobView> {
     }),
   };
   const job = newJob(view, unique, runtime);
+  job.terminal = terminal;
   jobs.set(view.requestId, job);
   try { persist(job, true); } catch (error) { jobs.delete(view.requestId); throw error; }
   launchJob(job);
@@ -635,7 +645,7 @@ async function recover() {
     const file = importPath(path.join(dir, name));
     const raw = readAtomicFileSync(file, { repair: false });
     if (!raw) continue;
-    let parsed: { keys: string[]; view: ImportJobView; abandoned?: unknown };
+    let parsed: { keys: string[]; view: ImportJobView; terminal?: TerminalCopy; abandoned?: unknown };
     try {
       parsed = JSON.parse(raw) as typeof parsed;
     } catch {
@@ -662,6 +672,7 @@ async function recover() {
     }
     const job = newJob(view, parsed.keys, runtime);
     jobs.set(view.requestId, job);
+    job.terminal = parsed.terminal;
     log.info('resuming interrupted session import', { requestId: view.requestId });
     launchJob(job);
   }

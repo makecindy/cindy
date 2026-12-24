@@ -31,7 +31,7 @@ describe('resource content through the actual mobile API boundary', () => {
       collectionId: 'session-import', actionId: 'import', input: { keys: ['antigravity:thread'] },
     }, 'en');
     expect(vi.mocked(invoke).mock.calls[0]![2]).toMatchObject([{
-      client: { primitives: [...MOBILE_REMOTE_RESOURCE_PRIMITIVES, 'session-import', 'session-import-sources-v2'] },
+      client: { primitives: [...MOBILE_REMOTE_RESOURCE_PRIMITIVES, 'session-import', 'session-import-sources-v2', 'terminal-relay-v1'] },
     }]);
   });
   it('advertises group reading and execution only at group discovery and group action boundaries', async () => {

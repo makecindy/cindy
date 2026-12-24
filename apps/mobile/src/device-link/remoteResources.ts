@@ -38,7 +38,7 @@ export const MOBILE_REMOTE_RESOURCE_PRIMITIVES = [
 ] as const;
 
 export const SESSION_IMPORT_REMOTE_COLLECTION = 'session-import';
-export const SESSION_IMPORT_REMOTE_PRIMITIVES = ['session-import', 'session-import-sources-v2'] as const;
+export const SESSION_IMPORT_REMOTE_PRIMITIVES = ['session-import', 'session-import-sources-v2', 'terminal-relay-v1'] as const;
 
 export const MAX_REMOTE_ICON_DATA_URL_CHARS = 768 * 1024;
 

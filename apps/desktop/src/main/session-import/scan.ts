@@ -63,6 +63,8 @@ export function sdkKeysFor(agentKind: string | null | undefined, sdkSessionId: s
 }
 
 interface ScanSnapshot {
+  env: ClassifyEnv;
+  nativeDeleted: Set<string>;
   scope: string;
   expiresAt: number;
   result: ImportScanResult;
@@ -96,7 +98,12 @@ export async function readExistingKeysFromDb(
   const importedSessionIds = new Set<string>();
   for (const r of importRecords) {
     importedSessionIds.add(r.sessionId);
-    if (r.status !== 'deleted') imported.add(`${r.source}:${r.sourceSessionId}`);
+    if (r.status !== 'deleted') {
+      imported.add(`${r.source}:${r.sourceSessionId}`);
+      if (r.source === 'codex' || r.source === 'claude') {
+        imported.add(candidateKey(r.source, terminalOrigin(r.sourceSessionId)));
+      }
+    }
   }
 
   const sessionRows = await db.query<{
@@ -328,7 +335,7 @@ async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> 
     hidden: result.hiddenCounts,
     errors: result.sourceErrors.map((e) => e.id),
   });
-  return { scope: scopeKey, expiresAt: Date.now() + CACHE_TTL_MS, result, sessions, imported };
+  return { env, nativeDeleted: existing.nativeDeleted, scope: scopeKey, expiresAt: Date.now() + CACHE_TTL_MS, result, sessions, imported };
 }
 
 async function snapshot(force: boolean): Promise<ScanSnapshot> {
@@ -379,4 +386,22 @@ export async function resolveSourceSessions(
     if (s && usable(snap, k)) out.set(k, s);
   }
   return out;
+}
+
+export function terminalOrigin(id: string): string {
+  return id.replace(/:relay:[a-f0-9]{64}$/, '');
+}
+
+export async function scanTerminalSources(force: boolean, copies: ReadonlySet<string>) {
+  const snap = await snapshot(force);
+  const entries = [];
+  for (const [key, source] of snap.sessions) {
+    if ((source.source !== 'codex' && source.source !== 'claude') || source.archived ||
+      source.dialogue || !source.cwd || source.unsupportedVersion || source.ranByCindy ||
+      source.peerEdition || snap.nativeDeleted.has(key) || hiddenCategoryFor(source.cwd, snap.env)) continue;
+    if ((snap.imported.has(key) || source.conversationOnly) && !copies.has(key)) continue;
+    const group = groupFor(source.cwd, false, snap.env);
+    if (!group.dialogue) entries.push({ key, source, group });
+  }
+  return entries.sort((a, b) => b.source.updatedAt - a.source.updatedAt);
 }
