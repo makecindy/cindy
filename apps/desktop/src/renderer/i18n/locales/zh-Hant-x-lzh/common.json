@@ -12053,6 +12053,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}}（接外電時）",
+      "keepAwakeOnBattery": "用電池時常醒",
+      "batteryHint": "關閉則用電池時從系統休眠之設。",
+      "batteryPrivacyHint": "蔽屏開啟，用電池時亦常醒。",
       "title": "離座之時",
       "mode": {
         "system": {

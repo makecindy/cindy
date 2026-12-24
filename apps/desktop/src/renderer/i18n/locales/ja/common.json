@@ -12053,6 +12053,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}}（電源接続時）",
+      "keepAwakeOnBattery": "バッテリー駆動時もスリープを防ぐ",
+      "batteryHint": "オフにすると、バッテリー駆動時はシステムのスリープ設定に従います。",
+      "batteryPrivacyHint": "プライバシースクリーンが有効な間は、バッテリー駆動時もスリープを防ぎます。",
       "title": "離席中",
       "mode": {
         "system": {

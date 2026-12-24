@@ -241,6 +241,22 @@ describe('remembering a local model', () => {
     expect(fixture.live.setModel).not.toHaveBeenCalled();
   });
 
+  it.each(['explicit', 'fallback'] as const)('saves a model staged by a tool only when it was requested (%s)', async reason => {
+    const fixture = await selectPoolModel('hot');
+    const { id } = fixture.row;
+    await expect(fixture.select(id, target, 'openai', undefined, undefined, {
+      source: 'user', runtimeSource: 'agent', routeChangeAttribution: { by: 'agent', reason },
+    })).resolves.toMatchObject({ deferred: true });
+    const saved = await fixture.choices.read(id);
+    if (reason === 'fallback') {
+      expect(saved).toBeNull();
+    } else {
+      expect(saved).toMatchObject({ choice: { kind: 'manual', intent: {
+        sameAgentSelection: true, runtimeSource: 'agent', targetAgentDeviceId: null, providerId: 'openai', model: target,
+      } } });
+    }
+  });
+
   it.each(['provider-removed', 'provider-suspended', 'account-disconnected', 'model-removed', 'model-disabled'] as const)(
     'refuses a saved choice without borrowing the model from another source (%s)', async reason => {
       const fixture = await selectPoolModel('hot');
