@@ -93,6 +93,11 @@ export interface ModelGroupPoolQuotaFact {
   inner?: ModelGroupInnerQuota | null;
   payAsYouGo?: boolean;
   credits?: true;
+  readyAccounts?: number;
+}
+
+function runningPerAccount(running: number, pool: ModelGroupPoolQuotaFact | null): number {
+  return Math.floor(running / Math.max(1, pool?.readyAccounts ?? 1));
 }
 
 export interface ModelGroupLocalSubscriptionQuota {
@@ -567,7 +572,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       });
       const sourceRunning = candidate.accountId
         ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
-        : running;
+        : runningPerAccount(running, poolFact);
       const subscriptionQuota = structurallyAvailable && view && !payAsYouGo && !agentDeviceId && !sshHostId
         ? await deps.localSubscriptionQuota?.(view, quotaAccountId, now, quota, candidate.model, reservePercent)
         : null;
@@ -715,7 +720,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             : sourceName;
           const sourceRunning = candidate.accountId
             ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? effectiveAccountFact?.running ?? 0 : 0)
-            : running;
+            : runningPerAccount(running, poolFact);
           const effort = available
             ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
             : undefined;

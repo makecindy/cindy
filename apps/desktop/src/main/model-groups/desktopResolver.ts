@@ -193,6 +193,7 @@ function evaluatePoolQuota(
       available: true,
       windows: null,
       inner: { limited: false, urgency: null, fiveHourTight: false, headroom: null },
+      readyAccounts: band.length,
     };
   }
   const best = withWindows.reduce((top, item) => {
@@ -208,7 +209,7 @@ function evaluatePoolQuota(
     }
     return top;
   });
-  return { available: true, windows: best.applicable };
+  return { available: true, windows: best.applicable, readyAccounts: band.length };
 }
 
 function readPoolQuota(

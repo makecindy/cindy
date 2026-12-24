@@ -23,7 +23,7 @@ import {
   type ModelGroupSourceRouteEdit,
 } from '../../shared/modelGroups.js';
 import { providerShareIdOfAgentDeviceId } from '../../shared/providerShare.js';
-import { isOpenAiQuotaShare, type ProviderShareInsights } from '../../shared/providerShareInsights.js';
+import { isClaudeQuotaShare, isOpenAiQuotaShare, type ProviderShareInsights } from '../../shared/providerShareInsights.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../device-link/broadcast-tap.js';
@@ -154,7 +154,8 @@ function withSharedQuotaAccounts(result: ModelGroupResolveResult, read: ReadShar
   const now = Date.now();
   let remainingBytes = 256 * 1024 - 32;
   for (const { agentDeviceId, providerId, why } of result.trace) {
-    if (!agentDeviceId || why === 'off' || !isOpenAiQuotaShare(providerId) || seen.has(agentDeviceId)) continue;
+    if (!agentDeviceId || why === 'off' || seen.has(agentDeviceId)
+      || !(isOpenAiQuotaShare(providerId) || isClaudeQuotaShare(providerId))) continue;
     seen.add(agentDeviceId);
     const shareId = providerShareIdOfAgentDeviceId(agentDeviceId);
     if (!shareId) continue;
@@ -162,9 +163,10 @@ function withSharedQuotaAccounts(result: ModelGroupResolveResult, read: ReadShar
     if (!view?.capabilities.quota || view.status.quota !== 'ready' || !view.quota) continue;
     const accounts: SharedQuotaAccounts[string] = [];
     let bytes = Buffer.byteLength(JSON.stringify(agentDeviceId)) + 4;
-    for (const { state, windows, balance } of view.quota.accounts) {
+    for (const { state, windows, balance, capacityTier } of view.quota.accounts) {
       const account = {
         state,
+        ...(capacityTier ? { capacityTier } : {}),
         windows: state === 'ready' && !balance
           ? windows.filter(window => window.resetsAt === null || window.resetsAt > now)
           : [],
