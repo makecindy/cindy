@@ -129,6 +129,7 @@ import {
   acpTransientRebuildMaxAttemptsForReason,
   autoResumeReasonForSignals,
   codexReconnectRecoveryNote,
+  isAcpUnreadableMediaError,
   isContinuationOnlyAutoResumeReason,
   isInterruptedTurnError,
   isUnexpectedWorkerStreamEnd,
@@ -313,6 +314,34 @@ function stripQueuedMessageImages(item: AgentInputQueuedMessage): AgentInputQueu
   else delete stripped.files;
   if (remainingContextFiles && remainingContextFiles.length > 0) stripped.contextFiles = remainingContextFiles;
   else delete stripped.contextFiles;
+  return stripped;
+}
+
+function stripQueuedMessageAttachments(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
+  const chatMessage = { ...item.chatMessage };
+  delete chatMessage.images;
+  delete chatMessage.files;
+  const compatibleChatMessage = chatMessage as typeof chatMessage & {
+    retryFiles?: QueuedAttachment[];
+  };
+  delete compatibleChatMessage.retryFiles;
+  let persistedContent = item.persistedContent;
+  try {
+    const parsed = JSON.parse(persistedContent) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      const { images: _images, files: _files, ...rest } = record;
+      persistedContent = JSON.stringify(rest);
+    }
+  } catch {
+  }
+  const stripped: AgentInputQueuedMessage = {
+    ...item,
+    persistedContent,
+    chatMessage,
+  };
+  delete stripped.files;
+  delete stripped.contextFiles;
   return stripped;
 }
 
@@ -1510,6 +1539,7 @@ export class AgentInputCoordinator {
     { runtimeSession: object | null; freshFirstBeatCatalog?: true; excluded?: true }
   >();
   private readonly poisonedAcpRuntimeSessions = new WeakSet<object>();
+  private readonly acpUnreadableMediaRecoveries = new WeakSet<NonNullable<AgentInputRecovery>>();
   private readonly safetyRefusalRecoveries = new WeakSet<NonNullable<AgentInputRecovery>>();
   private readonly codexSharedLinkErrorSessions = new WeakSet<SessionInputState>();
   private readonly codexSharedLinkRetryItems = new WeakSet<AgentInputQueuedMessage>();
@@ -4334,6 +4364,8 @@ export class AgentInputCoordinator {
     const quotaOrigin = (usageWait || networkWait) ? this.scheduledQuotaOrigin(sessionId) : undefined;
     let retryItem = recovery.kind === 'active-turn' ? recovery.item : null;
     if (retryItem && groupRecovery) retryItem = { ...retryItem, text: groupRecoveryText };
+    const stripUnreadableMedia = !automatic && this.acpUnreadableMediaRecoveries.has(recovery);
+    if (stripUnreadableMedia && retryItem) retryItem = stripQueuedMessageAttachments(retryItem);
     const stripUnsupportedImages = !continueItem && retryItem !== null &&
       isUnsupportedResponsesImageErrorPayload(state.error ?? state.stickyError, { includeAnthropicFeature: false });
     if (stripUnsupportedImages && retryItem) {
@@ -4521,15 +4553,16 @@ export class AgentInputCoordinator {
         const batch = this.persistedBatchFollowers.get(recovery.item);
         replayFollowers = (batch?.followers ?? []).flatMap((member) => {
           const source = stripUnsupportedImages ? stripQueuedMessageImages(member) : member;
-          if (stripUnsupportedImages && !hasRetryableQueuedContent(source)) return [];
+          const replaySource = stripUnreadableMedia ? stripQueuedMessageAttachments(source) : source;
+          if ((stripUnsupportedImages || stripUnreadableMedia) && !hasRetryableQueuedContent(replaySource)) return [];
           const followerClientId = crypto.randomUUID();
           return [acceptTaskActionRecoveryCopy(member, {
-            ...source,
+            ...replaySource,
             clientId: followerClientId,
             autoResume: automatic ? true : undefined,
             autoResumeInfo: automatic ? (automaticResumeInfo ?? undefined) : undefined,
             ...replayIdentity(member, automatic),
-            chatMessage: { ...source.chatMessage, clientId: followerClientId, createdAt: new Date().toISOString() },
+            chatMessage: { ...replaySource.chatMessage, clientId: followerClientId, createdAt: new Date().toISOString() },
           })];
         });
         if (batch && replayFollowers.length) {
@@ -5647,6 +5680,7 @@ export class AgentInputCoordinator {
         setErrorProjectionSignals(state, signals);
         const { item } = directAcpLeadReceipt;
         this.setActiveTurnRecovery(state, item, { persistedFailure: true, failure: { ...signals, message } });
+        this.recordAcpTransientFailure(sessionId, item, { ...signals, message }, state.recovery);
         if (state.recovery) this.directAcpLeadRecoveries.set(state.recovery, { runtime, receipt: directAcpLeadReceipt });
         this.markPendingExternalTerminalDone(sessionId, state);
         this.emit(sessionId);
@@ -9979,6 +10013,15 @@ export class AgentInputCoordinator {
       ...failure,
       providerId: failure.providerId ?? item?.createOpts.providerId,
     };
+    if (isAcpUnreadableMediaError(enrichedFailure)) {
+      const runtimeSession = this.deps.getTurnSessionIdentity?.(sessionId) ?? null;
+      if (runtimeSession) this.poisonedAcpRuntimeSessions.add(runtimeSession);
+      if (recovery) {
+        this.acpTransientRebuildRecoveries.set(recovery, { runtimeSession });
+        this.acpUnreadableMediaRecoveries.add(recovery);
+      }
+      return;
+    }
     const reason = autoResumeReasonForSignals(enrichedFailure);
     const isCatalogError = reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
     const isPoisonedAcpError =
@@ -10056,7 +10099,7 @@ export class AgentInputCoordinator {
       ...(observedError?.sdkError ? { sdkError: observedError.sdkError } : {}),
       ...(typeof observedError?.errorStatus === 'number' ? { errorStatus: observedError.errorStatus } : {}),
     };
-    return (
+    return isAcpUnreadableMediaError(fallbackSignals) || (
       isInterruptedTurnError(fallbackSignals) &&
       acpTransientRebuildMaxAttemptsForReason(autoResumeReasonForSignals(fallbackSignals)) !== undefined
     );
