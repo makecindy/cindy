@@ -6466,6 +6466,27 @@
           "idle": "目前記憶與技能皆很整潔，無需更動",
           "skipped": "暫無需要整理的夥伴",
           "failed": "記憶整理失敗"
+        },
+        "history": {
+          "title": "最近執行記錄",
+          "empty": "尚無執行記錄",
+          "period": "開始於 {{start}}，結束於 {{end}}",
+          "triggers": {
+            "manual": "手動",
+            "scheduled": "定時"
+          },
+          "outcomes": {
+            "idle": "無需更動",
+            "updated": "已更新",
+            "error": "失敗"
+          },
+          "reasons": {
+            "usageLimited": "模型用量已達上限。請稍後重試，或改用其他模型。",
+            "timeout": "執行時間過長，已停止。請稍後重試。",
+            "notReady": "Cindy 尚未準備好，請稍後重試。",
+            "noModel": "沒有可用的模型。請檢查模型設定後重試。",
+            "failed": "整理未能完成，請稍後重試。"
+          }
         }
       }
     },

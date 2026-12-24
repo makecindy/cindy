@@ -6527,6 +6527,27 @@
           "idle": "Nothing needed tidying",
           "skipped": "No eligible buddies to tidy",
           "failed": "Memory tidying failed"
+        },
+        "history": {
+          "title": "Recent runs",
+          "empty": "No runs yet",
+          "period": "Started {{start}}, ended {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Scheduled"
+          },
+          "outcomes": {
+            "idle": "Nothing to change",
+            "updated": "Updated",
+            "error": "Failed"
+          },
+          "reasons": {
+            "usageLimited": "The model’s usage limit was reached. Try again later or choose another model.",
+            "timeout": "The run took too long and was stopped. Try again later.",
+            "notReady": "Cindy wasn’t ready to run. Try again in a moment.",
+            "noModel": "No model was available. Check your model settings, then try again.",
+            "failed": "Tidying didn’t finish. Try again later."
+          }
         }
       }
     },

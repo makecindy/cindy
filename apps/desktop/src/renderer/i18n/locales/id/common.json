@@ -6513,6 +6513,27 @@
           "idle": "Tidak ada yang perlu dirapikan",
           "skipped": "Tidak ada rekan yang memenuhi syarat untuk dirapikan",
           "failed": "Perapian memori gagal"
+        },
+        "history": {
+          "title": "Riwayat perapian terbaru",
+          "empty": "Belum ada riwayat",
+          "period": "Mulai {{start}}, selesai {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Terjadwal"
+          },
+          "outcomes": {
+            "idle": "Tidak perlu perubahan",
+            "updated": "Diperbarui",
+            "error": "Gagal"
+          },
+          "reasons": {
+            "usageLimited": "Batas penggunaan model telah tercapai. Coba lagi nanti atau pilih model lain.",
+            "timeout": "Perapian terlalu lama dan dihentikan. Coba lagi nanti.",
+            "notReady": "Cindy belum siap. Coba lagi sebentar lagi.",
+            "noModel": "Tidak ada model yang tersedia. Periksa pengaturan model, lalu coba lagi.",
+            "failed": "Perapian tidak selesai. Coba lagi nanti."
+          }
         }
       }
     },

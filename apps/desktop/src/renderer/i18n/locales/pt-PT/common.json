@@ -6607,6 +6607,27 @@
           "idle": "Nada precisava de organização",
           "skipped": "Nenhum amigo elegível para organização",
           "failed": "Falha ao organizar a memória"
+        },
+        "history": {
+          "title": "Execuções recentes",
+          "empty": "Ainda não há execuções",
+          "period": "Início: {{start}}; fim: {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Agendada"
+          },
+          "outcomes": {
+            "idle": "Sem alterações necessárias",
+            "updated": "Atualizado",
+            "error": "Falhou"
+          },
+          "reasons": {
+            "usageLimited": "O limite de utilização do modelo foi atingido. Tente mais tarde ou escolha outro modelo.",
+            "timeout": "A execução demorou demasiado e foi interrompida. Tente mais tarde.",
+            "notReady": "A Cindy ainda não estava pronta. Tente novamente dentro de momentos.",
+            "noModel": "Não havia nenhum modelo disponível. Verifique as definições dos modelos e tente novamente.",
+            "failed": "A organização não foi concluída. Tente mais tarde."
+          }
         }
       }
     },

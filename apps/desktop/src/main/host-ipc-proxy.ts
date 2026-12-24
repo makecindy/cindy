@@ -813,6 +813,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (entry.channel === 'plugin-market:reviews:v3' && !offered.has(entry.channel)) {
       entry = findHostIpcEntry('plugin-market:reviews:v2')!;
     }
+    if (entry.channel === 'maker:memory:tidy-status') {
+      const extended = findHostIpcEntry('maker:memory:tidy-status:v2')!;
+      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+    }
     if (PRICE_OVERRIDE_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {

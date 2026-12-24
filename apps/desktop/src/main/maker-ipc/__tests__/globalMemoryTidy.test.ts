@@ -17,6 +17,7 @@ import {
   selectLocalTidyRoute,
   TIDY_CORE_INDEX_SOFT_BYTES,
   TIDY_ERROR_RETRY_BACKOFF_MS,
+  TIDY_HISTORY_LIMIT,
   TIDY_MAX_BOTS_PER_RUN,
   TIDY_MIN_HUMAN_MESSAGES,
   type TidyTeammateInput,
@@ -257,6 +258,102 @@ describe('globalMemoryTidy', () => {
     expect((await readGlobalMemoryTidyState(root)).cadenceOverride).toBe('monthly');
   });
 
+  function historyCoordinator(
+    bot: TidyTeammateInput,
+    clock: { now: number },
+    executeTidyPrompt: Parameters<typeof createGlobalMemoryTidyCoordinator>[0]['executeTidyPrompt'],
+    owner: () => string = () => root,
+  ) {
+    return createGlobalMemoryTidyCoordinator({
+      readOwnerRoot: owner,
+      assertCurrent(expected) { if (expected !== owner()) throw new Error('OWNER_CHANGED'); },
+      listLocalTeammates: async () => [bot],
+      countHumanMessages: async () => TIDY_MIN_HUMAN_MESSAGES + 1,
+      executeTidyPrompt,
+      globalSkillsDir,
+      now: () => clock.now,
+    });
+  }
+
+  it('keeps manual and scheduled runs newest first without polling, raw output, or scheduling changes', async () => {
+    const bot = await makeBot('bot-history', 'History');
+    const clock = { now: 1_800_000_000_000 };
+    const secret = 'token-value in /private/workspace';
+    const execute = vi.fn<Parameters<typeof createGlobalMemoryTidyCoordinator>[0]['executeTidyPrompt']>();
+    const coordinator = historyCoordinator(bot, clock, execute);
+    const start = clock.now;
+
+    execute.mockImplementationOnce(async () => { clock.now += 1000; return { ok: true, output: `Merged ${secret}` }; });
+    expect((await coordinator.run()).outcome).toBe('updated');
+    clock.now += 1000;
+    expect((await coordinator.run()).summary).toBe('cadence-not-due');
+    execute.mockImplementationOnce(async () => { clock.now += 1000; return { ok: true, output: 'NO_CHANGES' }; });
+    expect((await coordinator.run({ manual: true })).outcome).toBe('idle');
+    execute.mockImplementationOnce(async () => { clock.now += 1000; return { ok: false, output: secret, reason: 'timeout' }; });
+    expect((await coordinator.run({ manual: true })).outcome).toBe('error');
+    expect((await coordinator.run()).outcome).toBe('skipped');
+    const beforeThrow = await readGlobalMemoryTidyState(root);
+    execute.mockImplementationOnce(async () => { clock.now += 1000; throw new Error(secret); });
+    expect((await coordinator.run({ manual: true })).outcome).toBe('error');
+
+    expect((await coordinator.getStatus()).recentRuns).toEqual([
+      { trigger: 'manual', startedAt: start + 4000, finishedAt: start + 5000, outcome: 'error', reason: 'failed' },
+      { trigger: 'manual', startedAt: start + 3000, finishedAt: start + 4000, outcome: 'error', reason: 'timeout' },
+      { trigger: 'manual', startedAt: start + 2000, finishedAt: start + 3000, outcome: 'idle' },
+      { trigger: 'scheduled', startedAt: start, finishedAt: start + 1000, outcome: 'updated' },
+    ]);
+    const { recentRuns: _before, ...schedulingBefore } = beforeThrow;
+    const { recentRuns, ...schedulingAfter } = await readGlobalMemoryTidyState(root);
+    expect(schedulingAfter).toEqual(schedulingBefore);
+    expect(JSON.stringify(recentRuns)).not.toContain('token-value');
+    expect(JSON.stringify(recentRuns)).not.toContain('/private');
+  });
+
+  it('caps run history and drops malformed entries from an older or damaged state', async () => {
+    const bot = await makeBot('bot-cap', 'Cap');
+    const clock = { now: 1_800_000_000_000 };
+    const coordinator = historyCoordinator(bot, clock, async () => { clock.now += 1; return { ok: true, output: 'NO_CHANGES' }; });
+    const file = path.join(root, GLOBAL_MEMORY_TIDY_STATE_FILE);
+    await fs.writeFile(file, JSON.stringify({ version: 1, cadenceOverride: 'monthly', lastRunAt: 5, lastOutcome: 'idle' }));
+    expect(await coordinator.getStatus()).toMatchObject({ cadence: 'monthly', lastRunAt: 5, recentRuns: [] });
+
+    const saved = { trigger: 'manual', startedAt: 1, finishedAt: 2, outcome: 'error', reason: 'timeout' };
+    await fs.writeFile(file, JSON.stringify({ version: 1, recentRuns: [
+      null, 'x', { ...saved, trigger: 'other' }, { ...saved, startedAt: 'x' }, { ...saved, outcome: 'skipped' },
+      { ...saved, reason: 'raw detail', extra: 'raw detail' }, saved,
+    ] }));
+    expect((await coordinator.getStatus()).recentRuns).toEqual([{ ...saved, reason: 'failed' }, saved]);
+
+    for (let i = 0; i < TIDY_HISTORY_LIMIT + 2; i++) await coordinator.run({ manual: true });
+    const persisted = JSON.parse(await fs.readFile(file, 'utf8')) as { recentRuns: Array<{ finishedAt: number }> };
+    expect(persisted.recentRuns).toHaveLength(TIDY_HISTORY_LIMIT);
+    expect(persisted.recentRuns[0]!.finishedAt).toBe(clock.now);
+    expect(persisted.recentRuns.some((run) => run.finishedAt === 2)).toBe(false);
+  });
+
+  it('keeps run history in its own account and never writes a late result into the next one', async () => {
+    const bot = await makeBot('bot-owner', 'Owner');
+    const clock = { now: 1_800_000_000_000 };
+    const ownerA = path.join(root, 'owner-a');
+    const ownerB = path.join(root, 'owner-b');
+    let owner = ownerA;
+    let switchDuringRun = false;
+    const coordinator = historyCoordinator(bot, clock, async () => {
+      if (switchDuringRun) owner = ownerB;
+      return { ok: true, output: 'NO_CHANGES' };
+    }, () => owner);
+
+    await coordinator.run({ manual: true });
+    owner = ownerB;
+    expect((await coordinator.getStatus()).recentRuns).toEqual([]);
+    owner = ownerA;
+    switchDuringRun = true;
+    expect((await coordinator.run({ manual: true })).outcome).toBe('error');
+    expect((await coordinator.getStatus()).recentRuns).toEqual([]);
+    owner = ownerA;
+    expect((await coordinator.getStatus()).recentRuns).toHaveLength(1);
+  });
+
   const limit = '[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model';
   const turnInput = { prompt: 'tidy', workingDir: os.tmpdir(), extraDirs: [], writableDirs: [] };
 
@@ -313,7 +410,36 @@ describe('globalMemoryTidy', () => {
 
   it('discards invalid reset times and unrelated details from the stored pool failure', async () => {
     const resources = turnResources(async () => { throw new Error(limit + '\nresetAtMs=invalid\nprivate detail'); });
-    await expect(executeGlobalTidyPrompt(resources, turnInput)).resolves.toEqual({ ok: false, output: limit });
+    await expect(executeGlobalTidyPrompt(resources, turnInput)).resolves.toEqual({ ok: false, output: limit, reason: 'usage-limited' });
+  });
+
+  it('classifies turn failures that never reached a model', async () => {
+    const resources = turnResources(async () => { throw new Error('unused'); });
+    await expect(executeGlobalTidyPrompt({ ...resources, getMaker: () => null }, turnInput))
+      .resolves.toMatchObject({ ok: false, reason: 'not-ready' });
+    await expect(executeGlobalTidyPrompt({ ...resources, resolveRoute: async () => null }, turnInput))
+      .resolves.toMatchObject({ ok: false, reason: 'no-model' });
+  });
+
+  it('keeps the timeout classification when aborting the turn rejects the pending send', async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectSend!: (error: Error) => void;
+      const sending = Promise.withResolvers<void>();
+      const session = {
+        id: 'tidy-timeout',
+        onEvent: () => () => {},
+        send: () => new Promise((_resolve, reject) => { rejectSend = reject; sending.resolve(); }),
+        abort: async () => { rejectSend(new Error('aborted')); },
+      };
+      const resources = turnResources((async () => session) as unknown as Maker['createSession']);
+      const result = executeGlobalTidyPrompt(resources, turnInput);
+      await sending.promise;
+      await vi.runOnlyPendingTimersAsync();
+      await expect(result).resolves.toMatchObject({ ok: false, reason: 'timeout' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not turn unrelated startup exceptions into quota results', async () => {

@@ -6466,6 +6466,27 @@
           "idle": "諸憶錄技藝皆已清整，無須更易",
           "skipped": "暫無待理之伴",
           "failed": "理輯未成"
+        },
+        "history": {
+          "title": "近次理輯之錄",
+          "empty": "尚無所錄",
+          "period": "始於 {{start}}，終於 {{end}}",
+          "triggers": {
+            "manual": "手啟",
+            "scheduled": "依期"
+          },
+          "outcomes": {
+            "idle": "無須更易",
+            "updated": "已更",
+            "error": "未成"
+          },
+          "reasons": {
+            "usageLimited": "模型用量已盡。請稍後再試，或易他模型。",
+            "timeout": "歷時過久，已止。請稍後再試。",
+            "notReady": "Cindy 尚未備妥，請稍後再試。",
+            "noModel": "無可用之模型。請察模型設定而後再試。",
+            "failed": "理輯未竟，請稍後再試。"
+          }
         }
       }
     },

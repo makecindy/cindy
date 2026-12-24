@@ -6607,6 +6607,27 @@
           "idle": "Aucun nettoyage nécessaire",
           "skipped": "Aucun ami éligible au nettoyage",
           "failed": "Échec du nettoyage de la mémoire"
+        },
+        "history": {
+          "title": "Exécutions récentes",
+          "empty": "Aucune exécution pour le moment",
+          "period": "Début : {{start}} ; fin : {{end}}",
+          "triggers": {
+            "manual": "Manuelle",
+            "scheduled": "Planifiée"
+          },
+          "outcomes": {
+            "idle": "Aucune modification nécessaire",
+            "updated": "Mis à jour",
+            "error": "Échec"
+          },
+          "reasons": {
+            "usageLimited": "La limite d’utilisation du modèle est atteinte. Réessayez plus tard ou choisissez un autre modèle.",
+            "timeout": "L’exécution a pris trop de temps et a été arrêtée. Réessayez plus tard.",
+            "notReady": "Cindy n’était pas encore prête. Réessayez dans un instant.",
+            "noModel": "Aucun modèle n’était disponible. Vérifiez les réglages des modèles, puis réessayez.",
+            "failed": "Le nettoyage n’a pas abouti. Réessayez plus tard."
+          }
         }
       }
     },
