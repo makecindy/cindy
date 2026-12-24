@@ -9510,6 +9510,10 @@ describe('restored unread results in the phone share', () => {
     return service;
   }
 
+  async function drainEventLoop() {
+    for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  }
+
   async function persistUnreadResults(
     sessionIds: string[],
     expectedUnread = sessionIds.length,
@@ -9638,12 +9642,12 @@ describe('restored unread results in the phone share', () => {
     service.handleSessionMetadataPatch('group-1', { title: 'Product chat' });
     service.getForegroundTaskActivity();
     await vi.waitFor(() => expect(mocks.readSessionInboxFacts).toHaveBeenCalledWith('group-1'));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await drainEventLoop();
     expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0, selected: null });
 
     row.resolve({ status: 'active', title: 'Product chat', archivedAt: null, source: 'bot' });
     await vi.waitFor(() => expect(mocks.readAgentIslandCompanion).toHaveBeenCalledWith('group-1'));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await drainEventLoop();
     expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0, selected: null });
   });
 
@@ -9656,9 +9660,9 @@ describe('restored unread results in the phone share', () => {
     service.handlePageSessionUpdate('page-1', 'completed');
     service.getForegroundTaskActivity();
     await vi.waitFor(() => expect(mocks.getSessionRowSnapshot).toHaveBeenCalledWith('page-1'));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await drainEventLoop();
     service.getForegroundTaskActivity();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await drainEventLoop();
     expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0, selected: null });
   });
 
