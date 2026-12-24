@@ -1732,6 +1732,7 @@ import {
   type NetworkRecoveryErrorSignals,
 } from './networkRecoveryAutoResume.js';
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME, type SavedNetworkRecoveryWait } from './networkRecoveryStore.js';
+import { createHardOfflineMemory } from './hardOfflineMemoryCore.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { findInterruptedAwaitingAnswerCards, listInterruptedResumeCandidateRows } from '../localDb/interruptedResumeCandidates.js';
 import type { StartupInterruptedActivity, StartupInterruptedTask } from '../device-link/taskActivity.js';
@@ -2711,9 +2712,7 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
   log: (message, fields) => log.info(message, fields),
 });
 
-const HARD_OFFLINE_MEMORY_WINDOW_MS = 120_000;
-let lastHardOfflineAt = 0;
-let lastOutboundOnlineAt = 0;
+const hostHardOfflineMemory = createHardOfflineMemory({ now: () => Date.now(), systemOnline: () => net.isOnline() });
 let activeConnectivityProbe: Promise<boolean> | null = null;
 let activeConnectivityProbeInvalidated = false;
 let lastConnectivityProbeFailure: { reason: string; reportedAt: number } | null = null;
@@ -2726,15 +2725,11 @@ function logConnectivityProbeFailure(reason: 'system-offline' | 'gateway-5xx' | 
 }
 
 function noteHostHardOfflineFailure(): void {
-  lastHardOfflineAt = Date.now();
+  hostHardOfflineMemory.noteHardOffline();
 }
 
 function isHostLocallyOffline(): boolean {
-  if (!net.isOnline()) return true;
-  return (
-    lastHardOfflineAt > lastOutboundOnlineAt &&
-    Date.now() - lastHardOfflineAt < HARD_OFFLINE_MEMORY_WINDOW_MS
-  );
+  return hostHardOfflineMemory.isLocallyOffline();
 }
 
 function resolveConnectivityProbeUrl(): string | null {
@@ -2786,7 +2781,7 @@ export async function checkHostOutboundConnectivity(): Promise<boolean> {
 
 async function probeHostOutboundConnectivity(): Promise<boolean> {
   const online = await checkHostOutboundConnectivity();
-  if (online) lastOutboundOnlineAt = Date.now();
+  if (online) hostHardOfflineMemory.noteOutboundOnline();
   else noteHostHardOfflineFailure();
   return online;
 }
@@ -3275,7 +3270,7 @@ export function notifyNetworkRecoveryRemoteDeviceOnline(agentDeviceId: string): 
 }
 
 export function notifyNetworkRecoveryConnectivityConfirmed(): void {
-  lastOutboundOnlineAt = Date.now();
+  hostHardOfflineMemory.noteOutboundOnline();
   networkRecoveryAutoResume.notifyConnectivityConfirmed();
 }
 
@@ -6349,6 +6344,7 @@ import {
   acquireSendToSessionLock,
   hasSendToSessionLock,
   sendToSessionLocks,
+  setSendToSessionLockStage,
   withSendToSessionLock,
   withSendToSessionLockAndWake,
   withSessionRestartLock,
@@ -11757,6 +11753,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       throw new Error('[PRECONDITION_FAILED] this Worker runs on another device and cannot start locally');
     }
     assertAccess?.();
+    if (o.id) setSendToSessionLockStage(o.id, 'bootstrap-route-reconcile');
     if (o.id && o.agentDeviceId === undefined && !o.remoteHostId) {
       const agentDeviceId = await readSessionAgentDeviceId(o.id);
       if (agentDeviceId) o.agentDeviceId = agentDeviceId;
@@ -11774,6 +11771,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertAccess?.();
     const agentOnOtherDevice = Boolean(o.agentDeviceId) && !o.remoteHostId;
     if (o.id && !o.remoteHostId) worktreeManager.assertPrecreatedSessionNotCancelled(o.id);
+    if (o.id) setSendToSessionLockStage(o.id, 'bootstrap-workdir-probe');
     if (o.id && o.workingDir && !o.remoteHostId) {
       o.workingDir = workingDirectoryRecovery.resolve(o.id, o.workingDir);
       await workingDirectoryRecovery.observe(o.id, o.workingDir).catch((error) => {
@@ -11790,6 +11788,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (getInstanceConfig()) await captureHostPersonalization(o);
     startTimer.lap('workdir');
     assertAccess?.();
+    if (o.id) setSendToSessionLockStage(o.id, 'bootstrap-account-models-ready');
     if (o.agentKind !== 'acp') await options.waitForAccountProviderModelsReady();
     startTimer.lap('accountModels');
     assertAccess?.();
@@ -11807,6 +11806,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await inheritDesktopOrdinaryUserPrompt(o, assertAccess);
       o.hostStartupPreferences = { ...o.hostStartupPreferences, userPrompt: o.userPrompt };
     }
+    if (o.id) setSendToSessionLockStage(o.id, 'bootstrap-instructions');
     const didInjectOrcaInstructions = o.reviewMode === true ? false : await applyOrcaInstructions(o);
     const promotedLeadBriefing = await prepareAcpRoleBriefingForStart(o, acpLeadBriefings);
     assertAccess?.();
@@ -11822,6 +11822,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const usingFallback = !!o.id && !!o.workingDir && !o.remoteHostId &&
       workingDirectoryRecovery.isFallback(o.id, o.workingDir);
     assertAccess?.();
+    if (o.id) setSendToSessionLockStage(o.id, 'bootstrap-directory-grants');
     await prepareDirectoryGrantsForBootstrap(o, {
       statDirectory: usingFallback ? statWorkingDirectory : undefined,
       realpathDirectory: usingFallback ? realpathWorkingDirectory : undefined,
@@ -11840,6 +11841,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     startTimer.lap('directoryGrants');
 
     assertAccess?.();
+    if (o.id) setSendToSessionLockStage(o.id, 'bootstrap-credential-prepare');
     await hydrateProviderIdBeforeSessionStart(o);
     assertAccess?.();
     if (!agentOnOtherDevice && !o.providerId && !o.resumeSessionId) {
@@ -11881,6 +11883,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (o.agentKind === 'acp' && !o.agentDeviceId && !o.remoteHostId) {
             getPluginHarnessRegistry().list();
           }
+          if (o.id) setSendToSessionLockStage(o.id, 'bootstrap-create-session');
           return createSessionWithRuntimePlugins(o, creationSignal, creationObserver);
         };
         if (reconnect) {
@@ -25273,8 +25276,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!ownsQuotaRoute()) await reconcileBotModelRoute(sessionId);
     const compactedRuntime = maker.getSession(sessionId);
     if (compactedRuntime) await refreshBotCapabilityEpochBeforeSend(compactedRuntime);
+    let lockStage = 'lock-acquired';
+    const setLockStage = (next: string) => {
+      lockStage = next;
+      setSendToSessionLockStage(sessionId, next);
+    };
     return await withSendToSessionLock(sessionId, async () => {
+      setLockStage('reconcile-model-route');
       if (!ownsQuotaRoute()) await reconcileBotModelRoute(sessionId, true);
+      setLockStage('read-session-bot-config');
       const [botInput] = await getDbClient()
         .drizzle.select({
           agentKind: sessions.agentKind, providerId: sessions.providerId, model: sessions.model,
@@ -25310,6 +25320,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           && ((origin?.kind === 'scheduler' && origin.runId) || ownsQuotaRoute())) {
           scheduledQuotaInputs.add(args[2]);
         } else scheduledQuotaInputs.delete(args[2]);
+        setLockStage('model-group-binding');
         const groupBinding = !ownsQuotaRoute() && botInput && isModelGroupRecoverySource(botInput.source)
           ? await recoveryModelGroupBinding(sessionId, botInput) : null;
         if (groupBinding) {
@@ -25324,6 +25335,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
       }
       if (botInput?.source === CINDY_MAKE_SESSION_SOURCE && (args[3] as Record<PropertyKey, unknown> | undefined)?.[CINDY_MAKE_TASK_DISPATCH] !== true) {
+        setLockStage('cindy-make-task-ready');
         await assertCindyMakeTaskReady(sessionId);
       }
       if (isDeviceLinkInvoke() && botInput?.source === 'bot' && (botInput.hiddenAt || botInput.profileStatus === 'archived')) {
@@ -25342,9 +25354,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ) {
         throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
       }
+      setLockStage('scheduler-queued-preparation');
       const prepared = await runSchedulerQueuedPreparation(queuedClientId, schedulerQueuedPromptPreparations,
         () => { if (queuedClientId) schedulerQueuedPromptDiscardWatchers.delete(queuedClientId); });
       if (prepared && args[2] && typeof args[2] === 'object') {
+        setLockStage('reconcile-create-opts');
         const reconciledCreateOpts = args[2] as MakerSessionCreateOpts;
         await reconcileCreateOptsAgainstDb(sessionId, reconciledCreateOpts);
         const origin = (args[3] as { origin?: AgentInputQueuedMessage['origin'] } | undefined)?.origin;
@@ -25360,20 +25374,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ?.persistUserMessage?.autoResume === true;
       const input = args[3] as AgentInputSendOpts | undefined;
       const sourceClientId = input?.persistUserMessage?.automaticReplaySourceClientId ?? queuedClientId;
+      setLockStage('plugin-dispatch-admission');
       const admission = sourceClientId?.startsWith('plugin-task:')
         ? await pluginTaskServiceForCurrentOwner?.().readDispatchAdmission(sessionId, sourceClientId, input?.persistUserMessage?.sourcePlugin?.pluginId)
         : undefined;
       const guestLane = botInput?.role === 'channel' && isPluginImGuestRouteKey(botInput.routeKey);
       if (admission?.restricted && !guestLane) throw new PluginTaskError('PERMISSION_DENIED', 'IM guest workspace is unavailable');
       if (guestLane) {
+        setLockStage('shared-channel-note');
         await noteSharedChannelSession(sessionId);
         args[3] = { ...input, toolsDisabled: true };
       }
+      setLockStage('send-to-agent');
       const runSend = () =>
         botInput?.remoteHostId ? sendToAgentAcceptedUnlocked(...args)
           : withCindyMakeProjectUse(app.getPath('userData'), botInput?.workingDir, () => sendToAgentAcceptedUnlocked(...args));
       return isAutoResumeSend ? withPreSendAutoResumeRebuild(sessionId, runSend) : runSend();
-    });
+    }, () => lockStage);
   };
   prepareBotSessionForImSendHolder = async (sessionId, signal) => {
     const [botInput] = await getDbClient()

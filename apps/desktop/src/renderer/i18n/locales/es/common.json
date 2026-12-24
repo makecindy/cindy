@@ -2775,6 +2775,11 @@
         "width": "Ancho del contenido",
         "hint": "Se calcula sobre el espacio entre los márgenes del chat. Los paneles estrechos se ajustan automáticamente."
       },
+      "selectionMenuPlacement": {
+        "label": "Posición del menú de selección de texto",
+        "auto": "Automático",
+        "below": "Preferir abajo"
+      },
       "title": "Apariencia",
       "modeLabel": "Modo de apariencia",
       "appIcon": {
@@ -5256,7 +5261,6 @@
           "pricing": "Precios",
           "pricingLabel": "Precios",
           "noPricing": "No hay datos de precios para esta ruta",
-          "mediaPrice": "{{price}} por millón de tokens, según el uso real",
           "perMtok": "/ millón de tokens",
           "discount": "Descuento",
           "reasoningToggle": "Auto · Pensar sí/no",
@@ -6672,6 +6676,8 @@
       },
       "emptySlot": "No seleccionado",
       "customHint": "Los modelos se prueban en el orden elegido y también sirven como alternativa para la revisión automática cuando sus modelos integrados no están disponibles. Los proveedores seleccionados reciben el contexto de revisión: mensajes y referencias, texto público del Agent (solo como referencia), detalles de tareas y acciones (incluidas las bloqueadas), identidad y permisos, rutas de archivos y sistema operativo.",
+      "autoReviewBillingHint": "La revisión automática de la aplicación usa sus modelos de revisión integrados antes que los modelos auxiliares: primero el modelo de revisión de pago de Cindy AI y, después, los modelos de revisión por suscripción de OpenAI integrados disponibles. Cambiar solo el modelo auxiliar no evita, por tanto, que las revisiones usen tu saldo de Cindy AI. Una cadena auxiliar personalizada solo se intenta después de que esos candidatos integrados no estén disponibles. La revisión nativa propia de un motor es independiente de esta revisión automática de la aplicación.",
+      "autoReviewDisableCindyHint": "Para no usar Cindy AI en absoluto, desactiva el proveedor de Cindy AI en Proveedores de modelos y, en Personalizado, elige modelos de otros proveedores. Desactivar un proveedor es global: los modelos de ese proveedor no están disponibles en ningún sitio, no solo para la revisión o las funciones auxiliares, y las recomendaciones automáticas no estarán disponibles. Aun así, los modelos de revisión por suscripción de OpenAI disponibles se siguen intentando antes que tu alternativa personalizada.",
       "compatibilityHint": "Solo se muestran modelos de texto compatibles. Se omiten las fuentes solo de imágenes y los protocolos no compatibles, incluido el nativo de Google. Para texto de Gemini, añade una conexión Google Gemini API con OpenAI Chat.",
       "claudeSubscriptionHint": "Las suscripciones de Claude funcionan con el motor integrado Claude Code. Para usar un modelo de Claude aquí, elige un proveedor compatible configurado con una clave de API. El uso de la API se factura por separado de la suscripción.",
       "signInHint": "Inicia sesión en Cindy para usar las recomendaciones automáticas. Si no has iniciado sesión, elige un modelo configurado de otro proveedor en Personalizado.",
@@ -6884,6 +6890,15 @@
       "choose": "Elegir directorio",
       "clear": "Borrar valor predeterminado",
       "failed": "No se pudo guardar el directorio de trabajo predeterminado. Inténtalo de nuevo."
+    },
+    "taskEditor": {
+      "title": "Editor externo",
+      "label": "Editor preferido",
+      "hint": "Muestra un botón junto al nombre de la carpeta en las tareas locales para abrir el directorio actual o el worktree en este editor.",
+      "off": "Ocultar botón",
+      "saveFailed": "No se pudo guardar la preferencia del editor",
+      "open": "Abrir el directorio de trabajo actual con {{editor}}",
+      "openFailed": "No se pudo abrir este directorio con {{editor}}. Comprueba que la aplicación esté instalada y que el directorio siga existiendo."
     },
     "linkOpen": {
       "title": "Abrir enlaces",
@@ -13598,7 +13613,7 @@
       "filterRgUnavailable": "ripgrep no está instalado en el equipo remoto; el filtrado por nombre de archivo no está disponible",
       "filterIndexFailed": "Error al indexar los archivos",
       "filterTruncated": "Demasiados resultados; se muestran los primeros {{limit}}. Usa una palabra clave más específica",
-      "deviceTooOld": "El dispositivo remoto usa una versión anterior de {{appName}} que no admite la exploración remota de archivos. Actualízala e inténtalo de nuevo",
+      "channelNotAllowed": "El dispositivo remoto no ofrece ni permite la exploración remota de archivos",
       "loadFailed": "No se pudo cargar el árbol de archivos",
       "unsupportedDropFile": "Aún no se puede obtener una vista previa de este formato de archivo",
       "multipleDropFilesUnsupported": "Suelta un archivo a la vez"
@@ -20757,6 +20772,7 @@
       "addPrToHeader": "Añadir al encabezado",
       "prAlreadyInHeader": "Ya está en el encabezado",
       "prAddedToHeader": "Añadido al encabezado: el estado acompaña a esta tarea.",
+      "prAssociated": "Vinculado a esta tarea",
       "prAssociatedNotInHeader": "Enlazado, fuera del encabezado",
       "prSaved": "Enlace guardado.",
       "prSavedNotInHeader": "Enlace guardado. Los tres espacios del encabezado están ocupados; puedes fijar este PR desde la gestión de PR del encabezado de la tarea.",
