@@ -72,6 +72,7 @@ export async function joinSessionHistoryTail(
     if (await reading.tail.loadOlder()) return false;
     stalled = reading.tail.getSnapshot().nextCursor === nextCursor ? stalled + 1 : 0;
   }
+  if (stalled >= TAIL_JOIN_ATTEMPTS && !tailIncludes(reading.tail, head)) return false;
   for (let attempt = 0; attempt < TAIL_JOIN_ATTEMPTS && active(); attempt++) {
     if (tailIncludes(reading.tail, head)) return true;
     const found = await reading.tail.locate(head.clientId, head.createdAt, active);

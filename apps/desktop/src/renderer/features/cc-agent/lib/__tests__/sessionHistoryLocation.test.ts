@@ -196,6 +196,25 @@ it('keeps the pages it already read while the latest history is being written to
   expect(loaded.at(-1)).toBe(rows.at(-1)!.id);
 });
 
+it('gives up joining when the older cursor stops advancing', async () => {
+  const { locate, page, tail } = await fixture();
+  const reading = (await locate(100))?.location;
+  if (!reading) throw new Error('Missing direct history section');
+  const head = historyViewLeaves(reading.section.getSnapshot().items)
+    .flatMap(item => item.type === 'messages' ? item.messages : [])[0];
+  const read = page.getMockImplementation()!;
+  let older = 0;
+  page.mockImplementation(async before => {
+    const result = await read(before);
+    if (!before) return result;
+    older += 1;
+    return older > 10 ? { ...result, hasMore: false, nextCursor: null } : { ...result, hasMore: true, nextCursor: before };
+  });
+  expect(tail.getSnapshot().hasMore).toBe(true);
+  expect(await joinSessionHistoryTail(reading, head, () => true)).toBe(false);
+  expect(older).toBe(3);
+});
+
 it('joins the tail only when the stored overlap ID is confirmed', async () => {
   const { locate, rows } = await fixture();
   const reading = (await locate(1176))?.location;
