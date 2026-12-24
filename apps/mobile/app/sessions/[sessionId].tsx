@@ -2322,6 +2322,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     [],
   );
   const remoteMediaQueueRef = useRef<CachedRemoteMediaQueue | null>(null);
+  const remoteMediaMountedRef = useRef(true);
+  useEffect(() => {
+    remoteMediaMountedRef.current = true;
+    return () => {
+      remoteMediaMountedRef.current = false;
+    };
+  }, []);
   const createRemoteMediaQueue = useCallback(() => createCachedRemoteMediaQueue(() => {
     const deps = remoteMediaDepsRef.current;
     return {
@@ -5947,7 +5954,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const resolveRemoteMedia = useCallback(
     (media: RemoteMediaRequest, opts?: RemoteMediaRequestOptions) =>
-      (remoteMediaQueueRef.current ??= createRemoteMediaQueue()).queue.request(media, opts),
+      remoteMediaMountedRef.current
+        ? (remoteMediaQueueRef.current ??= createRemoteMediaQueue()).queue.request(media, opts)
+        : Promise.reject(new Error(i18n.t('composer.attachments.mediaFetchCancelled'))),
     [createRemoteMediaQueue],
   );
 
