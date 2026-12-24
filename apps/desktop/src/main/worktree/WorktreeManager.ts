@@ -707,7 +707,6 @@ async function checkoutRemainingPaths(
   const splitHook = (runHookSeparately || precheckedPaths.length > 0)
     && (await gitExec(['--list-cmds=builtins'], worktreePath, options)).stdout.split(/\r?\n/).includes('hook');
   if (precheckedPaths.length > 0) {
-    // A one-tree merge fills the partial index without discarding edits made by post-checkout.
     if (!splitHook) {
       const { stdout } = await gitExec(['ls-tree', '-z', '--name-only', 'HEAD'], worktreePath, options);
       if (stdout.split('\0').every(name => !name || precheckedPaths.includes(name))) return;
