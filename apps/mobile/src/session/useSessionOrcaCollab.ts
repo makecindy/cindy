@@ -208,13 +208,14 @@ function useOrcaSettingsReadGate(params: OrcaSettingsReadScope & { source: 'team
   const scopeRef = useRef<OrcaSettingsReadScope>({ maker, deviceId, connectionEpoch });
   const deniedRef = useRef<(OrcaSettingsReadScope & { until: number }) | null>(null);
   const lastWarnTagRef = useRef<string | null>(null);
-  const clearSeqRef = useRef(0);
+  const readSeqRef = useRef(0);
+  const settledSeqRef = useRef(0);
   const currentScope: OrcaSettingsReadScope = { maker, deviceId, connectionEpoch };
   if (!sameOrcaSettingsScope(scopeRef.current, currentScope)) {
     scopeRef.current = currentScope;
     deniedRef.current = null;
     lastWarnTagRef.current = null;
-    clearSeqRef.current += 1;
+    settledSeqRef.current = readSeqRef.current;
   }
 
   const read = useCallback((options: { force: boolean }): Promise<unknown> => {
@@ -225,15 +226,14 @@ function useOrcaSettingsReadGate(params: OrcaSettingsReadScope & { source: 'team
       if (Date.now() < deniedState.until) return Promise.resolve(null);
       deniedRef.current = null;
     }
-    const attemptClearSeq = clearSeqRef.current;
+    const ticket = ++readSeqRef.current;
     return Promise.resolve()
       .then(() => attempt.maker.orca.getCollaborationSettings?.())
       .then((value) => {
-        if (sameOrcaSettingsScope(scopeRef.current, attempt)) {
-          deniedRef.current = null;
-          lastWarnTagRef.current = null;
-          clearSeqRef.current += 1;
-        }
+        if (!sameOrcaSettingsScope(scopeRef.current, attempt) || ticket <= settledSeqRef.current) return null;
+        settledSeqRef.current = ticket;
+        deniedRef.current = null;
+        lastWarnTagRef.current = null;
         return value;
       })
       .catch((error) => {
@@ -241,7 +241,8 @@ function useOrcaSettingsReadGate(params: OrcaSettingsReadScope & { source: 'team
           const denied = isOrcaSettingsDeterministicallyDenied(error);
           const code = classifySyncErrorCode(error);
           const warnTag = `${denied ? 'denied' : 'transient'}:${code}`;
-          if (denied && clearSeqRef.current === attemptClearSeq) {
+          if (denied && ticket > settledSeqRef.current) {
+            settledSeqRef.current = ticket;
             deniedRef.current = { ...attempt, until: Date.now() + ORCA_SETTINGS_DENIAL_COOLDOWN_MS };
           }
           if (lastWarnTagRef.current !== warnTag) {

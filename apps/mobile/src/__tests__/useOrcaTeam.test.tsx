@@ -499,6 +499,32 @@ it('ignores a late settings permission denial after a newer read succeeded in us
   expect(latest?.settings?.workerHardLimit).toBe(6);
 });
 
+it('keeps a newer settings denial when an older overlapping read succeeds late in useOrcaTeam', async () => {
+  const listWorkers = vi.fn(async () => []);
+  let resolveFirst!: (value: unknown) => void;
+  const firstSettings = new Promise<unknown>((resolve) => { resolveFirst = resolve; });
+  const getCollaborationSettings = vi.fn()
+    .mockReturnValueOnce(firstSettings)
+    .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] newer denial'))
+    .mockResolvedValue({ workerSoftLimit: 2, workerHardLimit: 6 });
+  const maker = { orca: { listWorkers, getCollaborationSettings } } as unknown as MobileMakerTransport;
+
+  await act(async () => root.render(<Probe maker={maker} leadSessionId="lead-overlap" />));
+  await act(async () => { await latest!.refresh(); });
+  expect(getCollaborationSettings).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    resolveFirst({ workerSoftLimit: 2, workerHardLimit: 5 });
+    await Promise.resolve();
+  });
+
+  await act(async () => {
+    for (const listener of pushListeners) listener('dev-1', 'lead-overlap');
+  });
+  expect(getCollaborationSettings).toHaveBeenCalledTimes(2);
+  expect(latest?.settings).toBeNull();
+});
+
 it('resets settings denial when maker transport is replaced and ignores late denials from the old maker', async () => {
   const listWorkers = vi.fn(async () => []);
   let rejectOldMaker!: (error: Error) => void;

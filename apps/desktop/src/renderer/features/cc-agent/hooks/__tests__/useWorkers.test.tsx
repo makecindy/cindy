@@ -41,6 +41,7 @@ import {
   getAllWorkerProjectionVersion,
   getWorkerProjectionSnapshot,
   listRetainedWorkerProjections,
+  readCollaborationSettingsForDevice,
   refreshWorkerCreationState,
   retainWorkerProjection,
   revalidateActiveWorkerSettings,
@@ -929,6 +930,34 @@ describe('useWorkers / worker projection store', () => {
       remoteProjectsStore.setDeviceSessions('dev-race', 'Race Mac', []);
       __resetStickySessionOriginForTest();
     }
+  });
+
+  it('discards an older overlapping settings success after a newer denial and keeps the passive cooldown', async () => {
+    let resolveOlder!: (value: unknown) => void;
+    const olderRead = readCollaborationSettingsForDevice(
+      'dev-overlap-denied',
+      () => new Promise<unknown>((resolve) => { resolveOlder = resolve; }),
+    );
+    expect(
+      await readCollaborationSettingsForDevice('dev-overlap-denied', () =>
+        Promise.reject(new Error('[PERMISSION_DENIED] newer denial'))),
+    ).toBeNull();
+
+    resolveOlder({ workerSoftLimit: 3, workerHardLimit: 8 });
+    expect(await olderRead).toBeNull();
+
+    const passiveProbe = vi.fn().mockResolvedValue({ workerSoftLimit: 3, workerHardLimit: 8 });
+    expect(
+      await readCollaborationSettingsForDevice('dev-overlap-denied', passiveProbe, { respectDenialCooldown: true }),
+    ).toBeNull();
+    expect(passiveProbe).not.toHaveBeenCalled();
+
+    const activeProbe = vi.fn().mockResolvedValue({ workerSoftLimit: 3, workerHardLimit: 8 });
+    expect(await readCollaborationSettingsForDevice('dev-overlap-denied', activeProbe)).toEqual({
+      workerSoftLimit: 3,
+      workerHardLimit: 8,
+    });
+    expect(activeProbe).toHaveBeenCalledTimes(1);
   });
 
   it('ignores a late settings success from an older epoch and preserves unrelated denied peers across bounded eviction', async () => {
