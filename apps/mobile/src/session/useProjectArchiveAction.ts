@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
@@ -212,5 +212,5 @@ export function useProjectArchiveAction() {
     [invoke, t],
   );
 
-  return { busy, run };
+  return useMemo(() => ({ busy, run }), [busy, run]);
 }

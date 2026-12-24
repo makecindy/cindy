@@ -661,6 +661,13 @@ export default function NewRemoteSessionScreen() {
   );
 }
 
+function NewSessionHeaderOptions({ transparent, surface, tint }: { transparent: boolean; surface: string; tint: string }) {
+  const options = useMemo(() => ({ headerShown: true, headerBackVisible: false, headerShadowVisible: false, title: '',
+    headerTransparent: transparent, headerStyle: { backgroundColor: transparent ? 'transparent' : surface },
+    headerTintColor: tint }), [transparent, surface, tint]);
+  return <Stack.Screen options={options} />;
+}
+
 function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: boolean };
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -6959,9 +6966,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         <SystemNavigationBack label={t('shared.back')} onPress={handleBack} sidebarToggle={sidebarToggle} />
       ) : Platform.OS === 'ios' ? (
         <>
-          <Stack.Screen options={{ headerShown: true, headerBackVisible: false, headerShadowVisible: false, title: '',
-            headerTransparent: wallpaperUnderHeader, headerStyle: { backgroundColor: wallpaperUnderHeader ? 'transparent' : colors.surface },
-            headerTintColor: colors.textPrimary }} />
+          <NewSessionHeaderOptions transparent={wallpaperUnderHeader} surface={colors.surface} tint={colors.textPrimary} />
           <Stack.Toolbar placement="left">
             <Stack.Toolbar.Button icon="chevron.backward" accessibilityLabel={t('shared.back')} onPress={handleBack} />
           </Stack.Toolbar>
