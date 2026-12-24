@@ -341,7 +341,7 @@ describe('the host computer\'s model groups over device-link', () => {
     });
     const t = ((key: string, values?: Record<string, unknown>) =>
       (values ? `${key}${JSON.stringify(values)}` : key)) as unknown as Parameters<typeof hostModelGroupUnavailableText>[2];
-    const text = hostModelGroupUnavailableText(unavailable, 'Fallback', t, (id) => `Device(${id})`);
+    const text = hostModelGroupUnavailableText(unavailable, 'Fallback', t, (id) => `Device(${id})`, 'en');
     expect(text.startsWith('models.modelGroups.picker.switchUnavailableWhy')).toBe(true);
     expect(text).toContain('Opus · Anthropic');
     expect(text).toContain('models.modelGroups.why.limited');
@@ -349,8 +349,28 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(text).toContain('models.modelGroups.why.unavailable');
     expect(text).not.toContain('Future');
     expect(text).not.toContain('Kept');
-    expect(hostModelGroupUnavailableText(parseHostModelGroupResult({ outcome: 'unavailable', groupName: '', trace: [] }), 'Fallback', t, String))
+    expect(hostModelGroupUnavailableText(parseHostModelGroupResult({ outcome: 'unavailable', groupName: '', trace: [] }), 'Fallback', t, String, 'en'))
       .toBe('models.modelGroups.picker.switchUnavailable{"name":"Fallback"}');
+  });
+
+  it('tells the user when an exhausted source recovers', () => {
+    const until = Date.UTC(2026, 11, 26, 17);
+    const parsed = parseHostModelGroupResult({
+      outcome: 'unavailable', groupName: 'Anthropic', trace: [
+        { state: 'skipped', why: 'limited', limitedUntilMs: until, modelName: 'Opus', sourceName: 'Anthropic · first' },
+        { state: 'skipped', why: 'limited', limitedUntilMs: null, modelName: 'Opus', sourceName: 'Anthropic · second' },
+        { state: 'skipped', why: 'unavailable', limitedUntilMs: until, modelName: 'Opus', sourceName: 'Anthropic · third' },
+      ],
+    });
+    const t = ((key: string, values?: Record<string, unknown>) => (key === 'models.modelGroups.picker.skippedSource'
+      ? `${String(values?.source)}: ${String(values?.reason)}`
+      : `${key.split('.').at(-1)}${values ? `(${String(values.reset)})` : ''}`)) as unknown as Parameters<typeof hostModelGroupUnavailableText>[2];
+    const reset = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(until);
+    expect(hostModelGroupUnavailableText(parsed, 'Fallback', t, String, 'en', true).split('\n')).toEqual([
+      `Opus · Anthropic · first: limitedUntil(${reset})`,
+      'Opus · Anthropic · second: limited',
+      'Opus · Anthropic · third: unavailable',
+    ]);
   });
 
   it('records which source the task uses when the host picked one', () => {
@@ -1331,6 +1351,7 @@ function existingTaskPicker(scenario: {
     deviceIdRef: { current: 'desk' }, resolveHostModelGroup: async () => result, isPluginEngineEffort: () => false,
     stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [], knownDevices: [], remotePluginEngines: { engines: [] },
     resolveHostModelGroupLocationName, getCachedProviderShareCatalogs: () => undefined,
+    i18nInstance: { language: 'en', resolvedLanguage: 'en' },
     getMobileAuthOwner, isMobileAuthOwnerCurrent,
     hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String, ModelSwitchFailure,
     noteSafetyRefusalModelSwitched: vi.fn(),
@@ -1674,6 +1695,7 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
     sessionId: 'task',
     showTransientNotice: vi.fn(),
     t: (key: string) => key,
+    i18nInstance: { language: 'en', resolvedLanguage: 'en' },
     deviceIdRef: { current: 'desk' },
     resolveHostModelGroup: async () => ({
       ...routed,
@@ -1767,7 +1789,7 @@ it('decodes pickWhy belowReserve and reservePercent for unavailable routes on mo
   });
   const t = ((key: string, values?: Record<string, unknown>) =>
     values ? `${key}(${Object.entries(values).map(([k, v]) => `${k}=${String(v)}`).join(',')})` : key) as never;
-  expect(hostModelGroupUnavailableText(parsed, 'Daily', t, (id) => id)).toContain(
+  expect(hostModelGroupUnavailableText(parsed, 'Daily', t, (id) => id, 'en')).toContain(
     'models.modelGroups.why.belowReservePercent(percent=15)',
   );
 });
