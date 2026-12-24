@@ -228,6 +228,7 @@ export type MessageSourceSender =
       pluginReply?: MessageSourcePluginReply;
       replyUnavailable?: true;
       groupReplyUnavailable?: true;
+      groupTaskReturnUnavailable?: true;
       dispatchReceipt?: MessageSourceDispatchReceipt;
     }
   | { kind: 'plugin'; pluginId: string; name?: string; relay?: MessageSourcePluginRelay }
@@ -477,6 +478,7 @@ export function messageSourceSenderFromMeta(meta: unknown): MessageSourceSender 
       ...(botId ? { botId, ...(botName ? { botName } : {}) } : {}),
       ...(origin.replyUnavailable === true ? { replyUnavailable: true as const } : {}),
       ...(origin.groupReplyUnavailable === true ? { groupReplyUnavailable: true as const } : {}),
+      ...(origin.groupTaskReturnUnavailable === true ? { groupTaskReturnUnavailable: true as const } : {}),
       ...(dispatchReceipt ? { dispatchReceipt } : {}),
     };
   }
@@ -648,6 +650,9 @@ export function buildMessageSourceReplyHint(
   }
   if (remote && sender.replyUnavailable) {
     return '发来这条消息的电脑没有允许其他电脑控制它，回复发不过去；把结果留在当前任务里，对方会来读取。';
+  }
+  if (!remote && sender.groupTaskReturnUnavailable) {
+    return '这条消息来自群内部会话，但当前任务已绑定其他群的回传，回不到这个群；把结果留在当前任务里。';
   }
   if (remote && !hint.supportsRemote) {
     return '需要回复时，当前任务不能直接给另一台电脑上的这个任务发消息。';

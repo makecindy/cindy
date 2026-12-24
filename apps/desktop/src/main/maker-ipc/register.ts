@@ -15717,6 +15717,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     dispatcherSessionTitle?: string | null;
     dispatcherBot?: { id: string; name: string } | null;
     dispatcherMessageClientId?: string;
+    dispatcherRole?: string | null;
   }> {
     if (!sessionId) return {};
     try {
@@ -15726,6 +15727,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           title: sessions.title,
           botId: botSessionLinks.botId,
           botName: botProfiles.displayName,
+          role: botSessionLinks.role,
         })
           .from(sessions)
           .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
@@ -15741,6 +15743,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return {
         dispatcherSessionTitle: row.title,
         dispatcherBot: row.botId ? { id: row.botId, name: row.botName || row.botId } : null,
+        ...(row.role ? { dispatcherRole: row.role } : {}),
         ...(dispatcherMessageClientId ? { dispatcherMessageClientId } : {}),
       };
     } catch {
@@ -15839,13 +15842,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       inheritSourcePermissionMode,
     } = params;
     const dispatchReceipt = readTaskActionDispatchReceipt(targetSessionId, dispatcherSessionId);
+    const senderIdentity = await readSenderIdentity(origin ? undefined : dispatcherSessionId);
+    const { dispatcherRole, ...senderFields } = senderIdentity;
+    const groupTaskReturnUnavailable = !origin && !params.sourcePlugin && dispatcherRole === 'group'
+      && !!targetSessionId && !!dispatcherSessionId
+      && botGroupChatServiceHolder?.hasTaskReturnAuthorization?.(targetSessionId) === true
+      && botGroupChatServiceHolder?.taskReturnTarget?.(targetSessionId, dispatcherSessionId) === null;
     const queuedOrigin = sessionQueueOriginForDispatcher({
       dispatcherSessionId,
-      ...(await readSenderIdentity(origin ? undefined : dispatcherSessionId)),
+      ...senderFields,
       message,
       explicitOrigin: origin,
       ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
       ...(dispatchReceipt ? { dispatchReceipt } : {}),
+      ...(groupTaskReturnUnavailable ? { groupTaskReturnUnavailable: true } : {}),
     });
     const inputAgentMeta: AgentMeta | undefined = queuedOrigin || params.sourcePlugin || params.autoReviewUserText !== undefined
       ? {

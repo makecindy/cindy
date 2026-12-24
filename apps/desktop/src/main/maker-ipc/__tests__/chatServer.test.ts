@@ -2833,6 +2833,9 @@ describe('Chat Server result delivery and refresh', () => {
     const proof = service.captureTaskReturn!('task-1', 'lane', 'local-bot');
     expect(proof).not.toBeNull();
     await proof!.validate();
+    expect(service.hasTaskReturnAuthorization?.('task-1')).toBe(true);
+    expect(service.taskReturnTarget?.('task-1', 'lane')).toMatchObject({ roomId, botId });
+    expect(service.taskReturnTarget?.('task-1', 'other-opener')).toBeNull();
     expect(service.captureTaskReturn!('unrelated', 'lane', 'local-bot')).toBeNull();
     expect(service.captureTaskReturn!('task-1', 'other-opener', 'local-bot')).toBeNull();
     expect(service.captureTaskReturn!('task-1', 'lane', 'other-bot')).toBeNull();

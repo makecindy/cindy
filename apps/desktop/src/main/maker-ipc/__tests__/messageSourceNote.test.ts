@@ -172,6 +172,22 @@ describe('buildWireMessageSourceNote', () => {
     expect(ordinary).toContain('target_session_id="studio::s-1"');
   });
 
+  it('keeps a local group source already bound to another opener inside the current task', () => {
+    const origin = { kind: 'session', senderSessionId: 'group-b', senderSessionTitle: 'Group B',
+      senderBotId: 'bot-b', senderBotName: 'Buddy', groupTaskReturnUnavailable: true };
+    const note = buildWireMessageSourceNote({ origin }, {
+      sendToSession: { agentKind: 'claude-code', supportsRemote: true },
+    });
+    expect(note).toContain('把结果留在当前任务里');
+    expect(note).not.toContain('send_to_session');
+    expect(note).not.toContain('target_session_id');
+    const ordinary = buildWireMessageSourceNote({ origin: { ...origin, groupTaskReturnUnavailable: false } }, {
+      sendToSession: { agentKind: 'claude-code', supportsRemote: true },
+    });
+    expect(ordinary).toContain('name="send_to_session"');
+    expect(ordinary).toContain('target_session_id="group-b"');
+  });
+
   it('adds nothing for local input or sources that already carry their own notes', () => {
     expect(buildWireMessageSourceNote(undefined)).toBeNull();
     expect(buildWireMessageSourceNote({})).toBeNull();

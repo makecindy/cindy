@@ -143,8 +143,11 @@ describe('group task card refresh', () => {
     expect(Object.values(journal.readPendingCards()).map(card => card.openerTaskId)).toEqual(['opener']);
     expect(stored['resumed:child']).toMatchObject({ allowsTaskReturn: false, lastLine: 'Early result',
       outbox: [expect.objectContaining({ text: 'Early result' })] });
+    expect(stored['resumed:child']).not.toHaveProperty('returnAuthorized');
     expect(cards.taskReturnTarget('child', 'resumer')).toBeNull();
     expect(cards.taskReturnTarget('child', 'opener')).toEqual(target);
+    await cards.noteTurn({ sessionId: 'resumer', activeInputClientId: 'resumer-return', outcome: 'done', resultText: 'Resumer answer' }, false);
+    expect(stored['resumed:child']?.outbox).toEqual([expect.objectContaining({ kind: 'reply', text: 'Early result' })]);
 
     await cards.attach(original);
     expect(cards.taskReturnTarget('child', 'opener')).toMatchObject(target);
@@ -189,32 +192,111 @@ describe('group task card refresh', () => {
     expect(journal.readPendingCards()).toEqual({});
   });
 
-  it('authorizes return for a resumed ordinary task without auto-posting its answers', async () => {
+  it('returns a resumed ordinary task answer to its group after the return wakes the opener', async () => {
     let stored: Record<string, ChatLiveTaskCardRecord> = {};
     const journal = taskCardJournal();
+    const posted: Array<{ roomId: string; actorId: string; body: { operationId: string; content: unknown[]; mentions: string[]; threadRootId?: string } }> = [];
+    const release = Promise.withResolvers<void>();
     const cards = createGroupTaskCards({
       current: () => true, store: () => ({ ...journal, read: () => ({ ...stored }), save: value => { stored = value; } }),
-      deviceId: () => 'desktop', post: async () => ({ id: 'posted' }), edit: async () => ({ revision: 2 }),
+      deviceId: () => 'desktop', post: async (roomId, actorId, body) => {
+        posted.push({ roomId, actorId, body });
+        await release.promise;
+        return { id: 'posted' };
+      }, edit: async () => ({ revision: 2 }),
       competingMentionLabels: async () => [], refusal: () => ({ final: false, gone: false }),
+      readTask: async () => ({ title: 'Fix', state: 'running' as const }),
       inputSender: async () => 'child', storedReply: async () => null,
       labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
       changed() {},
     });
     const target = { roomId: 'room', botId: 'bot', requesterId: 'user' };
+    const threadRootId = 'thread-root';
     const reply = { ...target, taskId: 'child', deviceId: 'desktop', title: 'Fix', requesterName: 'User', botName: 'Buddy',
-      state: 'running' as const, threadRootId: null, executionId: 'resume-turn', epoch: 1 };
+      state: 'running' as const, threadRootId, executionId: 'resume-turn', epoch: 1 };
     expect(cards.hasTaskReturnAuthorization('child')).toBe(false);
     cards.trackPending('child', 'resumer', 'desktop', target, reply, { allowsTaskReturn: false });
     expect(cards.hasTaskReturnAuthorization('child')).toBe(true);
     expect(cards.taskReturnTarget('child', 'resumer')).toEqual(target);
-    await cards.attach({ ...target, messageId: 'resumed', revision: 1, threadRootId: null, openerTaskId: 'resumer',
+    await cards.attach({ ...target, messageId: 'resumed', revision: 1, threadRootId, openerTaskId: 'resumer',
       execution: { executionId: 'resume-turn', epoch: 1 },
       tasks: [{ taskId: 'child', deviceId: 'desktop', title: 'Fix', requesterName: 'User', botName: 'Buddy', state: 'running' }] });
     expect(cards.taskReturnTarget('child', 'resumer')).toMatchObject(target);
     expect(stored['resumed:child']).toMatchObject({ allowsTaskReturn: false, returnAuthorized: true });
     expect(cards.hasTaskReturnAuthorization('child')).toBe(true);
-    await cards.noteTurn({ sessionId: 'resumer', activeInputClientId: 'return', outcome: 'done', resultText: 'Answer text' }, false);
-    expect(stored['resumed:child']?.outbox ?? []).toEqual([]);
+    const answer = { sessionId: 'resumer', activeInputClientId: 'return', outcome: 'done' as const, resultText: 'Answer text' };
+    await cards.noteTurn(answer, false);
+    const queued = stored['resumed:child']?.outbox ?? [];
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toMatchObject({ kind: 'result', text: 'Answer text', deduplicateRequester: true });
+    expect(queued[0]?.op).toMatch(/^task-result:resumed:child:/);
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
+    release.resolve();
+    await vi.waitFor(() => expect(stored['resumed:child']?.outbox).toEqual([]));
+    expect(posted[0]).toEqual({ roomId: 'room', actorId: 'bot', body: {
+      operationId: queued[0]!.op, mentions: ['user'], threadRootId, content: [{ type: 'text', text: 'Answer text' }],
+    } });
+    await cards.noteTurn(answer, false);
+    await cards.sync();
+    expect(posted).toHaveLength(1);
+  });
+
+  it('delivers a locally resumed public task answer to the original group once the return wakes the opener', async () => {
+    let stored: Record<string, ChatLiveTaskCardRecord> = {};
+    const journal = taskCardJournal();
+    const posted: Array<{ roomId: string; actorId: string; body: { operationId: string; content: unknown[]; mentions: string[]; threadRootId?: string } }> = [];
+    const release = Promise.withResolvers<void>();
+    const cards = createGroupTaskCards({
+      current: () => true, store: () => ({ ...journal, read: () => ({ ...stored }), save: value => { stored = value; } }),
+      deviceId: () => 'desktop', post: async (roomId, actorId, body) => {
+        posted.push({ roomId, actorId, body });
+        await release.promise;
+        return { id: 'posted' };
+      }, edit: async () => ({ revision: 2 }),
+      competingMentionLabels: async () => [], refusal: () => ({ final: false, gone: false }),
+      readTask: async () => ({ title: 'Fix', state: 'running' as const }),
+      inputSender: async (_sessionId, inputClientId) => inputClientId === 'return-input' ? 'task-1' : null,
+      storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+    const target = { roomId: 'room', botId: 'bot', requesterId: 'user' };
+    const threadRootId = 'thread-root';
+    const reply = { ...target, taskId: 'task-1', deviceId: 'desktop', title: 'Fix', requesterName: 'User', botName: 'Buddy',
+      state: 'running' as const, threadRootId, executionId: 'reuse-turn', epoch: 1 };
+    cards.trackPending('task-1', 'group-lane', 'desktop', target, reply, { allowsTaskReturn: false });
+    await cards.attach({ ...target, messageId: 'card-message', revision: 1, threadRootId, openerTaskId: 'group-lane',
+      execution: { executionId: 'reuse-turn', epoch: 1 },
+      tasks: [{ taskId: 'task-1', deviceId: 'desktop', title: 'Fix', requesterName: 'User', botName: 'Buddy', state: 'running' }] });
+    expect(cards.taskReturnTarget('task-1', 'group-lane')).toMatchObject(target);
+    expect(stored['card-message:task-1']).toMatchObject({ allowsTaskReturn: false, returnAuthorized: true });
+
+    await cards.noteTurn({ sessionId: 'task-1', activeInputClientId: 'child-work', outcome: 'done', resultText: 'Work done' }, false);
+    await cards.noteTurn({ sessionId: 'group-lane', activeInputClientId: 'return-input', outcome: 'done', resultText: 'Done, here is the summary' }, false);
+    const queued = stored['card-message:task-1']?.outbox ?? [];
+    expect(queued).toEqual([
+      expect.objectContaining({ kind: 'reply', text: 'Work done' }),
+      expect.objectContaining({ kind: 'result', text: 'Done, here is the summary', deduplicateRequester: true }),
+    ]);
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
+    release.resolve();
+    await vi.waitFor(() => expect(posted).toHaveLength(2));
+    await vi.waitFor(() => expect(stored['card-message:task-1']?.outbox).toEqual([]));
+    expect(posted[0]).toEqual({ roomId: 'room', actorId: 'bot', body: {
+      operationId: expect.stringMatching(/^task-reply:card-message:task-1:/), mentions: [], threadRootId,
+      content: [{ type: 'text', text: 'Work done' }],
+    } });
+    expect(posted[1]).toEqual({ roomId: 'room', actorId: 'bot', body: {
+      operationId: expect.stringMatching(/^task-result:card-message:task-1:/), mentions: ['user'], threadRootId,
+      content: [{ type: 'text', text: 'Done, here is the summary' }],
+    } });
+
+    await cards.noteTurn({ sessionId: 'task-1', activeInputClientId: 'later-input', outcome: 'done', resultText: 'Unrelated later note' }, false);
+    await vi.waitFor(() => expect(posted).toHaveLength(3));
+    expect(posted[2]).toEqual({ roomId: 'room', actorId: 'bot', body: {
+      operationId: expect.stringMatching(/^task-reply:card-message:task-1:/), mentions: [], threadRootId,
+      content: [{ type: 'text', text: 'Unrelated later note' }],
+    } });
   });
 
   it.each([null, 'desktop', 'another-device'])('keeps the return relationship scoped to its creating device (%s)', async deviceId => {

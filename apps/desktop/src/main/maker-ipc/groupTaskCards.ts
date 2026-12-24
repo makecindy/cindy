@@ -227,7 +227,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (!text) return;
     const turn = turnOf(terminal);
     for (const key of keys) update(key, card => {
-      if (card.allowsTaskReturn === false) return card;
+      if (card.allowsTaskReturn === false && card.returnAuthorized !== true) return card;
       const op = opOf('task-result', key, turn);
       return card.outbox?.some(item => item.op === op) || card.answers?.includes(op) ? card
         : { ...card, resultMentionOp: card.embedded ? resultMentionOf(card) ?? op : undefined,
