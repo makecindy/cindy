@@ -669,6 +669,16 @@ describe('model group failure handling', () => {
     }],
   ] as const;
 
+  it.each([
+    'Your entire account has exhausted its quota.',
+    'The provider group has exhausted its quota.',
+    'The plugin engine account has reached its usage limit.',
+  ])('excludes and cools the whole ACP connection for %s', (message) => {
+    const signals = { reason: 'acp-usage-limit', usageLimit: true, message };
+    expect(modelGroupFailureScope(signals)).toBe('connection');
+    expect(modelGroupFailureCooldown(signals)?.kind).toBe('connection');
+  });
+
   it('cools only the failed ACP model for a quota error with no connection-wide evidence', () => {
     const signals = { reason: 'acp-usage-limit', usageLimit: true,
       message: 'ACP session/prompt failed (-32003): Quota exceeded: 429 个人额度已耗尽' };

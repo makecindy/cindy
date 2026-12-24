@@ -278,7 +278,7 @@ function isAcpRuntimeQuota(signals: InterruptedTurnErrorSignals, message: string
 }
 
 const CONNECTION_QUOTA_TEXT =
-  /\b(?:account(?:[- ]wide)?|provider[ -]group)(?:['’]s)?\s+(?:usage\s+limit|quota|budget)\b|\b(?:quota|usage limit)\b[^\n]{0,48}\b(?:entire account|provider group)\b|(?:整(?:个)?[账帐]号|供应商组).{0,16}(?:配额|额度)/i;
+  /\b(?:account(?:[- ]wide)?|provider[ -]group)(?:['’]s)?\s+(?:(?:has\s+)?(?:exhausted|reached|exceeded)\s+(?:its\s+)?)?(?:usage\s+limit|quota|budget)\b|\b(?:quota|usage limit)\b[^\n]{0,48}\b(?:entire account|provider group)\b|(?:整(?:个)?[账帐]号|供应商组).{0,16}(?:配额|额度)/i;
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
   if (input.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(input)) return null;
