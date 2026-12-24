@@ -466,8 +466,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const requesterId = requester?.kind === 'human' && requester.state === 'joined' ? requester.id : null;
     const returnTarget = { roomId: execution.conversation_id, botId: execution.bot_id, requesterId };
     if (visibility === 'owner-only') {
-      if (task.resumed) void taskCards.sync(true);
-      else if (!task.deviceId || task.deviceId === ports.selfDeviceId) {
+      if (task.resumed) {
+        void taskCards.sync(true);
+        if ((!task.deviceId || task.deviceId === ports.selfDeviceId) && !taskCards.hasTaskReturnAuthorization(task.taskId)) {
+          taskCards.trackPrivateOpener(task.taskId, run.sessionId, task.deviceId ?? ports.selfDeviceId ?? null, returnTarget);
+          changed(execution.conversation_id);
+        }
+      } else if (!task.deviceId || task.deviceId === ports.selfDeviceId) {
         taskCards.trackPrivateOpener(task.taskId, run.sessionId, task.deviceId ?? ports.selfDeviceId ?? null, returnTarget);
         changed(execution.conversation_id);
       }
@@ -500,10 +505,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       quote,
     };
     const { taskId, deviceId, title, requesterName, botName, threadRootId: replyThread } = nextEntry;
-    taskCards.trackPending(taskId, run.sessionId, deviceId, task.resumed ? null : returnTarget, {
+    const resumedBound = task.resumed && taskCards.hasTaskReturnAuthorization(taskId);
+    taskCards.trackPending(taskId, run.sessionId, deviceId, task.resumed && resumedBound ? null : returnTarget, {
       ...returnTarget, executionId: execution.id, epoch: execution.epoch, contextSeq: execution.context_seq, threadRootId: replyThread,
       taskId, deviceId, title, requesterName, botName, state: 'running',
-    });
+    }, task.resumed ? { allowsTaskReturn: false } : undefined);
     changed(execution.conversation_id);
     if (existing) {
       Object.assign(existing, nextEntry);
