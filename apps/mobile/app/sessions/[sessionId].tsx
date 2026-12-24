@@ -13616,14 +13616,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 deviceId,
                 ...(deletion.confirms(result.clientIds) ? [{ keepReadingPosition: true }] : []),
               );
+              deletion.retain(result.clientIds);
             } catch (err) {
+              deletion.release();
               if (isSessionRunningRemoteError(err)) {
                 Alert.alert(t('session.screen.deleteMessageBusy'));
               } else {
                 setError(formatRemoteError(err));
               }
             } finally {
-              deletion.release();
               setMessageActionBusy(null);
             }
           })();
