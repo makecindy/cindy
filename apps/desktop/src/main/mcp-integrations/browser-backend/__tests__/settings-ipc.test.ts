@@ -128,12 +128,13 @@ describe('browser backend Settings IPC handlers', () => {
     expect(deps.setCustomBrowser).not.toHaveBeenCalled();
   });
 
-  it('keeps the code of a known login-copy failure for Settings', async () => {
-    const { trustedEvent, deps, handlers } = buildHandlers();
-    deps.setUseRealProfile.mockRejectedValueOnce(
-      new RealProfileError('FOREIGN_AGENT_BROWSER', 'Another Cindy is using the agent browser port.'),
-    );
-    const err = await handlers.setUseRealProfile(trustedEvent, { enabled: true }).catch((e) => e);
-    expect(extractIpcError(err)?.code).toBe('FOREIGN_AGENT_BROWSER');
-  });
+  it.each(['FOREIGN_AGENT_BROWSER', 'BROWSER_STATUS_UNAVAILABLE'] as const)(
+    'keeps the %s login-copy error code for Settings',
+    async (code) => {
+      const { trustedEvent, deps, handlers } = buildHandlers();
+      deps.setUseRealProfile.mockRejectedValueOnce(new RealProfileError(code, 'Login copy failed.'));
+      const err = await handlers.setUseRealProfile(trustedEvent, { enabled: true }).catch((e) => e);
+      expect(extractIpcError(err)?.code).toBe(code);
+    },
+  );
 });

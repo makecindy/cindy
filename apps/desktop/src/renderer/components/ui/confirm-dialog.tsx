@@ -11,6 +11,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Tooltip } from '@/components/ui/tooltip';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 import { useHeldWhileBlockingPrompt } from '@/components/ui/blocking-prompt-hold';
+import { takeConfirmationMenuTrigger } from './confirm-dialog-focus';
 
 const CONFIRM_ACTION_CLASS =
   'h-auto min-h-9 min-w-[96px] max-w-full whitespace-normal [overflow-wrap:anywhere] py-1.5';
@@ -154,6 +155,7 @@ export function ConfirmDialog({
     <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay
+          data-confirm-dialog-overlay=""
           className={cn(
             'modal-scrim fixed inset-0 z-modal',
           )}
@@ -177,10 +179,11 @@ export function ConfirmDialog({
               if (loading) e.preventDefault();
             }}
             onCloseAutoFocus={(event) => {
-              const target = restoreFocusTarget?.();
+              const trigger = takeConfirmationMenuTrigger(event.target);
+              const target = restoreFocusTarget?.() ?? trigger;
               if (target?.isConnected) {
                 event.preventDefault();
-                target.focus();
+                target.focus({ preventScroll: true });
               }
             }}
             onOpenAutoFocus={
@@ -188,10 +191,10 @@ export function ConfirmDialog({
                 ? (e) => {
                     e.preventDefault();
                     if (requireTypedConfirmation) {
-                      typedConfirmationRef.current?.focus();
+                      typedConfirmationRef.current?.focus({ preventScroll: true });
                       return;
                     }
-                    confirmBtnRef.current?.focus();
+                    confirmBtnRef.current?.focus({ preventScroll: true });
                   }
                 : undefined
             }

@@ -33,6 +33,7 @@ function isTimeoutError(error: unknown): boolean {
 
 export interface PolledRun {
   readonly runId: string;
+  readonly awaitingStart?: boolean;
   onData(data: Buffer, done: boolean): void;
   onLost(reason: string, error: RemoteAgentErrorInfo): void;
   holdsRemote?(): boolean;
@@ -97,7 +98,7 @@ export function isSharedTaskAuthorizationDenied(error: unknown): boolean {
   return /\[REMOTE_AGENT_INVALID\] this shared task is not authorized on this computer/i.test(message);
 }
 
-function isAuthoritativeShareAuthRevocation(error: unknown): boolean {
+export function isAuthoritativeShareAuthRevocation(error: unknown): boolean {
   const info = remoteAgentErrorFrom(error);
   const rawCode = (error as { code?: unknown } | null)?.code;
   const code = typeof rawCode === 'string' && rawCode !== 'IPC_ERROR' ? rawCode : info.code;
@@ -127,6 +128,7 @@ export class RemoteAgentPoller {
   private inflight = 0;
   private needFresh = false;
   private unreachableSince: OutageTime | null = null;
+  private upgradeOnlyOutage = false;
   private congestedSince: OutageTime | null = null;
   private attempt = 0;
   private readonly recoveringAuthorization = new WeakSet<PolledRun>();
@@ -179,6 +181,7 @@ export class RemoteAgentPoller {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.unreachableSince = null;
+    this.upgradeOnlyOutage = false;
     this.congestedSince = null;
     this.attempt = 0;
     this.unsubscribeRecovery?.();
@@ -332,6 +335,7 @@ export class RemoteAgentPoller {
         this.retryTimer = null;
       }
       this.unreachableSince = null;
+      this.upgradeOnlyOutage = false;
       this.congestedSince = null;
       this.attempt = 0;
       for (const { runId } of wanted) {
@@ -438,7 +442,7 @@ export class RemoteAgentPoller {
     }
     const shareRefusal = (code: unknown) => code === 'ACCESS_REVOKED' || code === 'REMOTE_AGENT_SHARE_UNAVAILABLE';
     const code = (error as { code?: unknown })?.code;
-    const reportedCode = remoteAgentErrorFrom(error).code;
+    const { code: reportedCode, message } = remoteAgentErrorFrom(error);
     const ownerRefused = code === 'REMOTE_DISABLED'
       || /\[REMOTE_AGENT_PROVIDER_NOT_ALLOWED\]/.test(error instanceof Error ? error.message : String(error));
     const shareRefused = shareRefusal(reportedCode) || shareRefusal(code);
@@ -450,27 +454,37 @@ export class RemoteAgentPoller {
     });
     const peerRestarting = this.isPeerRestarting?.() === true;
     const accessRevoked = (reportedCode === 'ACCESS_REVOKED' || code === 'ACCESS_REVOKED') && !temporaryShareUnavailable;
+    const hadLinkOutage = this.unreachableSince !== null && !this.upgradeOnlyOutage;
     const nonRetryableShareRefusal = accessRevoked
-      ? (!hasRecoverableShareRun || (this.unreachableSince === null && !peerRestarting))
-      : (this.unreachableSince === null && !temporaryShareUnavailable && !peerRestarting);
-    if (ownerRefused || (shareRefused ? nonRetryableShareRefusal : !isRetryableLinkError(error))) {
-      const info = remoteAgentErrorFrom(error);
+      ? (!hasRecoverableShareRun || (!hadLinkOutage && !peerRestarting))
+      : (!hadLinkOutage && !temporaryShareUnavailable && !peerRestarting);
+    const upstreamUpgrading = (code === undefined || code === 'IPC_ERROR' || code === 'CINDY_APP_UPGRADING')
+      && /^(?:\[REMOTE_AGENT_UNAVAILABLE\] )?CINDY_APP_UPGRADING(?:$|\nrequestedTarget=)/.test(message);
+    const retryableRead = upstreamUpgrading || isRetryableLinkError(error);
+    const terminating = ownerRefused || (shareRefused ? nonRetryableShareRefusal : !retryableRead)
+      ? affected
+      : upstreamUpgrading ? affected.filter(({ run }) => run.awaitingStart) : [];
+    if (terminating.length) {
+      const info = { code: reportedCode, message };
       this.log?.warn('remote agent poller terminating runs after non-retryable poll failure', {
         reason: 'read-failed',
         code: info.code,
-        runCount: affected.length,
+        runCount: terminating.length,
       });
-      for (const entry of affected) {
+      for (const entry of terminating) {
         if (this.current(entry)) this.lose(entry, 'read-failed', info);
       }
-      this.ensureAfterReturn();
-      return;
+      if (terminating.length === affected.length) {
+        this.ensureAfterReturn();
+        return;
+      }
     }
     const wallNow = this.now();
     const transport = this.sleepGate?.now() ?? wallNow;
     const now: OutageTime = { transport, shareRefusal: this.sleepGate?.shareRefusalNow?.() ?? transport };
     this.congestedSince ??= now;
-    if (!shareRefused && this.isPeerDelivering?.() === true) {
+    this.upgradeOnlyOutage = upstreamUpgrading && (this.unreachableSince === null || this.upgradeOnlyOutage);
+    if (!upstreamUpgrading && !shareRefused && this.isPeerDelivering?.() === true) {
       this.unreachableSince = now;
     } else {
       this.unreachableSince ??= now;
@@ -483,10 +497,12 @@ export class RemoteAgentPoller {
       && (shareRefused || (!this.sleepGate?.hold() && wallNow >= this.wakeReconnectUntil))
     ) {
       this.unreachableSince = null;
+      this.upgradeOnlyOutage = false;
       this.congestedSince = null;
       this.attempt = 0;
       const info = remoteAgentErrorFrom(error);
-      const affected = [...this.entries.values()].filter(entry => !entry.admission || wanted.includes(entry));
+      const affected = [...this.entries.values()].filter(entry =>
+        (!entry.admission || wanted.includes(entry)) && (!upstreamUpgrading || !entry.run.awaitingStart));
       this.log?.warn('remote agent poller giving up after prolonged outage', {
         reason: 'unreachable',
         code: info.code,

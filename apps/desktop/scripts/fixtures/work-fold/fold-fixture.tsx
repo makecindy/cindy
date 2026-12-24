@@ -61,6 +61,18 @@ function rowsFor(scenario: string): ChatMessage[] {
     const scheduleName = scenario === 'automation-long' ? 'Daily build verification and failure report' : 'PR #18522';
     return [{ ...rows[0], automationOrigin: { kind: 'scheduler', scheduleName, scheduleId: 'pr' } }, ...rows.slice(1)];
   }
+  if (scenario === 'delivery') {
+    const files = ['项目概览', '设计提案', '用户调研', '交互说明', '验收报告'].map(name => ({ path: '/repo/' + name + '.pdf' }));
+    const refs = files.map(file => ({ url: 'xdt-file://open?path=' + encodeURIComponent(file.path), size: 962 }));
+    return [
+      { ...say('ask-files', 0, '把这五份 PDF 发给我。'), role: 'user' },
+      call('download', 1, 'mcp:cindy:ghost_call', { tool: 'download' }),
+      result('download', 2, JSON.stringify({ ok: true, xdt_saved_files: refs })),
+      call('delivery', 3, 'mcp:cindy:deliver_files', { files }),
+      result('delivery', 4, JSON.stringify({ ok: true, xdt_delivered_files: refs })),
+      say('answer-files', 5, '5 份 PDF 都在这里。点开可以预览，也可以直接在文件夹中查看。', { assistantPhase: 'final_answer', turnCompleted: true }),
+    ];
+  }
   if (scenario === 'generated-image') return generatedImage;
   if (scenario === 'single') return phases.slice(0, 7).filter((row) => row.clientId !== 'note-1');
   if (scenario === 'completed') return [...phases, result('test', 90, 'Tests: 214 passed'), answer];
@@ -216,6 +228,9 @@ function WorkFoldFixture({ scenario }: { scenario: string }) {
 void mountPage({
   route: '/fixture',
   host: (ctx) => ({
+    ...(ctx.case === 'delivery' && {
+      fsBrowse: { statPath: async () => ({ kind: 'file', size: 962, birthtimeMs: 1, mtimeMs: 1 }) },
+    }),
     agentIsland: { onSessionActivity: subscription('activity') },
     maker: {
       polishWorkingStatus: async () => null,

@@ -1,4 +1,4 @@
-import { compactMobileToolInput } from '@cindy/maker-shared/tool-use-descriptor';
+import { compactMobileToolInput, parseToolName } from '@cindy/maker-shared/tool-use-descriptor';
 import { isAgentTaskToolName } from '@cindy/maker-shared/agent-task';
 import { isAgentPlanToolName } from '@cindy/maker-shared/message-render';
 import { isOrcaCommunicationTool } from '@cindy/maker-shared/message-normalize';
@@ -20,11 +20,33 @@ function record(value: unknown): Record<string, unknown> | null {
     ? value as Record<string, unknown> : null;
 }
 
-function canProjectInput(toolName: unknown): toolName is string {
+const PROTECTED_ORCA_CALL_TOOLS: ReadonlySet<string> = new Set([
+  'create_worker',
+  'create_workers',
+  'send_to_worker',
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isProtectedOrcaCallTool(toolName: string, input: unknown): boolean {
+  const parsed = parseToolName(toolName);
+  if (parsed.kind !== 'mcp' || parsed.server !== 'cindy_orca' || parsed.tool !== 'call_tool') return false;
+  if (!isPlainObject(input)) return false;
+  if (!Object.keys(input).every((key) => key === 'name' || key === 'args')) return false;
+  if (typeof input.name !== 'string' || !PROTECTED_ORCA_CALL_TOOLS.has(input.name)) return false;
+  return input.args === undefined || isPlainObject(input.args);
+}
+
+function canProjectInput(toolName: unknown, input?: unknown): toolName is string {
   return typeof toolName === 'string' && toolName.length > 0
     && !['AskUserQuestion', 'ExitPlanMode', 'Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(toolName)
     && !isAgentTaskToolName(toolName) && !isAgentPlanToolName(toolName)
     && !/(?:^|:|__)(?:create_worker|create_workers|send_to_worker)$/.test(toolName)
+    && !isProtectedOrcaCallTool(toolName, input)
     && !isOrcaCommunicationTool(toolName);
 }
 
@@ -43,7 +65,7 @@ export function projectMobileToolResult(content: unknown): unknown {
     const source = parseToolResultPayload(content) ?? {};
     const files = extractPayloadToolResultFiles(content);
     const referenceKeys = [
-      'xdt_image_url', 'xdt_video_url', 'xdt_image_urls', 'xdt_video_urls',
+      'xdt_delivered_files', 'xdt_saved_files', 'xdt_image_url', 'xdt_video_url', 'xdt_image_urls', 'xdt_video_urls',
       'xdt_audio_urls', 'xdt_audio_tracks', '_xdt_audio_tracks', 'xdt_media_produced',
     ];
     if (files.length || extractPayloadToolCardIds(content).length
@@ -57,7 +79,7 @@ export function projectMobileToolResult(content: unknown): unknown {
         delete projected[key];
         return false;
       };
-      for (const key of ['_xdt_render_image', 'xdt_images_in_card', 'xdt_audio_in_card', 'xdt_card_turn_end']) {
+      for (const key of ['ok', '_xdt_render_image', 'xdt_images_in_card', 'xdt_audio_in_card', 'xdt_card_turn_end']) {
         if (typeof source[key] === 'boolean') add(key, source[key]);
       }
       for (const key of ['xdt_card_id', 'xdt_anchor_card_id', 'xdt_image_url', 'xdt_video_url']) {
@@ -79,9 +101,9 @@ export function projectMobileToolResult(content: unknown): unknown {
       for (const key of referenceKeys) {
         if (Array.isArray(source[key])) addArray(key, source[key]);
       }
-      if (files.length) addArray('_xdt_model_files', files.map((file) => ({ url: file.url, name: file.title })));
+      if (files.length && !projected.xdt_delivered_files && !projected.xdt_saved_files) addArray('_xdt_model_files', files.map((file) => ({ url: file.url, name: file.title })));
       add('_xdt_actions', source._xdt_actions);
-      for (const key of ['ok', 'status', 'errorCode', 'summary', 'message', 'note', 'text']) {
+      for (const key of ['status', 'errorCode', 'summary', 'message', 'note', 'text']) {
         const value = source[key];
         if (typeof value === 'string') add(key, value.length > 1024 ? value.slice(0, 1024) + TRUNCATION_SUFFIX : value);
         else if (typeof value === 'boolean' || typeof value === 'number') add(key, value);
@@ -104,7 +126,7 @@ export function projectMobileToolMessage(message: unknown): unknown {
     const content = record(row.content);
     const toolName = content?.toolName;
     const toolUseId = row.toolUseId || content?.toolUseId;
-    if (!content || !canProjectInput(toolName) || typeof row.id !== 'string' || !row.id
+    if (!content || !canProjectInput(toolName, content.input) || typeof row.id !== 'string' || !row.id
       || typeof toolUseId !== 'string' || !toolUseId || row.mobileToolInputProjection
       || meta?.remoteContentTruncated === true || !exceedsInputBudget(content.input)) return message;
     return {
@@ -140,7 +162,7 @@ export function projectMobileToolPush(channel: string, payload: unknown): unknow
   if (!event || !data || !['tool_use', 'tool_result', 'tool_result_full'].includes(String(event.type))) return payload;
   let projectedData = data;
   if (event.type === 'tool_use') {
-    if (canProjectInput(data.toolName) && exceedsInputBudget(data.input)) {
+    if (canProjectInput(data.toolName, data.input) && exceedsInputBudget(data.input)) {
       projectedData = { ...data, input: compactMobileToolInput(data.toolName, data.input, data) };
     }
   } else {

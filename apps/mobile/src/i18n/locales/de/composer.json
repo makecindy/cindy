@@ -15,6 +15,10 @@
     "removeFailed": "Fehlgeschlagenen Anhang {{name}} entfernen",
     "cancelUpload": "Hochladen von {{name}} abbrechen",
     "uploadFailed": "{{name}} · Hochladen fehlgeschlagen",
+    "preparing": "Wird vorbereitet…",
+    "uploadingPercent": "Wird hochgeladen {{percent}} %",
+    "uploadPercent": "{{percent}} %",
+    "processing": "Wird verarbeitet…",
     "collapsedBadge": "{{count}} Anhänge, zum Aufklappen tippen",
     "imageNotAnnotatable": "Dieses Bild kann nicht mit Anmerkungen versehen oder weitergeleitet werden.",
     "downloadOriginalFailed": "Das Originalbild konnte nicht heruntergeladen werden. Versuch es später erneut (HTTP {{status}}).",
@@ -71,7 +75,8 @@
     "simulatorNoCamera": "Der Simulator hat keine Kamera. Verwende „Fotos und Videos“, um Medien aus der Mediathek auszuwählen.",
     "cameraPermission": "Der Kamerazugriff ist deaktiviert. Erlaube {{appName}} in den Systemeinstellungen den Zugriff auf die Kamera.",
     "photoPermission": "Der Fotozugriff ist deaktiviert. Erlaube {{appName}} in den Systemeinstellungen den Zugriff auf Fotos.",
-    "noFileRead": "Keine hochladbare Datei gelesen."
+    "noFileRead": "Keine hochladbare Datei gelesen.",
+    "copyFailed": "Der Anhang konnte nicht kopiert werden. Wähle die Datei erneut aus und versuche es noch einmal."
   },
   "voice": {
     "cancelled": "Spracheingabe abgebrochen.",
@@ -131,12 +136,10 @@
     "releaseToSend": "Loslassen zum Senden",
     "releaseToCancel": "Loslassen zum Abbrechen",
     "releaseToEdit": "Loslassen zum Bearbeiten",
-    "secondsLeft": "Noch {{seconds}} s",
     "tapToSend": "Wenn du fertig bist, tippe auf „Senden“",
     "minimize": "Einklappen",
     "expand": "Ausklappen",
     "listeningInComposer": "Höre zu …",
-    "tapLimitReached": "{{seconds}} s erreicht. Tippe auf „Senden“",
     "cancel": "Abbrechen",
     "edit": "Bearbeiten",
     "send": "Senden",

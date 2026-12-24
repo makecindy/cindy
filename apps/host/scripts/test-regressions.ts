@@ -4,28 +4,49 @@ import { appendFileSync, globSync, readFileSync } from 'node:fs';
 import { basename, sep } from 'node:path';
 import { hostPlatformOf, planHostShards, shardFileMarker, windowsIsolatedSuites } from './host-shard-plan.ts';
 
-const [flag, shard, ...runnerFlags] = process.argv.slice(2);
-const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard ?? '');
+const [flag, selector, ...runnerFlags] = process.argv.slice(2);
 const patterns = ['src/**/*.test.mjs', 'src/**/*.test.ts'];
 const files = globSync(patterns, { exclude: file => basename(file) === 'node_modules' }).map(file => file.split(sep).join('/')).sort();
-const index = Number(match?.[1]);
-const count = Number(match?.[2]);
-if (flag !== '--test-shard' || !match || index > count || count > files.length) {
-  throw new Error('Pass a valid Host test shard, for example 1/2');
-}
-
 const tableLines = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8')
   .split(/\r?\n/).filter(line => line && !line.startsWith('#'));
 const platform = hostPlatformOf(process.platform);
 const platformColumn = { ubuntu: 1, macos: 2, windows: 3 }[platform];
-const durations = new Map(tableLines('./host-regression-durations.tsv').map(line => {
-  const cells = line.split('\t');
-  return [cells[0], Number(cells[platformColumn] ?? cells[1])] as const;
-}));
 const windows = platform === 'windows';
 const startupMutex = new Set(windows ? tableLines('./host-windows-startup-mutex-tests.txt') : []);
-const selected = planHostShards(files, file => durations.get(file) ?? 1000, count, platform, startupMutex)[index - 1].files;
-console.log(`::group::Host shard ${shard} runs ${selected.length} files on ${platform}`);
+
+let label: string;
+let selected: string[];
+if (flag === '--test-shard') {
+  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(selector ?? '');
+  const index = Number(match?.[1]);
+  const count = Number(match?.[2]);
+  if (!match || index > count || count > files.length) {
+    throw new Error('Pass a valid Host test shard, for example 1/2');
+  }
+  const durations = new Map(tableLines('./host-regression-durations.tsv').map(line => {
+    const cells = line.split('\t');
+    return [cells[0], Number(cells[platformColumn] ?? cells[1])] as const;
+  }));
+  selected = planHostShards(files, file => durations.get(file) ?? 1000, count, platform, startupMutex)[index - 1].files;
+  label = `shard ${selector}`;
+} else if (flag === '--test-files-env' && selector) {
+  const raw = process.env[selector];
+  if (!raw?.trim()) throw new Error(`Missing Host test file list in ${selector}`);
+  const parsed = JSON.parse(raw);
+  if (!Array.isArray(parsed) || parsed.length === 0 || !parsed.every(item => typeof item === 'string' && item.trim())) {
+    throw new Error(`${selector} must be a non-empty JSON string array`);
+  }
+  const known = new Set(files);
+  const normalized = parsed.map(item => item.replaceAll('\\', '/').replace(/^apps\/host\//, ''));
+  for (const file of normalized) {
+    if (!known.has(file)) throw new Error(`Unknown Host regression test file: ${file}`);
+  }
+  selected = [...new Set(normalized)].sort();
+  label = 'targeted';
+} else {
+  throw new Error('Pass --test-shard <index>/<count> or --test-files-env <envName>');
+}
+console.log(`::group::Host ${label} runs ${selected.length} files on ${platform}`);
 for (const file of selected) console.log(shardFileMarker + file);
 console.log('::endgroup::');
 const isolate = (file: string) => windows && windowsIsolatedSuites.includes(file);
@@ -38,7 +59,7 @@ const signals = ['SIGINT', 'SIGTERM'] as const;
 const started = performance.now();
 const warning = setTimeout(() => {
   const seconds = Math.round((performance.now() - started) / 1000);
-  const message = `Host regressions shard ${shard} has run for ${seconds}s. Consider adding a shard.`;
+  const message = `Host regressions ${label} has run for ${seconds}s. Consider adding a shard.`;
   console.warn('::warning::' + message);
   try {
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n🟨 **${message}**\n`);

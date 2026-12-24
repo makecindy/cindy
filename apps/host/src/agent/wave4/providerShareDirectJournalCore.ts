@@ -11,7 +11,7 @@ type Check = () => void;
 type Receipt = Extract<RemoteAgentRequest, { op: 'direct-usage' }>;
 type Forget = Extract<RemoteAgentRequest, { op: 'forget' }>;
 type Guard = { check: Check; signal: AbortSignal };
-type Lease = Pick<Route, 'generation' | 'expiresAt' | 'linkedShareAgentNet'> & {
+type Lease = Pick<Route, 'generation' | 'expiresAt' | 'linkedShareAgentNet' | 'delegationSource'> & {
   settleRegistration(saved: boolean): void;
 };
 
@@ -193,11 +193,12 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
     return latest;
   }
 
-  async function revoke(group: Route[], initial: Route, guard: ReturnType<typeof capture>, previous?: Route) {
+  async function revoke(group: Route[], initial: Route, guard: ReturnType<typeof capture>) {
+    const retiring = new Set(group.map(generationKey));
     const sibling = await transaction(guard, async store => {
       requireCurrent(lifecycle.complete());
       return rows(store).some(other => directPairKey(other) === directPairKey(initial) &&
-        (!sameTask(other, initial) || (previous && sameRoute(other, previous))) &&
+        !retiring.has(generationKey(other)) &&
         committed(store, other) && allowed(other, store));
     });
     const results = await Promise.allSettled([
@@ -255,6 +256,7 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
     const lease = await transport.renew(previous, pin);
     const next: Route = {
       ...previous, generation: lease.generation, expiresAt: lease.expiresAt,
+      delegationSource: lease.delegationSource,
       linkedShareAgentNet: lease.linkedShareAgentNet, createdAt: undefined, committedAt: undefined,
     };
     const key = generationKey(next);
@@ -311,7 +313,7 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
       guard.check();
       if (committing && await transaction(guard, async store =>
         rows(store).some(r => sameRoute(r, next) && r.committedAt !== undefined))) throw error;
-      await revoke(sent ? [next] : [], next, guard, previous);
+      await revoke(sent ? [next] : [], next, guard);
       await transaction(guard, async store => store.markDirectReceiptRouteRevoked(next));
       throw error;
     }
@@ -433,5 +435,8 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
     return reconciling;
   }
 
-  return { queue, restore, reconcile, usage, forgetDirect };
+  const operations = { scope, capture, transaction, rows, allowed, committed, revoke };
+  return { queue, restore, reconcile, usage, forgetDirect, operations };
 }
+
+export type DirectJournal = Omit<ReturnType<typeof createShareDirectJournalCore>, 'usage' | 'forgetDirect'>;

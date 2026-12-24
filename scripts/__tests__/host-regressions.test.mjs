@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { load } from 'js-yaml';
 import { tsImport } from 'tsx/esm/api';
+import { HOST_SHARD_COUNTS } from '../ci-changes.mjs';
 
 const { HOST_PACKAGE_PR_INPUTS } = await tsImport('../../apps/host/scripts/host-package-inputs.ts', import.meta.url);
 
@@ -21,8 +22,8 @@ test('Host release smoke includes each packaged startup, renderer and realm inpu
 
 const env = { ...process.env };
 delete env.NODE_TEST_CONTEXT;
-const ciHostShards = Object.fromEntries(load(readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8'))
-  .jobs['host-regressions'].strategy.matrix.include.map(entry => [entry.os.replace('-latest', ''), entry.count]));
+const ciHostShards = Object.fromEntries(Object.entries(HOST_SHARD_COUNTS)
+  .map(([os, count]) => [os.replace('-latest', ''), count]));
 const shardArgs = count => Array.from({ length: count }, (_, index) => `${index + 1}/${count}`);
 const tableColumn = { linux: 1, darwin: 2, win32: 3 };
 const runner = fileURLToPath(new URL('../../apps/host/scripts/test-regressions.ts', import.meta.url));
@@ -366,4 +367,37 @@ test('slow Host shards annotate CI without failing the test job', t => {
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stderr, /::warning::Host regressions shard 1\/1 has run for 72[1-9]s. Consider adding a shard/);
   assert.match(readFileSync(summary, 'utf8'), /🟨 \*\*Host regressions shard 1\/1/);
+});
+
+test('Host targeted mode runs only requested files, keeps Windows serial isolation and fails closed on invalid input', t => {
+  const cwd = fixture(t);
+  const entry = join(cwd, 'test-regressions.mts');
+  copyFileSync(runner, entry);
+  copyFileSync(shardPlan, join(cwd, 'host-shard-plan.ts'));
+  writeFileSync(join(cwd, 'host-regression-durations.tsv'), 'src/a.test.mjs\t1000\t1000\t1000\n');
+  writeFileSync(join(cwd, 'host-windows-startup-mutex-tests.txt'), 'src/mutex.test.ts\n');
+  for (const name of ['a.test.mjs', 'b.test.ts', 'mutex.test.ts']) {
+    writeFileSync(join(cwd, 'src', name), `console.log('RAN', '${name}');\n`);
+  }
+  const ok = spawnSync(process.execPath, ['--experimental-strip-types', entry, '--test-files-env', 'XDT_CI_HOST_FILES_JSON', '--test-reporter=tap'], {
+    cwd,
+    encoding: 'utf8',
+    env: { ...env, XDT_CI_HOST_FILES_JSON: JSON.stringify(['apps/host/src/a.test.mjs', 'src/mutex.test.ts']) },
+  });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /Host shard file: src\/a\.test\.mjs/);
+  assert.match(ok.stdout, /Host shard file: src\/mutex\.test\.ts/);
+  assert.doesNotMatch(ok.stdout, /Host shard file: src\/b\.test\.ts/);
+  assert.match(ok.stdout, /RAN a\.test\.mjs/);
+  assert.match(ok.stdout, /RAN mutex\.test\.ts/);
+  assert.doesNotMatch(ok.stdout, /RAN b\.test\.ts/);
+
+  for (const bad of ['', '[]', JSON.stringify(['apps/host/src/missing.test.ts'])]) {
+    const failed = spawnSync(process.execPath, ['--experimental-strip-types', entry, '--test-files-env', 'XDT_CI_HOST_FILES_JSON'], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...env, XDT_CI_HOST_FILES_JSON: bad },
+    });
+    assert.notEqual(failed.status, 0, bad);
+  }
 });

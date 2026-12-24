@@ -12,6 +12,8 @@ import { runProviderGroupBeforeSend } from '../imSessionBootstrap.js';
 import { buildMakerUserMessage } from '../../../shared/agentInputQueue.js';
 import { buildBotReferenceHref } from '@cindy/maker-shared/agent-input-projection';
 import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
+import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
+import type { InteractionDecision } from '../../../../../../packages/maker-core/src/types/events.js';
 import { createLiziMcpProviders, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { readAcpSendToSessionHint } from '../../maker-host/acpSendToSessionHint.js';
 import { QUEUED_MESSAGE_PROJECTION } from '../queuedMessageProjection.js';
@@ -49,6 +51,7 @@ import { startupContinueQueuedItem } from '../startupResumeRules.js';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
 import {
   AcpAgent,
+  CodexAgent,
   createConsoleLogger,
   type AcpLineTransport,
   AcpActionRequiredError,
@@ -62,6 +65,7 @@ import {
   INHERITED_CAPABILITY_SELECTION,
   appendAutoReviewUserIntent,
   MAIN_OWNED_SEND_CONTEXT,
+  ASYNC_QUESTION_ANSWER,
   PINNED_SKILL_INVOCATION,
   type AgentKind,
   type AgentEvent,
@@ -119,6 +123,11 @@ import {
 } from '../makerSendTransaction';
 import type { MakerSessionCreateOpts } from '../sessionRequest';
 import { CredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
+import {
+  isSharedGuestMemoryBlocked,
+  isSharedGuestMemoryConfirmedForTurn,
+} from '../../maker-host/sharedGuestMemoryGuard.js';
+import { isSharedGuestTurnActive } from '../../maker-host/sharedGuestTurnRegistry.js';
 import path from 'node:path';
 import os from 'node:os';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -1433,6 +1442,27 @@ describe('late task-link read guidance', () => {
     const projected = JSON.stringify(attachSessionReferenceReadNoteToWireMessage(message, { sessionReadHint }));
     expect(projected).toContain('get_task_digest');
     expect(projected).not.toContain('SESSION_REFERENCE_DATA_V1');
+  });
+
+  it.each([false, true])('still dispatches when a referenced task id cannot be put in a link (reversed: %s)', async (reversed) => {
+    const parts = [
+      '[Referenced conversation]\nTitle: "Earlier task"\nSession ID: "\\ud800"\n[/Referenced conversation]',
+      'cindy://session/other?device=dev-other',
+    ];
+    const text = `${(reversed ? parts.reverse() : parts).join('\n')}\nCompare these 😀`;
+    const session = createSession({
+      sessionReadHint: { agentKind: 'codex', supportsRemote: true, supportsTaskDigest: true, selfDeviceId: 'dev-local' },
+    });
+    const { deps } = createDeps({}, session);
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', text, undefined, {
+      persistUserMessage: { clientId: 'reference-input', content: text },
+    })).resolves.toMatchObject({ accepted: true });
+    expect(session.send).toHaveBeenCalledOnce();
+    const wire = JSON.stringify(vi.mocked(session.send).mock.calls[0][0]);
+    expect(wire).toContain(JSON.stringify(text).slice(1, -1));
+    expect(wire).toContain('[Session links note]');
+    expect(wire).not.toContain('local task');
+    expect(vi.mocked(deps.createDbMessage).mock.calls[0]?.[1]).toMatchObject({ content: text });
   });
 });
 
@@ -4627,7 +4657,7 @@ describe('maker SEND transaction', () => {
       await expect(transaction.sendToAgentAccepted(session.id, { type: 'user', content: [
         { type: 'text', text: 'read this' }, { type: 'image', base64: 'aGk=', mimeType: 'image/png' },
       ] }, undefined, { persistUserMessage: { clientId: 'attachment-input', content: 'read this' } }))
-        .rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed' });
+        .rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (local_storage_failed)' });
       expect(partial).not.toBe('');
       await expect(attachmentFs.stat(partial)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
@@ -6424,6 +6454,117 @@ describe('maker SEND transaction', () => {
     expect(newSession.send).toHaveBeenCalled();
   });
 
+  it('defers Orca rehydrate while async questions are pending so each answer reaches the live session once', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    let running = false;
+    const handle = {
+      id: 'thread', agentKind: 'claude-code', model: 'test-model', events: () => queue,
+      send: vi.fn(async () => { running = true; }),
+      steer: vi.fn(async () => {}),
+      abort: vi.fn(async () => { running = false; }),
+      close: vi.fn(async () => { running = false; queue.end(); }),
+      isTurnRunning: () => running,
+      setInteractionResolver: vi.fn(),
+      getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+    };
+    const oldSession = new Session({
+      id: 'orca-session', agentKind: 'claude-code', workDir: 'C:\\repo', turnStallMs: 0,
+      logger: createConsoleLogger('orca-pending-questions'),
+      capabilities: { sameTurnSteer: { supported: true } } as never,
+      handle: handle as never,
+    });
+    const events: AgentEvent[] = [];
+    oldSession.onEvent((event) => events.push(event));
+    const resolvers: Array<(decision: InteractionDecision) => void> = [];
+    oldSession.setInteractionListener(() =>
+      new Promise<InteractionDecision>((resolve) => { resolvers.push(resolve); }));
+    const newSession = createSession({ id: 'orca-session', workDir: 'C:\\repo' });
+    let live: MakerSendTransactionSession | undefined =
+      oldSession as unknown as MakerSendTransactionSession;
+    let hydrated = false;
+    const { deps } = createDeps({
+      getSession: () => live,
+      isOrcaMcpHydrated: () => hydrated,
+      synthesizeOrcaVendorOptionsFromDb: vi.fn(async () => true),
+      closeSession: vi.fn(async () => { live = undefined; await oldSession.close(); }),
+      bootstrapSession: vi.fn(async () => {
+        hydrated = true;
+        live = newSession;
+        return { session: newSession, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+      }),
+    });
+    const transaction = createMakerSendTransaction(deps);
+    const createOpts: MakerSessionCreateOpts = {
+      id: 'orca-session',
+      agentKind: 'claude-code',
+      workingDir: 'C:\\repo',
+      model: 'test-model',
+      orcaRole: 'lead',
+    };
+    oldSession.setAsyncQuestionAnswerDispatcher(async (text, _signal, requestId) => {
+      const result = await transaction.sendToAgentAccepted('orca-session', text, createOpts, {
+        [ASYNC_QUESTION_ANSWER]: true,
+      });
+      if (!result.accepted) throw new Error(`answer ${requestId} was not accepted`);
+    });
+    const endTurn = async () => {
+      running = false;
+      queue.push({ type: 'done', source: 'claude-code', data: {} });
+      await vi.waitFor(() => expect(oldSession.isTurnRunning()).toBe(false));
+    };
+    const pendingIds = () =>
+      oldSession.manageAsyncUserQuestions({ action: 'list' }).questions?.map((q) => q.request_id);
+    try {
+      await oldSession.send('start collaboration');
+      const receipt = oldSession.askUserQuestionAsync([
+        { question: 'First?', options: [{ label: 'one' }] },
+        { question: 'Second?', options: [{ label: 'two' }] },
+        { question: 'Third?', options: [{ label: 'three' }] },
+      ]);
+      expect(receipt.pending_count).toBe(3);
+      await endTurn();
+
+      const [firstId, secondId, thirdId] = receipt.questions.map((q) => q.request_id);
+      resolvers[2]({ kind: 'ask_user_question', answers: { 'Third?': 'third-answer' } });
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(pendingIds()).toEqual([firstId, secondId]));
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(handle.send).mock.calls[1])).toContain('third-answer');
+      await expect(oldSession.submitAsyncQuestionAnswer(thirdId!, {
+        kind: 'ask_user_question', answers: { 'Third?': 'third-answer' },
+      })).resolves.toBe(false);
+      expect(handle.send).toHaveBeenCalledTimes(2);
+      await endTurn();
+
+      resolvers[0]({ kind: 'ask_user_question', answers: { 'First?': 'first-answer' } });
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledTimes(3));
+      await vi.waitFor(() => expect(pendingIds()).toEqual([secondId]));
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(handle.send).mock.calls[2])).toContain('first-answer');
+      await endTurn();
+
+      resolvers[1]({ kind: 'ask_user_question', answers: { 'Second?': 'second-answer' } });
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledTimes(4));
+      await vi.waitFor(() => expect(pendingIds()).toEqual([]));
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(events.filter((event) => event.type === 'interaction_dismissed')).toEqual([]);
+      await endTurn();
+
+      await expect(transaction.sendToAgentAccepted('orca-session', 'next please', createOpts))
+        .resolves.toMatchObject({ accepted: true });
+      expect(deps.closeSession).toHaveBeenCalledTimes(1);
+      expect(deps.bootstrapSession).toHaveBeenCalledTimes(1);
+      expect(newSession.send).toHaveBeenCalledOnce();
+      expect(handle.send).toHaveBeenCalledTimes(4);
+      expect(events.filter((event) => event.type === 'interaction_dismissed')).toEqual([]);
+    } finally {
+      await oldSession.close().catch(() => undefined);
+    }
+  });
+
   it('rebuilds an idle live Orca session on request and leaves a hydrated one alone', async () => {
     const oldSession = createSession({
       id: 'orca-session',
@@ -7156,7 +7297,7 @@ describe('message source notes', () => {
   const phoneNote =
     '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
     + '本轮用户在手机「iPhone」(device_id: phone-1) 上远程操作本机「Mac」(device_id: mac-1)。'
-    + '给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
+    + '给用户看的图片直接放进正文，本地图片先用 media 的 import_image。PDF、压缩包或用户要保存的原图用 deliver_files 交付，手机可预览支持的格式、保存或分享。给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
   const pcNote =
     '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
     + '本轮用户在另一台电脑「Office PC」(device_id: pc-1) 上远程操作本机「Mac」(device_id: mac-1)。';
@@ -7489,6 +7630,179 @@ describe('message source notes', () => {
     );
     expect(persistedMeta(deps).sourcePlugin).toEqual({ pluginId: 'gh-1', name: 'Reviewer' });
     expect(persistedMeta(deps)).not.toHaveProperty('origin');
+  });
+
+  it.each(['bypassPermissions', 'auto', 'ask'] as const)('keeps the host mode %s throughout a shared member turn', async mode => {
+    const { forgetNotedChannelSessionsForTest } = await import('../../im/shared/channelSessionLanes.js');
+    const id = `shared-member-${mode}`;
+    const stopped = Promise.withResolvers<void>();
+    const logger = createConsoleLogger('shared-member');
+    const agent = new CodexAgent({
+      binaryPath: process.execPath, runtimeConfig: {}, logger,
+      auth: { getState: vi.fn(), triggerLogin: vi.fn(), logout: vi.fn(), getAuthEnv: vi.fn() },
+    });
+    const setPermissionMode = vi.fn();
+    const send = vi.fn(async (_message: UserMessage, options: SessionSendOptions = {}) => {
+      expect(isSharedGuestTurnActive(id)).toBe(true);
+      expect(setPermissionMode).not.toHaveBeenCalled();
+      expect(options[AUTO_REVIEW_USER_INTENT]).toBe('');
+      if (mode === 'bypassPermissions') {
+        expect(options.turnPermissionPolicy).toBeUndefined();
+        expect(isSharedGuestMemoryBlocked(id)).toBe(true);
+        expect(isSharedGuestMemoryConfirmedForTurn(session)).toBe(false);
+      } else {
+        expect(isSharedGuestMemoryBlocked(id)).toBe(false);
+        expect(isSharedGuestMemoryConfirmedForTurn(session)).toBe(true);
+        const policy = options.turnPermissionPolicy;
+        expect(policy?.autoReviewContext?.requesterAuthority).toBe('guest');
+        expect(policy?.forceConfirmToolCall('mcp__cindy_memory__call_tool', { name: 'memory_read' })).toBe(true);
+        expect(policy?.forceConfirmToolCall('powershell', { command: 'rg actor' })).toBe(false);
+      }
+    });
+    const session = new Session({
+      id, agentKind: 'codex', workDir: process.cwd(), permissionMode: mode, turnStallMs: 0,
+      logger, capabilities: agent.capabilities,
+      handle: {
+        id, agentKind: 'codex', model: 'test-model', send, setPermissionMode,
+        steer: vi.fn(), abort: vi.fn(), getUsageSnapshot: vi.fn(), setInteractionResolver: vi.fn(), isTurnRunning: () => false,
+        events: async function* () { await stopped.promise; }, close: async () => stopped.resolve(),
+      },
+    });
+    const { deps } = createDeps({ getSession: () => session });
+    try {
+      const result = await createMakerSendTransaction(deps).sendToAgentAccepted(id, 'hello', undefined, {
+        persistUserMessage: {
+          clientId: 'guest-input', content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: id },
+        },
+      });
+      expect(result.accepted).toBe(true);
+      expect(send).toHaveBeenCalledOnce();
+      expect(session.stablePermissionModeState).toEqual({ mode, generation: 0 });
+    } finally {
+      await session.close();
+      forgetNotedChannelSessionsForTest();
+    }
+    expect(isSharedGuestTurnActive(id)).toBe(false);
+    expect(isSharedGuestMemoryBlocked(id)).toBe(false);
+    expect(isSharedGuestMemoryConfirmedForTurn(session)).toBe(false);
+  });
+
+  it('keeps guest policy during an in-flight permission switch and revalidates memory once settled', async () => {
+    const { forgetNotedChannelSessionsForTest } = await import('../../im/shared/channelSessionLanes.js');
+    const id = 'shared-member-mode-switching';
+    const logger = createConsoleLogger('shared-member-switching');
+    const agent = new CodexAgent({
+      binaryPath: process.execPath, runtimeConfig: {}, logger,
+      auth: { getState: vi.fn(), triggerLogin: vi.fn(), logout: vi.fn(), getAuthEnv: vi.fn() },
+    });
+    let modeState: { mode: 'ask' | 'auto' | 'bypassPermissions' | null; generation: number } | null = null;
+    let status: 'active' | 'closed' = 'active';
+    const statusListeners = new Set<(next: 'active' | 'closed') => void>();
+    let observedOptions: SessionSendOptions | undefined;
+    let blockedDuringSend: boolean | undefined;
+    const session = createSession({
+      id,
+      agentKind: 'codex',
+      capabilities: agent.capabilities,
+      getStatus: () => status,
+      send: vi.fn(async (_message: UserMessage | string, options?: SessionSendOptions) => {
+        observedOptions = options;
+        await options?.afterTurnReserved?.();
+        blockedDuringSend = isSharedGuestMemoryBlocked(id);
+        return { accepted: true } satisfies SessionSendResult;
+      }),
+    });
+    Object.defineProperty(session, 'stablePermissionModeState', {
+      configurable: true,
+      get: () => modeState,
+    });
+    (session as unknown as {
+      getTurnGeneration: () => number;
+      getObservedCurrentTurnTerminal: () => { generation: number; kind: 'none' };
+      onEvent: () => () => void;
+      onStatusChange: (fn: (next: 'active' | 'closed') => void) => () => void;
+    }).getTurnGeneration = () => 1;
+    (session as unknown as {
+      getObservedCurrentTurnTerminal: () => { generation: number; kind: 'none' };
+    }).getObservedCurrentTurnTerminal = () => ({ generation: 0, kind: 'none' });
+    (session as unknown as { onEvent: () => () => void }).onEvent = () => () => {};
+    (session as unknown as {
+      onStatusChange: (fn: (next: 'active' | 'closed') => void) => () => void;
+    }).onStatusChange = (fn) => {
+      statusListeners.add(fn);
+      return () => statusListeners.delete(fn);
+    };
+    const { deps } = createDeps({ getSession: () => session });
+    try {
+      const result = await createMakerSendTransaction(deps).sendToAgentAccepted(id, 'hello', undefined, {
+        persistUserMessage: {
+          clientId: 'guest-switching-input', content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: id },
+        },
+      });
+      expect(result.accepted).toBe(true);
+      expect(observedOptions?.turnPermissionPolicy?.autoReviewContext?.requesterAuthority).toBe('guest');
+      expect(blockedDuringSend).toBe(true);
+      expect(isSharedGuestMemoryBlocked(id)).toBe(true);
+
+      modeState = { mode: 'auto', generation: 1 };
+      expect(isSharedGuestMemoryBlocked(id)).toBe(false);
+      expect(isSharedGuestMemoryConfirmedForTurn(session)).toBe(true);
+
+      modeState = { mode: 'bypassPermissions', generation: 2 };
+      expect(isSharedGuestMemoryBlocked(id)).toBe(true);
+      expect(isSharedGuestMemoryConfirmedForTurn(session)).toBe(false);
+    } finally {
+      status = 'closed';
+      for (const listener of [...statusListeners]) listener('closed');
+      forgetNotedChannelSessionsForTest();
+    }
+    expect(isSharedGuestTurnActive(id)).toBe(false);
+    expect(isSharedGuestMemoryBlocked(id)).toBe(false);
+  });
+
+  it('uses owner memory confirmation when a shared task has no explicit permission mode set', async () => {
+    const { forgetNotedChannelSessionsForTest } = await import('../../im/shared/channelSessionLanes.js');
+    const id = 'shared-member-default-mode';
+    const stopped = Promise.withResolvers<void>();
+    const logger = createConsoleLogger('shared-member-default');
+    const agent = new CodexAgent({
+      binaryPath: process.execPath, runtimeConfig: {}, logger,
+      auth: { getState: vi.fn(), triggerLogin: vi.fn(), logout: vi.fn(), getAuthEnv: vi.fn() },
+    });
+    const send = vi.fn(async (_message: UserMessage, options: SessionSendOptions = {}) => {
+      expect(isSharedGuestTurnActive(id)).toBe(true);
+      expect(options.turnPermissionPolicy?.autoReviewContext?.requesterAuthority).toBe('guest');
+      expect(isSharedGuestMemoryBlocked(id)).toBe(false);
+      expect(isSharedGuestMemoryConfirmedForTurn(session)).toBe(true);
+    });
+    const session = new Session({
+      id, agentKind: 'codex', workDir: process.cwd(), turnStallMs: 0,
+      logger, capabilities: agent.capabilities,
+      handle: {
+        id, agentKind: 'codex', model: 'test-model', send, setPermissionMode: vi.fn(),
+        steer: vi.fn(), abort: vi.fn(), getUsageSnapshot: vi.fn(), setInteractionResolver: vi.fn(), isTurnRunning: () => false,
+        events: async function* () { await stopped.promise; }, close: async () => stopped.resolve(),
+      },
+    });
+    const { deps } = createDeps({ getSession: () => session });
+    try {
+      expect(session.stablePermissionModeState).toEqual({ mode: null, generation: 0 });
+      const result = await createMakerSendTransaction(deps).sendToAgentAccepted(id, 'hello', undefined, {
+        persistUserMessage: {
+          clientId: 'guest-default-mode-input', content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: id },
+        },
+      });
+      expect(result.accepted).toBe(true);
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+      forgetNotedChannelSessionsForTest();
+    }
+    expect(isSharedGuestTurnActive(id)).toBe(false);
+    expect(isSharedGuestMemoryBlocked(id)).toBe(false);
   });
 
   it('states shared-task member authorship and marks shared before prepareUnhealthySession runs', async () => {
@@ -7856,7 +8170,8 @@ describe('session-agent-switch handoff injection', () => {
       persistUserMessage: { clientId: queued.clientId, content, delivery: 'turn' },
     });
     expect(session.send).toHaveBeenCalled();
-    expect(vi.mocked(session.send).mock.lastCall?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(request);
+    expect(vi.mocked(session.send).mock.lastCall?.[1]?.[AUTO_REVIEW_USER_INTENT])
+      .toEqual({ earlierUserMessages: ['Send the old report.'], currentUserMessage: request });
     const stored = vi.mocked(deps.createDbMessage).mock.lastCall?.[1];
     expect(stored?.agentMeta?.autoReviewUserText).toBe(` ${request}`);
     expect(restoreAutoReviewUserIntent([{ clientId: queued.clientId, role: 'user', content,
@@ -8075,21 +8390,57 @@ describe('session-agent-switch handoff injection', () => {
     const opts = vi.mocked(session.send).mock.calls[0]![1]!;
     expect(opts[MAIN_OWNED_SEND_CONTEXT]).toBeUndefined();
     expect(opts[AUTO_REVIEW_USER_INTENT]).toEqual({
-      earlierUserMessages: [],
+      earlierUserMessages: ['Deploy now.'],
       currentUserMessage: '',
       currentUserReferences: {
         attachments: { images: 1, files: 0 },
         readOnlyAttachmentPaths: [managedShot],
       },
     });
-    expect(appendAutoReviewUserIntent('Deploy now.', 'decorated', opts)).toEqual({
-      earlierUserMessages: [],
+    expect(appendAutoReviewUserIntent('Unrelated.', 'decorated', opts)).toEqual({
+      earlierUserMessages: ['Deploy now.'],
       currentUserMessage: '',
       currentUserReferences: {
         attachments: { images: 1, files: 0 },
         readOnlyAttachmentPaths: [managedShot],
       },
     });
+  });
+
+  it.each([['sourcePlugin', { sourcePlugin: { pluginId: 'plugin' } }], ['botTaskCoordination', { botTaskCoordination: { id: 'task' } }]])(
+    'does not extend earlier instructions to a verified-text attachment from %s', async (_name, source) => {
+      const { deps, session } = createDeps({ readAutoReviewHistory: async () => [{
+        clientId: 'earlier', role: 'user', content: 'Deploy now.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Deploy now.' },
+      }] });
+      await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', { type: 'user', content: [{ type: 'image', path: '/new.png' }] }, undefined, {
+        [AUTO_REVIEW_SOURCE_CONTENT]: 'Send this.',
+        persistUserMessage: {
+          clientId: 'current', content: JSON.stringify({ text: 'Send this.', images: [{ url: 'cindy-media://blobs/new.png' }] }),
+          [AUTO_REVIEW_SOURCE_CONTENT]: 'Send this.', ...source,
+        } as never,
+      });
+      const intent = vi.mocked(session.send).mock.lastCall?.[1]?.[AUTO_REVIEW_USER_INTENT];
+      expect(JSON.stringify(intent)).not.toContain('Deploy now.');
+      expect(typeof intent === 'string' ? intent : intent?.currentUserMessage).toBe('Send this.');
+    },
+  );
+
+  it.each(['', 'Send this.'])('does not extend earlier instructions to an unverified attachment with caption %j', async (caption) => {
+    const { deps, session } = createDeps({ readAutoReviewHistory: async () => [{
+      clientId: 'earlier', role: 'user', content: 'Deploy now.',
+      agentMeta: { delivery: 'turn', autoReviewUserText: 'Deploy now.' },
+    }] });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', { type: 'user', content: [{ type: 'image', path: '/new.png' }] }, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: caption,
+      persistUserMessage: {
+        clientId: 'current', content: JSON.stringify({ text: caption, images: [{ url: 'cindy-media://blobs/new.png' }] }),
+        [AUTO_REVIEW_SOURCE_CONTENT]: undefined,
+      },
+    });
+    const intent = vi.mocked(session.send).mock.lastCall?.[1]?.[AUTO_REVIEW_USER_INTENT];
+    expect(JSON.stringify(intent)).not.toContain('Deploy now.');
+    expect(typeof intent === 'string' ? intent : intent?.currentUserMessage).toBe(caption);
   });
 
   it('attaches managed readOnlyAttachmentPaths for Desktop turns with authored text and media blobs', async () => {
@@ -10186,6 +10537,94 @@ describe('Agent prewarm', () => {
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ userPrompt: 'mine', workingDir: '/repo' }));
     expect(live?.send).toHaveBeenCalledOnce();
   });
+});
+
+describe('inline media continuation', () => {
+  const trigger = {
+    clientId: 'continue-ui', content: CONTINUE_AFTER_ERROR_PROMPT, delivery: 'turn',
+    [FORWARDED_REQUEST_RECEIPT]: { kind: 'delegated-continuation', interrupted: true } as const,
+  };
+
+  it('opens without the queued native id and attaches the handoff only to the outgoing continuation', async () => {
+    const session = createSession({ agentKind: 'acp' });
+    let pending: string | null = null;
+    const { deps } = createDeps({
+      prepareUnhealthySession: async (_id, _retry, _fresh, _userInitiated, manual) => {
+        if (manual) pending = 'Page one is complete';
+        return !!manual;
+      },
+      getSession: () => undefined,
+      reconcileCreateOptsWithDb: async (_id, opts) => { if (pending) opts.resumeSessionId = undefined; },
+      bootstrapSession: vi.fn(async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+      peekPendingHandoff: async () => pending,
+      consumePendingHandoff: () => { pending = null; },
+    });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', CONTINUE_AFTER_ERROR_PROMPT, {
+      agentKind: 'acp', workingDir: '/repo', resumeSessionId: 'over-limit',
+    }, { persistUserMessage: trigger });
+    expect(deps.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ resumeSessionId: undefined }));
+    expect(session.send).toHaveBeenCalledOnce();
+    const sent = vi.mocked(session.send).mock.calls[0][0];
+    const wire = typeof sent === 'string' ? sent : sent.content;
+    expect(wire).toContain('Page one is complete');
+    expect(wire).toContain(CONTINUE_AFTER_ERROR_PROMPT);
+    expect(pending).toBeNull();
+  });
+
+  it.each(['owner', 'guest', 'device', 'mobile', 'ordinary'] as const)(
+    'allows only the local owner to request manual recovery on an active shared task (%s)', async scenario => {
+      const shared = await import('../../device-link/sharedTaskDispatch.js');
+      const lanes = await import('../../im/shared/channelSessionLanes.js');
+      const sessionId = 'active-shared-media';
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-shared-media-'));
+      const ownerPath = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((...parts) => path.join(dir, ...parts));
+      const active = vi.spyOn(shared, 'isSessionSharedTaskActive').mockImplementation(id => id === sessionId);
+      const prepareUnhealthySession = vi.fn(async () => {
+        expect(lanes.isSharedChannelSession(sessionId)).toBe(true);
+        return false;
+      });
+      const { deps } = createDeps({ prepareUnhealthySession }, createSession({ id: sessionId, agentKind: 'acp' }));
+      const content = scenario === 'ordinary' ? 'next question' : CONTINUE_AFTER_ERROR_PROMPT;
+      try {
+        await createMakerSendTransaction(deps).sendToAgentAccepted(sessionId, content, undefined, {
+          fromDeviceLinkClient: scenario === 'device', fromMobileClient: scenario === 'mobile',
+          persistUserMessage: scenario === 'ordinary' ? { clientId: 'ordinary', content } : {
+            ...trigger,
+            ...(scenario === 'guest' ? {
+              sharedTaskAuthor: { memberId: 'm1', displayName: 'Guest', accountId: 'guest', sharedTaskId: 'shared', sessionId },
+            } : {}),
+          },
+        });
+        if (scenario === 'owner') {
+          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false, true);
+        } else {
+          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false);
+        }
+      } finally {
+        active.mockRestore();
+        ownerPath.mockRestore();
+        lanes.forgetNotedChannelSessionsForTest();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(['automatic', 'device', 'mobile', 'unmarked', 'schedule', 'app exit'] as const)(
+    'does not mark %s as a manual desktop error continuation', async scenario => {
+      const prepareUnhealthySession = vi.fn(async () => false);
+      const { deps } = createDeps({ prepareUnhealthySession });
+      const content = scenario === 'app exit' ? CONTINUE_AFTER_APP_EXIT_PROMPT : CONTINUE_AFTER_ERROR_PROMPT;
+      await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', content, undefined, {
+        fromDeviceLinkClient: scenario === 'device', fromMobileClient: scenario === 'mobile',
+        persistUserMessage: {
+          ...trigger, content, autoResume: scenario === 'automatic',
+          [FORWARDED_REQUEST_RECEIPT]: scenario === 'unmarked' ? undefined : trigger[FORWARDED_REQUEST_RECEIPT],
+          ...(scenario === 'schedule' ? { origin: { kind: 'scheduler', scheduleId: 's', runId: 'r' } } : {}),
+        },
+      });
+      expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, false);
+    },
+  );
 });
 
 describe('shared ownership rejection during lazy send', () => {

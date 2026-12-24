@@ -9,6 +9,7 @@ struct UsageEntry: TimelineEntry {
   var scope = ""
   var path: [String] = []
   var parent: WidgetSource? = nil
+  var page = 0
 }
 
 struct UsageProvider<Configuration: UsageWidgetConfiguration>: AppIntentTimelineProvider {
@@ -35,7 +36,8 @@ struct UsageProvider<Configuration: UsageWidgetConfiguration>: AppIntentTimeline
     if let expansion, expanded != nil { dates = (dates + [expansion.until]).sorted() }
     let entries = dates.map { date in
       if let expansion, let expanded, date < expansion.until {
-        return UsageEntry(date: date, state: expanded.state, scope: scope, path: expansion.path, parent: expanded.parent)
+        return UsageEntry(date: date, state: expanded.state, scope: scope, path: expansion.path, parent: expanded.parent,
+                          page: expansion.page)
       }
       return UsageEntry(date: date, state: resolved.state, pinnedCount: resolved.pinnedCount, scope: scope)
     }
@@ -117,7 +119,7 @@ struct UsageWidgetRoot: View {
         #endif
       } else if quota {
         QuotaWidgetView(state: entry.state, now: entry.date, pinnedCount: entry.pinnedCount,
-                        scope: entry.scope, path: entry.path, parent: entry.parent)
+                        scope: entry.scope, path: entry.path, parent: entry.parent, page: entry.page)
       } else {
         UsageWidgetView(state: entry.state, now: entry.date)
       }

@@ -255,6 +255,18 @@ afterEach(() => {
 });
 
 describe('ContextWindowBudgetChip', () => {
+  it.each([190_400, 244_800])('explains the native ceiling only when the task threshold reaches it: %i', async limit => {
+    const codexContext = { contextWindow: 272_000, usableContextWindow: 258_400, autoCompactTokenLimit: limit };
+    Object.assign(window.electronAPI.maker, { getModelContextLimit: vi.fn().mockResolvedValue({ codexContext }) });
+    render(<ContextCapacityRing sessionId={SESSION_ID} contextTokens={27_200} model="gpt" providerId="xd"
+      vendorKey="codex" sdkContextWindow={258_400} />);
+    await screen.findByText('10%');
+    fireEvent.click(document.querySelector('[data-context-window-budget-chip]')!);
+    fireEvent.click(await screen.findByText('ccAgent.contextRingPanel.technical'));
+    expect(screen.getByText(/advanced.codexContextValues/).textContent).toContain(limit.toLocaleString());
+    expect(Boolean(screen.queryByText(/compaction.codexCeiling/))).toBe(limit === 244_800);
+  });
+
   it.each([false, true])('shows the native task percentage for remote=%s', async remote => {
     const native = { contextWindow: 100_000, usableContextWindow: 95_000, autoCompactTokenLimit: 90_000 };
     const getModelContextLimit = vi.fn().mockResolvedValue({ codexContext: remote ? { ...native, contextWindow: 200_000 } : native });
@@ -271,7 +283,7 @@ describe('ContextWindowBudgetChip', () => {
       }]);
     }
   });
-  it('uses the shared provider window, keeps native usage and saves the tier on the local task', async () => {
+  it('uses the shared provider window, allows raising to catalog max, reads share-scoped limit, and saves the tier on the local task', async () => {
     const getBounds = vi.fn().mockResolvedValue(boundsView({
       defaultWindow: 272_000, maxWindow: 1_000_000, modelLimit: 272_000,
       defaultEffectiveWindow: 272_000, maxEffectiveWindow: 1_000_000,
@@ -281,22 +293,23 @@ describe('ContextWindowBudgetChip', () => {
       codexContext: { contextWindow: 536_000, usableContextWindow: 509_200, autoCompactTokenLimit: 482_400 },
     });
     Object.assign(window.electronAPI.maker, { getModelContextLimit });
-    mockModelContextLimit.mockReturnValue({ limit: 272_000, isCustomized: true });
+    mockModelContextLimit.mockReturnValue({ limit: null, isCustomized: false });
     render(<ContextCapacityRing sessionId={SESSION_ID} contextTokens={53_600} model="gpt-6.3-astra"
       providerId="xd" vendorKey="codex" sdkContextWindow={509_200} agentDeviceId="share:team"
       providers={sharedCodexCatalog()} />);
     expect(await screen.findByText('10%')).toBeTruthy();
     const rows = await openTierCard();
-    expect(tierTokens()).toEqual(['268000', '536000']);
+    expect(tierTokens()).toEqual(['536000', '1000000']);
     expect(checkedOf(document, '536000')).toBe(true);
-    expect(screen.getByText('ccAgent.contextRingPanel.remoteModelSettings')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'ccAgent.contextRingPanel.modelSettings' })).toBeNull();
-    expect(mockModelContextLimitTarget).toHaveBeenLastCalledWith(null);
+    expect(screen.getByRole('button', { name: 'ccAgent.contextRingPanel.modelSettings' })).toBeTruthy();
+    expect(mockModelContextLimitTarget).toHaveBeenLastCalledWith({
+      agent: 'codex', providerId: 'xd', modelId: 'gpt-6.3-astra', agentDeviceId: 'share:team',
+    });
     expect(mockGetModelsForVendor).not.toHaveBeenCalled();
-    getBounds.mockResolvedValue(boundsView({ defaultWindow: 272_000, budget: 268_000 }));
-    fireEvent.click(rows[0]);
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(SESSION_ID, { contextWindowBudget: 268_000 }));
-    await waitFor(() => expect(checkedOf(document, '268000')).toBe(true));
+    getBounds.mockResolvedValue(boundsView({ defaultWindow: 272_000, budget: 1_000_000 }));
+    fireEvent.click(rows[1]);
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(SESSION_ID, { contextWindowBudget: 1_000_000 }));
+    await waitFor(() => expect(checkedOf(document, '1000000')).toBe(true));
     expect(window.electronAPI.deviceLink.invoke).not.toHaveBeenCalled();
   });
 
@@ -321,7 +334,7 @@ describe('ContextWindowBudgetChip', () => {
       providers: sharedCodexCatalog() });
     const rows = await openTierCard();
     await waitFor(() => expect(checkedOf(document, '268000')).toBe(true));
-    expect(tierTokens()).toEqual(['268000', '536000']);
+    expect(tierTokens()).toEqual(['268000', '536000', '1000000']);
     fireEvent.click(rows[1]);
     if (deviceId) {
       await waitFor(() => expect(invoke).toHaveBeenCalledWith(deviceId, 'maker:set-context-window-budget', [SESSION_ID, null]));

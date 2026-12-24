@@ -106,6 +106,51 @@ describe('shared provider discovery', () => {
     expect(previous[0].discoveredMetadata.supportsImageInput).toBe(false);
   });
 
+  it.each([
+    ['https://opencode.ai/zen/v1/models', false],
+    ['https://opencode.ai/inference/v1/models', false],
+    ['https://opencode.ai/zen/go/v1/models', false],
+    ['https://opencode.ai/inference/go/v1/models', false],
+    ['https://proxy.example/zen/go/v1/models', true],
+  ])('classifies OpenCode discovery without replacing model capabilities: %s', (sourceUrl, nonChatSelectable) => {
+    const specialized = [
+      { id: 'jev-1.16', type: 'decision' },
+      { id: 'minimax-h3-video', type: 'video' },
+      { id: 'minimax-h3-image', type: 'image' },
+    ];
+    const embedding = { id: 'text-embedding-3-small', type: 'embedding' };
+    const discovered = parseModelsListResponse({ data: [
+      ...specialized,
+      embedding,
+      { id: 'project-image', type: 'image', mode: 'image_generation' },
+      { id: 'glm-5.3-fast', type: 'chat' },
+      { id: 'legacy-model' },
+    ] }, sourceUrl)!;
+    const models = mergeDiscoveredRuntimeModels([], discovered);
+    const runtime = { baseUrl: sourceUrl.replace(/\/models$/, ''), wireProtocol: 'openai-chat' as const, models };
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const provider = buildUserProvider({ id: 'opencode-probe', name: 'OpenCode', runtimes: { [agent]: runtime } });
+      const chatIds = provider.models[agent]!
+        .filter(model => isAgentSelectableModel(model, { userProvider: true }))
+        .map(model => model.id);
+      expect(chatIds).toEqual([
+        ...(nonChatSelectable ? specialized.map(model => model.id) : []),
+        'glm-5.3-fast',
+        'legacy-model',
+      ]);
+      expect(provider.embeddingModels?.map(model => model.id)).toContain(embedding.id);
+      expect(provider.imageModels?.map(model => model.id)).toContain('project-image');
+    }
+    const refreshed = mergeDiscoveredRuntimeModels(models, parseModelsListResponse({
+      data: [{ id: 'jev-1.16', type: 'chat' }],
+    }, sourceUrl)!);
+    const provider = buildUserProvider({ id: 'opencode-probe', name: 'OpenCode', runtimes: {
+      pi: { ...runtime, models: refreshed },
+    } });
+    expect(provider.models.pi?.some(model => model.id === 'jev-1.16' &&
+      isAgentSelectableModel(model, { userProvider: true }))).toBe(true);
+  });
+
   it('keeps coarse OpenCode media types while excluding document MIME from vision', () => {
     for (const sourceUrl of ['https://opencode.ai/zen/go/v1/models', 'https://opencode.ai/zen/v1/models']) {
       const [model] = parseModelsListResponse({ data: [{ id: 'media-model', modalities: {
@@ -619,6 +664,83 @@ describe('Sub2API Codex manifest reasoning', () => {
       { id: 'go-disabled', capabilities: { reasoning: { supported: false, effort: levels } } },
     ] }, 'https://opencode.ai/zen/go/v1/models')!;
     expect(models.map(model => model.discoveredMetadata?.efforts)).toEqual([['high', 'low'], ['high', 'low'], []]);
+  });
+});
+
+describe('string-array reasoning effort declarations', () => {
+  const vercelUrl = 'https://ai-gateway.vercel.sh/v1/models';
+  const entries = [
+    ['reasoning.supportedEfforts', (values: unknown) => ({
+      record: { reasoning: { supportedEfforts: values } }, sourceUrl: undefined as string | undefined,
+    })],
+    ['reasoning.supported_efforts', (values: unknown) => ({
+      record: { reasoning: { supported_efforts: values } }, sourceUrl: undefined as string | undefined,
+    })],
+    ['record.supported_efforts', (values: unknown) => ({
+      record: { supported_efforts: values }, sourceUrl: undefined as string | undefined,
+    })],
+    ['Vercel reasoning_options', (values: unknown) => ({
+      record: { type: 'language', reasoning_options: [{ type: 'effort', values }] }, sourceUrl: vercelUrl,
+    })],
+  ] as const;
+  const discover = (entry: (typeof entries)[number][1], values: unknown, extra: Record<string, unknown> = {}) => {
+    const { record, sourceUrl } = entry(values);
+    return parseModelsListResponse({ data: [{ id: 'x', ...record, ...extra }] }, sourceUrl)![0].discoveredMetadata;
+  };
+
+  it.each(entries)('keeps known levels in supplier order and drops unknown duplicates for %s', (_name, entry) => {
+    expect(discover(entry, ['low', 'high', 'future', 'low'])?.efforts).toEqual(['low', 'high']);
+  });
+
+  it.each(entries)('returns undefined for all-unknown levels for %s', (_name, entry) => {
+    expect(discover(entry, ['future'])?.efforts).toBeUndefined();
+  });
+
+  it.each(entries)('returns [] for none-only and none plus unknown levels for %s', (_name, entry) => {
+    expect(discover(entry, ['none'])?.efforts).toEqual([]);
+    expect(discover(entry, ['none', 'future'])?.efforts).toEqual([]);
+  });
+
+  it.each(entries)('returns [] for an explicit empty declaration for %s', (_name, entry) => {
+    expect(discover(entry, [])?.efforts).toEqual([]);
+  });
+
+  it.each(entries)('returns undefined for malformed levels for %s', (_name, entry) => {
+    expect(discover(entry, ['low', 42])?.efforts).toBeUndefined();
+    expect(discover(entry, [{ value: 'low' }])?.efforts).toBeUndefined();
+    expect(discover(entry, 'low')?.efforts).toBeUndefined();
+  });
+
+  it('returns undefined when a Vercel effort option has no values', () => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', type: 'language',
+      reasoning_options: [{ type: 'effort' }] }] }, vercelUrl)!;
+    expect(model.discoveredMetadata?.efforts).toBeUndefined();
+  });
+
+  it.each([
+    ['reasoning.supportedEfforts', (values: unknown) => ({ reasoning: { supportedEfforts: values } })],
+    ['reasoning.supported_efforts', (values: unknown) => ({ reasoning: { supported_efforts: values } })],
+    ['record.supported_efforts', (values: unknown) => ({ supported_efforts: values })],
+  ])('does not let a lower field overwrite an invalid higher field for %s', (_name, build) => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', ...build(['future']),
+      supported_reasoning_levels: [{ effort: 'high' }] }] })!;
+    expect(model.discoveredMetadata?.efforts).toBeUndefined();
+  });
+
+  it('does not let an explicit reasoning denial overwrite invalid Vercel values', () => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', type: 'language', reasoning: false,
+      reasoning_options: [{ type: 'effort', values: ['future'] }] }] }, vercelUrl)!;
+    expect(model.discoveredMetadata?.efforts).toBeUndefined();
+  });
+
+  it('keeps a known defaultEffort and drops an unknown one alongside normalized levels', () => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x',
+      reasoning: { supportedEfforts: ['low', 'future'], defaultEffort: 'future' } }] })!;
+    expect(model.discoveredMetadata?.efforts).toEqual(['low']);
+    expect(model.discoveredMetadata?.defaultEffort).toBeUndefined();
+    const [known] = parseModelsListResponse({ data: [{ id: 'x',
+      reasoning: { supportedEfforts: ['low', 'future'], defaultEffort: 'low' } }] })!;
+    expect(known.discoveredMetadata?.defaultEffort).toBe('low');
   });
 });
 

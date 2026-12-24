@@ -12,6 +12,12 @@
 
 仅在被控端声明 `desktopFiles: true` 且获得完整桌面控制权后使用[文件清单、分块与取消协议](protocol-compatibility/remote-desktop-files.md)。旧端继续原有图文剪贴板流程。
 
+## 远程桌面多显示器独立窗口（多屏控多屏）
+
+- `RemoteDesktopCapabilities` 追加可选能力位 `multiDisplay?: true`（仅当被控端启用远程桌面、支持多路采集与按屏输入隔离且物理显示器数 > 1 时声明；Desktop Host 仅在 macOS/Windows 声明；handoff 与 liveScreen 能力裁剪白名单不包含该字段）。`op: "start"` 追加可选字段 `multiDisplay?: true`（禁止与 `handoff` 或 `screen` 同时传入）。
+- 仅当被控端声明 `capabilities.multiDisplay === true` 时，新版控制端才展示多屏标签页与独立窗口分离/合并入口，并在 `start` 请求中携带 `multiDisplay: true`，为同一被控主机的不同显示器并行持有独立租约与 WebRTC 会话；跨控制端互斥与抢占语义保持不变。
+- 滚动兼容：新版控制端连接未声明 `multiDisplay` 的旧被控端时不发送 `multiDisplay` 且隐藏多窗口入口，保持原有单窗口切换显示器流程；旧控制端连接新版被控端时忽略 `capabilities.multiDisplay` 且 `start` 不带 `multiDisplay`，被控端照旧走单租约逻辑。仅当被控端同时声明 `capabilities.channelRequests === true` 与 `capabilities.multiDisplay === true` 时，`switchDisplay` 才走既有 WebRTC 控制数据通道；不支持无感视频切换的被控端返回 `DESKTOP_CHANNEL_UNSUPPORTED`（旧端返回 `INVALID_REQUEST`），控制端均自动回退信令转发，旧端不受影响。无新增中转帧、独立 IPC 通道或数据库迁移。
+
 ## 跨区供应商分享目录的只读核验
 
 - 官方签发区域的 `POST /api/device-link/provider-shares/x/session` 可追加 `directoryReadSupported: true`。仅当明确声明支持时，客户端向同一签发区域发送 `POST /x/directory`，请求体为 `{}`，认证为现有的 `ProviderShareGuest` 凭证，响应为 `{ shares: ReceivedShare[] }`。
@@ -81,6 +87,12 @@ try {
 - 只接受同账号控制端。来源须开启远程调用并通过远程模型范围，否则返回 `REMOTE_AGENT_PROVIDER_NOT_ALLOWED`；分享来宾和供应商组任务返回 `REMOTE_AGENT_UNSUPPORTED`。Host 仍不声明 `guestRelay`、`directGuestExecution`、`runtimeSelectionReceipt` 和 `nativeHistoryTransfer`。
 - 同账号控制端不变，照旧直接发起 `open`：旧 Host 仍以 `REMOTE_AGENT_UNSUPPORTED` 拒绝，新 Host 正常启动。
 
+## 远程任务的替身目录名
+
+- `maker:remote-agent:v1` 的 `open` 载荷追加可选 `acceptsWorkspaceNames: true`，由项目所在电脑声明。执行端只对带此声明的全新原生会话使用新目录名，并按原生会话编号记录；旧执行端忽略该字段，旧控制端不发送，两种组合都沿用 24 层 `p`。
+- 没有记录的原生会话一律沿用 24 层 `p`，包括升级前的会话和从其他电脑搬来的历史；分支沿用来源会话的目录名。项目层级过深时也沿用原目录。
+- 新目录名由执行端目录中的控制端标识推导，控制端与执行端各自计算，算法与层数不可变更。任务搬到旧执行端，或执行端降级后再升级时，历史中会同时出现两种目录。新控制端无论当前使用哪种目录都识别另一种，只用于解析收到的路径，发给模型的路径始终使用当前目录；执行端读取 Claude 超长工具结果文件时也接受同一任务的两种目录。目录名会遮住上级目录中的同名文件夹，因此固定用两个字符并避开常见文件夹名。
+
 ## Orca Worker 归档原因
 
 - `maker:remote-agent:v1` 的 `worker-archive` 请求追加可选 `acceptsArchiveReasons: true`。供应端只对带此声明的执行设备在本轮仍有未确认关闭的实例、停机标记或不可确认的中转运行时返回 `REMOTE_AGENT_WORKER_UNCLOSED`；未声明时照旧返回 `REMOTE_AGENT_UNAVAILABLE`。它不是停机回执，Worker 保留。旧供应端忽略该字段。
@@ -112,6 +124,27 @@ try {
 `userMessage` 是必填纯文本。宿主清除控制字符和敏感内容后保留最多 300 个 Unicode 字符，清洗后为空时仍按旧规则处理错误。`userMessages` 可提供最多 16 条相同长度上限的翻译，键用语言标签，忽略无效项。显示端按自己的界面语言选择完整标签或基础语言，最后回退到 `userMessage`。首版唯一支持的 `action` 为 `open-plugin-settings`，插件有设置页且任务允许打开本机设置时才提供入口。未知动作被忽略。IM 展示同一提示，无自动重试或账号切换。
 
 任务错误照旧携带回退 `message`，新增 `reason: "acp-action-required"` 和可选 `actionRequired: { userMessages?, action? }`。原任务事件、消息内容和输入投影均可传递该对象，旧客户端可忽略它并使用 `message`。不新增通道或能力位，中转继续透传现有载荷。宿主日志只记录分类、已识别动作和是否提供翻译。
+
+## 远程桌面跨设备会话管控与独立锁屏
+
+- `RemoteDesktopCapabilities` 追加可选能力位 `sessionControl?: boolean` 与 `standaloneLock?: boolean`；`REMOTE_DESKTOP_CHANNEL` 追加同账号请求 `op: "sessions"`（标记为 background 调用，不抢占前台队列）、`op: "forceStop"`（可选 `peerDeviceId` 与 `lockScreen?: boolean`）及 `op: "lockScreen"`。
+- `sessions` 返回 `{ sessions: RemoteDesktopActiveSession[] }`，按 `(peerDeviceId, kind)` 聚合当前活跃桌面/交接/屏幕观察会话，不暴露租约密钥、窗口标题或屏幕内容。`forceStop` 终止匹配租约并标记为强制停止（避免被踢端静默重连），开启 `lockScreen: true` 时在终止后立即锁屏（无活跃会话时亦可执行锁屏）；`lockScreen` 在无活跃租约时直接锁定被控端系统屏幕。
+- 滚动兼容：新版控制端向未实现的旧被控端发送 `sessions` / `forceStop` / `lockScreen` 收到 `INVALID_REQUEST` / `INVALID_LEASE`（旧版解析器对未知无租约 op 先校验 `lease` 而返回 `INVALID_LEASE`）/ `CHANNEL_NOT_ALLOWED` / `DESKTOP_LOCK_UNAVAILABLE` 时，按设备与版本缓存降级状态并静默隐藏或置灰跨设备管控入口、提示升级，不再重复探测，不影响原有远程桌面连接；桌面端在启用 Standby 守护进程时同时汇合本机与守护进程会话，并兼容不识别新 op 的旧版守护进程。无新增中转帧、服务端接口或数据库迁移。
+
+## 远程电源控制扩展（关机与动作能力协商）
+
+- `WOL_WAKE_CHANNEL`（`device-link:wol:wake:v1`）的 `op: "power"` 将动作集合从 `sleep | restart` 扩展为 `sleep | restart | shutdown`，沿用同账号授权及本机「允许远程电源控制」显式开关。
+- `profile` 与 `probe` 响应追加可选字段 `supportedPowerActions?: ('sleep' | 'restart' | 'shutdown')[]`。新版控制端在 `remotePowerEnabled === true` 且未收到 `supportedPowerActions` 时按旧端回退为 `['sleep', 'restart']`，不展示关机入口；旧控制端忽略新增字段，继续按原有 `remotePowerEnabled` 逻辑工作。不新增中转帧或数据库迁移。
+
+## 企业与个人媒体模型
+
+Desktop 在 BYOK v3 目录请求头中声明 `byok_media_passthrough`，只接收服务端回显能力的直通模型。目录把完整别名、模态和接口系列单独存进 `mediaModels`，允许只有媒体的供应商。旧版加载失败时重拉目录。
+
+Node Host 读取同一快照，把已就绪企业连接的媒体模型交给 media 工具，其执行路径与 Desktop 相同。Host 的 media 工具只开放企业模型，不导入本机图片，也不解析本机路径。下载地址超出调用说明的范围时直接拒绝。401 后重读快照，不在 Host 内同步目录。Host 自行同步目录时同样声明这项能力。
+
+个人连接按预设 ID、地址、协议和请求路径匹配 `runtimes.pi.media`。旧版会忽略这个字段。媒体模型随预设更新，不写回连接配置。个人调用直连已匹配的供应商，企业直通只读取官方调用说明、使用当前成员凭据和完整别名。查询可在同一账号和端点下换 Key，切换账号或端点必须停止。401 最多刷新一次并只重试查询，403 不刷新。
+
+调用说明以 operation 的 `requires` 声明新能力。客户端丢弃未知说明字段、跳过不认识的操作，已知操作规范化后再存入任务快照。若目标操作需要升级，返回 `CLIENT_UPGRADE_REQUIRED`。启用 `strictInput` 时先校验原始请求，再注入模型和展开引用。异步查询遇到业务错误时，匹配状态码和错误字段才判失败，未确认的请求不自动重提。
 
 ## 本机企业 BYOK 模型转发
 
@@ -214,6 +247,8 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 - `provider-share:insights:v1` 的 `quota.accounts[].windows[]` 追加可选 append-only 字段 `models?: string[]`（最多 200 项、每项 1–256 字符、去重清洗；缺省表示不限模型，空数组表示不匹配任何模型），供多配额池插件引擎（如 Antigravity）在跨账号分享时保留各窗口所属模型 ID。
 - 旧接收端的 Zod 校验（非 `.strict()`）自动忽略未知字段，正常解析其余额度；新接收端智能路由优先按显式 `models` 匹配，不以窗口的周期分类决定模型范围；缺省时仍按整账号限额，仅对已知 Antigravity 的旧版模型分组标签（`labelHasModelScope` / `scopedLabelAppliesToModel`）隔离模型池，避免单一子池耗尽误判其他模型池为 `limited`。不新增通道或往返，自建中转按原通道透传。
+- Claude / OpenAI 分享额度的 `quota.accounts[]` 追加可选 `capacityTier?: string`（`[a-z0-9-]`，1–32 字符），值为 `normalizeCapacityPlanTier` 的档位键（如 `max-5x`、`team`、`pro-lite`），只用于合并余量时的容量加权；仅在原额度阅读授权下发送，不附带套餐原文、账号标识或身份。供应组成员电脑经 `quota-account` 返回的同名字段按同一格式校验后透传。旧接收端忽略字段；旧分享端缺省或格式不符时，新接收端按同供应商账号的容量估算，不影响额度展示。
+- 同账号手机的被动选路预览（`model-groups:resolve`，`passiveQuota: true`）返回的 `sharedQuotaAccounts` 由仅含 OpenAI 分享扩展为同时包含 Claude 分享，并追加同名 `capacityTier`。旧手机忽略档位，按已有匿名账号窗口汇总；新手机连接旧电脑收不到 Claude 分享的账号时，沿用原代表读数。
 - Antigravity 好友分享额度的 `quota.accounts[]` 追加可选 `routing: { models: string[], coolingScopes: Record<string, number> }`，仅在原额度阅读授权下发送。模型限于同次已披露额度窗口的模型 ID（最多 200 项），并经宿主账号准入及模型目录校验；冷却只保留账号级及这些模型对应的作用域和截止时刻（最多 64 项）。不附带账号标识、身份或错误详情。旧接收端忽略字段并保留额度展示；新接收端在任一可读账号缺失或无法解析该信息、或仍含旧版仅标签分池窗时，沿用原代表账号选路。默认模型及没有目标模型额度证据时仍沿用原处理。无需新通道、往返或存量插件迁移。
 
 ## Lead 所在电脑的独立 Worker 对话目录
@@ -414,7 +449,9 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 iOS 消息内播放可在 `mediaStart: 'video'` 时请求 `playbackPreview`，值为 `mobile` 或 `compact`。仅同账号、非共享、非兼容转码的 MP4 可用。Mac 对 4–128 MiB、3–150 秒且原码率较高的片段按需生成预览。用授权句柄复制，在私有临时目录里转换，结束时清理。转换失败、预览过大、繁忙或不支持时返回原画。桌面仅在实际返回预览时回传档位，使用独立的版本和长度。缓存按账号、对端、授权代次、源版本和档位隔离，限制为四项、每项 16 MiB，空闲十分钟过期。原画按钮与下载重新请求原文件。
 
-只有收到预览标记的播放流才在后续分块附上相同档位。每次都重新校验权限与文件。若缓存过期、换代或返回档位不同，不得将原片字节拼到预览中。预览播放报错时可重新打开原画。中继按近期四个连续完整块的有效速度选择下一段视频的档位。无样本时往返至少 200 ms 才请求预览，直连及未知路径保留原画。换网和退出账号时清除样本。
+只有收到预览标记的播放流才在后续分块附上相同档位。每次都重新校验权限与文件。若缓存过期、换代或返回档位不同，不得将原片字节拼到预览中。预览播放报错时可重新打开原画。中继按近期四个连续完整块的有效速度选择下一段视频的档位。无样本时往返至少 200 ms 才请求预览，直连及未知路径先播原画。换网和退出账号时清除样本。
+
+iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度估算剩余下载时间。已连续收到至少 2 秒内容，且留 15% 余量仍能在播完前下完，就短暂取消系统等待并开播。全屏仅在用户点过播放后生效。开头 2.5 秒后若估计原画等待明显长于电脑转换时间，手机在后台用同一 `mediaStart: 'video'` 请求附带 `playbackPreview`，不区分直连和中继，每个原画流最多一次。原画照常下载。预览就绪时仍未开播且估计还要等 8 秒以上才切换，否则关闭预览流。用户选过原画后不再自动切换。此行为只在手机端决定，不增加字段，旧电脑或不支持转换的电脑返回原画时忽略。
 
 视频首块验证通过后，后续读在同一通道、相同准备标志之上使用 `playbackRange: { start, end, version }`（闭区间，每次最多 256 KiB）。每次重新授权和检查文件版本，响应的 `size` 是完整文件大小，`playbackOffset` 是此次起点。缺失能力且版本一致时切回旧分块，版本、大小、偏移或内容长度不匹配时终止。视频分块沿用文件并发限额且不重放缓存结果。仅同账号手机主动标记的中继当前块走普通通道，预读继续走后台。手机保留最近验证的最多十二块和首段，复用最多两个已经发出的短试读。关闭播放时释放。
 
@@ -438,3 +475,12 @@ iOS 消息内播放可在 `mediaStart: 'video'` 时请求 `playbackPreview`，�
 ## Host 间任务复制携带授权图片与本地 Git 历史
 
 - 沿用 `maker:task-copy`，不新增通道、动作或中转帧。约定见[任务复制的图片与 Git 历史](protocol-compatibility/task-copy-media-git.md)。
+
+## Host 间任务移动交接计划与 Goal
+
+- 沿用 `maker:task-copy`，只在 `preflight`、工作区清单 `move` 与 `receipt` 追加可选字段。旧对端在上传前以 `MIGRATION_UNSUPPORTED` 拒绝。约定见[任务移动交接计划与 Goal](protocol-compatibility/task-copy-bindings.md)。
+
+## 远程桌面远端输入法、扩展键位与输入源切换
+
+- `RemoteDesktopCapabilities` 追加可选 append-only 字段 `extendedKeys?: boolean` 与 `switchInputSource?: boolean`；`DESKTOP_KEY_CODES` 追加 `DESKTOP_EXTENDED_KEY_CODES`（`CapsLock`、`ShiftRight`、`ControlRight`、`AltRight`、`MetaRight`）；`RemoteDesktopRequest` 与 `REMOTE_DESKTOP_CHANNEL_OPS` 追加 `{ op: "switchInputSource", lease }`（归入既有 `device-link:remote-desktop:v1` 通道与数据通道，不进入原始 `DesktopInput` 事件联合类型，不新增 relay 帧）。`handoffWindowCapabilities` 透传两项能力，`liveScreenCapabilities` 不声明这两项。
+- 新控制端连接旧被控端（未声明 `extendedKeys: true`）时：桌面物理键直通仅发送原有基础键位，仍将 `*Right` 折叠为 `*Left` 且不发送 `CapsLock`；未声明 `switchInputSource: true` 时，「切换远端输入法」动作按被控端平台回退发送标准快捷键（Windows 为 `MetaLeft+Space`，macOS/Linux 为 `ControlLeft+Space`），不发新 op。旧控制端安全忽略新增能力字段，行为不变。

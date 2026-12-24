@@ -1,3 +1,4 @@
+import type { SharingRequestOptions } from '@cindy/agent-net';
 import { createProviderShareApi, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
 import type { AgentNetSharingRoute, ProviderShareMemberCommit, ProviderShareMemberIdentity }
   from '../../../../desktop/src/main/device-link/agentNetSharing.js';
@@ -37,7 +38,11 @@ export interface ProviderShareListAgentNet {
   rememberGuest(route: AgentNetSharingRoute, memberId: string): AgentNetSharingRoute | null;
   rememberAliases(route: AgentNetSharingRoute, aliases: (latest: AgentNetSharingRoute) => Aliases): void;
   retireGuest(shareId: string): void;
+  commit?(change: (writes: ProviderShareListAgentNetWrites) => void): Promise<void>;
 }
+
+export type ProviderShareListAgentNetWrites = Pick<ProviderShareListAgentNet,
+  'known' | 'rememberHost' | 'rememberGuest' | 'rememberAliases' | 'retireGuest'>;
 
 export interface ProviderShareListMergeDeps {
   authorityOwnerKey(): string;
@@ -65,12 +70,20 @@ function unreadableVault(error: unknown): boolean {
   return error instanceof Error && (error.message === 'AGENT_NET_SHARING_VAULT_UNREADABLE' || error.message === 'AGENT_NET_SHARING_VAULT_UNAVAILABLE');
 }
 
+export const PROVIDER_SHARE_LIST_SOURCE_NOTES = {
+  commit: '提供 commit 时（经写闸的保险库口），Agent-Net 来源的读取结果不再同步写路由：先按当时的名单把该来源的分享认领下来（同一分享已被别的来源持有或认领就按冲突失败），再用一次短事务把补存（rememberHost、rememberGuest、rememberAliases）和清理（retireGuest）一起落盘；事务里按当时的离开与成员变更重算行，只清理读取开始前就已存在、且成员未变的来宾路由，读取期间新加入的不会被旧响应清掉。事务回来后重新核名单作用域、来源是否已被遗忘、读取序号是否被更新的读取取代、分享是否已归别的来源，并按等待期间到达的成员变更与退出重算最终行，全部通过才确认该来源；落盘失败或来源对不上就按读取失败处理，不确认、不清空旧名单，沿用现有宽限规则。不提供 commit 时保持原来的同步写法。',
+  sourceRoute: 'sourceRoute 给 G1 闸门和 owner-write 的别名缺失防护判断列表行来源，宁可报 unknown 也不误报 legacy：只有恰好一个列表源持有该分享、它是当前端点的服务器旧列表，并且最近一轮列表要查的每个 Agent-Net 源都已有成功读取、没有失败或待确认的失效时才算 legacy。Agent-Net 源读取失败（含它把同一分享报成 Agent-Net、因 AGENT_NET_SHARING_ROUTE_CONFLICT 被拒）或首次读取还没回来时，旧列表里的行也报 unknown，下次全部读取成功后恢复。只看最近一轮实际要查的源：不再查询的源留下的失败不挡 legacy，它留在缓存里的行仍按持有者计数。',
+} as const;
+
 export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
-  type State = { key: string; lists: Map<string, Listed>; health: Map<string, Health>; unqueried: Map<string, number>; reads: Set<Read> };
+  type State = { key: string; lists: Map<string, Listed>; health: Map<string, Health>; unqueried: Map<string, number>; reads: Set<Read>;
+    polled: Map<string, ReadonlySet<string>>; claims: Map<string, { key: string; holds: number }> };
   let authority: State | null = null;
   const state = () => {
     const key = deps.authorityOwnerKey();
-    if (authority?.key !== key) authority = { key, lists: new Map(), health: new Map(), unqueried: new Map(), reads: new Set() };
+    if (authority?.key !== key) {
+      authority = { key, lists: new Map(), health: new Map(), unqueried: new Map(), reads: new Set(), polled: new Map(), claims: new Map() };
+    }
     return authority;
   };
   const live = () => authority && authority.key === deps.authorityOwnerKey() ? authority : null;
@@ -131,25 +144,92 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
       return health.revision;
     });
     for (const source of sources) current.reads.add(source);
+    current.polled.set(path, new Set(sources.map(source => source.key)));
     const values: Settled[] = new Array(sources.length);
 
-    const remember = (source: Source & { route: AgentNetSharingRoute }, row: Row) => {
-      if (!net) return;
-      let route = known.find(item => item.resourceId === row.shareId) ?? null;
-      if (!received && row.hostDeviceId === net.device()) route = net.rememberHost(row.shareId, resourceRoute(source.route, row.shareId, row.hostDeviceId));
-      else if (received && row.memberId) route = net.rememberGuest(resourceRoute(source.route, row.shareId, row.hostDeviceId ?? ''), row.memberId);
-      if (route) net.rememberAliases(route, latest => ({
+    const remember = (source: Source & { route: AgentNetSharingRoute }, row: Row,
+      ops: ProviderShareListAgentNetWrites | null = net, routes: readonly AgentNetSharingRoute[] = known) => {
+      if (!net || !ops) return;
+      let route = routes.find(item => item.resourceId === row.shareId) ?? null;
+      if (!received && row.hostDeviceId === net.device()) route = ops.rememberHost(row.shareId, resourceRoute(source.route, row.shareId, row.hostDeviceId));
+      else if (received && row.memberId) route = ops.rememberGuest(resourceRoute(source.route, row.shareId, row.hostDeviceId ?? ''), row.memberId);
+      if (route) ops.rememberAliases(route, latest => ({
         members: row.memberId ? [row.memberId] : row.members?.map(member => member.memberId) ?? [],
         requests: row.requests?.map(request => request.requestId) ?? latest.aliases?.requests ?? [],
         invitations: [...new Set([...latest.aliases?.invitations ?? [], ...row.requests?.flatMap(request => request.linkId ? [request.linkId] : []) ?? [],
           ...row.links?.flatMap(link => link.linkId ? [link.linkId] : []) ?? []])],
       }));
     };
-    const complete = (i: number, input: Settled) => {
+    const claimKey = (shareId: string) => path + '#' + shareId;
+    const claimedByOther = (source: Source, shareId: string) => {
+      const claim = current.claims.get(claimKey(shareId));
+      return claim !== undefined && claim.key !== source.key;
+    };
+    const admitted = (i: number) => {
       assertListScope();
       const source = sources[i], health = current.health.get(source.key);
-      if (source.forgotten || !health) { values[i] = rejected(new Error('AGENT_NET_PROVIDER_LIST_FORGOTTEN')); return; }
-      if (revisions[i] < (health.evidenceRevision ?? 0)) { values[i] = rejected(new Error('AGENT_NET_PROVIDER_LIST_SUPERSEDED')); return; }
+      if (source.forgotten || !health) { values[i] = rejected(new Error('AGENT_NET_PROVIDER_LIST_FORGOTTEN')); return null; }
+      if (revisions[i] < (health.evidenceRevision ?? 0)) { values[i] = rejected(new Error('AGENT_NET_PROVIDER_LIST_SUPERSEDED')); return null; }
+      return health;
+    };
+    const rowsOf = (source: Source, value: Listed) => {
+      const owners = new Map<string, string>();
+      for (const [key, items] of current.lists) if (listed(key)) {
+        if (!source.route && key !== source.key && key.startsWith(path + ':legacy:')) continue;
+        for (const item of items) owners.set(item.shareId, key);
+      }
+      let rows = value;
+      if (!received) for (const change of source.memberChanges ?? []) rows = applyMemberChange(rows as ProviderShareOwned[], change.member, change.status);
+      const items = source.departed.size ? rows.filter(row => !source.departed.has(row.memberId ?? '')) : rows;
+      const seen = new Set<string>();
+      for (const row of items) {
+        if (seen.has(row.shareId) || owners.has(row.shareId) && owners.get(row.shareId) !== source.key || claimedByOther(source, row.shareId)) {
+          throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
+        }
+        seen.add(row.shareId);
+      }
+      return items;
+    };
+    const persist = async (i: number, source: Source & { route: AgentNetSharingRoute }, value: Listed,
+      commit: NonNullable<ProviderShareListAgentNet['commit']>) => {
+      const held: string[] = [];
+      let result: Settled;
+      try {
+        for (const row of rowsOf(source, value)) {
+          const key = claimKey(row.shareId), claim = current.claims.get(key);
+          if (claim) claim.holds++; else current.claims.set(key, { key: source.key, holds: 1 });
+          held.push(key);
+        }
+        await commit(writes => {
+          assertListScope();
+          const items = rowsOf(source, value), seen = new Set(items.map(row => row.shareId));
+          const routes = writes.known();
+          for (const row of items) remember(source, row, writes, routes);
+          if (received) for (const route of writes.known()) {
+            if (route.memberId && sameOrigin(route, source.route) && !seen.has(route.resourceId)
+              && known.some(item => item.resourceId === route.resourceId && item.memberId === route.memberId)) writes.retireGuest(route.resourceId);
+          }
+        });
+        if (!admitted(i)) return;
+        result = { status: 'fulfilled', value: rowsOf(source, value) };
+      } catch (reason) {
+        if (!admitted(i)) return;
+        result = rejected(reason);
+      } finally {
+        for (const key of held) {
+          const claim = current.claims.get(key);
+          if (claim && --claim.holds === 0) current.claims.delete(key);
+        }
+      }
+      settle(i, source, current.health.get(source.key)!, current.lists.get(source.key) ?? [], result);
+    };
+    const complete = (i: number, input: Settled): void | Promise<void> => {
+      const health = admitted(i);
+      if (!health) return;
+      const source = sources[i];
+      if (input.status === 'fulfilled' && source.route && net?.commit) {
+        return persist(i, source as Source & { route: AgentNetSharingRoute }, input.value, net.commit);
+      }
       const previous = current.lists.get(source.key) ?? [];
       let result = input;
       if (result.status === 'fulfilled') try {
@@ -163,7 +243,9 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
         const items = source.departed.size ? rows.filter(row => !source.departed.has(row.memberId ?? '')) : rows;
         const seen = new Set<string>();
         for (const row of items) {
-          if (seen.has(row.shareId) || owners.has(row.shareId) && owners.get(row.shareId) !== source.key) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
+          if (seen.has(row.shareId) || owners.has(row.shareId) && owners.get(row.shareId) !== source.key || claimedByOther(source, row.shareId)) {
+            throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
+          }
           seen.add(row.shareId);
           if (source.route) remember(source as Source & { route: AgentNetSharingRoute }, row);
         }
@@ -175,6 +257,9 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
         assertListScope();
         result = rejected(reason);
       }
+      settle(i, source, health, previous, result);
+    };
+    const settle = (i: number, source: Source, health: Health, previous: Listed, result: Settled) => {
       values[i] = result;
       const next: Health = { ...health };
       if (result.status === 'fulfilled') {
@@ -224,7 +309,8 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
             const value = await source.work(controller.signal);
             const parser = createProviderShareApi({ captureScope: () => ({ isCurrent: () => { assertListScope(); return true; } }),
               request: async () => value });
-            complete(i, { status: 'fulfilled', value: received ? await parser.listReceived() : await parser.listOwned() });
+            const landed = complete(i, { status: 'fulfilled', value: received ? await parser.listReceived() : await parser.listOwned() });
+            if (landed) await landed;
           } catch (reason) {
             const failure = reason as { status?: number; statusCode?: number; code?: string; retryAt?: number } | null | undefined;
             const status = failure?.statusCode ?? failure?.status;
@@ -233,7 +319,8 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
               const retryAt = failure?.retryAt;
               recordDirectoryRetryDeadline(throttleOwner, source.key, typeof retryAt === 'number' && Number.isFinite(retryAt) ? retryAt : Date.now() + 60_000);
             }
-            complete(i, rejected(reason));
+            const landed = complete(i, rejected(reason));
+            if (landed) await landed;
           }
         }
       }));
@@ -364,8 +451,27 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
     return owners;
   }
   const sourceOf = (received: boolean, shareId: string) => sources(received).get(shareId);
+  function sourceRoute(received: boolean, shareId: string): 'legacy' | 'agent-net' | 'unknown' {
+    const current = live(), path = received ? PROVIDER_SHARE_RECEIVED_PATH : PROVIDER_SHARE_OWNED_PATH, holders: string[] = [];
+    if (!current) return 'unknown';
+    for (const [key, items] of current.lists) {
+      if ((key.startsWith(path + '[') || key.startsWith(path + ':')) && items.some(item => item.shareId === shareId)) holders.push(key);
+    }
+    if (holders.length !== 1) return 'unknown';
+    const [key] = holders as [string];
+    if (key.startsWith(path + '[')) return 'agent-net';
+    if (key !== listKey(received)) return 'unknown';
+    const polled = current.polled.get(path);
+    if (!polled?.has(key)) return 'unknown';
+    for (const source of polled) {
+      if (!source.startsWith(path + '[')) continue;
+      const health = current.health.get(source);
+      if (!health?.confirmed || health.failed || (health.invalidatedRevision ?? 0) > (health.evidenceRevision ?? 0)) return 'unknown';
+    }
+    return 'legacy';
+  }
 
-  return { aggregate, invalidate, forgetMember, captureMemberCommit, sources, sourceOf, epoch: (): object | null => live() };
+  return { aggregate, invalidate, forgetMember, captureMemberCommit, sources, sourceOf, sourceRoute, epoch: (): object | null => live() };
 }
 
 type HostAgentNetShareRoutes = ReturnType<typeof createHostAgentNetShareRoutes>;
@@ -421,6 +527,77 @@ export function providerShareListAgentNet(input: ProviderShareListAgentNetInput)
         routes.remember({ ...latest, aliases: { ...latest.aliases, ...aliases(latest) } });
       }, () => {}),
       retireGuest: shareId => write(() => routes.retireGuest('provider-share', shareId), () => {}),
+    };
+  };
+}
+
+type Version = AgentNetSharingRoute['v'];
+
+export interface ProviderShareListVaultView
+  extends Pick<ProviderShareListAgentNet, 'device' | 'selected' | 'active' | 'allowsLegacy' | 'known' | 'services' | 'hosts'> {
+  seedPersisted(version: Version): boolean;
+  request(route: AgentNetSharingRoute, path: string, options: SharingRequestOptions, beforeSend?: () => void): Promise<unknown>;
+}
+
+export interface ProviderShareListVaultWrites extends ProviderShareListAgentNetWrites {
+  persistSeed(version: Version): void;
+}
+
+export interface ProviderShareListVault {
+  open(check: () => void): ProviderShareListVaultView;
+  commit<T>(check: () => void, change: (writes: ProviderShareListVaultWrites) => T): Promise<T>;
+}
+
+export interface ProviderShareListVaultInput {
+  vault: ProviderShareListVault;
+  writable(): boolean;
+  assertWritable(): void;
+}
+
+export const PROVIDER_SHARE_LIST_VAULT_NOTES = {
+  open: 'open(check) 是只读口：不取锁，只读已落盘内容，任何写都拒绝；给名单的 device、selected、active、allowsLegacy、known、services、hosts、seedPersisted，以及发请求的 request（与 createHostAgentNetShareRoutes 同名方法同义，种子没落盘时 request 不得自建）。',
+  commit: 'commit(check, change) 是经写闸的短事务：change 是同步函数，锁里不可能等网络；writes 提供 persistSeed、rememberHost、rememberGuest、rememberAliases、retireGuest（语义与 providerShareListAgentNet 现有写法相同，rememberAliases 的回调拿当时最新的路由）和当时最新的 known；返回 Promise，落盘失败就拒绝。',
+  seed: '发网前，种子没落盘且可写时按版本各用一次短事务准备种子，同一轮读取共用；不可写（hold 等）时不写，种子已落盘就照常读，没落盘报 AGENT_NET_SHARING_VAULT_HELD。网络读取走 open 的 request，在锁外。',
+  held: '每个来源的补存与清理在一次 commit 里落盘；不可写时保持原来的做法，不写，用已存的路由继续确认；可写但事务失败（含事务期间进 hold、写权转走）时该来源按失败处理。顶层的同步写方法一律拒绝，不能绕过事务。',
+} as const;
+
+export function providerShareListVaultAgentNet(input: ProviderShareListVaultInput) {
+  return (check: () => void): ProviderShareListAgentNet => {
+    const view = input.vault.open(check);
+    const writeCheck = () => { check(); input.assertWritable(); };
+    const seeds = new Map<Version, Promise<void>>();
+    const readOnly = (): never => { throw new Error('AGENT_NET_SHARING_VAULT_READ_ONLY'); };
+    const stored = (routes: readonly AgentNetSharingRoute[], shareId: string) => routes.find(route => route.resourceId === shareId) ?? null;
+    return {
+      device: () => view.device(),
+      selected: () => view.selected(),
+      active: () => view.active(),
+      allowsLegacy: () => view.allowsLegacy(),
+      known: () => view.known(),
+      services: () => view.services(),
+      hosts: route => view.hosts(route),
+      read: async (route, path, signal) => {
+        if (!input.vault.open(check).seedPersisted(route.v)) {
+          if (!input.writable()) throw Object.assign(new Error('AGENT_NET_SHARING_VAULT_HELD'), { status: 503 });
+          let seed = seeds.get(route.v);
+          if (!seed) seeds.set(route.v, seed = input.vault.commit(writeCheck, writes => writes.persistSeed(route.v)));
+          await seed;
+        }
+        return input.vault.open(check).request(route, path, { method: 'GET', signal });
+      },
+      rememberHost: readOnly,
+      rememberGuest: readOnly,
+      rememberAliases: readOnly,
+      retireGuest: readOnly,
+      async commit(change) {
+        if (input.writable()) {
+          await input.vault.commit(writeCheck, change);
+          return;
+        }
+        const routes = input.vault.open(check).known();
+        change({ known: () => routes, rememberHost: shareId => stored(routes, shareId), rememberGuest: route => stored(routes, route.resourceId),
+          rememberAliases: () => {}, retireGuest: () => {} });
+      },
     };
   };
 }

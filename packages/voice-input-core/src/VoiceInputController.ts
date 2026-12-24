@@ -94,6 +94,7 @@ const ASR_STALL_WARN_AFTER_WALL_MS = 4_000;
 const ASR_STALL_WARN_AFTER_VOICED_MS = 2_000;
 const ASR_STALL_CHECK_INTERVAL_MS = 1_000;
 const ASR_NETWORK_RECOVERY_MAX_ATTEMPTS = 3;
+const ASR_NETWORK_RECOVERY_WINDOW_MS = 60_000;
 const DEFAULT_SOFT_ROTATE_AFTER_MS = 150_000;
 const DEFAULT_HARD_ROTATE_AFTER_MS = 165_000;
 const DEFAULT_ROTATE_PAUSE_QUIET_MS = 800;
@@ -152,6 +153,7 @@ export class VoiceInputController {
   private stallCheckTimer?: ReturnType<typeof setInterval>;
   private networkRecoveryInFlight = false;
   private networkRecoveryAttempts = 0;
+  private lastNetworkRecoveryAt = Number.NEGATIVE_INFINITY;
   private everSawAsrSignal = false;
   private transcriptEmitted = false;
   private submitCallbackThrew = false;
@@ -208,6 +210,7 @@ export class VoiceInputController {
     this.voicedAudioMsSinceLastSignal = 0;
     this.stallWarned = false;
     this.networkRecoveryAttempts = 0;
+    this.lastNetworkRecoveryAt = Number.NEGATIVE_INFINITY;
     this.networkRecoveryInFlight = false;
     this.everSawAsrSignal = false;
     this.transcriptEmitted = false;
@@ -575,6 +578,9 @@ export class VoiceInputController {
       return true;
     }
     if (this.networkRecoveryInFlight) return true;
+    if (performance.now() - this.lastNetworkRecoveryAt >= ASR_NETWORK_RECOVERY_WINDOW_MS) {
+      this.networkRecoveryAttempts = 0;
+    }
     if (this.networkRecoveryAttempts >= ASR_NETWORK_RECOVERY_MAX_ATTEMPTS) return false;
     this.attemptNetworkRecovery(
       trigger,
@@ -1031,6 +1037,7 @@ export class VoiceInputController {
         reason: error instanceof Error ? error.message : String(error),
         elapsedMs: performance.now() - request.startedAt,
       });
+      if (!request.settled) this.callbacks.onRefinementOverdue?.(this.overdueRefinement(runId, request));
       this.setState('done');
       return;
     }
@@ -1075,6 +1082,20 @@ export class VoiceInputController {
       });
     }
     this.setState('done');
+  }
+
+  private async overdueRefinement(runId: string, request: PendingRefinement): Promise<string | undefined> {
+    const { result } = await request.promise;
+    if (runId !== this.runId || this.currentRunCancelled || !result?.accepted || !result.refinedText) return undefined;
+    this.logger.record({
+      type: 'refine_accepted',
+      runId,
+      at: Date.now(),
+      basedOnText: result.basedOnText,
+      refinedText: result.refinedText,
+      elapsedMs: result.elapsedMs,
+    });
+    return result.refinedText;
   }
 
   private async waitForRefinement(
@@ -1356,6 +1377,7 @@ export class VoiceInputController {
     this.networkRecoveryInFlight = true;
     this.networkRecoveryAttempts += 1;
     const startedAt = performance.now();
+    this.lastNetworkRecoveryAt = startedAt;
     this.logger.record({
       type: 'asr_recovery_attempted',
       runId,

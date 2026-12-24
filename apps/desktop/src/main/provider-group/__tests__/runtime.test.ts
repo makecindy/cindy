@@ -133,7 +133,7 @@ describe('provider group runtime', () => {
       remoteBackgroundInvoke: invoke, getRemoteLinkCloseEpoch: () => 0,
       readSubscriptionPoolUsage: async () => undefined,
       readSubscriptionPoolScheduling: async () => null, readSubscriptionPoolModelAvailability: async () => null,
-      getReceivedShares: () => [], providerShareAccessEpoch: () => 0,
+      getReceivedShares: () => [], providerShareAccessEpoch: () => 0, receivedShareRemoved: () => false,
       captureCatalogAccess: null,
       listLocalProviders: async () => ordinary, localDeviceName: () => 'This computer', localAppVersion: () => '1.0.0',
       pluginGroups: { listEngines: async () => [engine], readQuota: async () => null },

@@ -11,6 +11,7 @@ import { captureProviderManagementScope } from '../../../desktop/src/main/provid
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createProviderGroupCommandCore, type ProviderGroupCommandPorts } from '../agent/wave4/providerGroup/commandCore.js';
 import type { createHostOpenAiAccountSources } from '../agent/wave4/providerGroup/openAiAccountSourcesCore.js';
+import type { ProviderGroupHostQuotaRefresh } from '../agent/wave4/providerGroup/quotaRefreshCore.js';
 import type { ProviderGroupHostRebalance } from '../agent/wave4/providerGroup/rebalanceCore.js';
 import { createProviderGroupHostReadDeps, type ProviderGroupHostReadDeps } from '../ipc-bindings/provider-group.js';
 import type { createHostGroupStorage } from './provider-group-storage.js';
@@ -21,7 +22,6 @@ type Config = Ports['config'];
 export interface HostProviderGroupCutoverPorts {
   reshare: Config['reshare'];
   notifyShareCatalogChanged: Config['notifyShareCatalogChanged'];
-  accounts: Pick<Ports['accounts'], 'refreshAccountQuota'>;
   remote: Ports['remote'];
 }
 
@@ -43,6 +43,7 @@ export interface HostProviderGroupCommandSources {
   notifyFastPolicyChanged(): Promise<unknown>;
   shareChanged?(providerId: string): void;
   rebalance: Pick<ProviderGroupHostRebalance, 'suggestion' | 'decision' | 'preference'>;
+  quota: ProviderGroupHostQuotaRefresh;
   cutover: HostProviderGroupCutoverPorts;
 }
 
@@ -124,7 +125,7 @@ export function createHostProviderGroupCommand(sources: HostProviderGroupCommand
     },
     accounts: {
       probeAccount: (id, agent, control) => sources.accounts.probeAccount(id, agent, control),
-      refreshAccountQuota: cutover.accounts.refreshAccountQuota,
+      refreshAccountQuota: (providerId, forceUsage, control) => sources.quota.refreshAccountQuota(providerId, forceUsage, control),
       rebalanceDecision: (sessionId, memberKey, remember, clientId, control) => sources.rebalance.decision(sessionId, memberKey, remember, clientId, control),
       rebalancePreference: (sessionId, enabled, control) => sources.rebalance.preference(sessionId, enabled, control),
       changed,

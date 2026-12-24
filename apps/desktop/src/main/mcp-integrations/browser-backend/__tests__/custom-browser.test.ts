@@ -331,7 +331,7 @@ describe('locally selected managed browser', () => {
     const switching = handlers.setKind(undefined, { kind: 'rsb-webview' });
     await enteredStop.promise;
     const shutdown = runtime.disposeBrowserRuntime();
-    const pendingLogin = expect(runtime.openBrowserForLogin()).rejects.toThrow(/shutting down/);
+    const pendingLogin = expect(runtime.openBrowserForLogin()).rejects.toMatchObject({ code: 'BROWSER_STATUS_UNAVAILABLE' });
     releaseStop.resolve();
     await Promise.all([switching, shutdown, pendingLogin]);
     expect(dispatch.running).toBe(false);

@@ -10,6 +10,7 @@ import {
   parseSetupSnapshot,
   parseSetupSnapshotRequest,
   setupSnapshotCapsVersion,
+  type InvokeResultPayload,
   type SetupSnapshot,
   type SetupSnapshotCaps,
   type SetupSnapshotPlugin,
@@ -35,12 +36,14 @@ import { createIpcError } from '../../shared/ipc-errors.js';
 import { applySetupPlan, consentFingerprint, isRendererOwnedKey, type SetupApplyDeps } from './apply.js';
 import {
   buildSetupPlan,
+  type SetupPlanInputs,
   type TargetCatalogFact,
   type TargetGhostFact,
 } from './plan.js';
 import type { SetupSettingsGroup } from './settingsGroups.js';
 import { collectSetupSnapshot, type SetupSnapshotSourceDeps } from './snapshot.js';
 import { setupTransferKeys, type SetupTransferApplyDeps } from './transferApply.js';
+import type { SetupPreviewSkill, TargetSkillFact } from './setupLocalSkillPortsCore.js';
 import { isSetupHostSettings, isSetupHostSkill, SETUP_PROFILE_WRITERS } from './setupWindowHandoffCore.js';
 
 function stringList(value: unknown, max: number): string[] {
@@ -99,7 +102,7 @@ export interface SetupMigrationServiceDeps {
   targetGhosts(): TargetGhostFact[];
   catalog(plugins: SetupSnapshotPlugin[]): Promise<Map<string, TargetCatalogFact>>;
   marketNames(): Promise<Set<string>>;
-  localSkills(): Promise<Map<string, { enabled: boolean }>>;
+  localSkills(wanted?: readonly SetupPreviewSkill[]): Promise<Map<string, TargetSkillFact>>;
   mcpIds(): Promise<Set<string>>;
   providerIds(): Promise<Set<string>>;
   builtinTools(): Promise<Map<string, { enabled: boolean; userSet: boolean }>>;
@@ -197,6 +200,34 @@ function setupError(code: Parameters<typeof createIpcError>[0], message: string)
   throw createIpcError(code, message);
 }
 
+export function unwrapSetupSnapshotReply(reply: InvokeResultPayload): unknown {
+  if (reply.ok) return reply.result;
+  const { code, message } = reply.error;
+  if (code === 'IPC_ERROR' && message.startsWith('[SETUP_SOURCE_UNAVAILABLE]')) {
+    setupError('SETUP_SOURCE_UNAVAILABLE', 'The source could not provide its settings');
+  }
+  throw Object.assign(new Error('Snapshot unavailable'), { code });
+}
+
+function snapshotReadError(error: unknown): never {
+  const code = (error as { code?: unknown } | null)?.code;
+  switch (code) {
+    case 'CHANNEL_NOT_ALLOWED':
+    case 'UNSUPPORTED_CAPABILITY':
+      setupError('SETUP_SOURCE_OUTDATED', 'Update Cindy on the other computer');
+    case 'SETUP_LOCAL_CONNECTION_UNAVAILABLE':
+      setupError(code, 'This computer could not connect for migration');
+    case 'DEVICE_OFFLINE':
+    case 'INVOKE_TIMEOUT':
+    case 'REMOTE_DISABLED':
+    case 'ACCESS_REVOKED':
+    case 'SETUP_SOURCE_UNAVAILABLE':
+      setupError('SETUP_SOURCE_UNAVAILABLE', 'The other computer could not provide its settings');
+    default:
+      setupError('SETUP_READ_FAILED', 'Could not read settings. Try again');
+  }
+}
+
 type Reader = Pick<SetupMigrationServiceDeps, 'now' | 'ownerKey' | 'listDevices' | 'invokeRemote'
   | 'readState' | 'legacyMigrated' | 'looksNew'> & (
     Pick<SetupMigrationServiceDeps, 'updateState' | 'writeState'> |
@@ -251,11 +282,7 @@ export function createSetupMigrationReader(deps: Reader) {
     try {
       caps = await deps.invokeRemote(deviceId, { action: 'caps' });
     } catch (error) {
-      const code = (error as { code?: unknown } | null)?.code;
-      if (code === 'CHANNEL_NOT_ALLOWED' || code === 'UNSUPPORTED_CAPABILITY') {
-        setupError('SETUP_SOURCE_OUTDATED', 'Update Cindy on the other computer');
-      }
-      setupError('SETUP_SOURCE_UNAVAILABLE', 'The other computer did not answer');
+      snapshotReadError(error);
     }
     check?.();
     if (setupSnapshotCapsVersion(caps) < SETUP_SNAPSHOT_VERSION) {
@@ -264,8 +291,8 @@ export function createSetupMigrationReader(deps: Reader) {
     let raw: unknown;
     try {
       raw = await deps.invokeRemote(deviceId, { action: 'snapshot' });
-    } catch {
-      setupError('SETUP_SOURCE_UNAVAILABLE', 'The other computer did not answer');
+    } catch (error) {
+      snapshotReadError(error);
     }
     try {
       return parseSetupSnapshot(raw);
@@ -308,39 +335,39 @@ export function createSetupMigrationReader(deps: Reader) {
 
   async function probeOtherComputers(owner: string, check?: () => void): Promise<{
     allSources: SetupMigrationSource[];
-    unreachableSources: SetupMigrationSource[];
+    retrySources: SetupMigrationSource[];
     recommended: SetupMigrationPreviewSummary | null;
   }> {
     let allSources: SetupMigrationSource[] = [];
-    const unreachableSources: SetupMigrationSource[] = [];
+    const retrySources: SetupMigrationSource[] = [];
     try {
       allSources = await sources(check);
       const readableAll = allSources.filter((source) => !source.unavailable);
       const readableToProbe = readableAll.slice(0, MAX_FIRST_SIGN_IN_SOURCES);
       for (const source of allSources) {
-        if (source.unavailable) unreachableSources.push(source);
+        if (source.unavailable) retrySources.push(source);
       }
-      for (const extra of readableAll.slice(MAX_FIRST_SIGN_IN_SOURCES)) {
-        unreachableSources.push({ ...extra, unavailable: 'offline' });
-      }
+      retrySources.push(...readableAll.slice(MAX_FIRST_SIGN_IN_SOURCES));
       for (const source of readableToProbe) {
         let snapshot: SetupSnapshot;
         try {
           snapshot = await readSnapshot(source.deviceId, check);
           check?.();
-        } catch {
-          unreachableSources.push({ ...source, unavailable: 'offline' });
+        } catch (error) {
+          check?.();
+          const code = (error as { code?: unknown } | null)?.code;
+          retrySources.push(code === 'SETUP_SOURCE_UNAVAILABLE' ? { ...source, unavailable: 'offline' } : source);
           continue;
         }
-        if (deps.ownerKey() !== owner) return { allSources: [], unreachableSources: [], recommended: null };
+        if (deps.ownerKey() !== owner) return { allSources: [], retrySources: [], recommended: null };
         cacheSnapshot(source.deviceId, owner, snapshot);
         if (isSetupSnapshotWorthMigrating(snapshot)) {
-          return { allSources, unreachableSources, recommended: summarizeSnapshot(source, snapshot) };
+          return { allSources, retrySources, recommended: summarizeSnapshot(source, snapshot) };
         }
       }
     } catch {
     }
-    return { allSources, unreachableSources, recommended: null };
+    return { allSources, retrySources, recommended: null };
   }
 
   async function decideFirstRunGuide(options?: SetupMigrationFirstRunGuideOptions, scope?: SetupActionScope, committed?: () => void): Promise<SetupMigrationFirstRunGuide> {
@@ -364,13 +391,13 @@ export function createSetupMigrationReader(deps: Reader) {
     };
 
     if (options?.recheck) {
-      const { allSources, unreachableSources, recommended } = await probeOtherComputers(owner, check);
+      const { allSources, retrySources, recommended } = await probeOtherComputers(owner, check);
       check();
       if (deps.ownerKey() !== owner) return hidden;
       const migration = recommended !== null;
-      const hasUnreachable = unreachableSources.length > 0;
-      const hasOtherDesktops = migration || hasUnreachable;
-      const reportedDesktops = migration ? allSources : unreachableSources;
+      const hasRetrySources = retrySources.length > 0;
+      const hasOtherDesktops = migration || hasRetrySources;
+      const reportedDesktops = migration ? allSources : retrySources;
       return {
         show: true,
         migration,
@@ -389,11 +416,11 @@ export function createSetupMigrationReader(deps: Reader) {
         }
         return hidden;
       }
-      const { allSources, unreachableSources, recommended } = await probeOtherComputers(owner, check);
+      const { allSources, retrySources, recommended } = await probeOtherComputers(owner, check);
       check();
       if (deps.ownerKey() !== owner) return hidden;
       if (!recommended) {
-        if (allSources.length > 0 && unreachableSources.length === 0) {
+        if (allSources.length > 0 && retrySources.length === 0) {
           await record({ pendingMigrationOffer: false });
         }
         return hidden;
@@ -411,16 +438,16 @@ export function createSetupMigrationReader(deps: Reader) {
     if (persisted.lastRun || persisted.suggestionDismissed) return hidden;
     const legacyMigrated = deps.legacyMigrated();
     if (!legacyMigrated && !(await deps.looksNew())) return hidden;
-    const { allSources, unreachableSources, recommended } = await probeOtherComputers(owner, check);
+    const { allSources, retrySources, recommended } = await probeOtherComputers(owner, check);
       check();
     if (deps.ownerKey() !== owner) return hidden;
     const migration = recommended !== null;
-    const hasUnreachable = unreachableSources.length > 0;
-    const hasOtherDesktops = migration || hasUnreachable;
-    const reportedDesktops = migration ? allSources : unreachableSources;
+    const hasRetrySources = retrySources.length > 0;
+    const hasOtherDesktops = migration || hasRetrySources;
+    const reportedDesktops = migration ? allSources : retrySources;
     await record({
       suggestionDismissed: true,
-      pendingMigrationOffer: !migration && hasUnreachable,
+      pendingMigrationOffer: !migration && hasRetrySources,
     });
     return {
       show: true,
@@ -487,7 +514,8 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
   }
 
   async function buildPreview(device: Pick<SetupDeviceFact, 'deviceId' | 'name'>, snapshot: SetupSnapshot,
-    owner: string, senderId: number, scope?: SetupActionScope, authorize?: StoredPlan['authorize']) {
+    owner: string, senderId: number, scope?: SetupActionScope, authorize?: StoredPlan['authorize'],
+    targetSkills?: SetupPlanInputs['localSkills']) {
     const check = () => requireCurrent(owner, scope?.assertCurrent);
     check();
     if (deps.executionRoot) {
@@ -506,7 +534,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     const [catalog, marketNames, localSkills, mcpIds, providerIds, builtinTools, sshHostIds, connectedBuiltinOAuthIds] = await Promise.all([
       deps.catalog(installable).catch(() => new Map<string, TargetCatalogFact>()),
       deps.marketNames().catch(() => new Set<string>()),
-      deps.localSkills().catch(() => new Map<string, { enabled: boolean }>()),
+      targetSkills === undefined ? deps.localSkills(snapshot.skills).catch(() => null) : targetSkills,
       deps.mcpIds().catch(() => new Set<string>()),
       deps.providerIds().catch(() => new Set<string>()),
       deps.builtinTools().catch(() => new Map<string, { enabled: boolean; userSet: boolean }>()),

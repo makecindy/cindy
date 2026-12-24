@@ -74,6 +74,7 @@ export function mirrorSourceLabel(meta: Record<string, unknown>): string | null 
 }
 
 export interface CompanionMirrorAttachment {
+  delivered?: boolean;
   id: string; name: string; category: 'image' | 'file'; mimeType: string; size: number; url: string | null; path: string | null;
 }
 
@@ -121,6 +122,12 @@ export function mirrorMessageText(row: CompanionMirrorRow, options: { placeholde
   const result = [text, ...names.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n').trim();
   if (!result) return null;
   return options.placeholders === false ? text.trim() : result;
+}
+
+function isRestoredCloudCopy(row: CompanionMirrorRow): boolean {
+  const [marker, sessionId, rowId, source, cloudId, ...rest] = row.clientId.split(':');
+  return marker === 'restored' && !!sessionId && rowId === row.id
+    && `${source}:` === COMPANION_HISTORY_CLIENT_PREFIX && !!cloudId && rest.length === 0;
 }
 
 function mirrorUploadText(text: string): string {
@@ -200,7 +207,7 @@ export function createCompanionMirror(deps: {
   rowsAfter: (sessionId: string, cursor: CompanionMirrorCursor, limit: number) => Promise<CompanionMirrorRow[]>;
   latestRows: (sessionId: string, limit: number) => Promise<CompanionMirrorRow[]>;
   uploadMedia?: CompanionMediaUpload;
-  replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string) => Promise<CompanionMirrorAttachment[]>;
+  replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string, unavailable: (name: string) => void) => Promise<CompanionMirrorAttachment[]>;
   syncSince?: (botId: string) => number | undefined;
   sessionClearedAt?: (sessionId: string) => Promise<number | null>;
   log?: CompanionLog;
@@ -250,15 +257,16 @@ export function createCompanionMirror(deps: {
     const clearedAt = deps.sessionClearedAt ? await deps.sessionClearedAt(sessionId) : null;
     await guard();
     for (const [index, row] of rows.entries()) {
-      if (recent.has(row.id) || !mirrorMessageText(row) || (since !== undefined && row.createdAt < since)
+      if (recent.has(row.id) || isRestoredCloudCopy(row) || !mirrorMessageText(row) || (since !== undefined && row.createdAt < since)
         || (clearedAt !== null && row.createdAt <= clearedAt)) continue;
       const sourceId = `cindy:${sessionId}:${row.id}`;
       const authorId = row.role === 'user' ? deps.humanActorId() : actorId;
       const media: Array<{ type: string; mediaId?: string; caption?: string }> = [];
       const uploaded: string[] = [];
       await guard();
+      const unavailable = new Set<string>();
       const replyFiles = row.role === 'assistant' && deps.uploadMedia && deps.replyAttachments
-        ? await deps.replyAttachments(botId, sessionId, row, mirrorMessageText(row, { placeholders: false }) ?? '').catch((error: unknown) => {
+        ? await deps.replyAttachments(botId, sessionId, row, mirrorMessageText(row, { placeholders: false }) ?? '', name => unavailable.add(name)).catch((error: unknown) => {
           deps.log?.warn('Companion reply files could not be listed', { code: errorCode(error) });
           return [];
         }) : [];
@@ -271,6 +279,7 @@ export function createCompanionMirror(deps: {
           uploaded.push(file.name);
         } catch (error) {
           if (isTransientAttachmentFailure(error)) throw error;
+          if (file.delivered) unavailable.add(file.name);
           deps.log?.warn('Companion attachment upload skipped; name only', { code: errorCode(error) });
         }
       }
@@ -279,7 +288,8 @@ export function createCompanionMirror(deps: {
       const text = media.length
         ? [mirrorMessageText(row, { placeholders: false }) ?? '', ...names.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n')
         : mirrorMessageText(row) ?? '';
-      const pieces = text ? splitMirrorText(mirrorUploadText(text)) : [''];
+      const body = [text, ...[...unavailable].map(name => '[附件未同步: ' + name + ']')].filter(Boolean).join('\n');
+      const pieces = body ? splitMirrorText(mirrorUploadText(body)) : [''];
       pieces.forEach((piece, n) => {
         const last = n === pieces.length - 1;
         const message: ImportMessage = {

@@ -1,6 +1,7 @@
 import { businessOperations, businessDescription, parseBusinessQuery } from './project-business.js';
 import { randomUUID } from 'node:crypto';
 import type { McpProviderContext } from '../../interfaces/mcp-provider.js';
+import { matchEngineKind, type EngineKind } from '../../types/common.js';
 import type { InteractionResolver } from '../../types/events.js';
 import type { AgentDeps, StartSessionOptions, TurnPermissionPolicy } from '../base-agent.js';
 
@@ -294,6 +295,22 @@ function parseQuery(input: unknown) {
     toolParams: { ...target, tool: 'call_tool', args: { name: name.replace(/^xd_/, ''), args } } };
 }
 
+function resolveProjectQueryInvocation(
+  agentKind: EngineKind,
+  serverName: string,
+  toolName: string,
+  toolParams: Record<string, unknown>,
+): { toolName: string; toolParams: Record<string, unknown> } | null {
+  return matchEngineKind(agentKind, {
+    codex: () => serverName === 'cindy'
+      ? { toolName: 'call_tool', toolParams: { name: toolName, args: toolParams } }
+      : { toolName, toolParams },
+    'claude-code': () => ({ toolName, toolParams }),
+    pi: () => ({ toolName, toolParams }),
+    acp: () => null,
+  });
+}
+
 export async function runProjectQuery(input: unknown, options: {
   query: NonNullable<StartSessionOptions['imProjectQuery']>;
   deps: Pick<AgentDeps, 'mcpProviders' | 'getMcpToolApprovalPolicy'>;
@@ -302,12 +319,13 @@ export async function runProjectQuery(input: unknown, options: {
   policy?: TurnPermissionPolicy | null;
   resolve?: InteractionResolver | null;
   isCurrent: () => boolean;
-}): Promise<string | undefined> {
+}): Promise<string | { error: string } | undefined> {
   try {
     const { query, deps, context, resolve, policy, isCurrent } = options;
     if (!query.invoke || query.requested || !isCurrent() || !context.sessionId) return;
     const request = record(input);
     let business: ReturnType<typeof parseBusinessQuery>;
+    let browserUrlRejected = false;
     if (query.snapshot && request && keys(request, 'operation arguments_json') && typeof request.operation === 'string' &&
         typeof request.arguments_json === 'string' && request.arguments_json.length <= 16_384) {
       const args = record(JSON.parse(request.arguments_json));
@@ -325,18 +343,16 @@ export async function runProjectQuery(input: unknown, options: {
         const text = await query.snapshot.read(request.operation, args);
         return !query.requested && isCurrent() ? text : undefined;
       }
-      if (businessOperations.includes(request.operation)) business = parseBusinessQuery(request.operation, args);
+      if (businessOperations.includes(request.operation)) {
+        business = parseBusinessQuery(request.operation, args, () => { browserUrlRejected = true; });
+      }
     }
     const call = business ?? parseQuery(input);
-    if (!call || (call.serverName === 'cindy_memory' && !options.memoryEnabled)) return;
-    if (call.serverName === 'cindy_group_history' && query.allowGroupHistory === false) return;
-    const { serverName, toolName, toolParams } = call;
-    const fullName = 'mcp__' + serverName + '__' + toolName;
+    const serverName = browserUrlRejected ? 'cindy_browser' : call?.serverName;
+    if (!serverName || (serverName === 'cindy_memory' && !options.memoryEnabled)) return;
+    if (serverName === 'cindy_group_history' && query.allowGroupHistory === false) return;
     const provider = deps.mcpProviders?.find(entry => entry.name === serverName);
-    if (!provider?.toClaudeSdkConfig || (provider.capability && provider.capability.source !== 'builtin')
-      || (!business && !permitsProjectQuery(fullName, toolParams, new Set([provider.name]), {
-        allowGroupHistory: query.allowGroupHistory,
-      }))) return;
+    if (!provider?.toClaudeSdkConfig || (provider.capability && provider.capability.source !== 'builtin')) return;
     let fullAccessCurrent: (() => boolean) | undefined;
     const active = () => isCurrent() && (!fullAccessCurrent || fullAccessCurrent());
     const current = () => !query.requested && active() && deps.mcpProviders?.includes(provider) === true
@@ -344,6 +360,20 @@ export async function runProjectQuery(input: unknown, options: {
     const scope: McpProviderContext = { ...context, mcpCallerKind: 'root', mcpCallerAttested: true,
       getSessionContext: () => active() ? scope : undefined };
     if (!current()) return;
+    if (browserUrlRejected) {
+      if (!['codex', 'claude-code', 'pi'].includes(scope.agentKind)) return;
+      const config = record(provider.toClaudeSdkConfig(scope));
+      if (config?.type !== 'sdk' || config.name !== serverName || !config.instance || !current()) return;
+      return { error: 'This read-only snapshot does not support reading that URL. The request was not sent to the website.' };
+    }
+    if (!call) return;
+    const { toolName, toolParams } = call;
+    const fullName = 'mcp__' + serverName + '__' + toolName;
+    if (!business && !permitsProjectQuery(fullName, toolParams, new Set([provider.name]), {
+      allowGroupHistory: query.allowGroupHistory,
+    })) return;
+    const invocation = resolveProjectQueryInvocation(scope.agentKind, serverName, toolName, toolParams);
+    if (!invocation) return;
     const classification = deps.getMcpToolApprovalPolicy?.(call);
     if (classification === 'prompt' && !policy && context.sessionInstanceId) {
       fullAccessCurrent = query.snapshot?.captureFullAccess?.(context.sessionId, context.sessionInstanceId);
@@ -358,7 +388,12 @@ export async function runProjectQuery(input: unknown, options: {
     if (!current()) return;
     const config = record(provider.toClaudeSdkConfig(scope));
     if (config?.type !== 'sdk' || config.name !== serverName || !config.instance) return;
-    const text = await query.invoke(config, toolName, toolParams, current);
+    const text = await query.invoke(
+      config,
+      invocation.toolName,
+      invocation.toolParams,
+      current,
+    );
     if (current()) return text;
   } catch {
     return;
