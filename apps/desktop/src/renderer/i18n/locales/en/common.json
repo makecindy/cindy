@@ -19754,6 +19754,8 @@
       "sharedTurnBusy": "Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.",
       "sharedTurnStopped": "Your message was not sent. The computer running the Agent stopped it before sending.",
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this session after it restarts.",
+      "acpInlineMediaLimit": "Images and other media in this conversation exceed the engine’s size limit.",
+      "continueWithText": "Continue with text only",
       "acpExecutorStepInterrupted": "The plugin engine ran into an internal execution state error, interrupting this reply. Retry or continue in this session to start a fresh engine process.",
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
