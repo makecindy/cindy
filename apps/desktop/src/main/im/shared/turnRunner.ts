@@ -563,6 +563,7 @@ export interface ImTurnRunner {
   prewireAttachedSession(botContextId: string, userId: string, scopeKey?: string): Promise<void>;
   detachFromSession(sessionId: string): void;
   hasActiveWork(): boolean;
+  hasPendingSessionInput?(sessionId: string): boolean;
   disposeAllSessions(): Promise<void>;
   detachIdleCompanionGroup(botContextId: string, chatId: string): void;
   disposeOneSession(sessionId: string): Promise<void>;
@@ -6785,6 +6786,21 @@ export function createTurnRunner(
         }
       }
       return false;
+    },
+    hasPendingSessionInput(sessionId) {
+      if (wiringInFlight.has(sessionId) || runtimePreparations.has(sessionId)) return true;
+      for (const turn of preWireTurns) {
+        if (!turn.cancelled && turn.sessionId === sessionId) return true;
+      }
+      const state = sessionStates.get(sessionId);
+      return Boolean(state && (
+        state.queue.length > 0 ||
+        state.sendQueue.length > 0 ||
+        state.scheduledTranspond !== null ||
+        state.pendingTranspondFinals > 0 ||
+        state.dispatchRetryTimer !== null ||
+        state.detachDrainPromise !== null
+      ));
     },
     disposeAllSessions,
     detachIdleCompanionGroup(botContextId, chatId) {

@@ -29,6 +29,7 @@ export interface ClaudeIdleReleaseDeps {
   memoryPressure?(): boolean | Promise<() => boolean>;
   isOrdinaryTask(id: string, sdkSessionId: string): Promise<boolean>;
   hasPendingInput(id: string): Promise<boolean>;
+  hasInFlightBotInput?(id: string): boolean;
   isHostBusy(id: string): boolean;
   withLock<T>(id: string, fn: () => Promise<T>): Promise<T>;
   close(session: IdleClaudeSession, retryFailedClose: boolean): Promise<boolean>;
@@ -39,13 +40,12 @@ export interface ClaudeIdleReleaseDeps {
 
 const ordinaryTaskSql = (dbAgentKind: 'cc' | 'codex' | 'acp') => {
   const status = "s.status IN ('active', 'archived')";
-  const source = "((s.source = 'desktop' AND s.hidden_at IS NULL) OR s.source = 'plugin')";
+  const source = "((s.source = 'desktop' AND s.hidden_at IS NULL) OR s.source IN ('plugin', 'bot', 'scheduler') OR EXISTS (SELECT 1 FROM bot_session_links b WHERE b.session_id = s.id))";
   return `SELECT id FROM sessions s
 WHERE s.id = ? AND ${status} AND ${source}
 AND s.agent_device_id IS NULL
 AND s.sdk_session_id = ? AND s.sdk_session_id != '<pending>'
 AND s.agent_kind = '${dbAgentKind}' AND s.remote_host_id IS NULL AND s.orca_role IS NULL
-AND NOT EXISTS (SELECT 1 FROM bot_session_links b WHERE b.session_id = s.id)
 AND NOT EXISTS (SELECT 1 FROM orca_workers w WHERE w.session_id = s.id)
 AND NOT EXISTS (SELECT 1 FROM orca_teams t WHERE t.lead_session_id = s.id AND t.status = 'active')
 AND NOT EXISTS (SELECT 1 FROM session_goals g WHERE g.session_id = s.id AND g.status != 'complete')`;
@@ -152,7 +152,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
       || (status !== 'active' && !(state.closeFailed && status === 'error'))
       || !session.sdkSessionId || session.sdkSessionId === '<pending>' || session.isTurnRunning() || session.listBackgroundTasks().length > 0
       || session.countPendingWakeContinuations() > 0 || session.canResumeAfterClose?.() === false
-      || deps.isHostBusy(session.id)) return 'busy';
+      || deps.hasInFlightBotInput?.(session.id) === true || deps.isHostBusy(session.id)) return 'busy';
     if (status !== 'active') return 'idle';
     const questions = session.manageAsyncUserQuestions({ action: 'list' }).questions ?? [];
     if (questions.some(q => q.status === 'answer_in_flight')) return 'busy';
@@ -236,7 +236,9 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
             if (!releaseReason(minutes)) return;
             const sdkSessionId = session.sdkSessionId;
             if (!await deps.isOrdinaryTask(session.id, sdkSessionId) || await deps.hasPendingInput(session.id)
+              || deps.hasInFlightBotInput?.(session.id) === true
               || await session.hasLiveBackgroundWork?.() || !await deps.isOrdinaryTask(session.id, sdkSessionId)
+              || deps.hasInFlightBotInput?.(session.id) === true
               || session.sdkSessionId !== sdkSessionId) return postpone();
             const reason = releaseReason(deps.readMinutes());
             if (!reason) return;

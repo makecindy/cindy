@@ -31,7 +31,8 @@ function fixture(agentKind: IdleReleaseAgentKind = 'claude-code') {
     agentKind, memoryPressure: vi.fn(() => false),
     listSessions: () => live, getSession: (id: string) => live.find(s => s.id === id),
     readMinutes: vi.fn(() => 30), isOrdinaryTask: vi.fn(async (_id: string, _nativeId: string) => true),
-    hasPendingInput: vi.fn(async () => false), isHostBusy: vi.fn(() => false),
+    hasPendingInput: vi.fn(async () => false), hasInFlightBotInput: vi.fn(() => false),
+    isHostBusy: vi.fn(() => false),
     withLock: async <T>(_id: string, fn: () => Promise<T>) => fn(),
     close: vi.fn(async (s: IdleClaudeSession) => {
       const closed = await s.closeIfIdle();
@@ -229,7 +230,7 @@ describe('ordinary Claude idle runtime release', () => {
     expect(f.deps.close).not.toHaveBeenCalled(); f.advance(30);
     await f.watcher.scanNow(); expect(f.deps.close).toHaveBeenCalledOnce();
   });
-  it.each(['stop', 'replace', 'turn', 'event', 'disable', 'queue', 'identity', 'question'] as const)(
+  it.each(['stop', 'replace', 'turn', 'event', 'disable', 'queue', 'identity', 'question', 'bot-input'] as const)(
     'rechecks %s after asynchronous task lookup', async (change) => {
       const f = fixture(); await aged(f);
       f.deps.isOrdinaryTask.mockImplementation(async () => {
@@ -240,6 +241,7 @@ describe('ordinary Claude idle runtime release', () => {
         if (change === 'event') f.event();
         if (change === 'disable') f.deps.readMinutes.mockReturnValue(0);
         if (change === 'queue') f.deps.isHostBusy.mockReturnValue(true);
+        if (change === 'bot-input') f.deps.hasInFlightBotInput.mockReturnValue(true);
         if (change === 'question') vi.mocked(f.session.manageAsyncUserQuestions).mockReturnValue({ questions: [
           { request_id: 'late-question', question: 'Still waiting', status: 'pending' },
         ] });
@@ -283,6 +285,76 @@ describe('ordinary Claude idle runtime release', () => {
     f.watcher.start(); f.watcher.start(); expect(vi.getTimerCount()).toBe(1);
     f.watcher.stop(); expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(120_000); expect(f.deps.close).toHaveBeenCalledOnce();
+  });
+
+  it('releases idle bot-bound runtimes after the normal window and under V8 pressure early', async () => {
+    const f = fixture();
+    await f.watcher.scanNow();
+    f.advance(29);
+    await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.advance(1);
+    await f.watcher.scanNow();
+    expect(f.deps.close).toHaveBeenCalledOnce();
+    f.watcher.stop();
+
+    const pressured = fixture();
+    await pressured.watcher.scanNow();
+    pressured.advance(4);
+    pressured.deps.memoryPressure.mockReturnValue(true);
+    await pressured.watcher.scanNow();
+    expect(pressured.deps.close).not.toHaveBeenCalled();
+    pressured.advance(1);
+    await pressured.watcher.scanNow();
+    expect(pressured.deps.close).toHaveBeenCalledOnce();
+    pressured.watcher.stop();
+  });
+
+  it.each(['turn', 'background', 'live-background', 'wake', 'host', 'answer-in-flight', 'bot-input'] as const)(
+    'does not release a bot-bound runtime while %s is still active', async kind => {
+      const f = fixture();
+      await aged(f);
+      if (kind === 'turn') vi.mocked(f.session.isTurnRunning).mockReturnValue(true);
+      if (kind === 'background') vi.mocked(f.session.listBackgroundTasks).mockReturnValue([{ taskId: 'still-working' }]);
+      if (kind === 'live-background') vi.mocked(f.session.hasLiveBackgroundWork!).mockResolvedValue(true);
+      if (kind === 'wake') vi.mocked(f.session.countPendingWakeContinuations).mockReturnValue(1);
+      if (kind === 'host') f.deps.isHostBusy.mockReturnValue(true);
+      if (kind === 'answer-in-flight') vi.mocked(f.session.manageAsyncUserQuestions).mockReturnValue({
+        questions: [{ request_id: 'question-1', question: 'Choose', status: 'answer_in_flight' }],
+      });
+      if (kind === 'bot-input') f.deps.hasInFlightBotInput.mockReturnValue(true);
+      await f.watcher.scanNow();
+      expect(f.deps.close).not.toHaveBeenCalled();
+      f.deps.memoryPressure.mockReturnValue(true);
+      await f.watcher.scanNow();
+      expect(f.deps.close).not.toHaveBeenCalled();
+      if (kind === 'bot-input') {
+        f.deps.hasInFlightBotInput.mockReturnValue(false);
+        f.advance(5);
+        await f.watcher.scanNow();
+        expect(f.deps.close).toHaveBeenCalledOnce();
+      }
+      f.watcher.stop();
+    });
+
+  it('releases a bot-bound runtime and starts a fresh idle window for the runtime resumed by the next message', async () => {
+    const f = fixture();
+    await f.watcher.scanNow();
+    f.advance(30);
+    await f.watcher.scanNow();
+    expect(f.deps.released).toHaveBeenCalledWith('task', 30 * 60_000);
+    expect(f.deps.close).toHaveBeenCalledOnce();
+    const resumed = { ...f.session, sdkSessionId: 'native-history', getTurnGeneration: () => 0 };
+    f.replace(resumed);
+    await f.watcher.scanNow();
+    expect(f.deps.close).toHaveBeenCalledOnce();
+    f.advance(29);
+    await f.watcher.scanNow();
+    expect(f.deps.close).toHaveBeenCalledOnce();
+    f.advance(1);
+    await f.watcher.scanNow();
+    expect(f.deps.close).toHaveBeenCalledTimes(2);
+    f.watcher.stop();
   });
 
   it('releases idle sessions with pending async questions after the bounded cap while keeping answer_in_flight protected', async () => {
@@ -331,8 +403,14 @@ describe('ordinary Claude task eligibility in SQLite', () => {
     ['active', 'desktop', null],
     ['active', 'plugin', null],
     ['active', 'plugin', 1],
+    ['active', 'bot', null],
+    ['active', 'bot', 1],
+    ['active', 'scheduler', null],
+    ['active', 'scheduler', 1],
     ['archived', 'desktop', null],
     ['archived', 'plugin', 1],
+    ['archived', 'bot', null],
+    ['archived', 'scheduler', null],
   ] as const)('releases a %s %s Claude runtime (hidden_at=%s)', async (status, source, hiddenAt) => {
     const db = database();
     const f = fixture();
@@ -346,7 +424,6 @@ describe('ordinary Claude task eligibility in SQLite', () => {
   });
   it.each([
     "UPDATE sessions SET status = 'deleted'",
-    "UPDATE sessions SET source = 'scheduler'",
     "UPDATE sessions SET agent_kind = 'codex'",
     "UPDATE sessions SET remote_host_id = 'ssh-host'",
     "UPDATE sessions SET agent_device_id = 'another-computer'",
@@ -354,7 +431,6 @@ describe('ordinary Claude task eligibility in SQLite', () => {
     "UPDATE sessions SET orca_role = 'worker'",
     "UPDATE sessions SET sdk_session_id = NULL",
     "UPDATE sessions SET sdk_session_id = 'stale-history'",
-    "INSERT INTO bot_session_links VALUES ('task')",
     "INSERT INTO orca_workers VALUES ('task')",
     "INSERT INTO orca_teams VALUES ('task', 'active')",
     ...['active', 'paused', 'blocked', 'budgetLimited', 'usageLimited'].map(
@@ -367,6 +443,21 @@ describe('ordinary Claude task eligibility in SQLite', () => {
       expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
       db.exec(change);
       expect(eligible.get('task', 'native-history')).toBeUndefined();
+    } finally { db.close(); }
+  });
+  it.each([
+    "INSERT INTO bot_session_links VALUES ('task')",
+    "UPDATE sessions SET source = 'bot'",
+    "UPDATE sessions SET source = 'scheduler'",
+    "UPDATE sessions SET source = 'desktop', hidden_at = 1; INSERT INTO bot_session_links VALUES ('task')",
+    "UPDATE sessions SET source = 'scheduler', hidden_at = 1; INSERT INTO bot_session_links VALUES ('task')",
+  ])('reclaims a bot-bound session after %s', (change) => {
+    const db = database();
+    try {
+      const eligible = db.prepare(ORDINARY_CLAUDE_TASK_SQL);
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
+      db.exec(change);
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
     } finally { db.close(); }
   });
   it.each([
@@ -429,9 +520,13 @@ describe('ordinary Claude task eligibility in SQLite', () => {
     ['active', 'desktop', null],
     ['active', 'plugin', null],
     ['active', 'plugin', 1],
+    ['active', 'bot', null],
+    ['active', 'scheduler', null],
     ['archived', 'desktop', null],
     ['archived', 'plugin', null],
     ['archived', 'plugin', 1],
+    ['archived', 'bot', null],
+    ['archived', 'scheduler', null],
   ] as const)('releases a %s %s ACP runtime after 30 idle minutes (hidden_at=%s)', async (status, source, hiddenAt) => {
     const db = database();
     const f = fixture('acp');
@@ -454,10 +549,7 @@ describe('ordinary Claude task eligibility in SQLite', () => {
   });
   it.each([
     "UPDATE sessions SET status = 'deleted'",
-    "UPDATE sessions SET source = 'scheduler'",
     "UPDATE sessions SET hidden_at = 1",
-    "UPDATE sessions SET status = 'archived', hidden_at = 1",
-    "UPDATE sessions SET status = 'archived'; INSERT INTO bot_session_links VALUES ('task')",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO orca_workers VALUES ('task')",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO orca_teams VALUES ('task', 'active')",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO session_goals VALUES ('task', 'active')",
@@ -487,7 +579,6 @@ describe('ordinary Claude task eligibility in SQLite', () => {
   });
   it.each([
     "UPDATE sessions SET status = 'deleted'",
-    "UPDATE sessions SET status = 'archived'; INSERT INTO bot_session_links VALUES ('task')",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO orca_workers VALUES ('task')",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO orca_teams VALUES ('task', 'active')",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO session_goals VALUES ('task', 'active')",

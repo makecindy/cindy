@@ -346,6 +346,34 @@ async function runTurn(scopeKey: string, text = 'hello'): Promise<void> {
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
+it('reports pending inbound input only for the target session while a turn is in flight', async () => {
+  const maker = getMaker() as unknown as { createSession: ReturnType<typeof vi.fn> };
+  const originalCreate = maker.createSession.getMockImplementation()!;
+  let release!: (result: SessionSendResult) => void;
+  maker.createSession.mockImplementation(async (args: { id?: string }) => {
+    const session = await originalCreate(args);
+    const harness = harnesses.get(session.id)!;
+    harness.send.mockImplementationOnce(async (
+      _message: unknown,
+      opts?: { beforeProviderStart?: () => Promise<void>; onAccepted?: () => Promise<void> | void },
+    ) => {
+      await opts?.beforeProviderStart?.();
+      await opts?.onAccepted?.();
+      return await new Promise<SessionSendResult>((resolve) => { release = resolve; });
+    });
+    return session;
+  });
+  const sessionId = sessionIdFor('T1', 'U1', '200.1');
+  const turn = runTurn('200.1');
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  expect(runner.hasPendingSessionInput?.(sessionId)).toBe(true);
+  expect(runner.hasPendingSessionInput?.('another-session')).toBe(false);
+  release({ accepted: true } as SessionSendResult);
+  harnesses.get(sessionId)!.emit({ type: 'done', data: null } as AgentEvent);
+  await turn;
+  await vi.waitFor(() => expect(runner.hasPendingSessionInput?.(sessionId)).toBe(false));
+});
+
 const questionCases = (['telegram', 'feishu', 'discord'] as const).flatMap(channel =>
   (['async', 'blocking'] as const).flatMap(mode =>
     (['button', 'text'] as const).map(method => ({ channel, mode, method }))));
