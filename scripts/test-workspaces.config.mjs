@@ -236,6 +236,7 @@ const desktopGuardInclude = [
   'src/main/maker-ipc/__tests__/sendToSessionLazyResumePermission.test.ts',
   'src/main/maker-ipc/__tests__/sessionTreeProviderResume.test.ts',
   'src/main/device-link/__tests__/ownershipAccountSource.test.ts',
+  'src/main/device-link/__tests__/startupInterruptedNoticeWiring.guard.test.ts',
   'src/main/maker-host/__tests__/codexModelBackfillWiring.test.ts',
   'src/main/maker-ipc/__tests__/orcaUiAssignmentWiring.test.ts',
   'src/main/remote-ssh/__tests__/ccManagerInstallSource.test.ts',
