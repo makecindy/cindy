@@ -6,6 +6,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
   DeviceLinkError,
+  providerShareGuestPeer,
   providerShareHostPeer,
   type Envelope,
   type InvokeResultPayload,
@@ -27,6 +28,7 @@ import type { HostCrossRegionClientConfig, HostCrossRegionLinkClient } from '../
 import type { createHostServerApi } from '../server-api.js';
 import type { HostCrossRegionEndpoints } from './provider-share-guest-cross-region.ts';
 import { createHostShareGuestJoint } from './provider-share-guest-joint.ts';
+import { createSharePeerPushRouter } from '../device-link/sharePeerPushCore.ts';
 
 const SECRET_CREDENTIAL = 'S'.repeat(43);
 const INVITATION = 'I'.repeat(43);
@@ -515,4 +517,81 @@ test('dormancy source contract: share guest joint module has zero production imp
     assert.equal(/\b(?:setInterval|setTimeout)\s*\(/.test(text), false, rel);
   }
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+});
+
+test('H2 device-link router on the real joint: one raw frame id delivers once across direct and daemon, stays per source, and fails closed on role, permission, revoke and owner change', async t => {
+  const f = createJointFixture(t);
+  const peerA = providerShareHostPeer('share-local-1', 'owner-local-pc');
+  const peerB = providerShareHostPeer('share-local-2', 'owner-local-pc-2');
+  const dstA = providerShareGuestPeer('share-local-1', 'member-1', 'host-device-1');
+  const dstB = providerShareGuestPeer('share-local-2', 'member-1', 'host-device-1');
+  f.state.sameShares.push(sameRegionShare('share-local-2', 'owner-local-pc-2', 'global'));
+  f.state.allowedPeers.add(peerB);
+  assert.equal(await f.joint.start(), true);
+  await waitForReceivedReady(f.joint);
+
+  const link = { current: true };
+  const router = createSharePeerPushRouter({ source: () => f.joint, current: () => link.current, selfDeviceId: () => 'host-device-1' });
+  const direct = (src: string, dst: string, id?: string, channel: string = MAKER_PUSH.PROVIDER_CHANGED) =>
+    router.route({ src, dst, channel, ...(id === undefined ? {} : { id }) });
+  const daemon = (src: string, id?: string, channel: string = MAKER_PUSH.PROVIDER_CHANGED) =>
+    router.route({ src, channel, ...(id === undefined ? {} : { id }) });
+  const pushesFor = (shareId: string) => f.remotePushes.filter(row => row.deviceId === `share:${shareId}`).length;
+
+  assert.equal(direct(peerA, dstA, 'frame-1'), true);
+  assert.equal(daemon(peerA, 'frame-1'), false, 'the daemon replay of the same frame is deduped');
+  assert.equal(direct(peerA, dstA, 'frame-1'), false);
+  assert.equal(direct(peerB, dstB, 'frame-1'), true, 'the same id from another share host is a different delivery');
+  assert.equal(daemon(peerB, 'frame-1'), false);
+  assert.equal(pushesFor('share-local-1'), 1);
+  assert.equal(pushesFor('share-local-2'), 1);
+  assert.equal(
+    f.published.filter(e => e.channel === DEVICE_LINK_PUSH.REMOTE_PUSH && (e.payload as { deviceId?: string })?.deviceId === 'share:share-local-1').length,
+    1,
+  );
+
+  assert.equal(daemon(peerA), true, 'an old daemon without frame ids still delivers');
+  assert.equal(direct(peerA, dstA), true);
+  assert.equal(pushesFor('share-local-1'), 3);
+
+  const before = f.remotePushes.length;
+  assert.equal(direct(providerShareGuestPeer('share-local-1', 'member-2', 'other-pc'), providerShareHostPeer('share-local-1', 'host-device-1'), 'frame-role'), false);
+  assert.equal(daemon('owner-local-pc', 'frame-ordinary'), false);
+  assert.equal(direct(peerA, dstA, 'frame-channel', 'sessions:changed'), false);
+  assert.equal(direct(peerA, providerShareGuestPeer('share-local-1', 'member-1', 'someone-else'), 'frame-dst'), false);
+  assert.equal(direct(providerShareHostPeer('share-unknown', 'owner-local-pc'), providerShareGuestPeer('share-unknown', 'member-1', 'host-device-1'), 'frame-unknown'), false);
+  assert.equal(f.remotePushes.length, before);
+
+  f.state.allowedPeers.delete(peerA);
+  assert.equal(direct(peerA, dstA, 'frame-no-permission'), false);
+  f.state.allowedPeers.add(peerA);
+  assert.equal(direct(peerA, dstA, 'frame-no-permission'), true, 'a refused frame does not poison the dedupe table');
+
+  link.current = false;
+  assert.equal(daemon(peerA, 'frame-link-stale'), false);
+  link.current = true;
+
+  f.state.writable = false;
+  assert.equal(direct(peerA, dstA, 'frame-write-loss'), false);
+  f.state.writable = true;
+
+  f.state.sameShares = f.state.sameShares.filter(share => share.shareId !== 'share-local-2');
+  await f.joint.lifecycle.live()!.receivedShares!.requests.refresh('revoked');
+  assert.equal(direct(peerB, dstB, 'frame-after-revoke'), false);
+  assert.equal(direct(peerA, dstA, 'frame-after-revoke'), true);
+
+  const delivered = f.remotePushes.length;
+  f.state.owner = { dataOwnerId: 'owner-2', ownerGeneration: 2 };
+  f.state.userId = 'user-2';
+  f.state.ownerLifetime = 2;
+  f.state.epoch = 'epoch-2';
+  f.emitBoundary();
+  assert.equal(daemon(peerA, 'frame-owner-switch'), false, 'nothing is delivered while the new owner is not ready');
+  await f.joint.lifecycle.refresh('owner-switch');
+  await waitForReceivedReady(f.joint);
+  assert.equal(f.remotePushes.length, delivered);
+  assert.equal(direct(peerA, dstA, 'frame-1'), true, 'the new owner has its own dedupe scope');
+  assert.equal(daemon(peerA, 'frame-1'), false);
+  const last = f.published.filter(e => e.channel === DEVICE_LINK_PUSH.REMOTE_PUSH).at(-1);
+  assert.equal(last?.ownerStamp.dataOwnerId, 'owner-2');
 });
