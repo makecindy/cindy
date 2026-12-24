@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -50,4 +50,42 @@ describe('isolated profile identity at Desktop startup', () => {
       else expect(readFileSync(marker, 'utf8')).toBe('CindyDev\n');
     });
   }
+});
+
+describe('default Desktop profile rejection', () => {
+  it.each([
+    ['service', 'handover', 'discovery', 'service-registration-identity', ''],
+    ['ledger', 'handover', 'adopted', 'ledger-identity', ''],
+    ['manifest', 'handover', 'adopted', 'migration-manifest', ''],
+    ['sqlite', 'profile-admission', 'embedded', 'ledger-sqlite-read', ' code=SQLITE_IOERR'],
+  ])('records the first failing %s check before showing the dialog', (scenario, phase, branch, check, code) => {
+    const profile = mkdtempSync(path.join(tmpdir(), 'private-profile-sentinel-'));
+    try {
+      const ledger = path.join(profile, 'writer-admission.sqlite');
+      if (scenario === 'ledger') mkdirSync(ledger);
+      else writeFileSync(ledger, '');
+      if (scenario === 'manifest') {
+        writeFileSync(path.join(profile, 'cindy-test.db.migration-runtime.json'), 'private-manifest-sentinel');
+      }
+      const child = spawnSync(process.execPath, [
+        '--require', localRequire.resolve('tsx/cjs'),
+        path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, '', scenario,
+      ], {
+        encoding: 'utf8', env: { ...process.env, CINDY_HOST_API: '', CINDY_HOST_INSTANCE: '',
+          XDT_USER_DATA_DIR: '', XDT_DEVICE_ID_OVERRIDE: '', XDT_ISOLATED_NAME: '', XDT_ISOLATED: '' },
+      });
+      if (child.error) throw child.error;
+      expect(child.status).toBe(1);
+      const lines = child.stderr.split('\n');
+      const diagnostic = lines.findIndex(line => line.startsWith('[cindy] profile-startup '));
+      expect(diagnostic, child.stderr).toBeGreaterThanOrEqual(0);
+      expect(lines[diagnostic]).toMatch(new RegExp(
+        `^\\[cindy\\] profile-startup id=[0-9a-f-]{36} phase=${phase} branch=${branch} check=${check}${code}$`,
+      ));
+      expect(lines.indexOf('dialog-shown')).toBeGreaterThan(diagnostic);
+      expect(child.stderr).not.toContain('private-');
+    } finally {
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
 });

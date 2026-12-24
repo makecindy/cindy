@@ -1,29 +1,13 @@
-import { isDeepStrictEqual } from 'node:util';
 import { activeOwnerScopeKey } from '../appSessionState.js';
-import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { captureProviderManagementScope, withProviderGroupMutation } from '../provider-group/managementScope.js';
 import { readStoredProviderGroup } from '../provider-group/store.js';
-import { withLocalProviderGroupAccounts, type ProviderGroupConfig } from '../../shared/providerGroup.js';
+import type { ProviderGroupConfig } from '../../shared/providerGroup.js';
 import { listProviderGroupBindings } from '../provider-group/bindings.desktop.js';
-import { openAiAccountGroupKind } from '../../shared/openAiAccountGroup.js';
-import { apiKeyMemberForConnection, apiKeyPoolMembers, migratedLocalAccountGroup, pendingNativePoolImport, saveApiKeyPoolMembers } from './apiKeyMembers.js';
-import { accountProviderId, placeSubscriptionAccount, providerAccounts, readMergedProviderAccount, renameCreatedSubscriptionProvider, resolveSubscriptionPoolProvider, writeProviderStrategy } from './placement.js';
+import { apiKeyPoolMembers, saveApiKeyPoolMembers } from './apiKeyMembers.js';
+import { placeSubscriptionAccount, providerAccounts, readMergedProviderAccount, renameCreatedSubscriptionProvider, resolveSubscriptionPoolProvider } from './placement.js';
 import { subscriptionBrandName } from '../../shared/subscriptionProviderName.js';
-import { readPool, updatePool } from './store.js';
-import { isNativeProviderAuthBound, isNativeProviderAuthSharedSystemCredential } from '../maker-host/nativeProviderAuthBinding.js';
-
-async function attachExistingOpenAiPool(assertCurrent: () => void): Promise<void> {
-  if (readPool('openai') || !isNativeProviderAuthBound('openai')) return;
-  await updatePool('openai', current => {
-    assertCurrent();
-    return isNativeProviderAuthSharedSystemCredential('openai') ? current : { ...current, legacyCodexDefault: true };
-  });
-}
-
-function connectionKind(id: string) {
-  const row = getActiveCatalog().providers.find(provider => provider.id === id);
-  return row && openAiAccountGroupKind(row);
-}
+import { readPool } from './store.js';
+import { attachExistingOpenAiPool, connectionKind, createLegacyOpenAiPoolImport } from './openAiPoolMergeCore.js';
 
 export async function mergeOpenAiPoolConnections(source: string, target: string, assertCurrent: () => void) {
   await withProviderGroupMutation(async () => {
@@ -61,90 +45,18 @@ export async function mergeOpenAiPoolConnections(source: string, target: string,
   });
 }
 
-export async function migrateLegacyOpenAiPool(providerId: string, previous: ProviderGroupConfig) {
-  const assertOwner = captureProviderManagementScope();
-  await withProviderGroupMutation(async () => {
-    const assertCurrent = () => {
-      assertOwner();
-      if (!isDeepStrictEqual(readStoredProviderGroup(providerId), previous)) throw new Error('The account group changed');
-    };
-    assertCurrent();
-    if (migratedLocalAccountGroup(providerId) || !previous.localAccountIds?.length) return;
-    await attachExistingOpenAiPool(assertCurrent);
-    const local = withLocalProviderGroupAccounts(previous, providerId).members.filter(member => member.kind === 'local');
-    const pool = readPool('openai');
-    if (!pool) throw new Error('Subscription pool not available');
-    const pending = pendingNativePoolImport(providerId);
-    const sources = local.map(member => {
-      if (connectionKind(member.providerId) === 'apiKey') {
-        const existing = apiKeyMemberForConnection(member.providerId);
-        if (existing && existing.providerId !== providerId) throw new Error('The account already belongs to another provider');
-        return { member, native: [] as string[] };
-      }
-      const ref = resolveSubscriptionPoolProvider(member.providerId);
-      if (ref?.kind !== 'openai') throw new Error('Unknown OpenAI account');
-      const native = pending && Object.hasOwn(pending, member.providerId)
-        ? pending[member.providerId].filter(id => pool.accounts.some(account => account.id === id)
-          && [member.providerId, providerId].includes(accountProviderId('openai', id)))
-        : providerAccounts('openai', pool.accounts, member.providerId).map(account => account.id);
-      if (pending && native.length !== pending[member.providerId]?.length) throw new Error('Subscription account changed during import');
-      if (!native.length && ref.ownAccount && accountProviderId('openai', ref.ownAccount) === providerId) native.push(ref.ownAccount);
-      if (!native.length) throw new Error('Subscription account not available');
-      return { member, native };
-    });
-    const native = sources.flatMap(source => source.native);
-    const byId = new Map(sources.flatMap(({ member, native }) => native.map(id => [id, member] as const)));
-    const keys = sources.filter(source => !source.native.length).map(({ member }) => ({
-      connectionId: member.providerId, weight: member.weight, limit: member.limit,
-      limitSet: member.limitSet, paused: member.paused,
-    }));
-    await saveApiKeyPoolMembers(providerId, keys, assertCurrent, undefined, undefined, undefined, false,
-      Object.fromEntries(sources.filter(source => source.native.length).map(({ member, native }) => [member.providerId, native])));
-    await updatePool('openai', current => {
-      assertCurrent();
-      return { ...current, ...(providerId === 'openai' ? { strategy: previous.strategy } : {}),
-        accounts: current.accounts.map(account => {
-          const member = byId.get(account.id);
-          if (!member) return account;
-          const oldSettings = previous.localAccountSettings;
-          const weight = oldSettings?.weights?.[member.providerId];
-          const explicitLimit = oldSettings?.limits && Object.hasOwn(oldSettings.limits, member.providerId);
-          return { ...account, ...(weight === undefined ? {} : { weight }),
-            ...(explicitLimit ? { limit: member.limit, limitSet: member.limitSet } : {}),
-            ...(member.paused ? { paused: true } : {}) };
-        }) };
-    });
-    await placeSubscriptionAccount('openai', native, providerId, assertCurrent);
-    if (providerId !== 'openai') await writeProviderStrategy(providerId, previous.strategy);
-    const keyByMember = new Map(sources.filter(source => !source.native.length)
-      .map(({ member }) => [member.key, member.providerId]));
-    const legacyBindings = Object.fromEntries(Object.entries(listProviderGroupBindings()).flatMap(([sessionId, binding]) => {
-      if (binding.providerId !== providerId || binding.groupDeviceId) return [];
-      const connectionId = keyByMember.get(binding.memberKey);
-      return connectionId ? [[sessionId, { source: providerId, connectionId }]] : [];
-    }));
-    await saveApiKeyPoolMembers(providerId, keys, assertCurrent, sources.flatMap(({ member, native }) =>
-      native.length ? native : [member.providerId]), legacyBindings, previous.autoSwitch);
-    assertCurrent();
-    if (native.length + keys.length >= 2 && resolveSubscriptionPoolProvider(providerId)?.created) {
-      const identities = providerAccounts('openai', readPool('openai')?.accounts ?? [], providerId)
-        .map((account) => account.lastConfirmedIdentity)
-        .filter((value): value is string => Boolean(value));
-      await renameCreatedSubscriptionProvider(providerId, subscriptionBrandName('openai'), { onlyIfGenerated: true, identities });
-      assertCurrent();
-    }
-  });
+const legacy = createLegacyOpenAiPoolImport({
+  ownerKey: () => activeOwnerScopeKey(),
+  captureScope: () => captureProviderManagementScope(),
+  withMutation: task => withProviderGroupMutation(task),
+  readStoredGroup: providerId => readStoredProviderGroup(providerId),
+  listBindings: () => listProviderGroupBindings(),
+});
+
+export function migrateLegacyOpenAiPool(providerId: string, previous: ProviderGroupConfig): Promise<void> {
+  return legacy.migrate(providerId, previous);
 }
 
-const imports = new Map<string, Promise<void>>();
-export async function prepareLegacyOpenAiPool(providerId: string): Promise<void> {
-  if (migratedLocalAccountGroup(providerId)) return;
-  const raw = readStoredProviderGroup(providerId);
-  if (!raw?.localAccountIds?.length) return;
-  const key = JSON.stringify([activeOwnerScopeKey(), providerId]);
-  const pending = imports.get(key);
-  if (pending) return pending;
-  const task = migrateLegacyOpenAiPool(providerId, raw).finally(() => imports.delete(key));
-  imports.set(key, task);
-  return task;
+export function prepareLegacyOpenAiPool(providerId: string): Promise<void> {
+  return legacy.prepare(providerId);
 }

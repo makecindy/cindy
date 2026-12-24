@@ -221,9 +221,11 @@ test('local window and device settings keep their real owner', () => {
   }
   const resume = classify({ channel: 'setup-migration:reload-resume', kind: 'invoke', file: main('setup-migration/register.ts') }, contract);
   assert.deepEqual([resume.category, isWindowClass(resume), isHostWork(resume), isDebt(resume)], ['W', true, false, false]);
-  for (const neighbor of ['setup-migration:apply', 'setup-migration:preview', 'setup-migration:reload-resume-x']) {
+  for (const neighbor of ['setup-migration:preview', 'setup-migration:reload-resume-x']) {
     assert.equal(owner({ channel: neighbor, file: main('setup-migration/register.ts') }), 'A', neighbor);
   }
+  const apply = classify({ channel: 'setup-migration:apply', kind: 'invoke', file: main('setup-migration/register.ts') }, contract);
+  assert.deepEqual([apply.category, apply.sub, isWindowClass(apply), isHostWork(apply)], ['C', 'two-phase', true, false]);
   for (const channel of ['ghosts:take-pending-install', 'setup-migration:state']) {
     const row = classify({ channel, file: main('bootstrap-electron.ts') }, contract);
     assert.deepEqual([row.category, row.sub, isWindowClass(row), isHostWork(row)], ['C', 'two-phase', true, false], channel);

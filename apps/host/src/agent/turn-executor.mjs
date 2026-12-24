@@ -3,7 +3,12 @@ import { checkSshDispatch, requireSshTaskDispatch } from '../ssh/task-dispatch.t
 import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
 import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
 import { EventEmitter, addAbortListener } from 'node:events';
-import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { modelGroupCandidateAccountId } from '../../../desktop/src/shared/modelGroups.ts';
+import { peekModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import { clearRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.ts';
+import { peekSessionSubscriptionPoolAccountId } from '../../../desktop/src/main/subscription-accounts/session.ts';
+import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.ts';
 import { createMakerSteerTransaction } from '../../../desktop/src/main/maker-ipc/makerSteerTransaction.ts';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
 import { readBotDmThreadContextNote } from '../../../desktop/src/main/maker-ipc/botDmThreadContext.ts';
@@ -839,6 +844,27 @@ export function createTurnExecutor(deps) {
         (event.source !== 'codex' || history.isSuccessfulCodexDoneEventData(event.data));
       if (isSuccessfulForegroundDoneForSilence) {
         event = stampTurnCompletionPolicy(deps.turnNotificationRegistry, sessionId, event);
+        if (!session.remoteHostId && !event.runtimeRecovery) {
+          const providerId = getSessionProvider(sessionId);
+          if (providerId && session.model) {
+            const binding = session.agentDeviceId ? null : peekModelGroupSessionBinding(sessionId);
+            const bindingAccountId = binding && binding.pickedKey.split('\u0000')[1] === providerId
+              ? modelGroupCandidateAccountId(binding.pickedKey)
+              : undefined;
+            const accountId = session.agentDeviceId
+              ? undefined
+              : peekSessionSubscriptionPoolAccountId(sessionId)
+                ?? readSessionBoundSubscriptionAccount(sessionId, providerId)
+                ?? bindingAccountId;
+            clearRouteSourceFailure(activeOwnerScopeKey(), {
+              agentKind: dbKind(session.agentKind),
+              providerId,
+              model: session.model,
+              ...(session.agentDeviceId ? { agentDeviceId: session.agentDeviceId } : {}),
+              ...(accountId ? { accountId } : {}),
+            });
+          }
+        }
       }
       const claim = recoveryTerminal ? recovery.claim(recoveryTerminal) : 'idle';
       if (claim === 'idle') publishAgentEvent(deps.hub, sessionId, event, fields);

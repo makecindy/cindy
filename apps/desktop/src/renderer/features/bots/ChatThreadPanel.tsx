@@ -17,11 +17,13 @@ import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Tip } from '@/components/ui/tooltip';
 import { useAttachments } from '@/hooks/useAttachments';
+import { useGroupAttachmentDrop } from '@/hooks/useGroupAttachmentDrop';
 import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
 import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/shareSelectionStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import type { BotGroupAttachment, BotGroupDetail, BotGroupExecutionFailureView, BotGroupMemberView, BotGroupMessageView, ChatServerApi } from '../../../shared/botGroupChat';
 import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
+import { BotGroupSelectionQuoteButton } from './BotGroupSelectionQuoteButton';
 import { botGroupQuoteFromMessage, isBotGroupMessageQuotable, isBotGroupMessageEditable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
 import { useBotGroupMessageEdit } from './useBotGroupMessageEdit';
 import { botGroupAttachmentPreview, botGroupThreadDraftKey, refreshPendingBotGroupAttachments } from './botGroupAttachments';
@@ -197,7 +199,7 @@ function ThreadRepliesSkeleton({ count, label }: { count: number; label: string 
   );
 }
 
-export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onToggleLockTopic, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onToggleLockTopic, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, sidebarSessionId, onRootResolved }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
@@ -217,6 +219,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   resize?: ThreadPanelResize;
   embedded?: boolean;
   visible?: boolean;
+  sidebarSessionId?: string;
   onRootResolved?: (root: BotGroupMessageView) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -795,6 +798,20 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   };
   const attachmentScope = botGroupThreadDraftKey(group.id, rootId);
   const attachmentState = useAttachments(attachmentScope);
+  const canDropAttachments = visible && !sharing && !readOnly && Boolean(root && !root.deleted && !root.locked);
+  const {
+    dragOver,
+    dropHandlers,
+    dropRejections,
+    dismissDropRejection,
+  } = useGroupAttachmentDrop({
+    scopeKey: attachmentScope,
+    enabled: canDropAttachments,
+    attachmentsCount: attachmentState.attachments.length,
+    getAttachmentsCount: attachmentState.getAttachmentsCount,
+    addFiles: attachmentState.addFiles,
+    onBeforeAttach: pauseMentionReading,
+  });
   const { quoteDraft, setQuoteDraft, acceptQuote } = useBotGroupQuoteDraft(attachmentScope);
   const sendReply = async (input: Omit<Parameters<ChatServerApi['reply']>[0], 'groupId' | 'rootId'>) => {
     const owner = getDataOwnerGeneration();
@@ -919,6 +936,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         selfActorId={group.selfActorId}
         locale={locale}
         shareScope={shareScope}
+        sidebarSessionId={sidebarSessionId}
         sharing={sharing}
         readOnly={readOnly}
         onEdit={editable ? () => startEditThreadMessage(message) : undefined}
@@ -1097,7 +1115,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   };
   return <ThreadPanel inlineActions={false} embedded={embedded} onFocusCapture={event => {
     if ((event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable="true"]')) pauseMentionReading();
-  }} panelRef={panelRef} resize={resize} onClose={onClose}
+  }} {...dropHandlers} panelRef={panelRef} resize={resize} onClose={onClose}
     leading={onBack ? (
       <Tip text={t(key('thread.backToList'))}>
         <Button variant="secondary" tone="quiet" size="md"
@@ -1113,6 +1131,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
             <div className="pointer-events-none absolute right-4 top-2.5 z-raised flex justify-end">
               {renderFollowControl('floating')}
             </div>
+          ) : null}
+          {!sharing && !readOnly && root && !root.deleted && !root.locked ? (
+            <BotGroupSelectionQuoteButton draftKey={attachmentScope} containerRef={scrollRef} onAdd={pauseMentionReading} />
           ) : null}
           <div ref={scrollRef} data-group-mention-viewport="" onCopy={copyChatSelection}
             onPointerDownCapture={event => {
@@ -1158,6 +1179,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
                   <BotGroupProgressStrip step={null} speakers={[speaker]} onStop={onStop} stopping={stopping}
                     onViewSession={onViewSession}
                     autoExpand={speaker === autoOpenSpeaker}
+                    stopAffectsSpeaker={item => canStopBotGroupSpeaker(group, { ...item, botId: item.member.botId })}
                     canStop={canStopMine} showStop={speaker === stopSpeaker}
                     assistantEnabled={group.assistantEnabled}
                     readOnly={readOnly}
@@ -1254,6 +1276,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               draftKey={attachmentScope}
               attachmentScope={attachmentScope}
               attachments={attachmentState}
+              dragOver={dragOver}
+              extraRejections={dropRejections}
+              onDismissExtraRejection={dismissDropRejection}
               members={members}
               running={false}
               disabled={readOnly}
@@ -1281,6 +1306,17 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
             />
           )}
         </>}
+        {dragOver ? (
+          <div
+            aria-hidden
+            data-testid="bot-group-thread-drop-overlay"
+            className="pointer-events-none absolute inset-0 z-float"
+            style={{
+              backgroundColor: 'var(--drop-overlay-bg)',
+              border: '2px dashed var(--drop-overlay-border)',
+            }}
+          />
+        ) : null}
         <BotGroupMemberContextMenu
           state={memberContextMenu}
           canMention={canMentionBotGroupMember(memberContextMenu?.member, {

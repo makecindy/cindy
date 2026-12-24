@@ -29,6 +29,7 @@ import { captureHostMediaWriter } from '../agent/media-invocation-runtime.js';
 import { hostBlobStore } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
 import { hostPluginVideoCatalog, type HostPluginCindyVideoService } from '../plugins/pluginCindyVideoCore.js';
+import { createHostPluginMediaRequestPorts } from './plugin-cindy-media-requests.js';
 import { hostPluginModelAccess, type HostPluginModelAccessSource } from './plugin-model-access.js';
 
 const log = createLogger('plugin-cindy-videos');
@@ -106,6 +107,11 @@ export function createHostPluginCindyVideoPorts(sources: HostPluginCindyVideoSou
     log,
   });
 
+  const captureWriter = () => captureHostMediaWriter(() => sources.holdGeneration(), () => sources.assertWritable());
+  const prepare = async () => {
+    settlement.start();
+    if (modelAccess.ready()) await listExecutableMediaModels([], { includeDisabled: true, includeSharedImages: false });
+  };
   return {
     ...hostPluginVideoCatalog({
       disableOverrides: () => readModelDisableOverrides(),
@@ -121,16 +127,19 @@ export function createHostPluginCindyVideoPorts(sources: HostPluginCindyVideoSou
         isCatalogMediaModelVisible(providerId, modelId, defaultEnabled, undefined, kind),
       warn: (message, meta) => log.warn(message, meta),
     }, videoRegistry),
-    prepare: async () => {
-      settlement.start();
-      if (modelAccess.ready()) await listExecutableMediaModels([], { includeDisabled: true, includeSharedImages: false });
-    },
+    prepare,
     registry: videoRegistry,
     invoke: (request, context, sessionId, observeResponse, observer) =>
       callCindyMedia(request, context, sessionId, observeResponse, observer),
     settlementObserver: () => settlement.observer,
-    captureWriter: () => captureHostMediaWriter(() => sources.holdGeneration(), () => sources.assertWritable()),
+    captureWriter,
     blobs: hostBlobStore,
     settlement,
+    mediaRequests: createHostPluginMediaRequestPorts({
+      gatewayConnection,
+      settlementObserver: () => settlement.observer,
+      captureWriter,
+      prepare,
+    }),
   };
 }

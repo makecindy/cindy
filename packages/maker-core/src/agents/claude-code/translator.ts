@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { collectNativeToolMedia, type NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 
-import type { AgentEvent, AgentTaskStatus, AgentTaskUsage, AgentTaskUpdateEventData } from '../../types/events.js';
+import type { AgentEvent, AgentTaskStatus, AgentTaskUsage, AgentTaskUpdateEventData, UsageSnapshot } from '../../types/events.js';
 import { normalizeWorkflowProgressEntries } from '@cindy/maker-shared/agent-task';
 import {
   CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
@@ -22,6 +22,7 @@ import {
   type StandaloneStopTokenHold,
 } from '@cindy/maker-shared/internal-citation';
 import type { createAsyncQueue } from '../shared/async-queue.js';
+import { isNetworkishErrorMessage } from '../shared/network-error.js';
 import { stripTerminalControlSequences } from '../shared/terminal-output.js';
 import {
   detectLeakedToolCallMarkup,
@@ -35,7 +36,7 @@ import {
   llamaContextSizeRejection,
 } from '../shared/context-overflow-error.js';
 import type { ClaudeSubagentTaskUsage } from '../base-agent.js';
-import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
+import { CLAUDE_SUBAGENT_PROMPT_ESTIMATE, MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import type { UsageSegment, UsageTracker } from '../shared/usage-tracker.js';
 import { isModelAccessDenied } from './model-access-error.js';
 import { attachLiveGeneration, sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -56,7 +57,11 @@ import {
 } from './generation-timing.js';
 
 export interface TurnState {
-  subagentTasks?: Map<string, { startedAt: number; taskId?: string }>;
+  subagentTasks?: Map<string, {
+    startedAt: number;
+    taskId?: string;
+    completion?: { taskId: string; totalTokens: number } | null;
+  }>;
   messageIdBySegment?: Map<string, string>;
   assistantOnlyUsage?: Set<string>;
   mainAssistantCachePresence?: { segmentId: string; read: boolean; create: boolean };
@@ -64,6 +69,7 @@ export interface TurnState {
   toolUses: number;
   apiCalls: number;
   sawCompactBoundary: boolean;
+  compactingStatusActive?: boolean;
   hasEmittedText: boolean;
   uiEmittedText: string;
   pendingApiError: {
@@ -79,6 +85,7 @@ export interface TurnState {
     refusalCategory?: string;
     retryAttempt?: number;
     maxRetries?: number;
+    retryParentKey?: string;
   } | null;
   pendingRefusalFallback?: { model: string; category?: string } | null;
   pendingRefusal?: {
@@ -86,6 +93,7 @@ export interface TurnState {
     originalModel?: string;
     refusedUserMessageUuid?: string;
   } | null;
+  rejectedSubscriptionWindows?: Map<string, number>;
   interruptRequested: boolean;
   generation: number;
   interruptGeneration: number;
@@ -114,10 +122,11 @@ export interface RuntimeState {
   streamStopTokenByKey: Map<string, StandaloneStopTokenHold>;
   streamRequestIdByParent: Map<string, string>;
   activeUsageSegmentByParent: Map<string, string>;
-  usageSegmentIdByRequest: Map<string, { segmentId: string; generation: number }>;
+  usageSegmentIdByRequest: Map<string, { segmentId: string; generation: number; streamModel?: string }>;
   mainOpenRequest: { requestId?: string; sawAssistant: boolean } | null;
   activeUsagePriceVariantByParent: Map<string, 'standard' | 'priority'>;
   pendingUsagePriceVariantByParent: Map<string, 'standard' | 'priority'>;
+  activeUsageRequestedAtBySegment: Map<string, number>;
   toolResultBatchSeq: number;
   usageSegmentSeq: number;
   generation: ClaudeGenerationState;
@@ -145,6 +154,7 @@ export function newRuntimeState(): RuntimeState {
     mainOpenRequest: null,
     activeUsagePriceVariantByParent: new Map(),
     pendingUsagePriceVariantByParent: new Map(),
+    activeUsageRequestedAtBySegment: new Map(),
     toolResultBatchSeq: 0,
     usageSegmentSeq: 0,
     generation: newClaudeGenerationState(),
@@ -269,6 +279,29 @@ function ccLiveStatus(
   };
 }
 
+function matchesConfirmedReceipt(receipt: UsageSegment, sdk: UsageSegment, assistantOnly: boolean): boolean {
+  const estimate = receipt[CLAUDE_SUBAGENT_PROMPT_ESTIMATE];
+  if (!estimate || !receipt.complete || receipt.model !== sdk.model || receipt.priceVariant !== sdk.priceVariant ||
+      sdk.ambiguousPriceVariant || sdk.requestBoundaryUnknown || sdk.outputTokens > receipt.outputTokens) return false;
+  const expected = assistantOnly ? estimate : receipt;
+  return (assistantOnly || sdk.outputTokens === receipt.outputTokens) &&
+    expected.inputTokens === sdk.inputTokens && expected.cacheReadTokens === sdk.cacheReadTokens &&
+    expected.cacheCreateTokens === sdk.cacheCreateTokens &&
+    (expected.cacheCreate1hTokens ?? 0) === (sdk.cacheCreate1hTokens ?? 0);
+}
+
+function hasConfirmedChildTotal(
+  turn: TurnState, child: UsageSegment, parent: string | undefined,
+): boolean {
+  const task = parent ? turn.subagentTasks?.get(parent) : undefined;
+  const estimate = child[CLAUDE_SUBAGENT_PROMPT_ESTIMATE];
+  if (!task?.completion || task.taskId !== task.completion.taskId || !estimate) return false;
+  const reported = child.outputTokens + Math.max(child.inputTokens, estimate.inputTokens) +
+    Math.max(child.cacheReadTokens ?? 0, estimate.cacheReadTokens) +
+    Math.max(child.cacheCreateTokens ?? 0, estimate.cacheCreateTokens);
+  return task.completion.totalTokens === reported;
+}
+
 function compatibleReceiptCounts(receipt: UsageSegment, sdk: UsageSegment): boolean {
   return (['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const).every(key => {
     const proxyCount = receipt[key] ?? 0;
@@ -369,7 +402,8 @@ function mergeProxyUsage(
     if (!billing || billing.sdkSessionId !== ctx.getSdkSessionId()) continue;
     if (anonymousOwners.has(taskId) || anonymousOwners.has(undefined)) continue;
     const candidates = new Map<string, UsageSegment[]>();
-    for (const { reservedAt, parentToolUseId, ...request } of billing.segments) {
+    const requestedAtById = new Map<string, number>();
+    for (const { reservedAt, parentToolUseId, requestedAt, ...request } of billing.segments) {
       if (!request.id) continue;
       const sameId = segmentsByMessageId.get(request.id) ?? [];
       const possible = sameId.filter(id => {
@@ -391,11 +425,17 @@ function mergeProxyUsage(
       }
       const id = sdkId ?? `claude:proxy/${request.id}:${parent}`;
       if (!sdkId) origins.set(id, { parent, messageId: request.id });
+      if (!requestedAtById.has(id) && typeof requestedAt === 'number' && Number.isFinite(requestedAt) && requestedAt > 0) {
+        requestedAtById.set(id, requestedAt);
+      }
       const group = candidates.get(id);
       if (group) group.push(request);
       else candidates.set(id, [request]);
     }
     for (const [id, group] of candidates) {
+      if (billing.requestCount !== 1 || group.length > 1) {
+        for (const receipt of group) delete receipt[CLAUDE_SUBAGENT_PROMPT_ESTIMATE];
+      }
       const request = group[0]!;
       const index = indexBySegment.get(id);
       if (group.some(receipt => receipt !== request && !isDeepStrictEqual(receipt, request))) {
@@ -407,8 +447,14 @@ function mergeProxyUsage(
         }
         continue;
       }
+      const resolveProxyRequestedAt = () =>
+        (request.id ? ctx.resolveRequestStartedAt?.(request.id) : undefined) ?? requestedAtById.get(id);
       if (index === undefined) {
-        merged.push({ ...request, id });
+        const proxyRequestedAt = resolveProxyRequestedAt();
+        merged.push({ ...request, id, ...(proxyRequestedAt !== undefined ? { requestedAt: proxyRequestedAt } : {}) });
+      } else if (matchesConfirmedReceipt(request, sdk[index]!, ctx.turn.assistantOnlyUsage?.has(id) === true)) {
+        const mergedRequestedAt = sdk[index]!.requestedAt ?? resolveProxyRequestedAt();
+        merged[index] = { ...request, id, ...(mergedRequestedAt !== undefined ? { requestedAt: mergedRequestedAt } : {}) };
       } else if (!merged[index]?.complete) {
         const previous = merged[index]!;
         const sdk1h = previous.cacheCreate1hTokens ?? 0;
@@ -418,8 +464,14 @@ function mergeProxyUsage(
         if (request.model !== previous.model || request.priceVariant !== previous.priceVariant ||
             proxy1h < sdk1h || proxy5m < sdk5m) continue;
         if (!compatibleReceiptCounts(request, previous)) continue;
-        merged[index] = request.complete ? { ...request, id } : {
+        const mergedRequestedAt = previous.requestedAt ?? resolveProxyRequestedAt();
+        merged[index] = request.complete ? {
+          ...request,
+          id,
+          ...(mergedRequestedAt !== undefined ? { requestedAt: mergedRequestedAt } : {}),
+        } : {
           ...request, id,
+          ...(mergedRequestedAt !== undefined ? { requestedAt: mergedRequestedAt } : {}),
           inputTokens: Math.max(previous.inputTokens, request.inputTokens),
           outputTokens: Math.max(previous.outputTokens, request.outputTokens),
           cacheReadTokens: Math.max(previous.cacheReadTokens ?? 0, request.cacheReadTokens ?? 0),
@@ -441,11 +493,13 @@ function resetTurnState(turn: TurnState): void {
   turn.toolUses = 0;
   turn.apiCalls = 0;
   turn.sawCompactBoundary = false;
+  turn.compactingStatusActive = false;
   turn.hasEmittedText = false;
   turn.uiEmittedText = '';
   turn.pendingApiError = null;
   turn.pendingRefusal = null;
   turn.pendingRefusalFallback = null;
+  turn.rejectedSubscriptionWindows = undefined;
   turn.interruptRequested = false;
   turn.lastAssistantMsgHadSubstance = true;
   turn.lastAssistantRequestId = undefined;
@@ -728,15 +782,18 @@ interface TranslateContext {
   log: TranslatorLog;
   getModel: () => string;
   getProviderId?: () => string | null;
+  nativeSubscription?: boolean;
   getModelContextWindow?: () => number | undefined;
   getEffort: () => string;
   getPermissionMode: () => string;
   getFastMode?: () => boolean;
+  resolveRequestStartedAt?: (messageId: string) => number | undefined;
   onSessionId: (sdkSessionId: string | undefined) => void;
   getSdkSessionId: () => string | undefined;
   modelUsageCumulativeStartsAtZero?: () => boolean;
   getLogTitle: () => string | undefined;
   tracker: UsageTracker;
+  preserveUnmeasuredContext?: boolean;
   onTurnEnd?: () => void;
   onToolUseStart?: (
     toolUseId: string,
@@ -760,7 +817,17 @@ interface TranslateContext {
   }) => void;
   getSubagentTaskUsage?: (taskId: string, sdkSessionId?: string) => (AgentTaskUsage & Pick<ClaudeSubagentTaskUsage, 'billing'>) | undefined;
   onUsageUpdate?: (contextTokens: number, contextWindow: number) => void;
-  onCompactBoundary?: () => void;
+  onCompactBoundary?: (postTokens?: number) => void;
+}
+
+export function claudeDoneUsageSnapshot(
+  tracker: UsageTracker,
+  preserveUnmeasuredContext?: boolean,
+  snapshot = tracker.snapshot(),
+): Omit<UsageSnapshot, 'contextTokens'> & { contextTokens?: number } {
+  if (!preserveUnmeasuredContext || tracker.hasMeasuredContext) return snapshot;
+  const { contextTokens, ...remainingUsage } = snapshot;
+  return remainingUsage;
 }
 
 export function translateSdkMessage(
@@ -956,13 +1023,19 @@ export function translateSdkMessage(
       }).rate_limit_info;
       if (typeof info?.status !== 'string') return;
       const windowKey = typeof info.rateLimitType === 'string' ? info.rateLimitType : '';
-      const resetsAt = typeof info.resetsAt === 'number' && info.resetsAt > 0 ? info.resetsAt : null;
+      const resetsAt = typeof info.resetsAt === 'number' && Number.isFinite(info.resetsAt) && info.resetsAt > 0
+        ? info.resetsAt : null;
       if (info.status === 'rejected' && resetsAt != null) {
         const resetAtMs = resetsAt > 1e12 ? resetsAt : resetsAt * 1000;
         ctx.rt.rateLimitRejectedResetAtMs.set(windowKey, resetAtMs);
+        if (ctx.nativeSubscription && !ctx.turn.interruptRequested &&
+            /^(?:five_hour|seven_day(?:_opus|_sonnet|_overage_included)?)$/.test(windowKey)) {
+          (ctx.turn.rejectedSubscriptionWindows ??= new Map()).set(windowKey, resetAtMs);
+        }
         ctx.log.info('SDK ▷ rate limit rejected', { rateLimitType: windowKey, resetAtMs });
       } else if (info.status !== 'rejected') {
         ctx.rt.rateLimitRejectedResetAtMs.delete(windowKey);
+        ctx.turn.rejectedSubscriptionWindows?.delete(windowKey);
       }
       return;
     }
@@ -1023,7 +1096,7 @@ function handleSystem(
     session_id?: string;
     model?: string;
     permissionMode?: string;
-    status?: string;
+    status?: string | null;
     compact_metadata?: { trigger?: 'manual' | 'auto'; pre_tokens?: number; post_tokens?: number; duration_ms?: number };
     task_id?: string;
     tool_use_id?: string;
@@ -1102,11 +1175,38 @@ function handleSystem(
     return;
   }
   if (msg.subtype === 'status') {
-    if (msg.status === 'compacting' || msg.status === 'thinking') {
+    if (msg.status === 'compacting') {
+      ctx.turn.compactingStatusActive = true;
       queue.push({
         type: 'status',
         data: {
-          status: msg.status === 'compacting' ? 'Compacting...' : 'Thinking...',
+          status: 'Compacting...',
+          tokenUsage: 0,
+          contextTokens: 0,
+          contextWindow: 0,
+          isRunning: true,
+        },
+        source: 'claude-code',
+      });
+    } else if (msg.status === 'thinking') {
+      ctx.turn.compactingStatusActive = false;
+      queue.push({
+        type: 'status',
+        data: {
+          status: 'Thinking...',
+          tokenUsage: 0,
+          contextTokens: 0,
+          contextWindow: 0,
+          isRunning: true,
+        },
+        source: 'claude-code',
+      });
+    } else if ((msg.status === null || msg.status === '') && ctx.turn.compactingStatusActive) {
+      ctx.turn.compactingStatusActive = false;
+      queue.push({
+        type: 'status',
+        data: {
+          status: 'Thinking...',
           tokenUsage: 0,
           contextTokens: 0,
           contextWindow: 0,
@@ -1147,6 +1247,7 @@ function handleSystem(
       ...(hasAssistantEnvelope && previous.refusalFallbackError ? { refusalFallbackError: previous.refusalFallbackError } : {}),
       ...(hasAssistantEnvelope && previous.refusalCategory ? { refusalCategory: previous.refusalCategory } : {}),
       errorStatus: msg.error_status,
+      retryParentKey,
       retryAttempt: msg.attempt,
       maxRetries: msg.max_retries,
     };
@@ -1193,7 +1294,21 @@ function handleSystem(
       },
       source: 'claude-code',
     });
-    ctx.onCompactBoundary?.();
+    if (ctx.turn.compactingStatusActive) {
+      ctx.turn.compactingStatusActive = false;
+      queue.push({
+        type: 'status',
+        data: {
+          status: 'Thinking...',
+          tokenUsage: 0,
+          contextTokens: 0,
+          contextWindow: 0,
+          isRunning: true,
+        },
+        source: 'claude-code',
+      });
+    }
+    ctx.onCompactBoundary?.(postTokens > 0 ? postTokens : undefined);
     return;
   }
   if (
@@ -1201,6 +1316,17 @@ function handleSystem(
     msg.subtype === 'task_progress' ||
     msg.subtype === 'task_notification'
   ) {
+    if (msg.subtype === 'task_notification' && msg.tool_use_id) {
+      const invocation = ctx.turn.subagentTasks?.get(msg.tool_use_id);
+      if (invocation) {
+        const total = msg.usage?.total_tokens;
+        const completion = msg.task_id && (msg.status === 'completed' || msg.status === undefined) &&
+          msg.usage?.tool_uses === 0 && typeof total === 'number' && Number.isSafeInteger(total) && total >= 0
+          ? { taskId: msg.task_id, totalTokens: total } : null;
+        invocation.completion = invocation.completion === undefined || isDeepStrictEqual(invocation.completion, completion)
+          ? completion : null;
+      }
+    }
     const update = toClaudeTaskUpdate(msg, ctx.rt, ctx.getSubagentTaskUsage);
     if (update) {
       queue.push({
@@ -1243,7 +1369,7 @@ function toClaudeTaskUpdate(msg: {
   prompt?: string;
   task_type?: string;
   workflow_name?: string;
-  status?: string;
+  status?: string | null;
   output_file?: string;
   summary?: string;
   usage?: Record<string, number | undefined>;
@@ -1368,7 +1494,7 @@ function toClaudeTaskUpdatedPatch(msg: {
   };
 }
 
-function mapTaskUpdatedStatus(status: string | undefined, hasError: boolean): AgentTaskStatus {
+export function mapTaskUpdatedStatus(status: string | undefined, hasError: boolean): AgentTaskStatus {
   switch (status) {
     case 'completed':
       return 'completed';
@@ -1441,6 +1567,17 @@ function handleAssistant(
   ctx: TranslateContext,
 ): void {
   const assistantMeta = extractAssistantMeta(msg);
+  const pending = ctx.turn.pendingApiError;
+  const preserveMainError = Boolean(
+    msg.error &&
+    msg.parent_tool_use_id &&
+    pending?.agentMeta &&
+    !pending.agentMeta.parentUuid,
+  );
+  const previousRequest = pending?.agentMeta?.requestId;
+  if (!preserveMainError && (!msg.error || msg.parent_tool_use_id || (previousRequest && previousRequest !== assistantMeta.requestId))) {
+    ctx.turn.rejectedSubscriptionWindows = undefined;
+  }
   if (
     typeof assistantMeta.requestId === 'string' &&
     assistantMeta.requestId.startsWith('msg_vrtx_')
@@ -1462,7 +1599,7 @@ function handleAssistant(
   const messageStopIsRefusal = isSafetyRefusalStopReason(msg.message?.stop_reason) || stopDetailsIsRefusal;
 
   if (msg.error) {
-    if (preserveMainFallback) return;
+    if (preserveMainFallback || preserveMainError) return;
     const errorText = (msg.message?.content ?? [])
       .map((b) => {
         const blk = b as { type?: string; text?: string };
@@ -1498,6 +1635,7 @@ function handleAssistant(
       ctx.turn.pendingRefusal?.category ??
       (safetyRefusal ? extractProviderSafetyRefusalCategory(errorMessage) : undefined);
     const previousApiError: Partial<NonNullable<TurnState['pendingApiError']>> = { ...ctx.turn.pendingApiError };
+    delete previousApiError.retryParentKey;
     delete previousApiError.safetyRefusal;
     delete previousApiError.refusalFallbackError;
     delete previousApiError.refusalCategory;
@@ -1586,7 +1724,7 @@ function handleAssistant(
         });
       }
       if (assistantRequestId) {
-        if (parentToolUseId && !reusedSegmentId && ctx.rt.settledProxyUsage?.requests.size) {
+        if (parentToolUseId && !reusedSegmentId) {
           (ctx.turn.assistantOnlyUsage ??= new Set()).add(segmentId);
         }
         (ctx.turn.messageIdBySegment ??= new Map()).set(segmentId, assistantRequestId);
@@ -1612,12 +1750,16 @@ function handleAssistant(
             || typeof rawAssistantUsage.cache_creation_input_tokens === 'number',
         };
       }
+      const assistantRequestedAt =
+        ctx.rt.activeUsageRequestedAtBySegment.get(segmentId) ??
+        (assistantRequestId ? ctx.resolveRequestStartedAt?.(assistantRequestId) : undefined);
       ctx.tracker.upsertApiCallUsage(
         segmentId,
         {
           id: segmentId,
           model: assistantModel ?? streamModel ?? ctx.getModel(),
           priceVariant,
+          ...(assistantRequestedAt !== undefined ? { requestedAt: assistantRequestedAt } : {}),
           inputTokens: dIn,
           outputTokens: dOut,
           cacheReadTokens: dCacheRead,
@@ -1933,10 +2075,12 @@ function handleStreamEvent(
         'cache_read_input_tokens',
       ].every((field) => Number.isFinite(usage[field]) && usage[field]! >= 0);
       const previousOutput = ctx.tracker.getTurnUsage().output;
+      const deltaRequestedAt = ctx.rt.activeUsageRequestedAtBySegment.get(segmentId);
       ctx.tracker.upsertApiCallUsage(segmentId, {
         id: segmentId,
         model: streamModel ?? ctx.getModel(),
         priceVariant,
+        ...(deltaRequestedAt !== undefined ? { requestedAt: deltaRequestedAt } : {}),
         inputTokens: dIn,
         outputTokens: dOut,
         cacheReadTokens: dCacheRead,
@@ -1983,6 +2127,15 @@ function handleStreamEvent(
   }
 
   if (event.type === 'message_start') {
+    if (!parentToolUseId && (ctx.turn.apiCalls > 0 || ctx.turn.pendingApiError)) {
+      ctx.turn.rejectedSubscriptionWindows = undefined;
+    }
+    const retry = ctx.turn.pendingApiError;
+    if (ctx.nativeSubscription && !parentToolUseId && eventRequestId && retry?.retryParentKey === CLAUDE_MAIN_USAGE_PARENT &&
+        !retry.agentMeta?.parentUuid && retry.agentMeta?.requestId !== eventRequestId) {
+      delete retry.agentMeta;
+      delete retry.errorStatus;
+    }
     ctx.rt.currentThinking = null;
     ctx.log.debug('SDK ▷ API call start (message_start)', {
       model: event.message?.model ?? ctx.getModel(),
@@ -1995,10 +2148,11 @@ function handleStreamEvent(
     const reused = requestKey ? ctx.rt.usageSegmentIdByRequest.get(requestKey) : undefined;
     const reusedSegmentId = reused?.generation === ctx.turn.generation ? reused.segmentId : undefined;
     const segmentId = reusedSegmentId ?? `claude:${++ctx.rt.usageSegmentSeq}:${parentStreamKey}`;
-    if (requestKey && !reusedSegmentId) {
+    if (requestKey && (!reusedSegmentId || !reused?.streamModel)) {
       ctx.rt.usageSegmentIdByRequest.set(requestKey, {
         segmentId,
         generation: ctx.turn.generation,
+        ...(typeof eventModel === 'string' && eventModel && eventModel !== '<synthetic>' && { streamModel: eventModel }),
       });
     }
     ctx.turn.assistantOnlyUsage?.delete(segmentId);
@@ -2018,6 +2172,11 @@ function handleStreamEvent(
       (ctx.getFastMode?.() ? 'priority' : 'standard');
     ctx.rt.pendingUsagePriceVariantByParent.delete(parentStreamKey);
     ctx.rt.activeUsagePriceVariantByParent.set(parentStreamKey, priceVariant);
+    const requestedAt =
+      (typeof eventRequestId === 'string' && eventRequestId
+        ? ctx.resolveRequestStartedAt?.(eventRequestId)
+        : undefined) ?? Date.now();
+    ctx.rt.activeUsageRequestedAtBySegment.set(segmentId, requestedAt);
 
     const usage = event.message?.usage as Record<string, number> | undefined;
     if (usage) {
@@ -2030,6 +2189,7 @@ function handleStreamEvent(
           id: segmentId,
           model: event.message?.model ?? streamModel ?? ctx.getModel(),
           priceVariant,
+          requestedAt,
           inputTokens: dIn,
           outputTokens: 0,
           cacheReadTokens: dCacheRead,
@@ -2052,6 +2212,31 @@ function handleStreamEvent(
     });
     return;
   }
+}
+
+function subscriptionLimitPeriod(text: string): 'weekly' | 'five_hour' | undefined {
+  const match = /\byou(?:'|’)ve hit your (session|weekly|5[- ]hour) limit\b/i.exec(text);
+  if (!match) return undefined;
+  return match[1].toLowerCase() === 'weekly' ? 'weekly' : 'five_hour';
+}
+
+function subscriptionResetForPeriod(
+  windows: ReadonlyMap<string, number> | undefined,
+  period: 'weekly' | 'five_hour',
+  model: string,
+): number | undefined {
+  if (!windows) return undefined;
+  if (period === 'five_hour') {
+    const reset = windows.get('five_hour');
+    return reset !== undefined && reset > Date.now() ? reset : undefined;
+  }
+  const family = /\b(opus|sonnet)\b/i.exec(model)?.[1]?.toLowerCase();
+  const latest = Math.max(
+    windows.get('seven_day') ?? 0,
+    family ? windows.get(`seven_day_${family}`) ?? 0 : 0,
+    windows.get('seven_day_overage_included') ?? 0,
+  );
+  return latest > Date.now() ? latest : undefined;
 }
 
 function handleResult(
@@ -2258,6 +2443,7 @@ function handleResult(
     sumCounter(proposedSegments, key) > resultUsage[key]!);
   const sdkOnlyTotal = !proposalMatches && proposedSegments.length > sdkSegments.length && matchesResult(sdkSegments);
   const turnUsageSegments = proposalMatches ? proposedSegments : proposedSegments.map((proposal, index): UsageSegment => {
+    if (proposal[CLAUDE_SUBAGENT_PROMPT_ESTIMATE]) return proposal;
     const observed = sdkSegments[index];
     if (sdkOnlyTotal && observed) {
       return { ...observed, complete: true, ambiguousPriceVariant: proposal.ambiguousPriceVariant ?? observed.ambiguousPriceVariant };
@@ -2276,6 +2462,7 @@ function handleResult(
     (knownCacheBaseline && resultUsage?.cacheReadTokens !== undefined && resultUsage.cacheCreateTokens !== undefined));
   const finalTextForLogs = msg.is_error ? redactSensitiveText(finalText) : finalText;
 
+  const openRequestId = ctx.rt.mainOpenRequest?.sawAssistant ? undefined : ctx.rt.mainOpenRequest?.requestId;
   settleMainRequest(ctx);
   finalizeClaudeGeneration(ctx.rt.generation);
   const liveTurnOutput = liveParentOutputTokens(
@@ -2531,10 +2718,45 @@ function handleResult(
       : undefined;
     const usageLimit =
       !isSafetyRefusal && (pendingApiError?.usageLimit === true || resultSignals.usageLimit);
-    const rejectedResets = isSafetyRefusal ? [] : [...ctx.rt.rateLimitRejectedResetAtMs.values()];
-    const usageReset = rejectedResets.length > 0
-      ? { usageResetAt: Math.max(...rejectedResets) }
-      : {};
+    const period = ctx.nativeSubscription && !isSafetyRefusal && msg.terminal_reason === 'api_error'
+      ? subscriptionLimitPeriod(rawResult) : undefined;
+    const assistantPeriod = pendingApiError?.sdkError === 'rate_limit' && !pendingApiError.agentMeta?.parentUuid
+      ? subscriptionLimitPeriod(pendingApiError.message) : undefined;
+    const conflictingPeriods = period && assistantPeriod && period !== assistantPeriod;
+    const reportedModel = pendingApiError?.agentMeta?.model;
+    const retryRequestId = ctx.nativeSubscription && pendingApiError?.retryParentKey === CLAUDE_MAIN_USAGE_PARENT &&
+      !pendingApiError.agentMeta ? openRequestId : undefined;
+    const requestId = retryRequestId ?? (pendingApiError ? pendingApiError.agentMeta?.requestId : openRequestId);
+    const request = typeof requestId === 'string' && requestId
+      ? ctx.rt.usageSegmentIdByRequest.get(`${CLAUDE_MAIN_USAGE_PARENT}:${requestId}`)
+      : undefined;
+    const streamModel = request?.generation === ctx.turn.generation ? request.streamModel : undefined;
+    const failedModel = typeof reportedModel === 'string' && reportedModel && reportedModel !== '<synthetic>'
+      ? reportedModel : streamModel ?? currentModel;
+    const childError = pendingApiError?.agentMeta?.parentUuid ||
+      (pendingApiError?.retryParentKey && pendingApiError.retryParentKey !== CLAUDE_MAIN_USAGE_PARENT);
+    const confirmedReset = period && !conflictingPeriods && !childError
+      ? subscriptionResetForPeriod(ctx.turn.rejectedSubscriptionWindows, period, failedModel)
+      : undefined;
+    const cached = ctx.rt.rateLimitRejectedResetAtMs;
+    const terminalText = rawResult || pendingApiError?.message || '';
+    let resetAt = confirmedReset;
+    if (!isSafetyRefusal && cached.size && !ctx.nativeSubscription) {
+      resetAt = Math.max(...cached.values());
+    } else if (ctx.nativeSubscription && !isSafetyRefusal && !conflictingPeriods && confirmedReset === undefined &&
+        !childError) {
+      if (period && (!pendingApiError || pendingApiError.sdkError === 'rate_limit')) {
+        resetAt = subscriptionResetForPeriod(cached, period, failedModel);
+      } else if (!period && pendingApiError?.sdkError === 'rate_limit' &&
+          !/\b(?:too\s+many\s+requests|connection closed)\b/i.test(terminalText) && !isNetworkishErrorMessage(terminalText)) {
+        if (assistantPeriod && (errorStatus !== 429 || msg.terminal_reason === 'api_error')) {
+          resetAt = subscriptionResetForPeriod(cached, assistantPeriod, failedModel);
+        } else if (!assistantPeriod && errorStatus !== 429 && cached.size === 1) {
+          resetAt = subscriptionResetForPeriod(cached, cached.has('five_hour') ? 'five_hour' : 'weekly', failedModel);
+        }
+      }
+    }
+    const usageReset = resetAt === undefined ? {} : { usageResetAt: resetAt };
     const nowMs = Date.now();
     for (const [windowKey, resetAtMs] of ctx.rt.rateLimitRejectedResetAtMs) {
       if (resetAtMs <= nowMs) ctx.rt.rateLimitRejectedResetAtMs.delete(windowKey);
@@ -2568,7 +2790,15 @@ function handleResult(
           : {};
     queue.push({
       type: 'error',
-      data: pendingApiError
+      data: confirmedReset !== undefined
+        ? {
+            message: errDetail || pendingApiError?.message || 'Claude subscription usage limit reached.',
+            sdkError: 'rate_limit',
+            isTerminal: true,
+            usageLimit: true,
+            ...usageReset,
+          }
+        : pendingApiError
         ? {
             message: errorMessage,
             sdkError: pendingApiError.sdkError,
@@ -2604,22 +2834,24 @@ function handleResult(
           }
         : { message: '任务执行失败（模型未返回错误详情）。', isTerminal: true, reason: 'turn-failed' },
       source: 'claude-code',
-      ...(pendingApiError?.agentMeta && !pendingApiError.agentMeta.parentUuid
-        ? { agentMeta: pendingApiError.agentMeta }
-        : {}),
+      ...(retryRequestId
+        ? { agentMeta: { requestId: retryRequestId, ...(streamModel ? { model: streamModel } : {}) } }
+        : pendingApiError?.agentMeta && !pendingApiError.agentMeta.parentUuid
+          ? { agentMeta: pendingApiError.agentMeta }
+          : {}),
     });
   }
   queue.push({
     type: 'status',
     data: {
       status: 'Done',
-      ...attachLiveGeneration(endSnapshot, {
+      ...claudeDoneUsageSnapshot(ctx.tracker, ctx.preserveUnmeasuredContext, attachLiveGeneration(endSnapshot, {
         tokenSpeed: liveGeneration.tokenSpeed.snapshot(),
         outputTokens: liveTurnOutput,
         durationMs: liveGeneration.outputDurationMs,
         openStartedAt: null,
         reliable: liveGeneration.reliable,
-      }),
+      })),
       isRunning: false,
     },
     source: 'claude-code',
@@ -2636,6 +2868,11 @@ function handleResult(
         }
       : msg;
   const settled = reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage);
+  const mainSegments = ctx.turn.subagentTasks?.size === 1 && settled.usageSegments.some(s => s[CLAUDE_SUBAGENT_PROMPT_ESTIMATE])
+    ? settled.usageSegments.filter(s => isMainUsageSegmentId(s.id)) : [];
+  const mainUsageConfirmed = mainSegments.length > 0 && settled.usageSegments.length === mainSegments.length + 1 &&
+    knownCacheBaseline && msg.usage?.input_tokens !== undefined && msg.usage.output_tokens !== undefined &&
+    resultUsage?.cacheReadTokens !== undefined && resultUsage.cacheCreateTokens !== undefined && matchesResult(mainSegments);
   const resultWithUsageSegments = {
     ...safeResult,
     requestUsage: ctx.tracker.getRequestMetering(),
@@ -2643,7 +2880,13 @@ function handleResult(
     usageSegments: settled.usageSegments.map(segment => {
       const origin = segment.id ? origins.get(segment.id) : undefined;
       const includedInTurnTotal = segmentsMatchResult ? true : sdkOnlyTotal ? !origin : undefined;
-      return tagClaudeUsageSegment(segment, ctx.turn, origin, includedInTurnTotal);
+      const tagged = tagClaudeUsageSegment(segment, ctx.turn, origin, includedInTurnTotal);
+      const estimate = tagged[CLAUDE_SUBAGENT_PROMPT_ESTIMATE];
+      if (estimate && mainUsageConfirmed && segment.id &&
+          hasConfirmedChildTotal(ctx.turn, segment, origin?.parent ?? sdkParent(segment.id))) {
+        tagged[CLAUDE_SUBAGENT_PROMPT_ESTIMATE] = { ...estimate, requestCoverageConfirmed: true };
+      }
+      return tagged;
     }),
     modelUsageCumulativeStartsAtZero: ctx.modelUsageCumulativeStartsAtZero?.() === true,
     ...(generationTrace ? { generationTrace } : {}),
@@ -2661,6 +2904,7 @@ function handleResult(
   });
   resetTurnState(ctx.turn);
   ctx.rt.activeUsageSegmentByParent.clear();
+  ctx.rt.activeUsageRequestedAtBySegment.clear();
   ctx.rt.usageSegmentIdByRequest.clear();
   ctx.rt.mainRequestToolUseIds.clear();
   resetClaudeGenerationTiming(ctx.rt.generation);

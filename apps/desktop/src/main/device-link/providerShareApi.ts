@@ -14,10 +14,10 @@ import { getAuthState, getDeviceId } from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createLogger } from '../logger.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
-import { createIpcError, isIpcError, type IpcErrorCode } from '../../shared/ipc-errors.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from './providerShareListContinuity.js';
-import { PROVIDER_SHARE_ACTIONABLE_CODES as ACTIONABLE_CODES } from './providerShareListAuthority.js';
+import { PROVIDER_SHARE_ACTIONABLE_CODES as ACTIONABLE_CODES, rethrowProviderShareError } from './providerShareListAuthority.js';
 import { createProviderShareDelegationChecks, providerShareDelegationErrorKind, type DelegationCheckInput,
   type DelegationCheckResult } from './providerShareDelegationChecks.js';
 import { agentNetSelectionKey, isAgentNetActive, agentNetAllowsLegacy, agentNetOnlyEncryptedByUser, agentNetRelayConnected } from './agentNetRuntime.js';
@@ -30,6 +30,8 @@ import { agentNetProviderExecutorProof, waitAgentNetProviderExecutorProof, grant
 import { addProviderShareAlias, createProviderShareAliasApi, PRIVATE_PROVIDER_SHARE_IDENTITY_CARD, type ProviderShareAliasApi } from './providerShareAliasApiCore.js';
 import { grantLinkedProviderShareExecutor, linkedProviderShareExecutorProof, revokeLinkedProviderShareExecutor,
   waitLinkedProviderShareExecutorProof } from './agentNetLinkedShares.js';
+
+export { rethrowProviderShareError };
 
 const ALLOWED_REDACTED_CODES = Object.keys(ACTIONABLE_CODES);
 
@@ -44,33 +46,6 @@ function captureScope() {
   };
 }
 
-export function rethrowProviderShareError(error: unknown): never {
-  const row = error && typeof error === 'object'
-    ? error as { code?: unknown; statusCode?: unknown; status?: unknown; httpStatus?: unknown; retryAt?: unknown }
-    : {};
-  const code = row.code;
-  const mapped = typeof code === 'string' && Object.hasOwn(ACTIONABLE_CODES, code) ? ACTIONABLE_CODES[code] : undefined;
-  const status = typeof row.statusCode === 'number' ? row.statusCode
-    : typeof row.status === 'number' ? row.status
-      : typeof row.httpStatus === 'number' ? row.httpStatus : undefined;
-  const retryAt = typeof row.retryAt === 'number' && Number.isFinite(row.retryAt) ? row.retryAt : undefined;
-  const rateLimited = code === 'RATE_LIMITED' || status === 429;
-  if (mapped) {
-    const ipcError = createIpcError(mapped, 'Provider share request rejected');
-    if (rateLimited) {
-      Object.assign(ipcError, { statusCode: 429, ...(retryAt !== undefined ? { retryAt } : {}) });
-    }
-    throw ipcError;
-  }
-  if (code === 'NETWORK_ERROR') {
-    const ipcError = createIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider share service unreachable');
-    if (rateLimited) {
-      Object.assign(ipcError, { statusCode: 429, ...(retryAt !== undefined ? { retryAt } : {}) });
-    }
-    throw ipcError;
-  }
-  throw error;
-}
 
 const legacyProviderShareApi = createProviderShareApi({
   captureScope,
@@ -142,7 +117,7 @@ const aliasProviderShareApi = createProviderShareAliasApi({
   rememberService: route => rememberAgentNetSharingService(route),
   rememberHost: (resourceId, route) => rememberAgentNetSharingHost('provider-share', resourceId, route),
   rememberAliases: (route, aliases) => rememberAgentNetSharingAliases(route, aliases),
-  rememberGuest: (route, memberId) => rememberAgentNetSharingGuest(route, memberId),
+  rememberGuest: (route, memberId) => rememberAgentNetSharingGuest(route, memberId, { clearLocalPark: true }),
   retireGuest: resourceId => retireAgentNetSharingGuest('provider-share', resourceId),
   forgetMember: (memberId, route) => forgetAgentNetProviderShareMember(memberId, route),
   captureMemberCommit: (memberId, route) => captureAgentNetProviderShareMemberCommit(memberId, route),

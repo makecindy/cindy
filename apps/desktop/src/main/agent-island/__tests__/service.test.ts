@@ -1707,6 +1707,74 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it('re-reads cached phone-share facts when a completed task gains its first automatic run', async () => {
+    vi.useFakeTimers();
+    const start = Date.parse('2026-01-01T00:00:00.000Z');
+    vi.setSystemTime(start);
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      mocks.readSessionInboxFacts.mockResolvedValue({
+        status: 'active', kind: 'task' as const, lastActivityAt: new Date(start).toISOString(),
+      });
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+      });
+      service.setEnabled(false);
+      service.subscribeTaskOverview(() => { service.getLocalTaskOverview(); });
+      service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'check the build');
+      service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, textEvent('Still building.', true));
+      service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
+      service.getForegroundTaskActivity();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
+
+      mocks.readSessionInboxFacts.mockResolvedValue({
+        status: 'active', kind: 'task' as const, lastActivityAt: new Date(start).toISOString(),
+        autoRuns: [{ nextFireAt: start + 5 * 60_000 }],
+      });
+      service.handleScheduleEvent({ type: 'changed', scheduleId: 'watch' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a result out of the phone share until its next automatic run is overdue', async () => {
+    vi.useFakeTimers();
+    const start = Date.parse('2026-01-01T00:00:00.000Z');
+    vi.setSystemTime(start);
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      const facts = (nextFireAt: number | null) => ({
+        status: 'active', kind: 'task' as const, lastActivityAt: new Date(start).toISOString(), autoRuns: [{ nextFireAt }],
+      });
+      mocks.readSessionInboxFacts.mockResolvedValue(facts(null));
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+      });
+      service.setEnabled(false);
+      service.subscribeTaskOverview(() => { service.getLocalTaskOverview(); });
+      service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'check the build');
+      service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, textEvent('Still building.', true));
+      service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
+      service.getForegroundTaskActivity();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0 });
+
+      mocks.readSessionInboxFacts.mockResolvedValue(facts(start + 5 * 60_000));
+      service.handleScheduleEvent({ type: 'changed', scheduleId: 'watch' });
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0 });
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1, selected: { sessionId: 's1' } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('hides unread completion from the island at TTL while remote attention stays until ack even when island UI is off', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));

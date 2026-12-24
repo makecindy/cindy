@@ -29,6 +29,7 @@ export async function findActiveSessionByWorkdir(dirAbs: string): Promise<string
         isNotNull(sessions.workingDir),
         isNull(sessions.remoteHostId),
         or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+        isNull(sessions.orcaRemoteLead),
       ),
     );
   return pickSessionForWorkdir(rows, dirAbs);

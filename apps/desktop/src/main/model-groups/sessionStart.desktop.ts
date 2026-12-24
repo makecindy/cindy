@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { and, eq } from 'drizzle-orm';
 
+import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getSelfDeviceId } from '../device-link/index.js';
 import { findReceivedShare, parseProviderShareAgentDeviceId } from '../device-link/providerShareGuest.js';
 import { isPlaceholderDeviceName, readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
@@ -18,8 +19,9 @@ import { markProviderGroupReleased, readProviderGroupBinding } from '../provider
 import { readProviderGroup } from '../provider-group/store.js';
 import { bindSessionSubscriptionAccount, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
 import { localProviderView, refreshAutoModelGroupRoutes, resolveDesktopBoundScheduleModelGroup, resolver } from './desktopResolver.js';
-import { bindModelGroupSession } from './sessionBindings.js';
+import { bindModelGroupSession, isModelGroupSessionBound, readModelGroupSessionBindingRevision } from './sessionBindings.js';
 import { createModelGroupSessionStart } from './sessionStart.js';
+import { recordRouteSourceFailure } from './sourceCooldown.js';
 import { registerModelGroupStartBridge } from './startBridge.js';
 
 const log = createLogger('model-groups:session-start');
@@ -41,7 +43,7 @@ export function resolveDesktopModelGroupLocationName(agentDeviceId: string): str
     const share = findReceivedShare(shareId, { retainUnavailable: true });
     const ownerName = share?.owner?.displayName?.trim();
     if (ownerName) {
-      return t('providerShare.received.fromOwner' as never, { name: ownerName } as never) as string;
+      return t('providerShare.received.fromOwner').replaceAll('{{name}}', () => ownerName);
     }
     return t('bots.cloud.unknownDevice' as never) as string;
   }
@@ -77,6 +79,20 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
     }
   },
   bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
+  isBound: (...args) => isModelGroupSessionBound(...args),
+  bindingRevision: sessionId => readModelGroupSessionBindingRevision(sessionId),
+  recordFailure: (target, options) => {
+    const scope = activeOwnerScopeKey();
+    if (options?.unavailableDeviceId) {
+      recordRouteSourceFailure(scope, { agentDeviceId: options.unavailableDeviceId }, 'device');
+    } else if (options?.connectionUnreachable) {
+      recordRouteSourceFailure(scope, target, 'connection', { providerWide: true });
+    } else if (options?.accountUnavailable) {
+      recordRouteSourceFailure(scope, target, 'connection');
+    } else {
+      recordRouteSourceFailure(scope, target, 'model');
+    }
+  },
   pinLocalSource: async (sessionId, { providerId, accountId }) => {
     if (accountId) {
       if (pluginEngineKeyFromProviderId(providerId)) {
@@ -101,7 +117,7 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
       });
     })().catch((error: unknown) => log.warn('model group start note failed', { sessionId, error: String(error) }));
   },
-  t: (key, values) => t(key as never, values as never) as string,
+  t: (key, values) => t(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
   locale: () => getResolvedMainLocale(),
   locationName: resolveDesktopModelGroupLocationName,
   now: () => Date.now(),
@@ -127,6 +143,8 @@ registerModelGroupStartBridge({
   prepare: modelGroupSessionStart.prepare,
   discard: modelGroupSessionStart.discard,
   retrySharedAcp: modelGroupSessionStart.retrySharedAcp,
+  retryNext: modelGroupSessionStart.retryNext,
+  isBound: modelGroupSessionStart.isBound,
   attach: modelGroupSessionStart.attach,
   dispatched: modelGroupSessionStart.dispatched,
 });

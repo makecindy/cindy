@@ -50,6 +50,7 @@ import { matchesPeerInboxClaim } from '../../../desktop/src/main/peer-inbox/peer
 import { attemptHandoffSteer, AUTHORIZED_QUIET_SESSION_HANDOFF } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
 import { bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard, TASK_ACTION_INPUT_GUARD } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
+import { isSharedGuestTurnActive } from '../../../desktop/src/main/maker-host/sharedGuestTurnRegistry.ts';
 import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
@@ -102,7 +103,7 @@ function requireTailRecoveryGuard(opts) {
 }
 
 function canSteerStoredRow(row) {
-  if (row.origin?.kind === 'scheduler' || row.silent || row.feishuCardReply || row.feishuGuestScope || row.peerInbox) return false;
+  if (row.origin?.kind === 'scheduler' || row.silent || row.feishuCardReply || row.feishuGuestScope || row.peerInbox || row.channelGuestInput) return false;
   if (row.origin?.kind !== 'orca' && row.sourcePlugin?.pluginId) return false;
   return !row.text.startsWith(UI_ACTION_TRIGGER_PREFIX) && !isHiddenPendingQueueClientId(row.clientId);
 }
@@ -164,6 +165,7 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
     if (handoff.feishuCardReply) result.feishuCardReply = handoff.feishuCardReply;
     if (handoff.feishuGuestScope) result.feishuGuestScope = handoff.feishuGuestScope;
     if (handoff.peerInbox) result.peerInbox = handoff.peerInbox;
+    if (handoff.channelGuestInput) result.channelGuestInput = true;
     result.origin = handoff.origin;
     result.sourcePlugin = handoff.sourcePlugin;
     if (handoff.silent === true) result.silent = true;
@@ -693,7 +695,10 @@ export function createInputQueue(deps) {
       },
       mayStartQueuedDispatch,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
-      publish, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
+      publish,
+      publishAuthStateChanged: payload => {
+        if (isCurrent()) deps.hub?.publish({ type: 'plugin_push', channel: MAKER_PUSH.AUTH_STATE_CHANGED, payload });
+      }, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
       restoreQueueAttachments, acceptedCallbacks,
       schedulePreparations, scheduleDiscardWatchers, autoResume, rollover: () => rollover,
       markModelGroupInput: (createOpts, mode) => {
@@ -1263,6 +1268,9 @@ export function createInputQueue(deps) {
           assertCurrent(); coordinator.remove(id, clientId);
         },
         getLastUserActionAt: id => states.get(id)?.lastUserActionAt ?? null,
+        isAutoResumePending: autoResume.schedulerAutoResume.isPending,
+        onAutoResumeFailed: autoResume.schedulerAutoResume.onFailed,
+        cancelAutoResume: autoResume.cancelSchedulerAutoResume,
       }),
       isTurnRunning: executor.isRunning,
       isTurnSettling: executor.isSettling,
@@ -1308,6 +1316,7 @@ export function createInputQueue(deps) {
         const check = () => { assertCurrent(); refuseWhileHeld(); assertHome(); };
         check();
         const { applied, boundary, goalCleared } = applyMonotonicSessionClearBoundary(id, clearedAtMs, check);
+        if (applied) deps.pendingHandoff?.sealClearBoundary(id);
         coordinator.observeClearBoundary(id, boundary);
         if (!applied) return false;
         forgetDocumentLocks(id);
@@ -1670,6 +1679,7 @@ export function createInputQueue(deps) {
             origin: input.origin, autoReviewUserText: input.autoReviewUserText, inheritTargetPlanMode: !input.toolsDisabled,
           });
           if (input.toolsDisabled) queued.toolsDisabled = true;
+          if (input.channelGuestInput) queued.channelGuestInput = true;
           bindTaskActionInput(id, queued, async () => { assertLive(); });
           const prepared = await prepareAttachments(id, queued, admission);
           const run = { clientId, assertCurrent: assertLive, toolsDisabled: input.toolsDisabled === true };
@@ -2636,6 +2646,7 @@ export function createInputQueue(deps) {
               coordinator.observeClearBoundary(id, boundary);
               return api.projection(id);
             }
+            deps.pendingHandoff?.sealClearBoundary(id);
             forgetDocumentLocks(id);
             state.admission++;
             coordinator.clearSession(id, boundary);
@@ -2660,7 +2671,7 @@ export function createInputQueue(deps) {
       acceptedInputProvenance: id => coordinator.getAcceptedInputProvenance(id),
       readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
       activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
-      isActiveInputAccountScoped: id => coordinator.isActiveInputAccountScoped(id),
+      isActiveInputAccountScoped: id => !isSharedGuestTurnActive(id) && coordinator.isActiveInputAccountScoped(id),
       async inputDelivery(id, deliveryClientIds, supportsUnsentInputs) {
         const row = await deps.readSession(id, { allowInactive: true });
         assertCurrent();
@@ -2711,6 +2722,7 @@ export function createInputQueue(deps) {
           state.snapshot = [];
           state.orcaReportsStopped = false;
           state.persistenceError = null;
+          autoResume.resetForExplicitStop(id);
           coordinator.clearSession(id);
           coordinator.onSessionClosed(id);
           const close = executor.close(id, undefined, { deleted: true }).then(() => attachments?.closeSession(id));

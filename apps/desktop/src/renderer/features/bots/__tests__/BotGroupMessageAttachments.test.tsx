@@ -85,6 +85,30 @@ describe('BotGroupMessageAttachments order', () => {
     expect(onRetryAttachment).toHaveBeenCalledWith(failed);
   });
 
+  it('lets a file that failed to arrive be fetched again without opening the row around it', () => {
+    const onRetryAttachment = vi.fn();
+    const onRow = vi.fn();
+    const failed = pending('failed-file', 'report.pdf', 'unavailable');
+    const attachments = [pending('loading-file', 'notes.txt', 'loading'), failed, file('ready-file', 'ready.txt')];
+    const row = (retry?: (attachment: BotGroupAttachment) => void) => (
+      <Tooltip.Provider>
+        <div onClick={onRow} onKeyDown={onRow}>
+          <BotGroupMessageAttachments attachments={attachments} align="start" onRetryAttachment={retry} />
+        </div>
+      </Tooltip.Provider>
+    );
+    const { rerender } = render(row(onRetryAttachment));
+    const retryButton = screen.getByRole('button', { name: 'commonUi.retry', description: 'report.pdf' });
+    expect(screen.getAllByRole('button', { name: /commonUi\.retry/ })).toEqual([retryButton]);
+    fireEvent.keyDown(retryButton, { key: 'Enter' });
+    fireEvent.click(retryButton);
+    expect(onRetryAttachment).toHaveBeenCalledExactlyOnceWith(failed);
+    expect(onRow).not.toHaveBeenCalled();
+    rerender(row());
+    expect(screen.queryByRole('button', { name: /commonUi\.retry/ })).toBeNull();
+    expect(screen.getByText('report.pdf')).toBeTruthy();
+  });
+
   it('opens matching inline attachment links, retries unavailable ones, and keeps unknown ids as plain text', async () => {
     const openFileInBrowser = vi.fn().mockResolvedValue({ success: true });
     const onRetryAttachment = vi.fn();
