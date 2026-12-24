@@ -2602,6 +2602,10 @@ function CreateWorkerPopoverForm({
       ? pickerPluginEngines.engines.find(({ providerId, deviceId }) => providerId === leadModel.providerId
         && (deviceId ?? null) === (leadAgentDeviceId ?? null))?.name
       : undefined,
+    providerId: leadModel?.providerId,
+    modelId: leadModel?.model,
+    agentDeviceId: leadAgentDeviceId,
+    modelGroup: leadModel?.modelGroup,
     modelLabel: teamLeadModelLabel,
     computer: {
       name: teamLeadName || leadComputerLabel,

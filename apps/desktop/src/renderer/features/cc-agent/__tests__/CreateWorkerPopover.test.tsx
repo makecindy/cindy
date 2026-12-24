@@ -89,6 +89,7 @@ import { NEW_MAKER_DRAFT_KEY } from '../newMakerDraftKeys';
 import { useStopOrcaCollabWithoutNavigation } from '../hooks/useStopOrcaCollab';
 import { clearWorkerProjectionStore, refreshWorkerCreationState, revalidateWorkersProjection, type WorkerInfo } from '../hooks/workerProjectionStore';
 import type { WorkerTeamCanvas, WorkerTeamDraft } from '../workerTeamDraft';
+import { OPENAI_MARK_PATH } from '../../../../shared/brandMarkPaths';
 
 const mocks = vi.hoisted(() => ({
   region: 'global',
@@ -756,7 +757,7 @@ describe('CreateWorkerPopover', () => {
       viewId="team-add-keyboard"
       leadSessionId="lead"
       leadName="Task"
-      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5', providerId: 'openai' }}
       eligible
       open
       onClose={onClose}
@@ -773,6 +774,7 @@ describe('CreateWorkerPopover', () => {
     expect(screen.getByText('codex/gpt-5.5 · orca.createWorker.thisComputer')).toBeTruthy();
     expect(screen.queryByText('Codex · codex/gpt-5.5 · orca.createWorker.thisComputer')).toBeNull();
     expect(screen.getByRole('img', { name: 'Codex' }).getAttribute('title')).toBe('Codex');
+    expect(screen.getByRole('img', { name: 'Codex' }).querySelector('path')?.getAttribute('d')).toBe(OPENAI_MARK_PATH);
     expect((screen.getByRole('button', { name: 'orca.createWorker.enableCollabSubmit' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'orca.teamView.start' })).toBeNull();
     const picker = await screen.findByRole('dialog', { name: 'orca.teamView.addMember' });
