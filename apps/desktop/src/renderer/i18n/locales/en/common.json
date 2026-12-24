@@ -1390,7 +1390,7 @@
     "windowsmismatch": "The registered service does not match this version of Cindy.",
     "windowsrefused": "The service is running but did not accept the connection.",
     "windowsinstallRequired": "The lock screen components need to be prepared.",
-    "windowsSessionHint": "Administrator approval applies only to this session. Authorize again after restarting or updating Cindy.",
+    "windowsSessionHint": "Administrator approval lasts only while Cindy is running. Authorize again after restarting or updating Cindy.",
     "windowsunavailable": "Could not verify lock screen control. Check again.",
     "windowsEnable": "Authorize",
     "windowsDisable": "Remove service",
