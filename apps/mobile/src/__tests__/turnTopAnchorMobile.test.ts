@@ -919,7 +919,7 @@ function productionHarness(options: {
     refreshReadingPositionAfterResize: vi.fn(),
     messageListVisibility: { viewportChanged() {} },
     shareSelectionActiveRef: ref(false),
-    entryBookmarkRef,
+    entryBookmarkRef, companionEntryReleasedRef: ref(false),
     readingTailRef,
     MOBILE_ANCHOR_VERIFY_TOLERANCE: 4,
     checkTurnTopAnchorRef,

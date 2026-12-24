@@ -532,6 +532,9 @@ import { codexCapacityAccountKey, getSubscriptionCapacityStore } from '../../usa
 import { setAnthropicModelProbe, refreshAnthropicModelsFromProbe, syncAnthropicModelsWithClaudeLogin } from '../../maker-host/model-discovery/anthropic.js';
 import { createClaudeNativeCli } from '../../maker-host/claude-native-cli.js';
 import { CLAUDE_SETUP_TOKEN_337_SCREEN, CLAUDE_SETUP_TOKEN_FIXTURE_VALUE } from '../../maker-host/__tests__/claudeSetupToken337.fixture.js';
+import { POOL_PARITY_MODELS, POOL_PARITY_SCENARIOS, normalizePoolParityScheduling, poolParityAccountId, poolParityCooling,
+  poolParityIdentity, poolParityUsage, type PoolParityOutcome, type PoolParityScenario } from './poolSchedulingParity.js';
+import { POOL_PARITY_GOLDEN } from './poolSchedulingParityGolden.js';
 const account = (id: string) => ({ id, paused: false, limit: 1, weight: 1 });
 let generation = 0;
 beforeEach(() => {
@@ -8130,10 +8133,14 @@ describe('native account assignment on the executing computer', () => {
         sevenDay: { utilization: dir.endsWith('second') ? 60 : 10, resetsAt },
       },
     }));
+    h.read.mockImplementation(async (_provider: string, dir: string) => ({
+      authenticated: true, identity: dir, plan: 'team', planTier: dir.endsWith('second') ? 'max_5x' : 'pro', planDisplayName: 'Team',
+    }));
     const shared = await readSubscriptionPoolAccountUsages(providerId);
     expect(shared).toEqual([
       expect.objectContaining({
         kind: 'anthropic',
+        account: { plan: 'team', planTier: 'max_5x', planDisplayName: 'Team', planType: undefined },
         usage: expect.objectContaining({
           claudeUsage: expect.objectContaining({
             fiveHour: expect.objectContaining({ utilization: 35 }),
@@ -13539,5 +13546,63 @@ describe('subscription bindings at smart route source changes', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('pool scheduling and model availability parity with the shared Host core', () => {
+  async function runPoolParity(scenario: PoolParityScenario): Promise<PoolParityOutcome> {
+    const now = Date.now();
+    const byId = new Map(scenario.accounts.map(entry => [entry.id, entry]));
+    const entryOf = (directory: string) => byId.get(poolParityAccountId(directory));
+    h.pools = { [scenario.provider]: {
+      strategy: scenario.strategy ?? 'expiring',
+      accounts: scenario.accounts.map(entry => ({ ...account(entry.id), paused: entry.paused === true, limit: entry.limit ?? 1 })),
+      ...(scenario.disconnected ? { disconnected: true } : {}),
+    } };
+    h.bound = scenario.defaultUnbound !== true;
+    h.cooling = { [scenario.provider]: Object.fromEntries(scenario.accounts.flatMap(entry => {
+      const cooling = poolParityCooling(entry, now);
+      return cooling ? [[entry.id, cooling]] : [];
+    })) };
+    let switchPending = false;
+    h.read.mockImplementation(async (_kind: string, directory: string) => {
+      if (switchPending) {
+        switchPending = false;
+        h.owner += ':switched';
+      }
+      const entry = entryOf(directory);
+      if (!entry || entry.auth === 'unreadable') throw new Error('unavailable');
+      return { authenticated: entry.auth !== 'signed-out', identity: poolParityIdentity(entry) };
+    });
+    h.tokens.mockImplementation(async (directory: string) => {
+      const entry = entryOf(directory);
+      return { chatgptAccountId: entry ? poolParityIdentity(entry) : directory, canDispatch: () => true };
+    });
+    h.usage.mockImplementation(async (_kind: string, directory: string) =>
+      poolParityUsage(scenario.provider, entryOf(directory), now));
+    h.rpc.mockImplementation(async (directory: string, method: string) => method === 'model/list'
+      ? { data: (entryOf(directory)?.models ?? POOL_PARITY_MODELS).map(id => ({ id })), nextCursor: null } : undefined);
+    const held: Array<Awaited<ReturnType<typeof acquireSubscriptionAccount>>> = [];
+    for (const entry of scenario.accounts) {
+      for (let index = 0; index < (entry.running ?? 0); index++) {
+        held.push(await acquireSubscriptionAccount(scenario.provider, scenario.model, [], false, { accountId: entry.id }));
+      }
+    }
+    try {
+      switchPending = scenario.switchOwnerDuringRead === true;
+      const availability = await readSubscriptionPoolModelAvailability(scenario.provider, scenario.model).catch(() => null);
+      switchPending = scenario.switchOwnerDuringRead === true;
+      const scheduling = await readSubscriptionPoolScheduling(scenario.provider, scenario.model,
+        scenario.reservePercent ? { reservePercent: scenario.reservePercent } : {}).catch(() => null);
+      return { availability, scheduling: normalizePoolParityScheduling(scheduling) };
+    } finally {
+      for (const lease of held) lease?.release();
+    }
+  }
+
+  it.each(POOL_PARITY_SCENARIOS.map(scenario => [scenario.name, scenario] as const))('%s', async (name, scenario) => {
+    const outcome = await runPoolParity(scenario);
+    if (process.env.CINDY_POOL_PARITY_DUMP) console.log(`POOL_PARITY ${JSON.stringify([name, outcome])}`);
+    else expect(outcome).toEqual(POOL_PARITY_GOLDEN[name]);
   });
 });

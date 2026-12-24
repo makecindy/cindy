@@ -17,6 +17,8 @@ import {
 } from '@/components/settings/UnifiedModelList';
 import { __resetForTest, setModelVisibilityOwner } from '@/state/modelVisibilityPrefs';
 
+import { providerViewToCustomProviderConfig } from '@/lib/customProviders';
+import { customProviderSubtitleForDisplay } from '@/lib/providerSubtitle';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { BUNDLED_CATALOG, buildProviderSections, buildRegistry, buildUserProvider, mergeDiscoveredRuntimeModels, parseModelsListResponse } from '@cindy/model-providers';
 
@@ -497,4 +499,48 @@ it('shows decision and rerank rows with the saved disable state and no chat memb
   expect(rows.every(row => isCapabilityRow(row, false))).toBe(true);
   expect(isRowDisabled(rows[1])).toBe(true);
   expect(view.models).toEqual({});
+});
+
+it('groups a managed media-only directory without adding chat models', () => {
+  const rows = buildUnionRows({ ...provider, source: 'organization', agents: [], models: {},
+    byokMediaModels: [
+      { id: 'byok-team/img', name: 'Image', mode: 'image_generation', nativeApi: 'tokenhub-si-image', modalities: { input: ['text'], output: ['image'] } },
+      { id: 'byok-team/clip', name: 'Video', mode: 'video_generation', nativeApi: 'tokenhub-vega-videos', modalities: { input: ['text'], output: ['video'] } },
+      { id: 'byok-team/tts', name: 'TTS', mode: 'audio_speech', nativeApi: 'tokenhub-minimax-tts', modalities: { input: ['text'], output: ['audio'] } },
+    ],
+  });
+  expect(rows.map(row => managementKindOfRow(row, false))).toEqual(['image', 'video', 'tts']);
+  expect(rows.every(row => isCapabilityRow(row, false))).toBe(true);
+});
+
+it('leaves a paused managed media model out of the model list', () => {
+  const rows = buildUnionRows({ ...provider, source: 'organization', agents: [], models: {},
+    byokMediaModels: [
+      { id: 'byok-team/img', name: 'Image', mode: 'image_generation', nativeApi: 'tokenhub-si-image', modalities: { input: ['text'], output: ['image'] } },
+      { id: 'byok-team/clip', name: 'Video', mode: 'video_generation', nativeApi: 'tokenhub-vega-videos', modalities: { input: ['text'], output: ['video'] }, paused: true },
+    ],
+  });
+  expect(rows.map(row => row.id)).toEqual(['byok-team/img']);
+});
+
+it('keeps the two text engines and twelve independent media switches when editing TokenHub', () => {
+  const presets = BUNDLED_CATALOG.presets!;
+  const preset = presets.find(item => item.id === 'tencent-tokenhub')!;
+  const runtimes = Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) =>
+    [agent, { ...runtime, catalogPresetId: preset.id }]));
+  const view = { ...buildUserProvider({ id: 'personal', name: preset.name, runtimes }, { presets }), connected: true } as ProviderView;
+  expect(customProviderSubtitleForDisplay(view)).toBe('Codex / Pi');
+  const rows = buildUnionRows(view);
+  expect(rows.filter(row => !isCapabilityRow(row, true))).toHaveLength(2);
+  const media = rows.filter(row => isCapabilityRow(row, true));
+  expect(media).toHaveLength(12);
+  for (const row of media) {
+    expect(row.byAgent.pi?.defaultEnabled).toBe(true);
+    expect(modelVisibilityTargets(view, row, true)).toEqual([{ agent: 'pi', modelId: row.id }]);
+    expect(modelVisibilityTargets(view, row, false)).toEqual([{ agent: 'pi', modelId: row.id }]);
+  }
+  const saved = providerViewToCustomProviderConfig(view);
+  expect(saved.runtimes.pi?.models).toHaveLength(2);
+  expect(saved.runtimes.pi).not.toHaveProperty('media');
+  expect(buildUserProvider(saved, { presets }).audioModels).toHaveLength(1);
 });
