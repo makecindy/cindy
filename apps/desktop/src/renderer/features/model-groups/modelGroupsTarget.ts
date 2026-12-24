@@ -25,6 +25,7 @@ export interface ModelGroupsView {
   config: ModelGroupsConfig;
   loaded: boolean;
   loadFailed: boolean;
+  retry?: () => void;
 }
 
 export interface ModelGroupsTarget {

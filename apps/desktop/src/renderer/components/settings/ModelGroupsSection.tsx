@@ -2,7 +2,7 @@ import { RoutingPrivacy, useRoutingAliases } from './routingPrivacy';
 import { candidateStatus, sourceQuotaStatus, sourceUsesPoolCredits, sourceQuotaForDisplay, wholeSourceStatus, type SourceAvailabilityContext } from '@/features/model-groups/sourceAvailability';
 import { quotaProbes, useLiveSourceQuota, visibleProviderRoutes } from '@/features/model-groups/relationGraph';
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Plus, Sparkles, X } from 'lucide-react';
+import { Plus, RefreshCw, Sparkles, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
@@ -11,7 +11,9 @@ import {
 } from '@/components/new-chat/ModelSelector';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { Select } from '@/components/ui/select';
+import { Spinner } from '@/components/ui/spinner';
 import { MixedBalanceSummary } from '@/components/new-chat/MixedBalance';
 import { referenceBalanceKey, routeBalanceKey, useRouteBalances } from '@/features/model-groups/relationGraph';
 import {
@@ -233,7 +235,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
-  const { config, loaded } = useModelGroups(true, { includeHidden: true });
+  const { config, loaded, loadFailed, retry } = useModelGroups(true, { includeHidden: true });
   const userRoutes = useMemo(() => config.routes.filter((item) => !item.parent), [config]);
   const sourceRoutes = config.sourceRoutes ?? [];
   const rememberedSourceDeviceIds = useMemo(
@@ -1068,9 +1070,11 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
 
   const list = (
     <SettingsSection variant="page" title={t('modelGroups.title')} description={t('modelGroups.description')} testId="model-groups-settings">
-      <ModelGroupsOverview config={config} data={overview} availability={availability}
-        onOpenRoute={(id) => { if (userRoutes.some((item) => item.id === id)) openRoute(id); }}
-        onOpenSourceRoute={(id) => { captureScroll(); setView({ kind: 'source', id }); }} />
+      {loaded && (
+        <ModelGroupsOverview config={config} data={overview} availability={availability}
+          onOpenRoute={(id) => { if (userRoutes.some((item) => item.id === id)) openRoute(id); }}
+          onOpenSourceRoute={(id) => { captureScroll(); setView({ kind: 'source', id }); }} />
+      )}
       <SettingsSection
         title={t('modelGroups.routes')}
         titleId={modelGroupsSettings.routes.targetId}
@@ -1116,7 +1120,28 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
               </SettingsCard>
             </div>
           )}
-          {sourceRoutes.length === 0 && (
+          {!loaded && loadFailed ? (
+            <ErrorNotice
+              role="alert"
+              message={t('bots.remoteSettings.loadFailed')}
+              actions={
+                <Button size="sm" compact type="button" data-settings-search-action="Retry loading the model groups list after a failed read" onClick={retry}>
+                  <RefreshCw size={12} />
+                  {t('commonUi.retry')}
+                </Button>
+              }
+            />
+          ) : !loaded ? (
+            <SettingsCard>
+              <SettingsBlock
+                role="status"
+                className="flex items-center justify-center gap-2 py-8 text-13 text-[var(--text-secondary)]"
+              >
+                <Spinner size={14} />
+                <span>{t('ccAgent.common.loading')}</span>
+              </SettingsBlock>
+            </SettingsCard>
+          ) : sourceRoutes.length === 0 && (
             <SettingsCard className="empty:hidden">
               <ProviderAllocationRows config={config} />
               {userRoutes.length === 0 && (
