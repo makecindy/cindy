@@ -1004,7 +1004,8 @@ describe('message file export', () => {
     expect(sign).toHaveBeenLastCalledWith('/api/device-link/media/presign-get',
       expect.objectContaining({ body: { key: 'oss/refreshed-archive' } }));
     expect(share).toHaveBeenCalledOnce();
-    const [, mime] = share.mock.calls[0]!;
+    const [uri, mime] = share.mock.calls[0]!;
+    expect(uri).toMatch(/\/archive\.zip$/);
     expect(mime).toBe(metadata.mimeType);
     expect(bytes?.length).toBe(size);
     expect(bytes?.subarray(0, checkpoint).every(byte => byte === 42)).toBe(true);

@@ -43,9 +43,7 @@ export async function exportMessageFile(
       throw error;
     });
     const shared = peerVideoDownload(resolved.url);
-    const localUri = resolved.url.startsWith('file://')
-      ? resolved.url
-      : await (shared ? shared(signal, () => {}, downloadCopy) : downloadCopy(resolved.url));
+    const localUri = await (shared ? shared(signal, () => {}, downloadCopy) : downloadCopy(resolved.url));
     if (!valid()) return;
     if (!localUri) throw withMediaTransferStage(new Error('DOWNLOAD_FAILED'), 'download');
     await share(localUri, mimeType);
