@@ -7041,7 +7041,9 @@
         "lowest": "La plus basse"
       },
       "capThreads": "Plafonner le parallélisme de la chaîne d'outils",
-      "capThreadsHint": "Injecte des variables d'environnement comme VITEST_MAX_FORKS et MAKEFLAGS pour qu'une seule commande de test ou de build ne puisse pas accaparer tous les cœurs du processeur. S'applique uniquement aux Agents nouvellement démarrés ; les variables que vous définissez vous-même ne sont jamais écrasées."
+      "capThreadsHint": "Injecte des variables d'environnement comme VITEST_MAX_FORKS et MAKEFLAGS pour qu'une seule commande de test ou de build ne puisse pas accaparer tous les cœurs du processeur. S'applique uniquement aux Agents nouvellement démarrés ; les variables que vous définissez vous-même ne sont jamais écrasées.",
+      "delegationDepth": "Limite de profondeur de délégation",
+      "delegationDepthHint": "Nombre maximal de délégations imbriquées de tâches le long de la chaîne source. Par défaut 4 ; 0 désactive le contrôle de profondeur (les limites de concurrence et de débit restent actifs). Les modifications prennent effet immédiatement."
     },
     "piPackages": {
       "title": "Extensions Pi",

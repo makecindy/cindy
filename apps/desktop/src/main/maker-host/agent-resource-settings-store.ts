@@ -19,6 +19,7 @@ export function inspectAgentResourceSettings() {
       maxConcurrentCommands: isSettingNumber,
       processPriority: (value) => value === 'normal' || value === 'low' || value === 'lowest',
       capToolchainThreads: isSettingBoolean,
+      maxDelegationDepth: isSettingNumber,
     }),
   });
 }
@@ -29,12 +30,14 @@ export interface AgentResourceSettings {
   maxConcurrentCommands: number;
   processPriority: AgentProcessPriority;
   capToolchainThreads: boolean;
+  maxDelegationDepth: number;
 }
 
 const DEFAULTS: AgentResourceSettings = {
   maxConcurrentCommands: 0,
   processPriority: 'normal',
   capToolchainThreads: false,
+  maxDelegationDepth: 4,
 };
 
 export function agentResourceSettingsDefaults(): AgentResourceSettings {
@@ -42,6 +45,7 @@ export function agentResourceSettingsDefaults(): AgentResourceSettings {
 }
 
 export const MAX_CONCURRENT_COMMANDS_CAP = 64;
+export const MAX_DELEGATION_DEPTH_CAP = 16;
 
 function settingsFilePath(): string {
   return userDataPath('agent-resource-settings.json');
@@ -60,6 +64,12 @@ function normalize(raw: unknown): AgentResourceSettings {
         ? r.processPriority
         : DEFAULTS.processPriority,
     capToolchainThreads: r.capToolchainThreads === true,
+    maxDelegationDepth:
+      typeof r.maxDelegationDepth === 'number'
+      && Number.isFinite(r.maxDelegationDepth)
+      && r.maxDelegationDepth >= 0
+        ? clampInt(r.maxDelegationDepth, 0, MAX_DELEGATION_DEPTH_CAP)
+        : DEFAULTS.maxDelegationDepth,
   };
 }
 

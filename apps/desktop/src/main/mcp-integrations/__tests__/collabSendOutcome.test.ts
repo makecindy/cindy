@@ -30,6 +30,7 @@ const mockState = vi.hoisted(() => ({
     _sessionInstanceId: string | undefined,
   ) => ({ ok: true as const })),
   capturedProvidersConfig: null as null | Record<string, unknown>,
+  capturedBreakerConfig: null as null | { limits?: { maxDelegationDepth?: number | (() => number) } },
   afterSelectCompanion: null as null | (() => void),
   invitationSession: null as null | { instanceId: string; stablePermissionModeState: { mode: string; generation: number } },
   invitationInput: null as null | { key: string; boundary: string; ownerInput?: boolean; accountScoped?: boolean; permission: { isCurrent(): boolean; planModeEnabled: boolean; permissionMode: string } },
@@ -87,7 +88,10 @@ vi.mock('@cindy/mcps', async (importOriginal) => {
   return {
     resolveLiziMcpSessionContext: actual.resolveLiziMcpSessionContext,
     createSendToSessionCreateDeduplicator: actual.createSendToSessionCreateDeduplicator,
-    createSendToSessionCreateBreaker: actual.createSendToSessionCreateBreaker,
+    createSendToSessionCreateBreaker: vi.fn((options: Record<string, unknown>) => {
+      mockState.capturedBreakerConfig = options as { limits?: { maxDelegationDepth?: number | (() => number) } };
+      return actual.createSendToSessionCreateBreaker(options as never);
+    }),
     setSessionPathAuthorizer: vi.fn(),
     createLiziMcpProviders: vi.fn((config: Record<string, unknown>) => {
       mockState.capturedProvidersConfig = config;
@@ -1577,6 +1581,37 @@ it('orca.readReport enforces collab service wrap, restricted-surface check, and 
     await db.dispose();
     commitVolatileAppSession('signed-out');
     userData.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('reads max delegation depth dynamically from agent resource settings for desktop creates', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-breaker-'));
+  let previous: string | null = null;
+  try {
+    previous = userDataPath.getUserDataDir();
+  } catch {}
+  userDataPath.configureUserDataDir(root);
+  try {
+    createDesktopMcpProviders({
+      botCapabilities,
+      getMakerMemoryManager: vi.fn(),
+      lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+      invokeRemote: vi.fn(),
+    });
+    const readDepth = mockState.capturedBreakerConfig?.limits?.maxDelegationDepth;
+    expect(typeof readDepth).toBe('function');
+    const depth = readDepth as () => number;
+    expect(depth()).toBe(4);
+    fs.writeFileSync(path.join(root, 'agent-resource-settings.json'), JSON.stringify({ maxDelegationDepth: 7 }));
+    expect(depth()).toBe(7);
+    fs.writeFileSync(path.join(root, 'agent-resource-settings.json'), JSON.stringify({ maxDelegationDepth: 0 }));
+    expect(depth()).toBe(0);
+    fs.writeFileSync(path.join(root, 'agent-resource-settings.json'), JSON.stringify({ maxDelegationDepth: 'invalid' }));
+    expect(depth()).toBe(4);
+  } finally {
+    if (previous) userDataPath.configureUserDataDir(previous);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

@@ -16,6 +16,7 @@ import test from 'node:test';
 import { createHostConfirmations } from './host-confirmations.ts';
 import { releaseFailure } from './agent/profile-hold.ts';
 import { createHostToolService } from './agent/host-tools.ts';
+import { writeAgentResourceSetting } from '../../desktop/src/main/maker-host/agent-resource-settings-store.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
@@ -843,6 +844,24 @@ test('host tool service enforces send_to_session create circuit breaker for conc
   assert.equal(blockedDepth.data.current, 4);
   assert.equal(blockedDepth.data.limit, 4);
   assert.equal(calls, 2);
+
+  writeAgentResourceSetting('maxDelegationDepth', 5);
+  const raisedDepth = body(await helperDeep.call('send_to_session', { message: 'create with raised depth' }));
+  assert.equal(raisedDepth.ok, true);
+  assert.equal(calls, 3);
+
+  writeAgentResourceSetting('maxDelegationDepth', 0);
+  running = 64;
+  const concurrencyStillEnforced = body(await helperDeep.call('send_to_session', { message: 'create while busy without depth limit' }));
+  assert.equal(concurrencyStillEnforced.ok, false);
+  assert.equal(concurrencyStillEnforced.errorCode, 'RATE_LIMITED');
+  assert.equal(concurrencyStillEnforced.data.breaker_reason, 'concurrency_limit');
+  assert.equal(calls, 3);
+
+  running = 0;
+  const unlimitedDepth = body(await helperDeep.call('send_to_session', { message: 'create without depth limit' }));
+  assert.equal(unlimitedDepth.ok, true);
+  assert.equal(calls, 4);
 });
 
 test('Node Host host_devices enforces session isolation, restricted surface, and stale owner denial', async () => {

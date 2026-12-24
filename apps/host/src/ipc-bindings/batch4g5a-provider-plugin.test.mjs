@@ -176,7 +176,7 @@ test('agent resource settings read without writing, write under the owner and st
   const h = await fixture(t);
   const before = tree(h.profile);
   const defaults = await h.invoke('maker:agent-resource-settings:get');
-  assert.deepEqual(defaults.defaults, { maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false });
+  assert.deepEqual(defaults.defaults, { maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false, maxDelegationDepth: 4 });
   assert.equal(defaults.isCustomized, false);
   assert.deepEqual(tree(h.profile), before, 'a read must not create the settings file');
 

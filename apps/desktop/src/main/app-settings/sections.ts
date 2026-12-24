@@ -87,9 +87,10 @@ export const appSettingsSections: AppSettingsSection[] = [{
   update: async patch => writeGoalSettings(patch),
   reset: async () => resetGoalSettings(),
 }, {
-  id: 'agent-resources', title: '运行资源', description: '命令并发、进程优先级和工具链线程限制；并发 0 为不限。恢复 normal 仅作用于新进程。', effective: 'new-commands-and-processes',
+  id: 'agent-resources', title: '运行资源', description: '命令并发、进程优先级、工具链线程限制和嵌套派单深度上限；并发与派单深度 0 为不限。恢复 normal 仅作用于新进程。', effective: 'new-commands-and-processes',
   schema: z.strictObject({ maxConcurrentCommands: z.number().int().min(0).max(64).optional(),
-    processPriority: z.enum(['normal', 'low', 'lowest']).optional(), capToolchainThreads: z.boolean().optional() }),
+    processPriority: z.enum(['normal', 'low', 'lowest']).optional(), capToolchainThreads: z.boolean().optional(),
+    maxDelegationDepth: z.number().int().min(0).max(16).optional() }),
   read: async () => readAgentResourceSettingsState(),
   update: async (patch, guard) => {
     guard?.assertUnchanged();

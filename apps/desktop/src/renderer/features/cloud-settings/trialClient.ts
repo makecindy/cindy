@@ -50,6 +50,7 @@ export function createTrialCloudSettingsClient(): CloudSettingsClient &
       maxConcurrentCommands: 4,
       processPriority: 'normal',
       capToolchainThreads: true,
+      maxDelegationDepth: 4,
     },
     collaboration: { workerSoftLimit: 4, workerHardLimit: 8, workerIdleReleaseMinutes: 10 },
     gitSafety: { autoSnapshotEnabled: true },

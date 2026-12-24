@@ -7041,7 +7041,9 @@
         "lowest": "Mínima"
       },
       "capThreads": "Limitar paralelismo de herramientas",
-      "capThreadsHint": "Inyecta variables de entorno como VITEST_MAX_FORKS y MAKEFLAGS para que un solo comando de prueba o compilación no pueda ocupar todos los núcleos de la CPU. Solo se aplica a los Agents que se inicien después; las variables que tú mismo definas nunca se sobrescriben."
+      "capThreadsHint": "Inyecta variables de entorno como VITEST_MAX_FORKS y MAKEFLAGS para que un solo comando de prueba o compilación no pueda ocupar todos los núcleos de la CPU. Solo se aplica a los Agents que se inicien después; las variables que tú mismo definas nunca se sobrescriben.",
+      "delegationDepth": "Límite de profundidad de delegación",
+      "delegationDepthHint": "Número máximo de delegaciones anidadas de tareas a lo largo de la cadena de origen. Por defecto 4; 0 desactiva la comprobación de profundidad (los límites de concurrencia y frecuencia siguen aplicando). Los cambios surten efecto de inmediato."
     },
     "piPackages": {
       "title": "Extensiones Pi",

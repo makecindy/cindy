@@ -6900,7 +6900,9 @@
         "lowest": "最低"
       },
       "capThreads": "ツールチェーンの並列度を制限",
-      "capThreadsHint": "VITEST_MAX_FORKS や MAKEFLAGS などの環境変数を注入し、1 つのテストやビルドが全 CPU コアを占有しないようにします。新しく起動した Agent にのみ適用され、自分で設定した同名の変数は上書きされません。"
+      "capThreadsHint": "VITEST_MAX_FORKS や MAKEFLAGS などの環境変数を注入し、1 つのテストやビルドが全 CPU コアを占有しないようにします。新しく起動した Agent にのみ適用され、自分で設定した同名の変数は上書きされません。",
+      "delegationDepth": "委譲の深さ上限",
+      "delegationDepthHint": "ソースチェーンに沿った入れ子のタスク委譲の最大数。既定は 4、0 にすると深さチェックを無効にします（同時実行数と頻度の上限は引き続き適用されます）。変更はすぐに反映されます。"
     },
     "piPackages": {
       "title": "Pi 拡張機能",

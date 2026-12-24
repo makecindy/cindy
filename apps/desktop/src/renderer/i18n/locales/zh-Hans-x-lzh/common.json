@@ -6900,7 +6900,9 @@
         "lowest": "至低"
       },
       "capThreads": "限工具链并行度",
-      "capThreadsHint": "注入 VITEST_MAX_FORKS、MAKEFLAGS 等环境变量，免单条测试或构建命令占尽 CPU 内核；唯施于新启之 Agent，君自设之同名变量不为所覆。"
+      "capThreadsHint": "注入 VITEST_MAX_FORKS、MAKEFLAGS 等环境变量，免单条测试或构建命令占尽 CPU 内核；唯施于新启之 Agent，君自设之同名变量不为所覆。",
+      "delegationDepth": "嵌套派单深度之限",
+      "delegationDepthHint": "任务沿来源链至多可续派生新任务几层，常例 4；设为 0 则不限深度校验（并发与频次熔断仍行）。调高或闭之则立效。"
     },
     "piPackages": {
       "title": "Pi 扩充",

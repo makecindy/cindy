@@ -6900,7 +6900,9 @@
         "lowest": "최저"
       },
       "capThreads": "툴체인 병렬 처리 제한",
-      "capThreadsHint": "VITEST_MAX_FORKS, MAKEFLAGS 등의 환경 변수를 주입하여 단일 테스트나 빌드 명령이 모든 CPU 코어를 점유하지 않도록 합니다. 새로 시작된 Agent에만 적용되며, 직접 설정한 동일한 변수는 덮어쓰지 않습니다."
+      "capThreadsHint": "VITEST_MAX_FORKS, MAKEFLAGS 등의 환경 변수를 주입하여 단일 테스트나 빌드 명령이 모든 CPU 코어를 점유하지 않도록 합니다. 새로 시작된 Agent에만 적용되며, 직접 설정한 동일한 변수는 덮어쓰지 않습니다.",
+      "delegationDepth": "위임 깊이 상한",
+      "delegationDepthHint": "소스 체인을 따라 중첩된 작업 위임의 최대 단계입니다. 기본값은 4이며, 0으로 설정하면 깊이 검사를 비활성화합니다(동시성 및 빈도 제한은 계속 적용됩니다). 변경 사항은 즉시 적용됩니다."
     },
     "piPackages": {
       "title": "Pi 확장",

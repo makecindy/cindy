@@ -54,6 +54,19 @@ describe('agent resource settings store', () => {
     expect(__testing.normalize({ processPriority: 19 }).processPriority).toBe('normal');
   });
 
+  it('defaults delegation depth limit to 4 and falls back on missing or invalid values', () => {
+    expect(__testing.normalize(undefined).maxDelegationDepth).toBe(4);
+    expect(__testing.normalize({}).maxDelegationDepth).toBe(4);
+    expect(__testing.normalize(null).maxDelegationDepth).toBe(4);
+    expect(__testing.normalize({ maxDelegationDepth: 0 }).maxDelegationDepth).toBe(0);
+    expect(__testing.normalize({ maxDelegationDepth: 7.9 }).maxDelegationDepth).toBe(7);
+    expect(__testing.normalize({ maxDelegationDepth: 999 }).maxDelegationDepth).toBe(16);
+    expect(__testing.normalize({ maxDelegationDepth: -1 }).maxDelegationDepth).toBe(4);
+    expect(__testing.normalize({ maxDelegationDepth: '8' }).maxDelegationDepth).toBe(4);
+    expect(__testing.normalize({ maxDelegationDepth: Number.NaN }).maxDelegationDepth).toBe(4);
+    expect(__testing.normalize({ maxDelegationDepth: Number.POSITIVE_INFINITY }).maxDelegationDepth).toBe(4);
+  });
+
   it('defaults toolchain thread cap to off and only accepts literal true', () => {
     expect(__testing.normalize({}).capToolchainThreads).toBe(false);
     expect(__testing.normalize({ capToolchainThreads: true }).capToolchainThreads).toBe(true);
@@ -82,6 +95,7 @@ describe('agent resource settings store', () => {
         maxConcurrentCommands: 5,
         processPriority: 'low',
         capToolchainThreads: true,
+        maxDelegationDepth: 4,
       });
     } finally {
       fs.rmSync(userDataDir, { recursive: true, force: true });
