@@ -23,7 +23,7 @@ export function BotDmThreadIndexRows<T extends IndexedTopic>({ topics, onOpen }:
       <button key={topic.sessionId} type="button" data-topic-session={topic.sessionId} onClick={() => onOpen(topic)}
         className="block w-full rounded-lg px-2.5 py-2 text-left hover:bg-[var(--surface-hover)]">
         <span className="flex min-w-0 items-center gap-2">
-          <span className={cn('min-w-0 flex-1 truncate text-13 leading-5 text-[var(--text-primary)]', unread > 0 && 'font-medium')}>
+          <span className={cn('min-w-0 flex-1 truncate text-13 leading-[1.54] text-[var(--text-primary)]', unread > 0 && 'font-medium')}>
             {topic.title || t('bots.groupChat.server.topic')}
           </span>
           {unread > 0 ? (
@@ -38,7 +38,7 @@ export function BotDmThreadIndexRows<T extends IndexedTopic>({ topics, onOpen }:
           </span>
         </span>
         {topic.lastMessagePreview ? (
-          <span className="mt-0.5 block truncate text-12 leading-4 text-[var(--text-secondary)]">{topic.lastMessagePreview}</span>
+          <span className="mt-0.5 block truncate text-12 leading-[1.333] text-[var(--text-secondary)]">{topic.lastMessagePreview}</span>
         ) : null}
       </button>
     );
