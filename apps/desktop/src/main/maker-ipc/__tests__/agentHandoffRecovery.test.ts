@@ -65,6 +65,23 @@ describe('context overflow recovery', () => {
     expect(replay(before.handoff)).toMatch(/pnpm test cart[\s\S]*3 passed[\s\S]*Edit.*cart\.ts[\s\S]*Updated cart\.ts/);
   });
 
+  it.each(['Use the screenshot to check the cart.', ''])(
+    'keeps the latest image alongside edit and check evidence with request "%s"', text => {
+      const request = {
+        role: 'user', clientId: 'latest', createdAt: 0,
+        content: { text, images: [{ originalName: 'latest.png', url: 'cindy-media://blobs/latest.png' }], files: [] },
+        agentMeta: { delivery: 'turn', autoReviewUserText: text },
+      };
+      const result = recover([request, ...edit, ...verify]);
+      expect(result.handoffCoverage).toBe('condensed');
+      expect(result.handoffTokens).toBeLessThanOrEqual(2400);
+      const history = replay(result.handoff);
+      if (text) expect(history.split(text)).toHaveLength(2);
+      expect(history.split('image latest.png · cindy-media://blobs/latest.png')).toHaveLength(2);
+      expect(history).toMatch(/Updated cart\.ts[\s\S]*pnpm test cart[\s\S]*3 passed/);
+    },
+  );
+
   it('keeps the most recent edit even if verification has not started', () => {
     const update = tool('new', 'write', { path: 'cart.ts' }, { fullText: 'Second write finished' });
     const history = replay(recover([...edit, ...update]).handoff);

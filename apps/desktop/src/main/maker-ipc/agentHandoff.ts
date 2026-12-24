@@ -1411,6 +1411,48 @@ function selectReplay(
   byteRoom: number,
   priority: readonly number[],
   prioritizeSources: boolean,
+) {
+  const select = (indexes: readonly number[], retained?: ReadonlyMap<number, string>) =>
+    selectReplayWithinBudget(entries, charRoom, effectiveCharScale, unitRoom, byteRoom, indexes, prioritizeSources, retained);
+  const baseline = select(priority);
+  if (priority.length || !entries.some(entry => entry.recovery)) return baseline;
+
+  const retainedOutcomes = new Map<number, string>();
+  const anchors = overflowRecoveryIndexes(entries, baseline.selected, retainedOutcomes);
+  if (!anchors.length) return baseline;
+  const protectedIndexes = [...new Set([...latestHandoffIndexes(entries), ...anchors])];
+  if (protectedIndexes.every(i => baseline.selected[i])) return baseline;
+
+  for (const i of protectedIndexes) {
+    const entry = entries[i]!;
+    const line = baseline.selected[i]?.line;
+    if (line && entry.role === 'tool_result' && entry.record?.outcome && line === toolReplayStub(entry, entry.record)) {
+      retainedOutcomes.set(i, line);
+    }
+  }
+  const candidate = select(protectedIndexes, retainedOutcomes);
+  for (const i of protectedIndexes) {
+    const line = candidate.selected[i]?.line;
+    if (line === undefined) return baseline;
+    if (line.length < (baseline.selected[i]?.line.length ?? 0) &&
+        line !== retainedOutcomes.get(i) && line !== replayLine(entries[i]!.record!)) return baseline;
+  }
+  for (const [i, entry] of entries.entries()) {
+    if (!isUserReplayRole(entry.role)) continue;
+    if (entry.record?.marker && baseline.retainedMarker(i) && !candidate.retainedMarker(i)) return baseline;
+    if ((candidate.selected[i]?.line.length ?? 0) < (baseline.selected[i]?.line.length ?? 0)) return baseline;
+  }
+  return candidate;
+}
+
+function selectReplayWithinBudget(
+  entries: ReplayEntry[],
+  charRoom: number,
+  effectiveCharScale: number,
+  unitRoom: number,
+  byteRoom: number,
+  priority: readonly number[],
+  prioritizeSources: boolean,
   retainedOutcomes?: ReadonlyMap<number, string>,
 ) {
   const selected: Array<SelectedLine | undefined> = Array(entries.length).fill(undefined);
@@ -1438,6 +1480,7 @@ function selectReplay(
     };
   };
 
+  let attachmentReserve: { index: number; chars: number; units: number; bytes: number } | undefined;
   const keep = (index: number, line: string): boolean => {
     const overhead = lineOverhead(index);
     const lUnits = tokenUnits(line);
@@ -1446,6 +1489,12 @@ function selectReplay(
     const costUnits = lUnits + overhead.units;
     const costBytes = lBytes + overhead.bytes;
     if (costChars > remChars || costUnits > remUnits || costBytes > remBytes) return false;
+    if (attachmentReserve && attachmentReserve.index !== index && (
+      costChars > remChars - attachmentReserve.chars ||
+      costUnits > remUnits - attachmentReserve.units ||
+      costBytes > remBytes - attachmentReserve.bytes
+    )) return false;
+    if (attachmentReserve?.index === index) attachmentReserve = undefined;
     selected[index] = { line, units: lUnits, bytes: lBytes };
     remChars -= costChars;
     remUnits -= costUnits;
@@ -1609,6 +1658,18 @@ function selectReplay(
   const largeRecordLimit = Math.floor(effectiveCharScale * HANDOFF_TOOL_RESULT_MAX_FRACTION);
   const assistantsToExpand: number[] = [];
   const toolsToExpand: number[] = [];
+  const latestUser = users.at(-1);
+  if (retainedOutcomes && !userOverflow && latestUser !== undefined) {
+    const marker = entries[latestUser]!.record?.marker;
+    if (marker && !selected[latestUser]?.line.endsWith(marker)) {
+      const chars = marker.length + 1;
+      const units = tokenUnits(marker) + ASCII_TOKEN_UNITS;
+      const bytes = utf8Bytes(marker) + 1;
+      if (chars <= remChars && units <= remUnits && bytes <= remBytes) {
+        attachmentReserve = { index: latestUser, chars, units, bytes };
+      }
+    }
+  }
   const keepAssistant = (index: number, recent: boolean) => {
     const entry = entries[index]!;
     if (entry.role !== 'assistant' || !entry.record) return;
@@ -1692,34 +1753,21 @@ function condenseReplay(
   effectiveCharScale: number,
   unitRoom: number,
   byteRoom: number,
-  opts: BuildHandoffOptions,
+  agentSwitch: boolean,
   prioritizeSources: boolean,
 ): string[] {
-  const select = (source: ReplayEntry[], priority: number[], retained?: ReadonlyMap<number, string>) =>
-    selectReplay(source, charRoom, effectiveCharScale, unitRoom, byteRoom, priority, prioritizeSources, retained);
+  const select = (source: ReplayEntry[], priority: number[]) =>
+    selectReplay(source, charRoom, effectiveCharScale, unitRoom, byteRoom, priority, prioritizeSources);
   const baseline = select(entries, []);
-  const agentSwitch = opts.reason === 'agent-switch';
-  const retainedOutcomes = new Map<number, string>();
-  const anchors = isOverflowRecovery(opts) ? overflowRecoveryIndexes(entries, baseline.selected, retainedOutcomes) : [];
-  if (!agentSwitch && !anchors.length) return baseline.lines;
-  const priority = [...new Set([...latestHandoffIndexes(entries), ...anchors])];
-  const { revised, repeats } = agentSwitch ? abbreviateScheduledRepeats(entries)
-    : { revised: entries, repeats: new Map<number, number>() };
+  if (!agentSwitch) return baseline.lines;
+  const priority = latestHandoffIndexes(entries);
+  const { revised, repeats } = abbreviateScheduledRepeats(entries);
   if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline.lines;
-  if (!agentSwitch) {
-    for (const i of priority) {
-      const entry = entries[i]!;
-      const line = baseline.selected[i]?.line;
-      if (line && entry.role === 'tool_result' && entry.record?.outcome && line === toolReplayStub(entry, entry.record)) {
-        retainedOutcomes.set(i, line);
-      }
-    }
-  }
-  const candidate = select(revised, priority, retainedOutcomes);
+  const candidate = select(revised, priority);
   for (const i of priority) {
     const line = candidate.selected[i]?.line;
     if (line === undefined) return baseline.lines;
-    if (line.length < (baseline.selected[i]?.line.length ?? 0) && line !== retainedOutcomes.get(i) && line !== replayLine(entries[i]!.record!)) {
+    if (line.length < (baseline.selected[i]?.line.length ?? 0) && line !== replayLine(entries[i]!.record!)) {
       return baseline.lines;
     }
   }
@@ -1959,7 +2007,7 @@ function buildHandoffJointBudget(
   const unitRoom = unitLimit - tokenUnits(condensedFrame);
   const byteRoom = byteLimit - utf8Bytes(condensedFrame);
   const condensed = charRoom > 0 && unitRoom > 0 && byteRoom > 0
-    ? condenseReplay(entries, charRoom, effectiveCharScale, unitRoom, byteRoom, opts,
+    ? condenseReplay(entries, charRoom, effectiveCharScale, unitRoom, byteRoom, opts.reason === 'agent-switch',
       opts.companion === true && opts.mode === 'full')
     : [];
   const text = render(condensed, true);
