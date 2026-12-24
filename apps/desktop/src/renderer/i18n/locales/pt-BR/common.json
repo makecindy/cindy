@@ -2775,6 +2775,11 @@
         "width": "Largura do conteúdo",
         "hint": "Usa o espaço entre as margens do chat. Painéis estreitos se ajustam automaticamente."
       },
+      "selectionMenuPlacement": {
+        "label": "Posição do menu de seleção de texto",
+        "auto": "Automático",
+        "below": "Preferir abaixo"
+      },
       "title": "Aparência",
       "modeLabel": "Modo de aparência",
       "appIcon": {
@@ -5256,7 +5261,6 @@
           "pricing": "Preços",
           "pricingLabel": "Preços",
           "noPricing": "Sem dados de preços para esta rota",
-          "mediaPrice": "{{price}} por milhão de tokens, conforme o uso real",
           "perMtok": "/ milhão de tokens",
           "discount": "Desconto",
           "reasoningToggle": "Auto · Pensar sim/não",
@@ -6672,6 +6676,8 @@
       },
       "emptySlot": "Não selecionado",
       "customHint": "Os modelos são testados na ordem escolhida e também servem de alternativa à Revisão automática quando os modelos integrados estão indisponíveis. Os provedores selecionados recebem o contexto da revisão: mensagens e referências, texto público do Agent (apenas referência), detalhes de tarefas e ações (incluindo ações bloqueadas), identidade e permissões, caminhos de arquivos e sistema operacional.",
+      "autoReviewBillingHint": "A Revisão automática do app usa seus modelos de revisão integrados antes dos modelos auxiliares: primeiro o modelo pago de revisão da Cindy AI e, depois, os modelos integrados de revisão por assinatura do OpenAI disponíveis. Portanto, trocar apenas o modelo auxiliar não impede que as revisões usem o saldo da sua Cindy AI. Uma cadeia auxiliar personalizada só é tentada depois que esses candidatos integrados ficam indisponíveis. A revisão nativa própria de um mecanismo é separada desta Revisão automática do app.",
+      "autoReviewDisableCindyHint": "Para não usar a Cindy AI de forma alguma, desative o provedor Cindy AI em Provedores de modelos e, em Personalizado, escolha modelos de outros provedores. Desativar um provedor é global: os modelos desse provedor ficam indisponíveis em todos os lugares, não apenas para revisão ou recursos auxiliares, e as recomendações automáticas não ficarão disponíveis. Mesmo assim, os modelos de revisão por assinatura do OpenAI disponíveis ainda são tentados antes do seu fallback personalizado.",
       "compatibilityHint": "Apenas modelos de texto compatíveis são listados. Fontes exclusivas de imagens e protocolos não compatíveis, incluindo o nativo do Google, são omitidos. Para texto do Gemini, adicione uma conexão Google Gemini API com OpenAI Chat.",
       "claudeSubscriptionHint": "As assinaturas do Claude funcionam com o mecanismo Claude Code integrado. Para usar um modelo Claude aqui, escolha um provedor compatível configurado com uma chave de API. O uso da API é cobrado separadamente da assinatura.",
       "signInHint": "Entre na Cindy para usar as recomendações automáticas. Sem fazer login, escolha um modelo configurado de outro provedor em Personalizado.",
@@ -6884,6 +6890,15 @@
       "choose": "Escolher diretório",
       "clear": "Limpar padrão",
       "failed": "Não foi possível salvar o diretório de trabalho padrão. Tente novamente."
+    },
+    "taskEditor": {
+      "title": "Editor externo",
+      "label": "Editor preferido",
+      "hint": "Mostra um botão ao lado do nome da pasta nas tarefas locais para abrir o diretório atual ou o worktree neste editor.",
+      "off": "Ocultar botão",
+      "saveFailed": "Não foi possível salvar a preferência do editor",
+      "open": "Abrir o diretório de trabalho atual com {{editor}}",
+      "openFailed": "Não foi possível abrir este diretório com {{editor}}. Confirme se o aplicativo está instalado e se o diretório ainda existe."
     },
     "linkOpen": {
       "title": "Abrir links",
@@ -13598,7 +13613,7 @@
       "filterRgUnavailable": "O ripgrep não está instalado na máquina remota; a filtragem por nome de arquivo está indisponível",
       "filterIndexFailed": "Falha ao indexar arquivos",
       "filterTruncated": "Resultados demais, exibindo os primeiros {{limit}}; refine a palavra-chave",
-      "deviceTooOld": "O dispositivo remoto está executando uma versão antiga do {{appName}} que não oferece suporte à navegação remota de arquivos. Atualize e tente novamente",
+      "channelNotAllowed": "O dispositivo remoto não oferece nem permite a navegação remota de arquivos",
       "loadFailed": "Falha ao carregar a árvore de arquivos",
       "unsupportedDropFile": "Ainda não é possível visualizar este formato de arquivo",
       "multipleDropFilesUnsupported": "Solte um arquivo por vez"
@@ -15699,6 +15714,11 @@
           "accessChatHint": "Responde apenas com base nas mensagens do grupo. Sem acesso à sua memória ou informações privadas, nem a ferramentas.",
           "accessToolsTitle": "Ferramentas e informações",
           "accessToolsHint": "Pode usar as ferramentas existentes de {{name}} e suas informações privadas. Os resultados ficam visíveis para todos os membros. As aprovações continuam sendo exigidas; revogar o acesso não desfaz ações já concluídas.",
+          "ownedMemberAccessChatHint": "Quando outros membros perguntam, responde apenas com base nas mensagens do grupo. Sem acesso à sua memória ou informações privadas, nem a ferramentas.",
+          "ownedMemberAccessToolsHint": "Quando outros membros perguntam, pode usar as ferramentas existentes de {{name}} e suas informações privadas. Os resultados ficam visíveis para todos os membros. As aprovações continuam sendo exigidas; revogar o acesso não desfaz ações já concluídas.",
+          "memberAccessNoneHint": "Somente o proprietário pode pedir que ele responda aqui.",
+          "memberAccessChatHint": "Quando outros membros perguntam, responde apenas com base nas mensagens do grupo. Sem acesso à memória ou às informações privadas do proprietário, nem a ferramentas.",
+          "memberAccessToolsHint": "Quando outros membros perguntam, pode usar suas ferramentas existentes e as informações privadas do proprietário. Os resultados ficam visíveis para todos os membros. As regras de aprovação existentes continuam em vigor.",
           "capabilitiesRow": "Ferramentas e acesso de {{name}}",
           "accessMenu": "Permissões neste grupo",
           "assistantComputer": "Computador de execução",
@@ -16890,6 +16910,10 @@
       "viewAllTasks_other": "Ver todas ({{count}})",
       "viewAllTasks_many": "Ver todas ({{count}})",
       "collapseNested": "Recolher tarefas",
+      "needsResponse_one": "{{count}} tarefa aguarda sua resposta",
+      "needsResponse_other": "{{count}} tarefas aguardam sua resposta",
+      "needsResponse_many": "{{count}} tarefas aguardam sua resposta",
+      "expandNested": "Mostrar tarefas",
       "separateWindowNotice": "Abra esta tarefa na janela principal para ver o progresso ao vivo.",
       "addAutomation": "Nova",
       "noAutomations": "Nenhuma automação ainda",
@@ -20752,6 +20776,7 @@
       "addPrToHeader": "Adicionar ao cabeçalho",
       "prAlreadyInHeader": "Já está no cabeçalho",
       "prAddedToHeader": "Adicionado ao cabeçalho — o status acompanha esta tarefa.",
+      "prAssociated": "Vinculado a esta tarefa",
       "prAssociatedNotInHeader": "Vinculado, fora do cabeçalho",
       "prSaved": "Vínculo salvo.",
       "prSavedNotInHeader": "Vínculo salvo. Os três lugares do cabeçalho estão ocupados; fixe este PR no gerenciador de PRs no cabeçalho da tarefa.",
