@@ -156,7 +156,9 @@ if (process.argv.includes('--early-dispose')) {
   process.once('beforeExit', () => assert.equal(shellExits, 2));
 } else if (process.argv.includes('--concurrent-stress')) {
   const ROUNDS = 8;
-  const QUICK_PER_ROUND = 10;
+  const QUICK_PER_ROUND = 8;
+  const STARTED_STOPS_PER_ROUND = 3;
+  const IMMEDIATE_STOPS_PER_ROUND = 2;
   const KEEP_ID = 'keep';
   const tokenPrefix = `CINDY_PTY_STRESS_${process.pid}`;
   const keepToken = `${tokenPrefix}_KEEP_READY`;
@@ -165,9 +167,13 @@ if (process.argv.includes('--early-dispose')) {
   const exitCounts = new Map<string, number>();
   const expectedExitIds = new Set<string>([KEEP_ID]);
   const exitWaiters = new Set<() => void>();
-  let keepOutput = '';
+  const outputs = new Map<string, string>();
+  const outputWaiters = new Map<string, Set<() => void>>();
+  const spawned = new Map<string, unknown>();
+  let lastSpawned: unknown;
   let keepReady = false;
   let keepAliveSeen = false;
+  let stressCompleted = false;
   let resolveKeepReady!: () => void;
   let resolveKeepAlive!: () => void;
   const keepReadyPromise = new Promise<void>((resolve) => { resolveKeepReady = resolve; });
@@ -199,16 +205,40 @@ if (process.argv.includes('--early-dispose')) {
     }), 20_000, label);
   }
 
+  function waitForOutput(id: string, token: string, label: string): Promise<void> {
+    return withDeadline(new Promise<void>((resolve) => {
+      let waiters = outputWaiters.get(id);
+      if (!waiters) {
+        waiters = new Set();
+        outputWaiters.set(id, waiters);
+      }
+      const check = () => {
+        if (!(outputs.get(id) ?? '').includes(token)) return;
+        waiters!.delete(check);
+        resolve();
+      };
+      waiters.add(check);
+      check();
+    }), 15_000, label);
+  }
+
   const manager = new PtyManager<typeof owner>({
+    spawn: (...args) => {
+      const pty = defaultPtySpawn(...args);
+      lastSpawned = pty;
+      return pty;
+    },
     sink: {
       emitData: (_owner, { id, chunk }) => {
+        const output = (outputs.get(id) ?? '') + chunk;
+        outputs.set(id, output);
+        for (const waiter of [...(outputWaiters.get(id) ?? [])]) waiter();
         if (id !== KEEP_ID) return;
-        keepOutput += chunk;
-        if (!keepReady && keepOutput.includes(keepToken)) {
+        if (!keepReady && output.includes(keepToken)) {
           keepReady = true;
           resolveKeepReady();
         }
-        if (!keepAliveSeen && keepOutput.includes(keepAliveToken)) {
+        if (!keepAliveSeen && output.includes(keepAliveToken)) {
           keepAliveSeen = true;
           resolveKeepAlive();
         }
@@ -223,47 +253,83 @@ if (process.argv.includes('--early-dispose')) {
     },
   });
 
+  function spawn(id: string, options: { program: { command: string; args: string[] } }): void {
+    lastSpawned = undefined;
+    manager.create({ id, cwd: workDir, owner, ...options });
+    assert.ok(lastSpawned, `no pty spawned for ${id}`);
+    spawned.set(id, lastSpawned);
+  }
+
+  function innerPid(id: string): number {
+    const pty = spawned.get(id) as { _agent?: { _innerPid?: number } } | undefined;
+    return pty?._agent?._innerPid ?? -1;
+  }
+
+  process.once('beforeExit', () => {
+    assert.equal(stressCompleted, true, 'concurrent stress did not complete');
+  });
+
   void (async () => {
     const cmd = process.env.ComSpec ?? 'cmd.exe';
-    manager.create({
-      id: KEEP_ID,
-      cwd: workDir,
-      owner,
-      program: { command: cmd, args: ['/d', '/q', '/k'] },
-    });
+    spawn(KEEP_ID, { program: { command: cmd, args: ['/d', '/q', '/k'] } });
     manager.write(KEEP_ID, `echo ${keepToken}\r`);
     await withDeadline(keepReadyPromise, 15_000, 'retained terminal readiness');
 
+    const quickIds: string[] = [];
+    const startedStopIds: string[] = [];
+    const immediateStopIds: string[] = [];
+
     for (let round = 0; round < ROUNDS; round++) {
-      const roundIds: string[] = [];
       for (let index = 0; index < QUICK_PER_ROUND; index++) {
         const quickId = `quick-${round}-${index}`;
         expectedExitIds.add(quickId);
-        roundIds.push(quickId);
-        manager.create({
-          id: quickId,
-          cwd: workDir,
-          owner,
+        quickIds.push(quickId);
+        spawn(quickId, {
           program: {
             command: cmd,
             args: ['/d', '/q', '/c', `echo ${tokenPrefix}_${round}_${index}`],
           },
         });
         manager.resize(quickId, 90 + ((round + index) % 20), 30);
-        if (index % 5 === 4) {
-          const stopId = `stop-${round}-${index}`;
-          expectedExitIds.add(stopId);
-          roundIds.push(stopId);
-          manager.create({
-            id: stopId,
-            cwd: workDir,
-            owner,
-            program: { command: process.execPath, args: ['-e', 'setInterval(() => {}, 60000)'] },
-          });
-          manager.stop(stopId);
-        }
       }
-      await waitForExit(roundIds, `round ${round} exits`);
+
+      const startedWaiters: Array<{ id: string; ready: Promise<void> }> = [];
+      for (let index = 0; index < STARTED_STOPS_PER_ROUND; index++) {
+        const stopId = `started-${round}-${index}`;
+        const token = `${tokenPrefix}_STARTED_${round}_${index}`;
+        expectedExitIds.add(stopId);
+        startedStopIds.push(stopId);
+        const ready = waitForOutput(stopId, token, `started terminal ${stopId} readiness`);
+        spawn(stopId, {
+          program: {
+            command: process.execPath,
+            args: ['-e', `process.stdout.write('${token}\\n');setInterval(() => {}, 60000)`],
+          },
+        });
+        startedWaiters.push({ id: stopId, ready });
+      }
+
+      for (let index = 0; index < IMMEDIATE_STOPS_PER_ROUND; index++) {
+        const stopId = `immediate-${round}-${index}`;
+        expectedExitIds.add(stopId);
+        immediateStopIds.push(stopId);
+        spawn(stopId, {
+          program: { command: process.execPath, args: ['-e', 'setInterval(() => {}, 60000)'] },
+        });
+        manager.stop(stopId);
+      }
+
+      for (const started of startedWaiters) {
+        await started.ready;
+        assert.ok(innerPid(started.id) > 0, `started terminal ${started.id} did not have an inner pid before stop`);
+        manager.stop(started.id);
+      }
+    }
+
+    const stressIds = [...quickIds, ...startedStopIds, ...immediateStopIds];
+    await waitForExit(stressIds, 'concurrent stress exits');
+    for (const id of immediateStopIds) {
+      assert.ok(innerPid(id) > 0, `immediate stop terminal ${id} was killed before its process started`);
     }
 
     manager.write(KEEP_ID, `echo ${keepAliveToken}\r`);
@@ -278,6 +344,7 @@ if (process.argv.includes('--early-dispose')) {
     assert.equal(manager.unexitedCount(), 0);
     fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     assert.equal(fs.existsSync(workDir), false, 'stress workDir was not removed');
+    stressCompleted = true;
   })().catch((error) => {
     console.error(error);
     process.exitCode = 1;
