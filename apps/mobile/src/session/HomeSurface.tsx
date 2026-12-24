@@ -4360,14 +4360,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setPinnedDrag(next);
   }, [pinnedDragY]);
 
-  const endPinnedDrag = useStableCallback(() => {
+  const endPinnedDrag = useStableCallback((success: boolean) => {
     const { moved } = pinnedDragHoldControllerRef.current.finish();
     const expectedAccountGeneration = accountGeneration;
     pinnedDragEpochRef.current += 1;
     const session = pinnedDragRef.current;
     pinnedDragRef.current = null;
     setPinnedDrag(null);
-    if (!session || !moved || homeAccountGenerationRef.current !== expectedAccountGeneration) return;
+    if (!success || !session || !moved || homeAccountGenerationRef.current !== expectedAccountGeneration) return;
     const mountedKeysByY = session.layouts.map((item) => item.key);
     const dropIndex = resolveVirtualizedDropIndex(
       session.visibleKeys,
@@ -6582,7 +6582,7 @@ function HomeListRowInner({
   onProjectDragEnd?: () => void;
   onProjectDragMove?: (absoluteY: number) => void;
   onProjectDragStart?: (input: { absoluteY: number; count: number; key: string; title: string }) => void;
-  onPinnedDragEnd?: () => void;
+  onPinnedDragEnd?: (success: boolean) => void;
   onPinnedDragMove?: (absoluteY: number) => void;
   onPinnedDragStart?: (input: { absoluteY: number; key: string; title: string; onHoldOptions?: () => void }) => void;
   canMovePinnedUp?: boolean;
@@ -6635,8 +6635,8 @@ function HomeListRowInner({
       .onUpdate((event) => {
         runOnJS(move)(event.absoluteY);
       })
-      .onFinalize(() => {
-        runOnJS(finish)();
+      .onFinalize((_event, success) => {
+        runOnJS(finish)(success);
       });
     return configureReorderDragPan(pan);
   }, [handlePinnedDragStart, onPinnedDragEnd, onPinnedDragMove, onPinnedDragStart, pinnedSessionId]);
