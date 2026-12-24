@@ -5268,6 +5268,7 @@
             "defaultBadge": "Predeterminado",
             "sliderAria": "Ajustar el umbral de compactación automática",
             "restoreAria": "Restaurar la proporción de compactación automática predeterminada",
+            "codexCeiling": "Codex limita el umbral de compactación automática al {{max}} % de la ventana de contexto total.",
             "nativeValue": "Nativo del motor"
           },
           "antigravityHydrogenDescription": "Diseñado para la programación diaria y la ejecución rápida.",

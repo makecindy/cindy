@@ -5193,6 +5193,7 @@
             "defaultBadge": "Standard",
             "sliderAria": "Schwelle für die automatische Komprimierung anpassen",
             "restoreAria": "Standardmäßiges Verhältnis der automatischen Komprimierung wiederherstellen",
+            "codexCeiling": "Bei Codex liegt die Schwelle für die automatische Komprimierung bei höchstens {{max}} % des gesamten Kontextfensters.",
             "nativeValue": "Engine-Standard"
           },
           "antigravityHydrogenDescription": "Für alltägliche Programmieraufgaben und schnelle Ausführung.",

@@ -5132,6 +5132,7 @@
             "sliderAria": "調整自動壓縮觸發閾值",
             "restoreAria": "恢復自動壓縮比例的預設設定",
             "timing": "套用至此來源下該模型的所有可用引擎。後續執行生效，不中斷正在產生的內容。",
+            "codexCeiling": "Codex 的自動壓縮門檻最高為總視窗的 {{max}}%。",
             "nativeValue": "引擎原生"
           },
           "antigravityHydrogenDescription": "專為日常程式開發與快速執行設計。",

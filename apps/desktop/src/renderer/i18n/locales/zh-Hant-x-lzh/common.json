@@ -5132,6 +5132,7 @@
             "defaultBadge": "預設",
             "sliderAria": "調整自動壓縮門檻",
             "restoreAria": "還原自動壓縮的預設比例",
+            "codexCeiling": "Codex 自動壓縮之限，至多為全窗之 {{max}}%。",
             "nativeValue": "引擎本制"
           },
           "antigravityHydrogenDescription": "宜日常編程，執行迅捷。",

@@ -5132,6 +5132,7 @@
             "defaultBadge": "기본값",
             "sliderAria": "자동 압축 임계값 조정",
             "restoreAria": "자동 압축 비율을 기본값으로 복원",
+            "codexCeiling": "Codex의 자동 압축 임계값은 전체 컨텍스트 창의 최대 {{max}}%입니다.",
             "nativeValue": "엔진 기본값"
           },
           "antigravityHydrogenDescription": "일상적인 코딩과 빠른 실행에 적합합니다.",

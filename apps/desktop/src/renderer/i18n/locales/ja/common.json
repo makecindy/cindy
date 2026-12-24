@@ -5132,6 +5132,7 @@
             "sliderAria": "自動圧縮のトリガー閾値を調整",
             "restoreAria": "自動圧縮の比率を既定値に戻す",
             "timing": "この提供元のモデルで利用可能なすべてのエンジンに適用します。以降の実行で有効になり、生成中の応答は中断しません。",
+            "codexCeiling": "Codex の自動圧縮のしきい値は、コンテキストウィンドウ全体の {{max}}% が上限です。",
             "nativeValue": "エンジン標準"
           },
           "antigravityHydrogenDescription": "日常のコーディングや素早い実行向け。",
