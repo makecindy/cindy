@@ -6,14 +6,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   assertWorkspaceMoveReady,
   cancelWorkspaceMove,
+  captureWorkspaceResources,
   previewWorkspaceMove,
+  provisionDecoupledWorkspace,
   recoverWorkspaceMovesAtStartup,
   requestWorkspaceMove,
   workspaceMoveStatus,
   withWorkspaceMoveDeletion,
   withWorkspaceMaintenanceReceipt,
+  WorkspaceResourceError,
 } from '../service.js';
-import { copyTree, directoryIdentity, inspectTree } from '../tree.js';
+import { copyTree, directoryIdentity, inspectTree, sameWorkspaceEntryIdentity } from '../tree.js';
 import {
   getWorkspaceMigrationStartupProgress,
   subscribeWorkspaceMigrationStartupProgress,
@@ -63,6 +66,22 @@ async function previousProcess(update: Record<string, unknown> = {}) {
     throw Object.assign(new Error('gone'), { code: 'ESRCH' });
   });
   return value;
+}
+
+async function writeReceipt(value: Record<string, unknown>) {
+  const { file } = await receipt();
+  await fs.writeFile(file, JSON.stringify(value));
+}
+
+function shiftWorkspaceDev(identity: string, delta = 31n): string {
+  const [dev, ino, birthtime] = identity.split(':');
+  return `${BigInt(dev!) + delta}:${ino!}:${birthtime!}`;
+}
+
+function changeWorkspaceIdentityPart(identity: string, part: 1 | 2, delta = 1n): string {
+  const pieces = identity.split(':');
+  pieces[part] = (BigInt(pieces[part]!) + delta).toString();
+  return pieces.join(':');
 }
 
 describe('offline workspace relocation', () => {
@@ -305,6 +324,179 @@ describe('offline workspace relocation', () => {
     await previousProcess();
     await recoverWorkspaceMovesAtStartup(owner, true);
   }
+
+  it('accepts workspace identity device drift only when inode and birthtime still match', () => {
+    const recorded = '16777232:49961231:1796979339986993600';
+    expect(
+      sameWorkspaceEntryIdentity('16777231:49961231:1796979339986993600', recorded),
+    ).toBe(true);
+    expect(sameWorkspaceEntryIdentity(recorded, recorded)).toBe(true);
+    expect(
+      sameWorkspaceEntryIdentity('16777231:49961232:1796979339986993600', recorded),
+    ).toBe(false);
+    expect(
+      sameWorkspaceEntryIdentity('16777231:49961231:1796979339986993601', recorded),
+    ).toBe(false);
+    expect(sameWorkspaceEntryIdentity('0:0:0', recorded)).toBe(false);
+    expect(sameWorkspaceEntryIdentity('not-an-identity', recorded)).toBe(false);
+    expect(
+      sameWorkspaceEntryIdentity('16777231:49961231:1796979339986993600', undefined),
+    ).toBe(false);
+  });
+
+  it('keeps a pending move and completed redirect usable when only the disk device number changes', async () => {
+    await requestWorkspaceMove(owner, bot, target, current);
+    const initial = (await receipt()).value;
+    await writeReceipt({
+      ...initial,
+      sourceIdentity: shiftWorkspaceDev(initial.sourceIdentity),
+      parentIdentity: shiftWorkspaceDev(initial.parentIdentity),
+    });
+    await previousProcess();
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect(await workspaceMoveStatus(owner, bot)).toMatchObject({
+      phase: 'completed',
+      workspaceAvailable: true,
+    });
+    await expect(assertWorkspaceMoveReady(owner, bot)).resolves.toBeUndefined();
+    const completed = (await receipt()).value;
+    await writeReceipt({
+      ...completed,
+      sourceIdentity: shiftWorkspaceDev(completed.sourceIdentity),
+      parentIdentity: shiftWorkspaceDev(completed.parentIdentity),
+      targetIdentity: shiftWorkspaceDev(completed.targetIdentity),
+    });
+    await expect(assertWorkspaceMoveReady(owner, bot)).resolves.toBeUndefined();
+    expect((await workspaceMoveStatus(owner, bot)).workspaceAvailable).toBe(true);
+    const nextTarget = path.join(path.dirname(target), 'after-device-drift');
+    await expect(previewWorkspaceMove(owner, bot, nextTarget)).resolves.toMatchObject({
+      source: await fs.realpath(target),
+      target: path.join(await fs.realpath(path.dirname(nextTarget)), 'after-device-drift'),
+    });
+    const captured = await captureWorkspaceResources(owner, bot);
+    expect(captured.directory).toBe(await fs.realpath(target));
+    captured.assertCurrent();
+  });
+
+  it.each(['source', 'parent'] as const)(
+    'refuses to commit a pending move when the recorded %s inode changes despite device drift',
+    async field => {
+      await requestWorkspaceMove(owner, bot, target, current);
+      const initial = (await receipt()).value;
+      await writeReceipt({
+        ...initial,
+        sourceIdentity:
+          field === 'source'
+            ? changeWorkspaceIdentityPart(shiftWorkspaceDev(initial.sourceIdentity), 1)
+            : shiftWorkspaceDev(initial.sourceIdentity),
+        parentIdentity:
+          field === 'parent'
+            ? changeWorkspaceIdentityPart(shiftWorkspaceDev(initial.parentIdentity), 1)
+            : shiftWorkspaceDev(initial.parentIdentity),
+      });
+      await previousProcess();
+      await recoverWorkspaceMovesAtStartup(owner, true);
+      expect(await workspaceMoveStatus(owner, bot)).toMatchObject({
+        phase: 'failed',
+        error: field === 'source' ? 'SOURCE_PATH_CHANGED' : 'TARGET_PARENT_CHANGED',
+      });
+      expect(await fs.readFile(path.join(source, 'script.js'), 'utf8')).toBe('original-script');
+      await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
+
+  it('recognizes a provisioned workspace receipt, preview, and capture across device drift', async () => {
+    await fs.rm(source, { recursive: true });
+    await provisionDecoupledWorkspace(owner, bot, path.dirname(target));
+    const provisioned = (await receipt()).value;
+    const drifted = {
+      ...provisioned,
+      sourceIdentity: shiftWorkspaceDev(provisioned.sourceIdentity),
+      parentIdentity: shiftWorkspaceDev(provisioned.parentIdentity),
+      targetIdentity: shiftWorkspaceDev(provisioned.targetIdentity),
+    };
+    await writeReceipt(drifted);
+    expect(await workspaceMoveStatus(owner, bot)).toMatchObject({
+      phase: 'completed',
+      workspaceAvailable: true,
+      currentTarget: drifted.target,
+    });
+    await expect(assertWorkspaceMoveReady(owner, bot)).resolves.toBeUndefined();
+    const captured = await captureWorkspaceResources(owner, bot);
+    expect(captured).toMatchObject({ directory: drifted.target, completedRedirect: true });
+    captured.assertCurrent();
+    const nextTarget = path.join(path.dirname(target), 'provisioned-next');
+    await expect(previewWorkspaceMove(owner, bot, nextTarget)).resolves.toMatchObject({
+      source: await fs.realpath(drifted.target),
+      target: path.join(await fs.realpath(path.dirname(nextTarget)), 'provisioned-next'),
+    });
+  });
+
+  it('rejects a drifted workspace receipt when inode or birthtime differs', async () => {
+    await fs.rm(source, { recursive: true });
+    await provisionDecoupledWorkspace(owner, bot, path.dirname(target));
+    const provisioned = (await receipt()).value;
+    const drifted = {
+      ...provisioned,
+      sourceIdentity: shiftWorkspaceDev(provisioned.sourceIdentity),
+      parentIdentity: shiftWorkspaceDev(provisioned.parentIdentity),
+      targetIdentity: shiftWorkspaceDev(provisioned.targetIdentity),
+    };
+    for (const targetIdentity of [
+      changeWorkspaceIdentityPart(drifted.targetIdentity, 1),
+      changeWorkspaceIdentityPart(drifted.targetIdentity, 2),
+    ]) {
+      await writeReceipt({ ...drifted, targetIdentity });
+      expect((await workspaceMoveStatus(owner, bot)).workspaceAvailable).toBe(false);
+      await expect(assertWorkspaceMoveReady(owner, bot)).rejects.toThrow(
+        'MOVED_WORKSPACE_UNAVAILABLE',
+      );
+      await expect(
+        previewWorkspaceMove(owner, bot, path.join(path.dirname(target), 'rejected-next')),
+      ).rejects.toThrow('MOVED_WORKSPACE_UNAVAILABLE');
+      await expect(captureWorkspaceResources(owner, bot)).rejects.toBeInstanceOf(
+        WorkspaceResourceError,
+      );
+    }
+  });
+
+  it('rejects a drifted workspace receipt when the path, symlink, or target directory changed', async () => {
+    await fs.rm(source, { recursive: true });
+    await provisionDecoupledWorkspace(owner, bot, path.dirname(target));
+    const provisioned = (await receipt()).value;
+    const drifted = {
+      ...provisioned,
+      sourceIdentity: shiftWorkspaceDev(provisioned.sourceIdentity),
+      parentIdentity: shiftWorkspaceDev(provisioned.parentIdentity),
+      targetIdentity: shiftWorkspaceDev(provisioned.targetIdentity),
+    };
+    const assertUnavailable = async () => {
+      expect((await workspaceMoveStatus(owner, bot)).workspaceAvailable).toBe(false);
+      await expect(assertWorkspaceMoveReady(owner, bot)).rejects.toThrow(
+        'MOVED_WORKSPACE_UNAVAILABLE',
+      );
+      await expect(
+        previewWorkspaceMove(owner, bot, path.join(temporary, 'never-target')),
+      ).rejects.toThrow('MOVED_WORKSPACE_UNAVAILABLE');
+      await expect(captureWorkspaceResources(owner, bot)).rejects.toBeInstanceOf(
+        WorkspaceResourceError,
+      );
+    };
+    await writeReceipt({ ...drifted, target: path.join(temporary, 'other-workspace') });
+    await assertUnavailable();
+    await writeReceipt(drifted);
+    const decoy = path.join(temporary, 'decoy-workspace');
+    await fs.mkdir(decoy);
+    const originalLink = await fs.readlink(source);
+    await fs.unlink(source);
+    await fs.symlink(decoy, source, process.platform === 'win32' ? 'junction' : 'dir');
+    await assertUnavailable();
+    await fs.unlink(source);
+    await fs.symlink(originalLink, source, process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.rename(drifted.target, `${drifted.target}-displaced`);
+    await fs.mkdir(drifted.target);
+    await assertUnavailable();
+  });
 
   it('moves a buddy to a second location, back to default, and away again', async () => {
     await moveTo(target);
