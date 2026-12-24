@@ -5275,6 +5275,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => drainingOrca);
     await attempt(() => inputQueue.dispose());
     await attempt(() => (agentGraph?.maker as { shutdown?: () => Promise<void> } | undefined)?.shutdown?.());
+    await attempt(() => inputQueue.drainHistories());
     await attempt(() => agentGraph?.piPackages.close());
     await attempt(() => codexRuntime?.close());
     await attempt(() => claudeProxy?.close());
@@ -6068,7 +6069,7 @@ function initHostUsageRuntime(ownerScope: string): void {
           return agentGraph.maker.consumeAgentAccountRateLimitResetCredit('codex', params, providerId);
         },
         readAccountIdentity: (providerId) => readHostCodexAccountIdentity(providerId),
-        isOpenAiSubscriptionProviderId: (id) => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
+        isOpenAiSubscriptionProviderId: (id) => id === 'openai' || (providerConfig?.codexAccounts.isCodexAccountProvider(id) ?? false),
       },
       readGatewayModelPricing: () => usagePricing.getGatewayModelPricing(),
       readReferenceModelPricing: () => usagePricing.readReferenceModelPricing({

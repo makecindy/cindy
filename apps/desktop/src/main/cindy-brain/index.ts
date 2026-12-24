@@ -522,6 +522,7 @@ import {
   type GhostSetupAssessment,
   type GhostSetupReauthSuggest,
   type GhostVideoRefMode,
+  type DesktopInstalledGhost,
   type InstalledGhost,
   type GhostLibraryOverview,
   GHOST_HANDOFF_REF_RE,
@@ -1605,6 +1606,12 @@ export function isGhostAvailableForActiveSession(id: string): boolean {
 
 function availableGhosts(): InstalledGhost[] {
   return availableGhostsIn(getGhostManager);
+}
+
+function withGhostRestartState(ghost: InstalledGhost): DesktopInstalledGhost {
+  return pluginRetirement.hasFailed(installedGhostStoragePart(ghost))
+    ? { ...ghost, restartRequired: true }
+    : ghost;
 }
 
 function projectGhostForRenderer(
@@ -2931,6 +2938,13 @@ const pluginRetirement = new PluginRetirement({
     getGhostConfirmDialogBridge()?.invalidate(id);
     getGhostFormDialogBridge()?.invalidate(id);
     mobilePluginPages?.invalidateConfirmations(id);
+  },
+  onFailed: id => {
+    try {
+      if (pluginRetirement.hasFailed(id)) republishGhostRoster({ projectionOnly: true });
+    } catch {
+      log.warn('could not publish plugin restart requirement');
+    }
   },
   revoke: async (id, reason, wait) => {
     runtimeSingleton?.stop(id);
@@ -8611,6 +8625,7 @@ async function updateLocalGhostPackageLocked(
     throwIpcError('PRECONDITION_FAILED', '本地文件不能更新企业插件实例，请安装 local 开发副本');
   }
   const instanceId = installedGhostStoragePart(previousGhost);
+  pluginRetirement.assertRestartNotRequired(instanceId);
   const approval = verifyGhostPackageApproval(consent, previousGhost, inspected.manifest, expectedPackageSha256);
   const { marketRecord, sourceChanged, authorizationOverrides } = readLocalGhostUpdateSource(
     manager, previousGhost, inspected, installOrigin,
@@ -9734,6 +9749,7 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       requireAvailable: requireGhostAvailableForActiveSession,
       notFound: message => throwIpcError('NOT_FOUND', message),
       acquire: storagePart => {
+        pluginRetirement.assertRestartNotRequired(storagePart);
         const releaseSync = pluginDeviceSync.beginMutation(storagePart);
         const releaseAdmission = enabled ? undefined : pluginRetirement.holdAdmission(storagePart);
         return () => { releaseAdmission?.(); releaseSync(); };
@@ -9745,7 +9761,12 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
         modelPickerSingleton?.cancel(storagePart);
         getGhostRuntime().stop(storagePart);
         getGhostNodeRuntimeBroker().stop(storagePart);
-        await pluginRetirement.retire(storagePart);
+        try {
+          await pluginRetirement.retire(storagePart);
+        } catch (error) {
+          pluginRetirement.assertRestartNotRequired(storagePart, error);
+          throw error;
+        }
         getGhostSubscriptionGateway().dropGhost(storagePart);
         getGhostAgentSlot().clearGhost(storagePart);
         getGhostErrandSlot().clearGhost(storagePart);
@@ -11028,7 +11049,7 @@ export function registerGhostIpc(
       try { return { ok: true, data: await pluginTargetSlot.handle(id, payload, assertAuthorized) }; }
       catch (error) {
         const rawCode = (error as { code?: unknown })?.code ?? (error instanceof Error ? error.message : '');
-        const code = ['PERMISSION_DENIED', 'UNSUPPORTED_CAPABILITY', 'HOST_NOT_READY', 'INVALID_PARAMS', 'INVALID_ATTACHMENTS', 'INVALID_INVOCATION', 'TASK_BUSY', 'TARGET_UNAVAILABLE', 'SUPERSEDED', 'REQUEST_KEY_CONFLICT', 'DELIVERY_UNCERTAIN', 'DELIVERY_REJECTED', 'STALE_REVISION', 'ROUTE_UNAVAILABLE'].includes(String(rawCode)) ? String(rawCode) : 'HOST_NOT_READY';
+        const code = ['PERMISSION_DENIED', 'UNSUPPORTED_CAPABILITY', 'HOST_NOT_READY', 'INVALID_PARAMS', 'INVALID_ATTACHMENTS', 'INVALID_INVOCATION', 'TASK_BUSY', 'TARGET_UNAVAILABLE', 'SUPERSEDED', 'REQUEST_KEY_CONFLICT', 'DELIVERY_UNCERTAIN', 'DELIVERY_REJECTED', 'STALE_REVISION', 'ROUTE_UNAVAILABLE', 'WORKTREE_UNAVAILABLE'].includes(String(rawCode)) ? String(rawCode) : 'HOST_NOT_READY';
         return { ok: false, error: { code, message: code, retryable: code === 'TASK_BUSY' } };
       }
     }
@@ -11366,7 +11387,10 @@ export function registerGhostIpc(
     warn: () => log.warn('plugin display roster scan unavailable; retaining last owner projection'),
   });
   ipcMain.on('ghosts:list', (event) => {
-    event.returnValue = displayList();
+    const result = displayList();
+    event.returnValue = isTrustedAppRendererEvent(event)
+      ? { ghosts: result.ghosts.map(withGhostRestartState) }
+      : result;
   });
   ipcMain.handle(GHOST_COMPOSER_LIST_CHANNEL, withGhostComposerHostRead(createGhostComposerListHandler({
     list: availableGhosts,
@@ -11808,6 +11832,7 @@ export function registerGhostIpc(
     }
     const { inspected, existingForUpdate } = await inspectLocalPluginUpdate(packageInspection(mutationOwner), lizFilePath,
       expectedPackageSha256, expectedInstalledApproval, expectedInstalledInstanceId, releaseTarget);
+    pluginRetirement.assertRestartNotRequired(installedGhostStoragePart(existingForUpdate));
     const previousReceipt = releaseTarget && existingForUpdate.approval.state === 'approved'
       ? manager.readApprovedInstallReceipt(expectedInstalledInstanceId, existingForUpdate.approval.revision)
       : null;
@@ -12743,7 +12768,17 @@ function broadcastGhostsChanged(
     projectGhostForRenderer(ghost, timestampsById?.get(installedGhostStoragePart(ghost)), batch),
   );
   invalidateAgentSkillListCache();
-  broadcastGhostWindowPush('ghosts:changed', { ghosts: visible, rosterChanged: !opts?.projectionOnly });
+  const rosterChanged = !opts?.projectionOnly;
+  const withRestartState = visible.map(withGhostRestartState);
+  if (withRestartState.some(ghost => ghost.restartRequired)) {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue;
+      const ghosts = isTrustedAppRendererWindow(window) ? withRestartState : visible;
+      sendGhostWindowPush(window, 'ghosts:changed', { ghosts, rosterChanged });
+    }
+  } else {
+    broadcastGhostWindowPush('ghosts:changed', { ghosts: visible, rosterChanged });
+  }
   notifyMobilePluginsChanged();
   if (ghostsChangedObserver) {
     try {

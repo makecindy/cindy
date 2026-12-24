@@ -136,10 +136,12 @@ export function MinimizedVoiceToolbar({ recording, draft, plain = false }: {
         style={toolStyle} testID="minimizedVoice.cancel">
         <X color={colors.textSecondary} size={toolIconSize} strokeWidth={iconStroke.regular} />
       </MinimizedVoiceButton>
-      <MinimizedVoiceButton label={t('composer.holdToTalk.expand')} onPress={recording.expand}
-        style={toolStyle} testID="minimizedVoice.expand">
-        <ChevronUp color={colors.textSecondary} size={toolIconSize} strokeWidth={iconStroke.regular} />
-      </MinimizedVoiceButton>
+      {recording.expandable !== false ? (
+        <MinimizedVoiceButton label={t('composer.holdToTalk.expand')} onPress={recording.expand}
+          style={toolStyle} testID="minimizedVoice.expand">
+          <ChevronUp color={colors.textSecondary} size={toolIconSize} strokeWidth={iconStroke.regular} />
+        </MinimizedVoiceButton>
+      ) : null}
       <ComposerToolbarSpacer />
       <MinimizedVoiceButton label={t('session.common.voiceStopRecording')} onPress={recording.stop}
         style={[styles.control, styles.recording, { width: voiceRecordingPillWidth(clock) }]}

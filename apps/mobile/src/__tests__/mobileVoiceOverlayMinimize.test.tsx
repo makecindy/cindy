@@ -276,3 +276,22 @@ it('moves the three recording bars with the live voice level and rests them in s
   act(() => { for (let index = 0; index < 3; index += 1) publishVoiceRecordingLevel(0); });
   expect(scales()).toEqual([resting, resting, resting]);
 });
+
+it('hides expand for a recording that started inline while keeping cancel, stop and send', () => {
+  const recording: MinimizedVoiceOverlay = {
+    startedAtMs: Date.now(), limitSeconds: 180, settled: '第一句。第二句', pending: '识别中', expandable: false,
+    expand: vi.fn(), cancel: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), edit: vi.fn(), send: vi.fn(),
+  };
+  const ui = mount(<>
+    <MinimizedVoiceTranscript recording={recording} draft="" snapshot={null} />
+    <MinimizedVoiceToolbar recording={recording} draft="" />
+  </>);
+  expect(ui.find('minimizedVoice.expand')).toBeNull();
+  expect(ui.find('minimizedVoice.edit')?.textContent).toContain('第一句。第二句识别中|');
+  expect(ui.find('minimizedVoice.send')?.disabled).toBe(false);
+  ui.click('minimizedVoice.cancel');
+  expect(recording.cancel).toHaveBeenCalledOnce();
+  ui.click('minimizedVoice.send');
+  expect(recording.send).toHaveBeenCalledOnce();
+  expect(recording.expand).not.toHaveBeenCalled();
+});

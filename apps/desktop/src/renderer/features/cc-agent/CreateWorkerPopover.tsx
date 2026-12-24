@@ -13,6 +13,7 @@ import {
   ORCA_WORKER_ROLES_APPLY,
   ORCA_WORKER_ROLES_GET,
   isOrcaWorkerPrefsWindowUnavailable,
+  isScopedPeer,
   isSharedTaskPeer,
   parseOrcaWorkerRoles,
   parseOrcaWorkerPermissionPreference,
@@ -134,7 +135,11 @@ import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import type { TeamEnableMember } from './orcaTeamEnableRun';
 import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel';
 import { formatWorkerModelName, selectedWorkerModelId } from './workerModelName';
-import { getActiveWorkerCount, refreshWorkerCreationState } from './hooks/workerProjectionStore';
+import {
+  getActiveWorkerCount,
+  readCollaborationSettingsForDevice,
+  refreshWorkerCreationState,
+} from './hooks/workerProjectionStore';
 import type { WorkerProjectContext } from '../../../shared/orca-worker-project';
 import {
   usesCompanionModel,
@@ -566,8 +571,12 @@ function CreateWorkerPopoverForm({
         if (result.status !== 'applied' || result.hardLimit === null || !Number.isSafeInteger(result.hardLimit)) return null;
         return { activeCount: getActiveWorkerCount(result.workers), hardLimit: result.hardLimit, softLimit: result.softLimit };
       }
+      if (isScopedPeer(leadDeviceId)) return null;
       const workflows = leadDeviceId ? orcaWorkflowsForDevice(leadDeviceId) : window.electronAPI.localDb.orcaWorkflows;
-      const settings = await workflows.getCollaborationSettings() as {
+      const settings = await readCollaborationSettingsForDevice(
+        leadDeviceId,
+        () => workflows.getCollaborationSettings(),
+      ) as {
         workerHardLimit?: unknown;
         workerSoftLimit?: unknown;
       } | null;
@@ -1286,11 +1295,17 @@ function CreateWorkerPopoverForm({
     if (editingTeamMember) return;
     setExecutionOptions(null);
     if (!open || !executionDevicesEnabled) return;
+    if (isScopedPeer(leadDeviceId)) {
+      setExecutionOptions({ source: executionOptionsSource, devices: EMPTY_EXECUTION_DEVICES });
+      return;
+    }
     let disposed = false;
     const workflows = leadDeviceId ? orcaWorkflowsForDevice(leadDeviceId) : window.electronAPI?.localDb?.orcaWorkflows;
     void Promise.all([
       workflows?.listExecutionDevices?.(),
-      Promise.resolve().then(() => workflows?.getCollaborationSettings?.()).catch(() => null),
+      workflows?.getCollaborationSettings
+        ? readCollaborationSettingsForDevice(leadDeviceId, () => workflows.getCollaborationSettings())
+        : Promise.resolve(null),
     ])
       .then(([value, settings]) => {
         if (!disposed) setExecutionOptions({

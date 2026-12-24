@@ -221,11 +221,12 @@ export function GhostPluginDetailView({
   const [taskApprovalPending, setTaskApprovalPending] = useState(false);
   const [browserActivation, setBrowserActivation] = useState<{ id: string; state: 'pending' | 'done' | 'failed' } | null>(null);
   const needsReapproval = detail.approvalState !== 'approved';
+  const restartRequired = !remote && detail.restartRequired === true;
   const enabled = (enabledOverride ?? detail.enabled) && !needsReapproval;
   const primaryAction = ghostPrimaryAction(detail);
   const authorizationExpired = !remote && enabled && detail.oauthAuthorizationExpired;
   const primaryEnabled =
-    enabled &&
+    enabled && !restartRequired &&
     (primaryAction === 'panel' ||
       (primaryAction === 'command' && detail.canUse));
   const hasGithubConnection =
@@ -338,7 +339,7 @@ export function GhostPluginDetailView({
               {localUpdateAvailable ? (
                 <DropdownMenuItem
                   onSelect={onUpdateFromFile}
-                  disabled={updateBusy}
+                  disabled={updateBusy || restartRequired}
                 >
                   {t('settings.ghosts.detail.updateFromFile')}
                 </DropdownMenuItem>
@@ -425,7 +426,7 @@ export function GhostPluginDetailView({
                 </Button>
               ) : (
                 <>
-                  {updateProgress && (!updateFailed || updateVersion) ? (
+                  {!restartRequired && updateProgress && (!updateFailed || updateVersion) ? (
                     <PluginInstallRing
                       label={updateLabel}
                       progress={updateProgress}
@@ -441,11 +442,11 @@ export function GhostPluginDetailView({
                       loading={updateBusy}
                       type="button"
                       onClick={onUpdate}
-                      disabled={updateBusy}
+                      disabled={updateBusy || restartRequired}
                       aria-label={updateLabel}
                       aria-busy={updateBusy || undefined}
                     >
-                      {updateFailed ? (
+                      {updateFailed && !restartRequired ? (
                         t('commonUi.retry')
                       ) : (
                         <>
@@ -496,8 +497,13 @@ export function GhostPluginDetailView({
             </>
           }
           enableControl={<PluginDetailEnableControl name={detail.name} enabled={enabled}
-            disabled={toggleDisabled || needsReapproval} onToggle={onToggle} />}
+            disabled={toggleDisabled || needsReapproval || restartRequired} onToggle={onToggle} />}
           notices={<>
+          {restartRequired ? (
+            <p role="status" className="mt-3 text-13 text-[var(--warning-fg)]">
+              {t('settings.ghosts.errors.restartRequired')}
+            </p>
+          ) : null}
           {needsReapproval ? (
             <div className={cn('mt-5 rounded-xl px-4 py-3.5', DETAIL_SURFACE_CLASS)} role="status">
               <p className="text-13 font-medium text-[var(--text-primary)]">

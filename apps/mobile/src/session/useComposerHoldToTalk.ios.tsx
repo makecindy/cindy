@@ -38,6 +38,7 @@ import type {
   ComposerHoldToTalkOptions,
   HoldToTalkHybridDriver,
   HoldToTalkOverlaySink,
+  OpenTapOverlayOptions,
 } from './useComposerHoldToTalk';
 
 type NativeEvent<T> = { nativeEvent: T };
@@ -504,21 +505,22 @@ export function useComposerHoldToTalk({
     && isMobileRealtimeAudioAvailable(),
   );
 
-  const openTapOverlay = useCallback((): boolean => {
+  const openTapOverlay = useCallback((options?: OpenTapOverlayOptions): boolean => {
     if (!tapEnabled || voiceCallActive() || !isMobileRealtimeAudioAvailable() || activeRunKindRef.current !== null) {
       return false;
     }
     const driver = hybridDriverRef.current;
     if (!driver) return false;
 
-    const useNative = nativeTapOverlayCapable;
+    const inline = options?.startsMinimized === true;
+    const useNative = !inline && nativeTapOverlayCapable;
     if (!useNative && isMobileVoiceOverlayActive()) return false;
 
     resetMinimized();
     const seq = ++externalRunSeqRef.current;
     const startedAtMs = Date.now();
     const limitSeconds = driver.limitSeconds ?? HYBRID_HOLD_LIMIT_SECONDS;
-    activeRunKindRef.current = useNative ? 'nativeTap' : 'fallbackTap';
+    activeRunKindRef.current = inline ? 'fallbackTap' : useNative ? 'nativeTap' : 'fallbackTap';
     runStartedAtRef.current = startedAtMs;
     runTargetDetachedRef.current = false;
     activeHold.current = onHoldActiveChangeRef.current;
@@ -568,8 +570,9 @@ export function useComposerHoldToTalk({
 
     const enter = () => enterMinimized({
       startedAtMs,
+      expandable: !inline,
       expand: () => {
-        if (externalRunSeqRef.current !== seq || finishingSeqRef.current === seq
+        if (inline || externalRunSeqRef.current !== seq || finishingSeqRef.current === seq
           || !minimizedRef.current || activeNativeSessionIdRef.current) return;
         if (present(true) && activeFallbackOverlayIdRef.current) {
           leaveMinimized();
@@ -658,7 +661,9 @@ export function useComposerHoldToTalk({
     };
 
     const initialUpdate = latestOverlayRef.current;
-    if (!present(false)) {
+    if (inline) {
+      enter();
+    } else if (!present(false)) {
       cleanupTap();
       endHold();
       return false;
