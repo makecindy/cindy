@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { providerShareGuestPeer, providerShareHostPeer } from '@cindy/device-link';
 import { createProviderPartyUsageStore, type ProviderPartyUsageStore } from '../../../../desktop/src/main/usage/providerPartyUsageStore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { providerUsageLocalDay } from '../../../../desktop/src/main/usage/providerUsageDates.js';
@@ -227,7 +229,7 @@ test('reads outside the writer lane never load a fresh copy while a write is lan
   assert.deepEqual(h.opened, [h.fileOf(), h.fileOf()]);
 });
 
-test('an account with no relay or share runtime keeps booking its own and its group usage and same-account group reports through the same writer; guest and share writes stay refused', async t => {
+test('an account with no relay or share runtime keeps booking its own usage, usage from its own devices, its group usage and same-account group reports through the same writer; relayed guest and share writes stay refused', async t => {
   const h = harness(t);
   h.disconnect();
   const admit = () => {};
@@ -237,7 +239,7 @@ test('an account with no relay or share runtime keeps booking its own and its gr
   assert.match(day!, /^\d{4}-\d{2}-\d{2}$/);
   assert.equal(await recorder.group({ ...usage(5, 'device:host-1:openai'), groupDeviceId: 'owner-pc' }), day);
   assert.deepEqual(h.notified, [['owner-pc', day]]);
-  await assert.rejects(h.party.captureDevice('phone-1', 'device').record('phone-1', usage(1)), changed);
+  assert.equal(await h.party.captureDevice('phone-1', 'device').record('phone-1', usage(7)), day);
   await assert.rejects(h.party.captureDevice('relay-1', 'relay').record('relay-1', usage(1)), changed);
   assert.equal(await h.party.acceptReport('member-pc', { seq: 1, sinceDay: null, rows: [reportRow('device:x:openai', 50)] }, admit), true);
   await assert.rejects(h.ledger.preload(), changed);
@@ -246,13 +248,14 @@ test('an account with no relay or share runtime keeps booking its own and its gr
   await assert.rejects(writes.transact(other, async () => 1), changed);
   await assert.rejects(writes.transact(h.fileOf(), async () => (await h.host.transact(other, async () => 1)).value), changed);
   assert.equal(existsSync(other), false);
-  assert.deepEqual(h.rows().map(row => [row.party, row.deviceId, row.inputTokens]), [['local', null, 10], ['group', 'owner-pc', 5], ['reported', 'member-pc', 50]]);
+  assert.deepEqual(h.rows().map(row => [row.party, row.deviceId, row.inputTokens]),
+    [['local', null, 10], ['group', 'owner-pc', 5], ['device', 'phone-1', 7], ['reported', 'member-pc', 50]]);
   const again = h.restart();
   again.disconnect();
-  assert.deepEqual(again.party.views.partyUsage().query('openai', 'all').devices.map(row => row.deviceId), ['member-pc']);
-  assert.deepEqual(tokensOf(again.party.views.partyUsage()), [{ model: 'gpt', tokens: 10 }]);
+  assert.deepEqual(again.party.views.partyUsage().query('openai', 'all').devices.map(row => row.deviceId), ['phone-1', 'member-pc']);
+  assert.deepEqual(tokensOf(again.party.views.partyUsage()), [{ model: 'gpt', tokens: 17 }]);
   await again.party.recorder().local(usage(3));
-  assert.deepEqual(tokensOf(again.party.views.partyUsage()), [{ model: 'gpt', tokens: 13 }]);
+  assert.deepEqual(tokensOf(again.party.views.partyUsage()), [{ model: 'gpt', tokens: 20 }]);
   assert.deepEqual(again.party.reporter().rows('owner-pc', null).map(row => row.inputTokens), [5]);
 });
 
@@ -472,6 +475,9 @@ test('device, relay and group usage stays with the device that ran it; self, oth
   assert.throws(() => h.party.captureDevice(SELF, 'device'), refused);
   assert.throws(() => h.party.captureDevice('', 'relay'), refused);
   assert.throws(() => h.party.captureDevice('phone-1', 'group' as never), refused);
+  for (const peer of [providerShareGuestPeer('s1', 'm1', 'guest-pc'), providerShareHostPeer('s1', 'owner-pc')]) {
+    for (const via of ['device', 'relay'] as const) assert.throws(() => h.party.captureDevice(peer, via), refused, via);
+  }
   const relay = h.party.captureDevice('phone-1', 'relay');
   await assert.rejects(relay.record('phone-2', usage(1)), refused);
   const recorder = h.party.recorder();
@@ -514,4 +520,68 @@ test('group reports apply once per sequence, stay with the reporting device, dro
   assert.deepEqual(reporter.rows('owner-pc', null).map(row => [row.memberKey, row.inputTokens]), [['device:host-1:openai', 30]]);
   assert.deepEqual(reporter.rows('member-pc', null), []);
   assert.deepEqual(tokensOf(h.party.views.partyUsage()), [{ model: 'gpt', tokens: 1 }]);
+});
+
+test('a share receipt revoked at its replace and a same-account report caught by a hold in the same writer leave both files as they were, and each resend is booked once, also after a restart', async t => {
+  const h = harness(t);
+  const OWNER = 'global:owner-u1';
+  const saved = {
+    ownerScope: OWNER, ownerDeviceId: SELF, shareId: 's1', memberId: 'm1', guestDeviceId: 'guest-pc', sessionId: 'task-1',
+    executorDeviceId: 'member-pc', executorProviderId: 'local-openai', agentKind: 'codex', providerId: 'openai',
+    memberKey: 'device:member-1', model: 'gpt', memberJoinedAt: '2026-12-01T00:00:00.000Z', generation: randomUUID(), expiresAt: Date.now() + 30 * 60_000,
+  };
+  await h.ledger.withWriter(async writable => {
+    const store = h.ledger.openUsage(writable);
+    await store.reconcileMemberGenerations(OWNER, SELF, [{ shareId: 's1', members: [{ memberId: 'm1', joinedAt: saved.memberJoinedAt }] }]);
+    await store.registerDirectReceiptRoute(saved);
+    await store.commitDirectReceiptRoute(saved);
+  });
+  const receipt = { shareId: 's1', memberId: 'm1', guestDeviceId: saved.guestDeviceId, sessionId: saved.sessionId, generation: saved.generation,
+    agentKind: 'codex', usageId: randomUUID(), samples: usage(10).samples };
+  const send = (ledger: typeof h.ledger, admit: () => void = () => {}) =>
+    ledger.recordReceipt({ ownerScope: OWNER, ownerDeviceId: SELF, executorDeviceId: saved.executorDeviceId, receipt, admit });
+  const shareDir = path.dirname(h.host.usageFile);
+  const files = (dir: string) => existsSync(dir) ? Object.fromEntries(readdirSync(dir).sort().map(name => [name, readFileSync(path.join(dir, name), 'utf8')])) : {};
+  const shareTokens = (ledger: typeof h.ledger) => ledger.reader().memberTokenSnapshot(new Set(['s1']), 'openai', 'm1').models;
+  const reported = (rows: Array<Record<string, unknown>>) => rows.filter(row => row.party === 'reported').map(row => [row.deviceId, row.inputTokens]);
+  const report = { seq: 1, sinceDay: null, rows: [reportRow('device:x:openai', 50)] };
+  await h.party.recorder().local(usage(5));
+  const shareBefore = files(shareDir);
+  const partyBefore = h.disk();
+
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  h.hooks.before = async () => { entered.resolve(); await release.promise; };
+  const reporting = h.party.acceptReport('member-pc', report, () => {});
+  await entered.promise;
+  h.hooks.before = null;
+  let revoked = 0;
+  await assert.rejects(send(h.ledger, () => {
+    if (readdirSync(shareDir).some(name => name.endsWith('.tmp'))) { revoked++; throw new Error('executor revoked'); }
+  }), /executor revoked/);
+  assert.equal(revoked, 1);
+  h.hold();
+  await assert.rejects(send(h.ledger), changed);
+  release.resolve();
+  await assert.rejects(reporting, held);
+  assert.deepEqual(files(shareDir), shareBefore);
+  assert.equal(h.disk(), partyBefore);
+  assert.deepEqual(h.staged(), []);
+
+  h.releaseHold();
+  assert.equal((await send(h.ledger)).value, true);
+  assert.equal(await h.party.acceptReport('member-pc', report, () => {}), true);
+  assert.equal((await send(h.ledger)).value, true);
+  assert.equal(await h.party.acceptReport('member-pc', report, () => {}), false);
+  assert.deepEqual(shareTokens(h.ledger), [{ model: 'gpt', tokens: 10 }]);
+  assert.deepEqual(reported(h.rows()), [['member-pc', 50]]);
+  assert.deepEqual(tokensOf(h.party.views.partyUsage()), [{ model: 'gpt', tokens: 5 }]);
+
+  const again = h.restart();
+  await again.ledger.preload();
+  assert.equal((await send(again.ledger)).value, false);
+  assert.equal(await again.party.acceptReport('member-pc', report, () => {}), true);
+  assert.deepEqual(shareTokens(again.ledger), [{ model: 'gpt', tokens: 10 }]);
+  assert.deepEqual(reported(again.rows()), [['member-pc', 50]]);
+  assert.deepEqual(tokensOf(again.party.views.partyUsage()), [{ model: 'gpt', tokens: 5 }]);
 });

@@ -1,3 +1,4 @@
+import { isProviderSharePeer } from '@cindy/device-link';
 import type { GuestUsageSample } from '../../../../desktop/src/main/remote-agent/host/guestUsage.js';
 import type {
   ProviderGroupUsageReportRow, ProviderPartyUsageStore, ProviderUsageParty,
@@ -11,10 +12,10 @@ import type { ShareUsageLedgerWriter } from './providerShareUsageLedgerCore.js';
 export const PROVIDER_SHARE_PARTY_USAGE_NOTES = {
   single: '同一写闸代次、同一账号作用域（作用域键、O 下的 party 文件、本机设备号）内只有一个 party store 实例；本人、分组、设备、中继与报量的写入，属主视图、insights、属主额度和分组上报的读取都落到它，不再各自调用 currentProviderPartyUsageStore。写闸换代或换号即换实例，旧实例的读口立即拒绝。',
   gate: '写入只在注入的写闸事务里进行（与分享用量台账同一个写闸实例）：先核写闸检查、调用方准入和作用域，再同步改内存并立刻 flush；落盘完成后才 committed。store 用 transactionCheck 打开：不挂计时器，只在事务内 flush 时写，写临时文件前和替换前一刻同步再核本事务的检查，失权、换号、hold 或换代后旧事务不会写回；写盘失败 flush 会拒绝。改内存前失权则内存和磁盘都不动；改内存后出错（含替换前失权和写盘失败）就作废实例并拒绝，下次从磁盘重载。',
-  grants: '本人、本机分组（local、group）与同账号分组报量（acceptReport）走账号级窄入口 account.transact：不依赖分享运行时或中继，没开分享也照常累计；设备与中继的来宾用量走 writer.transact，保留分享授权。两条路径是同一个写闸、同一文件队列和同一个实例。',
+  grants: '本人、本机分组（local、group）、本账号设备遥控本机的用量（device，对应桌面 recordOwnerUsage）与同账号分组报量（acceptReport）走账号级窄入口 account.transact：不依赖分享运行时或中继，没开分享也照常累计；替分享来宾转发的中继用量（relay）走 writer.transact，保留分享授权。两条路径是同一个写闸、同一文件队列和同一个实例。',
   lane: '写闸队列外的读口只复用已有实例；同一文件有写入尚未落盘时不在队列外新建实例（否则会读到改写前的字节，后续写入再整表覆盖已提交的行），读口暂时拒绝，落盘后再读即可。',
   recovery: '实例第一次被读或写时先核文件：不存在按空表；存在但读不了、不是 JSON、版本不是 1 或 rows 不是数组都按预载失败处理，实例作废，读写全部拒绝，磁盘原样保留，修好后下次访问重新恢复。不改桌面 store 的解析与格式。',
-  executor: '只记本机实际执行的用量：本人（local）与分组（group，只记到别人的分组，不能是本机）由会话归因决定；设备与中继用量按捕获时绑定的控制者记，换成别的对端、本机自己或换号后都拒绝，不替别的设备代报。',
+  executor: '只记本机实际执行的用量：本人（local）与分组（group，只记到别人的分组，不能是本机）由会话归因决定；设备与中继用量按捕获时绑定的控制者记，换成别的对端、本机自己或换号后都拒绝，不替别的设备代报。分享对端（来宾或属主的分享标识）一律拒绝：来宾用量只进分享用量台账，要分享与回执授权，与桌面 recordGuestUsage 的分流一致，不会在 party 文件里再记一份。',
   reports: 'acceptReport 只能由已核验设备链接与同账号的分组入站调用（7a 的 assertBeforeCommit 经 admit 传入：设备链接、同账号、控制端在线、账号戳、hold、hold 代次与分组写权），admit 必填，在入队前、事务内和替换前一刻各核一次，任一次失败都不落盘、不记序号。分组属主收到成员报量时按认证的报送设备落 reported 行，报送设备不能是本机，local 成员键的行丢弃；同一设备按序号去重：在写闸同一文件队列里核序号，不大于已应用的（含并发重复）返回 false、不再写，调用方照桌面回 committed。没有用带 key 的事务，不占用写闸回执水位。序号水位只在实例内存里，与桌面一致。7a 分组入站合装时改调 acceptReport(controller, {seq, sinceDay, rows}, admit) 并等它落盘后再记序号、回 committed（失败不记序号，成员重试）；它与 7a 现有同步 void 的 replaceReportedUsage 签名不兼容，不能原样塞进去。',
   views: 'partyUsage() 返回按当前代次与账号钉住的只读视图（同一作用域内是同一对象），读方法每次核作用域和写闸状态，写方法一律拒绝；作用域一变旧视图立即报 PRECONDITION_FAILED。current() 只在已恢复（或可同步恢复）时返回视图，给需要「可读证明」的额度判断。',
 } as const;
@@ -274,14 +275,15 @@ export function createSharePartyUsage(sources: SharePartyUsageSources) {
   function captureDevice(controller: string, via: 'device' | 'relay', admit?: Check) {
     const scope = sources.scope() ?? changed();
     if (via !== 'device' && via !== 'relay') refused();
-    if (!controller || controller === scope.self) refused();
+    if (!controller || controller === scope.self || isProviderSharePeer(controller)) refused();
     const account = accountOf(scope);
+    const grant = via === 'device' ? 'account' : 'share';
     admit?.();
     return {
       async record(peer: string, usage: PartyUsageRecord): Promise<string | null> {
         if (peer !== controller) refused();
         if (!usable(usage)) return null;
-        return record({ kind: via, deviceId: controller }, usage, { account, admit, grant: 'share' });
+        return record({ kind: via, deviceId: controller }, usage, { account, admit, grant });
       },
     };
   }

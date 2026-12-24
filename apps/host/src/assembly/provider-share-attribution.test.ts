@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { providerShareGuestPeer } from '@cindy/device-link';
 import type { AgentEvent, Session } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { beginAppSessionBoundary, commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -362,7 +363,7 @@ test('the default account is the desktop party file of the current owner and is 
   }
 });
 
-test('an ordinary signed-in account with no share lifecycle or relay keeps booking its own usage, its group usage and same-account group reports, and the owner limit counts it', async t => {
+test('an ordinary signed-in account with no share lifecycle or relay keeps booking its own usage, usage from its own devices, its group usage and same-account group reports, and the owner limit counts it', async t => {
   const h = harness(t);
   h.state.connected = false;
   const bundle = h.attribution.policy!;
@@ -380,18 +381,56 @@ test('an ordinary signed-in account with no share lifecycle or relay keeps booki
   ]);
   assert.equal(bundle.execution.readOwnerTokenLimitStatus(engine).usedTokens, 100);
   const usageOf = (tokens: number) => ({ kind: 'codex', providerId: engine, memberKey: 'local', samples: [{ model: 'gpt', turns: 1, inputTokens: tokens, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 }] });
-  await assert.rejects(h.attribution.party.captureDevice('phone-1', 'device').record('phone-1', usageOf(10)), changed);
+  await h.attribution.party.captureDevice('phone-1', 'device').record('phone-1', usageOf(10));
+  assert.equal(bundle.execution.readOwnerTokenLimitStatus(engine).usedTokens, 110);
+  await assert.rejects(h.attribution.party.captureDevice('relay-1', 'relay').record('relay-1', usageOf(20)), changed);
   const reported = { day: '2026-12-20', providerId: 'openai', memberKey: 'device:member-pc:openai', kind: 'codex', model: 'gpt', turns: 1,
     inputTokens: 300, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0, lastAt: 0 };
   assert.equal(await h.attribution.party.acceptReport('member-pc', { seq: 1, sinceDay: null, rows: [reported] }, () => {}), true);
   assert.deepEqual(party(h.rows()).filter(row => row[0] === 'reported'), [['reported', 'member-pc', 'device:member-pc:openai', 'openai', 300, 1]]);
-  assert.equal(bundle.execution.readOwnerTokenLimitStatus(engine).usedTokens, 100);
+  assert.equal(bundle.execution.readOwnerTokenLimitStatus(engine).usedTokens, 110);
   // @ts-expect-error a report only counts once it is on disk, so the 7a inbound has to await acceptReport instead of its fire-and-forget void slot
   const replace: ProviderGroupRemoteHandlerDeps['replaceReportedUsage'] = h.attribution.party.acceptReport;
   void replace;
   h.state.connected = true;
-  await h.attribution.party.captureDevice('phone-1', 'device').record('phone-1', usageOf(10));
+  await h.attribution.party.captureDevice('relay-1', 'relay').record('relay-1', usageOf(20));
+  assert.deepEqual(party(h.rows()).filter(row => row[0] === 'device' || row[0] === 'relay').map(row => [row[0], row[1], row[4]]),
+    [['device', 'phone-1', 10], ['relay', 'relay-1', 20]]);
   assert.equal(bundle.execution.readOwnerTokenLimitStatus(engine).usedTokens, 110);
+});
+
+test('a share guest run is booked once as member usage on the share ledger and never as party usage, while runs for devices on this account and for relayed guests stay with the device that ran them', async t => {
+  const h = harness(t);
+  const bundle = h.attribution.policy!;
+  const local = createHostProviderShareLocalPolicy({ ...bundle.policy, captureOwner: () => () => undefined, assertCurrent() {} });
+  const prepared = await local(registration, 'set-owner-token-limit')!.prepare({ action: 'set-owner-token-limit', providerId: engine, tokenLimit: limit }, scope);
+  if ('commit' in prepared) await prepared.commit(() => {});
+  const run = (tokens: number) => ({ kind: 'codex', providerId: engine, memberKey: 'local',
+    samples: [{ model: 'gpt', turns: 1, inputTokens: tokens, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 }] });
+  const guestRun = (tokens: number) => h.ledger.transact(async store => { store.record('s1', 'm1', run(tokens)); await store.flush(); });
+  const members = () => h.attribution.insights().usage.memberTokenSnapshot(new Set(['s1']), engine, 'm1').models;
+  const ran = () => party(h.rows()).map(row => [row[0], row[1], row[4]]);
+  await h.ledger.withWriter(async writable => {
+    await h.ledger.openUsage(writable).reconcileMemberGenerations('global:owner-u1', SELF, [{ shareId: 's1', members: [{ memberId: 'm1', joinedAt: '2026-12-01T00:00:00.000Z' }] }]);
+  });
+  await guestRun(30);
+  const guest = providerShareGuestPeer('s1', 'm1', 'guest-pc');
+  for (const via of ['device', 'relay'] as const) assert.throws(() => h.attribution.party.captureDevice(guest, via), { code: 'PERMISSION_DENIED' }, via);
+  await h.attribution.party.captureDevice('phone-1', 'device').record('phone-1', run(10));
+  await h.attribution.party.captureDevice('relay-1', 'relay').record('relay-1', run(20));
+  assert.deepEqual(members(), [{ model: 'gpt', tokens: 30 }]);
+  assert.deepEqual(ran(), [['device', 'phone-1', 10], ['relay', 'relay-1', 20]]);
+  assert.equal(bundle.execution.readOwnerTokenLimitStatus(engine).usedTokens, 10);
+
+  h.state.connected = false;
+  await assert.rejects(guestRun(5), changed);
+  await assert.rejects(h.attribution.party.captureDevice('relay-1', 'relay').record('relay-1', run(5)), changed);
+  await h.attribution.party.captureDevice('phone-1', 'device').record('phone-1', run(5));
+  h.state.connected = true;
+  await h.ledger.preload();
+  assert.deepEqual(members(), [{ model: 'gpt', tokens: 30 }]);
+  assert.deepEqual(ran(), [['device', 'phone-1', 15], ['relay', 'relay-1', 20]]);
+  assert.equal(bundle.execution.readOwnerTokenLimitStatus(engine).usedTokens, 15);
 });
 
 test('the attribution shell stays dormant and is the only Host production code that can write the party file', () => {

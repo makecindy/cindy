@@ -21,9 +21,9 @@ import type { HostShareUsageLedger } from './provider-share-usage.js';
 export const HOST_SHARE_ATTRIBUTION_NOTES = {
   dormant: '本文件只提供工厂，不注册通道、不挂会话事件、不启动上报器、不新增计时器；第 7b 切换包按证据目录的合装步骤接入。',
   writer: 'writer 传分享用量台账用的同一个写闸实例，usage 传同一次组合的分享用量台账；本文件不另开写闸，也不另开分享用量实例。',
-  grant: 'createHostPartyUsageGrant 用分享授权的同一组来源再建一份 B2 授权（authority 传 B2 的授权工厂，由 7b 命令合装注入），只把分享作用域换成「当前账号作用域键 + O/provider-usage-by-party.json」；合装把它的 authority 作为 B2 写闸工厂的授权，grant 交给本工厂。没开分享、没连中继时本人、本机分组与同账号分组报量照常累计，设备与中继来宾用量和其他写入仍要分享授权。',
+  grant: 'createHostPartyUsageGrant 用分享授权的同一组来源再建一份 B2 授权（authority 传 B2 的授权工厂，由 7b 命令合装注入），只把分享作用域换成「当前账号作用域键 + O/provider-usage-by-party.json」；合装把它的 authority 作为 B2 写闸工厂的授权，grant 交给本工厂。没开分享、没连中继时本人、本机分组、本账号设备与同账号分组报量照常累计，替分享来宾转发的中继用量和其他写入仍要分享授权；分享来宾的用量只进分享用量台账。',
   account: 'account 默认取当前账号作用域键与 O/provider-usage-by-party.json（与桌面 currentProviderPartyUsageStore 同一路径），边界未定时为空，读写都停。',
-  session: 'session() 每个会话注册时捕获一次，钉住当时的账号；事件里的本人／分组归因沿用桌面 recordSessionProviderPartyUsage，远端执行与别人的代理会话不在本机记账。',
+  session: 'session() 每个会话注册时捕获一次，钉住当时的账号；事件里的本人／分组归因沿用桌面 recordSessionProviderPartyUsage，远端执行与别人的代理会话不在本机记账。记账失败一律交给必填的 recordFailed，不吞掉也不重试：会话用量已按累计回执折成增量，重试可能重复计量。',
   views: 'ownerState.partyUsage 给属主视图，insights() 给 owner-access 的 usage 与 partyUsage，policy 给属主额度、成员额度和运行限额；三者读同一个 party 实例和同代分享用量读口。',
   reporter: 'groupReporter() 复用桌面分组报量器，只在调用时创建（计时器随之创建），钉住当时的账号：只报本机作为成员在别人分组里实际用的 group 行，发出前再核账号；换号后旧报量器读行即拒绝、收不到新账号的通知，切换包须在换号时 dispose。',
 } as const;
@@ -85,7 +85,7 @@ export interface HostShareAttributionDeps {
   session: Pick<SessionProviderPartyUsageDeps, 'providerOf' | 'bindingOf'>;
   account?(): { key: string; file: string } | null;
   groupUsageChanged?(ownerDeviceId: string, day: string): void;
-  recordFailed?(error: unknown): void;
+  recordFailed(error: unknown): void;
   policy?: HostShareAttributionPolicyInputs;
 }
 
@@ -145,7 +145,7 @@ export function createHostShareAttribution(deps: HostShareAttributionDeps) {
     const recorder = party.recorder(admit);
     const pending = new Set<Promise<unknown>>();
     const track = (work: Promise<unknown>) => {
-      const settled = work.catch(error => deps.recordFailed?.(error)).finally(() => pending.delete(settled));
+      const settled = work.catch(error => deps.recordFailed(error)).finally(() => pending.delete(settled));
       pending.add(settled);
     };
     return {
