@@ -1,3 +1,6 @@
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -97,57 +100,23 @@ describe('native dependency packaging', () => {
       expect(stale.every((file) => !fs.existsSync(file))).toBe(true);
 
       const packagedRequire = createRequire(path.join(buildPath, 'package.json'));
-      const pty = packagedRequire('node-pty');
       expect(JSON.parse(fs.readFileSync(packagedRequire.resolve('node-pty/package.json'), 'utf8')).version)
         .toBe(FIXED_NODE_PTY_VERSION);
 
       const token = `CINDY_PTY_PACKAGED_${process.pid}`;
-      const isWindows = process.platform === 'win32';
-      const terminal = pty.spawn(
-        isWindows ? (process.env.ComSpec ?? 'cmd.exe') : '/bin/sh',
-        isWindows ? ['/d', '/q', '/c', `echo ${token}`] : ['-c', `printf '%s\\n' ${token}`],
-        {
-          name: 'xterm-256color',
-          cols: 80,
-          rows: 24,
-          cwd: buildPath,
-          env: process.env,
-          ...(isWindows ? { useConptyDll: true } : {}),
-        },
-      );
-      let output = '';
-      const exitCode = await new Promise((resolve, reject) => {
-        let exited = false;
-        let code;
-        // real-wait: upper bound for the spawned shell echo; the test resolves on PTY output and exit events.
-        const timer = setTimeout(() => {
-          try { terminal.kill(); } catch {}
-          reject(new Error(`packaged node-pty echo timed out: ${JSON.stringify(output.slice(-200))}`));
-        }, 15_000);
-        const settle = () => {
-          if (!exited || !output.includes(token)) return;
-          clearTimeout(timer);
-          resolve(code);
-        };
-        terminal.onData((data) => {
-          output += data;
-          settle();
-        });
-        terminal.onExit(({ exitCode: value }) => {
-          exited = true;
-          code = value;
-          settle();
-        });
+      const probe = fileURLToPath(new URL('./fixtures/packaged-node-pty.mjs', import.meta.url));
+      const { stdout } = await promisify(execFile)(process.execPath, [probe, token], {
+        cwd: buildPath,
+        timeout: 20_000,
       });
+      const { output, exitCode, loadedNative } = JSON.parse(stdout);
       expect(output).toContain(token);
       expect(exitCode).toBe(0);
 
-      const loadedNative = Object.keys(packagedRequire.cache)
-        .map((file) => file.split(path.sep).join('/'))
-        .filter((file) => /\/node-pty\/.*\/(?:pty|conpty)\.node$/.test(file));
       expect(loadedNative).toHaveLength(1);
       expect(loadedNative[0]).toContain(`/node-pty/prebuilds/${process.platform}-${process.arch}/`);
       expect(loadedNative[0]).not.toContain('/node-pty/build/');
+      expect(Object.keys(packagedRequire.cache)).not.toContain(fs.realpathSync(prepared.nativePath));
     },
   );
 

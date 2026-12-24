@@ -93,7 +93,7 @@ function createFakePtyHarness() {
 
 const TEST_CWD = realpathSync(tmpdir());
 
-it('returns the connected PID when the PTY assigns it asynchronously', async () => {
+it('returns connected PIDs on host start and restart with asynchronous assignment', async () => {
   const harness = createFakePtyHarness();
   const service = new HostTerminalService({ spawn: (...args) => {
     const pty = harness.spawn(...args);
@@ -103,10 +103,13 @@ it('returns the connected PID when the PTY assigns it asynchronously', async () 
     return pty;
   } });
   try {
-    const job = await service.start({
+    const scope = {
       key: 'delayed', revision: '1', defaultCwd: TEST_CWD, environment: {}, assertCurrent() {},
-    }, { program: { command: process.execPath, args: [] } });
+    };
+    const job = await service.start(scope, { program: { command: process.execPath, args: [] } });
     expect(job.pid).toBe(2000);
+    harness.spawned[0]!.__triggerExit({ exitCode: 0 });
+    expect(await service.restart(scope, job.id)).toMatchObject({ id: job.id, pid: 2001 });
   } finally {
     service.disposeScoped();
   }

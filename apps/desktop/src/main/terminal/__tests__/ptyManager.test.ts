@@ -376,7 +376,7 @@ describe('HostTerminalService caller ownership', () => {
     expect(() => host.restart(a, jobs[1].id)).toThrow(/still running/);
     expect(() => host.restart(a, 'missing')).toThrow('TERMINAL_NOT_FOUND');
     allSpawns[1].__triggerExit({ exitCode: 0 });
-    expect(host.restart(a, jobs[0].id)).toMatchObject({ id: jobs[0].id, status: 'running' });
+    expect(await host.restart(a, jobs[0].id)).toMatchObject({ id: jobs[0].id, status: 'running' });
     host.disposeScoped();
   });
   it('counts pending starts before restarting an exited job', async () => {

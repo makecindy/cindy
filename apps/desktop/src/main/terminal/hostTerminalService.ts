@@ -261,13 +261,17 @@ export class HostTerminalService {
     this.manager.stop(id);
   }
 
-  restart(scope: HostTerminalScope, id: string): PtySnapshot {
+  restart(scope: HostTerminalScope, id: string): Promise<PtySnapshot> {
     const entry = this.require(scope, id);
     this.deps.assertNewWork?.();
     if (this.manager.list(entry.owner).find(item => item.id === id)?.status === 'exited') this.assertJobCapacity(entry);
     this.manager.restart(id, entry.owner);
     entry.owner.settled.delete(id);
-    return this.manager.list(entry.owner).find(item => item.id === id)!;
+    const snapshot = this.manager.list(entry.owner).find(item => item.id === id)!;
+    return this.waitForPid(scope, entry, snapshot).catch(error => {
+      this.manager.dispose(id, snapshot.generation);
+      throw error;
+    });
   }
 
   async stopAll(scope: HostTerminalScope, timeoutMs = 2500, before?: number): Promise<{ stopped: number; complete: boolean }> {
