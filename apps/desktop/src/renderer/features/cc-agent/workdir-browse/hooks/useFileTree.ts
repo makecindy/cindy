@@ -6,7 +6,7 @@ import { useDeviceLinkReconnectEpoch } from '@/features/device-link/useDeviceLin
 import {
   deviceSupportsRevealIgnoredDirs,
   fileBrowserApiFor,
-  isDeviceTooOldError,
+  isChannelNotAllowedError,
   onFileTreeEventFor,
   startWatchFor,
   stopWatchFor,
@@ -47,7 +47,7 @@ export interface UseFileTreeReturn {
   expanded: ReadonlySet<string>;
   loadingPaths: ReadonlySet<string>;
   initialLoading: boolean;
-  loadError: 'device-too-old' | 'load-failed' | null;
+  loadError: 'channel-not-allowed' | 'load-failed' | null;
 
   treeIdentityKey: string;
   showIgnoredDirsSupported?: boolean | null;
@@ -95,7 +95,7 @@ interface FileTreeStore {
     expanded: ReadonlySet<string>;
     loadingPaths: ReadonlySet<string>;
     initialLoading: boolean;
-    loadError: 'device-too-old' | 'load-failed' | null;
+    loadError: 'channel-not-allowed' | 'load-failed' | null;
   };
   seeded: boolean;
   borrowedDirs: Set<string>;
@@ -644,7 +644,7 @@ async function fetchDirOnce(store: FileTreeStore, relPath: string): Promise<void
       store.snapshot = {
         ...store.snapshot,
         entries: seededEntries ? new Map() : store.snapshot.entries,
-        loadError: isDeviceTooOldError(err) ? 'device-too-old' : 'load-failed',
+        loadError: isChannelNotAllowedError(err) ? 'channel-not-allowed' : 'load-failed',
       };
       emit(store);
     } else if (/\b(?:ENOENT|ENOTDIR|NOT_FOUND)\b/.test(String((err as { code?: unknown })?.code) + ' ' + String(err))) {

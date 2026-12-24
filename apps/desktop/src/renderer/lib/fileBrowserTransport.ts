@@ -77,7 +77,7 @@ export function deviceSupportsRevealIgnoredDirs(
     })
     .catch((err: unknown) => {
       evictRevealCapsIfCurrent(deviceId, probeGeneration);
-      if (isDeviceTooOldError(err)) return false;
+      if (isChannelNotAllowedError(err)) return false;
       return null;
     });
   deviceRevealCaps.set(deviceId, { generation: probeGeneration, probe });
@@ -109,7 +109,9 @@ function invokeOp<T>(deviceId: string, op: string, params: Record<string, unknow
   ]) as Promise<T>;
 }
 
-export function isDeviceTooOldError(err: unknown): boolean {
+export function isChannelNotAllowedError(err: unknown): boolean {
+  const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+  if (code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return true;
   const msg = err instanceof Error ? err.message : String(err);
   return msg.includes('DEVICE_LINK_CHANNEL_NOT_ALLOWED') || msg.includes('CHANNEL_NOT_ALLOWED');
 }

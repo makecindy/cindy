@@ -13527,7 +13527,7 @@
       "filterRgUnavailable": "ripgrep n'est pas installé sur la machine distante ; le filtrage par nom de fichier est indisponible",
       "filterIndexFailed": "Échec de l'indexation des fichiers",
       "filterTruncated": "Trop de résultats, affichage des {{limit}} premiers ; affinez le mot-clé",
-      "deviceTooOld": "L'appareil distant utilise une ancienne version de {{appName}} qui ne prend pas en charge la navigation de fichiers à distance. Mettez-la à jour et réessayez",
+      "channelNotAllowed": "L'appareil distant ne propose pas ou n'autorise pas la navigation de fichiers à distance",
       "loadFailed": "Impossible de charger l'arborescence des fichiers",
       "unsupportedDropFile": "Ce format de fichier ne peut pas encore être prévisualisé",
       "multipleDropFilesUnsupported": "Déposez un seul fichier à la fois"

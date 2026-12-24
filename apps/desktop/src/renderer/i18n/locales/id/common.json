@@ -13406,7 +13406,7 @@
       "filterRgUnavailable": "ripgrep tidak terpasang di komputer remote, filter nama berkas tidak tersedia",
       "filterIndexFailed": "Gagal mengindeks berkas",
       "filterTruncated": "Hasil terlalu banyak. Hanya {{limit}} hasil pertama ditampilkan; pakai kata kunci yang lebih spesifik",
-      "deviceTooOld": "Versi {{appName}} di perangkat lain terlalu lama dan tidak mendukung penjelajahan berkas jarak jauh. Perbarui lalu coba lagi.",
+      "channelNotAllowed": "Perangkat lain tidak menyediakan atau tidak mengizinkan penjelajahan berkas jarak jauh",
       "loadFailed": "Gagal memuat pohon berkas",
       "unsupportedDropFile": "Format berkas ini belum bisa ditampilkan",
       "multipleDropFilesUnsupported": "Seret satu berkas setiap kali"

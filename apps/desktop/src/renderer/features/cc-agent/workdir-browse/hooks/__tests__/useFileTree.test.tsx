@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => {
   return {
     eventCallbacks,
     fileBrowserApiFor: vi.fn(),
-    isDeviceTooOldError: vi.fn(() => false),
+    isChannelNotAllowedError: vi.fn(() => false),
     listDir: vi.fn(),
     readFile: vi.fn(),
     loadExpandedSet: vi.fn(
@@ -42,7 +42,7 @@ const mocks = vi.hoisted(() => {
 vi.mock('@/lib/fileBrowserTransport', () => ({
   deviceSupportsRevealIgnoredDirs: mocks.deviceSupportsRevealIgnoredDirs,
   fileBrowserApiFor: mocks.fileBrowserApiFor,
-  isDeviceTooOldError: mocks.isDeviceTooOldError,
+  isChannelNotAllowedError: mocks.isChannelNotAllowedError,
   onFileTreeEventFor: mocks.onFileTreeEventFor,
   startWatchFor: mocks.startWatchFor,
   stopWatchFor: mocks.stopWatchFor,
