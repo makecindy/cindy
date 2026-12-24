@@ -95,7 +95,7 @@ function fakeLink() {
   };
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: Pick<ProviderGroupWiringSources, 'execution'> = {}) {
   const cleanup = lifoCleanup(t), tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-runtime-')));
   cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
   const profile = path.join(tmp, 'CindyHost', resolveHostRegion()), importSource = path.join(tmp, 'empty');
@@ -179,7 +179,7 @@ async function fixture(t: TestContext) {
     const runtime: ScopedShareRuntime = {
       current: () => state.shareRuntime === runtime,
       receivedShares: {
-        list: () => [], accessEpoch: () => generation, state: () => 'confirmed',
+        list: () => [], accessEpoch: () => generation, state: () => 'confirmed', removed: () => false,
         onChanged(listener) {
           state.receivedListeners.add(listener);
           return () => { state.receivedListeners.delete(listener); };
@@ -229,7 +229,9 @@ async function fixture(t: TestContext) {
     },
     profileHolds: holds,
     hostLog: { warn: (_message: string, data?: { code?: string }) => { state.warnings.push(String(data?.code)); } } as unknown as ProviderGroupWiringServices['hostLog'],
-    inputQueue: { isHeldForDesktop: () => held, isTurnRunning: (id: string) => hosts.queued.has(id), isTurnRecovering: () => false },
+    inputQueue: {
+      isHeldForDesktop: () => held, isTurnRunning: (id: string) => hosts.queued.has(id), isTurnRecovering: () => false, orcaCoordinator: () => null,
+    },
     eventHub: {
       publish(event: { type: string; channel?: string }) {
         state.effects.push(event.channel ?? event.type);
@@ -262,6 +264,7 @@ async function fixture(t: TestContext) {
     cutover,
     hostUsageService: () => hosts.usage as unknown as ReturnType<ProviderGroupWiringSources['hostUsageService']>,
     codexRuntime: () => hosts.codex,
+    ...options,
   };
   const wired = wireProviderGroup(services, group);
   cleanup.after(() => wired.close());
@@ -646,6 +649,49 @@ test('a quota read still in flight when the Host usage service is replaced is re
 
   assert.deepEqual(quotaOf(await w.invoke(refreshQuota)), { default: 42 });
   assert.deepEqual([first.reads, next.reads], [['openai'], ['openai']]);
+});
+
+test('production wiring passes no execution source, so a bound session gets no rebalance suggestion and its turn is never even looked up', async t => {
+  const f = await fixture(t);
+  const asked: string[] = [];
+  f.hosts.graph = { maker: {
+    getSession: (id: string) => { asked.push(id); return { isTurnRunning: () => false }; },
+    listActiveSessions: () => [],
+  } } as unknown as ProviderGroupWiringServices['agentGraph'];
+  const w = await f.open();
+  await w.invoke(save);
+  await f.storage.bindings.writeProviderGroupBinding('s1', { providerId: 'anthropic', memberKey: 'local' });
+  assert.equal(await w.invoke({ action: 'rebalance-suggestion', sessionId: 's1' }), null);
+  assert.deepEqual(asked, []);
+  assert.equal(f.wired.execution(), null);
+});
+
+test('an execution source handed to the wiring reaches the owner: execution() is its core on the same runtime, sessions may move, and drained covers the hand-over', async t => {
+  const f = await fixture(t, { execution: {
+    assertDeviceAuthorized() {}, acquireAccount: async () => null, reserveTarget: async () => null, isMakerTurnRunning: () => false,
+    relocate: async () => {},
+  } });
+  const asked: string[] = [];
+  f.hosts.graph = { maker: {
+    getSession: (id: string) => { asked.push(id); return { isTurnRunning: () => false }; },
+    listActiveSessions: () => [],
+  } } as unknown as ProviderGroupWiringServices['agentGraph'];
+  const w = await f.open();
+  await w.invoke(save);
+  const first = f.wired.execution();
+  assert.ok(first);
+  assert.equal(first.runtime, f.wired.providerGroup());
+  assert.deepEqual(f.state.warnings, []);
+  await f.storage.bindings.writeProviderGroupBinding('s1', { providerId: 'anthropic', memberKey: 'local' });
+  assert.equal(await w.invoke({ action: 'rebalance-suggestion', sessionId: 's1' }), null);
+  assert.ok(asked.includes('s1'));
+  f.hold();
+  await f.wired.drained();
+  assert.equal(f.writer.policy(), null);
+  f.unhold();
+  const next = f.wired.execution();
+  assert.ok(next);
+  assert.notEqual(next, first);
 });
 
 test('the assembled group inputs count a turn as running while the session runs it or the input queue still runs or recovers it', () => {

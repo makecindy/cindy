@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   ArrowUp,
   ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   MessageCircle,
@@ -104,12 +105,14 @@ interface GhostPluginDetailViewProps {
   ghost: InstalledGhost | null;
   onSettingsRevealed?: () => void;
   sharePluginId?: string;
+  authorReviewPluginId?: string;
   detail: GhostPluginDetail;
   marketItem?: PluginMarketItem | null;
   installationPending?: boolean;
   panelStatus: string | null;
   enabledOverride?: boolean;
   onBack: () => void;
+  onManagePublication?: () => void;
   onShowDetails?: () => void;
   onReviewChanged?: () => void;
   backLabel?: string;
@@ -151,10 +154,12 @@ export function GhostPluginDetailView({
   ghost,
   onSettingsRevealed,
   sharePluginId,
+  authorReviewPluginId,
   detail,
   panelStatus,
   enabledOverride,
   onBack,
+  onManagePublication,
   onShowDetails,
   onReviewChanged,
   backLabel,
@@ -299,8 +304,8 @@ export function GhostPluginDetailView({
 
   return (
     <PluginDetailReviewNavigation identity={`installed:${detail.id}`}
-      onShowDetails={onShowDetails}
-      pluginId={!remote && marketItem?.sourceType === 'server' ? marketItem.pluginId : undefined}
+      marketItem={marketItem} onShowDetails={onShowDetails}
+      pluginId={remote ? undefined : marketItem?.sourceType === 'server' ? marketItem.pluginId : authorReviewPluginId}
       name={detail.name} installedVersion={detail.version} onChanged={onReviewChanged}>
     {({ openReviews, showShortcut, leaveDetail, renderDetails }) => (
     <PluginInstalledDetailFrame
@@ -315,7 +320,7 @@ export function GhostPluginDetailView({
           {openReviews ? <span hidden={!showShortcut} className={showShortcut ? undefined : 'hidden'}>
             <Button variant="secondary" size="sm" onClick={openReviews}>{t('settings.ghosts.reviews.view')}</Button>
           </span> : null}
-          {sharePluginId ? <PluginShareButton pluginId={sharePluginId} /> : localShareAvailable && ghost ? <PluginShareButton ghost={ghost} /> : null}
+          {sharePluginId ? <PluginShareButton pluginId={sharePluginId} allowReview={!remote} onReviewChanged={onReviewChanged} /> : localShareAvailable && ghost ? <PluginShareButton ghost={ghost} /> : null}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Tip text={t('settings.ghosts.detail.moreActions')}>
@@ -471,7 +476,12 @@ export function GhostPluginDetailView({
                   )}
                 </Button>
               ) : null}
-              {!publicationBlocked && onContribute ? (
+              {onManagePublication ? (
+                <Button variant="secondary" size="lg" onClick={onManagePublication}>
+                  {t('settings.ghosts.contribution.publishing')}
+                  <ChevronRight size={14} aria-hidden="true" className="text-[var(--text-secondary)]" />
+                </Button>
+              ) : !publicationBlocked && onContribute ? (
                 <Button
                   variant="secondary"
                   size="lg"

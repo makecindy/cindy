@@ -7,7 +7,7 @@ import {
 } from '@/session/remoteMedia';
 
 export interface RemoteMediaRequest {
-  adaptivePlayback?: boolean;
+  adaptivePlayback?: boolean | 'stalled';
   kind: 'image' | 'video' | 'audio' | 'file';
   url: string;
   thumbnail?: boolean;
@@ -16,7 +16,8 @@ export interface RemoteMediaRequest {
 
 function requestKeyOf(media: RemoteMediaRequest, source: string): string {
   const prefix = `${media.thumbnail ? 'thumb\u0000' : ''}${media.videoCompat ? `compat=${media.videoCompat}\u0000` : ''}`;
-  return (media.adaptivePlayback ? 'adaptive\u0000' : '') + prefix + source;
+  const playback = media.adaptivePlayback ? media.adaptivePlayback === 'stalled' ? 'stalled\u0000' : 'adaptive\u0000' : '';
+  return playback + prefix + source;
 }
 
 export interface RemoteMediaResolveHooks {
@@ -392,9 +393,11 @@ export function createRemoteMediaResolveQueue(
     evict(url) {
       const key = sourceKey(url);
       const cached = deleteCacheEntry(key);
-      const adaptive = keyOf({ kind: 'video', url, adaptivePlayback: true });
-      retire(deleteCacheEntry(adaptive));
-      errorCache.delete(adaptive);
+      for (const adaptivePlayback of [true, 'stalled'] as const) {
+        const adaptive = keyOf({ kind: 'video', url, adaptivePlayback });
+        retire(deleteCacheEntry(adaptive));
+        errorCache.delete(adaptive);
+      }
       retire(cached);
       errorCache.delete(key);
       return cached;

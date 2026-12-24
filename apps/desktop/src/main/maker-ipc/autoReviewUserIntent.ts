@@ -32,6 +32,8 @@ export async function restoreAutoReviewSteerIntent(
     readonly sourcePlugin?: unknown;
     readonly sharedTaskAuthor?: unknown;
     readonly feishuGuestScope?: unknown;
+    readonly peerInbox?: unknown;
+    readonly botTaskCoordination?: unknown;
     readonly channelGuestInput?: true;
   },
   readHistory: () => Promise<AutoReviewHistory>,
@@ -53,26 +55,26 @@ export async function restoreAutoReviewSteerIntent(
   if (typeof text !== 'string') return undefined;
   const history = await readHistory().catch(() => []);
   options.signal?.throwIfAborted();
+  const untrustedInput = intentProjection.isUntrustedSource(options);
+  const guestInput = Boolean(options.sourcePlugin || options.feishuGuestScope || options.channelGuestInput);
+  const attachments = typeof content === 'string' || untrustedInput
+    ? [] : content.filter((block) => block.type === 'image' || block.type === 'file');
+  const hasAttachments = typeof content !== 'string'
+    && content.some((block) => block.type === 'image' || block.type === 'file');
   const current = {
-    clientId: '',
-    authoredText: text,
-    content: typeof content === 'string' || content.every((block) => block.type === 'text')
-      ? { text } : [],
+    clientId: '', authoredText: text, content: { text, files: attachments },
+    discardEarlier: untrustedInput && hasAttachments,
   };
   if ('messages' in history && history.activeTurnInterrupted === true) {
-    if (
-      options.sourcePlugin ||
-      options.feishuGuestScope ||
-      options.channelGuestInput
-    ) {
-      return restoreInterruptedContinuationIntent(history);
-    }
+    if (guestInput) return restoreInterruptedContinuationIntent(history);
     return restoreInterruptedContinuationIntent(history, current);
   }
   return restoreAutoReviewUserIntent(history, current);
 }
 
 export const readAutoReviewUserText = intentProjection.readText;
+export const isAttachmentOnlyContent = intentProjection.isAttachmentOnlyContent;
+export const isUntrustedInputSource = intentProjection.isUntrustedSource;
 
 function parsePersistedResourceEnvelope(content: unknown): Record<string, unknown> | null {
   if (typeof content === 'string') {

@@ -22,6 +22,7 @@ import type {
   InteractionDecision,
   InteractionRequest,
   InteractionResolver,
+  ModelCompactionPolicy,
   SendOptions,
   UsageSnapshot,
   UserMessage,
@@ -276,7 +277,7 @@ export interface RemoteHandleDeps {
   onExtraDirs?: (dirs: string[], libraryRoot?: string | null) => void;
   onWritableDirs?: (dirs: string[]) => void;
   onVendorOptions?: (patch: Record<string, unknown>) => void;
-  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null }) => void;
+  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null }) => void;
   onEffort?: (effort: Effort) => void;
   onFastMode?: (enabled: boolean | 'ultrafast') => void;
   onThinkingEnabled?: (enabled: boolean) => void;
@@ -302,8 +303,8 @@ export interface RemoteAgentHandleController {
   emitLocalEvent(event: AgentEvent): void;
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest): Promise<RemoteAgentReply> | null;
-  onClosed(reason: string, message?: string, runId?: string): void;
-  onInterrupted(close: { reason: string; runId: string; endedRun?: 'native' | 'manual' }, onUnsettled?: () => void): void;
+  onClosed(reason: string, message?: string, runId?: string, errorCode?: string): void;
+  onInterrupted(close: { reason: string; runId: string; endedRun?: 'native' | 'manual' | 'unclaimed' }, onUnsettled?: () => void): void;
   onIdleReclaimed(onDrained: (unfinished: boolean) => void): void;
   afterQueuedEvents(onDrained: () => void): void;
   hasActiveTurn(): boolean;
@@ -1185,7 +1186,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         onUnsettled?.();
         if (sendOwnerOptions === ownerOptions) terminalEventDelivered = true;
         return [markSessionSendTerminal(ownerOptions, { type: 'error', source: eventSource, data: {
-          message: endedRun === 'manual'
+          message: endedRun === 'manual' || endedRun === 'unclaimed'
             ? '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.'
             : '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
           reason: interruptionReason, isTerminal: true,
@@ -1194,9 +1195,11 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         } }), { type: 'done', source: eventSource, data: { reason: interruptionReason } }];
       });
     },
-    onClosed(reason, message, runId = deps.client?.runId) {
+    onClosed(reason, message, runId = deps.client?.runId, errorCode) {
       if (disposed) return;
-      lastCloseDiagnostic = { reason, ...(runId ? { runId } : {}) };
+      const recoveryReason = reason === 'read-failed' && errorCode === 'REMOTE_AGENT_SHARE_UNAVAILABLE'
+        ? REMOTE_RUN_MANUAL_RECOVERY_REASON : undefined;
+      lastCloseDiagnostic = { reason, ...(runId ? { runId } : {}), recoveryReason };
       const pendingAccountMessage = claude && !liveQuotaProgress?.cancelled && !liveQuotaProgress?.observed
         ? accountErrorMessage(liveQuotaProgress?.deferredAccountError) : undefined;
       for (const projected of projection.flush()) queue.push(projected);
@@ -1223,8 +1226,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
               remoteCloseReason: reason,
               ...(runId ? { remoteRunId: runId } : {}),
               sdkError: `Remote agent stream closed (${reason})${runId ? `; runId: ${runId}` : ''}`,
-              reason: reason === 'controller-disconnected' ? 'user-revoked'
-                : reason === 'unreachable' ? 'remote_agent_lost' : 'remote_agent_closed',
+              reason: recoveryReason ?? (reason === 'controller-disconnected' ? 'user-revoked'
+                : reason === 'unreachable' ? 'remote_agent_lost' : 'remote_agent_closed'),
             },
             source: eventSource,
           });
