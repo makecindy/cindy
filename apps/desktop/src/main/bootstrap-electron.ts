@@ -608,6 +608,7 @@ import { createHostPluginPickDialog } from './host-window-adapters/hostPluginPic
 import { createHostPluginTaskFocus } from './host-window-adapters/hostPluginTaskFocusCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createSetupHostApplyPort } from './setup-migration/setupHostApplyPort';
+import { createHostSetupSkillPorts } from './setup-migration/setupHostSkillPortsCore';
 import { installSetupHostApply } from './setup-migration/setupWindowCore';
 import { createHostGitWatchClient } from './host-git-watch';
 import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
@@ -1953,6 +1954,8 @@ export function openRegionalClientWindow(sender: Electron.WebContents) {
 }
 
 let scanHostSkillsForSetup: RegisterSetupMigrationOptions['scanHostSkills'];
+let installHostSkillForImport: RegisterSetupMigrationOptions['installHostSkill'];
+let setHostSkillEnabledForImport: RegisterSetupMigrationOptions['setHostSkillEnabled'];
 let setHostPluginEnabledForImport: RegisterSetupMigrationOptions['setHostPluginEnabled'];
 
 const ownerLocationPickerTitles = {
@@ -2200,6 +2203,19 @@ function installHostClientMode(): boolean {
     check();
     return result;
   };
+  const hostSetupSkillPorts = createHostSetupSkillPorts({
+    findEntry: channel => findHostIpcEntry(channel),
+    readWindow: () => mainWindowRef,
+    isTrustedWindow: window => !window.isDestroyed() && isTrustedAppRendererWindow(window),
+    readDocument: window => capturePickerDocument?.(window.webContents) ?? null,
+    readOwner: () => projectWindowOwnerStamp(),
+    boundaryPending: () => isAppSessionBoundaryPending(),
+    ownerBoundaryPending: () => authManager.getAuthState().ownerBoundaryPending === true,
+    matchesOwner: (expected, current) => matchesHostIpcOwnerStamp(expected, current),
+    invoke: (entry, args, document) => ipcProxy.invoke(entry, args, document),
+  });
+  installHostSkillForImport = hostSetupSkillPorts.installHostSkill;
+  setHostSkillEnabledForImport = hostSetupSkillPorts.setHostSkillEnabled;
   hostManagementIpcProxy = ipcProxy;
   const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
   const pinnedCardMode = createPinnedCardModeRelay({
@@ -9263,6 +9279,8 @@ const registerIpcHandlers = () => {
   registerSetupMigration({
     hostClient: hostClientMode, setHostPluginEnabled: setHostPluginEnabledForImport,
     scanHostSkills: scanHostSkillsForSetup,
+    installHostSkill: installHostSkillForImport,
+    setHostSkillEnabled: setHostSkillEnabledForImport,
     getMaker: getMakerCore,
     getManagedSkillRoots: () => getGhostManager().managedRootDirs(),
     getBuiltInSkills: () => builtInSkillDescriptors(
