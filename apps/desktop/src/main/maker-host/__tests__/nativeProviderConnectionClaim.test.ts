@@ -706,9 +706,32 @@ describe('native provider connection claim on read', () => {
       expect(
         getDesktopSelectableCatalog().providers.find(p => p.id === 'google-ai-ultra')?.models.pi?.map(m => m.id),
       ).toEqual(['gemini-5-pi', 'gemini-5-server']);
+
+      const binaryC = '/fixture/pi/1.16.0/pi';
+      const binaryD = '/fixture/pi/1.17.0/pi';
+      const onClaimed = vi.fn();
+      setNativeProviderClaimListener(onClaimed);
+      h.claudeCredentialPresent = false;
+      h.grokCredentialPresent = false;
+      h.catalog = null;
+      h.piBinaryPath = binaryC;
+      h.piUltraAuthFile = '/fixture/ultra/auth.json';
+      h.readPiGoogleAiUltraModels.mockImplementationOnce(async () => {
+        h.piBinaryPath = binaryD;
+        return piModels;
+      });
+      await getDesktopProviderService({ allowSideEffects: true }).listProviders({
+        allowSideEffects: true,
+        picker: { scope: 'available' },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(onClaimed).not.toHaveBeenCalled();
     } finally {
+      setNativeProviderClaimListener(null);
       h.catalog = previousCatalog;
       h.piBinaryPath = undefined;
+      h.piUltraAuthFile = undefined;
       h.piUltraCachedByBinary.clear();
       h.readPiGoogleAiUltraModels.mockReset();
     }

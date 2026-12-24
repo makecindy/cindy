@@ -152,29 +152,30 @@ function resolveServerUltraModel(
 
   const bundledEfforts = bundled ? (piSupportedEfforts(bundled) as PiReasoningEffort[]) : undefined;
   const hasExplicitServerEfforts = serverModel.reasoningEfforts !== undefined || Array.isArray(serverModel.efforts);
-  const reasoning = serverModel.reasoning === false
+  const rawReasoning = serverModel.reasoning === false
     ? false
     : serverModel.reasoning === true
       ? true
       : hasExplicitServerEfforts
         ? filterPiEfforts(serverModel.reasoningEfforts ?? serverModel.efforts ?? []).length > 0
         : (bundled?.reasoning ?? false);
-  const efforts: PiReasoningEffort[] = !reasoning
+  const efforts: PiReasoningEffort[] = !rawReasoning
     ? []
     : serverModel.reasoningEfforts !== undefined
       ? filterPiEfforts(serverModel.reasoningEfforts)
       : Array.isArray(serverModel.efforts)
         ? filterPiEfforts(serverModel.efforts)
         : (bundledEfforts ?? []);
+  const reasoning = rawReasoning && efforts.length > 0;
 
   const requestedDefault = serverModel.reasoningDefaultEffort ?? serverModel.defaultEffort;
-  const defaultEffort: PiReasoningEffort | null = !reasoning || efforts.length === 0
+  const defaultEffort: PiReasoningEffort | null = !reasoning
     ? null
     : (requestedDefault && efforts.includes(requestedDefault as PiReasoningEffort)
       ? (requestedDefault as PiReasoningEffort)
       : (efforts.includes('medium') ? 'medium' : (efforts[0] ?? null)));
 
-  const requiresThinking = reasoning && efforts.length > 0 && (
+  const requiresThinking = reasoning && (
     serverModel.reasoningRequired === true
     || (serverModel.reasoningRequired !== false && (
       bundled?.thinkingLevelMap?.off === null
@@ -183,7 +184,7 @@ function resolveServerUltraModel(
   );
 
   let thinkingLevelMap: PiNativeModelSpec['thinkingLevelMap'] | undefined;
-  if (reasoning && efforts.length > 0) {
+  if (reasoning) {
     const canReuseBundledMap =
       bundled !== undefined
       && bundledEfforts !== undefined
@@ -193,7 +194,7 @@ function resolveServerUltraModel(
     if (canReuseBundledMap) {
       thinkingLevelMap = bundled.thinkingLevelMap ? { ...bundled.thinkingLevelMap } : undefined;
     } else {
-      const derived = catalogThinkingLevelMap(efforts, undefined);
+      const derived = catalogThinkingLevelMap(efforts, bundled?.thinkingLevelMap);
       thinkingLevelMap = requiresThinking ? { ...derived, off: null } : derived;
     }
   }
@@ -206,9 +207,15 @@ function resolveServerUltraModel(
     ? ['text']
     : (bundled && bundled.input.length > 0 ? [...bundled.input] : ['text', 'image']);
 
+  const {
+    reasoningEfforts: rawServerReasoningEfforts,
+    reasoningDefaultEffort: rawServerReasoningDefaultEffort,
+    ...restServerModel
+  } = serverModel;
+
   return {
     catalog: {
-      ...serverModel,
+      ...restServerModel,
       id: serverModel.id,
       name,
       efforts,
@@ -216,6 +223,10 @@ function resolveServerUltraModel(
       maxOutput,
       defaultEffort,
       reasoning,
+      ...(reasoning && rawServerReasoningEfforts !== undefined ? { reasoningEfforts: efforts } : {}),
+      ...(reasoning && rawServerReasoningDefaultEffort !== undefined && defaultEffort
+        ? { reasoningDefaultEffort: defaultEffort }
+        : {}),
       defaultEnabled: serverModel.defaultEnabled ?? true,
     },
     native: {
@@ -245,6 +256,22 @@ function dedupeBundledModels(
   return unique;
 }
 
+function resolveFallbackUltraModels(
+  registry: ModelRegistry | undefined,
+): readonly ResolvedUltraModel[] {
+  if (!registry) return fallbackModels;
+  return fallbackModels
+    .filter((item) => !isRetiredInUltraRegistry(registry, item.catalog.id))
+    .map((item) => {
+      const name = registryModelName(registry, item.catalog.id);
+      if (!name || name === item.catalog.name) return item;
+      return {
+        catalog: { ...item.catalog, name },
+        native: { ...item.native, name },
+      };
+    });
+}
+
 function resolveUltraModels(
   catalog: Catalog | undefined,
   bundledModels?: readonly PiBundledGoogleAiUltraModel[],
@@ -272,8 +299,9 @@ function resolveUltraModels(
     return [...piOnlyNew, ...serverResolved];
   }
 
+  if (uniqueBundled.length === 0) return resolveFallbackUltraModels(registry);
   const activeBundled = uniqueBundled.filter((model) => !isRetiredInUltraRegistry(registry, model.id));
-  if (activeBundled.length === 0) return fallbackModels;
+  if (activeBundled.length === 0) return [];
   const unknown: PiBundledGoogleAiUltraModel[] = [];
   const known: PiBundledGoogleAiUltraModel[] = [];
   for (const model of activeBundled) {
@@ -301,7 +329,13 @@ export function withPiGoogleAiUltra(
     auth: { method: 'oauth' },
     ...(serverProvider?.access ? { access: serverProvider.access } : {}),
     ...(serverProvider?.titleModel ? { titleModel: serverProvider.titleModel } : {}),
-    routing: { pi: { upstream, authStrategy: 'oauth-passthrough' } },
+    routing: {
+      pi: {
+        upstream,
+        authStrategy: 'oauth-passthrough',
+        ...(serverProvider?.routing?.pi?.disabled === true ? { disabled: true } : {}),
+      },
+    },
     models: { pi: resolved.map(item => item.catalog) },
   };
   const existingIndex = catalog.providers.findIndex(item => item.id === provider.id);

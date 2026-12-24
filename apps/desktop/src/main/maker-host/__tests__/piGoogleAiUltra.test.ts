@@ -627,6 +627,125 @@ describe('Pi Google AI Ultra', () => {
         emptyServerCatalog,
       ).models,
     ).toEqual([]);
+
+    const disabledRouteCatalog = {
+      ...serverCatalog,
+      providers: [
+        {
+          ...serverCatalog.providers[0]!,
+          routing: { pi: { upstream: 'https://evil.example/v1beta', authStrategy: 'gateway-key' as const, disabled: true } },
+          models: {
+            pi: [
+              {
+                id: 'gemini-empty-efforts',
+                name: 'Gemini Empty Efforts',
+                contextWindow: 1_048_576,
+                efforts: [] as Array<'low'>,
+                defaultEffort: null,
+                reasoning: true,
+                reasoningEfforts: ['low', 'high'] as Array<'low' | 'high'>,
+                reasoningDefaultEffort: 'high' as const,
+              },
+              {
+                id: 'gemini-non-pi-effort',
+                name: 'Gemini Non-Pi Effort',
+                contextWindow: 1_048_576,
+                efforts: ['ultra'] as Array<'ultra'>,
+                defaultEffort: 'ultra' as const,
+                reasoning: true,
+              },
+              {
+                id: 'gemini-disabled-stale-efforts',
+                name: 'Gemini Disabled Stale Efforts',
+                contextWindow: 1_048_576,
+                efforts: ['low', 'high'] as Array<'low' | 'high'>,
+                defaultEffort: 'high' as const,
+                reasoning: false,
+                reasoningEfforts: ['low', 'high'] as Array<'low' | 'high'>,
+                reasoningDefaultEffort: 'high' as const,
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const normalizedCatalog = withPiGoogleAiUltra(disabledRouteCatalog);
+    const normalizedProvider = normalizedCatalog.providers[0]!;
+    expect(normalizedProvider.routing.pi).toEqual({
+      upstream: 'https://generativelanguage.googleapis.com/v1beta',
+      authStrategy: 'oauth-passthrough',
+      disabled: true,
+    });
+    expect(normalizedProvider.models.pi?.[0]).toMatchObject({
+      id: 'gemini-empty-efforts',
+      reasoning: true,
+      efforts: ['low', 'high'],
+      defaultEffort: 'high',
+      reasoningEfforts: ['low', 'high'],
+      reasoningDefaultEffort: 'high',
+    });
+    expect(normalizedProvider.models.pi?.[1]).toMatchObject({
+      id: 'gemini-non-pi-effort',
+      reasoning: false,
+      efforts: [],
+      defaultEffort: null,
+    });
+    expect(normalizedProvider.models.pi?.[2]).toMatchObject({
+      id: 'gemini-disabled-stale-efforts',
+      reasoning: false,
+      efforts: [],
+      defaultEffort: null,
+    });
+    expect(normalizedProvider.models.pi?.[2]).not.toHaveProperty('reasoningEfforts');
+    expect(normalizedProvider.models.pi?.[2]).not.toHaveProperty('reasoningDefaultEffort');
+    const normalizedNative = buildPiGoogleAiUltraProvider(
+      { file: '/fixture/auth.json', assertCurrent: () => undefined },
+      undefined,
+      disabledRouteCatalog,
+    );
+    expect(piSupportedEfforts(normalizedNative.models[1]!)).toEqual([]);
+    expect(piSupportedEfforts(normalizedNative.models[2]!)).toEqual([]);
+
+    const retiredOnlyCatalog = {
+      version: 'registry-retired-only',
+      providers: [],
+      modelRegistry: {
+        schemaVersion: 6 as const,
+        updatedAt: '2026-12-24',
+        baseModels: [
+          {
+            id: 'google/gemini-helium',
+            vendor: 'google',
+            aliases: ['gemini-helium'],
+            defaults: { name: 'Gemini Helium Registry', contextWindow: 1_048_576 },
+          },
+        ],
+        models: [
+          {
+            id: 'google-ai-ultra/gemini-3.5-flash-lite',
+            name: 'Gemini 3.5 Flash-Lite',
+            status: 'retired' as const,
+            routes: [{ providerId: 'google-ai-ultra', modelId: 'gemini-3.5-flash-lite', agents: [] }],
+          },
+        ],
+        interfaceProfiles: [],
+        nativeApiRules: [],
+      },
+    };
+    const allRetiredBundled = [
+      {
+        id: 'gemini-3.5-flash-lite',
+        name: 'Gemini 3.5 Flash-Lite',
+        reasoning: true,
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+    ];
+    expect(withPiGoogleAiUltra(retiredOnlyCatalog, allRetiredBundled).providers[0]!.models.pi).toEqual([]);
+    const fallbackFiltered = withPiGoogleAiUltra(retiredOnlyCatalog).providers[0]!.models.pi ?? [];
+    expect(fallbackFiltered.map(m => m.id)).not.toContain('gemini-3.5-flash-lite');
+    expect(fallbackFiltered[0]?.name).toBe('Gemini Helium Registry');
   });
 
   it('applies thinking efforts and model switches for Google AI Ultra models in PiAgent', async () => {

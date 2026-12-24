@@ -868,7 +868,7 @@ function warmPiGoogleAiUltraCatalog(): void {
   lastWarmedPiUltraBinaryPath = binary;
   void readPiGoogleAiUltraModels(binary)
     .then((models) => {
-      if (lastWarmedPiUltraBinaryPath !== binary) return;
+      if (lastWarmedPiUltraBinaryPath !== binary || getReadyBinaryPath('pi') !== binary) return;
       if (!models?.length) {
         lastWarmedPiUltraBinaryPath = null;
         return;
@@ -879,7 +879,8 @@ function warmPiGoogleAiUltraCatalog(): void {
       lastWarmedPiUltraModels = models;
       if (after !== baseline) notifyNativeProviderClaimed();
     })
-    .catch(() => {
+    .catch((err) => {
+      log.warn('warmPiGoogleAiUltraCatalog failed', { error: err });
       if (lastWarmedPiUltraBinaryPath === binary) lastWarmedPiUltraBinaryPath = null;
     });
 }
