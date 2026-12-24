@@ -12113,7 +12113,14 @@
         "saveFailed": "Could not save. The connections may have changed. Choose again from the current list.",
         "keepThis": "Keep this connection",
         "keepThese": "Keep these connections"
-      }
+      },
+      "oauthNotAuthorized": "Not authorized",
+      "oauthNeedsRelogin": "Sign-in required",
+      "oauthAuthorize": "Authorize",
+      "oauthRelogin": "Sign in again",
+      "oauthDisconnect": "Disconnect",
+      "oauthDisconnected": "OAuth authorization removed",
+      "oauthActionFailed": "OAuth authorization failed. Try again."
     },
     "remotePermission": {
       "label": "Permission mode",
@@ -27824,7 +27831,11 @@
     "customMcp": "Custom MCP",
     "sourceLabel": "Source",
     "signatureLabel": "Signature",
-    "fullscreen": "Fullscreen"
+    "fullscreen": "Fullscreen",
+    "unauthorized": "The MCP server requires authorization (HTTP 401). Authorize it in Settings.",
+    "httpClientError": "The MCP server rejected the request. Check its URL and settings.",
+    "httpServerError": "The MCP server returned a server error. Try again later.",
+    "networkError": "Could not reach the MCP server. Check the connection and try again."
   },
   "richAnswer": {
     "rejection": {

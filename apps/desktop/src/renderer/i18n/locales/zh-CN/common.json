@@ -12050,7 +12050,14 @@
         "saveFailed": "未能保存，连接可能已变化。请根据当前列表重新选择。",
         "keepThis": "保留此连接",
         "keepThese": "保留这些连接"
-      }
+      },
+      "oauthNotAuthorized": "未授权",
+      "oauthNeedsRelogin": "需重新登录",
+      "oauthAuthorize": "授权",
+      "oauthRelogin": "重新登录",
+      "oauthDisconnect": "断开",
+      "oauthDisconnected": "已断开 OAuth 授权",
+      "oauthActionFailed": "OAuth 授权失败，请重试。"
     },
     "remotePermission": {
       "label": "权限模式",
@@ -27669,7 +27676,11 @@
     "customMcp": "自定义 MCP",
     "sourceLabel": "来源",
     "signatureLabel": "签名",
-    "fullscreen": "全屏"
+    "fullscreen": "全屏",
+    "unauthorized": "MCP 服务器需要授权（HTTP 401）。请在设置中完成授权。",
+    "httpClientError": "MCP 服务器拒绝了请求，请检查 URL 和设置。",
+    "httpServerError": "MCP 服务器返回服务器错误，请稍后重试。",
+    "networkError": "无法连接 MCP 服务器，请检查网络后重试。"
   },
   "richAnswer": {
     "rejection": {

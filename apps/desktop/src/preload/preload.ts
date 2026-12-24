@@ -7222,6 +7222,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         : ipcRenderer.invoke('maker:mcp:custom:list', context),
     authorizeCustomMcp: (config: Pick<import('../shared/customMcp').CustomMcpConfig, 'id' | 'url' | 'transport'>): Promise<boolean> =>
       ipcRenderer.invoke('desktop:mcp:authorize', config),
+    disconnectCustomMcp: (mcpId: string): Promise<boolean> =>
+      ipcRenderer.invoke('desktop:mcp:disconnect', mcpId),
     listMcpDuplicates: (): Promise<import('../shared/customMcp').McpDuplicateReport> =>
       ipcRenderer.invoke('maker:mcp:duplicates:list'),
     chooseMcpDuplicate: (input: { id: string; choice: import('../shared/customMcp').McpDuplicateChoice | null }): Promise<{ ok: true }> =>
