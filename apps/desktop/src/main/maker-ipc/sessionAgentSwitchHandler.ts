@@ -537,6 +537,26 @@ export function prepareFailedLocalModelChoiceWithdrawal(
   };
 }
 
+export async function capturePendingAgentSwitchForClear(
+  pending: Pick<PendingAgentSwitchRegistry, 'restore' | 'get' | 'revision'>,
+  sessionId: string,
+): Promise<{ intent: PendingAgentSwitchIntent; revision: number } | undefined> {
+  await pending.restore?.(sessionId);
+  const intent = pending.get(sessionId);
+  const revision = pending.revision?.(sessionId);
+  return intent && revision !== undefined ? { intent, revision } : undefined;
+}
+
+export async function clearPendingAgentSwitchIfUnchanged(
+  pending: Pick<PendingAgentSwitchRegistry, 'get' | 'clearIfRevision'>,
+  sessionId: string,
+  captured: { intent: PendingAgentSwitchIntent; revision: number } | undefined,
+): Promise<boolean> {
+  if (!captured || pending.get(sessionId) !== captured.intent || !pending.clearIfRevision) return false;
+  const cleared = await pending.clearIfRevision(sessionId, captured.revision);
+  return typeof cleared === 'number' && !pending.get(sessionId);
+}
+
 export function projectPendingAgentSwitchIntent(
   intent: PendingAgentSwitchIntent | undefined,
 ): PublicAgentSwitchIntent | null {

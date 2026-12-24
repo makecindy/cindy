@@ -1064,7 +1064,7 @@ import {
   groupBotSettingsPatchSchema,
   readGroupBotSettingsEntry,
 } from './groupBotSettingsStore.js';
-import { restartBotRuntime } from './botRuntimeRestart.js';
+import { rebuildAndClearPendingSwitch, restartBotRuntime } from './botRuntimeRestart.js';
 import { registerBotLifecycleHandlers } from './botLifecycleService.js';
 import { persistPermissionModeWithoutRuntime } from './sessionPermissionPersistence.js';
 import {
@@ -1607,6 +1607,8 @@ import {
 import { readGroupToolSource } from './botGroupToolAuthorization.js';
 import {
   applyPendingAgentSwitchIfIdle,
+  capturePendingAgentSwitchForClear,
+  clearPendingAgentSwitchIfUnchanged,
   createPendingAgentSwitchRegistry,
   isUserPendingAgentSwitchIntent,
   pendingModelGroupChoiceRevision,
@@ -17940,7 +17942,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await pauseGoalBeforeExplicitStop(id);
         assertCurrent();
         cleanupPendingInteractionsForSession(id, 'session_closed');
-        await recovery.prepareNativeSessionRecovery(id, null, assertCurrent, signal);
+        await rebuildAndClearPendingSwitch(id, assertCurrent, {
+          capturePending: (targetId) => capturePendingAgentSwitchForClear(agentSwitchPending, targetId),
+          prepareRebuild: (targetId, assertCanCommit) =>
+            recovery.prepareNativeSessionRecovery(targetId, null, assertCanCommit, signal),
+          clearPendingIfUnchanged: (targetId, captured) =>
+            clearPendingAgentSwitchIfUnchanged(agentSwitchPending, targetId, captured),
+          onPendingCleared: publishCanceledAgentSwitch,
+        });
       },
       onClosed: (id) => agentInputCoordinatorHolder?.onSessionClosed(id),
     });
