@@ -2,7 +2,6 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, globSync, readFileSync } from 'node:fs';
 import { basename, sep } from 'node:path';
-import { hostPlatformOf, planHostShards, shardFileMarker, windowsLiveTermination } from './host-shard-plan.ts';
 
 const [flag, shard, ...runnerFlags] = process.argv.slice(2);
 const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard ?? '');
@@ -14,26 +13,29 @@ if (flag !== '--test-shard' || !match || index > count || count > files.length) 
   throw new Error('Pass a valid Host test shard, for example 1/2');
 }
 
-const tableLines = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8')
-  .split(/\r?\n/).filter(line => line && !line.startsWith('#'));
-const platform = hostPlatformOf(process.platform);
-const platformColumn = { ubuntu: 1, macos: 2, windows: 3 }[platform];
-const durations = new Map(tableLines('./host-regression-durations.tsv').map(line => {
-  const cells = line.split('\t');
-  return [cells[0], Number(cells[platformColumn] ?? cells[1])] as const;
-}));
-const windows = platform === 'windows';
-const startupMutex = new Set(windows ? tableLines('./host-windows-startup-mutex-tests.txt') : []);
-const selected = planHostShards(files, file => durations.get(file) ?? 1000, count, platform, startupMutex)[index - 1].files;
-console.log(`::group::Host shard ${shard} runs ${selected.length} files on ${platform}`);
-for (const file of selected) console.log(shardFileMarker + file);
-console.log('::endgroup::');
-const isolate = (file: string) => windows && windowsLiveTermination.includes(file);
+const durations = new Map(readFileSync(new URL('./host-regression-durations.tsv', import.meta.url), 'utf8')
+  .split(/\r?\n/).filter(line => line && !line.startsWith('#')).map(line => {
+    const [file, ms] = line.split('\t');
+    return [file, Number(ms)] as const;
+  }));
+const byDuration = (file: string) => durations.get(file) ?? 1000;
+const shards = Array.from({ length: count }, () => ({ files: [] as string[], ms: 0 }));
+for (const file of files.sort((a, b) => byDuration(b) - byDuration(a))) {
+  const target = shards.reduce((lightest, candidate) => candidate.ms < lightest.ms ? candidate : lightest);
+  target.files.push(file);
+  target.ms += byDuration(file);
+}
+
+const selected = shards[index - 1].files;
+const windowsLiveTermination = new Set([
+  'src/assembly/agent-termination-executor.test.ts',
+  'src/assembly/wave4-worker-lifecycle.test.ts',
+]);
+const isolate = (file: string) => process.platform === 'win32' && windowsLiveTermination.has(file);
 const batches = [
-  { files: selected.filter(file => !isolate(file) && !startupMutex.has(file)), flags: [] as string[] },
-  { files: selected.filter(file => !isolate(file) && startupMutex.has(file)), flags: ['--test-concurrency=1'] },
-  ...selected.filter(isolate).map(file => ({ files: [file], flags: [] as string[] })),
-].filter(batch => batch.files.length > 0);
+  selected.filter(file => !isolate(file)),
+  ...selected.filter(isolate).map(file => [file]),
+].filter(batch => batch.length > 0);
 const signals = ['SIGINT', 'SIGTERM'] as const;
 const started = performance.now();
 const warning = setTimeout(() => {
@@ -52,7 +54,7 @@ for (const batch of batches) {
     '--import', './src/loaders/test-region.mjs',
     '--import', 'tsx',
     '--import', './src/loaders/register-raw.mjs',
-    '--test', ...runnerFlags, ...batch.flags, ...batch.files,
+    '--test', ...runnerFlags, ...batch,
   ], { stdio: 'inherit' });
   let forwarded: NodeJS.Signals | undefined;
   const forward = (signal: NodeJS.Signals) => { forwarded = signal; child.kill(signal); };

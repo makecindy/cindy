@@ -10,7 +10,6 @@ import { findBareColors, matchBareColors } from '../shared/hardcoded-color-match
 import { addedLines, inspectFile, readExemptions, validateExemptions, objectPathAt, audit } from '../hardcoded-color-audit.mjs';
 import { classifyDesignLayer, reportDesignLayers } from '../shared/design-layer-report.mjs';
 import { resolvePosixShell } from '../lib/posix-shell.mjs';
-import { HOST_SHARD_COUNTS, hostMatrix } from '../ci-changes.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const exemptions = readExemptions(root);
 const renderer = 'apps/desktop/src/renderer/';
@@ -528,24 +527,13 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   const host = workflow.jobs['host-regressions'];
   assert.equal(host.needs, 'changes');
   assert.equal(host.if, "needs.changes.outputs.host == 'true'");
+  assert.deepEqual(host.strategy.matrix.os, ['ubuntu-latest', 'windows-latest', 'macos-latest']);
   assert.equal(host['continue-on-error'], undefined);
-  assert.equal(host.strategy['fail-fast'], false);
-  assert.equal(host.strategy.matrix, '${{ fromJSON(needs.changes.outputs.host_matrix) }}');
-  assert.equal(workflow.jobs.changes.outputs.host_matrix, '${{ steps.changes.outputs.host_matrix }}');
-  assert.deepEqual(Object.keys(HOST_SHARD_COUNTS), ['ubuntu-latest', 'windows-latest', 'macos-latest']);
-  for (const macos of [true, false]) {
-    const hostLegs = JSON.parse(hostMatrix({ macos })).include;
-    for (const [os, count] of Object.entries(HOST_SHARD_COUNTS)) {
-      assert.ok(Number.isInteger(count) && count >= 6, `${os} needs shards 1-6 for the acceptance steps`);
-      const expected = os === 'macos-latest' && !macos ? []
-        : Array.from({ length: count }, (_, index) => ({ os, shard: index + 1, count }));
-      assert.deepEqual(hostLegs.filter(leg => leg.os === os), expected, os);
-    }
-  }
-  assert.equal(host.name, 'Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.count }})');
+  assert.deepEqual(host.strategy.matrix.shard, [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.equal(host.name, 'Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/8)');
   assert.equal(host['timeout-minutes'], 20);
   assert.equal(host.steps.find(s => s.name === 'Run Host regressions')?.run,
-    'pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/${{ matrix.count }}');
+    'pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/8');
   const hostAcceptanceShards = {
     'pnpm --filter @cindy/host test:companion-integration': 'matrix.shard == 5',
     'node scripts/check-e2e-imports.mjs': "matrix.os == 'ubuntu-latest' && matrix.shard == 6",

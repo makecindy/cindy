@@ -39,7 +39,6 @@ jobs:
     outputs:
       client: ${{ steps.changes.outputs.client }}
       host: ${{ steps.changes.outputs.host }}
-      host_matrix: ${{ steps.changes.outputs.host_matrix }}
       desktop_unit_mode: ${{ steps.changes.outputs.desktop_unit_mode }}
       desktop_files_json: ${{ steps.changes.outputs.desktop_files_json }}
       desktop_main_typecheck: ${{ steps.changes.outputs.desktop_main_typecheck }}
@@ -752,21 +751,19 @@ jobs:
         run: pnpm run test:workspaces --tier integration --workspace @cindy/maker-pi-manager
 
   # Host's Node tests are outside the Vitest workspace tiers. Exercise its
-  # actual loaders, HTTP authorization and worker processes on the selected desktop OSes.
+  # actual loaders, HTTP authorization and worker processes on every desktop OS.
   # Credential tests use synthetic records; no login or system keychain access.
   host-regressions:
     needs: changes
     if: needs.changes.outputs.host == 'true'
-    name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.count }})
+    name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/8)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    # Shard counts per platform live in HOST_SHARD_COUNTS (scripts/ci-changes.mjs), planned
-    # from measured CI times with apps/host/scripts/regression-durations.ts plan.
-    # PRs add macOS only for macOS-specific or dependency changes: that pool is capped at 50
-    # concurrent jobs and queued PRs for a median of 44 minutes. Pushes to main always run it.
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.changes.outputs.host_matrix) }}
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -834,7 +831,7 @@ jobs:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
           key: ${{ steps.pnpm-verification.outputs.cache-primary-key }}
       - name: Run Host regressions
-        run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/${{ matrix.count }}
+        run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/8
       # Split acceptance work between shards. Each step still runs once on every
       # OS for which it was enabled before sharding.
       - name: Run Host companion integration

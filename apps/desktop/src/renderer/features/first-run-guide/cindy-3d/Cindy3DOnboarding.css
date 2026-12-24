@@ -21,8 +21,6 @@
   --pad: clamp(19px, 6vw, 34px);
   --frame: min(100%, 720px);
   --inset: max(14px, env(safe-area-inset-bottom));
-  --header-top-padding: max(30px, env(safe-area-inset-top));
-  position: relative;
   width: 100%;
   height: 100%;
   height: 100vh;
@@ -89,18 +87,7 @@
   align-items: center;
   gap: 10px;
   width: var(--frame);
-  padding: var(--header-top-padding) var(--pad) 0;
-}
-
-.cindy-3d-onboarding > .cindy-3d-window-drag {
-  position: absolute;
-  inset: 0 0 auto;
-  height: var(--header-top-padding);
-  pointer-events: none;
-}
-
-[data-platform='darwin'] .cindy-3d-onboarding > .cindy-3d-window-drag {
-  left: 80px;
+  padding: max(30px, env(safe-area-inset-top)) var(--pad) 0;
 }
 
 .cindy-3d-onboarding #wordmark {
@@ -288,8 +275,8 @@
 }
 
 @media (max-height: 740px) {
-  .cindy-3d-onboarding {
-    --header-top-padding: max(16px, env(safe-area-inset-top));
+  .cindy-3d-onboarding > header {
+    padding-top: max(16px, env(safe-area-inset-top));
   }
 
   .cindy-3d-onboarding #wordmark {
