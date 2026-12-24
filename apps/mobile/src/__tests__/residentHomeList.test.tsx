@@ -237,7 +237,7 @@ it('drags both panes together, clamps the bounds and retains width through route
   expect(layout!.sidebarWidth).toBe(360);
   expect(layout!.detail.x).toBe(360);
   expect(state.pan.config.hitSlop.left).toBe(-(start - 24));
-  act(() => handlers.onEnd({ translationX: 1000 }));
+  act(() => handlers.onEnd({ translationX: 1000 }, true));
   act(() => handlers.onFinalize({}, true));
   expect(state.pan.config.hitSlop.left).toBe(-(420 - 24));
   expect(layout!.sidebarWidth).toBe(420);
@@ -259,6 +259,75 @@ it('drags both panes together, clamps the bounds and retains width through route
   expect(state.mounts).toBe(1);
   expect(state.unmounts).toBe(0);
 });
+
+it.each([
+  { start: 1000, interrupted: 1000 },
+  { start: 1000, interrupted: 840 },
+  { start: 840, interrupted: 840 },
+  { start: 1000, interrupted: 669 },
+  { start: 1000, interrupted: 430 },
+])('restores the Android sidebar preference after a cancelled resize from $start to $interrupted', ({ start, interrupted }) => {
+  state.platform = 'android'; state.segments = ['sessions', '[sessionId]'];
+  let layout: ReturnType<typeof useSessionPaneLayout>;
+  let preference: ReturnType<typeof useSessionSidebarWidthPreference>;
+  function Probe() {
+    layout = useSessionPaneLayout();
+    preference = useSessionSidebarWidthPreference();
+    return null;
+  }
+  const root = createRoot(document.createElement('div')); roots.push(root);
+  const render = (width: number) => {
+    state.width = width;
+    act(() => root.render(<ResidentHomeListProvider><Probe /></ResidentHomeListProvider>));
+  };
+  render(1000);
+  act(() => state.pan.handlers.onStart());
+  act(() => state.pan.handlers.onEnd({ translationX: 20 }, true));
+  act(() => state.pan.handlers.onFinalize({}, true));
+  expect(preference!.width).toBe(420);
+  render(start);
+  const before = start === 840 ? 360 : 420;
+  expect(layout!.sidebarWidth).toBe(before);
+  const { handlers } = state.pan;
+  act(() => handlers.onStart());
+  act(() => handlers.onUpdate({ translationX: -50 }));
+  expect(layout!.sidebarWidth).toBe(before - 50);
+  render(interrupted);
+  act(() => handlers.onEnd({ translationX: -55 }, false));
+  act(() => handlers.onFinalize({}, false));
+  expect(preference!.width).toBe(420);
+  expect(layout!.sidebarWidth).toBe(interrupted < 840 ? 0 : interrupted === 840 ? 360 : 420);
+  render(1000);
+  expect(layout!.sidebarWidth).toBe(420);
+});
+
+it('drops an interrupted drag when Android leaves two panes, before a late native finalizer', () => {
+  state.platform = 'android'; state.segments = ['sessions', 'new'];
+  let preference: ReturnType<typeof useSessionSidebarWidthPreference>;
+  function Probe() {
+    preference = useSessionSidebarWidthPreference();
+    return null;
+  }
+  const root = createRoot(document.createElement('div')); roots.push(root);
+  const render = (width: number) => {
+    state.width = width;
+    act(() => root.render(<ResidentHomeListProvider><Probe /></ResidentHomeListProvider>));
+  };
+  render(1000);
+  const { handlers } = state.pan;
+  act(() => handlers.onStart());
+  act(() => handlers.onUpdate({ translationX: -80 }));
+  expect(preference!.width).toBe(320);
+  render(430);
+  expect(state.pan.config.enabled).toBe(false);
+  expect(preference!.width).toBeNull();
+  act(() => preference!.setWidth(370));
+  act(() => handlers.onEnd({ translationX: -80 }, false));
+  act(() => handlers.onFinalize({}, false));
+  render(1000);
+  expect(preference!.width).toBe(370);
+});
+
 it('shares one task-list width between the side column and the floating drawer', () => {
   state.platform = 'ios'; state.segments = ['sessions', '[sessionId]'];
   let layout: ReturnType<typeof useSessionPaneLayout>;
@@ -275,7 +344,7 @@ it('shares one task-list width between the side column and the floating drawer',
   expect(preference!.width).toBeNull();
   const start = layout!.sidebarWidth;
   act(() => state.pan.handlers.onStart());
-  act(() => state.pan.handlers.onEnd({ translationX: 380 - start }));
+  act(() => state.pan.handlers.onEnd({ translationX: 380 - start }, true));
   expect(preference!.width).toBe(380);
   state.width = 744; render();
   act(() => preference!.setWidth(520));
