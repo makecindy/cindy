@@ -922,4 +922,369 @@ describe('Streamable HTTP MCP expired session recovery', () => {
     });
     expect(await conn.getClient()).not.toBe(firstClient);
   });
+
+  it('refreshes Antigravity describe_tool after background GET SSE 404 and after a failed initial recovery', async () => {
+    const longDesc = (label: string) => `${label}: ${'detail '.repeat(80)}`;
+    const makeTools = (version: string): Tool[] =>
+      Array.from({ length: 8 }, (_, index) => ({
+        name: `tool_${index}`,
+        description: longDesc(`${version}-tool-${index}`),
+        inputSchema: {
+          type: 'object' as const,
+          properties: { value: { type: 'string' }, tag: { type: 'string' } },
+          required: version === 'v1' ? ['value'] : ['value', 'tag'],
+        },
+      }));
+
+    let getCount = 0;
+    let initSeq = 0;
+    let currentTools = makeTools('v1');
+    let failInitStatus: number | undefined;
+    let releaseBgGet!: () => void;
+    const bgGetGate = new Promise<void>((resolve) => { releaseBgGet = resolve; });
+    const activeSessions = new Set<string>();
+    const server = http.createServer(async (req, res) => {
+      const sessionId = typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'] : undefined;
+      if (req.method === 'GET') {
+        getCount += 1;
+        if (getCount === 1) {
+          await bgGetGate;
+          activeSessions.clear();
+          currentTools = makeTools('v2');
+          res.writeHead(404).end('Session expired');
+          return;
+        }
+        res.writeHead(405).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id?: unknown; method?: string };
+      if (body.method === 'initialize') {
+        if (failInitStatus !== undefined) {
+          res.writeHead(failInitStatus).end('Unavailable');
+          return;
+        }
+        const issued = `edge-sess-${++initSeq}`;
+        activeSessions.add(issued);
+        res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': issued }).end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              protocolVersion: '2025-11-25',
+              capabilities: { tools: { listChanged: true } },
+              serverInfo: { name: 'synthetic-edge', version: '1.0.0' },
+            },
+          }),
+        );
+        return;
+      }
+      if (!sessionId || !activeSessions.has(sessionId)) {
+        res.writeHead(404, { 'content-type': 'application/json' }).end(
+          JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Session not found' }, id: null }),
+        );
+        return;
+      }
+      if (body.method === 'notifications/initialized') {
+        res.writeHead(202).end();
+        return;
+      }
+      if (body.method === 'tools/list') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools: currentTools } }),
+        );
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: `ok@${sessionId}` }] } }),
+      );
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+    cleanup.push(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    const config = { id: 'custom_edge_cache', name: 'Synthetic Edge Cache', url, transport: 'http' as const };
+    const owner = {};
+    const host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      owner: () => owner,
+      config: (serverId) => (serverId === config.id ? config : undefined),
+      readCard: async () => { throw new Error('No App'); },
+      writeCard: async () => {},
+      authorizeTool: async () => {},
+      sendMessage: async () => {},
+    });
+    setMcpAppsHost(host);
+    registerAppServer(config.id, () => config);
+    const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+    const siblingFactories = Object.fromEntries(
+      Array.from({ length: 12 }, (_, index) => [`sib_${index}`, () => new McpServer({ name: `sib_${index}`, version: '1.0.0' })]),
+    );
+    const bridge = await startCodexHttpBridge({
+      logger: log,
+      appServerNames: [config.id],
+      serverFactories: {
+        ...siblingFactories,
+        [config.id]: () =>
+          createAppServerProxy(() => config, { agentKind: 'pi', sessionId: 'acp-edge-1', workingDir: '' }),
+      },
+    });
+    cleanup.push(() => bridge.shutdown(), () => host.reset());
+
+    const sessionCtx = { agentKind: 'pi' as const, sessionId: 'acp-edge-1', sessionInstanceId: 'inst-edge-1', workingDir: '' };
+    bridge.registerSessionCtx(sessionCtx.sessionId, sessionCtx);
+    bridge.registerSessionToken(sessionCtx.sessionId, 'edge-token');
+
+    const agyClient = new Client({ name: 'antigravity-client', version: '1.0.0' });
+    await agyClient.connect(
+      new StreamableHTTPClientTransport(
+        new URL(withMcpRouteIdentity(bridge.url(config.id), { sessionId: sessionCtx.sessionId, sessionInstanceId: sessionCtx.sessionInstanceId })),
+        { requestInit: { headers: { Authorization: 'Bearer edge-token' } } },
+      ),
+    );
+    cleanup.push(() => agyClient.close());
+
+    expect((await agyClient.listTools()).tools.map((t) => t.name)).toEqual(['describe_tool', 'run_tool']);
+    const descV1 = await agyClient.callTool({ name: 'describe_tool', arguments: { name: 'tool_0' } });
+    expect(JSON.parse((descV1.content as [{ text: string }])[0].text).inputSchema.required).toEqual(['value']);
+    releaseBgGet();
+    await vi.waitFor(() => expect(getCount).toBe(1));
+
+    await vi.waitFor(async () => {
+      const desc = await agyClient.callTool({ name: 'describe_tool', arguments: { name: 'tool_0' } });
+      expect(JSON.parse((desc.content as [{ text: string }])[0].text).inputSchema.required).toEqual(['value', 'tag']);
+    });
+
+    activeSessions.clear();
+    currentTools = makeTools('v3');
+    currentTools[0] = {
+      ...currentTools[0]!,
+      inputSchema: { type: 'object', properties: { v3Only: { type: 'string' } }, required: ['v3Only'] },
+    };
+    failInitStatus = 503;
+    await expect(
+      agyClient.callTool({ name: 'run_tool', arguments: { name: 'tool_0', arguments: { value: 'a', tag: 'b' } } }),
+    ).rejects.toThrow();
+
+    failInitStatus = undefined;
+    expect(
+      await agyClient.callTool({ name: 'run_tool', arguments: { name: 'tool_0', arguments: { v3Only: 'ok' } } }),
+    ).toMatchObject({ content: [{ type: 'text', text: 'ok@edge-sess-3' }] });
+
+    const descV3 = await agyClient.callTool({ name: 'describe_tool', arguments: { name: 'tool_0' } });
+    expect(JSON.parse((descV3.content as [{ text: string }])[0].text).inputSchema.required).toEqual(['v3Only']);
+  });
+
+  it('never executes a cancelled run_tool after catalog refresh and fails closed when catalog stays stale after bounded retries', async () => {
+    const longDesc = (label: string) => `${label}: ${'detail '.repeat(80)}`;
+    const tools: Tool[] = Array.from({ length: 8 }, (_, index) => ({
+      name: `tool_${index}`,
+      description: longDesc(`tool-${index}`),
+      inputSchema: { type: 'object' as const, properties: { key: { type: 'string' } } },
+    }));
+
+    let blockRefreshList = false;
+    let releaseRefreshList!: () => void;
+    let refreshListObserved!: () => void;
+    const refreshListGate = new Promise<void>((resolve) => { releaseRefreshList = resolve; });
+    const refreshListStarted = new Promise<void>((resolve) => { refreshListObserved = resolve; });
+    let listCallCount = 0;
+
+    const remote = await startSyntheticStreamableHttpServer({
+      listChanged: true,
+      tools,
+      onPost: async ({ rpcMethod }) => {
+        if (rpcMethod === 'tools/list') {
+          listCallCount += 1;
+          if (blockRefreshList) {
+            refreshListObserved();
+            await refreshListGate;
+          }
+        }
+        return false;
+      },
+    });
+    cleanup.push(() => remote.close());
+
+    const config = { id: 'custom_cancel_catalog', name: 'Synthetic Cancel Catalog', url: remote.url, transport: 'http' as const };
+    const owner = {};
+    const host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      owner: () => owner,
+      config: (serverId) => (serverId === config.id ? config : undefined),
+      readCard: async () => { throw new Error('No App'); },
+      writeCard: async () => {},
+      authorizeTool: async () => {},
+      sendMessage: async () => {},
+    });
+    setMcpAppsHost(host);
+    registerAppServer(config.id, () => config);
+    const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+    const siblingFactories = Object.fromEntries(
+      Array.from({ length: 12 }, (_, index) => [`csib_${index}`, () => new McpServer({ name: `csib_${index}`, version: '1.0.0' })]),
+    );
+    let capturedConnection: AppConnection | undefined;
+    const captureConnection = (conn: AppConnection) => {
+      if (conn.config.id === config.id) capturedConnection = conn;
+    };
+    const origListen = AppConnection.prototype.listen;
+    vi.spyOn(AppConnection.prototype, 'listen').mockImplementation(function (this: AppConnection, listener) {
+      captureConnection(this);
+      return origListen.call(this, listener);
+    });
+    const bridge = await startCodexHttpBridge({
+      logger: log,
+      appServerNames: [config.id],
+      serverFactories: {
+        ...siblingFactories,
+        [config.id]: () =>
+          createAppServerProxy(() => config, { agentKind: 'pi', sessionId: 'acp-cancel-1', workingDir: '' }),
+      },
+    });
+    cleanup.push(() => bridge.shutdown(), () => host.reset());
+
+    const sessionCtx = { agentKind: 'pi' as const, sessionId: 'acp-cancel-1', sessionInstanceId: 'inst-cancel-1', workingDir: '' };
+    bridge.registerSessionCtx(sessionCtx.sessionId, sessionCtx);
+    bridge.registerSessionToken(sessionCtx.sessionId, 'cancel-token');
+
+    let resolveCancelDelivered!: () => void;
+    const cancelDelivered = new Promise<void>((resolve) => { resolveCancelDelivered = resolve; });
+    const bridgeUrl = withMcpRouteIdentity(bridge.url(config.id), { sessionId: sessionCtx.sessionId, sessionInstanceId: sessionCtx.sessionInstanceId });
+    const agyTransport = new StreamableHTTPClientTransport(
+      new URL(bridgeUrl),
+      {
+        requestInit: { headers: { Authorization: 'Bearer cancel-token' } },
+        fetch: async (input, init) => {
+          const response = await fetch(input, init);
+          if (typeof init?.body === 'string' && init.body.includes('"notifications/cancelled"')) {
+            resolveCancelDelivered();
+          }
+          return response;
+        },
+      },
+    );
+    const agyClient = new Client({ name: 'antigravity-client', version: '1.0.0' });
+    await agyClient.connect(agyTransport);
+    cleanup.push(() => agyClient.close());
+
+    expect((await agyClient.listTools()).tools.map((t) => t.name)).toEqual(['describe_tool', 'run_tool']);
+    expect(capturedConnection).toBeDefined();
+
+    remote.expireAllSessions();
+    await expect(
+      agyClient.callTool({ name: 'run_tool', arguments: { name: 'tool_0', arguments: { key: 'trigger' } } }),
+    ).rejects.toThrow();
+    expect(remote.toolExecutions).toHaveLength(0);
+
+    blockRefreshList = true;
+    const abort = new AbortController();
+    const cancelledRun = agyClient.callTool(
+      { name: 'run_tool', arguments: { name: 'tool_0', arguments: { key: 'must-not-run' } } },
+      CallToolResultSchema,
+      { signal: abort.signal },
+    );
+    await refreshListStarted;
+    abort.abort(new Error('user-cancelled-during-refresh'));
+    await expect(cancelledRun).rejects.toThrow();
+    await cancelDelivered;
+    releaseRefreshList();
+    await expect(
+      agyClient.callTool({ name: 'describe_tool', arguments: { name: 'tool_0' } }),
+    ).resolves.toMatchObject({ content: [{ type: 'text' }] });
+    expect(remote.toolExecutions).toHaveLength(0);
+
+    const internalConn = capturedConnection as unknown as {
+      invalidateTools(): void;
+      listeners: Set<(message: { method: string }) => void>;
+    };
+    const emitListChanged = () => {
+      internalConn.invalidateTools();
+      for (const listener of internalConn.listeners) listener({ method: 'notifications/tools/list_changed' });
+    };
+
+    let releaseDisconnectRefresh!: () => void;
+    let disconnectRefreshObserved!: () => void;
+    let disconnectCloseObserved!: () => void;
+    const disconnectRefreshGate = new Promise<void>((resolve) => { releaseDisconnectRefresh = resolve; });
+    const disconnectRefreshStarted = new Promise<void>((resolve) => { disconnectRefreshObserved = resolve; });
+    const disconnectClosed = new Promise<void>((resolve) => { disconnectCloseObserved = resolve; });
+    const origServerEmit = http.Server.prototype.emit;
+    const serverEmitSpy = vi
+      .spyOn(http.Server.prototype, 'emit')
+      .mockImplementation(function (this: http.Server, event: string | symbol, ...args: unknown[]) {
+        if (event === 'request') {
+          const [req, res] = args as [http.IncomingMessage, http.ServerResponse];
+          if (req.headers['x-test-disconnect'] === '1') {
+            res.once('close', disconnectCloseObserved);
+          }
+        }
+        return origServerEmit.apply(this, [event, ...args]);
+      });
+    cleanup.push(async () => { serverEmitSpy.mockRestore(); });
+    remote.state.onPost = async ({ rpcMethod }) => {
+      if (rpcMethod === 'tools/list') {
+        listCallCount += 1;
+        disconnectRefreshObserved();
+        await disconnectRefreshGate;
+      }
+      return false;
+    };
+    emitListChanged();
+    const httpAbort = new AbortController();
+    const abortedPost = fetch(bridgeUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer cancel-token',
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-session-id': agyTransport.sessionId!,
+        'x-test-disconnect': '1',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'raw-disconnect-call',
+        method: 'tools/call',
+        params: { name: 'run_tool', arguments: { name: 'tool_0', arguments: { key: 'must-not-run-on-disconnect' } } },
+      }),
+      signal: httpAbort.signal,
+    }).then((res) => res.text());
+    await disconnectRefreshStarted;
+    httpAbort.abort();
+    await expect(abortedPost).rejects.toThrow();
+    await disconnectClosed;
+    releaseDisconnectRefresh();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    remote.state.onPost = async ({ rpcMethod }) => {
+      if (rpcMethod === 'tools/list') {
+        listCallCount += 1;
+      }
+      return false;
+    };
+    const afterCancel = await agyClient.callTool({ name: 'run_tool', arguments: { name: 'tool_0', arguments: { key: 'after-cancel' } } });
+    expect(afterCancel).toMatchObject({ content: [{ type: 'text', text: 'tool_0@sess-2' }] });
+    expect(remote.toolExecutions).toEqual([
+      { name: 'tool_0', sessionId: 'sess-2', args: { key: 'after-cancel' } },
+    ]);
+
+    const countBeforeChurn = listCallCount;
+    emitListChanged();
+    remote.state.onPost = async ({ rpcMethod }) => {
+      if (rpcMethod === 'tools/list') {
+        listCallCount += 1;
+        emitListChanged();
+      }
+      return false;
+    };
+    await expect(
+      agyClient.callTool({ name: 'run_tool', arguments: { name: 'tool_0', arguments: { key: 'stale-churn' } } }),
+    ).rejects.toThrow(/Failed to refresh tool catalog|Tool catalog changed/);
+    expect(listCallCount - countBeforeChurn).toBe(2);
+    expect(remote.toolExecutions).toHaveLength(1);
+  });
 });

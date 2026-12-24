@@ -148,6 +148,7 @@ export class AppConnection {
   private readonly sessions = new WeakMap<Client, ClientSession>();
   private connecting?: Promise<Client>;
   private closed = false;
+  private pendingToolsRefreshNotification = false;
   private toolsVersion = 0;
   private cachedTools?: { client: Client; tools: readonly Tool[] };
   private toolsInFlight?: {
@@ -204,10 +205,17 @@ export class AppConnection {
     }
   }
 
+  private emitToolsListChanged(): void {
+    const notification: AppServerNotification = { method: 'notifications/tools/list_changed' };
+    this.listeners.forEach((listener) => listener(notification));
+  }
+
   private retireIfCurrent(failedClient: Client): void {
     const session = this.sessions.get(failedClient);
     if (!session || this.activeSession !== session) return;
+    this.pendingToolsRefreshNotification = true;
     this.detachSession(session);
+    this.emitToolsListChanged();
     void failedClient.close().catch(() => {});
   }
 
@@ -233,7 +241,7 @@ export class AppConnection {
     });
   }
 
-  private startConnect(recoveredFromExpiry = false): Promise<Client> {
+  private startConnect(): Promise<Client> {
     const client = this.createClient();
     const requestInit = { headers: this.config.headers };
     const url = this.config.plugin ? undefined : new URL(this.config.url);
@@ -268,7 +276,9 @@ export class AppConnection {
       const timer = setTimeout(() => {
         session.retireTimer = undefined;
         if (this.closed || this.activeSession !== session || session.recovery) return;
+        this.pendingToolsRefreshNotification = true;
         this.detachSession(session, { abortInFlightTools: new Error('MCP_APP_CONNECTION_CLOSED') });
+        this.emitToolsListChanged();
         void client.close().catch(() => {});
       }, 0);
       timer.unref?.();
@@ -295,10 +305,10 @@ export class AppConnection {
       client.fallbackNotificationHandler = async (message) => {
         this.listeners.forEach((listener) => listener(message));
       };
-      if (recoveredFromExpiry) {
+      if (this.pendingToolsRefreshNotification) {
+        this.pendingToolsRefreshNotification = false;
         this.invalidateTools();
-        const notification: AppServerNotification = { method: 'notifications/tools/list_changed' };
-        this.listeners.forEach((listener) => listener(notification));
+        this.emitToolsListChanged();
       }
       return client;
     }).catch(async (error) => {
@@ -331,8 +341,10 @@ export class AppConnection {
     if (this.activeSession !== session) {
       return this.getClient(signal);
     }
+    this.pendingToolsRefreshNotification = true;
     this.detachSession(session);
-    const recovery = this.startConnect(true);
+    this.emitToolsListChanged();
+    const recovery = this.startConnect();
     session.recovery = recovery;
     void recovery.catch(() => {});
     void failedClient.close().catch(() => {});
@@ -344,7 +356,7 @@ export class AppConnection {
     signal?.throwIfAborted();
     if (this.closed) throw new Error('MCP_APP_CONNECTION_CLOSED');
     if (!this.connecting) {
-      this.startConnect(false);
+      this.startConnect();
     }
     return this.waitWithSignal(this.connecting!, signal);
   }
@@ -536,6 +548,7 @@ export class AppConnection {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.pendingToolsRefreshNotification = false;
     this.listeners.clear();
     const active = this.activeSession;
     const currentClient = this.client;

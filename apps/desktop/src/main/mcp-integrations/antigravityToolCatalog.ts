@@ -318,6 +318,10 @@ class ObservedStreamableHTTPServerTransport extends StreamableHTTPServerTranspor
     return super.send(message, options);
   }
 
+  protected dropObservedToolCall(id: RequestId): void {
+    this.inFlightToolCalls.delete(id);
+  }
+
   override close(): Promise<void> {
     this.inFlightToolCalls.clear();
     return super.close();
@@ -336,6 +340,7 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
   private refreshSeq = 0;
   private refreshInFlight?: { token: symbol; promise: Promise<void> };
   private readonly pendingClientLists = new Map<RequestId, number>();
+  private readonly pendingHelperCalls = new Map<RequestId, { cancelled: boolean }>();
   private readonly internalListRequests = new Map<
     RequestId,
     { resolve: (tools: Tool[]) => void; reject: (error: unknown) => void }
@@ -413,6 +418,9 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
       }
       await this.refreshInFlight.promise;
     }
+    if (!this.closed && this.definitionsStale) {
+      throw new Error('Tool catalog changed during refresh');
+    }
   }
 
   private dispatchHelperToolCall(
@@ -445,9 +453,49 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
     handler({ ...message, params: { ...params, name: args.name, arguments: forwarded } }, extra);
   }
 
+  private cancelPendingHelperCall(requestId: RequestId): boolean {
+    const pending = this.pendingHelperCalls.get(requestId);
+    if (!pending) return false;
+    pending.cancelled = true;
+    this.pendingHelperCalls.delete(requestId);
+    this.dropObservedToolCall(requestId);
+    return true;
+  }
+
+  override async handleRequest(
+    req: Parameters<StreamableHTTPServerTransport['handleRequest']>[0],
+    res: Parameters<StreamableHTTPServerTransport['handleRequest']>[1],
+    parsedBody?: unknown,
+  ): Promise<void> {
+    const messages = Array.isArray(parsedBody) ? parsedBody : parsedBody ? [parsedBody] : [];
+    const requestIds: RequestId[] = [];
+    for (const item of messages) {
+      if (item && typeof item === 'object' && isJSONRPCRequest(item as JSONRPCMessage)) {
+        requestIds.push((item as Extract<JSONRPCMessage, { id: RequestId }>).id);
+      }
+    }
+    if (requestIds.length > 0) {
+      res.once('close', () => {
+        if (res.writableEnded) return;
+        for (const id of requestIds) {
+          this.cancelPendingHelperCall(id);
+        }
+      });
+    }
+    return super.handleRequest(req, res, parsedBody);
+  }
+
   override set onmessage(handler: Transport['onmessage']) {
     super.onmessage = handler && ((message, extra) => {
-      if (!isJSONRPCRequest(message)) return handler(message, extra);
+      if (!isJSONRPCRequest(message)) {
+        if ('method' in message && message.method === 'notifications/cancelled') {
+          const requestId = (message.params as { requestId?: RequestId } | undefined)?.requestId;
+          if (requestId !== undefined && this.cancelPendingHelperCall(requestId)) {
+            return;
+          }
+        }
+        return handler(message, extra);
+      }
       if (message.method === 'tools/list') {
         this.pendingClientLists.set(message.id, this.catalogVersion);
         return this.listing.run(message.id, () => handler(message, extra));
@@ -460,13 +508,31 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
         this.dispatchHelperToolCall(message, params, handler, extra);
         return;
       }
+      const pendingCall = { cancelled: false };
+      this.pendingHelperCalls.set(message.id, pendingCall);
       void this.ensureFreshDefinitions(handler, extra).then(
         () => {
-          if (this.closed) return;
+          this.pendingHelperCalls.delete(message.id);
+          if (this.closed || pendingCall.cancelled) {
+            this.dropObservedToolCall(message.id);
+            return;
+          }
+          if (this.definitionsStale) {
+            void this.send({
+              jsonrpc: '2.0',
+              id: message.id,
+              error: { code: -32603, message: 'Tool catalog changed during refresh' },
+            }).catch(error => this.onerror?.(error as Error));
+            return;
+          }
           this.dispatchHelperToolCall(message, params, handler, extra);
         },
         () => {
-          if (this.closed) return;
+          this.pendingHelperCalls.delete(message.id);
+          if (this.closed || pendingCall.cancelled) {
+            this.dropObservedToolCall(message.id);
+            return;
+          }
           void this.send({
             jsonrpc: '2.0',
             id: message.id,
@@ -535,6 +601,10 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
     this.declaredTools.clear();
     this.hidden.clear();
     this.pendingClientLists.clear();
+    for (const pending of this.pendingHelperCalls.values()) {
+      pending.cancelled = true;
+    }
+    this.pendingHelperCalls.clear();
     this.helpers = false;
     this.definitionsStale = false;
     this.refreshInFlight = undefined;
