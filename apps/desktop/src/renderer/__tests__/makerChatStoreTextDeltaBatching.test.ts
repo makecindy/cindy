@@ -6213,7 +6213,7 @@ describe('makerChatStore text delta batching', () => {
 
   it.each([
     ['session is not active', { state: 'failed', refusal: 'taskInactive' }],
-    ['[PERMISSION_DENIED] Plugin engine input requires the Worker Lead computer', { state: 'failed', refusal: 'inputNotSupported' }],
+    ['[PERMISSION_DENIED] Plugin engine input requires the Worker Lead computer', { state: 'failed', refusal: 'pluginEngineLeadOnly' }],
     ['[PERMISSION_DENIED] The Host refused this window', { state: 'unconfirmed' }],
   ] as const)('keeps the next remote message waiting after %s', async (reason, expected) => {
     const sent: string[] = [];
