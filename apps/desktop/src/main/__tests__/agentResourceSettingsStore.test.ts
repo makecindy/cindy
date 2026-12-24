@@ -59,12 +59,27 @@ describe('agent resource settings store', () => {
     expect(__testing.normalize({}).maxDelegationDepth).toBe(4);
     expect(__testing.normalize(null).maxDelegationDepth).toBe(4);
     expect(__testing.normalize({ maxDelegationDepth: 0 }).maxDelegationDepth).toBe(0);
-    expect(__testing.normalize({ maxDelegationDepth: 7.9 }).maxDelegationDepth).toBe(7);
+    expect(__testing.normalize({ maxDelegationDepth: 7 }).maxDelegationDepth).toBe(7);
+    expect(__testing.normalize({ maxDelegationDepth: 0.5 }).maxDelegationDepth).toBe(4);
+    expect(__testing.normalize({ maxDelegationDepth: 3.5 }).maxDelegationDepth).toBe(4);
+    expect(__testing.normalize({ maxDelegationDepth: 7.9 }).maxDelegationDepth).toBe(4);
     expect(__testing.normalize({ maxDelegationDepth: 999 }).maxDelegationDepth).toBe(16);
     expect(__testing.normalize({ maxDelegationDepth: -1 }).maxDelegationDepth).toBe(4);
     expect(__testing.normalize({ maxDelegationDepth: '8' }).maxDelegationDepth).toBe(4);
     expect(__testing.normalize({ maxDelegationDepth: Number.NaN }).maxDelegationDepth).toBe(4);
     expect(__testing.normalize({ maxDelegationDepth: Number.POSITIVE_INFINITY }).maxDelegationDepth).toBe(4);
+  });
+
+  it('falls back to 4 when the settings file stores a fractional delegation depth limit', () => {
+    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-resource-depth-'));
+    configureUserDataDir(userDataDir);
+    const file = path.join(userDataDir, 'agent-resource-settings.json');
+    try {
+      fs.writeFileSync(file, JSON.stringify({ maxDelegationDepth: 0.5 }), 'utf-8');
+      expect(readAgentResourceSettings().maxDelegationDepth).toBe(4);
+    } finally {
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    }
   });
 
   it('defaults toolchain thread cap to off and only accepts literal true', () => {

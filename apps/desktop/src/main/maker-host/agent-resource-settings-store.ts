@@ -67,6 +67,7 @@ function normalize(raw: unknown): AgentResourceSettings {
     maxDelegationDepth:
       typeof r.maxDelegationDepth === 'number'
       && Number.isFinite(r.maxDelegationDepth)
+      && Number.isInteger(r.maxDelegationDepth)
       && r.maxDelegationDepth >= 0
         ? clampInt(r.maxDelegationDepth, 0, MAX_DELEGATION_DEPTH_CAP)
         : DEFAULTS.maxDelegationDepth,
