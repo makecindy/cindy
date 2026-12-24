@@ -320,6 +320,40 @@ it.each(['ingress', 'upstream-413', 'upstream-400'] as const)(
   },
 );
 
+it('uses the spooled Responses audio once when size control returns no body and rejects unfit history locally', async () => {
+  const received: unknown[] = [];
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    received.push(JSON.parse(Buffer.concat(chunks).toString()));
+    res.end('ok');
+  });
+  const port = await listenOnAvailableLoopbackPort(upstream);
+  cleanup.push(() => new Promise(resolve => upstream.close(() => resolve())));
+  const control = vi.fn(async () => null);
+  const prepare = vi.fn(async () => '/tmp/take.wav');
+  const proxy = await createAnthropicCompatProxy({
+    upstream: `http://127.0.0.1:${port}`, transformRequest: [], maxRequestBodyBytes: 1024,
+    requestTooLargeMessage: 'Start a new conversation.',
+    requestSizeController: { format: () => 'responses', control },
+    oversizedRequestRecovery: () => (body, target) => recoverInlineAttachments(body, target, prepare),
+  });
+  cleanup.push(() => proxy.dispose());
+  const send = (input: unknown[]) => fetch(`${proxy.url}/v1/responses`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input }),
+  });
+  const audio = { type: 'input_audio', audio_url: `data:audio/wav;base64,${Buffer.alloc(3000, 1).toString('base64')}` };
+  const output = { type: 'function_call_output', call_id: 'listen', output: [audio] };
+  const ok = await send([output]);
+  expect(await ok.text()).toBe('ok');
+  expect(control).toHaveBeenCalledOnce();
+  const rejected = await send([{ role: 'user', content: [audio] }]);
+  expect(rejected.status).toBe(413);
+  expect(await rejected.json()).toEqual({ error: { type: 'request_too_large', reason: 'attachment_recovery_unavailable', message: 'Start a new conversation.' } });
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(received).toEqual([{ input: [{ ...output, output: [{ type: 'input_text', text: expect.stringContaining('take.wav') }] }] }]);
+});
+
 it.each(['format-unknown', 'error'] as const)('logs %s without changing the forwarded request', async reason => {
   let received: Buffer | undefined;
   const upstream = createServer(async (req, res) => {
@@ -343,7 +377,7 @@ it.each(['format-unknown', 'error'] as const)('logs %s without changing the forw
   expect(received).toEqual(raw);
   expect(info).toHaveBeenCalledWith('request size control skipped', {
     reqId: expect.any(Number), reason, originalBytes: raw.length, imageCount: 1,
-    ...(reason === 'error' ? { errorType: 'TypeError' } : {}),
+    ...(reason === 'error' ? { errorType: 'TypeError', failureCode: 'unknown' } : {}),
   });
   expect(JSON.stringify([info.mock.calls, warn.mock.calls])).not.toContain('bearer-secret');
   if (reason === 'format-unknown') expect(control).not.toHaveBeenCalled();

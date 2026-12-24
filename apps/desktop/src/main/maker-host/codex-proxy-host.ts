@@ -69,6 +69,7 @@ import {
   createXaiModelInputRecoveryRule,
   createXaiModelInputSanitizeTransform,
   countInlineRequestImages,
+  requestSizeFailureCode,
   createVllmResponsesCompatibilityRule,
   sanitizeXaiModelInputBody,
   sanitizeXaiModelInputFromBody,
@@ -265,6 +266,7 @@ export interface CodexProxyHostPorts {
 const CODEX_PROXY_MAX_REQUEST_BODY_BYTES = 42 * 1024 * 1024;
 const CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES = 12 * 1024 * 1024;
 const CODEX_WEBSOCKET_MESSAGE_TARGET_BYTES = 8 * 1024 * 1024;
+const CODEX_REQUEST_TOO_LARGE_MESSAGE = '对话过大，请新建对话。';
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
@@ -4437,7 +4439,7 @@ async function createCodexProxyHandle(
     ctx: { url: string; headers: Readonly<Record<string, string>> },
     signal: AbortSignal,
     onUsage: (record: (body: unknown) => void) => void,
-  ): Promise<Buffer> => {
+  ): Promise<Buffer | null> => {
     if (ports.transformWebSocketModelRequest && !guestProviderId) {
       const sessionId = sessionIdFromHeaders(ctx.headers);
       if (sessionId) {
@@ -4467,6 +4469,12 @@ async function createCodexProxyHandle(
       }
     }
     const context = { reqId: 0, method: 'POST', url: ctx.url, headers: ctx.headers };
+    let recover: ReturnType<typeof attachmentRecovery> = null;
+    let failureCode = 'recovery-unavailable';
+    if (fullReplay && request.length > CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES) {
+      try { recover = attachmentRecovery(context); }
+      catch (error) { failureCode = requestSizeFailureCode(error); }
+    }
     try {
       const controlled = await requestSizeController.control(request, 'responses', {
         context, signal, route: requestSizeController.route?.(context, parsed) ?? {},
@@ -4481,21 +4489,26 @@ async function createCodexProxyHandle(
           removedImages: controlled.removedImages, reason: controlled.reason });
       }
     } catch (error) {
-      log.info('request size control skipped', { reqId: 0, reason: 'error', originalBytes: request.length,
+      signal.throwIfAborted();
+      log.info('request size control skipped', { reqId: 0, reason: 'error', failureCode: requestSizeFailureCode(error), originalBytes: request.length,
         imageCount: countInlineRequestImages(request, 'responses'), errorType: error instanceof Error ? 'Error' : typeof error });
     }
     if (!fullReplay || request.length <= CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES) return request;
-    const recover = attachmentRecovery({ reqId: 0, method: 'POST', url: ctx.url, headers: ctx.headers });
+    signal.throwIfAborted();
     let recovered: Buffer | null = null;
     try {
-      recovered = recover
-        ? await recoverOversizedMessage(request, CODEX_WEBSOCKET_MESSAGE_TARGET_BYTES, body => recover(body, CODEX_WEBSOCKET_MESSAGE_TARGET_BYTES), signal)
-        : null;
-    } catch {
+      if (recover) {
+        failureCode = 'recovery-insufficient';
+        recovered = await recoverOversizedMessage(request, CODEX_WEBSOCKET_MESSAGE_TARGET_BYTES,
+          body => recover(body, CODEX_WEBSOCKET_MESSAGE_TARGET_BYTES), signal);
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      failureCode = requestSizeFailureCode(error);
     }
     if (!recovered) {
-      log.warn('oversized websocket request forwarded unchanged', { bytes: request.length });
-      return request;
+      log.warn('oversized websocket request rejected', { bytes: request.length, failureCode });
+      return null;
     }
     log.info('oversized websocket attachments preserved outside request', {
       originalBytes: request.length, recoveredBytes: recovered.length,
@@ -4763,6 +4776,7 @@ async function createCodexProxyHandle(
           markWebSocketAccessFallback(ctx.headers, Boolean(guestProviderId), fallbackSessionId);
           throw new Error('CODEX_WEBSOCKET_ACCESS_REVOKED');
         }
+        if (fitted === null) return null;
         if (restricted === null && restrictSubscriptionRequest(body, fastSessionId, fastProviderId) !== null) {
           const fittedParsed: unknown = JSON.parse(fitted.toString('utf8'));
           const lateRestricted = restrictSubscriptionRequest(fittedParsed, fastSessionId, fastProviderId);
@@ -4818,6 +4832,9 @@ async function createCodexProxyHandle(
           }
         }
       },
+      Buffer.from(JSON.stringify({ type: 'error', status: 413,
+        error: { type: 'request_too_large', code: 'request_too_large', message: CODEX_REQUEST_TOO_LARGE_MESSAGE },
+      })),
     );
   };
   const observeGuestUsage: ResponseObserver = ctx => {
@@ -5099,6 +5116,7 @@ async function createCodexProxyHandle(
     ),
     localResponseObserver: composeResponseObservers(observeGuestUsage, observeUsagePricing),
     maxRequestBodyBytes: CODEX_PROXY_MAX_REQUEST_BODY_BYTES,
+    requestTooLargeMessage: CODEX_REQUEST_TOO_LARGE_MESSAGE,
     oversizedRequestRecovery: attachmentRecovery,
     requestSizeController,
     debugDumpRequestBody: process.env.XDT_PROXY_DUMP_REQUEST_BODY === '1',

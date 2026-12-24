@@ -1,7 +1,7 @@
 import { installResponseGuard } from './response-guard.js';
 import { collectRecoverableBody, reserveAttachmentTransferDisk } from './oversized-attachments.js';
 import { countInlineRequestImages, mergeRequestSizeBudgets, requestSizeBudgetAfterRejection, requestSizeModelFamily, withParsedBodyHint, type ImageRouteInfo, type RequestSizeBudget, type WireFormat } from './request-size-control.js';
-import { classifyRequestSizeError, type RequestSizeError } from './request-size-errors.js';
+import { classifyRequestSizeError, requestSizeFailureCode, type RequestSizeError } from './request-size-errors.js';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest, type ClientRequest, type IncomingMessage, type RequestOptions, type Server, type ServerResponse } from 'node:http';
@@ -655,6 +655,7 @@ function respondRequestTooLarge(opts: {
   declaredBytes: number | null;
   receivedBytes: number;
   anthropicRequestErrors?: boolean;
+  requestTooLargeMessage?: string;
   reason?: 'request_body_too_large' | 'attachment_recovery_storage_exhausted'
     | 'attachment_recovery_unavailable' | 'recovered_body_too_large';
 }): void {
@@ -672,9 +673,9 @@ function respondRequestTooLarge(opts: {
   const payload = Buffer.from(JSON.stringify({
     ...(opts.anthropicRequestErrors ? { type: 'error' } : {}),
     error: {
-      type: opts.anthropicRequestErrors ? 'request_too_large' : 'proxy_error',
+      type: opts.anthropicRequestErrors || (!storageExhausted && opts.requestTooLargeMessage) ? 'request_too_large' : 'proxy_error',
       reason: opts.reason ?? 'request_body_too_large',
-      message: storageExhausted ? 'Not enough free disk space to recover this request. Free disk space and retry; the original conversation is unchanged.' : `request body too large: ${opts.declaredBytes ?? `>${opts.receivedBytes}`} bytes exceeds proxy limit of ${opts.limitBytes} bytes`,
+      message: storageExhausted ? 'Not enough free disk space to recover this request. Free disk space and retry; the original conversation is unchanged.' : opts.requestTooLargeMessage ?? `request body too large: ${opts.declaredBytes ?? `>${opts.receivedBytes}`} bytes exceeds proxy limit of ${opts.limitBytes} bytes`,
     },
   }));
   res.writeHead(storageExhausted ? 507 : 413, {
@@ -2390,7 +2391,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     const logRequestSizeSkip = (reason: string, body: Buffer, error?: unknown) => {
       logger.info?.('request size control skipped', {
         reqId, reason, originalBytes: body.length, imageCount: countInlineRequestImages(body),
-        ...(error === undefined ? {} : { errorType: error instanceof TypeError ? 'TypeError'
+        ...(error === undefined ? {} : { failureCode: requestSizeFailureCode(error), errorType: error instanceof TypeError ? 'TypeError'
           : error instanceof SyntaxError ? 'SyntaxError' : error instanceof RangeError ? 'RangeError'
           : error instanceof Error ? 'Error' : typeof error }),
       });
@@ -2480,7 +2481,15 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           const controlled = await controlRequestBody(raw, parsedHint, format, body.signal, {
             spoolSource: { filePath: body.filePath, bytes: body.bytes },
           });
-          if (!controlled) return null;
+          if (!controlled) {
+            if (!recoverOversized || format !== 'responses' || !raw.includes('"audio_url"')) return null;
+            body.signal.throwIfAborted();
+            const recovered = await recoverOversized(body, maxBodyBytes);
+            if (!recovered || recovered.length > maxBodyBytes) return null;
+            await replayStore.adoptSpoolFile(body.filePath, body.bytes, raw);
+            sizeControlledAtIngress = true;
+            return recovered;
+          }
           await replayStore.adoptSpoolFile(body.filePath, body.bytes, raw);
           sizeControlledAtIngress = true;
           ingressParsedBody = controlled.parsedBody;
@@ -2490,8 +2499,9 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           });
           return controlled.body;
         } catch (error) {
+          if (error instanceof Error && error.message === 'RECOVERY_STORAGE_EXHAUSTED') throw error;
           if (raw) logRequestSizeSkip('error', raw, error);
-          else logger.info?.('request size control skipped', { reqId, reason: 'error', originalBytes: body.bytes, imageCount: 0, errorType: 'Error' });
+          else logger.info?.('request size control skipped', { reqId, reason: 'error', originalBytes: body.bytes, imageCount: 0, errorType: 'Error', failureCode: requestSizeFailureCode(error) });
           return null;
         }
       }
@@ -2605,6 +2615,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     if (declaredLimit !== undefined && Number.isFinite(declaredBytes) && declaredBytes > declaredLimit) {
       respondRequestTooLarge({
         req, res, logger, reqId, method, url, headers,
+        requestTooLargeMessage: opts.requestTooLargeMessage,
         limitBytes: maxBodyBytes,
         anthropicRequestErrors: opts.anthropicRequestErrors,
         declaredBytes,
@@ -2639,6 +2650,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         const recoveryReason = (err as { recoveryReason?: string }).recoveryReason;
         respondRequestTooLarge({
           req, res, logger, reqId, method, url, headers,
+          requestTooLargeMessage: opts.requestTooLargeMessage,
           limitBytes: maxBodyBytes,
           anthropicRequestErrors: opts.anthropicRequestErrors,
           reason: msg === 'RECOVERY_STORAGE_EXHAUSTED' ? 'attachment_recovery_storage_exhausted'
@@ -2731,7 +2743,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           if (message === 'REQUEST_TEXT_TOO_LARGE') {
             logger.warn?.('request text exceeds local size budget', { reqId, bytes: rawBody.length });
             res.writeHead(413, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
-            res.end(JSON.stringify({ error: { type: 'request_too_large', message: 'Request text exceeds the local 32 MiB request budget after image recovery.' } }));
+            res.end(JSON.stringify({ error: { type: 'request_too_large', message: opts.requestTooLargeMessage ?? 'Request text exceeds the local 32 MiB request budget after image recovery.' } }));
             return null;
           }
           logRequestSizeSkip('error', rawBody, error);
@@ -2786,6 +2798,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       if (localRawBody.length > maxBodyBytes) {
         respondRequestTooLarge({
           req, res, logger, reqId, method, url, headers,
+          requestTooLargeMessage: opts.requestTooLargeMessage,
           limitBytes: maxBodyBytes,
           declaredBytes: Number.isFinite(declaredBytes) ? declaredBytes : null,
           receivedBytes: localRawBody.length,
@@ -2920,6 +2933,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     if (outBody.length > maxBodyBytes) {
       respondRequestTooLarge({
         req, res, logger, reqId, method, url, headers,
+        requestTooLargeMessage: opts.requestTooLargeMessage,
         limitBytes: maxBodyBytes,
         declaredBytes: Number.isFinite(declaredBytes) ? declaredBytes : null,
         receivedBytes: outBody.length,

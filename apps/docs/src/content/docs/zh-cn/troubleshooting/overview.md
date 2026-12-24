@@ -16,6 +16,7 @@ sources:
   - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/remote-ssh/connect-failure.ts"
+  - "apps/desktop/src/main/maker-host/codex-proxy-host.ts"
   - "apps/desktop/src/main/maker-ipc/botCompactRuntimeRefresh.ts"
   - "apps/desktop/src/renderer/features/bots/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
@@ -31,6 +32,7 @@ verifiedRevision: cb7d9ef6e063877622193eb53555601b9301fb4f
 - **任务因共享权限变更而中断**。先核对已经生成的文件、提交或发出的消息，避免重复操作。等共享恢复，或在原任务里切换到可用模型，再点错误提示中的 **重试**。
 - **插件引擎启动时提示所选模型不可用**。如果桌面端显示 **换个模型**，点它为当前任务选择可用模型，再点 **重试** 发送队首的原消息。只打开选择器不会发送消息。
 - 当 Codex 显示“本次请求超出可用预算。”时，可以等额度调整或重置后再试，也可以手动选择还有可用额度的模型连接。
+- 如果 Codex 提示“对话过大，请新建对话”，请新建任务，带上原任务的关键结论和接下来需要的文件。反复重试会再次发送同一段过大的历史记录。
 - **模型返回 400**：先在原任务中记下模型和来源。在模型连接设置核对服务地址、接口协议和模型 ID，然后在新任务里用一条纯文字消息重试。供应商返回的说明可以区分模型不支持某项输入和请求参数错误。
 - **手机找不到电脑**：核对账号和版本，检查电脑是否在线以及是否开启同账号设备控制。[手机连接步骤](/docs/zh-cn/devices/mobile/)
 - **SSH 密钥代理不可用**：打开远端机器的 **管理密钥**，检查所选密钥对应的代理。[SSH 连接步骤](/docs/zh-cn/devices/ssh/)

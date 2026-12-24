@@ -7,6 +7,32 @@ export interface RequestSizeError {
   mimeType?: string;
 }
 
+export function requestSizeFailureCode(error: unknown): string {
+  if (!(error instanceof Error)) return 'unknown';
+  if (error.name === 'AbortError') return 'aborted';
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code && ['ENOSPC', 'EDQUOT', 'EACCES', 'EPERM', 'EROFS', 'ENOENT', 'EIO', 'ELOOP', 'ENOTDIR', 'EISDIR', 'EINVAL',
+    'SQLITE_FULL', 'SQLITE_BUSY'].includes(code)) return code;
+  switch (error.message) {
+    case 'REQUEST_TEXT_TOO_LARGE': return 'text-too-large';
+    case 'REQUEST_TOO_LARGE': return 'request-too-large';
+    case 'RECOVERY_STORAGE_EXHAUSTED': return 'storage-exhausted';
+    case 'invalid image base64': return 'invalid-image-base64';
+    case 'Invalid attachment base64':
+    case 'Invalid base64 padding': return 'invalid-attachment-base64';
+    case 'Invalid attachment data URL':
+    case 'Unsupported escaped attachment encoding': return 'invalid-attachment-encoding';
+    case 'Attachment recovery owner changed':
+    case 'cindy-media: data owner changed during reference ingest': return 'owner-changed';
+    case 'Attachment preservation unavailable': return 'preservation-unavailable';
+    case 'Recovered attachment path changed': return 'path-changed';
+    case 'Invalid attachment directory': return 'invalid-directory';
+    case 'Recovered attachment verification failed': return 'verification-failed';
+  }
+  if (error instanceof SyntaxError || /^(?:invalid JSON |unterminated JSON string)/.test(error.message)) return 'invalid-json';
+  return 'unknown';
+}
+
 const bytes = (value: string, unit: string): number => Math.floor(Number(value.replace(/,/g, '')) * (unit.toLowerCase().startsWith('m') ? 1024 * 1024 : unit.toLowerCase().startsWith('k') ? 1024 : 1));
 
 export function classifyRequestSizeError(input: string): RequestSizeError {

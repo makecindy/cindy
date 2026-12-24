@@ -16,6 +16,7 @@ sources:
   - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/remote-ssh/connect-failure.ts"
+  - "apps/desktop/src/main/maker-host/codex-proxy-host.ts"
   - "apps/desktop/src/main/maker-ipc/botCompactRuntimeRefresh.ts"
   - "apps/desktop/src/renderer/features/bots/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
@@ -31,6 +32,7 @@ Copy the code from the message and search this site, or open the [error code ref
 - **A task stops because shared model access changed.** Check any files, commits, or messages the task already produced to avoid repeating completed actions. Wait for access to return or switch to an available model in the same task, then select **Retry** in the error banner.
 - **A plugin engine reports that the selected model is unavailable at startup.** If **Choose another model** appears on desktop, select an available model for this task, then click **Retry** to send the original queued message. Opening the picker leaves the message in the queue.
 - If Codex shows “This request exceeds the available budget.”, try again after the budget is adjusted or resets, or manually select a model connection with available budget.
+- If Codex reports that the conversation is too large, start a new task. Include the key conclusions from the original task and only the files needed for the next step. Retrying sends the same oversized history again.
 - **Model returned HTTP 400** — Note the model and provider used in the task. Check the endpoint, protocol and model ID in the connection settings. Try a short text-only message in a new task. The provider's response may identify an unsupported input or invalid parameter.
 - **Phone cannot find computer** — Check the account, edition, computer status and same-account control permission. [Connect a phone](/docs/en/devices/mobile/)
 - **SSH key agent unavailable** — Open the remote machine's key manager and check the agent holding the selected key. [Connect an SSH host](/docs/en/devices/ssh/)

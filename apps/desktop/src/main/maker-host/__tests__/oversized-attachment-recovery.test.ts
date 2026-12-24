@@ -510,8 +510,8 @@ it.each(['no-db', 'no-session', 'invalid-session', 'session-missing', 'session-d
   },
 );
 
-it('preserves the original request on controller errors and logs only the error type', async () => {
-  state.ingest.mockRejectedValue(new TypeError('private content /secret/path bearer-secret'));
+it.each([['ENOSPC', 'ENOSPC'], ['private-code', 'unknown']])('preserves the request and logs only a safe failure stage and code for %s', async (code, failureCode) => {
+  state.ingest.mockRejectedValue(Object.assign(new TypeError('private content /secret/path bearer-secret'), { code }));
   const prepare = vi.fn(async () => null);
   const controller = createRequestSizeController(() => state.resolved, { prepare });
   const raw = Buffer.from(JSON.stringify({ input: [{ role: 'user', content: [pngBlock()] }] }));
@@ -519,7 +519,7 @@ it('preserves the original request on controller errors and logs only the error 
     context: { reqId: 74, method: 'POST', url: '/v1/responses', headers: {} } })).toBeNull();
   expect(prepare).toHaveBeenCalledOnce();
   expect(state.info).toHaveBeenCalledExactlyOnceWith('request size control skipped', {
-    reqId: 74, reason: 'error', originalBytes: raw.length, imageCount: 1, errorType: 'TypeError',
+    reqId: 74, reason: 'error', originalBytes: raw.length, imageCount: 1, errorType: 'TypeError', stage: 'attachment-commit', failureCode,
   });
 });
 

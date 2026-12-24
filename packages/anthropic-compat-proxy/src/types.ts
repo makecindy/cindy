@@ -168,6 +168,7 @@ export interface ProxyOptions {
   recoveryRules?: RecoveryRule[];
   host?: string;
   maxRequestBodyBytes?: number;
+  requestTooLargeMessage?: string;
   oversizedRequestRecovery?: OversizedRequestRecovery;
   oversizedRequestCompactor?: OversizedRequestCompactor;
   requestSizeController?: RequestSizeController;

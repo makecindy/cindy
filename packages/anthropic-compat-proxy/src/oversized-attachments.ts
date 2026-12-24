@@ -160,7 +160,7 @@ async function tokenizeStrings(body: OversizedBody, limit: number): Promise<Toke
   let previousString = '';
   let lastDelimiter = '';
   let attachmentValue = false;
-  const attachmentKeys = new Set(['image_url', 'url', 'file_data', 'data']);
+  const attachmentKeys = new Set(['image_url', 'audio_url', 'url', 'file_data', 'data']);
   const emit = (text: string) => {
     outputBytes += Buffer.byteLength(text);
     if (outputBytes > limit) throw new Error('REQUEST_TOO_LARGE');
@@ -240,7 +240,7 @@ type RecordValue = Record<string, unknown>;
 const record = (v: unknown): v is RecordValue => !!v && typeof v === 'object' && !Array.isArray(v);
 interface Candidate { parent: unknown[]; index: number; marker: string; mimeType: string; filename?: string; textType: string }
 
-function findCandidates(value: unknown, parts: Map<string, StringPart>, result: Candidate[]): void {
+function findCandidates(value: unknown, parts: Map<string, StringPart>, result: Candidate[], toolOutputs?: Set<unknown>): void {
   if (Array.isArray(value)) {
     for (const [index, child] of value.entries()) {
       if (record(child)) {
@@ -254,6 +254,10 @@ function findCandidates(value: unknown, parts: Map<string, StringPart>, result: 
         else if ((child.type === 'image' || child.type === 'document') && record(child.source) && child.source.type === 'base64') {
           data = child.source.data;
           if (typeof child.source.media_type === 'string') mimeType = child.source.media_type;
+        } else if (child.type === 'input_audio' && toolOutputs?.has(value) && typeof child.audio_url === 'string'
+          && /^data:audio\/[\w.+-]/i.test(parts.get(child.audio_url)?.prefix ?? '')) {
+          data = child.audio_url;
+          textType = 'input_text';
         } else if (child.type === 'input_audio' && record(child.input_audio)) {
           data = child.input_audio.data;
           if (typeof child.input_audio.format === 'string') mimeType = `audio/${child.input_audio.format}`;
@@ -264,10 +268,10 @@ function findCandidates(value: unknown, parts: Map<string, StringPart>, result: 
           continue;
         }
       }
-      findCandidates(child, parts, result);
+      findCandidates(child, parts, result, toolOutputs);
     }
   } else if (record(value)) {
-    for (const child of Object.values(value)) findCandidates(child, parts, result);
+    for (const child of Object.values(value)) findCandidates(child, parts, result, toolOutputs);
   }
 }
 
@@ -285,14 +289,14 @@ async function decodeAttachment(part: StringPart, dest: string, signal: AbortSig
       if (chunk.includes('\\')) throw new Error('Unsupported escaped attachment encoding');
       if (!started) {
         prefix += chunk;
-        if (prefix.startsWith('data:')) {
+        if (/^data:/i.test(prefix)) {
           const comma = prefix.indexOf(',');
           if (comma === -1) {
             if (prefix.length > 1024) throw new Error('Invalid attachment data URL');
             continue;
           }
           const header = /^data:([\w.+/-]+);base64$/i.exec(prefix.slice(0, comma));
-          if (!header) throw new Error('Invalid attachment data URL');
+          if (!header || (/^audio\//i.test(header[1]) && !/^audio\/[\w.+-]+$/i.test(header[1]))) throw new Error('Invalid attachment data URL');
           mime = header[1];
           chunk = prefix.slice(comma + 1);
         } else chunk = prefix;
@@ -331,7 +335,12 @@ export async function recoverInlineAttachments(
     const value: unknown = JSON.parse(json);
     const candidates: Candidate[] = [];
     if (record(value)) {
-      if (Array.isArray(value.input)) findCandidates(value.input, parts, candidates);
+      if (Array.isArray(value.input)) {
+        const toolOutputs = new Set(value.input.filter(item => record(item)
+          && (item.type === 'function_call_output' || item.type === 'custom_tool_call_output')
+          && Array.isArray(item.output)).map(item => item.output));
+        findCandidates(value.input, parts, candidates, toolOutputs);
+      }
       if (Array.isArray(value.messages)) findCandidates(value.messages, parts, candidates);
     }
     let estimatedBytes = body.bytes;

@@ -5,7 +5,7 @@ import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from '
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
-import { requestSizeBudgetAfterRejection, requestSizeModelFamily, countInlineRequestImages, hasRequestMediaMarkers, DEFAULT_REQUEST_SIZE_TRIGGER, controlRequestSize, recoverInlineAttachments, type ImageRouteInfo, type InlineImagePreprocessor, type OversizedRequestRecovery, type RequestSizeController } from '@cindy/anthropic-compat-proxy';
+import { requestSizeBudgetAfterRejection, requestSizeFailureCode, requestSizeModelFamily, countInlineRequestImages, hasRequestMediaMarkers, DEFAULT_REQUEST_SIZE_TRIGGER, controlRequestSize, recoverInlineAttachments, type ImageRouteInfo, type InlineImagePreprocessor, type OversizedRequestRecovery, type RequestSizeController } from '@cindy/anthropic-compat-proxy';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions, mediaRefs } from '../localDb/schema.js';
 import { addRef, removeRefById } from '../cindy-media/ledger.js';
@@ -214,6 +214,7 @@ function createRequestSizeController(
         return null;
       }
       let imageCount = 0;
+      let stage = 'session-lookup';
       const countingPreprocessor: InlineImagePreprocessor = {
         prepare: async input => {
           const result = await preprocessor.prepare(input);
@@ -227,11 +228,12 @@ function createRequestSizeController(
         reason,
         originalBytes: body.length,
         imageCount: error === undefined ? imageCount : countInlineRequestImages(body, format),
-        ...(error === undefined ? {} : { errorType: error instanceof TypeError ? 'TypeError'
+        ...(error === undefined ? {} : { stage, failureCode: requestSizeFailureCode(error), errorType: error instanceof TypeError ? 'TypeError'
           : error instanceof SyntaxError ? 'SyntaxError' : error instanceof RangeError ? 'RangeError'
           : error instanceof Error ? 'Error' : typeof error }),
       });
       const compressOnly = async (reason: string) => {
+        stage = 'image-preprocessing';
         const result = await controlRequestSize(body, format,
           { ...policy, preprocessor: countingPreprocessor, allowRemoval: false },
           async () => { throw new Error('Image preservation unavailable'); });
@@ -241,9 +243,23 @@ function createRequestSizeController(
       try {
         const hostedId = resolveSession(policy.context?.headers ?? {});
         const hosted = hostedId ? hostedAttachmentPreservation(hostedId) : undefined;
-        if (hosted) return await hosted(policy.signal, preserve => controlRequestSize(
-          body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve,
-        ));
+        const run = (batch: PreserveAttachmentBatch) => {
+          stage = 'attachment-preservation';
+          return batch(policy.signal, async preserve => {
+            stage = 'media-processing';
+            const result = await controlRequestSize(body, format,
+              { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor },
+              async (...args) => {
+                stage = 'attachment-staging';
+                const file = await preserve(...args);
+                stage = 'media-processing';
+                return file;
+              });
+            stage = 'attachment-commit';
+            return result;
+          });
+        };
+        if (hosted) return await run(hosted);
         const snapshot = getCurrentDbClientSnapshot();
         if (!snapshot) return await compressOnly('no-db');
         const db = snapshot.client.drizzle;
@@ -261,9 +277,7 @@ function createRequestSizeController(
             throw new Error('Attachment recovery owner changed');
           }
         };
-        return await attachmentPreservation(sessionId, assertCurrent)(policy.signal, preserve => controlRequestSize(
-          body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve,
-        ));
+        return await run(attachmentPreservation(sessionId, assertCurrent));
       } catch (error) {
         if (error instanceof Error && error.message === 'REQUEST_TEXT_TOO_LARGE') throw error;
         skipped('error', error);
