@@ -17,6 +17,7 @@ import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, readModelGr
 import type { AutoUsageSample } from '../autoUsageProfile.js';
 import type { ModelGroupSessionBinding } from '../sessionBindings.js';
 import { createModelGroupSessionStart } from '../sessionStart.js';
+import { clearRouteSourceFailure, recordRouteSourceFailure, routeSourceCooldownUntil } from '../sourceCooldown.js';
 import type { ModelGroupSwitchOfferSessionRow } from '../switchOffer.js';
 
 const sources = ['first-source', 'second-source'] as const;
@@ -451,6 +452,7 @@ it('skips cooling flat local accounts and treats credits-only custom-route pools
     { id: 'second', label: 'Second subscription', paused: false, usable: true, running: 0 },
   ];
   host.coolingAccounts.add('openai:default');
+  host.coolingAccountScopes.set('openai:default', { 'model:gpt-6': Date.now() + 3 * 3_600_000 });
   host.route = {
     ...route,
     id: 'flat-cooling-test',
@@ -463,8 +465,14 @@ it('skips cooling flat local accounts and treats credits-only custom-route pools
   };
   const flatResolved = await resolver.resolve({ selection: { type: 'route', id: 'flat-cooling-test' }, dryRun: true });
   expect(flatResolved).toMatchObject({ outcome: 'routed', route: { providerId: 'openai', accountId: 'second' } });
-  expect(flatResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'unavailable' });
+  expect(flatResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'limited' });
+  expect(flatResolved.trace[0]).toHaveProperty('limitedUntilMs');
 
+  host.coolingAccountScopes.set('openai:default', { '': Date.now() + 2 * 60_000 });
+  const failureResolved = await resolver.resolve({ selection: { type: 'route', id: 'flat-cooling-test' }, dryRun: true });
+  expect(failureResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'unavailable' });
+
+  host.coolingAccountScopes.delete('openai:default');
   host.coolingAccounts.clear();
   host.poolScheduling.mockImplementation(async (_providerId: unknown, _model: unknown, opts?: unknown) => {
     const excludeCredits = Boolean(opts && typeof opts === 'object' && (opts as { excludeCreditsFallback?: boolean }).excludeCreditsFallback);
@@ -880,6 +888,36 @@ it('routes to a provider computer group with a healthy remote member even when t
   };
   expect(await resolver.resolve({ selection: { type: 'route', id: host.route.id }, dryRun: true }))
     .toMatchObject({ outcome: 'routed', route: { providerId: 'openai' } });
+});
+
+it('prepares a new child on the backup after the source cooldown expires while the matching account is limited', async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  const scope = 'load-test-owner';
+  const primary = { agentKind: 'codex', providerId: 'openai', model: 'gpt-6' } as const;
+  const backup = { ...primary, providerId: 'second-source' };
+  const reserve = { ...primary, providerId: 'first-source' };
+  const primaryAccount = { ...primary, accountId: 'default' };
+  host.route = { ...route, id: 'child-account-cooling', strategy: 'order', candidates: [primary, backup, reserve] };
+  host.accounts = [{ id: 'default', label: 'Primary', paused: false, usable: true, running: 0 }];
+  const start = createModelGroupSessionStart({
+    resolve: resolver.resolve, commit: resolver.commit, bind: vi.fn(), writeNote: vi.fn(),
+    t: key => key, locale: () => 'en', locationName: id => id, now: Date.now, createToken: () => 'child',
+  });
+  const prepare = () => start.prepare('child-account-cooling', { keptModelName: 'gpt-6', throwOnResolveError: true });
+
+  try {
+    expect((await prepare())?.route).toMatchObject(primary);
+    recordRouteSourceFailure(scope, primaryAccount, 'connection', { now });
+    host.coolingAccounts.add('openai:default');
+    host.coolingAccountScopes.set('openai:default', { 'model:gpt-6': now + 60 * 60_000 });
+    clock.mockReturnValue(now + 120_000);
+    expect(routeSourceCooldownUntil(scope, primaryAccount, Date.now())).toBeNull();
+    expect((await prepare())?.route).toMatchObject(backup);
+  } finally {
+    clock.mockRestore();
+    clearRouteSourceFailure(scope, primaryAccount);
+  }
 });
 
 it('skips single-account local pools when cooling, live-cached exhausted, empty, or plugin pool limited/unavailable', async () => {
