@@ -65,6 +65,10 @@ function stoppedError(): Error {
   return new DOMException('The shared conversation was stopped before it reached the other computer.', 'AbortError');
 }
 
+function cancelledSendError(): Error {
+  return new DOMException('The message was cancelled before delivery to the other computer.', 'AbortError');
+}
+
 function replayKey(args: unknown[]): string | null {
   const request = args[0] as { op?: unknown; runId?: unknown; callId?: unknown } | undefined;
   if (args.length !== 1 || !request || typeof request !== 'object') return null;
@@ -97,6 +101,7 @@ interface Entry {
   state: 'opening' | 'open' | 'stopping' | 'closed';
   stopping: Promise<void> | null;
   closedNotified: boolean;
+  readonly unwritten: Set<AbortController>;
   release(): void;
 }
 
@@ -165,6 +170,12 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
       let claimed = false;
       let writes = 0;
       let reply: ShareOutboundReply;
+      const breach = () => {
+        const reason = outboundError(CONTRACT, presented === 0
+          ? 'the link wrote the request without calling preSend' : 'the link wrote the same request more than once');
+        invalidate(reason);
+        return reason;
+      };
       try {
         reply = await ports.send(wirePeer, args, {
           beforeDispatch() {
@@ -190,16 +201,12 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
           },
         });
       } catch (error) {
+        if (writes > 1 || (writes > 0 && presented === 0)) throw breach();
         if (abort.signal.aborted) throw abort.signal.reason as Error;
         if (error instanceof Error && error.name === 'AbortError') throw error;
         throw remoteAgentLinkError(error, wirePeer);
       }
-      if (presented === 0 || writes > 1) {
-        const reason = outboundError(CONTRACT, presented === 0
-          ? 'the link wrote the request without calling preSend' : 'the link wrote the same request more than once');
-        invalidate(reason);
-        throw reason;
-      }
+      if (presented === 0 || writes > 1) throw breach();
       checkLink();
       if (reply.ok) return reply.result;
       throw remoteAgentLinkError(reply.error ?? {}, wirePeer);
@@ -252,9 +259,16 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
   function finish(entry: Entry, reason: string) {
     if (entry.state === 'closed') return;
     entry.state = 'closed';
+    cancelUnwritten(entry);
     entry.release();
     if (entries.get(entry.sessionId) === entry) entries.delete(entry.sessionId);
     if (!entry.client.isClosed) entry.client.abandon(reason);
+  }
+
+  function cancelUnwritten(entry: Entry) {
+    const gates = [...entry.unwritten];
+    entry.unwritten.clear();
+    for (const gate of gates) gate.abort(cancelledSendError());
   }
 
   function notifyClosed(entry: Entry, handlers: ShareOutboundStart['handlers'], reason: string, error?: RemoteAgentErrorInfo) {
@@ -287,7 +301,7 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
     const client = new RemoteAgentRunClient(runId, connection.poller, handlers, ports.newId, ports.log);
     const created: Entry = {
       sessionId: input.sessionId, runId, connection, client, stop,
-      state: 'opening', stopping: null, closedNotified: false, release: () => {},
+      state: 'opening', stopping: null, closedNotified: false, unwritten: new Set(), release: () => {},
     };
     entry = created;
     created.release = connection.onInvalid(() => {
@@ -310,7 +324,8 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
       if (stop.signal.aborted) {
         created.state = 'stopping';
         created.closedNotified = true;
-        await stopEntry(created).then(() => client.close('close', 'navigation')).catch(() => undefined);
+        await stopEntry(created).catch(() => undefined);
+        await client.close('close', 'navigation').catch(() => undefined);
         finish(created, 'share-stopped-during-start');
         throw stoppedError();
       }
@@ -337,8 +352,15 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
 
   async function send(sessionId: string, args: unknown[], options: { runId?: string; signal?: AbortSignal } = {}) {
     const entry = active(sessionId, options.runId);
-    const signal = options.signal ? AbortSignal.any([options.signal, entry.connection.signal]) : entry.connection.signal;
-    return entry.client.callWithId(ports.newId(), 'send', args, signal, () => entry.connection.check(), undefined, true);
+    const gate = new AbortController();
+    entry.unwritten.add(gate);
+    const signal = AbortSignal.any([gate.signal, entry.connection.signal, ...(options.signal ? [options.signal] : [])]);
+    try {
+      return await entry.client.callWithId(ports.newId(), 'send', args, signal, () => entry.connection.check(), undefined, true,
+        () => { entry.unwritten.delete(gate); });
+    } finally {
+      entry.unwritten.delete(gate);
+    }
   }
 
   function stopEntry(entry: Entry): Promise<void> {
@@ -368,6 +390,7 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
       finish(entry, 'share-access-changed');
       return 'local-only';
     }
+    cancelUnwritten(entry);
     await stopEntry(entry);
     return 'stopped';
   }

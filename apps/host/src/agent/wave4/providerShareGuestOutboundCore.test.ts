@@ -335,3 +335,64 @@ test('an invalidation delivered synchronously while subscribing leaves no subscr
   await h.outbound.start(h.input());
   assert.equal(h.count('open'), 1);
 });
+
+test('a send admitted before a running stop is not written after the abort, and the next turn still sends', async t => {
+  const h = harness(t);
+  await h.outbound.start(h.input());
+  const gate = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  h.state.beforeWrite = async request => {
+    if (request.op !== 'call' || request.method !== 'send') return;
+    reached.resolve();
+    await gate.promise;
+  };
+  const pending = h.outbound.send('guest-session', [{ type: 'user', content: 'admitted before stop' }]);
+  await reached.promise;
+  assert.equal(await h.outbound.stop('guest-session'), 'stopped');
+  assert.equal(h.count('call', 'abort'), 1);
+  gate.resolve();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(h.count('call', 'send'), 0);
+  assert.equal(h.state.sends.length, 0);
+  h.state.beforeWrite = async () => {};
+  await h.outbound.send('guest-session', [{ type: 'user', content: 'next turn' }]);
+  await until(() => h.state.sends.length === 1, 'next turn send');
+  assert.equal(h.outbound.running('guest-session'), true);
+});
+
+test('stop after the open is written still closes the owner run when the abort fails', async t => {
+  const h = harness(t);
+  const gate = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  h.state.beforeReply = async request => {
+    if (request.op === 'call' && request.method === 'abort') throw new Error('link reset after abort');
+    if (request.op !== 'open') return;
+    reached.resolve();
+    await gate.promise;
+  };
+  const started = h.outbound.start(h.input());
+  await reached.promise;
+  assert.equal(await h.outbound.stop('guest-session'), 'stopping');
+  gate.resolve();
+  await assert.rejects(started, { name: 'AbortError' });
+  assert.equal(h.count('call', 'abort'), 1);
+  assert.equal(h.count('close'), 1);
+  assert.equal(h.outbound.running('guest-session'), false);
+});
+
+test('a link that breaks the write contract and then rejects still ends the conversation', async t => {
+  for (const mode of ['skip', 'written twice'] as const) {
+    await t.test(mode, async t => {
+      const h = harness(t);
+      await h.outbound.start(h.input());
+      if (mode === 'skip') h.state.preSend = 'skip';
+      else h.state.writeTimes = 2;
+      h.state.beforeReply = async request => {
+        if (request.op === 'call' && request.method === 'send') throw new Error('link reset after write');
+      };
+      await assert.rejects(h.outbound.send('guest-session', [{ type: 'user', content: mode }]),
+        /PROVIDER_SHARE_OUTBOUND_LINK_CONTRACT|preSend|more than once/);
+      assert.equal(h.outbound.running('guest-session'), false);
+    });
+  }
+});
