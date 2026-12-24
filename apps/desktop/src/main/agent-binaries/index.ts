@@ -180,7 +180,8 @@ function customBinaryIdentity(kind: 'claude-code' | 'codex', binary: string): st
     const managed = resolveManagedVersionDir(kind, binary, root);
     if (managed) {
       const version = path.join(managed.installRoot, managed.versionDir);
-      if (!fs.lstatSync(version).isDirectory() || !fs.lstatSync(path.join(version, '.verified')).isFile()) return;
+      if (!fs.lstatSync(version, { bigint: true }).isDirectory()) return;
+      if (!fs.lstatSync(path.join(version, '.verified'), { bigint: true }).isFile()) return;
     } else if (process.platform !== 'linux') {
       return;
     }

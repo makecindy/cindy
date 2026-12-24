@@ -37,8 +37,6 @@ vi.mock('../binary-version-probe.js', async importOriginal => ({
 }));
 
 afterEach(() => {
-  // reset-modules: 隔离每个临时目录对应的进程配置。
-  vi.resetModules();
   fs.rmSync(state.userData, { recursive: true, force: true });
 });
 
