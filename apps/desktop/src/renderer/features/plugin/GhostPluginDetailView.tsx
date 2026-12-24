@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   ArrowUp,
   ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   MessageCircle,
@@ -82,7 +83,8 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { ghostPluginSummary } from './lib/ghostPluginDetailModel';
-import { ghostPrimaryAction } from './lib/ghostPluginViewModel';
+import { ghostPluginIconSource, ghostPrimaryAction } from './lib/ghostPluginViewModel';
+import { useProjectedInstalledPluginIcon } from './lib/usePluginMarketIcon';
 import { PluginIdentityUseRow } from './PluginIdentityUseRow';
 import { PluginLimitedList, PluginPermissionList, usePluginPermissionFacts, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
 import {
@@ -103,12 +105,14 @@ interface GhostPluginDetailViewProps {
   ghost: InstalledGhost | null;
   onSettingsRevealed?: () => void;
   sharePluginId?: string;
+  authorReviewPluginId?: string;
   detail: GhostPluginDetail;
   marketItem?: PluginMarketItem | null;
   installationPending?: boolean;
   panelStatus: string | null;
   enabledOverride?: boolean;
   onBack: () => void;
+  onManagePublication?: () => void;
   onShowDetails?: () => void;
   onReviewChanged?: () => void;
   backLabel?: string;
@@ -150,10 +154,12 @@ export function GhostPluginDetailView({
   ghost,
   onSettingsRevealed,
   sharePluginId,
+  authorReviewPluginId,
   detail,
   panelStatus,
   enabledOverride,
   onBack,
+  onManagePublication,
   onShowDetails,
   onReviewChanged,
   backLabel,
@@ -215,11 +221,12 @@ export function GhostPluginDetailView({
   const [taskApprovalPending, setTaskApprovalPending] = useState(false);
   const [browserActivation, setBrowserActivation] = useState<{ id: string; state: 'pending' | 'done' | 'failed' } | null>(null);
   const needsReapproval = detail.approvalState !== 'approved';
+  const restartRequired = !remote && detail.restartRequired === true;
   const enabled = (enabledOverride ?? detail.enabled) && !needsReapproval;
   const primaryAction = ghostPrimaryAction(detail);
   const authorizationExpired = !remote && enabled && detail.oauthAuthorizationExpired;
   const primaryEnabled =
-    enabled &&
+    enabled && !restartRequired &&
     (primaryAction === 'panel' ||
       (primaryAction === 'command' && detail.canUse));
   const hasGithubConnection =
@@ -269,6 +276,11 @@ export function GhostPluginDetailView({
   const localShareAvailable = !remote && ghost?.publishingSource?.kind === 'local' &&
     ghost.approval.state === 'approved' && ghost.namespaceState === 'confirmed' && (ghost.namespace === null || ghost.namespace === 'local') &&
     !ghost.builtin;
+  const detailIcon = useProjectedInstalledPluginIcon({
+    iconDataUrl: detail.iconDataUrl,
+    localIconDataUrl: ghostPluginIconSource(ghost?.iconDataUrl),
+    marketItem,
+  });
 
   if (shareManageEngine) {
     return (
@@ -293,8 +305,8 @@ export function GhostPluginDetailView({
 
   return (
     <PluginDetailReviewNavigation identity={`installed:${detail.id}`}
-      onShowDetails={onShowDetails}
-      pluginId={!remote && marketItem?.sourceType === 'server' ? marketItem.pluginId : undefined}
+      marketItem={marketItem} onShowDetails={onShowDetails}
+      pluginId={remote ? undefined : marketItem?.sourceType === 'server' ? marketItem.pluginId : authorReviewPluginId}
       name={detail.name} installedVersion={detail.version} onChanged={onReviewChanged}>
     {({ openReviews, showShortcut, leaveDetail, renderDetails }) => (
     <PluginInstalledDetailFrame
@@ -309,7 +321,7 @@ export function GhostPluginDetailView({
           {openReviews ? <span hidden={!showShortcut} className={showShortcut ? undefined : 'hidden'}>
             <Button variant="secondary" size="sm" onClick={openReviews}>{t('settings.ghosts.reviews.view')}</Button>
           </span> : null}
-          {sharePluginId ? <PluginShareButton pluginId={sharePluginId} /> : localShareAvailable && ghost ? <PluginShareButton ghost={ghost} /> : null}
+          {sharePluginId ? <PluginShareButton pluginId={sharePluginId} allowReview={!remote} onReviewChanged={onReviewChanged} /> : localShareAvailable && ghost ? <PluginShareButton ghost={ghost} /> : null}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Tip text={t('settings.ghosts.detail.moreActions')}>
@@ -327,7 +339,7 @@ export function GhostPluginDetailView({
               {localUpdateAvailable ? (
                 <DropdownMenuItem
                   onSelect={onUpdateFromFile}
-                  disabled={updateBusy}
+                  disabled={updateBusy || restartRequired}
                 >
                   {t('settings.ghosts.detail.updateFromFile')}
                 </DropdownMenuItem>
@@ -378,8 +390,15 @@ export function GhostPluginDetailView({
           byokManaged={Boolean(detail.byokManagedBy)}
           installationPending={installationPending}
           versionLabel={updateVersion ? 'installed' : 'current'}
-          iconDataUrl={detail.iconDataUrl}
-          onIconLoadError={onIconLoadError}
+          iconDataUrl={detailIcon.iconDataUrl}
+          placeholderIconDataUrl={detailIcon.placeholderIconDataUrl}
+          iconAbsent={detailIcon.iconAbsent}
+          onIconLoad={detailIcon.onIconLoad}
+          onIconLoadError={
+            detailIcon.onIconLoadError
+              ? () => detailIcon.onIconLoadError?.(onIconLoadError)
+              : onIconLoadError
+          }
           sourceNotice={byokProviderNames ? (
             <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
               <span>{t('newChat.pluginEngines.byokManagedInstallation')}</span> · <span>{t('newChat.pluginEngines.byokManaged', { name: byokProviderNames })}</span>
@@ -407,7 +426,7 @@ export function GhostPluginDetailView({
                 </Button>
               ) : (
                 <>
-                  {updateProgress && (!updateFailed || updateVersion) ? (
+                  {!restartRequired && updateProgress && (!updateFailed || updateVersion) ? (
                     <PluginInstallRing
                       label={updateLabel}
                       progress={updateProgress}
@@ -423,11 +442,11 @@ export function GhostPluginDetailView({
                       loading={updateBusy}
                       type="button"
                       onClick={onUpdate}
-                      disabled={updateBusy}
+                      disabled={updateBusy || restartRequired}
                       aria-label={updateLabel}
                       aria-busy={updateBusy || undefined}
                     >
-                      {updateFailed ? (
+                      {updateFailed && !restartRequired ? (
                         t('commonUi.retry')
                       ) : (
                         <>
@@ -458,7 +477,12 @@ export function GhostPluginDetailView({
                   )}
                 </Button>
               ) : null}
-              {!publicationBlocked && onContribute ? (
+              {onManagePublication ? (
+                <Button variant="secondary" size="lg" onClick={onManagePublication}>
+                  {t('settings.ghosts.contribution.publishing')}
+                  <ChevronRight size={14} aria-hidden="true" className="text-[var(--text-secondary)]" />
+                </Button>
+              ) : !publicationBlocked && onContribute ? (
                 <Button
                   variant="secondary"
                   size="lg"
@@ -473,8 +497,13 @@ export function GhostPluginDetailView({
             </>
           }
           enableControl={<PluginDetailEnableControl name={detail.name} enabled={enabled}
-            disabled={toggleDisabled || needsReapproval} onToggle={onToggle} />}
+            disabled={toggleDisabled || needsReapproval || restartRequired} onToggle={onToggle} />}
           notices={<>
+          {restartRequired ? (
+            <p role="status" className="mt-3 text-13 text-[var(--warning-fg)]">
+              {t('settings.ghosts.errors.restartRequired')}
+            </p>
+          ) : null}
           {needsReapproval ? (
             <div className={cn('mt-5 rounded-xl px-4 py-3.5', DETAIL_SURFACE_CLASS)} role="status">
               <p className="text-13 font-medium text-[var(--text-primary)]">

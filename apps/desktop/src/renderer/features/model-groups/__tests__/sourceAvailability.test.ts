@@ -9,6 +9,7 @@ import {
   accountQuotaUnavailableReason,
   candidateStatus,
   quotaResetText,
+  sourceDisplayQuotaStatus,
   sourceQuotaStatus,
   sourceQuotaForDisplay,
   quotaWindowsExhaustedReason,
@@ -434,6 +435,43 @@ describe('subscription quota in source rows', () => {
     expect(sourceQuotaStatus([remote], source)).toEqual(visible
       ? { left: 0, credits: { unlimited: false, balance: 29_000 }, blocked: !allowCredits, usingCredits: !!allowCredits }
       : null);
+  });
+
+  it('aggregates distinct measured accounts, ignoring paused accounts and unused defaults', () => {
+    const source = { ...SOURCE, agentDeviceId: 'studio', allowCredits: true as const };
+    const first = { ...accountWithQuota(20, 20, credits), id: 'first', accountKey: 'openai:first' };
+    const second = { ...accountWithQuota(70, 60, credits), id: 'second', accountKey: 'openai:second' };
+    const accounts = [
+      first, { ...first, id: 'another-device' }, second,
+      { ...accountWithQuota(100, 100, credits), id: 'paused', paused: true },
+      { ...accountWithQuota(100, 100, credits), id: 'default', status: 'signed-out' as const, running: 0 },
+    ];
+    const [base] = optionsFor(first, source.agentDeviceId);
+    const remote = {
+      ...base!, pool: undefined, remotePool: { ...base!.pool!, accounts }, usable: true,
+      provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' }, subscriptionPool: 'openai' } as SourceOption['provider'],
+    };
+    expect(sourceDisplayQuotaStatus([remote], source)).toEqual({ left: 60, credits: null, blocked: false, usingCredits: false });
+    expect(sourceQuotaStatus([remote], source)).toBeNull();
+    const group = { ...remote, remotePool: undefined, remoteGroup: { strategy: 'expiring' as const, autoSwitch: true, members: [] }, remoteGroupAccounts: accounts };
+    expect(sourceDisplayQuotaStatus([group], source)).toEqual({ left: 60, credits: null, blocked: false, usingCredits: false });
+    expect(sourceDisplayQuotaStatus([{ ...group, remoteGroupAccounts: [second] }], source)).toEqual({
+      left: 30, credits: null, blocked: false, usingCredits: false,
+    });
+    expect(sourceDisplayQuotaStatus([{ ...group, remoteGroupAccounts: [] }], source)).toBeNull();
+  });
+
+  it('preserves single-account credits controls and the configured gate', () => {
+    const source = { ...SOURCE, agentDeviceId: 'studio' };
+    const [base] = optionsFor(accountWithQuota(30, 100, credits), source.agentDeviceId);
+    const remote = {
+      ...base!, pool: undefined, remotePool: base!.pool,
+      provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' }, subscriptionPool: 'openai' } as SourceOption['provider'],
+    };
+    expect(sourceDisplayQuotaStatus([remote], source)).toEqual({
+      left: 0, credits: { unlimited: false, balance: 29_000 }, blocked: true, usingCredits: false,
+    });
+    expect(sourceDisplayQuotaStatus([{ ...remote, remotePool: { ...base!.pool!, configured: false } }], source)).toBeNull();
   });
 
   it.each(['studio', 'share:demo'])('shows the remote zero-balance reading only for the same account (%s)', agentDeviceId => {

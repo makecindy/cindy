@@ -1,6 +1,9 @@
+import { useMemo } from "react";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import { useControlledRemotePluginEngines, usePluginEngines } from "@/session/pluginEngines";
 import type { RemoteAgentCatalog } from "@/session/remoteAgentCatalogs";
+
+export const ALL_PLUGIN_PICKER_AGENTS = ["claude-code", "codex", "pi"] as const;
 
 export function usePluginPickerEngines(options: {
   maker: Parameters<typeof usePluginEngines>[0];
@@ -26,5 +29,9 @@ export function usePluginPickerEngines(options: {
     invoke,
     connectionEpoch,
   });
-  return { engines: allowRemote ? [...local.engines, ...remote.engines] : local.engines, refresh: local.refresh };
+  const engines = useMemo(
+    () => (allowRemote ? [...local.engines, ...remote.engines] : local.engines),
+    [allowRemote, local.engines, remote.engines],
+  );
+  return { engines, refresh: local.refresh };
 }

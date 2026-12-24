@@ -25,7 +25,7 @@ import { CodexAgent } from '@cindy/maker-core/agents/codex';
 import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { Maker, PiAgent } from '@cindy/maker-core';
 import { scanPiCustomizations } from '@cindy/maker-core/customization-scanner';
-import type { AgentDeps, AgentKind, AuthAdapter, AuthAdapterOptions, AuthLoginOptions, AuthState, EngineKind, MakerDeps, MakerMemoryManager } from '@cindy/maker-core';
+import type { AgentDeps, AgentKind, AuthAdapter, AuthAdapterOptions, AuthLoginOptions, AuthState, ClaudeCommandGateAdapter, EngineKind, MakerDeps, MakerMemoryManager } from '@cindy/maker-core';
 import { installPluginEnginesCore } from '../../../desktop/src/main/maker-host/acpHostCore.js';
 import { getPluginHarnessRegistry } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { createPluginHarnessModelProxyOpener } from '../../../desktop/src/main/maker-host/pluginHarnessModelProxy.js';
@@ -91,8 +91,8 @@ import { consumeHostReviewerStart } from './create-runtime-session.js';
 import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.js';
 import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
-import { createDesktopInputShellGuardHooks } from '../../../desktop/src/main/maker-host/claude-hooks/desktop-input-shell-guard-hook.js';
-import { createMacosHeadlessChromeShellGuardHooks } from '../../../desktop/src/main/maker-host/claude-hooks/macos-headless-chrome-shell-guard-hook.js';
+import { createDesktopInputShellGuardEvaluator } from '../../../desktop/src/main/maker-host/claude-hooks/desktop-input-shell-guard-hook.js';
+import { createMacosHeadlessChromeShellGuardEvaluator } from '../../../desktop/src/main/maker-host/claude-hooks/macos-headless-chrome-shell-guard-hook.js';
 import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
 import { createCommandConcurrencyGate } from '../../../desktop/src/main/maker-host/command-concurrency-gate.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange, recordKnownFilePreimage } from '../../../desktop/src/main/turn-change-set/store.js';
@@ -122,6 +122,7 @@ import { createHostScheduleAgentStarter } from './scheduler-agent-starter.js';
 import type { createHostDeviceLink } from '../device-link.js';
 
 export interface HostAgentGraphOptions {
+  llamaCppPreflight?: import('./pi-native-providers.js').HostManagedModelPreflight;
   userDataDir: string;
   providerConfig: HostProviderConfig;
   deviceLink?: () => ReturnType<typeof createHostDeviceLink> | null;
@@ -438,7 +439,7 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
         return { authenticated: false, errorReason: invalidated.reason, credentialScope: invalidated.credentialScope };
       }
       const held = isProfileHeld();
-      if (!held) await systemLogin.reconcile();
+      if (!held) await systemLogin.reconcile(opts?.retrySharedLink ? { ignoreBackoff: true } : undefined);
       const sharedLinkReason = codexSharedAuthLinkUnavailableReason({
         linkUnavailable: systemLogin.sharedAuthLinkUnavailable(),
         systemAuthPresent: !!systemAuthPath && existsSync(systemAuthPath),
@@ -516,7 +517,7 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
         && !(opts?.providerId && accounts?.isCodexAccountProvider(opts.providerId));
       if (reconcileForSpawn && !isProfileHeld()) {
         if (readHostCodexInvalidation(codexHome, systemAuthPath)) detachSuppressedLegacyCodexHardlink(codexHome, systemAuthPath);
-        else await systemLogin.reconcile();
+        else await systemLogin.reconcile(opts?.retrySharedLink ? { ignoreBackoff: true } : undefined);
       }
       if (opts?.providerId === 'openai' || opts?.credentialMode === 'oauth-bearer') {
         native?.assertNativeLoginUsable?.();
@@ -692,18 +693,31 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     readMaxConcurrent: () => readAgentResourceSettings().maxConcurrentCommands,
     log: LOGGER.child('command-gate'),
   });
-  const claudeHooks = mergeClaudeHooks(
-    { PreToolUse: [{ matcher: 'Read', hooks: [createReadImageHook(LOGGER)] }] },
-    createBashConcurrencyHooks(commandConcurrencyGate, LOGGER),
-    createDesktopInputShellGuardHooks(() => createPluginRegistry().isEnabled('computer'), LOGGER),
-    createMacosHeadlessChromeShellGuardHooks(LOGGER),
-  );
+  const claudeCommandGate: ClaudeCommandGateAdapter = {
+    bindQuery: (queryScope) => ({
+      hooks: mergeClaudeHooks(
+        { PreToolUse: [{ matcher: 'Read', hooks: [createReadImageHook(LOGGER)] }] },
+        createBashConcurrencyHooks(commandConcurrencyGate, LOGGER, {
+          beforeAcquireGuards: [
+            createDesktopInputShellGuardEvaluator(() => createPluginRegistry().isEnabled('computer'), LOGGER),
+            createMacosHeadlessChromeShellGuardEvaluator(LOGGER),
+          ],
+          queryScope,
+        }),
+      ),
+      releaseTool: (toolUseId, reason) =>
+        commandConcurrencyGate.release(toolUseId, reason, queryScope.scopeId),
+      releaseScope: (reason, options) =>
+        commandConcurrencyGate.releaseSession(queryScope.scopeId, reason, options),
+    }),
+  };
   const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
   const agent = options.binaryPath ? new ClaudeCodeAgent(explicitPorts<AgentDeps>({
     ...PORTS_ONLY_CODEX_READS,
     ...PORTS_ONLY_PI_READS,
     resolveLocalMcpDuplicateChoices: options.resolveLocalMcpDuplicateChoices,
-    claudeHooks,
+    claudeHooks: undefined,
+    claudeCommandGate,
     auth: withClaudeSkillPreparation(
       createClaudeGatewayAuth(options.gateway, options.resolveProviderRoute, config.claudeNative, options.claudeProxy, config.grok,
         options.isProfileHeld),
@@ -749,7 +763,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     prepareCodexExtraSpawnConfig: undefined, disableCodexPluginRuntime: undefined, onCodexLocalModelsListed: undefined,
     resolveCodexSubagentRoutingSignature: undefined, resolveCodexLocalAuthPolicy: undefined, isCodexAccountProvider: undefined,
     isolateCodexAccountSessions: undefined, registerCodexTextOnlyPolicy: undefined, registerCodexSystemPromptForThread: undefined,
-    getCodexBudgetRequestId: undefined,
+    getCodexBudgetResponse: undefined,
     hasCodexUpstreamServerError: undefined,
     getRejectedCodexDownshiftModel: undefined,
     getObservedCodexUpstreamCapacity: undefined,
@@ -828,6 +842,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     isProfileHeld: options.isProfileHeld,
   });
   const piNativeProviders = createHostPiNativeProviders({
+    llamaCppPreflight: options.llamaCppPreflight,
     getCatalog: () => modelContext.getRoutingCatalog(),
     userDataDir: options.userDataDir, piBinaryPath: options.piBinaryPath ?? null, endpoint: engineEndpoint,
     claudeProxy, providerConfig: config,
@@ -904,6 +919,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         resolveModelRequestControl: options.resolveModelRequestControl,
         nativeRecoveryObserver: undefined,
         getGhostRosterPrompt: options.getGhostRosterPrompt,
+        getGhostRosterSnapshot: undefined,
         makerMemory: options.makerMemory,
         formatPiStartupCloudFileHint: (file) => t('logic.errors.piStartupCloudFile').replace('{{path}}', () => file),
         getPiExtensionUiStrings: () => ({
@@ -1136,6 +1152,8 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     refreshCodexMcpEnvironment: codexDeferred.refreshMcpEnvironment,
     capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,
     contextRecovery, modelContext, modelWindow, disposePluginEngines, hasEngine,
+    listBotCreationCapabilities: options.companion?.listCreationCapabilities,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
+    ensureSharedGlobalSkills: () => options.sharedGlobalSkills?.ensureSharedGlobalSkills() ?? Promise.resolve(),
     agents: Object.keys(agents) as AgentKind[] };
 }

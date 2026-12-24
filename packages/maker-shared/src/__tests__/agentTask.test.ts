@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyAgentTaskUpdateEvent,
+  backgroundBashResultIndicatesRunning,
   buildAgentTaskCardModel,
   buildSubagentRunStatusIndex,
   deriveAgentTaskStatus,
@@ -43,6 +44,10 @@ describe('remote Pi Subagent control compatibility', () => {
     expect(remoteSubagentStopFailureKind({ code: 'DEVICE_OFFLINE', message: 'offline' })).toBe('unreachable');
     expect(remoteSubagentStopFailureKind(new Error('[DEVICE_LINK_BUSY] queue full'))).toBe('unreachable');
     expect(MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS).toContain('DEVICE_LINK_BUSY');
+    expect(remoteSubagentStopFailureKind(
+      new Error("Error invoking remote method 'device-link:invoke': Error: CINDY_APP_UPGRADING"),
+    )).toBe('unreachable');
+    expect(remoteSubagentStopFailureKind(new Error('CINDY_UPSTREAM_DISCONNECTED'))).toBe('unreachable');
     expect(remoteSubagentStopFailureKind({ code: 'UNSUPPORTED_CAPABILITY' })).toBeNull();
   });
 
@@ -297,6 +302,31 @@ describe('deriveAgentTaskStatus', () => {
   });
 });
 
+describe('backgroundBashResultIndicatesRunning', () => {
+  it('recognizes only the run_in_background launch receipt', () => {
+    expect(backgroundBashResultIndicatesRunning(
+      'Bash',
+      { command: 'sleep 300', run_in_background: true },
+      'Command running in background with ID: job-1.',
+    )).toBe(true);
+    expect(backgroundBashResultIndicatesRunning(
+      'Bash',
+      { command: 'echo done', run_in_background: true },
+      'done',
+    )).toBe(false);
+    expect(backgroundBashResultIndicatesRunning(
+      'Bash',
+      { command: 'sleep 300' },
+      'Command running in background with ID: job-1.',
+    )).toBe(false);
+    expect(backgroundBashResultIndicatesRunning(
+      'Task',
+      { run_in_background: true },
+      'Command running in background with ID: job-1.',
+    )).toBe(false);
+  });
+});
+
 describe('buildSubagentRunStatusIndex / lookupSubagentRunStatus', () => {
   it('indexes a run under its parent tool-use id, logical id and aliases', () => {
     const index = buildSubagentRunStatusIndex([{
@@ -365,6 +395,13 @@ describe('mergeAgentTaskUpdate', () => {
 });
 
 describe('applyAgentTaskUpdateEvent', () => {
+  it('clears a previous ACP summary on resume and retains the cleared value at completion', () => {
+    const first = applyAgentTaskUpdateEvent(undefined, { provider: 'acp', taskId: 'child', status: 'completed', summary: 'old' }, 'acp', NOW)!;
+    const resumed = applyAgentTaskUpdateEvent(first, { provider: 'acp', taskId: 'child', status: 'running', summary: '' }, 'acp', NOW)!;
+    const done = applyAgentTaskUpdateEvent(resumed, { provider: 'acp', taskId: 'child', status: 'completed', summary: '' }, 'acp', NOW)!;
+    expect(done.get('child')?.summary).toBe('');
+  });
+
   it('indexes a task under both its taskId and parentToolUseId', () => {
     const map = applyAgentTaskUpdateEvent(undefined, { taskId: 'task-1', parentToolUseId: 'tu-1', status: 'running' }, 'claude-code', NOW);
     expect(map).not.toBeNull();
@@ -551,6 +588,14 @@ describe('findAgentTaskUpdate', () => {
 });
 
 describe('buildAgentTaskCardModel', () => {
+  it.each(['<tool_use_error>example</tool_use_error>', 'Async agent launched successfully.'])(
+    'preserves literal ACP results that match Claude protocol text: %s', (result) => {
+      const update = { provider: 'acp', taskId: 'child', status: 'running' } as const;
+      expect(buildAgentTaskCardModel({ toolName: 'Task', update, result }))
+        .toMatchObject({ provider: 'acp', status: 'completed', summary: result });
+    },
+  );
+
   it('does not project a PI subagent protocol-marker work product as failed', () => {
     const model = buildAgentTaskCardModel({
       toolName: 'subagent',

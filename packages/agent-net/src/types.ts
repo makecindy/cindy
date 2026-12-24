@@ -1,7 +1,7 @@
 import type { KeyObject } from 'node:crypto';
 import type { AgentNetUplink } from '@cindy/agent-net-relay/client';
 import type { PathRouteEvent } from './pathRouter.js';
-import type { AgentNetRtcRuntime } from './webrtcOverlay.js';
+import type { AgentNetRtcRetryMemory, AgentNetRtcRuntime } from './webrtcOverlay.js';
 export type PathPreference = 'auto' | 'direct' | 'relay';
 export type PeerRelayVia = RelayRoute['via'] | 'webrtc';
 
@@ -226,6 +226,7 @@ export interface TransportOptions {
   relayIdOf?(remoteId: string): string | undefined;
   admittedPeers?(): { id: string; relayId: string }[];
   admissionVersion?(): number;
+  onFatal?(): void;
   onLocalPortChanged?(port: number, reason: UdpRebindReason): void;
   udpRebindCooldownMs?: number;
   udpBlackholeTimeoutMs?: number;
@@ -246,6 +247,7 @@ export interface TransportOptions {
   createPortMap?(onMapped: (mapping: PortMappingEntry | null) => void): PortMapController;
   webrtcRuntime?: AgentNetRtcRuntime;
   webrtcRole?: 'initiator' | 'responder';
+  webrtcRetryMemory?: AgentNetRtcRetryMemory;
 }
 export class ChannelEvents {
   private dataHandler: ((bytes: Uint8Array, streamId?: number) => void) | null = null;

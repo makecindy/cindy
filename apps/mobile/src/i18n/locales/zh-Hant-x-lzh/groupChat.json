@@ -6,15 +6,14 @@
     "loading": "載入中…",
     "conflict": "群聊顯隱有變，請重試。"
   },
-  "assistant": {
-    "actingFor": "{{name}} · 代 {{person}}"
-  },
   "progress": {
     "stop": "止",
     "stopMine": "止我所發",
     "stopAll": "盡止",
     "stopAllHint": "兼及他人所發",
-    "step": "第 {{step}}/{{total}} 步"
+    "step": "第 {{step}}/{{total}} 步",
+    "replyTo": "答 {{person}}",
+    "replyingTo": "方答 {{person}}"
   },
   "newMessagesBoundary": "NEW",
   "title": "群議",
@@ -441,7 +440,12 @@
     "messageDeleteForbidden": "君無權刪此言。",
     "slowmodeLimited": "今行緩言之制，候期滿乃可復發。",
     "topicLocked": "此題已封，不可復答。",
-    "topicLockForbidden": "唯群主與執事可封啟話題。"
+    "topicLockForbidden": "唯群主與執事可封啟話題。",
+    "botInviteForbidden": "無權納同伴入群。",
+    "externalInviteForbidden": "外賓不得向此群邀新成員。",
+    "orgPolicyLocked": "此項為組織章程所定，不可擅改。",
+    "publicAddressConflict": "改限本組織前，須先撤公開群鏈。",
+    "joinRequestAlreadyDecided": "此入群之請已由他員處置。"
   },
   "followUp": {
     "next": "分職 · 次步",
@@ -579,7 +583,8 @@
     "chatModeSwitchedToTopic": "自此始用話題之式",
     "chatModeSwitchedToStandard": "自此復歸常談",
     "chatModeSwitchedToTopicBy": "{{name}} 啟話題之式 · 嗣後新言以話題陳列",
-    "chatModeSwitchedToStandardBy": "{{name}} 復歸常談"
+    "chatModeSwitchedToStandardBy": "{{name}} 復歸常談",
+    "openOriginalSession": "覽原敘"
   },
   "mask": {
     "toolAccess": "工具之權柄",
@@ -773,7 +778,37 @@
     "transferLeaveLabel": "將群主讓渡予",
     "transferLeaveConfirm": "讓渡並退出",
     "transferLeaveRowHint": "擇新群主一步讓渡並退出",
-    "hideQuiet": "僅自吾錄隱去"
+    "hideQuiet": "僅自吾錄隱去",
+    "inviteBotsLocked": "唯群主與司理可納同伴。",
+    "inviteBotsLockedExternal": "外客不得納同伴入此群。",
+    "joinControlSection": "入群與邀約之權",
+    "joinRequestsTitle": "入群呈請",
+    "joinRequestsHint": "查驗並批覆待決之入群呈請。",
+    "joinRequestsEmpty": "尚無待決之入群呈請。",
+    "joinRequestApprove": "准入",
+    "joinRequestReject": "謝絕",
+    "joinRequestRejectAndBan": "絕且禁入",
+    "joinScope": "可入之界",
+    "joinScopeAny": "眾人皆可入",
+    "joinScopeOrgOnly": "唯本組織成員",
+    "orgPolicyLockedHint": "為組織章程所定，僅可查閱。",
+    "joinScopeOrgOnlyConfirmTitle": "改限唯本組織成員可入乎？",
+    "joinScopeOrgOnlyExistingExternal": "群內現有外賓 {{count}} 人。改後僅止新外賓入群，舊員不予移出。",
+    "joinScopeOrgOnlyDisablePublicAddress": "改限本組織後，本群公開之鏈亦將同步撤止。",
+    "joinVerification": "入群之法",
+    "joinVerificationOpen": "直入",
+    "joinVerificationExternalApproval": "外賓須核准",
+    "joinVerificationApprovalRequired": "眾人皆須核准",
+    "joinVerificationClosed": "暫停憑鏈入群",
+    "joinVerificationOpenHint": "合乎界限且持有效鏈者，可徑直入群。",
+    "joinVerificationExternalApprovalHint": "本組織諸君直入，外賓須經群主或管理員准行。",
+    "joinVerificationApprovalRequiredHint": "凡憑邀鏈或公開鏈入群者，皆須群主或管理員准行。",
+    "joinVerificationClosedHint": "暫止憑鏈入群，復啟後未逾之鏈仍效。",
+    "memberInvitePermission": "孰可邀人",
+    "botInvitePermission": "納同伴之權",
+    "invitePermissionManagers": "唯群主與管理員",
+    "invitePermissionOrgMembers": "唯本組織成員",
+    "invitePermissionAllMembers": "諸成員"
   },
   "invitation": {
     "join": "入群議",
@@ -801,7 +836,11 @@
       "forbidden": "請聯絡邀者，確認加入之權柄。",
       "auth": "登入之後，請重讀此邀請。",
       "network": "請察網路後再試。今之邀請仍保留。",
-      "uncertain": "尚未確認是否加入成功。再試將續確認此番加入。"
+      "uncertain": "尚未確認是否加入成功。再試將續確認此番加入。",
+      "org_required": "此群唯本組織諸君可入，請易以本組織帳號再試。",
+      "banned": "閣下未能入此群。",
+      "join_disabled": "此群今已暫停憑鏈入群，請詢群管理員。",
+      "approval_required": "此群須經群主或管理員核准方可入內。"
     },
     "joining": "方入…",
     "close": "闔",
@@ -812,9 +851,21 @@
       "forbidden": "此名籍不能加入",
       "auth": "請先登門",
       "network": "邀請暫不能讀取",
-      "uncertain": "加入之果尚未確認"
+      "uncertain": "加入之果尚未確認",
+      "org_required": "須易本組織帳號",
+      "banned": "未能入群",
+      "join_disabled": "已暫停入群",
+      "approval_required": "須核准入群"
     },
-    "externalFormatError": "請自原訊重新開啟完整連結。"
+    "externalFormatError": "請自原訊重新開啟完整連結。",
+    "requestJoin": "呈請入群",
+    "withdrawRequest": "撤回呈請",
+    "submitting": "正呈入群之請…",
+    "withdrawing": "正撤回呈請…",
+    "pendingHint": "正候群主或管理員批覆。",
+    "approvalRequiredHint": "呈請之後，須待群主或管理員准行方得入群。",
+    "noteLabel": "呈請附言（可選）",
+    "notePlaceholder": "略陳事由，以便管理員核驗（可選）"
   },
   "waitingForOwner": "待確認",
   "externalBadge": "外部",
@@ -834,7 +885,9 @@
     "loadReactorsFailed": "暫不可見應者",
     "unknownMember": "群中人",
     "you": "君",
-    "formerMember": "已去"
+    "formerMember": "已去",
+    "remaining_one": "另有 {{count}} 人",
+    "remaining_other": "另有 {{count}} 人"
   },
   "failureHint": {
     "title": "復語未遂",

@@ -108,6 +108,8 @@ describe("resolveCatalogUrl", () => {
       registryMedia: "1",
       registryLocalRuntimes: "1",
       registryRecommendedAgents: "1",
+      registryClaude56: "1",
+      registryModelIdentity: "1",
       registrySchemaVersion: "6",
     });
   });
@@ -139,7 +141,7 @@ describe("resolveCatalogUrl", () => {
     expect(
       resolveCatalogUrl({ baseUrl: "https://model-access.example.com/" }),
     ).toBe(
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1",
     );
   });
   it("builds the migration OSS fallback URL", () => {
@@ -1058,7 +1060,7 @@ describe("loadCatalog", () => {
     );
     expect(fetchText).toHaveBeenNthCalledWith(
       1,
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1",
       15_000,
     );
     expect(fetchText).toHaveBeenNthCalledWith(
@@ -1118,7 +1120,7 @@ describe("loadCatalog", () => {
     );
     expect(fetchText).toHaveBeenNthCalledWith(
       1,
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1",
       15_000,
     );
     expect(fetchText).toHaveBeenNthCalledWith(
@@ -1176,7 +1178,7 @@ describe("loadCatalog", () => {
     );
     expect(fetchText).toHaveBeenNthCalledWith(
       1,
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1",
       15_000,
     );
     expect(fetchText).toHaveBeenNthCalledWith(
@@ -1205,7 +1207,7 @@ describe("loadCatalog", () => {
     );
     expect(fetchText).toHaveBeenCalledTimes(1);
     expect(fetchText).toHaveBeenCalledWith(
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1",
       15_000,
     );
     expect(cat.version).toBe(BUNDLED_CATALOG.version);
@@ -1768,9 +1770,117 @@ it('falls back offline to the V6 snapshot cached before the recommendation capab
   expect(result.catalog.modelRegistry?.updatedAt).toBe('2099-02-01T00:00:00.000Z');
 });
 
+it('falls back offline to the V6 snapshot cached before the Claude 5.6 capability', async () => {
+  const cached = { ...MINIMAL, modelRegistry: { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), updatedAt: '2099-02-02T00:00:00.000Z' } };
+  const previous = 'https://Models.example:443/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1';
+  const result = await loadCatalogWithSource({ baseUrl: 'https://Models.example:443' }, {
+    fetchText: async () => { throw new Error('offline'); },
+    readCache: async url => url === previous ? JSON.stringify(cached) : null,
+  });
+  expect(result.source).toBe('cache');
+  expect(result.catalog.modelRegistry?.updatedAt).toBe('2099-02-02T00:00:00.000Z');
+});
+
+it('selects the newest valid snapshot during offline fallback across current and prior capability keys', async () => {
+  const currentKey = 'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1';
+  const previousKey = 'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1';
+  const olderCurrent = { ...MINIMAL, modelRegistry: { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), updatedAt: '2098-01-01T00:00:00.000Z' } };
+  const newerPrior = { ...MINIMAL, modelRegistry: { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), updatedAt: '2099-02-15T00:00:00.000Z' } };
+  const result = await loadCatalogWithSource({ baseUrl: 'https://models.example' }, {
+    fetchText: async () => { throw new Error('offline'); },
+    readCache: async url => (
+      url === currentKey ? JSON.stringify(olderCurrent)
+        : url === previousKey ? JSON.stringify(newerPrior)
+          : null
+    ),
+  });
+  expect(result.source).toBe('cache');
+  expect(result.catalog.modelRegistry?.updatedAt).toBe('2099-02-15T00:00:00.000Z');
+});
+
+it('keeps serving the snapshot cached before model identity rules were requested when offline', async () => {
+  const preIdentityKey = 'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1';
+  const cached = { ...MINIMAL, modelRegistry: { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), modelIdentity: undefined, updatedAt: '2099-03-01T00:00:00.000Z' } };
+  const result = await loadCatalogWithSource({ baseUrl: 'https://models.example' }, {
+    fetchText: async () => { throw new Error('offline'); },
+    readCache: async url => url === preIdentityKey ? JSON.stringify(cached) : null,
+  });
+  expect(result.source).toBe('cache');
+  expect(result.catalog.modelRegistry?.updatedAt).toBe('2099-03-01T00:00:00.000Z');
+});
+
+it('preserves exact cache scope without capability or schema rewriting for non-catalog explicit URLs', async () => {
+  const customUrl = 'https://models.example/list.json?altregistrySchemaVersion=6&registryClaude56=0';
+  const ownCached = { ...MINIMAL, modelRegistry: { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), updatedAt: '2098-01-01T00:00:00.000Z' } };
+  const otherCached = { ...MINIMAL, modelRegistry: { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), updatedAt: '2099-02-15T00:00:00.000Z' } };
+  const readCache = vi.fn(async (url: string) => (
+    url === customUrl ? JSON.stringify(ownCached) : JSON.stringify(otherCached)
+  ));
+  const result = await loadCatalogWithSource({ url: customUrl }, {
+    fetchText: async () => { throw new Error('offline'); },
+    readCache,
+  });
+  expect(result.source).toBe('cache');
+  expect(result.catalog.modelRegistry?.updatedAt).toBe('2098-01-01T00:00:00.000Z');
+  expect(readCache).toHaveBeenCalledTimes(1);
+  expect(readCache).toHaveBeenCalledWith(customUrl);
+});
+
+it('preserves a strictly newer pre-Claude-5.6 cached snapshot on a stale fetch without overwriting the new cache key', async () => {
+  const previous = 'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1';
+  const newerCached = { ...MINIMAL, modelRegistry: { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), updatedAt: '2099-02-10T00:00:00.000Z' } };
+  const staleRemote = { ...MINIMAL, modelRegistry: { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), updatedAt: '2099-02-01T00:00:00.000Z' } };
+  const writeCache = vi.fn(async () => {});
+  const result = await loadCatalogWithSource({ baseUrl: 'https://models.example' }, {
+    fetchText: async () => JSON.stringify(staleRemote),
+    readCache: async url => url === previous ? JSON.stringify(newerCached) : null,
+    writeCache,
+  });
+  expect(result.source).toBe('remote');
+  expect(result.capabilityEvidence).toBe('fallback');
+  expect(result.catalog.modelRegistry?.updatedAt).toBe('2099-02-10T00:00:00.000Z');
+  expect(writeCache).not.toHaveBeenCalled();
+});
+
+it('preserves a strictly newer pre-upgrade V5 snapshot even when a stale V6 fetch succeeds', async () => {
+  const previousV5 = 'https://models.example/api/model-catalog/catalog?registrySchemaVersion=5&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1';
+  const newerV5 = { ...MINIMAL, modelRegistry: { schemaVersion: 5 as const, updatedAt: '2099-02-12T00:00:00.000Z', models: [] } };
+  const staleV6 = { ...MINIMAL, modelRegistry: { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), updatedAt: '2099-02-01T00:00:00.000Z' } };
+  const writeCache = vi.fn(async () => {});
+  const result = await loadCatalogWithSource({ baseUrl: 'https://models.example' }, {
+    fetchText: async () => JSON.stringify(staleV6),
+    readCache: async url => url === previousV5 ? JSON.stringify(newerV5) : null,
+    writeCache,
+  });
+  expect(result.source).toBe('remote');
+  expect(result.capabilityEvidence).toBe('fallback');
+  expect(result.catalog.modelRegistry?.updatedAt).toBe('2099-02-12T00:00:00.000Z');
+  expect(writeCache).not.toHaveBeenCalled();
+});
+
+it('accepts the new Claude 5.6 projection at the same updatedAt as a pre-Claude-5.6 cached snapshot', async () => {
+  const previous = 'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1';
+  const sameUpdatedAt = '2099-02-10T00:00:00.000Z';
+  const currentRegistry = { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), updatedAt: sameUpdatedAt };
+  const filteredCachedRegistry = {
+    ...structuredClone(currentRegistry),
+    models: currentRegistry.models.filter(entry => !entry.id.includes('5-6')),
+  };
+  const writeCache = vi.fn(async () => {});
+  const result = await loadCatalogWithSource({ baseUrl: 'https://models.example' }, {
+    fetchText: async () => JSON.stringify({ ...MINIMAL, modelRegistry: currentRegistry }),
+    readCache: async url => url === previous ? JSON.stringify({ ...MINIMAL, modelRegistry: filteredCachedRegistry }) : null,
+    writeCache,
+  });
+  expect(result.source).toBe('remote');
+  expect(result.capabilityEvidence).toBe('current');
+  expect(result.catalog.modelRegistry?.models.some(entry => entry.id === 'anthropic/claude-opus-5-6')).toBe(true);
+  expect(writeCache).toHaveBeenCalledWith(expect.stringContaining('registryClaude56=1'), expect.any(String));
+});
+
 describe('conditional ETag catalog revalidation', () => {
   const catalogUrl =
-    'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1';
+    'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1&registryClaude56=1&registryModelIdentity=1';
 
   it('sends If-None-Match and short-circuits on 304 without reading or writing cache', async () => {
     const fetchConditionalText = vi.fn(async () => ({
@@ -1828,6 +1938,38 @@ describe('conditional ETag catalog revalidation', () => {
     );
     expect(result.notModified).toBeUndefined();
     expect(result.remoteEtag).toEqual({ url: catalogUrl, etag: '"etag-v2"' });
+  });
+
+  it('invalidates a pre-Claude-5.6 conditional ETag so upgraded clients fetch the 5.6 catalog', async () => {
+    const preClaude56Url =
+      'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1';
+    const snapshot = {
+      ...MINIMAL,
+      modelRegistry: {
+        ...structuredClone(BUNDLED_CATALOG.modelRegistry!),
+        updatedAt: '2099-03-02T00:00:00.000Z',
+      },
+    };
+    const fetchConditionalText = vi.fn(async () => ({
+      status: 'ok' as const,
+      text: JSON.stringify(snapshot),
+      etag: '"etag-claude56"',
+    }));
+    const result = await loadCatalogWithSource(
+      {
+        baseUrl: 'https://models.example',
+        conditionalEtag: { url: preClaude56Url, etag: '"etag-before-56"' },
+      },
+      { fetchConditionalText },
+    );
+
+    expect(fetchConditionalText).toHaveBeenCalledExactlyOnceWith(
+      catalogUrl,
+      expect.any(Number),
+      undefined,
+    );
+    expect(result.notModified).toBeUndefined();
+    expect(result.remoteEtag).toEqual({ url: catalogUrl, etag: '"etag-claude56"' });
   });
 
   it('falls back to cache when a server returns 304 without an If-None-Match header', async () => {

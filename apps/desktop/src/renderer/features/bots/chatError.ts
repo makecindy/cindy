@@ -43,7 +43,16 @@ export function isSameOwnerAuthenticatedState(
 
 export function chatErrorKey(code: string) {
   if (code === 'INVITE_REVOKE_UNSUPPORTED') return key('revokeUnsupported');
-  if (['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE', 'INVALID_INPUT'].includes(code)) return key('invalidInvite');
+  if (['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE', 'INVALID_INPUT', 'INVITATION_EXHAUSTED'].includes(code)) return key('invalidInvite');
+  if (code === 'ORG_MEMBERSHIP_REQUIRED') return key('orgMembershipRequired');
+  if (code === 'MEMBER_BANNED') return key('memberBanned');
+  if (code === 'JOIN_APPROVAL_REQUIRED') return key('joinApprovalRequired');
+  if (code === 'JOIN_DISABLED') return key('joinDisabled');
+  if (code === 'BOT_INVITE_FORBIDDEN') return key('botInviteForbidden');
+  if (code === 'EXTERNAL_INVITE_FORBIDDEN') return key('externalInviteForbidden');
+  if (code === 'ORG_POLICY_LOCKED') return key('orgPolicyLocked');
+  if (code === 'PUBLIC_ADDRESS_CONFLICT') return key('publicAddressConflict');
+  if (code === 'JOIN_REQUEST_ALREADY_DECIDED') return key('joinRequestAlreadyDecided');
   if (code === 'ALL_BOTS_MENTION_DISABLED') return 'bots.groupChat.errors.allBotsMentionDisabled';
   if (code === 'ALL_HUMANS_MENTION_FORBIDDEN') return 'bots.groupChat.errors.allHumansMentionForbidden';
   if (code === 'TOPIC_POST_FORBIDDEN') return 'bots.groupChat.errors.topicPostForbidden';

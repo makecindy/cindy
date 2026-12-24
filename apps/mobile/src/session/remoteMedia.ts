@@ -1,5 +1,5 @@
 import type { MessageImageOpen } from './messageImageOpen';
-import type { FilePeerPreview, FilePeerVideoCompat } from "@cindy/device-link";
+import { validFileVersion, type FilePeerPreview, type FilePeerVideoCompat } from "@cindy/device-link";
 import { peerMediaUri, peerMediaExpiry, releasePeerMedia } from "@/device-link/peerFileRegistry";
 import { peerMediaPlayback } from '@/device-link/peerFileRegistry';
 import { isLocalAgentNetMediaReceipt } from '@/device-link/agentNetLocalMediaReceipt';
@@ -34,8 +34,12 @@ export function mediaLoadFailureKey(
 }
 
 export interface MobileRemoteMediaFetchResult {
+  playbackPreview?: 'mobile' | 'compact';
   version?: string;
-  cacheDownload?: (downloadUrl: string) => Promise<MobileRemoteMediaFetchResult | null>;
+  cacheDownload?: (
+    downloadUrl: string,
+    onProgress?: (loaded: number, total: number) => void,
+  ) => Promise<MobileRemoteMediaFetchResult | null>;
   ossKey: string;
   mimeType: string;
   size: number;
@@ -50,8 +54,10 @@ export interface MobileRemoteMediaPresignResult {
 }
 
 export interface MobileResolvedRemoteMedia {
+  playbackPreview?: 'mobile' | 'compact';
   isAvailable?(): boolean;
   closeUnusedStream?(): void;
+  takeStream?(): MobileResolvedRemoteMedia;
   protectLocalFile?(): () => void;
   url: string;
   ossKey: string;
@@ -59,6 +65,7 @@ export interface MobileResolvedRemoteMedia {
   size: number;
   expiresAt: string;
   previewable: boolean;
+  sourceVersion?: string;
   inlineBase64?: string;
   preview?: boolean;
 }
@@ -66,8 +73,10 @@ export interface MobileResolvedRemoteMedia {
 export interface MobileRemoteMediaFetchOptions {
   onFileTrace?: (trace: number) => void;
   playback?: boolean;
+  adaptivePlayback?: boolean | 'stalled';
   originalImage?: boolean;
   revalidate?: boolean;
+  latest?: boolean;
   beforeFetch?: () => Promise<unknown>;
   onFileExportStart?: () => void;
   retainBackground?: (result: MobileRemoteMediaFetchResult, isCurrent?: () => boolean) => Promise<void>;
@@ -95,11 +104,14 @@ export interface MobileRemoteMediaResolverDeps {
 }
 
 export interface MobileRemoteMediaResolveOptions {
+  adaptivePlayback?: boolean | 'stalled';
   revalidate?: boolean;
+  latest?: boolean;
   beforeFetch?: () => Promise<unknown>;
   onFileExportStart?: () => void;
   discardBackgroundOssKey?: (key: string) => void;
   onProgress?: (loaded: number, total: number) => void;
+  onDownloadProgress?: (loaded: number, total: number) => void;
   stream?: boolean;
   reusable?: boolean;
   signal?: AbortSignal;
@@ -115,6 +127,7 @@ export const REMOTE_MEDIA_NEVER_EXPIRES = "9999-12-31T00:00:00.000Z";
 export type ResolveRemoteMediaFn = (
   media: Pick<NormalizedToolMedia, "url" | "previewable"> & {
     kind: NormalizedToolMedia["kind"] | "file";
+    adaptivePlayback?: boolean | 'stalled';
     thumbnail?: boolean;
     videoCompat?: FilePeerVideoCompat;
   },
@@ -126,6 +139,7 @@ export type ResolveRemoteMediaFn = (
     forceRefresh?: boolean;
     cachedOnly?: boolean;
     imageOpen?: MessageImageOpen;
+    onProgress?(loaded: number, total: number): void;
   },
 ) => Promise<MobileResolvedRemoteMedia>;
 
@@ -237,8 +251,9 @@ export async function resolveMobileRemoteMedia(
   }
   const fetchOpts = {
     ...(media.kind === 'image' && retainCopy && !opts?.thumbnail && !opts?.preview ? { originalImage: true } : {}),
-    ...(media.kind === 'video' && opts?.stream !== false ? { playback: true } : {}),
+    ...(media.kind === 'video' && opts?.stream !== false ? { playback: true, ...(opts?.adaptivePlayback ? { adaptivePlayback: opts.adaptivePlayback } : {}) } : {}),
     ...(opts?.revalidate || media.kind === 'video' ? { revalidate: true } : {}),
+    ...(opts?.latest ? { latest: true } : {}),
     ...(opts?.onFileExportStart ? { onFileExportStart: opts.onFileExportStart } : {}),
     ...(opts?.beforeFetch ? { beforeFetch: opts.beforeFetch } : {}),
     ...(stream === false && !opts?.thumbnail && !opts?.preview ? { retainBackground: async (result: MobileRemoteMediaFetchResult, isCurrent?: () => boolean) => {
@@ -267,24 +282,54 @@ export async function resolveMobileRemoteMedia(
   const playback = peerMediaPlayback(fetched);
   if (playback) {
     let consumers = 0;
-    return {
-    url: playback.url, ossKey: '', size: fetched.size, mimeType: fetched.mimeType,
-    previewable: true, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
-    isAvailable: () => playback.isOpen(),
-    closeUnusedStream: () => { if (consumers === 0) void playback.close(); },
-    protectLocalFile: () => {
-      const releaseIdleProtection = playback.retain?.();
-      consumers++;
-      let released = false;
-      return () => {
-        if (released) return;
-        released = true;
-        releaseIdleProtection?.();
-        if (--consumers === 0) void playback.close();
-      };
-    },
-  };
+    let closed = false;
+    const closeIfIdle = () => {
+      if (consumers || closed) return;
+      closed = true;
+      void playback.close();
+    };
+    const source: MobileResolvedRemoteMedia = {
+      ...(fetched.playbackPreview ? { playbackPreview: fetched.playbackPreview } : {}),
+      url: playback.url, ossKey: '', size: fetched.size, mimeType: fetched.mimeType,
+      previewable: true, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+      isAvailable: () => !closed && playback.isOpen(),
+      closeUnusedStream: closeIfIdle,
+      protectLocalFile: () => {
+        const releaseIdleProtection = playback.retain?.();
+        consumers++;
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          releaseIdleProtection?.();
+          consumers--;
+          closeIfIdle();
+        };
+      },
+      takeStream: () => {
+        consumers++;
+        let pending = true;
+        const finish = () => {
+          if (!pending) return;
+          pending = false;
+          consumers--;
+          closeIfIdle();
+        };
+        return {
+          ...source,
+          closeUnusedStream: finish,
+          protectLocalFile: () => {
+            try { return source.protectLocalFile!(); }
+            finally { finish(); }
+          },
+        };
+      },
+    };
+    return source;
   }
+  const sourceVersion = media.kind === 'image' && !fetched.preview && validFileVersion(fetched.version)
+    ? fetched.version
+    : undefined;
   const local = peerMediaUri(fetched);
   if (local)
     return retain({
@@ -294,6 +339,7 @@ export async function resolveMobileRemoteMedia(
       mimeType: fetched.mimeType,
       expiresAt: peerMediaExpiry(fetched)!,
       previewable: canPreviewResolvedRemoteMedia(media.kind, fetched.mimeType),
+      ...(sourceVersion ? { sourceVersion } : {}),
       ...(fetched.preview ? { preview: true } : {}),
     });
   if (isValidInlineResult(fetched)) {
@@ -304,6 +350,7 @@ export async function resolveMobileRemoteMedia(
       size: fetched.size,
       expiresAt: REMOTE_MEDIA_NEVER_EXPIRES,
       previewable: canPreviewResolvedRemoteMedia(media.kind, fetched.mimeType),
+      ...(sourceVersion ? { sourceVersion } : {}),
       inlineBase64: fetched.inlineBase64,
     };
   }
@@ -334,13 +381,15 @@ export async function resolveMobileRemoteMedia(
     size: fetched.size,
     expiresAt: signed.expiresAt,
     previewable: canPreviewResolvedRemoteMedia(media.kind, fetched.mimeType),
+    ...(sourceVersion ? { sourceVersion } : {}),
   };
-  const downloaded = await fetched.cacheDownload?.(signed.getUrl);
+  const downloaded = await fetched.cacheDownload?.(signed.getUrl, ...(opts?.onDownloadProgress ? [opts.onDownloadProgress] : []));
   const downloadedUri = downloaded && peerMediaUri(downloaded);
   if (downloadedUri) return retain({
     url: downloadedUri, ossKey: fetched.ossKey, mimeType: fetched.mimeType, size: fetched.size,
     expiresAt: peerMediaExpiry(downloaded!)!,
-    previewable: canPreviewResolvedRemoteMedia(media.kind, fetched.mimeType),
+    previewable: signedMedia.previewable,
+    ...(sourceVersion ? { sourceVersion } : {}),
   }, signedMedia);
   if (media.kind !== "image")
     mobileDebugLog("debug", "files", "remote media presigned", {

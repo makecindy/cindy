@@ -149,6 +149,7 @@ export { TELEGRAM_PROGRESS_FRAME_MAX_CHARS } from './telegram/progressFrame.js';
 export {
   startTelegramProgressCarrier,
   startTelegramTurnCarrier,
+  TelegramProgressBehindError,
 } from './telegram/streamingText.js';
 export type {
   TelegramProgressCarrier,
@@ -163,6 +164,7 @@ export type { TelegramCardLayoutInput } from './telegram/components.js';
 export {
   callWithTelegramRateLimitRetry,
   isTelegramBadRequest,
+  isTelegramRateLimited,
   editTelegramHtmlWithFallback,
   sendTelegramHtmlWithFallback,
 } from './telegram/outboundPolicy.js';
@@ -227,6 +229,8 @@ export {
   decodeLaneUserId as decodeDingTalkLaneUserId,
   encodeLaneUserId as encodeDingTalkLaneUserId,
 } from './dingtalk/codec.js';
+export { DEFAULT_DINGTALK_CARD_TEMPLATES } from './dingtalk/cards.js';
+export type { DingTalkCardTemplates } from './dingtalk/cards.js';
 
 export type {
   IdentityKey,

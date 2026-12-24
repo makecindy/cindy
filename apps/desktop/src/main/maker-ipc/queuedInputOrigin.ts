@@ -1,4 +1,8 @@
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import {
+  evaluateCapabilityPolicy,
+  resolveHostExecutionSubject,
+} from '@cindy/maker-shared/execution-policy';
 import { isAsyncQuestionReplyClientId, parseAsyncQuestionReplyWireText } from '@cindy/maker-shared/interaction';
 import { isHookSchedulerOrigin, type MessageSourceDevice } from '@cindy/maker-shared/message-source';
 import {
@@ -7,6 +11,7 @@ import {
   CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
 } from '@cindy/maker-shared/synthetic-trigger';
 import { extractPlainText, type UserReplayTarget } from './agentHandoff.js';
+import { isDeviceInputSource, type DeviceInputOrigin } from './mobileClientPromptNote.js';
 import { currentAutoReviewResourceIntent, readAutoReviewUserText } from './autoReviewUserIntent.js';
 
 export function isAutomaticInputReplay(item: AgentInputQueuedMessage): boolean {
@@ -87,7 +92,15 @@ function isExactPiPackageCommand(text: string): boolean {
 
 function canTrustDesktopPiCommand(item: AgentInputQueuedMessage): boolean {
   const semanticOrigin = item.origin as { kind?: unknown } | undefined;
-  return isExactPiPackageCommand(item.text)
+  const subject = resolveHostExecutionSubject({
+    accountScopeActive: !item.sourcePlugin,
+    outlet: 'desktop',
+    sharedTaskGuest: Boolean(item.sharedTaskAuthor),
+    channelGuest: Boolean(item.feishuGuestScope || item.channelGuestInput),
+    peerInboxGuest: Boolean(item.peerInbox),
+  });
+  return evaluateCapabilityPolicy(subject, 'plugins').allowed
+    && isExactPiPackageCommand(item.text)
     && extractPlainText(item.persistedContent) === item.text
     && (item.files?.length ?? 0) === 0
     && (item.mentions?.length ?? 0) === 0
@@ -165,18 +178,23 @@ function isPureDesktopContinuation(item: AgentInputQueuedMessage): boolean {
 export function stampTrustedDesktopQueuedOrigin(
   item: AgentInputQueuedMessage,
   deviceLinkInvoke: boolean,
-  preserveSemanticOrigin = false,
+  { preserveSemanticOrigin = false, rendererInput = false, allowPiCommand = true }: {
+    preserveSemanticOrigin?: boolean; rendererInput?: boolean; allowPiCommand?: boolean;
+  } = {},
 ): AgentInputQueuedMessage {
   const explicitUserItem = withoutDesktopAuthorization(item, preserveSemanticOrigin);
   delete explicitUserItem.autoReviewUserText;
+  delete explicitUserItem.localRendererInput;
+  const ordinary = !item.autoResume && item.originalSyntheticTrigger === undefined
+    && (!item.origin || (item.origin as { kind: string }).kind === 'desktop');
+  if (rendererInput && !deviceLinkInvoke && ordinary && isDeviceInputSource(item) && !item.fromMobileClient
+    && !item.silent && !item.directSessionRecovery) explicitUserItem.localRendererInput = true;
   if (isPureDesktopContinuation(item)) {
     explicitUserItem.autoReviewUserText = { kind: 'delegated-continuation', interrupted: true };
-  } else {
-    const ordinary = !item.autoResume && item.originalSyntheticTrigger === undefined
-      && (!item.origin || (item.origin as { kind: string }).kind === 'desktop');
-    if (ordinary) explicitUserItem.autoReviewUserText = readQueuedAutoReviewUserText(item);
+  } else if (ordinary) {
+    explicitUserItem.autoReviewUserText = readQueuedAutoReviewUserText(item);
   }
-  if (deviceLinkInvoke || !canTrustDesktopPiCommand(item)) return explicitUserItem;
+  if (deviceLinkInvoke || !allowPiCommand || !canTrustDesktopPiCommand(item)) return explicitUserItem;
   const receipt: TrustedDesktopPiCommandSnapshot = {
     version: 1,
     clientId: explicitUserItem.clientId,
@@ -191,6 +209,12 @@ export function stampTrustedDesktopQueuedOrigin(
       [TRUSTED_DESKTOP_QUEUE_ORIGIN]: receipt,
     },
   } as unknown as AgentInputQueuedMessage;
+}
+
+export function queuedDeviceInputOrigin(item: AgentInputQueuedMessage): DeviceInputOrigin {
+  if (!isDeviceInputSource(item) || item.originalSyntheticTrigger || item.silent || item.directSessionRecovery) return 'unknown';
+  if (item.sourceDevice || item.fromMobileClient) return 'remote';
+  return item.localRendererInput === true ? 'local' : 'unknown';
 }
 
 export function stampTrustedDeviceLinkQueuedOrigin(

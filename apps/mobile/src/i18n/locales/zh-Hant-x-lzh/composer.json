@@ -15,6 +15,10 @@
     "removeFailed": "除未成之附件 {{name}}",
     "cancelUpload": "罷上傳 {{name}}",
     "uploadFailed": "{{name}} · 上傳未成",
+    "preparing": "正備…",
+    "uploadingPercent": "方上傳 {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "方理…",
     "collapsedBadge": "{{count}} 個附件，點之展開",
     "imageNotAnnotatable": "此圖暫不支援標註或轉發。",
     "downloadOriginalFailed": "原圖取下未成，請稍後再試（HTTP {{status}}）。",
@@ -71,7 +75,8 @@
     "simulatorNoCamera": "模擬器無相機。請由「照片與影片」擇取。",
     "cameraPermission": "相機權限未開，請於系統設定中允許 {{appName}} 使用相機。",
     "photoPermission": "照片權限未開，請於系統設定中允許 {{appName}} 存取照片。",
-    "noFileRead": "未讀得可上傳之卷。"
+    "noFileRead": "未讀得可上傳之卷。",
+    "copyFailed": "附件複製未成，請重選檔案後再試。"
   },
   "voice": {
     "cancelled": "聲之輸入已罷。",
@@ -133,6 +138,9 @@
     "releaseToEdit": "釋指 則修",
     "secondsLeft": "尚可言 {{seconds}} 秒",
     "tapToSend": "言畢，點「發」",
+    "minimize": "收",
+    "expand": "展",
+    "listeningInComposer": "聽錄中…",
     "tapLimitReached": "已滿 {{seconds}} 秒，點「發」",
     "cancel": "棄",
     "edit": "修",
@@ -141,7 +149,6 @@
     "preparing": "正備語音之辨…",
     "accessibilityAction": "按住而言",
     "notice": {
-      "notHeard": "未聞其詳，請復言之",
       "micDenied": "須先許用麥克風",
       "unsupported": "此器暫不能於本機辨語音",
       "failed": "未能始聽，請復按住"

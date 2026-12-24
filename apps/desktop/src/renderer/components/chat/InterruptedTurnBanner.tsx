@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 import { extractUsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import { ErrorBanner, type ErrorRecoverySwitchOffer } from './ErrorBanner';
-import { errorReasonI18nKey } from './errorReasonI18n';
+import { errorReasonI18nKey, isInputLimitGuidance } from './errorReasonI18n';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
@@ -77,6 +77,7 @@ export function ErrorTailErrorBanner({
   providerGroupSwitch,
   errorText,
   onContinue,
+  onCompactAndRecover,
   onDismiss,
   dismissOnEscape,
   agentKind,
@@ -114,6 +115,7 @@ export function ErrorTailErrorBanner({
   modelGroupSwitch?: ErrorRecoverySwitchOffer | null;
   providerGroupSwitch?: ErrorRecoverySwitchOffer | null;
   onContinue: () => Promise<void> | void;
+  onCompactAndRecover?: () => Promise<void> | void;
   onDismiss: () => void;
   dismissOnEscape?: boolean;
   agentKind?: 'cc' | 'codex' | 'pi' | 'acp';
@@ -175,8 +177,9 @@ export function ErrorTailErrorBanner({
       toolLoop={toolLoop}
       outputLimit={outputLimit}
       actionRequired={actionRequired}
-      retryText={errorReasonI18nKey(errorReason, errorText) === 'chat.errorBanner.contextOverflow' ? undefined : ERROR_TAIL_RETRY_TOKEN}
+      retryText={isInputLimitGuidance(errorReasonI18nKey(errorReason, errorText)) ? undefined : ERROR_TAIL_RETRY_TOKEN}
       onRetry={() => void onContinue()}
+      onCompactAndRecover={onCompactAndRecover}
       onCancel={onDismiss}
       dismissOnEscape={dismissOnEscape}
       onSilentStopContinue={onSilentStopContinue}

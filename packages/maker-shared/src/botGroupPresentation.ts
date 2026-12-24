@@ -10,6 +10,7 @@ import {
   BOT_GROUP_ASSISTANT_NAME,
   botGroupFollowedRootIds,
   botGroupMessageHeadline,
+  botGroupOwnWords,
   type botGroupThreadMentionReads,
   isBotGroupPlanOpen,
   isBotGroupCapabilityNoticeCode,
@@ -18,10 +19,14 @@ import {
   readBotGroupRuntimeFailureReason,
   readBotGroupThreadShareCard,
   readImportedBotGroupRuntimeFailureCode,
+  type BotGroupAuthorKind,
   type BotGroupDetail,
   type BotGroupErrorCode,
   type BotGroupExecutionFailureView,
+  type BotGroupInvitePermission,
+  type BotGroupMention,
   type BotGroupMemberView,
+  canMemberUseBotGroupInvitePermission,
   type BotGroupMessageView,
   type BotGroupNoticeCode,
   type BotGroupPlanStepView,
@@ -157,6 +162,18 @@ export function canMentionBotGroupMember(
   return isActiveBotGroupMember(member) && Boolean(member.botId && member.name.trim());
 }
 
+export function botGroupRichAnswerMentions(input: {
+  direct?: boolean;
+  authorKind?: BotGroupAuthorKind;
+  authorBotId?: string | null;
+  members: readonly BotGroupMemberView[];
+}): BotGroupMention {
+  const empty: BotGroupMention = { all: false, botIds: [] };
+  if (input.direct || input.authorKind !== 'bot' || !input.authorBotId) return empty;
+  const member = input.members.find(candidate => candidate.botId === input.authorBotId);
+  return member && isActiveBotGroupMember(member) ? { all: false, botIds: [input.authorBotId] } : empty;
+}
+
 export function botGroupMentionMemberRoleBadge(
   member: Pick<BotGroupMemberView, 'actorKind' | 'assistant' | 'role'>,
 ): 'owner' | 'admin' | 'buddy' | 'assistant' | null {
@@ -273,14 +290,28 @@ export function chatGroupManagementActor<M extends { id: string; ownerActorId: s
     ?? eligible.find(member => member.id === selfId) ?? eligible[0])?.id;
 }
 
-export function chatGroupInvitationActor<M extends { id: string; ownerActorId: string; state: string; role: string }>(
-  members: readonly M[], selfId: string, allowMemberInvites: boolean,
+export function chatGroupInvitationActor<M extends { id: string; ownerActorId: string; state: string; role: string; external?: boolean }>(
+  members: readonly M[], selfId: string, allowOrPermission: boolean | BotGroupInvitePermission,
 ): string | undefined {
   const manager = chatGroupManagementActor(members, selfId);
   if (manager) return manager;
-  if (!allowMemberInvites) return undefined;
+  const permission: BotGroupInvitePermission = typeof allowOrPermission === 'boolean'
+    ? (allowOrPermission ? 'all_members' : 'managers_only')
+    : allowOrPermission;
+  if (permission === 'managers_only') return undefined;
   const eligible = members.filter(member => member.ownerActorId === selfId && member.state === 'joined');
-  return (eligible.find(member => member.id === selfId) ?? eligible[0])?.id;
+  const selfMember = eligible.find(member => member.id === selfId) ?? eligible[0];
+  if (!selfMember || !canMemberUseBotGroupInvitePermission(selfMember, permission)) return undefined;
+  return selfMember.id;
+}
+
+export function chatGroupCanInviteBots<M extends { id: string; ownerActorId: string; state: string; role: string; external?: boolean }>(
+  members: readonly M[], selfId: string, permission: BotGroupInvitePermission,
+): boolean {
+  if (chatGroupManagementActor(members, selfId)) return true;
+  const eligible = members.filter(member => member.ownerActorId === selfId && member.state === 'joined');
+  const selfMember = eligible.find(member => member.id === selfId) ?? eligible[0];
+  return canMemberUseBotGroupInvitePermission(selfMember, permission);
 }
 
 export function chatGroupOwnCompanionRemoval<M extends { id: string; ownerActorId: string; state: string; kind: string }>(
@@ -1096,7 +1127,7 @@ export function includeRunningThreadRoots(
   for (const root of messages) {
     if (!missing.has(root.id) || !isBotGroupVisibleTimelineMessage(root)
       || root.kind !== 'message' || (root.replyCount ?? 0) > 0) continue;
-    const title = botGroupMessageHeadline(root).trim();
+    const title = botGroupOwnWords(botGroupMessageHeadline(root)).trim();
     const file = root.attachments?.[0];
     pending.push({
       rootId: root.id, rootAuthorName: root.authorName, rootAuthorBotId: root.authorBotId,

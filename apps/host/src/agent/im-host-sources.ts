@@ -63,6 +63,7 @@ export function createHostImSources(ports: Pick<ImTeammateStage5Ports, 'admissio
   const teammate = createImTeammateStage5({
     admission, holder: ports.holder,
     connections: () => sources().connections,
+    groupActivation: () => sources().groupActivation,
     adoption: () => null,
     wecom: () => admission() ? sources(assertDelivery).wecom : null,
     sessionAuth: () => ({
@@ -89,7 +90,8 @@ export function createHostImSources(ports: Pick<ImTeammateStage5Ports, 'admissio
     current();
     return result;
   };
-  for (const key of ['botImConnection:add', 'botImConnection:remove', 'botImConnection:set-discord-channel-access', 'botImConnection:update-imessage-config']) {
+  for (const key of ['botImConnection:add', 'botImConnection:remove', 'botImConnection:set-discord-channel-access',
+    'botImConnection:set-group-activation', 'botImConnection:update-imessage-config']) {
     const binding = bindings[key];
     bindings[key] = (args, context) => {
       const current = captureWrite();

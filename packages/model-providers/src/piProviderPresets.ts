@@ -1,3 +1,5 @@
+import bundled from '../catalog/model-registry.json';
+import type { ModelRegistry } from './modelAccessBean.js';
 import { alignModelApiRoute, providerInterfaceModelRoute, providerInterfaceDefaultRoute, providerWireProtocolForApi } from './providerInterfaceRoutes.js';
 import { compatibilityProtocol, selectCompatibilityRoute } from '@cindy/model-compat/protocol';
 import { PI_PROVIDER_PRESET_IDS as existingConnections, sourceProviderForPreset } from './providerPresetIdentity.js';
@@ -22,7 +24,7 @@ const labels: Record<string, string> = {
 const wire = providerWireProtocolForApi;
 
 export function withClaudeProviderRuntime(preset: ProviderPreset): ProviderPreset {
-  if (preset.runtimes['claude-code']) return preset;
+  if (preset.runtimes['claude-code'] || preset.id === 'tencent-tokenhub') return preset;
   const portable = preset.runtimes.codex ?? preset.runtimes.pi;
   if (!portable) return preset;
   return { ...preset, runtimes: { ...preset.runtimes, 'claude-code': {
@@ -117,10 +119,26 @@ export function appendPiProviderPresets(presets: readonly ProviderPreset[]): Pro
       modelsUrl: 'https://inference-api.nousresearch.com/v1/models', models: [],
     }])),
   });
+  const registry = bundled as unknown as ModelRegistry;
+  const byProvider = new Map<string, ModelRegistry>();
+  registry.models.forEach(entry => {
+    const seen = new Set<string>();
+    entry.routes.forEach(({ providerId }) => {
+      if (seen.has(providerId)) return;
+      seen.add(providerId);
+      let subset = byProvider.get(providerId);
+      if (!subset) {
+        subset = { ...registry, models: [] };
+        byProvider.set(providerId, subset);
+      }
+      subset.models.push(entry);
+    });
+  });
+  const empty = { ...registry, models: [] };
   return out.map(preset => ({ ...preset, runtimes: Object.fromEntries(indexRuntimes(preset).map(({ agent, runtime, headerKey }, _index, indexed) => {
     if (!runtime) return [agent, runtime];
     return [agent, { ...runtime, models: runtime.models.map(originalModel => {
-      const model = providerInterfaceModelRoute(originalModel, agent as 'claude-code' | 'codex' | 'pi', preset.id, runtime.baseUrl, true);
+      const model = providerInterfaceModelRoute(originalModel, agent as 'claude-code' | 'codex' | 'pi', preset.id, runtime.baseUrl, true, byProvider.get(preset.id) ?? empty);
       if ('selectedInterface' in model && model.selectedInterface) return model;
       if (runtime.requestPath || (model.route && 'requestPath' in model.route && model.route.requestPath)) return model;
       const routeOf = (rt: typeof runtime, m: typeof model) => {

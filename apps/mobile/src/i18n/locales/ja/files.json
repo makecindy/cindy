@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "すべて共有・保存",
+    "showAll": "すべてのファイルを表示",
     "titleFallback": "リモートファイル",
     "workdirSuffix": " · 作業ディレクトリ",
     "footerOnline": "接続済み · リアルタイム同期",
@@ -101,6 +103,9 @@
     "downloadFailed": "ダウンロードに失敗しました",
     "fetchingVideo": "パソコンから動画を取得中…",
     "fetchingAudio": "パソコンから音声を取得中…",
+    "pauseVideo": "動画を一時停止",
+    "fullscreenVideo": "全画面表示",
+    "videoControls": "再生コントロールの表示・非表示",
     "videoBuffering": "バッファリング中…",
     "videoBufferingPercent": "バッファリング中 {{percent}}%",
     "fetchAvFailed": "取得に失敗しました：{{detail}}",
@@ -116,6 +121,7 @@
     "readFailed": "読み込みに失敗しました",
     "truncated2mb": "ファイルが 2 MB を超えています。先頭 2 MB のみ表示します",
     "truncatedLines": "先頭 {{lines}} 行のみ表示します",
+    "truncatedLongLines": "長い行は先頭 {{limit}} 文字のみ表示します",
     "htmlUpdateMobile": "ウェブページをプレビューするには、このスマートフォンの Cindy を更新してください。ソースは引き続き表示できます。",
     "htmlUpdateDesktop": "ウェブページをプレビューするには、接続先のコンピューターの Cindy を更新してください。",
     "htmlSnapshotTooLarge": "フォルダーが大きすぎます。ウェブページと必要なファイルを小さなフォルダーに移して再試行してください。",

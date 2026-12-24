@@ -95,9 +95,9 @@ it('selects a direct Messages endpoint for a Messages model and carries its cont
   expect(provider.models.pi![0].defaultEnabled).toBe(true);
 });
 
-it('preserves the serialized bundled presets from the linear lookup implementation', () => {
+it('preserves the serialized bundled preset projection', () => {
   expect(createHash('sha256').update(JSON.stringify(BUNDLED_CATALOG.presets)).digest('hex'))
-    .toBe('7cd6a1914cdb6a7e62b91951f572e8a1fd781eaec29ea39c489a74baedf1f4fe');
+    .toBe('fa505e5dad825b7b1eaba3361125a8fb9ec956b1f366e6a6dd4318ae71160fca');
 });
 
 const baseUrl = 'https://example.org/v1';
@@ -136,5 +136,29 @@ it.each(['opencode', 'opencode-go', 'google'])('updates only unique same-origin 
     ]);
   } finally {
     providers[source] = previous;
+  }
+});
+
+it('indexes unrelated routes once and observes in-place changes on the next preset expansion', () => {
+  const registry = BUNDLED_CATALOG.modelRegistry!;
+  const original = registry.models;
+  const profile = registry.interfaceProfiles![0];
+  const routes = [{ providerId: profile.providerId, modelId: 'fixture-model', agents: [], interfaces: [] }];
+  let reads = 0;
+  const unrelated = { id: 'other', name: 'Other', get routes() { reads += 1; return []; } };
+  const expand = () => appendPiProviderPresets([{
+    id: profile.providerId, name: 'Fixture', runtimes: {
+      pi: { baseUrl: profile.baseUrl, models: [{ id: 'fixture-model', name: 'Fixture' }] },
+    },
+  }])[0].runtimes.pi!.models[0];
+  try {
+    registry.models = [unrelated, { id: 'fixture', name: 'Fixture', routes }];
+    expect(expand().interfaceUnavailable).toBe(true);
+    expect(reads).toBe(1);
+    routes.pop();
+    expect(expand().interfaceUnavailable).toBeUndefined();
+    expect(reads).toBe(2);
+  } finally {
+    registry.models = original;
   }
 });

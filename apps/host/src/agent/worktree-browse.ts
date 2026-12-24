@@ -20,7 +20,10 @@ import { readRegisteredWorkspaceClutter } from '../../../desktop/src/main/worktr
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 
 import { isWithinPhysicalRoot, ownsWorktreeMeta, projectWorktreeRegistry, resolveMissingOwnedLeaf, resolveOwnedDirectory, type OwnerStampLike, type OwnerWorktreeScope } from './worktree-read-scope.js';
+import { resolveBoundWorktreeBaseForSession, readWorktreeRegistryForScope, type BoundWorktreeRegistry } from './worktree-restore-status.js';
 import { readOnlyWorktreeStatusArgs } from './worktree-status-read.js';
+import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
+import { parseManagedWorktreePath } from '../../../desktop/src/main/worktree/restorePlanCore.js';
 
 export interface WorktreeBrowseRepository {
   physical: string;
@@ -39,6 +42,7 @@ interface BrowseRepositoryScope extends BrowseScope {
   backgroundGitBudget?: () => ReadOnlyGitBudget;
   resolveCheckout(path: string, signal?: AbortSignal): Promise<WorktreeBrowseRepository | null>;
   resolveMissingCheckout(path: string, signal?: AbortSignal): Promise<string | null>;
+  unverifiableCheckout?(path: string): string | undefined;
 }
 
 function withSpawnAdmission(budget: ReadOnlyGitBudget, opts: GitExecOpts | undefined): ReadOnlyGitBudget {
@@ -105,6 +109,7 @@ export function createWorktreeBrowseReads(profileDir: string) {
         return checkout.physical;
       },
       resolveMissingCheckout: input.resolveMissingCheckout,
+      unverifiableCheckout: input.unverifiableCheckout,
       readActiveSessionPaths: async () => active,
       listFailedRecyclePaths: async () => (await readRecords()).filter(record =>
         !['removed', 'restoring', 'restored'].includes(record.phase) && !record.meta.ephemeral
@@ -133,6 +138,27 @@ export function createWorktreeBrowseReads(profileDir: string) {
   }
 
   return {
+    async branchSyncBase(requested: string, { scope, owner }: BrowseScope) {
+      if (!path.isAbsolute(requested)) return null;
+      const requestedKey = await physicalWorktreeKey(requested);
+      const profile = await realpath(profileDir);
+      const entries = await readWorktreeRegistryForScope(profile);
+      const bound: BoundWorktreeRegistry = {
+        entries,
+        registry: Object.values(entries).filter((meta): meta is WorktreeMeta => meta !== null && typeof meta === 'object'),
+      };
+      for (const row of scope.sessions.values()) {
+        scope.signal?.throwIfAborted();
+        if (!row.worktreePath || !path.isAbsolute(row.worktreePath)) continue;
+        const parsed = parseManagedWorktreePath(row.worktreePath);
+        if (!parsed) continue;
+        const rowBase = await physicalWorktreeKey(parsed.baseRepo).catch(() => null);
+        if (!rowBase || path.relative(rowBase, requestedKey) !== '') continue;
+        const base = await resolveBoundWorktreeBaseForSession(profile, bound, row, owner);
+        if (base && path.relative(await physicalWorktreeKey(base), requestedKey) === '') return base;
+      }
+      return null;
+    },
     currentSize(sessionId: string, input: BrowseScope & { client: CurrentDbClientSnapshot }, signal: AbortSignal, isCurrent: () => boolean) {
       return readSessionWorktreeSize(input.client, sessionId, signal, () => registry(input), isCurrent);
     },

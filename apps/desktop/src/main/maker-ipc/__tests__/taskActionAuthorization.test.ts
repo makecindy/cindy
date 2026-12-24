@@ -334,6 +334,8 @@ import {
   createRestoredLocalTaskActionDeliveryGuard,
 } from '../taskActionHost.js';
 import { beginChannelToolScope } from '../../im/shared/channelToolScope.js';
+import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry.js';
+import { peerSourcePlugin } from '@cindy/maker-shared/message-source';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
 import * as credentialGrants from '../../remote-agent/executor/credentialGrants.js';
 
@@ -341,7 +343,8 @@ const releases: Array<() => void> = [];
 afterEach(() => {
   releases.splice(0).forEach((release) => release());
 });
-function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group', getUiLocale?: () => SupportedLocale) {
+function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group', getUiLocale?: () => SupportedLocale,
+  sharedTaskGuestsMayDelegate?: () => boolean) {
   const caller = {
     source: 'bot',
     role: kind === 'group' ? 'group' : 'canonical',
@@ -403,7 +406,7 @@ function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group', getUi
   };
   const getSession = vi.fn((): typeof runtime | undefined => runtime);
   const authorize = createDesktopTaskActionAuthorizer({
-    input: () => ({ ...activeInput }), confirm, getSession, getUiLocale,
+    input: () => ({ ...activeInput }), confirm, getSession, getUiLocale, sharedTaskGuestsMayDelegate,
   });
   return { authorize, confirm, activeInput, caller, rows, runtime, getSession };
 }
@@ -414,6 +417,86 @@ const ownerWrites = [
   ['cindy_orca', 'send_to_worker'],
   ['cindy_orca', 'switch_focus'],
 ] as const;
+
+describe('shared task guest delegation', () => {
+  function guestFixture(enabled = true) {
+    const setting = vi.fn(() => enabled);
+    const h = desktopFixture('automatic', undefined, setting);
+    Object.assign(h.caller, { botId: null, source: 'desktop', role: 'canonical' });
+    Object.assign(h.activeInput, { accountScoped: false });
+    h.activeInput.permission = { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => true };
+    const guest = { id: 'companion', instanceId: h.runtime.instanceId };
+    const release = markSharedGuestSteer(guest);
+    releases.push(release);
+    return { ...h, setting, release, guest };
+  }
+
+  it.each([undefined, 'existing-task', 'device::existing-task'])('applies the owner setting to send_to_session targeting %s', async target => {
+    const h = guestFixture(false);
+    const request = { ...call('send_to_session'), args: { message: 'Work', ...(target ? { target_session_id: target } : {}) } };
+    const send = vi.fn(async () => {
+      await assertTaskActionCurrent();
+      return 'sent';
+    });
+    expect(await withToolCallAuthority(h.authorize, request, send)).toMatchObject({ isError: true });
+    expect(send).not.toHaveBeenCalled();
+    h.setting.mockReturnValue(true);
+    expect(await withToolCallAuthority(h.authorize, request, send)).toBe('sent');
+    expect(send).toHaveBeenCalledOnce();
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('keeps other actions, imported sessions, plan mode and stale permissions blocked', async () => {
+    const h = guestFixture();
+    for (const request of [call('steer_session'), call('set_session_runtime'),
+      { ...call('create_worker'), server: 'cindy_orca' as const }]) {
+      expect(await h.authorize(request)).toMatchObject({ ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_REQUIRED' });
+    }
+    const send = call('send_to_session');
+    h.activeInput.permission!.planModeEnabled = true;
+    expect(await h.authorize(send)).toMatchObject({ ok: false });
+    h.activeInput.permission!.planModeEnabled = false;
+    h.activeInput.permission!.isCurrent = () => false;
+    expect(await h.authorize(send)).toMatchObject({ ok: false });
+    h.activeInput.permission!.isCurrent = () => true;
+    h.caller.source = 'shared';
+    expect(await h.authorize(send)).toMatchObject({ ok: false });
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it.each(['disabled', 'next guest', 'owner', 'input', 'permission', 'channel'])('expires an admitted send on %s', async change => {
+    const h = guestFixture();
+    const decision = await h.authorize(call('send_to_session'));
+    if (!decision.ok || !decision.run) throw new Error('Expected a guarded dispatch');
+    if (change === 'disabled') h.setting.mockReturnValue(false);
+    if (change === 'owner' || change === 'next guest') h.release();
+    if (change === 'next guest') releases.push(markSharedGuestSteer(h.guest));
+    if (change === 'input') h.activeInput.key = 'new input';
+    if (change === 'permission') h.activeInput.permission!.isCurrent = () => false;
+    if (change === 'channel') releases.push(beginChannelToolScope({
+      sessionId: h.guest.id, sessionInstanceId: h.guest.instanceId,
+      scope: { channel: 'wechat', botId: 'bot', laneUserId: 'visitor', chatId: 'chat',
+        chatKind: 'direct', requesterIsOwner: false, companion: false },
+    }));
+    const send = vi.fn(async () => 'sent');
+    await expect(decision.run(send)).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rechecks queued guest sends after revocation and never restores them as owner sends', async () => {
+    const h = guestFixture();
+    const item = input();
+    expect(await withToolCallAuthority(h.authorize, call('send_to_session'), async () => {
+      bindTaskActionInput('target', item);
+      return 'queued';
+    })).toBe('queued');
+    const guard = taskActionInputGuard('target', item);
+    expect(readPersistedLocalTaskActionAuth('target', item)).toBeUndefined();
+    await expect(guard!()).resolves.toBeUndefined();
+    h.setting.mockReturnValue(false);
+    await expect(guard!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+});
 
 describe('self rewind admission across its own Stop', () => {
   async function selfRewindFixture() {
@@ -1174,11 +1257,19 @@ describe('dispatch receipt route', () => {
 
   it.each([
     ['teammate', (h: ReturnType<typeof desktopFixture>) => { h.caller.botId = 'bot'; h.caller.source = 'bot'; }],
-    ['shared', (h: ReturnType<typeof desktopFixture>) => { h.caller.source = 'shared'; }],
     ['automation', (h: ReturnType<typeof desktopFixture>) => { h.caller.source = 'scheduler'; }],
-  ] as const)('does not open the receipt route for %s tasks', async (_kind, adjust) => {
+  ] as const)('opens the receipt route for Self Zone %s tasks', async (_kind, adjust) => {
     const h = dispatched();
     adjust(h);
+    const effect = vi.fn(async () => 'sent');
+    expect(await withToolCallAuthority(h.authorize, reply({ target_session_id: 'dispatcher', message: 'Finished' }), effect))
+      .toBe('sent');
+    expect(effect).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not open the receipt route for shared tasks', async () => {
+    const h = dispatched();
+    h.caller.source = 'shared';
     const effect = vi.fn(async () => 'sent');
     expect(await withToolCallAuthority(h.authorize, reply({ target_session_id: 'dispatcher', message: 'Finished' }), effect))
       .toMatchObject({ isError: true });
@@ -1273,7 +1364,22 @@ describe('teammate turn principal', () => {
     expect(h.confirm).not.toHaveBeenCalled();
   });
 
-  it('admits former teammate-only risks and non-owner IM speakers under ordinary permissions', async () => {
+  it('admits verified owner IM speakers and former teammate-only actions under ordinary permissions', async () => {
+    const h = desktopFixture('automatic');
+    live(h, 'auto');
+    releases.push(beginChannelToolScope({
+      sessionId: 'companion', sessionInstanceId: 'instance-1',
+      scope: { channel: 'wecom', botId: 'bot', laneUserId: 'user', chatId: 'chat', chatKind: 'group', requesterIsOwner: true, companion: true },
+    }));
+    for (const request of [
+      ownerTaskWrites[0],
+      helper('send_to_session', { message: 'Start a Full Access task' }),
+      { sessionId: 'companion', server: 'cindy_scheduler' as const, tool: 'schedule_resume', args: { id: 'paused' } },
+    ]) expect(await withToolCallAuthority(h.authorize, request, async () => 'changed')).toBe('changed');
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('denies non-owner IM speakers on companions from running task actions under ordinary permissions', async () => {
     const h = desktopFixture('automatic');
     live(h, 'auto');
     releases.push(beginChannelToolScope({
@@ -1284,7 +1390,11 @@ describe('teammate turn principal', () => {
       ownerTaskWrites[0],
       helper('send_to_session', { message: 'Start a Full Access task' }),
       { sessionId: 'companion', server: 'cindy_scheduler' as const, tool: 'schedule_resume', args: { id: 'paused' } },
-    ]) expect(await withToolCallAuthority(h.authorize, request, async () => 'changed')).toBe('changed');
+    ]) {
+      const result = await withToolCallAuthority(h.authorize, request, async () => 'changed');
+      expect(result).toMatchObject({ isError: true });
+      expect(JSON.stringify(result)).toContain('TASK_ACTION_AUTHORIZATION_REQUIRED');
+    }
     expect(h.confirm).not.toHaveBeenCalled();
   });
 });
@@ -1711,5 +1821,262 @@ describe('restorable local task action delivery authorization', () => {
     expect(readPersistedLocalTaskActionAuth('target', reboundItem)).toBeDefined();
     bindTaskActionInput('target', reboundItem, async () => {});
     expect(readPersistedLocalTaskActionAuth('target', reboundItem)).toBeUndefined();
+  });
+
+  it('denies runtime-permission bypass and receiptRoute for Cloud Group guest and Plugin IM guest lanes while allowing owner lanes', async () => {
+    const pluginHash = 'f'.repeat(64);
+    for (const guestLane of [
+      { role: 'group', routeKey: 'group:g1:access:tools:1:policy:auto' },
+      { role: 'group', routeKey: 'group:g1:access:chat:1' },
+      { role: 'group', routeKey: 'group:g1:unknown' },
+      { role: 'channel', routeKey: `im:plugin:abcdef123456:guest:${pluginHash}` },
+    ]) {
+      const h = desktopFixture('automatic');
+      h.caller.role = guestLane.role;
+      Object.assign(h.caller, { routeKey: guestLane.routeKey });
+      h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+      h.activeInput.dispatcherSessionId = 'target';
+      h.confirm.mockResolvedValue(false);
+      const result = await withToolCallAuthority(
+        h.authorize,
+        {
+          ...call('send_to_session'),
+          args: { target_session_id: 'target', message: 'reply', receipt_status: 'done' },
+        },
+        async () => 'sent',
+      );
+      expect(result).toMatchObject({ isError: true });
+      expect(JSON.stringify(result)).toContain('TASK_ACTION_AUTHORIZATION_REQUIRED');
+      expect(h.confirm).not.toHaveBeenCalled();
+    }
+
+    for (const ownerLane of [
+      { role: 'group', routeKey: 'group:g1' },
+      { role: 'group', routeKey: 'group:g1:plan:p1' },
+      { role: 'group', routeKey: 'group:g1:access:owner:1' },
+      { role: 'channel', routeKey: `im:plugin:abcdef123456:owner:${pluginHash}` },
+    ]) {
+      const h = desktopFixture('automatic');
+      h.caller.role = ownerLane.role;
+      Object.assign(h.caller, { routeKey: ownerLane.routeKey });
+      h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+      h.confirm.mockResolvedValue(false);
+      const result = await withToolCallAuthority(h.authorize, call('send_to_session'), async () => 'sent');
+      expect(result).toBe('sent');
+      expect(h.confirm).not.toHaveBeenCalled();
+    }
+  });
+
+  it('denies shared-task guests, non-account-scoped coordinator guests, and non-owner or revoked channel scopes on desktop tasks', async () => {
+    for (const automatic of [true, false]) {
+      const hShared = desktopFixture(automatic ? 'automatic' : 'private');
+      hShared.caller.botId = null;
+      hShared.caller.source = 'desktop';
+      hShared.caller.role = 'canonical';
+      hShared.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+      hShared.confirm.mockResolvedValue(false);
+      const releaseSharedGuest = markSharedGuestSteer({ id: 'companion', instanceId: 'instance-1' });
+      try {
+        const sharedResult = await withToolCallAuthority(hShared.authorize, call('send_to_session'), async () => 'sent');
+        expect(sharedResult).toMatchObject({ isError: true });
+        expect(JSON.stringify(sharedResult)).toContain('TASK_ACTION_AUTHORIZATION_REQUIRED');
+        expect(hShared.confirm).not.toHaveBeenCalled();
+      } finally {
+        releaseSharedGuest();
+      }
+      const ownerAfterRelease = await withToolCallAuthority(hShared.authorize, call('send_to_session'), async () => 'sent');
+      expect(ownerAfterRelease).toBe('sent');
+    }
+
+    const hUnscoped = desktopFixture('automatic');
+    hUnscoped.caller.botId = null;
+    hUnscoped.caller.source = 'desktop';
+    hUnscoped.caller.role = 'canonical';
+    Object.assign(hUnscoped.activeInput, { accountScoped: false });
+    hUnscoped.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    hUnscoped.confirm.mockResolvedValue(false);
+    const unscopedResult = await withToolCallAuthority(hUnscoped.authorize, call('send_to_session'), async () => 'sent');
+    expect(unscopedResult).toMatchObject({ isError: true });
+    expect(JSON.stringify(unscopedResult)).toContain('TASK_ACTION_AUTHORIZATION_REQUIRED');
+    expect(hUnscoped.confirm).not.toHaveBeenCalled();
+
+    for (const automatic of [true, false]) {
+      const hChannelGuest = desktopFixture(automatic ? 'automatic' : 'private');
+      hChannelGuest.caller.botId = null;
+      hChannelGuest.caller.source = 'feishu';
+      hChannelGuest.caller.role = 'canonical';
+      hChannelGuest.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+      hChannelGuest.confirm.mockResolvedValue(false);
+      const releaseGuestChannel = beginChannelToolScope({
+        sessionId: 'companion',
+        sessionInstanceId: 'instance-1',
+        scope: {
+          channel: 'wechat',
+          botId: 'bot-wx',
+          laneUserId: 'wx-guest',
+          chatId: 'wx-guest',
+          chatKind: 'direct',
+          requesterIsOwner: false,
+          companion: false,
+        },
+      });
+      try {
+        const guestChannelResult = await withToolCallAuthority(hChannelGuest.authorize, call('send_to_session'), async () => 'sent');
+        expect(guestChannelResult).toMatchObject({ isError: true });
+        expect(JSON.stringify(guestChannelResult)).toContain('TASK_ACTION_AUTHORIZATION_REQUIRED');
+        expect(hChannelGuest.confirm).not.toHaveBeenCalled();
+      } finally {
+        releaseGuestChannel();
+      }
+    }
+
+    let scopeValid = true;
+    const hChannelRevoke = desktopFixture('automatic');
+    hChannelRevoke.caller.botId = null;
+    hChannelRevoke.caller.source = 'wechat';
+    hChannelRevoke.caller.role = 'canonical';
+    Object.assign(hChannelRevoke.activeInput, { accountScoped: false });
+    hChannelRevoke.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    hChannelRevoke.confirm.mockResolvedValue(false);
+    releases.push(
+      beginChannelToolScope({
+        sessionId: 'companion',
+        sessionInstanceId: 'instance-1',
+        scope: {
+          channel: 'wechat',
+          botId: 'bot-wx',
+          laneUserId: 'wx-owner',
+          chatId: 'wx-owner',
+          chatKind: 'direct',
+          requesterIsOwner: true,
+          companion: false,
+          assertCurrent: () => {
+            if (!scopeValid) throw new Error('WECHAT_SCOPE_CHANGED');
+          },
+        },
+      }),
+    );
+    await expect(
+      withToolCallAuthority(hChannelRevoke.authorize, call('send_to_session'), async () => {
+        scopeValid = false;
+        await assertTaskActionCurrent();
+        return 'sent';
+      }),
+    ).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+
+  it('keeps AgentInputCoordinator.isActiveInputAccountScoped false for cloud group guests, plugin IM guest relays, and peer-inbox plugins', async () => {
+    const makeCoord = () =>
+      new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
+        sendToAgent: async () => {
+          throw new Error('unexpected send');
+        },
+        steerToAgent: async () => {},
+        abortSession: async () => {},
+        isTurnRunning: () => true,
+        isLiveTurnRunning: () => true,
+        hasPendingInteraction: () => false,
+        getAgentKind: () => 'claude-code',
+        getSdkSessionId: async () => 'sdk',
+        createUserMessage: vi.fn<AgentInputCoordinatorDeps['createUserMessage']>(),
+        touchUserSend: vi.fn<AgentInputCoordinatorDeps['touchUserSend']>(),
+        emitProjection: () => {},
+      });
+
+    const cases: Array<{ name: string; item: AgentInputQueuedMessage; expected: boolean }> = [
+      {
+        name: 'cloud-group-guest-companion',
+        item: { ...input(), clientId: 'bot-group:g1:t1:b1', channelGuestInput: true, autoReviewUserText: '' },
+        expected: false,
+      },
+      {
+        name: 'cloud-group-guest-retry',
+        item: { ...input(), clientId: 'retry-1', retrySourceClientId: 'bot-group:g1:t1:b1', channelGuestInput: true, autoReviewUserText: '' },
+        expected: false,
+      },
+      {
+        name: 'cloud-group-guest-assistant',
+        item: {
+          ...input(),
+          clientId: 'group-cindy:g1:1',
+          channelGuestInput: true,
+          autoReviewUserText: undefined,
+          origin: {
+            kind: 'session',
+            senderSessionId: '',
+            displayText: 'guest msg',
+            groupRequest: { groupId: 'g1', groupName: 'G', speakerId: 'u2', speakerName: 'Guest', messageId: 'm1' },
+          },
+        },
+        expected: false,
+      },
+      {
+        name: 'plugin-im-guest-relay',
+        item: {
+          ...input(),
+          sourcePlugin: {
+            pluginId: 'ext-wechat',
+            name: 'WeChat',
+            relay: { platform: 'wechat', chatType: 'group', sender: { id: 'u2', name: 'Guest', isOwner: false } },
+          },
+        },
+        expected: false,
+      },
+      {
+        name: 'peer-inbox-plugin',
+        item: {
+          ...input(),
+          sourcePlugin: peerSourcePlugin('actor-9', 'Other Cindy'),
+        },
+        expected: false,
+      },
+      {
+        name: 'peer-inbox-plugin-reply',
+        item: {
+          ...input(),
+          sourcePlugin: peerSourcePlugin('actor-9', 'Other Cindy', true),
+        },
+        expected: false,
+      },
+      {
+        name: 'cloud-group-owner-attachment-only',
+        item: { ...input(), clientId: 'bot-group:g1:t2:b1', autoReviewUserText: '' },
+        expected: true,
+      },
+      {
+        name: 'local-group-owner-companion',
+        item: { ...input(), clientId: 'bot-group:g1:t3:b1', autoReviewUserText: undefined },
+        expected: true,
+      },
+      {
+        name: 'cloud-group-owner-companion',
+        item: { ...input(), clientId: 'bot-group:g1:t4:b1', autoReviewUserText: 'owner request' },
+        expected: true,
+      },
+      {
+        name: 'plugin-im-owner-relay',
+        item: {
+          ...input(),
+          sourcePlugin: {
+            pluginId: 'ext-wechat',
+            name: 'WeChat',
+            relay: { platform: 'wechat', chatType: 'direct', sender: { id: 'u1', name: 'Owner', isOwner: true } },
+          },
+        },
+        expected: true,
+      },
+      {
+        name: 'ordinary-self-turn',
+        item: { ...input(), clientId: 'self-1', autoReviewUserText: 'run task' },
+        expected: true,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const coord = makeCoord();
+      await coord.steer(`sess-${testCase.name}`, testCase.item);
+      expect(coord.isActiveInputAccountScoped(`sess-${testCase.name}`), testCase.name).toBe(testCase.expected);
+    }
   });
 });

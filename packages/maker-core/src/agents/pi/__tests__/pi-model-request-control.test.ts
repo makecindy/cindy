@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const knobs = vi.hoisted(() => ({
   deliveries: [] as Array<{ type: string; message?: string }>,
   sentResponses: [] as Array<Record<string, unknown>>,
+  env: {} as Record<string, string | undefined>,
   onEvent: undefined as ((event: unknown) => void) | undefined,
   onDelivery: vi.fn<(cmd: { type: string; message?: string }) => Promise<{ success: boolean; error?: string }>>(),
   rpcInstance: undefined as { isClosed: boolean } | undefined,
@@ -17,8 +18,10 @@ const knobs = vi.hoisted(() => ({
 
 vi.mock('../transport.js', () => ({
   createPiStdioTransport: (opts: {
+    env?: Record<string, string | undefined>;
     onProcessSpawned?: (pid: number) => void | (() => void);
   }) => {
+    knobs.env = opts.env ?? {};
     opts.onProcessSpawned?.(1234);
     return {
       writeLine: async () => {},
@@ -41,11 +44,57 @@ vi.mock('../transport.js', () => ({
 vi.mock('../rpc-client.js', () => ({
   PiRpcProcess: class {
     isClosed = false;
+    private nativeSettings?: { compaction?: Record<string, unknown> };
     constructor(opts: { onEvent: (event: unknown) => void }) {
       knobs.onEvent = opts.onEvent;
       knobs.rpcInstance = this;
     }
+    private readNativeSettings(): { compaction?: Record<string, unknown> } {
+      const dir = knobs.env.PI_CODING_AGENT_DIR;
+      if (!dir) return {};
+      const file = path.join(dir, 'settings.json');
+      return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+    }
     async request(cmd: { type: string; message?: string }): Promise<{ success: boolean; data?: unknown; error?: string }> {
+      if (cmd.type === 'get_commands') {
+        return {
+          success: true,
+          data: {
+            commands: [
+              { name: 'cindy-native-provider-refresh', source: 'extension' },
+              { name: 'cindy-runtime-settings-reload', source: 'extension' },
+            ],
+          },
+        };
+      }
+      if (cmd.type === 'prompt' && cmd.message === '/cindy-runtime-settings-reload') {
+        this.nativeSettings = this.readNativeSettings();
+        return { success: true, data: {} };
+      }
+      if (cmd.type === 'prompt' && typeof cmd.message === 'string'
+          && cmd.message.startsWith('/cindy-native-provider-refresh ')) {
+        const nonce = cmd.message.split(' ')[1];
+        this.nativeSettings ??= this.readNativeSettings();
+        knobs.onEvent?.({
+          type: 'extension_ui_request',
+          method: 'input',
+          title: 'cindy:provider-refresh',
+          id: 'refresh-input',
+          placeholder: JSON.stringify({ nonce }),
+        });
+        knobs.onEvent?.({
+          type: 'extension_ui_request',
+          method: 'input',
+          title: 'cindy:provider-refresh-ack',
+          id: 'refresh-ack',
+          placeholder: JSON.stringify({
+            nonce,
+            ok: true,
+            runtimeSettings: { version: '1.0.0', compaction: this.nativeSettings?.compaction ?? {} },
+          }),
+        });
+        return { success: true, data: {} };
+      }
       if (cmd.type === 'prompt' || cmd.type === 'steer') {
         knobs.deliveries.push({ type: cmd.type, message: cmd.message });
         return knobs.onDelivery(cmd);
@@ -56,6 +105,7 @@ vi.mock('../rpc-client.js', () => ({
       return { success: true, data: { entries: [] } };
     }
     send(msg: Record<string, unknown>): void {
+      if (msg.id === 'refresh-input' || msg.id === 'refresh-ack') return;
       knobs.sentResponses.push(msg);
     }
     async close(): Promise<void> {
@@ -81,6 +131,7 @@ describe('PiAgent handle.send resolveModelRequestControl', () => {
   beforeEach(() => {
     knobs.deliveries.length = 0;
     knobs.sentResponses.length = 0;
+    knobs.env = {};
     knobs.closeHandlers.length = 0;
     knobs.onEvent = undefined;
     knobs.rpcInstance = undefined;

@@ -1,4 +1,4 @@
-import { useId, type ReactNode, type Ref } from 'react';
+import { useId, type DragEventHandler, type FocusEventHandler, type ReactNode, type Ref } from 'react';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import './ThreadPanel.css';
 
-export function ThreadPanel({ children, leading, title, actions, onClose, panelRef, resize, rootClientId, inlineActions = true, embedded = false, onFocusCapture }: {
+export function ThreadPanel({ children, leading, title, actions, onClose, panelRef, resize, rootClientId, inlineActions = true, embedded = false, onFocusCapture, onDragEnter, onDragOver, onDragLeave, onDrop }: {
   children: ReactNode;
   leading?: ReactNode;
   title?: string;
@@ -18,13 +18,17 @@ export function ThreadPanel({ children, leading, title, actions, onClose, panelR
   rootClientId?: string;
   inlineActions?: boolean;
   embedded?: boolean;
-  onFocusCapture?: import('react').FocusEventHandler<HTMLElement>;
+  onFocusCapture?: FocusEventHandler<HTMLElement>;
+  onDragEnter?: DragEventHandler<HTMLElement>;
+  onDragOver?: DragEventHandler<HTMLElement>;
+  onDragLeave?: DragEventHandler<HTMLElement>;
+  onDrop?: DragEventHandler<HTMLElement>;
 }) {
   const { t } = useTranslation();
   const titleId = useId();
   const activeResize = embedded ? undefined : resize;
   const hasEmbeddedToolbar = embedded && Boolean(leading || actions);
-  return <aside ref={panelRef} onFocusCapture={onFocusCapture} aria-labelledby={embedded ? undefined : titleId}
+  return <aside ref={panelRef} onFocusCapture={onFocusCapture} onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} aria-labelledby={embedded ? undefined : titleId}
     aria-label={embedded ? (title ?? t('bots.groupChat.server.topic')) : undefined}
     data-dm-thread-panel={rootClientId}
     data-thread-panel-embedded={embedded ? '' : undefined}
@@ -47,7 +51,7 @@ export function ThreadPanel({ children, leading, title, actions, onClose, panelR
           {actions}
           <Tip text={t('bots.close')}>
             <Button variant="secondary" tone="quiet" size="md"
-              className="w-8 rounded-none px-0 [&::before]:rounded-full"
+              className="w-8 rounded-none px-0 [&.cindy-button::before]:rounded-full enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)]"
               aria-label={t('bots.close')} onClick={onClose}><X size={17} aria-hidden /></Button>
           </Tip>
         </div>

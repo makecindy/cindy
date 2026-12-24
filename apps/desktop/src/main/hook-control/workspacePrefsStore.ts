@@ -35,7 +35,7 @@ export interface WorkspacePrefsEntry {
   renameTombstone?: boolean;
 }
 
-interface StoreFile {
+export interface WorkspacePrefsStoreFile {
   version: 1;
   migrated: Partial<Record<HookPrefsChannel, boolean>>;
   sharedAdopted?: Partial<Record<HookPrefsChannel, boolean>>;
@@ -44,6 +44,8 @@ interface StoreFile {
   releasedNames?: string[];
   entries: WorkspacePrefsEntry[];
 }
+
+type StoreFile = WorkspacePrefsStoreFile;
 
 import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
 
@@ -348,8 +350,48 @@ function adoptionPending(store: StoreFile): boolean {
   );
 }
 
+export function listWorkspacePrefsFromStore(
+  store: StoreFile,
+  channel: HookPrefsStoreChannel,
+): HookWorkspacePrefs[] {
+  return store.entries.filter((e) => e.channel === channel).map(toHookPrefs);
+}
+
+export function getWorkspacePrefFromStore(
+  store: StoreFile,
+  channel: HookPrefsStoreChannel,
+  teamId: string | null,
+  workspace: string,
+): HookWorkspacePrefs {
+  const entries = store.entries.filter((e) => e.channel === channel);
+  const hit =
+    entries.find((e) => sameKey(e, channel, teamId, workspace)) ??
+    entries.find((e) => sameKey(e, channel, null, workspace));
+  return hit
+    ? toHookPrefs(hit)
+    : { workspace, model: null, effort: null, agentKind: null, permissionMode: null, teamId };
+}
+
+export function withSharedPrefOriginInStore(
+  store: StoreFile,
+  workspace: string,
+  origin: SharedPrefOrigin | null,
+): StoreFile {
+  return withSharedOrigin(store, workspace, origin);
+}
+
+export function markSharedPrefsAdoptedInStore(
+  store: StoreFile,
+  channel: HookPrefsChannel,
+): StoreFile {
+  if (store.sharedAdopted?.[channel] === true) return store;
+  const next: StoreFile = { ...store, sharedAdopted: { ...store.sharedAdopted, [channel]: true } };
+  if (!adoptionPending(next)) delete next.releasedNames;
+  return next;
+}
+
 export function listWorkspacePrefs(channel: HookPrefsStoreChannel): HookWorkspacePrefs[] {
-  return readStore(filePath()).entries.filter((e) => e.channel === channel).map(toHookPrefs);
+  return listWorkspacePrefsFromStore(readStore(filePath()), channel);
 }
 
 export function getWorkspacePref(
@@ -357,13 +399,7 @@ export function getWorkspacePref(
   teamId: string | null,
   workspace: string,
 ): HookWorkspacePrefs {
-  const entries = readStore(filePath()).entries.filter((e) => e.channel === channel);
-  const hit =
-    entries.find((e) => sameKey(e, channel, teamId, workspace)) ??
-    entries.find((e) => sameKey(e, channel, null, workspace));
-  return hit
-    ? toHookPrefs(hit)
-    : { workspace, model: null, effort: null, agentKind: null, permissionMode: null, teamId };
+  return getWorkspacePrefFromStore(readStore(filePath()), channel, teamId, workspace);
 }
 
 function applyWorkspacePrefPatch(store: StoreFile, channel: HookPrefsStoreChannel, teamId: string | null, workspace: string, patch: HookPrefsPatch) {
@@ -435,25 +471,44 @@ export function setWorkspacePref(
   return result;
 }
 
+export function applyWorkspacePrefPatchInStore(
+  store: StoreFile,
+  channel: HookPrefsStoreChannel,
+  teamId: string | null,
+  workspace: string,
+  patch: HookPrefsPatch,
+) {
+  return applyWorkspacePrefPatch(store, channel, teamId, workspace, patch);
+}
+
+export function applyWorkspacePrefsBatchInStore(
+  store: StoreFile,
+  channel: HookPrefsChannel,
+  updates: ReadonlyArray<{ teamId: string | null; workspace: string; patch: HookPrefsPatch }>,
+): { store: StoreFile; changed: boolean } {
+  let next = store;
+  let changed = false;
+  let failure: unknown = null;
+  for (const { teamId, workspace, patch } of updates) {
+    try {
+      next = applyWorkspacePrefPatch(next, channel, teamId, workspace, patch).store;
+      changed = true;
+    } catch (err) {
+      failure ??= err;
+    }
+  }
+  if (failure !== null && !changed) throw failure;
+  return { store: next, changed };
+}
+
 export function setWorkspacePrefsBatch(
   channel: HookPrefsChannel,
   updates: ReadonlyArray<{ teamId: string | null; workspace: string; patch: HookPrefsPatch }>,
 ): boolean {
   if (updates.length === 0) return false;
   const fp = filePath();
-  let store = readStore(fp);
-  let changed = false;
-  let failure: unknown = null;
-  for (const { teamId, workspace, patch } of updates) {
-    try {
-      store = applyWorkspacePrefPatch(store, channel, teamId, workspace, patch).store;
-      changed = true;
-    } catch (err) {
-      failure ??= err;
-    }
-  }
+  const { store, changed } = applyWorkspacePrefsBatchInStore(readStore(fp), channel, updates);
   if (changed) writeStore(fp, store);
-  if (failure !== null && !changed) throw failure;
   return changed;
 }
 
@@ -893,6 +948,10 @@ const hostPrefsStore = createOverrideSettingsFile<StoreFile>({
   validateOverrides: raw => {
     if (raw.version !== undefined && raw.version !== 1 || raw.entries !== undefined && (!Array.isArray(raw.entries) || !raw.entries.every(isEntry))) throw new Error('Invalid workspace preferences');
     if (raw.migrated !== undefined && (!isSettingsRecord(raw.migrated) || Object.values(raw.migrated).some(value => typeof value !== 'boolean'))) throw new Error('Invalid migration state');
+    if (raw.sharedAdopted !== undefined && (!isSettingsRecord(raw.sharedAdopted) || Object.values(raw.sharedAdopted).some(value => typeof value !== 'boolean'))) throw new Error('Invalid shared adoption state');
+    if (raw.sharedOrigin !== undefined && (!isSettingsRecord(raw.sharedOrigin) || Object.entries(raw.sharedOrigin).some(([workspace, origin]) => !HOOK_WORKSPACE_ALIAS_RE.test(workspace) || (origin !== SHARED_PREF_EDITED && (!isChannel(origin) || origin === SHARED_PREFS_CHANNEL))))) throw new Error('Invalid shared preference origin');
+    if (raw.releasedNames !== undefined && (!Array.isArray(raw.releasedNames) || raw.releasedNames.some(name => typeof name !== 'string' || !HOOK_WORKSPACE_ALIAS_RE.test(name)))) throw new Error('Invalid released workspace names');
+    if (raw.legacyGlobalDefaultsCleared !== undefined && typeof raw.legacyGlobalDefaultsCleared !== 'boolean') throw new Error('Invalid legacy global defaults state');
   }, preserveUnreadableFile: true, maxBytes: 1024 * 1024,
   log: { info() {}, warn() {} }, label: 'hook-workspace-prefs',
 });
@@ -902,5 +961,13 @@ export function commitHostWorkspacePrefs(updates: Array<{ channel: HookPrefsStor
     let next = current.value;
     for (const update of updates) next = applyWorkspacePrefPatch(next, update.channel, update.teamId, update.workspace, update.patch).store;
     return next.sharedOrigin ? { set: { entries: next.entries, sharedOrigin: next.sharedOrigin } } : { set: { entries: next.entries }, clear: ['sharedOrigin'] };
+  }, options);
+}
+export function commitHostSharedPrefEdited(workspace: string, options: OverrideSettingsCommitOptions) {
+  return hostPrefsStore.commitAtomic(current => {
+    const origin = editedOrigin(current.value);
+    if ((current.value.sharedOrigin?.[workspace] ?? null) === origin) return {};
+    const next = withSharedOrigin(current.value, workspace, origin);
+    return next.sharedOrigin ? { set: { sharedOrigin: next.sharedOrigin } } : { clear: ['sharedOrigin'] };
   }, options);
 }

@@ -12,10 +12,12 @@ export default {
   cases: {
     'group-quote': { about: 'Quote a consecutive reply and redirect it to another member' },
     'group-quote-topic': { about: 'Quote a consecutive reply in topic mode' },
+    'group-quote-selected-text': { about: 'Selected topic text goes into the topic composer and is sent as a topic reply' },
     'group-actions': { about: 'Bare topic rows keep message menus reachable for every author' },
     'group-member-mention': { about: 'Left-click avatar/name directly mentions; right-click opens member menu without hover card' },
     group: { about: 'Group topic with a long source message and working follow switch, with and without wallpaper' },
     'group-attachments': { about: 'Thread + menu, image-only send and tray reset at narrow panel width' },
+    'group-file-drop': { about: 'Drag and drop a PDF into ChatThreadPanel: overlay, composer highlight, removable draft chip and thread-only send' },
     'group-cache-pending': { about: 'Reopen a thread before its delayed image cache finishes; retain the image and newer text' },
     default: { about: 'Private topic opening with the same long source message' },
     unavailable: { about: 'Client mode explains why private topics are unavailable without offering retry' },
@@ -48,6 +50,25 @@ export default {
       return;
     }
     const panel = page.locator('aside');
+    if (ui.case === 'group-quote-selected-text') {
+      const text = panel.locator('[data-bot-group-message-id="second"]').getByText('手机版也已准备好，周五开放试用。');
+      const box = await text.boundingBox();
+      await page.mouse.move(box.x + 1, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 12 });
+      await page.mouse.up();
+      await page.getByRole('button', { name: await ui.t('chat.quote.addToChat'), exact: true }).click();
+      const chip = panel.getByTestId('bot-group-selection-quote-chip');
+      await chip.waitFor();
+      await panel.locator('textarea').fill('那就周五');
+      await ui.capture('topic-fragment');
+      await panel.getByRole('button', { name: await ui.t('bots.groupChat.server.sendReply'), exact: true }).click();
+      await chip.waitFor({ state: 'detached' });
+      const [sent] = await page.evaluate(() => window.__threadSends);
+      assert.equal(sent.rootId, 'root');
+      assert.equal(sent.text.replaceAll('\uFEFF', ''), '> Aster: 手机版也已准备好，周五开放试用。\n\n那就周五');
+      return;
+    }
     if (ui.case.startsWith('group-quote')) {
       const quote = async id => {
         const row = panel.locator(`[data-bot-group-message-id="${id}"]`);
@@ -183,6 +204,37 @@ export default {
       assert.equal(sent.text, '');
       assert.equal(sent.attachments[0].name, 'photo.png');
       await send.waitFor({ state: 'visible' });
+      assert.equal(await send.isDisabled(), true);
+      await ui.capture('sent');
+      return;
+    }
+    if (ui.case === 'group-file-drop') {
+      await panel.evaluate((aside) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(['%PDF-1.4 fixture'], 'report.pdf', { type: 'application/pdf' }));
+        aside.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        aside.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      });
+      await panel.getByTestId('bot-group-thread-drop-overlay').waitFor({ state: 'visible' });
+      await panel.getByTestId('bot-group-drop-hint').waitFor({ state: 'visible' });
+      await ui.capture('drag-overlay');
+      await panel.evaluate((aside) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(['%PDF-1.4 fixture'], 'report.pdf', { type: 'application/pdf' }));
+        aside.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      });
+      await panel.getByTestId('bot-group-thread-drop-overlay').waitFor({ state: 'detached' });
+      await panel.getByText('report.pdf', { exact: true }).waitFor({ state: 'visible' });
+      await panel.getByRole('button', { name: 'Remove report.pdf', exact: true }).waitFor({ state: 'visible' });
+      const send = panel.getByRole('button', { name: await ui.t('bots.groupChat.server.sendReply'), exact: true });
+      assert.equal(await send.isEnabled(), true);
+      await ui.capture('pdf-draft');
+      await send.click();
+      await page.waitForFunction(() => window.__threadSends.length === 1);
+      const [sent] = await page.evaluate(() => window.__threadSends);
+      assert.equal(sent.rootId, 'root');
+      assert.equal(sent.text, '');
+      assert.equal(sent.attachments[0].name, 'report.pdf');
       assert.equal(await send.isDisabled(), true);
       await ui.capture('sent');
       return;

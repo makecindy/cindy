@@ -35,7 +35,7 @@ import type {
 } from '../types/capabilities.js';
 import type { CapabilityRoutingPolicy } from '../types/capability-routing.js';
 import { NotSupportedError } from '../types/capabilities.js';
-import type { AgentCredentialMode, AuthLoginOptions } from '../interfaces/auth-adapter.js';
+import type { AgentCredentialMode, AuthAdapterOptions, AuthLoginOptions, CodexAccountReadRetryIdentity } from '../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 import type {
   MemoryStatus,
@@ -106,6 +106,8 @@ export interface McpToolApprovalContext {
   serverName: string;
   toolName?: string;
   toolParams?: unknown;
+  sessionId?: string;
+  toolUseId?: string;
 }
 
 export type McpToolApprovalPolicy =
@@ -144,6 +146,7 @@ export interface PiExtraSpawnConfig {
     token: string;
     servers: PiMcpServerRef[];
     botMemoryFacade?: boolean;
+    directGhostCall?: boolean;
   } | null;
   mcpEnv?: Record<string, string>;
   disposeSessionCtx?: () => void;
@@ -229,6 +232,7 @@ export type PiGatewayModelSpec = Pick<
 >;
 
 export interface PiNativeProviderSpec {
+  nativeAuth?: { file: string; assertCurrent(): void; persistSessionAuth?(sessionFile: string): void };
   adapterProvider?: string;
   id: string;
   sourceProviderId?: string;
@@ -398,6 +402,7 @@ export interface ClaudeSubagentTaskRegistration {
 export interface ClaudeSubagentTaskUsage {
   billing?: {
     sdkSessionId: string;
+    requestCount?: number;
     segments: readonly (import('./shared/usage-tracker.js').UsageSegment & {
       reservedAt: number;
       parentToolUseId?: string;
@@ -921,6 +926,7 @@ export interface AgentDeps {
   makerMemory?: MakerMemoryManager;
 
   getGhostRosterPrompt?: (ctx: { workingDir?: string }) => string;
+  getGhostRosterSnapshot?: (ctx: { workingDir?: string }) => { prompt: string; visibleCount: number | null };
 
   getMcpToolApprovalPolicy?: (context: McpToolApprovalContext) => McpToolApprovalPolicy;
   getMcpToolApprovalEvidence?: (context: McpToolApprovalContext) => unknown;
@@ -951,7 +957,7 @@ export interface AgentDeps {
     reasoningEffort?: Effort | '';
   }) => void;
 
-  getCodexBudgetRequestId?: (sessionId: string, threadId: string, turnId: string) => string | undefined;
+  getCodexBudgetResponse?: (sessionId: string, threadId: string, turnId: string) => { requestId?: string | null; normalized?: true } | undefined;
   hasCodexUpstreamServerError?: (sessionId: string, threadId: string, turnId: string) => boolean;
   getRejectedCodexDownshiftModel?: (sessionId: string, threadId: string, turnId: string) => CodexDownshiftModelRejection | undefined;
 
@@ -989,6 +995,8 @@ export interface AgentDeps {
 
   claudeHooks?: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
 
+  claudeCommandGate?: ClaudeCommandGateAdapter;
+
   toolLifecycleControl?: import('./shared/tool-lifecycle.js').ToolLifecycleControl;
   resolveModelRequestControl?: (sessionId: string, signal?: AbortSignal) => Promise<ModelRequestControl | undefined> | ModelRequestControl | undefined;
   nativeRecoveryObserver?: import('./shared/native-recovery-observer.js').NativeRecoveryObserver;
@@ -1015,6 +1023,22 @@ export interface AgentDeps {
     providerId?: string | null;
     model: string;
   }) => Promise<RemoteClaudeRoute | null>;
+}
+
+export interface ClaudeQueryCommandGateBinding {
+  readonly hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
+  releaseTool(toolUseId: string, reason: string): void;
+  releaseScope(
+    reason: string,
+    options?: { mainThreadOnly?: boolean; subagentId?: string },
+  ): void;
+}
+
+export interface ClaudeCommandGateAdapter {
+  bindQuery(scope: {
+    readonly scopeId: string;
+    readonly signal: AbortSignal;
+  }): ClaudeQueryCommandGateBinding;
 }
 
 export interface RemoteClaudeRoute {
@@ -1276,6 +1300,10 @@ export interface AppliedRemoteRuntimeSelection extends RemoteRuntimeAxes {
   model: string;
 }
 
+export type ModelCompactionPolicy =
+  | { mode: 'native' }
+  | { mode: 'pct'; pct: number };
+
 export interface StartSessionOptions {
   confirmHostedRuntimeSelection?: true;
   requireRemoteRuntimeSelection?: true;
@@ -1294,6 +1322,7 @@ export interface StartSessionOptions {
   deviceHosted?: DeviceHostedSession;
   model: string;
   contextWindowBudget?: number;
+  compactionPolicy?: ModelCompactionPolicy;
   subscriptionReservePercent?: number;
   providerId?: string | null;
   effort?: Effort;
@@ -1305,7 +1334,12 @@ export interface StartSessionOptions {
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens: number;
-  }) => 'standard' | 'priority' | { priceVariant?: 'standard' | 'priority'; model?: string } | undefined;
+  }) =>
+    | 'standard'
+    | 'priority'
+    | { priceVariant?: 'standard' | 'priority'; model?: string; requestedAt?: number }
+    | undefined;
+  resolveRequestStartedAt?: (messageId: string) => number | undefined;
   thinkingEnabled?: boolean;
   userPrompt?: string;
   pluginEngineBriefing?: string;
@@ -1557,6 +1591,7 @@ export type AgentMcpSyncResult =
   | { status: 'unsupported' };
 
 export interface AgentSessionHandle {
+  revalidateCodexAccountReadRetry?(identity: CodexAccountReadRetryIdentity): Promise<() => void>;
   setSubscriptionTurnGuard?(admit: () => AbortSignal | undefined): void;
   guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
@@ -1666,17 +1701,18 @@ export interface AgentSessionHandle {
       assertScheduledModelCurrent?: () => void;
       thinkingEnabled?: boolean;
       contextWindowBudget?: number | null;
+      compactionPolicy?: ModelCompactionPolicy | null;
     },
   ): Promise<void>;
 
   previewModelSwitch?(
     model: string,
-    opts?: { providerId?: string | null; contextWindowBudget?: number | null },
+    opts?: { providerId?: string | null; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
   ): Promise<PiModelSwitchPreview>;
 
   requiresModelSwitchRebuild?(
     model: string,
-    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes; contextWindowBudget?: number | null },
+    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
   ): boolean | Promise<boolean>;
 
   setEffort?(effort: Effort): Promise<void>;
@@ -1696,9 +1732,11 @@ export interface AgentSessionHandle {
   compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
 
   getSessionTree?(): Promise<SessionTreeSnapshot>;
+  readonly navigationDispatchGuard?: boolean;
   navigateSessionTree?(
     entryId: string,
     options?: NavigateSessionTreeOptions,
+    beforeDispatch?: () => void,
   ): Promise<NavigateSessionTreeResult>;
 
   setFastMode?(enabled: boolean | 'ultrafast'): Promise<void>;
@@ -1866,8 +1904,8 @@ export abstract class BaseAgent {
     return false;
   }
 
-  getAuthState() {
-    return this.deps.auth.getState();
+  getAuthState(options?: AuthAdapterOptions) {
+    return this.deps.auth.getState(options);
   }
 
   triggerLogin(opts?: AuthLoginOptions) {

@@ -229,6 +229,7 @@ export struct CompanionProfileSheet {
         act.id,
         payload,
         this.profile?.revision || '',
+        this.activePanel.id,
       );
       if (res.deleted) {
         this.onDeleted();

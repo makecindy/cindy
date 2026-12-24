@@ -153,6 +153,21 @@ let raf = 0;
 let lastTime = 0;
 let elapsed = 0;
 const pointer = { active: false, moved: false, nextX: 0, nextY: 0, x: 0, y: 0, vx: 0, vy: 0 };
+const CPU_RASTERIZER = /swiftshader|llvmpipe|basic render/i;
+let cpuRasterized = false;
+
+function detectCpuRasterizer(): boolean {
+  try {
+    const gl = new OffscreenCanvas(1, 1).getContext('webgl', { antialias: false, depth: false, powerPreference: 'low-power' });
+    if (!gl) return false;
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer: unknown = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : '';
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return typeof renderer === 'string' && CPU_RASTERIZER.test(renderer);
+  } catch {
+    return false;
+  }
+}
 
 function resize(nextW: number, nextH: number) {
   nextW = Math.max(1, Math.round(nextW));
@@ -255,7 +270,7 @@ function step(now: number) {
 }
 
 function setRunning(running: boolean) {
-  if (!running) {
+  if (!running || cpuRasterized) {
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
     pointer.active = false;
@@ -275,6 +290,7 @@ self.addEventListener('message', (event: MessageEvent<WinterSnowMessage>) => {
   if (message.type === 'init') {
     canvas = message.canvas;
     ctx = canvas.getContext('2d');
+    cpuRasterized = detectCpuRasterizer();
     resize(message.width, message.height);
     setRunning(message.running);
   } else if (message.type === 'size') {

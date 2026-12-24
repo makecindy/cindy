@@ -72,6 +72,20 @@ describe('host IPC registry', () => {
     expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
   });
 
+  it.each(['maker:provider:detect', 'maker:provider:models-fetch'])('validates optional catalog discovery fields for %s', channel => {
+    const validate = (catalog: unknown, name = channel + ':v2') => checkHostIpcValue(findHostIpcEntry(name)!.result, channel.endsWith(':detect')
+      ? { candidates: [], reason: 'matched', catalog } : catalog);
+    const model = { id: 'sample', name: 'Sample' };
+    expect(validate({ ok: true, models: [model] })).toBeNull();
+    expect(validate({ ok: true, complete: false, models: [{ ...model, openRouterTextOnly: true }] })).toBeNull();
+    expect(validate({ ok: true, models: [{ ...model, openRouterTextOnly: true }] }, channel)).toMatch(/openRouterTextOnly/);
+    const oldComplete = validate({ ok: true, complete: false }, channel);
+    if (channel.endsWith(':detect')) expect(oldComplete).toMatch(/complete/);
+    else expect(oldComplete).toBeNull();
+    expect(validate({ ok: true, complete: 'false' })).toMatch(/complete/);
+    expect(validate({ ok: true, models: [{ ...model, openRouterTextOnly: false }] })).toMatch(/openRouterTextOnly/);
+  });
+
   it('bounds the run-now wait below the transport limit and marks its answer as post-accept', () => {
     const runNow = findHostIpcEntry('maker:schedule:run-now')!;
     expect(runNow.timeoutMs).toBe(270_000);
@@ -115,6 +129,17 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(entry.result, [{ id: 'child-1' }])).toBeNull();
     expect(checkHostIpcValue(entry.result, [{ id: 'child-1', title: 'x' }])).toBe('value[0].title is not part of the contract');
     expect(checkHostIpcValue(entry.result, [{}])).toBe('value[0].id must be a string');
+  });
+
+  it('carries cloud instance names up to the 512-character instance limit in the login window results', () => {
+    const open = findHostIpcEntry('cloud-login-window:open')!;
+    const ready = findHostIpcEntry('cloud-login-window:ready')!;
+    for (const length of [256, 257, 512, 513]) {
+      const target = { deviceId: 'cloud-a', name: 'n'.repeat(length), ordinal: 1 };
+      const expected = length <= 512 ? null : 'value.target.name is too long';
+      expect.soft(checkHostIpcValue(open.result, { generation: 1, target, reused: false }), `open ${length}`).toBe(expected);
+      expect.soft(checkHostIpcValue(ready.result, { generation: 1, target }), `ready ${length}`).toBe(expected);
+    }
   });
 
   it('names an unexpected result key but never an unexpected argument key, which is caller data', () => {
@@ -199,6 +224,27 @@ describe('host IPC registry', () => {
       .toMatch(/value\.dailyAverage\.total/);
   });
 
+  it('only exposes daily operation counts on the author channel', () => {
+    const { result } = findHostIpcEntry('plugin-market:author-installations')!;
+    const counts = { installs: 0, updates: 3, uninstalls: 1 };
+    const day = { date: '2026-01-01', counts };
+    const usage = { schemaVersion: 2, timeZone: 'UTC', asOf: '2026-01-02T00:00:00.000Z', days: [day] };
+    const sources = { home: 0, browse: 0, search: 0, share: 0, proactive: 0, chat: 0 };
+    const extended = { ...usage, days: [{ ...day, counts: { ...counts, sources } }] };
+    expect(checkHostIpcValue(result, extended)).toMatch(/sources/);
+    expect(checkHostIpcValue(result, { ...usage, metrics: ['installs', 'updates'],
+      days: [{ ...day, counts: { ...counts, uninstalls: null } }] })).toBeNull();
+    expect(checkHostIpcValue(result, { ...usage, metrics: ['deviceCount'] })).toBeTruthy();
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, counts: { ...counts, installs: null } }] })).toBeNull();
+    expect(checkHostIpcValue(result, null)).toBeNull();
+    expect(checkHostIpcValue(result, usage)).toBeNull();
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, counts: null }] })).toBeNull();
+    expect(checkHostIpcValue(result, { ...usage, days: undefined })).toBe('value.days must be an array');
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, counts: {} }] })).toMatch(/installs/);
+    expect(checkHostIpcValue(result, { ...usage, dailyAverage: {} })).toMatch(/dailyAverage/);
+    expect(checkHostIpcValue(result, { ...usage, days: Array(15).fill(day) })).toBeTruthy();
+  });
+
   it('accepts absent optional fields and refuses values outside a closed set', () => {
     const entry = findHostIpcEntry('maker:session-background-tasks:list')!;
     expect(checkHostIpcArgs(entry, [''])).toBeNull();
@@ -217,7 +263,7 @@ describe('host IPC registry', () => {
       .toBe('value.pendingContinuations must be an integer');
   });
 
-  it('admits the official WeCom lane on every provider-scoped hook-control channel and still refuses unknown providers', () => {
+  it('admits the official WeCom and DingTalk lanes on every provider-scoped hook-control channel and still refuses unknown providers', () => {
     const providerChannels = HOST_IPC_ENTRIES.filter((entry) => entry.channel.startsWith('maker:hook-control:')
       && entry.params.length === 1 && entry.params[0]!.type === 'object' && 'provider' in entry.params[0]!.properties);
     expect(providerChannels.map((entry) => entry.channel)).toEqual([
@@ -225,11 +271,13 @@ describe('host IPC registry', () => {
       'maker:hook-control:provider-bind-revoke',
       'maker:hook-control:provider-bind-select',
       'maker:hook-control:provider-bind-start',
+      'maker:hook-control:provider-open-action',
       'maker:hook-control:set-provider-companion',
       'maker:hook-control:set-provider-default-workspace',
       'maker:hook-control:set-provider-enabled',
     ]);
     const argsFor = (channel: string, provider: string) => {
+      if (channel.endsWith('provider-open-action')) return [{ provider, action: 'connect' }];
       if (channel.endsWith('set-provider-enabled')) return [{ provider, enabled: true }];
       if (channel.endsWith('set-provider-default-workspace')) return [{ provider, alias: null }];
       if (channel.endsWith('set-provider-companion')) return [{ provider, botId: null, expectedBotId: null }];
@@ -237,6 +285,7 @@ describe('host IPC registry', () => {
     };
     for (const entry of providerChannels) {
       expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'wecom')), entry.channel).toBeNull();
+      expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'dingtalk')), entry.channel).toBeNull();
       expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'wechat')), entry.channel).toMatch(/provider/);
     }
   });

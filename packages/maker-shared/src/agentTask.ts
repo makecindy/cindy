@@ -1,3 +1,5 @@
+import { PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS } from './deviceLinkContract.js';
+
 export type AgentTaskStatus = 'running' | 'completed' | 'failed' | 'stopped';
 export type AgentTaskTerminalStatus = Exclude<AgentTaskStatus, 'running'>;
 
@@ -10,6 +12,7 @@ export function isRemoteSubagentControlUpdateRequired(error: unknown): boolean {
 }
 
 export const MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS = [
+  ...PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS,
   'DbClient not ready',
   'NOT_CONNECTED',
   'DEVICE_OFFLINE',
@@ -312,6 +315,13 @@ export function isClaudeSubagentToolName(toolName: string | undefined): boolean 
   return toolName === 'Agent' || toolName === 'Task';
 }
 
+export function isClaudeSubagentResult(
+  toolName: string | undefined,
+  provider: AgentTaskUpdate['provider'] = 'claude-code',
+): boolean {
+  return provider === 'claude-code' && (toolName === undefined || isClaudeSubagentToolName(toolName));
+}
+
 export const PI_SUBAGENT_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 export function commonObservedThinking(tasks: readonly { observedThinking?: string | null }[]): string | null {
@@ -364,7 +374,7 @@ export function normalizeAgentTaskUpdate(
     status,
     ...(typeof raw.title === 'string' && raw.title ? { title: raw.title } : {}),
     ...(typeof raw.description === 'string' && raw.description ? { description: raw.description } : {}),
-    ...(typeof raw.summary === 'string' && raw.summary ? { summary: raw.summary } : {}),
+    ...(typeof raw.summary === 'string' && (raw.summary || provider === 'acp') ? { summary: raw.summary } : {}),
     ...(typeof raw.outputFile === 'string' && raw.outputFile ? { outputFile: raw.outputFile } : {}),
     ...(usage && Object.keys(usage).length > 0 ? { usage } : {}),
     ...(typeof raw.lastToolName === 'string' && raw.lastToolName ? { lastToolName: raw.lastToolName } : {}),
@@ -499,6 +509,7 @@ export function subagentSpawnReceiptName(
 export function subagentSpawnResultIndicatesRunning(
   toolName: string | undefined,
   result: string | null | undefined,
+  provider?: AgentTaskUpdate['provider'],
 ): boolean {
   const trimmed = typeof result === 'string'
     ? result.trim().replace(/\r\n/g, '\n')
@@ -507,7 +518,7 @@ export function subagentSpawnResultIndicatesRunning(
     && trimmed === 'Cindy subagent launched. The agent is working in the background.') {
     return true;
   }
-  if ((toolName === 'Agent' || toolName === 'Task')
+  if (toolName !== undefined && isClaudeSubagentResult(toolName, provider)
     && (
       trimmed === 'Async agent launched successfully.'
       || (
@@ -522,6 +533,17 @@ export function subagentSpawnResultIndicatesRunning(
   return (result ?? '').split(/\r?\n/).some((line) =>
     /^[^:\n]+:\s*(?:running|in[_-]?progress|started|active)\s*$/i.test(line.trim()),
   );
+}
+
+export function backgroundBashResultIndicatesRunning(
+  toolName: string | undefined,
+  toolInput: unknown,
+  result: string | null | undefined,
+): boolean {
+  if (toolName !== 'Bash' || !toolInput || typeof toolInput !== 'object') return false;
+  if ((toolInput as Record<string, unknown>).run_in_background !== true) return false;
+  const trimmed = typeof result === 'string' ? result.trim() : '';
+  return /^Command running in background with ID:\s+\S+/i.test(trimmed);
 }
 
 export function formatAgentTaskTitle(
@@ -551,15 +573,14 @@ export function buildAgentTaskCardModel(input: {
       : toolName === 'acp:subagent' ? 'acp' : toolName === PI_SUBAGENT_TOOL_NAME
         ? 'pi'
         : 'claude-code');
-  const claudeProtocolResult = toolName !== undefined
-    ? isClaudeSubagentToolName(toolName)
-    : providerFallback === 'claude-code';
+  const claudeProtocolResult = isClaudeSubagentResult(toolName, providerFallback);
+  const launchReceipt = subagentSpawnResultIndicatesRunning(toolName, result, providerFallback);
   const status = deriveAgentTaskStatus(update?.status, result, {
     persistedStatus,
     durableStatus,
     resultIsLaunchReceipt:
       subagentSpawnReceiptName(toolName, toolInput, result) !== undefined
-      || subagentSpawnResultIndicatesRunning(toolName, result),
+      || launchReceipt,
     resultIsError: claudeProtocolResult && isSubagentResultError(result),
   });
   const provider = providerFallback;
@@ -574,8 +595,7 @@ export function buildAgentTaskCardModel(input: {
   );
   const spawnReceiptName = subagentSpawnReceiptName(toolName, toolInput, result);
   const spawnedAgentName = update ? undefined : formatAgentTaskTitle(provider, spawnReceiptName);
-  const claudeLaunchReceipt = (toolName === 'Agent' || toolName === 'Task')
-    && subagentSpawnResultIndicatesRunning(toolName, result);
+  const claudeLaunchReceipt = claudeProtocolResult && launchReceipt;
   const summary = spawnReceiptName || claudeLaunchReceipt
     ? detailText(update?.summary)
     : detailText(result, update?.summary);

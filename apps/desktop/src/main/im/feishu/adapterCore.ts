@@ -211,15 +211,14 @@ export function buildFeishuAdapterCore(
 
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker) return undefined;
-      if (isCompanion()) {
-        return event.speaker.isOwner
-          ? undefined
-          : createFeishuGroupTurnPermissionPolicy(event.messageId, false, 'destructive');
-      }
-      return createFeishuGroupTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
+      if (event.speaker.isOwner === true) return undefined;
+      return createFeishuGroupTurnPermissionPolicy(
+        event.messageId,
+        event.speaker.isOwner,
+        isCompanion() ? 'destructive' : 'mutating',
+      );
     },
-    turnPolicyOptionalForMode: (mode, policy) => mode === 'bypassPermissions'
-      && (isCompanion() || policy.autoReviewContext?.requesterAuthority === 'owner'),
+    turnPolicyOptionalForMode: (mode) => mode === 'bypassPermissions' && isCompanion(),
     channelNoteSourceFor: async (event) => {
       const lane = decodeFeishuLaneUserId(event.senderId);
       const toolsHint = ports.channelToolsHint?.(feishuIm.getService());

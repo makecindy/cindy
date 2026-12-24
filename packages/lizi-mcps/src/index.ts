@@ -62,4 +62,5 @@ export { providerReadInputSchema, projectProviderReadError, type ProviderReadReq
 export { providerShareMembersInputSchema, providerShareModelAccessInputSchema, projectProviderSharingError, type ProviderSharingRequest } from './xdt-helper/provider_sharing.js';
 export { providerGroupChange, providerPolicyChange, projectProviderSettingsError, isProviderSettingsWrite, type ProviderSettingsRequest, type ProviderGroupChange, type ProviderPolicyChange } from './xdt-helper/provider_settings.js';
 export { subscriptionUsageInputSchema, projectSubscriptionUsageError } from './xdt-helper/subscription_usage.js';
+export type { HostDeviceEntry, HostDevicesResult, HostServicesToolCallbacks } from './xdt-helper/host_services.js';
 export type { HostDiagnosticsLogArgs, HostDiagnosticsToolCallbacks } from './xdt-helper/host_diagnostics.js';

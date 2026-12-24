@@ -68,7 +68,8 @@ vi.mock('@react-native-menu/menu', async () => {
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: () => null }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, TextInput: (await import('react-native')).TextInput }));
 vi.mock('lucide-react-native', () => ({ Ellipsis: () => null, Check: () => null, AlertCircle: () => null, ArrowUp: () => null, ArrowDown: () => null,
-  ListEnd: () => null, Paperclip: () => null, Pencil: () => null, RotateCcw: () => null, Trash2: () => null,
+  ListEnd: () => null, Paperclip: () => null, Pause: () => null, Pencil: () => null, Play: () => null,
+  RotateCcw: () => null, Trash2: () => null,
   Bot: () => null, Ghost: () => null, Send: () => null, Timer: () => null,
   Monitor: () => null, Smartphone: () => null, Clock: () => null, ChevronDown: () => null }));
 vi.mock('@/session/SentInlineAtomBody', async () => {
@@ -87,7 +88,7 @@ vi.mock('@/session/sentAttachmentThumbStore', () => ({ getSentAttachmentThumbUri
   useSentAttachmentThumbUri: (ref: string) => durableThumbs.get(ref) ?? null }));
 vi.mock('react-i18next', () => ({ initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({ t: (key: string) => key === 'message.queue.deliveryUnconfirmed'
-    || key === 'message.queue.recheckDelivery'
+    || key === 'message.queue.retry'
     || key === 'message.queue.waitingForPrevious' ? i18n.t(key) : key }) }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
@@ -107,6 +108,7 @@ const remove = vi.fn();
 const edit = vi.fn();
 const steer = vi.fn();
 const move = vi.fn();
+const setHold = vi.fn();
 const item: MobilePendingSendItem = {
   type: 'pending_send', key: 'message-a', clientId: 'a', phase: 'queued', text: 'hello',
   queueIndex: 1, sentInlineTokens: [], thumbs: [], fileCount: 0, attachmentCount: 0, uploadedCount: 0,
@@ -137,7 +139,8 @@ function show(
 ) {
   handlers.clear();
   const actions: PendingSendBubbleActions = { selectedClientId, onSelect: select, onRemove: remove,
-    onBeginEdit: edit, onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox, busy, onSaveMaintenanceDraft };
+    onBeginEdit: edit, onSteer: steer, onMove: move, onSetHold: setHold, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox,
+    busy, onSaveMaintenanceDraft };
   act(() => root.render(<PendingSendBubble item={{ ...item, ...overrides }} actions={actions} viewerDeviceId={viewerDeviceId}
     onOpenImage={openImage}
     renderImage={() => null} renderFile={() => null}
@@ -334,7 +337,7 @@ it('lets a real body link consume the pending tap before the frame commits', () 
 });
 
 it.each([
-  'recheck', 'retry-old-failure', 'retry-v1-legacy-miss', 'retry-v1-timeout',
+  'recheck', 'retry-missing', 'retry-old-failure', 'retry-v1-legacy-miss', 'retry-v1-timeout',
   'delete-unconfirmed', 'delete-during-receipt', 'delete-during-history',
 ] as const)(
   'acts on the original message on %s', async (action) => {
@@ -361,7 +364,7 @@ it.each([
   const racing = action === 'delete-during-receipt' || delivered;
   const v1 = racing || action === 'retry-v1-legacy-miss' || action === 'retry-v1-timeout';
   await ledger.add({ ...first, state: racing ? 'sending' : action === 'recheck' ? 'confirming' : 'failed',
-    ...(action === 'delete-unconfirmed' ? { historyConfirmation: 'unconfirmed' } : {}),
+    ...(action === 'delete-unconfirmed' || action === 'retry-missing' ? { historyConfirmation: 'unconfirmed' } : {}),
     retrySafe: v1, enqueueStarted: true, prepared: { clientId: 'a' } as QueuedRemoteMessage });
   if (racing) {
     await ledger.add({ ...next, state: 'failed', item: { ...next.item, sessionId: 'other' } });
@@ -371,7 +374,7 @@ it.each([
   const projection = { ...EMPTY_INPUT_PROJECTION, sessionId: task, ...(v1 ? { inputDeliveryVersion: 1 as const } : {}) };
   const history = vi.fn(async (_r: DurableOutboxRecord) => {
     if (racing) return delivered;
-    if (action === 'retry-old-failure') throw new DeviceLinkError('NOT_FOUND', 'Message does not exist');
+    if (action === 'retry-old-failure' || action === 'retry-missing') throw new DeviceLinkError('NOT_FOUND', 'Message does not exist');
     if (action === 'retry-v1-legacy-miss') throw Object.assign(new Error('[NOT_FOUND] Message 不存在'), { code: 'IPC_ERROR' });
     if (action === 'retry-v1-timeout') throw new DeviceLinkError('INVOKE_TIMEOUT', 'read timed out');
     throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'old peer');
@@ -481,7 +484,7 @@ it.each([
       .toEqual(['pendingSend.row.a', 'pendingSend.row.b']);
     expect(enqueue).not.toHaveBeenCalled();
     const check = messageRow.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRecheck.a"]')!;
-    expect(check.textContent).toBe('重新确认');
+    expect(check.textContent).toBe('重试');
     await act(async () => check.click());
     expect(outbox.update).toHaveBeenCalledWith(expect.objectContaining({ item: first.item }), { historyConfirmation: 'requested' });
     expect(messageRow.textContent).toContain('发送结果未确认');
@@ -489,6 +492,10 @@ it.each([
     expect(handlers.get('pendingSend.outboxRemove.a')?.disabled).toBe(true);
     await act(async () => delivery.run());
     expect(host.querySelector('[data-testid="pendingSend.outboxConfirmation.a"]')).toBeNull();
+    if (action === 'retry-missing') {
+      expect(enqueue.mock.calls.map(([r]) => r.prepared?.clientId)).toEqual(['a']);
+      return;
+    }
     expect(enqueue).not.toHaveBeenCalled();
     await act(async () => delivery.run());
     expect(history.mock.calls.map(([r]) => r.item.clientId)).toEqual(['a', 'a']);
@@ -736,6 +743,42 @@ it.each([
   }
   expect(move.mock.calls).toEqual(expected.map((id) => ['a', id === 'moveUp' ? 'up' : 'down']));
 });
+it('offers pause or resume for one message and labels the paused message', () => {
+  const projection = { ...EMPTY_INPUT_PROJECTION, queueHoldPerMessage: true };
+  const pausable = buildQueueRowPresentation({
+    item: { clientId: 'a', text: 'hello' }, originalIndex: 0, queueLength: 2, projection,
+  });
+  show({ actions: pausable.actions, holdAction: pausable.holdAction! });
+  let menu = handlers.get('pendingSend.queueMenu.a')!;
+  expect((menu.actions as MenuAction[]).map(({ id }) => id)).toEqual(['steer', 'edit', 'moveDown', 'hold', 'remove']);
+  let choose = menu.onPressAction as (event: { nativeEvent: { event: string } }) => void;
+  act(() => choose({ nativeEvent: { event: 'hold' } }));
+  expect(setHold.mock.calls).toEqual([['a', true]]);
+
+  const paused = buildQueueRowPresentation({
+    item: { clientId: 'a', text: 'hello', held: true }, originalIndex: 0, queueLength: 2, projection,
+  });
+  show({ actions: paused.actions, holdAction: paused.holdAction!, held: true });
+  expect(host.textContent).toContain('message.queue.held');
+  expect(host.textContent).not.toContain('message.queue.queued');
+  menu = handlers.get('pendingSend.queueMenu.a')!;
+  expect((menu.actions as MenuAction[]).map(({ id }) => id)).toEqual(['edit', 'moveDown', 'release', 'remove']);
+  choose = menu.onPressAction as (event: { nativeEvent: { event: string } }) => void;
+  act(() => choose({ nativeEvent: { event: 'release' } }));
+  expect(setHold.mock.calls).toEqual([['a', true], ['a', false]]);
+});
+
+it('does not offer pause when the computer only supports the older queue-wide pause', () => {
+  const legacy = buildQueueRowPresentation({
+    item: { clientId: 'a', text: 'hello' }, originalIndex: 0, queueLength: 1, projection: EMPTY_INPUT_PROJECTION,
+  });
+  expect(legacy.holdAction).toBeNull();
+  show({ actions: legacy.actions });
+  const ids = (handlers.get('pendingSend.queueMenu.a')!.actions as MenuAction[]).map(({ id }) => id);
+  expect(ids).not.toContain('hold');
+  expect(ids).not.toContain('release');
+});
+
 it('hides unavailable choices and removes the menu while busy or dispatched', () => {
   const unsupported = buildQueueRowPresentation({
     item: { clientId: 'a', text: 'hello' },
@@ -1003,4 +1046,24 @@ it('retries failed uncreated-session outbox records in place without navigating 
     outbox.records = [];
     remoteSessionStore.clear();
   }
+});
+
+it('labels another member queued message with the visible name only', () => {
+  const queuedItem = {
+    clientId: 'a', text: 'hello', persistedContent: 'hello', model: 'm', effort: '', permissionMode: 'ask', workingDir: '/repo',
+    createOpts: { agentKind: 'codex', workingDir: '/repo' },
+    chatMessage: { clientId: 'a', role: 'user', content: 'hello', isStreaming: false, createdAt: '2026-07-30T00:00:00.000Z' },
+  } as unknown as QueuedRemoteMessage;
+  const sharedTaskAuthor = { sharedTaskId: 'task', sessionId: 's', memberId: 'synthetic-member',
+    accountId: 'synthetic-account', displayName: 'Synthetic Member' };
+  const render = (message: QueuedRemoteMessage) => show(buildPendingSendItems({
+    outbox: [], queue: [message], settling: [], editingClientId: null, hiddenClientIds: new Set(),
+    sendingClientIds: new Set(), steeringClientIds: new Set(), presentationByClientId: new Map(),
+  })[0], 'a');
+  const label = () => host.querySelector('[data-testid="pendingSend.sharedAuthor.a"]');
+  render({ ...queuedItem, sharedTaskAuthor } as unknown as QueuedRemoteMessage);
+  expect(label()?.textContent).toBe('Synthetic Member');
+  expect(host.innerHTML).not.toMatch(/synthetic-member|synthetic-account/);
+  render(queuedItem);
+  expect(label()).toBeNull();
 });

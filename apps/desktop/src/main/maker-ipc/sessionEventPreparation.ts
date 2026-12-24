@@ -2,6 +2,10 @@ import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction'
 import { acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { beginRouteObservation, observeRouteEvent } from '../model-groups/routeQuality.js';
+import { peekModelGroupSessionBinding } from '../model-groups/sessionBindings.js';
+import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
+import { peekSessionSubscriptionPoolAccountId } from '../subscription-accounts/session.js';
+import { readSessionBoundSubscriptionAccount } from '../subscription-accounts/taskAccount.js';
 import { beginCompanyTurn } from '../usage/companyTokenFacts.js';
 import { NATIVE_HISTORY_CHECKPOINT } from '../remote-agent/nativeHistoryTransfer.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
@@ -123,7 +127,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   readonly agentInputCoordinatorHolder: Pick<
     AgentInputCoordinator,
     'onTurnEvent' | 'noteSuppressedTerminalError' | 'getActiveInputClientId' | 'getActiveInputClientIds' | 'getAcceptedInputProvenance' | 'isActiveTaskCoordination'
-  > & Partial<Pick<AgentInputCoordinator, 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers'>> | null;
+  > & Partial<Pick<AgentInputCoordinator, 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers' | 'noteDirectAcpLeadToolEvent'>> | null;
   readonly handleSilentStopTurnEnd: (
     session: Session,
     doneAt: number,
@@ -135,7 +139,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
     event: AgentEvent,
   ) => boolean;
   readonly isGatewayProxyTokenRecoveryErrorEvent: (sessionId: string, event: AgentEvent) => boolean;
-  readonly wireNoteMemory?: { reset(sessionId: string): void };
+  readonly wireNoteMemory?: { compact(sessionId: string): void };
   readonly turnNotificationRegistry?: Pick<
     TurnNotificationRegistry,
     'isSilenced' | 'hasQuietArchivePending' | 'bindTurnGeneration'
@@ -150,7 +154,7 @@ export function prepareSessionEvent(
 ) {
   if (event.hostProjection) return;
   if (event.type === 'turn_diff') return;
-  if (event.type === 'compact_boundary') deps.wireNoteMemory?.reset(session.id);
+  if (event.type === 'compact_boundary') deps.wireNoteMemory?.compact(session.id);
   if (
     event.turnScope === 'background' &&
     Object.prototype.hasOwnProperty.call(event, 'backgroundTurnStartedAt') &&
@@ -262,10 +266,11 @@ export function prepareSessionEvent(
   let shouldMarkTurnTerminalIdleAfterBroadcast = false;
   let completedTurnWallClockMs: number | undefined;
   let finalCapacityBooking = false;
-  const capacityGeneration = !session.remoteHostId && !session.agentDeviceId && event.turnScope !== 'background'
+  const routeObservationGeneration = !session.remoteHostId && event.turnScope !== 'background'
     && (event.sessionInstanceId === undefined || event.sessionInstanceId === session.instanceId)
     ? event.sessionTurnGeneration : undefined;
-  if (capacityGeneration !== undefined && !event.runtimeRecovery) {
+  const capacityGeneration = !session.agentDeviceId ? routeObservationGeneration : undefined;
+  if (routeObservationGeneration !== undefined && !event.runtimeRecovery) {
     observeRouteEvent(session, event, isFinalNonErrorDoneForSilence);
   }
   const isContinuationBoundary = isTurnContinuationBoundaryEvent(event);
@@ -352,24 +357,37 @@ export function prepareSessionEvent(
         if (!session.remoteHostId && !session.agentDeviceId) beginCompanyTurn(context, context.providerId, event.source);
         deps.turnUsageContextBySession.set(session.id, context);
       }
-      if (capacityGeneration !== undefined && capacityGeneration === session.getTurnGeneration() && admitUsage?.() !== false) {
+      if (routeObservationGeneration !== undefined && routeObservationGeneration === session.getTurnGeneration() && admitUsage?.() !== false) {
         const providerId = getSessionProvider(session.id);
         if (providerId && session.model) {
-          beginRouteObservation(session, capacityGeneration, activeOwnerScopeKey(), {
+          const binding = session.agentDeviceId ? null : peekModelGroupSessionBinding(session.id);
+          const bindingAccountId = binding && binding.pickedKey.split('\u0000')[1] === providerId
+            ? modelGroupCandidateAccountId(binding.pickedKey)
+            : undefined;
+          const accountId = session.agentDeviceId
+            ? undefined
+            : peekSessionSubscriptionPoolAccountId(session.id)
+              ?? readSessionBoundSubscriptionAccount(session.id, providerId)
+              ?? bindingAccountId;
+          beginRouteObservation(session, routeObservationGeneration, activeOwnerScopeKey(), {
             agentKind: session.agentKind === 'claude-code' ? 'cc' : session.agentKind,
             providerId,
             model: session.model,
+            ...(session.agentDeviceId ? { agentDeviceId: session.agentDeviceId } : {}),
+            ...(accountId ? { accountId } : {}),
           });
         }
-        markLocalCapacityTurnInFlight(
-          session.id,
-          providerId,
-          session.model,
-          session.agentKind,
-          session.agentKind === 'claude-code' && (deps.turnUsageContextBySession.get(session.id)?.isUserProviderRoute
-            ?? isUserProviderSession(session.id, providerId)),
-          capacityGeneration,
-        );
+        if (capacityGeneration !== undefined) {
+          markLocalCapacityTurnInFlight(
+            session.id,
+            providerId,
+            session.model,
+            session.agentKind,
+            session.agentKind === 'claude-code' && (deps.turnUsageContextBySession.get(session.id)?.isUserProviderRoute
+              ?? isUserProviderSession(session.id, providerId)),
+            capacityGeneration,
+          );
+        }
       }
     } else if (endsForegroundTurnByStatus(data, isContinuationBoundary, event)) {
       shouldMarkTurnStatusIdleAfterBroadcast = true;
@@ -475,6 +493,7 @@ export function prepareSessionEvent(
   const eventAgentMeta = (attributedEvent as { agentMeta?: AgentMeta | null }).agentMeta ?? null;
   if (eventAgentMeta && event.turnScope !== 'background') noteAgentMeta(session.id, eventAgentMeta);
 
+  deps.agentInputCoordinatorHolder?.noteDirectAcpLeadToolEvent?.(session.id, event);
   noteAutoResumeProgress(deps, session, event);
   return {
     event,

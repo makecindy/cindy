@@ -1,5 +1,7 @@
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { createAttachmentSelection } from './attachmentSelectionCore';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
 import { invokeOpenPath } from './openPath';
 import {
   MAIN_CONFIRMATION_ANSWER_CHANNEL,
@@ -22,6 +24,7 @@ import {
 } from '../shared/secondaryWindow.js';
 import { createRemoteReadBridge } from './remoteReadBridge';
 import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
+import { createVoiceInputBridge } from './voiceInputBridge';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
 import { LOCAL_SETTINGS_NAVIGATE_CHANNEL } from '../shared/settingsNavigation';
@@ -62,6 +65,7 @@ import type {
   SidebarTabWindowAdoptRequest,
   SidebarTabWindowAssignmentPayload,
   SidebarTabWindowFocusOptions,
+  SidebarTabWindowFocusResult,
   SidebarTabWindowMergeBackRequest,
   SidebarTabWindowsState,
 } from '../shared/sidebarTabWindow';
@@ -72,6 +76,13 @@ function onPayload<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_event: Electron.IpcRendererEvent, payload: T): void => cb(payload);
   ipcRenderer.on(channel, listener);
   return () => ipcRenderer.removeListener(channel, listener);
+}
+
+const selectedAttachments = process.argv.includes(HOST_CLIENT_MODE_ARGUMENT)
+  ? createAttachmentSelection((file) => webUtils.getPathForFile(file))
+  : null;
+if (selectedAttachments) {
+  onPayload('auth:state-change', () => selectedAttachments.clear());
 }
 
 let windowHidden = true;
@@ -115,6 +126,7 @@ const fanOutFullscreenChange = (cb: (isFullscreen: boolean) => void): (() => voi
 
 contextBridge.exposeInMainWorld('electronAPI', {
   hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
+  mcpAppRetentionV2: process.argv.includes(MCP_APP_RETENTION_V2_ARGUMENT),
   platform: process.platform,
   mainConfirmation: {
     onRequest: (listener: (request: MainConfirmationRequest) => void): (() => void) =>
@@ -138,6 +150,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
   setForegroundLightboxOpen: (layerId: number, open: boolean): void =>
     ipcRenderer.send('voice-input:foreground-lightbox-state', { layerId, open }),
+  voiceInput: createVoiceInputBridge(),
   windowMinimize: (): void => ipcRenderer.send('window-minimize'),
   windowMaximize: (): void => ipcRenderer.send('window-maximize'),
   onWindowMaximizedChange: (cb: (isMaximized: boolean) => void): (() => void) =>
@@ -328,6 +341,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   openExternal: (url: string): Promise<unknown> => ipcRenderer.invoke('shell:open-external', url),
   openFileInBrowser: (pathOrUrl: string): Promise<unknown> => ipcRenderer.invoke('shell:open-file-in-browser', pathOrUrl),
+  listFileOpeners: (filePath: string) => ipcRenderer.invoke('shell:list-file-openers', filePath),
+  openWithPlugin: (filePath: string, instanceId: string) =>
+    ipcRenderer.invoke('shell:open-with-plugin', filePath, instanceId),
   openPath: (pathOrUrl: string) => invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), pathOrUrl),
   openSystemPreview: (filePath: string): Promise<boolean> =>
     ipcRenderer.invoke('file:system-preview', filePath),
@@ -354,12 +370,56 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('image-cache:read-base64', params),
   getFilePath: (file: File): string => {
     try {
-      return webUtils.getPathForFile(file);
+      return selectedAttachments?.remember(file) ?? webUtils.getPathForFile(file);
     } catch {
       return '';
     }
   },
+  readFileForAttachment: (params: {
+    filePath: string;
+    encoding: 'base64' | 'utf8';
+    maxSize?: number;
+  }): Promise<{
+    success: boolean;
+    error?: string;
+    data?: string;
+    size: number;
+    truncated?: boolean;
+  }> => ipcRenderer.invoke('read-file-for-attachment', params),
+  peekFileHeader: (params: {
+    filePath: string;
+    bytes?: number;
+  }): Promise<{
+    success: boolean;
+    error?: string;
+    data?: string;
+    actualBytes: number;
+    totalSize: number;
+  }> => ipcRenderer.invoke('peek-file-header', params),
+  stageChatAttachment: (params: {
+    sourcePath: string;
+    suggestedName: string;
+  }): Promise<unknown> =>
+    selectedAttachments
+      ? selectedAttachments
+          .consume(params.sourcePath, params.suggestedName)
+          .then((input) => ipcRenderer.invoke('chat-attachment:stage', input))
+      : ipcRenderer.invoke('chat-attachment:stage', params),
+  cleanupStagedChatAttachments: (filePaths: readonly string[]): Promise<void> =>
+    ipcRenderer.invoke('chat-attachment:cleanup', filePaths),
+  cacheImageFromPath: (params: {
+    sessionId: string;
+    sourcePath: string;
+    originalName: string;
+  }): Promise<{ url: string; filename: string }> =>
+    selectedAttachments
+      ? selectedAttachments
+          .consume(params.sourcePath, params.originalName, params.sessionId)
+          .then((input) => ipcRenderer.invoke('image-cache:from-path', input))
+      : ipcRenderer.invoke('image-cache:from-path', params),
   cacheImageFromBuffer: (params: unknown): Promise<unknown> => ipcRenderer.invoke('image-cache:from-buffer', params),
+  cleanupCachedImages: (urls: string[]): Promise<void> =>
+    ipcRenderer.invoke('image-cache:cleanup-files', urls),
   onRsbBrowserFocusUrlBar: (cb: () => void): (() => void) => onPayload('rsb:browser-focus-url-bar', cb),
 
   ghosts: {
@@ -452,8 +512,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setDetached: (
       detached: boolean,
       handoff?: RsbWindowTabHandoff,
+      phase?: import('../shared/sidebarTabWindow.js').SidebarReturnPhase,
     ): Promise<{ detached: boolean; lastOpen: boolean; open: boolean }> =>
-      ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff),
+      ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff, ...(phase ? [phase] : [])),
     getContext: (): Promise<RsbWindowContext | null> =>
       ipcRenderer.invoke('maker:rsb-window:get-context'),
     ready: (): Promise<void> => ipcRenderer.invoke('maker:rsb-window:ready'),
@@ -485,7 +546,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:sidebar-tab-window:get-state'),
     onStateChanged: (cb: (state: SidebarTabWindowsState) => void): (() => void) =>
       onPayload('maker:sidebar-tab-window:state-changed', cb),
-    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<void> =>
+    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<SidebarTabWindowFocusResult | void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:focus', tabId, options),
     closeForTab: (tabId: string): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:close-for-tab', tabId),
@@ -618,6 +679,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:messages:dismiss-error', sessionId, clientId),
       estimatedSessionValue: (sessionId: string): Promise<unknown> =>
         ipcRenderer.invoke('local-db:messages:estimatedSessionValue', sessionId),
+      navIndex: (
+        sessionId: string,
+        opts?: { limit?: number; before?: { createdAt: number; rowid: number } | null; clearedAtMs?: number | null },
+      ): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:messages:nav-index', sessionId, ...(opts !== undefined ? [opts] : [])),
       onCreated: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
         onPayloadWithMetadata('local-db:messages:created', cb),
       onDeleted: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
@@ -653,6 +719,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         list: (body: { botId: string; rootSessionId: string }): Promise<unknown> =>
           ipcRenderer.invoke('local-db:bots:dm-thread:list', body),
       },
+    },
+    sessionShare: {
+      classifyPath: (request: { path: string }): Promise<{ kind: 'share' | 'directory' | 'other' }> =>
+        ipcRenderer.invoke('local-db:session-share:classify-path', request),
     },
     rightSidebarTabs: {
       list: (input: unknown): Promise<unknown> => ipcRenderer.invoke('local-db:right-sidebar-tabs:list', input),
@@ -794,6 +864,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       onPayloadWithMetadata('maker:interaction-request', cb),
     onInteractionDismissed: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
       onPayloadWithMetadata('maker:interaction-dismissed', cb),
+    listTurnChangeSets: (sessionId: string): Promise<import('../shared/turnChangeSet').TurnChangeSetSummary[]> =>
+      ipcRenderer.invoke('maker:turn-change-sets:list', sessionId),
     getTurnChangeSets: (sessionId: string, ids: string[]): Promise<unknown> =>
       ipcRenderer.invoke('maker:turn-change-sets:get', sessionId, ids),
     getWorkflowProgress: (sessionId: string, taskId: string): Promise<unknown> =>

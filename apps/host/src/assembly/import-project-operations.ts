@@ -6,7 +6,7 @@ import { createCheckoutHandler } from '../../../desktop/src/main/worktree/checko
 import { createBranchSyncHandlers, parseBranchSyncRequest } from '../../../desktop/src/main/worktree/branchSyncHandlers.js';
 import { withWorktreeGitAdmission } from '../../../desktop/src/main/worktree/gitExec.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { BRANCH_SYNC_ERROR_PREFIX } from '../../../desktop/src/shared/worktreeBranchSync.js';
+import { BRANCH_SYNC_ERROR_PREFIX, type BranchSyncReply } from '../../../desktop/src/shared/worktreeBranchSync.js';
 import { importExecution, type BoundImportAttachment, type DirectoryPorts, type ImportRuntime } from '../../../desktop/src/main/session-import/sessionImportOwnership.js';
 import { assertProjectWrite, projectOperationPath } from '../../../desktop/src/main/utils/importProjectOperationLease.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
@@ -119,10 +119,21 @@ export function createImportProjectOperations(ports: {
     },
     worktree<Event>(deps: Parameters<typeof createCheckoutHandler<Event>>[0]) {
       const checkout = createCheckoutHandler({ ...deps, runOperation: runGit, captureReadAdmission: captureReplyAdmission });
-      const callingOwner = new AsyncLocalStorage<string>();
-      const sync = createBranchSyncHandlers({ ...deps, getCallerScope: () => callingOwner.getStore() ?? deps.getCallerScope() }).sync;
-      type ReplyOrigin = { owner: string; assertReply(): void };
+      type ReplyOrigin = { owner: string; assertReply(): void; released: Promise<void> };
+      type SyncCall = { origin: ReplyOrigin; operation?: { id: string; outcome: Promise<unknown> } };
+      const calling = new AsyncLocalStorage<SyncCall>();
       const origins = new Map<string, ReplyOrigin>();
+      const sync = createBranchSyncHandlers({
+        ...deps,
+        getCallerScope: () => calling.getStore()?.origin.owner ?? deps.getCallerScope(),
+        resultReady(id, outcome) {
+          const call = calling.getStore();
+          if (!call) return origins.get(id)?.released;
+          call.operation = { id, outcome };
+          origins.set(id, call.origin);
+          return call.origin.released;
+        },
+      }).sync;
       const settledOrigins = new Map<string, ReturnType<typeof setTimeout>>();
       function forgetOrigin(id: string) {
         clearTimeout(settledOrigins.get(id));
@@ -159,17 +170,27 @@ export function createImportProjectOperations(ports: {
           admit();
           return trackOperation(deliver(sync(event, input), admit));
         }
-        const origin = { owner, assertReply };
-        const accepted = Promise.withResolvers<Awaited<ReturnType<typeof sync>>>();
-        let operationId: string | undefined;
-        const work = runGit(req.baseRepo, () => callingOwner.run(owner, async () => {
-          let result = await sync(event, input);
-          if ('pending' in result) origins.set(operationId = result.operationId, origin);
-          accepted.resolve(result);
-          while ('pending' in result) result = await sync(event, { ...req, waitForResult: true, operationId: result.operationId });
+        const released = Promise.withResolvers<void>();
+        const origin = { owner, assertReply, released: released.promise };
+        const accepted = Promise.withResolvers<BranchSyncReply>();
+        const call: SyncCall = { origin };
+        let direct: BranchSyncReply | undefined;
+        const work = runGit(req.baseRepo, () => calling.run(call, async () => {
+          const first = sync(event, input);
+          if (!call.operation) {
+            direct = await first;
+            return;
+          }
+          accepted.resolve(first);
+          await call.operation.outcome;
         }));
-        void work.then(() => operationId && settleOrigin(operationId), () => operationId && settleOrigin(operationId));
-        void work.catch(accepted.reject);
+        function finish(error?: unknown) {
+          released.resolve();
+          if (call.operation) settleOrigin(call.operation.id);
+          else if (direct) accepted.resolve(direct);
+          else accepted.reject(error);
+        }
+        void work.then(() => finish(), finish);
         return deliver(accepted.promise, replyAdmission(origin, assertReply));
       } };
     },

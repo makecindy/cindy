@@ -25,11 +25,19 @@ import { findRenderItemElement, measureRestoredScrollGeometry, viewportAnchorCor
 import { ConfirmDialogProvider } from '../components/ui/confirm-dialog-provider';
 import { makerChatStore, type ChatMessage, type HistoryChatMessage } from '../lib/makerChatStore';
 import { useSessionMessageNavigation } from '../features/cc-agent/hooks/useSessionMessageNavigation';
+import * as history from '../features/cc-agent/lib/sessionHistoryLocation';
+import { toast } from '../lib/toast';
 import { requestChatTaskFocus } from '../features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import * as transport from '../lib/makerTransport';
 import * as makerChatModule from '../lib/makerChatStore';
 import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { clearSessionScroll, invalidateSessionScrollBookmark, readSessionScroll, resetSessionScrollToLatest, saveSessionScroll } from '../lib/sessionScrollStore';
+import { remoteProjectsStore } from '../features/device-link/remoteProjectsStore';
+import { dispatchInputDeviceAction } from '../lib/inputDeviceActions';
+import { PAGE_TEXT_NAVIGATION_EVENT } from '../lib/pageTextAccess';
+import { MessageNavRail } from '../components/chat/MessageNavRail';
+import * as prevMessageChip from '../components/chat/PrevMessageJumpChip';
+import type { Session } from '../lib/ccAgent.types';
 
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
@@ -298,7 +306,7 @@ describe('MessageStream follow-latest lifecycle', () => {
 
   function mountStream(sessionId: string, focusMessageClientId?: string,
     initialReadSource?: makerChatModule.HistoryReadSource, initialMessages = [recent],
-    searchProps: Pick<React.ComponentProps<typeof MessageStream>, 'readingLocation' | 'onResumeTimeline' | 'historyVisibleAfter'> = {}) {
+    searchProps: Pick<React.ComponentProps<typeof MessageStream>, 'readingLocation' | 'onResumeTimeline' | 'onExitReadingLocation' | 'historyVisibleAfter'> = {}) {
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
     const renderStream = (messages: ChatMessage[], historyReadSource = initialReadSource,
@@ -306,6 +314,7 @@ describe('MessageStream follow-latest lifecycle', () => {
       const stream = createElement(MessageStream, {
         ...searchProps, historyReadSource, sessionId, messages, workingDir: '', historyLoaded: true,
         readingLocation: navigation ? navigation.readingLocation : searchProps.readingLocation,
+        onExitReadingLocation: navigation ? navigation.exitReadingLocation : searchProps.onExitReadingLocation,
         focusMessageClientId: navigation?.focusedMessageTarget?.clientId ?? focusMessageClientId,
         focusMessageRequestId: navigation?.focusedMessageTarget?.requestId,
       });
@@ -372,6 +381,292 @@ describe('MessageStream follow-latest lifecycle', () => {
       throw error;
     }
   }
+
+  function hardwareRig(sessionId: string, initialMessages = [older, recent], onLocateNavTarget?: () => Promise<void>) {
+    let now = 0;
+    let frames: Array<[number, FrameRequestCallback]> = [];
+    let nextFrame = 0;
+    let railJump: (id: string) => void = () => {};
+    let chipJump: (id: string) => void = () => {};
+    const railType = (MessageNavRail as unknown as { type: (props: { onJump: (id: string) => void }) => null }).type;
+    const rail = vi.spyOn(MessageNavRail as unknown as { type: typeof railType }, 'type')
+      .mockImplementation((props) => { railJump = props.onJump; return null; });
+    const chip = vi.spyOn(prevMessageChip, 'PrevMessageJumpChipHost')
+      .mockImplementation((props) => { chipJump = props.onJump; return null; });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const view = mountStream(sessionId, undefined, 'raw', initialMessages,
+      { onLocateNavTarget } as unknown as Parameters<typeof mountStream>[4]);
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      frames.push([++nextFrame, cb]); return nextFrame;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames = frames.filter(([key]) => key !== id); });
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const root = view.viewport;
+    Object.defineProperty(root, 'scrollBy', { value: ({ top }: ScrollToOptions) => { root.scrollTop += top!; } });
+    const prepare = () => {
+      const target = root.querySelector<HTMLElement>('[data-message-client-id="older"]')!;
+      target.getBoundingClientRect = () => new DOMRect(0, 1000 - root.scrollTop, 600, 100);
+      target.scrollIntoView = (options) => {
+        root.scrollTop = (options as ScrollIntoViewOptions).block === 'start' ? 1000 : 850;
+      };
+      const question = root.querySelector<HTMLElement>('[data-user-msg-id="older"]')!;
+      question.getBoundingClientRect = target.getBoundingClientRect;
+      question.scrollIntoView = target.scrollIntoView;
+      return target;
+    };
+    const step = (at: number) => {
+      now = at;
+      const pending = frames;
+      frames = [];
+      act(() => { for (const [, cb] of pending) cb(at); });
+    };
+    const focus = () => act(() => view.renderStream(initialMessages, 'raw',
+      { focusedMessageTarget: { clientId: 'older', requestId: 1 } } as never));
+    const start = (kind: 'focus' | 'question' | 'text' | 'rail') => {
+      const target = prepare();
+      root.scrollTop = 0;
+      if (kind === 'focus') { focus(); step(50); step(100); }
+      else if (kind === 'question') act(() => chipJump('older'));
+      else if (kind === 'rail') act(() => railJump('older'));
+      else {
+        const range = document.createRange();
+        range.selectNodeContents(target.appendChild(document.createElement('span')));
+        range.getBoundingClientRect = () => new DOMRect(0, 1000 - root.scrollTop, 10, 10);
+        act(() => { root.dispatchEvent(new CustomEvent(PAGE_TEXT_NAVIGATION_EVENT, { detail: range, cancelable: true })); });
+      }
+      expect(root.scrollTop).toBeGreaterThan(400);
+    };
+    const hardware = (input: 'command' | 'stick', direction: 'up' | 'down' = 'up') => {
+      if (input === 'command') {
+        act(() => { dispatchInputDeviceAction({ type: 'command',
+          commandId: direction === 'up' ? 'conversation.scrollUp' : 'conversation.scrollDown' }); });
+      } else {
+        act(() => { dispatchInputDeviceAction({ type: 'scroll', direction, intensity: 1 }); });
+        step(116);
+        act(() => { dispatchInputDeviceAction({ type: 'scroll-stop' }); });
+      }
+      return root.scrollTop;
+    };
+    const settle = () => {
+      act(() => { root.dispatchEvent(new Event('scrollend')); });
+      for (const at of [200, 400, 900, 920, 940, 960, 980, 1000, 1020, 1040]) step(at);
+      act(() => { vi.advanceTimersByTime(5000); });
+      for (const at of [6000, 6020, 6040, 6060]) step(at);
+    };
+    const dispose = () => {
+      view.dispose(); clock.mockRestore(); rail.mockRestore(); chip.mockRestore(); vi.useRealTimers();
+    };
+    return { view, root, prepare, step, focus, start, hardware, settle, dispose,
+      railJump: (id: string) => act(() => railJump(id)) };
+  }
+
+  it.each((['focus', 'question', 'text', 'rail'] as const).flatMap(kind =>
+    (['command', 'stick'] as const).flatMap(input =>
+      (['up', 'down'] as const).map(direction => ({ kind, input, direction })))))(
+    'keeps the hardware $input $direction position after interrupting a $kind jump', ({ kind, input, direction }) => {
+      const rig = hardwareRig(`hardware-${kind}-${input}-${direction}`);
+      try {
+        rig.start(kind);
+        const before = rig.root.scrollTop;
+        const userTop = rig.hardware(input, direction);
+        if (direction === 'up') expect(userTop).toBeLessThan(before);
+        else expect(userTop).toBeGreaterThan(before);
+        rig.settle();
+        expect(rig.root.scrollTop).toBe(userTop);
+      } finally {
+        rig.dispose();
+      }
+    });
+
+  it.each(['command', 'stick'] as const)('does not revive a pending rail jump after hardware %s input', (input) => {
+    let located: () => void = () => {};
+    const rig = hardwareRig(`hardware-pending-${input}`, [recent], () => new Promise<void>(resolve => { located = resolve; }));
+    try {
+      rig.railJump('older');
+      rig.root.scrollTop = 500;
+      const userTop = rig.hardware(input);
+      act(() => rig.view.renderStream([older, recent]));
+      rig.prepare();
+      const restored = rig.root.scrollTop;
+      expect(restored).toBe(userTop);
+      act(() => located());
+      rig.settle();
+      expect(rig.root.scrollTop).toBe(userTop);
+    } finally {
+      rig.dispose();
+    }
+  });
+
+  it.each(['focus', 'question', 'text', 'rail'] as const)('leaves a finished %s jump finished on later hardware input', (kind) => {
+    const rig = hardwareRig(`hardware-finished-${kind}`);
+    try {
+      rig.start(kind);
+      rig.settle();
+      const userTop = rig.hardware('command');
+      rig.settle();
+      expect(rig.root.scrollTop).toBe(userTop);
+    } finally {
+      rig.dispose();
+    }
+  });
+
+  function pendingHistorySearchRig(sessionId: string, ownsHardwareScrollActions = true) {
+    let now = 0;
+    let frames: Array<[number, FrameRequestCallback]> = [];
+    let nextFrame = 0;
+    const pendingResolvers: Array<(value: { location: history.SessionHistoryLocation | null } | null) => void> = [];
+    const pendingRejectors: Array<(error: Error) => void> = [];
+    const locateSpy = vi.spyOn(history, 'locateSessionHistoryHit').mockImplementation(
+      () => new Promise((resolve, reject) => {
+        pendingResolvers.push(resolve);
+        pendingRejectors.push(reject);
+      }),
+    );
+    const toastErrorSpy = vi.spyOn(toast, 'error').mockReturnValue('toast-id');
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
+    const nav = renderHook(() => useSessionMessageNavigation(sessionId, null, undefined, false));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const mounted = mountStream(sessionId, undefined, 'raw', [older, recent], {
+      ...nav.result.current,
+      ownsHardwareScrollActions,
+    } as never);
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      frames.push([++nextFrame, cb]); return nextFrame;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames = frames.filter(([key]) => key !== id); });
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const root = mounted.viewport;
+    Object.defineProperty(root, 'scrollBy', { value: ({ top }: ScrollToOptions) => { root.scrollTop += top!; } });
+    const step = (at: number) => {
+      now = at;
+      const pending = frames;
+      frames = [];
+      act(() => { for (const [, cb] of pending) cb(at); });
+    };
+    const hardware = (input: 'command' | 'stick', direction: 'up' | 'down' = 'up') => {
+      if (input === 'command') {
+        act(() => { dispatchInputDeviceAction({ type: 'command',
+          commandId: direction === 'up' ? 'conversation.scrollUp' : 'conversation.scrollDown' }); });
+      } else {
+        act(() => { dispatchInputDeviceAction({ type: 'scroll', direction, intensity: 1 }); });
+        step(116);
+        act(() => { dispatchInputDeviceAction({ type: 'scroll-stop' }); });
+      }
+      return root.scrollTop;
+    };
+    const dispose = () => {
+      nav.unmount();
+      mounted.dispose();
+      clock.mockRestore();
+      locateSpy.mockRestore();
+      toastErrorSpy.mockRestore();
+      focus.mockRestore();
+      vi.useRealTimers();
+    };
+    return {
+      nav, mounted, root, step, hardware, dispose,
+      locateSpy, toastErrorSpy, pendingResolvers, pendingRejectors,
+      startSearch: (clientId: string) => act(() => {
+        requestChatTaskFocus(sessionId, clientId, 'history-search');
+      }),
+      makeLocation: () => ({
+        sessionId,
+        section: new HistoryViewController<HistoryChatMessage>({ page: vi.fn(), details: vi.fn(), expanded: vi.fn() }),
+        tail: new HistoryViewController<HistoryChatMessage>({ page: vi.fn(), details: vi.fn(), expanded: vi.fn() }),
+      }),
+    };
+  }
+
+  it.each((['command', 'stick'] as const).flatMap(input =>
+    (['up', 'down'] as const).map(direction => ({ input, direction }))))(
+    'invalidates a pending standalone history search on hardware $input $direction and preserves later searches',
+    async ({ input, direction }) => {
+      const rig = pendingHistorySearchRig(`hardware-history-${input}-${direction}`);
+      try {
+        rig.root.scrollTop = 500;
+        rig.startSearch('stale-hit');
+        const userTop = rig.hardware(input, direction);
+        if (direction === 'up') expect(userTop).toBeLessThan(500);
+        else expect(userTop).toBeGreaterThan(500);
+        expect(rig.locateSpy.mock.calls[0]?.[5]()).toBe(false);
+        const staleLocation = rig.makeLocation();
+        await act(async () => { rig.pendingResolvers[0]!({ location: staleLocation }); });
+        expect(rig.nav.result.current.readingLocation).toBeNull();
+        expect(rig.nav.result.current.focusedMessageTarget).toBeNull();
+        expect(rig.root.scrollTop).toBe(userTop);
+        expect(rig.toastErrorSpy).not.toHaveBeenCalled();
+
+        rig.startSearch('fresh-hit');
+        const freshLocation = rig.makeLocation();
+        await act(async () => { rig.pendingResolvers[1]!({ location: freshLocation }); });
+        expect(rig.nav.result.current.readingLocation).toBe(freshLocation);
+        expect(rig.nav.result.current.focusedMessageTarget?.clientId).toBe('fresh-hit');
+      } finally {
+        rig.dispose();
+      }
+    },
+  );
+
+  it.each(['command', 'stick'] as const)(
+    'does not invalidate a pending standalone history search on boundary no-op hardware %s',
+    async (input) => {
+      const rig = pendingHistorySearchRig(`hardware-history-boundary-${input}`);
+      try {
+        rig.root.scrollTop = 0;
+        rig.startSearch('boundary-top-hit');
+        rig.hardware(input, 'up');
+        expect(rig.locateSpy.mock.calls[0]?.[5]()).toBe(true);
+        const topLocation = rig.makeLocation();
+        await act(async () => { rig.pendingResolvers[0]!({ location: topLocation }); });
+        expect(rig.nav.result.current.readingLocation).toBe(topLocation);
+        expect(rig.nav.result.current.focusedMessageTarget?.clientId).toBe('boundary-top-hit');
+
+        rig.root.scrollTop = rig.root.scrollHeight - rig.root.clientHeight;
+        rig.startSearch('boundary-bottom-hit');
+        rig.hardware(input, 'down');
+        expect(rig.locateSpy.mock.calls[1]?.[5]()).toBe(true);
+        const bottomLocation = rig.makeLocation();
+        await act(async () => { rig.pendingResolvers[1]!({ location: bottomLocation }); });
+        expect(rig.nav.result.current.readingLocation).toBe(bottomLocation);
+        expect(rig.nav.result.current.focusedMessageTarget?.clientId).toBe('boundary-bottom-hit');
+      } finally {
+        rig.dispose();
+      }
+    },
+  );
+
+  it('keeps an arrived history window, ignores non-owning streams, and ignores scroll-stop or stale errors', async () => {
+    const owned = pendingHistorySearchRig('hardware-history-arrived');
+    try {
+      owned.root.scrollTop = 500;
+      owned.startSearch('arrived-hit');
+      const arrived = owned.makeLocation();
+      await act(async () => { owned.pendingResolvers[0]!({ location: arrived }); });
+      expect(owned.nav.result.current.readingLocation).toBe(arrived);
+      owned.hardware('command', 'up');
+      expect(owned.nav.result.current.readingLocation).toBe(arrived);
+
+      owned.startSearch('stop-only-hit');
+      act(() => { dispatchInputDeviceAction({ type: 'scroll-stop' }); });
+      expect(owned.locateSpy.mock.calls[1]?.[5]()).toBe(true);
+      owned.hardware('command', 'up');
+      expect(owned.locateSpy.mock.calls[1]?.[5]()).toBe(false);
+      await act(async () => { owned.pendingRejectors[1]!(new Error('late failure')); });
+      expect(owned.toastErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      owned.dispose();
+    }
+
+    const inactive = pendingHistorySearchRig('hardware-history-non-owner', false);
+    try {
+      inactive.root.scrollTop = 500;
+      inactive.startSearch('non-owner-hit');
+      inactive.hardware('command', 'up');
+      expect(inactive.locateSpy.mock.calls[0]?.[5]()).toBe(true);
+    } finally {
+      inactive.dispose();
+    }
+  });
 
   it.each([
     { target: older, expectedTop: 0 },
@@ -931,6 +1226,837 @@ describe('MessageStream follow-latest lifecycle', () => {
     } finally {
       mounted.dispose();
       history.mockRestore();
+    }
+  });
+});
+
+describe('MessageStream buddy DM nav-index scope', () => {
+  const buddyMessages: ChatMessage[] = Array.from({ length: 5 }, (_, index) => ({
+    clientId: `dm-u${index + 1}`,
+    role: 'user',
+    content: `伙伴私聊提问 ${index + 1}`,
+    createdAt: new Date(1_700_000_000_000 + index * 1000).toISOString(),
+  }));
+
+  async function runCase(opts: {
+    sessionId: string;
+    simplifiedBotConversation: boolean;
+    remoteDeviceId?: string;
+    hasMoreMessages?: boolean;
+  }) {
+    const navIndex = vi.fn().mockResolvedValue({ entries: [], hasMore: false, nextCursor: null, clearedAtMs: null });
+    const invoke = vi.fn().mockResolvedValue({ entries: [], hasMore: false, nextCursor: null, clearedAtMs: null });
+    const onLoadMore = vi.fn().mockResolvedValue(false);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    vi.stubGlobal('electronAPI', {
+      onSelectionContextMenuAddToChat: () => () => {},
+      localDb: {
+        messages: { navIndex, onDeleted: () => () => {} },
+      },
+      deviceLink: { invoke, onRemotePush: () => () => {} },
+    });
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const rafQueue: Array<FrameRequestCallback | null> = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      if (id > 0 && id <= rafQueue.length) rafQueue[id - 1] = null;
+    });
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
+    }));
+    vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (id: string) => id });
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-scroll-container')) return new DOMRect(0, 0, 1100, 700);
+      return originalRect.call(this);
+    });
+    const originalClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+    const originalScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get() {
+        return this.hasAttribute('data-scroll-container') ? 700 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get() {
+        return this.hasAttribute('data-scroll-container') ? 2400 : 0;
+      },
+    });
+    if (opts.remoteDeviceId) {
+      remoteProjectsStore.setDeviceSessions(opts.remoteDeviceId, 'RemoteMac', [
+        { id: opts.sessionId } as unknown as Session,
+      ]);
+    }
+    try {
+      await act(async () => {
+        const stream = createElement(MessageStream, {
+          sessionId: opts.sessionId,
+          ownerDeviceId: opts.remoteDeviceId ?? null,
+          simplifiedBotConversation: opts.simplifiedBotConversation,
+          messages: buddyMessages,
+          workingDir: '',
+          historyLoaded: true,
+          hasMoreMessages: opts.hasMoreMessages ?? true,
+          onLoadMore,
+        });
+        root.render(
+          createElement(
+            MemoryRouter,
+            null,
+            createElement(ConfirmDialogProvider, {
+              children: createElement(TooltipProvider, null, stream),
+            }),
+          ),
+        );
+        await Promise.resolve();
+      });
+      await act(async () => {
+        for (let idx = 0; idx < rafQueue.length && idx < 16; idx += 1) {
+          const cb = rafQueue[idx];
+          rafQueue[idx] = null;
+          cb?.(0);
+        }
+        await Promise.resolve();
+      });
+      const tickCount = container.querySelectorAll('[data-message-nav-index]').length;
+      const invokedChannels = invoke.mock.calls.map((call) => call[1]);
+      return { tickCount, navIndex, invokedChannels, onLoadMore };
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      remoteProjectsStore.clear();
+      geometry.mockRestore();
+      if (originalClientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', originalClientHeight);
+      if (originalScrollHeight) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', originalScrollHeight);
+      vi.unstubAllGlobals();
+    }
+  }
+
+  it('本机伙伴私聊保留已载入提问刻度，不触发全量索引或历史分页', async () => {
+    const result = await runCase({
+      sessionId: 'local-buddy-dm-nav',
+      simplifiedBotConversation: true,
+    });
+    expect(result.tickCount).toBe(5);
+    expect(result.navIndex).not.toHaveBeenCalled();
+    expect(result.invokedChannels).not.toContain('local-db:messages:nav-index');
+    expect(result.invokedChannels).not.toContain('local-db:history:messages');
+    expect(result.onLoadMore).not.toHaveBeenCalled();
+  });
+
+  it('远端伙伴私聊保留已载入提问刻度，不触发远端全量索引或旧端历史分页', async () => {
+    const result = await runCase({
+      sessionId: 'remote-buddy-dm-nav',
+      simplifiedBotConversation: true,
+      remoteDeviceId: 'remote-buddy-host',
+    });
+    expect(result.tickCount).toBe(5);
+    expect(result.navIndex).not.toHaveBeenCalled();
+    expect(result.invokedChannels).not.toContain('local-db:messages:nav-index');
+    expect(result.invokedChannels).not.toContain('local-db:history:messages');
+    expect(result.onLoadMore).not.toHaveBeenCalled();
+  });
+
+  it('普通任务存在未加载历史时拉取分页索引，已完整加载的任务直接复用已有刻度不发起索引请求', async () => {
+    const loadedResult = await runCase({
+      sessionId: 'ordinary-task-fully-loaded',
+      simplifiedBotConversation: false,
+      hasMoreMessages: false,
+    });
+    expect(loadedResult.tickCount).toBe(5);
+    expect(loadedResult.navIndex).not.toHaveBeenCalled();
+
+    const unloadedResult = await runCase({
+      sessionId: 'ordinary-task-nav',
+      simplifiedBotConversation: false,
+      hasMoreMessages: true,
+    });
+    expect(unloadedResult.navIndex).toHaveBeenCalledWith('ordinary-task-nav', { clearedAtMs: null });
+  });
+
+  it('点击未加载刻度后若用户滚动正文，历史加载完成不得再把视口拉回旧目标', async () => {
+    const indexedEntries = Array.from({ length: 5 }, (_, index) => ({
+      id: `idx-u${index + 1}`,
+      preview: `第 ${index + 1} 问`,
+      sender: { createdAt: new Date(1_700_000_000_000 + index * 1000).toISOString() },
+      isOwn: true,
+    }));
+    const loadedMessages: ChatMessage[] = indexedEntries.slice(1).map((entry, index) => ({
+      clientId: entry.id,
+      role: 'user',
+      content: entry.preview,
+      createdAt: new Date(1_700_000_001_000 + index * 1000).toISOString(),
+    }));
+    const allMessages: ChatMessage[] = [
+      {
+        clientId: 'idx-u1',
+        role: 'user',
+        content: '第 1 问',
+        createdAt: new Date(1_700_000_000_000).toISOString(),
+      },
+      ...loadedMessages,
+    ];
+    let resolveLoad!: (value: ChatMessage | null) => void;
+    const loadAroundSpy = vi
+      .spyOn(makerChatStore, 'loadAroundMessageClientId')
+      .mockImplementation(() => new Promise<ChatMessage | null>((resolve) => { resolveLoad = resolve; }));
+
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    const navIndex = vi.fn().mockResolvedValue({
+      entries: indexedEntries,
+      hasMore: false,
+      nextCursor: null,
+      clearedAtMs: null,
+    });
+    vi.stubGlobal('electronAPI', {
+      onSelectionContextMenuAddToChat: () => () => {},
+      localDb: {
+        messages: { navIndex, onDeleted: () => () => {} },
+      },
+      deviceLink: { invoke: vi.fn().mockResolvedValue([]), onRemotePush: () => () => {} },
+    });
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const rafQueue: Array<FrameRequestCallback | null> = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      if (id > 0 && id <= rafQueue.length) rafQueue[id - 1] = null;
+    });
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
+    }));
+    vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (id: string) => id });
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-scroll-container')) return new DOMRect(0, 0, 1100, 700);
+      if (this.getAttribute('data-message-client-id') === 'idx-u1') return new DOMRect(0, 120, 800, 40);
+      return originalRect.call(this);
+    });
+    const originalClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+    const originalScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get() {
+        return this.hasAttribute('data-scroll-container') ? 700 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get() {
+        return this.hasAttribute('data-scroll-container') ? 2400 : 0;
+      },
+    });
+
+    const flushRaf = async () => {
+      await act(async () => {
+        for (let idx = 0; idx < rafQueue.length && idx < 32; idx += 1) {
+          const cb = rafQueue[idx];
+          rafQueue[idx] = null;
+          cb?.(0);
+        }
+        await Promise.resolve();
+      });
+    };
+    const renderStream = async (messages: ChatMessage[]) => {
+      await act(async () => {
+        root.render(
+          createElement(
+            MemoryRouter,
+            null,
+            createElement(ConfirmDialogProvider, {
+              children: createElement(
+                TooltipProvider,
+                null,
+                createElement(MessageStream, {
+                  sessionId: 'rail-jump-cancel-session',
+                  messages,
+                  workingDir: '',
+                  historyLoaded: true,
+                  hasMoreMessages: true,
+                }),
+              ),
+            }),
+          ),
+        );
+        await Promise.resolve();
+      });
+      await flushRaf();
+    };
+
+    try {
+      await renderStream(loadedMessages);
+      const scrollEl = container.querySelector<HTMLElement>('[data-scroll-container]')!;
+      const scrollToSpy = vi.fn();
+      scrollEl.scrollTo = scrollToSpy as unknown as typeof scrollEl.scrollTo;
+
+      const firstTick = container.querySelector<HTMLButtonElement>('[data-message-nav-index="0"]')!;
+      await act(async () => {
+        fireEvent.click(firstTick);
+        await Promise.resolve();
+      });
+      expect(loadAroundSpy).toHaveBeenCalledWith(
+        'rail-jump-cancel-session',
+        'idx-u1',
+        { radius: 60, skipBackfill: true },
+        expect.any(Function),
+      );
+      const isCurrent = loadAroundSpy.mock.calls[0]?.[3];
+      expect(isCurrent?.()).toBe(true);
+
+      await act(async () => {
+        fireEvent.wheel(scrollEl, { deltaY: -120 });
+        await Promise.resolve();
+      });
+      expect(isCurrent?.()).toBe(false);
+      scrollToSpy.mockClear();
+
+      await act(async () => {
+        resolveLoad(allMessages[0]);
+        await Promise.resolve();
+      });
+      await renderStream(allMessages);
+
+      expect(scrollToSpy).not.toHaveBeenCalled();
+    } finally {
+      loadAroundSpy.mockRestore();
+      act(() => root.unmount());
+      container.remove();
+      geometry.mockRestore();
+      if (originalClientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', originalClientHeight);
+      if (originalScrollHeight) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', originalScrollHeight);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('远端导航索引因短暂断连失败后，设备重连时自动重试并补齐未加载刻度', async () => {
+    const remoteDeviceId = 'dev-reconnect-nav';
+    const sessionId = 'remote-reconnect-nav-session';
+    const remoteSession = {
+      id: sessionId,
+      title: '远端重连测试',
+      workingDir: '',
+      createdAt: new Date(1000).toISOString(),
+      updatedAt: new Date(5000).toISOString(),
+    } as unknown as Session;
+    remoteProjectsStore.setDeviceSessions(remoteDeviceId, 'ReconnectMac', [remoteSession]);
+    remoteProjectsStore.markDeviceDisconnected(remoteDeviceId);
+
+    const loadedMessages: ChatMessage[] = Array.from({ length: 4 }, (_, i) => ({
+      clientId: `rec-u${i + 2}`,
+      role: 'user',
+      content: `第 ${i + 2} 问`,
+      createdAt: new Date(2000 + i * 1000).toISOString(),
+    }));
+    const fullEntries = [
+      { id: 'rec-u1', preview: '第 1 问', isOwn: true, sender: { createdAt: new Date(1000).toISOString() } },
+      ...loadedMessages.map((m) => ({
+        id: m.clientId,
+        preview: m.content,
+        isOwn: true,
+        sender: { createdAt: m.createdAt },
+      })),
+    ];
+
+    const invoke = vi.fn()
+      .mockRejectedValueOnce(new Error('[DEVICE_LINK_NOT_CONNECTED] offline'))
+      .mockResolvedValueOnce({
+        entries: fullEntries,
+        hasMore: false,
+        nextCursor: null,
+        clearedAtMs: null,
+      });
+
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    vi.stubGlobal('electronAPI', {
+      onSelectionContextMenuAddToChat: () => () => {},
+      localDb: { messages: { navIndex: vi.fn(), onDeleted: () => () => {} } },
+      deviceLink: { invoke, onRemotePush: () => () => {} },
+    });
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const rafQueue: Array<FrameRequestCallback | null> = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      if (id > 0 && id <= rafQueue.length) rafQueue[id - 1] = null;
+    });
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
+    }));
+    vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (id: string) => id });
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-scroll-container')) return new DOMRect(0, 0, 1100, 700);
+      return originalRect.call(this);
+    });
+
+    const flushRaf = async () => {
+      await act(async () => {
+        for (let idx = 0; idx < rafQueue.length && idx < 32; idx += 1) {
+          const cb = rafQueue[idx];
+          rafQueue[idx] = null;
+          cb?.(0);
+        }
+        await Promise.resolve();
+      });
+    };
+
+    try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      await act(async () => {
+        root.render(
+          createElement(
+            MemoryRouter,
+            null,
+            createElement(ConfirmDialogProvider, {
+              children: createElement(
+                TooltipProvider,
+                null,
+                createElement(MessageStream, {
+                  sessionId,
+                  ownerDeviceId: remoteDeviceId,
+                  messages: loadedMessages,
+                  workingDir: '',
+                  historyLoaded: true,
+                  hasMoreMessages: true,
+                }),
+              ),
+            }),
+          ),
+        );
+        await Promise.resolve();
+      });
+      await flushRaf();
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(4);
+
+      await act(async () => {
+        remoteProjectsStore.markDeviceConnecting(remoteDeviceId);
+        await Promise.resolve();
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        remoteProjectsStore.setDeviceSessions(remoteDeviceId, 'ReconnectMac', [remoteSession]);
+        await vi.advanceTimersByTimeAsync(160);
+      });
+      await flushRaf();
+
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(5);
+    } finally {
+      vi.useRealTimers();
+      act(() => root.unmount());
+      container.remove();
+      geometry.mockRestore();
+      remoteProjectsStore.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('快照后新增提问被窗口裁剪时保留导航刻度并刷新权威索引，显式删除则不保留', async () => {
+    const sessionId = 'trim-post-snapshot-nav-session';
+    const makeUser = (n: number): ChatMessage => ({
+      clientId: `trim-u${n}`,
+      role: 'user',
+      content: `第 ${n} 问`,
+      createdAt: new Date(1000 * n).toISOString(),
+    });
+    const toEntry = (m: ChatMessage) => ({
+      id: m.clientId,
+      preview: m.content,
+      isOwn: true,
+      sender: { createdAt: m.createdAt },
+    });
+
+    const initialMessages = [makeUser(1), makeUser(2), makeUser(3), makeUser(4)];
+    const u5 = makeUser(5);
+    const u6 = makeUser(6);
+    const u7 = makeUser(7);
+
+    let resolveRefresh: ((rows: { entries: ReturnType<typeof toEntry>[]; hasMore: boolean; nextCursor: null; clearedAtMs: null }) => void) | null = null;
+    const navIndex = vi.fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ entries: ReturnType<typeof toEntry>[]; hasMore: boolean; nextCursor: null; clearedAtMs: null }>((resolve) => {
+            resolveRefresh = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        entries: [...initialMessages, u5, u6].map(toEntry),
+        hasMore: false,
+        nextCursor: null,
+        clearedAtMs: null,
+      });
+
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    vi.stubGlobal('electronAPI', {
+      onSelectionContextMenuAddToChat: () => () => {},
+      localDb: { messages: { navIndex, onDeleted: () => () => {} } },
+    });
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const rafQueue: Array<FrameRequestCallback | null> = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      if (id > 0 && id <= rafQueue.length) rafQueue[id - 1] = null;
+    });
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
+    }));
+    vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (id: string) => id });
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-scroll-container')) return new DOMRect(0, 0, 1100, 700);
+      return originalRect.call(this);
+    });
+
+    const flushRaf = async () => {
+      await act(async () => {
+        for (let idx = 0; idx < rafQueue.length && idx < 32; idx += 1) {
+          const cb = rafQueue[idx];
+          rafQueue[idx] = null;
+          cb?.(0);
+        }
+        await Promise.resolve();
+      });
+    };
+
+    const renderStream = (messages: ChatMessage[], hasMoreMessages: boolean) =>
+      act(async () => {
+        root.render(
+          createElement(
+            MemoryRouter,
+            null,
+            createElement(ConfirmDialogProvider, {
+              children: createElement(
+                TooltipProvider,
+                null,
+                createElement(MessageStream, {
+                  sessionId,
+                  messages,
+                  workingDir: '',
+                  historyLoaded: true,
+                  hasMoreMessages,
+                }),
+              ),
+            }),
+          ),
+        );
+        await Promise.resolve();
+      });
+
+    try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      await renderStream(initialMessages, false);
+      await flushRaf();
+      expect(navIndex).toHaveBeenCalledTimes(0);
+      expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(4);
+
+      await renderStream([...initialMessages, u5, u6], false);
+      await flushRaf();
+      expect(navIndex).toHaveBeenCalledTimes(0);
+      expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(6);
+
+      await renderStream([u6], true);
+      await flushRaf();
+      expect(navIndex).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveRefresh?.({
+          entries: [...initialMessages, u5, u6].map(toEntry),
+          hasMore: false,
+          nextCursor: null,
+          clearedAtMs: null,
+        });
+        await Promise.resolve();
+      });
+      await flushRaf();
+      expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(6);
+
+      await renderStream([u6, u7], true);
+      await flushRaf();
+      expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(7);
+
+      await act(async () => {
+        makerChatStore.removeMessageByClientId(sessionId, u7.clientId);
+        await vi.advanceTimersByTimeAsync(160);
+      });
+      await renderStream([u6], true);
+      await flushRaf();
+      expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(6);
+      expect(navIndex).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      act(() => root.unmount());
+      container.remove();
+      geometry.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('routes nav rail jumps out of an active historical reading section or through section.locate', async () => {
+    const sessionId = 'nav-rail-reading-section';
+    const makeUser = (index: number, ms: number): HistoryChatMessage => ({
+      id: `stored-u${index}`,
+      clientId: `u${index}`,
+      role: 'user',
+      content: `prompt-${index}`,
+      createdAt: new Date(ms).toISOString(),
+    });
+    const u1 = makeUser(1, 100);
+    const u2 = makeUser(2, 200);
+    const u3 = makeUser(3, 300);
+    const u4 = makeUser(4, 400);
+    const toEntry = (message: HistoryChatMessage) => ({
+      id: message.clientId,
+      preview: message.content,
+      isOwn: true,
+      sender: {
+        createdAt: message.createdAt,
+      },
+    });
+    const navEntries = [u1, u2, u3, u4].map(toEntry);
+    vi.spyOn(transport, 'navIndexPageFor').mockResolvedValue({
+      entries: navEntries,
+      hasMore: false,
+      nextCursor: null,
+      clearedAtMs: null,
+      source: 'native',
+    });
+
+    const tail = new HistoryViewController<HistoryChatMessage>({
+      page: async (before) => {
+        if (before === 'after-u2' || before === 'before-u3') {
+          return {
+            version: 1,
+            items: projectHistoryView([u2], false, true),
+            nextCursor: 'before-u2',
+            hasMore: true,
+          };
+        }
+        if (before === 'before-u2') {
+          return {
+            version: 1,
+            items: projectHistoryView([u1], false, true),
+            nextCursor: null,
+            hasMore: false,
+          };
+        }
+        return {
+          version: 1,
+          items: projectHistoryView([u3, u4], false, true),
+          nextCursor: 'before-u3',
+          hasMore: true,
+        };
+      },
+      details: vi.fn(),
+      expanded: vi.fn(),
+    });
+    await tail.refresh();
+    const section = await tail.openReadingWindow('after-u2', (row) => row.clientId === u2.clientId, () => true);
+    if (!section) throw new Error('Missing projected section');
+
+    const historySpy = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    const loadAroundSpy = vi.spyOn(makerChatStore, 'loadAroundMessageClientId').mockResolvedValue(null);
+    const aroundSpy = vi.spyOn(transport, 'aroundMessagesByClientIdFor').mockResolvedValue([
+      { ...u1, sessionId, role: 'user', agentMeta: null, toolUseId: null },
+    ]);
+
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    const rafQueue: Array<FrameRequestCallback | null> = [];
+    vi.stubGlobal('electronAPI', { onSelectionContextMenuAddToChat: () => () => {} });
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      if (id > 0 && id <= rafQueue.length) rafQueue[id - 1] = null;
+    });
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (id: string) => id });
+
+    const scrollCalls: Array<{ top: number; behavior?: ScrollBehavior }> = [];
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-scroll-container')) return new DOMRect(0, 0, 1100, 700);
+      if (this.dataset.messageClientId === 'u4') return new DOMRect(0, 420, 600, 80);
+      if (this.dataset.messageClientId === 'u1') return new DOMRect(0, 180, 600, 80);
+      return originalRect.call(this);
+    });
+
+    const flushRaf = async () => {
+      await act(async () => {
+        for (let idx = 0; idx < rafQueue.length && idx < 32; idx += 1) {
+          const cb = rafQueue[idx];
+          rafQueue[idx] = null;
+          cb?.(0);
+        }
+        await Promise.resolve();
+      });
+    };
+
+    let currentReading: { section: HistoryViewController<HistoryChatMessage>; tail: HistoryViewController<HistoryChatMessage> } | null = {
+      tail,
+      section,
+    };
+    const renderWith = (
+      reading: typeof currentReading,
+      onExitReadingLocation?: () => void,
+    ) =>
+      act(async () => {
+        root.render(
+          createElement(
+            MemoryRouter,
+            null,
+            createElement(ConfirmDialogProvider, {
+              children: createElement(
+                TooltipProvider,
+                null,
+                createElement(MessageStream, {
+                  sessionId,
+                  messages: [u3, u4],
+                  workingDir: '',
+                  historyLoaded: true,
+                  historyReadSource: 'outline',
+                  readingLocation: reading,
+                  onExitReadingLocation,
+                }),
+              ),
+            }),
+          ),
+        );
+        await Promise.resolve();
+      });
+
+    try {
+      const exitReading = vi.fn(() => {
+        currentReading = null;
+      });
+      await renderWith(currentReading, exitReading);
+      await flushRaf();
+
+      const viewport = container.querySelector('[data-scroll-container]') as HTMLElement;
+      viewport.scrollTo = ((opts: ScrollToOptions) => {
+        scrollCalls.push({ top: opts.top ?? 0, behavior: opts.behavior });
+      }) as HTMLElement['scrollTo'];
+
+      expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(4);
+      expect(container.querySelector('[data-message-client-id="u4"]')).toBeNull();
+
+      const u1Tick = container.querySelector('[data-message-nav-index="0"]') as HTMLButtonElement;
+      await act(async () => {
+        fireEvent.click(u1Tick);
+        await Promise.resolve();
+      });
+      expect(loadAroundSpy).toHaveBeenCalledWith(
+        sessionId,
+        'u1',
+        { radius: 60, skipBackfill: true },
+        expect.any(Function),
+      );
+      expect(exitReading).not.toHaveBeenCalled();
+
+      const u4Tick = container.querySelector('[data-message-nav-index="3"]') as HTMLButtonElement;
+      await act(async () => {
+        fireEvent.click(u4Tick);
+        await Promise.resolve();
+      });
+      expect(exitReading).toHaveBeenCalledTimes(1);
+      expect(loadAroundSpy).toHaveBeenCalledTimes(1);
+
+      await renderWith(currentReading, exitReading);
+      await flushRaf();
+      expect(container.querySelector('[data-message-client-id="u4"]')).not.toBeNull();
+      expect(scrollCalls.length).toBeGreaterThan(0);
+
+      const earliestSection = await tail.openReadingWindow('before-u2', (row) => row.clientId === u1.clientId, () => true);
+      if (!earliestSection) throw new Error('Missing earliest section');
+      expect(earliestSection.getSnapshot().hasMore).toBe(false);
+      currentReading = { tail, section: earliestSection };
+      await renderWith(currentReading, exitReading);
+      await flushRaf();
+      expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(4);
+
+      const u2Tick = container.querySelector('[data-message-nav-index="1"]') as HTMLButtonElement;
+      loadAroundSpy.mockImplementationOnce(async () => {
+        await tail.refresh(true);
+        return u2;
+      });
+      const prevScrolls = scrollCalls.length;
+      await act(async () => {
+        fireEvent.click(u2Tick);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(exitReading).toHaveBeenCalledTimes(2);
+      await renderWith(currentReading, exitReading);
+      await flushRaf();
+      expect(container.querySelector('[data-message-client-id="u2"]')).not.toBeNull();
+      expect(scrollCalls.length).toBeGreaterThan(prevScrolls);
+
+      const fallbackSection = await tail.openReadingWindow('after-u2', (row) => row.clientId === u2.clientId, () => true);
+      if (!fallbackSection) throw new Error('Missing fallback section');
+      const locateSpy = vi.spyOn(fallbackSection, 'locate');
+      await renderWith({ tail, section: fallbackSection }, undefined);
+      await flushRaf();
+
+      const u1FallbackTick = container.querySelector('[data-message-nav-index="0"]') as HTMLButtonElement;
+      await act(async () => {
+        fireEvent.click(u1FallbackTick);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(locateSpy).toHaveBeenCalledWith('u1', u1.createdAt, expect.any(Function));
+      expect(container.querySelector('[data-message-client-id="u1"]')).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      geometry.mockRestore();
+      historySpy.mockRestore();
+      loadAroundSpy.mockRestore();
+      aroundSpy.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
 });

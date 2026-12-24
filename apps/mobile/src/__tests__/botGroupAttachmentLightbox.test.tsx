@@ -221,6 +221,30 @@ const click = (element: Element | null | undefined) => act(async () => { (elemen
 const loadFailedKey = 'message.lightbox.loadFailed';
 
 describe('Chat Server group image attachments (#5875)', () => {
+  it.each(['prepare', 'share'])('reports an image %s failure once and leaves the group image available to retry', async stageName => {
+    const { downloadRemoteMediaShareTemp } = await import('@/session/remoteMediaDiskCacheExpo');
+    const { shareAsync } = await import('expo-sharing');
+    const stage = vi.mocked(downloadRemoteMediaShareTemp).mockReset().mockResolvedValue('file:///cache/share/1.png');
+    const share = vi.mocked(shareAsync).mockReset().mockResolvedValue(undefined);
+    if (stageName === 'prepare') stage.mockResolvedValueOnce(null);
+    else share.mockRejectedValueOnce(new Error('system share unavailable'));
+    const resolveServerMedia = vi.fn(async () => ({ ...serverAttachment, category: 'image' as const, url: signedImageUrl }));
+    const container = await render({ resolveServerMedia });
+    await click(container.querySelector('[data-testid="message.mediaPreviewButton"]'));
+    act(() => runtime.imageEvents.get(signedImageUrl)!.onLoad?.({ source: { width: 1200, height: 900 } }));
+    const button = container.querySelector('[data-testid="message.imageLightboxShareButton"]');
+    await click(button);
+    expect(stage).toHaveBeenCalledOnce();
+    expect(share).toHaveBeenCalledTimes(stageName === 'prepare' ? 0 : 1);
+    expect(runtime.alerts).toHaveLength(1);
+    expect(runtime.alerts[0][0]).toBe('files.browser.shareFailed');
+    await click(button);
+    expect(stage).toHaveBeenCalledTimes(2);
+    expect(share).toHaveBeenCalledTimes(stageName === 'prepare' ? 1 : 2);
+    expect(runtime.alerts).toHaveLength(1);
+    expect(container.querySelector('[data-testid="message.imageLightbox"]')).not.toBeNull();
+  });
+
   it('loads only visible messages and preserves loaded previews when scrolling back', async () => {
     const visibility = new MessageListVisibility();
     const resolveServerMedia = vi.fn(async () => ({ ...serverAttachment, category: 'image' as const, url: signedImageUrl }));
@@ -736,4 +760,31 @@ describe('computer-hosted group image attachments', () => {
       expect(container.textContent).not.toContain(loadFailedKey);
     },
   );
+});
+
+it('authorizes the selected attachment only, skips unavailable items and keeps duplicate names distinct', async () => {
+  const attachments = [
+    { ...serverAttachment, id: 'first', name: 'same.png' },
+    { ...serverAttachment, id: 'blocked', name: 'busy.png', state: 'unavailable' as const },
+    { ...serverAttachment, id: 'report', name: 'report.pdf' },
+    { ...serverAttachment, id: 'last', name: 'same.png' },
+  ];
+  const resolveServerMedia = vi.fn(async (id: string) => ({
+    ...attachments.find(item => item.id === id)!, url: 'https://chat.example.invalid/' + id,
+    category: id === 'report' ? 'file' as const : 'image' as const, mimeType: id === 'report' ? 'application/pdf' : 'image/png',
+  }));
+  const container = await render({ attachments, resolveServerMedia, previewServerImages: false });
+  const viewer = () => container.querySelector('[data-testid="message.imageLightbox"]')!;
+  const title = () => viewer().querySelector('[data-testid="preview.position"]')?.textContent;
+  const move = (direction: string) => click(viewer().querySelector('[data-testid="preview.' + direction + '"]'));
+  await click(container.querySelector('[data-testid="message.filePreviewButton.pdf"]'));
+  expect(title()).toBe('2 / 3');
+  expect(resolveServerMedia.mock.calls.map(([id]) => id)).toEqual(['report']);
+  await move('next');
+  expect(title()).toBe('3 / 3');
+  expect(viewer().querySelector('img')?.getAttribute('src')).toBe('https://chat.example.invalid/last');
+  await move('previous');
+  await move('previous');
+  expect(title()).toBe('1 / 3');
+  expect(resolveServerMedia.mock.calls.map(([id]) => id)).toEqual(['report', 'last', 'report', 'first']);
 });

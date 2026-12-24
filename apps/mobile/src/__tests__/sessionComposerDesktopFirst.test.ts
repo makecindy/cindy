@@ -46,7 +46,7 @@ describe('mobile session composer desktop-first surface', () => {
   it('keeps local send and queue activity out of message grouping', () => {
     const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
     expect(source).toContain('const isMessageListStreaming = remoteSessionRunning || currentTurnStreaming;');
-    expect(source).toContain('isSessionStreaming: isMessageListStreaming,');
+    expect(source).toContain('isSessionStreaming: !detachedReading && isMessageListStreaming,');
     expect(source).toContain('() => sending || canStopQueue || remoteSessionRunning || currentTurnStreaming');
     const renderStart = source.indexOf('const renderWindow = useMemo(');
     const renderEnd = source.indexOf(
@@ -85,7 +85,25 @@ describe('mobile session composer desktop-first surface', () => {
     expect(attachment).toBeGreaterThan(firstFrame);
     expect(composer.slice(attachment, input)).toContain('</ComposerFrame>');
     expect(input).toBeGreaterThan(attachment);
-    expect(composer.slice(input)).toContain('toolbar={controls.toolbar}');
+    expect(composer.slice(input)).toMatch(/toolbar=\{holdToTalk\.minimized[\s\S]*?<MinimizedVoiceToolbar[\s\S]*?: controls\.toolbar\}/);
+  });
+
+  it('keeps minimized speech inside the task and new-task composer card', () => {
+    for (const path of ['app/sessions/[sessionId].tsx', 'app/sessions/new.tsx']) {
+      const source = readTextLf(resolve(process.cwd(), path), 'utf8');
+      expect(source).toMatch(/const composerCardActive =[\s\S]*?\|\| holdToTalk\.minimized !== null/);
+      expect(source).toContain('bodyDragEnabled: holdToTalk.minimized === null');
+      expect(source).toContain('recordingContent={holdToTalk.minimized ? (');
+      expect(source).toContain('snapshot={voiceDraftSnapshotRef.current}');
+    }
+    const resizeRow = readTextLf(resolve(process.cwd(), 'src/session/ResizableComposerInputRow.tsx'), 'utf8');
+    expect(resizeRow).toContain('resizeHandle={props.cardActive && !recording ?');
+    const sessionSource = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    expect(sessionSource).toContain('openVoiceOverlayRef.current?.({ startsMinimized: true })');
+    expect(sessionSource).toContain('openVoiceOverlayRef.current?.({ startsMinimized: false })');
+    expect(sessionSource).not.toContain('tapStartsMinimized');
+    expect(readTextLf(resolve(process.cwd(), 'app/sessions/new.tsx'), 'utf8'))
+      .not.toContain('startsMinimized');
   });
 
   it('uses icon controls for attachment quick actions near the composer', () => {
@@ -196,7 +214,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('marginVertical: (MOBILE_COMPOSER_CONTROL_SIZE - MOBILE_COMPOSER_MIN_TOUCH_TARGET) / 2');
     expect(source).not.toContain('marginHorizontal: (MOBILE_COMPOSER_CONTROL_SIZE - MOBILE_COMPOSER_MIN_TOUCH_TARGET) / 2');
     expect(source).not.toContain('left: (MOBILE_COMPOSER_CONTROL_SIZE - MOBILE_COMPOSER_MIN_TOUCH_TARGET) / 2');
-    expect(composerInputSource).toContain('toolbar={controls.toolbar}');
+    expect(composerInputSource).toMatch(/toolbar=\{holdToTalk\.minimized[\s\S]*?<MinimizedVoiceToolbar[\s\S]*?: controls\.toolbar\}/);
     expect(source).toContain('const renderComposerToolbar = () => (');
     expect(attachmentButtonSource).toContain('<Plus');
     expect(source).toContain('<Mic color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />');
@@ -548,7 +566,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(composerInputSource).toContain('floatingVoiceButton={voiceUiAvailable ? controls.voiceButton : undefined}');
     expect(composerInputSource).not.toContain('floatingVoiceButtonStyle=');
     expect(composerInputSource).toContain('voicePlacement={composerVoicePlacement}');
-    expect(sharedSource).toContain('voicePlacement?.inline || voicePlacement?.floating');
+    expect(sharedSource).toContain('recordingContent == null && (voicePlacement?.inline || voicePlacement?.floating)');
     expect(sharedSource).toContain('resolveMobileComposerVoiceButtonAnchorStyle({');
     expect(sharedSource).toContain('floating: voicePlacement.floating,');
     expect(sharedSource).toContain('pointerEvents="box-none"\n          style={[\n            styles.voiceButtonTouchTarget,');
@@ -823,5 +841,30 @@ describe('mobile session composer desktop-first surface', () => {
     );
     expect(sharedSource).toContain('paddingTop: COMPOSER_CARD_PADDING_TOP,');
     expect(sharedSource).toContain('paddingTop: COMPOSER_CARD_PADDING_TOP_IOS }');
+  });
+
+  it('caps attachment errors to two lines and reserves their height so the composer stays visible', () => {
+    const session = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    expect(session).toContain('const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;');
+    expect(session).toContain(
+      'const COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT = lineHeight.caption * COMPOSER_ATTACHMENT_ERROR_MAX_LINES + spacing.xs;',
+    );
+    expect(session).toContain(
+      '<Text numberOfLines={COMPOSER_ATTACHMENT_ERROR_MAX_LINES} style={styles.attachmentErrorText} testID="session.attachmentStatus">',
+    );
+    expect(session).toContain('const attachmentErrorReserve = attachmentError ? COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT : 0;');
+    expect(session).toContain(
+      'COMPOSER_VERTICAL_PADDING_HEIGHT + headerHeight + statusReserve + attachmentErrorReserve + rowChrome + composerAttachmentTrayHeight',
+    );
+    expect(session).toContain('}, [attachmentError, composerAttachmentTrayHeight, composerCardActive, headerHeight, voiceStatusVisible]);');
+    const create = readTextLf(resolve(process.cwd(), 'app/sessions/new.tsx'), 'utf8');
+    expect(create).toContain('const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;');
+    expect(create).toContain(
+      '<Text numberOfLines={COMPOSER_ATTACHMENT_ERROR_MAX_LINES} style={styles.errorText} testID="newSession.attachmentStatus">',
+    );
+    expect(create).toContain('hasAttachmentError={attachmentError !== null}');
+    expect(create).toContain('+ (hasAttachmentError ? COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT : 0);');
+    const group = readTextLf(resolve(process.cwd(), 'src/session/BotGroupComposer.tsx'), 'utf8');
+    expect(group).toContain('{hint ? <Text numberOfLines={2} accessibilityLiveRegion="polite" style={styles.hint}>{hint}</Text>');
   });
 });

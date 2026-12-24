@@ -56,8 +56,12 @@ const pluginOnlyModels: CatalogModel[] = [
   { ...byokModel, id: 'claude-haiku-droid', name: 'Haiku · Droid', cost: { input: 0, output: 0 } },
 ];
 
-function byokProvider(showListFacts: boolean): ProviderView {
-  const boundModels = [byokModel, ...pluginOnlyModels].map(model => ({ ...model,
+function byokProvider(showListFacts: boolean, locked: boolean): ProviderView {
+  const access: Pick<CatalogModel, 'availability' | 'upstreamAccess'> = locked ? {
+    availability: 'requires_payment',
+    upstreamAccess: { state: 'requires_application', reason: 'revoked', applyUrl: 'https://it.example.test/factory' },
+  } : {};
+  const boundModels = [byokModel, ...pluginOnlyModels].map(model => ({ ...model, ...access,
     ...(showListFacts && model.id === pluginOnlyModels[0]?.id ? {
       cost: { input: 5.6, output: 28 }, costDiscount: 0.6,
       efforts: ['low', 'medium', 'high', 'xhigh', 'max'] as CatalogModel['efforts'], defaultEffort: 'high' as const,
@@ -67,7 +71,7 @@ function byokProvider(showListFacts: boolean): ProviderView {
   return {
     id: 'byok-acme', name: 'Acme BYOK', source: 'organization', connected: true, auth: { method: 'apiKey' },
     agents: ['claude-code'],
-    models: { 'claude-code': [byokModel] },
+    models: { 'claude-code': [{ ...byokModel, ...access }] },
     routing: { 'claude-code': { wireProtocol: 'anthropic-messages', upstream: 'https://example.invalid', authStrategy: 'api-key-header' } },
     byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
     byokPluginModels: boundModels,
@@ -127,7 +131,8 @@ void mountPage({
         onChanged: subscription('ghostsChanged'),
       },
       maker: {
-    listPluginEngines: async () => ctx.case.startsWith('byok-') ? [droidEngine(ctx.case === 'byok-plugin-only')] : [],
+    listPluginEngines: async () => ctx.case.startsWith('byok-')
+      ? [droidEngine(['byok-plugin-only', 'byok-upstream'].includes(ctx.case))] : [],
     onPluginEnginesChanged: subscription('pluginEnginesChanged'),
     setModelDisable: async () => ({ ok: true }),
     getModelPriceOverride: async (target: ModelPriceOverrideTarget) => {
@@ -193,7 +198,7 @@ void mountPage({
   },
   render: ctx => {
     if (ctx.case.startsWith('byok-')) {
-      const provider = byokProvider(ctx.case === 'byok-plugin-only-list');
+      const provider = byokProvider(ctx.case === 'byok-plugin-only-list', ctx.case === 'byok-upstream');
       return <MemoryRouter><ConfirmDialogProvider>
         <UnifiedModelList provider={provider} />
       </ConfirmDialogProvider></MemoryRouter>;

@@ -29,6 +29,8 @@ import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostCompo
 export { GHOST_SUBSCRIBE_TOPICS, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
 import { parseGhostSecretCheck, type GhostSecretCheckDecl } from '@cindy/plugin-protocol';
+import { parseGhostSecretInject, ghostSecretInjections, ghostSecretInjectionScope } from '@cindy/plugin-protocol';
+export { GHOST_SECRET_INJECT_MAX, ghostSecretInjections, ghostSecretInjectionScope, ghostSecretInjectHosts, ghostSecretExplicitInjectHosts } from '@cindy/plugin-protocol';
 import { parseGhostAgentSettings, type GhostAgentSetting } from '@cindy/plugin-protocol';
 import { parseGhostRoutineEvents, type GhostRoutineEvents } from '@cindy/plugin-protocol';
 import { parseGhostModelsNeeds, type GhostModelsNeeds } from '@cindy/plugin-protocol';
@@ -647,7 +649,7 @@ export interface GhostSecretDecl {
   source?: GhostSecretSource;
   hint?: string;
   url?: string;
-  inject: GhostSecretInjectDecl;
+  inject: GhostSecretInjectDecl | GhostSecretInjectDecl[];
   exchange?: GhostSecretExchangeDecl;
   check?: GhostSecretCheckDecl;
   oauth?: GhostSecretOauthDecl;
@@ -734,27 +736,32 @@ export interface GhostManualNeeds {
   items: GhostManualItem[];
 }
 
-export function ghostPreviewUrlAllowed(manifest: GhostManifest, rawUrl: string): boolean {
+export function parseGhostPreviewUrl(rawUrl: unknown): URL | null {
   if (
     typeof rawUrl !== 'string' ||
     rawUrl.length === 0 ||
     rawUrl.length > GHOST_PREVIEW_URL_MAX_CHARS
   ) {
-    return false;
+    return null;
   }
-  const hosts = manifest.preview?.hosts ?? [];
-  if (hosts.length === 0) return false;
   let url: URL;
   try {
     url = new URL(rawUrl);
   } catch {
-    return false;
+    return null;
   }
-  if (url.username !== '' || url.password !== '') return false;
+  if (url.username !== '' || url.password !== '') return null;
   const hostname = url.hostname.toLowerCase();
   const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) return false;
-  return hosts.some((pattern) => ghostNetworkHostMatches(pattern, hostname));
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) return null;
+  return url;
+}
+
+export function ghostPreviewUrlAllowed(manifest: GhostManifest, rawUrl: string): boolean {
+  const url = parseGhostPreviewUrl(rawUrl);
+  return url !== null && (manifest.preview?.hosts ?? []).some(
+    (pattern) => ghostNetworkHostMatches(pattern, url.hostname.toLowerCase()),
+  );
 }
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -1075,6 +1082,8 @@ export interface ConfirmedGhostUninstall {
 export function ghostFallbackDisplayAuthor(ghost: Pick<InstalledGhost, 'manifest' | 'publishingSource'>): string | null {
   return ghost.publishingSource?.kind === 'public-market' ? null : ghost.manifest.author ?? null;
 }
+
+export type DesktopInstalledGhost = InstalledGhost & { restartRequired?: true };
 
 export interface InstalledGhost {
   navIconDataUrl?: string;
@@ -2329,6 +2338,24 @@ export function ghostSettingsUiWithinCap(
   return actual.settingsHeight <= reviewed.settingsHeight;
 }
 
+export function ghostSecretInjectionsWithinCap(
+  actual: GhostSecretInjectDecl | readonly GhostSecretInjectDecl[],
+  actualNetworkHosts: readonly string[],
+  cap: GhostSecretInjectDecl | readonly GhostSecretInjectDecl[],
+  capNetworkHosts: readonly string[],
+  sameHeader: (a: string, b: string) => boolean = (a, b) => a === b,
+): boolean {
+  const capItems = ghostSecretInjections(cap);
+  return ghostSecretInjections(actual).every((item) => {
+    const hosts = ghostSecretInjectionScope(item, actualNetworkHosts);
+    return capItems.some((reviewed) => {
+      if (!sameHeader(item.header, reviewed.header) || item.format !== reviewed.format) return false;
+      const reviewedHosts = ghostSecretInjectionScope(reviewed, capNetworkHosts);
+      return hosts.every((host) => reviewedHosts.some((pattern) => ghostNetworkHostPatternWithinCap(host, pattern)));
+    });
+  });
+}
+
 export function ghostNetworkAuthorizationWithinCap(
   reviewed: GhostManifest,
   actual: GhostManifest,
@@ -2350,12 +2377,7 @@ export function ghostNetworkAuthorizationWithinCap(
   for (const secret of actualNetwork.secrets ?? []) {
     const cap = reviewedSecrets.get(secret.key);
     if (!cap || (secret.source ?? 'user') !== (cap.source ?? 'user')) return false;
-    if (secret.inject.header !== cap.inject.header || secret.inject.format !== cap.inject.format) {
-      return false;
-    }
-    const actualHosts = secret.inject.hosts ?? actualNetwork.hosts.filter(pattern => !pattern.includes('://'));
-    const reviewedHosts = cap.inject.hosts ?? reviewedNetwork.hosts.filter(pattern => !pattern.includes('://'));
-    if (!isHostPatternSubset(actualHosts, reviewedHosts)) return false;
+    if (!ghostSecretInjectionsWithinCap(secret.inject, actualNetwork.hosts, cap.inject, reviewedNetwork.hosts)) return false;
     if (secret.url !== undefined && secret.url !== cap.url) return false;
     if (secret.hint !== undefined && secret.hint !== cap.hint) return false;
     if (
@@ -4980,100 +5002,9 @@ function validateGhostManifestInput(
             };
           }
         }
-        if (!isPlainObject(s.inject)) {
-          return {
-            ok: false,
-            reason: `network.secrets[${JSON.stringify(s.key)}].inject 必填(凭证要声明注入到哪个请求头)`,
-          };
-        }
-        const inj = s.inject as Record<string, unknown>;
-        if (typeof inj.header !== 'string' || !/^[A-Za-z0-9-]{1,64}$/.test(inj.header)) {
-          return {
-            ok: false,
-            reason: 'network.secrets[].inject.header 必须是 1–64 位字母/数字/连字符的头名',
-          };
-        }
-        if (GHOST_NETWORK_FORBIDDEN_INJECT_HEADERS.includes(inj.header.toLowerCase())) {
-          return {
-            ok: false,
-            reason: `network.secrets[].inject.header 不允许使用协议关键头 ${JSON.stringify(inj.header)}`,
-          };
-        }
-        if (
-          typeof inj.format !== 'string' ||
-          inj.format.length === 0 ||
-          inj.format.length > 200 ||
-          inj.format.split('{value}').length !== 2
-        ) {
-          return {
-            ok: false,
-            reason:
-              'network.secrets[].inject.format 必须是 ≤200 字符且恰含一个 {value} 占位的字符串(如 "Bearer {value}")',
-          };
-        }
-        let injectHosts: string[] | undefined;
-        if (inj.hosts !== undefined) {
-          if (!Array.isArray(inj.hosts) || inj.hosts.length === 0) {
-            return {
-              ok: false,
-              reason: 'network.secrets[].inject.hosts 必须是非空数组(或省略 = 全部白名单域名)',
-            };
-          }
-          injectHosts = [];
-          for (const ih of inj.hosts) {
-            if (typeof ih !== 'string' || !hosts.includes(ih.trim().toLowerCase())) {
-              return {
-                ok: false,
-                reason: `network.secrets[].inject.hosts 含 ${JSON.stringify(ih)}——必须逐字取自 network.hosts 声明条目`,
-              };
-            }
-            const ihNorm = ih.trim().toLowerCase();
-            if (injectHosts.includes(ihNorm)) {
-              return {
-                ok: false,
-                reason: `network.secrets[].inject.hosts 含重复条目 ${JSON.stringify(ih)}`,
-              };
-            }
-            injectHosts.push(ihNorm);
-          }
-        }
-        if (source === 'oidc-token') {
-          if (inj.header !== 'Authorization' || inj.format !== 'Bearer {value}') {
-            return {
-              ok: false,
-              reason:
-                'network.secrets[].source 为 oidc-token 时 inject 必须是 Authorization: Bearer {value}',
-            };
-          }
-          if (injectHosts === undefined) {
-            return {
-              ok: false,
-              reason:
-                'network.secrets[].source 为 oidc-token 时必须显式声明非空 inject.hosts，限制企业身份令牌的流向',
-            };
-          }
-          if (injectHosts.some((host) => host.startsWith('*.') || host.includes('://'))) {
-            return {
-              ok: false,
-              reason:
-                'network.secrets[].source 为 oidc-token 时 inject.hosts 只允许精确域名，不允许通配',
-            };
-          }
-        }
-        if (source === 'gh-cli') {
-          if (
-            inj.header !== 'Authorization' ||
-            inj.format !== 'Bearer {value}' ||
-            injectHosts?.length !== 1 ||
-            injectHosts[0] !== 'api.github.com'
-          ) {
-            return {
-              ok: false,
-              reason:
-                'network.secrets[].source 为 gh-cli 时 inject 必须固定为 api.github.com 的 Authorization: Bearer {value}',
-            };
-          }
-        }
+        const injectParse = parseGhostSecretInject(s.inject, s.key, hosts, source);
+        if (!injectParse.ok) return injectParse;
+        const injections = injectParse.injections;
         let oauth: GhostSecretOauthDecl | undefined;
         if (source === 'oauth' && s.oauth === undefined) {
           return {
@@ -5576,7 +5507,7 @@ function validateGhostManifestInput(
         }
         const check = s.check === undefined ? undefined : parseGhostSecretCheck(s.check,
           (host) => hosts.some((pattern) => ghostNetworkHostMatches(pattern, host))
-            && (injectHosts ?? hosts).some((pattern) => ghostNetworkHostMatches(pattern, host)));
+            && injections.some((item) => (item.hosts ?? hosts).some((pattern) => ghostNetworkHostMatches(pattern, host))));
         if (s.check !== undefined && (!check || (source !== undefined && source !== 'user'))) {
           return { ok: false, reason: 'network.secrets[].check requires a user secret, a declared injection host, and a bounded response mapping' };
         }
@@ -5586,11 +5517,7 @@ function validateGhostManifestInput(
           ...(source !== undefined ? { source } : {}),
           ...(s.hint !== undefined ? { hint: s.hint as string } : {}),
           ...(s.url !== undefined ? { url: s.url as string } : {}),
-          inject: {
-            header: inj.header,
-            format: inj.format,
-            ...(injectHosts !== undefined ? { hosts: injectHosts } : {}),
-          },
+          inject: injectParse.inject,
           ...(exchange !== undefined ? { exchange } : {}),
           ...(check ? { check } : {}),
           ...(oauth !== undefined ? { oauth } : {}),
@@ -6182,7 +6109,7 @@ export type GhostPipeHostRequest =
       intent?: 'connect';
     };
 
-export const GHOST_ORG_IM_PROVIDERS = ['wecom'] as const;
+export const GHOST_ORG_IM_PROVIDERS = ['wecom', 'dingtalk'] as const;
 export type GhostOrgImProvider = (typeof GHOST_ORG_IM_PROVIDERS)[number];
 
 export type GhostOrgImStatusResult =
@@ -6527,6 +6454,8 @@ export interface GhostPipePreviewRequest {
   url: string;
   sessionId?: string;
   reuseExisting?: boolean;
+  slot?: string;
+  reload?: boolean;
 }
 
 export type GhostPipePreviewResult =
@@ -7219,6 +7148,7 @@ export type GhostDidEventName =
   | 'did-session-created'
   | 'did-session-archived'
   | 'did-session-switched'
+  | 'did-session-updated'
   | GhostActivityEventName;
 
 export interface GhostEventTurnStartData {
@@ -7268,6 +7198,12 @@ export interface GhostEventSessionData {
   workdir?: string;
 }
 
+export interface GhostEventSessionUpdatedData extends GhostEventSessionData {
+  changes: {
+    title?: string;
+  };
+}
+
 export interface GhostEventThinkingData {
   sessionId: string;
   blockId: string;
@@ -7281,8 +7217,8 @@ export interface GhostEventInteractionActivityData {
 export type GhostEventActivityData = GhostEventThinkingData | GhostEventInteractionActivityData;
 
 export type GhostDidEventData =
-  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData |
-  GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
+  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventSessionData | GhostEventSessionUpdatedData |
+  GhostEventActivityData | GhostTaskEventData | GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
 export interface GhostNativeRecoveryData {
   sessionId: string;
   engine: 'claude-code' | 'codex' | 'pi';
