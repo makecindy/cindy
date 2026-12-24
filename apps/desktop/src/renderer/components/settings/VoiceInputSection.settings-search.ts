@@ -336,6 +336,13 @@ export const voiceInputSettings = defineSettings({
     fallbackTargetId: 'settings-panel-voice-input',
     titleKey: 'settings.voiceInput.serviceSource.customAsr.protocol.label',
     descriptionKey: 'settings.voiceInput.serviceSource.customAsr.protocol.hint',
+    keywordKeys: [
+      'settings.voiceInput.serviceSource.customAsr.providerSource.label',
+      'settings.voiceInput.serviceSource.customAsr.providerSource.hint',
+      'settings.voiceInput.serviceSource.customAsr.providerSource.ariaLabel',
+      'settings.voiceInput.serviceSource.customAsr.providerSource.standalone',
+      'settings.voiceInput.serviceSource.customAsr.providerSource.standaloneHint',
+    ],
     sectionKey: 'settings.tabs.voiceInput',
     options: [
       {
