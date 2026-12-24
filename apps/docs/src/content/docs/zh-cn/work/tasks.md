@@ -66,6 +66,8 @@ sources:
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
+  - "packages/maker-core/src/agents/acp/session.ts"
+  - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
@@ -124,6 +126,12 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 在电脑或手机上打开同一个任务，直接从任务界面发送消息时，Cindy 会先为仍处于只读查询阶段的 Git 项目准备独立工作区。仅打开任务不会触发创建。
 
 开启工作区自动清理后，超过所选闲置天数的已处理任务可能会休眠。Cindy 只会回收独占、没有未提交改动且能验证恢复的工作区。下次在原聊天中发消息或为任务切换引擎时，Cindy 会先恢复工作区。恢复失败时会停止执行，保留恢复信息。
+
+## 查看插件引擎的上下文
+
+在 ACP 插件引擎任务里发送 `/context`，展开 **上下文用量**。**文本估算**列出 Cindy 下发和可见的文本，包括指令、已下发的工具声明和对话文本。支持上报窗口用量的引擎会在卡片中另外显示实测值。
+
+缓存用量显示「—」表示引擎的缓存回执不完整。引擎明确上报缓存为零时，命中率仍可显示为 0%。
 
 ## 在同一任务里切换模型
 

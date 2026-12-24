@@ -20237,6 +20237,10 @@
           "freeSpace": "剩餘可用"
         },
         "estimate": {
+          "acpNote": "僅估算 Cindy 傳送和可見的文字。不含引擎內建提示詞和工具、引擎內部壓縮歷史及實際斷詞。與回報的輸入和上下文總量分開顯示。",
+          "engineUsageUnavailable": "引擎未回報上下文用量",
+          "mcpTrimmed": "約 {{tokens}} tokens（已按 12 KB 裁剪）",
+          "mcpUntrimmed": "約 {{tokens}} tokens（完整宣告）",
           "title": "文字估算",
           "delivery": "答案交付",
           "host": "Cindy 規則",

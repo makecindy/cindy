@@ -1,8 +1,8 @@
 import type { ContextUsageData, AtResourceItem } from '@cindy/maker-core';
 import type { ResultFields } from './index.js';
 
-export const AT_CONTEXT_RESULT_FIELDS = {
-  'maker:get-context-usage': {
+const EXTENDED_AT_CONTEXT_RESULT_FIELDS = {
+  'maker:get-context-usage:v2': {
     'result': {
       textEstimate: 'optional', categories: 'required', totalTokens: 'required',
       maxTokens: 'required', rawMaxTokens: 'required', percentage: 'required',
@@ -13,7 +13,7 @@ export const AT_CONTEXT_RESULT_FIELDS = {
       messageBreakdown: 'optional', apiUsage: 'required',
     } satisfies ResultFields<ContextUsageData>,
     'result.textEstimate': {
-      method: 'required', items: 'required',
+      method: 'required', items: 'required', scope: 'optional', mcpCatalogTrimmed: 'optional',
     } satisfies ResultFields<NonNullable<ContextUsageData['textEstimate']>>,
     'result.textEstimate.items[]': {
       source: 'required', tokens: 'required',
@@ -68,7 +68,7 @@ export const AT_CONTEXT_RESULT_FIELDS = {
     } satisfies ResultFields<NonNullable<NonNullable<ContextUsageData['messageBreakdown']>['attachmentsByType']>[number]>,
     'result.apiUsage': {
       input_tokens: 'required', output_tokens: 'required', cache_creation_input_tokens: 'required',
-      cache_read_input_tokens: 'required',
+      cache_read_input_tokens: 'required', cacheUsageUnavailable: 'optional',
     } satisfies ResultFields<NonNullable<ContextUsageData['apiUsage']>>,
   },
   'maker:scan-at-resources': {
@@ -80,5 +80,17 @@ export const AT_CONTEXT_RESULT_FIELDS = {
       type: 'required', name: 'required', relPath: 'required',
       description: 'optional',
     } satisfies ResultFields<AtResourceItem[][number]>,
+  },
+} as const;
+
+const extendedUsage = EXTENDED_AT_CONTEXT_RESULT_FIELDS['maker:get-context-usage:v2'];
+const { cacheUsageUnavailable: _cacheUsageUnavailable, ...apiUsage } = extendedUsage['result.apiUsage'];
+
+export const AT_CONTEXT_RESULT_FIELDS = {
+  ...EXTENDED_AT_CONTEXT_RESULT_FIELDS,
+  'maker:get-context-usage': {
+    ...extendedUsage,
+    'result.textEstimate': { method: 'required', items: 'required' },
+    'result.apiUsage': apiUsage,
   },
 } as const;

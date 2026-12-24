@@ -27,14 +27,12 @@ export interface DailyModelUsageDelta extends UsagePluginEngine {
   cacheCreateTokensDelta: number;
 }
 
-export interface DailyModelUsageRow {
+export interface DailyModelUsageRow extends UsagePluginEngine {
   day: string;
   agentKind: string;
   acpMissingPrice?: boolean;
   requestCount?: number;
   source?: string;
-  providerId?: string;
-  engineName?: string;
   model: string;
   money: RegionalMoney;
   inputTokens: number;
@@ -76,6 +74,7 @@ export async function incrementDailyModelUsage(
     day, agentKind: delta.agentKind, model, currency: rowCurrency,
     amount: money?.amount ?? 0, approximate: money?.approximate ?? false,
     inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens,
+    ...(delta.cacheUsageUnavailable ? { cacheUsageUnavailable: true } : {}),
     recordedAt: ts, attribution: delta.attribution, providerId: delta.providerId, engineName: delta.engineName,
   });
 }

@@ -368,6 +368,10 @@
         "title": "컨텍스트 사용량",
         "unavailable": "컨텍스트 데이터 없음",
         "estimate": {
+          "acpNote": "Cindy가 전달한 텍스트와 표시되는 텍스트의 추정치입니다. 엔진 내장 지침과 도구, 내부 압축 기록, 실제 토큰화는 제외됩니다. 보고된 입력 및 컨텍스트 총량과 별도로 표시됩니다.",
+          "engineUsageUnavailable": "엔진에서 보고한 컨텍스트 사용량이 없습니다",
+          "mcpTrimmed": "약 {{tokens}} 토큰(12 KB 제한 적용)",
+          "mcpUntrimmed": "약 {{tokens}} 토큰(전체 선언)",
           "title": "텍스트 추정치",
           "delivery": "답변 표시",
           "host": "Cindy 지침",

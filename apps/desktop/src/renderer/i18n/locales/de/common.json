@@ -20308,6 +20308,10 @@
           "freeSpace": "Freier Platz"
         },
         "estimate": {
+          "acpNote": "Schätzung des von Cindy übermittelten und sichtbaren Textes. Engine-Anweisungen und -Werkzeuge, intern komprimierter Verlauf und tatsächliche Tokenisierung sind ausgenommen. Gemeldete Eingabe- und Kontextwerte werden getrennt angezeigt.",
+          "engineUsageUnavailable": "Kontextnutzung der Engine nicht verfügbar",
+          "mcpTrimmed": "≈ {{tokens}} Tokens (auf 12 KB gekürzt)",
+          "mcpUntrimmed": "≈ {{tokens}} Tokens (vollständige Deklarationen)",
           "title": "Textschätzungen",
           "delivery": "Antwortdarstellung",
           "host": "Cindy-Anweisungen",

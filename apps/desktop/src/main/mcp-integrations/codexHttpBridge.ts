@@ -17,6 +17,7 @@ import {
   createMcpToolResultBucket,
   type Logger,
   type McpToolResultBucket,
+  type PiExtraSpawnConfig,
   type TakeMcpToolResult,
 } from '@cindy/maker-core';
 import {
@@ -47,7 +48,7 @@ export interface CodexHttpBridge {
   enableMcpToolResultRecording?(
     sessionId: string,
     sessionInstanceId?: string,
-  ): { take: TakeMcpToolResult; clear: () => void; dispose: () => void };
+  ): { take: TakeMcpToolResult; readCatalogFootprint?: PiExtraSpawnConfig['readMcpCatalogFootprint']; clear: () => void; dispose: () => void };
   shutdown(): Promise<void>;
 }
 
@@ -88,6 +89,7 @@ interface DispatchOpts {
   isInstanceGenerationCurrent?: () => boolean;
   threadInstanceQuery: string | null;
   onToolCallResult?: (receipt: ObservedMcpToolCallResult) => void;
+  onCatalogFootprint?: (bytes: number, trimmed: boolean) => void;
   maxRequestBodyBytes: number;
   prepareOwnedTransportSlot?: (transports: Map<string, SessionTransport>, ownerKey: string | null) => boolean;
   onTransportInitialized?: (transports: Map<string, SessionTransport>, ownerKey: string | null, sessionId: string) => void;
@@ -222,6 +224,7 @@ async function startCodexHttpBridge(
   const sessionCtxById = new Map<string, LiziMcpSessionContext[]>();
   const sessionTokenBySessionId = new Map<string, Array<{ token: string; generation: number }>>();
   let nextTokenGeneration = 0;
+  const catalogByBucket = new WeakMap<McpToolResultBucket, Map<string, { bytes: number; trimmed: boolean }>>();
   const receiptBuckets = new Map<string, McpToolResultBucket[]>();
   const activeSessionCtx = (sessionId: string): LiziMcpSessionContext | undefined => {
     const stack = sessionCtxById.get(sessionId);
@@ -526,6 +529,9 @@ async function startCodexHttpBridge(
       }
 
       const ownerSessionInstanceId = sessionTokenCtx?.sessionInstanceId ?? instanceQuery ?? undefined;
+      const receiptForCatalog = sessionQuery
+        ? activeReceiptBucket(receiptBucketKey(sessionQuery, ownerSessionInstanceId))
+        : undefined;
       const handshakeInstance = req.method === 'POST' && !req.headers['mcp-session-id']
         ? ownerSessionInstanceId : undefined;
       const handshake = handshakeInstance === undefined ? undefined
@@ -570,6 +576,10 @@ async function startCodexHttpBridge(
             else pruneOrphanTransports(Date.now(), false);
             syncOrphanSweepTimer();
           },
+          ...(receiptForCatalog ? {
+            onCatalogFootprint: (bytes, trimmed) =>
+              catalogByBucket.get(receiptForCatalog)?.set(serverName, { bytes, trimmed }),
+          } : {}),
           onToolCallResult: (receipt: ObservedMcpToolCallResult) => {
             const alsCtx = getLiziMcpSessionContext();
             const targetSessionId = sessionQuery ?? alsCtx?.sessionId;
@@ -870,15 +880,24 @@ async function startCodexHttpBridge(
     enableMcpToolResultRecording: (sessionId, sessionInstanceId) => {
       const key = receiptBucketKey(sessionId, sessionInstanceId);
       const bucket = createMcpToolResultBucket();
+      const catalog = new Map<string, { bytes: number; trimmed: boolean }>();
+      catalogByBucket.set(bucket, catalog);
       const stack = receiptBuckets.get(key);
       if (stack) stack.push(bucket);
       else receiptBuckets.set(key, [bucket]);
       return {
         take: (query) => bucket.take(query),
+        readCatalogFootprint: (names) => {
+          const seen = names.flatMap(name => catalog.get(name) ?? []);
+          if (!seen.length) return undefined;
+          return { bytes: seen.reduce((sum, entry) => sum + entry.bytes, 0), trimmed: seen.some(entry => entry.trimmed) };
+        },
         clear: () => {
           bucket.clear();
         },
         dispose: () => {
+          catalog.clear();
+          catalogByBucket.delete(bucket);
           bucket.clear();
           const currentStack = receiptBuckets.get(key);
           if (!currentStack) return;
@@ -1184,7 +1203,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
       opts.onTransportInitialized?.(transports, ownerKey, newId);
       log.debug('mcp session initialized', { serverName, sessionId: newId });
     },
-  }, opts.onToolCallResult);
+  }, opts.onToolCallResult, opts.onCatalogFootprint);
   transport.onclose = () => {
     if (transport.sessionId) {
       transports.delete(transport.sessionId);

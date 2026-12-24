@@ -20516,6 +20516,10 @@
           "freeSpace": "Espaço livre"
         },
         "estimate": {
+          "acpNote": "Estimativa do texto enviado pela Cindy e visível. Exclui instruções e ferramentas do motor, histórico interno compactado e tokenização real. É exibida separadamente dos totais de entrada e contexto informados.",
+          "engineUsageUnavailable": "Uso de contexto do motor indisponível",
+          "mcpTrimmed": "≈ {{tokens}} tokens (limite de 12 KB aplicado)",
+          "mcpUntrimmed": "≈ {{tokens}} tokens (declarações completas)",
           "title": "Estimativas de texto",
           "delivery": "Apresentação das respostas",
           "host": "Instruções da Cindy",
