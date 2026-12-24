@@ -9,7 +9,19 @@ import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import type { PluginHarness } from '../../cindy-brain/pluginHarnesses.js';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-engines-ipc-test-'));
-const host = vi.hoisted(() => ({ owner: 'first', harnesses: [] as unknown[] }));
+const host = vi.hoisted(() => ({
+  owner: 'first',
+  harnesses: [] as unknown[],
+  cachedModels: new Map<string, Array<{
+    id: string;
+    displayName: string;
+    description?: string;
+    group?: string;
+    efforts?: string[];
+    defaultEffort?: string;
+  }>>(),
+  modelListeners: new Set<() => void>(),
+}));
 
 vi.mock('electron', () => ({ app: { getPath: () => path.join(tmpDir, 'never-used-here') } }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({
@@ -28,7 +40,11 @@ vi.mock('../../maker-host/pluginEngineModelCache.js', async (importOriginal) => 
   const actual = await importOriginal<typeof import('../../maker-host/pluginEngineModelCache.js')>();
   return {
     ...actual,
-    getCachedPluginHarnessModels: () => [],
+    getCachedPluginHarnessModels: (key: string) => host.cachedModels.get(key) ?? [],
+    onPluginHarnessModelsChanged: (listener: () => void) => {
+      host.modelListeners.add(listener);
+      return () => host.modelListeners.delete(listener);
+    },
   };
 });
 const remoteAccess = vi.hoisted(() => ({ allowed: new Set<string>() }));
@@ -71,6 +87,7 @@ import {
   listPluginEngineViewsWithDetails,
   onPluginEnginesChanged,
   pluginEngineDescriptors,
+  pluginEngineModelsOf,
   pluginEngineSettingsOf,
   registerPluginEnginesIpc,
 } from '../pluginEnginesIpc.js';
@@ -133,6 +150,8 @@ afterEach(() => {
   for (const dispose of disposers) dispose();
   disposers = [];
   remoteAccess.allowed.clear();
+  host.cachedModels.clear();
+  host.modelListeners.clear();
 });
 afterAll(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
@@ -407,6 +426,86 @@ describe('plugin engines with the settings from Settings → Model providers', (
     await ipc.set({ key: KEY, suspended: true });
     expect(ipc.remoteChanged).toHaveBeenCalledTimes(2);
   });
+
+  it('preserves cached defaultEffort in cache-fallback views and per-model effort overrides', async () => {
+    host.cachedModels.set(KEY, [
+      { id: 'deepseek-v4', displayName: 'DeepSeek V4', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+      { id: 'deepseek-legacy', displayName: 'DeepSeek Legacy', efforts: ['low', 'high'] },
+      { id: 'deepseek-bad-default', displayName: 'DeepSeek Bad Default', efforts: ['low', 'high'], defaultEffort: 'max' },
+    ]);
+    const harness = dsh({ models: undefined });
+    const ipc = register([harness]);
+
+    const expectedModels = [
+      { id: 'deepseek-v4', displayName: 'DeepSeek V4', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+      { id: 'deepseek-legacy', displayName: 'DeepSeek Legacy', efforts: ['low', 'high'] },
+      { id: 'deepseek-bad-default', displayName: 'DeepSeek Bad Default', efforts: ['low', 'high'] },
+    ];
+    expect(pluginEngineModelsOf(harness)).toEqual(expectedModels);
+    expect(ipc.list()[0]?.models).toEqual(expectedModels);
+    expect(ipc.listFromAnotherDevice()[0]?.models).toEqual(expectedModels);
+
+    const ownerStamp = { dataOwnerId: host.owner, ownerGeneration: 1 };
+    await ipc.set({ key: KEY, ownerStamp, modelEffort: { id: 'deepseek-v4', effort: 'low' } });
+    expect(ipc.list()[0]?.models[0]).toEqual({
+      id: 'deepseek-v4',
+      displayName: 'DeepSeek V4',
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'low',
+      declaredDefaultEffort: 'high',
+    });
+
+    const reset = await ipc.set({ key: KEY, ownerStamp, modelEffort: { id: 'deepseek-v4', effort: null } });
+    expect(reset?.models[0]).toEqual({
+      id: 'deepseek-v4',
+      displayName: 'DeepSeek V4',
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(reset?.models[0]).not.toHaveProperty('declaredDefaultEffort');
+  });
+
+  it('merges live-discovered cached efforts and defaultEffort onto published models that omit efforts without overriding published declarations', async () => {
+    host.cachedModels.set(KEY, [
+      { id: 'deepseek-v4', displayName: 'Cached V4', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'low' },
+      { id: 'deepseek-lite', displayName: 'Cached Lite', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { id: 'deepseek-no-default', displayName: 'Cached No Default', efforts: ['low', 'high'], defaultEffort: 'high' },
+      { id: 'cache-only-model', displayName: 'Cache Only', efforts: ['low', 'high'], defaultEffort: 'high' },
+    ]);
+    const harness = dsh({
+      models: [
+        { id: 'deepseek-v4', name: 'DeepSeek-V4-Pro', efforts: ['low', 'high'], defaultEffort: 'high' },
+        { id: 'deepseek-no-default', name: 'DeepSeek No Default', efforts: ['low', 'high'] },
+        { id: 'deepseek-lite', name: 'DeepSeek Lite' },
+      ],
+    });
+    const ipc = register([harness]);
+
+    expect(ipc.list()[0]?.models).toEqual([
+      { id: 'deepseek-v4', displayName: 'DeepSeek-V4-Pro', efforts: ['low', 'high'], defaultEffort: 'high' },
+      { id: 'deepseek-no-default', displayName: 'DeepSeek No Default', efforts: ['low', 'high'] },
+      { id: 'deepseek-lite', displayName: 'DeepSeek Lite', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+    ]);
+
+    const ownerStamp = { dataOwnerId: host.owner, ownerGeneration: 1 };
+    await ipc.set({ key: KEY, ownerStamp, modelEffort: { id: 'deepseek-lite', effort: 'high' } });
+    expect(ipc.list()[0]?.models[2]).toEqual({
+      id: 'deepseek-lite',
+      displayName: 'DeepSeek Lite',
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+      declaredDefaultEffort: 'medium',
+    });
+
+    host.cachedModels.set(KEY, [
+      { id: 'deepseek-lite', displayName: 'Cached Lite' },
+    ]);
+    for (const listener of host.modelListeners) listener();
+    expect(ipc.pushes.at(-1)?.[0]?.models[2]).toEqual({
+      id: 'deepseek-lite',
+      displayName: 'DeepSeek Lite',
+    });
+  });
 });
 
 describe('plugin engines with accounts', () => {
@@ -525,5 +624,78 @@ describe('plugin engines with accounts', () => {
     await updatePluginEnginePrefs(AGY_KEY, { name: GOOGLE_GEMINI_PROVIDER_NAME });
     expect(list()[0]!.name).toBe(GOOGLE_GEMINI_PROVIDER_NAME);
     expect(list()[0]).not.toHaveProperty('declaredName');
+  });
+
+  it('enriches published models without efforts from each account provider catalog instead of the harness-key cache', async () => {
+    host.owner = `account-published-efforts-${caseIndex += 1}`;
+    const harness = dsh({
+      accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] },
+      models: [
+        { id: 'deepseek-v4', name: 'DeepSeek-V4-Pro', efforts: ['low', 'high'], defaultEffort: 'high' },
+        { id: 'deepseek-lite', name: 'DeepSeek Lite' },
+      ],
+    });
+    host.harnesses = [harness];
+    host.cachedModels.set(KEY, [
+      { id: 'deepseek-lite', displayName: 'Stale Harness Lite', efforts: ['low'], defaultEffort: 'low' },
+    ]);
+    const accountCatalog = new Map<string, PluginEngineView['models']>([
+      [`acp-plugin:${KEY}`, [
+        { id: 'deepseek-v4', displayName: 'Discovered V4', efforts: ['low', 'medium', 'high'], defaultEffort: 'low' },
+        { id: 'deepseek-lite', displayName: 'Discovered Lite', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      ]],
+      [`acp-plugin:${KEY}~ab12cd34`, [
+        { id: 'deepseek-lite', displayName: 'Second Account Lite', efforts: ['medium', 'high'], defaultEffort: 'high' },
+      ]],
+      [`acp-plugin:${KEY}~cd56ef78`, []],
+    ]);
+    const handlers = new Map<string, (event: unknown, ...input: unknown[]) => unknown>();
+    disposers.push(registerPluginEnginesIpc({
+      handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, ...input: unknown[]) => unknown); },
+      assertTrusted: () => {},
+      broadcast: () => {},
+      settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
+      accountProviders: {
+        list: () => [
+          { suffix: 'ab12cd34', identity: 'b@example.com' },
+          { suffix: 'cd56ef78', identity: 'c@example.com' },
+        ],
+        models: (providerId) => accountCatalog.get(providerId) ?? [],
+        onChange: () => () => {},
+      },
+      isCurrentOwner: (stamp) => stamp.dataOwnerId === host.owner && stamp.ownerGeneration === 1,
+    }));
+
+    const list = () => handlers.get(PLUGIN_ENGINES_INVOKE.LIST)!({}) as PluginEngineView[];
+    const [base, second, third] = list();
+    expect(base!.models).toEqual([
+      { id: 'deepseek-v4', displayName: 'DeepSeek-V4-Pro', efforts: ['low', 'high'], defaultEffort: 'high' },
+      { id: 'deepseek-lite', displayName: 'DeepSeek Lite', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+    ]);
+    expect(second!.models).toEqual([
+      { id: 'deepseek-v4', displayName: 'DeepSeek-V4-Pro', efforts: ['low', 'high'], defaultEffort: 'high' },
+      { id: 'deepseek-lite', displayName: 'DeepSeek Lite', efforts: ['medium', 'high'], defaultEffort: 'high' },
+    ]);
+    expect(third!.models).toEqual([
+      { id: 'deepseek-v4', displayName: 'DeepSeek-V4-Pro', efforts: ['low', 'high'], defaultEffort: 'high' },
+      { id: 'deepseek-lite', displayName: 'DeepSeek Lite' },
+    ]);
+
+    const ownerStamp = { dataOwnerId: host.owner, ownerGeneration: 1 };
+    const setPrefs = (input: unknown) => Promise.resolve().then(() => handlers.get(PLUGIN_ENGINES_INVOKE.SET_PREFS)!({}, input));
+    await expect(setPrefs({ key: KEY, ownerStamp, modelEffort: { id: 'deepseek-lite', effort: 'high' } })).resolves.toMatchObject({
+      models: [
+        { id: 'deepseek-v4', defaultEffort: 'high' },
+        { id: 'deepseek-lite', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', declaredDefaultEffort: 'medium' },
+      ],
+    });
+    await expect(setPrefs({ key: `${KEY}~ab12cd34`, ownerStamp, modelEffort: { id: 'deepseek-lite', effort: 'low' } }))
+      .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(setPrefs({ key: `${KEY}~ab12cd34`, ownerStamp, modelEffort: { id: 'deepseek-lite', effort: 'medium' } })).resolves.toMatchObject({
+      models: [
+        { id: 'deepseek-v4', defaultEffort: 'high' },
+        { id: 'deepseek-lite', efforts: ['medium', 'high'], defaultEffort: 'medium', declaredDefaultEffort: 'high' },
+      ],
+    });
   });
 });

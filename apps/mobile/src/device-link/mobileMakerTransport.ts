@@ -11,7 +11,7 @@ import {
   recordPeerMediaPlayback,
   releasePeerMedia,
 } from "./peerFileRegistry";
-import { videoPreviewForRoute } from './peerVideoQuality';
+import { videoPreviewForRoute, videoPreviewForStalledStart } from './peerVideoQuality';
 import { exportAbsoluteMediaFile } from './absoluteMediaExport';
 import { withTransientRemoteRetry } from "./remoteRetry";
 import { getActiveMobileSessionRealm } from '@/config/env';
@@ -23,6 +23,7 @@ import {
   isComposerPluginInvalidParamsError,
   isLegacyComposerPluginDevice,
   markLegacyComposerPluginDevice,
+  hydrateComposerPluginIcons,
   prepareComposerPluginListRequest,
   readCachedComposerPluginCommands,
   rememberComposerPluginCommands,
@@ -754,7 +755,7 @@ export interface MobileMakerTransport {
       filter?: ScheduleListFilter,
       options?: { sessionBindings?: boolean; summaryOnly?: boolean },
     ): Promise<RemoteSchedule[]>;
-    get(id: string): Promise<RemoteSchedule>;
+    get(id: string, options?: { background?: boolean }): Promise<RemoteSchedule | null>;
     listTemplates(): Promise<RemoteScheduleTemplate[]>;
     createFromTemplate(
       input: RemoteScheduleCreateFromTemplateInput,
@@ -1011,13 +1012,18 @@ export function createMobileMakerTransport({
   ): Promise<ComposerPlugin[]> => {
     if (!isCurrent()) throw new Error('Plugin catalog read superseded');
     const legacyArgs = workingDir ? [workingDir] : [];
-    const request = isLegacyComposerPluginDevice(deviceId, fileOwner)
-      ? null
-      : prepareComposerPluginListRequest(deviceId, fileOwner, opts);
+    const pendingIcons = hydrateComposerPluginIcons(fileOwner);
     const scope = captureComposerPluginCatalogScope(deviceId);
     const assertReadCurrent = () => {
       if (!isCurrent() || !scope.isConnectionCurrent()) throw new Error('Plugin catalog read superseded');
     };
+    if (pendingIcons) {
+      await pendingIcons;
+      assertReadCurrent();
+    }
+    const request = isLegacyComposerPluginDevice(deviceId, fileOwner)
+      ? null
+      : prepareComposerPluginListRequest(deviceId, fileOwner, opts);
     let knownIconSnapshot = request?.knownIconSnapshot;
     let result: unknown;
     try {
@@ -1079,7 +1085,7 @@ export function createMobileMakerTransport({
         : undefined;
     const cachePlayback = !!opts?.playback && !opts.skipCache && !isScopedPeer(deviceId) && !isSharedTaskPeer(deviceId);
     const videoCache = cachePlayback ? getFileCache().catch(() => null) : undefined;
-    const cachedVideo = videoCache?.then(async cache => {
+    const cachedVideo = opts?.adaptivePlayback === 'stalled' ? undefined : videoCache?.then(async cache => {
       if (!cache) return;
       const complete = await cache.lookupVideo(deviceId, cacheUrl);
       if (complete) return complete;
@@ -1102,7 +1108,10 @@ export function createMobileMakerTransport({
         : undefined;
       const inlineOriginal = mediaStart === 'image' && !isSharedTaskPeer(deviceId) && peerStreamPath(deviceId) === 'relay';
       const playbackPreview = mediaStart === 'video' && opts?.adaptivePlayback && !videoCompat && !isSharedTaskPeer(deviceId)
-        ? videoPreviewForRoute(deviceId, peerStreamPath(deviceId), peerStreamRtt(deviceId)) : undefined;
+        ? opts.adaptivePlayback === 'stalled'
+          ? videoPreviewForStalledStart(deviceId, peerStreamPath(deviceId))
+          : videoPreviewForRoute(deviceId, peerStreamPath(deviceId), peerStreamRtt(deviceId))
+        : undefined;
       return call<DeviceFileResult>(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [
         {
           url,
@@ -1707,7 +1716,7 @@ export function createMobileMakerTransport({
           "maker:schedule:list",
           options ? [filter ?? null, options] : filter ? [filter] : [],
         ),
-      get: (id) => call("maker:schedule:get", [id]),
+      get: (id, options) => call("maker:schedule:get", [id], undefined, options?.background),
       listTemplates: () => call("maker:schedule:list-templates"),
       createFromTemplate: (input) => {
         if (input.overrides?.preRunHook !== null) return call("maker:schedule:create-from-template", [input]);

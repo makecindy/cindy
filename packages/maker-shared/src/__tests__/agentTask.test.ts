@@ -395,6 +395,13 @@ describe('mergeAgentTaskUpdate', () => {
 });
 
 describe('applyAgentTaskUpdateEvent', () => {
+  it('clears a previous ACP summary on resume and retains the cleared value at completion', () => {
+    const first = applyAgentTaskUpdateEvent(undefined, { provider: 'acp', taskId: 'child', status: 'completed', summary: 'old' }, 'acp', NOW)!;
+    const resumed = applyAgentTaskUpdateEvent(first, { provider: 'acp', taskId: 'child', status: 'running', summary: '' }, 'acp', NOW)!;
+    const done = applyAgentTaskUpdateEvent(resumed, { provider: 'acp', taskId: 'child', status: 'completed', summary: '' }, 'acp', NOW)!;
+    expect(done.get('child')?.summary).toBe('');
+  });
+
   it('indexes a task under both its taskId and parentToolUseId', () => {
     const map = applyAgentTaskUpdateEvent(undefined, { taskId: 'task-1', parentToolUseId: 'tu-1', status: 'running' }, 'claude-code', NOW);
     expect(map).not.toBeNull();

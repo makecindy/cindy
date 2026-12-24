@@ -1,7 +1,7 @@
 import { useWindowFontScale, useWindowWidth } from '@/platform/windowDimension';
 import type { ViewInstance } from 'react-native';
 import { botGroupBodyParts } from '@cindy/maker-shared/botGroupPresentation';
-import { parseBotGroupAttachmentLinkHref, type BotGroupAuthorKind } from '@cindy/maker-shared/botGroupChat';
+import { parseBotGroupAttachmentLinkHref, parseBotGroupSelectionQuotes, type BotGroupAuthorKind, type BotGroupSelectionQuote } from '@cindy/maker-shared/botGroupChat';
 import { memo, useContext, useId, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, Linking, Pressable, Platform, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -419,10 +419,42 @@ function parseHumanGroupBody(content: string): MobileMarkdownBlock[] {
   return body;
 }
 
-export function BotGroupMarkdownText({ content, authorKind, mentionContext, richContent = false, interactive = true, active = true, selectable = true, inlineAttachmentIds, onOpenInlineAttachment, onOpenDiagram, messageKey, messageId, readOnly = false }: {
+const FOLDED_QUOTE_MAX_LINES = 6;
+const FOLDED_QUOTE_MAX_CHARS = 100;
+
+function foldSelectionQuote(text: string): string {
+  const folded = [...text.split('\n').slice(0, FOLDED_QUOTE_MAX_LINES).join('\n')].slice(0, FOLDED_QUOTE_MAX_CHARS).join('');
+  return folded.length < text.length ? `${folded.trimEnd()}…` : text;
+}
+
+function SelectionQuote({ quote, styles, selectable }: { quote: BotGroupSelectionQuote; styles: Styles; selectable: boolean }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const folded = useMemo(() => foldSelectionQuote(quote.text), [quote.text]);
+  return <View style={styles.quote}>
+    <View accessibilityLabel={`${quote.authorName}: ${quote.text}`} testID="botGroup.message.selectionQuote">
+      <MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.quoteText]}>{`${quote.authorName}: ${expanded ? quote.text : folded}`}</MarkdownSelectableText>
+    </View>
+    {folded === quote.text ? null : <Pressable accessibilityRole="button" accessibilityState={{ expanded }} hitSlop={spacing.md}
+      onPress={() => setExpanded(value => !value)} style={styles.quoteToggle} testID="botGroup.message.selectionQuoteToggle">
+      <Text style={styles.quoteToggleText}>{t(expanded ? 'groupChat.topicCard.collapse' : 'groupChat.topicCard.expand')}</Text>
+    </Pressable>}
+  </View>;
+}
+
+function SelectionQuotes({ quotes, styles, selectable, followed }: { quotes: readonly BotGroupSelectionQuote[]; styles: Styles; selectable: boolean; followed: boolean }) {
+  if (!quotes.length) return null;
+  return <View style={[styles.quotes, followed && styles.quotesFollowed]}>
+    {quotes.map((quote, index) => <SelectionQuote key={index} quote={quote} styles={styles} selectable={selectable} />)}
+  </View>;
+}
+
+export function BotGroupMarkdownText({ content: source, authorKind, mentionContext, richContent = false, interactive = true, active = true, selectable = true, inlineAttachmentIds, onOpenInlineAttachment, onOpenDiagram, messageKey, messageId, readOnly = false }: {
   content: string; authorKind?: BotGroupAuthorKind; mentionContext?: BotGroupMentionContext;
   messageKey?: string; messageId?: string; readOnly?: boolean;
 } & BodyOptions) {
+  const { quotes, body: content } = useMemo(() => authorKind === 'user'
+    ? parseBotGroupSelectionQuotes(source) : { quotes: [], body: source }, [authorKind, source]);
   const { t } = useTranslation();
   const tRef = useRef(t);
   tRef.current = t;
@@ -516,7 +548,7 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
     </BotGroupLinkLongPressContext.Provider>
   );
   const diagramLabel = t('message.renderer.openDiagramDetail');
-  return <View ref={touch.ref} collapsable={false} style={styles.body} onTouchStart={touch.onTouchStart}>{blocks.map(block =>
+  return <View ref={touch.ref} collapsable={false} style={styles.body} onTouchStart={touch.onTouchStart}><SelectionQuotes quotes={quotes} styles={styles} selectable={selectable} followed={Boolean(content)} />{blocks.map(block =>
     <BotGroupMarkdownBlock key={block.key} block={block} styles={styles} diagramLabel={diagramLabel}
       context={touch.context} richContent={richContent} interactive={interactive} selectable={selectable}
       inlineAttachmentIds={inlineAttachmentIds} onOpenInlineAttachment={onOpenInlineAttachment}
@@ -527,15 +559,19 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
       onOpenDiagram={block.type === 'mermaid' ? onOpenDiagram : undefined} />)}</View>;
 }
 
-export function BotGroupUserText({ content, mentionLabels, mentionContext, selectable = true }: { content: string; mentionLabels: readonly string[]; mentionContext?: BotGroupMentionContext; selectable?: boolean }) {
+export function BotGroupUserText({ content: source, mentionLabels, mentionContext, selectable = true }: { content: string; mentionLabels: readonly string[]; mentionContext?: BotGroupMentionContext; selectable?: boolean }) {
+  const { quotes, body: content } = useMemo(() => parseBotGroupSelectionQuotes(source), [source]);
   const styles = useGroupReadingStyles();
   const suppressMessageLongPress = useSuppressMessageLongPress();
   const touch = useMentionTouchContext(content.includes('@') ? mentionContext : undefined);
   const text = useMemo(() => renderMentionSegments(splitMobileBotGroupMentionSegments(content, mentionLabels, touch.context), styles, touch.context, undefined, selectable, suppressMessageLongPress),
     [content, mentionLabels, styles, touch.context, selectable, suppressMessageLongPress]);
-  return <View ref={touch.ref} collapsable={false} onTouchStart={touch.onTouchStart}><MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={styles.text}>
-    {text}
-  </MarkdownSelectableText></View>;
+  return <View ref={touch.ref} collapsable={false} style={styles.body} onTouchStart={touch.onTouchStart}>
+    <SelectionQuotes quotes={quotes} styles={styles} selectable={selectable} followed={Boolean(content)} />
+    {content ? <MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={styles.text}>
+      {text}
+    </MarkdownSelectableText> : null}
+  </View>;
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
@@ -562,6 +598,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   inlineCode: { fontFamily: monoFont, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodyLarge, color: colors.chatInlineCodeText },
   quote: { borderLeftWidth: 2, borderLeftColor: colors.border, paddingLeft: spacing.md },
   quoteText: { color: colors.textSecondary },
+  quotes: { gap: spacing.lg },
+  quotesFollowed: { paddingBottom: spacing.sm },
+  quoteToggle: { alignSelf: 'flex-start', paddingTop: spacing.xs },
+  quoteToggleText: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
   listItem: { flexDirection: 'row', gap: spacing.sm },
   listText: { flex: 1, minWidth: 0 },
   codeBlock: { backgroundColor: colors.chatCodeSurface, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,

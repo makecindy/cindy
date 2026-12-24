@@ -21,7 +21,7 @@ import {
 import { earliestExpiringPerAccount, labelHasModelScope, windowsRemainingPercent, type PluginWindowMatchOptions } from '@cindy/maker-shared/mixed-balance';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { isOpenAiSubscriptionProvider } from '@cindy/model-providers';
-import { modelBrand } from '@cindy/model-providers/model-brand';
+import { isGeminiModel, recognizedModelFamily } from '@cindy/model-providers/model-identity';
 import {
   computeWeightedQuotaPool,
   isShortQuotaWindow,
@@ -182,13 +182,7 @@ export const mapMemberKey = (item: { agentDeviceId?: string; providerId: string;
 };
 
 function isGoogleGeminiModel(model: { id?: string | null; displayName?: string | null }): boolean {
-  const id = model.id?.trim() ?? '';
-  if (id) {
-    const brand = modelBrand({ id });
-    if (brand) return brand.key === 'google';
-    if (/^gemini(?:-|$)/i.test(id)) return true;
-  }
-  return /\bgemini\b/i.test(model.displayName ?? '');
+  return isGeminiModel(model);
 }
 
 function geminiModelsFromWindows(
@@ -910,8 +904,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           return true;
         }
       }
-      const probeModel = (candidate.model || scopedModel?.id || '').replace(/^chatgpt\//i, '');
-      return Boolean(probeModel && modelBrand({ id: probeModel })?.key === 'openai');
+      return recognizedModelFamily(candidate.model || scopedModel?.id || '') === 'openai';
     };
     const observedSeparateCodexBuckets: Record<string, BucketSnapshotLike> = {};
     let observedSeparateBucketCount = 0;
@@ -1225,6 +1218,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           id: shareMemberId,
           dedupeKey: nodeId('account', shareMemberId),
           family: candidate.providerId,
+          plan: account.capacityTier ?? null,
           name: label,
           windows: reading.poolWindows,
           multiPoolAggregation: reading.multiPoolAggregation,
@@ -1664,6 +1658,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             id,
             name: item.name,
             family: item.providerId,
+            plan: only.capacityTier ?? null,
             windows: matchedWindows,
             multiPoolAggregation: reading.multiPoolAggregation,
           };
@@ -1849,6 +1844,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
               id: node.id,
               name: node.name,
               family: candidate.providerId,
+              plan: only.capacityTier ?? null,
               windows: matchedWindows,
               multiPoolAggregation: reading.multiPoolAggregation,
             }]
@@ -1954,6 +1950,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
                 key: nodeId('account', `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`),
                 id: `#${index}`,
                 name: t('providerShare.insights.account', { number: index + 1 }),
+                plan: account.capacityTier ?? null,
                 windows: reading.poolWindows,
                 multiPoolAggregation: reading.multiPoolAggregation,
                 left: windowsRemainingPercent(reading.poolWindows, reading.multiPoolAggregation),
@@ -1970,6 +1967,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             dedupeKey: row.key,
             name: row.name,
             family: candidate.providerId,
+            plan: row.plan,
             windows: row.windows,
             multiPoolAggregation: row.multiPoolAggregation,
           }));
@@ -2142,6 +2140,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             key: nodeId('account', `${item.agentDeviceId}\u0000${item.providerId}\u0000#${index}`),
             id: `#${index}`,
             name: t('providerShare.insights.account', { number: index + 1 }),
+            plan: account.capacityTier ?? null,
             windows: reading.poolWindows,
             multiPoolAggregation: reading.multiPoolAggregation,
             left: windowsRemainingPercent(reading.poolWindows, reading.multiPoolAggregation),
@@ -2154,6 +2153,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         dedupeKey: row.key,
         name: row.name,
         family: item.providerId,
+        plan: row.plan,
         windows: row.windows,
         multiPoolAggregation: row.multiPoolAggregation,
       }));

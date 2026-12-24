@@ -1,0 +1,26 @@
+appId: ${APP_ID}
+---
+- runFlow: queue_begin_edit.yaml
+- runFlow:
+    file: queue_composer_value.yaml
+    env:
+      COMPOSER_TEXT: '^${ORIGINAL_TEXT}$'
+- eraseText: 200
+- inputText: "${QUEUED_TEXT}"
+- runFlow:
+    file: queue_composer_value.yaml
+    env:
+      COMPOSER_TEXT: '^${QUEUED_TEXT}$'
+- hideKeyboard
+- tapOn:
+    id: "session.sendButton"
+- extendedWaitUntil:
+    notVisible:
+      id: "session.queueEditBar"
+    timeout: 10000
+- extendedWaitUntil:
+    visible:
+      text: '^${QUEUED_TEXT}$'
+    timeout: 10000
+- assertVisible:
+    id: "pendingSend.bubble.${QUEUE_CLIENT_ID}"

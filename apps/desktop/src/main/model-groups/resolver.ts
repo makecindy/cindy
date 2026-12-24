@@ -92,6 +92,11 @@ export interface ModelGroupPoolQuotaFact {
   inner?: ModelGroupInnerQuota | null;
   payAsYouGo?: boolean;
   credits?: true;
+  readyAccounts?: number;
+}
+
+function runningPerAccount(running: number, pool: ModelGroupPoolQuotaFact | null): number {
+  return Math.floor(running / Math.max(1, pool?.readyAccounts ?? 1));
 }
 
 export interface ModelGroupLocalSubscriptionQuota {
@@ -168,6 +173,7 @@ const builtinAgentOf = (kind: Exclude<ModelGroupCandidate['agentKind'], 'acp'>):
 
 export interface ModelGroupResolveLimits {
   autoSwitchCandidate?: (candidate: ModelGroupCandidate) => boolean;
+  excludeCandidate?: (candidate: ModelGroupCandidate) => boolean;
   readOnlyLocal?: boolean;
   acceptLocalModel?: NonNullable<ModelGroupResolverDeps['localCandidateAvailable']>;
 }
@@ -570,7 +576,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       });
       const sourceRunning = candidate.accountId
         ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
-        : running;
+        : runningPerAccount(running, poolFact);
       const subscriptionQuota = structurallyAvailable && view && !payAsYouGo && !agentDeviceId && !sshHostId
         ? await deps.localSubscriptionQuota?.(view, quotaAccountId, now, quota, candidate.model, reservePercent)
         : null;
@@ -825,7 +831,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             : sourceName;
           const sourceRunning = candidate.accountId
             ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? effectiveAccountFact?.running ?? 0 : 0)
-            : running;
+            : runningPerAccount(running, poolFact);
           const effort = available
             ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
             : undefined;
@@ -1012,11 +1018,12 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     const augmented = !request.sshHostId && !limits?.readOnlyLocal && !request.remoteInvocableOnly && deps.augmentFailoverRoute
       ? deps.augmentFailoverRoute(target.route, config)
       : { route: target.route, failoverCovers: undefined };
-    const route = location || acceptLocalModel || autoSwitchCandidate
+    const excludeCandidate = limits?.excludeCandidate;
+    const route = location || acceptLocalModel || autoSwitchCandidate || excludeCandidate
       ? {
           ...augmented.route,
           candidates: augmented.route.candidates.map(candidate => {
-            if ((autoSwitchCandidate && !autoSwitchCandidate(candidate))
+            if (excludeCandidate?.(candidate) || (autoSwitchCandidate && !autoSwitchCandidate(candidate))
               || (location && (candidate.agentDeviceId ?? null) !== location.agentDeviceId)
               || (limits?.readOnlyLocal && candidate.agentKind === 'acp')) return { ...candidate, off: true };
             if (!acceptLocalModel || candidate.agentDeviceId || candidate.agentKind === 'acp') return candidate;
