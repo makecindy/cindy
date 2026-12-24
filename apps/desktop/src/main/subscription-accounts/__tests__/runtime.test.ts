@@ -12,6 +12,7 @@ import type {
   SubscriptionPoolConfig,
   SubscriptionProvider,
 } from '../../../shared/subscriptionAccounts.js';
+import { modelGroupCandidateKey, type ModelGroupRoute } from '../../../shared/modelGroups.js';
 import { parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
 import {
   NATIVE_SUBSCRIPTION_ACCOUNT,
@@ -243,7 +244,7 @@ vi.mock('../../provider-group/coolingStore.js', () => ({
   writeSubscriptionAccountCooling: h.writeCooling,
   clearSubscriptionAccountCooling: h.clearCooling,
 }));
-vi.mock('../../device-link/index.js', () => ({ remoteBackgroundInvoke: h.remote }));
+vi.mock('../../device-link/index.js', () => ({ remoteBackgroundInvoke: h.remote, getSelfDeviceId: () => null }));
 vi.mock('../../device-link/crossProcessLock.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../device-link/crossProcessLock.js')>();
   return {
@@ -292,7 +293,7 @@ vi.mock('../nativeCli.js', () => ({
 vi.mock('../../maker-host/codex-home-path.js', () => ({
   getCodexHome: () => h.codexHome,
 }));
-vi.mock('../../maker-host/model-disable-store.js', () => ({ copyProviderDisableOverrides: h.copyOverrides }));
+vi.mock('../../maker-host/model-disable-store.js', () => ({ copyProviderDisableOverrides: h.copyOverrides, readModelDisableOverrides: () => ({}) }));
 vi.mock('../../usage/accountUsageStorage.js', () => ({
   readStoredAccountUsage: async (kind: string, id: string) => structuredClone(h.storedUsage.get(`${kind}:${id}`) ?? null),
   writeStoredAccountUsage: async (kind: string, id: string, value: object | null, current = () => true) => {
@@ -6418,6 +6419,156 @@ describe('native account assignment on the executing computer', () => {
       expect(await prepareSubscriptionAccountFailover('t', { ...deps, readSession: async () => ({ ...row, ...other }) })).toBe(false);
     }
   });
+  it('routes a new Pi child away from the parent’s limited account after two minutes', async () => {
+    const model = 'chatgpt/gpt-6.1-sol';
+    const primary = { agentKind: 'pi', providerId: 'openai', model, accountId: 'default' } as const;
+    const backup = { agentKind: 'pi', providerId: 'backup', model } as const;
+    const reserve = { ...backup, providerId: 'reserve' };
+    const route: ModelGroupRoute = { id: 'pi-child', name: 'Auto', strategy: 'order', candidates: [primary, backup, reserve] };
+    const selection = { type: 'route', id: route.id } as const;
+    vi.doMock('../../localDb/sessionDispatchSnapshot.js', async importOriginal => ({
+      ...await importOriginal<typeof import('../../localDb/sessionDispatchSnapshot.js')>(),
+      getSessionRowSnapshot: async () => ({ ...primary, source: 'desktop' }),
+    }));
+    vi.doMock('../../model-groups/sessionBindings.js', async importOriginal => ({
+      ...await importOriginal<typeof import('../../model-groups/sessionBindings.js')>(),
+      readModelGroupSessionBinding: () => ({ pickedKey: modelGroupCandidateKey(primary), selection, at: Date.now() }),
+    }));
+    const view = (id: string) => ({
+      id, name: id, source: 'user', connected: true, agents: ['pi'],
+      routing: { pi: { enabled: true } }, models: { pi: [{ id: model, name: 'GPT' }] },
+    }) as unknown as ProviderView;
+    vi.doMock('../../model-groups/store.js', () => ({
+      readModelGroupsConfigForSelected: () => ({ routes: [route] }), setModelGroupSourceCatalog: () => {},
+    }));
+    vi.doMock('../../maker-host/createDesktopProviderService.js', () => ({
+      getDesktopProviderService: () => ({ listProviders: async () => route.candidates.map(candidate => view(candidate.providerId)) }),
+    }));
+    vi.doMock('../../cindy-brain/ghostModelPicker.js', () => ({
+      getPluginModelPickerAgents: () => ['pi'], isPluginRouteHarnessInstalled: async () => true,
+    }));
+    vi.doMock('../../maker-ipc/pluginEnginesIpc.js', () => ({
+      listPluginEngineViewsWithDetails: () => [], onPluginEnginesChanged: () => {},
+    }));
+    vi.doMock('../../maker-ipc/workerAgentLocations.js', () => ({ readWorkerAgentLocations: async () => ({ locations: [] }) }));
+    vi.doMock('../../quota-overview/service.js', () => ({
+      getQuotaOverviewService: () => ({ lease() {}, latest: () => null, fresh: async () => null }),
+    }));
+    vi.doMock('../../agent-island/service.js', () => ({ getAgentIslandService: () => null }));
+    vi.doMock('../../device-link/providerShareGuest.js', () => ({
+      onReceivedShareCatalogChanged: () => () => {},
+      onProviderShareReceivedChanged: () => () => {},
+    }));
+    vi.doMock('../../provider-group/store.js', () => ({ readProviderGroup: () => null, onProviderGroupChanged: () => {} }));
+    vi.doMock('../../goal-host/index.js', () => ({ getGoalController: () => null }));
+    vi.doMock('../../plugin-engine-accounts/runtime.js', () => ({
+      listPluginEnginePoolSources: () => null, onPluginEngineAccountsChanged: () => {},
+      warmPluginEnginePoolAccounts: async () => {}, readSessionBoundPluginEngineAccount: () => undefined,
+    }));
+    vi.doMock('../../device-link/sharedTaskDispatch.js', () => ({ isSessionSharedTaskActive: () => false }));
+    vi.doMock('../../remote-agent/controller/deviceCatalog.js', () => ({ readDeviceProviderCatalog: async () => ({ views: [] }) }));
+    vi.doMock('../../remote-agent/controller/deviceCatalog.desktop.js', () => ({ readRemotePluginEngines: async () => [] }));
+    vi.doMock('../../provider-group/runtime.js', () => ({}));
+    vi.doMock('../../provider-group/bindings.desktop.js', () => ({ readProviderGroupBinding: () => null }));
+    vi.doMock('../../device-link/remoteModelAccess.js', () => ({}));
+    vi.doMock('../../usage/modelPricing.js', () => ({}));
+    vi.doMock('../../usage/referenceModelPricing.js', () => ({}));
+    vi.doMock('../../scheduler-host/billingHolds.js', () => ({}));
+    const { resolver, desktopModelGroupRuntime, readModelGroupRecoveryOffer } = await import('../../model-groups/desktopResolver.js');
+    const { createModelGroupSessionStart } = await import('../../model-groups/sessionStart.js');
+    const { recordRouteSourceFailure, clearRouteSourceFailure, routeSourceCooldownUntil } = await import('../../model-groups/sourceCooldown.js');
+    const start = createModelGroupSessionStart({
+      resolve: resolver.resolve, commit: resolver.commit, bind: vi.fn(), writeNote: vi.fn(),
+      t: key => key, locale: () => 'en', locationName: id => id, now: Date.now, createToken: randomUUID,
+    });
+    const prepare = () => start.prepare(route.id, { keptModelName: model, throwOnResolveError: true });
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const resetAtMs = now + 60 * 60_000;
+    const rejection = JSON.stringify({ error: { code: 'insufficient_quota', resetAtMs } });
+    const request = vi.fn();
+    const pi = withSubscriptionAccounts({
+      kind: 'pi',
+      startSession: async ({ providerId }: StartSessionOptions) => ({
+        id: 'native-fixture',
+        send: async () => { request(providerId); },
+        close: async () => {},
+        async *events() {
+          if (providerId === primary.providerId) {
+            yield { type: 'error', source: 'pi', data: { message: rejection, errorStatus: 429, isTerminal: true } };
+          }
+        },
+      }),
+    } as unknown as BaseAgent);
+    let handle: AgentSessionHandle | undefined;
+    const message = { type: 'user', content: 'fixture request' } as const;
+    try {
+      await readSubscriptionPool('openai');
+      expect((await prepare())?.route).toMatchObject(primary);
+      handle = await pi.startSession({ providerId: primary.providerId, model, workingDir: '/fixture', sessionId: 'pi-parent' });
+      await handle.send(message);
+      for await (const event of handle.events()) {
+        expect(event).toMatchObject({ type: 'error', data: { errorStatus: 429 } });
+      }
+      await handle.close();
+      handle = undefined;
+      const replacement = await readModelGroupRecoveryOffer('pi-parent', {
+        current: primary, accountUnavailable: true, visited: new Set(),
+        recordUnavailable: candidate => { recordRouteSourceFailure(h.owner, candidate, 'connection'); },
+      });
+      expect(replacement).toMatchObject(backup);
+      expect(routeSourceCooldownUntil(h.owner, primary, Date.now())).toBe(now + 120_000);
+      if (!replacement) throw new Error('Expected the parent to have a replacement source');
+      handle = await pi.startSession({
+        providerId: replacement.providerId, model: replacement.model, workingDir: '/fixture', sessionId: 'pi-parent',
+      });
+      await handle.send(message);
+      clock.mockReturnValue(now + 120_000);
+      expect(routeSourceCooldownUntil(h.owner, primary, Date.now())).toBeNull();
+      expect(readSubscriptionPoolAccountCoolingScopes(primary.providerId, primary.accountId, Date.now())).toEqual({
+        'model:gpt-6.1-sol': resetAtMs,
+      });
+      expect(isSubscriptionPoolAccountCooling(primary.providerId, primary.accountId, model)).toBe(true);
+      expect((await prepare())?.route).toMatchObject(backup);
+      expect(request.mock.calls).toEqual([[primary.providerId], [backup.providerId]]);
+    } finally {
+      await handle?.close();
+      clearRouteSourceFailure(h.owner, primary);
+      desktopModelGroupRuntime.dispose();
+      clock.mockRestore();
+    }
+  }, 30_000);
+
+  it.each(['HTTP 429: ', ''])('keeps the matching Pi subscription model limited with gateway prefix %j', async (prefix) => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const resetAt = now + 60 * 60_000;
+    const model = 'chatgpt/gpt-6.1-sol';
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const lease = await acquireSubscriptionAccount('openai', model, []);
+    try {
+      expect(lease?.accountId).toBe('default');
+      const message = `${prefix}{"error":{"code":"insufficient_quota","resetAtMs":${resetAt}}}`;
+      expect(lease!.observeFailure({ message, errorStatus: 429 }, model, 'run')).toBe(true);
+      expect(h.writeCooling).toHaveBeenCalledWith(expect.objectContaining({
+        openai: { default: { 'model:gpt-6.1-sol': resetAt } },
+      }));
+      for (const minutes of [2, 31]) {
+        vi.setSystemTime(now + minutes * 60_000);
+        const next = await acquireSubscriptionAccount('openai', model, []);
+        try {
+          expect(next?.accountId).toBe('second');
+        } finally {
+          next?.release();
+        }
+      }
+    } finally {
+      lease?.release();
+      vi.useRealTimers();
+    }
+  });
+
   it('switches a Pi task after its selected-account login rejection', async () => {
     const message = '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login';
     h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
