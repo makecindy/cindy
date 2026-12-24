@@ -84,7 +84,6 @@ async function readSecret(io, label) {
   const input = io.stdin ?? process.stdin;
   const output = io.stdoutStream ?? process.stdout;
   if (!input.isTTY || !output.isTTY) throw new Error('Run phone login in an interactive terminal.');
-  // Keep readline in raw terminal mode but discard its redraws, including pasted text.
   const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
   const terminal = createInterface({ input, output: silent, terminal: true, historySize: 0 });
   const controller = new AbortController();

@@ -24,7 +24,6 @@ async function pickMethod(providers, requested, choosePersonalMethod) {
   const social = providers.social ?? [];
   const methods = providers.phone === true ? [...social, 'phone'] : social;
   if (!requested && !methods.length) throw new Error('No supported login method is available. Check your account region.');
-  // Preserve automatic login for a single social provider, including unattended scripts.
   const automatic = social.length === 1 || methods.length === 1;
   const selected = requested || (automatic ? methods[0] : await choosePersonalMethod?.(methods));
   if (!selected) throw new Error(`choose a login method with --method=: ${methods.join(', ')}`);
@@ -39,6 +38,7 @@ async function readChallenge(deps) {
   const challenge = new URL(deps.authApiBaseUrl.replace(/\/$/, '') + CAPTCHA_CHALLENGE_PAGE_PATH);
   deps.showChallenge(challenge.href);
   const answer = await deps.readSecret('Verification URL');
+  const invalid = new Error('Invalid challenge result. Run login again and paste the complete verified URL.');
   try {
     const url = new URL(answer);
     const prefix = '#cindy-captcha=ok.';
@@ -47,9 +47,9 @@ async function readChallenge(deps) {
       if (token && token.length <= 2048) return token;
     }
   } catch {
-    // Never propagate URL parser errors containing the pasted result.
+    throw invalid;
   }
-  throw new Error('Invalid challenge result. Run login again and paste the complete verified URL.');
+  throw invalid;
 }
 
 function phoneError(error) {
