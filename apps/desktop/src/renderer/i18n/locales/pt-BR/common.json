@@ -4509,6 +4509,8 @@
         "modelFilterAll": "Todos os modelos",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Próximo turno → {{target}}",
+        "nextTurnDisabledSource": "Fonte desativada · Troca automática no próximo turno",
+        "nextTurnDisabledModel": "Modelo desativado · Troca automática no próximo turno",
         "count": {
           "running_many": "{{count}} em execução",
           "running_one": "{{count}} em execução",
@@ -5180,6 +5182,8 @@
           "close": "Fechar",
           "saved": "Estimativa de preço da API salva",
           "invalid": "Insira preços de entrada e saída válidos e não negativos",
+          "invalidFields": "{{fields}}: insira um preço válido e não negativo",
+          "invalidSeparator": "{{fields}}: use ponto decimal no preço, por exemplo 0.8",
           "loadFailed": "Não foi possível carregar a estimativa de preço. Tente novamente.",
           "saveFailed": "Não foi possível salvar a estimativa de preço. Tente novamente.",
           "timeOfUse": "Tarifação por horário (pico/fora de pico)",
@@ -6865,6 +6869,15 @@
       "options": {
         "sidebar": "Navegador integrado",
         "external": "Navegador padrão do sistema"
+      },
+      "preview": {
+        "label": "Mídia e arquivos",
+        "description": "Visualização padrão para imagens, vídeos, áudio, documentos, planilhas, PDFs, diagramas e modelos 3D.",
+        "ariaLabel": "Escolher visualização padrão para mídia e arquivos",
+        "options": {
+          "modal": "Prévia pop-up",
+          "sidebar": "Barra lateral"
+        }
       }
     },
     "streamFade": {
@@ -12207,6 +12220,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (na tomada)",
+      "keepAwakeOnBattery": "Manter o computador ativo na bateria",
+      "batteryHint": "Desative esta opção para seguir as configurações de suspensão do sistema ao usar a bateria.",
+      "batteryPrivacyHint": "A tela de privacidade mantém o computador ativo também na bateria.",
       "title": "Quando você está fora",
       "mode": {
         "system": {
@@ -12860,6 +12877,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tarefa {{cost}}",
     "sessionEstimateLabel": "Custo estimado da tarefa {{cost}}",
+    "sessionValueEstimateLabel": "Valor estimado {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -18605,6 +18623,7 @@
       "waitingForDevice": "Não enviada · Será enviada quando o outro computador se reconectar",
       "stopping": "Parando",
       "queued": "Na fila",
+      "workdirMissing": "Não enviada, pasta de trabalho não encontrada",
       "editingInComposer": "Editando na caixa de entrada abaixo…",
       "moveUp": "Mover para antes",
       "moveDown": "Mover para depois",
@@ -19824,6 +19843,9 @@
       "attachmentSourceUnavailableNamed": "O anexo “{{name}}” não está mais disponível",
       "attachmentSourceUnavailable": "Um anexo não está mais disponível",
       "attachmentSourceUnavailableRecovery": "Remova o anexo ou adicione-o novamente antes de enviar a mensagem.",
+      "workdirMissing": "O diretório de trabalho desta tarefa não existe mais, então sua mensagem não foi enviada.",
+      "workdirMissingQueuedRecovery": "Sua mensagem continua salva. Restaure o diretório e selecione “Tentar novamente” para enviá-la sem alterações, ou inicie uma nova tarefa para continuar.",
+      "workdirMissingRecovery": "Restaure o diretório antes de tentar novamente ou inicie uma nova tarefa para continuar.",
       "attachmentAccessDeniedRecovery": "Salve uma cópia em Downloads ou em outra pasta acessível, remova o anexo original e adicione a cópia usando o botão de anexo antes de enviar novamente.",
       "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajuste sua solicitação ou troque de modelo para tentar novamente.",
       "overloadRetryingWithProvider": "{{provider}} está temporariamente sobrecarregado. Tentando novamente ({{attempt}}/{{maxAttempts}})…",
@@ -20521,6 +20543,10 @@
       "openLink": "Abrir link",
       "anchorNotFound": "Título não encontrado",
       "openInSidebarBrowser": "Abrir na barra lateral",
+      "openInPopupPreview": "Abrir em pop-up",
+      "openInSidebarBrowserTip": "Abrir na barra lateral (alterável nas Configurações)",
+      "sidebarPreviewSettingHint": "Defina a barra lateral como padrão para mídia e arquivos nas Configurações",
+      "openPreviewSettings": "Abrir Configurações",
       "openInSidebarFileBrowser": "Localizar na lista de arquivos",
       "openInSidebarFileBrowserFailed": "Falha ao abrir no explorador de arquivos da barra lateral",
       "openInSidebarFileBrowserOutsideWorkdir": "Este arquivo está fora do diretório de trabalho da tarefa atual e não pode ser localizado no explorador de arquivos da barra lateral",
@@ -21989,6 +22015,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Adicionar pasta como projeto",
         "menu": "Menu do projeto {{name}}",
         "previewFailed": "Não foi possível carregar as tarefas deste projeto. Tente novamente.",
         "remotePreviewFailed": "Não foi possível ler as tarefas do projeto remoto. Verifique a conexão e a versão do Cindy no computador remoto.",
@@ -23331,7 +23358,8 @@
         "finishSendToGroup": "Enviar ao grupo da Cindy",
         "groupPickerPlaceholder": "Selecionar grupo",
         "groupSenderAssistant": "@Cindy",
-        "device": "Computador"
+        "device": "Computador",
+        "timezone": "Fuso horário"
       },
       "runSession": {
         "label": "Tarefa de execução",
@@ -23650,7 +23678,13 @@
       },
       "runSettings": "Configurações de execução",
       "deviceOfflineWarning": "{{device}} está offline. O rascunho foi mantido e poderá ser salvo quando ele reconectar.",
-      "remoteWorkingDirPlaceholder": "Digite o caminho da pasta no computador de destino"
+      "remoteWorkingDirPlaceholder": "Digite o caminho da pasta no computador de destino",
+      "timezone": {
+        "common": "Fusos horários comuns",
+        "all": "Todos os fusos horários",
+        "searchPlaceholder": "Buscar fusos horários…",
+        "noResults": "Nenhum fuso horário correspondente"
+      }
     },
     "chips": {
       "selectProject": "Selecionar projeto",
@@ -25721,6 +25755,7 @@
       "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um amigo ou Worker.",
       "companionLeadDefaultTitle": "{{name}} · Colaboração",
       "companionGoalLabel": "No que vamos trabalhar juntos?",
+      "companionGoalRequired": "Informe o que vocês querem fazer juntos.",
       "carrySourceContext": "Incluir conversa recente com {{name}} ({{count}} msgs)",
       "companionGoalPlaceholderWithContext": "Descreva o objetivo ou tarefa (deixe em branco para continuar a conversa recente com {{name}})",
       "companionGoalPlaceholderNoContext": "Descreva o que deseja fazer em conjunto ou delegar…",
@@ -29096,6 +29131,7 @@
       "retiredStrategies": "Não é mais oferecido",
       "effort": "Esforço de raciocínio",
       "effortHint": "Padrão para fontes que seguem a rota; se o modelo não oferecer suporte ao nível, usa o nível compatível mais próximo.",
+      "autoEffortFollow": "Seguir o modelo",
       "weight": "Peso",
       "weightAria": "Peso de “{{name}}”",
       "invalidKey": "Chave de API inválida",
@@ -29280,8 +29316,10 @@
     "turnSwitch": {
       "alignment": "Mudou de {{from}} para {{to}} para ajustar a proporção da rota",
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",
-      "sourceDisabled": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente",
-      "sourceDisabledCredits": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente. Desta vez, foram usados créditos",
+      "sourceDisabled": "{{source}} está desativada. A fonte foi trocada automaticamente",
+      "sourceDisabledCredits": "{{source}} está desativada. A fonte foi trocada automaticamente. Desta vez, foram usados créditos",
+      "modelDisabled": "O modelo {{source}} está desativado. A fonte foi trocada automaticamente",
+      "modelDisabledCredits": "O modelo {{source}} está desativado. A fonte foi trocada automaticamente. Desta vez, foram usados créditos",
       "imageInput": "A mensagem tem imagens; trocado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reescolhida pela rota"
     },

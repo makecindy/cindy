@@ -4,6 +4,7 @@ import type { HomeDeviceRosterState } from './homeDeviceRosterPublisher';
 import { indexOwnedSharedHomeSessions, isSharedHomeSession } from './sharedHomeGroup';
 import {
   enforceExplicitConversationSearchResponse,
+  foldConversationSearchCase,
   matchExplicitConversationSearchText,
   parseConversationSearchQuery,
   conversationSearchResultKey,
@@ -215,10 +216,14 @@ function mergeDevicePages(
   const present = pages.filter((page): page is ConversationSearchResponse => page != null);
   if (deps.projectAliases?.size && !parseConversationSearchQuery(query).explicit) {
     const existingKeys = new Set(present.flatMap((page) => page.results.map(conversationSearchResultKey)));
-    const aliasMatches = deps.getCachedSessions().filter((session) =>
-      !existingKeys.has(conversationSearchSessionCacheKey(session)) &&
-      session.workspaceKind === 'project' && resolveProjectAliasForSessions([session], deps.projectAliases)
-        ?.toLowerCase().includes(query.toLowerCase()));
+    const foldedAliasQuery = foldConversationSearchCase(query);
+    const aliasMatches = deps.getCachedSessions().filter((session) => {
+      if (existingKeys.has(conversationSearchSessionCacheKey(session)) || session.workspaceKind !== 'project') {
+        return false;
+      }
+      const alias = resolveProjectAliasForSessions([session], deps.projectAliases);
+      return alias != null && foldConversationSearchCase(alias).includes(foldedAliasQuery);
+    });
     for (const origin of origins) present.push(searchCachedDeviceSessions(
       origin, requestForOrigin(origin, keywordRequest), aliasMatches, deps.projectAliases,
     ));
@@ -340,13 +345,14 @@ export function searchCachedDeviceSessions(
   sessions: readonly RemoteSession[],
   projectAliases?: ProjectAliasDisplayIndex,
 ): ConversationSearchResponse {
-  const query = request.query.trim().toLowerCase();
-  if (!query) return emptyConversationSearchResponse('');
+  const trimmedQuery = request.query.trim();
+  if (!trimmedQuery) return emptyConversationSearchResponse('');
 
-  const parsed = parseConversationSearchQuery(query);
+  const foldedQuery = foldConversationSearchCase(trimmedQuery);
+  const parsed = parseConversationSearchQuery(trimmedQuery);
   const matches = parsed.explicit
     ? (text: string) => !!matchExplicitConversationSearchText(text, parsed)
-    : (text: string) => text.toLowerCase().includes(query);
+    : (text: string) => foldConversationSearchCase(text).includes(foldedQuery);
   const hits: ConversationSearchResultItem[] = [];
   const status = conversationSearchStatusScope(request);
   sessions.forEach((session, index) => {

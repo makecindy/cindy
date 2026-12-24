@@ -4401,6 +4401,8 @@
         "modelFilterAll": "全部模型",
         "modelFilterTotal": "{{shown}} / {{total}} 个",
         "nextTurnTarget": "下一轮 → {{target}}",
+        "nextTurnDisabledSource": "来源已停用 · 下一轮将自动换源",
+        "nextTurnDisabledModel": "模型已停用 · 下一轮将自动换源",
         "count": {
           "running_other": "{{count}} 个运行中",
           "awaiting_other": "{{count}} 个等你处理",
@@ -5044,6 +5046,8 @@
           "close": "关闭",
           "saved": "API 估价已保存",
           "invalid": "请输入有效且不小于 0 的输入、输出价格",
+          "invalidFields": "{{fields}}：请填写有效且不小于 0 的价格",
+          "invalidSeparator": "{{fields}}：请用小数点填写价格，例如 0.8",
           "loadFailed": "API 估价加载失败，请重试",
           "saveFailed": "API 估价保存失败，请重试",
           "timeOfUse": "分时计价（峰谷单价）",
@@ -6689,6 +6693,15 @@
       "options": {
         "sidebar": "内置浏览器",
         "external": "系统默认浏览器"
+      },
+      "preview": {
+        "label": "媒体与文件",
+        "description": "图片、视频、音频、文档、表格、PDF、流程图与 3D 模型的默认打开方式。",
+        "ariaLabel": "选择媒体与文件的默认打开方式",
+        "options": {
+          "modal": "弹窗预览",
+          "sidebar": "侧边栏"
+        }
       }
     },
     "streamFade": {
@@ -12040,6 +12053,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}}（接通电源时）",
+      "keepAwakeOnBattery": "使用电池时保持唤醒",
+      "batteryHint": "关闭后，使用电池时将遵循系统的睡眠设置。",
+      "batteryPrivacyHint": "隐私屏开启时，使用电池也会保持唤醒。",
       "title": "离开电脑时",
       "mode": {
         "system": {
@@ -12693,6 +12710,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "本任务 {{cost}}",
     "sessionEstimateLabel": "本任务估算费用 {{cost}}",
+    "sessionValueEstimateLabel": "本任务估值 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -18346,6 +18364,7 @@
       "waitingForDevice": "尚未发送，等另一台电脑恢复连接后发送",
       "stopping": "停止处理中",
       "queued": "排队中",
+      "workdirMissing": "未发送，找不到工作目录",
       "editingInComposer": "正在下方输入框编辑…",
       "moveUp": "提前一位",
       "moveDown": "延后一位",
@@ -19562,6 +19581,9 @@
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
       "attachmentSourceUnavailableRecovery": "请移除或重新添加该附件后发送。",
+      "workdirMissing": "该任务的工作目录已不存在，本次消息未发送。",
+      "workdirMissingQueuedRecovery": "原消息已保留。恢复原目录后点「重试」可原样发送，也可以新建任务继续。",
+      "workdirMissingRecovery": "恢复原目录后再重试，或新建任务继续。",
       "attachmentAccessDeniedRecovery": "请将文件另存到「下载」或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试",
       "overloadRetryingWithProvider": "{{provider}} 暂时繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
@@ -20243,6 +20265,10 @@
       "openLink": "打开链接",
       "anchorNotFound": "未找到对应标题",
       "openInSidebarBrowser": "在侧边栏打开",
+      "openInPopupPreview": "在弹窗中预览",
+      "openInSidebarBrowserTip": "在侧边栏打开（可在设置中切换默认）",
+      "sidebarPreviewSettingHint": "可在设置中将媒体与文件设为默认侧边栏打开",
+      "openPreviewSettings": "前往设置",
       "openInSidebarFileBrowser": "在文件列表中定位",
       "openInSidebarFileBrowserFailed": "在侧边栏文件浏览器中打开失败",
       "openInSidebarFileBrowserOutsideWorkdir": "该文件不在当前任务工作目录内，无法在侧边栏文件浏览器中定位",
@@ -21640,6 +21666,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "将此文件夹添加为项目",
         "menu": "「{{name}}」项目菜单",
         "previewFailed": "无法读取这个项目的任务。请重试。",
         "remotePreviewFailed": "无法读取远程项目的任务。请检查连接，并确认远程电脑上的 Cindy 已更新。",
@@ -22928,7 +22955,8 @@
         "finishSendToGroup": "发到群聊",
         "groupPickerPlaceholder": "选择群聊",
         "groupSenderAssistant": "@Cindy",
-        "device": "运行设备"
+        "device": "运行设备",
+        "timezone": "时区"
       },
       "runSession": {
         "label": "运行任务",
@@ -23247,7 +23275,13 @@
       },
       "runSettings": "运行设置",
       "deviceOfflineWarning": "{{device}} 当前离线，草稿已保留，设备上线后可保存。",
-      "remoteWorkingDirPlaceholder": "输入或粘贴目标设备上的目录路径"
+      "remoteWorkingDirPlaceholder": "输入或粘贴目标设备上的目录路径",
+      "timezone": {
+        "common": "常用时区",
+        "all": "全部时区",
+        "searchPlaceholder": "搜索城市或时区…",
+        "noResults": "没有匹配的时区"
+      }
     },
     "chips": {
       "selectProject": "选择项目",
@@ -25289,6 +25323,7 @@
       "enableBotCollabDescription": "开启一条由 {{name}} 统筹的独立协同任务，并选一位伙伴或 Worker 加入。",
       "companionLeadDefaultTitle": "{{name}} · 协同",
       "companionGoalLabel": "这次协同要做什么",
+      "companionGoalRequired": "请填写「这次协同要做什么」。",
       "carrySourceContext": "带上与 {{name}} 最近的对话上下文（{{count}} 条）",
       "companionGoalPlaceholderWithContext": "说明本次目标或分工（留空则沿用与 {{name}} 最近的对话继续）",
       "companionGoalPlaceholderNoContext": "描述这次想一起完成的任务或交给对方做的事…",
@@ -28582,6 +28617,7 @@
       "retiredStrategies": "不再提供",
       "effort": "推理强度",
       "effortHint": "未单独设置来源的默认档位；选中的模型不支持目标档位时，自动匹配最接近的档位。",
+      "autoEffortFollow": "跟随模型",
       "weight": "权重",
       "weightAria": "「{{name}}」的权重",
       "invalidKey": "密钥失效",
@@ -28754,8 +28790,10 @@
     "turnSwitch": {
       "alignment": "按路由比例调整，从 {{from}} 换到 {{to}}",
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",
-      "sourceDisabled": "你在智能路由里关掉了 {{source}}，已自动换来源",
-      "sourceDisabledCredits": "你在智能路由里关掉了 {{source}}，已自动换来源，这次用的是 credits",
+      "sourceDisabled": "{{source}} 已停用，已自动换来源",
+      "sourceDisabledCredits": "{{source}} 已停用，已自动换来源，这次用的是 credits",
+      "modelDisabled": "模型 {{source}} 已停用，已自动换来源",
+      "modelDisabledCredits": "模型 {{source}} 已停用，已自动换来源，这次用的是 credits",
       "imageInput": "本轮包含图片，自动切换到支持视觉的来源",
       "cacheExpired": "任务隔了较久才继续，按路由重新挑选来源"
     },

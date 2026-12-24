@@ -4447,6 +4447,8 @@
         "modelFilterAll": "Semua model",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Giliran berikutnya → {{target}}",
+        "nextTurnDisabledSource": "Sumber dinonaktifkan · Beralih otomatis pada giliran berikutnya",
+        "nextTurnDisabledModel": "Model dinonaktifkan · Beralih otomatis pada giliran berikutnya",
         "count": {
           "running_other": "{{count}} berjalan",
           "awaiting_other": "{{count}} menunggu tanggapan Anda",
@@ -5091,6 +5093,8 @@
           "close": "Tutup",
           "saved": "Estimasi harga API tersimpan",
           "invalid": "Masukkan harga input dan output yang valid dan tidak kurang dari 0",
+          "invalidFields": "{{fields}}: masukkan harga yang valid dan tidak kurang dari 0",
+          "invalidSeparator": "{{fields}}: gunakan titik desimal untuk harga, misalnya 0.8",
           "loadFailed": "Gagal memuat estimasi harga API, coba lagi",
           "saveFailed": "Gagal menyimpan estimasi harga API, coba lagi",
           "timeOfUse": "Harga berdasarkan waktu (puncak/luar puncak)",
@@ -6771,6 +6775,15 @@
       "options": {
         "sidebar": "Browser bawaan",
         "external": "Browser bawaan sistem"
+      },
+      "preview": {
+        "label": "Media dan file",
+        "description": "Tampilan bawaan untuk gambar, video, audio, dokumen, lembar bentang, PDF, diagram, dan model 3D.",
+        "ariaLabel": "Pilih tampilan bawaan untuk media dan file",
+        "options": {
+          "modal": "Pratinjau sembul",
+          "sidebar": "Bilah samping"
+        }
       }
     },
     "streamFade": {
@@ -12087,6 +12100,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (saat tersambung ke daya)",
+      "keepAwakeOnBattery": "Tetap aktif saat menggunakan baterai",
+      "batteryHint": "Nonaktifkan opsi ini untuk mengikuti pengaturan tidur sistem saat menggunakan baterai.",
+      "batteryPrivacyHint": "Layar privasi menjaga komputer tetap aktif saat menggunakan baterai.",
       "title": "Saat kamu pergi",
       "mode": {
         "system": {
@@ -12740,6 +12757,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tugas {{cost}}",
     "sessionEstimateLabel": "Perkiraan biaya tugas {{cost}}",
+    "sessionValueEstimateLabel": "Perkiraan nilai {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -18414,6 +18432,7 @@
       "waitingForDevice": "Belum terkirim · Akan dikirim saat komputer lain tersambung lagi",
       "stopping": "Menghentikan…",
       "queued": "Dalam antrean",
+      "workdirMissing": "Tidak terkirim, folder kerja tidak ditemukan",
       "editingInComposer": "Sedang diubah di kotak input di bawah…",
       "moveUp": "Maju satu posisi",
       "moveDown": "Mundur satu posisi",
@@ -19646,6 +19665,9 @@
       "attachmentSourceUnavailableNamed": "“{{name}}” tidak lagi tersedia",
       "attachmentSourceUnavailable": "Ada lampiran yang tidak lagi tersedia",
       "attachmentSourceUnavailableRecovery": "Hapus atau tambahkan kembali lampiran tersebut, lalu kirim pesan.",
+      "workdirMissing": "Direktori kerja tugas ini sudah tidak ada, sehingga pesanmu tidak terkirim.",
+      "workdirMissingQueuedRecovery": "Pesanmu masih tersimpan. Pulihkan direktori lalu pilih Coba lagi untuk mengirimnya apa adanya, atau mulai tugas baru untuk melanjutkan.",
+      "workdirMissingRecovery": "Pulihkan direktori sebelum mencoba lagi, atau mulai tugas baru untuk melanjutkan.",
       "attachmentAccessDeniedRecovery": "Simpan berkas ke “Unduhan” atau folder lain yang bisa diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran sebelum mengirim lagi.",
       "providerSafetyRefusalWithProvider": "Kebijakan keamanan {{provider}} memblokir balasan ini. Sesuaikan permintaanmu, atau ganti ke model lain lalu coba lagi.",
       "overloadRetryingWithProvider": "{{provider}} sedang sibuk sementara. Mencoba lagi otomatis ({{attempt}}/{{maxAttempts}})…",
@@ -20327,6 +20349,10 @@
       "openLink": "Buka tautan",
       "anchorNotFound": "Judul tidak ditemukan",
       "openInSidebarBrowser": "Buka di sidebar",
+      "openInPopupPreview": "Buka di pratinjau sembul",
+      "openInSidebarBrowserTip": "Buka di bilah samping (dapat diubah di Pengaturan)",
+      "sidebarPreviewSettingHint": "Atur bilah samping sebagai bawaan untuk media dan berkas di Pengaturan",
+      "openPreviewSettings": "Buka Pengaturan",
       "openInSidebarFileBrowser": "Temukan di daftar berkas",
       "openInSidebarFileBrowserFailed": "Gagal membuka di penjelajah berkas sidebar",
       "openInSidebarFileBrowserOutsideWorkdir": "Berkas ini di luar direktori kerja tugas saat ini sehingga tidak dapat ditemukan di penjelajah berkas sidebar",
@@ -21733,6 +21759,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Tambahkan folder sebagai proyek",
         "menu": "Menu proyek '{{name}}'",
         "previewFailed": "Tidak dapat membaca tugas proyek ini. Coba lagi.",
         "remotePreviewFailed": "Tidak dapat membaca tugas proyek jarak jauh. Periksa koneksi dan pastikan Cindy di komputer jarak jauh sudah diperbarui.",
@@ -23031,7 +23058,8 @@
         "finishSendToGroup": "Kirim ke grup Cindy",
         "groupPickerPlaceholder": "Pilih grup",
         "groupSenderAssistant": "@Cindy",
-        "device": "Komputer"
+        "device": "Komputer",
+        "timezone": "Zona waktu"
       },
       "runSession": {
         "label": "Jalankan tugas",
@@ -23350,7 +23378,13 @@
       },
       "runSettings": "Pengaturan eksekusi",
       "deviceOfflineWarning": "{{device}} sedang luring. Draf tetap tersimpan dan dapat disimpan setelah kembali daring.",
-      "remoteWorkingDirPlaceholder": "Masukkan jalur folder di komputer target"
+      "remoteWorkingDirPlaceholder": "Masukkan jalur folder di komputer target",
+      "timezone": {
+        "common": "Zona waktu umum",
+        "all": "Semua zona waktu",
+        "searchPlaceholder": "Cari zona waktu…",
+        "noResults": "Tidak ada zona waktu yang cocok"
+      }
     },
     "chips": {
       "selectProject": "Pilih proyek",
@@ -25386,6 +25420,7 @@
       "enableBotCollabDescription": "Buat tugas kolaborasi terpisah yang dipimpin {{name}} dan pilih partner atau Worker.",
       "companionLeadDefaultTitle": "{{name}} · Kolaborasi",
       "companionGoalLabel": "Apa yang ingin dikerjakan bersama?",
+      "companionGoalRequired": "Masukkan tugas yang ingin dikerjakan bersama.",
       "carrySourceContext": "Sertakan percakapan terbaru dengan {{name}} ({{count}} pesan)",
       "companionGoalPlaceholderWithContext": "Jelaskan tujuan atau tugas (biarkan kosong untuk melanjutkan percakapan terbaru dengan {{name}})",
       "companionGoalPlaceholderNoContext": "Jelaskan tugas yang ingin dikerjakan bersama…",
@@ -28699,6 +28734,7 @@
       "retiredStrategies": "Tidak lagi ditawarkan",
       "effort": "Tingkat penalaran",
       "effortHint": "Bawaan untuk sumber yang mengikuti rute; jika model tidak mendukung tingkat ini, digunakan tingkat terdekat yang didukung.",
+      "autoEffortFollow": "Ikuti model",
       "weight": "Bobot",
       "weightAria": "Bobot untuk “{{name}}”",
       "invalidKey": "Kunci API tidak valid",
@@ -28877,8 +28913,10 @@
     "turnSwitch": {
       "alignment": "Beralih dari {{from}} ke {{to}} untuk menyesuaikan rasio rute",
       "preflightUnavailable": "Sumber saat ini tidak tersedia atau kuota habis; berganti sebelum mengirim",
-      "sourceDisabled": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis",
-      "sourceDisabledCredits": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis. Kali ini credits digunakan",
+      "sourceDisabled": "{{source}} dinonaktifkan. Sumber diganti secara otomatis",
+      "sourceDisabledCredits": "{{source}} dinonaktifkan. Sumber diganti secara otomatis. Kali ini credits digunakan",
+      "modelDisabled": "Model {{source}} dinonaktifkan. Sumber diganti secara otomatis",
+      "modelDisabledCredits": "Model {{source}} dinonaktifkan. Sumber diganti secara otomatis. Kali ini credits digunakan",
       "imageInput": "Pesan berisi gambar; beralih ke sumber yang mendukung visi",
       "cacheExpired": "Jendela cache prompt kedaluwarsa; sumber dipilih ulang sesuai strategi rute"
     },

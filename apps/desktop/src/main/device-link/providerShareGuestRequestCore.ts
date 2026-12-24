@@ -79,6 +79,7 @@ export interface ProviderShareGuestRequestSources {
   refreshReceived(reason: string): Promise<void>;
   refreshReceivedAfterCurrent(reason: string): Promise<void>;
   prefs: {
+    withLeave?(shareId: string, leave: () => Promise<void>): Promise<void>;
     forget(shareId: string, guard: () => void): Promise<void>;
     setCredentialConsent(shareId: string, region: Region, skip: boolean, guard: () => void): Promise<void>;
     credentialConsentSkipped(shareId: string): boolean;
@@ -357,6 +358,16 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
     }
     const departedShareId = shareId;
     live(session, guard);
+    const leaveReceived = () => leaveReceivedShare(session, departedShareId, memberId, guard);
+    return sources.prefs.withLeave ? sources.prefs.withLeave(departedShareId, leaveReceived) : leaveReceived();
+  }
+
+  async function leaveReceivedShare(
+    session: ProviderShareGuestSession,
+    departedShareId: string,
+    memberId: string,
+    guard: () => void,
+  ): Promise<void> {
     try {
       await sources.prefs.forget(departedShareId, guard);
     } catch (error) {

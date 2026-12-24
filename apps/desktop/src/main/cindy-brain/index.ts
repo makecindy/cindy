@@ -483,6 +483,7 @@ import {
   relocateGhostRecommendations,
 } from './ghostRecommendationStore.js';
 
+import { invalidateAgentSkillListCache } from '../maker-ipc/agentSkillListCacheCore.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
@@ -1137,7 +1138,7 @@ import {
   registerByokImageChannels,
 } from './byokImageChannel.js';
 import { createCustomImageChannel, registerCustomImageChannels } from './customImageChannel.js';
-import { byokMediaModels, isByokMediaModelPaused, resolveByokMediaConnection } from '../model-access/byokMedia.js';
+import { byokMediaModels, byokMediaOwnerScope, isByokMediaModelPaused, resolveByokMediaConnection } from '../model-access/byokMedia.js';
 import { readByokCredential, readByokInferenceBase, readByokPluginDirectory, boundByokModelsForRecord, hasUnidentifiedByokPluginBinding, matchesByokBindingId, setByokPluginInstallState } from '../model-access/byokCredentials.js';
 import type { AgentKind } from '@cindy/model-providers';
 import { resolveCustomMediaConnection, isCustomVideoProvider, customMediaAgents as declaredCustomMediaAgents, customMediaGuideProtocol, mediaGuideScope, mediaGuideTarget, isCustomMediaGuideProvider } from './customMediaConnection.js';
@@ -6571,7 +6572,7 @@ configureProviderMediaRuntime({
   resolveHttpConnection: (providerId, modelId, capability, agent) => {
     if (getActiveCatalog().providers.some(provider => provider.id === providerId && provider.source === 'organization')) {
       return resolveByokMediaConnection(providerId, modelId, capability, agent,
-        () => isGhostBoundaryPending() ? null : activeOwnerScopeKey());
+        () => byokMediaOwnerScope(getActiveAppSession(), isGhostBoundaryPending()));
     }
     const kind = capability.startsWith('image.') ? 'image' : capability === 'audio.generate' ? 'audio' : 'video';
     const options = {
@@ -12728,6 +12729,7 @@ function broadcastGhostsChanged(
   const visible = available.map((ghost) =>
     projectGhostForRenderer(ghost, timestampsById?.get(installedGhostStoragePart(ghost)), batch),
   );
+  invalidateAgentSkillListCache();
   broadcastGhostWindowPush('ghosts:changed', { ghosts: visible, rosterChanged: !opts?.projectionOnly });
   notifyMobilePluginsChanged();
   if (ghostsChangedObserver) {

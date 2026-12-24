@@ -1078,3 +1078,21 @@ it('uses indexed status with legacy Worker identity and respects includeArchived
     expect((await search(false, reachable)).results.map(item => item.session.id)).toEqual(['ordinary']);
   }
 });
+
+it('folds Greek final sigma consistently in cached device search and project alias matching', () => {
+  const cached = [
+    session({ id: 'greek-title', title: 'ΟΣΑ planning' }),
+    session({ id: 'greek-preview', title: 'Other', preview: 'follow οδος route' }),
+    session({ id: 'greek-alias', title: 'Plain', workspaceKind: 'project', workingDir: '/greek' }),
+  ];
+  const aliases = new Map([['device:dev-a:/greek', 'ΟΔΟΣ']]);
+  expect(
+    searchCachedDeviceSessions(studio, { query: 'ΟΣ' }, cached, aliases).results.map((item) => item.session.id).sort(),
+  ).toEqual(['greek-alias', 'greek-preview', 'greek-title']);
+  expect(
+    searchCachedDeviceSessions(studio, { query: 'ΟΔΟΣ' }, cached, aliases).results.map((item) => item.session.id).sort(),
+  ).toEqual(['greek-alias', 'greek-preview']);
+  expect(
+    searchCachedDeviceSessions(studio, { query: 'οδοσ' }, cached, aliases).results.map((item) => item.session.id).sort(),
+  ).toEqual(['greek-alias', 'greek-preview']);
+});

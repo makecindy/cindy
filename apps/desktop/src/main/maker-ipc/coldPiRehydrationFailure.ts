@@ -39,6 +39,30 @@ export class ColdPiRehydrationError extends Error {
   }
 }
 
+const CUSTOM_PROVIDER_ID_RE = /^[a-z0-9_-]{1,40}$/;
+const SPLIT_SUBSCRIPTION_PROVIDER_ID_RE = /^(openai|anthropic)-sub-[a-f0-9]{8}$/;
+const RESERVED_BUILTIN_PROVIDER_IDS = new Set(['anthropic', 'openai', 'gemini', 'xai', 'xd', 'cindy']);
+
+export async function isMissingSavedCustomProvider(input: {
+  providerId: string | null | undefined;
+  providers: readonly { id: string }[];
+  providerExists: (id: string) => Promise<boolean>;
+}): Promise<boolean> {
+  const { providerId } = input;
+  if (
+    !providerId ||
+    !CUSTOM_PROVIDER_ID_RE.test(providerId) ||
+    SPLIT_SUBSCRIPTION_PROVIDER_ID_RE.test(providerId) ||
+    RESERVED_BUILTIN_PROVIDER_IDS.has(providerId) ||
+    isByokProviderId(providerId) ||
+    input.providers.some(provider => provider.id === providerId)
+  ) {
+    return false;
+  }
+  const exists = await input.providerExists(providerId).catch(() => undefined);
+  return exists === false;
+}
+
 export async function describeMissingColdPiConnection(input: {
   error: unknown;
   currentProviderId: string | null | undefined;
@@ -49,11 +73,14 @@ export async function describeMissingColdPiConnection(input: {
   const { error, currentProviderId } = input;
   if (!(error instanceof ColdPiRehydrationError) || error.category !== 'bootstrap-failed') return null;
   const cause = error.cause instanceof AgentStartupStoppedError ? error.cause.cause : error.cause;
-  if (!(cause instanceof PiByomRouteAbsentError) || cause.providerId !== currentProviderId ||
-      !currentProviderId || !/^[a-z0-9_-]{1,40}$/.test(currentProviderId) ||
-      isByokProviderId(currentProviderId) || input.providers.some(provider => provider.id === currentProviderId)) return null;
-  const exists = await input.providerExists(currentProviderId).catch(() => undefined);
-  if (exists !== false) return null;
+  if (!(cause instanceof PiByomRouteAbsentError) || cause.providerId !== currentProviderId) return null;
+  if (!await isMissingSavedCustomProvider({
+    providerId: currentProviderId,
+    providers: input.providers,
+    providerExists: input.providerExists,
+  })) {
+    return null;
+  }
   return {
     category: 'current-provider-missing',
     detail: `the previous model connection '${currentProviderId}' is missing on this computer` +

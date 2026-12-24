@@ -147,11 +147,12 @@ export function ToolActivityRow({ label, status, hasError, hasDetails, blockId, 
     playHaptic('selection');
     toggle();
   }, [toggle]);
+  const state = node?.state ?? (status === 'running' ? 'running' : hasError ? 'error' : 'completed');
   const Chevron = expanded ? ChevronDown : ChevronRight;
   return <View style={styles.toolRow} testID="message.toolRow">
     <Pressable accessibilityRole="button"
       accessibilityLabel={t(expanded ? 'message.renderer.collapseRow' : 'message.renderer.expandRow', { label })}
-      accessibilityValue={node && { text: t(workStepStatusKey[node.state]) }}
+      accessibilityValue={{ text: t(workStepStatusKey[state]) }}
       accessibilityState={{ expanded, selected: node?.live || undefined }} disabled={!hasDetails} hitSlop={{ bottom: 10, top: 10 }}
       onPress={handleToggle} style={({ pressed }) => [styles.toolRowHeader, node && workStepLayout.header, pressed && hasDetails && { opacity: 0.72 }]}
       testID="message.toolRowToggle">
