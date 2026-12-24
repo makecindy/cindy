@@ -2163,7 +2163,7 @@ describe('pinned card attention dot accessible name', () => {
     expect(exposedNames()).toEqual([]);
   });
 
-  const page = (phase: 'needs-interaction' | 'completed' | 'error'): Session => ({
+  const page = (phase: 'running' | 'needs-interaction' | 'completed' | 'error'): Session => ({
     ...pinned, source: 'plugin-page', pluginPageActivityPhase: phase,
   });
   const awaitingRows = (count: number) => screen.queryAllByRole('button', {
@@ -2173,11 +2173,26 @@ describe('pinned card attention dot accessible name', () => {
   it.each(kinds)('shows and announces the current plugin page wait once when the unread kind is %s', (kind) => {
     mocks.attentionKindBySession.set(pinned.id, kind);
     const card = draw('card', page('needs-interaction'), true);
-    expect(card.container.querySelector('[class*="bg-[var(--card-status-awaiting)]"]')).not.toBeNull();
-    expect(card.container.querySelector('[class*="bg-[var(--card-status-error)]"]')).toBeNull();
+    const indicators = card.container.querySelectorAll('[data-sidebar-right-status]');
+    expect(indicators).toHaveLength(1);
+    expect(indicators[0]?.getAttribute('data-sidebar-right-status')).toBe('awaiting');
+    expect(indicators[0]?.getAttribute('aria-hidden')).toBe('true');
+    expect((indicators[0]?.firstElementChild as HTMLElement | null)?.style.backgroundColor).toBe(
+      'var(--card-status-awaiting)',
+    );
     expect(exposedNames()).toEqual(['awaiting']);
     expect(awaitingRows(1)).toHaveLength(1);
     expect(screen.getByText(names.awaiting).closest('.sr-only')).toBeNull();
+  });
+
+  it('shows only the running indicator when a pinned plugin page retries after an unread error', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'error');
+    const card = draw('card', page('running'), true);
+    const indicators = card.container.querySelectorAll('[data-sidebar-right-status]');
+    expect(indicators).toHaveLength(1);
+    expect(indicators[0]?.getAttribute('data-sidebar-right-status')).toBe('running');
+    expect(indicators[0]?.getAttribute('aria-label')).toBe('ccAgent.sidebar.status.running');
+    expect(exposedNames()).toEqual([]);
   });
 
   it('keeps the dot name beside a specific plugin page wait', () => {
