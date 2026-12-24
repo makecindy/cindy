@@ -102,6 +102,7 @@ private struct AgentActivityMascot: View {
   let state: CindyAgentActivityAttributes.ContentState
   let size: CGFloat
   var showBadge = false
+  var showsStatusDot = false
 
   var body: some View {
     identity
@@ -112,8 +113,8 @@ private struct AgentActivityMascot: View {
             .font(.system(size: max(10, size * 0.4)))
             .foregroundStyle(.primary)
             .background(.background, in: Circle())
-        } else if showBadge || showsCompanion || hasPending {
-          Circle().fill(hasPending ? AgentActivityPalette.attention : state.tint)
+        } else if showsStatusDot || hasPending {
+          Circle().fill(showsStatusDot ? state.tint : AgentActivityPalette.attention)
             .frame(width: max(5, size * 0.3), height: max(5, size * 0.3))
             .overlay(Circle().stroke(.black, lineWidth: max(1, size * 0.06)))
         }
@@ -390,7 +391,7 @@ private enum AgentActivityPresentation {
           #endif
         }
       } minimal: {
-        AgentActivityMascot(state: state, size: 27, showBadge: true)
+        AgentActivityMascot(state: state, size: 27, showBadge: true, showsStatusDot: true)
           .accessibilityLabel(state.count > 0 ? Text(state.detail) + Text(verbatim: ", ") + agentActivityCountLabel(state) : Text(state.detail))
       }
       .keylineTint(state.tint)

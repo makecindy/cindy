@@ -750,7 +750,11 @@ describe('iOS Live Activity lock screen banner colors', () => {
 
     const mascot = between('private struct AgentActivityMascot', 'private struct AgentActivityCounts');
     expect(mascot).toContain('private var hasPending: Bool { state.attentionCount > 0 && state.status != "stale" }');
-    expect(mascot).toContain('Circle().fill(hasPending ? AgentActivityPalette.attention : state.tint)');
+    expect(mascot).toContain('} else if showsStatusDot || hasPending {');
+    expect(mascot).toContain('Circle().fill(showsStatusDot ? state.tint : AgentActivityPalette.attention)');
+    expect(mascot).not.toContain('showsCompanion || ');
+    expect(activity.match(/showsStatusDot: true/g)).toHaveLength(1);
+    expect(between('} minimal: {', '.keylineTint(state.tint)')).toContain('showBadge: true, showsStatusDot: true');
 
     const label = between('private func agentActivityCountLabel', 'private struct AgentActivityAttentionBreakdown');
     expect(label).toContain('activity.pendingCount');
