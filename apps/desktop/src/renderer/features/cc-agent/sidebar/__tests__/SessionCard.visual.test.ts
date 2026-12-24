@@ -47,6 +47,12 @@ function render(element: ReactElement) {
   return renderDom(element, { wrapper: Tooltip.Provider });
 }
 
+async function flushScheduledFrame(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  });
+}
+
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   dropdownMenuOpen: false,
@@ -403,7 +409,7 @@ describe('SessionCard visual cases', () => {
     },
   );
 
-  it('scrolls a text row into nearest view only when it becomes active', () => {
+  it('scrolls a text row into nearest view only when it becomes active', async () => {
     const props = {
       session: sessionCardVisualCases[0].session,
       isActive: false,
@@ -421,6 +427,7 @@ describe('SessionCard visual cases', () => {
     expect(scrollIntoView).not.toHaveBeenCalled();
 
     view.rerender(createElement(SessionItem, { ...props, isActive: true }));
+    await flushScheduledFrame();
     expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', behavior: 'smooth' });
     expect(scrollIntoView.mock.contexts).toEqual([row]);
 
@@ -456,13 +463,14 @@ describe('SessionCard visual cases', () => {
     const sidebar = (pinned: boolean, place: Place) => createElement(Sidebar, { pinned, place });
     const scrollIntoView = vi.mocked(HTMLElement.prototype.scrollIntoView);
     const view = render(sidebar(true, 'pinned'));
-    await Promise.resolve();
+    await flushScheduledFrame();
     scrollIntoView.mockClear();
 
     view.rerender(sidebar(false, 'main'));
     expect(scrollIntoView).not.toHaveBeenCalled();
 
     view.rerender(sidebar(true, 'pinned'));
+    await flushScheduledFrame();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
 
     scrollIntoView.mockClear();
@@ -475,6 +483,7 @@ describe('SessionCard visual cases', () => {
 
     view.rerender(sidebar(false, 'none'));
     view.rerender(sidebar(false, 'main'));
+    await flushScheduledFrame();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
