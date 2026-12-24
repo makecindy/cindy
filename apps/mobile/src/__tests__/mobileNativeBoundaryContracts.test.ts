@@ -766,7 +766,8 @@ describe('iOS Live Activity lock screen banner colors', () => {
     expect(leading.match(/pendingDot: true/g)).toHaveLength(3);
     expect(leading).toContain('.padding(.trailing, limited ? 3 : 0)');
     const minimal = between('} minimal: {', '.keylineTint(state.tint)');
-    expect(minimal).toContain('showBadge: true, pendingDot: true');
+    expect(minimal).toContain('showBadge: true, pendingDot: true, dotInset: 3,');
+    expect(mascot).toContain('.offset(x: -dotInset, y: -dotInset)');
     expect(minimal).toContain('agentActivityCountLabel(state)');
     expect(minimal).not.toContain('.accessibilityLabel(');
     expect(activity.match(/pendingDot: true/g)).toHaveLength(4);

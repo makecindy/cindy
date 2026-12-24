@@ -104,6 +104,7 @@ private struct AgentActivityMascot: View {
   let size: CGFloat
   var showBadge = false
   var pendingDot = false
+  var dotInset: CGFloat = 0
   var accessibilityText: Text?
 
   var body: some View {
@@ -119,6 +120,7 @@ private struct AgentActivityMascot: View {
           Circle().fill(badgeTint)
             .frame(width: max(5, size * 0.3), height: max(5, size * 0.3))
             .overlay(Circle().stroke(.black, lineWidth: max(1, size * 0.06)))
+            .offset(x: -dotInset, y: -dotInset)
         }
       }
       .accessibilityLabel(accessibilityText ?? Text(state.detail))
@@ -409,7 +411,7 @@ private enum AgentActivityPresentation {
           #endif
         }
       } minimal: {
-        AgentActivityMascot(state: state, size: 27, showBadge: true, pendingDot: true,
+        AgentActivityMascot(state: state, size: 27, showBadge: true, pendingDot: true, dotInset: 3,
                             accessibilityText: state.count > 0 ? Text(state.detail) + Text(verbatim: ", ") + agentActivityCountLabel(state) : nil)
       }
       .keylineTint(state.tint)
