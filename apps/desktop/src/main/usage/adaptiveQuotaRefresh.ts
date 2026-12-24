@@ -1,3 +1,5 @@
+import { PROVIDER_GROUP_USAGE_MAX_AGE_MS } from '../provider-group/usage.js';
+
 export interface AdaptiveQuotaRefreshTiming {
   activeThrottleMs: number;
   idleThrottleMs: number;
@@ -24,6 +26,13 @@ export const ADAPTIVE_QUOTA_TIERS = {
   claudeCli: {
     activeThrottleMs: 3 * 60_000,
     idleThrottleMs: 30 * 60_000,
+    resetMinIntervalMs: 3 * 60_000,
+    failureBackoffInitialMs: 5 * 60_000,
+    failureBackoffMaxMs: 30 * 60_000,
+  },
+  openAiSubscription: {
+    activeThrottleMs: 3 * 60_000,
+    idleThrottleMs: PROVIDER_GROUP_USAGE_MAX_AGE_MS,
     resetMinIntervalMs: 3 * 60_000,
     failureBackoffInitialMs: 5 * 60_000,
     failureBackoffMaxMs: 30 * 60_000,
@@ -69,34 +78,27 @@ export function shouldAllowManualQuotaRefresh(input: {
   return now - lastAttemptAt >= cooldownMs;
 }
 
-export function shouldRefreshAdaptiveQuota(input: AdaptiveQuotaRefreshInput): boolean {
+export function adaptiveQuotaRefreshDeadline(input: AdaptiveQuotaRefreshInput): number {
   const { now, lastRefreshAt, timing } = input;
-  if (input.backoffUntil !== undefined && input.backoffUntil > 0) {
-    if (input.backoffUntil > now) {
-      return false;
-    }
-    return true;
-  }
-  if (!Number.isFinite(lastRefreshAt) || lastRefreshAt <= 0) {
-    return true;
-  }
-  if (lastRefreshAt > now + CLOCK_BACKWARD_TOLERANCE_MS) {
-    return true;
-  }
+  if (input.backoffUntil !== undefined && input.backoffUntil > 0) return Math.max(input.backoffUntil, now);
+  if (!Number.isFinite(lastRefreshAt) || lastRefreshAt <= 0) return now;
+  if (lastRefreshAt > now + CLOCK_BACKWARD_TOLERANCE_MS) return now;
   const age = Math.max(0, now - lastRefreshAt);
-
   if (input.resetsAtMs && age >= timing.resetMinIntervalMs) {
     for (const resetAt of input.resetsAtMs) {
       if (typeof resetAt === 'number' && Number.isFinite(resetAt) && resetAt > lastRefreshAt && resetAt <= now) {
-        return true;
+        return now;
       }
     }
   }
-
   const ttl = input.hasActivitySinceRefresh || input.treatAsActive === true
     ? timing.activeThrottleMs
     : timing.idleThrottleMs;
-  return age >= ttl;
+  return lastRefreshAt + ttl;
+}
+
+export function shouldRefreshAdaptiveQuota(input: AdaptiveQuotaRefreshInput): boolean {
+  return input.now >= adaptiveQuotaRefreshDeadline(input);
 }
 
 export function nextExponentialBackoffMs(

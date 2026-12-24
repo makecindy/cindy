@@ -538,6 +538,8 @@ describe('subscription management boundary', () => {
     h.context = { controllerDeviceId: 'own-mac' };
     await invoke({ ...read, retryStatus: true });
     expect(h.execute).toHaveBeenLastCalledWith(read);
+    await invoke({ ...read, background: true });
+    expect(h.execute).toHaveBeenLastCalledWith({ ...read, background: true });
   });
 
   it('scopes anonymous scheduling to the owner and never accepts a path as a pool', async () => {

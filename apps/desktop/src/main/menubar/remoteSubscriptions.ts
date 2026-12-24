@@ -47,6 +47,7 @@ type InvokeResult = { ok: true; result: unknown } | { ok: false; error: { code: 
 
 export interface RemoteSubscriptionDeps {
   nowMs: number;
+  background?: boolean;
   listDevices(): Promise<{ devices: DeviceLinkDeviceView[] }>;
   invoke(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResult>;
   onError?(scope: string, error: unknown): void;
@@ -107,7 +108,8 @@ async function readAccount(
   failed: string[],
 ): Promise<MenubarSubscriptionInput[] | null> {
   if (isSubscriptionProvider(provider.id) || provider.subscriptionPool || provider.subscriptionAccountPool) {
-    const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{ action: 'read', providerId: provider.id }]);
+    const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL,
+      [{ action: 'read', providerId: provider.id, ...(deps.background === true ? { background: true } : {}) }]);
     if (response.ok) {
       const pool = parseRemoteSubscriptionPool(response.result, provider.id, deps.nowMs);
       if (pool.configured) {

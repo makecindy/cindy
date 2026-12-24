@@ -1736,3 +1736,33 @@ it('keeps all readable Antigravity share account windows in routing across repub
     expect(snapshot()?.subscriptions.some(source => source.id === 'share:share-one')).toBe(false);
   } finally { release(); }
 });
+
+it('sends remote subscription reads as background only on passive polls, not on an explicit refresh', async () => {
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
+  const reads: unknown[][] = [];
+  mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+    if (channel === 'maker:provider:list') return { ok: true, result: { providers: [{
+      id: 'openai', name: 'OpenAI', agents: ['codex'], connected: true, models: {},
+      remoteInvocationEnabled: true, auth: { method: 'oauth', native: 'codex' },
+    }] } };
+    if (channel === 'maker:subscription-accounts') {
+      reads.push(args);
+      return { ok: true, result: { providerId: 'openai', configured: true, strategy: 'rotate', accounts: [] } };
+    }
+    if (channel === 'maker:list-plugin-engines') return { ok: true, result: [] };
+    return { ok: true, result: [] };
+  });
+  readRemoteAndRoutes([]);
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual([[{ action: 'read', providerId: 'openai', background: true }]]);
+    overview.refresh(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual([
+      [{ action: 'read', providerId: 'openai', background: true }],
+      [{ action: 'read', providerId: 'openai' }],
+    ]);
+  } finally { release(); }
+});

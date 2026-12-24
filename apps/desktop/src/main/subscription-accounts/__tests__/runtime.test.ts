@@ -77,6 +77,7 @@ const h = vi.hoisted(() => ({
   copyOverrides: vi.fn(),
   storedUsage: new Map<string, object | null>(),
   mkdir: vi.fn(),
+  mergedReads: [] as string[],
   hardenCredentialDir: vi.fn(async () => {}),
 }));
 vi.mock(import('../../maker-host/logger-adapter.js'), async importOriginal => {
@@ -281,6 +282,24 @@ vi.mock('../nativeCli.js', () => ({
   codexAccountRpc: h.rpc,
   readNativeCodexTokens: h.tokens,
   readNativeAccountUsage: h.usage,
+  readNativeCodexAccountAndUsage: (directory: string) => {
+    const gate = Promise.withResolvers<void>();
+    const usageError = Promise.withResolvers<unknown>();
+    let usageSkipped = false;
+    h.mergedReads.push(directory);
+    const usageRead = gate.promise.then(() => h.usage('openai', directory));
+    void usageRead.catch((error: unknown) => {
+      if (!usageSkipped) usageError.resolve(error);
+    });
+    void usageRead.then(() => usageError.resolve(undefined), () => undefined);
+    return {
+      auth: h.read('openai', directory),
+      usage: usageRead.then((value) => value, () => undefined),
+      usageError: usageError.promise,
+      requestUsage: gate.resolve,
+      skipUsage: () => { usageSkipped = true; gate.reject(new Error('Codex account quota was not needed')); },
+    };
+  },
   loginNativeAccount: h.login,
   createNativeLongLivedToken: h.tokenCreate,
   removeNativeLongLivedToken: h.tokenRemove,
@@ -446,7 +465,7 @@ import { AccountServiceUnreachableError, CodexAccountReadClosedError, runCodexAc
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity.js';
 import { createCodexRateLimitResetService } from '../../usage/codexRateLimitReset.js';
 import { CodexResetAutoUse, DEFAULT_CODEX_RESET_AUTO_USE } from '../../usage/codexResetAutoUse.js';
-import { providerGroupMemberUsageState, providerGroupCodexUsageFromReads, providerGroupUsageSnapshot } from '../../provider-group/usage.js';
+import { providerGroupMemberUsageState, providerGroupCodexUsageFromReads, providerGroupUsageSnapshot, PROVIDER_GROUP_USAGE_MAX_AGE_MS } from '../../provider-group/usage.js';
 import { readLegacySubscriptionQuota } from '../legacyQuota.js';
 import { withSubscriptionAccounts } from '../agent.js';
 import { getSessionSubscriptionAccount, getSessionSubscriptionAccountSignal, registerSessionSubscriptionAccount, poolFailuresAfterOutput, isLocalAccountPoolTurn } from '../session.js';
@@ -536,6 +555,7 @@ import { POOL_PARITY_GOLDEN } from './poolSchedulingParityGolden.js';
 const account = (id: string) => ({ id, paused: false, limit: 1, weight: 1 });
 let generation = 0;
 beforeEach(() => {
+  h.mergedReads = [];
   h.apiMembers = [];
   h.apiAllowed = true;
   h.apiAutoSwitch = true;
@@ -12705,6 +12725,175 @@ describe('pooled OpenAI passive quota snapshots', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+});
+
+describe('pooled OpenAI idle subscription snapshots', () => {
+  const quota = { codexUsage: { appServerBuckets: { codex: { usedPercent: 1, limit: 10 } } } };
+  const passive = () => readSubscriptionPool('openai', false, undefined, undefined, { passive: true });
+
+  it('backs off while idle and refreshes again after activity or a forced refresh', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('second')] };
+      h.usage.mockResolvedValue(quota);
+      await passive();
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      now += 4 * 60_000;
+      await passive();
+      expect(h.usage).toHaveBeenCalledTimes(2);
+      now += 7 * 60_000;
+      await passive();
+      expect(h.usage).toHaveBeenCalledTimes(4);
+      await readSubscriptionPoolAccountUsages('openai');
+      expect(h.usage).toHaveBeenCalledTimes(4);
+
+      now += 2 * 60_000;
+      await passive();
+      expect(h.usage).toHaveBeenCalledTimes(4);
+
+      const lease = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+      observeSubscriptionAccountUsage(lease!.account,
+        { limitId: 'codex', primary: { usedPercent: 40, windowMinutes: 300, resetsAt: now / 1000 + 3600 } });
+      lease!.release();
+      now += 4 * 60_000;
+      await passive();
+      expect(h.usage).toHaveBeenCalledTimes(5);
+      expect(h.usage.mock.calls.at(-1)?.[1]).toBe('openai/default');
+
+      now += 60_000;
+      await refreshSubscriptionPool('openai', true);
+      expect(h.usage).toHaveBeenCalledTimes(7);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps the passive snapshot inside the shared quota freshness limit', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+      const bucket = () => ({ codexUsage: { appServerBuckets: { codex: {
+        limitId: 'codex', updatedAt: now,
+        primary: { usedPercent: 20, windowMinutes: 300, resetsAt: now / 1000 + 3600 }, secondary: null,
+      } }, webSnapshot: null } });
+      h.usage.mockResolvedValue(bucket());
+      await passive();
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += PROVIDER_GROUP_USAGE_MAX_AGE_MS + 60_000;
+      h.usage.mockResolvedValue(bucket());
+      await passive();
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      const shared = await readSubscriptionPoolAccountUsages('openai');
+      const published = shared?.[0]?.usage?.codexUsage?.appServerBuckets?.codex?.updatedAt ?? 0;
+      expect(published).toBe(now);
+      expect(now - published).toBeLessThanOrEqual(PROVIDER_GROUP_USAGE_MAX_AGE_MS);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('refreshes a quota window early once it has reset', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+      const bucket = (resetsAt: number) => ({ codexUsage: { appServerBuckets: { codex: {
+        limitId: 'codex', updatedAt: now,
+        primary: { usedPercent: 90, windowMinutes: 300, resetsAt }, secondary: null,
+      } }, webSnapshot: null } });
+      h.usage.mockResolvedValue(bucket(now / 1000 + 600));
+      await passive();
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 4 * 60_000;
+      await passive();
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 7 * 60_000;
+      h.usage.mockResolvedValue(bucket(now / 1000 + 300));
+      await passive();
+      expect(h.usage).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('skips paused accounts in background reads and keeps them in settings reads', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('second')] };
+      h.pools.openai.accounts[1]!.paused = true;
+      h.usage.mockResolvedValue(quota);
+
+      const cold = await readSubscriptionPool('openai', false, undefined, undefined, { passive: true });
+      expect(cold.accounts.map(entry => [entry.id, entry.paused, entry.status]))
+        .toEqual([['default', false, 'ready'], ['second', true, 'signed-out']]);
+      expect(h.read.mock.calls.map(([, directory]) => directory)).toEqual(['openai/default']);
+
+      const settings = await runSubscriptionAccountCommand({ action: 'read', providerId: 'openai' });
+      expect(settings.accounts.map(entry => [entry.id, entry.status])).toEqual([['default', 'ready'], ['second', 'ready']]);
+
+      now += 31 * 60_000;
+      const warm = await readSubscriptionPool('openai', false, undefined, undefined, { passive: true });
+      expect(warm.accounts.map(entry => [entry.id, entry.status])).toEqual([['default', 'ready'], ['second', 'ready']]);
+      expect(h.read.mock.calls.at(-1)?.[1]).toBe('openai/default');
+
+      const reads = h.read.mock.calls.length;
+      await readSubscriptionPoolModelAvailability('openai', 'gpt-6');
+      expect(h.read).toHaveBeenCalledTimes(reads);
+
+      const forced = await refreshSubscriptionPool('openai', true);
+      expect(forced.accounts.map(entry => [entry.id, entry.status])).toEqual([['default', 'ready'], ['second', 'ready']]);
+      expect(h.read).toHaveBeenCalledTimes(reads + 2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps the unpaused duplicate profile active when a paused sibling collapses into it', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('duplicate')] };
+      h.tokens.mockImplementation(async () => ({ chatgptAccountId: 'workspace-a', canDispatch: () => true }));
+      const bucket = (usedPercent: number) => ({ codexUsage: { appServerBuckets: { codex: {
+        limitId: 'codex', updatedAt: now,
+        primary: { usedPercent, windowMinutes: 300, resetsAt: now / 1000 + 3600 }, secondary: null,
+      } }, webSnapshot: null } });
+      h.usage.mockResolvedValue(bucket(20));
+      const warmed = await refreshSubscriptionPool('openai', true);
+      expect(warmed.accounts).toHaveLength(1);
+      expect(warmed.accounts[0]?.usage?.codex?.buckets.codex?.primary?.usedPercent).toBe(20);
+
+      h.pools.openai.accounts[0]!.paused = true;
+      h.usage.mockResolvedValue(bucket(70));
+      h.read.mockClear();
+      now += 31 * 60_000;
+
+      const passive = await readSubscriptionPool('openai', false, undefined, undefined, { passive: true });
+      expect(passive.accounts).toHaveLength(1);
+      expect(passive.accounts[0]).toMatchObject({ id: 'duplicate', paused: false, status: 'ready' });
+      expect(passive.accounts[0]?.usage?.codex?.buckets.codex?.primary?.usedPercent).toBe(70);
+      expect(h.read.mock.calls.map(([, directory]) => directory)).toEqual(['openai/duplicate']);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('reads an account and its quota in one process', async () => {
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+    h.usage.mockResolvedValue(quota);
+    await readSubscriptionPool('openai');
+    expect(h.mergedReads).toHaveLength(1);
+    expect(h.read).toHaveBeenCalledTimes(1);
+    expect(h.usage).toHaveBeenCalledTimes(1);
   });
 });
 

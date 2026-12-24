@@ -65,6 +65,7 @@ async function executeAccountCommand(
   command: SubscriptionAccountCommand,
   assertCanMerge?: () => void,
 ) {
+  const options = { passive: command.action === 'read' && command.background === true };
   const owner = activeOwnerScopeKey();
   const assertCurrent = () => {
     if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription accounts changed');
@@ -76,7 +77,7 @@ async function executeAccountCommand(
     if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
       throw new Error('Subscription accounts changed');
   }
-  let result = await runSubscriptionAccountCommand(command, assertCanMerge);
+  let result = await runSubscriptionAccountCommand(command, assertCanMerge, undefined, options);
   const kind = result.kind ?? resolveSubscriptionPoolProvider(command.providerId)?.kind;
   if (
     command.action === 'read' &&
@@ -102,7 +103,7 @@ async function executeAccountCommand(
         ? readAccountBinding(`native:${meta.sdkSessionId}`, kind)?.accountId
         : undefined;
       if (result.boundAccountId && !result.accounts.some(account => account.id === result.boundAccountId)) {
-        result = await readSubscriptionPool(command.providerId, false, command.taskId, meta?.sdkSessionId);
+        result = await readSubscriptionPool(command.providerId, false, command.taskId, meta?.sdkSessionId, options);
         assertCurrent();
       }
     }
