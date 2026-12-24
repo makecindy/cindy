@@ -228,3 +228,37 @@ it('explains a local standby host and refreshes the task after takeover', async 
   expect(screen.queryByText('settings.devices.standbyHint')).toBeNull();
   expect(state.host.mock.calls.map(([command]) => command.action)).toEqual(['state', 'state']);
 });
+
+it('hides retention settings for an older host', async () => {
+  await openWindow();
+  await screen.findByText('sharedTask.hostOfflineNote');
+  expect(screen.queryByRole('checkbox', { name: 'sharedTask.retentionPermanent' })).toBeNull();
+});
+
+it('saves permanent retention for this task and keeps the previous minutes when unchecked', async () => {
+  const initial = { ...detail, offlineRetention: { minutes: 30, permanent: false } };
+  state.host.mockImplementation(async command => command.action === 'state'
+    ? { available: true, detail: initial }
+    : { ...initial, revision: 2, offlineRetention: command.retention });
+  await openWindow();
+  const checkbox = () => screen.getByRole('checkbox', { name: 'sharedTask.retentionPermanent' }) as HTMLInputElement;
+  const minutes = () => screen.getByRole('spinbutton', { name: 'sharedTask.retentionMinutes' }) as HTMLInputElement;
+  const save = () => screen.getByRole('button', { name: 'common.save' }) as HTMLButtonElement;
+  expect(checkbox().checked).toBe(false);
+  expect(save().disabled).toBe(true);
+  fireEvent.change(minutes(), { target: { value: '1441' } });
+  expect(save().disabled).toBe(true);
+  fireEvent.change(minutes(), { target: { value: '45' } });
+  fireEvent.click(checkbox());
+  expect(minutes().disabled).toBe(true);
+  expect(screen.getByText('sharedTask.retentionPermanentHint')).toBeTruthy();
+  await act(async () => { fireEvent.click(save()); });
+  expect(state.host).toHaveBeenCalledWith({ action: 'offlineRetention', sharedTaskId: 'st1', retention: { minutes: 45, permanent: true } });
+  expect(checkbox().checked).toBe(true);
+  expect(save().disabled).toBe(true);
+  fireEvent.click(checkbox());
+  expect(minutes().disabled).toBe(false);
+  expect(minutes().value).toBe('45');
+  await act(async () => { fireEvent.click(save()); });
+  expect(state.host).toHaveBeenCalledWith({ action: 'offlineRetention', sharedTaskId: 'st1', retention: { minutes: 45, permanent: false } });
+});

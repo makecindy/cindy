@@ -23,7 +23,7 @@ const read = { channel: 'local-db:messages:list', args: ['task'] };
 const subscribe = { channel: 'device-link:subscribe', args: [{ topics: ['session:task'] }] };
 let detail: SharedTaskDetail;
 let host: SharedTaskHost;
-const api = { create: vi.fn(), list: vi.fn(), get: vi.fn(), invite: vi.fn(), join: vi.fn(), remove: vi.fn(), leave: vi.fn(), close: vi.fn() };
+const api = { create: vi.fn(), list: vi.fn(), get: vi.fn(), setOfflineRetention: vi.fn(), invite: vi.fn(), join: vi.fn(), remove: vi.fn(), leave: vi.fn(), close: vi.fn() };
 
 function client() {
   return {

@@ -1,4 +1,4 @@
-import type { SharedTaskHostCommand, SharedTaskHostState } from '@cindy/device-link';
+import { parseSharedTaskOfflineRetention, type SharedTaskHostCommand, type SharedTaskHostState } from '@cindy/device-link';
 import type { SharedTaskHost } from './sharedTaskHost.js';
 import { requireString, throwIpcError } from '../utils/ipcValidate.js';
 
@@ -83,6 +83,11 @@ export async function executeSharedTaskHostCommand(raw: unknown, deps: {
   const host = deps.host();
   if (input.action === 'open') return { sharedTaskId: await host.open(sharedTaskIdentifier(input.sessionId)) };
   const sharedTaskId = sharedTaskIdentifier(input.sharedTaskId);
+  if (input.action === 'offlineRetention') {
+    const retention = parseSharedTaskOfflineRetention(input.retention);
+    if (!retention) throwIpcError('INVALID_PARAMS', 'Invalid shared task retention');
+    return host.setOfflineRetention(sharedTaskId, retention);
+  }
   if (input.action === 'invite') return host.invite(sharedTaskId);
   if (input.action === 'close') { await host.close(sharedTaskId); return { ok: true }; }
   if (input.action === 'remove') { await host.remove(sharedTaskId, sharedTaskIdentifier(input.memberId)); return { ok: true }; }

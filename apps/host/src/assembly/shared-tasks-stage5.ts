@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
-import { SHARED_TASK_CAPABILITY, parseSharedTaskSnapshot, sharedTaskHostPeer, type SharedTaskDetail } from '@cindy/device-link';
+import { SHARED_TASK_CAPABILITY, parseSharedTaskSnapshot, sharedTaskHostPeer, type SharedTaskDetail, type SharedTaskOfflineRetention } from '@cindy/device-link';
 import type { AgentNetClient } from '@cindy/agent-net-relay/client';
 import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { captureDomainAdmission, type DomainAdmissionLease } from './domain-admission.js';
@@ -283,6 +283,9 @@ export async function startHostSharedTasks(resources: SharedTaskResources, optio
       override refresh(id: string) { return this.runForShare(id, () => super.refresh(id)); }
       override close(id: string) { return this.runForShare(id, () => super.close(id)); }
       override invite(id: string) { return this.runForShare(id, () => super.invite(id)); }
+      override setOfflineRetention(id: string, value: SharedTaskOfflineRetention) {
+        return this.runForShare(id, () => super.setOfflineRetention(id, value));
+      }
       override remove(id: string, member: string) { return this.runForShare(id, () => super.remove(id, member)); }
     }
     const authority = host = new SessionHost({

@@ -4,7 +4,7 @@ import { identityFromSeed, signature, verifyCertificate, verifyDelegation } from
 import { agentNetSharingSubject } from '@cindy/agent-net-protocol';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { buildSharedTaskInvitationLink, createSharedTaskApi, parseSharedTaskInvitation, sharedTaskAccountName,
-  type SharedTaskListing } from '@cindy/device-link';
+  type SharedTaskListing, type SharedTaskOfflineRetention } from '@cindy/device-link';
 import type { AgentNetSharingRoute } from '../../desktop/src/main/device-link/agentNetSharing.js';
 import type { SharingVaultCodec } from '../../desktop/src/main/device-link/agentNetSharingVaultCore.js';
 import { agentNetShareOriginKey as originKey, createHostAgentNetShareRoutes, sameAgentNetShareOrigin as sameOrigin,
@@ -147,6 +147,7 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
       }
       return detail;
     },
+    setOfflineRetention: (id: string, retention: SharedTaskOfflineRetention) => api(id).setOfflineRetention(id, retention),
     remove: (id: string, member: string) => api(id).remove(id, member),
     close: (id: string) => api(id).close(id),
     async leave(id: string) {

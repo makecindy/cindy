@@ -9,6 +9,7 @@ import {
   type SharedTaskHostState, type SharedTaskListItem, type SharedTaskOwnedItem,
 } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
+import { SharedTaskOfflineRetention } from './SharedTaskOfflineRetention';
 import { sharedTasksSettings } from '@/components/settings/SharedTasks.settings-search';
 import { useSettingsSearchNavigation } from '@/components/settings/SettingsSearchNavigation';
 import { FormField } from '@/components/ui/form-field';
@@ -461,7 +462,20 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
             <div className="min-w-0 flex-1"><p className="break-words text-13 font-medium">{name}</p><p className="text-11 text-[var(--text-secondary)]">{t('sharedTask.roleGuest')}</p></div>
             <Button variant="secondary" tone="danger" disabled={busy} className="px-3 text-12" onClick={() => ask({ kind: 'remove', target: { ...target }, sharedTaskId: detail.sharedTaskId, memberId: member.memberId, name, title: detail.title })}>{t('sharedTask.removeShort')}</Button></div>;
         })}
-        <div className="mt-4 border-t border-[var(--border-default)] pt-4">{notice(t(target.deviceId ? 'sharedTask.remoteHostOfflineNote' : 'sharedTask.hostOfflineNote'), true)}</div>
+        <div className="mt-4 border-t border-[var(--border-default)] pt-4">
+          {detail.offlineRetention ? <SharedTaskOfflineRetention
+            key={`${detail.sharedTaskId}:${detail.offlineRetention.minutes}:${detail.offlineRetention.permanent}`}
+            value={detail.offlineRetention} busy={busy} onSave={retention => void run(async current => {
+              const saved = await host(target, { action: 'offlineRetention', sharedTaskId: detail.sharedTaskId, retention }) as SharedTaskDetail;
+              if (!current()) return;
+              if (saved.sharedTaskId !== detail.sharedTaskId || saved.sessionId !== target.sessionId
+                  || saved.offlineRetention?.permanent !== retention.permanent || saved.offlineRetention.minutes !== retention.minutes) {
+                throw new Error('Shared task retention changed');
+              }
+              setState(previous => previous?.detail?.sharedTaskId === saved.sharedTaskId && previous.detail.revision <= saved.revision
+                ? { ...previous, detail: saved } : previous);
+            })} /> : notice(t(target.deviceId ? 'sharedTask.remoteHostOfflineNote' : 'sharedTask.hostOfflineNote'), true)}
+        </div>
         <div className="mt-6 flex justify-center border-t border-[var(--border-default)] pt-5"><Button variant="secondary" size="lg" disabled={busy} className="w-full text-[var(--error-fg)]" onClick={closeCurrent}>{t('sharedTask.cancelSharing')}</Button></div>
       </>}
   </>;
