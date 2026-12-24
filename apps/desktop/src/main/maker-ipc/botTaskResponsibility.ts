@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { botProfileDir } from './botProfileFolder.js';
 import { getDbClient } from '../localDb/client/current.js';
-import { listBotDelegationChildIds } from './botDelegationHistory.js';
+import { listBotDelegationChildIds, listBotDelegationChildIdsForBots } from './botDelegationHistory.js';
 
 export type TaskResponsibilities = Record<string, { responsible: boolean; updatedAt: string; created?: boolean }>;
 const MAX_RECORDS = 10_000;
@@ -95,6 +95,35 @@ export async function readBotResponsibilityScope(
     sessionIds: created.filter(id => records[id]?.responsible !== false),
     delegatedSessionIds: created,
   };
+}
+
+export async function readBotResponsibleSessionIds(
+  userDataDir: string, botIds: readonly string[], client = getDbClient(),
+): Promise<Map<string, string[] | null>> {
+  let delegated: Map<string, string[]> | null = null;
+  if (botIds.length) {
+    try {
+      delegated = await listBotDelegationChildIdsForBots(botIds, client);
+    } catch {
+      delegated = null;
+    }
+  }
+  const scopes = new Map<string, string[] | null>();
+  for (const botId of botIds) {
+    const delegatedIds = delegated?.get(botId);
+    if (!delegatedIds) {
+      scopes.set(botId, null);
+      continue;
+    }
+    try {
+      const records = await readTaskResponsibilities(userDataDir, botId);
+      const created = [...new Set([...createdSessionIds(records), ...delegatedIds])].sort();
+      scopes.set(botId, created.filter(id => records[id]?.responsible !== false));
+    } catch {
+      scopes.set(botId, null);
+    }
+  }
+  return scopes;
 }
 
 export async function collectTaskResponsibilityScopes(

@@ -8,7 +8,7 @@ import type { BotModelRoute } from '../../../shared/botModelChain.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { getDbClient } from '../client/current.js';
-import type { BotsReplaceCanonicalSessionResult } from '../client/tx/types.js';
+import type { BotsReconcileCanonicalLinksResult, BotsReplaceCanonicalSessionResult } from '../client/tx/types.js';
 import { sessionToCamel } from '../mapper.js';
 import { botProfiles, botProfileVersions, sessions } from '../schema.js';
 import { openSession } from '../sessionOpening.js';
@@ -70,6 +70,42 @@ export async function reconcileBotCanonicalLink(
     warn('canonical link reconciliation failed closed', { botId, error: String(error) });
     return { status: 'conflict', canonicalSessionId: null };
   }
+}
+
+const RECONCILE_CANONICAL_LINKS_BATCH = 200;
+
+export async function reconcileBotCanonicalLinks(
+  botIds: readonly string[],
+  client: ReturnType<typeof getDbClient>,
+  warn: CanonicalPorts['warn'],
+  assertCurrent: () => void = () => {},
+): Promise<Map<string, CanonicalLinkReconciliation | null>> {
+  const reconciled = new Map<string, CanonicalLinkReconciliation | null>();
+  const failClosed = (botId: string, error: string) => {
+    warn('canonical link reconciliation failed closed', { botId, error });
+    reconciled.set(botId, { status: 'conflict', canonicalSessionId: null });
+  };
+  for (let start = 0; start < botIds.length; start += RECONCILE_CANONICAL_LINKS_BATCH) {
+    assertCurrent();
+    const chunk = botIds.slice(start, start + RECONCILE_CANONICAL_LINKS_BATCH);
+    let results: BotsReconcileCanonicalLinksResult;
+    try {
+      results = await client.tx<BotsReconcileCanonicalLinksResult>('bots.reconcileCanonicalLinks', {
+        botIds: [...chunk],
+        now: Date.now(),
+      });
+    } catch (error) {
+      for (const botId of chunk) failClosed(botId, String(error));
+      continue;
+    }
+    for (const result of results) {
+      if (result.status === 'failed' && result.code === 'NOT_FOUND') reconciled.set(result.botId, null);
+      else if (result.status === 'failed') failClosed(result.botId, result.error);
+      else reconciled.set(result.botId, { status: result.status, canonicalSessionId: result.canonicalSessionId });
+    }
+    for (const botId of chunk) if (!reconciled.has(botId)) failClosed(botId, 'missing reconciliation result');
+  }
+  return reconciled;
 }
 
 function parseJson(value: string, fallback: Record<string, unknown> = {}): Record<string, unknown> {

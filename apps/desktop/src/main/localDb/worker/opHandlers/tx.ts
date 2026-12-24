@@ -233,6 +233,8 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
       return botsUpdateAttention(db, txArgs);
     case 'bots.reconcileCanonicalLink':
       return botsReconcileCanonicalLink(db, txArgs);
+    case 'bots.reconcileCanonicalLinks':
+      return botsReconcileCanonicalLinks(db, txArgs);
     case 'bots.replaceCanonicalSession':
       return botsReplaceCanonicalSession(db, txArgs);
     case 'bots.restoreRotatedCanonicalSession':
@@ -1553,6 +1555,31 @@ function botsReconcileCanonicalLink(
       );
     return { status: 'migrated' as const, canonicalSessionId: bot.canonicalSessionId };
   })();
+}
+
+const RECONCILE_CANONICAL_LINKS_MAX_BOTS = 200;
+
+function botsReconcileCanonicalLinks(
+  db: Database.Database,
+  args: unknown,
+): Array<
+  | ({ botId: string } & ReturnType<typeof botsReconcileCanonicalLink>)
+  | { botId: string; status: 'failed'; code?: string; error: string }
+> {
+  const p = asRecord(args, 'bots.reconcileCanonicalLinks args');
+  const now = expectNumber(p.now, 'now');
+  if (!Array.isArray(p.botIds) || p.botIds.length > RECONCILE_CANONICAL_LINKS_MAX_BOTS) {
+    throw invalidArgs(`botIds must be an array of at most ${RECONCILE_CANONICAL_LINKS_MAX_BOTS} ids`);
+  }
+  const botIds = p.botIds.map((botId) => expectString(botId, 'botIds[]'));
+  return botIds.map((botId) => {
+    try {
+      return { botId, ...botsReconcileCanonicalLink(db, { botId, now }) };
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      return { botId, status: 'failed' as const, ...(typeof code === 'string' ? { code } : {}), error: String(error) };
+    }
+  });
 }
 
 function botsPrepareRuntime(db: Database.Database, args: unknown): void {

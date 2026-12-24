@@ -756,6 +756,33 @@ describe('Bot named worker transactions', () => {
       .toBe(1);
   });
 
+  it('reconciles a roster in one call and keeps each companion outcome independent', () => {
+    for (const id of ['bot-1', 'bot-2']) {
+      tx(db, { name: 'bots.createProfile', args: {
+        id, displayName: id, description: '', avatar: '🤖', avatarColor: 'violet',
+        identitySource: 'identity', capabilitiesJson: '{}', now: 1,
+      } });
+    }
+    db.prepare(`INSERT INTO sessions
+      (id, title, workspace_kind, model, effort, permission_mode, status, total_token_usage,
+       total_cost_usd, context_tokens, context_window, fast_mode, plan_mode_enabled, agent_kind,
+       extra_dirs, source, created_at, updated_at)
+      VALUES ('legacy', 'Hermes', 'dialogue', 'claude-sonnet-4-6', 'high', 'ask', 'active',
+       0, 0, 0, 0, 0, 0, 'cc', '[]', 'bot', 2, 2)`).run();
+    db.prepare("UPDATE bot_profiles SET canonical_session_id = 'legacy' WHERE id = 'bot-1'").run();
+
+    const results = tx(db, { name: 'bots.reconcileCanonicalLinks', args: { botIds: ['bot-1', 'removed', 'bot-2'], now: 3 } });
+    expect(results).toMatchObject([
+      { botId: 'bot-1', status: 'migrated', canonicalSessionId: 'legacy' },
+      { botId: 'removed', status: 'failed' },
+      { botId: 'bot-2', status: 'missing-pointer', canonicalSessionId: null },
+    ]);
+    expect(db.prepare("SELECT session_id FROM bot_session_links WHERE bot_id = 'bot-1' AND role = 'canonical'").pluck().get())
+      .toBe('legacy');
+    expect(() => tx(db, { name: 'bots.reconcileCanonicalLinks', args: { botIds: Array.from({ length: 201 }, (_, i) => `bot-${i}`), now: 4 } }))
+      .toThrow();
+  });
+
   it('fails closed when the legacy pointer is missing or points at an existing non-canonical link', () => {
     tx(db, { name: 'bots.createProfile', args: {
       id: 'bot-1', displayName: 'Hermes', description: '', avatar: '🤖', avatarColor: 'violet',

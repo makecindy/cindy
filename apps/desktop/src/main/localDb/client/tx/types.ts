@@ -65,6 +65,7 @@ export type DbTxName =
   | 'bots.updateProfile'
   | 'bots.updateAttention'
   | 'bots.reconcileCanonicalLink'
+  | 'bots.reconcileCanonicalLinks'
   | 'bots.replaceCanonicalSession'
   | 'bots.restoreRotatedCanonicalSession'
   | 'bots.prepareRuntime'
@@ -690,6 +691,16 @@ export interface BotsReconcileCanonicalLinkArgs {
   botId: string;
   now: number;
 }
+
+export interface BotsReconcileCanonicalLinksArgs {
+  botIds: string[];
+  now: number;
+}
+
+export type BotsReconcileCanonicalLinksResult = Array<
+  | ({ botId: string } & BotsReconcileCanonicalLinkResult)
+  | { botId: string; status: 'failed'; code?: string; error: string }
+>;
 
 export interface BotsReconcileCanonicalLinkResult {
   status:
@@ -1415,6 +1426,7 @@ export type DbTxArgsByName = {
   'bots.updateProfile': BotsUpdateProfileArgs;
   'bots.updateAttention': BotsUpdateAttentionArgs;
   'bots.reconcileCanonicalLink': BotsReconcileCanonicalLinkArgs;
+  'bots.reconcileCanonicalLinks': BotsReconcileCanonicalLinksArgs;
   'bots.replaceCanonicalSession': BotsReplaceCanonicalSessionArgs;
   'bots.restoreRotatedCanonicalSession': BotsRestoreRotatedCanonicalSessionArgs;
   'bots.prepareRuntime': BotsPrepareRuntimeArgs;
@@ -1542,6 +1554,7 @@ export type DbTxResultByName = {
   'bots.updateProfile': { currentVersion: number };
   'bots.updateAttention': { changed: boolean };
   'bots.reconcileCanonicalLink': BotsReconcileCanonicalLinkResult;
+  'bots.reconcileCanonicalLinks': BotsReconcileCanonicalLinksResult;
   'bots.replaceCanonicalSession': BotsReplaceCanonicalSessionResult;
   'bots.restoreRotatedCanonicalSession': BotsRestoreRotatedCanonicalSessionResult;
   'bots.prepareRuntime': undefined;

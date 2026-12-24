@@ -7120,3 +7120,52 @@ describe('Bot capability Skill catalog', () => {
     },
   );
 });
+
+it('batches remote companion roster reads so only chat previews scale per companion', async () => {
+  for (let i = 1; i <= 12; i++) {
+    const created = await invoke('local-db:bots:create', { id: `roster-${i}`, name: `Roster ${i}`, identitySource: '', capabilities: { permissions: 'auto' } });
+    const canonical = await invoke('local-db:bots:create-canonical-session', { botId: created.id, expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
+    await createMessage(canonical.session.id, { clientId: `roster-${i}-ask`, role: 'user', content: `Ask ${i}`, createdAt: 1000 + i });
+    await createMessage(canonical.session.id, { clientId: `roster-${i}-reply`, role: 'assistant', content: `Reply ${i}`, createdAt: 2000 + i });
+  }
+  const expected = await Promise.all((await listBotRemoteResourceSources()).map((source) => getBotRemoteResourceSource(source.id)));
+  const realTx = h.tx!;
+  const txNames: string[] = [];
+  h.tx = async (name, args, assertCommit) => { txNames.push(name); return realTx(name, args, assertCommit); };
+  let reads = 0;
+  const peak = observeBotReadConcurrency(() => { reads++; });
+  try {
+    const rows = await listBotRemoteResourceSources();
+    expect(rows).toEqual(expected);
+    expect(rows.length).toBeGreaterThanOrEqual(12);
+    expect(txNames).toEqual(['bots.reconcileCanonicalLinks']);
+    const previewReads = rows.reduce((sum, row) => sum + (!row.canonicalSessionId ? 0 : row.lastMessageRole === 'assistant' ? 1 : 2), 0);
+    expect(reads).toBe(3 + previewReads);
+    expect(peak()).toBe(1);
+  } finally {
+    h.tx = realTx;
+  }
+});
+
+it('keeps the remote roster readable when a companion is deleted during the read', async () => {
+  for (const id of ['keep', 'gone']) {
+    await invoke('local-db:bots:create', { id, name: id, identitySource: '', capabilities: { permissions: 'auto' } });
+  }
+  const realTx = h.tx!;
+  h.tx = async (name, args, assertCommit) => {
+    if (name === 'bots.reconcileCanonicalLinks') {
+      h.sqlite!.pragma('foreign_keys = OFF');
+      h.sqlite!.prepare("DELETE FROM bot_profiles WHERE id = 'gone'").run();
+      h.sqlite!.pragma('foreign_keys = ON');
+    }
+    return realTx(name, args, assertCommit);
+  };
+  try {
+    const ids = (await listBotRemoteResourceSources()).map((row) => row.id);
+    expect(ids).toContain('keep');
+    expect(ids).not.toContain('gone');
+  } finally {
+    h.tx = realTx;
+  }
+  await expect(getBotRemoteResourceSource('gone')).rejects.toThrow('[NOT_FOUND]');
+});

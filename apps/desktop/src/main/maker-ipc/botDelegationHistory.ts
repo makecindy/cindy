@@ -127,6 +127,26 @@ export async function listBotDelegationChildIds(botId: string, client = getDbCli
   return [...new Set(rows.flatMap((row) => row.childSessionId ? [row.childSessionId] : []))].sort();
 }
 
+const DELEGATION_CHILD_ID_BATCH = 200;
+
+export async function listBotDelegationChildIdsForBots(
+  botIds: readonly string[],
+  client = getDbClient(),
+): Promise<Map<string, string[]>> {
+  const byBot = new Map<string, Set<string>>(botIds.map((botId) => [botId, new Set<string>()]));
+  for (let start = 0; start < botIds.length; start += DELEGATION_CHILD_ID_BATCH) {
+    const rows = await client.drizzle
+      .select({ botId: botDelegations.requestingBotId, childSessionId: botDelegations.childSessionId })
+      .from(botDelegations)
+      .where(and(
+        inArray(botDelegations.requestingBotId, botIds.slice(start, start + DELEGATION_CHILD_ID_BATCH)),
+        isNotNull(botDelegations.childSessionId),
+      ));
+    for (const row of rows) if (row.childSessionId) byBot.get(row.botId)?.add(row.childSessionId);
+  }
+  return new Map([...byBot].map(([botId, ids]) => [botId, [...ids].sort()]));
+}
+
 export async function hasExplicitSessionTaskModel(sessionId: string): Promise<boolean> {
   const [row] = await getDbClient().drizzle
     .select({ permissionSnapshotJson: botDelegations.permissionSnapshotJson })
