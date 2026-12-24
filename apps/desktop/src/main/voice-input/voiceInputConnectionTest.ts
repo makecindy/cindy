@@ -10,6 +10,7 @@ export type VoiceInputConnectionTestOptions = {
   provider: VoiceInputProviderKind;
   providerModel: string;
   configurationKey?: string;
+  apiKey?: string | null;
   createProvider: () => Promise<AsrProvider>;
   probe?: (provider: AsrProvider) => Promise<void>;
   onError?: (error: unknown) => void;
@@ -17,6 +18,7 @@ export type VoiceInputConnectionTestOptions = {
 
 let activeConnectionTest: {
   key: string;
+  apiKey: string | null | undefined;
   promise: Promise<VoiceInputConnectionTestResult>;
 } | null = null;
 
@@ -25,7 +27,9 @@ export function runSerializedVoiceInputConnectionTest(
 ): Promise<VoiceInputConnectionTestResult> {
   const key = options.configurationKey ?? `${options.provider}:${options.providerModel}`;
   if (activeConnectionTest) {
-    if (activeConnectionTest.key === key) return activeConnectionTest.promise;
+    if (activeConnectionTest.key === key && activeConnectionTest.apiKey === options.apiKey) {
+      return activeConnectionTest.promise;
+    }
     return Promise.resolve({
       ok: false,
       provider: options.provider,
@@ -36,7 +40,7 @@ export function runSerializedVoiceInputConnectionTest(
   const current = runVoiceInputConnectionTest(options).finally(() => {
     if (activeConnectionTest?.promise === current) activeConnectionTest = null;
   });
-  activeConnectionTest = { key, promise: current };
+  activeConnectionTest = { key, apiKey: options.apiKey, promise: current };
   return current;
 }
 

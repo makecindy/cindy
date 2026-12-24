@@ -33,6 +33,9 @@ const m = vi.hoisted(() => {
     cancelOfflineDownload: vi.fn(), releaseOfflineEngine: vi.fn(),
     settingsUpdated: null as null | ((before: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }, after: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }) => void),
     supportedContextFields: [] as string[],
+    outboundFetch: vi.fn(),
+    providerKey: null as string | null,
+    selectCustomAsr: false,
     customAsr: undefined as VoiceInputCustomAsrConfig | undefined,
     isOverlaySender: false,
     isTrustedTopLevelSender: false,
@@ -74,7 +77,24 @@ vi.mock('../../maker-host/index.js', () => ({ getMaker: vi.fn() }));
 vi.mock('../../maker-host/auth-adapters.js', () => ({ desktopCodexAuthAdapter: {}, readOwnerScopedXdGatewayKey: vi.fn() }));
 vi.mock('../../maker-host/runtime-configs.js', () => ({ claudeUpstreamEndpoint: () => 'https://example.invalid' }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyAccountServices: m.cloud }) }));
-vi.mock('../../secrets/providerSecretStore.js', () => ({ getProviderSecretStore: vi.fn() }));
+vi.mock('../../secrets/providerSecretStore.js', () => ({ getProviderSecretStore: vi.fn(), readCustomProviderKey: () => m.providerKey }));
+vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: m.outboundFetch }));
+vi.mock('../../maker-host/active-catalog.js', () => ({
+  getActiveCatalog: () => ({
+    providers: [{
+      id: 'configured-relay',
+      source: 'user',
+      auth: { method: 'apiKey' },
+      routing: {
+        codex: {
+          upstream: 'https://relay.example.invalid/v1',
+          wireProtocol: 'openai-responses',
+          authStrategy: 'api-key-header',
+        },
+      },
+    }],
+  }),
+}));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
   isTrustedTopLevelCindyRendererEvent: () => m.isTrustedTopLevelSender,
@@ -87,7 +107,7 @@ vi.mock('../CindyVoiceSessionClient.js', () => ({ CINDY_MANAGED_REFINER_PROVIDER
     supportsRefinementContextField(field: string) { return m.supportedContextFields.includes(field); }
   }, isCindyVoiceServiceReady: () => m.serviceReady }));
 vi.mock('../VoiceInputModelSelection.js', () => ({
-  getVoiceInputModelSelection: () => ({ asrProvider: 'litellm-volcengine-sauc-asr', refinerProvider: 'codex-gpt-5.4-mini', serviceMode: 'cindy', customAsr: m.customAsr }),
+  getVoiceInputModelSelection: () => ({ asrProvider: m.selectCustomAsr ? 'custom-realtime-asr' : 'litellm-volcengine-sauc-asr', refinerProvider: 'codex-gpt-5.4-mini', serviceMode: 'cindy', customAsr: m.customAsr }),
   voiceInputModelSelectionSignature: () => 'fixed', effectiveVoiceInputServiceMode: () => m.cloud ? 'cindy' : 'byok',
   voiceInputAsrChainForServiceMode: () => ['litellm-volcengine-sauc-asr'],
   getVoiceInputModelSelectionConfigPath: () => 'in-memory', reloadVoiceInputModelSelection: vi.fn(),
@@ -137,7 +157,11 @@ vi.mock('../global.js', () => ({ isGlobalVoiceInputOverlaySender: () => m.isOver
 vi.mock('../CodexResponsesTextModelClient.js', () => ({ CodexResponsesTextModelClient: class {}, prewarmCodexResponsesEndpoint: vi.fn() }));
 vi.mock('../ElevenLabsScribeProvider.js', () => ({ ElevenLabsScribeProvider: class {} }));
 vi.mock('../DictionaryLearningTextModelClient.js', () => ({ DictionaryLearningTextModelClient: class {} }));
-vi.mock('../LiteLlmTranscriptionProvider.js', () => ({ LiteLlmTranscriptionProvider: class {}, transcribeLiteLlmAudioFile: vi.fn() }));
+vi.mock('../LiteLlmTranscriptionProvider.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../LiteLlmTranscriptionProvider.js')>(),
+  LiteLlmTranscriptionProvider: class {},
+  transcribeLiteLlmAudioFile: vi.fn(),
+}));
 vi.mock('../LiteLlmTextModelClient.js', () => ({ LiteLlmTextModelClient: class {}, makeRefinerPromptCacheKey: vi.fn(), prewarmLiteLlmRefinerEndpoint: vi.fn() }));
 vi.mock('../RealtimeAsrWebSocketProvider.js', () => ({ RealtimeAsrWebSocketProvider: class {},
   invalidatePrewarmedRealtimeAsrWebSocketSession: vi.fn(), prewarmRealtimeAsrWebSocketSession: vi.fn() }));
@@ -177,6 +201,8 @@ beforeEach(() => {
   m.releaseOfflineEngine.mockClear();
   m.supportedContextFields = [];
   m.customAsr = undefined;
+  m.selectCustomAsr = false;
+  m.providerKey = null;
   m.isOverlaySender = false;
   m.isTrustedTopLevelSender = false;
   m.overlayTarget = null;
@@ -203,6 +229,53 @@ afterEach(async () => {
 });
 
 describe('registered main dictation lifecycle (#6656)', () => {
+  it('does not share a successful connection probe after the model provider key changes', async () => {
+    const event = windowEvent();
+    m.cloud = false;
+    m.selectCustomAsr = true;
+    m.customAsr = {
+      protocol: 'openai-http-batch',
+      websocketUrl: '',
+      model: 'whisper-1',
+      providerId: 'configured-relay',
+    };
+    m.providerKey = 'valid-test-key';
+    const started = m.deferred();
+    const release = m.deferred();
+    const fetchMock = m.outboundFetch.mockImplementation(async (_url: string, options: RequestInit) => {
+      if (new Headers(options.headers).get('Authorization') === 'Bearer valid-test-key') {
+        started.resolve();
+        await release.promise;
+        return Response.json({ text: 'test' });
+      }
+      return new Response(null, { status: 401 });
+    });
+    const first = invoke('test-connection', event);
+    try {
+      await Promise.race([
+        started.promise,
+        first.then(() => { throw new Error('Connection test ended before the configured credential was sent'); }),
+      ]);
+      const sameCredential = invoke('test-connection', event);
+      m.providerKey = 'invalid-test-key';
+      const newCredential = invoke('test-connection', event);
+      release.resolve();
+      await expect(first).resolves.toMatchObject({ ok: true });
+      await expect(sameCredential).resolves.toMatchObject({ ok: true });
+      await expect(newCredential).resolves.toMatchObject({ ok: false, reason: 'service-error' });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      await expect(invoke('test-connection', event)).resolves.toMatchObject({
+        ok: false,
+        reason: 'authentication-failed',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      release.resolve();
+      await first;
+      fetchMock.mockReset();
+    }
+  });
+
   it('rejects a standalone key update while using a model provider', async () => {
     m.customAsr = {
       protocol: 'openai-http-batch',

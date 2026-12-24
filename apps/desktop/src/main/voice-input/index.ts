@@ -873,17 +873,17 @@ function resolveActiveCustomHttpBatchConnection(customAsr: VoiceInputCustomAsrCo
 
 function voiceInputConnectionTestConfigurationKey(
   selection: VoiceInputModelSelection,
+  customHttpConnection: ReturnType<typeof resolveActiveCustomHttpBatchConnection> | null,
 ): string {
-  const customHttpConnection = isActiveCustomHttpBatchAsr(selection)
-    ? resolveActiveCustomHttpBatchConnection(selection.customAsr)
-    : null;
   return JSON.stringify({
     ownerIdentity: getActiveAppSession().dataOwnerId ?? 'local',
     serviceMode: selection.serviceMode,
     asrProvider: selection.asrProvider,
     asrProviderChain: selection.asrProviderChain,
     customAsr: selection.customAsr ?? null,
-    customHttpEndpoint: customHttpConnection?.ok ? customHttpConnection.endpointUrl : null,
+    customHttpRoute: customHttpConnection?.ok
+      ? [customHttpConnection.endpointUrl, customHttpConnection.allowUnauthenticated]
+      : customHttpConnection?.error ?? null,
     customAsrCredentialRevision,
   });
 }
@@ -2170,6 +2170,26 @@ async function buildVoiceInputModelSelectionIpcResult(
   };
 }
 
+function createCustomHttpBatchAsrProvider(
+  resolved: ReturnType<typeof resolveActiveCustomHttpBatchConnection>,
+  model: string,
+  sourceLanguage?: string,
+  recognitionHints?: AsrRecognitionHints,
+): OpenAiCompatibleTranscriptionProvider {
+  if (!resolved.ok) throw new Error(resolved.error);
+  return new OpenAiCompatibleTranscriptionProvider({
+    endpointUrl: resolved.endpointUrl,
+    apiKey: resolved.apiKey,
+    allowUnauthenticated: resolved.allowUnauthenticated,
+    model,
+    sourceLanguage,
+    recognitionHints,
+    missingCredentialMessage: resolved.source === 'provider'
+      ? 'API key is required for the selected model provider.'
+      : 'API key is required for custom HTTP batch ASR.',
+  });
+}
+
 async function createVoiceInputProvider(
   provider: VoiceInputProviderKind,
   sourceLanguage: string | undefined,
@@ -2196,19 +2216,12 @@ async function createVoiceInputProvider(
     if (!customAsr) throw new Error(profile.missingCredentialMessage);
     const recognitionHints = readCurrentAsrRecognitionHints();
     if (isCustomHttpBatchAsrProtocol(customAsr.protocol)) {
-      const resolved = resolveActiveCustomHttpBatchConnection(customAsr);
-      if (!resolved.ok) throw new Error(resolved.error);
-      return new OpenAiCompatibleTranscriptionProvider({
-        endpointUrl: resolved.endpointUrl,
-        apiKey: resolved.apiKey,
-        allowUnauthenticated: resolved.allowUnauthenticated,
-        model: customAsr.model,
+      return createCustomHttpBatchAsrProvider(
+        resolveActiveCustomHttpBatchConnection(customAsr),
+        customAsr.model,
         sourceLanguage,
         recognitionHints,
-        missingCredentialMessage: resolved.source === 'provider'
-          ? 'API key is required for the selected model provider.'
-          : 'API key is required for custom HTTP batch ASR.',
-      });
+      );
     }
     if (!getProviderSecretStore().has('voice-asr')) throw new Error(profile.missingCredentialMessage);
     return new RealtimeAsrWebSocketProvider(buildCustomRealtimeAsrProviderOptions(
@@ -2557,7 +2570,9 @@ export function registerVoiceInputIpc(): void {
       const selection = readActiveVoiceInputModelSelection('connection-test');
       const provider = selection.asrProvider;
       const profile = getVoiceInputAsrProfile(provider);
-      const providerModel = resolveVoiceInputProviderModel(provider);
+      const providerModel = provider === 'custom-realtime-asr'
+        ? selection.customAsr?.model ?? profile.model
+        : profile.model;
 
       if (
         !isVoiceInputByokMode()
@@ -2572,15 +2587,24 @@ export function registerVoiceInputIpc(): void {
         };
       }
 
+      const customHttpConnection = isActiveCustomHttpBatchAsr(selection)
+        ? resolveActiveCustomHttpBatchConnection(selection.customAsr)
+        : null;
       return runSerializedVoiceInputConnectionTest({
         provider,
         providerModel,
-        configurationKey: voiceInputConnectionTestConfigurationKey(selection),
-        createProvider: () => {
+        configurationKey: voiceInputConnectionTestConfigurationKey(selection, customHttpConnection),
+        apiKey: customHttpConnection?.ok ? customHttpConnection.apiKey : undefined,
+        createProvider: async () => {
           invalidatePrewarmedRealtimeAsrWebSocketSession();
+          if (customHttpConnection) {
+            return createCustomHttpBatchAsrProvider(
+              customHttpConnection, providerModel, undefined, readCurrentAsrRecognitionHints(),
+            );
+          }
           return createVoiceInputProvider(provider, undefined);
         },
-        probe: isActiveCustomHttpBatchAsr(selection)
+        probe: customHttpConnection
           ? async (asrProvider) => {
             if (asrProvider instanceof OpenAiCompatibleTranscriptionProvider) {
               await asrProvider.probeConnection();
