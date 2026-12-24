@@ -3578,6 +3578,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     companionChat,
     Boolean(companionEntry.threadRootSessionId),
   );
+  const companionHeaderSingleLevelHome = Platform.OS === 'ios'
+    && companionChat
+    && !companionEntry.threadRootSessionId
+    && !companionEntry.threadRootClientId
+    && returnsToTaskList
+    && params.taskListEntry !== 'sidebar';
+  const companionHeaderBack = useTaskListBack({
+    singleLevelHomeBack: companionHeaderSingleLevelHome ? goBackOneLevel : undefined,
+  });
   const goBackToHome = returnsToTaskList ? backToTaskList : goBackOneLevel;
   const { beginSendHandoff, deferSendNavigation } = useSessionSendNavigation(
     JSON.stringify([auth.accountGeneration, sessionId]),
@@ -3589,8 +3598,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     };
   }, [deferSendNavigation, deferSendNavigationRef]);
   const deferredGoBackToHome = useCallback(() => {
-    if (!deferSendNavigation(goBackToHome)) goBackToHome();
-  }, [deferSendNavigation, goBackToHome]);
+    const back = companionHeaderSingleLevelHome ? companionHeaderBack : goBackToHome;
+    if (!deferSendNavigation(back)) back();
+  }, [companionHeaderBack, companionHeaderSingleLevelHome, deferSendNavigation, goBackToHome]);
   useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {

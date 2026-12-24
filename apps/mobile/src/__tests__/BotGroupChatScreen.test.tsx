@@ -71,6 +71,7 @@ const h = vi.hoisted(() => ({
   rowWindow: null as null | [number, number],
   retainListCells: false,
   listAtEnd: false,
+  nativeRows: null as null | { height: number; gapBefore?: string },
   omitPinnedCells: false,
   scrollToItem: vi.fn(),
   scrolls: {} as Record<string, any>,
@@ -128,13 +129,24 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
   const state = useMemo(() => ({ data, get isAtEnd() { return h.listAtEnd; }, positionByKey: (key: string) => positions.get(key),
     listen: () => () => {}, listenToPosition: () => () => {}, }), [positions]);
   state.data = data;
+  const rowFrame = (index: number) => {
+    let y = 0;
+    for (let i = 0; i <= index; i++) {
+      if (data[i].value.id === h.nativeRows!.gapBefore) y += 40;
+      if (i < index) y += h.nativeRows!.height;
+    }
+    return { y, height: h.nativeRows!.height };
+  };
+  const nativeRows = { start: 0, elementAtIndex: (index: number) => ({ measureInWindow: (callback: any) => {
+    const frame = rowFrame(index); callback(0, 62 + frame.y, 400, frame.height);
+  } }) };
   const style = Object.assign({}, ...[props.contentContainerStyle].flat(Infinity).filter(Boolean));
   for (const [index, item] of data.entries()) if (item.kind === 'message') h.placeCell.set('botGroup.row.' + item.value.id,
     (y: number) => positions.set(props.keyExtractor(item, index), y - (style.paddingTop ?? style.paddingVertical ?? 0)));
   useImperativeHandle(ref, () => ({ getState: () => h.nativeMentionLayout ? { ...state, scroll: h.nativeMentionLayout.offset, scrollLength: h.nativeMentionLayout.viewportHeight, contentLength: h.nativeMentionLayout.contentLength ?? 1000,
       positionAtIndex: (index: number) => positions.get(props.keyExtractor(data[index], index)) ?? (data[index]?.value?.id === h.nativeMentionLayout?.id ? h.nativeMentionLayout?.contentY : undefined),
-      sizeAtIndex: (index: number) => h.nativeMentionLayout && data[index]?.value?.id === h.nativeMentionLayout.id ? h.nativeMentionLayout.height + 20 : NaN, } : state,
-    getNativeScrollRef: h.nativeMentionLayout ? () => ({
+      sizeAtIndex: (index: number) => h.nativeMentionLayout && data[index]?.value?.id === h.nativeMentionLayout.id ? h.nativeMentionLayout.height + 20 : NaN, } : h.nativeRows ? { ...state, ...nativeRows } : state,
+    getNativeScrollRef: h.nativeRows ? () => ({ measureInWindow: (callback: any) => callback(0, 62, 400, 600) }) : h.nativeMentionLayout ? () => ({
       measureInWindow: (callback: any) => callback(0, h.nativeMentionLayout!.viewportY, 400, h.nativeMentionLayout!.viewportHeight),
     }) : undefined,
     scrollToEnd: h.scrollToEnd,
@@ -634,7 +646,7 @@ beforeEach(() => {
   h.holdInformationalAlert = false;
   h.translate = null; h.themeMode = 'light'; h.accountGeneration = 1;
   h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.omitPinnedCells = false; h.speakerDisclosure = false; h.nativeMentionLayout = null;
-  h.retainListCells = false; h.listAtEnd = false;
+  h.retainListCells = false; h.listAtEnd = false; h.nativeRows = null;
   h.nativeMenus = true;
   shareSelectionStore.exit();
   clearChatServerMediaCache();
@@ -5498,6 +5510,94 @@ describe('mobile group threads', () => {
       expect(h.chat.markRead).toHaveBeenCalledWith(replies(6).map(reply => reply.id));
     });
 
+    describe('when a fully visible thread changes without a size or scroll event', () => {
+      const frames = () => act(async () => {
+        for (let i = 0; i < 12; i++) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      });
+      const ids = (last: number) => replies(last).map(reply => reply.id);
+      const openAtTail = async (verified: boolean) => {
+        startReceipts('3');
+        h.chat.verified = verified;
+        h.nativeRows = { height: 70 };
+        await render(data(6), 'ready', rootId, '');
+        await clampAtTail();
+        await frames();
+      };
+
+      it('acknowledges the tail when verification publishes an equal page', async () => {
+        await openAtTail(false);
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        const before = entry();
+        h.chat.verified = true;
+        await render(data(6), 'ready', rootId, '');
+        await frames();
+        expect(entry()).toEqual(before);
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(6));
+      });
+
+      it('acknowledges an appended reply that still fits', async () => {
+        await openAtTail(true);
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(6));
+        await render(data(7), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(7));
+      });
+
+      it('waits for rows to settle and resumes from a later row layout', async () => {
+        await openAtTail(true);
+        h.chat.markRead.mockClear();
+        h.nativeRows = { height: 70, gapBefore: 'reply-8' };
+        await render(data(7), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        h.nativeRows = { height: 70 };
+        await act(async () => (byId('botGroup.row.reply-8') as any).nativeLayout({ nativeEvent: { layout: { y: 490, height: 70 } } }));
+        await frames();
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(7));
+      });
+
+      it('does not acknowledge an appended reply below the viewport', async () => {
+        await openAtTail(true);
+        h.chat.markRead.mockClear();
+        await render(data(10), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+      });
+
+      it('does not acknowledge after the reader scrolls up', async () => {
+        await openAtTail(true);
+        await act(async () => h.scroll.onScroll({ nativeEvent: {
+          contentOffset: { y: 100 }, contentSize: { height: 1400 }, layoutMeasurement: { height: 600 },
+        } }));
+        h.chat.markRead.mockClear();
+        await render(data(7), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+      });
+
+      it('acknowledges a reply received in the background only after returning', async () => {
+        await openAtTail(true);
+        h.chat.markRead.mockClear();
+        await act(async () => { h.appState = 'background'; h.appStateListeners.forEach(listener => listener(h.appState)); });
+        await render(data(7), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        await act(async () => { h.appState = 'active'; h.appStateListeners.forEach(listener => listener(h.appState)); });
+        await frames();
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(7));
+      });
+
+      it('does not reuse the measured tail for another thread', async () => {
+        await openAtTail(true);
+        h.chat.markRead.mockClear();
+        const other = 'other-root';
+        await render(threadGroup({ messages: [message(other, 20, { serverSequence: '20' }),
+          message('other-reply', 21, { threadRootId: other, serverSequence: '21', isSelf: false })] }), 'ready', other, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+      });
+    });
+
     it('skips stale backfill when the verified first unread is already in the cached page', async () => {
       const calls = startReceipts('3');
       h.chat.verified = false;
@@ -6000,7 +6100,7 @@ it.each([undefined, 'thread-root'])('sends a rich answer independently of the co
   await act(async () => h.row.onChangeText('Keep composer draft'));
   expect(h.chat.act).not.toHaveBeenCalled();
   await click('rich-group-send');
-  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: 'uuid-1', mentions: { all: false, botIds: ['mimi'] } });
+  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: 'uuid-1', mentions: { all: false, botIds: ['mimi'] }, skipRootAuthorInference: true });
   expect(h.row.value).toBe('Keep composer draft');
   await render({ ...data, archived: true }, 'ready', threadRootId, '');
   expect(byId('rich-group-send')!.disabled).toBe(true);
@@ -6014,7 +6114,7 @@ it('sends a mobile rich answer without a mention when its author has left the gr
   await render(data, 'ready', undefined, '');
   await act(async () => h.row.onChangeText('Keep composer draft'));
   await click('rich-group-send');
-  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: expect.any(String), mentions: { all: false, botIds: [] } });
+  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: expect.any(String), mentions: { all: false, botIds: [] }, skipRootAuthorInference: true });
   expect(h.row.value).toBe('Keep composer draft');
 });
 
@@ -6025,7 +6125,7 @@ it('sends a mobile rich answer without a group mention in a direct chat', async 
     messages: [message('rich-direct', 1, { authorBotId: 'mimi', content })] });
   await render(data, 'ready', undefined, '');
   await click('rich-group-send');
-  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: expect.any(String), mentions: { all: false, botIds: [] } });
+  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: expect.any(String), mentions: { all: false, botIds: [] }, skipRootAuthorInference: true });
 });
 
 it('keeps a shared rich thread answer readable without inheriting the main group sender', async () => {

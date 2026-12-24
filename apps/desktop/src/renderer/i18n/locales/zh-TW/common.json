@@ -9664,6 +9664,10 @@
         "globalOccupied": "已被其他應用程式佔用，請換一個組合鍵"
       },
       "items": {
+        "show-main-window": {
+          "label": "顯示主視窗",
+          "description": "使用其他應用程式時，也能將 {{appName}} 主視窗切到前景"
+        },
         "away-guard": {
           "label": "開啟隱私畫面",
           "description": "立即遮住所有螢幕，AI 繼續工作；有人按鍵或點按就鎖定"
@@ -10196,6 +10200,7 @@
         "rerecord": "重錄"
       },
       "yielded": {
+        "savedVoice": "這組快速鍵目前用於此帳號的語音輸入。按鍵空出後，你設定的快速鍵就會恢復。",
         "shortcut": "預設按鍵與「{{name}}」的快速鍵衝突，已停用。點選右側可重新設定。",
         "voice": "預設鍵位因與語音輸入快速鍵衝突已自動讓位，點擊右側可重新設定"
       },
@@ -15365,10 +15370,9 @@
           "noTeammates": "你還沒有夥伴",
           "createTeammate": "建立夥伴",
           "back": "返回群組設定",
-          "about": "群組介紹",
+          "about": "群組資料",
           "edit": "編輯",
-          "add": "新增",
-          "aboutEmpty": "新增群組主題和簡介，新成員一進來就知道這裡聊什麼。",
+          "aboutEmpty": "可編輯群組名稱、主題和簡介。",
           "showMore": "展開",
           "showLess": "收起",
           "you": "你",
@@ -15422,7 +15426,7 @@
           "unarchiveRowHint": "恢復新訊息和夥伴工作",
           "dissolveRowHint": "無法復原，所有人都不能再傳訊息",
           "editTitle": "編輯群組資料",
-          "topicHint": "顯示在群組介紹的第一行",
+          "topicHint": "顯示在群組資料的第一行",
           "descriptionHint": "夥伴每次回覆都會參考最新的群組簡介。",
           "companionTitle": "{{name}} 在本群",
           "yourTeammate": "你的夥伴",
