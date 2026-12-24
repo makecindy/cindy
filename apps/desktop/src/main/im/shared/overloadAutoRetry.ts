@@ -8,7 +8,7 @@ import {
   parseAgentErrorCode,
 } from '@cindy/maker-shared/error-redaction';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
-import { isClaudeUsageLimitMessage, isProviderSpendLimitError } from '../../../shared/usageLimitRecovery.js';
+import { isClaudeUsageLimitMessage, isGatewayBudgetRejection, isProviderSpendLimitError } from '../../../shared/usageLimitRecovery.js';
 import { readImRuntimePorts } from './runtimePorts.js';
 import {
   ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
@@ -320,7 +320,9 @@ function isNonFallbackControlError(err: unknown): boolean {
 }
 
 function excludesChannelFallback(signals: ChannelTurnErrorSignals): boolean {
-  return signals.mediaRequestFailure === true || signals.reason === ACP_ACTION_REQUIRED_REASON || signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals);
+  return signals.mediaRequestFailure === true || signals.reason === ACP_ACTION_REQUIRED_REASON
+    || signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)
+    || isGatewayBudgetRejection(signals);
 }
 
 export function isChannelFallbackCandidateError(
@@ -390,7 +392,7 @@ export function isPreDispatchAccountSwitchError(
   if (!isPreDispatchFallbackCandidateError(errorData, errorReason)) return false;
   const signals = extractChannelTurnErrorSignals(errorData, errorReason);
   const message = signals.message ?? '';
-  if (Boolean(signals.providerGroupUsageLimit) || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(message)) {
+  if (Boolean(signals.providerGroupUsageLimit) || /\[REMOTE_AGENT_GROUP_(?:USAGE_LIMIT|COOLING)\]/.test(message)) {
     return false;
   }
   const code = parseAgentErrorCode(message)?.code;
@@ -493,7 +495,8 @@ export function decideChannelFallbackRecovery(input: {
   const resumeReason = autoResumeReasonForSignals(signals);
   const catalogRecovery = resumeReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
   const forceContinuation =
-    input.hasOutput || (!input.fromStartupFailure && isContinuationOnlyAutoResumeReason(resumeReason));
+    input.hasOutput || (!input.fromStartupFailure
+      && (resumeReason === 'remote_agent_restarted' || isContinuationOnlyAutoResumeReason(resumeReason)));
 
   if (!catalogRecovery && !input.fromStartupFailure && isChannelOverloadError(input.errorData, input.errorReason)) {
     const overloadDecision = decideChannelOverloadRecovery(input);
@@ -581,7 +584,7 @@ export function decideChannelFallbackRecovery(input: {
 
   const groupExhausted =
     Boolean(signals.providerGroupUsageLimit) ||
-    /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(signals.message ?? '');
+    /\[REMOTE_AGENT_GROUP_(?:USAGE_LIMIT|COOLING)\]/.test(signals.message ?? '');
   if (
     !input.fromStartupFailure &&
     input.canSwitchAccount === true &&

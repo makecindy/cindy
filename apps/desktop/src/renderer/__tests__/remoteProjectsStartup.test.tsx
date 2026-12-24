@@ -38,6 +38,7 @@ vi.mock('@/features/device-link/mirrorCacheClient', () => ({
   clearCachedDevice: vi.fn(),
 }));
 vi.mock('@/hooks/useAgentCapabilities', () => ({
+  getDeviceCapabilitiesGeneration: () => 0,
   getInterestedDeviceCapabilityTargets: () => [],
   prefetchDeviceCapabilities: vi.fn(),
   evictDeviceCapabilities: vi.fn(),
@@ -45,7 +46,8 @@ vi.mock('@/hooks/useAgentCapabilities', () => ({
 vi.mock('@/hooks/useDeviceProviders', () => ({
   getInterestedDeviceProviderTargets: () => [],
   prefetchDeviceProviders: vi.fn(),
-  evictDeviceProviders: vi.fn(),
+  evictDeviceProviders: vi.fn(() => 1),
+  isDeviceProvidersGenerationCurrent: vi.fn(() => true),
 }));
 vi.mock('@/hooks/useGitSafetySettings', () => ({
   prefetchDeviceGitSafetySettings: vi.fn(),

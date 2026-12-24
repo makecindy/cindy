@@ -17,6 +17,7 @@ import {
   type TurnReplyItemKind,
 } from '@cindy/maker-shared/turn-top-anchor';
 import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
+import type { SessionComposerSlot } from '@cindy/maker-shared/session-operation';
 import type {
   MobileMessageRenderItem,
   MobileWorkChildItem,
@@ -64,6 +65,36 @@ export function mobileMessageListBottomPadding(bottomOverlayHeight?: number, con
   return Math.max(MOBILE_MESSAGE_LIST_BOTTOM_PADDING, Math.ceil(bottomOverlayHeight));
 }
 
+export interface SessionContentBottomInsetInput {
+  bottomOverlayHeight?: number;
+  companionInlineInteraction: boolean;
+  inlineFeedbackInteraction: boolean;
+  shareSelectionActive: boolean;
+  composerSlot: SessionComposerSlot;
+  nativeComposerFrameAvailable: boolean;
+  inlineGap: number;
+}
+
+export function resolveSessionContentBottomInset(
+  input: SessionContentBottomInsetInput,
+): number | undefined {
+  const measuredOverlayHeight = typeof input.bottomOverlayHeight === 'number'
+    && Number.isFinite(input.bottomOverlayHeight)
+    && input.bottomOverlayHeight > 0
+    ? input.bottomOverlayHeight
+    : 0;
+  if (input.companionInlineInteraction && !input.inlineFeedbackInteraction && !input.shareSelectionActive) {
+    if (input.composerSlot === 'pending-interaction') {
+      return input.inlineGap;
+    }
+    return (measuredOverlayHeight || MOBILE_MESSAGE_LIST_BOTTOM_PADDING) + input.inlineGap;
+  }
+  if (input.nativeComposerFrameAvailable && input.composerSlot === 'editable' && !input.shareSelectionActive) {
+    return measuredOverlayHeight > 0 ? measuredOverlayHeight : MOBILE_MESSAGE_LIST_BOTTOM_PADDING;
+  }
+  return undefined;
+}
+
 export function mobileMessageListNearBottomThreshold(bottomOverlayHeight?: number): number {
   return DEFAULT_NEAR_BOTTOM_THRESHOLD + mobileMessageListBottomPadding(bottomOverlayHeight);
 }
@@ -77,6 +108,16 @@ export function isNearMobileMessageListBottom(
 
 export function mobileMessageListEndOffset(metrics: MessageScrollMetrics): number {
   return Math.max(0, metrics.contentHeight - metrics.viewportHeight);
+}
+
+export function mobileMessageListEffectiveContentHeight(
+  nativeHeight: number,
+  legendLength: number | undefined,
+  trailingGap: number,
+): number {
+  if (legendLength === undefined || !Number.isFinite(legendLength)) return nativeHeight;
+  const nativeLength = legendLength - trailingGap;
+  return nativeLength > nativeHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE ? nativeLength : nativeHeight;
 }
 
 export const MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE = 8;
@@ -268,12 +309,46 @@ export function evaluateMobileAnchorVerify(input: MobileAnchorVerifyInput): Mobi
 }
 
 const MOBILE_MESSAGE_LIST_TOP_GAP = 8;
+const MOBILE_FOCUS_TOP_MAX_LEAD_PX = 48;
+const MOBILE_FOCUS_ANIMATED_MAX_DISTANCE_RATIO = 1.5;
 
 export function mobileMessageListTopPadding(topOverlayHeight?: number): number {
   if (typeof topOverlayHeight !== 'number' || !Number.isFinite(topOverlayHeight) || topOverlayHeight <= 0) {
     return 0;
   }
   return Math.ceil(topOverlayHeight) + MOBILE_MESSAGE_LIST_TOP_GAP;
+}
+
+export function computeMobileFocusViewportOffset(input: {
+  topOverlayHeight: number;
+  bottomOverlayHeight: number;
+  viewportHeight: number;
+}): number {
+  const topInset = Math.max(0, Number.isFinite(input.topOverlayHeight) ? input.topOverlayHeight : 0);
+  const bottomInset = Math.max(0, Number.isFinite(input.bottomOverlayHeight) ? input.bottomOverlayHeight : 0);
+  const viewportHeight = Math.max(0, Number.isFinite(input.viewportHeight) ? input.viewportHeight : 0);
+  const readableHeight = Math.max(0, viewportHeight - topInset - bottomInset);
+  if (readableHeight <= 0) return topInset + DEFAULT_TURN_TOP_PADDING_PX;
+  const lead = Math.min(
+    MOBILE_FOCUS_TOP_MAX_LEAD_PX,
+    Math.max(DEFAULT_TURN_TOP_PADDING_PX, Math.round(readableHeight * 0.08)),
+  );
+  return topInset + lead;
+}
+
+export function shouldAnimateMobileFocusScroll(input: {
+  listRevealed: boolean;
+  initialRevealAnimating: boolean;
+  targetMeasured: boolean;
+  currentOffset: number;
+  estimatedTargetOffset: number | null;
+  viewportHeight: number;
+}): boolean {
+  if (!input.listRevealed || input.initialRevealAnimating) return false;
+  if (!input.targetMeasured || input.estimatedTargetOffset === null) return false;
+  if (!Number.isFinite(input.viewportHeight) || input.viewportHeight <= 0) return false;
+  return Math.abs(input.currentOffset - input.estimatedTargetOffset)
+    <= input.viewportHeight * MOBILE_FOCUS_ANIMATED_MAX_DISTANCE_RATIO;
 }
 
 export interface MobileTopPaddingCompensationInput {
@@ -407,6 +482,92 @@ function isNewTurnAssistant(message: NormalizedRemoteMessage | undefined, previo
   return false;
 }
 
+function findMobileTurnReplyEndIndex(
+  items: readonly MobileMessageRenderItem[],
+  startIndex: number,
+): number {
+  let endIndex = startIndex;
+  for (let j = startIndex + 1; j < items.length; j += 1) {
+    const cur = items[j];
+    if (cur.type !== 'message' || !cur.message) break;
+    const role = cur.message.role ?? cur.message.kind;
+    if (role !== 'assistant' || cur.message.systemCardType) break;
+    const curPhase = (cur.message as any)?.assistantPhase
+      ?? (cur.message as any)?.source?.agentMeta?.assistantPhase
+      ?? (cur.message as any)?.agentMeta?.assistantPhase;
+    if (curPhase === 'commentary') break;
+    const prev = items[j - 1];
+    if (
+      prev.type === 'message'
+      && prev.message
+      && (prev.message.turnCompleted === true || prev.message.isTurnFinalAssistant === true)
+    ) {
+      break;
+    }
+    if (
+      (cur.message as any).isSynthetic === true
+      || (cur.message.source as any)?.synthetic === true
+      || (cur.message.source as any)?.agentMeta?.synthetic === true
+    ) {
+      break;
+    }
+    endIndex = j;
+  }
+  return endIndex;
+}
+
+export function mobileSplitReplyOpening(items: readonly MobileMessageRenderItem[], tailIndex: number) {
+  const tail = items[tailIndex];
+  if (tailIndex < 1 || tail?.type !== 'message' || tail.message.kind !== 'assistant') return;
+  const previous = items[tailIndex - 1];
+  if (previous.type !== 'message' || previous.message.kind !== 'assistant') return;
+  const reply = findMobileLatestTurnReply(items);
+  if (reply && reply.index < tailIndex && findMobileTurnReplyEndIndex(items, reply.index) === tailIndex) {
+    return { key: reply.key, index: reply.index };
+  }
+}
+
+export interface MobileTurnMeasuredGeometryState {
+  sizes?: ReadonlyMap<string, number>;
+  positionAtIndex?: (index: number) => number | undefined;
+}
+
+export function measureMobileTurnReplySpanHeightPx(
+  items: readonly MobileMessageRenderItem[],
+  replyStartIndex: number,
+  state?: MobileTurnMeasuredGeometryState | null,
+): number | null {
+  if (replyStartIndex < 0 || replyStartIndex >= items.length) return null;
+  const sizes = state?.sizes;
+  if (!(sizes instanceof Map)) return null;
+  const endIndex = findMobileTurnReplyEndIndex(items, replyStartIndex);
+  let sumHeight = 0;
+  let endSize = 0;
+  for (let k = replyStartIndex; k <= endIndex; k += 1) {
+    const key = typeof items[k].key === 'string' && items[k].key.length > 0 ? items[k].key : String(k);
+    const size = sizes.get(key);
+    if (typeof size !== 'number' || !Number.isFinite(size) || size <= 0) {
+      return null;
+    }
+    sumHeight += size;
+    if (k === endIndex) endSize = size;
+  }
+  if (endIndex > replyStartIndex && typeof state?.positionAtIndex === 'function') {
+    const startPos = state.positionAtIndex(replyStartIndex);
+    const endPos = state.positionAtIndex(endIndex);
+    if (
+      typeof startPos === 'number'
+      && typeof endPos === 'number'
+      && Number.isFinite(startPos)
+      && Number.isFinite(endPos)
+      && endPos >= startPos
+    ) {
+      return Math.max(sumHeight, endPos - startPos + endSize);
+    }
+  }
+  return sumHeight > 0 ? sumHeight : null;
+}
+
 export function findMobileLatestTurnReply(
   items: readonly MobileMessageRenderItem[],
 ): { key: string; index: number; textLength: number; lineCount: number; imageCount?: number } | null {
@@ -502,36 +663,12 @@ export function findMobileLatestTurnReply(
   const index = items.findIndex((it, i) => (typeof it.key === 'string' && it.key.length > 0 ? it.key : String(i)) === replyKey);
   if (index < 0) return null;
 
+  const endIndex = findMobileTurnReplyEndIndex(items, index);
   let textLength = 0;
   let lineCount = 0;
-  let wrappedLineCount = 0;
   let imageCount = 0;
-  for (let j = index; j < items.length; j += 1) {
+  for (let j = index; j <= endIndex; j += 1) {
     const cur = items[j];
-    if (j > index) {
-      if (cur.type !== 'message' || !cur.message) break;
-      const role = cur.message.role ?? cur.message.kind;
-      if (role !== 'assistant' || cur.message.systemCardType) break;
-      const curPhase = (cur.message as any)?.assistantPhase
-        ?? (cur.message as any)?.source?.agentMeta?.assistantPhase
-        ?? (cur.message as any)?.agentMeta?.assistantPhase;
-      if (curPhase === 'commentary') break;
-      const prev = items[j - 1];
-      if (
-        prev.type === 'message'
-        && prev.message
-        && (prev.message.turnCompleted === true || prev.message.isTurnFinalAssistant === true)
-      ) {
-        break;
-      }
-      if (
-        (cur.message as any).isSynthetic === true
-        || (cur.message.source as any)?.synthetic === true
-        || (cur.message.source as any)?.agentMeta?.synthetic === true
-      ) {
-        break;
-      }
-    }
     const body = extractMessageBody(cur);
     const visibleText = visibleMarkdownTextForHeightEstimate(body);
     textLength += visibleText.length;
@@ -601,6 +738,7 @@ export interface MobileTurnQuestionLead {
 export interface MobileTurnQuestionLeadOptions {
   measuredLeadHeightPx?: number | null;
   getMeasuredPositionAtIndex?: (index: number) => number | undefined;
+  knownSizes?: ReadonlyMap<string, number>;
   isBlockExpanded?: (blockId: string) => boolean;
 }
 
@@ -822,6 +960,23 @@ export function findMobileTurnQuestionLead(
     }
   }
 
+  if (measuredLeadHeightPx === null && options?.knownSizes instanceof Map) {
+    let sumKnown = 0;
+    let allKnown = true;
+    for (let k = questionIndex; k < replyIndex; k += 1) {
+      const itemKey = typeof items[k].key === 'string' && items[k].key.length > 0 ? items[k].key : String(k);
+      const size = options.knownSizes.get(itemKey);
+      if (typeof size !== 'number' || !Number.isFinite(size) || size <= 0) {
+        allKnown = false;
+        break;
+      }
+      sumKnown += size;
+    }
+    if (allKnown && sumKnown > 0) {
+      measuredLeadHeightPx = sumKnown;
+    }
+  }
+
   if (!allReliable && measuredLeadHeightPx === null) {
     return null;
   }
@@ -885,4 +1040,55 @@ export function doesMobileReplyOverflowViewport(input: {
     : 0;
   const estimatedHeight = estimatedLines * 26 + imagesHeight + leadHeight;
   return estimatedHeight > threshold;
+}
+
+export interface ParsedMobileFollowLatestRequest {
+  isSend: boolean;
+  sendItemKey: string | null;
+}
+
+export function parseMobileFollowLatestRequest(requestKey: unknown): ParsedMobileFollowLatestRequest {
+  if (typeof requestKey !== 'string' || !requestKey.startsWith('send:')) {
+    return { isSend: false, sendItemKey: null };
+  }
+  const secondColon = requestKey.indexOf(':', 5);
+  if (secondColon < 0) {
+    return { isSend: true, sendItemKey: null };
+  }
+  const sendItemKey = requestKey.slice(secondColon + 1);
+  return { isSend: true, sendItemKey: sendItemKey.length > 0 ? sendItemKey : null };
+}
+
+export function isMobileReplyForSendRequest(
+  items: readonly MobileMessageRenderItem[],
+  replyIndex: number,
+  options: {
+    sendItemKey?: string | null;
+    isFreshLocalSendKey?: (key: string) => boolean;
+  },
+): boolean {
+  if (replyIndex <= 0 || replyIndex >= items.length) return false;
+  const { sendItemKey, isFreshLocalSendKey } = options;
+  if (typeof sendItemKey === 'string' && sendItemKey.length > 0) {
+    for (let i = replyIndex - 1; i >= 0; i -= 1) {
+      const item = items[i];
+      if (item.key === sendItemKey) return true;
+      if (item.type === 'pending_send') return false;
+      if (item.type === 'message' && (item.message?.role === 'user' || item.message?.kind === 'user')) {
+        return false;
+      }
+    }
+    return false;
+  }
+  if (typeof isFreshLocalSendKey !== 'function') return false;
+  for (let i = replyIndex - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (item.type === 'pending_send') {
+      return isFreshLocalSendKey(item.key);
+    }
+    if (item.type === 'message' && (item.message?.role === 'user' || item.message?.kind === 'user')) {
+      return isFreshLocalSendKey(item.key);
+    }
+  }
+  return false;
 }

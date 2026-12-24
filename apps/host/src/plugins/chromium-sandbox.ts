@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chromium, type Browser, type BrowserContext, type Page, type JSHandle } from 'playwright-core';
+import { hostChromium } from './chromium-loader.js';
+import type { Browser, BrowserContext, Page, JSHandle } from 'playwright-core';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
@@ -8,6 +9,7 @@ import { GHOST_BOOT_PATH, GHOST_MAIL_SDK_PATH } from '../../../desktop/src/main/
 import { GHOST_HTML_CSP } from '../../../desktop/src/main/cindy-brain/runtime/ghostPageHandler.js';
 import type { Logger } from '../../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { maintenanceRetryMessage } from '../maintenance-drain.js';
 
 export interface HeadlessPluginSandboxPorts {
   log?: Pick<Logger, 'info' | 'warn'>;
@@ -16,7 +18,9 @@ export interface HeadlessPluginSandboxPorts {
   ownerKey: () => string;
   isCurrent: (ghost: InstalledGhost, ownerKey: string) => boolean;
   profileHoldMessage?(): string | null;
+  maintenanceClosed?(): boolean;
   pageHandler: (ghost: InstalledGhost, origin: string, current: () => boolean) => (request: Request) => Promise<Response>;
+  ping?: (ghost: InstalledGhost) => Promise<unknown> | unknown;
   send: (ghost: InstalledGhost, payload: unknown) => Promise<unknown>;
 }
 interface Partition {
@@ -28,6 +32,7 @@ interface Partition {
   retire: () => boolean;
   context: BrowserContext;
   installingBindings: Set<Promise<unknown>>;
+  inFlightRequests: Set<Promise<unknown>>;
   handler: (request: Request) => Promise<Response>;
 }
 
@@ -47,11 +52,16 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
   let browserPromise: Promise<{ instance: Browser; browserId: string }> | undefined;
   let closed = false;
   const partitions = new Map<string, Promise<Partition>>();
+  const readyPartitions = new Set<Partition>();
+  let pendingPartitions = 0;
   const logic = new Map<string, { page: Page; partition: Partition; bridge: JSHandle }>();
   const closing = new Set<Promise<unknown>>();
   const assertNotHeld = () => {
     const held = ports.profileHoldMessage?.();
     if (held) throwIpcError('PRECONDITION_FAILED', held);
+  };
+  const assertNotMaintenance = () => {
+    if (ports.maintenanceClosed?.()) throwIpcError('PRECONDITION_FAILED', maintenanceRetryMessage);
   };
   function trackClose(work: Promise<unknown>) {
     const pending = work.catch(() => undefined).finally(() => closing.delete(pending));
@@ -60,14 +70,15 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
   function closePartition(partition: Partition) {
     if (!partition.retire()) return;
     const closeContext = () => partition.context.close();
-    trackClose(partition.installingBindings.size
-      ? waitForBindings(partition.installingBindings).then(closeContext)
+    const active = [...partition.installingBindings, ...partition.inFlightRequests];
+    trackClose(active.length
+      ? waitForBindings(active).then(closeContext)
       : closeContext());
   }
   function browser() {
     if (closed) return Promise.reject(new Error('PLUGIN_RUNTIME_STOPPED'));
     if (!browserPromise) {
-      const pending = chromium.launch({
+      const pending = hostChromium().launch({
         headless: true, chromiumSandbox: true, executablePath: ports.executablePath,
       }).then(instance => ({ instance, browserId: randomUUID() }));
       browserPromise = pending;
@@ -100,9 +111,11 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
       }
     }
     if (!pending) {
+      pendingPartitions += 1;
       pending = (async () => {
         const { instance, browserId } = await browser();
         assertNotHeld();
+        assertNotMaintenance();
         const context = await instance.newContext({
           acceptDownloads: false, serviceWorkers: 'block', permissions: [],
           bypassCSP: false, ignoreHTTPSErrors: false,
@@ -127,6 +140,7 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
               return true;
             },
             installingBindings: new Set(),
+            inFlightRequests: new Set(),
           };
           await context.route('**/*', async route => {
             if (!current()) { await route.abort('blockedbyclient'); return; }
@@ -139,28 +153,37 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
               }
               return route.abort('blockedbyclient');
             };
+            const run = (async () => {
+              try {
+                const held = ports.profileHoldMessage?.();
+                if (held) { await refuseWhileHeld(held); return; }
+                if (ports.maintenanceClosed?.()) { await refuseWhileHeld(maintenanceRetryMessage); return; }
+                if (url.origin !== origin) {
+                  if (url.protocol === 'https:' && request.resourceType() === 'image') await route.continue();
+                  else await route.abort('blockedbyclient');
+                  return;
+                }
+                if (url.username || url.password) { await route.abort('blockedbyclient'); return; }
+                const body = request.postDataBuffer();
+                if (body && body.length > 65_536) { await route.fulfill({ status: 413 }); return; }
+                const response = await handler(new Request(request.url(), {
+                  method: request.method(), headers: request.headers(),
+                  ...(body && !['GET', 'HEAD'].includes(request.method()) ? { body: new Uint8Array(body) } : {}),
+                }));
+                const nowHeld = ports.profileHoldMessage?.();
+                if (nowHeld) { await response.body?.cancel(); await refuseWhileHeld(nowHeld); return; }
+                if (!current()) { await response.body?.cancel(); await route.abort('blockedbyclient'); return; }
+                const bytes = Buffer.from(await response.arrayBuffer());
+                if (!current()) { await route.abort('blockedbyclient'); return; }
+                await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: bytes });
+              } catch { await route.abort('failed').catch(() => undefined); }
+            })();
+            partition.inFlightRequests.add(run);
             try {
-              const held = ports.profileHoldMessage?.();
-              if (held) { await refuseWhileHeld(held); return; }
-              if (url.origin !== origin) {
-                if (url.protocol === 'https:' && request.resourceType() === 'image') await route.continue();
-                else await route.abort('blockedbyclient');
-                return;
-              }
-              if (url.username || url.password) { await route.abort('blockedbyclient'); return; }
-              const body = request.postDataBuffer();
-              if (body && body.length > 65_536) { await route.fulfill({ status: 413 }); return; }
-              const response = await handler(new Request(request.url(), {
-                method: request.method(), headers: request.headers(),
-                ...(body && !['GET', 'HEAD'].includes(request.method()) ? { body: new Uint8Array(body) } : {}),
-              }));
-              const nowHeld = ports.profileHoldMessage?.();
-              if (nowHeld) { await response.body?.cancel(); await refuseWhileHeld(nowHeld); return; }
-              if (!current()) { await response.body?.cancel(); await route.abort('blockedbyclient'); return; }
-              const bytes = Buffer.from(await response.arrayBuffer());
-              if (!current()) { await route.abort('blockedbyclient'); return; }
-              await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: bytes });
-            } catch { await route.abort('failed').catch(() => undefined); }
+              await run;
+            } finally {
+              partition.inFlightRequests.delete(run);
+            }
           });
           await context.routeWebSocket('**/*', socket => socket.close());
           context.on('page', page => {
@@ -168,6 +191,10 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
             page.on('download', download => { void download.cancel().catch(() => undefined); });
             page.on('popup', popup => { void popup.close().catch(() => undefined); });
           });
+          context.once('close', () => {
+            readyPartitions.delete(partition);
+          });
+          readyPartitions.add(partition);
           return partition;
         } catch (error) {
           retired = true;
@@ -175,6 +202,8 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
           throw error;
         }
       })();
+      const settled = () => { pendingPartitions -= 1; };
+      void pending.then(settled, settled);
       partitions.set(key, pending);
       void pending.catch(() => { if (partitions.get(key) === pending) partitions.delete(key); });
     }
@@ -187,6 +216,7 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
       let destroyed = false;
       let page: Page | undefined;
       let bindingSetup: Promise<unknown> | undefined;
+      const pageRequests = new Set<Promise<unknown>>();
       let stopLoading: (() => void) | undefined;
       let gone: ((details: { reason: string }) => void) | undefined;
       const id = installedGhostStoragePart(ghost);
@@ -211,11 +241,23 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
               new URL(source.frame.url()).origin !== partition.origin) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
           assertNotHeld();
           if (!valid()) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
-          if (kind === 'ping') return { ok: true, id };
-          if (kind !== 'send') throw new Error('PLUGIN_REQUEST_INVALID');
-          const result = await ports.send(ghost, payload);
-          if (!valid()) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
-          return result;
+          if (kind !== 'ping' && kind !== 'send') throw new Error('PLUGIN_REQUEST_INVALID');
+          const run = (async () => {
+            const result = kind === 'ping'
+              ? (ports.ping ? await ports.ping(ghost) : { ok: true, id })
+              : await ports.send(ghost, payload);
+            assertNotHeld();
+            if (!valid()) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
+            return result;
+          })();
+          partition.inFlightRequests.add(run);
+          pageRequests.add(run);
+          try {
+            return await run;
+          } finally {
+            partition.inFlightRequests.delete(run);
+            pageRequests.delete(run);
+          }
         });
         bindingSetup = binding;
         partition.installingBindings.add(binding);
@@ -253,7 +295,8 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
           const stoppedPage = page;
           if (!stoppedPage) return;
           const closePage = () => stoppedPage.close();
-          trackClose(bindingSetup ? waitForBindings([bindingSetup]).then(closePage) : closePage());
+          const active = [...(bindingSetup ? [bindingSetup] : []), ...pageRequests];
+          trackClose(active.length ? waitForBindings(active).then(closePage) : closePage());
         },
         crashForTest() {
           if (page) void page.context().newCDPSession(page).then(cdp => cdp.send('Page.crash')).catch(() => undefined);
@@ -282,6 +325,7 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
     },
     async openPage(ghost: InstalledGhost, pathname: string): Promise<Page> {
       assertNotHeld();
+      assertNotMaintenance();
       const partition = await partitionFor(ghost);
       assertNotHeld();
       const url = new URL(pathname, partition.origin);
@@ -304,12 +348,20 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
       }
       await Promise.all(closing);
     },
+    inFlightCount() {
+      let count = pendingPartitions + closing.size;
+      for (const partition of readyPartitions) {
+        count += partition.installingBindings.size + partition.inFlightRequests.size;
+      }
+      return count;
+    },
     async close() {
       closed = true;
       try {
         const active = await Promise.allSettled(partitions.values());
         for (const result of active) if (result.status === 'fulfilled') closePartition(result.value);
         partitions.clear();
+        readyPartitions.clear();
         logic.clear();
         await Promise.all(closing);
       } finally {

@@ -53,6 +53,7 @@
     "expo-updates": "~58.0.21",
     "expo-video": "~58.0.13",
     "expo-web-browser": "~58.0.7",
+    "fflate": "0.8.4",
     "i18next": "^26.3.6",
     "lucide-react-native": "0.468.0",
     "pako": "^2.1.0",

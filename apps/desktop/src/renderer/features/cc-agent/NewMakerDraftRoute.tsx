@@ -1,16 +1,25 @@
-import { onDemandWorktreeRequest, remoteWorktreeProjectKey, type WorktreeMode } from '@cindy/maker-shared/worktree-paths';
+import { onDemandWorktreeRequest, type WorktreeMode } from '@cindy/maker-shared/worktree-paths';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
-import { applyAlternateDraftModel, setAlternateDraftModel, useAlternateDraftModel } from './alternateDraftModel';
+import {
+  applyAlternateDraftModel,
+  buildRecoveredRemoteAlternateLogFields,
+  resolveDraftModelRouteProvenanceForSavedDraft,
+  setAlternateDraftModel,
+  shouldReleaseRemoteAlternateForRecoveredDefault,
+  useAlternateDraftModel,
+} from './alternateDraftModel';
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { subscribeProjectImportCompletion } from './lib/projectImportStore';
 import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
 import { ResolvedProjectIcon } from './sidebar/ResolvedProjectIcon';
+import { LocalModelCatalogNotice } from '@/components/new-chat/LocalModelCatalogNotice';
 import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt';
 import { askPluginModelRoute, usePluginModelsState, writePluginModelRouteNote } from './pluginModelRoute';
 import {
   requestPluginEnginesRefresh,
   useDevicesPluginEngines,
+  useRememberedDevicePluginEngines,
   usePluginEngines,
   usePluginEnginesSettled,
   useRemotePluginEngines,
@@ -22,25 +31,33 @@ import {
   pluginEngineSessionCreateFields,
   remotePluginEngineChoices,
   resolveActivePluginEngine,
+  restrictedPluginEngine,
   type ActivePluginEngine,
   type PluginEngineChoice,
   type PluginEngineSelection,
   type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
-import { bindModelGroupSession, buildModelGroupRouteNote, commitModelGroupDecision, modelGroupLocationNameFrom, useModelGroups, writeModelGroupRouteNote } from '../model-groups/modelGroupsClient';
+import { bindModelGroupSession, buildModelGroupRouteNote, commitModelGroupDecision, deviceLinkNameSources, modelGroupLocationNameFrom, routeSourceNameForSelf, useModelGroups, writeModelGroupRouteNote } from '../model-groups/modelGroupsClient';
 import { isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup } from '../model-groups/draftModelGroupRouting';
 import {
   attachedSourceRouteForPluginEngine,
   implicitSourceRouteSelection,
+  isLocalCustomModelGroupSelection,
   resolveDraftPluginSourceRoute,
   userDefinedModelGroupRoutes,
 } from '../model-groups/sourceRouteProviders';
 import { bindDeviceModelGroupSession, commitDeviceModelGroupDecision, prebindDeviceModelGroupSession, useDeviceModelGroups, useDevicesModelGroups, writeDeviceModelGroupRouteNote } from '../model-groups/remoteModelGroups';
 import { findModelGroupRoute, isBelowReserveUnavailable, MODEL_GROUPS_DEFAULTS, sanitizeLocalCustomModelGroupSelection, sanitizeModelGroupSelection, type ModelGroupResolvedRoute, type ModelGroupsConfig, type ModelGroupSelection } from '../../../shared/modelGroups';
-import { isPluginEngineEffort, isPluginEnginePermissionModeId } from '../../../shared/pluginEngines';
+import {
+  isPluginEngineEffort,
+  isPluginEnginePermissionModeId,
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
+} from '../../../shared/pluginEngines';
 import type { GhostModelRoute, GhostPickerModel } from '../../../shared/ghost';
 import { deviceDisplayName } from '@/lib/deviceName';
+import { selfDeviceName } from '@/components/settings/deviceLabels';
 import { useRemoteDraftDefaults, useRemoteDraftSelection, useRemoteDraftPush } from './useRemoteDraftDefaults';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
 
@@ -48,16 +65,18 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from './draftDirectoryRecovery';
 import { DraftDirectoryRecoveryNotice } from './DraftDirectoryRecoveryNotice';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from './newMakerDraftKeys';
+import { captureNewTaskDraftSubmission } from './newTaskDraftSubmission';
 import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { readLegacyTeamMember } from './workerTeamDraft';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
+import { useOrcaTeamSettingsRestore } from './orcaTeamSettingsReturn';
 import { startNewTaskTeam } from './startNewTaskTeam';
 import { followNewTaskTeamHost, getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from './newTaskTeamDraft';
 import { newTaskWorkerTeamDraftScope, useWorkerTeamDraftMemory } from './workerTeamDraftMemory';
 import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
-import { createWorkerLabel } from './workerLabel';
+import { createWorkerLabel, requestWorkerLabelSuggestions, workerRoleForLabel } from './workerLabel';
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -80,13 +99,15 @@ import {
 import { getDefaultNewTaskWorkingDir } from '@/state/defaultNewTaskWorkingDir';
 import { themeService } from '@/themes/theme-service';
 import type { Theme as ColorTheme } from '@/themes/types';
+import { BRAND_ICON_SIZE, ThemeBrandLockup } from '@/components/branding/ThemeBrandLockup';
+import { useDraftHeaderWrapMotion } from './useDraftHeaderWrapMotion';
 import { WinterSnow } from '@/components/xmas/WinterDecor';
 import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
-import { ThemeBrandLockup } from '@/components/branding/ThemeBrandLockup';
 import { ChatInput } from '@/components/new-chat/ChatInput';
 import { useTaskBotMentions } from './hooks/useTaskBotMentions';
 import { stripDraftProjectMentions, stripLocalMentionChips } from './lib/draftProjectMentions';
 import { useNewMakerWorkspaceVisibility } from './hooks/useNewMakerWorkspaceVisibility';
+import { usePendingWorkdirRestore } from './hooks/usePendingWorkdirRestore';
 import {
   WorktreeChipsRow,
   type DivergedBranchResolveInfo,
@@ -112,7 +133,8 @@ import {
   type RemoteProjectTarget,
 } from '@/components/new-chat/AddRemoteProjectDialog';
 import { useHasAnyRemoteTarget } from '@/hooks/useHasAnyReadyRemoteHost';
-import { useSelectableDevices } from '@/hooks/useControllableDevices';
+import { useSelectableDevices, deviceLinkDisplayName } from '@/hooks/useControllableDevices';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
@@ -128,6 +150,7 @@ import {
   selectControlledTaskAgentDevices,
 } from '@/lib/controlledTaskAgentLocation';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
+import { YearRecapGift } from './YearRecapGift';
 import { HomeZeroModelAction } from './HomeZeroModelAction';
 import { HomeEmptyImportCard, dismissHomeEmptyImport } from '@/components/onboarding/HomeEmptyImportCard';
 import { resolveDeviceLinkSubmission } from './deviceLinkCreateArgs';
@@ -172,9 +195,10 @@ import {
   clearDefaultTupleTuningCustomization,
   resetDraftWorkspaceTargets,
   getFastModeForModel,
-  resolveProjectWorktreeMode,
+  resolveDraftWorktreeTarget,
   setFastModeForModel,
   setEffortForModel,
+  resolveLocalWorktreeDefaults,
   setProjectWorktreePreference,
   setWorktreePreference,
   useNewMakerDraft,
@@ -298,6 +322,7 @@ import {
   consumeNewMakerFolderPickerRequest,
   consumeNewMakerWorkspaceTargetRequest,
   isSameNewMakerDevice,
+  newTaskTargetWorkingDir,
   readNewMakerDialogueTargetRequest,
   readNewMakerFolderPickerRequest,
   readNewMakerWorkspaceTargetRequest,
@@ -385,7 +410,6 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
   subscribeDataOwnerGeneration,
-  type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
 import {
@@ -420,7 +444,7 @@ import {
   prefetchDeviceGitSafetySettings,
 } from '@/hooks/useGitSafetySettings';
 import {
-  getProjectPickerDisplayName,
+  useDraftProjectDisplayName,
   useProjectPickerOptions,
 } from '@/hooks/useProjectPickerOptions';
 import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
@@ -456,9 +480,21 @@ import { recallAgentDeviceSelection, rememberAgentDeviceSelection } from './agen
 import { makeMirrorAccessors, replaceScope, clearScope } from '@/state/deviceLinkModelMirror';
 import type { ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
 import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelection';
-import { resolveNewMakerDraftRightSidebar } from './newMakerDraftRightSidebar';
-import { resolveNewMakerDraftEffort, savedDraftModelIssue } from './newMakerDraftModelPrefs';
-import { loadSshSessionModelSelection, SshModelSelectionError } from './sshSessionModelSelection';
+import {
+  resolveNewMakerDraftRightSidebar,
+  setDraftRightSidebarComposerKey,
+} from './newMakerDraftRightSidebar';
+import {
+  resolveNewMakerDraftEffort,
+  savedDraftModelIssue,
+  savedPluginEngineIssue,
+  savedPluginEngineSelection,
+} from './newMakerDraftModelPrefs';
+import {
+  loadSshSessionModelSelection,
+  SshModelSelectionError,
+  workdirBuiltinSshModelPreference,
+} from './sshSessionModelSelection';
 import { useSshCodexProviders } from '@/hooks/useSshCodexProviders';
 import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
 import { useSshCodexDraftSelection } from './useSshCodexDraftSelection';
@@ -547,19 +583,22 @@ function optimisticFirstMessageTitle(
   return title || null;
 }
 
-function draftEnableOrcaOptions(
+async function draftEnableOrcaOptions(
   collab: CollabDraft,
   providers: ProviderView[],
   providersReady: boolean,
   deferDelegateTask = false,
   providersAgentDeviceId: string | null = null,
-): Parameters<typeof window.electronAPI.maker.enableOrca>[1] {
+): Promise<Parameters<typeof window.electronAPI.maker.enableOrca>[1]> {
   const cfg = collab.workerConfig;
+  const suggestionRequest = cfg && requestWorkerLabelSuggestions([cfg.role]);
+  const suggestions = suggestionRequest ? await suggestionRequest : undefined;
+  const label = cfg && createWorkerLabel(workerRoleForLabel(cfg.role, suggestions), []);
   if (collab.worker === 'acp') {
     return {
       workerAgent: 'acp',
       role: cfg?.role,
-      label: cfg && createWorkerLabel(cfg.role, []),
+      label,
       ...(cfg?.botId ? { botId: cfg.botId } : {}),
       providerId: cfg?.providerId ?? undefined,
       model: cfg?.model,
@@ -591,7 +630,7 @@ function draftEnableOrcaOptions(
     return {
       workerAgent: preferredAgent,
       role: cfg.role,
-      label: createWorkerLabel(cfg.role, []),
+      label,
       ...(cfg.botId ? { botId: cfg.botId } : {}),
       model: cfg.model,
       modelGroup: cfg.modelGroup,
@@ -613,7 +652,7 @@ function draftEnableOrcaOptions(
     return {
       workerAgent: preferredAgent,
       role: cfg.role,
-      label: createWorkerLabel(cfg.role, []),
+      label,
       model: cfg.model,
       effort: cfg.effort as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined,
       fast: cfg.fast,
@@ -628,7 +667,7 @@ function draftEnableOrcaOptions(
     return {
       workerAgent: preferredAgent,
       role: cfg.role,
-      label: createWorkerLabel(cfg.role, []),
+      label,
       ...(cfg.botId ? { botId: cfg.botId } : {}),
       model: cfg.model,
       effort: cfg.effort as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined,
@@ -646,7 +685,7 @@ function draftEnableOrcaOptions(
     return {
       workerAgent,
       role: cfg.role,
-      label: createWorkerLabel(cfg.role, []),
+      label,
       ...(cfg.botId ? { botId: cfg.botId } : {}),
       delegateTask: cfg.initialTask,
       ...(deferDelegateTask ? { deferDelegateTask: true } : {}),
@@ -670,7 +709,7 @@ function draftEnableOrcaOptions(
   return {
     workerAgent,
     role: cfg.role,
-    label: createWorkerLabel(cfg.role, []),
+    label,
     ...(cfg.botId ? { botId: cfg.botId } : {}),
     model: cfg.model,
     effort: cfg.effort as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined,
@@ -817,21 +856,29 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const christmasActive = useActiveLimitedAppearance() === 'christmas';
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
   const { savedDraft, visibleWorkingDir } = useNewMakerWorkspaceVisibility(NEW_MAKER_DRAFT_KEY);
-  const [alternateModel, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup] = useAlternateDraftModel(
+  const [
+    alternateModel,
+    setAlternateModel,
+    forgetRemoteAlternateDraftModel,
+    attachAlternateModelGroup,
+    inheritedRemoteAlternate,
+  ] = useAlternateDraftModel(
     NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId,
   );
   const localAlternate = alternateModel?.ownerGeneration === dataOwnerGeneration &&
     !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId && !savedDraft.agentDeviceId
     ? alternateModel : null;
-  const currentLocalWorkdirKey =
+  const hasPinnedRemotePluginEngine = !!savedDraft.pluginEngine?.deviceId && savedDraft.pluginEngineSourcePinned === true;
+  const currentWorkdirKey =
     !savedDraft.deviceLinkDeviceId &&
-    !savedDraft.remoteHostId &&
     !savedDraft.agentDeviceId &&
+    (savedDraft.remoteHostId != null || !hasPinnedRemotePluginEngine) &&
     savedDraft.workingDir != null
       ? normalizeWorkdirMemoryKey(savedDraft.workingDir)
       : null;
+  const currentWorkdirRemoteHostId = currentWorkdirKey ? savedDraft.remoteHostId ?? null : null;
   const [restoredWorkdirModel, setRestoredWorkdirModelState] = useState<RestoredWorkdirDraftState | null>(
-    () => getRestoredWorkdirDraftState(dataOwnerGeneration, currentLocalWorkdirKey),
+    () => getRestoredWorkdirDraftState(dataOwnerGeneration, currentWorkdirKey, currentWorkdirRemoteHostId),
   );
   const setRestoredWorkdirModel = useCallback((next: RestoredWorkdirDraftState | null) => {
     setRestoredWorkdirDraftState(next);
@@ -841,8 +888,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     !localAlternate &&
     restoredWorkdirModel &&
     restoredWorkdirModel.ownerGeneration === dataOwnerGeneration &&
-    currentLocalWorkdirKey != null &&
-    restoredWorkdirModel.workdirKey === currentLocalWorkdirKey
+    currentWorkdirKey != null &&
+    restoredWorkdirModel.workdirKey === currentWorkdirKey &&
+    restoredWorkdirModel.remoteHostId === currentWorkdirRemoteHostId
       ? restoredWorkdirModel
       : null;
   const draft = applyWorkdirDraftModel(
@@ -860,7 +908,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   useLayoutEffect(() => {
     activeDraftPage.current = {};
     return () => { activeDraftPage.current = null; };
-  }, [location.key]);
+  }, [location.key, NEW_MAKER_DRAFT_KEY]);
   const navigate = useNavigate();
   const dialogueTargetRequest = useMemo(
     () => readNewMakerDialogueTargetRequest(location.state),
@@ -885,6 +933,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     responsiveBreakpoints: DRAFT_INPUT_WIDTH_BREAKPOINTS,
   });
   const isDraftNarrow = inputWidthBand === 0;
+  const draftRowRef = useRef<HTMLDivElement>(null);
+  const draftChipsRef = useRef<HTMLDivElement>(null);
+  const draftContentRef = useRef<HTMLDivElement>(null);
+  useDraftHeaderWrapMotion(draftRowRef, draftChipsRef, draftContentRef, BRAND_ICON_SIZE);
   const isDraftToolbarNarrow = inputWidthBand <= 1;
   const { createSession: createSessionRow, hasSessions: hasLocalTasks, isLoading: localSessionsLoading, error: localSessionsError } = useCCSessionsSummary();
   const createSessionErrorRef = useRef<unknown>(null);
@@ -953,6 +1005,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
   const hasAnyRemoteTarget = useHasAnyRemoteTarget();
   const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
+  const deviceDirectory = useDeviceLinkDeviceList();
   const [addRemoteProjectOpen, setAddRemoteProjectOpen] = useState(false);
   const [addRemoteProjectDeviceId, setAddRemoteProjectDeviceId] = useState<string | null>(null);
   const outletContext = useOutletContext<{
@@ -1022,10 +1075,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   }, []);
   const [newGoalOpen, setNewGoalOpen] = useState(false);
   const [newGoalInitialObjective, setNewGoalInitialObjective] = useState('');
-  const [createWorkerOpen, setCreateWorkerOpen] = useState(false);
+  const [createWorkerOpen, setCreateWorkerOpen] = useState<boolean | 'team'>(false);
   const [teamComposerFocus, setTeamComposerFocus] = useState(0);
   const [wtSupportsOnDemand, setWtSupportsOnDemand] = useState(false);
-  const [wtEnabled, setWtEnabled] = useState(false);
+  const [remoteWtEnabled, setWtEnabled] = useState(false);
   const [wtOneOff, setWtOneOff] = useState<{ sourceBranch: string } | null>(null);
   const [wtExistingWorktree, setWtExistingWorktree] = useState<SelectedExistingWorktree | null>(null);
   const [wtUseMainOnce, setWtUseMainOnce] = useState(false);
@@ -1166,39 +1219,62 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     deviceLinkRemoteAgentSupported,
     effectiveAgentDeviceId,
   ]);
-  const modelGroupLocationName = useMemo(
-    () => modelGroupLocationNameFrom([...selectableDevices, ...providerShareDevices]),
-    [selectableDevices, providerShareDevices],
-  );
+  const { modelGroupLocationName, draftAgentLocationName } = useMemo(() => {
+    const options = {
+      shareName: providerShareDeviceName,
+      isReceivedShare: isReceivedProviderShare,
+      remoteLocations: controlledModelRoute.devices,
+    };
+    const locationName = (nameForSelf?: (device: DeviceLinkDeviceView) => string) =>
+      modelGroupLocationNameFrom(
+        deviceDirectory ? deviceLinkNameSources(deviceDirectory, nameForSelf) : selectableDevices,
+        options,
+      );
+    return {
+      modelGroupLocationName: locationName(routeSourceNameForSelf(effectiveDeviceLinkDeviceId)),
+      draftAgentLocationName: locationName(selfDeviceName),
+    };
+  }, [deviceDirectory, effectiveDeviceLinkDeviceId, selectableDevices, providerShareDeviceName, isReceivedProviderShare, controlledModelRoute.devices]);
   const catalogDeviceId = modelCatalogKey(
     effectiveAgentDeviceId ?? effectiveDeviceLinkDeviceId, controlledModelRoute.catalogHostDeviceId,
   );
   const usesDeviceCatalog = catalogDeviceId != null;
-  const { availableVendors, loaded: availableAgentsLoaded, loading: availableAgentsLoading } = useAvailableAgents(
-    catalogDeviceId,
-  );
+  const {
+    availableVendors, loaded: availableAgentsLoaded, loading: availableAgentsLoading, retry: retryAvailableAgents,
+  } = useAvailableAgents(catalogDeviceId);
+  const {
+    availableVendors: sshLocalVendors, loaded: sshLocalAgentsLoaded, retry: retrySshLocalAgents,
+  } = useAvailableAgents(null, usesDeviceCatalog && addRemoteProjectOpen);
   const hiddenSwitcherVendors = useMemo<MakerVendor[]>(() => {
     if (!availableAgentsLoaded) return [];
     return (['cc', 'codex', 'pi'] as const).filter((vendor) => !availableVendors.has(vendor));
   }, [availableAgentsLoaded, availableVendors]);
   const isDeviceLinkDraft = effectiveDeviceLinkDeviceId != null;
+  const inheritedRemoteAlternateActive =
+    Boolean(localAlternate?.agentDevice) &&
+    inheritedRemoteAlternate &&
+    !isDeviceLinkDraft &&
+    !effectiveRemoteHostId;
+  const {
+    availableVendors: localRecoveryVendors,
+    loaded: localRecoveryAgentsLoaded,
+    loading: localRecoveryAgentsLoading,
+  } = useAvailableAgents(null, inheritedRemoteAlternateActive);
   const taskComputerCapabilities = useAgentCapabilities(
     isDeviceLinkDraft ? capabilityAgentKind : null,
     effectiveDeviceLinkDeviceId,
   );
   const taskComputerAcceptsAgentDevicePref =
     taskComputerCapabilities.capabilities?.supportsNewMakerAgentDevicePref === true;
-  const localProjectWorkingDir =
-    !isDeviceLinkDraft && !effectiveRemoteHostId && effectiveWorkingDir
-      ? effectiveWorkingDir
-      : null;
+  const workdirModelMemoryTarget = useMemo(
+    () => !isDeviceLinkDraft && effectiveWorkingDir
+      ? { workingDir: effectiveWorkingDir, remoteHostId: effectiveRemoteHostId ?? null }
+      : null,
+    [isDeviceLinkDraft, effectiveWorkingDir, effectiveRemoteHostId],
+  );
   const dirPickBeforeSignatureRef = useRef<string | null>(null);
-  const pendingWorkdirRestoreRef = useRef<{
-    workdirKey: string;
-    ownerGeneration: DataOwnerGeneration;
-    choice: WorkdirModelChoice;
-  } | null>(null);
-  const [pendingWorkdirModelRestore, setPendingWorkdirModelRestore] = useState(false);
+  const { pendingWorkdirRestoreRef, pendingWorkdirModelRestore, setPendingWorkdirModelRestore } =
+    usePendingWorkdirRestore(currentWorkdirKey, currentWorkdirRemoteHostId);
   const localModelGroupsRef = useRef<{ allowed: boolean; config: ModelGroupsConfig }>({
     allowed: false,
     config: MODEL_GROUPS_DEFAULTS,
@@ -1218,10 +1294,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const rememberLocalWorkdirModelChoice = useCallback(
     (choice: WorkdirModelChoice | null, options?: { keepRestoredOverlay?: boolean }) => {
       clearPendingLocalWorkdirModelRestore(options);
-      if (!localProjectWorkingDir) return;
-      setWorkdirModelChoice(localProjectWorkingDir, choice, { ownerId: dataOwnerId });
+      if (!workdirModelMemoryTarget || (!workdirModelMemoryTarget.remoteHostId && getDraft().agentDeviceId)) return;
+      setWorkdirModelChoice(workdirModelMemoryTarget.workingDir, choice, {
+        ownerId: dataOwnerId,
+        remoteHostId: workdirModelMemoryTarget.remoteHostId,
+      });
     },
-    [clearPendingLocalWorkdirModelRestore, localProjectWorkingDir, dataOwnerId],
+    [clearPendingLocalWorkdirModelRestore, workdirModelMemoryTarget, dataOwnerId],
   );
   const pluginModelsAllowed = !isDeviceLinkDraft && !effectiveRemoteHostId && !effectiveAgentDeviceId && draft.vendor !== 'orca';
   const { models: pluginModels, loaded: pluginModelsLoaded } = usePluginModelsState(pluginModelsAllowed);
@@ -1255,6 +1334,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const controlledPluginEnginesAllowed =
     isDeviceLinkDraft && !isSharedTaskPeer(effectiveDeviceLinkDeviceId) && !effectiveRemoteHostId;
   const pluginEngineList = usePluginEngines(pluginEnginesAllowed);
+  const modelGroupHarnessName = useCallback(
+    (route: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string }) => {
+      if (route.agentKind !== 'acp' || !pluginEngineHostProviderIdFromProviderId(route.providerId)) return undefined;
+      const key = pluginEngineKeyFromProviderId(route.providerId);
+      return key ? pluginEngineList.find((engine) => engine.key === key)?.name : undefined;
+    },
+    [pluginEngineList],
+  );
   const pluginEnginesSettled = usePluginEnginesSettled(pluginEnginesAllowed);
   const controlledPluginCatalogue = useRemotePluginEngines(
     controlledPluginEnginesAllowed ? effectiveDeviceLinkDeviceId : undefined,
@@ -1421,9 +1508,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   ]);
   const rememberedPluginEngineDeviceListed = !!rememberedPluginEngineDeviceId
     && pluginEngineDeviceIds.includes(rememberedPluginEngineDeviceId);
-  useEffect(() => {
-    if (rememberedPluginEngineDeviceListed) readDevicePluginEngines(rememberedPluginEngineDeviceId);
-  }, [rememberedPluginEngineDeviceListed, rememberedPluginEngineDeviceId, readDevicePluginEngines]);
+  useRememberedDevicePluginEngines(rememberedPluginEngineDeviceListed ? rememberedPluginEngineDeviceId : undefined);
   const dlPluginEngineCatalogueKey = dlPluginEngine?.deviceId
     ? pluginEngineDevices.find((device) => device.deviceId === dlPluginEngine.deviceId)?.catalogueKey
     : undefined;
@@ -1482,11 +1567,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     deviceLinkHostProviders,
     localProviders,
   ]);
+  const pinnedRemotePluginEngine = hasPinnedRemotePluginEngine && rememberedPluginEngineDeviceId ? draft.pluginEngine : null;
   const pluginEnginesProps = useMemo(
     () => {
       if (!(
-        (pluginEnginesAllowed && (pluginEngineList.length || pluginEngineDevices.length
-          || localProviders.some(provider => provider.byokPluginModels?.length))) ||
+        (pluginEnginesAllowed && (pluginEngineList.length || pluginEngineDevices.length || draft.pluginEngine
+          || pinnedRemotePluginEngine || localProviders.some(provider => provider.byokPluginModels?.length))) ||
         controlledPluginEnginesAllowed
       )) {
         return undefined;
@@ -1721,8 +1807,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         return true;
       };
-      return {
-        engines: pluginEngineChoices,
+      const pickerSelection = savedPluginEngineSelection({
+        selection: controlledPluginEnginesAllowed ? dlPluginEngine : draft.pluginEngine,
         active: activePluginEngine
           ? {
               providerId: activePluginEngine.engine.providerId,
@@ -1730,7 +1816,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               modelId: activePluginEngine.modelId,
               ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
             }
-          : null,
+          : pinnedRemotePluginEngine,
+      });
+      return {
+        engines: pluginEngineChoices,
+        active: pickerSelection,
         readCatalogue: readPluginEngineCatalogues,
         onSelect: selectPluginEngine,
         onSelectEffort: selectPluginEngineEffort,
@@ -1744,7 +1834,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       pluginEngineDevices,
       pluginEngineChoices,
       localProviders,
+      draft.pluginEngine,
       activePluginEngine,
+      pinnedRemotePluginEngine,
       dlPluginEngine,
       readPluginEngineCatalogues,
       remoteDraftPermissionForDevice,
@@ -1806,11 +1898,28 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const sourcePinnedForRouting = dlPluginEngine ? !activeDraftModelGroupSelection : isDraftSourcePinned(draft);
   const sourceRoutesImplicit = modelGroupsAllowed && !effectiveRemoteHostId && !activePluginModel
     && !sourcePinnedForRouting;
+  const restrictedDraftPluginEngine = restrictedPluginEngine(
+    pluginEngineChoices,
+    controlledPluginEnginesAllowed ? dlPluginEngine : pluginEnginesAllowed ? draft.pluginEngine : null,
+  );
   const unresolvedDraftPluginEngine =
-    !activePluginEngine && !!(dlPluginEngine || (rememberedPluginEngineDeviceId && draft.pluginEngine));
+    !activePluginEngine && !!(dlPluginEngine
+      || (draft.pluginEngine && (rememberedPluginEngineDeviceId || restrictedDraftPluginEngine)));
+  const localPluginEnginePending = Boolean(
+    pluginEnginesAllowed &&
+      draft.pluginEngine &&
+      (draft.pluginEngine.deviceId
+        ? !selectableDevicesLoaded ||
+          (rememberedPluginEngineDeviceListed &&
+            devicePluginEnginesSettled.get(draft.pluginEngine.deviceId) !== true)
+        : !pluginEnginesSettled),
+  );
   const activeModelGroup = useMemo(() => {
     const selection = activeDraftModelGroupSelection;
     if (!modelGroupsAllowed || activePluginModel || !selection) return null;
+    if (isLocalCustomModelGroupSelection(modelGroupsConfig, selection, isDeviceLinkDraft)) {
+      return selection;
+    }
     if (unresolvedDraftPluginEngine) return null;
     if (activePluginEngine) {
       return sourceRoutesImplicit
@@ -1920,6 +2029,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const effectiveWritableDirs = draft.writableDirs;
   const teamDraftAvailable = isOrcaTeamModeEnabled() && !effectiveRemoteHostId
     && !window.electronAPI?.hostClientMode && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '');
+  useOrcaTeamSettingsRestore(
+    target => target.kind === 'new-task' && target.draftKey === NEW_MAKER_DRAFT_KEY,
+    () => {
+      if (!teamDraftAvailable || effectiveDeviceLinkDeviceId) return;
+      setCreateWorkerOpen('team');
+    },
+  );
   const teamHostDeviceId = effectiveDeviceLinkDeviceId ?? null;
   const teamDraftOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
   const teamDraftScope = teamDraftAvailable && collab.team
@@ -1996,10 +2112,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ],
   );
   const createAgentModeLabel =
-    getProjectPickerDisplayName(
+    useDraftProjectDisplayName(
       effectiveWorkingDir,
       activeProjectOptions,
-      effectiveDeviceLinkDeviceId,
+      effectiveDeviceLinkDeviceId ?? null,
+      effectiveRemoteHostId ?? null,
     ) ?? t('newChat.folderPicker.dialogue');
   const draftRightSidebar = useMemo(
     () =>
@@ -2015,6 +2132,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     setRightSidebarAvailable?.(draftRightSidebar.available);
     return () => setRightSidebarAvailable?.(false);
   }, [draftRightSidebar.available, setRightSidebarAvailable]);
+
+  useLayoutEffect(() => {
+    setDraftRightSidebarComposerKey(NEW_MAKER_DRAFT_KEY);
+  }, [NEW_MAKER_DRAFT_KEY]);
 
   useLayoutEffect(() => {
     setRightSidebarSessionId?.(draftRightSidebar.sessionId);
@@ -2622,14 +2743,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     remoteDefaults, isDeviceLinkDraft, effectiveDeviceLinkDeviceId, effectiveAgentDeviceId, capabilityAgentKind, capabilities, agentCatalogProviders, wtPreferenceTransactionRef
   });
 
-  const wtProjectKey = isDeviceLinkDraft
-    ? remoteWorktreeProjectKey(effectiveDeviceLinkDeviceId ?? '', wtBaseRepo ?? effectiveWorkingDir)
-    : wtBaseRepo ?? effectiveWorkingDir ?? null;
-  const hasRemoteProjectChoice = Boolean(isDeviceLinkDraft && wtProjectKey
-    && Object.hasOwn(draft.worktreeEnabledByProject ?? {}, wtProjectKey));
-  const wtMode = isDeviceLinkDraft && !hasRemoteProjectChoice
-    ? remoteDraftState.value?.worktreeMode
-    : resolveProjectWorktreeMode(draft, wtProjectKey);
+  const { projectKey: wtProjectKey, mode: projectMode } = resolveDraftWorktreeTarget(
+    draft, effectiveWorkingDir, wtBaseRepo, effectiveDeviceLinkDeviceId,
+  );
+  const wtMode = projectMode ?? remoteDraftState.value?.worktreeMode;
+  const wtEnabled = projectMode === undefined
+    ? remoteWtEnabled
+    : Boolean(wtProjectKey && projectMode !== 'main');
   const wtCanDefer = wtSupportsOnDemand && !effectiveAgentDeviceId && !activePluginEngine
     && !effectiveCollab.enabled && draft.vendor !== 'orca';
   const wtOnDemand = wtCanDefer && wtMode === 'on-demand' && !wtOneOff && !wtExistingWorktree && !wtUseMainOnce;
@@ -2641,22 +2761,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       remoteDraftState,
     };
     wtEnabledFrameRef.current = frame;
-    if (!isDeviceLinkDraft || hasRemoteProjectChoice) {
-      setWtEnabled(Boolean(wtProjectKey && wtMode !== 'main'));
-      return;
-    }
+    if (!isDeviceLinkDraft) return;
     const next = resolveDeviceLinkWorktreeEnabled(previous, frame);
     if (next !== null) setWtEnabled(next);
-  }, [
-    isDeviceLinkDraft,
-    effectiveDeviceLinkDeviceId,
-    draft.worktreeEnabled,
-    draft.worktreeEnabledByProject,
-    wtMode,
-    wtProjectKey,
-    hasRemoteProjectChoice,
-    remoteDraftState,
-  ]);
+  }, [isDeviceLinkDraft, effectiveDeviceLinkDeviceId, remoteDraftState]);
 
   useEffect(() => {
     const transaction = wtPreferenceTransactionRef.current;
@@ -3080,7 +3188,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
             setRemoteDraftPluginEngine(null);
             patchDraft({ modelGroup: selection, sourcePinned: false, pluginModel: null, pluginEngine: null });
-            if (!isDeviceLinkDraft && !effectiveRemoteHostId && !selection.deviceId) {
+            if (!isDeviceLinkDraft && !selection.deviceId) {
               rememberLocalWorkdirModelChoice({ kind: 'model-group', modelGroup: selection });
             } else {
               clearPendingLocalWorkdirModelRestore();
@@ -3339,10 +3447,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         : localAlternate?.fast ?? activeRestoredWorkdir?.builtin?.fastMode ?? resolveDraftFast(calibratedDraftModel)
       : false;
 
+  const pluginEngineModelIssue = savedPluginEngineIssue({
+    selection: draft.pluginEngine,
+    active: Boolean(activePluginEngine),
+    pending: localPluginEnginePending,
+  });
   const localModelIssue = !usesDeviceCatalog && !effectiveRemoteHostId &&
     !activePluginEngine && !activePluginModel && !effectiveDisplayModelGroup &&
-    (savedDraft.defaultTupleSelectionCustomized || localAlternate || activeRestoredWorkdir?.builtin)
-    ? savedDraftModelIssue({
+    (pluginEngineModelIssue || savedDraft.defaultTupleSelectionCustomized || localAlternate || activeRestoredWorkdir?.builtin)
+    ? pluginEngineModelIssue ?? savedDraftModelIssue({
         selectionPending: !localAlternate && !activeRestoredWorkdir?.builtin && savedDraft.lastByVendor[savedDraft.vendor].modelSelectionPending,
         agent: capabilityAgentKind,
         engineAvailable: availableVendors.has(persistedAgentKind),
@@ -3357,14 +3470,126 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     : null;
   const localModelIssueText = localModelIssue ? t(`ccAgent.draft.savedModel.${localModelIssue}`) : null;
 
+  const canCheckSavedLocalDefault =
+    inheritedRemoteAlternateActive &&
+    !savedDraft.pluginEngine &&
+    !savedDraft.pluginModel &&
+    !savedDraft.modelGroup;
+  const savedLocalDefaultIssue = canCheckSavedLocalDefault
+    ? savedDraftModelIssue({
+        selectionPending: savedDraftPrefs.modelSelectionPending,
+        agent: dbToMakerAgentKind(normalizeDbAgentKind(savedDraft.vendor)),
+        engineAvailable: localRecoveryVendors.has(normalizeDbAgentKind(savedDraft.vendor)),
+        enginesLoaded: localRecoveryAgentsLoaded,
+        enginesLoading: localRecoveryAgentsLoading,
+        model: savedDraftPrefs.model,
+        providerId: savedDraftPrefs.providerId ?? null,
+        providers: localProviders,
+        providersLoading: localProvidersLoading,
+        providersLoadFailed: localProvidersLoadFailed,
+      })
+    : null;
+  const shouldReleaseRemoteAlternate = shouldReleaseRemoteAlternateForRecoveredDefault({
+    hasRemoteAlternate: Boolean(localAlternate?.agentDevice),
+    inheritedRemoteAlternate,
+    isLocalTaskTarget: !isDeviceLinkDraft && !effectiveRemoteHostId,
+    canCheckSavedLocalDefault,
+    savedDefaultIssue: savedLocalDefaultIssue,
+    localEnginesLoaded: localRecoveryAgentsLoaded,
+    localProvidersLoading,
+    localProvidersLoadFailed,
+  });
+  useEffect(() => {
+    if (!shouldReleaseRemoteAlternate || !localAlternate) return;
+    log.info(
+      '[new-maker] saved local default recovered; releasing temporary remote alternate',
+      buildRecoveredRemoteAlternateLogFields({
+        savedVendor: savedDraft.vendor,
+        savedModel: savedDraftPrefs.model,
+        savedProviderId: savedDraftPrefs.providerId ?? null,
+        releasedAlternate: localAlternate,
+        inheritedRemoteAlternate,
+      }),
+    );
+    setAlternateModel(null, { forgetRemote: true });
+    forgetRemoteAlternateDraftModel();
+    setDlSel(null);
+    dlSeedKeyRef.current = null;
+    dlSeedCapabilitiesRef.current = null;
+    dlRuntimeTouchedRef.current = false;
+    dlExplicitChoiceRef.current = false;
+  }, [
+    shouldReleaseRemoteAlternate,
+    localAlternate,
+    savedDraft.vendor,
+    savedDraftPrefs.model,
+    savedDraftPrefs.providerId,
+    inheritedRemoteAlternate,
+    setAlternateModel,
+    forgetRemoteAlternateDraftModel,
+    setDlSel,
+  ]);
+  const lastLoggedRouteSubstitutionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (shouldReleaseRemoteAlternate) return;
+    if (draftLocalProvidersLoading || (usesDeviceCatalog && deviceProvidersLoading) || !availableAgentsLoaded) return;
+    if (!draftInitialModel || isDeviceLinkDraft) return;
+    const provenance = resolveDraftModelRouteProvenanceForSavedDraft({
+      savedDraft,
+      savedDraftPrefs,
+      localAlternate,
+      effectiveVendor: draft.vendor,
+      effectiveModel: draftInitialModel,
+      effectiveProviderId: chatInitialProviderId,
+      effectiveAgentDeviceId: effectiveAgentDeviceId ?? null,
+      inheritedRemoteAlternate,
+      hasActiveModelGroup: Boolean(effectiveDisplayModelGroup),
+      hasActivePluginModel: Boolean(activePluginModel),
+      hasActivePluginEngine: Boolean(activePluginEngine),
+      hasActiveRestoredWorkdir: Boolean(activeRestoredWorkdir),
+      usedDeviceCatalogCalibration: Boolean(usesDeviceCatalog && remoteCatalogCalibration),
+    });
+    if (!provenance.defaultRouteSubstituted) {
+      lastLoggedRouteSubstitutionRef.current = null;
+      return;
+    }
+    const signature = JSON.stringify(provenance);
+    if (lastLoggedRouteSubstitutionRef.current === signature) return;
+    lastLoggedRouteSubstitutionRef.current = signature;
+    log.info('[new-maker] draft model route substituted', provenance);
+  }, [
+    shouldReleaseRemoteAlternate,
+    draftLocalProvidersLoading,
+    usesDeviceCatalog,
+    deviceProvidersLoading,
+    availableAgentsLoaded,
+    draftInitialModel,
+    isDeviceLinkDraft,
+    savedDraft.vendor,
+    savedDraft.agentDeviceId,
+    savedDraft.remoteModelChoice,
+    savedDraftPrefs.model,
+    savedDraftPrefs.providerId,
+    draft.vendor,
+    chatInitialProviderId,
+    effectiveAgentDeviceId,
+    localAlternate,
+    inheritedRemoteAlternate,
+    effectiveDisplayModelGroup,
+    activePluginModel,
+    activePluginEngine,
+    activeRestoredWorkdir,
+    remoteCatalogCalibration,
+  ]);
+
   const effectiveWtEnabledForDraft =
     !wtExistingWorktree && (wtOneOff !== null || (wtEnabled && !wtUseMainOnce));
 
   const provisionalDraftArgs = useMemo<ProvisionalDraftCreateArgs | null>(() => {
     if (isDeviceLinkDraft || usesDeviceCatalog || localModelIssue) return null;
     if ((effectiveWtEnabledForDraft && wtConfirmedIneligible !== true) || wtExistingWorktree) return null;
-    if (activePluginEngine) return null;
-    const workingDir = effectiveWorkingDir?.trim() || undefined;
+    if (activePluginEngine || unresolvedDraftPluginEngine) return null;
+    const workingDir = newTaskTargetWorkingDir(effectiveWorkingDir ?? '', effectiveRemoteHostId) || undefined;
     return {
       id: localDraftSessionIdRef.current,
       agentKind: persistedAgentKind,
@@ -3389,6 +3614,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     wtExistingWorktree,
     wtConfirmedIneligible,
     activePluginEngine,
+    unresolvedDraftPluginEngine,
     effectiveWorkingDir,
     persistedAgentKind,
     draftInitialModel,
@@ -3547,6 +3773,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const buildRestoredWorkdirChoicePlan = useCallback(
     (
       workdirKey: string,
+      remoteHostId: string | null,
       restoredWorkdirChoice: WorkdirModelChoice,
     ): RestoredWorkdirDraftState => {
       if (restoredWorkdirChoice.kind === 'builtin') {
@@ -3554,6 +3781,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return {
           ownerGeneration: dataOwnerGeneration,
           workdirKey,
+          remoteHostId,
           kind: 'builtin',
           builtin,
         };
@@ -3589,6 +3817,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return {
           ownerGeneration: dataOwnerGeneration,
           workdirKey,
+          remoteHostId,
           kind: 'model-group',
           modelGroup: restoredWorkdirChoice.modelGroup,
           pluginModel: null,
@@ -3614,6 +3843,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return {
           ownerGeneration: dataOwnerGeneration,
           workdirKey,
+          remoteHostId,
           kind: 'plugin-model',
           pluginModel: restoredWorkdirChoice.pluginModel,
           modelGroup: null,
@@ -3624,6 +3854,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       return {
         ownerGeneration: dataOwnerGeneration,
         workdirKey,
+        remoteHostId,
         kind: 'plugin-engine',
         pluginEngine: {
           providerId: restoredWorkdirChoice.pluginEngine.providerId,
@@ -3642,25 +3873,25 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [dataOwnerGeneration, workdirModelSelectabilityContext],
   );
 
-  const prepareLocalWorkdirModelRestore = useCallback(
+  const prepareWorkdirModelRestore = useCallback(
     (
       req: { deviceId: string | null; remoteHostId?: string | null; workingDir: string | null },
       flags: { deviceChanged: boolean; workingDirChanged: boolean },
     ): { draftFields: Partial<NewMakerDraft>; afterPatch?: () => void } => {
       if (!flags.deviceChanged && !flags.workingDirChanged) {
-        clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
+        if (!req.remoteHostId || !pendingWorkdirRestoreRef.current) {
+          clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
+        }
         return { draftFields: {} };
       }
       clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
-      const shouldRestoreLocalWorkdirModel =
-        !flags.deviceChanged &&
-        flags.workingDirChanged &&
+      const remoteHostId = req.remoteHostId ?? null;
+      const shouldRestoreWorkdirModel =
         !req.deviceId &&
-        !req.remoteHostId &&
         req.workingDir != null &&
-        !effectiveAgentDeviceId;
-      const savedWorkdirChoice = shouldRestoreLocalWorkdirModel
-        ? getWorkdirModelChoice(req.workingDir)
+        (remoteHostId != null || (!effectiveAgentDeviceId && !hasPinnedRemotePluginEngine));
+      const savedWorkdirChoice = shouldRestoreWorkdirModel
+        ? getWorkdirModelChoice(req.workingDir, { remoteHostId })
         : null;
       const workdirKey = req.workingDir ? normalizeWorkdirMemoryKey(req.workingDir) : null;
       if (!savedWorkdirChoice || !workdirKey) {
@@ -3669,13 +3900,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           afterPatch: () => setRestoredWorkdirModel(null),
         };
       }
-      const status = evaluateWorkdirModelChoiceSelectability(
-        savedWorkdirChoice,
-        workdirModelSelectabilityContext,
-      );
+      const status = isDeviceLinkDraft || effectiveAgentDeviceId
+        ? 'loading'
+        : evaluateWorkdirModelChoiceSelectability(savedWorkdirChoice, workdirModelSelectabilityContext);
       if (status === 'loading') {
         pendingWorkdirRestoreRef.current = {
           workdirKey,
+          remoteHostId,
           ownerGeneration: getDataOwnerGeneration(),
           choice: savedWorkdirChoice,
         };
@@ -3693,7 +3924,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       dirPickBeforeSignatureRef.current = shownModelSignature;
       setAlternateModel(null);
-      const restored = buildRestoredWorkdirChoicePlan(workdirKey, savedWorkdirChoice);
+      const restored = buildRestoredWorkdirChoicePlan(workdirKey, remoteHostId, savedWorkdirChoice);
       return {
         draftFields: {},
         afterPatch: () => setRestoredWorkdirModel(restored),
@@ -3702,6 +3933,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [
       clearPendingLocalWorkdirModelRestore,
       effectiveAgentDeviceId,
+      hasPinnedRemotePluginEngine,
+      isDeviceLinkDraft,
       workdirModelSelectabilityContext,
       shownModelSignature,
       setAlternateModel,
@@ -3713,13 +3946,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   useEffect(() => {
     const pending = pendingWorkdirRestoreRef.current;
     if (!pending) return;
-    const currentKey =
-      !isDeviceLinkDraft && !effectiveRemoteHostId && !effectiveAgentDeviceId
-        ? normalizeWorkdirMemoryKey(effectiveWorkingDir)
-        : null;
     if (
-      !currentKey ||
-      currentKey !== pending.workdirKey ||
+      effectiveAgentDeviceId ||
+      currentWorkdirKey !== pending.workdirKey ||
+      (effectiveRemoteHostId ?? null) !== pending.remoteHostId ||
       !isDataOwnerGenerationCurrent(pending.ownerGeneration)
     ) {
       pendingWorkdirRestoreRef.current = null;
@@ -3736,12 +3966,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     if (status !== 'selectable') return;
     dirPickBeforeSignatureRef.current = shownModelSignature;
     setAlternateModel(null);
-    setRestoredWorkdirModel(buildRestoredWorkdirChoicePlan(pending.workdirKey, pending.choice));
+    setRestoredWorkdirModel(
+      buildRestoredWorkdirChoicePlan(pending.workdirKey, pending.remoteHostId, pending.choice),
+    );
   }, [
-    isDeviceLinkDraft,
+    currentWorkdirKey,
     effectiveRemoteHostId,
     effectiveAgentDeviceId,
-    effectiveWorkingDir,
     dataOwnerGeneration,
     workdirModelSelectabilityContext,
     shownModelSignature,
@@ -3925,7 +4156,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setWtPreferenceSaving(false);
       }
 
-      const localWorkdirRestore = prepareLocalWorkdirModelRestore(req, {
+      const workdirModelRestore = prepareWorkdirModelRestore(req, {
         deviceChanged,
         workingDirChanged,
       });
@@ -3937,10 +4168,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         explicitNoProject: req.workingDir == null && req.explicitNoProject === true,
         remoteHostId: req.remoteHostId ?? null,
         ...(deviceChanged || req.workingDir == null || req.clearExtraDirs ? { extraDirs: [], writableDirs: [] } : {}),
-        ...localWorkdirRestore.draftFields,
+        ...workdirModelRestore.draftFields,
       });
 
-      localWorkdirRestore.afterPatch?.();
+      workdirModelRestore.afterPatch?.();
     },
     [
       effectiveDeviceLinkDeviceId,
@@ -3948,7 +4179,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       draft.workingDir,
       capabilityAgentKind,
       stripProjectRelativeMentions,
-      prepareLocalWorkdirModelRestore,
+      prepareWorkdirModelRestore,
     ],
   );
 
@@ -4151,10 +4382,29 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
 
       const sshOwner = getDataOwnerGeneration();
-      const selection = await loadSshSessionModelSelection(target.hostId, {
-        providers: localProviders,
-        loading: localProvidersLoading,
-        loadFailed: localProvidersLoadFailed,
+      const targetKey = normalizeWorkdirMemoryKey(target.path);
+      const pending = pendingWorkdirRestoreRef.current;
+      const restoringTarget = pending?.remoteHostId === target.hostId &&
+        pending.workdirKey === targetKey && isDataOwnerGenerationCurrent(pending.ownerGeneration);
+      const keepDraftChoice = draftModelChosenByUser && !restoringTarget &&
+        effectiveRemoteHostId === target.hostId && normalizeWorkdirMemoryKey(effectiveWorkingDir) === targetKey;
+      const stored = getWorkdirModelChoice(target.path, { remoteHostId: target.hostId });
+      const remembered = stored?.kind === 'builtin' && !keepDraftChoice ? stored : null;
+      const sshContext = usesDeviceCatalog
+        ? {
+            ...workdirModelSelectabilityContext,
+            availableVendors: sshLocalVendors,
+            availableAgentsLoaded: sshLocalAgentsLoaded,
+          }
+        : workdirModelSelectabilityContext;
+      const status = remembered && evaluateWorkdirModelChoiceSelectability(remembered, sshContext);
+      if (status === 'loading') {
+        const retry = usesDeviceCatalog ? retrySshLocalAgents : retryAvailableAgents;
+        retry?.();
+        throw new SshModelSelectionError(localProvidersLoadFailed || retry ? 'catalog-error' : 'catalog-loading');
+      }
+      const selectableWorkdirChoice = status === 'selectable' ? remembered : null;
+      const sshPreference = workdirBuiltinSshModelPreference(selectableWorkdirChoice, {
         agentKind: capabilityAgentKind,
         preferred: {
           model: draftInitialModel,
@@ -4162,7 +4412,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ...(draftInitialEffort !== null ? { effort: draftInitialEffort } : {}),
           fastMode: effectiveFastMode,
         },
-        getPresetEffort: getProviderModelEffort,
+      });
+      const projectEffort = keepDraftChoice ? activeRestoredWorkdir?.builtin?.effort : selectableWorkdirChoice?.effort;
+      const sshVendor = normalizeDbAgentKind(sshPreference.agentKind);
+      const selection = await loadSshSessionModelSelection(target.hostId, {
+        providers: localProviders,
+        loading: localProvidersLoading,
+        loadFailed: localProvidersLoadFailed,
+        ...sshPreference,
+        getPresetEffort: projectEffort ? undefined : getProviderModelEffort,
       });
       if (!isDataOwnerGenerationCurrent(sshOwner)) return;
       if (!selection.ok) {
@@ -4175,10 +4433,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         !isDeviceLinkDraft && getComposerDraft(NEW_MAKER_DRAFT_KEY)?.permissionModeOverride !== undefined;
       try {
         const newSession = await createSession({
-          agentKind: draftVendor,
+          agentKind: sshVendor,
           workingDir: target.path,
           workspaceKind: 'project',
-          permissionMode: chatInitialPermissionMode,
+          permissionMode: sshVendor === draftVendor
+            ? chatInitialPermissionMode
+            : resolveBuiltinVendorPermissionMode(sshVendor, chatInitialPermissionMode),
           model: sshModel,
           effort: sshEffort ?? '',
           fastMode: sshFastMode,
@@ -4197,10 +4457,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         if (shouldRememberPermission && isDataOwnerGenerationCurrent(sshOwner)) {
           setDraftPermissionMode(chatInitialPermissionMode);
         }
-        carryDraftFavoriteAnchorToSession(newSession.id, draftVendor, sshModel, sshProviderId);
+        carryDraftFavoriteAnchorToSession(newSession.id, sshVendor, sshModel, sshProviderId);
         if (effectivePlanMode) patchVendorPrefs(draftVendor, { planMode: false });
         makerChatStore.setSessionRuntime(newSession.id, {
-          agentKind: dbToMakerAgentKind(draftVendor),
+          agentKind: dbToMakerAgentKind(sshVendor),
           fastMode: sshFastMode,
           planModeEnabled: effectivePlanMode,
           remoteHostId: target.hostId,
@@ -4233,15 +4493,20 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         let orcaWorkersRevealState: { focusWorkerSessionId: string } | null = null;
         if (effectiveCollab.enabled && effectiveCollab.worker !== 'acp') {
           try {
-            const result = await window.electronAPI.maker.enableOrca(
-              newSession.id,
-              draftEnableOrcaOptions(effectiveCollab, localProviders, !localProvidersLoading),
-            );
+            const orcaOptions = await draftEnableOrcaOptions(effectiveCollab, localProviders, !localProvidersLoading);
+            if (!isDataOwnerGenerationCurrent(sshOwner)) return;
+            const result = await window.electronAPI.maker.enableOrca(newSession.id, orcaOptions);
             orcaWorkersRevealState = { focusWorkerSessionId: result.workerSessionId };
           } catch (err) {
             log.error('[add remote project] enableOrca failed (continuing as single session)', err);
             toast.error(
-              getCollaborationStartErrorMessage(err, t, { continueAsSingleSession: true }),
+              getCollaborationStartErrorMessage(err, t, {
+                continueAsSingleSession: true,
+                executionDeviceName: deviceLinkDisplayName(
+                  deviceDirectory,
+                  effectiveCollab.workerConfig?.executionDeviceId,
+                ),
+              }),
             );
           }
         }
@@ -4269,8 +4534,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       localProviders,
       localProvidersLoading,
       localProvidersLoadFailed,
+      usesDeviceCatalog,
+      sshLocalVendors,
+      sshLocalAgentsLoaded,
+      retryAvailableAgents,
+      retrySshLocalAgents,
+      workdirModelSelectabilityContext,
+      effectiveRemoteHostId,
+      effectiveWorkingDir,
       effectiveCollab,
+      deviceDirectory,
       capabilityAgentKind,
+      draftModelChosenByUser,
+      activeRestoredWorkdir?.builtin?.effort,
       effectivePlanMode,
       attachmentState,
       dataOwnerId,
@@ -4690,10 +4966,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         });
       };
       const localRemoteChoice = !isDeviceLinkDraft && !effectiveRemoteHostId && selection.agentDevice;
-      const keepModelTaskOnly = !localRemoteChoice && !effectiveRemoteHostId && (
-        (localAlternate && localAlternate.recentScope !== 'effort-only') || (!usesDeviceCatalog && localModelIssue)
-      );
-      if (keepModelTaskOnly || selection.fromRecent) {
+      if (selection.fromRecent) {
         if (localAlternate?.agentDevice) {
           setDlSel(null);
           dlSeedKeyRef.current = null;
@@ -4713,9 +4986,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           },
           fast: selection.fast,
           favoriteUid: selection.favoriteUid,
-          ...(selection.fromRecent && { recentScope: keepModelTaskOnly ? 'task-only-model' : 'effort-only' }),
+          recentScope: 'effort-only',
         });
-        if (keepModelTaskOnly) return;
       } else {
         setAlternateModel(null);
       }
@@ -4869,6 +5141,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return;
       }
       if (effectiveRemoteHostId && !catalogDeviceId && selection.vendor === 'codex') {
+        if (!selection.fromRecent) rememberLocalWorkdirModelChoice(null);
         patchSshDraftSelection({
           model: selection.modelId,
           effort: selection.effort,
@@ -4906,7 +5179,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [
       draft.vendor,
       localAlternate,
-      localModelIssue,
       dataOwnerGeneration,
       setAlternateModel,
       forgetRemoteAlternateDraftModel,
@@ -5300,7 +5572,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setWtPreferenceSaving(false);
       } else {
         wtPreferenceCommittedValueRef.current = enabled;
-        setWtEnabled(enabled);
+        if (!wtProjectKey) setWtEnabled(enabled);
       }
       if (wtProjectKey) {
         setProjectWorktreePreference(wtProjectKey, enabled, mode);
@@ -5486,22 +5758,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const resolveDetectedProjectWorktreeMode = useCallback(
     (baseRepo: string, supportsOnDemand: boolean) => {
       const latestDraft = getDraft();
-      const projectKey = isDeviceLinkDraft
-        ? remoteWorktreeProjectKey(effectiveDeviceLinkDeviceId ?? '', baseRepo)
-        : baseRepo;
-      const hasRemoteChoice = Boolean(
-        isDeviceLinkDraft &&
-          projectKey &&
-          Object.hasOwn(latestDraft.worktreeEnabledByProject ?? {}, projectKey),
+      const { projectKey, mode: detectedMode } = resolveDraftWorktreeTarget(
+        latestDraft, effectiveWorkingDir, baseRepo, effectiveDeviceLinkDeviceId,
       );
-      const mode =
-        isDeviceLinkDraft && !hasRemoteChoice
-          ? remoteDraftState.value?.worktreeMode
-          : resolveProjectWorktreeMode(latestDraft, projectKey);
-      const enabled =
-        isDeviceLinkDraft && !hasRemoteChoice
-          ? wtRef.current.enabled
-          : Boolean(projectKey && mode !== 'main') && !wtUseMainOnce;
+      const mode = detectedMode ?? remoteDraftState.value?.worktreeMode;
+      const enabled = detectedMode === undefined
+        ? wtRef.current.enabled
+        : Boolean(projectKey && detectedMode !== 'main') && !wtUseMainOnce;
       const canDefer =
         supportsOnDemand &&
         !effectiveAgentDeviceId &&
@@ -5519,7 +5782,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       };
     },
     [
-      isDeviceLinkDraft,
+      effectiveWorkingDir,
       effectiveDeviceLinkDeviceId,
       remoteDraftState.value?.worktreeMode,
       effectiveAgentDeviceId,
@@ -5599,10 +5862,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return false;
       }
       let selectedWorktree = { ...wtRef.current };
-      const selectedWorkingDir =
-        ((effectiveWorkingDir && !effectiveRemoteHostId
+      const selectedWorkingDir = newTaskTargetWorkingDir(
+        (effectiveWorkingDir && !effectiveRemoteHostId
           ? selectedWorktree.existingWorktreePath
-          : null) || effectiveWorkingDir)?.trim() || undefined;
+          : null) || effectiveWorkingDir || '',
+        effectiveRemoteHostId,
+      ) || undefined;
       let wantsWorktree =
         !!selectedWorkingDir && selectedWorktree.enabled && selectedWorktree.confirmedIneligible !== true;
       if (wantsWorktree && effectiveRemoteHostId) {
@@ -5671,10 +5936,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           return false;
         }
       }
-      if (baseRepo || (!isDeviceLinkDraft && effectiveWritableDirs.length === 0)) {
-        flushDraft(NEW_MAKER_DRAFT_KEY);
-      }
-      const sourceDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+      const stillOnSubmittingPage = () => submittingPage !== null && activeDraftPage.current === submittingPage;
+      const submission = captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, isCurrentDataOwner, () => {
+        clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+        if (stillOnSubmittingPage()) attachmentState.clearFiles();
+      });
+      const sourceDraft = submission.draft;
       const shouldRememberPermission =
         !isDeviceLinkDraft && sourceDraft?.permissionModeOverride !== undefined;
       const targetDraft = getDraft();
@@ -5910,13 +6177,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 ...preview, editAfterFailure, ...(failureMessage !== undefined && { failureMessage }),
               });
             };
-            const stillOnSubmittingPage =
-              submittingPage !== null && activeDraftPage.current === submittingPage;
-            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
-              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-            }
-            if (stillOnSubmittingPage) {
-              attachmentState.clearFiles();
+            submission.clearIfUnchanged();
+            if (stillOnSubmittingPage()) {
               setAlternateModel(null);
               setRemoteDraftPluginEngine(null);
               setRemoteDraftModelGroup(null);
@@ -5943,6 +6205,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   localPluginWorktree: {
                     name,
                     sourceBranch,
+                    ...(selectedWorkingDir !== baseRepo ? { sourceDir: selectedWorkingDir } : {}),
                     ...(selectedWorktree.sparseProfile ? { sparseProfile: selectedWorktree.sparseProfile } : {}),
                   }, extraDirs: effectiveExtraDirs, writableDirs: effectiveWritableDirs,
                 }, error => { createSessionErrorRef.current = error; });
@@ -6305,13 +6568,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               extraDirs: effectiveExtraDirs,
               writableDirs: effectiveWritableDirs,
             });
-            const stillOnSubmittingPage =
-              submittingPage !== null && activeDraftPage.current === submittingPage;
-            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
-              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-            }
-            if (stillOnSubmittingPage) {
-              attachmentState.clearFiles();
+            submission.clearIfUnchanged();
+            if (stillOnSubmittingPage()) {
               setAlternateModel(null);
               pendingWorkspaceToken = beginPendingCreatedWorkspace();
               resetDraftWorkspaceAfterSend();
@@ -6411,10 +6669,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           });
           const rehydratedFiles = await rehomeDraftAttachments(files, newSession.id);
           const sendWorkingDir = selectedWorkingDir ?? newSession.workingDir;
-          const preNavDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
-          const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;
+          const preNavDraftDoc = opts?.recoveryDraftDoc ?? sourceDraft?.text ?? null;
           const preNavBrowserComments = rewriteBrowserCommentsFromRehomedFiles(
-            preNavDraft?.browserComments,
+            sourceDraft?.browserComments,
             rehydratedFiles,
           );
           const restoreEngineFirstMessageDraft = () => {
@@ -6429,8 +6686,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             clearSessionStarting(newSession.id);
           };
           const handOffAndNavigate = () => {
-            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-            attachmentState.clearFiles();
+            submission.clearIfUnchanged();
+            if (!stillOnSubmittingPage()) return;
             setAlternateModel(null);
             resetDraftWorkspaceAfterSend();
             navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
@@ -6500,6 +6757,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             toast.error(existingMessage ?? accessMessage ?? t('ccAgent.draft.createSessionFailed'));
           }
         } finally {
+          submission.dispose();
           endPendingCreatedTaskWorkspace(pendingWorkspaceToken);
           if (baseRepo) setWtCreatingInfo(null);
           markSendInFlight(false);
@@ -6596,11 +6854,17 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
       }
 
+      if (effectiveRemoteHostId && pendingWorkdirModelRestore) {
+        retryAvailableAgents?.();
+        toast.warning(t('settings.remote.startSession.modelCatalogLoading'));
+        return false;
+      }
       if (localModelIssueText) {
         toast.warning(localModelIssueText);
         return false;
       }
-      const pluginSourceRoute = resolveDraftPluginSourceRoute(modelGroupsConfig, {
+      const activeCustomModelGroup = isLocalCustomModelGroupSelection(modelGroupsConfig, activeModelGroup, isDeviceLinkDraft);
+      const pluginSourceRoute = activeCustomModelGroup ? null : resolveDraftPluginSourceRoute(modelGroupsConfig, {
         activeModelGroup,
         sourceRoutesImplicit,
         pluginEngine: activePluginEngine
@@ -6616,10 +6880,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setCreateWorkerOpen(true);
         return false;
       }
-      if (activePluginEngine && !pluginSourceRoute && !effectiveCollab.enabled) {
+      if (activePluginEngine && !pluginSourceRoute && !activeCustomModelGroup && !effectiveCollab.enabled) {
         return sendWithPluginEngine(activePluginEngine, message, permissionMode, files, mentions, opts);
       }
-      if (!activePluginEngine && !pluginSourceRoute && (rememberedPluginEngineDeviceId || dlPluginEngine)) {
+      if (!activePluginEngine && !pluginSourceRoute && !activeCustomModelGroup && (rememberedPluginEngineDeviceId || dlPluginEngine)) {
         toast.warning(t('newChat.pluginEngines.unavailable'));
         return false;
       }
@@ -6655,7 +6919,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const collabRequested = effectiveCollab.enabled && collabPolicyEligible && policyEnabled;
       const pluginModelAtSend = collabRequested ? null : activePluginModel;
-      const chosenModelGroupAtSend = pluginModelAtSend ? null : pluginSourceRoute ?? (activePluginEngine ? null : activeModelGroup);
+      const chosenModelGroupAtSend = pluginModelAtSend
+        ? null
+        : activeCustomModelGroup
+          ? activeModelGroup
+          : pluginSourceRoute ?? (activePluginEngine ? null : activeModelGroup);
       const draftCatalogReady = () => {
         if (usesDeviceCatalog && remoteModelListStatus !== 'ready') {
           if (remoteModelListStatus === 'error') {
@@ -6693,10 +6961,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
 
       let selectedWorktree = { ...wtRef.current };
-      const selectedWorkingDir =
-        ((effectiveWorkingDir && !isRemoteProjectDraft
+      const selectedWorkingDir = newTaskTargetWorkingDir(
+        (effectiveWorkingDir && !isRemoteProjectDraft
           ? selectedWorktree.existingWorktreePath
-          : null) || effectiveWorkingDir)?.trim() || undefined;
+          : null) || effectiveWorkingDir || '',
+        effectiveRemoteHostId,
+      ) || undefined;
       if (
         selectedWorktree.confirmedIneligible !== true &&
         (wtCheckoutBusyRef.current ||
@@ -6771,10 +7041,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           return false;
         }
       }
-      if (!isDeviceLinkDraft && effectiveWritableDirs.length === 0) {
-        flushDraft(NEW_MAKER_DRAFT_KEY);
-      }
-      const sourceDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+      const stillOnSubmittingPage = () => submittingPage !== null && activeDraftPage.current === submittingPage;
+      const submission = captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, isCurrentDataOwner, () => {
+        clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+        if (stillOnSubmittingPage()) attachmentState.clearFiles();
+      });
+      const sourceDraft = submission.draft;
       const shouldRememberPermission =
         !isDeviceLinkDraft && sourceDraft?.permissionModeOverride !== undefined;
       const shouldRememberRemotePermission = Boolean(
@@ -6900,7 +7172,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 })
               : null;
           if (modelGroupAtSend && !isCurrentDataOwner()) return;
-          const keptPluginRoute: ModelGroupResolvedRoute | null = activePluginEngine ? {
+          const keptPluginRoute: ModelGroupResolvedRoute | null = activePluginEngine && !activeCustomModelGroup ? {
             agentKind: 'acp',
             providerId: activePluginEngine.engine.providerId,
             model: activePluginEngine.modelId,
@@ -6918,6 +7190,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             (modelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
             || (!modelGroupOwner && isExcludedDraftFallback(providers, { ...sendBaseRoute, agentDeviceId: catalogDeviceId }, modelGroupRoute))
           )) {
+            toast.error(t('newChat.modelSelector.source.emptyTitle'));
+            return;
+          }
+          if (activeCustomModelGroup && draft.pluginEngine && !effectiveRemoteHostId && modelGroupAtSend && !routedTo) {
             toast.error(t('newChat.modelSelector.source.emptyTitle'));
             return;
           }
@@ -6960,7 +7236,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             if (routeTaskEffortAtSend) setRouteTaskEffort(null);
             writePluginModelRouteNote(sessionId, pluginRoute);
             if (bindLocalGroupBeforeSend && !bindingConfirmed) return;
-            writeModelGroupRouteNote(sessionId, modelGroupRoute, keptModelNameForGroupNote(sendBaseRoute.persistedAgentKind, sendBaseRoute.providerId, sendBaseRoute.model), t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName);
+            writeModelGroupRouteNote(sessionId, modelGroupRoute, keptModelNameForGroupNote(sendBaseRoute.persistedAgentKind, sendBaseRoute.providerId, sendBaseRoute.model), t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName, modelGroupHarnessName);
             if (bindLocalGroupBeforeSend) commitModelGroupDecision(modelGroupRoute);
             else if (modelGroupOwner && modelGroupAtSend) commitDeviceModelGroupDecision(modelGroupOwner, modelGroupRoute);
             else if (modelGroupAtSend && pluginRoute?.outcome !== 'routed') void bindModelGroupSession(sessionId, modelGroupAtSend, modelGroupRoute, ...routeTaskBinding);
@@ -7080,7 +7356,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             };
             if (!isCurrentDataOwner()) return;
             const remoteCollabOptions = shouldEnableCollab && !effectiveCollab.team
-              ? draftEnableOrcaOptions(
+              ? await draftEnableOrcaOptions(
                   effectiveCollab,
                   agentCatalogProviders,
                   !deviceProvidersLoading,
@@ -7088,6 +7364,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   effectiveAgentDeviceId ?? null,
                 )
               : undefined;
+            if (!isCurrentDataOwner()) return;
             const remoteSeedMatchesDraftCatalog =
               (routeAgentDeviceId ?? null) === (effectiveAgentDeviceId ?? null);
             const remoteSeedCatalogDeviceId = !isRoutedPluginEngine && createArgs.model
@@ -7203,12 +7480,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               };
               remoteProjectsStore.setCreationPreview({ ...preview, editAfterFailure, failureMessage });
             };
-            const stillOnSubmittingPage = submittingPage !== null && activeDraftPage.current === submittingPage;
-            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
-              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-            }
-            if (stillOnSubmittingPage) {
-              attachmentState.clearFiles();
+            submission.clearIfUnchanged();
+            if (stillOnSubmittingPage()) {
               setAlternateModel(null);
               pendingWorkspaceToken = beginPendingCreatedWorkspace();
               resetDraftWorkspaceAfterSend();
@@ -7319,7 +7592,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 writeDeviceModelGroupRouteNote(modelGroupOwner, remoteSessionId, buildModelGroupRouteNote(
                   modelGroupRoute,
                   keptModelNameForGroupNote(sendBaseRoute.persistedAgentKind, sendBaseRoute.providerId, sendBaseRoute.model),
-                  t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName,
+                  t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName, modelGroupHarnessName,
                 ));
               } else toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
             }
@@ -7465,7 +7738,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           const workingDir = selectedWorkingDir;
           const wt = selectedWorktree;
           const isLocalWorktreeSend = !isRemoteProjectDraft && wt.enabled && !!wt.baseRepo;
-          const localWorkingDir = isLocalWorktreeSend ? wt.baseRepo! : workingDir;
           const sessionId = prepareProvisionalDraftForSend(
             {
               id: localDraftSessionIdRef.current,
@@ -7475,11 +7747,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               permissionMode,
               fastMode: effectiveFastMode,
               planModeEnabled: effectivePlanMode,
-              workingDir: localWorkingDir ?? undefined,
-              workspaceKind: localWorkingDir ? 'project' : 'dialogue',
+              workingDir,
+              workspaceKind: workingDir ? 'project' : 'dialogue',
               extraDirs: effectiveExtraDirs,
               writableDirs: effectiveWritableDirs,
-              remoteHostId: localWorkingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
+              remoteHostId: workingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
               agentDeviceId: routeAgentDeviceId ?? undefined,
               providerId,
             },
@@ -7517,7 +7789,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               permissionMode,
               fastMode: effectiveFastMode,
               planModeEnabled: effectivePlanMode,
-              workingDir: baseRepo,
+              workingDir: workingDir ?? baseRepo,
               workspaceKind: 'project',
               extraDirs: effectiveExtraDirs,
               writableDirs: effectiveWritableDirs,
@@ -7570,14 +7842,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               },
             });
 
-            const preNavDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
-            const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;
-            const preNavBrowserComments = preNavDraft?.browserComments ?? [];
-            navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
-            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-            attachmentState.clearFiles();
-            setAlternateModel(null);
-            resetDraftWorkspaceAfterSend();
+            const preNavDraftDoc = opts?.recoveryDraftDoc ?? sourceDraft?.text ?? null;
+            const preNavBrowserComments = sourceDraft?.browserComments ?? [];
+            submission.clearIfUnchanged();
+            if (stillOnSubmittingPage()) {
+              setAlternateModel(null);
+              resetDraftWorkspaceAfterSend();
+              navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
+            }
 
             void (async () => {
               let rehomedFiles = files;
@@ -7694,12 +7966,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   }
                 } else if (shouldEnableCollab) {
                   try {
-                    const orcaOptions = draftEnableOrcaOptions(
+                    const orcaOptions = await draftEnableOrcaOptions(
                       effectiveCollab,
                       localProviders,
                       !localProvidersLoading,
                       true,
                     );
+                    if (!isCurrentDataOwner()) return;
                     const result = await window.electronAPI.maker.enableOrca(
                       newSession.id,
                       orcaOptions,
@@ -7722,7 +7995,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       err,
                     );
                     toast.error(
-                      getCollaborationStartErrorMessage(err, t, { continueAsSingleSession: true }),
+                      getCollaborationStartErrorMessage(err, t, {
+                        continueAsSingleSession: true,
+                        executionDeviceName: deviceLinkDisplayName(
+                          deviceDirectory,
+                          effectiveCollab.workerConfig?.executionDeviceId,
+                        ),
+                      }),
                     );
                   }
                 }
@@ -7964,13 +8243,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               writableDirs: effectiveWritableDirs,
               providerId,
             });
-            const stillOnSubmittingPage =
-              submittingPage !== null && activeDraftPage.current === submittingPage;
-            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
-              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-            }
-            if (stillOnSubmittingPage) {
-              attachmentState.clearFiles();
+            submission.clearIfUnchanged();
+            if (stillOnSubmittingPage()) {
               setAlternateModel(null);
               pendingWorkspaceToken = beginPendingCreatedWorkspace();
               resetDraftWorkspaceAfterSend();
@@ -8118,12 +8392,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             ? { clientId: makeDraftSessionId(), createdAt: new Date().toISOString() } : undefined;
           if (shouldEnableCollab && !newTaskTeam) {
             try {
-              const orcaOptions = draftEnableOrcaOptions(
+              const orcaOptions = await draftEnableOrcaOptions(
                 effectiveCollab,
                 localProviders,
                 !localProvidersLoading,
                 true,
               );
+              if (!isCurrentDataOwner()) return;
               const result = await window.electronAPI.maker.enableOrca(newSession.id, orcaOptions);
               deferredUiAssignment = createDeferredUiAssignment({
                 options: orcaOptions,
@@ -8136,17 +8411,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             } catch (err) {
               log.error('[draft send] enableOrca failed (continuing as single session)', err);
               toast.error(
-                getCollaborationStartErrorMessage(err, t, { continueAsSingleSession: true }),
+                getCollaborationStartErrorMessage(err, t, {
+                  continueAsSingleSession: true,
+                  executionDeviceName: deviceLinkDisplayName(
+                    deviceDirectory,
+                    effectiveCollab.workerConfig?.executionDeviceId,
+                  ),
+                }),
               );
             }
           }
 
           const rehydratedFiles = await rehomeDraftAttachments(files, newSession.id);
           const sendWorkingDir = workingDir ?? newSession.workingDir;
-          const preNavDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
-          const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;
+          const preNavDraftDoc = opts?.recoveryDraftDoc ?? sourceDraft?.text ?? null;
           const preNavBrowserComments = rewriteBrowserCommentsFromRehomedFiles(
-            preNavDraft?.browserComments,
+            sourceDraft?.browserComments,
             rehydratedFiles,
           );
           const restoreFirstMessageDraft = () => {
@@ -8164,6 +8444,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             clearSessionStarting(newSession.id);
           };
           const navigateToSession = () => {
+            if (!needsSlashHandoff && !stillOnSubmittingPage()) return;
             navigate(orcaNavTarget ?? `/cc-agent/${newSession.id}`, {
               replace: true,
               flushSync: true,
@@ -8173,8 +8454,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             });
           };
           const handOffDraftToSession = () => {
-            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-            attachmentState.clearFiles();
+            submission.clearIfUnchanged();
+            if (!stillOnSubmittingPage()) return;
             setAlternateModel(null);
             resetDraftWorkspaceAfterSend();
           };
@@ -8358,6 +8639,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             toast.error(existingMessage ?? accessMessage ?? t('ccAgent.draft.createSessionFailed'));
           }
         } finally {
+          submission.dispose();
           endPendingCreatedTaskWorkspace(pendingWorkspaceToken);
           setWtCreatingInfo(null);
           markSendInFlight(false);
@@ -8372,16 +8654,20 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       dlPluginEngine,
       dlModelGroup,
       localModelIssueText,
+      pendingWorkdirModelRestore,
+      retryAvailableAgents,
       capabilityAgentKind,
       localAlternate,
       rememberedPluginEngineDeviceId,
       sendWithPluginEngine,
+      draft.pluginEngine,
       resolveDetectedProjectWorktreeMode,
       sourceRoutesImplicit,
       modelGroupsConfig,
       activePluginModel,
       activeModelGroup,
       modelGroupLocationName,
+      modelGroupHarnessName,
       providers,
       deviceProvidersUnsupported,
       effectiveWorkingDir,
@@ -8423,6 +8709,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveCollab.workerConfig,
       effectiveCollab.team,
       teamReviewNotice,
+      selectableDevices,
+      deviceDirectory,
       localProviders,
       localProvidersLoading,
       vendorAuthGate,
@@ -8445,8 +8733,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (effectiveCollab.enabled && effectiveCollab.team && teamReviewNotice) {
         throw new Error(teamReviewNotice);
       }
+      if (effectiveRemoteHostId && pendingWorkdirModelRestore) {
+        retryAvailableAgents?.();
+        throw new Error(t('settings.remote.startSession.modelCatalogLoading'));
+      }
       if (localModelIssueText) throw new Error(localModelIssueText);
-      if (rememberedPluginEngineDeviceId) {
+      const activeCustomModelGroup = isLocalCustomModelGroupSelection(modelGroupsConfig, activeModelGroup, isDeviceLinkDraft);
+      if (rememberedPluginEngineDeviceId && !activeCustomModelGroup) {
         throw new Error(t('newChat.pluginEngines.unavailable'));
       }
       const goalBaseRoute = {
@@ -8456,8 +8749,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         providerId: chatInitialProviderId,
         effectiveFastMode,
       };
+      const dataOwnerAtGoal = getDataOwnerGeneration();
+      const isCurrentDataOwner = () =>
+        dataOwnerAtGoal.dataOwnerId === dataOwnerId &&
+        isDataOwnerGenerationCurrent(dataOwnerAtGoal);
+      const submittingPage = activeDraftPage.current;
+      const stillOnSubmittingPage = () => submittingPage !== null && activeDraftPage.current === submittingPage;
+      let submittedTeamWorkspace: string | undefined;
+      const submission = captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, isCurrentDataOwner, () => {
+        clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+        if (stillOnSubmittingPage() || submittedTeamWorkspace !== undefined) {
+          setAlternateModel(null);
+          resetDraftWorkspaceAfterSend();
+        }
+      });
       const shouldRememberPermission =
-        !isDeviceLinkDraft && getComposerDraft(NEW_MAKER_DRAFT_KEY)?.permissionModeOverride !== undefined;
+        !isDeviceLinkDraft && submission.draft?.permissionModeOverride !== undefined;
       const shouldRememberRemotePermission = Boolean(
         isDeviceLinkDraft && effectiveDeviceLinkDeviceId && remoteDraftPermissionForDevice !== null,
       );
@@ -8469,10 +8776,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       let releaseFirstInputHandoff: (() => void) | undefined;
       try {
         let selectedWorktree = { ...wtRef.current };
-        const selectedWorkingDir =
-          ((effectiveWorkingDir && !isRemoteProjectDraft
+        const selectedWorkingDir = newTaskTargetWorkingDir(
+          (effectiveWorkingDir && !isRemoteProjectDraft
             ? selectedWorktree.existingWorktreePath
-            : null) || effectiveWorkingDir)?.trim() || undefined;
+            : null) || effectiveWorkingDir || '',
+          effectiveRemoteHostId,
+        ) || undefined;
         if (
           selectedWorktree.confirmedIneligible !== true &&
           (wtCheckoutBusyRef.current ||
@@ -8482,10 +8791,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         ) {
           throw new Error(t('ccAgent.draft.deviceStillLoading'));
         }
-        const dataOwnerAtGoal = getDataOwnerGeneration();
-        const isCurrentDataOwner = () =>
-          dataOwnerAtGoal.dataOwnerId === dataOwnerId &&
-          isDataOwnerGenerationCurrent(dataOwnerAtGoal);
         let resolvedDisplayedBranch: string | null | undefined;
         let resolvedBranchPreferenceError = false;
         if (
@@ -8651,6 +8956,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           (goalModelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
           || (!goalModelGroupOwner && isExcludedDraftFallback(providers, { ...goalBaseRoute, agentDeviceId: catalogDeviceId }, modelGroupRoute))
         )) {
+          throw new Error(t('newChat.modelSelector.source.emptyTitle'));
+        }
+        if (activeCustomModelGroup && draft.pluginEngine && !effectiveRemoteHostId && goalModelGroup && !routedTo) {
           throw new Error(t('newChat.modelSelector.source.emptyTitle'));
         }
         if ((activeModelGroup || activePluginModel) && !routedTo) {
@@ -8939,7 +9247,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               writeDeviceModelGroupRouteNote(goalModelGroupOwner, remoteSessionId, buildModelGroupRouteNote(
                 modelGroupRoute,
                 keptModelNameForGroupNote(goalBaseRoute.persistedAgentKind, goalBaseRoute.providerId, goalBaseRoute.model),
-                t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName,
+                t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName, modelGroupHarnessName,
               ));
             } else toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
           }
@@ -8949,6 +9257,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
             remoteProjectsStore.setPendingTitlePreview(remoteSessionId, remoteGoalTitle, true);
           }
+          const remoteCollabTarget = !shouldEnableCollab ? undefined
+            : effectiveCollab.team ? { team: effectiveCollab.team } : {
+                options: await draftEnableOrcaOptions(
+                  effectiveCollab, agentCatalogProviders, !deviceProvidersLoading, true, effectiveAgentDeviceId ?? null,
+                ),
+              };
+          if (!isCurrentDataOwner()) return;
           remoteGoalTitlePreviewId = null;
           commitRemoteSessionHandoff({
             deviceId,
@@ -8970,23 +9285,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           setPendingGoal(remoteSessionId, {
             objective,
             limits,
-            ...(shouldEnableCollab
-              ? {
-                  remoteCollab: {
-                    deviceId,
-                    pendingLeadInput: objective,
-                    ...(effectiveCollab.team ? { team: effectiveCollab.team } : {
-                      options: draftEnableOrcaOptions(
-                        effectiveCollab,
-                        agentCatalogProviders,
-                        !deviceProvidersLoading,
-                        true,
-                        effectiveAgentDeviceId ?? null,
-                      ),
-                    }),
-                  },
-                }
-              : {}),
+            ...(remoteCollabTarget ? {
+              remoteCollab: { deviceId, pendingLeadInput: objective, ...remoteCollabTarget },
+            } : {}),
           });
           rememberRecoverableHandoff(remoteSessionId, 'goal', objective);
           const titleAgentKind = isRoutedPluginEngine
@@ -9041,9 +9342,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             } catch {
             }
           })();
-          clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-          setAlternateModel(null);
-          resetDraftWorkspaceAfterSend();
+          submission.clearIfUnchanged();
           navigate(`/cc-agent/${remoteSessionId}`, { replace: true });
           return;
         }
@@ -9056,7 +9355,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         goalSessionId = localDraftSessionIdRef.current;
         optimisticGoalTitle = normalizeAutoTitle(objective);
         if (optimisticGoalTitle) emitAutoTitlePreview(goalSessionId, optimisticGoalTitle);
-        let goalWorkingDir = selectedWorkingDir;
         let goalWorktreeName = '';
         let goalWorktreeBranchName = '';
         if (useLocalGoalWorktree) {
@@ -9067,7 +9365,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             goalWorktreeName = (suggestResp.name ?? '').trim();
           }
           if (!goalWorktreeName) goalWorktreeName = `auto-${Date.now().toString(36).slice(-6)}`;
-          goalWorkingDir = baseRepo;
           const startedAt = Date.now();
           setWtCreatingInfo({
             branch: getWorktreeModelNamingEnabled() ? '' : getBranchName(goalWorktreeName),
@@ -9086,9 +9383,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           effort: draftInitialEffort ?? '',
           permissionMode: chatInitialPermissionMode,
           fastMode: effectiveFastMode,
-          workingDir: goalWorkingDir,
-          workspaceKind: goalWorkingDir ? 'project' : 'dialogue',
-          remoteHostId: goalWorkingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
+          workingDir: selectedWorkingDir,
+          workspaceKind: selectedWorkingDir ? 'project' : 'dialogue',
+          remoteHostId: selectedWorkingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
           ...(routeAgentDeviceId ? { agentDeviceId: routeAgentDeviceId } : {}),
           extraDirs: effectiveExtraDirs,
           writableDirs: effectiveWritableDirs,
@@ -9162,12 +9459,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         const newTaskTeam = shouldEnableCollab ? effectiveCollab.team : undefined;
         if (shouldEnableCollab && !newTaskTeam) {
           try {
-            const orcaOptions = draftEnableOrcaOptions(
+            const orcaOptions = await draftEnableOrcaOptions(
               effectiveCollab,
               localProviders,
               !localProvidersLoading,
               true,
             );
+            if (!isCurrentDataOwner()) return;
             const result = await window.electronAPI.maker.enableOrca(newSession.id, orcaOptions);
             deferredUiAssignment = createDeferredUiAssignment({
               options: orcaOptions,
@@ -9179,7 +9477,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } catch (err) {
             log.error('[draft goal] enableOrca failed (continuing as single session)', err);
             toast.error(
-              getCollaborationStartErrorMessage(err, t, { continueAsSingleSession: true }),
+              getCollaborationStartErrorMessage(err, t, {
+                continueAsSingleSession: true,
+                executionDeviceName: deviceLinkDisplayName(
+                  deviceDirectory,
+                  effectiveCollab.workerConfig?.executionDeviceId,
+                ),
+              }),
             );
           }
         }
@@ -9188,8 +9492,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (!isCurrentDataOwner()) return;
           if (!goalBindingConfirmed) toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
         }
-        const readSourceDraftSnapshot = () => JSON.stringify([getComposerDraft(NEW_MAKER_DRAFT_KEY), getDraft()]);
-        let submittedDraftSnapshot: string | undefined;
         let goalAccepted = false;
         try {
           if (newTaskTeam) {
@@ -9197,7 +9499,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             releaseFirstInputHandoff = worktreeCreationStore.holdFirstInputHandoff(newSession.id);
             rememberRecoverableHandoff(newSession.id, 'goal', objective);
             navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
-            submittedDraftSnapshot = readSourceDraftSnapshot();
+            submittedTeamWorkspace = JSON.stringify(getDraft());
             const team = await startNewTaskTeam(newSession.id, newTaskTeam, objective, { goalInputBeforeMs: Date.now(), leadTitle: newSession.title });
             if (!isCurrentDataOwner()) return;
             if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
@@ -9222,7 +9524,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           acceptTeamLeadInput?.();
           writePluginModelRouteNote(newSession.id, pluginRoute);
           if (!goalModelGroup || goalModelGroupOwner || modelGroupRoute?.outcome !== 'routed' || goalBindingConfirmed) {
-            writeModelGroupRouteNote(newSession.id, modelGroupRoute, keptModelNameForGroupNote(goalBaseRoute.persistedAgentKind, goalBaseRoute.providerId, goalBaseRoute.model), t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName);
+            writeModelGroupRouteNote(newSession.id, modelGroupRoute, keptModelNameForGroupNote(goalBaseRoute.persistedAgentKind, goalBaseRoute.providerId, goalBaseRoute.model), t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName, modelGroupHarnessName);
             if (goalModelGroup && goalModelGroupOwner) commitDeviceModelGroupDecision(goalModelGroupOwner, modelGroupRoute);
             else if (goalModelGroup && pluginRoute?.outcome !== 'routed') commitModelGroupDecision(modelGroupRoute);
           }
@@ -9250,13 +9552,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           throw err;
         }
         makerChatStore.autoNameSession(newSession.id, objective, capabilityAgentKind);
-        if (newTaskTeam) flushDraft(NEW_MAKER_DRAFT_KEY);
-        if (!newTaskTeam || readSourceDraftSnapshot() === submittedDraftSnapshot) {
-          clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-          setAlternateModel(null);
-          resetDraftWorkspaceAfterSend();
-        }
-        if (!newTaskTeam) {
+        if (!newTaskTeam || JSON.stringify(getDraft()) === submittedTeamWorkspace) submission.clearIfUnchanged();
+        if (!newTaskTeam && stillOnSubmittingPage()) {
           navigate(`/cc-agent/${newSession.id}`, {
             replace: true,
             state: orcaWorkersRevealState ? { orcaWorkersReveal: orcaWorkersRevealState } : undefined,
@@ -9283,6 +9580,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         throw error;
       } finally {
+        submission.dispose();
         releaseFirstInputHandoff?.();
         setWtCreatingInfo(null);
         markSendInFlight(false);
@@ -9293,6 +9591,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       isDeviceLinkDraft,
       NEW_MAKER_DRAFT_KEY,
       rememberedPluginEngineDeviceId,
+      draft.pluginEngine,
       usesDeviceCatalog,
       isAgentDeviceDraft,
       catalogDeviceId,
@@ -9307,11 +9606,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       deviceProvidersLoading,
       vendorAuthGate,
       localModelIssueText,
+      pendingWorkdirModelRestore,
+      retryAvailableAgents,
       activePluginModel,
       activeModelGroup,
       providers,
       deviceProvidersUnsupported,
       modelGroupLocationName,
+      modelGroupHarnessName,
       authVendor,
       effectiveDeviceLinkDeviceId,
       effectiveDeviceLinkDeviceName,
@@ -9334,6 +9636,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       chatInitialProviderId,
       effectiveCollab,
       teamReviewNotice,
+      selectableDevices,
+      deviceDirectory,
       collabPolicyEligible,
       collabPolicy.loading,
       collabPolicy.refresh,
@@ -9638,15 +9942,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       (dlModelGroup && !deviceModelGroups.settled && !deviceModelGroups.unsupported)),
   );
 
-  const localPluginEnginePending = Boolean(
-    pluginEnginesAllowed &&
-      draft.pluginEngine &&
-      (draft.pluginEngine.deviceId
-        ? !selectableDevicesLoaded ||
-          (rememberedPluginEngineDeviceListed &&
-            devicePluginEnginesSettled.get(draft.pluginEngine.deviceId) !== true)
-        : !pluginEnginesSettled),
-  );
   const localPluginModelPending = Boolean(
     pluginModelsAllowed && draft.pluginModel && !pluginModelsLoaded,
   );
@@ -9688,6 +9983,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const workerLeadVendor = normalizeDbAgentKind(draft.vendor);
   const workerLead = leadDefaultFromDraft({
     pluginEngine: activePluginEngine,
+    restrictedPluginEngine: restrictedDraftPluginEngine,
     agent: workerLeadVendor === 'codex' ? 'codex' : workerLeadVendor === 'pi' ? 'pi' : 'claude-code',
     model: draftInitialModel,
     effort: draftInitialEffort,
@@ -9786,16 +10082,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             )}
           >
             <div
-              className="relative flex w-full flex-col items-start"
+              ref={draftRowRef}
+              className="relative flex w-full flex-wrap items-end gap-x-4"
               style={{ maxWidth: inputWidth }}
             >
+              <ThemeBrandLockup
+                theme={activeColorTheme}
+                testId="create-agent-brand-lockup"
+                className={cn('mb-3.5 mr-auto shrink-0', christmasActive && !activeColorTheme?.brand?.logo && !activeColorTheme?.decorations?.signature && 'winter-brand-logo')}
+              />
               <div
-                className={cn(
-                  'inline-flex items-center gap-2',
-                  isDraftNarrow
-                    ? 'static order-2 mb-3 w-full flex-wrap justify-start'
-                    : 'absolute right-0 top-[22px] z-raised',
-                )}
+                ref={draftChipsRef}
+                className="mb-3 flex min-w-0 flex-wrap items-center gap-2"
               >
                 <DeviceSwitcherPill
                   devices={selectableDevices}
@@ -9907,6 +10205,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   onSelectExistingWorktree={handleWtSelectExistingWorktree}
                   onReturnToMain={handleWtReturnToMain}
                   perProjectScope={Boolean(wtProjectKey)}
+                  worktreeDefaults={!isDeviceLinkDraft && !effectiveRemoteHostId && !wtUseMainOnce
+                    ? resolveLocalWorktreeDefaults(draft, effectiveWorkingDir, wtBaseRepo)
+                    : undefined}
                   sourceBranch={wtSourceBranch}
                   onSourceBranchChange={handleWtSourceBranchChange}
                   preferenceSaving={wtPreferenceSaving}
@@ -9933,15 +10234,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   onOrganizeWorkspace={handleOrganizeWorkspace}
                 />
               </div>
-              <ThemeBrandLockup
-                theme={activeColorTheme}
-                testId="create-agent-brand-lockup"
-                className={cn('mb-3.5', christmasActive && !activeColorTheme?.brand?.logo && !activeColorTheme?.decorations?.signature && 'winter-brand-logo', isDraftNarrow && 'order-1')}
-              />
 
-              <div
-                className={cn('flex w-full flex-col items-start gap-0', isDraftNarrow && 'order-3')}
-              >
+              <div ref={draftContentRef} className="flex w-full flex-col items-start gap-0">
                 <div className="w-full">
                   {!effectiveRemoteHostId && (
                     <div className="mb-3 empty:hidden">
@@ -9961,7 +10255,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     onComposerVoiceBusyChange={onProvisionalVoiceBusyChange}
                     onComposerVoiceDetached={onProvisionalVoiceDetached}
                     disabled={sendInFlight}
-                    sendBlocked={directoryRecoverySelecting || wtCheckoutBusy || !!localModelIssueText}
+                    sendBlocked={directoryRecoverySelecting || wtCheckoutBusy || !!localModelIssueText ||
+                      (!!effectiveRemoteHostId && pendingWorkdirModelRestore && !retryAvailableAgents)}
                     draftModelStatus={localModelIssueText}
                     draftModelUnavailable={localModelIssue === 'source' || localModelIssue === 'engine' || localModelIssue === 'model'}
                     preserveDraftModel={!!localModelIssue}
@@ -10105,10 +10400,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       usesDeviceCatalog ? undefined : handleRememberedEffortChange
                     }
                   />
-                  {!newGoalOpen && (localModelIssueText || (localAlternate && !localAlternate.agentDevice)) && (
+                  {!newGoalOpen && (localModelIssueText || (localAlternate?.recentScope && !localAlternate.agentDevice)) && (
                     <p role="status" className="mt-2 px-3 text-12 text-[var(--text-secondary)]">
-                      {localModelIssueText ?? t('ccAgent.draft.savedModel.thisTaskOnly')}
+                      {localModelIssueText ?? t('ccAgent.draft.savedModel.recentEffortOnly')}
                     </p>
+                  )}
+                  {!newGoalOpen && isRemoteProjectDraft && pendingWorkdirModelRestore && retryAvailableAgents && (
+                    <div className="mt-2 w-full">
+                      <LocalModelCatalogNotice
+                        failure={{ reason: 'catalog-unavailable' }}
+                        onRetry={retryAvailableAgents}
+                      />
+                    </div>
                   )}
                   {!newGoalOpen && directoryRecoveryNotice}
                   {!newGoalOpen && wtCreatingInfo ? (
@@ -10163,10 +10466,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                           isDeviceLinkDraft
                             ? 'ccAgent.draft.agentDeviceElsewhereBanner'
                             : 'ccAgent.draft.agentDeviceBanner',
-                          { device: deviceDisplayName(effectiveAgentDeviceId ?? '', draft.agentDeviceName) },
+                          { device: draftAgentLocationName(effectiveAgentDeviceId, draft.agentDeviceName) },
                         )}
                     </span>
                   </div>
+                )}
+                {dataOwnerId && !showProviderOnboardingCard && !isRemoteProjectDraft && !isDeviceLinkDraft && !isAgentDeviceDraft && (
+                  <YearRecapGift key={dataOwnerGeneration} owner={dataOwnerId} />
                 )}
                 {showProviderOnboardingCard && (
                   <HomeZeroModelAction
@@ -10223,7 +10529,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         />
 
         <CreateWorkerPopover
-          open={createWorkerOpen}
+          open={Boolean(createWorkerOpen)}
+          forceInitialTeamMode={createWorkerOpen === 'team'}
           onClose={() => setCreateWorkerOpen(false)}
           onCreate={(form: CreateWorkerForm) => {
             patchCollab({

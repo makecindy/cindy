@@ -3,7 +3,7 @@ import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
-import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
+import { isMemberBudgetPaused, isMemberTokenLimitPaused } from '../../../shared/providerShareBudget';
 import { pluginEngineKeyFromProviderId, pluginEngineProviderId } from '../../../shared/pluginEngines';
 
 import { useRef, useState } from 'react';
@@ -42,7 +42,7 @@ import { isStreamInterruptedErrorMessage } from '@/utils/streamInterruptError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { chatRemoteErrorGuidanceKey } from '../../lib/autoReviewUnavailableGuidance';
 import { decodeRemoteErrorMessage, remoteErrorI18nKey } from '../../lib/makerChatStore';
-import { errorReasonI18nKey, localizeReconnectStall } from './errorReasonI18n';
+import { errorReasonI18nKey, localizeReconnectStall, localizeSafetyRefusal } from './errorReasonI18n';
 import { getToolLoopI18nKey } from './toolLoopI18n';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 
@@ -106,6 +106,7 @@ export function ErrorMessageCard({
   });
   const parsedRemoteKey = remoteErrorI18nKey(message);
   const remoteKey = isRemoteAgentResumeRejectedError(message) ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE'
+    : isMemberTokenLimitPaused(message) ? 'providerShare.memberTokenLimit.paused'
     : isMemberBudgetPaused(message) ? 'providerShare.memberBudget.paused' : parsedRemoteKey === 'chat.remoteError.AUTO_REVIEW_UNAVAILABLE'
     ? chatRemoteErrorGuidanceKey('AUTO_REVIEW_UNAVAILABLE', sessionSource)
     : parsedRemoteKey;
@@ -149,6 +150,7 @@ export function ErrorMessageCard({
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(decoded) : null;
   const piRetryHistoryKey =
     i18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
+    || i18nKey === 'chat.errorBanner.piRetryContextUnavailable'
     || i18nKey === 'chat.errorBanner.piRetryHistoryTooLarge'
     || i18nKey === 'chat.errorBanner.acpImagePromptTooLarge'
       ? i18nKey
@@ -167,12 +169,11 @@ export function ErrorMessageCard({
   let showRetry = false;
   let explain: NoticeExplainContent | undefined;
   let fallbackText: string;
-  if (extractIpcError(new Error(message))?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN') {
-    fallbackText = t('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+  const code = extractIpcError(new Error(message))?.code;
+  if (code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' || code === 'MODEL_CONTEXT_USAGE_UNKNOWN') {
+    fallbackText = t(`ipcError.${code}`);
   } else if (isProviderSafetyRefusal) {
-    fallbackText = externalProviderName
-      ? t('chat.errorBanner.providerSafetyRefusalWithProvider', { provider: externalProviderName })
-      : t('chat.errorBanner.providerSafetyRefusal');
+    fallbackText = localizeSafetyRefusal(t, decoded, externalProviderName);
     explain = buildChatErrorExplain('providerSafetyRefusal', t, { providerName: externalProviderName });
   } else if (isResponsesLiteParallelToolCallsError(decoded)) {
     fallbackText = t('chat.errorBanner.requestFormatError');

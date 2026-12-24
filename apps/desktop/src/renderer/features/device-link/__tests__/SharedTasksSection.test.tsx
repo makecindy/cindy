@@ -4,10 +4,15 @@ import { render, screen, fireEvent, createEvent, cleanup, waitFor, act } from '@
 import { useRef } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { recordOwnedShareClosures } from '../sharedTaskVisibility';
-import { SharedTasksSection } from '../SharedTasksSection';
+import { SharedTasksSection as TaskSection } from '../SharedTasksSection';
+import { OwnedSharedTasksProvider } from '../OwnedSharedTasksProvider';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
 import { useSidebarScrollAnchor } from '@/features/cc-agent/sidebar/SidebarScrollAnchor';
+function SharedTasksSection(props: React.ComponentProps<typeof TaskSection>) {
+  return <OwnedSharedTasksProvider><TaskSection {...props} /></OwnedSharedTasksProvider>;
+}
+
 const state = vi.hoisted(() => ({
   sessions: [] as Session[],
   devices: null as DeviceLinkDeviceView[] | null,
@@ -129,7 +134,11 @@ it.each(['list', 'text'] as const)('keeps joined tasks in view when new activity
     clientHeight: { value: 2 * rowHeight },
     scrollHeight: { value: 5 * rowHeight },
   });
+  let now = 50_000;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
   list.scrollTop = rowHeight;
+  fireEvent.scroll(list);
+  now += 150;
   const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function rect(this: HTMLElement) {
     if (this === list) return new DOMRect(0, 0, 300, list.clientHeight);
     const index = Array.from(list.querySelectorAll('[data-scroll-key]')).indexOf(this);
@@ -146,6 +155,7 @@ it.each(['list', 'text'] as const)('keeps joined tasks in view when new activity
     expect(readingRow.getBoundingClientRect().top).toBe(0);
   } finally {
     layout.mockRestore();
+    clock.mockRestore();
   }
 });
 it('uses the local session title and preview instead of device labels and follows the ordinary text mode', async () => {

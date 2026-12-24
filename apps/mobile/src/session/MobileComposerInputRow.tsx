@@ -1,3 +1,5 @@
+import { requireNativeView, requireOptionalNativeModule } from 'expo';
+import type { ComposerVoiceShortcutEvent } from './composerKeyboardVoice';
 import type { ScrollViewInstance, ViewInstance } from 'react-native';
 import { ComposerKeyboardScope } from './ComposerKeyboardScope';
 import { ComposerFrame, nativeComposerFrameAvailable } from './ComposerFrame';
@@ -83,7 +85,16 @@ const rnKeyboard: KeyboardEventSource | null =
     ? ((ReactNative as unknown as { Keyboard?: KeyboardEventSource }).Keyboard ?? null)
     : null;
 
+const ComposerKeyboardView = requireOptionalNativeModule('CindyComposerKeyboard')
+  ? requireNativeView<ViewProps & {
+    shortcutEnabled: boolean;
+    onVoiceShortcut(event: { nativeEvent: ComposerVoiceShortcutEvent }): void;
+  }>('CindyComposerKeyboard')
+  : null;
+
 export interface MobileComposerInputRowProps {
+  onKeyboardVoice?(event: ComposerVoiceShortcutEvent): void;
+  keyboardVoiceEnabled?: boolean;
   entryTransitionId?: string;
   onEntryTransitionComplete?(): void;
   collapsedHeight?: number;
@@ -114,6 +125,7 @@ export interface MobileComposerInputRowProps {
   inputFrameMinHeight?: number;
   inputElement?: ReactNode;
   inputOverlay?: ReactNode;
+  recordingContent?: ReactNode;
   holdToTalk?: ReactNode;
   inputRef?: unknown;
   inputStyle?: StyleProp<TextStyle>;
@@ -149,6 +161,8 @@ export interface MobileComposerInputRowProps {
 }
 
 export function MobileComposerInputRow({
+  onKeyboardVoice,
+  keyboardVoiceEnabled,
   entryTransitionId,
   onEntryTransitionComplete,
   collapsedHeight,
@@ -179,6 +193,7 @@ export function MobileComposerInputRow({
   inputFrameMinHeight,
   inputElement,
   inputOverlay,
+  recordingContent,
   holdToTalk,
   inputRef,
   inputStyle,
@@ -358,11 +373,23 @@ export function MobileComposerInputRow({
           {textInputElement}
         </TextInputWrapper>
       ) : textInputElement)}
-      {collapsedPlaceholder ? <Text
-        accessible={false} importantForAccessibility="no-hide-descendants" pointerEvents="none"
-        numberOfLines={1} ellipsizeMode="tail"
-        style={[styles.input, styles.inputGeometricSingleLine, inputStyle, StyleSheet.absoluteFill, { color: placeholderTextColor }]}
-      >{placeholder}</Text> : null}
+      {collapsedPlaceholder ? (
+        <View
+          accessible={false}
+          importantForAccessibility="no-hide-descendants"
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFill, styles.collapsedPlaceholderOverlay]}
+        >
+          <Text
+            accessible={false}
+            importantForAccessibility="no-hide-descendants"
+            pointerEvents="none"
+            numberOfLines={1}
+            ellipsizeMode="tail"
+            style={[styles.input, styles.inputGeometricSingleLine, styles.collapsedPlaceholderText, inputStyle, { color: placeholderTextColor }]}
+          >{placeholder}</Text>
+        </View>
+      ) : null}
       {collapsedPreview ? <Text
         accessible={false} importantForAccessibility="no-hide-descendants" pointerEvents="none"
         numberOfLines={1} ellipsizeMode="tail"
@@ -382,6 +409,7 @@ export function MobileComposerInputRow({
       <View
         style={[
           styles.mainRow,
+          recordingContent != null && styles.mainRowRecordingHidden,
           geometricSingleLine && styles.mainRowCollapsedTouch,
           !geometricSingleLine && multilineShape && styles.mainRowMultiline,
           !cardLayout && voicePlacement?.inline && styles.mainRowVoiceInset,
@@ -400,7 +428,15 @@ export function MobileComposerInputRow({
             inputFrameAnimatedStyle,
           ]}
         >
-          {Platform.OS === 'android' ? (
+          {ComposerKeyboardView && onKeyboardVoice ? (
+            <ComposerKeyboardView
+              shortcutEnabled={editable && keyboardVoiceEnabled === true}
+              onVoiceShortcut={event => onKeyboardVoice(event.nativeEvent)}
+              renderToHardwareTextureAndroid={rowSurface != null}
+              style={[styles.inputLayer, geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine]}>
+              {inputContent}
+            </ComposerKeyboardView>
+          ) : Platform.OS === 'android' ? (
             <View collapsable={false} renderToHardwareTextureAndroid={rowSurface != null}
               style={[styles.inputLayer, geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine]}>
               {inputContent}
@@ -445,6 +481,7 @@ export function MobileComposerInputRow({
         !geometricSingleLine && multilineShape && styles.rowMultiline,
         cardLayout && styles.rowCard,
         Platform.OS === 'ios' && cardLayout && styles.rowNativeCard,
+        recordingContent != null && styles.rowRecording,
         nativeComposerFrameAvailable && { backgroundColor: 'transparent', borderWidth: 0, borderRadius: 0 },
         rowStyle,
       ]}
@@ -461,14 +498,15 @@ export function MobileComposerInputRow({
             contentContainerStyle={[styles.bodyScrollContent, geometricSingleLine && styles.bodyScrollCollapsed]}
             keyboardShouldPersistTaps="handled"
             bounces={false}
-            scrollEnabled={cardLayout && bodyScrollEnabled}
-            showsVerticalScrollIndicator={cardLayout && bodyScrollEnabled}
+            scrollEnabled={cardLayout && bodyScrollEnabled && recordingContent == null}
+            showsVerticalScrollIndicator={cardLayout && bodyScrollEnabled && recordingContent == null}
             testID={bodyScrollTestID ?? (testID ? `${testID}.bodyScroll` : undefined)}
           >
             {inputBody}
           </ScrollView>
         </GestureDetector>
       ) : inputBody}
+      {recordingContent}
       {cardLayout && toolbar != null ? (
         <ComposerFoldingSection progress={collapseProgress}>
         <View
@@ -479,7 +517,7 @@ export function MobileComposerInputRow({
         </View>
         </ComposerFoldingSection>
       ) : null}
-      {voicePlacement?.inline || voicePlacement?.floating ? (
+      {recordingContent == null && (voicePlacement?.inline || voicePlacement?.floating) ? (
         <View
           pointerEvents="box-none"
           style={[
@@ -619,7 +657,7 @@ export function ComposerResizeGrabber({ onAdjust, panHandlers, gesture, visible,
 const VOICE_WAVE_HALF_CYCLE_MS = 550;
 const VOICE_WAVE_STAGGER_MS = 180;
 
-export function VoiceMicWaveCaret({ color, testID, viewRef }: { color: string; testID?: string; viewRef?: Ref<ViewInstance> }) {
+export function VoiceMicWaveCaret({ barsOnly, color, testID, viewRef }: { barsOnly?: boolean; color: string; testID?: string; viewRef?: Ref<ViewInstance> }) {
   const styles = useThemedStyles(makeMobileComposerInputRowStyles);
   const bar1 = useRef(new Animated.Value(0)).current;
   const bar2 = useRef(new Animated.Value(0)).current;
@@ -676,12 +714,14 @@ export function VoiceMicWaveCaret({ color, testID, viewRef }: { color: string; t
       collapsable={false}
       testID={testID}
     >
-      <Mic color={color} size={iconSize.lg} strokeWidth={iconStroke.regular} />
-      <View style={styles.voiceMicBars}>
+      {barsOnly ? null : <Mic color={color} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
+      <View style={[styles.voiceMicBars, barsOnly && styles.voiceMicBarsOnly]}>
         <Animated.View
           style={[
             styles.voiceMicBar,
             styles.voiceMicBarSide,
+            barsOnly && styles.voiceMicBarOnly,
+            barsOnly && styles.voiceMicBarSideOnly,
             { backgroundColor: color },
             animatedBarStyle(bar1),
           ]}
@@ -690,6 +730,8 @@ export function VoiceMicWaveCaret({ color, testID, viewRef }: { color: string; t
           style={[
             styles.voiceMicBar,
             styles.voiceMicBarMiddle,
+            barsOnly && styles.voiceMicBarOnly,
+            barsOnly && styles.voiceMicBarMiddleOnly,
             { backgroundColor: color },
             animatedBarStyle(bar2),
           ]}
@@ -698,6 +740,8 @@ export function VoiceMicWaveCaret({ color, testID, viewRef }: { color: string; t
           style={[
             styles.voiceMicBar,
             styles.voiceMicBarSide,
+            barsOnly && styles.voiceMicBarOnly,
+            barsOnly && styles.voiceMicBarSideOnly,
             { backgroundColor: color },
             animatedBarStyle(bar3),
           ]}
@@ -738,6 +782,7 @@ const makeMobileComposerInputRowStyles = (colors: ThemeColors) => ({
     paddingTop: COMPOSER_CARD_PADDING_TOP,
   },
   rowNativeCard: { borderRadius: 30, paddingTop: COMPOSER_CARD_PADDING_TOP_IOS },
+  rowRecording: { paddingTop: COMPOSER_CARD_PADDING_TOP_IOS },
   mainRow: {
     alignItems: 'center',
     flexDirection: 'row',
@@ -746,6 +791,7 @@ const makeMobileComposerInputRowStyles = (colors: ThemeColors) => ({
     minWidth: 0,
     overflow: 'visible',
   },
+  mainRowRecordingHidden: { display: 'none' },
   mainRowCollapsedTouch: {
     minHeight: MOBILE_COMPOSER_MIN_TOUCH_TARGET,
   },
@@ -772,6 +818,13 @@ const makeMobileComposerInputRowStyles = (colors: ThemeColors) => ({
   },
   inputFrameSingleLine: {
     alignItems: 'center',
+  },
+  collapsedPlaceholderOverlay: {
+    alignItems: 'center',
+    flexDirection: 'row',
+  },
+  collapsedPlaceholderText: {
+    minWidth: 0,
   },
   pasteWrapper: {
     flex: 1,
@@ -867,14 +920,24 @@ const makeMobileComposerInputRowStyles = (colors: ThemeColors) => ({
     top: 6.8,
     width: 6.2,
   },
+  voiceMicBarsOnly: { gap: 2, height: 14, left: 0, position: 'relative', top: 0, width: 11 },
   voiceMicBar: {
     borderRadius: radius.pill,
     width: 1.15,
   },
+  voiceMicBarOnly: {
+    width: 1.8,
+  },
   voiceMicBarSide: {
     height: 3.4,
   },
+  voiceMicBarSideOnly: {
+    height: 6,
+  },
   voiceMicBarMiddle: {
     height: 6.4,
+  },
+  voiceMicBarMiddleOnly: {
+    height: 12,
   },
 } satisfies Record<string, ViewStyle | TextStyle>);

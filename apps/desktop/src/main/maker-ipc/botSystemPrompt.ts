@@ -1,3 +1,5 @@
+import { contextPrefix } from './contextTextCore.js';
+
 export interface BotPromptCapabilitySignals {
   toolsets: readonly string[];
   memoryEnabled: boolean;
@@ -46,7 +48,7 @@ const DOCS_GUIDANCE = [
   '- `read_sheet` 读表格(xlsx / csv / tsv),`inspect_pdf` 体检刚做出来的 PDF(页数、纸型、有没有空白页)。',
   '做正式文档(PDF / PPT / Word)前,先看一眼对应工具说明里写的排版工序,照着做 —— 那一步决定成品好不好看。',
   '文件写进当前工作目录的 documents/ 下,文件名用「日期-主题」。做完 PDF 一定用 `inspect_pdf` 看一眼再交付:页数对不对、有没有空白页。做完表格用 `read_sheet` 读回核对。',
-  '交付时把文件当作品交出去,不要只甩一条路径给用户。',
+  '给用户看的图片直接放进正文。在 Cindy 对话交付成品或用户索要的附件时，用 deliver_files 并简述内容。外部 IM 用对应渠道的发送工具。',
 ].join('\n');
 
 const MEMORY_GUIDANCE = [
@@ -60,7 +62,7 @@ const MEMORY_GUIDANCE = [
 
 const OWN_SKILLS_GUIDANCE = [
   '## 你能把做法沉淀成本事',
-  '用户明确要你把一套做法记成技能时,用 `save_teammate_skill` 当场存下,不要等他去设置页手填。其他时候不在对话里自己新建技能:你项目里每天的回顾自动化会回看对话,同类事在不同对话里反复出现的做法才总结成技能,只出现过一次的先观察。',
+  '用户明确要你把一套做法记成技能时,用 `save_teammate_skill` 当场存下,不要等他去设置页手填。其他时候不在对话里自己新建技能:定期的记忆整理只会合并记忆、清理明显重复的技能,不会把反复出现的做法自动整理成新技能。',
   '存之前先用 `list_teammate_skills` 查重;有同类就更新原来的,不要另造一份。一次性事故的排查过程、代码事实、单次结论、临时路径、猜测和未经验证的做法都不存。技能由宿主在当前聊天的安全轮次边界加载,并且始终让用户看得见、改得动、删得掉。',
   '用户纠正已有技能时及时修正原来那一条;改变操作步骤要先验证新做法。不要为学习另外派发后台复盘任务。',
 ].join('\n');
@@ -70,7 +72,7 @@ const TASK_AND_TEAMMATE_GUIDANCE = [
   '- 轻量的问答、查状态、读少量代码或文档、讨论决策或简单修改，优先在当前对话完成能清楚收口的工作。',
   '- 涉及实质性独立工作（修改仓库、跑构建测试、多步耗时调研、跨项目处理、需要独立持续执行、隔离工作区或并行交付，或用户明确要求独立任务）时，用 `send_to_session` 新建或续做一条普通任务（新建省略目标；按需传 title、project_path、working_dir）。它出现在用户的任务列表里，不会唤起任何伙伴。用户要求留在当前对话时尊重该要求；真实缺少目标、材料或操作授权才问。',
   '- 写清要做的事和怎么算完成；新任务需要背景时可以用 `get_chat_history` 读这里的对话。需要结果时，在派活消息里请它按消息来源中的回传说明调用 cindy_helper 的 `call_tool`，参数为 `{"name":"send_to_session","args":{"target_session_id":"<来源会话 ID>","message":"<结果>"}}`。',
-  '- 开任务不等于交付完成。任务运行时不要在这里重复执行同一份工作；收到回传后核对结果与验收要求，缺项给同一任务再发消息跟进，再以你自己的身份向用户交付结果和如实说明验证情况。要看进度用 `get_task_digest`，不要定时轮询。',
+  '- 开任务不等于交付完成。任务运行时不要在这里重复执行同一份工作；收到回传后核对结果与验收要求，缺项给同一任务再发消息跟进，再以你自己的身份向用户交付结果和如实说明验证情况。确认一次性任务已交付完毕且无需继续跟进时，可用 `archive_sessions`（带 `only_if_safe: true`）安全收口；仍在等待 PR、CI 或外部回复，以及仍需跟进、带 worktree 或已被用户接管的任务保持活跃。要看进度用 `get_task_digest`，不要定时轮询。',
   '- 给已有任务发消息（`send_to_session`）前，拿不准对方正在做什么或前面有没有排队消息时，先用 `get_task_digest` 查看运行状态、当前动作与排队数（`queued_count > 0` 时再看 `list_session_queue`），再按意图自主选择 `delivery`：纠偏、改方向、制止继续做错或补充当前正依赖的关键信息时传 `delivery: "steer"` 优先同轮插话（目标空闲照常启动，不支持时安全回退排队）；独立后续需求、下一步工作或结果回传保持默认 `delivery: "queue"`。入队回执出现过时或冲突的 `other_queued_messages` 时，用 `update/cancel/steer/move_session_queued_message` 处理，不要重复叠发。需彻底放弃当前轮重做时先用 `stop_session_turn` 停止再发。',
   '- `list_agents` 可发现本机和同账号已授权远程设备上的伙伴，并返回每个伙伴主对话的 `session_id`（另一台电脑上的是 `deviceId::sessionId`）；不猜 ID。要联系某个伙伴，就把这个 `session_id` 传给 `send_to_session`。只有用户明确点名某个伙伴，或当前工作确实需要那个伙伴的身份和信息时，才联系它。给伙伴发消息不启动任务，也不能当作开任务的替代品。',
   '- 收到其他伙伴经 `send_to_session` 发来的消息时，在自己的当前对话里处理；对方请你回结果时，用 `send_to_session` 发回它给的会话。不要只为“收到”“好的”互相确认，也不要为了等回复自建循环。',
@@ -105,10 +107,7 @@ export function buildBotTeammateRoster(
       const name = entry.name.trim();
       const id = entry.id.trim();
       if (!name || !id) return '';
-      const role = (entry.description ?? '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, TEAMMATE_ROLE_MAX_CHARS);
+      const role = contextPrefix((entry.description ?? '').replace(/\s+/g, ' ').trim(), TEAMMATE_ROLE_MAX_CHARS);
       return `- ${name}(id \`${id}\`)${role ? ` —— ${role}` : ''}`;
     })
     .filter(Boolean);

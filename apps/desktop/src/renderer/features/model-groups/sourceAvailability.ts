@@ -19,10 +19,17 @@ import {
 } from '@cindy/maker-shared/quota-pool-math';
 import { accountUsageLimitFromExhaustedResets, accountUsageLimitFromWindows, claudeAccountUsageLimit } from '../../../shared/accountUsageLimit';
 import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
-import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
+import {
+  PLUGIN_ENGINE_DEFAULT_MODEL,
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
+  pluginEngineProviderId,
+  resolveHostRoutedPluginProviderModel,
+} from '../../../shared/pluginEngines';
 import { creditsBackupOf, singleRemoteCreditsAccount, type CreditsBackup } from './creditsBackup';
 import { isSameAccountRemoteOpenAiSubscription } from '../../../shared/providerQuotaSource';
-import type { SubscriptionAccountView } from '../../../shared/subscriptionAccounts';
+import { isUnusedDefaultAccount, type SubscriptionAccountView } from '../../../shared/subscriptionAccounts';
+import { computeSettingsAccountsPool } from '@/components/settings/SubscriptionCapacityStrip';
 
 export type RouteTraces = ReadonlyMap<string, readonly ModelGroupTraceEntry[]>;
 type Availability = string | null | undefined;
@@ -250,12 +257,26 @@ export function accountQuotaUnavailableReason(
   return resetAtMs === null ? undefined : quotaResetText(resetAtMs, t, options.nowMs, options.locale);
 }
 
+function effectiveSourceForAvailability(source: ModelGroupSource): ModelGroupSource {
+  if (source.agentDeviceId) return source;
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(source.providerId);
+  return hostProviderId ? { ...source, providerId: hostProviderId } : source;
+}
+
+function pluginEngineOptionOf(options: readonly SourceOption[], source: ModelGroupSource): SourceOption | undefined {
+  if (source.agentDeviceId) return undefined;
+  const key = pluginEngineKeyFromProviderId(source.providerId);
+  if (!key) return undefined;
+  return options.find((item) => item.key === modelGroupSourceKey({ providerId: pluginEngineProviderId(key) }));
+}
+
 function poolAccountOf(options: readonly SourceOption[], source: ModelGroupSource) {
-  const key = modelGroupSourceKey(source);
+  const effective = effectiveSourceForAvailability(source);
+  const key = modelGroupSourceKey(effective);
   const option = options.find(item => item.key === key);
-  const parent = source.accountId ? options.find(item => item.key === modelGroupSourceKey({ ...source, accountId: undefined })) : option;
+  const parent = effective.accountId ? options.find(item => item.key === modelGroupSourceKey({ ...effective, accountId: undefined })) : option;
   const pool = parent?.pool ?? parent?.remotePool;
-  const account = source.accountId ? pool?.accounts.find(item => item.id === source.accountId)
+  const account = effective.accountId ? pool?.accounts.find(item => item.id === effective.accountId)
     : pool?.accounts.length === 1 ? pool.accounts[0] : undefined;
   return { option, parent, pool, account };
 }
@@ -307,6 +328,29 @@ export function sourceQuotaStatus(
   };
 }
 
+export function isEffectiveSubscriptionAccount(account: SubscriptionAccountView): boolean {
+  return !account.paused && !account.apiKey && !isUnusedDefaultAccount(account)
+    && account.status !== 'signed-out' && account.status !== 'unavailable';
+}
+
+export function sourceDisplayQuotaStatus(options: readonly SourceOption[], source: ModelGroupSource): ReturnType<typeof sourceQuotaStatus> {
+  const { option } = poolAccountOf(options, source);
+  if (!source.agentDeviceId || source.accountId || !option || option.retained) return sourceQuotaStatus(options, source);
+  const accounts = option.remoteGroup
+    ? option.remoteGroupAccounts
+    : isSameAccountRemoteOpenAiSubscription(source.agentDeviceId, option.provider) ? option.remotePool?.accounts : undefined;
+  if (!accounts || (!option.remoteGroup && accounts.length < 2)) return sourceQuotaStatus(options, source);
+  const now = Date.now();
+  const active = accounts.filter(isEffectiveSubscriptionAccount);
+  const computed = computeSettingsAccountsPool(active, 'openai', now);
+  let left = computed?.usableNowPercent ?? null;
+  if (left === null && option.remoteGroup) {
+    const single = active.find(account => codexSourceQuota(account, undefined, now)?.left != null);
+    left = codexSourceQuota(single, undefined, now)?.left ?? null;
+  }
+  return left === null ? null : { left: Math.round(left), credits: null, blocked: false, usingCredits: false };
+}
+
 function isAntigravityOption(
   source: Pick<ModelGroupSource, 'providerId'>,
   option?: SourceOption,
@@ -332,15 +376,22 @@ export function wholeSourceStatus(
   agent?: ModelGroupCandidate['agentKind'],
   context?: SourceAvailabilityContext,
 ): Availability {
+  const hostProviderId = !source.agentDeviceId ? pluginEngineHostProviderIdFromProviderId(source.providerId) : null;
+  if (hostProviderId) {
+    const pluginOption = pluginEngineOptionOf(options, source);
+    if (pluginOption?.pluginEngine?.suspended) return t('settings.remoteControl.v2.providers.status.paused');
+    if (pluginOption?.pluginEngine?.availability.state === 'unavailable') return t('modelGroups.settings.notConnected');
+  }
+  const effectiveSource = effectiveSourceForAvailability(source);
   const { option, parent, pool, account } = poolAccountOf(options, source);
   if (option?.retained || parent?.retained) return undefined;
   if (!source.agentDeviceId && (
     (source.accountId && pool && !account) ||
-    (!option && !parent && localProvidersLoaded && !pluginEngineKeyFromProviderId(source.providerId))
+    (!option && !parent && localProvidersLoaded && (!pluginEngineKeyFromProviderId(source.providerId) || !!hostProviderId))
   )) return t('modelGroups.settings.notConnected');
   if (account?.paused || option?.provider?.suspended || option?.pluginEngine?.suspended) return t('settings.remoteControl.v2.providers.status.paused');
   const keyAccount = account?.apiKey ?? (!source.agentDeviceId && !source.accountId
-    ? options.flatMap(item => item.pool?.accounts ?? []).find(item => item.apiKey?.connectionId === source.providerId)?.apiKey : undefined);
+    ? options.flatMap(item => item.pool?.accounts ?? []).find(item => item.apiKey?.connectionId === effectiveSource.providerId)?.apiKey : undefined);
   const checks = keyAccount?.checks;
   const scoped = checks?.filter(check => check.agent === agent);
   const poolChecks = scoped?.length ? scoped : checks;
@@ -357,7 +408,7 @@ export function wholeSourceStatus(
   const remoteCreditsAllowed = source.agentDeviceId && source.allowCredits
     && sourceQuotaStatus(options, source, context?.models?.[0]?.id ?? undefined)?.credits;
   if (account && !account.apiKey && !runsOnLocalCredits(options, source) && !remoteCreditsAllowed) {
-    const knownMultiPool = isAntigravityOption(source, option, parent);
+    const knownMultiPool = isAntigravityOption(effectiveSource, option, parent);
     const matchOptions: PluginWindowMatchOptions | undefined = knownMultiPool
       ? { strictModelMatch: true, knownMultiPool: true }
       : undefined;
@@ -369,6 +420,28 @@ export function wholeSourceStatus(
     if (exhausted) return exhausted;
   }
   return option?.usable ? null : undefined;
+}
+
+function candidateModelUnavailable(candidate: ModelGroupCandidate, options: readonly SourceOption[]): boolean {
+  if (candidate.agentKind === 'acp') {
+    const hostProviderId = !candidate.agentDeviceId ? pluginEngineHostProviderIdFromProviderId(candidate.providerId) : null;
+    if (hostProviderId) {
+      const pluginEngine = pluginEngineOptionOf(options, candidate)?.pluginEngine;
+      const hostProvider = options.find((item) => item.key === modelGroupSourceKey({ providerId: hostProviderId }))?.provider;
+      if (!pluginEngine || !hostProvider) return false;
+      return !resolveHostRoutedPluginProviderModel(pluginEngine, hostProvider, candidate.model);
+    }
+    const option = options.find((item) => item.key === modelGroupSourceKey(candidate));
+    const engine = option?.pluginEngine;
+    if (!engine || engine.models.length === 0 || candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL) return false;
+    return !engine.models.some(model => model.id === candidate.model);
+  }
+  const option = options.find((item) => item.key === modelGroupSourceKey(candidate));
+  if (!option) return false;
+  const agent = candidate.agentKind === 'cc' ? 'claude-code' : candidate.agentKind;
+  const models = option.provider?.models?.[agent];
+  if (!models?.length) return false;
+  return !models.some(model => model.id === candidate.model);
 }
 
 export function candidateStatus(
@@ -385,6 +458,9 @@ export function candidateStatus(
     models: [{ id: candidate.model }],
   });
   if (whole) return whole;
+  if (!candidate.agentDeviceId && localProvidersLoaded && candidateModelUnavailable(candidate, options)) {
+    return t('modelGroups.settings.notConnected');
+  }
   const key = modelGroupCandidateKey(candidate);
   const entries = traces.get(route.id)?.filter(entry => candidate.accountId ? modelGroupCandidateKey(entry) === key
     : modelGroupCandidateBaseKey(modelGroupCandidateKey(entry)) === key);

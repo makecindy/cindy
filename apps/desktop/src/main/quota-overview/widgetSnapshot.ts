@@ -1,13 +1,17 @@
 import type {
+  MobileUsageWidgetRoute,
+  MobileUsageWidgetRouting,
   MobileUsageWidgetSnapshot,
   MobileUsageWidgetSource,
 } from '@cindy/maker-shared/device-link-contract';
 
-import type { MenubarView } from '../../shared/menubarQuota.js';
-import { familyLogo, MENUBAR_CINDY_LOGO } from '../menubar/logos.js';
-import type { MenubarFamily, MenubarModelSeries, MenubarSourceInput } from '../menubar/snapshot.js';
+import type { MenubarRouteNode, MenubarSourceCell, MenubarView } from '../../shared/menubarQuota.js';
+import { familyLogo, knownLogoForKind, MENUBAR_CINDY_LOGO, MENUBAR_ROUTE_LOGO } from '../menubar/logos.js';
+import { quotaOverview } from '../menubar/routing.js';
+import type { MenubarFamily, MenubarModelSeries, MenubarSourceInput, MenubarUsageScopeInput } from '../menubar/snapshot.js';
 
 const WIDGET_DAYS = 30;
+const LOCAL_USAGE_DAYS = 7;
 const FAMILIES = ['claude', 'codex', 'grok', 'kimi'] as const satisfies readonly MenubarFamily[];
 
 const UI_KEYS = [
@@ -32,6 +36,7 @@ export function buildUsageWidgetSnapshot(
   series?: MenubarModelSeries,
   target: 'mobile' | 'desktop' = 'mobile',
   sourceInputs: readonly MenubarSourceInput[] = [],
+  localUsage?: MenubarUsageScopeInput,
 ): MobileUsageWidgetSnapshot | null {
   if (view.gate) return null;
   const logoOf = new Map<string, MobileUsageWidgetSource['logo']>(
@@ -40,11 +45,10 @@ export function buildUsageWidgetSnapshot(
   logoOf.set(MENUBAR_CINDY_LOGO, 'cindy');
   const desktopOnly = new Set(sourceInputs.flatMap(source =>
     source.kind === 'subscription' && source.family === 'qianfan-personal' ? [source.id] : []));
-  const sources: MobileUsageWidgetSource[] = [];
-  for (const cell of view.sources) {
-    if (cell.kind === 'payg' || cell.fill === null) continue;
-    if (target === 'mobile' && desktopOnly.has(cell.id)) continue;
-    const detail = view.details[cell.id];
+  const excluded = (id: string) => target === 'mobile' && desktopOnly.has(id);
+  const project = (cell: MenubarSourceCell, detailId?: string): MobileUsageWidgetSource | null => {
+    if (cell.kind === 'payg' || cell.fill === null) return null;
+    const detail = detailId ? view.details[detailId] : undefined;
     const defaultGroup = detail?.groups && detail.groups.length >= 2
       ? (detail.groups.find(group => group.id === detail.defaultGroupId) ?? detail.groups[0])
       : undefined;
@@ -52,7 +56,7 @@ export function buildUsageWidgetSnapshot(
     const widgetPlan = detail
       ? (defaultGroup ? (detail.plan ? `${detail.plan} · ${defaultGroup.label}` : defaultGroup.label) : detail.plan)
       : '';
-    sources.push({
+    return {
       id: cell.id,
       kind: cell.kind,
       name: cell.name,
@@ -63,6 +67,7 @@ export function buildUsageWidgetSnapshot(
       label: cell.valueLabel,
       level: cell.level,
       fill: cell.fill,
+      ...(cell.accountCount ? { accountCount: cell.accountCount } : {}),
       ...(typeof cell.cycleFill === 'number' && Number.isFinite(cell.cycleFill) ? { cycleFill: cell.cycleFill } : {}),
       reserve: cell.reserve,
       emphasized: cell.emphasized,
@@ -84,7 +89,41 @@ export function buildUsageWidgetSnapshot(
           legend: detail.legend.map(item => ({ label: item.label, color: widgetColor(item.color, groupedMobileRings) })),
         },
       } : {}),
+    };
+  };
+  const sources = view.sources.flatMap(cell => excluded(cell.id) ? [] : project(cell, cell.id) ?? []);
+  const menu = view.routing;
+  let routing: MobileUsageWidgetRouting | undefined;
+  if (menu) {
+    const { scopes: layers, selected } = quotaOverview(menu);
+    const google = knownLogoForKind('google');
+    const route = (node: MenubarRouteNode, includeDetail = false): MobileUsageWidgetRoute[] => {
+      if (node.detailId && excluded(node.detailId)) return [];
+      const source = project(node.cell, includeDetail ? node.detailId : undefined);
+      if (!source) return [];
+      const children = target === 'mobile' ? node.childIds.flatMap(id => route(menu.nodes[id]!)) : [];
+      return [{
+        ...source,
+        logo: node.cell.logoSvg === MENUBAR_ROUTE_LOGO ? 'route' : node.cell.logoSvg === google ? 'google' : source.logo,
+        ...(node.detailId ? { sourceId: node.detailId } : {}),
+        ...(node.title !== source.name ? { title: node.title } : {}),
+        ...(children.length ? { children } : {}),
+      }];
+    };
+    const scopes = layers.flatMap(({ id, label, nodes }) => {
+      if (target === 'desktop' && id !== selected?.id) return [];
+      const rows = nodes.flatMap(node => route(node, nodes.length === 1 && !menu.allModels));
+      if (!rows.some(row => row.kind === 'subscription')) return [];
+      if (id === 'routes') rows.push(...sources.filter(source => source.kind === 'balance'));
+      return [{ id, label, sources: rows }];
     });
+    if (scopes.length) {
+      routing = {
+        defaultScope: selected ? (scopes.find(scope => scope.id === selected.id) ?? scopes[0]!).id : 'all',
+        scopes,
+        ...(menu.allModels ? { allModelsLabel: menu.allModels.label } : {}),
+      };
+    }
   }
   const scope = view.settings.scope;
   const data = view.usage.scopes[scope] ?? view.usage.scopes.all;
@@ -120,6 +159,11 @@ export function buildUsageWidgetSnapshot(
     locale: view.locale,
     moneySymbol: view.moneySymbol,
     sources,
+    ...(routing ? { routing } : {}),
+    ...(target === 'mobile' ? {
+      localTokens7d: localUsage?.monthAmounts ? localUsage.daily.slice(-LOCAL_USAGE_DAYS)
+        .reduce((total, day) => day.tokens.reduce<number>((sum, tokens) => sum + (tokens ?? 0), total), 0) : null,
+    } : {}),
     usage: {
       scope,
       days: count > 0 ? view.usage.days.slice(-count) : [],
@@ -129,6 +173,8 @@ export function buildUsageWidgetSnapshot(
         return { ...day, ...(models && modelTokens ? { models, modelTokens } : {}) };
       }) : [],
       ...(seriesDaily ? { models: series!.models } : {}),
+      ...(target === 'mobile' && seriesDaily && series?.otherModelTokens?.length
+        ? { otherModelTokens: series.otherModelTokens } : {}),
     },
     strings,
   };

@@ -193,7 +193,10 @@ describe('渲染载体的安全接线(源码级守卫)', () => {
 
   it('CSP 挂在渲染载体上:任何进 WebView 的 HTML 都带策略', () => {
     expect(readerSource).toContain('withHtmlPreviewCsp(html)');
-    expect(readerSource).toContain("source={{ baseUrl: 'about:blank', html: guardedHtml }}");
+    expect(readerSource).toContain('useAndroidLargeHtmlSource(guardedHtml, {');
+    expect(readerSource).toContain('csp: HTML_PREVIEW_CSP');
+    expect(readerSource).toContain("baseUrl: 'about:blank'");
+    expect(readerSource).toContain('source={largeHtml.source}');
     expect(readerSource).not.toMatch(/html:\s*html\s*\}/);
   });
 
@@ -237,7 +240,7 @@ describe('资源取件的安全接线(源码级守卫)', () => {
     expect(snapshotSource).toContain('fetchRemoteAbsFileOnce(');
     expect(snapshotSource).toContain('createDownloadResumable(media.url, destination.uri');
     expect(snapshotSource).toContain('destination.writeSync(withSnapshotHtmlCsp(text))');
-    expect(snapshotSource).toContain('return { url, documents: snapshotDocumentPaths(files), close }');
+    expect(snapshotSource).toContain('return { url, serverToken: token, documents: snapshotDocumentPaths(files), close }');
     expect(snapshotSource).not.toContain('return media.url');
   });
 

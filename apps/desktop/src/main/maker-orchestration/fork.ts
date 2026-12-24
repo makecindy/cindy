@@ -1,7 +1,7 @@
 import { getUserDataDir } from '../userDataPath.js';
-import { bindHistoryDirectory, claimSideChat, forkError, type ForkErrorCode } from './sessionBranchCreationCore.js';
+import { bindHistoryDirectory, canRecoverLocalAcpRewind, claimSideChat, forkError, type ForkErrorCode } from './sessionBranchCreationCore.js';
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
-import { randomUUID } from 'node:crypto';
+import { randomFillSync } from 'node:crypto';
 import type { ForkTarget, ForkOutcome } from '@cindy/maker-shared/fork-request';
 import { eq, and, lt, gt, asc, desc, isNull, or, sql, count, type SQL } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
@@ -30,7 +30,7 @@ import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot
 import type { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { inferProviderIdForModel } from '../maker-host/provider-route.js';
 import { createBusinessSessionId } from '../sessionIds.js';
-import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../shared/agentKindConversion.js';
+import { dbToMakerAgentKind, dbToMakerEngineKind, normalizeDbAgentKind } from '../../shared/agentKindConversion.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { copySessionContextWindowBudget, inheritForkBudget, pruneSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
@@ -62,6 +62,69 @@ export interface ForkOrchestrationPorts {
 export type { ForkErrorCode };
 
 const STRIP_FORK_TITLE_PREFIX = '[Fork·已剥离]';
+
+const UUID_V7_HEX = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'));
+const UUID_V7_RANDOM_POOL_BYTES = 8192;
+const uuidV7RandomPool = Buffer.allocUnsafe(UUID_V7_RANDOM_POOL_BYTES);
+let uuidV7RandomOffset = UUID_V7_RANDOM_POOL_BYTES;
+let lastUuidV7Ms = -1;
+let lastUuidV7Seq = 0;
+
+export function createMonotonicUuidV7(nowMs: number = Date.now()): string {
+  if (uuidV7RandomOffset + 10 > UUID_V7_RANDOM_POOL_BYTES) {
+    randomFillSync(uuidV7RandomPool);
+    uuidV7RandomOffset = 0;
+  }
+  const ms = Number.isFinite(nowMs) && nowMs >= 0 ? Math.floor(nowMs) : Date.now();
+  if (ms > lastUuidV7Ms) {
+    lastUuidV7Ms = ms;
+    lastUuidV7Seq =
+      ((uuidV7RandomPool[uuidV7RandomOffset]! & 0x07) << 8) |
+      uuidV7RandomPool[uuidV7RandomOffset + 1]!;
+    uuidV7RandomOffset += 2;
+  } else {
+    lastUuidV7Seq += 1;
+    if (lastUuidV7Seq > 0xfff) {
+      lastUuidV7Ms += 1;
+      lastUuidV7Seq = 0;
+    }
+  }
+  const ts = lastUuidV7Ms;
+  const seq = lastUuidV7Seq;
+  const off = uuidV7RandomOffset;
+  uuidV7RandomOffset += 8;
+  const b0 = Math.floor(ts / 0x10000000000) & 0xff;
+  const b1 = Math.floor(ts / 0x100000000) & 0xff;
+  const b2 = (ts >>> 24) & 0xff;
+  const b3 = (ts >>> 16) & 0xff;
+  const b4 = (ts >>> 8) & 0xff;
+  const b5 = ts & 0xff;
+  const b6 = 0x70 | ((seq >>> 8) & 0x0f);
+  const b7 = seq & 0xff;
+  const b8 = (uuidV7RandomPool[off]! & 0x3f) | 0x80;
+  return (
+    UUID_V7_HEX[b0]! +
+    UUID_V7_HEX[b1]! +
+    UUID_V7_HEX[b2]! +
+    UUID_V7_HEX[b3]! +
+    '-' +
+    UUID_V7_HEX[b4]! +
+    UUID_V7_HEX[b5]! +
+    '-' +
+    UUID_V7_HEX[b6]! +
+    UUID_V7_HEX[b7]! +
+    '-' +
+    UUID_V7_HEX[b8]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 1]!]! +
+    '-' +
+    UUID_V7_HEX[uuidV7RandomPool[off + 2]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 3]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 4]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 5]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 6]!]! +
+    UUID_V7_HEX[uuidV7RandomPool[off + 7]!]!
+  );
+}
 
 export { listSideChats } from './side-chat-list.js';
 
@@ -260,6 +323,7 @@ interface ForkNativeSource {
   model: string;
   providerId: string | null;
   nextSwitch: MessagePosition | null;
+  rewindBoundary?: MessagePosition;
   reuseVendorSession: boolean;
   rebuildReason?: 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap';
 }
@@ -326,7 +390,10 @@ function buildForkRecoveryMarker(opts: {
 }) {
   const label = opts.agentKind === 'codex' ? 'Codex' : opts.agentKind === 'pi' ? 'Pi'
     : opts.agentKind === 'acp' ? 'plugin' : 'Claude Code';
-  const nativeCodexRecovery = !opts.chatHistoryOnly && opts.agentKind === 'codex' && opts.reason === 'native-session-recovery';
+  const nativeCodexRecovery = !opts.chatHistoryOnly
+    && opts.agentKind === 'codex'
+    && opts.reason === 'native-session-recovery'
+    && Boolean(opts.source.sdkSessionId);
   const handoffRows = opts.rows.filter((row) => nativeCodexRecovery
     || (row.role !== 'context_rebuild' && row.role !== 'agent_switch'));
   const deliveredRows = opts.agentKind === 'cc' ? withoutInputsClaudeNeverReceived(handoffRows) : handoffRows;
@@ -341,6 +408,7 @@ function buildForkRecoveryMarker(opts: {
   const replay = buildHandoff(replayRows, {
     fromLabel: label,
     toLabel: label,
+    fromAgentKind: dbToMakerEngineKind(opts.agentKind),
     targetContextWindow: opts.targetContextWindow,
     sessionId: opts.sessionId,
     reason: opts.reason === 'idle-gap' ? 'native-session-recovery' : opts.reason,
@@ -366,6 +434,7 @@ function buildForkRecoveryMarker(opts: {
 
 interface ParsedContextRebuildBoundary {
   reason: 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap';
+  rewound: boolean;
   sourceAgentKind?: ForkEngineKind;
   sourceModel?: string | null;
   sourceProviderId?: string | null;
@@ -379,12 +448,14 @@ function parseContextRebuildBoundary(content: string): ParsedContextRebuildBound
       parsed.reason !== 'model-window-switch' &&
       parsed.reason !== 'pi-prompt-timeout' &&
       parsed.reason !== 'native-session-recovery' &&
-      parsed.reason !== 'idle-gap'
+      parsed.reason !== 'idle-gap' &&
+      parsed.reason !== 'message-rewind'
     ) {
       return null;
     }
     return {
-      reason: parsed.reason,
+      reason: parsed.reason === 'message-rewind' ? 'native-session-recovery' : parsed.reason,
+      rewound: parsed.reason === 'message-rewind',
       ...(parsed.sourceAgentKind === 'cc' ||
       parsed.sourceAgentKind === 'codex' ||
       parsed.sourceAgentKind === 'pi' ||
@@ -535,10 +606,11 @@ async function resolveForkNativeSource(
   const invalidated = await client.queryOne<{
     id: string;
     content: string;
+    rewind_at: number | null;
     created_at: number;
     rowid: number;
   }>(
-    `SELECT id, content, created_at, rowid FROM messages
+    `SELECT id, content, rewind_at, created_at, rowid FROM messages
       WHERE session_id = ?
         AND role = 'context_rebuild'
         AND (created_at > ? OR (created_at = ? AND rowid > ?))
@@ -559,18 +631,54 @@ async function resolveForkNativeSource(
     `SELECT content, created_at, rowid FROM messages
       WHERE session_id = ?
         AND role = 'agent_switch'
-        AND rewind_at IS NULL
         AND (created_at > ? OR (created_at = ? AND rowid > ?))
+        AND rewind_at IS NULL
       ORDER BY created_at ASC, rowid ASC
       LIMIT 1`,
     positionParams,
   );
+  const rewoundAcpHistory = !historyTarget && invalidated && rebuildBoundary?.rewound &&
+    (source.agentKind === 'acp' || rebuildBoundary.sourceAgentKind === 'acp');
+  if (rewoundAcpHistory) {
+    const firstSwitchBeforeMarker = await client.queryOne<{ rewind_at: number | null }>(
+      `SELECT rewind_at FROM messages
+        WHERE session_id = ?
+          AND role = 'agent_switch'
+          AND (created_at > ? OR (created_at = ? AND rowid > ?))
+          AND (created_at < ? OR (created_at = ? AND rowid < ?))
+        ORDER BY created_at ASC, rowid ASC
+        LIMIT 1`,
+      [...positionParams, invalidated.created_at, invalidated.created_at, invalidated.rowid],
+    );
+    if (firstSwitchBeforeMarker
+      ? firstSwitchBeforeMarker.rewind_at !== null
+      : source.agentKind === 'acp' && !canRecoverLocalAcpRewind(source, invalidated)) {
+      throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
+    }
+  }
+  const rewindMarker = !invalidated || rebuildBoundary?.rewound
+    ? invalidated
+    : await client.queryOne<{ created_at: number; rowid: number }>(
+      `SELECT created_at, rowid FROM messages
+        WHERE session_id = ?
+          AND role = 'context_rebuild'
+          AND (created_at > ? OR (created_at = ? AND rowid > ?))
+          AND json_valid(content)
+          AND json_extract(content, '$.reason') = 'message-rewind'
+        ORDER BY created_at ASC, rowid ASC
+        LIMIT 1`,
+      positionParams,
+    );
+  const rewindBoundary: MessagePosition | undefined = rewindMarker
+    ? { createdAt: rewindMarker.created_at, rowid: rewindMarker.rowid }
+    : undefined;
   if (historyTarget) {
     return {
       ...historyTarget,
       agentKind: historyTarget.agentKind === 'claude-code' ? 'cc' : historyTarget.agentKind,
       sdkSessionId: null,
       nextSwitch: nextSwitch ? { createdAt: nextSwitch.created_at, rowid: nextSwitch.rowid } : null,
+      rewindBoundary,
       reuseVendorSession: false,
       rebuildReason: 'native-session-recovery',
     };
@@ -692,15 +800,32 @@ async function resolveForkNativeSource(
   }
   if (rebuildReason) {
     if (rebuildBoundary?.sourceAgentKind) {
+      const switchedAfterRebuild = Boolean(nextSwitch);
+      const exitMatchesRebuild = switchedAfterRebuild && (
+        (Boolean(pluginEngineExit) && rebuildBoundary.sourceAgentKind === 'acp')
+        || parsedNextSwitch?.fromAgentKind === rebuildBoundary.sourceAgentKind
+      );
+      const model = rebuildBoundary.sourceModel
+        ?? (switchedAfterRebuild ? (exitMatchesRebuild ? exitBoundary?.fromModel ?? null : null) : source.model);
+      const hasProvider = Object.hasOwn(rebuildBoundary, 'sourceProviderId');
+      const providerId = hasProvider
+        ? (rebuildBoundary.sourceProviderId ?? null)
+        : switchedAfterRebuild
+          ? (exitMatchesRebuild && exitBoundary && Object.hasOwn(exitBoundary, 'fromProviderId')
+            ? (exitBoundary.fromProviderId ?? null)
+            : undefined)
+          : source.providerId;
+      if (switchedAfterRebuild && (!model || providerId === undefined)) {
+        throw forkError('UNSUPPORTED_HISTORY', '无法确认目标消息对应的历史引擎');
+      }
       return {
         agentKind: rebuildBoundary.sourceAgentKind,
         agentDeviceId,
         sdkSessionId: null,
-        model: rebuildBoundary.sourceModel ?? source.model,
-        providerId: Object.hasOwn(rebuildBoundary, 'sourceProviderId')
-          ? (rebuildBoundary.sourceProviderId ?? null)
-          : source.providerId,
-        nextSwitch: null,
+        model: model ?? source.model,
+        providerId: providerId === undefined ? source.providerId : providerId,
+        nextSwitch: nextSwitch ? { createdAt: nextSwitch.created_at, rowid: nextSwitch.rowid } : null,
+        rewindBoundary,
         reuseVendorSession: false,
         rebuildReason,
       };
@@ -715,6 +840,7 @@ async function resolveForkNativeSource(
       model: source.model,
       providerId: source.providerId,
       nextSwitch: null,
+      rewindBoundary,
       reuseVendorSession: false,
       rebuildReason,
     };
@@ -1196,8 +1322,8 @@ async function forkSessionAtMessage(
       ? { createdAt: nextUser.createdAt, rowid: nextUser.rowid }
       : { createdAt: Number.MAX_SAFE_INTEGER, rowid: null };
   }
-  if (forkSource.nextSwitch && isBefore(forkSource.nextSwitch, copyBoundary)) {
-    copyBoundary = forkSource.nextSwitch;
+  for (const historyBoundary of [forkSource.nextSwitch, forkSource.rewindBoundary]) {
+    if (historyBoundary && isBefore(historyBoundary, copyBoundary)) copyBoundary = historyBoundary;
   }
 
   const sourceMessages = await db
@@ -1425,7 +1551,10 @@ async function forkSessionAtMessage(
 
   const now = Date.now();
 
-  const newMessageIds = sourceMessages.map(() => ({ id: randomUUID(), clientId: randomUUID() }));
+  const newMessageIds = sourceMessages.map(() => ({
+    id: createMonotonicUuidV7(now),
+    clientId: createMonotonicUuidV7(now),
+  }));
   const recoveryMarker = needsHandoff ? buildForkRecoveryMarker({
     source: forkSource, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
     agentKind: forkSource.agentKind,
@@ -1686,7 +1815,10 @@ async function stripFork(ports: ForkOrchestrationPorts, sourceSessionId: string,
   if (newSdkSessionId) writer?.assertBound();
   const now = Date.now();
   const newSessionId = createBusinessSessionId();
-  const newMessageIds = sourceMessages.map(() => ({ id: createId(), clientId: createId() }));
+  const newMessageIds = sourceMessages.map(() => ({
+    id: createMonotonicUuidV7(now),
+    clientId: createMonotonicUuidV7(now),
+  }));
   const recoveryMarker = newSdkSessionId === null ? buildForkRecoveryMarker({
     source, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
     agentKind: 'codex', reason: 'native-session-recovery',

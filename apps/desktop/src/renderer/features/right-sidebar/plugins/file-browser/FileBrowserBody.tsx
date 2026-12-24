@@ -13,6 +13,7 @@ import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import { useFileBrowserPreference } from '@/hooks/useFileBrowserPreference';
 import { toast } from '@/lib/toast';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
+import { DisableAutoSidebarPreviewProvider } from '@/components/chat/SidebarPreviewAction';
 import {
   useSessionScopedTreeWidth,
   TREE_MIN_WIDTH,
@@ -22,7 +23,7 @@ import {
   FileTreeView,
   type FileTreeViewHandle,
 } from '@/features/cc-agent/workdir-browse/FileTreeView';
-import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
+import { FileBodyView, type FileBodyHandle } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import {
   useFileTree,
   type DirEntry,
@@ -125,7 +126,12 @@ function FileBrowserBodyWithWorkdir({
   const externalFileContent = useFileContent(externalFile?.workdir ?? workdir, externalFile?.relPath ?? null, null, null, visible);
   const fileDragDepthRef = useRef(0);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const confirmSwitchAway = useConfirmSwitchAwayIfDirty();
+  const fileBodyRef = useRef<FileBodyHandle>(null);
+  const confirmSwitchAway = useConfirmSwitchAwayIfDirty(fileBodyRef);
+  useEffect(() => {
+    if (!state.selectedFilePath || externalFile || renderingHtml) return;
+    return ctx.setCloseInterceptor(() => confirmSwitchAway(state.selectedFilePath, null, 'close'));
+  }, [ctx, confirmSwitchAway, state.selectedFilePath, externalFile, renderingHtml]);
   const [mode, setMode] = useState<TreeMode>('tree');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
@@ -576,19 +582,22 @@ function FileBrowserBodyWithWorkdir({
               workdir={workdir} relPath={activeRelPath} remoteHostId={remoteHostId}
               deviceId={deviceId}
               sessionId={ctx.sessionId} tabId={ctx.tabId} active={visible}
-            /> : <FileBodyView
-              key={externalFile?.absPath ?? 'project-file-browser'}
-              visible={visible}
-              autosaveReady={fileContent.autosaveReady}
-              workdir={activeWorkdir}
-              remoteHostId={externalFile ? null : remoteHostId}
-              deviceId={externalFile ? null : deviceId}
-              sessionId={externalFile ? undefined : ctx.sessionId}
-              relPath={activeRelPath}
-              content={activeContent}
-              allowEdit={!externalFile}
-              onSaved={externalFile ? undefined : fileContent.setLocal}
-            />}
+            /> : <DisableAutoSidebarPreviewProvider>
+              <FileBodyView
+                ref={fileBodyRef}
+                key={externalFile?.absPath ?? 'project-file-browser'}
+                visible={visible}
+                autosaveReady={fileContent.autosaveReady}
+                workdir={activeWorkdir}
+                remoteHostId={externalFile ? null : remoteHostId}
+                deviceId={externalFile ? null : deviceId}
+                sessionId={externalFile ? undefined : ctx.sessionId}
+                relPath={activeRelPath}
+                content={activeContent}
+                allowEdit={!externalFile}
+                onSaved={externalFile ? undefined : fileContent.setLocal}
+              />
+            </DisableAutoSidebarPreviewProvider>}
           </div>
         )}
         <div
@@ -674,7 +683,6 @@ function FileBrowserBodyWithWorkdir({
               status={search.status}
               errorMessage={search.errorMessage}
               errorCode={search.errorCode}
-              maxMatches={SEARCH_MAX_MATCHES}
               onOpenMatch={handleOpenMatch}
             />
           </div>
@@ -690,6 +698,7 @@ function FileBrowserBodyWithWorkdir({
         <ImageLightbox
           src={imageLightboxSrc}
           sessionId={ctx.sessionId}
+          forceModal
           onClose={() => setImageLightboxSrc(null)}
         />
       ) : null}

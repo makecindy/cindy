@@ -4,8 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentNetSessionLinks, type SessionHandle } from "@cindy/agent-net/portable";
 import { PeerFileTransport } from "@/device-link/peerFileTransport";
+import { createMediaReadWindow } from "@/device-link/peerReadWindow";
 import { DirectLinkTransport } from "@/device-link/DirectLinkTransport";
-import { createDirectRuntimeBridge, parseFilePeerRequest } from "@cindy/device-link";
+import { createDirectRuntimeBridge, parseFilePeerRequest, readDeviceFile } from "@cindy/device-link";
 import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import { installMobileAgentNetMedia } from "@/device-link/agentNetMediaRegistry";
 import { installPeerStreamTransport, PEER_FILE_DISK_RESERVE_BYTES, resetMobilePeer } from "@/device-link/peerFileRegistry";
@@ -146,6 +147,7 @@ vi.mock("expo-file-system", () => ({
   File: class {
     uri = "/staging";
     exists = true;
+    get size() { return state.written.reduce((sum, n) => sum + n, 0); }
     create() {}
     open() {
       let currentOffset = 0;
@@ -529,6 +531,42 @@ it.each(["reset", "abort", "peer-closed"] as const)("respects %s during receive"
   expect(state.commands.filter((c) => c.action === "close").map((c) => c.args[0])).toEqual([id]);
 });
 
+it("falls back once per image when the peer probe stalls, without opening a late stream", async () => {
+  const prepared = { size: 508321, mimeType: "image/png", transferRequired: true, ossKey: "" };
+  const fallback = vi.fn(async () => ({ ...prepared, transferRequired: false, ossKey: "fallback" }));
+  const start = Date.now();
+  const times: number[] = [];
+  state.rpc.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve({
+    version: 1, streaming: true, streamTransport: true,
+  }), 29_927)));
+  const load = (url: string) => readDeviceFile({
+    prepare: async () => prepared,
+    peer: metadata => state.download("device", url, undefined, 1, metadata),
+    fallback,
+  }).then(result => { times.push(Date.now() - start); return result; });
+  const results = Promise.all([load("one.png"), load("two.png")]);
+  await vi.advanceTimersByTimeAsync(29_927);
+  expect(times).toEqual([5000, 5000]);
+  await expect(results).resolves.toMatchObject([{ ossKey: "fallback" }, { ossKey: "fallback" }]);
+  expect(fallback).toHaveBeenCalledTimes(2);
+  expect(state.rpc).toHaveBeenCalledOnce();
+  expect(() => state.rpc.mock.calls[0][3].preSend()).toThrow("FILE_PEER_CANCELLED");
+  expect(state.commands).toHaveLength(0);
+});
+
+it("releases a cancelled image probe immediately without penalizing the next read", async () => {
+  const abort = new AbortController();
+  const image = { size: 508321, mimeType: "image/png" };
+  state.rpc.mockImplementationOnce(() => new Promise(() => {}));
+  const cancelled = state.download("device", "one", abort.signal, 1, image);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(state.rpc).toHaveBeenCalledOnce();
+  abort.abort();
+  await expect(cancelled).rejects.toThrow("FILE_PEER_CANCELLED");
+  await expect(state.download("device", "two", undefined, 2, image)).resolves.toBeTruthy();
+  expect(offers()).toHaveLength(1);
+});
+
 it("returns a cache hit without reserving space for another transfer", async () => {
   const cached = { ossKey: "", size: 5, mimeType: "text/html" };
   state.cache.read.mockResolvedValue(cached);
@@ -605,6 +643,55 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
   }
 });
 
+it.each(["resume", "changed", "revoked", "offline", "twice", "cancelled"])("recovers only a matching interrupted mobile stream once (%s)", async mode => {
+  const size = 256 * 1024, version = "a".repeat(64), abort = new AbortController();
+  const ranges: unknown[] = [], progress: number[] = [];
+  let disconnected = false, opens = 0;
+  const off = installPeerStreamTransport(() => mode !== "offline" || !disconnected, () => "direct", () => 320);
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") return { version: 1, streaming: true, sessionBound: true, rangeReads: true, streamTransport: true };
+    if (request.action === "stream-open") return { connection: String(++opens).repeat(36) };
+    if (request.action === "open") return { ticket: "a".repeat(36), version, size, mimeType: "video/mp4" };
+    if (request.action === "stream-rpc") {
+      const range = JSON.parse(request.payload).args[0].range;
+      ranges.push(range);
+      return JSON.stringify({ ok: true, result: { ticket: "b".repeat(36), size: size - range.start,
+        mimeType: "video/mp4", version: mode === "changed" ? "f".repeat(64) : version } });
+    }
+    if (request.action === "stream-read") {
+      if ((!disconnected && request.offset === 65536) || (disconnected && mode === "twice")) {
+        disconnected = true;
+        if (mode === "cancelled") abort.abort();
+        throw Object.assign(new Error("interrupted"), { code: mode === "revoked" ? "ACCESS_REVOKED" : "DEVICE_OFFLINE" });
+      }
+      const remaining = size - (request.ticket === "b".repeat(36) ? 65536 : 0) - request.offset;
+      return Buffer.alloc(Math.min(request.maxBytes, remaining), 7).toString("base64");
+    }
+    return { ok: true };
+  });
+  try {
+    const job = state.download("device", "cindy-file://unit/resume.mp4", abort.signal, 1, undefined, (n: number) => progress.push(n));
+    if (mode === "cancelled") {
+      await expect(job).rejects.toThrow("FILE_PEER_CANCELLED");
+      expect(opens).toBe(1);
+      return;
+    }
+    const result = await job;
+    if (mode === "resume") {
+      expect(result).toMatchObject({ size, version });
+      expect(state.written.reduce((sum, n) => sum + n, 0)).toBe(size);
+      expect(progress).toEqual([...progress].sort((a, b) => a - b));
+    } else expect(result).toBeNull();
+    if (mode === "revoked" || mode === "offline") {
+      expect(ranges).toEqual([]);
+      expect(opens).toBe(1);
+    } else {
+      expect(ranges).toEqual([{ start: 65536, end: size - 1, version }]);
+      expect(opens).toBe(2);
+    }
+  } finally { off(); }
+});
+
 it.each([false, true])("downloads over the Agent-Net session when the computer offers stream transport, without WebRTC (range=%s)", async (range) => {
   const off = installPeerStreamTransport((device) => device === "device");
   const size = 300 * 1024, block = 256 * 1024;
@@ -637,12 +724,14 @@ it.each([false, true])("downloads over the Agent-Net session when the computer o
 });
 
 it.each([
-  ["relay" as const, 2],
-  ["direct" as const, 4],
-])("caps mobile stream-read pipelining on %s path to %d in-flight blocks", async (routePath, expectedMaxInFlight) => {
+  ["relay" as const, 2, null],
+  ["direct" as const, 4, 10],
+  ["direct" as const, 1, 320],
+])("starts mobile stream-read on %s with %d blocks at %s ms RTT", async (routePath, expectedMaxInFlight, rtt) => {
   const off = installPeerStreamTransport(
     (device) => device === "device",
     () => routePath,
+    () => rtt,
   );
   const block = 256 * 1024;
   const size = 5 * block;
@@ -676,11 +765,23 @@ it.each([
     await vi.waitFor(() => expect(pendingReads.length).toBe(expectedMaxInFlight));
     await Promise.resolve();
     expect(pendingReads.length).toBe(expectedMaxInFlight);
+    if (rtt === 320) {
+      for (const expected of [2, 4]) {
+        pendingReads.shift()!();
+        await vi.waitFor(() => expect(pendingReads.length).toBe(expected));
+      }
+    }
     gateOpen = true;
     for (const release of pendingReads.splice(0)) release();
     const result = await download;
     expect(result).toMatchObject({ size, mimeType: "video/mp4" });
-    expect(maxInFlight).toBe(expectedMaxInFlight);
+    expect(maxInFlight).toBe(routePath === "direct" ? 4 : 2);
+    if (rtt === 320) {
+      expect(state.written.slice(0, 3)).toEqual([65536, 131072, 131072]);
+      expect(state.written.reduce((sum, bytes) => sum + bytes, 0)).toBe(size);
+      const reads = state.rpc.mock.calls.filter(([, , [r]]) => r.action === "stream-read");
+      expect(reads.at(-1)?.[2][0]).toMatchObject({ offset: size, maxBytes: 1 });
+    }
   } finally {
     gateOpen = true;
     for (const release of pendingReads.splice(0)) release();
@@ -789,6 +890,75 @@ it.each([
     links.stop();
     off();
   }
+});
+
+it("ramps large relay downloads only after full pairs, starting over after a slow block", () => {
+  const window = createMediaReadWindow("relay", true);
+  expect(window.limit).toBe(2);
+  const limits = [1400, 1400, 1350, 1550, 1200, 1800, 1300, 2100, 1300, 1400]
+    .map(ms => { window.observe(ms); return window.limit; });
+  expect(limits).toEqual([2, 3, 3, 3, 3, 2, 2, 2, 2, 3]);
+  const unknown = createMediaReadWindow(null, true);
+  for (let i = 0; i < 8; i++) unknown.observe(300);
+  expect(unknown.limit).toBe(2);
+});
+
+it.each([["image/jpeg", 4, 12], ["application/pdf", 2, 12], ["application/pdf", 3, 21]] as const)(
+  "bounds relay reads by file type and size and preserves ordered writes (%s, peak %i, %i blocks)",
+  async (mimeType, peak, count) => {
+    const off = installPeerStreamTransport(() => true, () => "relay");
+    const block = 256 * 1024;
+    const size = count * block + 23;
+    const offsets: number[] = [];
+    let active = 0, max = 0;
+    state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.action === "caps") return { version: 1, streaming: true, idleMs: 300_000, sessionBound: true, streamTransport: true };
+      if (request.action === "stream-open") return { connection: "cccccccc-cccc-cccc-cccc-cccccccccccc" };
+      if (request.action === "open") return { ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType, version: "a".repeat(64) };
+      if (request.action !== "stream-read") return { ok: true };
+      offsets.push(request.offset);
+      if (request.offset === size) return "";
+      max = Math.max(max, ++active);
+      await new Promise(resolve => setTimeout(resolve, request.offset % (block * 2) ? 80 : 120));
+      active--;
+      return Buffer.alloc(Math.min(request.maxBytes, size - request.offset)).toString("base64");
+    });
+    try {
+      const pending = state.download("device", "cindy-file://unit/original");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(offsets).toEqual([0, block]);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(await pending).toMatchObject({ size, mimeType });
+      expect(max).toBe(peak);
+      expect(offsets).toEqual([...Array.from({ length: count + 1 }, (_, i) => i * block), size]);
+      expect(state.written).toEqual([...Array(count).fill(block), 23]);
+    } finally { off(); }
+  },
+);
+
+it.each(["", "AQ=="])("overlaps the EOF check with the last large relay blocks and validates its response %j", async eof => {
+  const off = installPeerStreamTransport(() => true, () => "relay");
+  const block = 256 * 1024;
+  const size = 16 * block;
+  const body = Buffer.alloc(block).toString("base64");
+  const eofAt: number[] = [];
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") return { version: 1, streaming: true, idleMs: 300_000, sessionBound: true, streamTransport: true };
+    if (request.action === "stream-open") return { connection: "cccccccc-cccc-cccc-cccc-cccccccccccc" };
+    if (request.action === "open") return { ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType: "application/octet-stream", version: "a".repeat(64) };
+    if (request.action !== "stream-read") return { ok: true };
+    if (request.offset < size) return body;
+    eofAt.push(state.written.length);
+    return eof;
+  });
+  try {
+    const pending = state.download("device", "cindy-file://unit/binary");
+    await vi.advanceTimersByTimeAsync(100);
+    if (eof) expect(await pending).toBeNull();
+    else expect(await pending).toMatchObject({ size });
+    expect(eofAt).toEqual([13]);
+    expect(state.written).toEqual(Array(16).fill(block));
+  } finally { off(); }
 });
 
 it("adjusts mobile stream-read pipelining dynamically when route switches between direct and relay", async () => {

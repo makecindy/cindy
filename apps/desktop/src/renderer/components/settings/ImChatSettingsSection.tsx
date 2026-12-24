@@ -24,6 +24,9 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
   IM_CHAT_MEMBER_BREAKER_LIMIT,
+  IM_CHAT_MEMBER_LIMITS,
+  IM_CHAT_MEMBER_UNLIMITED,
+  isImChatMemberLimit,
   isWiderPermissionMode,
   type ImChatRoute,
   type ImChatSettingsChannel,
@@ -103,8 +106,12 @@ function initialOf(name: string): string {
   return Array.from(name.trim())[0]?.toLocaleUpperCase() ?? '#';
 }
 
-export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel }) {
+export function ImChatSettingsCard({ channel, companionId }: {
+  channel: ImChatSettingsChannel;
+  companionId?: string | null;
+}) {
   const { t } = useTranslation();
+  const permissionOnly = Boolean(companionId);
   const channels = channel === 'discord';
   const [list, setList] = useState<ImChatSettingsList | null>(null);
   const [defaults, setDefaults] = useState<ImDefaultSettingsState | null>(null);
@@ -142,11 +149,13 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
   }, [channel]);
 
   useEffect(() => {
+    setList(null);
+    setExpanded(null);
     load();
     return () => {
       requestVersion.current++;
     };
-  }, [load]);
+  }, [load, companionId]);
 
   const applyView = (next: ImChatSettingsView) =>
     setList((current) =>
@@ -163,10 +172,12 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
   const run = useCallback(
     async (chat: ImChatSettingsView, action: () => Promise<ImChatSettingsView>, failure: string): Promise<boolean> => {
       if (pendingRef.current) return false;
+      const version = requestVersion.current;
       pendingRef.current = chat.chatId;
       setPending(chat.chatId);
       try {
-        applyView(await action());
+        const next = await action();
+        if (version === requestVersion.current) applyView(next);
         return true;
       } catch {
         toast.error(t(failure));
@@ -217,7 +228,7 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
   const searching = needle.length > 0;
   const ordered = [...groups].sort((a, b) => Number(grouped.has(b.chatId)) - Number(grouped.has(a.chatId)));
   const matched = ordered.filter((chat) => !searching || chatName(chat).toLocaleLowerCase().includes(needle));
-  const shown = [...(dm && !searching ? [dm] : []), ...(searching ? matched : matched.slice(0, LIST_LIMIT))];
+  const shown = [...(dm && !searching && !permissionOnly ? [dm] : []), ...(searching ? matched : matched.slice(0, LIST_LIMIT))];
   const title = t(channels ? 'settings.imBot.rows.channels' : 'settings.imBot.rows.chats');
   const remoteList = channel === 'feishu' || channels;
   const showSearch = groups.length > LIST_LIMIT / 2;
@@ -281,6 +292,7 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
               name={chatName(chat)}
               open={expanded === chat.chatId}
               list={list}
+              permissionOnly={permissionOnly}
               defaults={defaults}
               disabled={pending !== null}
               onToggle={() => toggleChat(chat.chatId)}
@@ -296,7 +308,7 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
       {searching && matched.length === 0 && (
         <p className="text-12 text-[var(--text-secondary)]">{t(`${K}.noMatch`, { query: query.trim() })}</p>
       )}
-      {groups.length === 0 && (list.connected || !remoteList) && (
+      {groups.length === 0 && !list.listError && (list.connected || !remoteList) && (
         <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
           {t(channels ? `${K}.emptyChannels` : channel === 'feishu' ? `${K}.empty` : `${K}.emptyLocal`)}
         </p>
@@ -342,6 +354,7 @@ function ChatRow({
   name,
   open,
   list,
+  permissionOnly,
   defaults,
   disabled,
   onToggle,
@@ -353,6 +366,7 @@ function ChatRow({
   name: string;
   open: boolean;
   list: ImChatSettingsList;
+  permissionOnly: boolean;
   defaults: ImDefaultSettingsState | null;
   disabled: boolean;
   onToggle: () => void;
@@ -360,7 +374,10 @@ function ChatRow({
   onResume: () => void;
 }) {
   const { t } = useTranslation();
-  const status = statusOf(t, chat);
+  const status = statusOf(t, permissionOnly ? { ...chat, project: null, route: null } : chat);
+  const statusText = permissionOnly && !chat.members
+    ? [t(`${K}.companion.ownerOnly`), chat.permissionMode && status.text].filter(Boolean).join(' · ')
+    : status.text;
   return (
     <div className="border-t border-[var(--settings-theme-card-border)] first:border-t-0" data-im-chat={chat.chatId}>
       <button
@@ -387,15 +404,31 @@ function ChatRow({
           'col-start-1 row-start-2 pl-8 text-left text-12 leading-[1.5] [overflow-wrap:anywhere] min-[520px]:col-start-2 min-[520px]:row-start-1 min-[520px]:max-w-[220px] min-[520px]:pl-0 min-[520px]:text-right',
           status.warning ? 'text-[var(--warning-fg)]' : 'text-[var(--text-secondary)]',
         )}>
-          {status.text}
+          {statusText}
         </span>
         <ChevronDown size={14} aria-hidden
           className={cn('col-start-2 row-start-1 text-[var(--text-secondary)] transition-transform duration-[var(--motion-fast)] min-[520px]:col-start-3', open && 'rotate-180')} />
       </button>
       <Collapse open={open}>
-        {open && defaults && (
-          <ChatEditor channel={channel} chat={chat} name={name} list={list} defaults={defaults} disabled={disabled}
-            onSave={onSave} onResume={onResume} />
+        {open && (permissionOnly || defaults) && (
+          <div data-im-chat-editor={chat.chatId}
+            className="border-t border-[var(--settings-theme-card-border)] px-4 pb-3.5 pt-3 [container-type:inline-size]">
+            <div className="grid grid-cols-1 gap-x-3 gap-y-2.5 [@container(min-width:504px)]:grid-cols-[minmax(0,1fr)_minmax(0,1.55fr)_minmax(0,1.15fr)]">
+              {permissionOnly ? (
+                <CompanionGroupPermissionField channel={channel} chat={chat} disabled={disabled} onSave={onSave} />
+              ) : defaults && (
+                <ChatEditor channel={channel} chat={chat} name={name} list={list} defaults={defaults}
+                  disabled={disabled} onSave={onSave} />
+              )}
+              {chat.kind !== 'dm' && (
+                <ChatMembersField channel={channel} chat={chat} name={name} disabled={disabled} permissionOnly={permissionOnly}
+                  onSave={onSave} onResume={onResume} />
+              )}
+              {!permissionOnly && chat.kind !== 'dm' && (
+                <p className="col-span-full text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.fieldsNote`)}</p>
+              )}
+            </div>
+          </div>
         )}
       </Collapse>
     </div>
@@ -419,7 +452,6 @@ function ChatEditor({
   defaults,
   disabled,
   onSave,
-  onResume,
 }: {
   channel: ImChatSettingsChannel;
   chat: ImChatSettingsView;
@@ -428,7 +460,6 @@ function ChatEditor({
   defaults: ImDefaultSettingsState;
   disabled: boolean;
   onSave: (patch: ImChatSettingsPatch) => Promise<boolean>;
-  onResume: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -516,7 +547,7 @@ function ChatEditor({
     !isWiderPermissionMode(next, effectivePermission) ||
     confirm({
       title: t(`${K}.widerConfirm.title`, { name }),
-      description: t(`${K}.widerConfirm.description`, {
+      description: t(chat.kind === 'dm' ? `${K}.widerConfirm.dmDescription` : `${K}.widerConfirm.description`, {
         current: permissionLabel(effectivePermission),
         next: permissionLabel(next),
       }),
@@ -546,7 +577,7 @@ function ChatEditor({
     if (value === 'bypassPermissions') {
       const confirmed = await confirm({
         title: t(`${K}.fullAccessConfirm.title`, { name }),
-        description: t(`${K}.fullAccessConfirm.description`),
+        description: t(chat.kind === 'dm' ? `${K}.fullAccessConfirm.dmDescription` : `${K}.fullAccessConfirm.description`),
         confirmText: t(`${K}.fullAccessConfirm.confirm`),
         cancelText: t(`${K}.fullAccessConfirm.cancel`),
         confirmVariant: 'destructive',
@@ -556,14 +587,9 @@ function ChatEditor({
     await onSave({ permissionMode: value });
   };
 
-  const vars = { limit: IM_CHAT_MEMBER_BREAKER_LIMIT };
   const setting = channel === 'feishu' ? imBotSettings.feishuGroups : imBotSettings[channel];
   return (
-    <div
-      data-im-chat-editor={chat.chatId}
-      className="border-t border-[var(--settings-theme-card-border)] px-4 pb-3.5 pt-3 [container-type:inline-size]"
-    >
-      <div className="grid grid-cols-1 gap-x-3 gap-y-2.5 [@container(min-width:504px)]:grid-cols-[minmax(0,1fr)_minmax(0,1.55fr)_minmax(0,1.15fr)]">
+    <>
       <Field label={t(`${K}.project.label`)}>
         <Select data-setting-id={setting.id} label={t(`${K}.project.label`)} value={projectValue} options={projectOptions} width="full"
           disabled={disabled} onValueChange={(value) => void changeProject(value)} />
@@ -665,16 +691,84 @@ function ChatEditor({
         <Select data-setting-id={setting.id} label={t(`${K}.permission.label`)} value={chat.permissionMode ?? FOLLOW} options={permissionOptions}
           width="full" disabled={disabled} onValueChange={(value) => void changePermission(value)} />
       </Field>
-      {chat.kind === 'dm' ? null : (
+    </>
+  );
+}
+
+function CompanionGroupPermissionField({
+  channel, chat, disabled, onSave,
+}: Pick<Parameters<typeof ChatEditor>[0], 'channel' | 'chat' | 'disabled' | 'onSave'>) {
+  const { t } = useTranslation();
+  const setting = channel === 'feishu' ? imBotSettings.feishuGroups : imBotSettings[channel];
+  const mode = chat.permissionMode === 'ask' || chat.permissionMode === 'auto' ? chat.permissionMode : FOLLOW;
+  return (
+    <div className="col-span-full grid min-w-0 gap-1.5 [@container(min-width:504px)]:grid-cols-2">
+      <Field label={t(`${K}.permission.label`)}>
+        <Select data-setting-id={setting.id} label={t(`${K}.permission.label`)} value={mode} width="full"
+          disabled={disabled}
+          options={[
+            { value: FOLLOW, label: t(`${K}.companion.follow`) },
+            { value: 'ask', label: t('newChat.permissionSelector.modes.codex.ask.label') },
+            { value: 'auto', label: t('newChat.permissionSelector.modes.codex.auto.label') },
+          ]}
+          onValueChange={(value) => {
+            if (value === 'ask' || value === 'auto' || value === FOLLOW) {
+              void onSave({ permissionMode: value === FOLLOW ? null : value });
+            }
+          }} />
+      </Field>
+      <p className="self-end text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.companion.permissionHint`)}</p>
+    </div>
+  );
+}
+
+function ChatMembersField({
+  channel, chat, name, disabled, permissionOnly, onSave, onResume,
+}: Pick<Parameters<typeof ChatRow>[0], 'channel' | 'chat' | 'name' | 'disabled' | 'permissionOnly' | 'onSave' | 'onResume'>) {
+  const { t } = useTranslation();
+  const setting = channel === 'feishu' ? imBotSettings.feishuGroups : imBotSettings[channel];
+  const { confirm } = useConfirmDialog();
+  const limit = chat.memberLimit ?? IM_CHAT_MEMBER_BREAKER_LIMIT;
+  const unlimited = limit === IM_CHAT_MEMBER_UNLIMITED;
+  const vars = { limit };
+  const limitOptions: SelectOption[] = IM_CHAT_MEMBER_LIMITS.map((value) => ({
+    value: String(value),
+    label: value === IM_CHAT_MEMBER_UNLIMITED
+      ? t(`${K}.members.limit.unlimited`)
+      : t(value === IM_CHAT_MEMBER_BREAKER_LIMIT ? `${K}.members.limit.default` : `${K}.members.limit.times`, { limit: value }),
+  }));
+  const changeLimit = async (value: string) => {
+    const next = Number(value);
+    if (!isImChatMemberLimit(next) || next === limit) return;
+    if (next === IM_CHAT_MEMBER_UNLIMITED && !(await confirm({
+      title: t(`${K}.members.unlimitedConfirm.title`, { name }),
+      description: t(`${K}.members.unlimitedConfirm.description`),
+      confirmText: t(`${K}.members.unlimitedConfirm.confirm`),
+      cancelText: t(`${K}.members.unlimitedConfirm.cancel`),
+      confirmVariant: 'destructive',
+    }))) return;
+    await onSave({ memberLimit: next });
+  };
+  return (
+    <>
       <label className="col-span-full grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2 py-0.5">
         <Checkbox data-setting-id={setting.id} className="mt-0.5" checked={chat.members} disabled={disabled}
           onChange={(event) => void onSave({ members: event.currentTarget.checked })} />
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className="text-13 leading-[1.5] text-[var(--text-primary)]">{t(`${K}.members.label`)}</span>
-          <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.members.hint`)}</span>
-          <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.members.guard`, vars)}</span>
+          <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(permissionOnly ? `${K}.companion.membersHint` : `${K}.members.hint`)}</span>
+          {(!permissionOnly || chat.members) && (
+            <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(unlimited ? `${K}.members.guardUnlimited` : `${K}.members.guard`, vars)}</span>
+          )}
         </span>
       </label>
+      {chat.members && (
+        <div className="col-span-full max-w-[280px] pl-6">
+          <Field label={t(`${K}.members.limit.label`)}>
+            <Select data-setting-id={setting.id} label={t(`${K}.members.limit.label`)} value={String(limit)} options={limitOptions}
+              width="full" disabled={disabled} onValueChange={(value) => void changeLimit(value)} />
+          </Field>
+        </div>
       )}
       {chat.members && chat.membersPaused && (
         <div className="col-span-full flex flex-wrap items-center gap-x-3 gap-y-2 pl-6">
@@ -684,8 +778,6 @@ function ChatEditor({
           <Button data-settings-search-action="Resume member questions in this chat" size="sm" variant="secondary" disabled={disabled} onClick={onResume}>{t(`${K}.members.resume`)}</Button>
         </div>
       )}
-      {chat.kind === 'dm' ? null : <p className="col-span-full text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.fieldsNote`)}</p>}
-      </div>
-    </div>
+    </>
   );
 }

@@ -2,6 +2,7 @@ import path from 'node:path';
 import { parseRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import { collaborationSettingsDefaults, type CollaborationSettings } from '../maker-host/collaborationSettingsCore.js';
 import { createCollaborationSettingsStore } from '../maker-host/collaborationSettingsStoreCore.js';
+import { portableOverrideSettings, type PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { captureBotResourceRoot } from './botReadStateCore.js';
 
@@ -75,5 +76,45 @@ export function createCollaborationSettingsCommands(
       const { value, isCustomized, customizedKeys, defaults } = store.readState();
       return { ...value, isCustomized, customizedKeys, defaults };
     });
+  };
+}
+
+function acceptsImport(selected: Record<string, unknown>, customizedHere: Record<string, unknown>): boolean {
+  const merged = { ...collaborationSettingsDefaults, ...customizedHere, ...selected } as CollaborationSettings;
+  if (merged.workerSoftLimit > merged.workerHardLimit) return false;
+  return Object.entries(selected).every(([key, value]) => {
+    if (key !== 'remoteWorkerModel' && !Object.hasOwn(collaborationSettingsDefaults, key)) return true;
+    try {
+      validate(key as Key, value, merged);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+export function createCollaborationPortableSettings(
+  profile: string, log: Parameters<typeof createCollaborationSettingsStore>[1],
+): PortableOverrideSettings {
+  const file = path.join(profile, 'collaboration-settings.json');
+  const portable = portableOverrideSettings(createCollaborationSettingsStore(() => file, log));
+  return {
+    readCustomized: () => portable.readCustomized(),
+    async applyPatch(select, assertWritable, publishLocked) {
+      const pathGuard = captureBotResourceRoot(profile);
+      const check = () => {
+        pathGuard(file, true);
+        pathGuard(file + '.lock', true, true);
+        assertWritable?.();
+      };
+      check();
+      return inWriteOrder(file, () => {
+        check();
+        return portable.applyPatch(customizedHere => {
+          const selected = select(customizedHere);
+          return acceptsImport(selected, customizedHere) ? selected : {};
+        }, check, publishLocked);
+      });
+    },
   };
 }

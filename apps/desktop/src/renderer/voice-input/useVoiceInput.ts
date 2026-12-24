@@ -107,9 +107,7 @@ function getVoiceInputBridge() {
 
 type VisibleTextChangePayload = {
   runId: string;
-  visibleDraft?: string;
-  submittedText?: string;
-  refinedText?: string;
+  textChars: number;
   segmentIds: string[];
   reason: string;
   source?: VoiceInputDraftSource;
@@ -170,6 +168,7 @@ const STOP_WAIT_REFINEMENT_FAILSAFE_MS = 90_000;
 const START_READY_STOP_TIMEOUT_MS = 10_000;
 const INLINE_ERROR_AUTO_DISMISS_MS = 8_000;
 const INLINE_RETRYABLE_ERROR_AUTO_DISMISS_MS = 60_000;
+const LONG_SILENT_RECORDING_THRESHOLD_MS = 3_000;
 
 let systemAudioMuteOwner: string | null = null;
 
@@ -276,6 +275,7 @@ export function useVoiceInput(
   const pendingSystemAudioMutePromiseRef = useRef<Promise<void> | null>(null);
   const stopCompletionWaitersRef = useRef<StopCompletionWaiter[]>([]);
   const sentAudioMsRef = useRef(0);
+  const silentAudioMsRef = useRef(0);
   const hasRecordingContentRef = useRef(false);
   const hasCaptureSoundRef = useRef<(() => boolean) | null>(null);
   const terminalOutcomeRef = useRef<VoiceInputUsageOutcome>('success');
@@ -569,6 +569,9 @@ export function useVoiceInput(
 
   const appendAudioChunk = useCallback((chunk: PcmChunk) => {
     sentAudioMsRef.current += chunk.trace.durationMs;
+    if (!hasRecordingContentRef.current && !chunk.trace.startCueEchoWindow) {
+      silentAudioMsRef.current += chunk.trace.durationMs;
+    }
     window.electronAPI.voiceInput.appendAudio(chunk);
   }, []);
 
@@ -671,27 +674,6 @@ export function useVoiceInput(
     setVoiceState,
     stopEngine,
   ]);
-
-  const readEditorSnapshot = useCallback(() => {
-    const target = optionsRef.current?.textTarget;
-    if (target) {
-      const range = target.getSelection();
-      return { inputValue: target.getText(), selectionStart: range.from, selectionEnd: range.to };
-    }
-    const current = editorRef.current;
-    if (!current || current.isDestroyed) {
-      return {
-        inputValue: '',
-        selectionStart: 0,
-        selectionEnd: 0,
-      };
-    }
-    return {
-      inputValue: current.state.doc.textContent,
-      selectionStart: current.state.selection.from,
-      selectionEnd: current.state.selection.to,
-    };
-  }, []);
 
   const readEditorSelectionRange = useCallback((): EditorTextRange | null => {
     if (optionsRef.current?.textTarget) return optionsRef.current.textTarget.getSelection();
@@ -1145,12 +1127,8 @@ export function useVoiceInput(
   ), [t]);
 
   const recordVisibleTextChanged = useCallback((payload: VisibleTextChangePayload) => {
-    log.debug('visible_text_changed', {
-      at: Date.now(),
-      ...payload,
-      ...readEditorSnapshot(),
-    });
-  }, [readEditorSnapshot]);
+    log.debug('visible_text_changed', { at: Date.now(), ...payload });
+  }, []);
 
   const insertSubmittedText = useCallback((
     text: string,
@@ -1240,7 +1218,7 @@ export function useVoiceInput(
     if (!segmentId) {
       log.debug('refinement skipped: missing segment id', {
         runId: event.runId,
-        refinedText: event.text,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1248,7 +1226,7 @@ export function useVoiceInput(
       log.debug('refinement skipped: submitted range missing', {
         runId: event.runId,
         segmentId,
-        refinedText: event.text,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1256,7 +1234,7 @@ export function useVoiceInput(
       log.debug('refinement skipped: editor unavailable', {
         runId: event.runId,
         segmentId,
-        refinedText: event.text,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1266,9 +1244,10 @@ export function useVoiceInput(
       log.debug('refinement skipped: submitted range out of bounds', {
         runId: event.runId,
         segmentId,
-        range,
+        start: range.start,
+        end: range.end,
         docSize: state.doc.content.size,
-        refinedText: event.text,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1278,9 +1257,9 @@ export function useVoiceInput(
     if (currentText !== range.submittedText && currentText !== basedOnText) {
       log.debug('refinement skipped: submitted range changed', {
         segmentId,
-        currentText,
-        expectedText: range.submittedText,
-        refinedText: event.text,
+        currentChars: currentText.length,
+        expectedChars: range.submittedText.length,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1566,7 +1545,7 @@ export function useVoiceInput(
           setDraftSource(event.source);
           recordVisibleTextChanged({
             runId: event.runId,
-            visibleDraft: event.text,
+            textChars: event.text.length,
             segmentIds: [event.segment.id],
             reason: event.source === 'stable' ? 'asr_stable' : 'asr_partial',
             source: event.source,
@@ -1634,7 +1613,7 @@ export function useVoiceInput(
               });
               recordVisibleTextChanged({
                 runId: event.runId,
-                submittedText: event.text,
+                textChars: event.text.length,
                 segmentIds: [event.segment.id],
                 reason: 'submitted',
               });
@@ -1684,7 +1663,7 @@ export function useVoiceInput(
           if (applyRefinedText(event)) {
             recordVisibleTextChanged({
               runId: event.runId,
-              refinedText: event.text,
+              textChars: event.text.length,
               segmentIds: event.range.segmentIds,
               reason: 'refined',
             });
@@ -1922,6 +1901,7 @@ export function useVoiceInput(
     hasRecordingContentRef.current = false;
     hasCaptureSoundRef.current = null;
     sentAudioMsRef.current = 0;
+    silentAudioMsRef.current = 0;
     terminalOutcomeRef.current = 'success';
 
     void (async () => {
@@ -2321,8 +2301,23 @@ export function useVoiceInput(
     }
     if (stateRef.current !== 'listening' && stateRef.current !== 'submitting') return;
     if (!hasRecordingContentRef.current) {
-      log.info('silent recording ended without ASR finalization');
+      const silentAudioMs = silentAudioMsRef.current;
+      const shouldPromptLongSilence = silentAudioMs >= LONG_SILENT_RECORDING_THRESHOLD_MS;
+      const diagnostic = {
+        stage: 'stop',
+        reason: shouldPromptLongSilence ? 'long_silent_recording' : 'silent_recording',
+        silentAudioMs,
+        promptShown: shouldPromptLongSilence,
+      };
+      if (shouldPromptLongSilence) {
+        log.warn('voice input stopped after long silence without recognition', diagnostic);
+      } else {
+        log.info('silent recording ended without ASR finalization', diagnostic);
+      }
       await cancel();
+      if (shouldPromptLongSilence) {
+        reportVoiceInputError(t('voiceInputOverlay.noSoundDetectedCheckMicrophone'));
+      }
       notifyReadyForEndCue(options);
       return;
     }
@@ -2418,7 +2413,7 @@ export function useVoiceInput(
       setVoiceState('done');
       restoreEditorFocusAfterVoiceInput();
     }
-  }, [cancel, notifyReadyForEndCue, clearSpeakerFiltered, commitUsageStats, dismissInlineError, drainAndStopEngine, drainQueuedAudioToMain, formatVoiceInputStartError, invalidateStartAttempt, isActiveStartAttempt, reportVoiceInputError, resolveStopCompletion, restoreEditorFocusAfterVoiceInput, restoreSystemAudioAndNotifyEndCue, setVoiceState, waitForBusyCompletion, waitForStartReadyWhileStopping]);
+  }, [cancel, notifyReadyForEndCue, clearSpeakerFiltered, commitUsageStats, dismissInlineError, drainAndStopEngine, drainQueuedAudioToMain, formatVoiceInputStartError, invalidateStartAttempt, isActiveStartAttempt, reportVoiceInputError, resolveStopCompletion, restoreEditorFocusAfterVoiceInput, restoreSystemAudioAndNotifyEndCue, setVoiceState, t, waitForBusyCompletion, waitForStartReadyWhileStopping]);
 
   const stopWithGate = useCallback(async (options?: VoiceInputStopOptions) => {
     if (stopInFlightPromiseRef.current) return stopInFlightPromiseRef.current;

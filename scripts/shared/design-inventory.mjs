@@ -524,6 +524,16 @@ export function catalogSurfaces() {
       routeEntryComponents: { '/issues': 'IssueTrackerFeatureLayout' },
     },
     {
+      id: 'desktop.messages.inbox',
+      platform: 'desktop',
+      title: '消息收件箱',
+      productionEntry: 'hash `/messages`（侧边栏顶部铃铛 PeerInboxBell 进入 PeerInboxFeatureLayout）',
+      reachableComponents: ['PeerInboxFeatureLayout', 'PeerInboxBell', 'PeerInboxPeople', 'PeerInboxSettingsPanel', 'PeerInboxWelcome'],
+      styleRoots: ['apps/desktop/src/renderer/features/peer-inbox'],
+      routerPaths: ['/messages'],
+      routeEntryComponents: { '/messages': 'PeerInboxFeatureLayout' },
+    },
+    {
       id: 'desktop.skillhub.local',
       platform: 'desktop',
       title: 'SkillHub 本地技能',
@@ -1443,6 +1453,7 @@ export function compareGenerated(existingMarkdown, nextGeneratedBlock) {
 export function mobileCatalogSurfaces() {
   const rows = [
     ['home', '主机与资源首页；用量概览', ['index.tsx', 'devices/index.tsx', 'usage.tsx']],
+    ['onboarding', 'Cindy 3D 新用户引导', ['onboarding.tsx']],
     ['devices', '主机详情', ['devices/[deviceId].tsx']],
     ['device-management', '设备管理', ['devices/manage.tsx', 'devices/manage/[deviceId].tsx']],
     ['remote-desktop', '远程桌面', ['devices/desktop/[deviceId].tsx']],

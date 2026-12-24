@@ -1,11 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Maximize2, Minimize2, Minus, Pencil, Plus, X } from 'lucide-react';
+import { Maximize2, MessageSquarePlus, Minimize2, Minus, Pencil, Plus, Trash2, X } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import { Tip } from '@/components/ui/tooltip';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import type { PendingPlanReview, PlanViewerState } from '@/lib/makerChatStore';
+import {
+  createPlanAnnotationId,
+  readPlanSelectionQuote,
+  type PlanAnnotation,
+} from './planAnnotations';
 
 interface PlanViewerCardProps {
   pending: PendingPlanReview;
@@ -20,6 +25,8 @@ interface PlanViewerCardProps {
     content: string,
     onWriteError?: (message: string) => void,
   ) => void;
+  annotations?: PlanAnnotation[];
+  onAnnotationsChange?: (annotations: PlanAnnotation[]) => void;
 }
 
 interface OutlineEntry {
@@ -36,6 +43,8 @@ export function PlanViewerCard({
   lastExpandedState,
   onStateChange,
   onPlanContentChange,
+  annotations: annotationsProp,
+  onAnnotationsChange,
 }: PlanViewerCardProps) {
   const { t } = useTranslation();
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -72,6 +81,117 @@ export function PlanViewerCard({
     return () => window.cancelAnimationFrame(handle);
   }, [pending.plan, viewerState]);
   const [activeAnchor, setActiveAnchor] = useState<string | null>(null);
+  const [localAnnotations, setLocalAnnotations] = useState<PlanAnnotation[]>([]);
+  const annotations = annotationsProp ?? localAnnotations;
+  const controlledAnnotations = annotationsProp !== undefined;
+  const previewBodyRef = useRef<HTMLDivElement>(null);
+  const [selectionDraft, setSelectionDraft] = useState<{ quote: string; commenting: boolean } | null>(null);
+  const [newComment, setNewComment] = useState('');
+  const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null);
+  const [editingComment, setEditingComment] = useState('');
+
+  const updateAnnotations = (next: PlanAnnotation[]) => {
+    if (onAnnotationsChange) onAnnotationsChange(next);
+    else setLocalAnnotations(next);
+  };
+
+  useEffect(() => {
+    setSelectionDraft(null);
+    setNewComment('');
+    setEditingAnnotationId(null);
+    setEditingComment('');
+    if (!controlledAnnotations) setLocalAnnotations([]);
+  }, [pending.requestId, controlledAnnotations]);
+
+  useEffect(() => {
+    if (viewerState !== 'edit' && viewerState !== 'minimized') return;
+    setSelectionDraft(null);
+    setNewComment('');
+    setEditingAnnotationId(null);
+    setEditingComment('');
+  }, [viewerState]);
+
+  const syncSelection = useCallback(() => {
+    if (viewerState === 'edit' || viewerState === 'minimized') return;
+    const quote = readPlanSelectionQuote(window.getSelection(), previewBodyRef.current);
+    if (quote) {
+      setSelectionDraft((prev) => {
+        if (prev?.commenting) return prev;
+        if (prev?.quote === quote) return prev;
+        return { quote, commenting: false };
+      });
+      return;
+    }
+    setSelectionDraft((prev) => (prev && !prev.commenting ? null : prev));
+  }, [viewerState]);
+
+  useEffect(() => {
+    if (viewerState === 'edit' || viewerState === 'minimized') return;
+    document.addEventListener('selectionchange', syncSelection);
+    return () => document.removeEventListener('selectionchange', syncSelection);
+  }, [viewerState, syncSelection]);
+
+  const handlePreviewScroll = () => {
+    setSelectionDraft((prev) => (prev && !prev.commenting ? null : prev));
+  };
+
+  const handleDismissSelection = () => {
+    setNewComment('');
+    setSelectionDraft(null);
+    window.getSelection()?.removeAllRanges();
+  };
+
+  const handleStartAnnotation = () => {
+    if (!selectionDraft) return;
+    setNewComment('');
+    setSelectionDraft({ quote: selectionDraft.quote, commenting: true });
+  };
+
+  const handleCancelNewAnnotation = () => {
+    handleDismissSelection();
+  };
+
+  const handleSaveAnnotation = () => {
+    if (!selectionDraft) return;
+    const comment = newComment.trim();
+    if (!comment) return;
+    updateAnnotations([
+      ...annotations,
+      { id: createPlanAnnotationId(), quote: selectionDraft.quote, comment },
+    ]);
+    handleDismissSelection();
+  };
+
+  const handleStartEditAnnotation = (annotation: PlanAnnotation) => {
+    setEditingAnnotationId(annotation.id);
+    setEditingComment(annotation.comment);
+  };
+
+  const handleCancelEditAnnotation = () => {
+    setEditingAnnotationId(null);
+    setEditingComment('');
+  };
+
+  const handleSaveEditAnnotation = () => {
+    if (!editingAnnotationId) return;
+    const comment = editingComment.trim();
+    if (!comment) return;
+    updateAnnotations(
+      annotations.map((annotation) =>
+        annotation.id === editingAnnotationId ? { ...annotation, comment } : annotation,
+      ),
+    );
+    setEditingAnnotationId(null);
+    setEditingComment('');
+  };
+
+  const handleDeleteAnnotation = (id: string) => {
+    updateAnnotations(annotations.filter((annotation) => annotation.id !== id));
+    if (editingAnnotationId === id) {
+      setEditingAnnotationId(null);
+      setEditingComment('');
+    }
+  };
 
   if (viewerState === 'minimized') {
     return (
@@ -110,10 +230,6 @@ export function PlanViewerCard({
   }
 
   const isEdit = viewerState === 'edit';
-  const hint = isEdit
-    ? t('newChat.planReview.hintEditMode')
-    : t('newChat.planReview.hintSelect');
-
   const cardHeightClass = viewerState === 'half'
     ? 'h-[280px]'
     : 'h-[calc(100vh-260px)] min-h-[320px]';
@@ -141,14 +257,9 @@ export function PlanViewerCard({
           'border-[var(--plan-header-divider)]',
         )}
       >
-        <div className="flex items-center gap-3">
-          <span className="text-14 font-medium text-[var(--plan-header-title)]">
-            {t('newChat.planReview.title')}
-          </span>
-          <span className="text-12 font-normal text-[var(--plan-header-hint)]">
-            {hint}
-          </span>
-        </div>
+        <span className="text-14 font-medium text-[var(--plan-header-title)]">
+          {t('newChat.planReview.title')}
+        </span>
         <div className="flex items-center gap-1">
           <ToolbarButton
             icon={Pencil}
@@ -268,16 +379,243 @@ export function PlanViewerCard({
           </div>
 
           <div
-            ref={contentRef}
             className={cn(
-              'flex-1 overflow-y-auto px-7 py-5',
+              'relative flex min-w-0 flex-1 flex-col overflow-hidden',
               'bg-[var(--plan-content-bg)]',
             )}
           >
-            <MarkdownRenderer
-              workingDir={workingDir}
-              content={pending.plan}
-            />
+            <div
+              ref={contentRef}
+              onMouseUp={syncSelection}
+              onKeyUp={syncSelection}
+              onScroll={handlePreviewScroll}
+              className={cn(
+                'flex-1 overflow-y-auto px-7 py-5',
+                'bg-[var(--plan-content-bg)]',
+              )}
+            >
+              <div ref={previewBodyRef}>
+                <MarkdownRenderer
+                  workingDir={workingDir}
+                  content={pending.plan}
+                />
+              </div>
+            </div>
+            {selectionDraft && (
+              <div
+                role="region"
+                aria-label={t('newChat.planReview.selectionCommentRegion')}
+                data-testid="plan-selection-comment-entry"
+                className={cn(
+                  'absolute bottom-3 left-4 right-4 z-10 flex flex-col gap-2 rounded-lg border p-3',
+                  'border-[var(--plan-card-border)] bg-[var(--plan-card-bg)]',
+                )}
+              >
+                <div className="flex items-start gap-2">
+                  <blockquote
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === 'Escape') e.stopPropagation();
+                    }}
+                    className={cn(
+                      'max-h-16 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words border-l-2 pl-2 text-12',
+                      'border-[var(--plan-card-border)] text-[var(--plan-action-fb-text)]',
+                    )}
+                  >
+                    {selectionDraft.quote}
+                  </blockquote>
+                  {!selectionDraft.commenting && (
+                    <button
+                      type="button"
+                      onClick={handleStartAnnotation}
+                      className={cn(
+                        'flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-12 font-medium',
+                        'bg-[var(--plan-outline-active-bg)] text-[var(--plan-outline-active-text)]',
+                        'transition-colors hover:bg-[var(--plan-toolbar-btn-hover-bg)]',
+                      )}
+                    >
+                      <MessageSquarePlus size={14} />
+                      {t('newChat.planReview.addComment')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleDismissSelection}
+                    aria-label={t('newChat.planReview.dismissSelection')}
+                    className={cn(
+                      'flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-lg',
+                      'text-[var(--plan-toolbar-btn-icon)] transition-colors hover:bg-[var(--plan-toolbar-btn-hover-bg)]',
+                    )}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+                {selectionDraft.commenting && (
+                  <div className="flex flex-col gap-2">
+                    <textarea
+                      autoFocus
+                      value={newComment}
+                      onChange={(e) => setNewComment(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleCancelNewAnnotation();
+                        }
+                      }}
+                      placeholder={t('newChat.planReview.commentPlaceholder')}
+                      aria-label={t('newChat.planReview.commentInputAria')}
+                      rows={2}
+                      className={cn(
+                        'w-full resize-none rounded-lg border bg-transparent px-2 py-1.5 text-13 outline-none',
+                        'border-[var(--plan-card-border)] focus:border-[var(--chat-input-border-focus)]',
+                        'text-[var(--plan-action-fb-text)] placeholder:text-[var(--plan-action-fb-placeholder)]',
+                      )}
+                    />
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleCancelNewAnnotation}
+                        className={cn(
+                          'rounded-lg px-2 py-1 text-12',
+                          'text-[var(--plan-action-fb-text)] transition-colors hover:bg-[var(--plan-toolbar-btn-hover-bg)]',
+                        )}
+                      >
+                        {t('newChat.planReview.cancelComment')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveAnnotation}
+                        disabled={!newComment.trim()}
+                        className={cn(
+                          'rounded-lg px-2 py-1 text-12 font-medium',
+                          'bg-[var(--plan-outline-active-bg)] text-[var(--plan-outline-active-text)]',
+                          'transition-colors hover:bg-[var(--plan-toolbar-btn-hover-bg)]',
+                          'disabled:cursor-not-allowed disabled:opacity-50',
+                        )}
+                      >
+                        {t('newChat.planReview.saveComment')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+            {annotations.length > 0 && (
+              <div
+                role="region"
+                aria-label={t('newChat.planReview.commentsLabel')}
+                className={cn(
+                  'flex max-h-[40%] shrink-0 flex-col gap-2 overflow-y-auto border-t px-4 py-3',
+                  'border-[var(--plan-header-divider)] bg-[var(--plan-content-bg)]',
+                )}
+              >
+                {annotations.map((annotation) => {
+                  const isEditingAnnotation = editingAnnotationId === annotation.id;
+                  return (
+                    <div
+                      key={annotation.id}
+                      className={cn(
+                        'flex flex-col gap-1.5 rounded-lg border p-2.5',
+                        'border-[var(--plan-card-border)] bg-[var(--plan-card-bg)]',
+                      )}
+                    >
+                      <blockquote
+                        className={cn(
+                          'whitespace-pre-wrap break-words border-l-2 pl-2 text-12',
+                          'border-[var(--plan-card-border)] text-[var(--plan-action-fb-placeholder)]',
+                        )}
+                      >
+                        {annotation.quote}
+                      </blockquote>
+                      {isEditingAnnotation ? (
+                        <div className="flex flex-col gap-1.5">
+                          <textarea
+                            value={editingComment}
+                            onChange={(e) => setEditingComment(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                handleCancelEditAnnotation();
+                              }
+                            }}
+                            aria-label={t('newChat.planReview.editCommentPlaceholder')}
+                            placeholder={t('newChat.planReview.editCommentPlaceholder')}
+                            rows={2}
+                            className={cn(
+                              'w-full resize-none rounded-lg border bg-transparent px-2 py-1.5 text-13 outline-none',
+                              'border-[var(--plan-card-border)] focus:border-[var(--chat-input-border-focus)]',
+                              'text-[var(--plan-action-fb-text)] placeholder:text-[var(--plan-action-fb-placeholder)]',
+                            )}
+                          />
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={handleCancelEditAnnotation}
+                              className={cn(
+                                'rounded-lg px-2 py-1 text-12',
+                                'text-[var(--plan-action-fb-text)] transition-colors hover:bg-[var(--plan-toolbar-btn-hover-bg)]',
+                              )}
+                            >
+                              {t('newChat.planReview.cancelComment')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleSaveEditAnnotation}
+                              disabled={!editingComment.trim()}
+                              className={cn(
+                                'rounded-lg px-2 py-1 text-12 font-medium',
+                                'bg-[var(--plan-outline-active-bg)] text-[var(--plan-outline-active-text)]',
+                                'transition-colors hover:bg-[var(--plan-toolbar-btn-hover-bg)]',
+                                'disabled:cursor-not-allowed disabled:opacity-50',
+                              )}
+                            >
+                              {t('newChat.planReview.saveComment')}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-start gap-2">
+                          <p
+                            className={cn(
+                              'min-w-0 flex-1 whitespace-pre-wrap break-words text-13',
+                              'text-[var(--plan-action-fb-text)]',
+                            )}
+                          >
+                            {annotation.comment}
+                          </p>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              aria-label={t('newChat.planReview.editComment')}
+                              onClick={() => handleStartEditAnnotation(annotation)}
+                              className={cn(
+                                'flex h-[24px] w-[24px] items-center justify-center rounded-lg',
+                                'text-[var(--plan-toolbar-btn-icon)] transition-colors hover:bg-[var(--plan-toolbar-btn-hover-bg)]',
+                              )}
+                            >
+                              <Pencil size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={t('newChat.planReview.deleteComment')}
+                              onClick={() => handleDeleteAnnotation(annotation.id)}
+                              className={cn(
+                                'flex h-[24px] w-[24px] items-center justify-center rounded-lg',
+                                'text-[var(--plan-toolbar-btn-icon)] transition-colors hover:bg-[var(--plan-toolbar-btn-hover-bg)]',
+                              )}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

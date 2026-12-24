@@ -1,6 +1,6 @@
-import { useHeaderProjectMenu, useProjectSettings } from '@/state/headerProjectMenu';
+import { invalidateProjectFolderPick, useHeaderProjectMenu, useProjectFolderRegistration, useProjectSettings } from '@/state/headerProjectMenu';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -15,6 +15,7 @@ import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeomet
 import { SidebarTopNav } from './SidebarTopNav';
 import { InboxUnreadReporter } from '@/hooks/useTaskListMode';
 import { TaskListModeToggle } from './TaskListModeToggle';
+import { PeerInboxBell } from '@/features/peer-inbox/PeerInboxBell';
 import { PluginUiSidebarSections, type PluginUiEntry } from '@/cindy-brain/PluginUiContributions';
 import { UpdateBanner } from './UpdateBanner';
 import { DatabaseSizeWarningBanner } from './DatabaseSizeWarningBanner';
@@ -76,8 +77,11 @@ export function Sidebar({
   const isPeek = peekState != null;
   const headerProjectMenu = useHeaderProjectMenu();
   const projectSettings = useProjectSettings();
+  const projectFolderRegistration = useProjectFolderRegistration();
+  useLayoutEffect(() => invalidateProjectFolderPick, []);
   const shouldMountFeatureContent =
-    forceMountFeatureContent || !!headerProjectMenu || !!projectSettings || !isSecondaryWindow() || !isCollapsed || isPeek;
+    forceMountFeatureContent || !!headerProjectMenu || !!projectSettings || !!projectFolderRegistration ||
+    !isSecondaryWindow() || !isCollapsed || isPeek;
 
   const prevIsPeekRef = useRef(isPeek);
   const justLeftPeek = prevIsPeekRef.current && !isPeek;
@@ -167,6 +171,7 @@ export function Sidebar({
               className="ml-auto flex min-h-8 shrink-0 items-center pr-2"
               style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
             >
+              <PeerInboxBell />
               <TaskListModeToggle hasUnread={inboxUnread} />
             </div>
           )}

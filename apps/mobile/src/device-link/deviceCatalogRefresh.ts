@@ -118,14 +118,14 @@ export function createDeviceCatalogRefresh(options: {
             || !idle)) scheduler.request(id);
       }
     },
-    notify(id: string, kind: CatalogChange = 'catalog') {
+    notify(id: string, kind: CatalogChange = 'catalog', source?: 'provider-push') {
       if (disposed) return;
       invalidateDeviceProvidersForRefresh(id);
       if (kind === 'groups') {
         markHostModelGroupsStale(id);
         if (!hasDeviceProvidersConsumers(id) && !hasHostModelGroupsConsumers(id)) return;
       } else {
-        markAgentCapabilitiesStaleForDevice(id);
+        markAgentCapabilitiesStaleForDevice(id, source);
         if (kind === 'observed' && !hasDeviceProvidersConsumers(id) && !catalogAgents.some(agent => hasAgentCapabilitiesConsumers(id, agent))) return;
       }
       const work = devices.get(id) ?? emptyCatalogWork();

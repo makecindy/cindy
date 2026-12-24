@@ -26,6 +26,7 @@ import {
   REMOTE_TERMINAL_OPEN_TIMEOUT_MS,
   REMOTE_TERMINAL_OP_TIMEOUT_MS,
 } from './remoteTerminal.js';
+import { WOL_PROBE_TIMEOUT_MS, WOL_WAKE_CHANNEL, WOL_WAKE_TIMEOUT_MS } from './wol.js';
 
 const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:provider:list',
@@ -76,7 +77,13 @@ export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): 
     const request = args?.[0];
     if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
     const op = (request as { op?: unknown }).op;
-    return op === 'screens';
+    return op === 'screens' || op === 'sessions';
+  }
+  if (channel === WOL_WAKE_CHANNEL) {
+    const request = args?.[0];
+    if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+    const op = (request as { op?: unknown }).op;
+    return op === 'profile' || op === 'probe';
   }
   if (channel !== PROVIDER_GROUP_REMOTE_CHANNEL) return false;
   const request = args?.[0];
@@ -137,6 +144,11 @@ export function isInteractiveInvoke(channel: string, args?: readonly unknown[]):
 }
 
 export type InvokePriority = 'interactive' | 'foreground' | 'background';
+
+export function isLatestHistoryRead(payload: InvokePayload): boolean {
+  return payload.channel === 'local-db:messages:view'
+    && (payload.args?.[1] as { before?: unknown } | undefined)?.before == null;
+}
 
 export function resolveInvokePriority(channel: string, backgroundHint?: boolean, args?: readonly unknown[]): InvokePriority {
   if (isInteractiveInvoke(channel, args)) return 'interactive';
@@ -229,9 +241,28 @@ export function resolveRemoteInvokeTimeoutMs(
   if (channel === FILE_PEER_CHANNEL && fileRequest?.action === 'open' && fileRequest.videoCompat === 'mp4') {
     return MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS;
   }
-  const mediaRequest = args?.[0] as { videoCompat?: unknown; prepareOnly?: unknown } | undefined;
-  if (channel === 'device-link:media:fetch' && mediaRequest && typeof mediaRequest === 'object'
-    && (mediaRequest.videoCompat === 'mp4' || mediaRequest.prepareOnly === false)) {
+  const mediaRequest = args?.[0] as {
+    url?: unknown;
+    videoCompat?: unknown;
+    prepareOnly?: unknown;
+    fileExport?: unknown;
+  } | undefined;
+  if (
+    channel === 'device-link:media:fetch'
+    && mediaRequest
+    && typeof mediaRequest === 'object'
+    && !Array.isArray(mediaRequest)
+    && (
+      mediaRequest.videoCompat === 'mp4'
+      || mediaRequest.prepareOnly === false
+      || (
+        mediaRequest.prepareOnly === undefined
+        && mediaRequest.fileExport === undefined
+        && typeof mediaRequest.url === 'string'
+        && mediaRequest.url.length > 0
+      )
+    )
+  ) {
     return MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS;
   }
   const groupRequest = args?.[0] as { collectionId?: unknown; actionId?: unknown } | undefined;
@@ -264,6 +295,13 @@ export function resolveRemoteInvokeTimeoutMs(
     if (op === 'audio' || op === 'ping') return REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS;
     return undefined;
   }
+  if (channel === WOL_WAKE_CHANNEL) {
+    const op = request && typeof request === 'object' && !Array.isArray(request)
+      ? (request as { op?: unknown }).op
+      : undefined;
+    if (op === 'profile' || op === 'probe') return WOL_PROBE_TIMEOUT_MS;
+    return WOL_WAKE_TIMEOUT_MS;
+  }
   if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   if (channel === DL_REMOTE_TERMINAL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
     const op = (request as { op?: unknown }).op;
@@ -291,6 +329,7 @@ const PEER_RESET_RETRYABLE_READ_CHANNELS = new Set([
   'local-db:messages:work-details',
   'local-db:messages:around',
   'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'local-db:messages:estimatedSessionValue',
   'local-db:recent-workdirs:list',
   'local-db:subagent-runs:list',
@@ -314,6 +353,14 @@ export function invokeIntendedHoldMs(channel: string, args?: unknown[]): number 
 
 export function isPeerResetRetryableReadChannel(channel: string): boolean {
   return PEER_RESET_RETRYABLE_READ_CHANNELS.has(channel);
+}
+
+export function isMakerSessionListRead(channel: string | undefined): boolean {
+  return channel === 'maker:list-active' || channel === 'maker:side-chat:list:v1';
+}
+
+export function isRetirableReadChannel(channel: string): boolean {
+  return isPeerResetRetryableReadChannel(channel) || isMakerSessionListRead(channel);
 }
 
 const COMPLETED_INVOKE_RETRYABLE_READ_CHANNELS: ReadonlySet<string> = new Set([
@@ -433,17 +480,20 @@ export function normalizeRemoteListingArgsKey(
     if (rawArgs.length < 1 || rawArgs.length > 2 || typeof rawArgs[0] !== 'string') return null;
     const rawOptions = rawArgs[1];
     if (rawOptions !== undefined && !isPlainRecord(rawOptions)) return null;
+    const fresh = rawOptions?.forceReload === true;
     const entries: Array<[string, unknown]> = [];
     if (rawOptions) {
       for (const key of Object.keys(rawOptions).sort()) {
         const value = rawOptions[key];
         if (value === undefined) continue;
+        if (key === 'forceReload' && typeof value === 'boolean') continue;
         entries.push([key, value]);
       }
     }
     return serializeListingKey(
       channel,
       entries.length > 0 ? [rawArgs[0], Object.fromEntries(entries)] : [rawArgs[0]],
+      fresh,
     );
   }
   if (channel === 'maker:list-agent-skills') {

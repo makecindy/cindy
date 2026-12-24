@@ -18,7 +18,8 @@ export class NativePluginUiState {
     authority(interest: PluginUiInterest): object | undefined;
     send(caller: string, epoch: string, updates: PluginUiStateChange[]): void;
     demand(instance: string, consumers: PluginUiInterest[]): void;
-  }) {}
+    initialRevision?: number;
+  }) { this.revision = deps.initialRevision ?? 0; }
 
   consumers(instance: string): PluginUiInterest[] | undefined {
     const entries = this.demands.get(instance);

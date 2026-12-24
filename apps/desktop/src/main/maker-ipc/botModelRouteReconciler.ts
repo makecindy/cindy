@@ -4,6 +4,7 @@ import { getSessionRuntimeControlSnapshot } from './sessionRuntimeControl';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { EngineKind } from '@cindy/maker-core';
 import { normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
+import { isExpandedModelGroupId } from '../../shared/modelGroups.js';
 
 interface RuntimeRoute {
   agentDeviceId?: string | null;
@@ -117,7 +118,7 @@ export function createBotModelRouteReconciler(deps: {
   readAppliedGroup?(sessionId: string): Promise<{ providerId: string; groupDeviceId: string | null } | null>;
   onSelectionAccepted?(sessionId: string, expectedBaseline?: string | null): Promise<void | boolean>;
   applied?: { get(sessionId: string): Promise<string | undefined>; set(sessionId: string, key: string): Promise<void> };
-  pickModelGroup?(groupId: string, saved: RuntimeRoute, options: { dryRun: boolean; localOnly?: boolean }):
+  pickModelGroup?(groupId: string, saved: RuntimeRoute, options: { dryRun: boolean; localOnly?: boolean; context?: { effort: string } }):
     Promise<BotModelGroupPick | null>;
 }) {
   let owner: string | undefined;
@@ -127,12 +128,17 @@ export function createBotModelRouteReconciler(deps: {
   const withModelGroupPick = async (
     route: RuntimeRoute | null,
     chain: readonly BotModelRoute[],
-    localOnly: boolean | undefined,
+    state: BotRouteState,
     picked?: (pick: BotModelGroupPick) => void,
   ): Promise<RuntimeRoute | null> => {
     const groupId = chain[0]?.modelGroup;
     if (!route || !groupId || !deps.pickModelGroup) return route;
-    const pick = await deps.pickModelGroup(groupId, route, { dryRun: !picked, ...(localOnly ? { localOnly } : {}) });
+    const sessionEffort = isExpandedModelGroupId(groupId) ? state.current.effort : null;
+    const pick = await deps.pickModelGroup(groupId, route, {
+      dryRun: !picked,
+      ...(state.localOnly ? { localOnly: true } : {}),
+      ...(sessionEffort ? { context: { effort: sessionEffort } } : {}),
+    });
     if (!pick) return route;
     picked?.(pick);
     return pick.route;
@@ -144,7 +150,7 @@ export function createBotModelRouteReconciler(deps: {
     chain = state.chain,
     picked?: (pick: BotModelGroupPick) => void,
   ) => {
-    const route = await withModelGroupPick(configuredRoute(state, previous, chain), chain, state.localOnly, picked);
+    const route = await withModelGroupPick(configuredRoute(state, previous, chain), chain, state, picked);
     if (!route || state.next || (previous !== undefined && previous !== configuredKey(state))
       || JSON.stringify(chain) !== JSON.stringify(state.chain) || sameRoute(route, state.current)) return route;
     const current = state.current;
@@ -313,7 +319,7 @@ export function createBotModelRouteReconciler(deps: {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery');
       }
       let commitPick: (() => void) | undefined;
-      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state.localOnly, (pick) => { commitPick = pick.commit; });
+      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state, (pick) => { commitPick = pick.commit; });
       assertCurrent();
       if (!route || !deps.onSelectionAccepted || state.isReadOnlyCopy?.()) return false;
       const key = configuredKey(state);
@@ -346,12 +352,21 @@ export function createBotModelRouteReconciler(deps: {
       invalidate(sessionId);
       return reconcile(sessionId);
     },
-    async preview(sessionId: string, draftChain?: BotModelRoute[]): Promise<RuntimeRoute | null> {
+    async preview(
+      sessionId: string,
+      draftChain?: BotModelRoute[],
+      purpose: 'next-turn' | 'mcp-catalog' = 'next-turn',
+    ): Promise<RuntimeRoute | null> {
       const epoch = syncOwner();
       await inFlight.get(sessionId);
       const state = await deps.read(sessionId, 'preview');
       if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
-      if (!state?.chain.length) return null;
+      if (!state) return null;
+      if (!state.chain.length) {
+        if (state.hasRuntimeOverride) return state.next ?? state.current;
+        return purpose === 'mcp-catalog' && state.current.agentKind === 'acp' && !state.current.agentDeviceId
+          ? state.current : null;
+      }
       let previous = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
         ? '' : configured.get(sessionId);
       if (previous === undefined && deps.applied) {

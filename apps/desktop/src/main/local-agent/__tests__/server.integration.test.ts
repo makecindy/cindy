@@ -12,9 +12,9 @@ vi.mock('../../utils/atomicWriteFile.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../utils/atomicWriteFile.js')>();
   return {
     ...actual,
-    atomicWriteFileSync: (file: string, contents: string) => {
+    atomicWriteFileSync: (...[file, contents, options]: Parameters<typeof actual.atomicWriteFileSync>) => {
       if (grantWrites.fail && file.endsWith('grants.json')) throw new Error('disk rejected write');
-      actual.atomicWriteFileSync(file, contents);
+      actual.atomicWriteFileSync(file, contents, options);
     },
   };
 });
@@ -41,6 +41,11 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
+const approveCurrent: LocalAgentServerDeps['approve'] = async (signal, _client, register) => {
+  register(() => !signal.aborted);
+  return true;
+};
+
 async function fixture(overrides: Partial<LocalAgentServerDeps> = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-local-agent-test-'));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
@@ -56,7 +61,7 @@ async function fixture(overrides: Partial<LocalAgentServerDeps> = {}) {
     version: 'test',
     scope: () => 'owner',
     models: async () => [model],
-    approve: async () => true,
+    approve: approveCurrent,
     open,
     warn: () => {},
     ...overrides,
@@ -365,8 +370,8 @@ describe('local application authorization and lifecycle', () => {
     expect((await fs.readdir(f.directory)).sort()).toEqual(['discovery.json']);
   });
   it('verifies code identity without a token, keeps separate target grants, and rejects expired codes', async () => {
-    const approveA = vi.fn(async () => true),
-      approveB = vi.fn(async () => true);
+    const approveA = vi.fn(approveCurrent),
+      approveB = vi.fn(approveCurrent);
     const a = await fixture({
       approve: approveA,
       instanceInfo: { kind: 'development', region: 'cn' },
@@ -420,7 +425,7 @@ describe('local application authorization and lifecycle', () => {
   });
   it('does not treat an installed or unknown old endpoint as development, preserving explicit legacy access', async () => {
     for (const instanceInfo of [undefined, { kind: 'installed' as const, region: 'cn' as const }]) {
-      const approve = vi.fn(async () => true);
+      const approve = vi.fn(approveCurrent);
       const f = await fixture({ instanceInfo, approve });
       const client = LocalAgentClient.fromConnectionCode(
         formatLocalAgentConnectionCode(f.server().rpc),
@@ -741,11 +746,11 @@ describe('local application authorization and lifecycle', () => {
   });
 
   it('authorizes unrelated clients and namespaces identical session and request IDs by grant', async () => {
-    const approve = vi.fn(async () => true);
+    const approve = vi.fn(approveCurrent);
     const f = await fixture({ approve });
     const alpha = await f.connect({ id: 'org.example.notes', name: 'Notes' });
     const beta = await f.connect({ id: 'org.example.board', name: 'Board', version: '1.2' });
-    expect(approve.mock.calls.map((args: any[]) => args[1].name)).toEqual(['Notes', 'Board']);
+    expect(approve.mock.calls.map(([, client]) => client.name)).toEqual(['Notes', 'Board']);
     expect(
       f
         .server()
@@ -922,6 +927,12 @@ describe('local application authorization and lifecycle', () => {
     await f.server().revokeAll();
     expect((await f.rpc('models', {}, secret)).error.code).toBe('UNAUTHORIZED');
   });
+  it('rejects a bare confirmation without a registered recipient at publication', async () => {
+    const f = await fixture({ approve: async () => true });
+    expect((await f.pair()).response.result).toEqual({ state: 'denied' });
+    expect(f.server().connections()).toEqual([]);
+    expect(await fs.readdir(f.directory)).toEqual(['discovery.json']);
+  });
   it('denial and an account switch during consent never mint a usable credential', async () => {
     const denied = await fixture({ approve: async () => false });
     expect((await denied.pair()).response.result).toEqual({ state: 'denied' });
@@ -935,6 +946,39 @@ describe('local application authorization and lifecycle', () => {
     });
     expect((await changed.pair()).response.result.token).toBeUndefined();
     expect(changed.server().connections()).toEqual([]);
+  });
+  it('advertises and serves pairing methods before authorization', async () => {
+    const f = await fixture({
+      approve: (signal) =>
+        new Promise<boolean>((resolve) =>
+          signal.addEventListener('abort', () => resolve(false), { once: true }),
+        ),
+    });
+    const methods = (await f.rpc('capabilities')).result.methods as string[];
+    for (const name of ['connect/start', 'connect/poll', 'connect/cancel'])
+      expect(methods.filter((method) => method === name)).toHaveLength(1);
+    for (const name of [
+      'models',
+      'session/open',
+      'send',
+      'steer',
+      'interrupt',
+      'instructions',
+      'events',
+      'tool/reply',
+      'session/close',
+      'connect/revoke',
+    ])
+      expect(methods).toContain(name);
+    const pair = (await f.rpc('connect/start', { client: 'HHH' })).result;
+    expect(pair.id).toEqual(expect.any(String));
+    expect((await f.rpc('connect/poll', { id: pair.id, claim: pair.claim })).result).toEqual({
+      state: 'waiting',
+    });
+    expect(await f.rpc('connect/cancel', { id: pair.id, claim: pair.claim })).toEqual({ result: {} });
+    expect((await f.rpc('connect/poll', { id: pair.id, claim: pair.claim })).error.code).toBe(
+      'PAIR_EXPIRED',
+    );
   });
   it('cancels the native consent when HHH abandons pairing without creating a grant', async () => {
     let signal: AbortSignal | undefined;

@@ -90,6 +90,26 @@ interface TestSessionSnapshot {
 }
 
 describe('createSessionSnapshotPatchBuffer', () => {
+  it('同一底稿和暂存版本复用合并结果，换底稿、补丁或会话后重新合并', () => {
+    const patches = createSessionSnapshotPatchBuffer<TestSessionSnapshot>();
+    const base = { id: 'a', title: 'List', effort: 'low', status: 'active' };
+    patches.setSession('a');
+    patches.stage('a', { effort: 'high' });
+    const first = patches.merge('a', base);
+    const detail = patches.merge('a', { ...base, title: 'Detail' });
+    expect(detail.title).toBe('Detail');
+    patches.acknowledgeCommitted('a', base);
+    expect(patches.merge('a', base)).toBe(first);
+    expect(patches.merge('a', first)).toBe(first);
+    patches.stage('a', { status: 'archived' });
+    patches.acknowledgeCommitted('a', first);
+    expect(patches.merge('a', base)).toEqual({ ...base, effort: 'high', status: 'archived' });
+    patches.setSession('b');
+    patches.setSession('a');
+    patches.stage('a', { title: 'New visit' });
+    expect(patches.merge('a', base)).toEqual({ ...base, title: 'New visit' });
+  });
+
   it('基础 snapshot 为空时保留初始 GET，并把抢先到达的 patch 覆盖合并到完整 row', () => {
     const sequence = createSessionRefreshSequence();
     const patches = createSessionSnapshotPatchBuffer<TestSessionSnapshot>();

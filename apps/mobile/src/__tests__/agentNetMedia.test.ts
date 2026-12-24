@@ -1,6 +1,7 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { buildAgentNetMediaKey } from '@cindy/agent-net-protocol';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
 const fake = vi.hoisted(() => ({
   open: vi.fn(),
   upload: vi.fn(),
@@ -113,10 +114,16 @@ beforeEach(() => {
 });
 afterEach(() => setMobileAuthOwner(null));
 it('starts video without whole-file I/O and uses renewed credentials after its request signal ends', async () => {
-  const preview = stream(); fake.open.mockResolvedValue(preview);
+  const release = vi.fn();
+  const preview = { ...stream(), retain: vi.fn(() => release) };
+  fake.open.mockResolvedValue(preview);
   const controller = new AbortController();
   const value = await openMobileAgentNetMedia(key, { signal: controller.signal });
   expect(value.getUrl).toBe(preview.url); expect(value.size).toBe(preview.size);
+  const held = value.protectLocalFile?.();
+  expect(preview.retain).toHaveBeenCalledOnce();
+  held?.();
+  expect(release).toHaveBeenCalledOnce();
   const [getApi, , , , , options] = fake.open.mock.calls[0];
   controller.abort(); expect(() => options.assertCurrent()).not.toThrow();
   const renewed = { ...fake.api, renewal: 2 }; fake.api = renewed;

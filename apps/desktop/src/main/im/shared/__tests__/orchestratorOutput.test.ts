@@ -48,8 +48,10 @@ vi.mock('../cardActionHandler', () => ({ createCardActionHandler: () => vi.fn() 
 import { createImOrchestrator } from '../orchestrator';
 import { buildTelegramAdapter } from '../../telegram/adapter';
 import { buildWecomAdapter } from '../../wecom/adapter';
-import { encodeWecomGroupLane, type TelegramIM, type WecomIM } from '@cindy/im';
+import { wireIMessageOrchestrator } from '../../imessage/adapter';
+import { encodeWecomGroupLane, type BlueBubblesIM, type TelegramIM, type WecomIM } from '@cindy/im';
 import { ChannelReplyUnavailableError } from '../../../maker-ipc/channelReplyRequest';
+import { officialCompanionLane } from '../../../hook-control/officialCompanionLane';
 import { feishuLaneFromRoute } from '../imBotBindingRoute';
 import {
   withChannelTurnSource,
@@ -415,6 +417,191 @@ describe('background output route recovery', () => {
     } finally { output.unregister(); }
   });
 
+  it('restores an iMessage owner-dm task callback only while the exact input and live route remain valid', async () => {
+    let ownerChat: string | null = 'iMessage;-;+15551234567';
+    let connectedOrigin: string | undefined = 'http://127.0.0.1:1234';
+    const im = {
+      getStatus: mocks.status,
+      botContextId: 'bot',
+      get connectedOrigin() { return connectedOrigin; },
+      getOwnerUserId: () => ownerChat,
+      isGroup: (id: string) => id.includes(';+;'),
+      listChats: () => [],
+    } as unknown as BlueBubblesIM;
+    const output = wireIMessageOrchestrator(im, {} as ImChannelAdapter['config'], {
+      instanceKey: 'imessage#owner-dm',
+      companionBotId: 'buddy',
+      connectionId: 'conn-1',
+    });
+    const request = { sessionId: session.id, clientId: 'imessage-input-1' };
+    const input = {
+      im: 'imessage',
+      imessageDirectReply: {
+        botContextId: 'bot',
+        companionId: 'buddy',
+        userId: 'iMessage;-;+15551234567',
+        origin: 'http://127.0.0.1:1234',
+      },
+    };
+    mocks.replyInput.mockResolvedValue(input);
+    try {
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'canonical', routeKey: null }]);
+      await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request);
+      expect(mocks.note.mock.calls.length).toBeGreaterThan(1);
+      expect(mocks.note.mock.calls.every(call => call[1] === 'local-only')).toBe(true);
+      expect(Math.max(...mocks.note.mock.invocationCallOrder)).toBeLessThan(mocks.attach.mock.invocationCallOrder[0]!);
+      expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(
+        session,
+        'iMessage;-;+15551234567',
+        expect.objectContaining({
+          attached: false,
+          replyInputBound: true,
+          replyRequest: request,
+          finalRouteCurrent: expect.any(Function),
+        }),
+        'other-task',
+      );
+
+      const { finalRouteCurrent } = mocks.attach.mock.lastCall![2];
+      mocks.limit
+        .mockResolvedValueOnce([{ status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', routeKey: null }]);
+      expect(await finalRouteCurrent()).toBe(true);
+
+      mocks.limit.mockResolvedValueOnce([{ status: 'active' }]);
+      mocks.replyInput.mockRejectedValueOnce(new ChannelReplyUnavailableError());
+      expect(await finalRouteCurrent()).toBe(false);
+
+      mocks.limit.mockResolvedValueOnce([{ status: 'active' }]);
+      mocks.replyInput.mockResolvedValueOnce({
+        im: 'imessage',
+        imessageDirectReply: { ...input.imessageDirectReply, origin: 'http://127.0.0.1:9999' },
+      });
+      expect(await finalRouteCurrent()).toBe(false);
+
+      mocks.limit.mockResolvedValueOnce([{ status: 'archived' }]);
+      expect(await finalRouteCurrent()).toBe(false);
+
+      mocks.limit
+        .mockResolvedValueOnce([{ status: 'active' }])
+        .mockResolvedValueOnce([]);
+      expect(await finalRouteCurrent()).toBe(false);
+
+      connectedOrigin = 'http://127.0.0.1:5678';
+      mocks.limit
+        .mockResolvedValueOnce([{ status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', routeKey: null }]);
+      expect(await finalRouteCurrent()).toBe(false);
+      connectedOrigin = 'http://127.0.0.1:1234';
+
+      ownerChat = 'iMessage;-;+15550000000';
+      mocks.limit
+        .mockResolvedValueOnce([{ status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', routeKey: null }]);
+      expect(await finalRouteCurrent()).toBe(false);
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it('fails closed for invalid, ambiguous, or Feishu-associated iMessage owner-dm callbacks and keeps non-originating turns silent', async () => {
+    let imStatus: { kind: 'connected'; appId: string } | { kind: 'disconnected' } = { kind: 'connected', appId: 'bot' };
+    const makeIm = () => ({
+      getStatus: () => imStatus,
+      botContextId: 'bot',
+      connectedOrigin: 'http://127.0.0.1:1234',
+      getOwnerUserId: () => 'iMessage;-;+15551234567',
+      isGroup: (id: string) => id.includes(';+;'),
+      listChats: () => [],
+    }) as unknown as BlueBubblesIM;
+    const output = wireIMessageOrchestrator(makeIm(), {} as ImChannelAdapter['config'], {
+      instanceKey: 'imessage#fail-closed',
+      companionBotId: 'buddy',
+      connectionId: 'conn-1',
+    });
+    const request = { sessionId: session.id, clientId: 'imessage-input-2' };
+    const input = {
+      im: 'imessage',
+      imessageDirectReply: {
+        botContextId: 'bot',
+        companionId: 'buddy',
+        userId: 'iMessage;-;+15551234567',
+        origin: 'http://127.0.0.1:1234',
+      },
+    };
+    try {
+      mocks.replyInput.mockResolvedValue(input);
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([]);
+      await expect(
+        withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request),
+      ).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      expect(mocks.attach).not.toHaveBeenCalled();
+
+      mocks.limit.mockResolvedValueOnce([{ source: 'desktop', status: 'active' }]);
+      await expect(
+        withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request),
+      ).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      expect(mocks.attach).not.toHaveBeenCalled();
+
+      imStatus = { kind: 'disconnected' };
+      mocks.limit.mockResolvedValueOnce([{ source: 'bot', status: 'active' }]);
+      await expect(
+        withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request),
+      ).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      imStatus = { kind: 'connected', appId: 'bot' };
+
+      mocks.hasFeishuAssociation.mockResolvedValueOnce(true);
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'canonical', routeKey: null }]);
+      await expect(
+        withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request),
+      ).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      expect(mocks.attach).not.toHaveBeenCalled();
+
+      const duplicate = wireIMessageOrchestrator(makeIm(), {} as ImChannelAdapter['config'], {
+        instanceKey: 'imessage#fail-closed-duplicate',
+        companionBotId: 'buddy',
+        connectionId: 'conn-2',
+      });
+      try {
+        mocks.limit
+          .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+          .mockResolvedValueOnce([{ botId: 'buddy', role: 'canonical', routeKey: null }]);
+        await expect(
+          withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request),
+        ).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+        expect(mocks.attach).not.toHaveBeenCalled();
+      } finally {
+        duplicate.unregister();
+      }
+
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([]);
+      await expect(
+        withChannelTurnSource(session.id, 'scheduled-followup', () => publishChannelTurn(session, 'starting'), request),
+      ).resolves.toBeUndefined();
+      expect(mocks.attach).not.toHaveBeenCalled();
+
+      mocks.replyInput.mockResolvedValue(null);
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([]);
+      await expect(
+        withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request),
+      ).resolves.toBeUndefined();
+      expect(mocks.attach).not.toHaveBeenCalled();
+    } finally {
+      output.unregister();
+    }
+  });
+
   it.each(['other-task', 'scheduled-followup'] as const)('restores a private topic for background source %s', async source => {
     const topic = 'feishu-topic:om_root:omt_topic:oc_private';
     const output = createImOrchestrator({
@@ -429,6 +616,36 @@ describe('background output route recovery', () => {
       expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, topic,
         { attached: false, companionChannel: true }, source);
     } finally { output.unregister(); }
+  });
+
+  it('does not block official hook companion lanes when self-built IM bots are connected', async () => {
+    const im = { getStatus: mocks.status, getOwnerUserId: () => 'user-1' } as unknown as WecomIM;
+    const wecomOutput = createImOrchestrator(
+      buildWecomAdapter(im, null, {} as ImChannelAdapter['config'], { companionBotId: 'buddy' }),
+      { instanceKey: 'wecom#official-isolation' },
+    );
+    const officialWecomKey = officialCompanionLane('wecom', 'wecom:dm:aib-bot:user-1:g1').routeKey;
+    const officialFeishuKey = officialCompanionLane('feishu', 'feishu:topic:cli_official:oc_1:om_1:ou_1:g1').routeKey;
+    try {
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', routeKey: officialWecomKey }]);
+      await expect(
+        withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting')),
+      ).resolves.toBeUndefined();
+      expect(mocks.attach).not.toHaveBeenCalled();
+
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', routeKey: officialFeishuKey }]);
+      await expect(
+        withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), { sessionId: session.id, clientId: 'orig-1' }),
+      ).resolves.toBeUndefined();
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.deliveryFailure).not.toHaveBeenCalled();
+    } finally {
+      wecomOutput.unregister();
+    }
   });
 
   it.each(['ou_owner', 'ou_previous'])('checks native private-topic owner %s before cold output', async owner => {

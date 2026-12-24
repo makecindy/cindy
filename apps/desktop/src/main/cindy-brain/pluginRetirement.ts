@@ -1,3 +1,5 @@
+import { createIpcError } from '../../shared/ipc-errors.js';
+
 export const PLUGIN_RETIREMENT_TIMEOUT_MS = 15_000;
 export const PLUGIN_LIFECYCLE_INVALIDATED = 'PLUGIN_LIFECYCLE_INVALIDATED';
 
@@ -26,6 +28,7 @@ export interface PluginRetirementDeps {
   revoke(id: string, reason?: 'plugin-update', wait?: LocalUpdateProcessWait): Promise<void>;
   scopeOwner?(): string | null;
   timeoutMs?: number;
+  onFailed?(id: string): void;
 }
 
 export class PluginRetirement {
@@ -147,6 +150,7 @@ export class PluginRetirement {
       clearTimeout(timeout);
       run.drained.clear();
       reject(error);
+      this.deps.onFailed?.(id);
     };
     timeout = setTimeout(() => fail(new Error('PLUGIN_RETIREMENT_TIMEOUT')), this.deps.timeoutMs ?? PLUGIN_RETIREMENT_TIMEOUT_MS);
     try {
@@ -172,6 +176,32 @@ export class PluginRetirement {
       resolve();
     }).catch(fail);
     return run.retirement;
+  }
+
+  hasFailed(id?: string): boolean {
+    if (id === undefined) {
+      for (const run of this.runs.values()) {
+        if (run.state === 'failed') return true;
+      }
+      return false;
+    }
+    const run = this.runs.get(id);
+    return run?.state === 'failed' &&
+      run.identity.owner === (this.deps.scopeOwner ? this.deps.scopeOwner() : this.deps.identity(id)?.owner);
+  }
+
+  assertRestartNotRequired(id: string, cause?: unknown): void {
+    if (this.hasFailed(id)) {
+      throw createIpcError('GHOST_RESTART_REQUIRED', 'Restart Cindy to use this plugin again', { cause });
+    }
+  }
+
+  activeCount(): number {
+    let count = 0;
+    for (const run of this.runs.values()) {
+      count += run.operations + (run.state === 'retiring' ? 1 : 0);
+    }
+    return count;
   }
 
   private matches(run: Run, identity: PluginRunIdentity | null): boolean {

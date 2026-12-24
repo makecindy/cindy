@@ -1,51 +1,70 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import { createForegroundWait } from './foregroundWait';
+import { recordMobileHealth } from './structuredDiagnosticEvents';
 import { mobileDebugLog } from './mobileDebugLog';
 
 type RecoveryState = 'syncing' | 'recovered';
+type RecoveryStage = 'connect' | 'subscribe' | 'content' | 'settle';
 
-export function useContentRecoveryDiagnostics(state: RecoveryState, identity: string): void {
+export function useContentRecoveryDiagnostics(state: RecoveryState, identity: string, stage: RecoveryStage): void {
   const active = useRef(false);
+  const latestStage = useRef(stage);
+  latestStage.current = stage;
   const pending = useRef<{
     identity: string;
     wallStartedAt: number;
-    activeStartedAt: number | null;
-    foregroundMs: number;
+    wait: ReturnType<typeof createForegroundWait>;
+    enterStage(next: RecoveryStage, elapsedMs: number): void;
   } | null>(null);
   const setActive = useCallback((next: boolean) => {
     active.current = next;
-    const current = pending.current;
-    if (!current) return;
-    const now = performance.now();
-    if (current.activeStartedAt !== null) {
-      current.foregroundMs += Math.max(0, now - current.activeStartedAt);
-    }
-    current.activeStartedAt = next ? now : null;
+    pending.current?.wait.sync(next);
   }, []);
 
   useEffect(() => {
-    if (pending.current?.identity !== identity) pending.current = null;
+    if (pending.current && pending.current.identity !== identity) {
+      pending.current.wait.dispose();
+      pending.current = null;
+    }
     if (state === 'syncing') {
-      pending.current = {
-        identity, wallStartedAt: Date.now(), foregroundMs: 0,
-        activeStartedAt: active.current ? performance.now() : null,
+      const spent = { connect: 0, subscribe: 0, content: 0, settle: 0 };
+      let currentStage = latestStage.current;
+      let enteredMs = 0;
+      const enterStage = (next: RecoveryStage, elapsedMs: number) => {
+        spent[currentStage] += elapsedMs - enteredMs;
+        enteredMs = elapsedMs;
+        currentStage = next;
       };
+      const wait = createForegroundWait(10_000, durationMs => {
+        enterStage(currentStage, durationMs);
+        recordMobileHealth({
+          code: 'MOBILE_RECOVERY_SLOW', action: currentStage, durationMs,
+          connectMs: spent.connect, subscribeMs: spent.subscribe, contentMs: spent.content,
+        });
+      });
+      pending.current = { identity, wallStartedAt: Date.now(), wait, enterStage };
+      wait.sync(active.current);
       mobileDebugLog('debug', 'recovery', 'content recovery state', {
         state, elapsedMs: 0, foregroundElapsedMs: 0, wallElapsedMs: 0,
       });
     } else if (pending.current) {
-      setActive(active.current);
       const current = pending.current;
+      const elapsedMs = current.wait.sync(false);
+      current.wait.dispose();
+      pending.current = null;
       mobileDebugLog('debug', 'recovery', 'content recovery state', {
-        state,
-        elapsedMs: current.foregroundMs,
-        foregroundElapsedMs: current.foregroundMs,
+        state, elapsedMs, foregroundElapsedMs: elapsedMs,
         wallElapsedMs: Math.max(0, Date.now() - current.wallStartedAt),
       });
-      pending.current = null;
     }
-  }, [identity, setActive, state]);
+  }, [identity, state]);
+
+  useEffect(() => {
+    const current = pending.current;
+    current?.enterStage(stage, current.wait.sync(active.current));
+  }, [stage]);
 
   useFocusEffect(useCallback(() => {
     setActive(AppState.currentState === 'active');

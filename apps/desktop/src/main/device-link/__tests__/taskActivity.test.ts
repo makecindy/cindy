@@ -58,6 +58,9 @@ it.each<[string, AgentIslandSessionSnapshot['phase'], boolean, Partial<SessionIn
   ['teammate own task, waiting', 'needs-interaction', true, { kind: 'teammate-task' }, true],
   ['teammate own task, running', 'running', false, { kind: 'teammate-task' }, true],
   ['archived', 'completed', true, { status: 'archived' }, false],
+  ['result with a run due in minutes', 'completed', true, { lastActivityAt: '2026-01-01T11:59:00.000Z', autoRuns: [{ nextFireAt: Date.parse('2026-01-01T12:04:00.000Z') }] }, false],
+  ['result whose next run is tomorrow', 'completed', true, { lastActivityAt: '2026-01-01T11:59:00.000Z', autoRuns: [{ nextFireAt: Date.parse('2026-01-02T12:00:00.000Z') }] }, true],
+  ['failure with a run due in minutes', 'error', true, { lastActivityAt: '2026-01-01T11:59:00.000Z', autoRuns: [{ nextFireAt: Date.parse('2026-01-01T12:04:00.000Z') }] }, true],
   ['teammate main conversation, unread', 'completed', true, { kind: 'canonical' }, true],
   ['teammate main conversation, read', 'completed', false, { kind: 'canonical' }, false],
   ['teammate main conversation, snoozed by an old client', 'completed', true, { kind: 'canonical', snoozedUntil: '2026-01-02T00:00:00.000Z', snoozedAt: '2026-01-01T00:00:00.000Z' }, true],
@@ -65,6 +68,34 @@ it.each<[string, AgentIslandSessionSnapshot['phase'], boolean, Partial<SessionIn
   const now = Date.parse('2026-01-01T12:00:00.000Z');
   const full = facts && ({ status: 'active', kind: 'task', ...facts } as SessionInboxFacts);
   expect(keepInboxCountedTasks([row('t', phase, attention)], () => full, now)).toHaveLength(counted ? 1 : 0);
+});
+it('publishes a short task result after the push throttle window without waiting for the next heartbeat', async () => {
+  vi.useFakeTimers();
+  let lastUploadAt: number | undefined;
+  let latest = row('quick', 'running');
+  const uploads: string[] = [];
+  const publisher = createTaskActivityPublisher(async () => {
+    uploads.push(projectHostTaskActivity([latest]).selected?.status ?? 'empty');
+    lastUploadAt = Date.now();
+  }, () => lastUploadAt);
+  try {
+    publisher.setOnline(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(uploads).toEqual(['running']);
+    latest = row('quick', 'needs-interaction');
+    publisher.changed();
+    await vi.advanceTimersByTimeAsync(500);
+    latest = row('quick', 'completed', true);
+    publisher.changed();
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(uploads).toEqual(['running']);
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(uploads).toEqual(['running', 'completed']);
+    publisher.changed();
+    publisher.setOnline(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(uploads).toEqual(['running', 'completed']);
+  } finally { publisher.dispose(); }
 });
 it('coalesces bursts, uploads the latest state and aborts the previous connection', async () => {
   vi.useFakeTimers();

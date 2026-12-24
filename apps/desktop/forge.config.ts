@@ -27,6 +27,7 @@ import {
   resolveCindyRegion,
 } from '@cindy/maker-shared/brand-identity';
 import { preparePackagedNodePty } from './forge-node-pty';
+import { stageBetaRecoveryMetadata } from './forge-beta-recovery';
 import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-prune-runtime';
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
@@ -1069,6 +1070,8 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
         '-weak_framework',
         'ScreenCaptureKit',
         '-framework',
+        'CoreAudio',
+        '-framework',
         'CoreMedia',
         '-framework',
         'CoreVideo',
@@ -1952,9 +1955,11 @@ const config: ForgeConfig = {
     afterCopyExtraResources: [
       (buildPath, _electronVersion, platform, _arch, callback) => {
         try {
-          prunePackagedMigrationSnapshots(packagedResourcesPath(buildPath, platform));
+          const resources = packagedResourcesPath(buildPath, platform);
+          prunePackagedMigrationSnapshots(resources);
+          stageBetaRecoveryMetadata(resources);
           if (platform === 'darwin' || platform === 'mas') {
-            stageMacPermissionLocales(packagedResourcesPath(buildPath, platform));
+            stageMacPermissionLocales(resources);
           }
           callback();
         } catch (err) {
@@ -2055,6 +2060,14 @@ const config: ForgeConfig = {
         );
         if (trackpadBuild.error || trackpadBuild.status !== 0)
           throw new Error('Native trackpad build failed');
+        const macCaptureBuild = spawnSync(
+          process.execPath,
+          [path.join(__dirname, 'native/remote-desktop/build-macos-gpu.mjs'),
+            path.join(__dirname, 'resources/tools/remote-desktop/cindy-macos-gpu.node'), arch],
+          { stdio: 'inherit' },
+        );
+        if (macCaptureBuild.error || macCaptureBuild.status !== 0)
+          throw new Error('Mac desktop texture capture build failed');
         runAgentActivityBuild([
           'addon',
           path.join(__dirname, 'resources/tools/agent-island/cindy-agent-activity.node'),
@@ -2135,6 +2148,11 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/main/localDb/betaProbeProcess.ts',
+          config: 'vite.db-slimming-worker.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/main/cindy-brain/libraryDbWorker.ts',
           config: 'vite.library-db-worker.config.ts',
           target: 'preload',
@@ -2197,6 +2215,11 @@ const config: ForgeConfig = {
         {
           entry: 'src/main/reviewer/reviewPdfUtilityProcess.ts',
           config: 'vite.review-pdf-process.config.ts',
+          target: 'preload',
+        },
+        {
+          entry: 'src/main/spreadsheetPreviewUtilityProcess.ts',
+          config: 'vite.spreadsheet-preview-process.config.ts',
           target: 'preload',
         },
         {

@@ -22,6 +22,7 @@ export interface ModelAccessStatus {
 }
 
 export interface ModelAccessBalance {
+  debtCredits?: string;
   planCredits: string;
   purchasedCredits: string;
   promotionalCredits: string;
@@ -57,6 +58,7 @@ export interface ModelAccessPromotionalGrantUsage {
 }
 
 export interface ModelAccessCreditUsage {
+  debtCredits?: string;
   available: string;
   plan: ModelAccessCreditPoolUsage;
   purchased: ModelAccessCreditPoolUsage;
@@ -172,4 +174,21 @@ export interface ByokStatus {
 
 export interface ByokRetryStatus extends ByokStatus {
   bindingRetry?: 'unconfirmed';
+}
+
+export interface ByokQuotaGroup {
+  accessGroupId: string;
+  name: string;
+  models: string[];
+  modelIds: string[];
+  limit: number;
+  spend: number;
+  resetAt: string | null;
+}
+
+export interface ByokGroupQuotaSnapshot {
+  organizationId: string;
+  currency: 'CNY' | 'USD';
+  groups: ByokQuotaGroup[];
+  consoleUsageUrl: string | null;
 }

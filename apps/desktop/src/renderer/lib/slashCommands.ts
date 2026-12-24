@@ -15,6 +15,7 @@ import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 const log = createLogger('SlashCommands');
 const warnedCommandConflicts = new Set<string>();
 const shadowedUnavailableSkillsByCommands = new WeakMap<UnifiedCommand[], Set<string>>();
+const rostersWithUnreadSkills = new WeakSet<UnifiedCommand[]>();
 
 export type { UnifiedCommand } from '@cindy/maker-core';
 
@@ -180,30 +181,127 @@ export type SlashCommandRosterStatus = 'loading' | 'refreshing' | 'ready' | 'err
 
 export interface SlashCommandRosterState {
   contextKey: string;
+  reuseKey?: string;
+  ownedContextKey?: string;
   status: SlashCommandRosterStatus;
   commands: UnifiedCommand[];
 }
 
 export const EMPTY_SLASH_COMMANDS: UnifiedCommand[] = [];
 
+function sameCommandItem(a: UnifiedCommand, b: UnifiedCommand): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind || a.name !== b.name) return false;
+  if (('description' in a ? a.description : undefined) !== ('description' in b ? b.description : undefined)) return false;
+  if (a.kind === 'desktop' && b.kind === 'desktop') {
+    return a.label === b.label && a.meta === b.meta;
+  }
+  if (a.kind === 'agent-skill' && b.kind === 'agent-skill') {
+    return a.source === b.source
+      && a.scope === b.scope
+      && a.enabled === b.enabled
+      && a.runtimeStatus === b.runtimeStatus
+      && a.runtimeCommandName === b.runtimeCommandName
+      && a.builtIn === b.builtIn
+      && a.path === b.path
+      && a.origin === b.origin;
+  }
+  return true;
+}
+
+function sameCommandList(a: UnifiedCommand[], b: UnifiedCommand[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  if (hasUnavailableProjectSkillPreview(a) !== hasUnavailableProjectSkillPreview(b)) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!sameCommandItem(a[i]!, b[i]!)) return false;
+  }
+  return true;
+}
+
+export function canReuseSlashCommandRoster(
+  state: SlashCommandRosterState,
+  reuseKey?: string,
+): boolean {
+  return Boolean(
+    reuseKey
+    && state.reuseKey === reuseKey
+    && (state.status === 'ready' || state.status === 'refreshing'),
+  );
+}
+
 export function beginSlashCommandRosterLoad(
   current: SlashCommandRosterState,
   contextKey: string,
+  reuseKey?: string,
 ): SlashCommandRosterState {
   if (
     current.contextKey === contextKey &&
     (current.status === 'ready' || current.status === 'refreshing')
   ) {
-    return { ...current, status: 'refreshing' };
+    return {
+      ...current,
+      ...(reuseKey !== undefined ? { reuseKey } : {}),
+      status: 'refreshing',
+    };
   }
-  return { contextKey, status: 'loading', commands: EMPTY_SLASH_COMMANDS };
+  if (canReuseSlashCommandRoster(current, reuseKey)) {
+    return {
+      contextKey,
+      reuseKey,
+      ownedContextKey: current.ownedContextKey ?? current.contextKey,
+      status: 'refreshing',
+      commands: current.commands,
+    };
+  }
+  return {
+    contextKey,
+    ...(reuseKey !== undefined ? { reuseKey } : {}),
+    status: 'loading',
+    commands: EMPTY_SLASH_COMMANDS,
+  };
+}
+
+export function completeSlashCommandRosterLoad(
+  current: SlashCommandRosterState,
+  contextKey: string,
+  commands: UnifiedCommand[],
+  reuseKey?: string,
+): SlashCommandRosterState {
+  const sameCommands =
+    (current.contextKey === contextKey || canReuseSlashCommandRoster(current, reuseKey))
+    && sameCommandList(current.commands, commands);
+  const unreadSkillsChanged =
+    rostersWithUnreadSkills.has(current.commands) !== rostersWithUnreadSkills.has(commands);
+  const nextCommands = sameCommands && !unreadSkillsChanged ? current.commands : commands;
+  if (
+    current.contextKey === contextKey
+    && current.reuseKey === reuseKey
+    && current.ownedContextKey === contextKey
+    && current.status === 'ready'
+    && current.commands === nextCommands
+  ) {
+    return current;
+  }
+  return {
+    contextKey,
+    ...(reuseKey !== undefined ? { reuseKey } : {}),
+    ownedContextKey: contextKey,
+    status: 'ready',
+    commands: nextCommands,
+  };
 }
 
 export function failSlashCommandRosterLoad(
   current: SlashCommandRosterState,
   contextKey: string,
 ): SlashCommandRosterState {
-  if (current.contextKey === contextKey && current.status === 'refreshing') {
+  if (
+    current.contextKey === contextKey
+    && current.status === 'refreshing'
+    && (current.ownedContextKey === undefined || current.ownedContextKey === contextKey)
+  ) {
+    rostersWithUnreadSkills.add(current.commands);
     return { ...current, status: 'ready' };
   }
   return { contextKey, status: 'error', commands: EMPTY_SLASH_COMMANDS };
@@ -286,6 +384,18 @@ function hasShadowedUnavailableSkill(
   commandName: string,
 ): boolean {
   return shadowedUnavailableSkillsByCommands.get(commands)?.has(commandName.toLowerCase()) ?? false;
+}
+
+export function isDesktopCommandConfirmed(
+  state: SlashCommandRosterState,
+  contextKey: string,
+  commandName: string,
+): boolean {
+  return state.contextKey === contextKey
+    && state.status === 'ready'
+    && !rostersWithUnreadSkills.has(state.commands)
+    && !hasShadowedUnavailableSkill(state.commands, commandName)
+    && state.commands.find((command) => command.name.toLowerCase() === commandName.toLowerCase())?.kind === 'desktop';
 }
 
 export function hasUnavailableProjectSkillPreview(commands: UnifiedCommand[]): boolean {
@@ -379,33 +489,42 @@ export function filterSlashCommands(
 }
 
 type SkillListResult = { success: boolean; skills?: unknown[]; learnRuntime?: true };
-interface PendingSkillList {
-  result: Promise<SkillListResult>;
+type CommandListResult = {
+  success: boolean;
+  reviewPending?: boolean;
+  commands?: unknown[];
+  runtimeStatus?: PiPackageCommandRuntimeStatus;
+};
+interface PendingIpcFlight<T> {
+  result: Promise<T>;
   queued: boolean;
 }
-const pendingSkillLists = new WeakMap<object, Map<string, PendingSkillList>>();
+const pendingDesktopCommands = new WeakMap<object, Map<string, PendingIpcFlight<CommandListResult>>>();
+const pendingAgentCommands = new WeakMap<object, Map<string, PendingIpcFlight<CommandListResult>>>();
+const pendingSkillLists = new WeakMap<object, Map<string, PendingIpcFlight<SkillListResult>>>();
 
-function loadPendingSkills(
+function loadPendingIpc<T extends { success: boolean }>(
+  store: WeakMap<object, Map<string, PendingIpcFlight<T>>>,
   key: string,
   forceReload: boolean,
-  load: () => Promise<SkillListResult>,
-): Promise<SkillListResult> {
+  load: () => Promise<T>,
+): Promise<T> {
   const owner = window.electronAPI;
-  let pending = pendingSkillLists.get(owner);
+  let pending = store.get(owner);
   if (!pending) {
     pending = new Map();
-    pendingSkillLists.set(owner, pending);
+    store.set(owner, pending);
   }
   const existing = pending.get(key);
   if (existing && (!forceReload || existing.queued)) return existing.result;
   const generation = getDataOwnerGeneration();
   const start = () => {
     flight.queued = false;
-    return isDataOwnerGenerationCurrent(generation) ? load() : Promise.resolve({ success: false });
+    return isDataOwnerGenerationCurrent(generation) ? load() : Promise.resolve({ success: false } as T);
   };
-  const flight: PendingSkillList = {
+  const flight: PendingIpcFlight<T> = {
     queued: !!existing,
-    result: (existing ? existing.result.then(start) : load()).catch(() => ({ success: false })).finally(() => {
+    result: (existing ? existing.result.then(start) : load()).catch(() => ({ success: false } as T)).finally(() => {
       if (pending.get(key) === flight) pending.delete(key);
     }),
   };
@@ -477,39 +596,50 @@ export async function loadAllCommands(
       return cached.commands;
     }
   }
-  type CmdRes = {
-    success: boolean;
-    reviewPending?: boolean;
-    commands?: unknown[];
-    runtimeStatus?: PiPackageCommandRuntimeStatus;
-  };
-
   const sharedTaskGuest = isSharedTaskPeer(deviceId);
-  const desktopP: Promise<CmdRes> = api.listDesktopCommands(
-    deviceId ? { deviceId } : undefined,
-  ).catch(() => ({ success: false }));
-  const builtinP: Promise<CmdRes> = opts?.skipAgentCommands || sharedTaskGuest ? Promise.resolve({ success: true, commands: [] }) : (
-    deviceId
-      ? (window.electronAPI.deviceLink.invoke(deviceId, 'maker:list-agent-commands', [
+  const desktopP: Promise<CommandListResult> = opts?.requireReviewAvailability
+    ? api.listDesktopCommands(deviceId ? { deviceId } : undefined).catch(() => ({ success: false }))
+    : loadPendingIpc(
+        pendingDesktopCommands,
+        JSON.stringify([ownerGen, deviceId || null]),
+        opts?.forceReload === true,
+        () => api.listDesktopCommands(deviceId ? { deviceId } : undefined),
+      );
+  const builtinP: Promise<CommandListResult> = opts?.skipAgentCommands || sharedTaskGuest
+    ? Promise.resolve({ success: true, commands: [] })
+    : loadPendingIpc(
+        pendingAgentCommands,
+        JSON.stringify([
+          ownerGen,
           agentKind,
-          ...(
-            opts?.sessionId || opts?.allowManagedPiPackagePreview !== undefined
-              ? [{
-                  ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
-                  ...(opts?.allowManagedPiPackagePreview !== undefined
-                    ? { allowManagedPiPackagePreview: opts.allowManagedPiPackagePreview }
-                    : {}),
-                }]
-              : []
-          ),
-        ]) as Promise<CmdRes>)
-      : api.listAgentCommands(agentKind, {
-          ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
-          ...(opts?.allowManagedPiPackagePreview !== undefined
-            ? { allowManagedPiPackagePreview: opts.allowManagedPiPackagePreview }
-            : {}),
-        })
-  ).catch(() => ({ success: false }));
+          deviceId || null,
+          opts?.sessionId ?? null,
+          opts?.allowManagedPiPackagePreview !== false,
+        ]),
+        opts?.forceReload === true,
+        () => deviceId
+          ? (window.electronAPI.deviceLink.invoke(deviceId, 'maker:list-agent-commands', [
+              agentKind,
+              ...(
+                opts?.sessionId || opts?.allowManagedPiPackagePreview !== undefined || opts?.forceReload !== undefined
+                  ? [{
+                      ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
+                      ...(opts?.allowManagedPiPackagePreview !== undefined
+                        ? { allowManagedPiPackagePreview: opts.allowManagedPiPackagePreview }
+                        : {}),
+                      ...(opts?.forceReload !== undefined ? { forceReload: opts.forceReload } : {}),
+                    }]
+                  : []
+              ),
+            ]) as Promise<CommandListResult>)
+          : api.listAgentCommands(agentKind, {
+              ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
+              ...(opts?.allowManagedPiPackagePreview !== undefined
+                ? { allowManagedPiPackagePreview: opts.allowManagedPiPackagePreview }
+                : {}),
+              ...(opts?.forceReload !== undefined ? { forceReload: opts.forceReload } : {}),
+            }),
+      );
   const shouldLoadSkills = !opts?.skipAgentSkills && !sharedTaskGuest;
   const skillParams = {
     ...(workingDir ? { workingDir } : {}),
@@ -517,7 +647,8 @@ export async function loadAllCommands(
     ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
   };
   const skillP: Promise<SkillListResult> = shouldLoadSkills
-    ? loadPendingSkills(
+    ? loadPendingIpc(
+        pendingSkillLists,
         JSON.stringify([getDataOwnerGeneration(), skillAgentKind, deviceId || null, workingDir || null, opts?.sessionId ?? null]),
         opts?.forceReload === true,
         () => deviceId
@@ -549,6 +680,7 @@ export async function loadAllCommands(
     : rawDesktop;
   const agentBuiltin = (builtinRes.success && builtinRes.commands ? builtinRes.commands : []) as UnifiedCommand[];
   const merged = mergeCommands(desktop, agentBuiltin, agentSkill, hostClientMode);
+  if (!skillRes.success) rostersWithUnreadSkills.add(merged);
   if (
     remoteCacheKey
     && isDataOwnerGenerationCurrent(ownerGen)

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { DeviceLinkError } from '@cindy/device-link';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as React from 'react';
@@ -38,7 +39,7 @@ const compiled = ts.transpileModule(componentCode, { compilerOptions: { jsx: ts.
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 
-function fixture() {
+function fixture(historyFrames: Map<string, unknown> | null = null) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const cache = new Map();
   const handlers = new Map<string, { onLoad: (event: unknown) => void; onError: () => void }>();
@@ -61,6 +62,7 @@ function fixture() {
     useEffect: React.useEffect, useRef: React.useRef, useCallback: React.useCallback,
     useContext: React.useContext, MessageHeavyContentVisibilityContext: React.createContext(true),
     MessageListItemInViewportContext, useMessageHistoryPositioning,
+    HistoryImageFramesContext: React.createContext(historyFrames),
     attachmentIntrinsicSizeCache: cache, ATTACHMENT_INTRINSIC_CACHE_MAX: 500,
     attachmentImageDisplaySize, attachmentTileLayout, mediaThumbnailPhase, shouldAutoResolveMediaThumbnail, isDesktopLocalMediaUrl, mediaLoadFailureKey,
     useSentAttachmentThumbUri: (ref: string) => durable.get(ref) ?? null,
@@ -184,6 +186,74 @@ describe('image frame continuity', () => {
     }
   });
 
+  describe.each([
+    ['ios', false], ['ios', true], ['android', false], ['android', true],
+  ] as const)('retained image recovery on %s with companion=%s', (os, companion) => {
+    const track = os === 'android' && !companion;
+    const managed = (name: string) => `cindy-media://blobs/${name}.png`;
+    function retained() {
+      const f = fixture();
+      let version = 0;
+      const resolver = vi.fn(async (_media: { url: string }, _options: { forceRefresh: boolean }) => (
+        { url: `file:///v${++version}.png`, previewable: true }));
+      const show = (positioned: boolean, name = 'a') => act(async () => f.render(
+        <MessageHistoryPositioning.Provider value={positioned}>
+          <MessageListItemInViewportContext.Provider value={track ? positioned : null}>
+            <f.MediaPreview layout={f.layout} label="image" variant="attachment" onResolveRemoteMedia={resolver}
+              media={{ kind: 'image', url: managed(name), previewable: false }} />
+          </MessageListItemInViewportContext.Provider>
+        </MessageHistoryPositioning.Provider>,
+      ));
+      const fail = (n: number) => act(async () => f.handlers.get(`file:///v${n}.png`)!.onError());
+      const calls = () => resolver.mock.calls.map(([media, options]) => [media.url, options.forceRefresh]);
+      const image = () => f.host.querySelector('[data-image]')?.getAttribute('data-image');
+      const failed = () => f.host.querySelector('[data-testid="message.mediaThumbFallback"]') !== null;
+      return { show, fail, calls, image, failed };
+    }
+
+    it('waits while inactive, then refreshes once across repeated returns', async () => {
+      const f = retained();
+      await f.show(true);
+      await f.show(false);
+      await f.fail(1);
+      await f.fail(1);
+      await f.show(false);
+      expect(f.calls()).toEqual([[managed('a'), false]]);
+      expect(f.failed()).toBe(false);
+      for (const positioned of [true, false, true, false, true]) await f.show(positioned);
+      expect(f.calls()).toEqual([[managed('a'), false], [managed('a'), true]]);
+      expect(f.image()).toBe('file:///v2.png');
+      await f.fail(2);
+      await f.show(false);
+      await f.show(true);
+      expect(f.calls()).toHaveLength(2);
+      expect(f.failed()).toBe(true);
+    });
+
+    it('refreshes an active failure immediately and only once', async () => {
+      const f = retained();
+      await f.show(true);
+      await f.fail(1);
+      expect(f.calls()).toEqual([[managed('a'), false], [managed('a'), true]]);
+      expect(f.image()).toBe('file:///v2.png');
+    });
+
+    it('keeps the first load timing and drops a waiting refresh when the image changes', async () => {
+      const f = retained();
+      await f.show(false);
+      expect(f.calls()).toHaveLength(track ? 0 : 1);
+      await f.show(true);
+      expect(f.calls()).toEqual([[managed('a'), false]]);
+      await f.show(false);
+      await f.fail(1);
+      await f.show(false, 'b');
+      expect(f.calls()).toHaveLength(track ? 1 : 2);
+      await f.show(true, 'b');
+      expect(f.calls()).toEqual([[managed('a'), false], [managed('b'), false]]);
+      expect(f.image()).toBe('file:///v2.png');
+    });
+  });
+
   it('keeps the displayed image and its single forced retry across viewport changes, then defers a hidden replacement', async () => {
     const f = fixture();
     let finishRetry!: () => void;
@@ -254,12 +324,60 @@ describe('image frame continuity', () => {
     expect(f.frame()).toEqual(frame);
   });
 
+  it('uses the current bounds for a cached tool image and ignores a retired decoder', () => {
+    const f = fixture(new Map());
+    const url = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+    const source = { width: 1000, height: 500 };
+    f.cache.set(url, source);
+    const show = (width: number, key: string) => f.render(<f.MediaPreview key={key} label="image"
+      layout={{ ...f.layout, attachmentImageMaxWidth: width }} variant="attachment"
+      media={{ kind: 'image', url, previewable: true }} />);
+    show(220, 'first');
+    expect(f.frame()).toEqual(['220px', '110px']);
+    const stale = f.handlers.get(url)!;
+    show(280, 'second');
+    expect(f.frame()).toEqual(['280px', '140px']);
+    act(() => stale.onLoad({ source: { width: 100, height: 900 } }));
+    expect(f.cache.get(url)).toEqual(source);
+    act(() => f.handlers.get(url)!.onLoad({ source: { width: Infinity, height: 100 } }));
+    expect(f.cache.get(url)).toEqual(source);
+    act(() => f.handlers.get(url)!.onLoad({ source: { width: 500, height: 249 } }));
+    expect(f.frame()).toEqual(['280px', '140px']);
+    show(220, 'second');
+    expect(f.frame()).toEqual(['220px', '110px']);
+    expect(f.Image.getSize).not.toHaveBeenCalled();
+  });
+
+  it('does not size a new tool result from a previous file at the same path', () => {
+    const f = fixture(new Map());
+    const url = 'https://example.invalid/current.png';
+    f.cache.set(url, { width: 1000, height: 50 });
+    f.render(<f.MediaPreview layout={f.layout} label="current" variant="attachment"
+      media={{ kind: 'image', url, previewable: true }} />);
+    expect(f.frame()).toEqual(['280px', '180px']);
+    act(() => f.handlers.get(url)!.onLoad({ source: { width: 50, height: 4000 } }));
+    expect(f.frame()).toEqual(['280px', '180px']);
+    expect(f.host.querySelector('[data-image]')?.getAttribute('data-fit')).toBe('scale-down');
+  });
+
   it('preserves the missing-source explanation from Host', async () => {
     const f = fixture();
     const resolver = vi.fn(async () => { throw new Error('[MEDIA_SOURCE_MISSING] missing'); });
     await act(async () => f.render(<f.MediaPreview layout={f.layout} label="screenshot"
       media={{ kind: 'image', url: 'cindy-media://blobs/missing.png', previewable: false }} onResolveRemoteMedia={resolver} />));
     expect(f.host.textContent).toContain('message.lightbox.sourceMissing');
+    expect(resolver).toHaveBeenCalledOnce();
+  });
+  it('shows the Agent-Net guidance for the transported media failure in the thumbnail', async () => {
+    const f = fixture();
+    const resolver = vi.fn(async () => {
+      throw new DeviceLinkError('MEDIA_FETCH_FAILED', 'AGENT_NET_MEDIA_PEER_UNAVAILABLE');
+    });
+    await act(async () => f.render(<f.MediaPreview layout={f.layout} label="screenshot"
+      media={{ kind: 'image', url: 'cindy-media://blobs/agent-net.png', previewable: false }}
+      onResolveRemoteMedia={resolver} />));
+    expect(f.host.textContent).toContain('message.lightbox.checkAgentNet');
+    expect(f.host.textContent).not.toContain('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
     expect(resolver).toHaveBeenCalledOnce();
   });
   it('uses the SVG-capable decoder for thumbnails, measures from load and opens the existing viewer', () => {

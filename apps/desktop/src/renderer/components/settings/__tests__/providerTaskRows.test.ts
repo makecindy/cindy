@@ -22,6 +22,62 @@ const task = (id: string, extra: Partial<Session> = {}) => ({
 } as Session);
 
 describe('provider tasks in use', () => {
+  it('marks only an explicitly disabled effective source on a bound task', () => {
+    const model = 'gpt-5.5';
+    const selection = { type: 'route' as const, id: 'selected' };
+    const binding = { selection, routeName: 'Selected route', autoSwitch: false, currentAccountId: 'active-account' };
+    const bound = task('bound', { modelGroupBinding: binding });
+    const enabled = provider('openai');
+    const paused = provider('old', { suspended: true, subscriptionPoolAlias: true, subscriptionPoolTarget: 'openai' });
+    const base = localProviderTaskIndex([enabled, paused], providerTaskKey(null, 'openai'), 'self');
+    const resolve = (session: Session, index = base) => resolveProviderTaskNextTurn(session, index, { routes: [] }, null);
+    const stopped = { ...base, local: [{ ...enabled, suspended: true }, paused] };
+    expect(resolve(bound, stopped)).toEqual({ kind: 'disabledSource', disabledReason: 'source' });
+    expect(resolve(bound, { ...base, local: [{ ...enabled, removed: true }] })).toEqual({
+      kind: 'disabledSource', disabledReason: 'source',
+    });
+    expect(resolve(task('manual'), stopped)).toBeUndefined();
+    expect(resolve(bound)).toBeUndefined();
+    expect(resolve({ ...bound, providerId: paused.id })).toEqual({ kind: 'disabledSource', disabledReason: 'source' });
+    expect(resolve({ ...bound, providerId: paused.id, runtimeEffective: {
+      agentKind: 'codex', providerId: enabled.id, model, effort: null, fastMode: false,
+    } })).toBeUndefined();
+    const disabledModel = { ...enabled, models: { codex: [{ ...enabled.models.codex![0], disabled: true }] } };
+    const modelWarning = resolve(bound, { ...base, local: [disabledModel] });
+    expect(modelWarning).toEqual({ kind: 'disabledSource', disabledReason: 'model' });
+    expect(providerTaskModels(bound, model, modelWarning).filterModel).toEqual({ modelName: model, routing: { routeId: selection.id } });
+
+    const piece = { ...bound, modelGroupBinding: { ...binding, alignmentTarget: {
+      agentKind: 'codex' as const, providerId: 'xd', model,
+    } } };
+    expect(resolve(piece, { ...stopped, local: [...stopped.local, provider('xd')] })).toMatchObject({ kind: 'pendingSwitch' });
+    const nextSelection = { type: 'route' as const, id: 'next' };
+    expect(resolveProviderTaskNextTurn({
+      ...piece, modelGroupBinding: { ...piece.modelGroupBinding, selection: nextSelection, currentSelection: selection, pendingSwitch: true },
+    }, stopped, { routes: [] }, null)).toMatchObject({ kind: 'pendingRoute' });
+  });
+
+  it('uses fresh device evidence and exact plugin flags for the warning', () => {
+    const binding = { selection: { type: 'route' as const, id: 'selected' }, routeName: 'Selected route', autoSwitch: false };
+    const bound = task('remote', { modelGroupBinding: binding, agentDeviceId: 'demo-device' });
+    const suspended = provider('openai', { suspended: true });
+    const base = localProviderTaskIndex([suspended], providerTaskKey(null, 'openai'), 'self');
+    const resolve = (session: Session, index = base) => resolveProviderTaskNextTurn(session, index, { routes: [] }, null);
+    expect(resolve(bound)).toBeUndefined();
+    expect(resolve(bound, { ...base, remote: new Map([['demo-device', { providers: [suspended], retained: true }]]) })).toBeUndefined();
+    expect(resolve(bound, { ...base, remote: new Map([['demo-device', { providers: [suspended] }]]) }))
+      .toEqual({ kind: 'disabledSource', disabledReason: 'source' });
+    const shared = { ...bound, agentDeviceId: 'share:demo' };
+    expect(resolve(shared, { ...base, remote: new Map([['share:demo', { providers: [suspended] }]]) })).toBeUndefined();
+
+    const engine = { providerId: 'acp-plugin:demo:engine', models: [] };
+    const acp = task('plugin', { agentKind: 'acp' as Session['agentKind'], providerId: engine.providerId, model: 'default', modelGroupBinding: binding });
+    expect(resolve(acp, { ...base, engines: [{ deviceId: null, engine: { ...engine, suspended: true } }] }))
+      .toEqual({ kind: 'disabledSource', disabledReason: 'source' });
+    expect(resolve(acp, { ...base, engines: [{ deviceId: null, engine: { ...engine, defaultModelAllowed: false } }] }))
+      .toEqual({ kind: 'disabledSource', disabledReason: 'model' });
+  });
+
   it('uses the same concrete source for model-route alignment and the next turn when device names match', () => {
     const model = 'gpt-6-luna';
     const deviceId = 'mbp-a';
@@ -430,7 +486,10 @@ describe('provider tasks in use', () => {
     { name: 'a completed retry', endedAt: 400, running: false, expected: 'idle' },
     { name: 'a running retry', endedAt: 100, running: true, expected: 'running' },
     { name: 'an unresolved precheck', endedAt: 100, running: true, preRunBlocked: true as const, expected: 'error' },
-    { name: 'an already-read credential failure', endedAt: 400, running: false, read: true, errorMsg: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] Sign in', expected: 'error' },
+    { name: 'an unread execution failure', endedAt: 200, running: false, expected: 'error' },
+    { name: 'a read execution failure', endedAt: 200, running: false, read: true, expected: 'idle' },
+    { name: 'an unread credential failure', endedAt: 400, running: false, errorMsg: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] Sign in', expected: 'error' },
+    { name: 'a read credential failure', endedAt: 400, running: false, read: true, errorMsg: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] Sign in', expected: 'idle' },
   ])('uses current task status after $name without clearing unread failures', ({ endedAt, running, preRunBlocked, read, errorMsg, expected }) => {
     const failure = {
       hasUnreadFailedRun: !read, hasUnreadRun: !read,
@@ -445,19 +504,35 @@ describe('provider tasks in use', () => {
     expect(failure.hasUnreadFailedRun).toBe(!read);
   });
 
-  it('prefers live running work to historical attention and preserves current errors', () => {
+  it.each([
+    { name: 'a read error', attention: false, expected: 'idle' },
+    { name: 'an unread error', attention: true, expected: 'error' },
+    { name: 'a read error with a separate error reminder', attention: false, ownAttention: 'error' as const, expected: 'error' },
+    { name: 'a read error with an unread non-failed run', attention: false, hasUnreadRun: true, expected: 'idle' },
+    { name: 'a read error with an unread completion', attention: false, ownAttention: 'done' as const, expected: 'idle' },
+  ])('shows $expected for $name', ({ attention, ownAttention, hasUnreadRun, expected }) => {
     const currentError = {
-      sessionId: 'current-error', phase: 'error' as const, compactDetail: '', attention: false,
+      sessionId: 'current-error', phase: 'error' as const, compactDetail: '', attention,
       startedAtMs: 300, lastActivityAtMs: 400, currentActionSummary: null, turnGeneration: null,
       gracefulStopState: 'none' as const, source: 'live', workflow: null,
     };
-    const rows = rankProviderTasks([task('retry'), task('current-error'), task('worktree-failed')],
-      new Set(['retry']), new Map([['current-error', currentError]]), new Map([['retry', 'error']]), new Map(),
+    const rows = rankProviderTasks(
+      [task('current-error')], new Set(), new Map([['current-error', currentError]]),
+      new Map(ownAttention ? [['current-error', ownAttention]] : []),
+      new Map(hasUnreadRun ? [['current-error', { hasUnreadRun, hasUnreadFailedRun: false }]] : []),
+    );
+    expect(rows[0]?.status).toBe(expected);
+    expect(providerTaskSummary(rows).status).toBe(expected);
+  });
+
+  it('prefers running work to its historical error and preserves worktree failures', () => {
+    const rows = rankProviderTasks([task('retry'), task('worktree-failed')],
+      new Set(['retry']), new Map(), new Map([['retry', 'error']]), new Map(),
       new Map([['worktree-failed', { pendingIssueConfirm: false, worktreeStatus: 'failed' }]]));
     expect(rows.map(row => [row.session.id, row.status])).toEqual([
-      ['retry', 'running'], ['current-error', 'error'], ['worktree-failed', 'error'],
+      ['retry', 'running'], ['worktree-failed', 'error'],
     ]);
-    expect(providerTaskSummary(rows).counts).toMatchObject({ running: 1, error: 2 });
+    expect(providerTaskSummary(rows).counts).toMatchObject({ running: 1, error: 1 });
   });
 
   it.each([

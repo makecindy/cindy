@@ -1,9 +1,13 @@
 import { createId } from '@paralleldrive/cuid2';
 import { and, eq, inArray } from 'drizzle-orm';
 import { extractIpcError } from '../../../shared/ipcError.js';
+import type { AgentHandoffPendingRegistry } from '../../maker-ipc/agentHandoff.js';
 import { coordinateBotCanonicalReplacement } from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
+import { resolveBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionRegistry.js';
+import { isSessionClearInProgress } from '../../maker-ipc/clearSessionBoundary.js';
 import { captureScheduleOrigins, replayScheduleOriginMoves, type ScheduleOriginRestorePorts } from './botScheduleOriginRestoreCore.js';
 import type { DbClient } from '../client/DbClient.js';
+import { runAsBackgroundDbRpc } from '../client/rpcAdmission.js';
 import type {
   BotsRestoreRotatedCanonicalSessionPatch,
   BotsRestoreRotatedCanonicalSessionResult,
@@ -20,6 +24,7 @@ import {
   buildBotNativeRotationHandoff,
   syncPostCanonicalRotationRuntime,
 } from './botCanonicalRotationHandoff.js';
+import { maintainBotSessionsSlimming } from './botSessionSlimmingCore.js';
 
 export const BOT_CANONICAL_ROTATE_SOFT_MESSAGES = 800;
 export const BOT_CANONICAL_ROTATE_HARD_MESSAGES = 2_000;
@@ -100,9 +105,10 @@ export function evaluateBotCanonicalRotation(
 }
 
 export type BotCanonicalRotationSessionPatch = BotsRestoreRotatedCanonicalSessionPatch & {
-  status?: 'active';
-  sdkSessionId: null;
-  contextTokens: 0;
+  status?: 'active' | 'archived';
+  sdkSessionId?: null;
+  contextTokens?: 0;
+  archivedAt?: string | null;
   updatedAt: string;
   [key: string]: unknown;
 };
@@ -122,6 +128,10 @@ export interface BotCanonicalRotationPorts {
     warn?(message: string, fields?: Record<string, unknown>): void;
   };
 }
+
+type NativeRotationPorts = BotCanonicalRotationPorts & {
+  pendingHandoff: Pick<AgentHandoffPendingRegistry, 'readGeneration' | 'set' | 'clear'>;
+};
 
 export interface BotCanonicalRotationOutcome {
   botId: string;
@@ -222,7 +232,8 @@ export const BOT_CANONICAL_ROTATION_STATS_SQL = `WITH session_snapshot AS MATERI
     FROM messages
    WHERE session_id = (SELECT sessionId FROM session_snapshot)
      AND created_at > (SELECT clearedBoundary FROM session_snapshot)
-     AND (role = 'context_rebuild' OR (role = 'agent_switch' AND rewind_at IS NULL))
+     AND role IN ('context_rebuild', 'agent_switch')
+     AND (role = 'context_rebuild' OR rewind_at IS NULL)
 )
 SELECT s.sdkSessionId,
        s.clearedAt,
@@ -372,7 +383,11 @@ export async function restoreRotatedBotCanonicalSessions(
   const restored: BotCanonicalRestoreOutcome[] = [];
   const changedSchedules = new Set<string>();
 
-  for (const candidate of candidates) {
+  for (let index = 0; index < candidates.length; index += 1) {
+    if (index > 0) {
+      await yieldToEventLoop();
+    }
+    const candidate = candidates[index];
     if (seenBots.has(candidate.botId)) continue;
     seenBots.add(candidate.botId);
     ports.assertCurrent();
@@ -584,7 +599,7 @@ export async function restoreRotatedBotCanonicalSessions(
 }
 
 export async function rotateOversizedBotCanonicalSessions(
-  ports: BotCanonicalRotationPorts,
+  ports: NativeRotationPorts,
 ): Promise<BotCanonicalRotationOutcome[]> {
   ports.assertCurrent();
   const now = (ports.now ?? Date.now)();
@@ -641,6 +656,10 @@ export async function rotateOversizedBotCanonicalSessions(
     try {
       const outcome = await coordinateBotCanonicalReplacement(row.sessionId, async () => {
         ports.assertCurrent();
+        if (isSessionClearInProgress(row.sessionId)) return null;
+        const generation = ports.pendingHandoff.readGeneration(row.sessionId);
+        const handoffCurrent = () => !isSessionClearInProgress(row.sessionId)
+          && ports.pendingHandoff.readGeneration(row.sessionId) === generation;
         const [current] = await ports.client.drizzle
           .select({
             id: sessions.id,
@@ -675,9 +694,11 @@ export async function rotateOversizedBotCanonicalSessions(
         });
         if (!built) return null;
         ports.assertCurrent();
+        if (!handoffCurrent()) return null;
 
         await ports.closeSession(row.sessionId);
         ports.assertCurrent();
+        if (!handoffCurrent()) return null;
 
         const { updatedAt } = await commitContextRebuildWithPorts(
           {
@@ -701,6 +722,22 @@ export async function rotateOversizedBotCanonicalSessions(
         );
         ports.assertCurrent();
 
+        const canonical = await resolveBotCanonicalSession(row.botId, ports.client).catch((error: unknown) => {
+          ports.log?.warn?.('Canonical lookup failed after rotation, deferring handoff to the next read', {
+            botId: row.botId,
+            sessionId: row.sessionId,
+            code: extractIpcError(error)?.code,
+          });
+          return null;
+        });
+        ports.assertCurrent();
+        if (!handoffCurrent()) return null;
+        if (canonical === null) {
+          ports.pendingHandoff.clear(row.sessionId);
+        } else {
+          if (canonical.sessionId !== row.sessionId) return null;
+          ports.pendingHandoff.set(row.sessionId, built.handoff, generation);
+        }
         ports.onSessionPatched?.(row.sessionId, {
           sdkSessionId: null,
           contextTokens: 0,
@@ -742,7 +779,7 @@ export async function rotateOversizedBotCanonicalSessions(
 }
 
 export function startBotCanonicalRotationMaintenance(
-  read: () => BotCanonicalRestorePorts | null,
+  read: () => (BotCanonicalRestorePorts & NativeRotationPorts) | null,
   options?: {
     restoreInitialDelayMs?: number;
     initialDelayMs?: number;
@@ -757,6 +794,12 @@ export function startBotCanonicalRotationMaintenance(
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let restoreTimer: ReturnType<typeof setTimeout> | undefined;
+  let restoreInFlight: {
+    client: DbClient;
+    promise: Promise<BotCanonicalRestoreOutcome[]>;
+  } | null = null;
+  let watermarkClient: DbClient | null = null;
+  const compactedPrefixWatermarks = new Map<string, import('./botSessionSlimmingCore.js').BotActivePrefixCompactionWatermark>();
 
   const guardedPorts = () => {
     const ports = read();
@@ -770,11 +813,28 @@ export function startBotCanonicalRotationMaintenance(
     };
   };
 
+  const runRestore = (ports: BotCanonicalRestorePorts): Promise<BotCanonicalRestoreOutcome[]> => {
+    if (restoreInFlight?.client === ports.client) {
+      return restoreInFlight.promise;
+    }
+    const promise = runAsBackgroundDbRpc(() => restoreRotatedBotCanonicalSessions(ports));
+    restoreInFlight = { client: ports.client, promise };
+    void promise.then(
+      () => {
+        if (restoreInFlight?.promise === promise) restoreInFlight = null;
+      },
+      () => {
+        if (restoreInFlight?.promise === promise) restoreInFlight = null;
+      },
+    );
+    return promise;
+  };
+
   const runRestoreOnly = async () => {
     try {
       const ports = guardedPorts();
       if (ports) {
-        await restoreRotatedBotCanonicalSessions(ports);
+        await runRestore(ports);
       }
     } catch (error) {
       options?.log?.warn?.('Companion canonical restore sweep postponed', {
@@ -795,8 +855,13 @@ export function startBotCanonicalRotationMaintenance(
     try {
       const ports = guardedPorts();
       if (ports) {
-        await restoreRotatedBotCanonicalSessions(ports);
-        await rotateOversizedBotCanonicalSessions(ports);
+        if (watermarkClient !== ports.client) {
+          watermarkClient = ports.client;
+          compactedPrefixWatermarks.clear();
+        }
+        await runRestore(ports);
+        await runAsBackgroundDbRpc(() => rotateOversizedBotCanonicalSessions(ports));
+        await runAsBackgroundDbRpc(() => maintainBotSessionsSlimming(ports, compactedPrefixWatermarks));
       }
     } catch (error) {
       options?.log?.warn?.('Companion canonical rotation sweep postponed', {

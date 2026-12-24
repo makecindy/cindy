@@ -184,6 +184,51 @@ export function filterFileNameMatches(
   return ranked.slice(0, limit).map((item) => item.match);
 }
 
+export interface FileNameSearchIndex {
+  names: string[];
+  paths: string[];
+  metas: FileBrowserNameMatch[];
+}
+
+export function precomputeFileNameSearchIndex(files: readonly string[]): FileNameSearchIndex {
+  const names: string[] = [];
+  const paths: string[] = [];
+  const metas: FileBrowserNameMatch[] = [];
+  for (const relPath of files) {
+    const segments = splitRelPath(relPath);
+    const name = segments.pop() ?? relPath;
+    names.push(normalizeSearchText(name));
+    paths.push(normalizeSearchText(relPath));
+    metas.push({ name, dirRelPath: segments.join('/'), relPath });
+  }
+  return { names, paths, metas };
+}
+
+export function filterFileNameMatchesFromIndex(
+  index: FileNameSearchIndex,
+  query: string,
+  limit = 50,
+): FileBrowserNameMatch[] {
+  const q = normalizeSearchText(query.trim());
+  if (!q) return [];
+  const ranked: Array<{ rank: number; match: FileBrowserNameMatch }> = [];
+  for (let i = 0; i < index.names.length; i += 1) {
+    const searchName = index.names[i];
+    let rank: number;
+    if (searchName.startsWith(q)) rank = 0;
+    else if (searchName.includes(q)) rank = 1;
+    else if (index.paths[i].includes(q)) rank = 2;
+    else continue;
+    ranked.push({ rank, match: index.metas[i] });
+  }
+  ranked.sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    if (a.match.relPath.length !== b.match.relPath.length) return a.match.relPath.length - b.match.relPath.length;
+    return a.match.relPath.localeCompare(b.match.relPath);
+  });
+  return ranked.slice(0, limit).map((item) => item.match);
+}
+
 function normalizeSearchText(text: string): string {
   return text.toLowerCase().normalize('NFC');
 }

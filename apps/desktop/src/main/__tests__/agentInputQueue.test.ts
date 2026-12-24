@@ -17,6 +17,7 @@ import {
   ANNOTATED_IMAGE_REGIONS_PREFIX,
   buildMakerUserMessage,
   canEditQueuedMessage,
+  extractSessionRefDevices,
   getAgentFacingText,
   MAX_SESSION_REFERENCES,
   reconcileSessionRefsForText,
@@ -293,8 +294,9 @@ describe('agentInputQueue', () => {
 
   it('keeps the plain note byte-identical and pins its exact wording', () => {
     expect(ANNOTATED_IMAGE_NOTE).toBe(
-      'Note: the red freehand marks on the attached image(s) are annotations drawn by the user ' +
-        'to highlight the region(s) they are referring to; they are not part of the original image.',
+      'Note: the outlined marks drawn on the attached image(s) (freehand strokes, shapes, arrows, ' +
+        'numbers or text) are annotations added by the user to point out what they are referring to; ' +
+        'they are not part of the original image.',
     );
     expect(ANNOTATED_IMAGE_REGIONS_PREFIX).toBe(
       'Marked regions (normalized image coordinates, origin top-left; ' +
@@ -353,6 +355,36 @@ describe('agentInputQueue', () => {
         },
       ],
     });
+  });
+
+  it('explains which part of the original a cropped image shows, before its marked regions', () => {
+    const cropped = (annotationCrop: unknown) => ({
+      id: 'image-1',
+      name: 'shot.png',
+      path: '/repo/shot.png',
+      ext: '.png',
+      size: 128,
+      category: 'image' as const,
+      mimeType: 'image/png',
+      url: 'xdt-image://session/shot.png',
+      annotated: true,
+      annotationRegions: [{ x0: 0.25, y0: 0.3, x1: 0.5, y1: 0.6, labels: ['1'] }],
+      annotationCrop: annotationCrop as never,
+    });
+    const note = (annotationCrop: unknown) => {
+      const { content } = buildMakerUserMessage(queuedMessage([cropped(annotationCrop)])) as {
+        content: Array<{ type: string; text?: string }>;
+      };
+      return content.at(-1)?.text?.split('\n');
+    };
+    const regions = `${ANNOTATED_IMAGE_REGIONS_PREFIX}image 1: x 0.25–0.50, y 0.30–0.60 (labeled "1").`;
+    expect(note({ x0: 0.3, y0: 0.2, x1: 0.7, y1: 0.8 })).toEqual([
+      ANNOTATED_IMAGE_NOTE,
+      'Cropped by the user to the marked area, shown as normalized coordinates of the full original: ' +
+        'image 1: x 0.30–0.70, y 0.20–0.80.',
+      regions,
+    ]);
+    expect(note({ x0: 0.7, y0: 0.2, x1: 0.3, y1: 0.8 })).toEqual([ANNOTATED_IMAGE_NOTE, regions]);
   });
 
   it('falls back to the plain note when region data is missing or malformed', () => {
@@ -683,6 +715,64 @@ describe('agentInputQueue', () => {
     ]);
   });
 
+  describe('plain session link origins through queue and projection', () => {
+    const bare = 'cindy://session/A';
+    const remote = bare + '?device=other';
+    const sessionRead = {
+      agentKind: 'pi' as const, supportsRemote: false, supportsTaskDigest: false, selfDeviceId: 'here',
+    };
+
+    function project(text: string, previous?: { sessionId: string; deviceId: string }[]) {
+      const refs = reconcileSessionRefsForText(text, previous);
+      const entry = { ...queuedMessage([]), text, sessionRefDevices: extractSessionRefDevices(refs) };
+      return { devices: entry.sessionRefDevices, projected: getAgentFacingText(entry, { sessionRead }) };
+    }
+
+    it.each([true, false])('keeps same-ID targets distinct (remote first: %s)', (remoteFirst) => {
+      const text = (remoteFirst ? [remote, bare] : [bare, remote]).join('\n');
+      const { projected, devices } = project(text);
+      expect(projected.startsWith(text + '\n\n')).toBe(true);
+      expect(projected).toContain('"' + bare + '" -> local task (use session_id "A")');
+      expect(projected).toContain('"' + remote + '" -> another computer (device "other", unavailable to read in this task)');
+      expect(devices).toBeUndefined();
+    });
+
+    it('preserves the saved origin across regional schemes for the same session', () => {
+      const text = 'CindyCN://session/A?device=other\ncindydev://session/A';
+      const { devices, projected } = project(text, [{ sessionId: 'A', deviceId: 'known' }]);
+      expect(devices).toEqual({ A: 'known' });
+      expect(projected).toContain(text + '?device=known');
+    });
+
+    it('keeps single origins', () => {
+      expect(project(bare).devices).toBeUndefined();
+      expect(project(bare).projected.startsWith(bare + '\n')).toBe(true);
+      expect(project(remote).devices).toEqual({ A: 'other' });
+      expect(project(remote).projected).toContain('unavailable');
+    });
+
+    it('keeps the existing remote origin of a bare link', () => {
+      const previous = [{ sessionId: 'A', deviceId: 'known' }];
+      expect(project(bare, previous).projected).toContain(bare + '?device=known');
+      const mixed = project(remote + '\n' + bare, previous);
+      expect(mixed.devices).toEqual({ A: 'known' });
+      expect(mixed.projected).toContain(remote + '\n' + bare + '?device=known');
+    });
+
+    it('looks up the bare origin once and preserves the saved origin on queue edits', () => {
+      const text = [remote, bare, bare, remote].join('\n');
+      let lookups = 0;
+      const refs = reconcileSessionRefsForText(text, undefined, () => {
+        lookups += 1;
+        return 'known';
+      });
+      expect(lookups).toBe(1);
+      expect(refs).toEqual([{ sessionId: 'A', deviceId: 'known' }]);
+      const entry = updateQueuedMessageText({ ...queuedMessage([]), sessionRefDevices: { A: 'known' } }, text);
+      expect(getAgentFacingText(entry, { sessionRead })).toContain(remote + '\n' + bare + '?device=known');
+    });
+  });
+
   it('binds the device frozen into the link even when the live lookup misses', () => {
     expect(
       reconcileSessionRefsForText(
@@ -920,7 +1010,7 @@ describe('properties from fix history', () => {
           const text = segments.map(([prose, link]) => `${prose}${renderLink(link)}`).join('') + ' ';
           const previous = Object.entries(hints).map(([sessionId, deviceId]) => ({ sessionId, deviceId }));
           const expected: Array<{ sessionId: string; messageClientId?: string; deviceId?: string }> = [];
-          const seen = new Set<string>();
+          const seen = new Map<string, number>();
           for (const [, link] of segments) {
             const sessionId = safeDecode(link.sessionId);
             if (!sessionId) continue;
@@ -931,15 +1021,16 @@ describe('properties from fix history', () => {
               if (param.key === 'device' && device === undefined) device = safeDecode(param.value);
             }
             const key = `${sessionId}\u0000${message ?? ''}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
+            const index = seen.get(key) ?? expected.length;
+            if (index < expected.length && (message || device)) continue;
+            seen.set(key, index);
             const deviceId = device ?? (Object.hasOwn(live, sessionId) ? live[sessionId] : undefined)
               ?? (Object.hasOwn(hints, sessionId) ? hints[sessionId] : undefined);
-            expected.push({
+            expected[index] = {
               sessionId,
               ...(message ? { messageClientId: message } : {}),
               ...(deviceId ? { deviceId } : {}),
-            });
+            };
           }
           const actual = reconcileSessionRefsForText(
             text,

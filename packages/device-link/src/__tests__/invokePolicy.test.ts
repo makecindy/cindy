@@ -205,10 +205,18 @@ describe('remote invoke policy boundaries', () => {
     }
     expect(resolveRemoteInvokeTimeoutMs('unknown:read', [], 'mobile')).toBeUndefined();
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true }], 'mobile')).toBe(30_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true }], 'desktop')).toBeUndefined();
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: false }], 'mobile')).toBe(120_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true, videoCompat: 'mp4' }], 'mobile')).toBe(120_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true, videoCompat: 'mp4' }], 'desktop')).toBe(120_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: false }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-image://s/a.png' }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-image://s/a.png', skipCache: true }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-image://s/a.png' }], 'mobile')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.mp4', fileExport: { action: 'status', transferId: 't1' } }], 'desktop')).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.mp4', fileExport: { action: 'status', transferId: 't1' } }], 'mobile')).toBe(30_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{}], 'desktop')).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{}], 'mobile')).toBe(30_000);
     expect(resolveRemoteInvokeTimeoutMs(FILE_PEER_CHANNEL, [{ action: 'open', connection: 'a', url: 'xdt-file://open?path=/a.webm', videoCompat: 'mp4' }], 'mobile')).toBe(120_000);
   });
   it('gives the read-only task copy estimate a longer budget than other copy requests', () => {
@@ -356,8 +364,15 @@ describe('remote invoke policy boundaries', () => {
     expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-skills', args: ['claude-code', { workingDir: '/repo', forceReload: true }] })).toBe(false);
     expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-skills', args: ['claude-code', { workingDir: '/repo' }] })).toBe(true);
 
-    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { sessionId: 's1', allowManagedPiPackagePreview: true }]))
-      .toEqual(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { allowManagedPiPackagePreview: true, sessionId: 's1' }]));
+    const commandBase = normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { sessionId: 's1', allowManagedPiPackagePreview: true }]);
+    expect(commandBase).toEqual(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { allowManagedPiPackagePreview: true, sessionId: 's1' }]));
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { forceReload: false }])).toEqual(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', undefined]));
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { forceReload: true }])).toEqual({
+      key: normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', undefined])!.key,
+      fresh: true,
+    });
+    expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-commands', args: ['pi', { forceReload: true }] })).toBe(false);
+    expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-commands', args: ['pi', { forceReload: false }] })).toBe(true);
     expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', null])).toBeNull();
     expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', new Date()])).toBeNull();
     expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', null])).toBeNull();
@@ -585,5 +600,14 @@ describe('properties from fix history', () => {
       ),
       { seed: 0x6c04, numRuns: 600 },
     );
+  });
+
+  it('classifies remote desktop sessions probe as background while keeping forceStop and lockScreen foreground', () => {
+    expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'sessions' }])).toBe(true);
+    expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'forceStop' }])).toBe(false);
+    expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'lockScreen' }])).toBe(false);
+    expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, [{ op: 'sessions' }])).toBe('background');
+    expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, [{ op: 'forceStop' }])).toBe('foreground');
+    expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, [{ op: 'lockScreen' }])).toBe('foreground');
   });
 });

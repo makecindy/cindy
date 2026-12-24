@@ -993,6 +993,36 @@ describe('orcaTeamStore', () => {
     await expect(isOrphanedTeamInit('team-orphan')).resolves.toBe(false);
   });
 
+  it('hydrates local and remote Worker identities for activity replay from a cold database', async () => {
+    const { ensureSessionFlagRegistryLoaded, isPersistedOrcaWorkerSessionSync } = await import('../sessionFlagRegistry.js');
+    const { SessionActivityRelay } = await import('../../agent-island/sessionActivityRelay.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner-worker-activity');
+    await seedOrcaWorkers(client);
+    await client.exec(
+      'UPDATE sessions SET orca_role = NULL, orca_remote_lead = ? WHERE id = ?',
+      [JSON.stringify({ leadDeviceId: 'lead-device', leadSessionId: 'remote-lead' }), 'worker-session-2'],
+    );
+    await ensureSessionFlagRegistryLoaded();
+    const emit = vi.fn();
+    const relay = new SessionActivityRelay(emit, { isOrcaWorker: isPersistedOrcaWorkerSessionSync });
+    try {
+      for (const sessionId of ['worker-session-1', 'worker-session-2', 'lead-session-1']) {
+        relay.replay([{
+          sessionId, phase: 'completed', compactDetail: '', attention: true,
+          startedAtMs: 1, lastActivityAtMs: 2, recordStatus: 'active',
+          currentActionSummary: '', workflow: null, turnGeneration: null,
+          gracefulStopState: 'none', source: 'live',
+        }], emit);
+      }
+      expect(emit.mock.calls.map(([payload]) => [payload.sessionId, payload.attention])).toEqual([
+        ['worker-session-1', false], ['worker-session-2', false], ['lead-session-1', true],
+      ]);
+    } finally {
+      relay.dispose();
+    }
+  });
+
   it('persists hidden_at and marks hidden flag registry for hidden local and remote proxy Workers', async () => {
     const { addRemoteWorker } = await import('../orcaTeamStore.js');
     const { OwnerSessionStorage } = await import('../sessionStorageAdapter.js');
@@ -1144,6 +1174,7 @@ describe('orcaTeamStore', () => {
         active_turn_started_at INTEGER,
         active_turn_pid INTEGER,
         last_turn_ended_at INTEGER,
+        last_turn_inbox_policy TEXT,
         list_preview TEXT,
         list_preview_role TEXT,
         list_message_count INTEGER,
