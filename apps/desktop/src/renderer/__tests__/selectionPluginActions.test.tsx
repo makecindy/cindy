@@ -242,6 +242,31 @@ describe('message.selection plugin actions in SelectionQuoteButton', () => {
     expect(pluginActionCalls()[0]![1]).toMatchObject({ selection: secondAnswer });
   });
 
+  it('updates the snapshot when a keyboard selection change shrinks the same AI reply', async () => {
+    const rangeRectDescriptor = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects');
+    Object.defineProperty(Range.prototype, 'getClientRects', {
+      configurable: true,
+      value: () => [new DOMRect(120, 100, 160, 20)],
+    });
+    try {
+      await renderStream();
+      const answer = screen.getByText(reply);
+      const selection = selectText(answer);
+      const textNode = document.createTreeWalker(answer, NodeFilter.SHOW_TEXT).nextNode()!;
+      act(() => {
+        selection.extend(textNode, firstAnswer.length);
+        document.dispatchEvent(new Event('selectionchange'));
+      });
+      expect(selection.toString()).toBe(firstAnswer);
+      fireEvent.click(screen.getByRole('button', { name: 'Annotate selection' }));
+      await waitFor(() => expect(pluginActionCalls()).toHaveLength(1));
+      expect(pluginActionCalls()[0]![1]).toMatchObject({ selection: firstAnswer });
+    } finally {
+      if (rangeRectDescriptor) Object.defineProperty(Range.prototype, 'getClientRects', rangeRectDescriptor);
+      else delete (Range.prototype as { getClientRects?: unknown }).getClientRects;
+    }
+  });
+
   it('hides plugin actions for cross-message selections while the original cross-message quote keeps working', async () => {
     await renderStream();
     selectText(screen.getByText(userText), screen.getByText(reply));

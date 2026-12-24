@@ -316,7 +316,14 @@ export function SelectionQuoteButton({
     };
     const onSelectionChange = () => {
       const sel = window.getSelection();
-      if ((!sel || sel.isCollapsed) && anchorRef.current) setAnchor(null);
+      if (!sel || sel.isCollapsed) {
+        cancelAnimationFrame(selectionFrame);
+        if (anchorRef.current) setAnchor(null);
+        return;
+      }
+      if (!anchorRef.current) return;
+      cancelAnimationFrame(selectionFrame);
+      setAnchor(readSelectionInStream());
     };
     const onScrollOrResize = () => {
       if (anchorRef.current) setAnchor(null);
