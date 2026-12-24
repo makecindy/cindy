@@ -7,6 +7,7 @@ import { sanitizeClaudeProjectKey } from '@cindy/maker-core';
 
 import { createProviderToolResultsInterceptor } from '../providerToolResults.js';
 import type { TunnelHttpRequest } from '../tunnel.js';
+import { LEGACY_WORKSPACE_SEGMENTS, namedWorkspaceSegments } from '../../workspaceNames.js';
 
 const tempDirs: string[] = [];
 
@@ -74,6 +75,35 @@ describe('createProviderToolResultsInterceptor', () => {
     expect(body.result.content[0].text).toContain('2\tline-two');
     expect(body.result.content[0].text).toContain('3\tline-three');
     expect(body.result.content[0].text).not.toContain('line-four');
+  });
+
+  it('reads results saved under either directory layout of the same task, never those of another task', async () => {
+    const root = await makeTempDir();
+    const controllerKey = '0123456789abcdef';
+    const configDir = path.join(root, 'claude-home');
+    const mirrorOf = (task: string) => path.join(root, 'workspaces', controllerKey, task, 'fs');
+    const layouts = [LEGACY_WORKSPACE_SEGMENTS, namedWorkspaceSegments(controllerKey)];
+    const dirOf = (task: string, segments: readonly string[]) => path.join(mirrorOf(task), 'workspace', ...segments);
+    await Promise.all(['t1', 't2'].map((task) => fs.mkdir(mirrorOf(task), { recursive: true })));
+    const save = async (task: string, segments: readonly string[]) => {
+      const project = path.join(await fs.realpath(mirrorOf(task)), path.relative(mirrorOf(task), dirOf(task, segments)));
+      const file = path.join(configDir, 'projects', sanitizeClaudeProjectKey(project), 'sid', 'tool-results', 'big.txt');
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, `saved by ${task}`, 'utf8');
+      return file;
+    };
+    for (const current of layouts) {
+      const shadowDir = dirOf('t1', current);
+      await fs.mkdir(shadowDir, { recursive: true });
+      const intercept = createProviderToolResultsInterceptor({
+        shadowDir, mirrorRoot: mirrorOf('t1'), getClaudeConfigDirs: () => [configDir], isAuthorized: () => true,
+      });
+      for (const saved of layouts) {
+        const own = await intercept(mcpCallRequest('Read', { file_path: await save('t1', saved) }));
+        expect(own?.body?.toString('utf8')).toContain('saved by t1');
+        expect(await intercept(mcpCallRequest('Read', { file_path: await save('t2', saved) }))).toBeNull();
+      }
+    }
   });
 
   it.each(['', '-private-hash'])('does not intercept truncated project keys with suffix %j', async (suffix) => {

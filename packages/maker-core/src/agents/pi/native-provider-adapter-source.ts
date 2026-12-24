@@ -1,3 +1,5 @@
+import { isInputItemLimitRejection } from '@cindy/maker-shared/context-overflow-error';
+
 export function nativeProviderAdapterAliases(
   nativeProviders: Array<{ id: string; name: string; adapterProvider?: string; apiKeyEnvVar?: string;
     sourceProviderId?: string; api?: string; headers?: Record<string, string>;
@@ -84,6 +86,15 @@ function parseCindyProviderRefreshSnapshot(raw: unknown, nonce: string): CindyPr
       ...(alias.models ? { models: alias.models.map((model: any) => ({ id: model.id, grant: model.grant })) } : {}) });
   }
   return { nonce, env, aliases };
+}
+
+const cindyInputItemLimit = ${isInputItemLimitRejection.toString()};
+function cindyAdapterError(error: any, alias: CindyAdapterAlias) {
+  const prefix = alias.provider + ' API error (400):';
+  const text = typeof error.errorMessage === 'string' ? error.errorMessage.trimStart() : '';
+  return { ...error, provider: alias.id,
+    ...(alias.provider !== alias.id && text.startsWith(prefix) && cindyInputItemLimit(text, alias.provider)
+      ? { errorMessage: alias.id + text.slice(alias.provider.length) } : {}) };
 }
 
 async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any) {
@@ -297,7 +308,7 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
           for await (const event of events) yield { ...event,
             ...(event.partial ? { partial: { ...event.partial, provider: alias.id } } : {}),
             ...(event.message ? { message: { ...event.message, provider: alias.id } } : {}),
-            ...(event.error ? { error: { ...event.error, provider: alias.id } } : {}),
+            ...(event.error ? { error: cindyAdapterError(event.error, alias) } : {}),
           };
         })();
       });
@@ -430,6 +441,8 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
       // public refresh so the receipt reflects the final provider snapshot.
       const final = await ctx.modelRegistry.refresh({ allowNetwork: false });
       if (final?.aborted || final?.errors?.size) throw new Error('Native provider adapter refresh failed');
+      process.env.CINDY_PI_NATIVE_PROVIDER_ADAPTERS = JSON.stringify(aliases);
+      process.env.CINDY_PI_SECRET_ENV_NAMES = JSON.stringify([...secretEnvNames]);
       installCacheRequests(ctx);
     },
   };

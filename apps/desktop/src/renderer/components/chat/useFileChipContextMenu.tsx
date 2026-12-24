@@ -1,7 +1,7 @@
-import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { shouldShowOpenPathError, type PluginFileOpener } from '../../../shared/openPathResult';
 import { isDangerousAttachmentName } from '../../../shared/attachmentSafety';
 
-import { lazy, Suspense, useRef, useState, type ReactElement } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactElement } from 'react';
 import {
   AppWindow,
   ClipboardCopy,
@@ -13,12 +13,14 @@ import {
   Globe,
   Package,
   PanelRight,
+  Puzzle,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { openCindyPackageFile } from '@/cindy-brain/importCindyFile';
 import { isCindyPackageFilePath } from '../../../shared/cindyFile';
 
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { formatFileLocation, type FileLocation } from '@/lib/fileLocation';
 import {
@@ -49,6 +51,41 @@ import { isSeparateLinkActivation, linkMenuPosition } from './linkInteraction';
 const SourcePreview = lazy(() =>
   import('./TextLightbox').then((module) => ({ default: module.TextLightbox })),
 );
+
+function PluginOpenItems({ path, close }: { path: string; close: () => void }) {
+  const { t } = useTranslation();
+  const [owner] = useState(getDataOwnerGeneration);
+  const [plugins, setPlugins] = useState<PluginFileOpener[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void window.electronAPI.listFileOpeners(path).then(
+      (items) => {
+        if (active && isDataOwnerGenerationCurrent(owner)) setPlugins(items);
+      },
+      () => {
+        if (active && isDataOwnerGenerationCurrent(owner)) toast.error(t('chat.markdownRenderer.openLinkFailed'));
+      },
+    );
+    return () => { active = false; };
+  }, [path, owner, t]);
+
+  async function open(instanceId: string) {
+    close();
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    const opened = await window.electronAPI.openWithPlugin(path, instanceId).catch(() => false);
+    if (!opened && isDataOwnerGenerationCurrent(owner)) {
+      toast.error(t('chat.markdownRenderer.openWithAppFailed'));
+    }
+  }
+
+  return plugins.map(({ instanceId, name }) => (
+    <DropdownMenuItem key={instanceId} onClick={() => void open(instanceId)}>
+      <Puzzle className="mr-2 h-4 w-4" />
+      <span className="max-w-64 truncate">{t('chat.media.openWithPlugin', { name })}</span>
+    </DropdownMenuItem>
+  ));
+}
 
 export interface UseFileChipContextMenu {
   onContextMenu: (e: React.MouseEvent) => void;
@@ -315,6 +352,14 @@ export function useFileChipContextMenu({
               ) : null}
             </>
           )}
+          {menuPos && location && canOpenWithDefault && !remoteOrigin &&
+          (!sessionFileCtx.sessionId || sessionFileCtx.localConfirmed === true) ? (
+            <PluginOpenItems
+              key={location.absPath}
+              path={location.absPath}
+              close={() => setMenuPos(null)}
+            />
+          ) : null}
           {hasOpenActions ? <DropdownMenuSeparator /> : null}
           <DropdownMenuItem onClick={run(handleReveal)}>
             {remoteOrigin ? (

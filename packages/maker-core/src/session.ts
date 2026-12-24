@@ -263,6 +263,7 @@ export interface SessionSendOptions extends SendOptions {
   onTurnReserved?: (turnGeneration: number) => void;
   onDispatching?: () => void;
   onProviderDispatch?: () => void;
+  onProviderDispatchRejected?: (message?: string) => void;
 }
 
 export interface SessionTurnLifecycleObserver {
@@ -843,6 +844,10 @@ export class Session {
 
   dismissAsyncQuestionsForUserInput(): void { this.asyncUserQuestions.expire('superseded'); }
 
+  hasPendingAsyncQuestions(): boolean {
+    return this.asyncUserQuestions.hasPending();
+  }
+
   manageAsyncUserQuestions(input: { action: 'list' } | { action: 'withdraw'; request_ids: string[]; reason: string }) {
     if (this.getStatus() !== 'active' || this.terminationStarted) throw new Error('No active question session');
     return input.action === 'list'
@@ -875,6 +880,7 @@ export class Session {
       onAccepted,
       onDispatching,
       onProviderDispatch,
+      onProviderDispatchRejected,
       onTurnReserved,
       resolveAutoReviewUserIntent,
       ...handleOpts
@@ -1105,6 +1111,7 @@ export class Session {
       } catch (e) {
         if (e instanceof TurnDispatchRejectedError) {
           dispatchConfirmedUndispatched = true;
+          onProviderDispatchRejected?.(e.message);
           if (remotePolicyMode && !reservation.cancelled) {
             const unsupported = new TurnPermissionPolicyUnsupportedError(this.agentKind, remotePolicyMode);
             if (e.message === unsupported.message) throw unsupported;
@@ -2272,6 +2279,33 @@ export class Session {
       throw err;
     }
     return this.handle.navigateSessionTree(entryId, options);
+  }
+
+  get supportsGuardedNavigation(): boolean {
+    return !this.agentDeviceId && !this.remoteHostId && this.agentKind === 'pi' &&
+      this.capabilities.sessionTree?.supported === true &&
+      this.handle.navigationDispatchGuard === true && !!this.handle.navigateSessionTree;
+  }
+
+  async navigateSessionTreeWithGuard(
+    entryId: string,
+    options: NavigateSessionTreeOptions | undefined,
+    beforeDispatch: () => void,
+  ): Promise<NavigateSessionTreeResult> {
+    if (!this.supportsGuardedNavigation || !this.handle.navigateSessionTree) {
+      throw new NotSupportedError('sessionTree', { supported: false, reason: 'not-implemented' });
+    }
+    this.ensureActive();
+    if (this.isTurnRunning()) {
+      const err = new Error('SESSION_RUNNING: 会话进行中，无法切换分支');
+      (err as { code?: string }).code = 'SESSION_RUNNING';
+      throw err;
+    }
+    return this.handle.navigateSessionTree(entryId, options, () => {
+      this.ensureActive();
+      if (this.isTurnRunning()) throw new Error('SESSION_RUNNING');
+      beforeDispatch();
+    });
   }
 
   getFastMode(): boolean | 'ultrafast' | null {

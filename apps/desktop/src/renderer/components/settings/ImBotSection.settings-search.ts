@@ -42,6 +42,15 @@ export const imBotSettings = defineSettings({
     descriptionKey: 'settings.imBot.list.projectsHint',
     sectionKey: 'settings.sections.imBot',
   },
+  changeAll: {
+    id: 'imBot.changeAll',
+    tab: 'im-bot',
+    targetId: 'im-bot-change-all-models',
+    titleKey: 'settings.imBot.changeAll.title',
+    descriptionKey: 'settings.imBot.changeAll.hint',
+    sectionKey: 'settings.sections.imBot',
+    keywordKeys: ['settings.imBot.changeAll.tasks', 'settings.imBot.changeAll.tasksHint', 'settings.imBot.changeAll.projectsHint', 'settings.imBot.changeAll.unchanged', 'settings.tina.chat.title'],
+  },
   cindy: {
     id: 'imBot.cindy',
     isVisible: showCindyGroup,
@@ -91,6 +100,21 @@ export const imBotSettings = defineSettings({
       'settings.remoteControl.hook.feishu.settingsDescription',
     ],
     aliases: ['Feishu', 'Lark', '飞书', 'Feishu bot', 'Lark bot'],
+  },
+  cindyFeishuGroupSettings: {
+    id: 'imBot.cindy.feishu.groupSettings',
+    isVisible: (identity) => identity.mode === 'cloud' && showCindyGroup(identity),
+    fallbackTargetId: 'cindy-im-feishu',
+    tab: 'im-bot',
+    targetId: 'cindy-im-feishu-group-settings',
+    titleKey: 'settings.remoteControl.hook.feishu.groupSettings.title',
+    sectionKey: 'settings.imBot.groups.cindy',
+    keywordKeys: [
+      'settings.remoteControl.hook.feishu.groupSettings.requireMention',
+      'settings.remoteControl.hook.feishu.groupSettings.alwaysUseThread',
+      'settings.remoteControl.hook.feishu.groupSettings.overrides',
+    ],
+    aliases: ['Feishu group', 'Lark thread', '飞书群聊', '话题回复'],
   },
   cindyFeishuWorkingDevice: {
     id: 'imBot.cindy.feishu.workingDevice',

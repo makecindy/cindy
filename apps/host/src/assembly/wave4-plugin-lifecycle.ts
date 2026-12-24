@@ -159,6 +159,9 @@ export const wave4PluginLifecycle = {
       'result.history[]': shape('eventId type at releaseId version submissionId revision reason', 'pluginStatus'),
       'result.history[].revision': shape('releaseId sha256 displayUpdatedAt') },
     'plugin-contributions:submission': release('result'),
+    'plugin-contributions:handoff-issue': { result: shape('version instance challenge') },
+    'plugin-contributions:handoff-accept': { result: shape('accepted') },
+    'plugin-contributions:handoff-return': { 'result|0': shape('version handoffId instance drained') },
     'plugin-contributions:releases': { result: shape('releases nextCursor queriedAt'), ...release('result.releases[]') },
     'plugin-publisher:resolve-confirm': {
       result: { handled: 'required' } satisfies ResultFields<{ handled: boolean }>,

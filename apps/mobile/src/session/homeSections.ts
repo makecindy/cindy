@@ -11,6 +11,7 @@ import {
   automationGroupKey,
   compareSessionListStrings,
   groupAutomationListItems,
+  inboxAutoRuns,
   belongsInImSidebarGroup,
   isImSidebarSession,
 } from '@cindy/maker-shared/session-list';
@@ -564,8 +565,7 @@ function sortSessionItems(
       || compareSessionListStrings(a.item.session.id, b.item.session.id)).map(entry => entry.item);
   }
   if (options.sortBy === 'created') {
-    return items.slice().sort((a, b) =>
-      sessionCreatedMs(b) - sessionCreatedMs(a) || compareSessionListStrings(a.session.id, b.session.id));
+    return sortByNewest(items, sessionCreatedMs, item => item.session.id);
   }
   return items.slice().sort((a, b) =>
     compareSessionListStrings(b.lastActivityAt, a.lastActivityAt) || compareSessionListStrings(a.session.id, b.session.id));
@@ -598,10 +598,16 @@ function sortHomeRowsByTaskSort(rows: HomeTaskRow[], options: HomeSectionOptions
       || compareSessionListStrings(a.row.key, b.row.key)).map(entry => entry.row);
   }
   if (options.sortBy === 'created') {
-    return rows.slice().sort((a, b) =>
-      homeRowCreatedMs(b) - homeRowCreatedMs(a) || compareSessionListStrings(a.key, b.key));
+    return sortByNewest(rows, homeRowCreatedMs, row => row.key);
   }
   return rows.slice().sort(compareHomeRowsByActivityDesc);
+}
+
+function sortByNewest<T>(items: readonly T[], timestamp: (item: T) => number, key: (item: T) => string): T[] {
+  if (items.length < 2) return items.slice();
+  return items.map(item => ({ item, time: timestamp(item) }))
+    .sort((a, b) => b.time - a.time || compareSessionListStrings(key(a.item), key(b.item)))
+    .map(entry => entry.item);
 }
 
 function homeRowCreatedMs(row: HomeTaskRow): number {
@@ -700,7 +706,7 @@ export function buildInboxHomeSections(
   const ctx = collectInboxHomePriorityContext(items, priorityContext.runningSessionIds, {
     heldPriorityRanks: new Map(priorityContext.heldPriorityRanks),
     recentlyViewedAtMs: new Map(priorityContext.recentlyViewedAtMs),
-  });
+  }, priorityContext.offlineSignals);
   for (const section of original) {
     if (section.key === 'pinned') continue;
     for (const row of section.data) {
@@ -713,7 +719,9 @@ export function buildInboxHomeSections(
             projectAliases, orcaLeadFollowingKeys: extraFollowingSessionKeys,
           }),
           teammate: isTeammateOwnInboxTask(task as RemoteSession),
-          turnInboxPolicy: item.liveActivity?.turnInboxPolicy,
+          turnInboxPolicy: item.liveActivity?.turnInboxPolicy
+            ?? priorityContext.offlineSignals?.get(task.id)?.turnInboxPolicy,
+          autoRuns: inboxAutoRuns(item.scheduleInfo),
         }, nowMs);
         if (!group) continue;
         if (group === 'inbox' && inboxCompletePreviewIds?.has(task.id)) continue;

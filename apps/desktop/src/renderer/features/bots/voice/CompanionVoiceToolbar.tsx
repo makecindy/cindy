@@ -170,6 +170,7 @@ export function CompanionVoiceToolbar(props: Props) {
       ['connecting', 'microphone', 'listening', 'thinking', 'preparing', 'speaking'].includes(
         state.phase,
       ));
+  const speechUnsupported = state.error === 'companionSpeechUnsupported';
   const status = props.blocked
     ? 'confirmation'
     : reconnecting
@@ -182,7 +183,9 @@ export function CompanionVoiceToolbar(props: Props) {
             ? 'question'
             : props.questionElsewhere && state.phase === 'listening'
               ? 'questionElsewhere'
-              : state.phase;
+              : speechUnsupported
+                ? 'notStarted'
+                : state.phase;
   const waiting = [
     'loading',
     'connecting',
@@ -413,6 +416,14 @@ export function CompanionVoiceToolbar(props: Props) {
                         {[props.bot.deviceName, props.bot.projectName].filter(Boolean).join(' · ')}
                       </span>
                     ) : null}
+                    {state.serverModel ? (
+                      <span
+                        className="min-w-0 shrink truncate text-11 text-[var(--text-tertiary)]"
+                        title={state.serverModel}
+                      >
+                        {state.serverModel}
+                      </span>
+                    ) : null}
                     <span className="shrink-0 text-11 text-[var(--text-tertiary)]" aria-hidden="true">
                       ·
                     </span>
@@ -509,9 +520,11 @@ export function CompanionVoiceToolbar(props: Props) {
                   {t(
                     state.unsent || state.questionDraft
                       ? 'bots.voiceMode.retrySend'
-                      : disconnected
-                        ? 'bots.voiceMode.reconnect'
-                        : 'bots.voiceMode.resume',
+                      : speechUnsupported
+                        ? 'bots.retry'
+                        : disconnected
+                          ? 'bots.voiceMode.reconnect'
+                          : 'bots.voiceMode.resume',
                   )}
                 </Button>
               ) : canInterrupt ? (

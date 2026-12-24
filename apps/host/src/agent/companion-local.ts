@@ -108,6 +108,7 @@ export type HostCompanionProfilePorts = Pick<HostCompanionLocalPorts,
 export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompanionProfilePorts & {
   captureOwner(): BotDirectoryOwner;
   readProfile?(client: DbClient, botId: string): Promise<T>;
+  readBotCreationDraft?: Parameters<typeof createBotProfileWriter>[0]['readBotCreationDraft'];
   queueBotInvitation?(botId: string): void;
   assertCommittedInvitationWritable?: () => void;
   readBotInvitationLocale?(raw: unknown): SupportedLocale;
@@ -115,6 +116,7 @@ export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompa
   return createBotProfileWriter<T | undefined>({
     captureOwner: ports.captureOwner, legacyUserDataDir: () => ports.profileDir,
     readProfile: ports.readProfile ?? (async () => undefined),
+    readBotCreationDraft: ports.readBotCreationDraft,
     queueBotInvitation: ports.queueBotInvitation,
     assertCommittedInvitationWritable: ports.assertCommittedInvitationWritable,
     readBotInvitationLocale: ports.readBotInvitationLocale,
@@ -126,13 +128,15 @@ export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompa
       const [profile] = await owner.client.drizzle.select({ name: botProfiles.displayName })
         .from(botProfiles).where(eq(botProfiles.id, id)).limit(1);
       owner.assertCurrent();
-      if (profile) await prepareBotProjectWorkspace({ botId: id, displayName: profile.name, ownerRoot: owner.userDataDir },
-        createHostCompanionProjectNamer(owner, ports.onProjectAliasesChanged));
+      if (profile) await prepareBotProjectWorkspace({
+        botId: id, displayName: profile.name, ownerRoot: owner.userDataDir, assertWritable: owner.assertCurrent,
+      }, createHostCompanionProjectNamer(owner, ports.onProjectAliasesChanged));
     },
     async onProjectModeChanged(id, displayName, _config, owner) {
       owner.assertCurrent();
-      await prepareBotProjectWorkspace({ botId: id, displayName, ownerRoot: owner.userDataDir },
-        createHostCompanionProjectNamer(owner, ports.onProjectAliasesChanged));
+      await prepareBotProjectWorkspace({
+        botId: id, displayName, ownerRoot: owner.userDataDir, assertWritable: owner.assertCurrent,
+      }, createHostCompanionProjectNamer(owner, ports.onProjectAliasesChanged));
     },
     async onProjectRenamed(id, name, oldName, owner) {
       owner.assertCurrent();

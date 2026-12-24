@@ -20,7 +20,7 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/plugin-engines/list', '/api/plugin-engines/usage',
     '/api/agents/codex-runtime-route', '/api/model-access', '/api/usage/model-pricing', '/api/usage/reference-model-pricing',
     '/api/interactions/pending', '/api/input/projection', '/api/agent-commands', '/api/agent-skills', '/api/capabilities',
-    '/api/right-sidebar-tabs/list',
+    '/api/right-sidebar-tabs/list', '/api/bots/list', '/api/bots/get',
     '/api/terminal/list-available-shells', '/api/terminal/get-default-shell-pref',
     '/api/model-groups/get', '/api/model-groups/resolve', '/api/model-groups/get-session-binding',
     '/api/model-groups/switch-offer', '/api/model-groups/decisions', '/api/model-groups/settings-read',
@@ -279,6 +279,12 @@ export function createHostService(deps) {
     if (url.pathname === '/api/sessions/delete') {
         return { status: 200, body: await deps.deleteSession(String(body.sessionId ?? '')) };
     }
+    if (url.pathname === '/api/bots/list') {
+        return { status: 200, body: await deps.bots.list(body) };
+    }
+    if (url.pathname === '/api/bots/get') {
+        return { status: 200, body: await deps.bots.get(body?.botId) };
+    }
     if (url.pathname === '/api/sessions/get') {
         return readScopedHostSession(deps, body, context.trustedNativeClient);
     }
@@ -401,17 +407,27 @@ export function createHostService(deps) {
             return { status: 400, body: { error: 'invalid_confirmation' } };
         }
         const kind = url.pathname === '/api/ghosts/confirm/resolve' ? 'confirm' : 'install';
+        const rawDefer = body?.deferAfterEngineTurns;
+        if (rawDefer !== undefined && (typeof rawDefer !== 'boolean' || kind !== 'install' || !context.resolveDocumentConfirmation)) {
+            return { status: 400, body: { error: 'invalid_confirmation' } };
+        }
+        const defer = rawDefer === true;
+        if (defer && (cancellingConfirmation || body?.confirmed !== true)) {
+            return { status: 400, body: { error: 'invalid_confirmation' } };
+        }
         if (context.resolveDocumentConfirmation) {
             if (context.trustedNativeClient !== true) {
                 throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
             }
             const answering = body?.cancel === undefined && typeof body?.confirmed === 'boolean';
-            if (typeof body?.requestId !== 'string' || !body.requestId || (!cancellingConfirmation && !answering))
+            if (typeof body?.requestId !== 'string' || !body.requestId || (!cancellingConfirmation && !answering)
+                || (cancellingConfirmation && rawDefer !== undefined))
                 return { status: 400, body: { error: 'invalid_confirmation' } };
-            return { status: 200, body: { handled: context.resolveDocumentConfirmation(
-                kind, body.requestId, body.confirmed, cancellingConfirmation) } };
+            return { status: 200, body: { handled: defer
+                ? context.resolveDocumentConfirmation(kind, body.requestId, body.confirmed, false, true)
+                : context.resolveDocumentConfirmation(kind, body.requestId, body.confirmed, cancellingConfirmation) } };
         }
-        if (typeof body.requestId !== 'string' || typeof body.confirmed !== 'boolean' || body?.cancel !== undefined)
+        if (typeof body.requestId !== 'string' || typeof body.confirmed !== 'boolean' || body?.cancel !== undefined || rawDefer !== undefined)
             return { status: 400, body: { error: 'invalid_confirmation' } };
         return { status: 200, body: { handled: deps.resolvePluginConfirmation(context.caller,
             kind, body.requestId, body.confirmed) } };

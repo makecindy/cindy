@@ -1,4 +1,4 @@
-import type { RsbWindowTabSnapshot } from './rightSidebarWindow.js';
+import type { RsbPluginPreview, RsbWindowTabSnapshot } from './rightSidebarWindow.js';
 
 export interface SidebarTabWindowContext {
   workdir: string | null;
@@ -19,15 +19,27 @@ export interface SidebarTabWindowAssignment {
   context: SidebarTabWindowContext;
 }
 
+export interface SidebarTabPluginPreviewNavigation {
+  sessionId: string;
+  url: string;
+  pluginPreview: RsbPluginPreview;
+}
+
+type SidebarTabWindowFocusPatch = Record<string, unknown> & {
+  pluginPreviewNavigation?: SidebarTabPluginPreviewNavigation;
+};
+
 export interface SidebarTabWindowAssignmentPayload extends SidebarTabWindowAssignment {
   handoff: RsbWindowTabSnapshot | null;
   revealTabId?: string;
-  revealStatePatch?: Record<string, unknown>;
+  revealStatePatch?: SidebarTabWindowFocusPatch;
 }
+
+export type SidebarTabWindowFocusResult = boolean | 'preview-slot-conflict';
 
 export interface SidebarTabWindowFocusOptions {
   userInitiated?: boolean;
-  statePatch?: Record<string, unknown>;
+  statePatch?: SidebarTabWindowFocusPatch;
 }
 
 export interface SidebarTabWindowOpenRequest {
@@ -45,9 +57,12 @@ export interface SidebarTabReturnSnapshot {
   tab: { id: string; kind: string; state: unknown };
 }
 
+export type SidebarReturnPhase = 'prepare' | 'cancel';
+
 export interface SidebarTabWindowMergeBackRequest {
   tabId: string;
   snapshot: SidebarTabReturnSnapshot | null;
+  phase?: SidebarReturnPhase;
 }
 
 export interface SidebarTabWindowAdoptRequest {
@@ -66,7 +81,10 @@ export interface SidebarTabWindowEntryState {
   sessionId: string | null;
   open: boolean;
   topicKey?: string;
+  previewSlot?: SidebarTabPreviewSlot;
 }
+
+export type SidebarTabPreviewSlot = Pick<RsbPluginPreview, 'instanceId' | 'ownerStamp'> & { slot: string };
 
 export type SidebarTabWindowsState = Record<string, SidebarTabWindowEntryState>;
 
@@ -75,6 +93,7 @@ export interface SidebarTabReturnedPayload {
   tabId: string;
   snapshot: SidebarTabReturnSnapshot | null;
   reason: 'merge' | 'crash' | 'closed';
+  preview?: SidebarTabPluginPreviewNavigation;
 }
 
 export interface RightSidebarTabsChangedPayload {

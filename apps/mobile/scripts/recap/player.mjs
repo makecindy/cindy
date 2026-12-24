@@ -1,4 +1,4 @@
-import { analyzeYear, storyFrames, storyWords, cursorPosition } from '@usage/recapStory';
+import { prepareYearRecap, storyFrames, storyWords, cursorPosition } from '@usage/recapStory';
 import { buildYearRecaps, recapScenes, sceneDuration } from '@usage/yearRecap';
 import { recapThemes } from '@usage/recapThemes';
 import { createRecapMovie } from '@usage/recapMovie';
@@ -13,8 +13,18 @@ const fail = () => emit({ type: 'error' });
 const clock = (ms) => Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0');
 const pauseFrame = () => new Promise((r) => requestAnimationFrame(r));
 const makeCanvas = () => document.createElement('canvas');
+function classifyExportError(error) {
+  const text = error instanceof Error ? error.message : String(error ?? '');
+  if (/insecure context/i.test(text)) return 'insecure-context';
+  if (/VideoEncoder is not available|AudioEncoder is not available/i.test(text))
+    return 'encoder-unavailable';
+  if (/encoder configuration|not supported|unsupported/i.test(text)) return 'codec-unsupported';
+  if (/timeout/i.test(text)) return 'timeout';
+  if (/memory|alloc/i.test(text)) return 'oom';
+  return 'unknown';
+}
 
-window.loadRecap = async ({ history, year, locale, source, reduced, copy, connections }) => {
+window.loadRecap = async ({ history, year, locale, source, partial, reduced, copy, connections }) => {
   const t = RECAP_LABELS[locale] || RECAP_LABELS[locale.startsWith('zh') ? 'zh-CN' : 'en'];
   const canvas = byId('canvas'),
     progress = byId('progress'),
@@ -29,7 +39,6 @@ window.loadRecap = async ({ history, year, locale, source, reduced, copy, connec
   selector.disabled = years.length === 1;
   selector.setAttribute('aria-label', t.year);
   const words = storyWords((k) => t[k.split('.').pop()]);
-  words.connected = source;
   let data,
     scenes,
     theme = 'story',
@@ -60,7 +69,7 @@ window.loadRecap = async ({ history, year, locale, source, reduced, copy, connec
   };
   function title() {
     return [
-      source,
+      data.desk?.partial && !partial ? source + ' · ' + t.partial : source,
       data.first.replaceAll('-', '.') + ' – ' + data.through.replaceAll('-', '.'),
       t.includesCache,
     ].join('   /   ');
@@ -142,9 +151,8 @@ window.loadRecap = async ({ history, year, locale, source, reduced, copy, connec
     }
   }
   async function changeYear(value) {
-    data = years.find((row) => row.year === value) || years[0];
+    data = prepareYearRecap(years.find((row) => row.year === value) || years[0], history, connections);
     selector.value = data.year;
-    data.story = analyzeYear(data, history, connections);
     if (!data.story && theme === 'story') theme = 'mountains';
     scenes = storyFrames(data, recapScenes(data, locale, t), words, locale);
     total = elapsed = 0;
@@ -290,13 +298,14 @@ window.loadRecap = async ({ history, year, locale, source, reduced, copy, connec
   window.exportRecap = async (kind, id) => {
     const post = (msg) => emit({ ...msg, id });
     if (!movie || job) {
-      post({ type: 'error' });
+      post({ type: 'error', stage: 'guard', code: 'unknown' });
       return;
     }
     pause();
     job = new AbortController();
     job.id = id;
     const { signal } = job;
+    let stage = kind === 'poster' ? 'poster' : 'encode';
     document.body.inert = true;
     try {
       let blob;
@@ -323,8 +332,10 @@ window.loadRecap = async ({ history, year, locale, source, reduced, copy, connec
         });
         blob = output.blob;
       }
+      stage = 'empty';
       if (!blob?.size) throw Error('Empty');
       signal.throwIfAborted();
+      stage = 'transfer';
       post({ type: 'start', year: data.year, size: blob.size, mime: blob.type });
       for (let at = 0; at < blob.size; at += 192 * 1024) {
         const chunk = await new Promise((ok, no) => {
@@ -345,8 +356,12 @@ window.loadRecap = async ({ history, year, locale, source, reduced, copy, connec
       }
       signal.throwIfAborted();
       post({ type: 'end' });
-    } catch {
-      post({ type: signal.aborted ? 'cancelled' : 'error' });
+    } catch (error) {
+      post(
+        signal.aborted
+          ? { type: 'cancelled' }
+          : { type: 'error', stage, code: classifyExportError(error) },
+      );
     } finally {
       job = resume = null;
       document.body.inert = false;

@@ -2,7 +2,7 @@ import type { MigrationRecord } from './journal';
 
 type ScopeJournal = {
   assertCurrent(): void;
-  save(record: MigrationRecord): void;
+  save(record: MigrationRecord, beforeWrite?: () => void): void;
 };
 
 type MoveScopePorts<Journal extends ScopeJournal, Database, Executor> = {
@@ -12,11 +12,13 @@ type MoveScopePorts<Journal extends ScopeJournal, Database, Executor> = {
   executor: Executor;
   currentExecutor(): Executor;
   caller: { controllerDeviceId: string; sharedTask?: unknown } | null;
-  readSettings(): { remoteControlEnabled: boolean; revokedControllers: readonly string[] };
   isSharedTaskPeer(deviceId: string): boolean;
   checkRequest?: () => void;
   checkOperation?: () => void;
-};
+} & (
+  | { readSettings(): { remoteControlEnabled: boolean; revokedControllers: readonly string[] } }
+  | { assertController(id: string): void }
+);
 
 export function createMoveScope<Journal extends ScopeJournal, Database, Executor>(
   ports: MoveScopePorts<Journal, Database, Executor>,
@@ -28,10 +30,11 @@ export function createMoveScope<Journal extends ScopeJournal, Database, Executor
     journal.assertCurrent();
     if (db !== ports.currentDb()) throw new Error('MIGRATION_OWNER_CHANGED');
     if (caller) {
+      if (caller.sharedTask || ports.isSharedTaskPeer(caller.controllerDeviceId))
+        throw new Error('MIGRATION_ACCESS_REVOKED');
+      if ('assertController' in ports) return ports.assertController(caller.controllerDeviceId);
       const settings = ports.readSettings();
       if (
-        caller.sharedTask ||
-        ports.isSharedTaskPeer(caller.controllerDeviceId) ||
         !settings.remoteControlEnabled ||
         settings.revokedControllers.includes(caller.controllerDeviceId)
       )
@@ -48,7 +51,8 @@ export function createMoveScope<Journal extends ScopeJournal, Database, Executor
     assertCurrent: check,
     save(record: MigrationRecord) {
       check();
-      journal.save(record);
+      if ('assertController' in ports) journal.save(record, check);
+      else journal.save(record);
     },
   });
   assertCurrent();

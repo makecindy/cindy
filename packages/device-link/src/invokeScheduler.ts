@@ -10,16 +10,20 @@ export interface InvokeDiagnostic {
   request: string;
   latestHistory?: boolean;
   playbackRead?: boolean;
+  remoteAgentBulk?: boolean;
   source?: 'renderer' | 'main' | 'mobile' | 'client';
 }
 
 const MAX_ACTIVE = 12;
 const MAX_BACKGROUND_ACTIVE = 4;
+const MAX_BACKGROUND_BULK_ACTIVE = Math.max(1, MAX_BACKGROUND_ACTIVE - 2);
 const TASK_READ_RESERVE = 2;
 const MAX_FILE_ACTIVE = MAX_ACTIVE - MAX_BACKGROUND_ACTIVE - TASK_READ_RESERVE;
 const INTERACTIVE_EXTRA_ACTIVE = 2;
+const DETAIL_RESERVE_DELAY_MS = 250;
 const MAX_QUEUED = 128;
 const MAX_BACKGROUND_QUEUED = 96;
+const MAX_BACKGROUND_BULK_QUEUED = 64;
 
 function capacityKey(peerId: string): string {
   return parseSharedTaskPeer(peerId)?.deviceId ?? parseProviderSharePeer(peerId)?.deviceId ?? peerId;
@@ -30,9 +34,12 @@ interface Job {
   priority: InvokePriority;
   diagnostic?: InvokeDiagnostic;
   file: boolean;
+  backgroundBulk: boolean;
   sessionList: boolean;
   latestPage: boolean;
+  latestTask?: string;
   taskDetails: boolean;
+  detailWaitElapsed?: boolean;
   queuedAt: number;
   startedAt?: number;
   start(): void;
@@ -41,10 +48,12 @@ interface Job {
 interface PeerQueue {
   active: number;
   background: number;
+  backgroundBulk: number;
   files: number;
   jobs: Job[];
   running: Set<Job>;
   detailPromoted?: boolean;
+  sessionListPromoted?: boolean;
 }
 
 type AdmissionReason = 'full' | 'expired' | 'slow';
@@ -97,24 +106,34 @@ export class InvokeScheduler {
     run: () => Promise<T>,
     diagnostic?: InvokeDiagnostic,
     cancelWhileQueued?: AbortSignal,
+    latestTask?: string,
   ): Promise<T> {
     if (cancelWhileQueued?.aborted) return Promise.reject(cancelWhileQueued.reason);
     const resolved: InvokePriority = typeof priority === "boolean"
       ? (priority ? "background" : "foreground")
       : priority;
     const background = resolved === "background";
-    const file = resolved === 'foreground' && (diagnostic?.channel === 'file-browser:remote-op' || diagnostic?.channel === FILE_PEER_CHANNEL || diagnostic?.playbackRead === true);
+    const backgroundBulk = background && diagnostic?.remoteAgentBulk === true;
+    const file = resolved === 'foreground' && (
+      diagnostic?.channel === 'file-browser:remote-op'
+      || diagnostic?.channel === FILE_PEER_CHANNEL
+      || diagnostic?.playbackRead === true
+      || diagnostic?.remoteAgentBulk === true
+    );
     const foregroundView = resolved === 'foreground' && (diagnostic?.source === 'mobile' || diagnostic?.source === 'renderer');
     const sessionList = background && diagnostic?.channel === 'local-db:sessions:list';
     const deviceId = capacityKey(peerId);
     let peer = this.peers.get(deviceId);
     if (!peer) {
-      peer = { active: 0, background: 0, files: 0, jobs: [], running: new Set() };
+      peer = { active: 0, background: 0, backgroundBulk: 0, files: 0, jobs: [], running: new Set() };
       this.peers.set(deviceId, peer);
     }
     const state = peer;
+    const queueLimit = backgroundBulk
+      ? MAX_BACKGROUND_BULK_QUEUED
+      : (background && !sessionList) || file ? MAX_BACKGROUND_QUEUED : MAX_QUEUED;
     if (
-      state.jobs.length >= ((background && !sessionList) || file ? MAX_BACKGROUND_QUEUED : MAX_QUEUED)
+      state.jobs.length >= queueLimit
       && !(resolved === 'interactive' && state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE)
     ) {
       this.report(peerId, 'full', diagnostic);
@@ -130,8 +149,10 @@ export class InvokeScheduler {
       const remaining = () => (typeof waitMs === 'number' ? waitMs : waitMs()) - (Date.now() - queuedAt);
       const job: Job = {
         file,
+        backgroundBulk,
         sessionList,
         latestPage: foregroundView && diagnostic?.latestHistory === true,
+        latestTask: foregroundView && diagnostic?.latestHistory ? latestTask : undefined,
         taskDetails: foregroundView && diagnostic?.channel === 'local-db:sessions:get',
         peerId,
         priority: resolved,
@@ -157,6 +178,7 @@ export class InvokeScheduler {
           job.startedAt = this.now();
           state.running.add(job);
           if (background) state.background++;
+          if (backgroundBulk) state.backgroundBulk++;
           if (file) state.files++;
           if (job.startedAt - job.queuedAt >= 1_000) this.report(peerId, 'slow', diagnostic, Math.round(job.startedAt - job.queuedAt));
           let result: Promise<T>;
@@ -169,6 +191,7 @@ export class InvokeScheduler {
             state.active--;
             state.running.delete(job);
             if (background) state.background--;
+            if (backgroundBulk) state.backgroundBulk--;
             if (file) state.files--;
             this.drain(deviceId, state);
           });
@@ -195,8 +218,10 @@ export class InvokeScheduler {
         this.drain(deviceId, state);
       };
       let timer = setTimeout(expire, typeof waitMs === 'number' ? waitMs : waitMs());
+      let detailTimer: ReturnType<typeof setTimeout> | undefined;
       const cleanup = () => {
         clearTimeout(timer);
+        clearTimeout(detailTimer);
         cancelWhileQueued?.removeEventListener('abort', abort);
       };
       const abort = () => {
@@ -211,6 +236,12 @@ export class InvokeScheduler {
       cancelWhileQueued?.addEventListener('abort', abort, { once: true });
       if (cancelWhileQueued?.aborted) abort();
       else this.drain(deviceId, state);
+      if (job.taskDetails && state.jobs.includes(job) && remaining() > DETAIL_RESERVE_DELAY_MS) {
+        detailTimer = setTimeout(() => {
+          job.detailWaitElapsed = true;
+          this.drain(deviceId, state);
+        }, DETAIL_RESERVE_DELAY_MS);
+      }
     });
   }
 
@@ -252,8 +283,17 @@ export class InvokeScheduler {
         index = state.jobs.findIndex((job) => job.priority === "interactive");
       }
       if (index < 0 && state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE - 1) {
-        const tail = state.jobs.findIndex(job => job.latestPage);
-        if (tail >= 0 && ![...state.running].some(job => job.latestPage)) index = tail;
+        const running = [...state.running];
+        const pages = running.filter(job => job.latestPage);
+        if (!pages.length) index = state.jobs.findIndex(job => job.latestPage);
+        else if (pages.length === 1 && pages[0].latestTask && state.active === MAX_ACTIVE) {
+          const current = pages[0];
+          index = state.jobs.findIndex(job => job.latestPage && !!job.latestTask
+            && (job.peerId !== current.peerId || job.latestTask !== current.latestTask));
+        }
+        if (index < 0 && state.active === MAX_ACTIVE && !running.some(job => job.taskDetails)) {
+          index = state.jobs.findIndex(job => job.detailWaitElapsed);
+        }
       }
       if (index < 0 && state.active < MAX_ACTIVE) {
         index = state.jobs.findIndex(job => job.priority === 'foreground' && (!job.file || state.files < MAX_FILE_ACTIVE));
@@ -264,12 +304,23 @@ export class InvokeScheduler {
           if (state.detailPromoted) index = details;
         }
         if (index < 0) {
-          index = state.jobs.findIndex((job) => job.priority === "background");
-          const limit = index >= 0 && this.isPressured(state.jobs[index].peerId) ? 1 : MAX_BACKGROUND_ACTIVE;
-          if (index >= 0 && state.background >= limit) {
-            index = state.background === MAX_BACKGROUND_ACTIVE && ![...state.running].some(job => job.sessionList)
-              ? state.jobs.findIndex(job => job.sessionList && !this.isPressured(job.peerId))
-              : -1;
+          const canRunBackground = (job: Job) =>
+            job.priority === 'background'
+            && (!job.backgroundBulk || state.backgroundBulk < MAX_BACKGROUND_BULK_ACTIVE)
+            && state.background < (this.isPressured(job.peerId) ? 1 : MAX_BACKGROUND_ACTIVE);
+          index = state.jobs.findIndex(job => !job.backgroundBulk && canRunBackground(job));
+          if (index < 0) index = state.jobs.findIndex(canRunBackground);
+          if (index >= 0) {
+            if (this.isPressured(state.jobs[index].peerId)) {
+              const sessionIndex = !state.sessionListPromoted && !state.jobs[index].sessionList
+                ? state.jobs.findIndex(job => job.sessionList) : -1;
+              state.sessionListPromoted = sessionIndex >= 0 && ![...state.running].some(job => job.sessionList);
+              if (state.sessionListPromoted) index = sessionIndex;
+            } else {
+              state.sessionListPromoted = false;
+            }
+          } else if (state.background === MAX_BACKGROUND_ACTIVE && ![...state.running].some(job => job.sessionList)) {
+            index = state.jobs.findIndex(job => job.sessionList && !this.isPressured(job.peerId));
           }
         }
       }

@@ -1399,12 +1399,12 @@ function realRetentionCard(
   });
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   let openCount = 0;
-  const mcpApps = vi.fn(async (_session: string, input: { op: string; viewId?: string; retentionRelease?: boolean }) => {
-    if (input.op === 'open') return { viewId: `retention-view-${++openCount}`, transport: 'sandbox', prefersBorder: true };
+  const mcpApps = vi.fn((_session: string, input: { op: string; viewId?: string; retentionRelease?: boolean }) => {
+    if (input.op === 'open') return Promise.resolve({ viewId: `retention-view-${++openCount}`, transport: 'sandbox', prefersBorder: true });
     if (input.op === 'wait-for-retention-release') return new Promise(() => {});
     if (input.op === 'suspend' || input.op === 'resume') return deliverVisibility(input);
     if (input.op === 'teardown') return teardown();
-    return {};
+    return Promise.resolve({});
   });
   vi.stubGlobal('electronAPI', {
     mcpAppRetentionV2: retentionV2, maker: { mcpApps },
@@ -1462,6 +1462,7 @@ function realRetentionCard(
     }),
     operations: () => mcpApps.mock.calls.map(([, input]) => input.op),
     unmount: () => root.unmount(),
+    remove: () => act(async () => root.render(null)),
     async dispose() { await act(async () => root.unmount()); container.remove(); },
   };
 }
@@ -1498,6 +1499,167 @@ it.each([false, true].flatMap(retentionV2 => (['suspend', 'resume'] as const).ma
     } finally { await card.dispose(); }
   },
 );
+
+it.each([false, true].flatMap(retentionV2 =>
+  (['ordinary cleanup', 'new mount', 'owner generation', 'navigation loss', 'navigation loss after cleanup', 'resume failed', 'close finished', 'hidden activity'] as const)
+    .map(ending => ({ retentionV2, ending })),
+))('limits the late resume close handshake to the old shell ($ending, v2=$retentionV2)', async ({ retentionV2, ending }) => {
+  const previousOwner = getDataOwnerGeneration();
+  setDataOwnerGeneration('same-owner', 1);
+  const resume = Promise.withResolvers<void>();
+  const teardown = Promise.withResolvers<void>();
+  const card = realRetentionCard(retentionV2, async ({ op }) => {
+    if (op === 'resume') await resume.promise;
+  }, () => teardown.promise);
+  const moveBefore = vi.fn((node: Node, child: Node | null) => document.body.insertBefore(node, child));
+  Object.defineProperty(document.body, 'moveBefore', { configurable: true, value: moveBefore });
+  const close = { type: 'cindy:sandbox-close-retained' };
+  const unpause = { type: 'cindy:sandbox-window-paused', paused: false };
+  const origin = 'cindy-mcp-app://retention-view-1';
+  try {
+    const frame = await card.open();
+    const oldWindow = frame.contentWindow!;
+    vi.spyOn(frame, 'contentWindow', 'get').mockReturnValue(oldWindow);
+    const post = vi.spyOn(oldWindow, 'postMessage');
+    await card.windowVisibility(true);
+    expect(post).toHaveBeenCalledWith({ ...unpause, paused: true }, origin);
+    if (ending === 'hidden activity') {
+      await act(async () => window.dispatchEvent(new MessageEvent('message', {
+        origin, source: oldWindow,
+        data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-hidden-activity' },
+      })));
+      expect(card.operations()).not.toContain('resume');
+    } else {
+      await card.windowVisibility(false);
+      expect(card.operations().filter(op => op === 'resume')).toHaveLength(1);
+    }
+    if (ending === 'navigation loss') await card.loseNavigation(frame);
+    if (ending === 'owner generation') await act(async () => setDataOwnerGeneration('same-owner', 2));
+    await card.remove();
+    if (ending === 'new mount') {
+      await card.render('Reopened view', { key: 'next-card' });
+      await card.intersect(true);
+    }
+    if (ending === 'navigation loss after cleanup') await card.loseNavigation(frame);
+    expect(card.closed()).toEqual(['retention-view-1']);
+    expect(card.teardowns()[0]).not.toHaveProperty('retentionRelease');
+    expect(frame.parentElement).toBe(document.body);
+    expect(post).not.toHaveBeenCalledWith(close, origin);
+    expect(post).not.toHaveBeenCalledWith(unpause, origin);
+    const newFrame = ending === 'new mount' ? await card.ready(2) : undefined;
+    const newPost = newFrame && vi.spyOn(newFrame.contentWindow!, 'postMessage');
+    if (ending === 'close finished') {
+      await act(async () => teardown.resolve());
+      expect(frame.isConnected).toBe(false);
+    }
+    await act(async () => {
+      if (ending === 'resume failed') resume.reject(new Error('IPC_TIMEOUT'));
+      else resume.resolve();
+    });
+    const closeMessages = post.mock.calls.filter(([message]) => message?.type === close.type);
+    expect(closeMessages).toEqual(ending === 'ordinary cleanup' || ending === 'new mount' ? [[close, origin]] : []);
+    expect(post).not.toHaveBeenCalledWith(unpause, origin);
+    if (newFrame) {
+      expect(newFrame).not.toBe(frame);
+      expect(card.container.querySelector('iframe')).toBe(newFrame);
+      expect(newPost).not.toHaveBeenCalledWith(close, expect.any(String));
+      expect(newPost).not.toHaveBeenCalledWith(unpause, expect.any(String));
+    }
+    await act(async () => teardown.resolve());
+    expect(frame.isConnected).toBe(false);
+  } finally {
+    resume.resolve();
+    teardown.resolve();
+    await card.dispose();
+    Reflect.deleteProperty(document.body, 'moveBefore');
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
+it.each([false, true].flatMap(retentionV2 =>
+  (['microtask cleanup', 'hidden region', 'new suspension'] as const).map(order => ({ retentionV2, order })),
+))('handles an acknowledged paused resume before $order (v2=$retentionV2)', async ({ retentionV2, order }) => {
+  const resume = Promise.withResolvers<void>();
+  const teardown = Promise.withResolvers<void>();
+  const card = realRetentionCard(retentionV2, ({ op }) => op === 'resume' ? resume.promise : Promise.resolve(), () => teardown.promise);
+  Object.defineProperty(document.body, 'moveBefore', { configurable: true, value: (node: Node) => document.body.appendChild(node) });
+  const close = { type: 'cindy:sandbox-close-retained' };
+  const unpause = { type: 'cindy:sandbox-window-paused', paused: false };
+  const origin = 'cindy-mcp-app://retention-view-1';
+  try {
+    const frame = await card.open();
+    const oldWindow = frame.contentWindow!;
+    vi.spyOn(frame, 'contentWindow', 'get').mockReturnValue(oldWindow);
+    const post = vi.spyOn(oldWindow, 'postMessage');
+    await card.windowVisibility(true);
+    expect(post).toHaveBeenCalledWith({ ...unpause, paused: true }, origin);
+    await card.windowVisibility(false);
+    expect(card.operations().filter(op => op === 'resume')).toEqual(['resume']);
+    if (order === 'microtask cleanup') {
+      await act(async () => {
+        resume.resolve();
+        queueMicrotask(card.unmount);
+        await new Promise<void>(queueMicrotask);
+      });
+    } else if (order === 'hidden region') {
+      await act(async () => {
+        applyPluginUiRegions({ ...allPluginUiRegions, workspace: false });
+        resume.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(card.closed()).toEqual([]);
+        expect(post).not.toHaveBeenCalledWith(unpause, origin);
+      });
+    } else {
+      await act(async () => resume.resolve());
+      expect(post).toHaveBeenCalledWith(unpause, origin);
+      post.mockClear();
+      await card.windowVisibility(true);
+      expect(card.operations().filter(op => op === 'suspend' || op === 'resume')).toEqual(['suspend', 'resume', 'suspend']);
+      await card.remove();
+    }
+    expect(frame.parentElement).toBe(document.body);
+    expect(card.closed()).toEqual(['retention-view-1']);
+    expect(card.teardowns()[0]).not.toHaveProperty('retentionRelease');
+    expect(post.mock.calls.filter(([message]) => message?.type === close.type))
+      .toEqual(order === 'new suspension' ? [] : [[close, origin]]);
+    expect(post).not.toHaveBeenCalledWith(unpause, origin);
+    await act(async () => teardown.resolve());
+    expect(frame.isConnected).toBe(false);
+  } finally {
+    resume.resolve();
+    teardown.resolve();
+    await card.dispose();
+    applyPluginUiRegions(allPluginUiRegions);
+    Reflect.deleteProperty(document.body, 'moveBefore');
+  }
+});
+
+it.each(['resolve', 'reject'])('keeps the rebuilt legacy card visible when its previous resume receives %s', async outcome => {
+  const resume = Promise.withResolvers<void>();
+  const card = realRetentionCard(false, ({ op }) => op === 'resume' ? resume.promise : Promise.resolve());
+  try {
+    const oldFrame = await card.open();
+    await card.windowVisibility(true);
+    await card.windowVisibility(false);
+    expect(card.operations().filter(op => op === 'resume')).toEqual(['resume']);
+    await card.render('Updated title');
+    const frame = await card.ready(2);
+    expect(frame).not.toBe(oldFrame);
+    expect(card.closed()).toEqual(['retention-view-1']);
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    await act(async () => {
+      if (outcome === 'resolve') resume.resolve();
+      else resume.reject(new Error('IPC_TIMEOUT'));
+    });
+    expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-window-paused', paused: false }, expect.any(String));
+    expect(card.container.querySelector('iframe')).toBe(frame);
+    expect(frame.style.opacity).toBe('1');
+    expect(card.closed()).toEqual(['retention-view-1']);
+  } finally {
+    resume.resolve();
+    await card.dispose();
+  }
+});
 
 it.each(([false, true] as const).flatMap(afterReopen => (['rejects', 'resolves'] as const).map(outcome => ({ afterReopen, outcome }))))(
   'ignores an old resume that $outcome after navigation loss (after reopen=$afterReopen)', async ({ afterReopen, outcome }) => {

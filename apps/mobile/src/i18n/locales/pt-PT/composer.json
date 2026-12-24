@@ -15,6 +15,10 @@
     "removeFailed": "Remover anexo com falha {{name}}",
     "cancelUpload": "Cancelar carregamento de {{name}}",
     "uploadFailed": "{{name}} · Falha no carregamento",
+    "preparing": "A preparar…",
+    "uploadingPercent": "A carregar {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "A processar…",
     "collapsedBadge": "{{count}} anexos, toque para expandir",
     "imageNotAnnotatable": "Não é possível anotar nem reencaminhar esta imagem.",
     "downloadOriginalFailed": "Não foi possível transferir a imagem original. Tente novamente mais tarde (HTTP {{status}}).",
@@ -71,7 +75,8 @@
     "simulatorNoCamera": "O simulador não tem câmara. Use «Fotografias e vídeos» para selecionar na galeria.",
     "cameraPermission": "O acesso à câmara está desativado. Permita que {{appName}} utilize a câmara nas definições do sistema.",
     "photoPermission": "O acesso às fotografias está desativado. Permita que {{appName}} aceda às fotografias nas definições do sistema.",
-    "noFileRead": "Não foi lido nenhum ficheiro que possa ser carregado."
+    "noFileRead": "Não foi lido nenhum ficheiro que possa ser carregado.",
+    "copyFailed": "Não foi possível copiar o anexo. Selecione o ficheiro novamente e tente de novo."
   },
   "voice": {
     "cancelled": "Introdução por voz cancelada.",
@@ -131,12 +136,10 @@
     "releaseToSend": "Solte para enviar",
     "releaseToCancel": "Solte para cancelar",
     "releaseToEdit": "Solte para editar",
-    "secondsLeft": "Faltam {{seconds}} s",
     "tapToSend": "Quando terminar, toque em “Enviar”",
     "minimize": "Recolher",
     "expand": "Expandir",
     "listeningInComposer": "A ouvir…",
-    "tapLimitReached": "Limite de {{seconds}} s atingido. Toque em “Enviar”",
     "cancel": "Cancelar",
     "edit": "Editar",
     "send": "Enviar",
@@ -144,7 +147,6 @@
     "preparing": "A preparar o reconhecimento de voz…",
     "accessibilityAction": "Manter premido para falar",
     "notice": {
-      "notHeard": "Não percebi. Tente novamente",
       "micDenied": "Permita primeiro o acesso ao microfone",
       "unsupported": "O reconhecimento de voz no dispositivo não está disponível aqui",
       "failed": "Não foi possível começar a ouvir. Mantenha premido novamente"

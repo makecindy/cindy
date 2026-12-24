@@ -20,7 +20,7 @@ export type VoiceInputErrorDetails = {
 export type AsrEvent =
   | { type: 'connected'; at: number }
   | { type: 'disconnected'; at: number }
-  | { type: 'partial'; text: string; at: number }
+  | { type: 'partial'; text: string; submissionText?: string; at: number }
   | { type: 'stable'; text: string; at: number }
   | { type: 'error'; message: string; at: number };
 
@@ -52,7 +52,11 @@ export interface AsrProvider {
   readonly endpointing?: AsrEndpointing;
   onSegment?(callback: (segment: AsrSegment) => void): void;
   commitUtterance?(): void;
-  start(): Promise<void>;
+  readonly activeProviderKind?: string | null;
+  readonly retryCount?: number;
+  finalizeInterruption?(): void;
+  interrupt?(): void;
+  start(options?: { signal?: AbortSignal; recovering?: boolean }): Promise<void>;
   stop(): Promise<void>;
   appendAudio(chunk: ArrayBuffer, trace?: AudioTrace): void;
   flushAudio(): Promise<void>;
@@ -219,6 +223,7 @@ export type VoiceInputCallbacks = {
   isRangeUserTouched?: (range: EditableRange) => boolean;
   onRefinementPreview?: (text: string, segment: SpeechSegment, range: EditableRange) => void;
   applyRefinement?: (range: EditableRange, refinedText: string) => boolean;
+  onRefinementOverdue?: (refinedText: Promise<string | undefined>) => void;
   onError?: (message: string, code?: VoiceInputErrorCode, details?: VoiceInputErrorDetails) => void;
 };
 

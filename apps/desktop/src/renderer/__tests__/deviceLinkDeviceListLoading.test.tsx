@@ -14,6 +14,27 @@ afterEach(() => {
 });
 
 describe('useDeviceLinkDeviceList initial request', () => {
+  it('publishes a self name change on a background directory retry', async () => {
+    vi.useFakeTimers();
+    const self: DeviceLinkDeviceView = {
+      deviceId: 'controller', name: 'controller', selfName: 'Before', platform: 'win32', appVersion: '1',
+      online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true, lastSeenAt: null,
+    };
+    const listDevices = vi.fn()
+      .mockResolvedValueOnce({ devices: [self], partial: true })
+      .mockResolvedValue({ devices: [{ ...self, selfName: 'After' }], partial: true });
+    vi.stubGlobal('electronAPI', { deviceLink: {
+      listDevices, getState: async () => ({ linkStatus: 'online' }), onPresenceChanged: vi.fn(),
+    } });
+    const { useDeviceLinkDeviceList, nextDeviceListRetryDelay } = await import('@/features/device-link/useDeviceLinkDeviceList');
+    const { result, unmount } = renderHook(useDeviceLinkDeviceList);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current?.[0]?.selfName).toBe('Before');
+    await act(async () => { await vi.advanceTimersByTimeAsync(nextDeviceListRetryDelay(0)); });
+    expect(result.current?.[0]?.selfName).toBe('After');
+    unmount();
+  });
+
   it('publishes a refreshed App label so an already listed Friend stops being a computer target', async () => {
     const target: DeviceLinkDeviceView = { deviceId: 'peer', name: 'Mac', platform: 'darwin', appVersion: '1',
       online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false, lastSeenAt: null };

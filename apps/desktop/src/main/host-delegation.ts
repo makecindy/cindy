@@ -550,6 +550,14 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
               || rawPayload.alwaysAllowForge !== undefined
               || rawPayload.grantForgeAlwaysAllow !== undefined
               || rawPayload.permissionUpdates !== undefined
+              || (
+                rawPayload.deferAfterEngineTurns !== undefined
+                && (
+                  entry.channel !== 'ghosts:install-consent:resolve'
+                  || typeof rawPayload.deferAfterEngineTurns !== 'boolean'
+                  || (rawPayload.deferAfterEngineTurns && rawPayload.confirmed !== true)
+                )
+              )
             )
           ) {
             throw createIpcError('INVALID_PARAMS', 'Invalid plugin confirmation response');
@@ -799,6 +807,7 @@ export interface HostEventBridgeInput {
   readonly onRightSidebarTabsChanged?: (event: unknown) => void;
   readonly onSubagentRunsChanged?: (event: unknown) => void;
   readonly onProjectAliasesChanged?: (event: { catalogChanged?: boolean }) => void;
+  readonly onTaskTagsChanged?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onInputProjection?: (projection: unknown) => void;
   readonly onInteractionRequest?: (payload: unknown) => void;
   readonly onInteractionDismissed?: (payload: unknown) => void;
@@ -932,6 +941,8 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
           epoch: payload.epoch, updates: payload.updates });
       } else if (payload?.type === 'group_resource_changed' && typeof payload.groupId === 'string') {
         input.onPluginPush?.('maker:bot-group:changed', { groupId: payload.groupId, change: 'updated' }, payload.ownerStamp);
+      } else if (payload?.type === 'new_maker_worktree_branch_changed') {
+        input.onPluginPush?.('maker:new-maker-worktree-branch:changed', payload.snapshot, payload.ownerStamp);
       } else if (payload?.type === 'terminal_data') {
         input.onTerminalData?.({ id: payload.id, chunk: payload.chunk, generation: payload.generation, sequence: payload.sequence }, payload.ownerStamp);
       } else if (payload?.type === 'terminal_exit') {
@@ -954,6 +965,8 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
         input.onSubagentRunsChanged?.(payload);
       } else if (payload?.type === 'project_aliases_changed') {
         input.onProjectAliasesChanged?.(payload);
+      } else if (payload?.type === 'task_tags_changed') {
+        input.onTaskTagsChanged?.(payload.payload, payload.ownerStamp);
       } else {
         input.broadcast(payload);
       }

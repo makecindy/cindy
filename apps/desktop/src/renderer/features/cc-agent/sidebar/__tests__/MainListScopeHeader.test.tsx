@@ -5,6 +5,8 @@ import { ChevronsUpDown } from 'lucide-react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceViewChoice } from '../DeviceViewChoice';
+import { DeviceChipStrip } from '../DeviceChipStrip';
+import { DeviceLampsContext } from '../deviceLampsContext';
 import { MainListScopeHeader } from '../MainListScopeHeader';
 import { resetSidebarDeviceViewForTest } from '../deviceViewPrefs';
 import type { UseSidebarFilterReturn } from '../../hooks/useSidebarFilter';
@@ -53,8 +55,10 @@ vi.mock('@/hooks/useActiveMainView', () => ({
 vi.mock('@/lib/toast', () => ({ toast: { warning: mocks.toastWarning } }));
 
 vi.mock('@/components/ui/tooltip', () => ({
-  Tip: ({ text, children }: { text?: React.ReactNode; children: React.ReactNode }) =>
-    typeof text === 'string' ? <span data-tip={text}>{children}</span> : <>{children}</>,
+  Tip: ({ text, controlledOpen, children }: import('@/components/ui/tooltip').TipProps) =>
+    typeof text === 'string' && text ? (
+      <span data-tip={controlledOpen === false ? undefined : text}>{children}</span>
+    ) : children,
 }));
 vi.mock('../MachineSwitcherMenu', () => ({ MachineSwitcherMenu: () => null }));
 vi.mock('../SidebarFilterPopover', () => ({
@@ -166,6 +170,48 @@ const byDevice = () => screen.getByRole('radio', { name: 'bar-shown' });
 const oneList = () => screen.getByRole('radio', { name: 'bar-hidden' });
 
 describe('MainListScopeHeader device view', () => {
+  it('describes the visible device lamp and keeps the device focused as results are read', async () => {
+    mocks.devices = ['studio', 'waiting', 'idle', 'failed', 'offline', 'revoked'].map((id) =>
+      device(id, { online: id !== 'offline', status: id === 'revoked' ? 'rejected' : 'connected' }),
+    );
+    const strip = (unread: boolean) => (
+      <MemoryRouter>
+        <DeviceLampsContext.Provider value={new Map([
+          ['local', { running: true, dotTone: null }],
+          ['studio', { running: false, dotTone: unread ? 'done' : null }],
+          ['waiting', { running: true, dotTone: 'awaiting' }],
+          ['failed', { running: false, dotTone: 'error' }],
+          ['offline', { running: false, dotTone: 'done' }],
+          ['revoked', { running: false, dotTone: 'done' }],
+        ])}>
+          <DeviceChipStrip />
+        </DeviceLampsContext.Provider>
+      </MemoryRouter>
+    );
+    const { rerender } = render(strip(true));
+    const expectHint = (item: HTMLElement, label: string) => {
+      expect(item.getAttribute('aria-description')).toBe(label);
+      expect(item.closest('[data-tip]')?.getAttribute('data-tip')).toBe(label);
+    };
+    const studio = screen.getByRole('button', { name: 'studio' });
+    expectHint(studio, 'agentIsland.native.summaryUnread');
+    expectHint(screen.getByRole('button', { name: 'waiting' }), 'ccAgent.sidebar.status.needsAttention');
+    expectHint(screen.getByRole('button', { name: 'ccAgent.sidebar.machineSwitcher.localMachine' }), 'ccAgent.sidebar.status.running');
+    expect(screen.getByRole('button', { name: 'idle' }).getAttribute('aria-description')).toBeNull();
+    studio.focus();
+    rerender(strip(false));
+    expect(document.activeElement).toBe(studio);
+    expect(studio.getAttribute('aria-description')).toBeNull();
+    expect(studio.closest('[data-tip]')).toBeNull();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.deviceView.moreDevices' }), { key: 'Enter' });
+    const menu = within(await screen.findByRole('menu'));
+    const failed = menu.getByRole('menuitem', { name: 'failed' });
+    expectHint(failed, 'agentIsland.native.error');
+    expect(within(failed).getByText('failed').getAttribute('data-menu-label')).toBe('failed');
+    expect(menu.getByRole('menuitem', { name: /offline/ }).closest('[data-tip]')).toBeNull();
+    expect(menu.getByRole('menuitem', { name: 'revoked' }).getAttribute('aria-description')).toBeNull();
+  });
+
   it('keeps the header unchanged with only this computer, even after choosing the device view', () => {
     mocks.storage.set(DEVICE_VIEW_KEY, 'devices');
     renderScopeHeader();

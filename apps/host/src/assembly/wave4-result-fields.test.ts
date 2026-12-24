@@ -20,7 +20,8 @@ test('personal IM receipts distinguish redacted status, save errors and clear ac
     contract('telegramBot:' + op, telegram, { ...telegram, status: { kind: 'idle' } }, { ...telegram, ownerUserId: undefined });
   }
   for (const op of ['disconnect', 'set-config', 'reconnect']) {
-    contract('discordBot:' + op, discord, { ...discord, status: { kind: 'error' } }, { ...discord, lifecycleAnnouncement: true });
+    contract('discordBot:' + op, discord, { ...discord, status: { kind: 'error' } }, { ...discord, lifecycleAnnouncement: 'on' });
+    contract('discordBot:' + op, { ...discord, lifecycleAnnouncement: true }, { ...discord, lifecycleAnnouncement: undefined });
   }
   contract('telegramBot:set-config', { ...telegram, saveTimedOut: true,
     saveErrorStatus: { kind: 'error', appId: null, code: 'network' } }, { ...telegram, saveErrorStatus: error });
@@ -103,6 +104,8 @@ test('draft results preserve arbitrary document nodes but reject malformed attac
 });
 
 test('plugin interaction results validate remote cards, pending snapshots, mail previews, task routing and answer calls', () => {
+  contract('ghosts:card:action', { ok: true }, { ok: 'yes' }, { ticket: 't1' });
+  contract('ghosts:card:action', { ticket: 't1', inline: false }, { ticket: 't1', inline: 'no' });
   const pending = { clickId: 'clk1', actionId: 'send', phase: 'pending', label: 'Sending', note: 'step 1' };
   const card = { ghostId: 'local:mail', html: '<p>Hi</p>', height: 240, revision: '1', externalLinks: true, mailUpload: false, pending };
   contract('ghosts:card:get-remote', { card }, { card: { ...card, pending: { clickId: 'clk1', actionId: 'send', phase: 'bogus' } } },

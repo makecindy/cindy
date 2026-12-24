@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { VoiceInputCustomAsrConfig } from '../../../shared/voiceInputCustomAsr.js';
 import type { AsrEvent } from '@cindy/voice-input-core';
 import { DictationRefiner } from '@cindy/voice-input-core';
 
@@ -32,6 +33,13 @@ const m = vi.hoisted(() => {
     cancelOfflineDownload: vi.fn(), releaseOfflineEngine: vi.fn(),
     settingsUpdated: null as null | ((before: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }, after: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }) => void),
     supportedContextFields: [] as string[],
+    outboundFetch: vi.fn(),
+    gatewayUrl: 'https://example.invalid',
+    gatewayKey: null as string | null,
+    standaloneKey: null as string | null,
+    providerKey: null as string | null,
+    selectCustomAsr: false,
+    customAsr: undefined as VoiceInputCustomAsrConfig | undefined,
     isOverlaySender: false,
     isTrustedTopLevelSender: false,
     overlayTarget: null as { processName: string; bundleId?: string } | null,
@@ -40,6 +48,7 @@ const m = vi.hoisted(() => {
     canSuspendVoiceCall: false,
     suspendVoiceCall: vi.fn(async () => true),
     resumeVoiceCall: vi.fn(async () => {}),
+    logDebug: vi.fn(),
     logInfo: vi.fn(),
     logWarn: vi.fn(),
     handlers: new Map<string, (...args: any[]) => any>(),
@@ -53,7 +62,7 @@ vi.mock('electron', () => ({ app: { isPackaged: true, once: vi.fn(), on: vi.fn()
   ipcMain: { handle: (name: string, fn: (...args: any[]) => any) => m.handlers.set(name, fn),
     on: (name: string, fn: (...args: any[]) => any) => m.listeners.set(name, fn) },
   shell: {}, systemPreferences: { getMediaAccessStatus: () => 'granted' } }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), info: m.logInfo, warn: m.logWarn }) }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ debug: m.logDebug, info: m.logInfo, warn: m.logWarn }) }));
 vi.mock('../../voice-conversation/index.js', () => ({
   registerVoiceConversationIpc: vi.fn(() => ({
     canSuspendForDictation: () => m.canSuspendVoiceCall,
@@ -68,25 +77,50 @@ vi.mock('../../utility-model/resolveAuxiliaryModelChain.js', () => ({ getEffecti
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ isProviderModelRouteDisabled: () => false,
   isUtilityRouteDisabled: () => false, isUtilityRoutePaymentRequired: () => false, requestUtilityText: vi.fn() }));
 vi.mock('../../maker-host/index.js', () => ({ getMaker: vi.fn() }));
-vi.mock('../../maker-host/auth-adapters.js', () => ({ desktopCodexAuthAdapter: {}, readOwnerScopedXdGatewayKey: vi.fn() }));
-vi.mock('../../maker-host/runtime-configs.js', () => ({ claudeUpstreamEndpoint: () => 'https://example.invalid' }));
+vi.mock('../../maker-host/auth-adapters.js', () => ({ desktopCodexAuthAdapter: {}, readOwnerScopedXdGatewayKey: () => m.gatewayKey }));
+vi.mock('../../maker-host/runtime-configs.js', () => ({ claudeUpstreamEndpoint: () => m.gatewayUrl }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyAccountServices: m.cloud }) }));
-vi.mock('../../secrets/providerSecretStore.js', () => ({ getProviderSecretStore: vi.fn() }));
+vi.mock('../../secrets/providerSecretStore.js', () => ({ getProviderSecretStore: () => ({ get: () => m.standaloneKey }), readCustomProviderKey: () => m.providerKey }));
+vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: m.outboundFetch }));
+vi.mock('../../maker-host/active-catalog.js', () => ({
+  getActiveCatalog: () => ({
+    providers: [{
+      id: 'configured-relay',
+      source: 'user',
+      auth: { method: 'apiKey' },
+      routing: {
+        codex: {
+          upstream: 'https://relay.example.invalid/v1',
+          wireProtocol: 'openai-responses',
+          authStrategy: 'api-key-header',
+        },
+      },
+    }],
+  }),
+}));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
   isTrustedTopLevelCindyRendererEvent: () => m.isTrustedTopLevelSender,
 }));
 vi.mock('../../model-access/gatewayKeyRejection.js', () => ({ reportCindyGatewayKeyRejected: vi.fn() }));
-vi.mock('../FallbackAsrProvider.js', () => ({ FallbackAsrProvider: m.Provider }));
+vi.mock('../FallbackAsrProvider.js', async (importOriginal) => {
+  const { FallbackAsrProvider } = await importOriginal<typeof import('../FallbackAsrProvider.js')>();
+  return {
+    FallbackAsrProvider: function (...args: ConstructorParameters<typeof FallbackAsrProvider>) {
+      return m.selectCustomAsr ? new FallbackAsrProvider(...args) : new m.Provider(args[0]);
+    },
+  };
+});
 vi.mock('../CindyVoiceSessionClient.js', () => ({ CINDY_MANAGED_REFINER_PROVIDER: 'auto',
   CindyVoiceRunContext: class {
     refineRequestBudget() { return 1; }
     supportsRefinementContextField(field: string) { return m.supportedContextFields.includes(field); }
   }, isCindyVoiceServiceReady: () => m.serviceReady }));
 vi.mock('../VoiceInputModelSelection.js', () => ({
-  getVoiceInputModelSelection: () => ({ asrProvider: 'litellm-volcengine-sauc-asr', refinerProvider: 'codex-gpt-5.4-mini', serviceMode: 'cindy' }),
+  getVoiceInputModelSelection: () => ({ asrProvider: m.selectCustomAsr ? 'custom-realtime-asr' : 'litellm-volcengine-sauc-asr', refinerProvider: 'codex-gpt-5.4-mini', serviceMode: 'cindy', customAsr: m.customAsr }),
   voiceInputModelSelectionSignature: () => 'fixed', effectiveVoiceInputServiceMode: () => m.cloud ? 'cindy' : 'byok',
-  voiceInputAsrChainForServiceMode: () => ['litellm-volcengine-sauc-asr'],
+  voiceInputAsrChainForServiceMode: () => m.selectCustomAsr
+    ? ['custom-realtime-asr', 'litellm-batch'] : ['litellm-volcengine-sauc-asr'],
   getVoiceInputModelSelectionConfigPath: () => 'in-memory', reloadVoiceInputModelSelection: vi.fn(),
   setVoiceInputModelSelection: vi.fn(), validateVoiceInputCustomAsrConfig: vi.fn(),
 }));
@@ -134,14 +168,18 @@ vi.mock('../global.js', () => ({ isGlobalVoiceInputOverlaySender: () => m.isOver
 vi.mock('../CodexResponsesTextModelClient.js', () => ({ CodexResponsesTextModelClient: class {}, prewarmCodexResponsesEndpoint: vi.fn() }));
 vi.mock('../ElevenLabsScribeProvider.js', () => ({ ElevenLabsScribeProvider: class {} }));
 vi.mock('../DictionaryLearningTextModelClient.js', () => ({ DictionaryLearningTextModelClient: class {} }));
-vi.mock('../LiteLlmTranscriptionProvider.js', () => ({ LiteLlmTranscriptionProvider: class {}, transcribeLiteLlmAudioFile: vi.fn() }));
+vi.mock('../LiteLlmTranscriptionProvider.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../LiteLlmTranscriptionProvider.js')>(),
+  LiteLlmTranscriptionProvider: class {},
+}));
 vi.mock('../LiteLlmTextModelClient.js', () => ({ LiteLlmTextModelClient: class {}, makeRefinerPromptCacheKey: vi.fn(), prewarmLiteLlmRefinerEndpoint: vi.fn() }));
 vi.mock('../RealtimeAsrWebSocketProvider.js', () => ({ RealtimeAsrWebSocketProvider: class {},
   invalidatePrewarmedRealtimeAsrWebSocketSession: vi.fn(), prewarmRealtimeAsrWebSocketSession: vi.fn() }));
 vi.mock('../VolcengineSaucAsrProvider.js', () => ({ VolcengineSaucAsrProvider: class {} }));
-vi.mock('../VoiceInputProviderHealth.js', () => ({ orderVoiceInputProvidersByHealth: (_kind: string, chain: string[]) => chain }));
+vi.mock('../VoiceInputProviderHealth.js', () => ({ orderVoiceInputProvidersByHealth: (_kind: string, chain: string[]) => chain,
+  markVoiceInputProviderSuccess: vi.fn(), markVoiceInputProviderFailure: vi.fn() }));
 
-import { canGlobalVoiceInputOverlayStartDictation, onVoiceInputReadinessChanged, prewarmVoiceInputProvider, registerVoiceInputIpc } from '../index.js';
+import { canGlobalVoiceInputOverlayStartDictation, onVoiceInputReadinessChanged, prewarmVoiceInputProvider, registerVoiceInputIpc, transcribeVoiceInputAudioFile } from '../index.js';
 import { systemAudioMuteGuard } from '../SystemAudioMuteGuard.js';
 
 let nextId = 100;
@@ -173,6 +211,13 @@ beforeEach(() => {
   m.cancelOfflineDownload.mockClear();
   m.releaseOfflineEngine.mockClear();
   m.supportedContextFields = [];
+  m.customAsr = undefined;
+  m.selectCustomAsr = false;
+  m.gatewayUrl = 'https://example.invalid';
+  m.gatewayKey = null;
+  m.standaloneKey = null;
+  m.outboundFetch.mockReset();
+  m.providerKey = null;
   m.isOverlaySender = false;
   m.isTrustedTopLevelSender = false;
   m.overlayTarget = null;
@@ -181,6 +226,7 @@ beforeEach(() => {
   m.canSuspendVoiceCall = false;
   m.suspendVoiceCall.mockClear().mockResolvedValue(true);
   m.resumeVoiceCall.mockClear().mockResolvedValue(undefined);
+  m.logDebug.mockClear();
   m.logInfo.mockClear();
   m.logWarn.mockClear();
   m.restore.mockClear();
@@ -188,13 +234,139 @@ beforeEach(() => {
 });
 afterEach(async () => {
   for (const p of [...m.providers.map(provider => provider.plan), ...m.plans]) { p.connect.resolve(); p.disposed.resolve(); }
-  for (const event of windows) await invoke('cancel', event);
+  for (const event of windows) {
+    await invoke('discard-press-prewarm', event);
+    await invoke('cancel', event);
+  }
   await systemAudioMuteGuard.restoreAll();
   m.plans.length = 0;
   vi.clearAllTimers(); vi.useRealTimers();
 });
 
 describe('registered main dictation lifecycle (#6656)', () => {
+  it.each([
+    'https://gateway.example.invalid',
+    'https://gateway.example.invalid/',
+    'https://gateway.example.invalid/v1',
+    'https://gateway.example.invalid/v1/audio/transcriptions/',
+    'https://GATEWAY.example.invalid:443/v1/audio/transcriptions',
+  ])('blocks standalone HTTP ASR at the current gateway (%s)', async (websocketUrl) => {
+    const event = windowEvent();
+    m.cloud = false;
+    m.selectCustomAsr = true;
+    m.customAsr = { protocol: 'openai-http-batch', websocketUrl, model: 'whisper-1' };
+    m.standaloneKey = 'standalone-test-key';
+    m.gatewayKey = 'gateway-test-key';
+    m.outboundFetch.mockImplementation(async () => Response.json({ text: 'spoken' }));
+
+    await expect(invoke('test-connection', event)).resolves.toMatchObject({ ok: true });
+    expect(m.outboundFetch).toHaveBeenCalledExactlyOnceWith(
+      'https://gateway.example.invalid/v1/audio/transcriptions',
+      expect.objectContaining({ headers: { Authorization: 'Bearer standalone-test-key' }, redirect: 'error' }),
+    );
+    m.outboundFetch.mockClear();
+
+    m.gatewayUrl = 'https://gateway.example.invalid/';
+    const connection = await invoke('test-connection', event);
+    const dictation = await start(event);
+    expect(connection).toMatchObject({ ok: false });
+    expect(dictation).toMatchObject({ ok: false, error: expect.stringContaining('gateway') });
+    expect(m.outboundFetch).not.toHaveBeenCalled();
+  });
+
+  it('checks the live gateway again before uploading a recording', async () => {
+    const event = windowEvent();
+    m.cloud = false;
+    m.selectCustomAsr = true;
+    m.customAsr = {
+      protocol: 'openai-http-batch',
+      websocketUrl: 'https://relay.example.invalid/v1',
+      model: 'whisper-1',
+    };
+    m.standaloneKey = 'standalone-test-key';
+    m.outboundFetch.mockImplementation(async () => Response.json({ text: 'spoken' }));
+
+    await expect(start(event)).resolves.toMatchObject({ ok: true });
+    m.listeners.get('voice-input:audio')!(event, { pcm16k: new ArrayBuffer(320) });
+    m.gatewayUrl = 'https://relay.example.invalid/';
+    await invoke('stop', event);
+    expect(m.outboundFetch).not.toHaveBeenCalled();
+    expect(event.sender.send).toHaveBeenCalledWith('voice-input:event', expect.objectContaining({
+      type: 'error', message: expect.stringContaining('gateway'),
+    }));
+  });
+
+  it('uses the gateway credential for built-in HTTP transcription', async () => {
+    m.gatewayKey = 'gateway-test-key';
+    m.standaloneKey = 'standalone-test-key';
+    m.outboundFetch.mockImplementation(async () => Response.json({ text: 'spoken' }));
+
+    await expect(transcribeVoiceInputAudioFile({ bytes: Buffer.from([1, 2]) }))
+      .resolves.toMatchObject({ text: 'spoken', provider: 'litellm-batch' });
+    expect(m.outboundFetch).toHaveBeenCalledExactlyOnceWith(
+      'https://example.invalid/v1/audio/transcriptions',
+      expect.objectContaining({ headers: { Authorization: 'Bearer gateway-test-key' } }),
+    );
+  });
+
+  it('does not share a successful connection probe after the model provider key changes', async () => {
+    const event = windowEvent();
+    m.cloud = false;
+    m.selectCustomAsr = true;
+    m.customAsr = {
+      protocol: 'openai-http-batch',
+      websocketUrl: '',
+      model: 'whisper-1',
+      providerId: 'configured-relay',
+    };
+    m.providerKey = 'valid-test-key';
+    const started = m.deferred();
+    const release = m.deferred();
+    const fetchMock = m.outboundFetch.mockImplementation(async (_url: string, options: RequestInit) => {
+      if (new Headers(options.headers).get('Authorization') === 'Bearer valid-test-key') {
+        started.resolve();
+        await release.promise;
+        return Response.json({ text: 'test' });
+      }
+      return new Response(null, { status: 401 });
+    });
+    const first = invoke('test-connection', event);
+    try {
+      await Promise.race([
+        started.promise,
+        first.then(() => { throw new Error('Connection test ended before the configured credential was sent'); }),
+      ]);
+      const sameCredential = invoke('test-connection', event);
+      m.providerKey = 'invalid-test-key';
+      const newCredential = invoke('test-connection', event);
+      release.resolve();
+      await expect(first).resolves.toMatchObject({ ok: true });
+      await expect(sameCredential).resolves.toMatchObject({ ok: true });
+      await expect(newCredential).resolves.toMatchObject({ ok: false, reason: 'service-error' });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      await expect(invoke('test-connection', event)).resolves.toMatchObject({
+        ok: false,
+        reason: 'authentication-failed',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      release.resolve();
+      await first;
+      fetchMock.mockReset();
+    }
+  });
+
+  it('rejects a standalone key update while using a model provider', async () => {
+    m.customAsr = {
+      protocol: 'openai-http-batch',
+      websocketUrl: '',
+      model: 'whisper-1',
+      providerId: 'configured-relay',
+    };
+    await expect(invoke('model-selection:set', windowEvent(), { customAsrApiKey: 'test-key' }))
+      .rejects.toThrow('customAsrApiKey must not be saved when reusing a configured model provider');
+  });
+
   it('serves live start checks only to the trusted top-level voice overlay and current owner', async () => {
     const event = windowEvent();
     m.isTrustedTopLevelSender = true;
@@ -248,6 +420,51 @@ describe('registered main dictation lifecycle (#6656)', () => {
     expect(m.cancelOfflineDownload).toHaveBeenCalledOnce();
     expect(m.releaseOfflineEngine).toHaveBeenCalledOnce();
   });
+  it('drops a press discarded while its provider chain is resolving', async () => {
+    const event = windowEvent();
+    const unused = plan();
+    unused.connect.resolve();
+    unused.disposed.resolve();
+    const pressing = invoke('press-prewarm', event, { refinementEnabled: false });
+    await invoke('discard-press-prewarm', event);
+    await pressing;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.providers).toHaveLength(0);
+  });
+
+  it('suppresses a repeated press while the claimed provider is still connecting', async () => {
+    const event = windowEvent();
+    const first = plan();
+    const spare = plan();
+    first.disposed.resolve();
+    spare.connect.resolve();
+    spare.disposed.resolve();
+    await invoke('press-prewarm', event, { refinementEnabled: false });
+    await first.started.promise;
+    const starting = start(event);
+    await vi.advanceTimersByTimeAsync(0);
+    await invoke('press-prewarm', event, { refinementEnabled: false });
+    await vi.advanceTimersByTimeAsync(0);
+    first.connect.resolve();
+    expect((await starting).ok).toBe(true);
+    expect(m.providers).toHaveLength(1);
+  });
+
+  it('only opens the latest press configuration when resolutions overlap', async () => {
+    const event = windowEvent();
+    for (const provider of [plan(), plan()]) {
+      provider.connect.resolve();
+      provider.disposed.resolve();
+    }
+    await Promise.all([
+      invoke('press-prewarm', event, { refinementEnabled: true }),
+      invoke('press-prewarm', event, { refinementEnabled: false }),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await start(event)).ok).toBe(true);
+    expect(m.providers).toHaveLength(1);
+  });
+
   it('claims a prewarmed chain with the ready on-device fallback', async () => {
     m.offlineEnabled = true;
     m.offlineReady = true;
@@ -298,11 +515,78 @@ describe('registered main dictation lifecycle (#6656)', () => {
       const run = await invoke('start', event, { refinementEnabled: true });
       expect(run.ok).toBe(true);
       const stopping = invoke('stop', event); await provider.flushing.promise;
+      await vi.advanceTimersByTimeAsync(175);
       const cancelling = cancelled ? invoke('cancel', event, { runId: run.runId }) : Promise.resolve();
       flush.resolve(); await stopping; await cancelling;
       expect(refine).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+      const latency = m.logInfo.mock.calls.find(([message]) => message === 'latency summary');
+      if (cancelled) {
+        expect(latency).toBeUndefined();
+        const ended = m.logInfo.mock.calls.filter(([key]) => key === 'ended without submission summary');
+        expect(ended).toHaveLength(1);
+        expect(ended[0][1]).toMatchObject({ outcome: 'cancelled', stopped: true });
+      } else {
+        expect(latency?.[1]).toMatchObject({ stopToSubmittedMs: 175 });
+        expect(m.logInfo.mock.calls.some(([key]) => key === 'ended without submission summary')).toBe(false);
+        expect(JSON.stringify(latency?.[1])).not.toContain('spoken');
+      }
       expect(m.providers.at(-1)!.dispose).toHaveBeenCalledOnce();
     } finally { flush.resolve(); refine.mockRestore(); }
+  });
+  it('keeps streaming progress off the desktop IPC and logs only lengths even in debug mode', async () => {
+    const finish = m.deferred();
+    let push: ((text: string) => void) | undefined;
+    const refine = vi.spyOn(DictationRefiner.prototype, 'refine').mockImplementation(async input => {
+      push = input.onPartial;
+      await finish.promise;
+      return {
+        accepted: true, sourceSegmentIds: input.segmentIds, basedOnText: input.text,
+        refinedText: 'Polished private phrase', elapsedMs: 245,
+      };
+    });
+    const event = windowEvent();
+    const provider = plan();
+    provider.connect.resolve();
+    provider.disposed.resolve();
+    try {
+      await invoke('start', event, { refinementEnabled: true });
+      const asr = m.providers.at(-1)!;
+      asr.listener?.({ type: 'connected', at: Date.now() });
+      await vi.advanceTimersByTimeAsync(25);
+      asr.listener?.({ type: 'connected', at: Date.now() });
+      await invoke('stop', event);
+      expect(push).toBeDefined();
+      for (const partial of ['P', 'Polished', 'Polished private']) push!(partial);
+      await vi.advanceTimersByTimeAsync(245);
+      finish.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      const sent = event.sender.send.mock.calls.map(([, message]) => message.type);
+      expect(sent).toContain('refined');
+      expect(sent).not.toContain('refinement-preview');
+      const meta = m.logInfo.mock.calls.find(([k]) => k === 'latency summary')?.[1];
+      expect(meta).toMatchObject({ asrConnectionCount: 2, pressPrewarmed: false });
+      expect(meta.firstAsrConnectedMs).toBeLessThan(meta.asrConnectedMs);
+      expect(m.logInfo.mock.calls.find(([k]) => k === 'refinement latency summary')?.[1])
+        .toMatchObject({ submittedToRefineMs: 245, outcome: 'accepted' });
+      expect(JSON.stringify(m.logDebug.mock.calls)).not.toMatch(/spoken|Polished private/);
+    } finally { finish.resolve(); refine.mockRestore(); }
+  });
+  it('classifies idle refinement timeouts without exposing the original failure', async () => {
+    const refine = vi.spyOn(DictationRefiner.prototype, 'refine').mockRejectedValue(
+      new Error('Refinement stopped producing text'),
+    );
+    const event = windowEvent();
+    const provider = plan();
+    provider.connect.resolve();
+    provider.disposed.resolve();
+    try {
+      await invoke('start', event, { refinementEnabled: true });
+      await invoke('stop', event);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(m.logInfo.mock.calls.find(([k]) => k === 'refinement latency summary')?.[1])
+        .toMatchObject({ reason: 'timeout', outcome: 'rejected' });
+      expect(JSON.stringify(m.logDebug.mock.calls)).not.toContain('Refinement stopped producing text');
+    } finally { refine.mockRestore(); }
   });
   it('releases the recording lease and provider when cancellation rejects', async () => {
     const event = windowEvent(); const provider = plan();

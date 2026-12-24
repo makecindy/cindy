@@ -1,5 +1,5 @@
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
-import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
 import type { WorkStepState } from '@cindy/maker-shared/work-activity-projection';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
@@ -689,9 +689,10 @@ export function AgentActionRow({
   onActivateOverride,
 }: AgentActionRowProps) {
   const { t } = useTranslation();
+  const resultUnconfirmed = message.piToolResultUnconfirmed === true && toolResult === undefined;
   const generatedImagesShownOutside = useContext(GeneratedImagesShownOutsideContext);
   const processMedia = useMemo(() => {
-    const media = readToolProcessMedia(toolResult);
+    const media = toolStepPreviewMedia(message.toolName, toolResult);
     if (!generatedImagesShownOutside) return media;
     const shownOutside = new Set(generatedImageStepImages(message.toolName, toolResult).map((image) => image.url));
     return shownOutside.size ? media.filter((item) => !shownOutside.has(item.url)) : media;
@@ -957,9 +958,11 @@ export function AgentActionRow({
     [isInlineExpand, descriptor, toolName, inp, t],
   );
 
+  const chipAbsolutePath = resolveToolFilePath(chipFilePath, fileCtx.workingDir);
   const fileChipMenu = useFileChipContextMenu({
     fileName: chipFilePath,
-    getAbsPath: () => resolveToolFilePath(chipFilePath, fileCtx.workingDir),
+    getAbsPath: () => chipAbsolutePath,
+    location: chipAbsolutePath ? { absPath: chipAbsolutePath } : undefined,
     canOpenInBrowser: isBrowserOpenablePath(chipFilePath),
   });
 
@@ -1052,6 +1055,7 @@ export function AgentActionRow({
       <ToolActivityButton
         status={status}
         timelineState={timelineState}
+        resultUnconfirmed={resultUnconfirmed}
         chevronExpanded={!hasResultToggle && isInlineExpand && expanded}
         onClick={(e) => {
           const anchor = e.currentTarget;
@@ -1083,6 +1087,11 @@ export function AgentActionRow({
             className="shrink-0 text-11 leading-[1.454545] tabular-nums text-[var(--text-tertiary)]"
           >
             ×{repeatCount}
+          </span>
+        )}
+        {resultUnconfirmed && (
+          <span className="shrink-0 text-13 text-[var(--msg-tool-card-chevron)]" aria-hidden="true">
+            {t('chat.agentActionRow.status.resultUnknown')}
           </span>
         )}
         {!timelineState && <span className="flex-1" />}
@@ -1127,7 +1136,7 @@ export function AgentActionRow({
         context: () => ({ tool: { clientId: message.clientId, name: toolName, input: message.toolInput, result: toolResult, status } }) } : undefined,
       isInlineExpand && expanded && (
         <ToolActivityDetails input={inlineInputText} output={userFacingToolResult}
-          empty={descriptor.kind === 'collab'
+          empty={resultUnconfirmed ? t('chat.agentActionRow.status.resultUnknown') : descriptor.kind === 'collab'
             ? t(status === 'running' ? 'chat.agentActionRow.status.running' : 'chat.agentActionRow.status.done')
             : t('chat.agentActionRow.noContent')} />
       ))}

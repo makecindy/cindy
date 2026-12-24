@@ -1,3 +1,4 @@
+import { FeishuGroupSettingsPanel } from './FeishuGroupSettingsPanel';
 import { imBotSettings } from './ImBotSection.settings-search';
 import { isProviderCardVisible } from './imBotVisibility';
 
@@ -36,6 +37,7 @@ import {
 
 type NeutralCardProvider = 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk';
 import { useHookWorkspacePrefs, WorkspacePrefsEditor } from './HookWorkspacePrefsEditor';
+import { ImExistingTasksNote, useImExistingTasks } from './ImExistingTasksNote';
 import { HOOK_DEFAULT_PERMISSION_MODE } from './hookWorkspacePrefsLogic';
 import { ImChannelSettingsCard } from './ImChannelSettingsCard';
 import { ImProjectModelLinkRow } from './ImBotPageParts';
@@ -475,6 +477,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
   };
 
   const projectPrefsState = useHookWorkspacePrefs();
+  const existingTasks = useImExistingTasks();
 
   const handleCopyLink = async () => {
     const url = hook?.binding?.authorizeUrl;
@@ -930,9 +933,12 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
           : undefined
       }
       hint={
-        <span className="line-clamp-2 [overflow-wrap:anywhere]" title={hint}>
-          {hint}
-        </span>
+        <>
+          <span className="line-clamp-2 [overflow-wrap:anywhere]" title={hint}>
+            {hint}
+          </span>
+          <ImExistingTasksNote state={existingTasks} covers={(task) => task.workspace === alias} className="mt-1.5 block" />
+        </>
       }
       trailing={
         <div className="min-w-0 max-w-[560px] flex-[2_1_440px]">
@@ -1083,6 +1089,20 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
         onClick={() => void handleProviderUnlink('feishu', account.bindingId!)}>{t('settings.remoteControl.hook.feishu.unlink')}</Button> : null}
     </div>} />;
 
+  const renderFeishuGroupSettings = (view: ProviderHookView, appId: string, searchTarget: boolean) =>
+    view.feishuGroupSettingsAvailable && hookControl.listFeishuGroups && hookControl.setFeishuGroupSettings ? (
+      <FeishuGroupSettingsPanel
+        key={appId}
+        appId={appId}
+        settings={view.feishuGroupSettings?.[appId]}
+        searchTarget={searchTarget}
+        activation={entry?.id === imBotSettings.cindyFeishuGroupSettings.id ? activation : undefined}
+        listGroups={hookControl.listFeishuGroups}
+        save={hookControl.setFeishuGroupSettings}
+        onSaved={applyPushedView}
+      />
+    ) : null;
+
   const renderFeishuApplications = (view: ProviderHookView) => {
     const busy = view.binding?.state === 'pending' || view.binding?.state === 'awaiting_confirmation';
     return <div id={imBotSettings.cindyFeishuWorkingDevice.targetId} className="flex flex-col gap-3">
@@ -1140,6 +1160,8 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
 
           </div>
           {accounts.map((account) => renderFeishuAccount(account, view, app.appType === 'store'))}
+          {accounts.length > 0 ? renderFeishuGroupSettings(view, app.appId,
+            view.applications?.find(candidate => view.bindings?.some(row => row.scopeId === candidate.appId))?.appId === app.appId) : null}
         </SettingsCard>;
       })}
     </div>;
@@ -1807,6 +1829,10 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
               </div>
             </>
           ) : null}
+
+          {provider === 'feishu' && view.feishuGroupSettingsAvailable && hookControl.listFeishuGroups
+            && hookControl.setFeishuGroupSettings && cs.binding?.state === 'confirmed' && cs.binding.scopeId
+            ? <SettingsCard>{renderFeishuGroupSettings(view, cs.binding.scopeId, true)}</SettingsCard> : null}
 
           {provider === 'feishu' && view.enabled && view.available && cs.inProgress && cs.binding?.bindCode
             ? renderBindCode('feishu', cs.binding, cs.actions)

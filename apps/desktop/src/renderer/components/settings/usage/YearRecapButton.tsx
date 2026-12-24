@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Play, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -6,11 +6,15 @@ import { RecapCat } from '@/assets/RecapCat';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
-import { getCachedProvidersSnapshot, hasProvidersSnapshotLoadFailed } from '@/lib/providersSnapshotStore';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+} from '@/contexts/dataOwnerGeneration';
+import { readDesktopRecapConnections } from './recapConnections';
 import { USAGE_DEVICE_ALL, USAGE_DEVICE_LOCAL } from './UsageDeviceSelect';
 import { buildYearRecaps, type YearRecap } from './yearRecap';
-import { recapSeason } from './recapThemes';
-import { analyzeYear, currentConnections } from './recapStory';
+import { canInviteToRecap, recapSeason } from '@cindy/maker-shared/recap-invitation';
+import { prepareYearRecap } from './recapStory';
 
 const RecapStudio = lazy(() => import('./RecapStudio'));
 
@@ -29,7 +33,19 @@ export function YearRecapButton({
 }) {
   const { t } = useTranslation();
   const years = useMemo(() => buildYearRecaps(history), [history]);
-  const [snapshot, setSnapshot] = useState<{ years: YearRecap[]; partial: boolean } | null>(null);
+  const [snapshot, setSnapshot] = useState<{
+    years: YearRecap[];
+    partial: boolean;
+    connectionsPartial?: boolean;
+  } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const opening = useRef(0);
+  useEffect(() => {
+    setSnapshot(null);
+    return () => {
+      opening.current++;
+    };
+  }, [device]);
   const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -38,9 +54,13 @@ export function YearRecapButton({
   const initialIndex = gift ? seasonIndex : Math.max(0, seasonIndex);
   const current = snapshot?.years[index] ?? years[initialIndex];
   const syncing = refreshing || !!history.devicesSyncing;
-  if (!current || (gift && !snapshot && syncing)) return null;
-  const deviceKind = device === USAGE_DEVICE_ALL ? 'all' : device === USAGE_DEVICE_LOCAL ? 'self' : 'remote';
-  const selected = devices?.find((item) => (deviceKind === 'self' ? item.isSelf : item.deviceId === device));
+  if (!current) return null;
+  if (gift && !snapshot && (syncing || !canInviteToRecap(current.days.length))) return null;
+  const deviceKind =
+    device === USAGE_DEVICE_ALL ? 'all' : device === USAGE_DEVICE_LOCAL ? 'self' : 'remote';
+  const selected = devices?.find((item) =>
+    deviceKind === 'self' ? item.isSelf : item.deviceId === device,
+  );
   const scope =
     deviceKind === 'remote'
       ? (selected?.name ?? t('usageHistory.device.label'))
@@ -52,30 +72,47 @@ export function YearRecapButton({
       ? !!devices?.some((item) => item.status !== 'ok')
       : !!selected && selected.status !== 'ok');
   const entry = years[initialIndex] ?? current;
+  const incomplete = snapshot?.partial || snapshot?.connectionsPartial || current.desk?.partial;
+  const placeholder = (
+    <div
+      className="h-64 animate-pulse motion-reduce:animate-none rounded-lg bg-[var(--surface-chip)]"
+      aria-busy="true"
+    />
+  );
   const caption = !gift
     ? null
     : partial
       ? t('usageHistory.recap.title')
-      : entry.days.length === 1
-        ? t('usageHistory.recap.oneDay')
-        : t('usageHistory.recap.daysTogether', { days: entry.days.length });
+      : t('usageHistory.recap.daysTogether', { days: entry.days.length });
   return (
     <Dialog.Root
       open={!!snapshot}
       onOpenChange={(open) => {
+        const attempt = ++opening.current;
+        setLoading(open);
         if (open) {
-          const connections =
-            deviceKind === 'remote' || hasProvidersSnapshotLoadFailed()
-              ? undefined
-              : currentConnections(getCachedProvidersSnapshot());
-          setSnapshot({
-            years: years.map((data) => {
-              const story = analyzeYear(data, history, connections);
-              if (story && deviceKind !== 'all') story.computers = 1;
-              return { ...data, story };
-            }),
-            partial,
-          });
+          const owner = getDataOwnerGeneration();
+          const live = () => attempt === opening.current && isDataOwnerGenerationCurrent(owner);
+          setSnapshot({ years, partial });
+          void readDesktopRecapConnections(device, devices, live).then(
+            ({ counts, partial: missing }) => {
+              if (attempt !== opening.current) return;
+              if (!isDataOwnerGenerationCurrent(owner)) {
+                setSnapshot(null);
+                setIndex(0);
+                setLoading(false);
+                return;
+              }
+              setSnapshot({
+                years: years.map((data) =>
+                  prepareYearRecap(data, history, counts, deviceKind !== 'all'),
+                ),
+                partial,
+                connectionsPartial: missing,
+              });
+              setLoading(false);
+            },
+          );
         } else setSnapshot(null);
         setIndex(open ? initialIndex : 0);
         if (open) gift?.remember();
@@ -161,7 +198,12 @@ export function YearRecapButton({
                 </Dialog.Title>
                 <Dialog.Description className="text-12 text-[var(--text-secondary)]">
                   <span className="block truncate">{scope}</span>
-                  {snapshot?.partial && t('usageHistory.device.partial')}
+                  {incomplete &&
+                    t(
+                      snapshot?.partial
+                        ? 'usageHistory.device.partial'
+                        : 'usageHistory.recap.partial',
+                    )}
                 </Dialog.Description>
               </div>
               {snapshot && snapshot.years.length > 1 && (
@@ -184,33 +226,30 @@ export function YearRecapButton({
                 </Button>
               </Dialog.Close>
             </div>
-            <Suspense
-              fallback={
-                <div
-                  className="h-64 animate-pulse motion-reduce:animate-none rounded-lg bg-[var(--surface-chip)]"
-                  aria-busy="true"
-                />
-              }
-            >
-              {snapshot && (
-                <RecapStudio
-                  key={current.year}
-                  exporting={setBusy}
-                  focused={focused}
-                  setFocused={setFocused}
-                  data={current}
-                  source={[
-                    deviceKind === 'remote'
-                      ? t('usageHistory.recap.remote')
-                      : t('usageHistory.device.' + deviceKind),
-                    current.first.replaceAll('-', '.') + ' – ' + current.through.slice(5).replace('-', '.'),
-                    t('usageHistory.recap.includesCache'),
-                    snapshot.partial ? t('usageHistory.recap.partial') : '',
-                  ]
-                    .filter(Boolean)
-                    .join('   /   ')}
-                />
-              )}
+            <Suspense fallback={placeholder}>
+              {loading
+                ? placeholder
+                : snapshot && (
+                    <RecapStudio
+                      key={current.year}
+                      exporting={setBusy}
+                      focused={focused}
+                      setFocused={setFocused}
+                      data={current}
+                      source={[
+                        deviceKind === 'remote'
+                          ? t('usageHistory.recap.remote')
+                          : t('usageHistory.device.' + deviceKind),
+                        current.first.replaceAll('-', '.') +
+                          ' – ' +
+                          current.through.slice(5).replace('-', '.'),
+                        t('usageHistory.recap.includesCache'),
+                        incomplete ? t('usageHistory.recap.partial') : '',
+                      ]
+                        .filter(Boolean)
+                        .join('   /   ')}
+                    />
+                  )}
             </Suspense>
           </Dialog.Content>
         </Dialog.Overlay>

@@ -5,10 +5,13 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
+  - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
   - "apps/desktop/src/renderer/components/settings/ProvidersSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/OwnRemoteProviders.tsx"
+  - "apps/desktop/src/renderer/components/settings/ReadOnlyProviderModels.tsx"
   - "apps/desktop/src/renderer/components/settings/SubscriptionAccountsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/subscriptionAccountErrors.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
@@ -24,8 +27,16 @@ sources:
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "apps/desktop/src/renderer/components/settings/UserPromptSection.tsx"
   - "apps/desktop/src/renderer/components/settings/PersonalizationDetails.settings-search.ts"
-verified: 2026-12-18
-verifiedRevision: a9d86d64f0d2912bbc70112c9f7c2e3379e986c2
+  - "apps/desktop/src/renderer/components/settings/usage/YearRecapButton.tsx"
+  - "apps/desktop/src/renderer/components/settings/usage/recapStory.ts"
+  - "apps/desktop/src/renderer/assets/recapStoryArt.ts"
+  - "apps/desktop/src/renderer/assets/recapCharts.ts"
+  - "apps/desktop/src/main/usage/recapProviderYears.ts"
+  - "packages/maker-shared/src/recapConnections.ts"
+  - "packages/maker-shared/src/recapInvitation.ts"
+  - "apps/mobile/src/recap/RecapTicket.tsx"
+verified: 2026-12-20
+verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -37,6 +48,29 @@ verifiedRevision: a9d86d64f0d2912bbc70112c9f7c2e3379e986c2
 
 回到新任务，用模型选择器选择刚连接的模型，发送「回复一个‘好’」。如果连接已保存但模型未出现，检查它是否已启用，以及当前任务选择的引擎是否支持该模型。[模型错误排查](/docs/zh-cn/troubleshooting/overview/)
 
+要查看同账号另一台电脑上的最新模型，在 **设置 → 模型供应商** 中选择那台电脑的供应商，再到 **可用的模型** 区域点 **刷新模型列表**。如果刷新失败，点提示里的 **重试**。
+
+## 为什么没看到年度回顾卡片？
+
+每年 12 月 15 日至次年 1 月 7 日，桌面端新任务页和手机首页会向当年累计使用满 7 天的用户显示邀请。只统计回顾年度内产生过 Token 用量的日期，无需连续，同一天使用多台电脑只算一天。
+
+只用过一天也能在 **设置 → 用量历史** 手动查看年度回顾。看过回顾或关掉卡片后，仍可从这里打开。
+
+## 年度回顾里的订阅账号为什么比预期少？
+
+打开 **设置 → 用量历史**，选择要查看的电脑或 **所有设备**，点相应年份的 **年度回顾**，查看 **我的工作台**。
+
+- **年内使用的供应商** 根据所选年份保留下来的用量记录统计。记录里无法确认来源时，Cindy 不会根据模型名猜测供应商。
+- **当前已连接** 统计打开回顾时能读取的连接。同一订阅账号登录多台电脑只计一次，同一供应商下可区分的多个账号分别计数。这里也包括 xAI 和通过 Antigravity 连接的 Google Gemini 账号。仅通过 API Key 连接的供应商不增加订阅账号数。
+
+如果看到 **数据不完整**，先让相关电脑上线，确认 Cindy 可以访问它们，再重新打开回顾。旧版电脑或早期记录可能缺少供应商信息。回顾图片和视频只展示统计数字，不显示账号身份。
+
+## 怎么看各模型的用量增长？
+
+在年度回顾的 **每日模型前三** 或 **近 7 天模型前三** 里，沿曲线拖动就能查看选定日期的排名。每个点表示该模型当天或截至当天近 7 天的 Token 用量。所有模型共用从零开始的固定刻度。点 **明细** 可查看准确数量和同期占比。
+
+例如，某个模型从 400 万涨到 800 万 Token，即使它的占比从 80% 降到 40%，曲线仍会上升到原来高度的两倍。
+
 ## 断网后，Antigravity 账号暂时不可用
 
 在执行任务的电脑上打开 **设置 → 模型供应商 → Antigravity**。如果账号旁有 **重试**，点它重新读取登录状态。查询超时或读不到邮箱时，先检查网络，无需先退出 Google 账号。
@@ -47,6 +81,9 @@ verifiedRevision: a9d86d64f0d2912bbc70112c9f7c2e3379e986c2
 
 - **Codex 组件不可用**：重启 Cindy，再到 **设置 → 模型供应商 → OpenAI** 重试。
 - **未能确认 ChatGPT 登录状态**：核对 Codex 是否使用目标 ChatGPT 账号登录。仅配置 API Key 不能确认 ChatGPT 登录；这条提示也不代表订阅已过期。
+- **Codex 正在使用 API Key**：请改用 ChatGPT 登录 Codex，或选择**登录另一个账号**来使用独立配置。
+- **Codex 配置或账号请求错误**：检查 Codex 配置和 ChatGPT 登录状态后重试。如果 Codex 进程退出了，请重启 Cindy 后重试。
+- **无法连接账号服务**：检查网络连接后重试。
 
 ## 复用已有的 Codex 登录
 
@@ -72,3 +109,9 @@ verifiedRevision: a9d86d64f0d2912bbc70112c9f7c2e3379e986c2
 如果想在 Cindy 内的多个账号间沿用同一条偏好，打开 **设置 → 个性化**，找到 **自定义提示词**，输入偏好并点 **保存**。这项设置也适用于 Cindy 内的 Claude 会话。新建一个本机 Codex 任务验证效果，例如先设置“回答开头用一句话概括结论”，再提出一个普通问题。
 
 若结果与预期不符，核对这次任务实际使用的账号，并检查对应目录中是否另有 `AGENTS.override.md`。反馈时只需说明账号接入方式和相关文件是否存在，省略完整路径、规则正文和登录凭据。
+
+## 在 Pi 中使用 Google AI Ultra
+
+在 **设置 → 模型供应商** 中点 **添加供应商**，选择 **Google AI Ultra (Pi)**。如果 Cindy 检测到本机 Pi 已有 Ultra 登录，点 **使用本机 Pi 登录**。否则点 **登录**，在浏览器完成 Google 授权。新建 Pi 任务后即可选择 Ultra 订阅模型。
+
+Cindy 从 `PI_CODING_AGENT_DIR` 指定的 Pi 目录读取 Ultra 登录，默认目录为 `~/.pi/agent`。导入后，Cindy 会为当前用户保存一份独立副本，供 Cindy 的 Pi 运行时自行刷新。授权失效或在命令行切换账号后，可以重新打开连接页并导入目标账号。

@@ -1,4 +1,13 @@
-import { JS_ERROR_FRAME_KEYS, JS_ERROR_KINDS, JS_ERROR_NAMES } from "./diagnosticEvents";
+import {
+  JS_ERROR_FRAME_KEYS,
+  JS_ERROR_KINDS,
+  JS_ERROR_NAMES,
+  safeJsErrorBundleSource,
+  safeJsErrorComponent,
+  safeJsErrorReason,
+  type JsErrorComponent,
+} from "./diagnosticEvents";
+import { safeCrashScene, safeProcessEvidence } from "./androidCrashEvidence";
 import { mobileDebugLog } from "./mobileDebugLog";
 import { redactMobileDebugText } from "./mobileDebugRecord";
 
@@ -32,7 +41,13 @@ export interface NativeCrashRecord {
   pid: number;
   reason: NativeCrashReason;
   status: number;
-  foreground: boolean;
+  foreground?: boolean;
+  scene?: string;
+  origin?: string;
+  work?: string;
+  anr?: string;
+  resource?: string;
+  summaryMs?: number;
   pssBucket?: NativeMemoryBucket;
   exceptionClass?: string;
   threadName?: string;
@@ -40,11 +55,18 @@ export interface NativeCrashRecord {
   autoReported: boolean;
 }
 
+export const LAUNCH_JS_CRASH_STAGES = ["launch", "runtime"] as const;
+export type LaunchJsCrashStage = (typeof LAUNCH_JS_CRASH_STAGES)[number];
+
 export interface LaunchJsCrashRecord {
   id: string;
   timestampMs: number;
   kind: (typeof JS_ERROR_KINDS)[number];
   name: (typeof JS_ERROR_NAMES)[number];
+  stage?: LaunchJsCrashStage;
+  component?: JsErrorComponent;
+  reason?: string;
+  source?: string;
   line1?: number;
   column1?: number;
   line2?: number;
@@ -60,6 +82,7 @@ export interface StoredCrashDiagnosticsSnapshot {
 }
 
 export interface NativeCrashDiagnosticsModule {
+  updateCrashScene?: (state: string, action: string, origin: string, work: string) => Promise<void>;
   readCrashRecords?: () => Promise<string>;
   acknowledgeAutoReported?: (ids: string[]) => Promise<boolean>;
   clearStoredCrashes?: () => Promise<boolean>;
@@ -73,6 +96,7 @@ export interface LaunchCrashStorageAdapter {
 }
 
 const MAX_STORED_RECORDS = 5;
+const MAX_NATIVE_RECORDS = 24;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_DETAIL_TRACE_CHARS = 8192;
 const LAUNCH_JS_CRASH_FILE = "launch-js-crashes.json";
@@ -115,64 +139,131 @@ function getNativeModule(): NativeCrashDiagnosticsModule | null {
   }
 }
 
+let resetScene: (() => void) | undefined;
+
+export function setCrashSceneReset(reset: (() => void) | undefined): void {
+  resetScene = reset;
+}
+
+export function supportsCrashScene(): boolean {
+  return typeof getNativeModule()?.updateCrashScene === "function";
+}
+
+export function updateCrashScene(state: string, action: string, origin = "", work = ""): void {
+  try {
+    void getNativeModule()?.updateCrashScene?.(state, action, origin, work).catch(() => undefined);
+  } catch {
+  }
+}
+
+interface ExpoFileHandleLike {
+  size?: number | null;
+  readBytesSync?(length: number): Uint8Array;
+  close(): void;
+}
+
+interface ExpoFileLike {
+  exists: boolean;
+  create?(options?: { intermediates?: boolean; overwrite?: boolean }): void;
+  delete(): void;
+  text?(): Promise<string>;
+  textSync?(): string;
+  open?(): ExpoFileHandleLike;
+  writeSync?(value: string): void;
+  write?(value: string): unknown;
+}
+
+interface ExpoDirectoryLike {
+  exists: boolean;
+  create(options?: { intermediates?: boolean; idempotent?: boolean }): void;
+}
+
+export interface ExpoFileSystemLike {
+  Directory: new (...uris: unknown[]) => ExpoDirectoryLike;
+  File: new (...uris: unknown[]) => ExpoFileLike;
+  Paths: { document?: unknown };
+}
+
+export function createExpoLaunchCrashStorage(
+  fs: ExpoFileSystemLike | null | undefined,
+): LaunchCrashStorageAdapter | null {
+  if (typeof fs?.Directory !== "function" || typeof fs?.File !== "function" || !fs?.Paths?.document) {
+    return null;
+  }
+  const getDirectory = () => new fs.Directory(fs.Paths.document, "cindy-debug");
+  const getFile = (ensureDir: boolean): ExpoFileLike | null => {
+    const dir = getDirectory();
+    if (!dir.exists) {
+      if (!ensureDir) return null;
+      dir.create({ intermediates: true, idempotent: true });
+    }
+    return new fs.File(dir, LAUNCH_JS_CRASH_FILE);
+  };
+  const readSyncFrom = (file: ExpoFileLike | null): string | null => {
+    if (!file || !file.exists) return null;
+    if (typeof file.textSync === "function") {
+      return file.textSync();
+    }
+    if (typeof file.open === "function") {
+      const handle = file.open();
+      try {
+        const size = handle.size ?? 0;
+        if (size <= 0 || size > 64 * 1024 || typeof handle.readBytesSync !== "function") return null;
+        const bytes = handle.readBytesSync(size);
+        return new TextDecoder().decode(bytes);
+      } finally {
+        handle.close();
+      }
+    }
+    return null;
+  };
+  return {
+    readSync() {
+      try {
+        return readSyncFrom(getFile(false));
+      } catch {
+        return null;
+      }
+    },
+    async readAsync() {
+      try {
+        const file = getFile(false);
+        if (!file || !file.exists) return null;
+        if (typeof file.text === "function") return await file.text();
+        return readSyncFrom(file);
+      } catch {
+        return null;
+      }
+    },
+    writeSync(value: string) {
+      const file = getFile(true);
+      if (!file) return;
+      const hasWriteSync = typeof file.writeSync === "function";
+      const hasLegacyWrite = !hasWriteSync && typeof file.write === "function";
+      if (!hasWriteSync && !hasLegacyWrite) return;
+      if (!file.exists && typeof file.create === "function") {
+        try {
+          file.create({ intermediates: true, overwrite: true });
+        } catch {
+        }
+      }
+      if (hasWriteSync) {
+        file.writeSync!(value);
+      } else {
+        file.write!(value);
+      }
+    },
+    remove() {
+      const file = getFile(false);
+      if (file?.exists) file.delete();
+    },
+  };
+}
+
 function createDefaultLaunchStorage(): LaunchCrashStorageAdapter | null {
   try {
-    const fs = require("expo-file-system") as typeof import("expo-file-system");
-    if (typeof fs?.Directory !== "function" || typeof fs?.File !== "function" || !fs?.Paths?.document) {
-      return null;
-    }
-    const getFile = () => {
-      const dir = new fs.Directory(fs.Paths.document, "cindy-debug");
-      if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
-      return new fs.File(dir, LAUNCH_JS_CRASH_FILE);
-    };
-    const readSyncFrom = (file: import("expo-file-system").File): string | null => {
-      if (!file.exists) return null;
-      if (typeof (file as { textSync?: () => string }).textSync === "function") {
-        return (file as { textSync: () => string }).textSync();
-      }
-      if (typeof file.open === "function") {
-        const handle = file.open();
-        try {
-          const size = handle.size ?? 0;
-          if (size <= 0 || size > 64 * 1024) return null;
-          const bytes = handle.readBytesSync(size);
-          return new TextDecoder().decode(bytes);
-        } finally {
-          handle.close();
-        }
-      }
-      return null;
-    };
-    return {
-      readSync() {
-        try {
-          return readSyncFrom(getFile());
-        } catch {
-          return null;
-        }
-      },
-      async readAsync() {
-        try {
-          const file = getFile();
-          if (!file.exists) return null;
-          if (typeof file.text === "function") return await file.text();
-          return readSyncFrom(file);
-        } catch {
-          return null;
-        }
-      },
-      writeSync(value: string) {
-        const file = getFile();
-        if (typeof file.writeSync !== "function") return;
-        if (!file.exists) file.create();
-        file.writeSync(value);
-      },
-      remove() {
-        const file = getFile();
-        if (file.exists) file.delete();
-      },
-    };
+    const fs = require("expo-file-system") as ExpoFileSystemLike;
+    return createExpoLaunchCrashStorage(fs);
   } catch {
     return null;
   }
@@ -211,7 +302,8 @@ export function parseNativeCrashRecords(raw: unknown, now = Date.now()): NativeC
     const status = typeof row.status === "number" && Number.isFinite(row.status) && row.status >= 0 && row.status <= 65535
       ? Math.round(row.status)
       : 0;
-    const foreground = row.foreground === true;
+    const foreground = typeof row.foreground === "boolean" ? row.foreground : undefined;
+    const scene = safeCrashScene(row.scene);
     const pssBucket = NATIVE_MEMORY_BUCKETS.find((value) => value === row.pssBucket);
     const exceptionClass = typeof row.exceptionClass === "string" && SAFE_CLASS_RE.test(row.exceptionClass)
       ? row.exceptionClass
@@ -236,13 +328,15 @@ export function parseNativeCrashRecords(raw: unknown, now = Date.now()): NativeC
       reason,
       status,
       foreground,
+      ...(scene ? { scene } : {}),
+      ...safeProcessEvidence(row),
       ...(pssBucket ? { pssBucket } : {}),
       ...(exceptionClass ? { exceptionClass } : {}),
       ...(threadName ? { threadName } : {}),
       ...(detailTrace ? { detailTrace } : {}),
       autoReported: row.autoReported === true,
     });
-    if (records.length >= MAX_STORED_RECORDS) break;
+    if (records.length >= MAX_NATIVE_RECORDS) break;
   }
   return records;
 }
@@ -272,11 +366,19 @@ export function parseLaunchJsCrashRecords(raw: unknown, now = Date.now()): Launc
     if (!kind || !isFiniteNonNegative(timestampMs) || timestampMs < minTs || timestampMs > maxTs) {
       continue;
     }
+    const stage = LAUNCH_JS_CRASH_STAGES.find((value) => value === row.stage);
+    const component = safeJsErrorComponent(row.component);
+    const reason = safeJsErrorReason(row.reason);
+    const source = safeJsErrorBundleSource(row.source);
     const record: LaunchJsCrashRecord = {
       id,
       timestampMs: Math.round(timestampMs),
       kind,
       name,
+      ...(stage ? { stage } : {}),
+      ...(component ? { component } : {}),
+      ...(reason ? { reason } : {}),
+      ...(source ? { source } : {}),
       autoReported: row.autoReported === true,
     };
     for (const key of JS_ERROR_FRAME_KEYS) {
@@ -312,11 +414,19 @@ export function persistLaunchWindowJsCrash(
         (item.kind === kind || (item.kind === "render" && kind === "uncaught")),
     );
     if (duplicate) return;
+    const stage: LaunchJsCrashStage = fields.stage === "runtime" ? "runtime" : "launch";
+    const component = safeJsErrorComponent(fields.component);
+    const reason = safeJsErrorReason(fields.reason);
+    const source = safeJsErrorBundleSource(fields.source);
     const nextRecord: LaunchJsCrashRecord = {
       id,
       timestampMs: Math.round(now),
       kind,
       name,
+      stage,
+      ...(component ? { component } : {}),
+      ...(reason ? { reason } : {}),
+      ...(source ? { source } : {}),
       autoReported: false,
     };
     for (const key of JS_ERROR_FRAME_KEYS) {
@@ -377,7 +487,7 @@ export async function acknowledgeStoredCrashDiagnostics(
     try {
       const storage = getLaunchStorage();
       if (!storage) return;
-      const text = await storage.readAsync();
+      const text = storage.readSync();
       if (!text) return;
       const existing = parseLaunchJsCrashRecords(text, now);
       const updated = existing.map((item) =>
@@ -391,6 +501,7 @@ export async function acknowledgeStoredCrashDiagnostics(
 }
 
 export async function clearStoredCrashDiagnostics(): Promise<void> {
+  resetScene?.();
   const native = getNativeModule();
   if (native?.clearStoredCrashes) {
     try {

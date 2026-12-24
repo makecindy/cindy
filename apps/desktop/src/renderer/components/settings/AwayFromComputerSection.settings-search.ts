@@ -30,6 +30,16 @@ export const awayFromComputerSettings = defineSettings({
     aliases: ['休眠', '睡眠', '保持唤醒', '不休眠', 'sleep', 'keep awake', 'stay awake'],
     isVisible: ({ managedCloudInstance }) => !managedCloudInstance,
   },
+  keepAwakeOnBattery: {
+    id: 'settings.awayFromComputer.keepAwakeOnBattery',
+    fallbackTargetId: 'settings-away-from-computer',
+    tab: 'general',
+    targetId: 'settings-away-keep-awake-on-battery',
+    titleKey: 'settings.awayFromComputer.keepAwakeOnBattery',
+    sectionKey: 'settings.awayFromComputer.title',
+    descriptionKey: 'settings.awayFromComputer.batteryHint',
+    isVisible: ({ platform, managedCloudInstance }) => !managedCloudInstance && ['darwin', 'win32'].includes(platform),
+  },
   awayGuard: {
     id: 'settings.windowBehavior.awayGuard.label',
     fallbackTargetId: 'settings-away-from-computer',
@@ -39,6 +49,8 @@ export const awayFromComputerSettings = defineSettings({
     aliases: ['锁屏', '防窥', '隐私屏', '离开时继续工作', '遮挡屏幕', 'lock screen', 'privacy screen'],
     sectionKey: 'settings.awayFromComputer.title',
     descriptionKey: 'settings.windowBehavior.awayGuard.hint',
+    descriptionKeyForContext: ({ platform }) =>
+      platform === 'linux' ? 'settings.windowBehavior.awayGuard.hintLinux' : undefined,
     isVisible: ({ platform, managedCloudInstance }) => !managedCloudInstance && ['darwin', 'linux'].includes(platform),
   },
   awayGuardDelay: {
@@ -57,6 +69,22 @@ export const awayFromComputerSettings = defineSettings({
       { value: 'system', labelKey: 'settings.windowBehavior.awayGuard.delay.system' },
     ],
     isVisible: ({ platform, managedCloudInstance }) => !managedCloudInstance && ['darwin', 'linux'].includes(platform),
+  },
+  awayGuardAppearance: {
+    id: 'settings.windowBehavior.awayGuard.appearance.label',
+    fallbackTargetId: 'settings-away-from-computer',
+    tab: 'general',
+    targetId: 'settings-search-away-guard-appearance',
+    titleKey: 'settings.windowBehavior.awayGuard.appearance.label',
+    sectionKey: 'settings.awayFromComputer.title',
+    descriptionKey: 'settings.windowBehavior.awayGuard.appearance.hint',
+    options: [
+      { value: 'default', labelKey: 'settings.windowBehavior.awayGuard.appearance.default' },
+      { value: 'black', labelKey: 'settings.windowBehavior.awayGuard.appearance.black' },
+    ],
+    aliases: ['隐私屏外观', '纯黑', '黑屏', 'privacy screen appearance', 'solid black', 'black'],
+    isVisible: ({ platform, osRelease, managedCloudInstance }) =>
+      !managedCloudInstance && isAwayGuardSupportedPlatform(platform, osRelease ?? ''),
   },
   awayGuardShortcut: {
     id: 'settings.windowBehavior.awayGuard.shortcut.label',

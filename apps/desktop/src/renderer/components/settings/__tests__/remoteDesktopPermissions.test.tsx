@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import remoteDesktopIcon from '@/assets/system-settings/remote-desktop.png';
 import { RemoteDesktopPermissions } from '../RemoteDesktopPermissions';
 const t = vi.hoisted(() => vi.fn((key: string) => key));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t }) }));
@@ -58,6 +59,7 @@ it('names the independent service in both permission instructions when the main 
   expect(screen.queryByText('remoteDesktop.permissionsIntro')).toBeNull();
   await act(async () => { permissionResponse.resolve(status); });
   expect(screen.getByTestId('permission-listed-app').textContent).toContain(app);
+  expect(screen.getByTestId('permission-listed-app').querySelector('img')?.getAttribute('src')).toBe(remoteDesktopIcon);
   expect(screen.getByText('remoteDesktop.standbyFullControl')).toBeTruthy();
   expect(screen.getByRole('status').textContent).toBe('remoteDesktop.standbyIntro');
   expect(screen.queryByText('remoteDesktop.permissionsIntro')).toBeNull();
@@ -66,10 +68,59 @@ it('names the independent service in both permission instructions when the main 
   fireEvent.click(screen.getByText('remoteDesktop.standbySteps'));
   expect(details.open).toBe(true);
   expect(screen.getByText('macControlPermission.reviewWholeMac')).toBeTruthy();
-  expect(t).toHaveBeenCalledWith('remoteDesktop.standbyDragHint', { app });
+  expect(t).toHaveBeenCalledWith('remoteDesktop.standbyPickerHint', { app });
   expect(t).toHaveBeenCalledWith('remoteDesktop.revealCurrentApp', { app });
   expect(t).toHaveBeenCalledWith('remoteDesktop.screenRecordingHelp', { app });
   expect(t).toHaveBeenCalledWith('macControlPermission.reviewWholeMac', { app });
+});
+
+it.each([
+  ['27.2.9', '27.3.0', false],
+  ['27.3', '26.3.0', true],
+  ['27.10.0', '26.0.0', true],
+  ['28.0', '26.0.0', true],
+])('follows the controlled Mac running %s through both permission steps', async (macSystemVersion, osRelease, modern) => {
+  const status = {
+    macSystemVersion, appBundlePath: '/state/CindyRemoteDaemon.app',
+    permissionAppName: 'Cindy Remote Desktop', screenRecording: 'missing', accessibility: 'missing',
+  };
+  const permissions = vi.fn().mockResolvedValue(status);
+  Object.assign(window, { electronAPI: { platform: 'darwin', osRelease, remoteDesktop: { permissions } } });
+  render(<RemoteDesktopPermissions />);
+  await screen.findByText(modern ? 'remoteDesktop.standbyPickerHint' : 'remoteDesktop.standbyDragHint');
+  expect(screen.queryByText('remoteDesktop.standbyControlHint')).toBeNull();
+  expect(screen.queryByText(modern ? 'remoteDesktop.standbyDragHint' : 'remoteDesktop.standbyPickerHint')).toBeNull();
+
+  permissions.mockResolvedValue({ ...status, screenRecording: 'granted' });
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(screen.getByText(modern ? 'remoteDesktop.standbyControlHint' : 'remoteDesktop.standbyDragHint')).toBeTruthy();
+  expect(screen.queryByText('remoteDesktop.standbyPickerHint')).toBeNull();
+  expect(screen.queryByText(modern ? 'remoteDesktop.standbyDragHint' : 'remoteDesktop.standbyControlHint')).toBeNull();
+
+  permissions.mockResolvedValue({ ...status, screenRecording: 'granted', accessibility: 'granted' });
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(screen.getByText('remoteDesktop.permissionsReady')).toBeTruthy();
+  expect(screen.queryByText(/remoteDesktop\.standby(Drag|Picker|Control)Hint/)).toBeNull();
+});
+
+it('follows a user who opens keyboard and mouse control before recording', async () => {
+  const status = {
+    permissionAppName: 'Cindy Remote Desktop', appBundlePath: '/state/CindyRemoteDaemon.app',
+    screenRecording: 'missing', accessibility: 'missing', macSystemVersion: '27.3',
+  };
+  const permissions = vi.fn().mockResolvedValue(status);
+  const openPermission = vi.fn();
+  Object.assign(window, { electronAPI: { platform: 'darwin', remoteDesktop: { permissions, openPermission } } });
+  render(<RemoteDesktopPermissions />);
+  await screen.findByText('remoteDesktop.standbyPickerHint');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /remoteDesktop.accessibility/ })); });
+  expect(openPermission).toHaveBeenCalledWith('accessibility');
+  expect(screen.getByText('remoteDesktop.standbyControlHint')).toBeTruthy();
+  expect(screen.queryByText('remoteDesktop.standbyPickerHint')).toBeNull();
+  permissions.mockResolvedValue({ ...status, accessibility: 'granted' });
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(screen.getByText('remoteDesktop.standbyPickerHint')).toBeTruthy();
+  expect(screen.queryByText('remoteDesktop.standbyControlHint')).toBeNull();
 });
 
 it('shows the list icon of the app that needs the permission', async () => {
@@ -122,6 +173,7 @@ it('keeps the granted row inactive and removes drag instructions when the servic
   Object.assign(window, { electronAPI: { showItemInFolder, remoteDesktop: { permissions, openPermission } } });
   render(<RemoteDesktopPermissions />);
   await screen.findByText('remoteDesktop.standbyDragHint');
+  expect(screen.queryByText('remoteDesktop.standbyPickerHint')).toBeNull();
   expect(screen.queryByRole('button', { name: /remoteDesktop.screenRecording/ })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.revealCurrentApp' }));
   expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: appBundlePath });
@@ -131,4 +183,25 @@ it('keeps the granted row inactive and removes drag instructions when the servic
   expect(screen.getByRole('status').textContent).toBe('remoteDesktop.permissionsReady');
   expect(screen.queryByText('remoteDesktop.standbyDragHint')).toBeNull();
   expect(screen.queryByRole('button')).toBeNull();
+});
+
+it('suspends permission checks while hidden and reflects changes on return', async () => {
+  vi.useFakeTimers();
+  const permissions = vi.fn(async () => ({ screenRecording: 'missing', accessibility: 'granted' }));
+  Object.assign(window, { electronAPI: { platform: 'darwin', remoteDesktop: { permissions } } });
+  const root = document.documentElement;
+  try {
+    render(<RemoteDesktopPermissions />);
+    await act(async () => {});
+    expect(permissions).toHaveBeenCalledTimes(1);
+    await act(async () => { root.setAttribute('data-app-hidden', ''); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(permissions).toHaveBeenCalledTimes(1);
+    permissions.mockResolvedValue({ screenRecording: 'granted', accessibility: 'granted' });
+    await act(async () => { root.removeAttribute('data-app-hidden'); });
+    expect(permissions).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: /remoteDesktop.screenRecording/ })).toBeNull();
+  } finally {
+    root.removeAttribute('data-app-hidden');
+  }
 });

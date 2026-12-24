@@ -49,17 +49,17 @@ function renderProject(searchOpen: boolean) {
     setSearchFilterOpen: vi.fn(), suppressListEmptyState: true, actionOverlays: null,
   };
   for (const name of ['SafeAreaView', 'SimpleStackHeader', 'View', 'ListDisclosureScope',
-    'SectionList', 'DeviceListCell', 'RefreshControl', 'HomeSearchBar', 'MainWindowActionGroup',
+    'SectionList', 'DeviceListCell', 'HomePullRefreshControl', 'HomeSearchBar', 'MainWindowActionGroup',
     'RemoteListSyncingPlaceholder', 'AgentNetRefusalBanner']) scope[name] = name;
   const tree = new Function(...Object.keys(scope), compiled + '; return renderProject();')(
     ...Object.values(scope),
   ) as Element;
-  return { tree, inset };
+  return { tree, inset, setSearchOpen: scope.setSearchOpen };
 }
 
 describe('device detail project list native layout', () => {
   it.each([false, true])('delivers scroll-edge/inset/clipping props with searchOpen=%s', (searchOpen) => {
-    const { tree, inset } = renderProject(searchOpen);
+    const { tree, inset, setSearchOpen } = renderProject(searchOpen);
     expect(tree.props.edges).toEqual(['left', 'right', 'bottom']);
     expect(find(tree, 'SimpleStackHeader')?.props.scrollEdge).toBe(true);
     expect(find(tree, 'View')?.props.style[1]).toMatchObject({ left: 0, right: 72 });
@@ -67,7 +67,15 @@ describe('device detail project list native layout', () => {
     expect(list.props).toMatchObject({ ...inset, removeClippedSubviews: false });
     const search = find(list.props.ListHeaderComponent, searchOpen ? 'HomeSearchBar' : 'MainWindowActionGroup');
     expect(search).toBeDefined();
-    if (searchOpen) expect(search!.props.testIDs.row).toBe('deviceDetail.projectSearchRow');
-    else expect(search!.props.testID).toBe('deviceDetail.projectSearchActions');
+    const pull = list.props.refreshControl.props;
+    if (searchOpen) {
+      expect(search!.props.testIDs.row).toBe('deviceDetail.projectSearchRow');
+      expect(search!.props.autoFocus).toBe(true);
+      expect(pull.onOpenSearch).toBeUndefined();
+    } else {
+      expect(search!.props.testID).toBe('deviceDetail.projectSearchActions');
+      pull.onOpenSearch();
+      expect(setSearchOpen).toHaveBeenCalledWith(true);
+    }
   });
 });

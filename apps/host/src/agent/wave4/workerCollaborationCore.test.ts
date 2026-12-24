@@ -200,7 +200,9 @@ async function setup(t: TestContext) {
     documents: () => [...liveDocs.values()].map(({ id, generation }) => ({ id, generation })),
     taskArchive: {
       runtime: () => ({ busy: () => false, waiting: () => false, pending: async () => false }),
-      remoteUnknown: () => state.remoteUnknown,
+      remoteProtection: () => ({ viewed: new Set(), remoteUnknown: state.remoteUnknown }),
+      hostDrafts: () => [],
+      onRemoteProtectionRelaxed: () => () => {},
       canRun: () => true,
       publish: event => { state.pushed.push(event); },
       warn() {},
@@ -591,7 +593,7 @@ test('taskArchive reuses hostSessionStop busy protection, fails closed when unav
     },
   });
   const baseServices = {
-    agentGraph: {}, inputQueue: {}, eventHub: { publish() {} }, hostLog: { warn() {} },
+    agentGraph: {}, inputQueue: {}, eventHub: { publish() {} }, hostLog: { warn() {} }, profileDir: f.profile,
     currentGateway: () => null, taskWriteAdmission: { readOwnerStamp: getActiveDataOwnerPushStamp }, layout: { packaged: false },
   };
   assert.equal(batchTwoSources(baseServices as never, { current: () => true } as never).taskArchive?.runtime(), null);

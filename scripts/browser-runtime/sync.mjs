@@ -1924,7 +1924,7 @@ export function getProfileContext(
         ]),
     },
     {
-      desc: 'register verified Windows Chrome before using the managed route',
+      desc: 'verify Windows launch ownership and retire failed managed Chrome restarts',
       transform: (source) =>
         applyExactReplacements(source, [
           [
@@ -1974,34 +1974,85 @@ type AvailabilityDeps = {`,
             `    const relaunched = await launchManagedChrome(profileState, current, launchOptions);
     attachRunning(relaunched);
 
-    if (!(await isReachable(PROFILE_POST_RESTART_WS_TIMEOUT_MS))) {`,
-            `    const relaunched = await launchManagedChrome(profileState, current, launchOptions);
-    if (!relaunched.confirmWindowsLaunch) attachRunning(relaunched);
-
-    if (!(await isReachable(PROFILE_POST_RESTART_WS_TIMEOUT_MS))) {`,
-          ],
-          [
-            `      recordManagedLaunchFailure(profileState, err);
-      throw err;
-    }
-    resetManagedLaunchFailure(profileState);
-  };`,
-            `      if (relaunched.confirmWindowsLaunch) await stopOpenClawChrome(relaunched).catch(() => {});
+    if (!(await isReachable(PROFILE_POST_RESTART_WS_TIMEOUT_MS))) {
+      const err = new Error(
+        \`Chrome CDP websocket for profile "\${profile.name}" is not reachable after restart. \${await describeCdpFailure(
+          PROFILE_POST_RESTART_WS_TIMEOUT_MS,
+        )}\`,
+      );
       recordManagedLaunchFailure(profileState, err);
       throw err;
     }
-    if (relaunched.confirmWindowsLaunch) {
-      try {
+    resetManagedLaunchFailure(profileState);`,
+            `    const relaunched = await launchManagedChrome(profileState, current, launchOptions);
+    try {
+      assertRecoveryOwner(null);
+      if (!relaunched.confirmWindowsLaunch) attachRunning(relaunched);
+      if (!(await isReachable(PROFILE_POST_RESTART_WS_TIMEOUT_MS))) {
+        throw new Error(
+          \`Chrome CDP websocket for profile "\${profile.name}" is not reachable after restart. \${await describeCdpFailure(
+            PROFILE_POST_RESTART_WS_TIMEOUT_MS,
+          )}\`,
+        );
+      }
+      assertRecoveryOwner(relaunched);
+      if (relaunched.confirmWindowsLaunch) {
         await relaunched.confirmWindowsLaunch();
         attachRunning(relaunched);
-      } catch (err) {
-        await stopOpenClawChrome(relaunched).catch(() => {});
-        recordManagedLaunchFailure(profileState, err);
-        throw err;
       }
-    }
-    resetManagedLaunchFailure(profileState);
-  };`,
+      resetManagedLaunchFailure(profileState);
+    } catch (err) {
+      await stopOpenClawChrome(relaunched).catch(() => {});
+      if (ownsProfile() && (!profileState.running || profileState.running === relaunched)) {
+        if (profileState.running === relaunched) setProfileRunning(null);
+        recordManagedLaunchFailure(profileState, err);
+      }
+      throw err;
+    }`,
+          ],
+        ]),
+    },
+    {
+      desc: 'retry transient local macOS CDP failures before replacing a managed browser',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `      if (profileState.running?.pid === running.pid) {`,
+            `      if (profileState.running === running) {`,
+          ],
+          [
+            `    const httpReachable = await isHttpReachable();`,
+            `    const managedMac = process.platform === "darwin" && !remoteCdp && !attachOnly
+      ? profileState.running : null;
+    const ownsProfile = () => opts.getState() === current && current.profiles.get(profile.name) === profileState;
+    const assertRecoveryOwner = (...allowed: ProfileRuntimeState["running"][]) => {
+      if (managedMac && (!ownsProfile() || profileState.reconcile || !allowed.includes(profileState.running))) {
+        throw new BrowserProfileUnavailableError("Managed browser changed during recovery.");
+      }
+    };
+    const httpReachable = await isHttpReachable();`,
+          ],
+          [
+            `    if (!httpReachable) {`,
+            `    if (!httpReachable && !managedMac) {`,
+          ],
+          [
+            `    if (await isReachable()) {`,
+            `    const ready = (httpReachable && await isReachable()) ||
+      (managedMac && await isReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS));
+    assertRecoveryOwner(managedMac);
+    if (ready) {`,
+          ],
+          [
+            `    await stopOpenClawChrome(profileState.running);
+    setProfileRunning(null);
+
+    const relaunched`,
+            `    await stopOpenClawChrome(profileState.running);
+    assertRecoveryOwner(managedMac, null);
+    setProfileRunning(null);
+
+    const relaunched`,
           ],
         ]),
     },

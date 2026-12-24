@@ -5,10 +5,13 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
+  - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
   - "apps/desktop/src/renderer/components/settings/ProvidersSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/OwnRemoteProviders.tsx"
+  - "apps/desktop/src/renderer/components/settings/ReadOnlyProviderModels.tsx"
   - "apps/desktop/src/renderer/components/settings/SubscriptionAccountsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/subscriptionAccountErrors.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
@@ -24,8 +27,16 @@ sources:
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "apps/desktop/src/renderer/components/settings/UserPromptSection.tsx"
   - "apps/desktop/src/renderer/components/settings/PersonalizationDetails.settings-search.ts"
-verified: 2026-12-18
-verifiedRevision: a9d86d64f0d2912bbc70112c9f7c2e3379e986c2
+  - "apps/desktop/src/renderer/components/settings/usage/YearRecapButton.tsx"
+  - "apps/desktop/src/renderer/components/settings/usage/recapStory.ts"
+  - "apps/desktop/src/renderer/assets/recapStoryArt.ts"
+  - "apps/desktop/src/renderer/assets/recapCharts.ts"
+  - "apps/desktop/src/main/usage/recapProviderYears.ts"
+  - "packages/maker-shared/src/recapConnections.ts"
+  - "packages/maker-shared/src/recapInvitation.ts"
+  - "apps/mobile/src/recap/RecapTicket.tsx"
+verified: 2026-12-20
+verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -37,6 +48,29 @@ Open **Settings → Model Providers** and choose a source you have access to.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
 
+To see the latest models from another computer signed in to your account, select its provider in **Settings → Model Providers**. In **Available Models**, click **Refresh Model List**. If the refresh fails, select **Retry** in the notification.
+
+## Why don’t I see a year in review card?
+
+From December 15 through January 7, Cindy shows an invitation on the desktop new task page and mobile home screen if you had token usage on at least seven days in the year being reviewed. The days can be spread out. Using multiple computers on the same day counts once.
+
+You can still open your year in review from **Settings → Usage history** after just one day of usage or after opening or dismissing the invitation.
+
+## Why does my year in review show fewer subscriptions than expected?
+
+Open **Settings → Usage history**, select a computer or **All devices**, then open the year in review and go to **My setup**.
+
+- **Providers used this year** counts providers that Cindy can identify in the retained usage records for the selected year. Cindy does not infer providers from model names.
+- **Currently connected** uses the connections Cindy can read when you open the recap. The same subscription on several computers counts once. Distinct accounts with one provider count separately. This includes xAI and Google Gemini accounts connected through Antigravity. API keys do not count as subscriptions.
+
+If you see **Partial data**, bring your computers online, check that Cindy can reach them, then reopen the recap. Older versions and earlier records may lack provider information. Recap images and videos show counts without account identities.
+
+## How can I see how each model’s usage has grown?
+
+In your year in review, drag along the chart in **Daily top 3** or **Top 3 · Last 7 days** to see the rankings for a date. Each point shows the model’s token count for that day or the seven-day period ending on that date. All models share a fixed scale starting at zero. Open **Details** to see exact counts and each model’s share for the period.
+
+For example, if a model’s usage grows from 4 million to 8 million tokens, its line doubles in height even if its share falls from 80% to 40%.
+
 ## Antigravity account temporarily unavailable after a disconnection
 
 On the computer running the task, open **Settings → Model Providers → Antigravity**. If you see **Retry** next to the account, select it to check the sign-in status again. If the check timed out or the email address was unavailable, check the network first. You can stay signed in to Google.
@@ -47,6 +81,9 @@ If the task is already waiting for the network to return, Cindy rechecks any unc
 
 - **Codex component unavailable**: Restart Cindy, then try again in **Settings → Model Providers → OpenAI**.
 - **ChatGPT sign-in could not be verified**: Check that Codex is signed in with the intended ChatGPT account. An API key alone does not confirm a ChatGPT sign-in. This message does not mean your subscription has expired.
+- **Codex is using an API key**: Sign in to Codex with ChatGPT, or choose **Sign in to another account** to use a separate configuration.
+- **Codex configuration or account request error**: Check the Codex configuration and your ChatGPT sign-in, then try again. If the Codex process exited, restart Cindy and retry.
+- **Account service unreachable**: Check your network connection and try again.
 
 ## Reuse an existing Codex login
 
@@ -72,3 +109,9 @@ A local Codex task can use both project instructions and personal instructions f
 To use the same preference across accounts in Cindy, open **Settings → Personalization**, find **Custom Prompts**, enter the preference and select **Save**. This setting also applies to Claude sessions in Cindy. Start a new local Codex task to check the result. For example, set “Start each answer with a one-sentence summary” and then ask a regular question.
 
 If the result is unexpected, check which account the task used and whether its directory also contains `AGENTS.override.md`. When reporting the issue, share how you connected the account and which files exist. Omit full paths, instruction text and credentials.
+
+## Use Google AI Ultra with Pi
+
+In **Settings → Model Providers**, select **Add provider**, then **Google AI Ultra (Pi)**. If Cindy detects an existing Ultra login in your local Pi configuration, choose **Use local Pi sign-in**. Otherwise, choose **Sign in** and finish Google authorization in your browser. In a new Pi task, pick one of the Ultra models.
+
+Cindy reads the Ultra login from the Pi directory specified by `PI_CODING_AGENT_DIR`, or from `~/.pi/agent` by default. It stores a separate copy for the current Cindy profile. Cindy's Pi runtime refreshes that copy independently. If the authorization expires or you switch accounts in the CLI, open the connection again and import the intended login.

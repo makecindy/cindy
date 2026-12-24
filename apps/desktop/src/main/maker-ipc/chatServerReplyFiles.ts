@@ -10,6 +10,7 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import { visit } from 'unist-util-visit';
 import type { Definition } from 'mdast';
+import { readTurnDeliveries } from '../companion-cloud/turnImages.js';
 import { messages, sessions } from '../localDb/schema.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
@@ -264,7 +265,8 @@ interface PreparedChatReplyFiles {
 }
 
 export async function prepareChatReplyFiles(text: string, sessionId: string, assertExecution: () => void,
-  fallbackMessageClientId?: string | null, allowUploads = true, originalWorkingDir?: string | null): Promise<PreparedChatReplyFiles> {
+  fallbackMessageClientId?: string | null, allowUploads = true, originalWorkingDir?: string | null,
+  turn?: { input: string; reply: string }): Promise<PreparedChatReplyFiles> {
   const snapshot = getCurrentDbClientSnapshot();
   let markdown = text;
   if (fallbackMessageClientId && snapshot) {
@@ -300,8 +302,26 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     assertExecution();
     return { text: parsed.links.length ? parsed.text : text, attachments: [] as ChatUploadAttachment[], ...handledImages };
   }
+  const delivered: { url: string; outputStart: number }[] = [];
+  if (turn && snapshot && originalWorkingDir) {
+    const db = snapshot.client.drizzle;
+    const anchor = async (role: 'user' | 'assistant', id: string) => {
+      const [row] = await db.select({ at: messages.createdAt }).from(messages).where(and(
+        eq(messages.sessionId, sessionId), eq(messages.clientId, id), eq(messages.role, role), isNull(messages.rewindAt),
+      )).limit(1);
+      assertExecution();
+      if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('OWNER_CHANGED');
+      return row?.at;
+    };
+    const start = await anchor('user', turn.input);
+    const end = await anchor('assistant', turn.reply);
+    if (start && end && start < end) {
+      const urls = await readTurnDeliveries(db, sessionId, start, end);
+      delivered.push(...urls.map((url, index) => ({ url, outputStart: index - urls.length })));
+    }
+  }
   const localImages = hasLocalChatReplyImages(parsed.text);
-  if (!attachmentLinks.length && !relativeImages.length && !localImages) {
+  if (!delivered.length && !attachmentLinks.length && !relativeImages.length && !localImages) {
     return {
       text: parsed.links.length ? parsed.text : text,
       attachments: [] as ChatUploadAttachment[],
@@ -320,7 +340,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       attachments: [] as ChatUploadAttachment[],
       ...handledImages,
       allowLocalImageImport: false,
-      unavailableFiles: attachmentLinks.length + relativeImages.length + invalidRelativeImages,
+      unavailableFiles: delivered.length + attachmentLinks.length + relativeImages.length + invalidRelativeImages,
     };
   }
   const readSession = async () => {
@@ -334,13 +354,13 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
   const scope = await readSession();
   const root = scope?.workingDir ? await fs.realpath(scope.workingDir).catch(missingReplyFile) : null;
   assertCurrent();
-  if (!scope || !root) {
+  if (!scope || !root || (delivered.length && scope.workingDir !== originalWorkingDir)) {
     return {
       text: parsed.text,
       attachments: [] as ChatUploadAttachment[],
       ...handledImages,
       allowLocalImageImport: false,
-      unavailableFiles: attachmentLinks.length + relativeImages.length + invalidRelativeImages,
+      unavailableFiles: delivered.length + attachmentLinks.length + relativeImages.length + invalidRelativeImages,
     };
   }
   let unavailableFiles = invalidRelativeImages;
@@ -380,7 +400,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
   let omittedFiles = 0;
   const imagesByUrl = new Map(activeRelativeImages.map(image => [image.url, image.mime]));
   const lexicalRoot = path.resolve(scope.workingDir!);
-  for (const link of [...activeRelativeImages, ...attachmentLinks]) {
+  for (const link of [...delivered, ...activeRelativeImages, ...attachmentLinks]) {
     const imageMime = imagesByUrl.get(link.url);
     const within = imageMime ? withinCanonicalRoot : isPathWithin;
     const source = localPath(link.url, imageMime ? root : scope.workingDir!);
