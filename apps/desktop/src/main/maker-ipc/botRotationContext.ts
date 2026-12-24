@@ -8,7 +8,6 @@ export interface BotRotationContext {
   contextTokens: number;
 }
 
-// sessions.context_tokens alone carries neither the native id nor the rebuild boundary.
 const snapshots = new WeakMap<DbClient, Map<string, BotRotationContext>>();
 
 export function rememberRotationContext(

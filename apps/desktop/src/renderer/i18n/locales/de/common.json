@@ -6902,8 +6902,8 @@
     },
     "collaboration": {
       "rotation": {
-        "title": "Hauptchat des Begleiters erneuern",
-        "hint": "Nach Inaktivität wird die interne Sitzung erneuert. Harte Grenzen gelten sofort. Leeres Tokenfeld deaktiviert die Prüfung.",
+        "title": "Hauptchat des Freundes erneuern",
+        "hint": "Nach Inaktivität wird der Modellkontext erneuert. Harte Grenzen gelten sofort. Leeres Tokenfeld deaktiviert die Prüfung.",
         "softMessages": "Nachrichten",
         "hardMessages": "Harte Grenze (Nachrichten)",
         "softBytes": "Bytes",

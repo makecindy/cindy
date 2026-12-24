@@ -6981,8 +6981,8 @@
     },
     "collaboration": {
       "rotation": {
-        "title": "Renovação do chat principal do companheiro",
-        "hint": "A sessão interna é renovada após inatividade. Limites rígidos são imediatos. Deixe os tokens em branco para desativar.",
+        "title": "Renovação do chat principal do amigo",
+        "hint": "O contexto do modelo é renovado após inatividade. Limites rígidos são imediatos. Deixe os tokens em branco para desativar.",
         "softMessages": "Mensagens",
         "hardMessages": "Limite rígido (mensagens)",
         "softBytes": "Bytes",

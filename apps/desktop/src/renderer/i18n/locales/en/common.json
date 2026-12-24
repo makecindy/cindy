@@ -6902,7 +6902,7 @@
     "collaboration": {
       "rotation": {
         "title": "Buddy main chat rotation",
-        "hint": "Renew the underlying session after idle time. Hard limits skip the wait. Leave tokens blank to disable.",
+        "hint": "Renew the model context after idle time. Hard limits skip the wait. Leave tokens blank to disable.",
         "softMessages": "Messages",
         "hardMessages": "Hard limit (messages)",
         "softBytes": "Bytes",

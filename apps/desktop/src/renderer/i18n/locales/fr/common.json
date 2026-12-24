@@ -6981,8 +6981,8 @@
     },
     "collaboration": {
       "rotation": {
-        "title": "Renouvellement du chat principal du compagnon",
-        "hint": "La session interne se renouvelle après inactivité. Les limites strictes sont immédiates. Laissez les jetons vides pour les ignorer.",
+        "title": "Renouvellement du chat principal de l’ami",
+        "hint": "Le contexte du modèle se renouvelle après inactivité. Les limites strictes sont immédiates. Laissez les jetons vides pour les ignorer.",
         "softMessages": "Messages",
         "hardMessages": "Limite stricte (messages)",
         "softBytes": "Octets",

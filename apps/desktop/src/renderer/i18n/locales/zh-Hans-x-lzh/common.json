@@ -6840,8 +6840,8 @@
     },
     "collaboration": {
       "rotation": {
-        "title": "伙伴主聊轮换",
-        "hint": "空闲达标后更新底层会话，保留历史。强制上限免等待。Token 留空即关闭。",
+        "title": "同伴主聊轮换",
+        "hint": "空闲达标后更新模型上下文，保留历史。强制上限免等待。Token 留空即关闭。",
         "softMessages": "普通消息数",
         "hardMessages": "强制消息数",
         "softBytes": "普通字节数",

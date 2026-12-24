@@ -411,7 +411,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
 
   it('rotates only idle current native contexts, preserving history and links', async () => {
     const { sqlite, client } = createFixtureDb();
-    onTestFinished(() => sqlite.close());
+    onTestFinished(() => { sqlite.close(); });
     seedCompanion(sqlite, { botId: 'b', sessionId: 's', createdAt: 1000, lastActivityAt: 5000,
       messageCount: 2, contextTokens: 82_000 });
     sqlite.exec(`INSERT INTO schedules VALUES ('job', 'active', 's', 1);

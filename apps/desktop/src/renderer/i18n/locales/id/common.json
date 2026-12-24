@@ -6887,8 +6887,8 @@
     },
     "collaboration": {
       "rotation": {
-        "title": "Pembaruan obrolan utama pendamping",
-        "hint": "Sesi internal diperbarui setelah tidak aktif. Batas mutlak berlaku langsung. Kosongkan token untuk menonaktifkannya.",
+        "title": "Pembaruan obrolan utama rekan",
+        "hint": "Konteks model diperbarui setelah tidak aktif. Batas mutlak berlaku langsung. Kosongkan token untuk menonaktifkannya.",
         "softMessages": "Pesan",
         "hardMessages": "Batas mutlak (pesan)",
         "softBytes": "Byte",

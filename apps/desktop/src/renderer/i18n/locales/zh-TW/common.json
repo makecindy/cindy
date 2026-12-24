@@ -6841,7 +6841,7 @@
     "collaboration": {
       "rotation": {
         "title": "夥伴主聊輪換",
-        "hint": "閒置達標後更新底層工作階段，保留歷史。強制上限免等待。Token 留空即關閉。",
+        "hint": "閒置達標後更新模型上下文，保留歷史。強制上限免等待。Token 留空即關閉。",
         "softMessages": "一般訊息數",
         "hardMessages": "強制訊息數",
         "softBytes": "一般位元組數",
