@@ -3,7 +3,9 @@ import { HistoryViewController, historyViewLeaves, mapHistoryViewMessages } from
 import { createHistoryViewReader } from '../../../../../main/localDb/ipc/historyViewReader';
 import { getRemoteHistoryView, makerChatStore, type HistoryChatMessage } from '@/lib/makerChatStore';
 import { aroundMessagesByClientIdFor } from '@/lib/makerTransport';
-import { extendSessionHistoryLocation, locateSessionHistoryHit, locateSessionNavTarget } from '../sessionHistoryLocation';
+import {
+  extendSessionHistoryLocation, joinSessionHistoryTail, locateSessionHistoryHit, locateSessionNavTarget,
+} from '../sessionHistoryLocation';
 
 vi.mock('@/lib/makerTransport', () => ({ aroundMessagesByClientIdFor: vi.fn() }));
 vi.mock('@/lib/makerChatStore', () => ({
@@ -160,6 +162,38 @@ it('keeps a detached section stable across a new tail message and rejects a disc
   expect(historyViewLeaves(tail.getSnapshot().items).at(-1)).toMatchObject({ messages: [{ clientId: 'client-1201' }] });
   expect(await reading.section.appendFollowingPage('msg-1201', () => true)).toBe(false);
   expect(reading.section.getSnapshot()).toBe(previous);
+});
+
+it('keeps the pages it already read while the latest history is being written to', async () => {
+  let revision = 1;
+  const { locate, rows, page, tail } = await fixture(undefined, () => String(revision));
+  const reading = (await locate(900))?.location;
+  if (!reading) throw new Error('Missing direct history section');
+  const head = historyViewLeaves(reading.section.getSnapshot().items)
+    .flatMap(item => item.type === 'messages' ? item.messages : [])[0];
+  const read = page.getMockImplementation()!;
+  let written = 0;
+  page.mockClear();
+  page.mockImplementation(async before => {
+    const result = await read(before);
+    if (before && written < 40) {
+      written += 1;
+      revision += 1;
+      rows.push({ ...rows[1199], id: 'msg-' + (1200 + written), clientId: 'client-' + (1200 + written),
+        createdAt: new Date(1200 + written).toISOString() });
+      void tail.refresh();
+    }
+    return result;
+  });
+  expect(await joinSessionHistoryTail(reading, head, () => true)).toBe(true);
+  await tail.refresh();
+  expect(written).toBeGreaterThan(3);
+  const older = page.mock.calls.map(call => call[0]).filter(Boolean);
+  expect(new Set(older).size).toBe(older.length);
+  const loaded = historyViewLeaves(tail.getSnapshot().items)
+    .flatMap(item => item.type === 'messages' ? item.messages.map(row => row.id) : []);
+  expect(loaded).toContain(head.id);
+  expect(loaded.at(-1)).toBe(rows.at(-1)!.id);
 });
 
 it('joins the tail only when the stored overlap ID is confirmed', async () => {

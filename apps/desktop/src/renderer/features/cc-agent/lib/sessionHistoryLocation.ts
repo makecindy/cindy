@@ -54,10 +54,24 @@ function tailIncludes(tail: View, message: ChatMessage): boolean {
     && item.messages.some(row => row.clientId === message.clientId && row.id === message.id));
 }
 
+function oldestLoadedAt(tail: View): number {
+  const item = tail.getSnapshot().items[0];
+  if (!item) return Number.POSITIVE_INFINITY;
+  return item.type === 'work' ? item.summary.startedAtMs : Date.parse(item.messages[0]?.createdAt ?? '');
+}
+
 export async function joinSessionHistoryTail(
   reading: SessionHistoryLocation, head: HistoryChatMessage, current: () => boolean,
 ): Promise<boolean> {
   const active = () => current() && getRemoteHistoryView(reading.sessionId) === reading.tail;
+  const headAt = Date.parse(head.createdAt);
+  let stalled = 0;
+  while (active() && stalled < TAIL_JOIN_ATTEMPTS && !tailIncludes(reading.tail, head)) {
+    const { hasMore, nextCursor } = reading.tail.getSnapshot();
+    if (!hasMore || oldestLoadedAt(reading.tail) < headAt) break;
+    if (await reading.tail.loadOlder()) return false;
+    stalled = reading.tail.getSnapshot().nextCursor === nextCursor ? stalled + 1 : 0;
+  }
   for (let attempt = 0; attempt < TAIL_JOIN_ATTEMPTS && active(); attempt++) {
     if (tailIncludes(reading.tail, head)) return true;
     const found = await reading.tail.locate(head.clientId, head.createdAt, active);
