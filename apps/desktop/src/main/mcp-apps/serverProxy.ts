@@ -30,7 +30,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import type { McpProviderContext } from '@cindy/maker-core';
 import type { McpAppRecord } from '../../shared/mcpApps.js';
-import { AppConnection, type AppServerConfig } from './connection.js';
+import { AppConnection, isSafeReadOnlyMcpMethod, type AppServerConfig } from './connection.js';
 import { appServerRevision } from './host.js';
 import { toolVisibleTo, uiToolUri } from './protocol.js';
 import { createLogger } from '../logger.js';
@@ -199,11 +199,18 @@ function createAppServerProxy(
     request: Request,
     extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
   ) => {
-    const client = await currentClient(extra.signal);
-    const result = await client.request(
-      request as ClientRequest,
-      ResultSchema,
-      requestOptions(request, extra),
+    registerOnUse();
+    const result = await connection.execute(
+      (client) => client.request(
+        request as ClientRequest,
+        ResultSchema,
+        requestOptions(request, extra),
+      ),
+      {
+        signal: extra.signal,
+        retryOnExpiredSession: isSafeReadOnlyMcpMethod(request.method),
+        assertCurrent,
+      },
     );
     assertCurrent();
     if (request.method === 'tasks/result') return modelToolResult(result);
@@ -211,31 +218,36 @@ function createAppServerProxy(
   };
   server.server.fallbackRequestHandler = forwardRequest;
   server.server.fallbackNotificationHandler = async (message) => {
-    const client = await currentClient();
-    await client.notification(message as ClientNotification);
+    registerOnUse();
+    await connection.execute(
+      (client) => client.notification(message as ClientNotification),
+      { retryOnExpiredSession: false, assertCurrent },
+    );
     assertCurrent();
   };
   server.server.setRequestHandler(SetLevelRequestSchema, forwardRequest);
   server.server.setRequestHandler(ListToolsRequestSchema, async (_request, extra) => {
     registerOnUse();
-    const tools = await connection.tools(extra.signal);
+    const tools = await connection.tools(extra.signal, assertCurrent);
     assertCurrent();
     return { tools: tools.filter((tool) => toolVisibleTo(tool, 'model')) };
   });
   const callModelTool = async (request: CallToolRequest, extra: RequestHandlerExtra<ServerRequest, ServerNotification>, discoverySignal: AbortSignal) => {
     const connectionId = registerOnUse();
-    const tool = (await connection.tools(discoverySignal)).find(
+    const tool = (await connection.tools(discoverySignal, assertCurrent)).find(
       (candidate) => candidate.name === request.params.name,
     );
     extra.signal.throwIfAborted();
     const currentConfig = assertCurrent();
     if (!tool || !toolVisibleTo(tool, 'model')) throw new Error('MCP_APP_TOOL_NOT_VISIBLE');
     if (request.params.task) {
-      const client = await currentClient(extra.signal);
-      const result = await client.request(
-        { method: 'tools/call', params: request.params },
-        CreateTaskResultSchema,
-        requestOptions(request, extra),
+      const result = await connection.execute(
+        (client) => client.request(
+          { method: 'tools/call', params: request.params },
+          CreateTaskResultSchema,
+          requestOptions(request, extra),
+        ),
+        { signal: extra.signal, retryOnExpiredSession: false, assertCurrent },
       );
       assertCurrent();
       return result;
@@ -270,11 +282,13 @@ function createAppServerProxy(
     let result: CallToolResult;
     try {
       assertCurrent();
-      const client = await currentClient(extra.signal);
-      result = (await client.callTool(
-        request.params,
-        CallToolResultSchema,
-        requestOptions(request, extra),
+      result = (await connection.execute(
+        (client) => client.callTool(
+          request.params,
+          CallToolResultSchema,
+          requestOptions(request, extra),
+        ),
+        { signal: extra.signal, retryOnExpiredSession: false, assertCurrent },
       )) as CallToolResult;
       assertCurrent();
     } catch (error) {

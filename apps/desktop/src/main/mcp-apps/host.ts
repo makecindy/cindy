@@ -932,6 +932,30 @@ export class McpAppsHost {
           async close() { scopedTransport.onclose?.(); },
         };
         view.documentTransport = scopedTransport;
+        const assertDocumentCurrent = async (check = assertCurrent) => {
+          await check();
+          assertCurrentDocument();
+        };
+        const runWithConnection = async <T>(
+          operation: (client: Awaited<ReturnType<AppConnection['getClient']>>) => Promise<T>,
+          signal: AbortSignal,
+          retryOnExpiredSession: boolean,
+          check = assertCurrent,
+        ): Promise<T> => {
+          if (typeof connection.execute === 'function') {
+            return currentResult(
+              connection.execute(operation, {
+                signal,
+                retryOnExpiredSession,
+                assertCurrent: () => assertDocumentCurrent(check),
+              }),
+              signal,
+              check,
+            );
+          }
+          const current = await currentClient(signal, check);
+          return currentResult(operation(current), signal, check);
+        };
         const currentClient = async (signal: AbortSignal, check = assertCurrent) => {
           await check();
           signal.throwIfAborted();
@@ -1001,47 +1025,48 @@ export class McpAppsHost {
             await this.deps.authorizeTool(sessionId, target, params.arguments ?? {}, extra.signal,
               { clientId, serverId, title: resourceBinding?.title ?? record!.tool.title ?? record!.tool.name, caller });
           }
-          const client = await currentClient(extra.signal);
           if (!config.plugin) {
             const token = params._meta?.progressToken;
             let active = true;
             let forwarding = false;
             let pendingProgress: Progress | undefined;
             try {
-              const result = (await currentResult(
-                client.callTool(params, CallToolResultSchema, {
-                  signal: extra.signal,
-                  timeout: MCP_APP_TOOL_TIMEOUT_MS,
-                  onprogress:
-                    token === undefined
-                      ? undefined
-                      : (update) => {
-                          if (!active || extra.signal.aborted) return;
-                          pendingProgress = update;
-                          if (forwarding) return;
-                          forwarding = true;
-                          void (async () => {
-                            try {
-                              while (active && !extra.signal.aborted && pendingProgress) {
-                                await assertCurrent();
-                                if (!active || extra.signal.aborted) return;
-                                const latest = pendingProgress;
+              const result = (await runWithConnection(
+                (current) =>
+                  current.callTool(params, CallToolResultSchema, {
+                    signal: extra.signal,
+                    timeout: MCP_APP_TOOL_TIMEOUT_MS,
+                    onprogress:
+                      token === undefined
+                        ? undefined
+                        : (update) => {
+                            if (!active || extra.signal.aborted) return;
+                            pendingProgress = update;
+                            if (forwarding) return;
+                            forwarding = true;
+                            void (async () => {
+                              try {
+                                while (active && !extra.signal.aborted && pendingProgress) {
+                                  await assertCurrent();
+                                  if (!active || extra.signal.aborted) return;
+                                  const latest = pendingProgress;
+                                  pendingProgress = undefined;
+                                  const notification: ProgressNotification = {
+                                    method: 'notifications/progress',
+                                    params: { ...latest, progressToken: token },
+                                  };
+                                  await scopedTransport.send({ jsonrpc: '2.0', ...notification });
+                                }
+                              } catch {
                                 pendingProgress = undefined;
-                                const notification: ProgressNotification = {
-                                  method: 'notifications/progress',
-                                  params: { ...latest, progressToken: token },
-                                };
-                                await scopedTransport.send({ jsonrpc: '2.0', ...notification });
+                              } finally {
+                                forwarding = false;
                               }
-                            } catch {
-                              pendingProgress = undefined;
-                            } finally {
-                              forwarding = false;
-                            }
-                          })();
-                        },
-                }),
+                            })();
+                          },
+                  }),
                 extra.signal,
+                false,
               )) as CallToolResult;
               collectComposerAttachmentResources(result, view.composerAttachmentResources);
               return result;
@@ -1050,6 +1075,7 @@ export class McpAppsHost {
               pendingProgress = undefined;
             }
           }
+          const client = await currentClient(extra.signal);
           const invoke = (ticket?: string) => currentResult(client.callTool({ ...params,
             ...(ticket ? { _meta: { ...params._meta, [PLUGIN_PAGE_TICKET]: ticket } } : {}),
           }, CallToolResultSchema, { signal: extra.signal, ...(config.plugin ? { timeout: GHOST_PIPE_CALL_MAX_TOTAL_MS } : {}) }), extra.signal) as Promise<CallToolResult>;
@@ -1191,26 +1217,32 @@ export class McpAppsHost {
           return { tools: [...(resourceBinding?.hostTools ?? []), ...tools.filter((item) => toolVisibleTo(item, 'app') && !resourceBinding?.hostTools?.some(hostTool => hostTool.name === item.name))] };
         });
         bridge.onreadresource = async (params, extra) => {
-          const client = await currentClient(extra.signal);
           if (remote && config.plugin?.isLocalOnly?.(params.uri))
             throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
-          return currentResult(client.readResource(params, { signal: extra.signal }), extra.signal);
-        };
-        bridge.onlistresources = async (params, extra) => {
-          const client = await currentClient(extra.signal);
-          return currentResult(client.listResources(params, { signal: extra.signal }), extra.signal);
-        };
-        bridge.onlistresourcetemplates = async (params, extra) => {
-          const client = await currentClient(extra.signal);
-          return currentResult(
-            client.listResourceTemplates(params, { signal: extra.signal }),
+          return runWithConnection(
+            (current) => current.readResource(params, { signal: extra.signal }),
             extra.signal,
+            true,
           );
         };
-        bridge.onlistprompts = async (params, extra) => {
-          const client = await currentClient(extra.signal);
-          return currentResult(client.listPrompts(params, { signal: extra.signal }), extra.signal);
-        };
+        bridge.onlistresources = async (params, extra) =>
+          runWithConnection(
+            (current) => current.listResources(params, { signal: extra.signal }),
+            extra.signal,
+            true,
+          );
+        bridge.onlistresourcetemplates = async (params, extra) =>
+          runWithConnection(
+            (current) => current.listResourceTemplates(params, { signal: extra.signal }),
+            extra.signal,
+            true,
+          );
+        bridge.onlistprompts = async (params, extra) =>
+          runWithConnection(
+            (current) => current.listPrompts(params, { signal: extra.signal }),
+            extra.signal,
+            true,
+          );
         bridge.onmessage = async (params) => {
           const check = this.messageAdmission.getStore() ?? this.deps.captureNewInput?.();
           await assertCurrent();

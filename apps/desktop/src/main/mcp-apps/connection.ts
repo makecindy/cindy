@@ -1,9 +1,14 @@
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import {
+  StreamableHTTPClientTransport,
+  StreamableHTTPError,
+} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import {
+  ErrorCode,
+  McpError,
   ToolListChangedNotificationSchema,
   ResourceListChangedNotificationSchema,
   PromptListChangedNotificationSchema,
@@ -20,6 +25,45 @@ import {
 type AppServerNotification = Notification;
 import { RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { MCP_APPS_EXTENSION } from './protocol.js';
+
+const SAFE_READ_ONLY_MCP_METHODS: ReadonlySet<string> = new Set([
+  'ping',
+  'tools/list',
+  'resources/list',
+  'resources/read',
+  'resources/templates/list',
+  'prompts/list',
+  'prompts/get',
+  'completion/complete',
+]);
+
+export function isSafeReadOnlyMcpMethod(method: string): boolean {
+  return SAFE_READ_ONLY_MCP_METHODS.has(method);
+}
+
+function isStreamableHttpNotFoundError(error: unknown): boolean {
+  return error instanceof StreamableHTTPError && error.code === 404;
+}
+
+function isConnectionClosedOrAbortError(error: unknown): boolean {
+  if (error instanceof McpError && error.code === ErrorCode.ConnectionClosed) return true;
+  return error instanceof Error && error.name === 'AbortError';
+}
+
+interface ClientSession {
+  readonly client: Client;
+  readonly transport: Transport;
+  readonly streamableHttp: boolean;
+  hadSessionId: boolean;
+  recovery?: Promise<Client>;
+  retireTimer?: ReturnType<typeof setTimeout>;
+}
+
+export interface ExecuteSessionOptions {
+  signal?: AbortSignal;
+  retryOnExpiredSession?: boolean;
+  assertCurrent?: () => unknown;
+}
 
 export interface AppServerConfig {
   id: string;
@@ -100,6 +144,8 @@ export class AppConnection {
     return client;
   }
   private client?: Client;
+  private activeSession?: ClientSession;
+  private readonly sessions = new WeakMap<Client, ClientSession>();
   private connecting?: Promise<Client>;
   private closed = false;
   private toolsVersion = 0;
@@ -139,71 +185,44 @@ export class AppConnection {
     return client.getServerCapabilities?.()?.tools?.listChanged === true;
   }
 
-  async getClient(signal?: AbortSignal): Promise<Client> {
-    this.config.plugin?.assertCurrent();
-    signal?.throwIfAborted();
-    if (this.closed) throw new Error('MCP_APP_CONNECTION_CLOSED');
-    if (!this.connecting) {
-      const client = this.createClient();
-      this.client = client;
-      const requestInit = { headers: this.config.headers };
-      const url = this.config.plugin ? undefined : new URL(this.config.url);
-      const transport =
-        this.config.plugin ? this.config.plugin.createTransport() : this.config.transport === 'sse'
-          ? new SSEClientTransport(url!, {
-              requestInit,
-              eventSourceInit: {
-                fetch: (input, init) =>
-                  fetch(input, { ...init, headers: { ...this.config.headers, ...init?.headers } }),
-              },
-            })
-          : new StreamableHTTPClientTransport(url!, { requestInit });
-      const retire = () => {
-        if (this.client !== client) return;
-        this.client = undefined;
-        this.connecting = undefined;
-        this.invalidateTools(new Error('MCP_APP_CONNECTION_CLOSED'));
-      };
-      client.onclose = retire;
-      this.connecting = client.connect(transport, { timeout: 30_000 }).then(() => {
-        if (this.closed || this.client !== client) throw new Error('MCP_APP_CONNECTION_CLOSED');
-        for (const schema of [
-          ToolListChangedNotificationSchema,
-          ResourceListChangedNotificationSchema,
-          PromptListChangedNotificationSchema,
-          ResourceUpdatedNotificationSchema,
-          LoggingMessageNotificationSchema,
-          TaskStatusNotificationSchema,
-        ]) {
-          client.setNotificationHandler(schema, (message) => {
-            if (schema === ToolListChangedNotificationSchema) {
-              this.invalidateTools();
-            }
-            this.listeners.forEach((listener) => listener(message));
-          });
-        }
-        client.fallbackNotificationHandler = async (message) => {
-          this.listeners.forEach((listener) => listener(message));
-        };
-        return client;
-      }).catch(async (error) => {
-        retire();
-        await client.close().catch(() => {});
-        throw error;
-      });
+  private isExpiredSessionError(session: ClientSession | undefined, error: unknown): boolean {
+    return Boolean(session?.streamableHttp && session.hadSessionId && isStreamableHttpNotFoundError(error));
+  }
+
+  private detachSession(session: ClientSession, options?: { abortInFlightTools?: Error }): void {
+    if (session.retireTimer !== undefined) {
+      clearTimeout(session.retireTimer);
+      session.retireTimer = undefined;
     }
-    if (!signal) return this.connecting;
-    const connecting = this.connecting;
-    return new Promise<Client>((resolve, reject) => {
+    session.client.onclose = undefined;
+    session.client.onerror = undefined;
+    if (this.client === session.client) {
+      this.client = undefined;
+      this.activeSession = undefined;
+      this.connecting = undefined;
+      this.invalidateTools(options?.abortInFlightTools);
+    }
+  }
+
+  private retireIfCurrent(failedClient: Client): void {
+    const session = this.sessions.get(failedClient);
+    if (!session || this.activeSession !== session) return;
+    this.detachSession(session);
+    void failedClient.close().catch(() => {});
+  }
+
+  private waitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) return promise;
+    return new Promise<T>((resolve, reject) => {
       const abort = () => {
         signal.removeEventListener('abort', abort);
         reject(signal.reason);
       };
       signal.addEventListener('abort', abort, { once: true });
-      connecting.then(
-        (client) => {
+      promise.then(
+        (value) => {
           signal.removeEventListener('abort', abort);
-          resolve(client);
+          resolve(value);
         },
         (error: unknown) => {
           signal.removeEventListener('abort', abort);
@@ -212,6 +231,169 @@ export class AppConnection {
       );
       if (signal.aborted) abort();
     });
+  }
+
+  private startConnect(recoveredFromExpiry = false): Promise<Client> {
+    const client = this.createClient();
+    const requestInit = { headers: this.config.headers };
+    const url = this.config.plugin ? undefined : new URL(this.config.url);
+    const streamableHttp = !this.config.plugin && this.config.transport !== 'sse';
+    const transport =
+      this.config.plugin ? this.config.plugin.createTransport() : this.config.transport === 'sse'
+        ? new SSEClientTransport(url!, {
+            requestInit,
+            eventSourceInit: {
+              fetch: (input, init) =>
+                fetch(input, { ...init, headers: { ...this.config.headers, ...init?.headers } }),
+            },
+          })
+        : new StreamableHTTPClientTransport(url!, { requestInit });
+    const session: ClientSession = {
+      client,
+      transport,
+      streamableHttp,
+      hadSessionId: false,
+    };
+    this.sessions.set(client, session);
+    this.client = client;
+    this.activeSession = session;
+    const retire = () => {
+      if (this.client !== client) return;
+      this.detachSession(session, { abortInFlightTools: new Error('MCP_APP_CONNECTION_CLOSED') });
+    };
+    client.onclose = retire;
+    client.onerror = (error) => {
+      if (!this.isExpiredSessionError(session, error)) return;
+      if (session.recovery || session.retireTimer !== undefined || this.activeSession !== session) return;
+      const timer = setTimeout(() => {
+        session.retireTimer = undefined;
+        if (this.closed || this.activeSession !== session || session.recovery) return;
+        this.detachSession(session, { abortInFlightTools: new Error('MCP_APP_CONNECTION_CLOSED') });
+        void client.close().catch(() => {});
+      }, 0);
+      timer.unref?.();
+      session.retireTimer = timer;
+    };
+    const connecting = client.connect(transport, { timeout: 30_000 }).then(() => {
+      if (this.closed || this.client !== client) throw new Error('MCP_APP_CONNECTION_CLOSED');
+      session.hadSessionId = transport instanceof StreamableHTTPClientTransport && typeof transport.sessionId === 'string' && transport.sessionId.length > 0;
+      for (const schema of [
+        ToolListChangedNotificationSchema,
+        ResourceListChangedNotificationSchema,
+        PromptListChangedNotificationSchema,
+        ResourceUpdatedNotificationSchema,
+        LoggingMessageNotificationSchema,
+        TaskStatusNotificationSchema,
+      ]) {
+        client.setNotificationHandler(schema, (message) => {
+          if (schema === ToolListChangedNotificationSchema) {
+            this.invalidateTools();
+          }
+          this.listeners.forEach((listener) => listener(message));
+        });
+      }
+      client.fallbackNotificationHandler = async (message) => {
+        this.listeners.forEach((listener) => listener(message));
+      };
+      if (recoveredFromExpiry) {
+        this.invalidateTools();
+        const notification: AppServerNotification = { method: 'notifications/tools/list_changed' };
+        this.listeners.forEach((listener) => listener(notification));
+      }
+      return client;
+    }).catch(async (error) => {
+      retire();
+      await client.close().catch(() => {});
+      if (this.closed) throw new Error('MCP_APP_CONNECTION_CLOSED');
+      throw error;
+    });
+    this.connecting = connecting;
+    return connecting;
+  }
+
+  private async recoverExpiredSession(
+    failedClient: Client,
+    signal?: AbortSignal,
+    assertCurrent?: () => unknown,
+  ): Promise<Client> {
+    this.config.plugin?.assertCurrent();
+    await assertCurrent?.();
+    signal?.throwIfAborted();
+    if (this.closed) throw new Error('MCP_APP_CONNECTION_CLOSED');
+    const session = this.sessions.get(failedClient);
+    if (!session) return this.getClient(signal);
+    if (session.recovery) {
+      const recovered = await this.waitWithSignal(session.recovery, signal);
+      if (this.closed) throw new Error('MCP_APP_CONNECTION_CLOSED');
+      if (this.client === recovered) return recovered;
+      return this.getClient(signal);
+    }
+    if (this.activeSession !== session) {
+      return this.getClient(signal);
+    }
+    this.detachSession(session);
+    const recovery = this.startConnect(true);
+    session.recovery = recovery;
+    void recovery.catch(() => {});
+    void failedClient.close().catch(() => {});
+    return this.waitWithSignal(recovery, signal);
+  }
+
+  async getClient(signal?: AbortSignal): Promise<Client> {
+    this.config.plugin?.assertCurrent();
+    signal?.throwIfAborted();
+    if (this.closed) throw new Error('MCP_APP_CONNECTION_CLOSED');
+    if (!this.connecting) {
+      this.startConnect(false);
+    }
+    return this.waitWithSignal(this.connecting!, signal);
+  }
+
+  async execute<T>(
+    operation: (client: Client) => Promise<T>,
+    options: ExecuteSessionOptions = {},
+  ): Promise<T> {
+    const { signal, retryOnExpiredSession = false, assertCurrent } = options;
+    let retried = false;
+    for (;;) {
+      const client = await this.getClient(signal);
+      this.config.plugin?.assertCurrent();
+      await assertCurrent?.();
+      signal?.throwIfAborted();
+      const session = this.sessions.get(client);
+      try {
+        return await operation(client);
+      } catch (error) {
+        const expired = this.isExpiredSessionError(session, error);
+        const replacedByRecovery = Boolean(
+          retryOnExpiredSession &&
+          !retried &&
+          session?.recovery &&
+          !signal?.aborted &&
+          !this.closed &&
+          isConnectionClosedOrAbortError(error),
+        );
+        if (!expired && !replacedByRecovery) {
+          throw error;
+        }
+        if (retryOnExpiredSession && !retried) {
+          retried = true;
+          await this.recoverExpiredSession(client, signal, assertCurrent);
+          this.config.plugin?.assertCurrent();
+          await assertCurrent?.();
+          signal?.throwIfAborted();
+          continue;
+        }
+        if (expired) {
+          if (retried) {
+            this.retireIfCurrent(client);
+          } else {
+            await this.recoverExpiredSession(client, signal, assertCurrent).catch(() => undefined);
+          }
+        }
+        throw error;
+      }
+    }
   }
 
   private async fetchTools(client: Client, signal: AbortSignal): Promise<Tool[]> {
@@ -229,9 +411,10 @@ export class AppConnection {
     return tools;
   }
 
-  async tools(signal?: AbortSignal): Promise<Tool[]> {
+  async tools(signal?: AbortSignal, assertCurrent?: () => unknown): Promise<Tool[]> {
     const client = await this.getClient(signal);
     this.config.plugin?.assertCurrent();
+    await assertCurrent?.();
     signal?.throwIfAborted();
     if (this.closed || (this.client !== undefined && this.client !== client)) {
       throw new Error('MCP_APP_CONNECTION_CLOSED');
@@ -241,27 +424,55 @@ export class AppConnection {
     }
     let flight = this.toolsInFlight;
     if (!flight || flight.client !== client) {
-      const version = this.toolsVersion;
       const controller = new AbortController();
       const waiters = new Set<symbol>();
-      const promise = this.fetchTools(client, controller.signal)
-        .then((tools) => {
-          if (
-            !this.closed &&
-            (this.client === undefined || this.client === client) &&
-            this.toolsVersion === version &&
-            this.canCacheTools(client)
-          ) {
-            const frozenTools = tools.map((tool) => deepFreeze(tool));
-            this.cachedTools = { client, tools: Object.freeze(frozenTools) };
+      const load = async (): Promise<Tool[]> => {
+        let activeClient = client;
+        let retried = false;
+        for (;;) {
+          const version = this.toolsVersion;
+          const session = this.sessions.get(activeClient);
+          try {
+            const tools = await this.fetchTools(activeClient, controller.signal);
+            if (
+              !this.closed &&
+              (this.client === undefined || this.client === activeClient) &&
+              this.toolsVersion === version &&
+              this.canCacheTools(activeClient)
+            ) {
+              const frozenTools = tools.map((tool) => deepFreeze(tool));
+              this.cachedTools = { client: activeClient, tools: Object.freeze(frozenTools) };
+            }
+            return tools;
+          } catch (error) {
+            const expired = this.isExpiredSessionError(session, error);
+            const replacedByRecovery = Boolean(
+              !retried &&
+              session?.recovery &&
+              !controller.signal.aborted &&
+              !this.closed &&
+              isConnectionClosedOrAbortError(error),
+            );
+            if ((expired || replacedByRecovery) && !retried) {
+              retried = true;
+              activeClient = await this.recoverExpiredSession(activeClient, controller.signal, assertCurrent);
+              this.config.plugin?.assertCurrent();
+              await assertCurrent?.();
+              controller.signal.throwIfAborted();
+              continue;
+            }
+            if (expired && retried) {
+              this.retireIfCurrent(activeClient);
+            }
+            throw error;
           }
-          return tools;
-        })
-        .finally(() => {
-          if (this.toolsInFlight?.promise === promise) {
-            this.toolsInFlight = undefined;
-          }
-        });
+        }
+      };
+      const promise = load().finally(() => {
+        if (this.toolsInFlight?.promise === promise) {
+          this.toolsInFlight = undefined;
+        }
+      });
       flight = { client, promise, controller, waiters };
       this.toolsInFlight = flight;
     }
@@ -281,6 +492,7 @@ export class AppConnection {
       try {
         const tools = await activeFlight.promise;
         this.config.plugin?.assertCurrent();
+        await assertCurrent?.();
         return tools.slice();
       } finally {
         leaveWaiter(false);
@@ -297,13 +509,14 @@ export class AppConnection {
       };
       signal.addEventListener('abort', onAbort, { once: true });
       activeFlight.promise.then(
-        (tools) => {
+        async (tools) => {
           if (settled) return;
           settled = true;
           signal.removeEventListener('abort', onAbort);
           leaveWaiter(false);
           try {
             this.config.plugin?.assertCurrent();
+            await assertCurrent?.();
             resolve(tools.slice());
           } catch (error) {
             reject(error);
@@ -324,11 +537,17 @@ export class AppConnection {
   async close(): Promise<void> {
     this.closed = true;
     this.listeners.clear();
-    this.invalidateTools(new Error('MCP_APP_CONNECTION_CLOSED'));
+    const active = this.activeSession;
+    const currentClient = this.client;
+    if (active) {
+      this.detachSession(active, { abortInFlightTools: new Error('MCP_APP_CONNECTION_CLOSED') });
+    } else {
+      this.invalidateTools(new Error('MCP_APP_CONNECTION_CLOSED'));
+    }
     const onClosed = this.onClosed;
     this.onClosed = undefined;
     onClosed?.();
-    await this.client?.close();
+    await currentClient?.close();
   }
 
   listen(listener: (message: AppServerNotification) => void): () => void {
@@ -337,25 +556,26 @@ export class AppConnection {
   }
 
   async resource(uri: string, signal?: AbortSignal) {
-    const client = await this.getClient(signal);
-    const result = await client.readResource({ uri }, { signal });
-    if (result.contents.some((item) => item.uri === uri && item._meta?.ui !== undefined))
+    return this.execute(async (client) => {
+      const result = await client.readResource({ uri }, { signal });
+      if (result.contents.some((item) => item.uri === uri && item._meta?.ui !== undefined))
+        return { result };
+      let cursor: string | undefined;
+      const seen = new Set<string>();
+      try {
+        do {
+          const page = await client.listResources(cursor ? { cursor } : undefined, { signal });
+          const resource = page.resources.find((item) => item.uri === uri);
+          if (resource) return { result, meta: resource._meta?.ui };
+          cursor = page.nextCursor;
+          if (cursor && (seen.has(cursor) || seen.size >= 100))
+            throw new Error('MCP_APP_INVALID_PAGINATION');
+          if (cursor) seen.add(cursor);
+        } while (cursor);
+      } catch {
+      }
       return { result };
-    let cursor: string | undefined;
-    const seen = new Set<string>();
-    try {
-      do {
-        const page = await client.listResources(cursor ? { cursor } : undefined, { signal });
-        const resource = page.resources.find((item) => item.uri === uri);
-        if (resource) return { result, meta: resource._meta?.ui };
-        cursor = page.nextCursor;
-        if (cursor && (seen.has(cursor) || seen.size >= 100))
-          throw new Error('MCP_APP_INVALID_PAGINATION');
-        if (cursor) seen.add(cursor);
-      } while (cursor);
-    } catch {
-    }
-    return { result };
+    }, { signal, retryOnExpiredSession: true });
   }
 }
 

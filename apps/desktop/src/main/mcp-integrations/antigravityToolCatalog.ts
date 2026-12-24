@@ -327,8 +327,19 @@ class ObservedStreamableHTTPServerTransport extends StreamableHTTPServerTranspor
 class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport {
   private readonly listing = new AsyncLocalStorage<RequestId>();
   private readonly definitions = new Map<string, Definition>();
+  private declaredTools = new Set<string>();
   private hidden = new Set<string>();
   private helpers = false;
+  private definitionsStale = false;
+  private closed = false;
+  private catalogVersion = 0;
+  private refreshSeq = 0;
+  private refreshInFlight?: { token: symbol; promise: Promise<void> };
+  private readonly pendingClientLists = new Map<RequestId, number>();
+  private readonly internalListRequests = new Map<
+    RequestId,
+    { resolve: (tools: Tool[]) => void; reject: (error: unknown) => void }
+  >();
 
   constructor(
     options: StreamableHTTPServerTransportOptions,
@@ -362,43 +373,141 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
     return undefined;
   }
 
+  private applyRefreshedDefinitions(tools: Tool[]): void {
+    this.definitions.clear();
+    for (const { name, description, inputSchema } of tools) {
+      this.definitions.set(name, { name, description, inputSchema });
+    }
+    this.hidden = new Set(tools.filter(tool => !this.declaredTools.has(tool.name)).map(tool => tool.name));
+  }
+
+  private async ensureFreshDefinitions(
+    handler: NonNullable<Transport['onmessage']>,
+    extra: Parameters<NonNullable<Transport['onmessage']>>[1],
+  ): Promise<void> {
+    for (let attempt = 0; attempt < 2 && this.definitionsStale && !this.closed; attempt += 1) {
+      if (!this.refreshInFlight) {
+        const startVersion = this.catalogVersion;
+        const id = `__cindy_catalog_refresh_${++this.refreshSeq}__`;
+        const token = Symbol('catalog-refresh');
+        const promise = new Promise<Tool[]>((resolve, reject) => {
+          this.internalListRequests.set(id, { resolve, reject });
+          try {
+            handler({ jsonrpc: '2.0', id, method: 'tools/list', params: {} }, extra);
+          } catch (error) {
+            this.internalListRequests.delete(id);
+            reject(error);
+          }
+        }).then((tools) => {
+          if (this.closed) return;
+          this.applyRefreshedDefinitions(tools);
+          if (this.catalogVersion === startVersion) {
+            this.definitionsStale = false;
+          }
+        }).finally(() => {
+          if (this.refreshInFlight?.token === token) {
+            this.refreshInFlight = undefined;
+          }
+        });
+        this.refreshInFlight = { token, promise };
+      }
+      await this.refreshInFlight.promise;
+    }
+  }
+
+  private dispatchHelperToolCall(
+    message: Extract<JSONRPCMessage, { id: RequestId; method: string }>,
+    params: { name?: unknown; arguments?: unknown },
+    handler: NonNullable<Transport['onmessage']>,
+    extra: Parameters<NonNullable<Transport['onmessage']>>[1],
+  ): void {
+    const args = params.arguments && typeof params.arguments === 'object' ? params.arguments as Record<string, unknown> : {};
+    const local = this.localResult(params.name, args);
+    if (local) {
+      void this.send({ jsonrpc: '2.0', id: message.id, result: local }).catch(error => this.onerror?.(error as Error));
+      return;
+    }
+    let forwarded: unknown = args.arguments === undefined ? {} : args.arguments;
+    if (typeof forwarded === 'string') {
+      try {
+        forwarded = JSON.parse(forwarded);
+      } catch {
+        forwarded = undefined;
+      }
+    }
+    if (!forwarded || typeof forwarded !== 'object' || Array.isArray(forwarded)) {
+      void this.send({
+        jsonrpc: '2.0', id: message.id,
+        result: textResult('Invalid run_tool.arguments: expected an object or a JSON string encoding an object.', true),
+      }).catch(error => this.onerror?.(error as Error));
+      return;
+    }
+    handler({ ...message, params: { ...params, name: args.name, arguments: forwarded } }, extra);
+  }
+
   override set onmessage(handler: Transport['onmessage']) {
     super.onmessage = handler && ((message, extra) => {
       if (!isJSONRPCRequest(message)) return handler(message, extra);
-      if (message.method === 'tools/list') return this.listing.run(message.id, () => handler(message, extra));
+      if (message.method === 'tools/list') {
+        this.pendingClientLists.set(message.id, this.catalogVersion);
+        return this.listing.run(message.id, () => handler(message, extra));
+      }
       const params = message.params as { name?: unknown; arguments?: unknown } | undefined;
       if (!this.helpers || message.method !== 'tools/call' || (params?.name !== DESCRIBE_TOOL && params?.name !== RUN_TOOL)) {
         return handler(message, extra);
       }
-      const args = params.arguments && typeof params.arguments === 'object' ? params.arguments as Record<string, unknown> : {};
-      const local = this.localResult(params.name, args);
-      if (local) {
-        void this.send({ jsonrpc: '2.0', id: message.id, result: local }).catch(error => this.onerror?.(error as Error));
+      if (!this.definitionsStale) {
+        this.dispatchHelperToolCall(message, params, handler, extra);
         return;
       }
-      let forwarded: unknown = args.arguments === undefined ? {} : args.arguments;
-      if (typeof forwarded === 'string') {
-        try {
-          forwarded = JSON.parse(forwarded);
-        } catch {
-          forwarded = undefined;
-        }
-      }
-      if (!forwarded || typeof forwarded !== 'object' || Array.isArray(forwarded)) {
-        void this.send({
-          jsonrpc: '2.0', id: message.id,
-          result: textResult('Invalid run_tool.arguments: expected an object or a JSON string encoding an object.', true),
-        }).catch(error => this.onerror?.(error as Error));
-        return;
-      }
-      return handler({ ...message, params: { ...params, name: args.name, arguments: forwarded } }, extra);
+      void this.ensureFreshDefinitions(handler, extra).then(
+        () => {
+          if (this.closed) return;
+          this.dispatchHelperToolCall(message, params, handler, extra);
+        },
+        () => {
+          if (this.closed) return;
+          void this.send({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: { code: -32603, message: 'Failed to refresh tool catalog' },
+          }).catch(error => this.onerror?.(error as Error));
+        },
+      );
     });
   }
   override get onmessage(): Transport['onmessage'] { return super.onmessage; }
 
   override send(message: JSONRPCMessage, options?: TransportSendOptions) {
+    if (
+      (isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message)) &&
+      message.id !== undefined &&
+      this.internalListRequests.has(message.id)
+    ) {
+      const pending = this.internalListRequests.get(message.id)!;
+      this.internalListRequests.delete(message.id);
+      if (isJSONRPCResultResponse(message) && Array.isArray(message.result.tools)) {
+        pending.resolve(message.result.tools as Tool[]);
+      } else if (isJSONRPCErrorResponse(message)) {
+        pending.reject(new Error(message.error?.message || 'MCP tools/list refresh failed'));
+      } else {
+        pending.reject(new Error('Invalid MCP tools/list refresh response'));
+      }
+      return Promise.resolve();
+    }
+    if (!('id' in message) && 'method' in message && message.method === 'notifications/tools/list_changed') {
+      this.catalogVersion += 1;
+      this.definitionsStale = true;
+      return super.send(message, options);
+    }
     const listId = this.listing.getStore();
+    if (listId !== undefined && isJSONRPCErrorResponse(message) && listId === message.id) {
+      this.pendingClientLists.delete(listId);
+      return super.send(message, options);
+    }
     if (listId !== undefined && isJSONRPCResultResponse(message) && listId === message.id && Array.isArray(message.result.tools)) {
+      const startVersion = this.pendingClientLists.get(listId);
+      this.pendingClientLists.delete(listId);
       const original = message.result.tools as Tool[];
       this.definitions.clear();
       for (const { name, description, inputSchema } of original) this.definitions.set(name, { name, description, inputSchema });
@@ -406,16 +515,34 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
         ? { tools: original, hidden: [] }
         : projectAntigravityCatalog(this.serverName, original, this.budgetBytes);
       this.hidden = new Set(projection.hidden);
+      this.declaredTools = new Set(
+        projection.tools
+          .filter(tool => tool.name !== DESCRIBE_TOOL && tool.name !== RUN_TOOL)
+          .map(tool => tool.name),
+      );
       this.helpers = projection.tools !== original && projection.tools.some(tool => tool.name === DESCRIBE_TOOL);
+      if (startVersion === undefined || this.catalogVersion === startVersion) {
+        this.definitionsStale = false;
+      }
       return super.send({ ...message, result: { ...message.result, tools: projection.tools } }, options);
     }
     return super.send(message, options);
   }
 
   override close(): Promise<void> {
+    this.closed = true;
     this.definitions.clear();
+    this.declaredTools.clear();
     this.hidden.clear();
+    this.pendingClientLists.clear();
     this.helpers = false;
+    this.definitionsStale = false;
+    this.refreshInFlight = undefined;
+    const closedError = new Error('Transport closed');
+    for (const pending of this.internalListRequests.values()) {
+      pending.reject(closedError);
+    }
+    this.internalListRequests.clear();
     return super.close();
   }
 }
