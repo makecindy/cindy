@@ -5126,6 +5126,7 @@
             "defaultBadge": "預設",
             "sliderAria": "調整自動壓縮門檻",
             "restoreAria": "還原自動壓縮的預設比例",
+            "codexCeiling": "Codex 自動壓縮之限，至多為全窗之 {{max}}%。",
             "nativeValue": "引擎本制"
           },
           "antigravityHydrogenDescription": "宜日常編程，執行迅捷。",
@@ -9192,6 +9193,10 @@
         "searchPlaceholderChannels": "以頻道名索之",
         "emptyLocal": "尚未記機器人所在之群。於群中 @ 機器人一言，此處乃列其群。",
         "emptyChannels": "尚無所開之頻道。先於「伺服器頻道」中開機器人所事之頻道。",
+        "topicVideos": {
+          "label": "收話題中所引影片",
+          "hint": "於本群話題中回覆影片並 @ 機器人，則優先附此影片（至多 30 MB）。僅發影片不啟任務。"
+        },
         "members": {
           "label": "群眾亦可發問",
           "hint": "開之，則群中他人 @ 機器人亦得其答，用此群之項目與模型。其問至多以「自審」行之，有所作為者仍待汝許；汝自問者從此群之權柄。",
@@ -15774,7 +15779,7 @@
       "learned": {
         "group": "所習技藝",
         "loadFailed": "所習技藝未能載入。",
-        "empty": "尚無所習之技藝。夜習將屢用之法輯為技藝，君亦可於言談中令其記之。",
+        "empty": "尚無所習之技藝。君可於言談中令其將一法記為技藝。",
         "meta": "自習而得 · 更於 {{date}}",
         "metaUndated": "自習而得",
         "missing": "此技藝已不存。",
@@ -18293,6 +18298,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "唯讀快照",
+      "readOnlySnapshotDescription": "瀏覽器惟可閱指定文檔網站，桌面操作之具暫不可用。檢出隔離副本後，所擇權限始生效。",
       "triggerAria": "擇權柄模式：{{label}}",
       "listAria": "權柄模式",
       "autoFallback": "自動審批暫不可用，已切換為預設權柄；需時將詢問君。",
@@ -18683,7 +18690,20 @@
       "approve": "准此謀而始編碼",
       "feedbackPlaceholder": "告 Agent 當如何為之",
       "cancel": "罷此謀",
-      "submitFeedbackAria": "遣回饋"
+      "submitFeedbackAria": "遣回饋",
+      "selectionCommentRegion": "為選文加評",
+      "addComment": "加評",
+      "dismissSelection": "罷選",
+      "commentPlaceholder": "就選文作評",
+      "commentInputAria": "評選文",
+      "saveComment": "存評",
+      "cancelComment": "罷",
+      "commentsLabel": "選文之評",
+      "editComment": "修評",
+      "deleteComment": "刪評",
+      "editCommentPlaceholder": "修評",
+      "feedbackQuoteLabel": "所引原文",
+      "feedbackCommentLabel": "己見"
     },
     "pastedText": {
       "pluginContextLabel": "所附資料",
@@ -21535,6 +21555,7 @@
       },
       "renameFailed": "易名未成",
       "pinFailed": "操作未成",
+      "projectPinSaveFailed": "項目置首之狀未能存。若屢發，可於設定之「關於」上呈日誌。",
       "muteNotificationsFailed": "設訊免擾未成",
       "deleteFailed": "刪除未成，請再試",
       "deleteUnconfirmed": "刪否未明，請稍候重整差事錄查看",
@@ -27761,6 +27782,8 @@
     "reading": "方讀「{{name}}」之規制…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "「{{name}}」上的 Cindy 版本較舊，不支援遷移。更新那台電腦上的 Cindy 後再試",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "未能讀取設定。請察本機之連線，而後再試。",
+      "SETUP_READ_FAILED": "未能讀取「{{name}}」之設定。請再試。",
       "SETUP_SOURCE_UNAVAILABLE": "未能讀取「{{name}}」上的設定。遷移需要那台電腦上線，並開啟「允許同帳號裝置控制本機」",
       "SETUP_SNAPSHOT_INVALID": "「{{name}}」回傳的設定無法辨識。兩台電腦的 Cindy 版本不同時會出現這種情況，更新到同一版本後再試",
       "SETUP_PLAN_EXPIRED": "遷移清單已過期，需要重新讀取「{{name}}」上的設定",

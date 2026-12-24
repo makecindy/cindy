@@ -8,6 +8,7 @@ import {
 import { Slider } from '@/components/ui/slider';
 import { SETTINGS_HINT } from '@/components/ui/settings-rows';
 import {
+  CODEX_MAX_COMPACTION_PCT,
   MAX_MODEL_COMPACTION_PCT,
   MIN_MODEL_COMPACTION_PCT,
   type ModelContextLimitView,
@@ -20,10 +21,12 @@ const COMMIT_DEBOUNCE_MS = 300;
 
 export function ModelCompactionSettings({
   policy,
+  includesCodex,
   disabled,
   onChange,
 }: {
   policy: NonNullable<ModelContextLimitView['compaction']>;
+  includesCodex: boolean;
   disabled: boolean;
   onChange: (pct: number | null) => Promise<void>;
 }) {
@@ -43,7 +46,8 @@ export function ModelCompactionSettings({
   const lastWriteAt = useRef(0);
   const cancelling = useRef(false);
   const value = draft ?? policy.pct;
-  const displayValue = policy.isCustomized || draft !== null
+  const customized = policy.isCustomized || draft !== null;
+  const displayValue = customized
     ? `${value}%`
     : t(`${key}.nativeValue`);
 
@@ -128,7 +132,9 @@ export function ModelCompactionSettings({
           </div>
         </div>
         <p id={hintId} className={SETTINGS_HINT}>
-          {t(`${key}.hint`)}
+          {includesCodex && customized && value > CODEX_MAX_COMPACTION_PCT
+            ? t(`${key}.codexCeiling`, { max: CODEX_MAX_COMPACTION_PCT })
+            : t(`${key}.hint`)}
         </p>
         <div className="pt-0.5">
           <Slider

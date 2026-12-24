@@ -5262,6 +5262,7 @@
             "defaultBadge": "Predefinido",
             "sliderAria": "Ajustar o limiar de compactação automática",
             "restoreAria": "Restaurar a proporção de compactação automática predefinida",
+            "codexCeiling": "O Codex limita o limiar de compactação automática a {{max}}% da janela de contexto total.",
             "nativeValue": "Nativo do motor"
           },
           "antigravityHydrogenDescription": "Concebido para programação diária e execução rápida.",
@@ -9349,6 +9350,10 @@
         "searchPlaceholderChannels": "Pesquisar pelo nome do canal",
         "emptyLocal": "Ainda não há grupos registados. Mencione o bot uma vez num grupo e ele aparece aqui.",
         "emptyChannels": "Ainda não há canais abertos. Ative primeiro em Canais do servidor os canais onde o bot trabalha.",
+        "topicVideos": {
+          "label": "Receber vídeos citados em conversas",
+          "hint": "Responda a um vídeo numa conversa deste grupo e mencione o bot com @ para dar prioridade ao vídeo em anexo (até 30 MB). Um vídeo por si só não inicia uma tarefa."
+        },
         "members": {
           "label": "Os membros também podem perguntar",
           "hint": "Ativado, os outros membros que mencionarem o bot também recebem resposta, com o projeto e o modelo deste grupo. As perguntas deles correm no máximo com revisão automática, por isso as ações continuam a precisar da sua aprovação; as suas perguntas usam as permissões do grupo.",
@@ -15989,7 +15994,7 @@
       "learned": {
         "group": "Skills aprendidas",
         "loadFailed": "Não foi possível carregar as Skills aprendidas.",
-        "empty": "Ainda não há Skills aprendidas. A aprendizagem noturna transforma em Skills os métodos que se repetem, ou pode pedir-lhe na conversa que se lembre de um.",
+        "empty": "Ainda não há Skills aprendidas. Pode pedir-lhe na conversa que se lembre de um método como Skill.",
         "meta": "Aprendida · Atualizada a {{date}}",
         "metaUndated": "Aprendida",
         "missing": "Esta Skill já não existe.",
@@ -18552,6 +18557,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Instantâneo só de leitura",
+      "readOnlySnapshotDescription": "O navegador só pode ler os sites de documentação autorizados e as ferramentas de ambiente de trabalho estão indisponíveis. O modo de permissões selecionado aplica-se após a criação de uma cópia isolada.",
       "triggerAria": "Selecionar modo de permissões: {{label}}",
       "listAria": "Modos de permissões",
       "autoFallback": "A revisão automática está temporariamente indisponível. Foi ativado o modo de permissões Predefinido e será pedida confirmação quando necessário.",
@@ -18943,7 +18950,20 @@
       "approve": "Aprovar o plano e começar a programar",
       "feedbackPlaceholder": "Indicar ao Agent o que fazer em alternativa",
       "cancel": "Dispensar este plano",
-      "submitFeedbackAria": "Enviar comentários"
+      "submitFeedbackAria": "Enviar comentários",
+      "selectionCommentRegion": "Comentar o texto selecionado",
+      "addComment": "Adicionar comentário",
+      "dismissSelection": "Descartar seleção",
+      "commentPlaceholder": "Escreva um comentário sobre o texto selecionado",
+      "commentInputAria": "Comentar o texto selecionado",
+      "saveComment": "Guardar comentário",
+      "cancelComment": "Cancelar",
+      "commentsLabel": "Comentários sobre o texto selecionado",
+      "editComment": "Editar comentário",
+      "deleteComment": "Eliminar comentário",
+      "editCommentPlaceholder": "Editar comentário",
+      "feedbackQuoteLabel": "Texto citado",
+      "feedbackCommentLabel": "Comentário"
     },
     "pastedText": {
       "pluginContextLabel": "Contexto anexado",
@@ -21875,6 +21895,7 @@
       },
       "renameFailed": "Não foi possível mudar o nome",
       "pinFailed": "Falha na operação",
+      "projectPinSaveFailed": "Não foi possível guardar o estado de fixação do projeto. Se voltar a acontecer, envie os registos em Definições → Acerca de.",
       "muteNotificationsFailed": "Falha ao atualizar as definições de notificações",
       "deleteFailed": "Falha ao eliminar. Tente novamente.",
       "deleteUnconfirmed": "A eliminação ainda não foi confirmada. Atualize a lista de tarefas mais tarde para verificar.",
@@ -28093,6 +28114,8 @@
     "reading": "A ler as definições de “{{name}}”…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "O Cindy em “{{name}}” é demasiado antigo para transferir. Atualize o Cindy nesse computador e tente novamente",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Não foi possível ler as definições. Verifique a ligação deste computador e tente novamente.",
+      "SETUP_READ_FAILED": "Não foi possível ler as definições de «{{name}}». Tente novamente.",
       "SETUP_SOURCE_UNAVAILABLE": "Não foi possível ler as definições de “{{name}}”. Esse computador tem de estar online com “Permitir que dispositivos da mesma conta controlem este computador” ativado",
       "SETUP_SNAPSHOT_INVALID": "Não foi possível ler as definições de “{{name}}”. Isto acontece quando os dois computadores usam versões diferentes do Cindy; atualize ambos para a mesma versão e tente novamente",
       "SETUP_PLAN_EXPIRED": "Esta lista expirou. Volte a ler as definições de “{{name}}”",
