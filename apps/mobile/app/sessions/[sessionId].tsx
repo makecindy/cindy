@@ -14989,6 +14989,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                       </>
                           }
                     scrollResetKey={sessionId}
+                    sidebarCollapsed={paneLayout.canCollapseSidebar ? paneLayout.sidebarCollapsed : undefined}
                     isReadingPositionActive={isReadingPositionActive}
                     syncingWhileEmpty={syncingWhileEmpty || chasingHiddenHistory}
                     testID="session.messageList"
