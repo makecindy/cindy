@@ -1783,6 +1783,7 @@ announceHostWindowKey(hostDelegation());
 let terminalStream: import('@cindy/maker-shared/host-event-stream').HostWallpaperStream | undefined;
 let capturePickerDocument: ((sender: Electron.WebContents, event?: Electron.IpcMainInvokeEvent) => { id: string; signal: AbortSignal }) | undefined;
 let dbSlimmingStartupWindow: DbSlimmingStartupWindow | undefined;
+let captureNativeHostDocument: ((sender: Electron.WebContents) => { id: string; signal: AbortSignal } | undefined) | undefined;
 let localModeHost: LocalModeHost & {
   apply(auth: authManager.AuthState): Promise<void>;
 } | undefined;
@@ -1930,7 +1931,7 @@ let hostManagementIpcProxy: HostIpcProxy | undefined;
 let vaultWindow: import('./vaultWindowCore.js').VaultWindow | undefined;
 
 export function openRegionalClientWindow(sender: Electron.WebContents) {
-  const document = capturePickerDocument?.(sender);
+  const document = captureNativeHostDocument?.(sender);
   const trusted = () => !sender.isDestroyed() && isTrustedAppRendererWindow(BrowserWindow.fromWebContents(sender));
   if (!document || !trusted() || !hostManagementIpcProxy?.openRegional) throwIpcError('PERMISSION_DENIED', 'Window unavailable');
   const frame = sender.mainFrame;
@@ -2390,8 +2391,9 @@ function installHostClientMode(): boolean {
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
     },
-    trackWebContents(track) {
+    trackWebContents(track, trackNativeWindow) {
       capturePickerDocument = track;
+      captureNativeHostDocument = trackNativeWindow;
       app.on('web-contents-created', (_event, contents) => track(contents));
       for (const win of BrowserWindow.getAllWindows()) track(win.webContents);
     },
@@ -2867,12 +2869,12 @@ function installHostClientMode(): boolean {
   }));
   const localAgentRelay = superviseLocalAgentWindow({
     main: () => mainWindowRef, proxy: ipcProxy, control: localAgentControl,
-    document: contents => capturePickerDocument?.(contents),
+    document: contents => captureNativeHostDocument?.(contents),
     warn: () => console.warn('[bootstrap-electron] local application confirmation relay will retry'),
   });
   const relayHost = superviseSelfHostedRelayHost({
     main: () => mainWindowRef, proxy: ipcProxy, controls: relayHostControls,
-    document: contents => capturePickerDocument?.(contents),
+    document: contents => captureNativeHostDocument?.(contents),
     ownerMatches: stamp => !isAppSessionBoundaryPending() && matchesHostIpcOwnerStamp(stamp, projectWindowOwnerStamp()),
     warn: (message, fields) => console.warn(`[bootstrap-electron] ${message}`, fields ?? {}),
   });

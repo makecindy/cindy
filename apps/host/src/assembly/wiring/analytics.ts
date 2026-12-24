@@ -5,7 +5,7 @@ import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { resolveHostRegion } from '../../profile-path.mjs';
 import type { SharedWiringServices } from './services.js';
 
-export type AnalyticsServices = Pick<SharedWiringServices, 'profileDir' | 'taskWriteAdmission' | 'account' | 'serverApi'> & {
+export type AnalyticsServices = Pick<SharedWiringServices, 'admission' | 'profileDir' | 'taskWriteAdmission' | 'account' | 'serverApi'> & {
   readonly accountUser: { id: string } | null;
   readonly currentSessionToken: string | null;
   captureWave4(caller: HostIpcHandlerContext): { scope: Wave4Scope } | null;
@@ -15,7 +15,7 @@ export function wireAnalytics(ports: AnalyticsServices) {
   return {
     analyticsPreference(caller: HostIpcHandlerContext, reset: boolean, input: unknown) {
       return commitAnalyticsPreference(caller, reset, input, ports.profileDir, ports.taskWriteAdmission,
-        () => ports.captureWave4(caller)?.scope, {
+        ports.admission ? () => ports.captureWave4(caller)?.scope : undefined, {
           realm() {
             if (!ports.account.authenticated || ports.accountUser?.id !== caller.owner.dataOwnerId) return null;
             const realm = ports.account.realm ?? resolveHostRegion();

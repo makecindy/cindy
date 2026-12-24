@@ -3,9 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { join } from 'node:path';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { createHostIpcDocumentPolicy, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostIpcDocumentPolicy, HOST_WINDOW_KEY_HEADER, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../../desktop/src/main/host-ipc-proxy.js';
-import { createHostWindowRoles, nativeWindowPublicKey } from '../../../../desktop/src/main/hostWindowRoleCore.js';
+import { createHostWindowRoles, nativeWindowPublicKey, nativeWindowPublicKeySpki } from '../../../../desktop/src/main/hostWindowRoleCore.js';
 import { createAnalyticsTransfer } from '../../../../desktop/src/main/product-token-usage/analyticsTransferCore.js';
 import { createAnalyticsPreferenceStore } from '../../../../desktop/src/main/analyticsPreferenceStoreCore.js';
 import { ANALYTICS_PREFERENCES_IPC as entries } from '../../../../../packages/maker-shared/src/hostIpcEntries/analytics.js';
@@ -13,13 +13,13 @@ import { ANALYTICS_PREFERENCES_IPC as entries } from '../../../../../packages/ma
 async function start() {
   const config = once(process, 'message');
   process.send!({ pid: process.pid, key: nativeWindowPublicKey.export({ type: 'spki', format: 'pem' }) });
-  const [{ base, owner, token, instanceId, profile }] = await config as [{
-    base: string; token: string; instanceId: string; profile: string; owner: HostIpcOwnerStamp;
+  const [{ base, owner, token, instanceId, profile, standalone }] = await config as [{
+    base: string; token: string; instanceId: string; profile: string; standalone: boolean; owner: HostIpcOwnerStamp;
   }];
   const store = createAnalyticsPreferenceStore(() => join(profile, 'analytics-settings.json'), console);
   let mode = '', apply: object | undefined, sends = 0, armed = 0, published = 0;
   const bridge = createAnalyticsTransfer({
-    account: () => owner.dataOwnerId, eligible: () => true,
+    account: () => owner.dataOwnerId, eligible: () => !standalone,
     async drain() {
       armed = 0;
       if (mode === 'failed') throw new Error('Drain failed');
@@ -40,7 +40,7 @@ async function start() {
     },
   });
   const lifetime = new AbortController();
-  interface MockFrame { parent: MockFrame | null; isDestroyed(): boolean; url: string }
+  interface MockFrame { parent: MockFrame | null; isDestroyed(): boolean; url: string; send(): void }
   interface MockWindow { webContents: EventEmitter & { mainFrame: MockFrame; isDestroyed(): boolean }; kind: string; isDestroyed(): boolean }
   const windows = new Map<unknown, MockWindow>();
   const roles = createHostWindowRoles({
@@ -54,6 +54,7 @@ async function start() {
   const stream = { instance: instanceId, owner, id: randomUUID(), signal: lifetime.signal };
   const headers = {
     authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': stream.id,
+    [HOST_WINDOW_KEY_HEADER]: nativeWindowPublicKeySpki,
     'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration),
   };
   const ready = Promise.withResolvers<void>();
@@ -80,8 +81,11 @@ async function start() {
 
     documentPolicy: createHostIpcDocumentPolicy(entries),
   });
+  type TrackNativeWindow = Parameters<NonNullable<Parameters<typeof registerHostIpcProxies>[0]['trackWebContents']>>[1];
+  let trackNativeWindow: TrackNativeWindow | undefined;
   registerHostIpcProxies({
     proxy, entries,
+    trackWebContents(_track, trackNative) { trackNativeWindow = trackNative; },
     invoke(_event, entry, args, document) {
       if (mode === 'raw') return proxy.invoke(entry, args, document);
       return bridge.write({ connection: () => stream, scope: () => owner }, document.signal, entry.channel, args, async body => {
@@ -117,13 +121,14 @@ async function start() {
     let dead = false;
     const isDestroyed = () => dead;
     const frame: MockFrame = {
-      parent: null, isDestroyed,
+      parent: null, isDestroyed, send() { assert.fail('Unexpected window event'); },
       url: kind === 'plugin' ? 'file:///plugin.html'
         : 'file:///index.html' + (kind === 'secondary' || kind === 'pretender' ? '?secondaryWindow=1' : ''),
     };
     const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed });
     windows.set(sender, { webContents: sender, kind: kind === 'plugin' ? 'main' : kind, isDestroyed });
     return {
+      sender, frame,
       send: async <T = Record<string, unknown>>(key: string, args: unknown[] = [], senderFrame: MockFrame = frame): Promise<T> =>
         await handlers.get(key)!({ sender, senderFrame }, ...args) as T,
 
@@ -131,11 +136,22 @@ async function start() {
     };
   }
   const main = openWindow('main'), second = openWindow('secondary');
+  if (standalone) {
+    const document = trackNativeWindow?.(main.sender as unknown as Electron.WebContents);
+    assert.ok(document && proxy.openRegional);
+    await proxy.openRegional(document, {
+      contents: main.sender, frame: main.frame, pageGeneration: () => 1,
+      watchGone(retire) {
+        document.signal.addEventListener('abort', retire, { once: true });
+        return () => document.signal.removeEventListener('abort', retire);
+      },
+    });
+  }
   const [resetEntry, setEntry] = entries;
   const key = setEntry.channel;
   process.on('message', async (op: string) => {
     mode = op;
-    let ok = true;
+    let reason: string | undefined;
     try {
       if (op === 'quit') {
         await bridge.close();
@@ -157,9 +173,9 @@ async function start() {
       }
     } catch (error) {
       if (error instanceof assert.AssertionError) throw error;
-      ok = false;
+      reason = error instanceof Error ? error.message : String(error);
     }
-    process.send!({ ok, armed, sends, published });
+    process.send!({ ok: reason === undefined, armed, sends, published, ...(reason && { reason }) });
   });
   process.send!('ready');
 }
