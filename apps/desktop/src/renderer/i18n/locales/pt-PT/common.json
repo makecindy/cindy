@@ -15854,6 +15854,7 @@
         "hideOnAllDevices": "Remover em todos os dispositivos",
         "locallyHiddenGroups": "Conversas de grupo ocultas neste dispositivo",
         "locallyHiddenGroupsEmpty": "Sem conversas de grupo ocultas neste dispositivo",
+        "hideLocallyFailed": "Não foi possível ocultar ou mostrar a conversa de grupo neste dispositivo.",
         "hiddenGroups": "Conversas de grupo ocultas",
         "hiddenGroupsEmpty": "Sem conversas de grupo ocultas",
         "checkingRestore": "A conversa de grupo pode já ter sido restaurada. A verificar a lista atual…",

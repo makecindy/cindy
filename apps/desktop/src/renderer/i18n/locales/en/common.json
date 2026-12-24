@@ -15713,6 +15713,7 @@
         "hideOnAllDevices": "Remove on all devices",
         "locallyHiddenGroups": "Group chats hidden on this device",
         "locallyHiddenGroupsEmpty": "No group chats hidden on this device",
+        "hideLocallyFailed": "Couldn’t hide or show this group chat on this device.",
         "hiddenGroups": "Hidden group chats",
         "hiddenGroupsEmpty": "No hidden group chats",
         "checkingRestore": "The group chat may already be restored. Checking the latest list…",

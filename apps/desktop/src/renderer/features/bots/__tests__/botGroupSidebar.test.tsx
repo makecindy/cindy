@@ -1247,6 +1247,66 @@ describe('locally hidden groups', () => {
     await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
   });
 
+  it('isolates locally hidden groups between devices of the same account using independent local storage', async () => {
+    mocks.groups = [group()];
+    const originalStorage = window.localStorage;
+    const createStorage = () => {
+      const backing = new Map<string, string>();
+      const storage: Storage = {
+        get length() {
+          return backing.size;
+        },
+        clear() {
+          backing.clear();
+        },
+        getItem(key: string) {
+          return backing.get(key) ?? null;
+        },
+        setItem(key: string, value: string) {
+          backing.set(key, String(value));
+        },
+        removeItem(key: string) {
+          backing.delete(key);
+        },
+        key(index: number) {
+          return Array.from(backing.keys())[index] ?? null;
+        },
+      };
+      return storage;
+    };
+    const installStorage = (storage: Storage) => {
+      Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+    };
+    const deviceAStorage = createStorage();
+    const deviceBStorage = createStorage();
+    try {
+      installStorage(deviceAStorage);
+      const deviceA = await renderSidebar();
+      await hideGroupLocally('周末出游');
+      await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
+      expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
+      deviceA.unmount();
+
+      installStorage(deviceBStorage);
+      expect(readLocallyHiddenBotGroupIds('owner')).toEqual([]);
+      const deviceB = await renderSidebar();
+      expect(screen.getByText('周末出游')).toBeTruthy();
+      expect(deviceB.container.querySelector('[data-bot-group-id="g1"]')).not.toBeNull();
+      expect(mocks.manage).not.toHaveBeenCalled();
+      deviceB.unmount();
+
+      installStorage(deviceAStorage);
+      expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
+      const deviceAReturned = await renderSidebar();
+      expect(screen.queryByText('周末出游')).toBeNull();
+      expect(deviceAReturned.container.querySelector('[data-bot-group-id="g1"]')).toBeNull();
+      expect(mocks.manage).not.toHaveBeenCalled();
+    } finally {
+      installStorage(originalStorage);
+    }
+  });
+
   it('keeps a locally hidden group put when the preference write fails and lets the user retry', async () => {
     mocks.groups = [group()];
     await renderSidebar();
@@ -1255,7 +1315,7 @@ describe('locally hidden groups', () => {
       throw new DOMException('Storage full', 'QuotaExceededError');
     });
     await hideGroupLocally('周末出游');
-    expect(error).toHaveBeenCalledWith('bots.list.hideFailed');
+    expect(error).toHaveBeenCalledWith('bots.groupChat.lifecycle.hideLocallyFailed');
     expect(screen.getByText('周末出游')).toBeTruthy();
     expect(readLocallyHiddenBotGroupIds('owner')).toEqual([]);
 

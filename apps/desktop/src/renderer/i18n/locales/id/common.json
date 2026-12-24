@@ -15693,6 +15693,7 @@
         "hideOnAllDevices": "Hapus di semua perangkat",
         "locallyHiddenGroups": "Chat grup yang disembunyikan di perangkat ini",
         "locallyHiddenGroupsEmpty": "Tidak ada chat grup yang disembunyikan di perangkat ini",
+        "hideLocallyFailed": "Gagal mengubah status sembunyi chat grup di perangkat ini",
         "hiddenGroups": "Chat grup tersembunyi",
         "hiddenGroupsEmpty": "Tidak ada chat grup tersembunyi",
         "checkingRestore": "Obrolan grup mungkin sudah dipulihkan. Memeriksa daftar terbaru…",

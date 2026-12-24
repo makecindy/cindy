@@ -15854,6 +15854,7 @@
         "hideOnAllDevices": "Retirer sur tous les appareils",
         "locallyHiddenGroups": "Discussions de groupe masquées sur cet appareil",
         "locallyHiddenGroupsEmpty": "Aucune discussion de groupe masquée sur cet appareil",
+        "hideLocallyFailed": "Impossible de masquer ou d’afficher la discussion de groupe sur cet appareil.",
         "hiddenGroups": "Discussions de groupe masquées",
         "hiddenGroupsEmpty": "Aucune discussion de groupe masquée",
         "checkingRestore": "La discussion de groupe a peut-être déjà été restaurée. Vérification de la liste en cours…",

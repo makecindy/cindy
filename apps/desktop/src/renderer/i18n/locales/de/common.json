@@ -15714,6 +15714,7 @@
         "hideOnAllDevices": "Auf allen Geräten entfernen",
         "locallyHiddenGroups": "Auf diesem Gerät ausgeblendete Gruppenchats",
         "locallyHiddenGroupsEmpty": "Keine auf diesem Gerät ausgeblendeten Gruppenchats",
+        "hideLocallyFailed": "Gruppenchat konnte auf diesem Gerät nicht aus- oder eingeblendet werden.",
         "hiddenGroups": "Ausgeblendete Gruppenchats",
         "hiddenGroupsEmpty": "Keine ausgeblendeten Gruppenchats",
         "checkingRestore": "Der Gruppenchat wurde möglicherweise wiederhergestellt. Die aktuelle Liste wird geprüft.",

@@ -15640,6 +15640,7 @@
         "hideOnAllDevices": "诸机皆移除",
         "locallyHiddenGroups": "此机已隐群聊",
         "locallyHiddenGroupsEmpty": "并无此机已隐群聊",
+        "hideLocallyFailed": "此机群聊隐显未能更易",
         "hiddenGroups": "已隐群聊",
         "hiddenGroupsEmpty": "并无已隐群聊",
         "checkingRestore": "群聊或已复，正核其表。",

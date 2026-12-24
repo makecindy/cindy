@@ -15854,6 +15854,7 @@
         "hideOnAllDevices": "Quitar en todos los dispositivos",
         "locallyHiddenGroups": "Chats de grupo ocultos en este dispositivo",
         "locallyHiddenGroupsEmpty": "No hay chats de grupo ocultos en este dispositivo",
+        "hideLocallyFailed": "No se pudo ocultar ni mostrar el chat de grupo en este dispositivo.",
         "hiddenGroups": "Chats de grupo ocultos",
         "hiddenGroupsEmpty": "No hay chats de grupo ocultos",
         "checkingRestore": "Es posible que el chat de grupo ya se haya restaurado. Comprobando la lista actual…",

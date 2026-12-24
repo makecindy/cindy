@@ -493,7 +493,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       : currentIds.filter((id) => id !== groupId);
     if (nextIds.length === currentIds.length && nextIds.every((id, index) => id === currentIds[index])) return;
     if (!writeLocallyHiddenBotGroupIds(dataOwnerId, nextIds)) {
-      toast.error(t('bots.list.hideFailed'));
+      toast.error(t('bots.groupChat.lifecycle.hideLocallyFailed'));
       return;
     }
     setLocallyHiddenGroupsState({ ownerId: dataOwnerId, ids: nextIds });

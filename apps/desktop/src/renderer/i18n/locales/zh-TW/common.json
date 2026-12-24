@@ -15640,6 +15640,7 @@
         "hideOnAllDevices": "在所有裝置上移除",
         "locallyHiddenGroups": "已在本機隱藏的群聊",
         "locallyHiddenGroupsEmpty": "沒有已在本機隱藏的群聊",
+        "hideLocallyFailed": "未能在本機隱藏或顯示此群聊",
         "hiddenGroups": "已隱藏的群聊",
         "hiddenGroupsEmpty": "沒有已隱藏的群聊",
         "checkingRestore": "群聊可能已恢復，正在核對最新清單。",

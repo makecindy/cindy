@@ -15640,6 +15640,7 @@
         "hideOnAllDevices": "すべてのデバイスから削除",
         "locallyHiddenGroups": "このデバイスで非表示のグループチャット",
         "locallyHiddenGroupsEmpty": "このデバイスで非表示のグループチャットはありません",
+        "hideLocallyFailed": "このデバイスでグループチャットを表示するかどうかを変更できませんでした。",
         "hiddenGroups": "非表示のグループチャット",
         "hiddenGroupsEmpty": "非表示のグループチャットはありません",
         "checkingRestore": "グループチャットはすでに復元されている可能性があります。最新の一覧を確認しています。",
