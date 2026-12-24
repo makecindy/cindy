@@ -11977,6 +11977,12 @@
       "subtitle": "接君自有之遠端 MCP 伺服器。HTTP / Streamable HTTP 伺服器，Claude 與 Codex 皆可呼叫；SSE 僅支援 Claude。",
       "cancel": "罷",
       "save": "存之",
+      "initialize": {
+        "oauth": "須 Bearer 授權，請核 OAuth 權杖。",
+        "unauthorized": "未獲授權，請核憑證。",
+        "server": "伺服器有誤，稍後再試。",
+        "network": "連線未成，請核網路與網址。"
+      },
       "editAria": "修",
       "deleteAria": "刪",
       "addCustom": {
@@ -19902,6 +19908,7 @@
       "enablePlugin": "啟法器",
       "dismissTitle": "闔往昔未成之示"
     },
+    "worktreeCheckoutPending": "工作區待檢出。及正式檢出，始建所預留之分支 {{branch}}。未檢出時，法器呼叫及外部存取皆受限。此時工具不見，未可據以斷法器之裝設、授權或閘道之常否。",
     "worktreeRestoreBanner": {
       "text": "此差事之 worktree「{{name}}」已被收回（目錄不存）。",
       "textAutoRestoreFailed": "發言之時，worktree「{{name}}」未能自復：{{message}}。",
@@ -25312,6 +25319,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "角色與記號",
         "customRole": "自定",
         "roleName": "自定角色之名",
         "customRoleRequired": "請輸入自定角色之名",

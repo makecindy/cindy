@@ -12149,6 +12149,12 @@
       "subtitle": "Connectez vos propres serveurs MCP distants. Les serveurs HTTP/Streamable HTTP fonctionnent avec Claude et Codex ; SSE est réservé à Claude.",
       "cancel": "Annuler",
       "save": "Enregistrer",
+      "initialize": {
+        "oauth": "Autorisation Bearer requise. Vérifiez le jeton OAuth.",
+        "unauthorized": "Accès refusé. Vérifiez les identifiants.",
+        "server": "Erreur du serveur. Réessayez plus tard.",
+        "network": "Échec de connexion. Vérifiez le réseau et l’URL."
+      },
       "editAria": "Modifier",
       "deleteAria": "Supprimer",
       "addCustom": {
@@ -20187,6 +20193,7 @@
       "enablePlugin": "Activer le plugin",
       "dismissTitle": "Fermer l'avis d'échec passé"
     },
+    "worktreeCheckoutPending": "Extraction en attente. La branche réservée {{branch}} sera créée lors de l’extraction de l’espace de travail de la tâche. D’ici là, les appels aux extensions et les accès externes sont limités. L’absence d’un outil dans cet état ne permet pas de diagnostiquer l’installation, les autorisations ou l’état de la passerelle.",
     "worktreeRestoreBanner": {
       "text": "Le worktree « {{name}} » de cette tâche a été nettoyé (répertoire manquant).",
       "textAutoRestoreFailed": "Le worktree « {{name}} » n'a pas pu être restauré automatiquement à l'envoi du message : {{message}}.",
@@ -25745,6 +25752,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "Rôle et libellé",
         "customRole": "Personnalisé",
         "roleName": "Nom du rôle personnalisé",
         "customRoleRequired": "Saisissez un nom de rôle personnalisé",

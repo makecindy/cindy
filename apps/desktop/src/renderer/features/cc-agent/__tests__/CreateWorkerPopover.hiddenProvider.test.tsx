@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
   workerModelSelectionScope,
@@ -242,6 +243,43 @@ describe('CreateWorkerPopover hidden provider routing', () => {
     cleanup();
     window.localStorage.clear();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it('requires an explicit hidden provider selection when a remote team runs a worker on this computer', async () => {
+    useHiddenOnlyProvider();
+    setCurrentAuthDeviceId('controller');
+    onTestFinished(() => setCurrentAuthDeviceId(null));
+    if (!('scrollIntoView' in HTMLElement.prototype)) {
+      Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+      onTestFinished(() => { Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView'); });
+    }
+    Object.assign(window.electronAPI, {
+      deviceLink: {
+        invoke: async (_device: string, channel: string) => channel === 'maker:orca:execution-devices'
+          ? { devices: [{ deviceId: 'controller', name: 'Studio', supported: true }] }
+          : undefined,
+      },
+    });
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open deviceId="team-host" executionDevicesEnabled onClose={vi.fn()} onCreate={onCreate} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /^orca\.createWorker\.moreSettings/ }));
+    const picker = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    fireEvent.keyDown(picker, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Studio/ }));
+    await screen.findByText('orca.createWorker.noAvailableModels');
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.createWorker.submit' });
+    expect(submit.disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId('pick-hidden-unified'));
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    expect(screen.queryByText('orca.createWorker.noAvailableModels')).toBeNull();
+    fireEvent.click(submit);
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({
+      executionDeviceId: 'controller',
+      model: 'codex/gpt-5.5',
+      providerId: 'hidden-provider',
+    })));
   });
 
   it('creates a local worker from a remembered hidden provider model with its explicit providerId', async () => {
