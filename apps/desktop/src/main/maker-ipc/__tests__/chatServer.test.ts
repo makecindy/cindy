@@ -3367,6 +3367,83 @@ describe('Chat Server result delivery and refresh', () => {
       .map(([, , body]) => [body.threadRootId ?? null, body.content.at(-1).text])).toEqual([[rootId, 'Owner turn']]);
   });
 
+  it('delivers a recent task-thread attachment even when its text is omitted, without repeating it or downloading excluded files', async () => {
+    const rootId = '70000000-0000-4000-8000-000000000001';
+    const peerId = '30000000-0000-4000-8000-000000000002';
+    const file = (n: number) => ({ type: 'media', mediaId: `80000000-0000-4000-8000-${String(n).padStart(12, '0')}`, caption: `lesson-${n}.docx` });
+    const downloaded = (n: number) => ({ id: file(n).mediaId, name: file(n).caption, category: 'file',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: 12,
+      path: path.join(os.tmpdir(), file(n).caption), url: null });
+    fixture.download.mockReset().mockImplementation(async (_room: string, mediaId: string) => downloaded(Number(mediaId.slice(-12))));
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', displayName: 'Bot', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner', role: 'member', guestAccess: 'tools', accessRevision: 1, avatar: null },
+      { id: selfId, kind: 'human', name: 'Me', displayName: 'Me', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Me', role: 'owner', guestAccess: 'none', accessRevision: 1, avatar: null },
+      { id: peerId, kind: 'human', name: 'Ann', displayName: 'Ann', nickname: null, state: 'joined', ownerActorId: peerId, ownerName: 'Ann', role: 'member', guestAccess: 'none', accessRevision: 1, avatar: null },
+    ];
+    deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
+    taskCardStore.value = { [rootId]: { roomId, botId, threadRootId: null, taskId: 'task-1', openerTaskId: 'opener', deviceId: null,
+      title: 'Fix login', requesterName: 'Me', botName: 'Bot', state: 'running', revision: 1, createdAt: Date.now(), requesterId: selfId } };
+    const msg = (n: number, authorId: string, content: unknown[], extra: Record<string, unknown> = {}) => {
+      const actor = members.find(m => m.id === authorId)!;
+      return { id: `50000000-0000-4000-8000-${String(n).padStart(12, '0')}`, seq: String(n), authorId,
+        author: { kind: actor.kind, name: actor.name }, origin: 'user', deleted: false, threadRootId: rootId,
+        content, createdAt: '2026-10-03T00:00:00Z', ...extra };
+    };
+    const long = (n: number) => {
+      const marker = `LONG_${n}_END`;
+      return '长'.repeat(4000 - marker.length) + marker;
+    };
+    const earlyNote = 'EARLY_ATTACHMENT_NOTE';
+    const history = [
+      msg(1, peerId, [file(1)]),
+      ...Array.from({ length: 10 }, (_, i) => msg(i + 2, peerId, [{ type: 'text', text: `filler ${i + 2}` }])),
+      msg(12, peerId, [file(2), { type: 'text', text: earlyNote }]),
+      ...Array.from({ length: 9 }, (_, i) => msg(i + 13, peerId, [{ type: 'text', text: long(i + 1) }])),
+      msg(22, peerId, [file(3)], { deleted: true }),
+      msg(100, selfId, [{ type: 'text', text: 'Please read the file' }]),
+    ];
+    const requests = [
+      { ...execution, id: '40000000-0000-4000-8000-000000000101', source_message_id: msg(100, selfId, []).id, requester_id: selfId, access_mode: 'owner' as const, context_seq: '100' },
+      { ...execution, id: '40000000-0000-4000-8000-000000000102', source_message_id: msg(200, selfId, []).id, requester_id: selfId, access_mode: 'owner' as const, context_seq: '200' },
+    ];
+    const queue = [requests[0]];
+    fixture.handle.mockImplementation((route: string, method: string) => {
+      if (route === '/executions/claim') return { body: { execution: queue.shift() ?? null } };
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+      if (route.endsWith('/members')) return { body: members };
+      const single = /\/messages\/([0-9a-f-]{36})$/.exec(route);
+      if (single && method === 'GET') return { body: history.find(m => m.id === single[1]) ?? {} };
+      if (route.includes('/messages?threadRootId=')) {
+        const params = new URLSearchParams(route.split('?')[1]);
+        return { body: history.filter(m => m.threadRootId === params.get('threadRootId') && BigInt(m.seq) < BigInt(params.get('before')!)) };
+      }
+      if (route.startsWith(`/conversations/${roomId}/messages?limit=`) && route.includes('before=')) {
+        const before = BigInt(new URLSearchParams(route.split('?')[1]).get('before')!);
+        return { body: history.filter(m => BigInt(m.seq) < before && !m.threadRootId) };
+      }
+      if (route === `/conversations/${roomId}/messages` && method === 'POST') return { body: { id: '70000000-0000-4000-8000-0000000000c1', revision: 1 } };
+      return response(route);
+    });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(deps.dispatch).toHaveBeenCalledTimes(1);
+    const first = vi.mocked(deps.dispatch).mock.calls[0]![0];
+    expect(first.targetSessionId).toBe('task-1');
+    expect(first.attachments).toEqual([downloaded(2)]);
+    expect(fixture.download.mock.calls).toEqual([[roomId, file(2).mediaId]]);
+    expect(first.message).toContain(long(9));
+    expect(first.message).not.toContain('LONG_1_END');
+    expect(first.message).not.toContain(earlyNote);
+    expect(await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: first.clientId, resultText: 'Done' })).toBe(true);
+    history.push(msg(200, selfId, [{ type: 'text', text: 'Continue' }]));
+    queue.push(requests[1]!);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(deps.dispatch).toHaveBeenCalledTimes(2);
+    const second = vi.mocked(deps.dispatch).mock.calls[1]![0];
+    expect(second.attachments).toBeUndefined();
+    expect(fixture.download.mock.calls).toEqual([[roomId, file(2).mediaId]]);
+  });
+
   describe('the group Cindy', () => {
     const cindyId = '20000000-0000-4000-8000-0000000000c1';
     const peerId = '30000000-0000-4000-8000-000000000002';
@@ -3564,6 +3641,41 @@ describe('Chat Server result delivery and refresh', () => {
         queue.push(request(101));
         await vi.advanceTimersByTimeAsync(12_000);
         expect(dispatched().at(-1)!.attachments).toEqual([downloaded(1), downloaded(2)]);
+      });
+
+      it.each(['main', 'thread'] as const)('delivers a recent-window attachment even when its text is omitted, without repeating it or downloading excluded files (%s)', async scope => {
+        const root = message(1, peerId, 'Topic root');
+        const inThread = scope === 'thread' ? { threadRootId: root.id } : {};
+        if (scope === 'thread') history.push(root);
+        const push = (n: number, text: string, extra: Record<string, unknown> = {}) =>
+          history.push(message(n, peerId, text, { ...inThread, ...extra }));
+        const long = (n: number) => {
+          const marker = `LONG_${n}_END`;
+          return '长'.repeat(4000 - marker.length) + marker;
+        };
+        const earlyNote = 'EARLY_ATTACHMENT_NOTE';
+        push(1, '', { content: [file(1)] });
+        for (let n = 2; n <= 11; n++) push(n, `filler ${n}`);
+        push(12, '', { content: [file(2), { type: 'text', text: earlyNote }] });
+        for (let n = 13; n <= 21; n++) push(n, long(n - 12));
+        push(22, '', { deleted: true, content: [file(3)] });
+        const source = message(100, selfId, '@Cindy read the file', inThread);
+        history.push(source);
+        queue.push(request(100));
+        await vi.advanceTimersByTimeAsync(12_000);
+        const first = dispatched()[0]!;
+        expect(first.attachments).toEqual([downloaded(2)]);
+        expect(fixture.download.mock.calls).toEqual([[roomId, file(2).mediaId]]);
+        expect(first.message).toContain(t('bots.groupChat.assistant.earlierOmitted'));
+        expect(first.message).toContain(long(9));
+        expect(first.message).not.toContain('LONG_1_END');
+        expect(first.message).not.toContain(earlyNote);
+        await service.settleLaneTurn({ ...terminal, sessionId: first.targetSessionId, activeInputClientId: first.clientId, resultText: 'Done' });
+        history.push(message(200, selfId, 'Continue', inThread));
+        queue.push(request(200));
+        await vi.advanceTimersByTimeAsync(12_000);
+        expect(dispatched()[1]!.attachments).toBeUndefined();
+        expect(fixture.download.mock.calls).toEqual([[roomId, file(2).mediaId]]);
       });
     });
     it('backs off a refused lane lookup and recovers without replaying the active turn', async () => {
