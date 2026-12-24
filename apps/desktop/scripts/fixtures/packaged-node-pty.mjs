@@ -1,6 +1,8 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { tsImport } from 'tsx/esm/api';
 
+const { releaseWindowsPtyOnExit } = await tsImport('../../src/main/terminal/ptyFactory.ts', import.meta.url);
 const buildPath = process.cwd();
 const packagedRequire = createRequire(path.join(buildPath, 'package.json'));
 const pty = packagedRequire('node-pty');
@@ -18,6 +20,7 @@ const terminal = pty.spawn(
     ...(isWindows ? { useConptyDll: true } : {}),
   },
 );
+releaseWindowsPtyOnExit(terminal);
 let output = '';
 const exitCode = await new Promise((resolve, reject) => {
   let exited = false;
