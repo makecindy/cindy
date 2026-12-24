@@ -756,6 +756,21 @@ describe('buildUsageWidgetSnapshot', () => {
     expect(snapshot?.sources[0].detail).toMatchObject({ bigValue: view(quota).details.cindy.bigValue, rings: [{ fraction: 0.5 }] });
   });
 
+  it('tells the phone how much this computer was used over the last seven days, whatever the chart covers', () => {
+    const build = input([codex('alpha', 30)], { settings: { scope: 'all' } });
+    const local = {
+      ...build.usage.scopes.local,
+      daily: build.usage.days.map(() => ({ money: [0, 0, 0] as [number, number, number], paid: 0, tokens: [1, 2, 3, 4] as [number, number, number, number] })),
+      monthAmounts: { recorded: 0, estimated: 0 },
+    };
+    const view = buildMenubarView(build);
+    const read = (target: 'mobile' | 'desktop', usage?: typeof local) =>
+      buildUsageWidgetSnapshot(view, NOW, () => null, undefined, target, [], usage);
+    expect(read('mobile', local)).toMatchObject({ localTokens7d: 70, usage: { scope: 'all' } });
+    expect(read('mobile', { ...local, monthAmounts: undefined as never })).toHaveProperty('localTokens7d', null);
+    expect(read('desktop', local)).not.toHaveProperty('localTokens7d');
+  });
+
   it('has nothing to show behind the sign-in gate', () => {
     const view = buildMenubarView({ ...input([]), gate: 'sign-in' });
     expect(buildUsageWidgetSnapshot(view, NOW, () => null)).toBeNull();

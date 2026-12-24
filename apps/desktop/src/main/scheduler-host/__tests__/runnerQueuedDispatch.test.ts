@@ -744,7 +744,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const groupId = '20000000-0000-4000-8000-000000000100';
     const beginCindy = vi.spyOn(cindy, 'beginScheduledCindyGroupDelivery').mockResolvedValue({
       targetRoute: { groupId, sender: 'assistant', threadRootId: null, botId: null, implicit: false },
-      finish: finishCindy, advancePersistentBinding: vi.fn(),
+      finish: finishCindy, advanceHostScheduleUpdate: vi.fn(),
     });
     try {
       const h = createSessionHarness(async () => ({ accepted: true }));

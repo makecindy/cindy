@@ -30,6 +30,7 @@ import { updateScheduleOnDevice } from '../../../renderer/features/scheduler/lib
 import { createScheduleOperations } from '../../maker-ipc/scheduleOperationsCore';
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
 import { failureRecoveredSql, scheduleUnreadSessionStatus } from '../scheduleUnread.js';
+import { queryAutoRunTimings } from '../../localDb/autoRunTimings';
 
 function actualMoneyFromLegacyUsd(amountUsd: number) {
   return {
@@ -1401,6 +1402,25 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     } finally { close(); }
   });
 
+  it('leaves tasks with an unrecovered automation failure out of the automatic-run hold, read or not', async () => {
+    const { sqlite, db, storage, close } = createStorageHarness();
+    try {
+      sqlite.exec("INSERT INTO sessions (id, title) VALUES ('fine',''), ('broken',''), ('recovered',''), ('headless','')");
+      for (const [id, targetSessionId] of [['ok', 'fine'], ['bad', 'broken'], ['healed', 'recovered'], ['nosession', 'headless']] as const) {
+        await storage.insert(baseSchedule({ id, targetSessionId, nextFireAt: 5_000 }));
+      }
+      sqlite.exec(`INSERT INTO schedule_runs (id, schedule_id, session_id, fired_at, status, read_at) VALUES
+          ('bad-read', 'bad', 'broken', 1, 'failed', 2),
+          ('healed-fail', 'healed', 'recovered', 1, 'failed', 2),
+          ('healed-ok', 'healed', 'recovered', 3, 'success', 4),
+          ('headless-fail', 'nosession', NULL, 1, 'failed', 2)`);
+      const timings = await queryAutoRunTimings(db as unknown as Parameters<typeof queryAutoRunTimings>[0]);
+      expect([...timings.keys()].sort()).toEqual(['fine', 'recovered']);
+      expect([...(await queryAutoRunTimings(db as never, 'broken')).keys()]).toEqual([]);
+      expect([...(await queryAutoRunTimings(db as never, 'headless')).keys()]).toEqual([]);
+    } finally { close(); }
+  });
+
   it('limits hook evaluation to the newest eligible unread runs across schedules', async () => {
     const harness = createStorageHarness();
     const nativeJson = new Database(':memory:');
@@ -1533,6 +1553,63 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(third.some((run) => run.runId === 'run-cache-2')).toBe(true);
     } finally {
       harness.close();
+    }
+  });
+
+  it('validates a cached sidebar index without scanning scheduler tables', async () => {
+    const queries: Array<{ query: string; params: unknown[] }> = [];
+    const harness = createStorageHarness(queries);
+    try {
+      await harness.storage.insert(baseSchedule({ id: 'sch-revision' }));
+      await harness.storage.insertRun({
+        id: 'run-revision',
+        scheduleId: 'sch-revision',
+        status: 'skipped',
+        firedAt: 1,
+      });
+      const first = await harness.storage.listSidebarIndexRuns();
+      queries.length = 0;
+      const second = await harness.storage.listSidebarIndexRuns();
+      expect(second).toBe(first);
+      expect(queries.map((entry) => entry.query)).toEqual([expect.stringMatching(/pragma_data_version/i)]);
+    } finally {
+      harness.close();
+    }
+  });
+
+  it('rebuilds the sidebar index after another connection changes scheduler rows', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sidebar-index-revision-'));
+    const path = join(dir, 'schedule.sqlite');
+    const first = createStorageHarness(undefined, path);
+    const second = new Database(path);
+    try {
+      await first.storage.insert(baseSchedule({ id: 'sch-other-connection', nextFireAt: 100 }));
+      await first.storage.insertRun({
+        id: 'run-other-connection',
+        scheduleId: 'sch-other-connection',
+        status: 'running',
+        firedAt: 1,
+      });
+      const cached = await first.storage.listSidebarIndexRuns();
+      expect(await first.storage.listSidebarIndexRuns()).toBe(cached);
+
+      second.prepare(
+        "UPDATE schedule_runs SET status = 'success', finished_at = 2 WHERE id = 'run-other-connection'",
+      ).run();
+      const afterRun = await first.storage.listSidebarIndexRuns();
+      expect(afterRun).not.toBe(cached);
+      expect(afterRun.find((run) => run.runId === 'run-other-connection')?.status).toBe('success');
+
+      second.prepare(
+        "UPDATE schedules SET next_fire_at = 200 WHERE id = 'sch-other-connection'",
+      ).run();
+      const afterSchedule = await first.storage.listSidebarIndexRuns();
+      expect(afterSchedule).not.toBe(afterRun);
+      expect(afterSchedule.find((run) => run.runId === 'run-other-connection')?.nextFireAt).toBe(200);
+    } finally {
+      second.close();
+      first.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
