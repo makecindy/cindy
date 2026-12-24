@@ -11,7 +11,10 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('@/components/ui/tooltip', () => ({
   Tip: ({ children }: { children: React.ReactNode }) => children,
 }));
-vi.mock('../features/cc-agent/sidebar/SessionEntryList', () => ({ SessionEntryList: () => null }));
+vi.mock('../features/cc-agent/sidebar/SessionEntryList', () => ({
+  INDENTED_SESSIONS_CLASS: 'indented-sessions',
+  SessionEntryList: () => null,
+}));
 
 afterEach(cleanup);
 
@@ -57,21 +60,30 @@ function props(): ProjectNodeProps {
 }
 
 describe('project lamp after upstream sidebar merge', () => {
-  it('keeps one unread indicator in the trailing slot while a sibling task runs', () => {
-    const { container } = render(
-      <ProjectNode
-        {...props()}
-        collapsedAttentionTone="done"
-        lamp={{ running: true, dotTone: 'done' }}
-      />,
-    );
-    const header = container.querySelector('[data-project-header]')!;
-    const slot = header.querySelector('.group\\/slot')!;
-    const titleGroup = header.querySelector('.flex-1')!;
-    expect(slot.querySelectorAll('.rounded-full').length).toBe(1);
-    expect(titleGroup.querySelectorAll('.rounded-full').length).toBe(0);
-    expect(header.querySelector('.session-status-breathing')).not.toBeNull();
-  });
+  it.each([false, true])(
+    'keeps one unread indicator after the collapsed project title while a sibling runs (indentSessions=%s)',
+    (indentSessions) => {
+      const { container } = render(
+        <ProjectNode
+          {...props()}
+          indentSessions={indentSessions}
+          collapsedAttentionTone="done"
+          lamp={{ running: true, dotTone: 'done' }}
+        />,
+      );
+      const header = container.querySelector('[data-project-header]')!;
+      const slot = header.querySelector('.group\\/slot')!;
+      const titleGroup = header.querySelector('.flex-1')!;
+      const title = titleGroup.querySelector('span.min-w-0.max-w-full.shrink.truncate')!;
+      expect(title.textContent).toBe('Demo project');
+      expect(title.classList.contains('font-semibold')).toBe(indentSessions);
+      expect(title.compareDocumentPosition(slot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(slot.querySelector('[data-sidebar-right-status="done"]')).not.toBeNull();
+      expect(slot.querySelectorAll('.rounded-full').length).toBe(1);
+      expect(titleGroup.querySelectorAll('.rounded-full').length).toBe(0);
+      expect(header.querySelector('.session-status-breathing')).not.toBeNull();
+    },
+  );
 
   it.each([null, 'done', 'error'] as const)(
     'shows awaiting ahead of %s unless an error needs attention',

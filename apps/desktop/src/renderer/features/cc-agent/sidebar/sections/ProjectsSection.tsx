@@ -128,7 +128,7 @@ import type { SidebarPluginHarness } from '../SidebarFilterPopover';
 import { DeviceSectionHeader } from '../DeviceSectionHeader';
 import { LinkedDeviceIcon } from '@/features/remote-device/LinkedDeviceIcon';
 import { SectionCollapse } from '../SectionCollapse';
-import { SessionEntryList, SessionEntryRows } from '../SessionEntryList';
+import { INDENTED_SESSIONS_CLASS, SessionEntryList, SessionEntryRows } from '../SessionEntryList';
 import { TaskInbox, type TaskInboxProps } from '../TaskInbox';
 import type {
   EnvironmentHealthAction,
@@ -1070,6 +1070,7 @@ export function ProjectsSection({
     <ProjectNode
       key={project.projectKey}
       project={project}
+      indentSessions
       statusFilter={filter.status}
       isCollapsed={collapsed.has(project.projectKey)}
       collapsedAttentionTone={
@@ -1210,6 +1211,7 @@ export function ProjectsSection({
           sessions={entry.sessions}
           lamp={lampAgg(entry.sessions)}
           foldExemptSessionIds={lampFoldExemptIds}
+          indentSessions={!isMake}
           groupTitle={isMake ? t('settings.cindyMake.title') : undefined}
           headerMenu={
             isMake ? undefined : (
@@ -1610,6 +1612,7 @@ export function SessionGroupNode({
   onCreateDialogue,
   groupIcon,
   groupTitle,
+  indentSessions = false,
   createLabel,
   isCreateDisabled,
   createDisabledReason,
@@ -1640,6 +1643,7 @@ export function SessionGroupNode({
   headerMenu?: ReactNode;
   groupIcon?: ReactNode;
   groupTitle?: string;
+  indentSessions?: boolean;
   createLabel?: string;
   onCreateDialogue?: () => void;
   isCreateDisabled: boolean;
@@ -1714,7 +1718,10 @@ export function SessionGroupNode({
           {groupIcon ?? <MessagesSquare size={15} strokeWidth={1.8} aria-hidden />}
         </span>
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="min-w-0 shrink truncate">
+          <span className={cn(
+            'min-w-0 shrink truncate',
+            indentSessions && 'font-semibold text-[var(--text-secondary-mid)]',
+          )}>
             {groupTitle ?? t('ccAgent.sidebar.dialogues')}
           </span>
           <Chevron
@@ -1780,7 +1787,7 @@ export function SessionGroupNode({
         )}
       </div>
       <SectionCollapse collapsed={collapsed} data-no-drag>
-        <div className="flex flex-col gap-0.5 pt-0.5">
+        <div className={cn('flex flex-col gap-0.5 pt-0.5', indentSessions && INDENTED_SESSIONS_CLASS)}>
           <SessionEntryList
             sessions={sessions}
             activeSessionId={activeSessionId}

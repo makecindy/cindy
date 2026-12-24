@@ -28,7 +28,8 @@ const projects = examples.map(([name, icon, tasks], i) => ({
 }));
 const sessions = projects.flatMap(p => p.sessions);
 function Preview() {
-  const [collapsed, setCollapsed] = useState(new Set(projects.slice(3).map(p=>p.projectKey)));
+  const grouped = ctx.data.groupedList || ctx.data.groupedCompact;
+  const [collapsed, setCollapsed] = useState(new Set(projects.slice(grouped ? 4 : 3).map(p=>p.projectKey)));
   if (ctx.data.flat) return <aside className="bg-sidebar text-foreground min-h-screen p-3" data-ui-page-subject>
     <SessionEntryList sessions={sessions} sessionVariant={ctx.data.flat === 'list' ? 'list' : 'text'}
       sourceLabelMap={new Map(projects.flatMap(project => project.sessions.map(session => [session.id, project.displayName] as const)))}
@@ -43,6 +44,7 @@ function Preview() {
       <span>项目图标</span>
     </div>}
     <div className="flex flex-col gap-1">{projects.map(project => <ProjectNode key={project.projectKey} project={project}
+      indentSessions={Boolean(grouped)} sessionVariant={ctx.data.groupedList ? 'list' : 'text'}
       statusFilter="active" isCollapsed={collapsed.has(project.projectKey)} parentSectionCollapsed={false}
       activeSessionId="demo-0-0" runningSessionIds={new Set()} attachedSessionIds={new Set()} notifications={new Set()}
       scheduleSessionIndex={new Map()} disableSessionCollapse={false}

@@ -939,9 +939,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       {variant === 'list' ? (
         <div className={cn(
           'relative py-2',
-          showInlineProjectIcon && cardInfoPrRef
-            ? 'pl-[clamp(3px,calc(100%_-_117px),12px)] pr-[clamp(2px,calc(100%_-_118px),10px)]'
-            : 'pl-3 pr-2.5',
+          cardInfoPrRef
+            ? [
+                'ml-[clamp(0px,calc(100%_-_139px),var(--grouped-task-indent,0px))]',
+                'pl-[clamp(1px,calc(100%_-_127px),12px)] pr-[clamp(2px,calc(100%_-_118px),10px)]',
+              ]
+            : 'ml-[var(--grouped-task-indent,0px)] pl-3 pr-2.5',
           SIDEBAR_LIST_ROW_HEIGHT_CLASS,
         )}>
           <span
@@ -964,7 +967,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               )}
             />
           )}
-          <div className="flex items-center gap-1.5">
+          <div className={cn(
+            'flex items-center',
+            cardInfoPrRef ? 'gap-[clamp(2px,calc(100%_-_115px),6px)]' : 'gap-1.5',
+          )}>
             <div
               data-split-group-drag-handle={splitDragHandleActive ? 'true' : undefined}
               data-no-drag={splitDragHandleActive ? 'true' : undefined}
@@ -973,7 +979,9 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             >
               <span className={cn(
                 'flex shrink-0 items-center',
-                showScheduleBindingBadge || showAutomationTimer ? 'mr-[7px]' : 'has-[>:not(:empty)]:mr-1.5',
+                showScheduleBindingBadge || showAutomationTimer
+                  ? cardInfoPrRef ? 'mr-[clamp(1px,calc(100%_-_49px),7px)]' : 'mr-[7px]'
+                  : 'has-[>:not(:empty)]:mr-1.5',
               )}>{titlePrefixNode}</span>
               {isEditing ? (
                 <SessionRenameInput
