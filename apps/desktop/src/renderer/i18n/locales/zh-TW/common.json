@@ -7055,6 +7055,7 @@
           "noAuthDb": "找不到可複製的瀏覽器登入資料。請先在日常瀏覽器中登入，或關閉「使用我的瀏覽器登入狀態」後在 Agent 專用瀏覽器中登入。",
           "copyFailed": "無法複製瀏覽器登入狀態。請完全結束日常瀏覽器後再試，或關閉「使用我的瀏覽器登入狀態」。",
           "headlessForbidden": "Agent 專用瀏覽器以無介面模式執行時，無法使用你的瀏覽器登入狀態。",
+          "statusUnavailable": "瀏覽器服務異常，請再試一次。",
           "stopFailed": "請完全關閉 Agent 專用瀏覽器，然後再試。",
           "appBoundEncryptionUnsupported": "Windows 已使用應用程式繫結加密保護這些瀏覽器登入狀態，Cindy 無法複製。請關閉「使用我的瀏覽器登入狀態」，開啟 Agent 專用瀏覽器並在其中登入一次。"
         },
@@ -9212,6 +9213,10 @@
         "searchPlaceholderChannels": "依頻道名稱搜尋",
         "emptyLocal": "還沒有記錄到機器人所在的群組。在群組裡 @ 機器人說一句話後，這裡就會列出這個群組。",
         "emptyChannels": "還沒有開放的頻道。請先在「伺服器頻道」裡開啟機器人要工作的頻道。",
+        "topicVideos": {
+          "label": "接收話題中引用的影片",
+          "hint": "在本群組話題裡回覆影片並 @ 機器人，Cindy 會優先附上該影片（最多 30 MB）。單獨傳送影片不會觸發任務。"
+        },
         "members": {
           "label": "群組成員也能提問",
           "hint": "開啟後，群組裡其他成員 @ 機器人也會得到回答，使用這個群組的專案與模型。他們的提問最高以「自動審批」執行，需要動手的操作仍要你確認；你自己的提問照這個群組的權限。",
@@ -11880,6 +11885,16 @@
           "loadFailed": "載入失敗",
           "noMembers": "沒有符合的成員",
           "addEmail": "依電子郵件新增 {{email}}",
+          "importEmails": "批次匯入電子郵件",
+          "importHint": "日後使用這些電子郵件地址加入組織的成員也能看到插件。",
+          "pasteEmails": "貼上電子郵件地址，每行一個或用逗號分隔",
+          "chooseFile": "選擇檔案",
+          "fileHint": "支援 CSV 與 XLSX（第一張工作表），上限 1 MB。若有多欄，請將目標欄命名為「電子郵件」或 Email。",
+          "importError": "無法匯入。請確認格式、大小和電子郵件欄後再試。",
+          "importSummary": "待新增 {{count}} 個，已略過 {{duplicates}} 個重複項目",
+          "invalidEmails": "格式有誤，已略過 {{count}} 個",
+          "emailLimit": "加上現有地址共 {{total}} 個，上限為 {{max}} 個，請刪減後再新增。",
+          "addEmails": "新增 {{count}} 個地址",
           "selected": "已選 {{count}} 項",
           "clear": "清空",
           "noneSelected": "還沒有選擇",
@@ -15784,7 +15799,7 @@
       "learned": {
         "group": "學會的技能",
         "loadFailed": "無法載入學會的技能。",
-        "empty": "還沒有學會的技能。夜間學習會把反覆用到的做法整理成技能，你也可以在對話裡請它記下來。",
+        "empty": "還沒有學會的技能。你可以在對話裡請它把一套做法記成技能。",
         "meta": "自己學會的 · 更新於 {{date}}",
         "metaUndated": "自己學會的",
         "missing": "這個技能已不存在。",
@@ -18303,6 +18318,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "唯讀快照",
+      "readOnlySnapshotDescription": "瀏覽器只能讀取指定的文件網站，桌面操作工具暫時無法使用。檢出隔離副本後，所選權限模式即生效。",
       "triggerAria": "選擇權限模式：{{label}}",
       "listAria": "權限模式",
       "autoFallback": "自動審核暫時不可用，已切換為預設權限；需要時會詢問你。",
@@ -18693,7 +18710,20 @@
       "approve": "批准計劃並開始編碼",
       "feedbackPlaceholder": "告訴 Agent 應該怎麼做",
       "cancel": "取消本次計劃",
-      "submitFeedbackAria": "傳送回饋"
+      "submitFeedbackAria": "傳送回饋",
+      "selectionCommentRegion": "為選取文字加上評論",
+      "addComment": "新增評論",
+      "dismissSelection": "取消選取",
+      "commentPlaceholder": "針對選取的文字寫一則評論",
+      "commentInputAria": "對選取文字發表評論",
+      "saveComment": "儲存評論",
+      "cancelComment": "取消",
+      "commentsLabel": "選取文字評論",
+      "editComment": "編輯評論",
+      "deleteComment": "刪除評論",
+      "editCommentPlaceholder": "編輯評論",
+      "feedbackQuoteLabel": "引用原文",
+      "feedbackCommentLabel": "意見"
     },
     "pastedText": {
       "pluginContextLabel": "附帶資料",
@@ -19225,6 +19255,7 @@
     "cindyServiceUnavailable": "Cindy 官方語音服務暫不可用，請檢查網路或切換服務來源。",
     "asrServiceUnavailable": "語音辨識服務連線失敗，請檢查網路或稍後重試。",
     "emptyTranscript": "偵測到語音，但沒有辨識出文字，請重試。",
+    "noSoundDetectedCheckMicrophone": "沒有偵測到聲音，請檢查麥克風是否已開啟並選對裝置，然後重試。",
     "speakerFiltered": "已忽略其他人的聲音",
     "connectionInterrupted": "語音連線中斷了，請檢查網路後重試。",
     "recognitionStalled": "語音辨識沒有繼續傳回結果，請重試。",
@@ -25289,6 +25320,8 @@
         "invalid": "有設定需要修正。",
         "conflict": "這組常用團隊已在別處更新。",
         "writeFailed": "無法儲存團隊變更。",
+        "clearExecutionDevice": "改由 SSH 主機執行",
+        "clearCompanion": "移除夥伴",
         "fix": {
           "executionDevice": "請檢查這個成員的執行裝置。",
           "companion": "請檢查選中的夥伴。",

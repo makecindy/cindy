@@ -1465,6 +1465,17 @@ describe('buildHandoffText', () => {
     expect(text).toContain('"ok":true');
   });
 
+  it('removes NUL from replayed tool results while keeping layout characters and ANSI', () => {
+    const raw = 'foo\u0000\u0000bar\n\t\x1b[31mred\x1b[0m';
+    const text = buildHandoffText([
+      msg('user', 'Inspect binary output'),
+      { ...msg('tool_result', JSON.stringify({ toolUseId: 't1', fullText: raw })), toolUseId: 't1' },
+      msg('tool_result', raw),
+    ], { ...opts, includeToolResults: true });
+    expect(text).not.toContain('\u0000');
+    expect(text).toContain('foobar\n\t\x1b[31mred\x1b[0m');
+  });
+
   it('合成指令行([UI_ACTION_TRIGGER])不进交接', () => {
     const text = buildHandoffText(
       [msg('user', '正常消息'), msg('user', '[UI_ACTION_TRIGGER] resume'), msg('assistant', '好')],

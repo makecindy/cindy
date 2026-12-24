@@ -7196,6 +7196,7 @@
           "noAuthDb": "No se encontraron datos de inicio de sesión para copiar. Inicia sesión en tu navegador habitual o desactiva «Usar los inicios de sesión de mi navegador» e inicia sesión en el navegador de los Agents.",
           "copyFailed": "No se pudieron copiar los inicios de sesión de tu navegador. Cierra por completo tu navegador habitual y vuelve a intentarlo, o desactiva «Usar los inicios de sesión de mi navegador».",
           "headlessForbidden": "Tus inicios de sesión no se pueden usar mientras el navegador de los Agents se ejecute sin interfaz gráfica.",
+          "statusUnavailable": "El servicio del navegador no está disponible. Inténtalo de nuevo.",
           "stopFailed": "Cierra por completo el navegador de los Agents y vuelve a intentarlo.",
           "appBoundEncryptionUnsupported": "Windows protege estos inicios de sesión con App-Bound Encryption, por lo que Cindy no puede copiarlos. Desactiva «Usar los inicios de sesión de mi navegador», abre el navegador de los Agents e inicia sesión allí una vez."
         },
@@ -9369,6 +9370,10 @@
         "searchPlaceholderChannels": "Buscar por nombre de canal",
         "emptyLocal": "Aún no hay grupos registrados. Menciona al bot una vez en un grupo y aparecerá aquí.",
         "emptyChannels": "Aún no hay canales abiertos. Activa primero en Canales del servidor los canales donde trabaja el bot.",
+        "topicVideos": {
+          "label": "Recibir vídeos citados en hilos",
+          "hint": "Responde a un vídeo en un hilo de este grupo y menciona al bot con @ para darle prioridad como adjunto (hasta 30 MB). Un vídeo por sí solo no inicia una tarea."
+        },
         "members": {
           "label": "Los miembros también pueden preguntar",
           "hint": "Si está activado, los demás miembros que mencionen al bot también reciben respuesta, con el proyecto y el modelo de este grupo. Sus preguntas se ejecutan como máximo con revisión automática, así que las acciones siguen necesitando tu aprobación; tus preguntas usan los permisos del grupo.",
@@ -12047,6 +12052,16 @@
           "loadFailed": "No se pudo cargar",
           "noMembers": "No hay miembros que coincidan",
           "addEmail": "Añadir por correo {{email}}",
+          "importEmails": "Importar correos",
+          "importHint": "Quienes se unan a la organización más tarde con estas direcciones también verán el complemento.",
+          "pasteEmails": "Pega los correos en líneas separadas o separados por comas",
+          "chooseFile": "Elegir archivo",
+          "fileHint": "CSV o XLSX (primera hoja), hasta 1 MB. Si hay varias columnas, pon Email como encabezado de la que quieras importar.",
+          "importError": "No se pudo importar. Revisa el formato, el tamaño y la columna de correos.",
+          "importSummary": "Por añadir {{count}} · Duplicados omitidos {{duplicates}}",
+          "invalidEmails": "Direcciones no válidas omitidas ({{count}})",
+          "emailLimit": "En total habría {{total}} direcciones. Reduce la lista a un máximo de {{max}}.",
+          "addEmails": "Añadir correos ({{count}})",
           "selected": "{{count}} seleccionados",
           "clear": "Borrar",
           "noneSelected": "Aún no hay nada seleccionado",
@@ -15999,7 +16014,7 @@
       "learned": {
         "group": "Habilidades aprendidas",
         "loadFailed": "No se pudieron cargar las habilidades aprendidas.",
-        "empty": "Aún no hay habilidades aprendidas. El aprendizaje nocturno convierte en habilidades los métodos que se repiten, o puedes pedirle en el chat que recuerde uno.",
+        "empty": "Aún no hay habilidades aprendidas. Puedes pedirle en el chat que recuerde un método como habilidad.",
         "meta": "Aprendida · Actualizada el {{date}}",
         "metaUndated": "Aprendida",
         "missing": "Esta habilidad ya no existe.",
@@ -18562,6 +18577,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Instantánea de solo lectura",
+      "readOnlySnapshotDescription": "El navegador solo puede leer los sitios de documentación autorizados y las herramientas de escritorio no están disponibles. El modo de permisos seleccionado se aplica tras crear una copia aislada.",
       "triggerAria": "Seleccionar modo de permisos: {{label}}",
       "listAria": "Modos de permisos",
       "autoFallback": "La revisión automática no está disponible temporalmente. Se cambió a los permisos predeterminados y se te pedirá autorización cuando sea necesario.",
@@ -18953,7 +18970,20 @@
       "approve": "Aprobar el plan y empezar a programar",
       "feedbackPlaceholder": "Dile al Agent qué hacer en su lugar",
       "cancel": "Descartar este plan",
-      "submitFeedbackAria": "Enviar comentarios"
+      "submitFeedbackAria": "Enviar comentarios",
+      "selectionCommentRegion": "Comentar el texto seleccionado",
+      "addComment": "Añadir comentario",
+      "dismissSelection": "Descartar selección",
+      "commentPlaceholder": "Escribe un comentario sobre el texto seleccionado",
+      "commentInputAria": "Comentar el texto seleccionado",
+      "saveComment": "Guardar comentario",
+      "cancelComment": "Cancelar",
+      "commentsLabel": "Comentarios sobre el texto seleccionado",
+      "editComment": "Editar comentario",
+      "deleteComment": "Eliminar comentario",
+      "editCommentPlaceholder": "Editar comentario",
+      "feedbackQuoteLabel": "Texto citado",
+      "feedbackCommentLabel": "Comentario"
     },
     "pastedText": {
       "pluginContextLabel": "Contexto adjunto",
@@ -19507,6 +19537,7 @@
     "cindyServiceUnavailable": "El servicio de voz de Cindy no está disponible. Revisa tu red o cambia de fuente de servicio.",
     "asrServiceUnavailable": "No se pudo conectar al servicio de reconocimiento de voz. Revisa tu red e inténtalo de nuevo.",
     "emptyTranscript": "Se detectó voz, pero no se reconoció ningún texto. Inténtalo de nuevo.",
+    "noSoundDetectedCheckMicrophone": "No se detectó sonido. Comprueba que el micrófono esté activado y que esté seleccionado el micrófono correcto, y vuelve a intentarlo.",
     "speakerFiltered": "Se ignoró la voz de otra persona",
     "connectionInterrupted": "Se interrumpió la conexión de voz. Revisa tu red y vuelve a intentarlo.",
     "recognitionStalled": "El reconocimiento de voz dejó de devolver resultados. Vuelve a intentarlo.",
@@ -25721,6 +25752,8 @@
         "invalid": "Hay ajustes que requieren atención.",
         "conflict": "Este equipo guardado se actualizó en otro lugar.",
         "writeFailed": "No se pudieron guardar los cambios del equipo.",
+        "clearExecutionDevice": "Ejecutar en el host SSH",
+        "clearCompanion": "Quitar amigo",
         "fix": {
           "executionDevice": "Revisa el equipo donde se ejecuta este miembro.",
           "companion": "Revisa el amigo seleccionado.",
