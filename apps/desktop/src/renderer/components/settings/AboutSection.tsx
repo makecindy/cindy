@@ -406,10 +406,12 @@ function EngineRootRow() {
         hint={<><span className="[overflow-wrap:anywhere]">{root || t('settings.about.storage.projectsRootDefault')}</span>
           <br />{t('settings.about.storage.engineRootHint')}</>}
         trailing={<div className="flex flex-wrap gap-2">
-          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void change('choose')}>
+          <Button data-settings-search-action="Choose the local download folder for Claude Code and Codex"
+            variant="secondary" size="sm" disabled={busy} onClick={() => void change('choose')}>
             {t('settings.about.storage.projectsRootChoose')}
           </Button>
-          {root && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void change('reset')}>
+          {root && <Button data-settings-search-action="Restore the default local engine download folder"
+            variant="secondary" size="sm" disabled={busy} onClick={() => void change('reset')}>
             {t('settings.about.storage.projectsRootDefault')}
           </Button>}
         </div>}

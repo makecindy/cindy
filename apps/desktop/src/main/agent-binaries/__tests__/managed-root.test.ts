@@ -36,7 +36,6 @@ vi.mock('../binary-version-probe.js', async importOriginal => ({
 }));
 
 afterEach(() => {
-  vi.resetModules();
   fs.rmSync(state.userData, { recursive: true, force: true });
 });
 
@@ -48,6 +47,7 @@ it.each(['claude-code', 'codex'] as const)('keeps %s installs, updates and clean
   expect(settings.engineRoot()).toBe(state.userData);
   expect(() => settings.saveEngineRoot('relative')).toThrow();
   settings.saveEngineRoot(root);
+  // reset-modules: 模拟首次保存目录后重启，重新加载托管目录与引擎实例。
   vi.resetModules();
   const binaries = await import('../index.js');
   const { AGENT_BINARY_LAYOUT } = await import('../binaryStatus.js');
@@ -70,6 +70,7 @@ it.each(['claude-code', 'codex'] as const)('keeps %s installs, updates and clean
   await binaries.getBaseProvisioner(kind).prefetch({ manifest: { app: {} } as never });
   expect(fs.existsSync(path.join(root, 'agent-binary-downloads', kind === 'codex' ? 'codex' : 'claude'))).toBe(true);
   expect(await binaries.hotUpdate(kind)).toMatchObject({ applied: true, path: binary('2.0.0') });
+  // reset-modules: 模拟热更新后重启，清空运行路径和热更新标记并从磁盘探测。
   vi.resetModules();
   const restarted = await import('../index.js');
   expect(restarted.getCachedBinaryStatus(kind).binaryPath).toBe(binary('2.0.0'));
@@ -85,6 +86,7 @@ it.each(['claude-code', 'codex'] as const)('keeps %s installs, updates and clean
   expect(active.engineRoot('pi')).toBe(state.userData);
   active.saveEngineRoot('');
   expect(active.engineRoot()).toBe(root);
+  // reset-modules: 模拟重置目录后重启，验证不再沿用旧的进程目录。
   vi.resetModules();
   expect((await import('../managed-root.js')).engineRoot()).toBe(state.userData);
 });

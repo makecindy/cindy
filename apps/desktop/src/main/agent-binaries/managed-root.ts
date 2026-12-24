@@ -25,7 +25,6 @@ export function configuredEngineRoot(): string {
   }
 }
 
-// Keep the active root stable across asynchronous installs and ready-path caches.
 let active: string | undefined;
 export function engineRoot(kind?: string): string {
   if (kind === 'pi') return app.getPath('userData');

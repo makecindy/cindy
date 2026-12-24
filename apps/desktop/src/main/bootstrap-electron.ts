@@ -8911,7 +8911,6 @@ const registerIpcHandlers = () => {
   onQuit('binary-background-updates', stopBinaryBackgroundUpdates);
   ipcMain.handle('check-environment', () => {
     if (!hostClientMode && app.isPackaged && !isCindyPersonalRuntime() && needsInitialEngineChoice()) {
-      // Background installs can start as soon as the environment check completes.
       while (true) {
         const choice = dialog.showMessageBoxSync({
           message: t('settings.about.storage.engineRoot'),
