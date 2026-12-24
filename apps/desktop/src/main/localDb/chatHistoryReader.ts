@@ -13,6 +13,7 @@ import { parseOrcaRemoteLead, type OrcaRemoteLead } from '../../shared/orcaRemot
 import { parseSessionCreatedBy, type SessionCreatedBy } from '../../shared/sessionOrigin.js';
 import { remoteVisibleSessionSql } from './ipc/botRemoteVisibility.js';
 import {
+  historyWorkingDirKey,
   managedDialogueRootLikePatterns,
   normalizeHistoryWorkingDir,
   resolveStoredWorkingDirCandidates,
@@ -93,27 +94,36 @@ export async function listWorkdirsForHistory(
     .groupBy(sessions.workingDir)
     .orderBy(orderFn(lastTs), orderFn(sessions.workingDir));
 
+  const compareDir = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
   const merged = new Map<string, WorkdirAggregate>();
   for (const r of rows) {
-    const key = normalizeHistoryWorkingDir(r.workingDir) ?? (r.workingDir as string);
+    const display = normalizeHistoryWorkingDir(r.workingDir) ?? (r.workingDir as string);
+    const key = historyWorkingDirKey(r.workingDir) ?? display;
     const agentKinds = (r.agentKinds ?? '').split(',').filter((s) => s.length > 0);
+    const rowFirst = Number(r.firstSessionAt);
+    const rowLast = Number(r.lastSessionAt);
     const existing = merged.get(key);
     if (!existing) {
       merged.set(key, {
-        workingDir: key,
+        workingDir: display,
         sessionCount: Number(r.sessionCount),
-        firstSessionAt: Number(r.firstSessionAt),
-        lastSessionAt: Number(r.lastSessionAt),
+        firstSessionAt: rowFirst,
+        lastSessionAt: rowLast,
         agentKinds,
       });
       continue;
     }
+    if (
+      rowLast > existing.lastSessionAt ||
+      (rowLast === existing.lastSessionAt && compareDir(display, existing.workingDir) < 0)
+    ) {
+      existing.workingDir = display;
+    }
     existing.sessionCount += Number(r.sessionCount);
-    existing.firstSessionAt = Math.min(existing.firstSessionAt, Number(r.firstSessionAt));
-    existing.lastSessionAt = Math.max(existing.lastSessionAt, Number(r.lastSessionAt));
+    existing.firstSessionAt = Math.min(existing.firstSessionAt, rowFirst);
+    existing.lastSessionAt = Math.max(existing.lastSessionAt, rowLast);
     existing.agentKinds = [...new Set([...existing.agentKinds, ...agentKinds])];
   }
-  const compareDir = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
   const ordered = [...merged.values()].sort((a, b) => {
     const byTime = params.order === 'asc'
       ? a.lastSessionAt - b.lastSessionAt
