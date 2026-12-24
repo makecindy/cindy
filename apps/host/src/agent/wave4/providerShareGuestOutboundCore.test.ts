@@ -16,7 +16,10 @@ const refused = /PROVIDER_SHARE_OUTBOUND_UNAVAILABLE|shared provider (access|con
 
 function harness(t: TestContext) {
   const owner = shareOutboundOwner(t, CONTROLLER);
-  const access = { current: true, epoch: 0, member: MEMBER, stamp: 'link-1' as string | null, ids: [] as string[] };
+  const access = {
+    current: true, epoch: 0, member: MEMBER, stamp: 'link-1' as string | null, ids: [] as string[],
+    preSend: 'once' as 'once' | 'skip' | 'twice', syncInvalidate: false,
+  };
   const state = Object.assign(owner.state, access);
   const listeners = new Set<() => void>();
   const ports: ShareOutboundPorts = {
@@ -33,10 +36,17 @@ function harness(t: TestContext) {
     connectionStamp: wirePeer => wirePeer === WIRE ? state.stamp : null,
     send(wirePeer, args, options) {
       assert.equal(wirePeer, WIRE);
-      return owner.send(args, options);
+      const preSend = state.preSend === 'once' ? options.preSend
+        : state.preSend === 'skip' ? () => {}
+          : () => { options.preSend(); try { options.preSend(); } catch { } };
+      return owner.send(args, { ...options, preSend });
     },
     onInvalidated(listener) {
       listeners.add(listener);
+      if (state.syncInvalidate) {
+        state.epoch++;
+        listener();
+      }
       return () => { listeners.delete(listener); };
     },
     newId: () => state.ids.shift() ?? randomUUID(),
@@ -231,4 +241,70 @@ test('the owner refusing the guest ends the conversation without retrying the op
   assert.equal(h.count('open'), 1);
   assert.equal(h.state.starts, 0);
   assert.equal(h.outbound.running('guest-session'), false);
+});
+
+test('a send during the stop that follows a stopped start is refused and never reaches the owner', async t => {
+  const h = harness(t);
+  const openReply = Promise.withResolvers<void>();
+  const openReached = Promise.withResolvers<void>();
+  const abortWrite = Promise.withResolvers<void>();
+  const abortReached = Promise.withResolvers<void>();
+  h.state.beforeReply = async request => {
+    if (request.op !== 'open') return;
+    openReached.resolve();
+    await openReply.promise;
+  };
+  h.state.beforeWrite = async request => {
+    if (request.method !== 'abort') return;
+    abortReached.resolve();
+    await abortWrite.promise;
+  };
+  const started = h.outbound.start(h.input());
+  await openReached.promise;
+  assert.equal(await h.outbound.stop('guest-session'), 'stopping');
+  openReply.resolve();
+  await abortReached.promise;
+  await assert.rejects(h.outbound.send('guest-session', [{ type: 'user', content: 'during teardown' }]), /no longer running/);
+  abortWrite.resolve();
+  await assert.rejects(started, { name: 'AbortError' });
+  for (let i = 0; i < 20; i++) await nextTurn();
+  assert.equal(h.count('call', 'send'), 0);
+  assert.equal(h.state.sends.length, 0);
+});
+
+test('after dispose start and send are refused without opening a new connection', async t => {
+  const h = harness(t);
+  await h.outbound.start(h.input());
+  h.outbound.dispose();
+  const writes = h.state.writes.length;
+  await assert.rejects(h.outbound.send('guest-session', [{ type: 'user', content: 'late' }]), /no longer running|disposed/);
+  await assert.rejects(h.outbound.start(h.input('next-session')), /disposed/);
+  assert.equal(h.outbound.connectionGeneration(SHARE), null);
+  assert.equal(h.state.writes.length, writes);
+  assert.equal(h.listeners.size, 0);
+});
+
+test('a link port that skips preSend or calls it twice fails instead of returning success', async t => {
+  for (const mode of ['skip', 'twice'] as const) {
+    await t.test(mode, async t => {
+      const h = harness(t);
+      await h.outbound.start(h.input());
+      h.state.preSend = mode;
+      await assert.rejects(h.outbound.send('guest-session', [{ type: 'user', content: mode }]),
+        /PROVIDER_SHARE_OUTBOUND_LINK_CONTRACT|preSend/);
+      assert.equal(h.outbound.running('guest-session'), false);
+    });
+  }
+});
+
+test('an invalidation delivered synchronously while subscribing leaves no subscription or dead connection', async t => {
+  const h = harness(t);
+  h.state.syncInvalidate = true;
+  await assert.rejects(h.outbound.start(h.input()), refused);
+  assert.equal(h.listeners.size, 0);
+  assert.equal(h.outbound.connectionGeneration(SHARE), null);
+  assert.equal(h.count('open'), 0);
+  h.state.syncInvalidate = false;
+  await h.outbound.start(h.input());
+  assert.equal(h.count('open'), 1);
 });
