@@ -564,8 +564,9 @@ describe('outbound invoke admission', () => {
     try {
       h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
       const timings = vi.fn(() => { throw new TypeError('diagnostic unavailable'); });
-      const replies = Array.from({ length: 12 }, () => h.client.invoke('dev-b', {
-        channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'reply', payload: { json: { type: 'http' } } }],
+      // Saturate ordinary slots with polls. HTTP replies have a separate bulk limit.
+      const polls = Array.from({ length: 12 }, (_, n) => h.client.invoke('dev-b', {
+        channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'poll', runs: [{ runId: `run-${n}`, cursor: 0 }] }],
       }));
       const push = h.client.invoke('dev-b', {
         channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'push', frames: [{ data: 'PRIVATE' }] }],
@@ -576,7 +577,7 @@ describe('outbound invoke admission', () => {
       await vi.advanceTimersByTimeAsync(1500);
       expect(sent()).toHaveLength(12);
       sent().forEach(respond);
-      await Promise.all(replies);
+      await Promise.all(polls);
       await vi.advanceTimersByTimeAsync(580);
       expect(sent()).toHaveLength(13);
       respond(sent()[12]);
