@@ -26,11 +26,11 @@ type ClipboardNavigator = {
   };
 };
 
-export function buildMobileMessageCopyText(message: NormalizedRemoteMessage): string {
+export function buildMobileMessageCopyText(message: NormalizedRemoteMessage, displayedBody?: string): string {
   const projectedBody = projectSlashCommandsInText(message.body, message.slashCommandRanges);
-  const body = message.quotesEncoded
+  const body = displayedBody ?? (message.quotesEncoded
     ? stripChatQuoteMarkerLines(projectedBody)
-    : projectedBody;
+    : projectedBody);
   const parts = [body];
   if (message.secondaryBody) parts.push(message.secondaryBody);
   const attachments = message.attachments?.map((item) => item.name).filter(Boolean) ?? [];

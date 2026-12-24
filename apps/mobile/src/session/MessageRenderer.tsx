@@ -29,7 +29,7 @@ import { SidebarReplyLayouts, useSidebarReadingPosition, useSidebarTextRuns } fr
 import { VideoSitePreview } from './VideoSitePreview';
 import { InlineVideoPlayer } from './InlineVideoPlayer';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
-import { richVisualStyle, splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
+import { richVisualStyle, hasRichAnswer, recoverRichAnswerParts, recoverRichAnswerText, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { RichAnswer } from './RichAnswer';
 import { SvgFenceBlock } from './SvgFenceBlock';
 import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
@@ -5347,11 +5347,16 @@ function MessageBubble({
     && shareableMessage;
   const isFirstUserMessage = item.message.kind === 'user' && clientId === actions.firstUserMessageClientId;
   const canUseCompletedActions = !isStreamingAssistant;
-  const copyText = useMemo(() => {
-    if (isStreamingAssistant) return '';
+  const { copyText, legacyActionText } = useMemo(() => {
+    if (isStreamingAssistant) return { copyText: '', legacyActionText: '' };
     const raw = buildMobileMessageCopyText(item.message);
-    return item.message.kind === 'assistant' ? richAnswerText(raw) : raw;
-  }, [isStreamingAssistant, item.message, i18nInstance.language]);
+    if (item.message.kind !== 'assistant') return { copyText: raw, legacyActionText: raw };
+    const legacyActionText = richAnswerText(raw);
+    const copyText = hasRichAnswer(bubbleBody)
+      ? buildMobileMessageCopyText(item.message, recoverRichAnswerText(bubbleBody))
+      : legacyActionText;
+    return { copyText, legacyActionText };
+  }, [bubbleBody, isStreamingAssistant, item.message, i18nInstance.language]);
   const showCompletedActionBar = !shareSelectionActive && mobileMessageShowsActionBar({
     role: item.message.role,
     hasSystemCard: !!item.message.systemCardType,
@@ -5406,7 +5411,7 @@ function MessageBubble({
   );
   const canCopyLink = !!(showCompletedActionBar && clientId && actions.onCopyMessageLink);
   const canAddToChat = !!(showCompletedActionBar && clientId && actions.onAddMessageToComposer);
-  const canSideChat = !!(showCompletedActionBar && copyText.trim() && actions.onSideChatMessage);
+  const canSideChat = !!(showCompletedActionBar && legacyActionText.trim() && actions.onSideChatMessage);
   const canShare = !!(
     showCompletedActionBar
     && clientId
@@ -5456,7 +5461,7 @@ function MessageBubble({
   readAloudStopRef.current = readAloud?.stop;
   const readAvailable = Boolean(readAloud);
   const readableText = useMemo(() => showCompletedActionBar && readAvailable && item.message.kind === 'assistant' && item.message.turnCompleted
-    ? streamingSpeechText(copyText, true) : '', [showCompletedActionBar, readAvailable, item.message.kind, item.message.turnCompleted, copyText]);
+    ? streamingSpeechText(legacyActionText, true) : '', [showCompletedActionBar, readAvailable, item.message.kind, item.message.turnCompleted, legacyActionText]);
   const readAction = showCompletedActionBar && readAloud && clientId && item.message.kind === 'assistant' && item.message.turnCompleted && !isStreamingAssistant
     && !item.message.systemCardType && !actions.intermediateProcess && readableText
     ? (readAloud.messageId === clientId ? 'stopReadAloud' : 'readAloud') : undefined;
@@ -5599,9 +5604,9 @@ function MessageBubble({
     if (id === 'edit') return selectControlAction('edit');
     if (id === 'delete') return selectControlAction('delete');
     if (id === 'add-to-chat') return actions.onAddMessageToComposer?.(clientId);
-    if (id === 'side-chat') return actions.onSideChatMessage?.(copyText);
+    if (id === 'side-chat') return actions.onSideChatMessage?.(legacyActionText);
     actions.onCopyMessageLink?.(clientId);
-  }, [actions, clientId, copyText, readAloud, selectControlAction]);
+  }, [actions, clientId, legacyActionText, readAloud, selectControlAction]);
   const openMessageActionMenu = useCallback(() => {
     playHaptic('selection');
     if (usesSystemActionMenu()) {
@@ -12656,17 +12661,39 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     return /^(?:https?|cindy-media):\/\//.test(raw) ? raw
       : mobileMarkdownManagedImagePreviewUrl(raw, origin?.workdir, nativeProps.markdownImageCacheKey, origin?.remoteHostId, origin?.sessionId);
   };
-  const parts = useMemo(() => (props.renderRichAnswers ? splitRichAnswer(props.text) : []), [props.text, props.renderRichAnswers]);
-  if (!parts.some((part) => part.kind === 'rich')) return <MarkdownBodyBase {...props} />;
+  const parts = useMemo(() => (
+    props.renderRichAnswers ? recoverRichAnswerParts(props.text, !props.streaming) : []
+  ), [props.text, props.renderRichAnswers, props.streaming]);
+  if (!parts.some((part) => part.kind !== 'markdown')) return <MarkdownBodyBase {...props} />;
   return (
-    <View style={{ gap: spacing.lg }}>{parts.map((part) => part.kind === 'rich'
-    ? (
-          <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
-        stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
-        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} richNodeVisible={visible} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
-        ) : (
-          <MarkdownBodyBase {...nativeProps} key={part.key} text={part.source} streaming={!part.complete && props.streaming} />),
-      )}</View>
+    <View style={{ gap: spacing.lg }}>{parts.map((part) => {
+      if (part.kind === 'fallback') {
+        return <RichAnswerFallbackText key={part.key} text={part.source} selectable={props.selectable === true} />;
+      }
+      if (part.kind === 'markdown') {
+        return <MarkdownBodyBase {...nativeProps} key={part.key} text={part.source} streaming={!part.complete && props.streaming} />;
+      }
+      return (
+        <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
+          stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
+          renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} richNodeVisible={visible} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
+      );
+    })}</View>
+  );
+}
+
+function RichAnswerFallbackText({ text, selectable }: { text: string; selectable: boolean }) {
+  const { t } = useTranslation();
+  const styles = useMessageReadingStyles();
+  return (
+    <View style={{ gap: spacing.xs }}>
+      <Text style={styles.detailText}>{t('message.richAnswer.incomplete')}</Text>
+      {text ? (
+        <Text testID="rich-answer-fallback" selectable={selectable} style={[styles.messageText, styles.payloadMonoText]}>
+          {text}
+        </Text>
+      ) : null}
+    </View>
   );
 }
 

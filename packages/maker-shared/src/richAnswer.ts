@@ -1648,13 +1648,265 @@ function trimMarkdownBoundaryLines(source: string): string {
   return source.slice(start, end);
 }
 
+export type RichAnswerDisplayPart = (RichPart & { recovered?: true }) | { kind: "fallback"; format: "source"; key: number; source: string; complete: true };
+
+const MAX_RECOVERY_SOURCE = 128_000;
+const MAX_RECOVERY_FENCES = 64;
+const MAX_RECOVERY_OPERATIONS = 2048;
+const RECOVERY_CONTAINERS = new Set(["stack", "row", "grid", "group"]);
+const RECOVERY_TEXT = new Set(["text", "markdown", "heading"]);
+const RECOVERY_PROPS: Readonly<Record<string, readonly string[]>> = {
+  stack: ["label", "direction"],
+  row: ["label", "direction", "columns", "mobileColumns", "weights", "layout"],
+  grid: ["label", "columns", "mobileColumns", "weights", "layout"],
+  group: ["label"],
+  text: ["text"],
+  markdown: ["text"],
+  heading: ["text", "level"],
+  divider: [],
+  badge: ["text", "label", "value"],
+  stat: ["label", "value", "prefix", "suffix"],
+  chart: ["label", "variant", "data", "color", "colors", "height", "yMin", "yMax", "includeZero",
+    "ticks", "decimals", "showValues", "showLabels", "showPoints", "pointRadius", "strokeWidth", "showGrid",
+    "left", "right", "top", "bottom"],
+  table: ["label", "columns", "rows"],
+};
+
+type RecoveryOperation = {
+  op: "create" | "append";
+  seq: number | null;
+  id: string;
+  kind?: string;
+  parent?: string;
+  text?: string;
+  props?: Record<string, unknown>;
+  style?: Record<string, unknown>;
+  index?: number;
+};
+
+function decodeRecoveryLine(source: string): unknown {
+  try { return JSON.parse(source); } catch { return undefined; }
+}
+
+const recoverySimpleObject = (v: unknown): v is Record<string, RichValue> =>
+  record(v) && Object.entries(v).every(([key, item]) => !UNSAFE_KEYS.includes(key) && value(item));
+
+function recoveryProp(kind: string, key: string, input: unknown): boolean {
+  if (key === "style") return recoverySimpleObject(input);
+  if (kind === "table" && key === "columns") {
+    return Array.isArray(input) && input.length <= MAX_DATA_ITEMS && input.every(column =>
+      recoverySimpleObject(column) && typeof column.key === "string" && ID.test(column.key)
+      && typeof column.label === "string" && Object.keys(column).every(field => field === "key" || field === "label"));
+  }
+  if (kind === "table" && key === "rows") {
+    return Array.isArray(input) && input.length <= MAX_DATA_ITEMS && input.every(recoverySimpleObject);
+  }
+  if (kind === "chart" && key === "data") {
+    return Array.isArray(input) && input.length <= MAX_DATA_ITEMS && input.every(entry =>
+      recoverySimpleObject(entry) && typeof entry.value === "number" && typeof entry.label === "string"
+      && Object.keys(entry).every(field => field === "label" || field === "value"));
+  }
+  if (key === "weights" || key === "colors") {
+    return Array.isArray(input) && input.length <= MAX_DATA_ITEMS && input.every(value);
+  }
+  return value(input);
+}
+
+function readRecoveryOperations(source: string, allowMissingSequence = false): RecoveryOperation[] | null {
+  if (source.length > MAX_RECOVERY_SOURCE) return null;
+  const operations: RecoveryOperation[] = [];
+  for (const line of source.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const raw = decodeRecoveryLine(line);
+    if (!record(raw) || typeof raw.id !== "string" || !ID.test(raw.id) || UNSAFE_KEYS.includes(raw.id)
+      || (raw.version !== undefined && raw.version !== 1)
+      || operations.length >= MAX_RECOVERY_OPERATIONS) return null;
+    const { id } = raw;
+    const seq = typeof raw.seq === "number" && Number.isSafeInteger(raw.seq) && raw.seq >= 1 ? raw.seq : null;
+    if (seq === null && (!allowMissingSequence || own(raw, "seq"))) return null;
+    const fields = Object.keys(raw);
+    if (raw.op === "append") {
+      if (typeof raw.text !== "string" || fields.some(key => !["seq", "version", "op", "id", "text"].includes(key))) return null;
+      operations.push({ op: "append", id, seq, text: raw.text });
+      continue;
+    }
+    if (raw.op !== "create" || typeof raw.kind !== "string" || !own(RECOVERY_PROPS, raw.kind)
+      || fields.some(key => !["seq", "version", "op", "id", "kind", "parent", "index", "props", "style"].includes(key))) return null;
+    const kind = raw.kind;
+    if (raw.parent !== undefined && (typeof raw.parent !== "string" || !ID.test(raw.parent))) return null;
+    if (raw.index !== undefined && (typeof raw.index !== "number" || !Number.isSafeInteger(raw.index) || raw.index < 0)) return null;
+    if (raw.style !== undefined && !recoverySimpleObject(raw.style)) return null;
+    if (raw.props !== undefined && (!record(raw.props) || Object.entries(raw.props).some(([key, item]) =>
+      (!RECOVERY_PROPS[kind].includes(key) && key !== "style" && key !== "hidden") || !recoveryProp(kind, key, item)))) return null;
+    operations.push({ op: "create", id, seq, kind, parent: raw.parent, index: raw.index, props: raw.props, style: raw.style });
+  }
+  return operations.length ? operations : null;
+}
+
+function serializeRecoveryOperations(operations: readonly RecoveryOperation[]): string {
+  return operations.map((operation, index) => JSON.stringify({ ...operation, seq: index + 1 })).join("\n") + "\n";
+}
+
+function recoveryContinuation(
+  count: number,
+  candidate: readonly RecoveryOperation[],
+  nodes: ReadonlyMap<string, RichNode>,
+): boolean {
+  if (count + candidate.length > MAX_RECOVERY_OPERATIONS
+    || !candidate.every((operation, index) => operation.seq === count + index + 1)) return false;
+  const kinds = new Map([...nodes].map(([id, node]) => [id, node.kind as string]));
+  let refersToEarlierBlock = false;
+  for (const operation of candidate) {
+    if (operation.op === "append") {
+      const kind = kinds.get(operation.id);
+      if (!kind || (!RECOVERY_TEXT.has(kind) && !RECOVERY_CONTAINERS.has(kind))) return false;
+      refersToEarlierBlock ||= nodes.has(operation.id);
+      continue;
+    }
+    const parent = operation.parent;
+    if (!parent || parent === "root" || kinds.has(operation.id) || !RECOVERY_CONTAINERS.has(kinds.get(parent) ?? "")) return false;
+    refersToEarlierBlock ||= nodes.has(parent);
+    kinds.set(operation.id, operation.kind!);
+  }
+  return refersToEarlierBlock;
+}
+
+function recoveryDocumentSource(doc: RichDocument): string | null {
+  const operations: RecoveryOperation[] = [];
+  const visit = (id: string, parent?: string) => {
+    const node = doc.nodes.get(id)!;
+    const kind = node.kind === "markdown" ? "text" : node.kind;
+    const { text, ...other } = node.props;
+    const literalText = RECOVERY_TEXT.has(kind) && typeof text === "string" ? text : undefined;
+    operations.push({ op: "create", seq: operations.length + 1, id, parent, kind,
+      props: literalText === undefined ? node.props : other });
+    if (literalText !== undefined) {
+      const chunkSize = 8_000;
+      for (let start = 0; start < Math.max(1, literalText.length); start += chunkSize) {
+        operations.push({ op: "append", seq: operations.length + 1, id, text: literalText.slice(start, start + chunkSize) });
+      }
+    }
+    node.children.forEach(child => visit(child, id));
+  };
+  doc.roots.forEach(id => visit(id));
+  if (operations.length > MAX_RECOVERY_OPERATIONS) return null;
+  const output = serializeRecoveryOperations(operations);
+  return output.length <= MAX_RECOVERY_SOURCE && new RichAnswerStream().update(output, true).issues === 0 ? output : null;
+}
+
+function exactRejectedBody(part: RichPart, doc: RichDocument, keepParsed: boolean): string {
+  if (!keepParsed || doc.rejectedCount !== doc.rejectedLines.length) return part.source;
+  const lines = part.source.split(/(?<=\n)/);
+  return doc.rejectedLines.map(({ line }) => lines[line - 1] ?? "").join("");
+}
+
+function nextAdjacentRecoveryPart(parts: readonly RichPart[], start: number): number | null {
+  for (let index = start + 1; index < parts.length; index++) {
+    const part = parts[index];
+    if (part.kind === "rich") return part.complete ? index : null;
+    if (part.source.trim()) return null;
+  }
+  return null;
+}
+
+function canRepairRejectedPart(doc: RichDocument): boolean {
+  return doc.rejectedCount > 0 && doc.rejectedCount === doc.rejectedLines.length
+    && doc.rejectedLines.every(({ field }) => field === "parent" || field === "target" || field === "seq");
+}
+
+export function recoverRichAnswerParts(source: string, complete: boolean): RichAnswerDisplayPart[] {
+  const parts = splitRichAnswer(source);
+  if (!complete) return parts;
+  const result: RichAnswerDisplayPart[] = [];
+  const canRecover = source.length <= MAX_RECOVERY_SOURCE
+    && parts.filter(part => part.kind === "rich").length <= MAX_RECOVERY_FENCES;
+  type Anchor = {
+    index: number;
+    source: RichPart;
+    operations?: RecoveryOperation[];
+    doc: RichDocument;
+    repairedMissingSequence: boolean;
+  };
+  let anchor: Anchor | null = null;
+  for (let index = 0; index < parts.length; index++) {
+    const part = parts[index];
+    if (part.kind === "markdown") {
+      result.push(part);
+      if (part.source.trim()) anchor = null;
+      continue;
+    }
+    if (part.source.length > MAX_SOURCE) {
+      result.push({ kind: "fallback", format: "source", key: part.key, source: part.source, complete: true });
+      anchor = null;
+      continue;
+    }
+    const doc = new RichAnswerStream().update(part.source, true);
+    if (!doc.rejectedCount && (!doc.issues || doc.roots.length)) {
+      result.push(part);
+      anchor = part.complete && doc.issues === 0 && doc.roots.length > 0
+        ? { index: result.length - 1, source: part, doc, repairedMissingSequence: false } : null;
+      continue;
+    }
+    if (anchor && part.complete && canRecover && canRepairRejectedPart(doc)) {
+      const currentAnchor: Anchor = anchor;
+      const earlier: RecoveryOperation[] | null = currentAnchor.operations ?? readRecoveryOperations(currentAnchor.source.source);
+      const candidate = readRecoveryOperations(part.source, true);
+      if (earlier && candidate && (anchor.operations || earlier.every((operation, i) => operation.seq === i + 1))) {
+        let repairedIndex: number | null = null;
+        let operations: RecoveryOperation[] = [...earlier, ...candidate];
+        let joined: RichDocument | null = null;
+        if (recoveryContinuation(earlier.length, candidate, anchor.doc.nodes)) {
+          joined = new RichAnswerStream().update(serializeRecoveryOperations(operations), true);
+        } else if (!anchor.repairedMissingSequence && candidate.length === 1 && candidate[0].seq === null) {
+          const nextIndex = nextAdjacentRecoveryPart(parts, index);
+          const next = nextIndex === null ? null : parts[nextIndex];
+          const following = next ? readRecoveryOperations(next.source) : null;
+          if (next && following && recoveryContinuation(earlier.length, [{ ...candidate[0], seq: earlier.length + 1 }], anchor.doc.nodes)
+            && canRepairRejectedPart(new RichAnswerStream().update(next.source, true))) {
+            const tentative = new RichAnswerStream().update(serializeRecoveryOperations(operations), true);
+            if (tentative.issues === 0 && recoveryContinuation(operations.length, following, tentative.nodes)) {
+              operations = [...operations, ...following];
+              joined = new RichAnswerStream().update(serializeRecoveryOperations(operations), true);
+              repairedIndex = nextIndex;
+            }
+          }
+        }
+        const displaySource = joined?.issues === 0 ? recoveryDocumentSource(joined) : null;
+        if (joined && displaySource !== null) {
+          if (repairedIndex !== null) index = repairedIndex;
+          result.length = anchor.index + 1;
+          result[anchor.index] = { ...anchor.source, source: displaySource, recovered: true };
+          anchor = { ...currentAnchor, doc: joined, operations, repairedMissingSequence: currentAnchor.repairedMissingSequence || repairedIndex !== null };
+          continue;
+        }
+      }
+    }
+    anchor = null;
+    const keepParsed = doc.roots.length > 0;
+    if (keepParsed) result.push(part);
+    const original = exactRejectedBody(part, doc, keepParsed);
+    result.push({ kind: "fallback", format: "source", key: keepParsed ? -part.key - 1 : part.key, source: original, complete: true });
+  }
+  return result;
+}
+
+export function recoverRichAnswerText(source: string): string {
+  const parts = recoverRichAnswerParts(source, true);
+  if (!parts.some(part => part.kind !== "markdown")) return source;
+  return richAnswerPartsText(parts);
+}
+
 export function richAnswerText(source: string): string {
   const parts = splitRichAnswer(source);
   if (!parts.some((part) => part.kind === "rich")) return source;
+  return richAnswerPartsText(parts);
+}
+
+function richAnswerPartsText(parts: readonly RichAnswerDisplayPart[]): string {
   const rendered: string[] = [];
   for (const part of parts) {
-    if (part.kind === "markdown") {
-      const trimmed = trimMarkdownBoundaryLines(part.source);
+    if (part.kind !== "rich") {
+      const trimmed = part.kind === "fallback" ? part.source : trimMarkdownBoundaryLines(part.source);
       if (trimmed.trim()) rendered.push(trimmed);
       continue;
     }

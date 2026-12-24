@@ -130,6 +130,24 @@ describe('messageActions', () => {
     }))).toBe('Tool input\n\nTool output');
   });
 
+  it('appends secondary text and attachment names outside the visible rich reply projection', async () => {
+    const body = '  {"op":"append","id":"unknown","text":"截断但可见的文字\r\n';
+    const message = normalizedMessage({
+      role: 'assistant',
+      kind: 'assistant',
+      body: '```cindy-ui\r\n' + body,
+      secondaryBody: '可见的补充内容',
+      attachments: [{ kind: 'file', name: 'synthetic.txt', path: '/sample/synthetic.txt', previewable: false }],
+    });
+    expect(buildMobileMessageCopyText(message)).toBe(message.body + '\n\n可见的补充内容\n\n附件：synthetic.txt');
+    let clipboard = '';
+    const status = await copyMessageText(buildMobileMessageCopyText(message, body), async value => {
+      clipboard = value;
+    });
+    expect(status).toBe('copied');
+    expect(clipboard).toBe(body + '\n\n可见的补充内容\n\n附件：synthetic.txt');
+  });
+
   it('copies the complete body before, inside and after a table', async () => {
     const body = ['Before', '', '| A | B |', '| --- | --- |', '| 1 | 2 |', '| 3 | 4 |', '', 'After'].join('\n');
     let clipboard = '';

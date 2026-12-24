@@ -6,7 +6,7 @@ import { SettingsLinkChip } from './SettingsLinkChip';
 import '@/styles/chatContentDirection.css';
 import { VideoSitePreview } from './VideoSitePreview';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
-import { splitRichAnswer, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
+import { recoverRichAnswerParts, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { RichAnswer } from './RichAnswer';
 import { WorkspaceMediaSrc } from './useWorkspaceMediaPath';
 
@@ -2205,11 +2205,31 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
     return resolveMediaFor(raw, node.kind === 'audio' ? 'audio' : 'video', (src, remote) =>
       node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} sessionId={props.currentSessionId} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
   };
-  const parts = useMemo(() => props.renderRichAnswers ? splitRichAnswer(source) : [], [source, props.renderRichAnswers]);
-  if (!parts.some(part => part.kind === 'rich')) return <MarkdownRendererBase {...props} content={source} gallerySection={section(0)} />;
-  return <div className="rich-answer-body">{parts.map(part => part.kind === 'rich'
-    ? <RichAnswer renderMedia={renderMediaFor(part.key)} resolveImage={(raw, render) => resolveMediaFor(raw, 'image', render)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
-        stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
-        renderMarkdown={(content, id) => <MarkdownRendererBase {...props} svgPreview={false} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />
-    : <MarkdownRendererBase {...props} key={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />)}</div>;
+  const parts = useMemo(() => (
+    props.renderRichAnswers ? recoverRichAnswerParts(source, !props.isStreaming) : []
+  ), [source, props.renderRichAnswers, props.isStreaming]);
+  if (!parts.some(part => part.kind !== 'markdown')) return <MarkdownRendererBase {...props} content={source} gallerySection={section(0)} />;
+  return <div className="rich-answer-body">{parts.map(part => {
+    if (part.kind === 'fallback') return <RichAnswerFallbackText key={part.key} text={part.source} />;
+    if (part.kind === 'markdown') {
+      return <MarkdownRendererBase {...props} key={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />;
+    }
+    return <RichAnswer renderMedia={renderMediaFor(part.key)} resolveImage={(raw, render) => resolveMediaFor(raw, 'image', render)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
+      stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
+      renderMarkdown={(content, id) => <MarkdownRendererBase {...props} svgPreview={false} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />;
+  })}</div>;
+}
+
+function RichAnswerFallbackText({ text }: { text: string }) {
+  const { t } = useTranslation();
+  return (
+    <div className="min-w-0">
+      <div className="rich-answer-caption select-none" role="status" data-chat-copy-exclude="">{t('richAnswer.incomplete')}</div>
+      {text ? (
+        <div data-testid="rich-answer-fallback" className="font-mono select-text whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {text}
+        </div>
+      ) : null}
+    </div>
+  );
 }
