@@ -100,18 +100,25 @@ vi.mock("lucide-react-native", () => {
     ChevronUp: icon("ChevronUp"),
     Cloud: icon("Cloud"),
     Cpu: icon("Cpu"),
+    Download: icon("Download"),
     Gamepad2: icon("Gamepad2"),
     Globe: icon("Globe"),
     HardDrive: icon("HardDrive"),
     Home: icon("Home"),
     Laptop: icon("Laptop"),
     Layers: icon("Layers"),
+    Lock: icon("Lock"),
     MemoryStick: icon("MemoryStick"),
     Monitor: icon("Monitor"),
+    Moon: icon("Moon"),
+    Palette: icon("Palette"),
     Pencil: icon("Pencil"),
     Plug: icon("Plug"),
     Power: icon("Power"),
+    Puzzle: icon("Puzzle"),
     RefreshCw: icon("RefreshCw"),
+    RotateCw: icon("RotateCw"),
+    Share2: icon("Share2"),
     Rocket: icon("Rocket"),
     Server: icon("Server"),
     Shield: icon("Shield"),
@@ -211,8 +218,8 @@ vi.mock("@expo/ui/swift-ui", () => {
     LabeledContent: container, List: container,
     ProgressView: () => null,
     RNHostView: ({ children }: { children?: ReactNode }) => createElement("div", { "data-rn-host": "" }, children),
-    Section: ({ header, children }: { header?: ReactNode; children?: ReactNode }) =>
-      createElement("section", null, header, children),
+    Section: ({ header, footer, children }: { header?: ReactNode; footer?: ReactNode; children?: ReactNode }) =>
+      createElement("section", null, header, children, footer),
     Spacer: () => null, SwipeActions,
     Text: ({ children }: { children?: ReactNode }) => createElement("span", { "data-swiftui-text": "" }, children),
     VStack: container, ZStack: container };
@@ -326,6 +333,7 @@ vi.mock("@/session/SettingsGroupRows", () => ({
 
 import { DeviceInformationFields } from "@/device-link/DeviceInformationFields";
 import { DeviceInformationNativeList as IOSDeviceInformationNativeList } from "@/device-link/DeviceInformationNativeList.ios";
+import { DevicePowerActionsCard, DeviceRemoteControlBanner } from "@/device-link/DeviceControlPowerSection";
 import { DeviceManagementList } from "@/device-link/DeviceManagementList";
 import { DeviceManagementList as IOSDeviceManagementList } from "@/device-link/DeviceManagementList.ios";
 import { readDeviceConnections } from "@/device-link/deviceManagementConnection";
@@ -1051,7 +1059,7 @@ describe("Android device management follows iOS interactions", () => {
     captured.listItems.length = 0;
     const onImportSessions = vi.fn();
     const onOpenProviderShares = vi.fn();
-    renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
+    const iosHtml = renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
       glyph: createElement('div'),
       title: 'My Mac',
       subtitle: 'macOS',
@@ -1075,12 +1083,14 @@ describe("Android device management follows iOS interactions", () => {
     }));
     expect(captured.listItems.some((item) => item.testID === 'deviceInformation.tasks')).toBe(false);
     expect(captured.listItems.some((item) => item.testID === 'deviceInformation.remoteDesktopRow')).toBe(false);
+    expect(iosHtml).toContain('devices.sessionImport.entry');
+    expect(iosHtml).toContain('providerShare.manage.list.title');
     const iosImport = captured.listItems.find((item) => item.testID === 'deviceInformation.sessionImport');
-    expect(iosImport).toMatchObject({ label: 'devices.sessionImport.entry' });
+    expect(iosImport).toBeDefined();
     (iosImport?.onPress as () => void)();
     expect(onImportSessions).toHaveBeenCalledTimes(1);
     const iosShares = captured.listItems.find((item) => item.testID === 'deviceInformation.providerShares');
-    expect(iosShares).toMatchObject({ label: 'providerShare.manage.list.title' });
+    expect(iosShares).toBeDefined();
     expect(captured.listItems.indexOf(iosShares!)).toBeGreaterThan(captured.listItems.indexOf(iosImport!));
     (iosShares?.onPress as () => void)();
     expect(onOpenProviderShares).toHaveBeenCalledTimes(1);
@@ -1116,4 +1126,202 @@ describe("Android device management follows iOS interactions", () => {
       expect(i18n.t(key)).not.toBe(key);
     },
   );
+
+  it('shows active remote control summary on list rows and renders control and power sections on iOS details', () => {
+    const controlledMac = device('controlled-mac', true);
+    const listHtml = renderToStaticMarkup(
+      createElement(DeviceManagementList, {
+        busy: false,
+        onDelete: vi.fn(),
+        onOpen: vi.fn(),
+        onRename: vi.fn(),
+        onRefresh: vi.fn(async () => undefined),
+        rows: [row(controlledMac, 'Online', 'just now')],
+        remoteDesktopSessions: new Map([
+          ['controlled-mac', {
+            kind: 'ready' as const,
+            fetchedAt: 1000,
+            sessions: [
+              { peerDeviceId: 'peer-1', displayIds: ['display:1'], controlling: true, kind: 'desktop' as const },
+            ],
+          }],
+        ]),
+      }),
+    );
+    expect(listHtml).toContain('devices.management.control.beingControlledShort');
+
+    captured.listItems.length = 0;
+    const onDisconnect = vi.fn();
+    const onLockScreen = vi.fn();
+    const onShutdown = vi.fn();
+    const detailHtml = renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
+      glyph: createElement('div'),
+      title: 'Office Mac',
+      subtitle: 'macOS',
+      statusText: 'Online',
+      power: null,
+      remoteControl: createElement(DeviceRemoteControlBanner, {
+        summary: 'Controlled by Studio Mac',
+        busy: false,
+        feedback: null,
+        onDisconnect,
+      }),
+      powerActions: createElement(DevicePowerActionsCard, {
+        busy: false,
+        feedback: null,
+        onLockScreen,
+        onSleep: vi.fn(),
+        onRestart: vi.fn(),
+        onShutdown,
+        wake: null,
+      }),
+      onOpenRemoteTerminal: vi.fn(),
+      onImportSessions: null,
+      onOpenProviderShares: null,
+      update: null,
+      liveStatus: null,
+      appVersion: {
+        value: '2.4.0',
+        eligible: false,
+        entry: undefined,
+        onRequestUpdate: vi.fn(),
+      },
+      fields: [],
+      busy: false,
+      onRename: vi.fn(),
+      onDelete: vi.fn(),
+      onRefresh: vi.fn(async () => undefined),
+    }));
+    expect(detailHtml).toContain('Controlled by Studio Mac');
+    expect(detailHtml).toContain('devices.management.control.disconnectShort');
+    expect(detailHtml).toContain('devices.management.control.lockShort');
+    expect(detailHtml).toContain('devices.management.wol.sleepShort');
+    expect(detailHtml).toContain('devices.management.wol.restartShort');
+    expect(detailHtml).toContain('devices.management.wol.shutdownShort');
+    expect(detailHtml.indexOf('2.4.0')).toBeGreaterThan(-1);
+    expect(detailHtml.indexOf('2.4.0')).toBeLessThan(detailHtml.indexOf('remoteTerminal.title'));
+    expect(detailHtml.indexOf('remoteTerminal.title')).toBeLessThan(
+      detailHtml.indexOf('devices.management.control.lockShort'),
+    );
+    expect(detailHtml.indexOf('devices.management.control.lockShort')).toBeLessThan(
+      detailHtml.indexOf('devices.list.menu.renameDevice'),
+    );
+
+    const offlineWakeHtml = renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
+      glyph: createElement('div'),
+      title: 'Home PC',
+      subtitle: 'Windows',
+      statusText: 'Offline',
+      power: null,
+      powerActionsPlacement: 'top',
+      powerActions: createElement(DevicePowerActionsCard, {
+        busy: false,
+        feedback: 'Timed out waiting for Home PC.',
+        wake: {
+          waiting: false,
+          waking: false,
+          onTrigger: vi.fn(),
+        },
+      }),
+      onImportSessions: null,
+      onOpenProviderShares: null,
+      update: null,
+      liveStatus: null,
+      appVersion: {
+        value: '2.4.0',
+        eligible: false,
+        entry: undefined,
+        onRequestUpdate: vi.fn(),
+      },
+      fields: [],
+      busy: false,
+      onRename: vi.fn(),
+      onDelete: vi.fn(),
+      onRefresh: vi.fn(async () => undefined),
+    }));
+    expect(offlineWakeHtml.indexOf('devices.management.wol.wakeButton')).toBeGreaterThan(-1);
+    expect(offlineWakeHtml.indexOf('devices.management.wol.wakeButton')).toBeLessThan(
+      offlineWakeHtml.indexOf('2.4.0'),
+    );
+    expect(offlineWakeHtml).toContain('Timed out waiting for Home PC.');
+
+    const postDisconnectHtml = renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
+      glyph: createElement('div'),
+      title: 'Office Mac',
+      subtitle: 'macOS',
+      statusText: 'Online',
+      power: null,
+      remoteControl: createElement(DeviceRemoteControlBanner, {
+        summary: null,
+        busy: false,
+        feedback: 'Disconnected and locked Office Mac.',
+        onDisconnect,
+      }),
+      powerActions: createElement(DevicePowerActionsCard, {
+        busy: false,
+        feedback: 'Sleep, restart, and shut down are turned off.',
+        onLockScreen,
+        onSleep: null,
+        onRestart: null,
+        onShutdown: null,
+        wake: null,
+      }),
+      onImportSessions: null,
+      onOpenProviderShares: null,
+      update: null,
+      liveStatus: null,
+      appVersion: {
+        value: '2.4.0',
+        eligible: false,
+        entry: undefined,
+        onRequestUpdate: vi.fn(),
+      },
+      fields: [],
+      busy: false,
+      onRename: vi.fn(),
+      onDelete: vi.fn(),
+      onRefresh: vi.fn(async () => undefined),
+    }));
+    expect(postDisconnectHtml).toContain('Disconnected and locked Office Mac.');
+    expect(postDisconnectHtml).toContain('Sleep, restart, and shut down are turned off.');
+    expect(postDisconnectHtml).toContain('devices.management.control.lockButton');
+    expect(postDisconnectHtml).not.toContain('devices.management.control.disconnectShort');
+
+    const footerOnlyIosHtml = renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
+      glyph: createElement('div'),
+      title: 'Legacy PC',
+      subtitle: 'Windows',
+      statusText: 'Online',
+      power: null,
+      powerActions: null,
+      powerActionsTitle: 'devices.management.wol.powerSectionTitle',
+      powerActionsFooter: 'Update Cindy on this device to use sleep, restart, and shut down.',
+      onImportSessions: null,
+      onOpenProviderShares: null,
+      update: null,
+      liveStatus: null,
+      appVersion: {
+        value: '0.1.198',
+        eligible: false,
+        entry: undefined,
+        onRequestUpdate: vi.fn(),
+      },
+      fields: [],
+      busy: false,
+      onRename: vi.fn(),
+      onDelete: vi.fn(),
+      onRefresh: vi.fn(async () => undefined),
+    }));
+    expect(footerOnlyIosHtml).toContain('Update Cindy on this device to use sleep, restart, and shut down.');
+
+    const footerOnlyAndroidHtml = renderToStaticMarkup(createElement(DevicePowerActionsCard, {
+      busy: false,
+      feedback: 'Update Cindy on an online computer in the same LAN to enable Wake-on-LAN.',
+      showHeader: true,
+      title: 'devices.management.wol.wakeButton',
+      wake: null,
+    }));
+    expect(footerOnlyAndroidHtml).toContain('devices.management.wol.wakeButton');
+    expect(footerOnlyAndroidHtml).toContain('Update Cindy on an online computer in the same LAN to enable Wake-on-LAN.');
+  });
 });

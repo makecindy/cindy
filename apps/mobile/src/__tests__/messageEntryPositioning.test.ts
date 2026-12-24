@@ -327,11 +327,11 @@ it('re-enables automatic ownership before checking turn-top anchor when a stale 
 
 describe('leaving a task after its older reading place was superseded', () => {
   function visitTask(store: { value?: any }, options: {
-    tail: string; turnTop?: boolean; missingRow?: boolean; tapBeforeSync?: boolean;
+    tail: string; precedingTail?: string; turnTop?: boolean; missingRow?: boolean; tapBeforeSync?: boolean;
   }) {
     const h = fixture();
     let fresh = false;
-    const tail = { clientId: options.tail };
+    const tail = { clientId: options.tail, ...(options.precedingTail ? { precedingClientId: options.precedingTail } : {}) };
     Object.assign(h.bindings, {
       historyActive: true, bookmarkHydrating: false, WAITING_FOR_ENTRY_BOOKMARK: Symbol('waiting'),
       readingPosition: { isHydrating: () => false, read: () => store.value, write: (next: object) => { store.value = next; } },
@@ -393,6 +393,17 @@ describe('leaving a task after its older reading place was superseded', () => {
     take();
     expect(write).not.toHaveBeenCalled();
     expect(entryBookmarkRef.current).toBeNull();
+  });
+
+  it('opens straight at the latest reply when the cached history already has one after the saved place', () => {
+    const store: { value?: any } = { value: olderPlace() };
+    expect(visitTask(store, { tail: 'new-reply', precedingTail: 'old-tail' }).openedAtOlder).toBe(false);
+    expect(store.value).toEqual({ anchor: null, atEnd: true });
+  });
+
+  it('keeps the saved place when the cached history is older than it', () => {
+    const store = { value: { ...olderPlace(), readingTail: { clientId: 'new-reply', precedingClientId: 'old-tail' } } };
+    expect(visitTask(store, { tail: 'old-tail' }).openedAtOlder).toBe(true);
   });
 
   it('still returns to a deliberate place while nothing new has arrived', () => {

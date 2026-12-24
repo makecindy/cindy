@@ -1,6 +1,6 @@
 import { copilotModelsUrl, isOpenRouterChatImageModel, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { isImplicitEmbeddingModel } from './classification.js';
-import { isLegacyMiniMaxPlanSeed, miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
+import { isLegacyMiniMaxPlanSeed, isMiniMaxPlanDeepSeekFlash, miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
 import { alignModelApiRoute, availableModelInterfaces, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
@@ -632,7 +632,14 @@ export function buildUserProvider(
         ? resolvedModels.findLast(candidate => candidate.m.id === 'glm-5.3') : undefined;
       const glmDefaults = glmPredecessor && glmPredecessor.automaticProfile === automaticProfile && glmPredecessor.protocol === protocol
         ? findBaseModel(interfaceRegistry, glmPredecessor.m.id)?.defaults : undefined;
+      const planRoute = {
+        baseUrl: m.route?.baseUrl ?? resolvedBaseUrl,
+        wireProtocol: m.route?.wireProtocol ?? protocol,
+        requestPath: m.route ? m.route.requestPath : rt.requestPath,
+      };
       const generationDefaults = mergeModelMetadata(
+        supportsReasoning !== false && m.reasoning !== false && isMiniMaxPlanDeepSeekFlash(m.id, oauth, planRoute)
+          ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'high' } : undefined,
         glmDefaults?.efforts ? { efforts: glmDefaults.efforts, defaultEffort: glmDefaults.defaultEffort } : undefined,
         ...codingPlanDefaults,
         ...previousModelGenerations(m.id, generationCandidates, candidate => candidate.id)
@@ -651,11 +658,6 @@ export function buildUserProvider(
         ? findBaseModel(options.modelRegistry ?? BUNDLED_CATALOG.modelRegistry, m.id)?.defaults
         : undefined;
       const openAiSpecialized = openAiSpecializedModelDefaults(m.id, m.route?.baseUrl ?? resolvedBaseUrl);
-      const planRoute = {
-        baseUrl: m.route?.baseUrl ?? resolvedBaseUrl,
-        wireProtocol: m.route?.wireProtocol ?? protocol,
-        requestPath: m.route ? m.route.requestPath : rt.requestPath,
-      };
       const planMetadata = miniMaxPlanModelMetadata(m.id, oauth, planRoute);
       let publishedPlanDefaults: ModelMetadata | undefined;
       if (planMetadata && publishedPlanPreset) {
