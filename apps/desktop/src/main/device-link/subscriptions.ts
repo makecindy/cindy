@@ -403,6 +403,12 @@ export function getControllerTopics(deviceId: string): string[] {
   ])];
 }
 
+export function unsubscribeLegacyTopic(deviceId: string): void {
+  if (controllerHasTopic(deviceId, LEGACY_TOPIC) || rememberedTopicsByController.get(deviceId)?.has(LEGACY_TOPIC)) {
+    unsubscribe(deviceId, [LEGACY_TOPIC]);
+  }
+}
+
 export function unsubscribe(deviceId: string, topics: readonly string[]): void {
   withRemoteArchiveProtectionRelaxationCheck(() => {
     for (const topic of topics) {
