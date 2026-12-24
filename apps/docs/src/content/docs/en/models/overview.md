@@ -4,6 +4,8 @@ description: "Send a first message using Cindy AI, a subscription, an API key or
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/new-chat/ByokGroupQuota.tsx"
+  - "apps/desktop/src/renderer/components/new-chat/useByokGroupQuota.ts"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
@@ -33,8 +35,8 @@ sources:
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-20
-verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
+verified: 2026-12-24
+verifiedRevision: c05787698a849534973c4b583fed0da3d93e297d
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -45,6 +47,12 @@ Open **Settings → Model Providers** and choose a source you have access to.
 - **Local or self-hosted service** — Start the service and load a model first. Choose the detected service or add a custom connection using the endpoint and model ID it actually serves.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
+
+## Check your organization’s model group quotas on desktop
+
+Sign in with your organization account and open the model selector in a new task. Click the balance or limit notice next to a model to see how much you’ve used, the limit, the remaining balance and the reset time when available.
+
+If both daily and monthly limits apply, the list shows the smaller remaining balance. Click it to see both periods. If you see **Daily limit reached**, wait for the daily quota to reset before using the model again, even if you still have a monthly balance.
 
 ## Why don’t I see a year in review card?
 
