@@ -25,7 +25,9 @@ export function createHostShareLifecycle(input: HostShareLifecycleSources) {
   const file = path.join(input.userDataDir, 'remote-agent', 'provider-share-usage.json');
   const listeners = new Set<() => void>();
   type RouteSource = 'legacy' | 'agent-net' | 'unknown';
-  let latest: { runtime: ScopedShareRuntime; key: string; listSource(shareId: string): RouteSource } | null = null;
+  let latest: {
+    runtime: ScopedShareRuntime; key: string; listSource(shareId: string): RouteSource; lastReadFinished(): number;
+  } | null = null;
   let generation = 0;
   const emit = () => {
     for (const listener of [...listeners]) {
@@ -58,6 +60,7 @@ export function createHostShareLifecycle(input: HostShareLifecycleSources) {
           owned: snapshot.owned,
         } satisfies ScopedShareRuntime,
         listSource: snapshot.ownedListSource,
+        lastReadFinished: () => snapshot.owned.lastReadFinished(),
       };
       latest = entry;
       let stopped = false;
@@ -87,6 +90,7 @@ export function createHostShareLifecycle(input: HostShareLifecycleSources) {
     ...core,
     live: () => live()?.runtime ?? null,
     runtimeKey: () => live()?.key ?? null,
+    lastReadFinished: () => live()?.lastReadFinished() ?? 0,
     listSource(shareId: string): RouteSource {
       const entry = live();
       if (!entry) return 'unknown';

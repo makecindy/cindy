@@ -18,7 +18,7 @@ import { randomUUID } from 'expo-crypto';
 import { Camera, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useConfirmLeaveWhileUploading } from '@/session/useConfirmLeaveWhileUploading';
-import { BOT_GROUP_MESSAGE_MAX_CHARS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, normalizeBotGroupTopicTitle, type BotGroupMemberView, type BotGroupMention, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_MESSAGE_MAX_CHARS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, formatBotGroupSelectionQuotes, normalizeBotGroupTopicTitle, type BotGroupMemberView, type BotGroupMention, type BotGroupSelectionQuote, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
 import { formatMobileBotGroupSlowmodeDuration, useMobileBotGroupSlowmodeCooldown } from './botGroupSlowmode';
 import {
   ambiguousBotGroupMentionLabels,
@@ -59,6 +59,7 @@ import { canBrowsePhotoLibraryDirectly } from './photoLibraryPolicy';
 import type { RemoteSerializedAttachment } from './types';
 import { useBotGroupComposerAttachments } from './useBotGroupComposerAttachments';
 import { useIncomingShareComposer } from './useIncomingShareComposer';
+import { useRecentPhotosPrefetch } from './useRecentPhotosPrefetch';
 import type { UseMobileLocalAttachmentsOptions } from './useMobileLocalAttachments';
 import { incomingShareSlotOrder } from './mobileLocalAttachmentUpload';
 import type {
@@ -96,6 +97,7 @@ const mentionHintKeys = {
 export interface BotGroupComposerHandle {
   mentionMember(botId: string): void;
   replyToAuthor(authorId: string | null): void;
+  addSelectionQuote(quote: BotGroupSelectionQuote): void;
 }
 
 function focusFromTimeline(input: TextInputInstance | null) {
@@ -148,6 +150,7 @@ export function BotGroupComposer({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [text, setText] = useState('');
+  const [selectionQuotes, setSelectionQuotes] = useState<readonly BotGroupSelectionQuote[]>([]);
   const [title, setTitle] = useState('');
   const [topicComposerOpen, setTopicComposerOpen] = useState(false);
   const [caret, setCaret] = useState(0);
@@ -207,6 +210,7 @@ export function BotGroupComposer({
   const pasteAllowedRef = useRef(attachmentsSupported);
   pasteAllowedRef.current = attachmentsSupported;
   const mediaLibraryEnabled = canBrowsePhotoLibraryDirectly(Platform.OS);
+  useRecentPhotosPrefetch();
 
   const activeMembers = useMemo(() => members.filter(isActiveBotGroupMember), [members]);
   const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind, assistantEnabled), [members, conversationKind, assistantEnabled]);
@@ -236,14 +240,14 @@ export function BotGroupComposer({
     intervalSeconds: slowmodeSeconds,
     selfLastSentAt: slowmodeSelfLastSentAt,
   });
-  const trimmed = text.trim();
-  const tooLong = trimmed.length > BOT_GROUP_MESSAGE_MAX_CHARS;
+  const outgoingText = formatBotGroupSelectionQuotes(selectionQuotes, text.trim());
+  const tooLong = outgoingText.length > BOT_GROUP_MESSAGE_MAX_CHARS;
   const hasMembers = activeMembers.length > 0;
   const hasAttachments = tray.count > 0;
   const canSendDraft = (draft: string) => online && !slowmodeCooldown.active && (draft.length > 0 || hasAttachments)
     && draft.length <= BOT_GROUP_MESSAGE_MAX_CHARS && hasMembers && (attachmentsSupported || !hasAttachments);
-  const canSend = canSendDraft(trimmed);
-  const showStop = canStop && running && trimmed.length === 0 && !hasAttachments;
+  const canSend = canSendDraft(outgoingText);
+  const showStop = canStop && running && outgoingText.length === 0 && !hasAttachments;
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const keyboard = useMobileKeyboardState(screenFocused);
@@ -323,6 +327,11 @@ export function BotGroupComposer({
   };
 
   useImperativeHandle(ref, () => ({
+    addSelectionQuote(quote) {
+      onDraftEditing?.();
+      if (showTopicTitleControls) setTopicComposerOpen(true);
+      setSelectionQuotes(current => [...current, quote]);
+    },
     replyToAuthor(authorId) {
       if (showTopicTitleControls) setTopicComposerOpen(true);
       if (online && conversationKind !== 'direct') {
@@ -350,7 +359,8 @@ export function BotGroupComposer({
 
   const send = async (keepFocus = false) => {
     const draft = textRef.current;
-    const draftText = draft.trim();
+    const draftQuotes = selectionQuotes;
+    const draftText = formatBotGroupSelectionQuotes(draftQuotes, draft.trim());
     if (!canSendDraft(draftText) || sendingRef.current) return;
     const draftTitle = showTopicTitleControls ? titleRef.current : '';
     const draftComposerOpen = showTopicTitleControls && topicComposerOpen;
@@ -372,11 +382,13 @@ export function BotGroupComposer({
       Keyboard.dismiss();
     }
     updateText('');
+    setSelectionQuotes([]);
     updateTitle('');
     setTopicComposerOpen(false);
     setCaret(0);
     trackedMentions.current = [];
     const restoreDraft = () => {
+      setSelectionQuotes(current => [...draftQuotes, ...current]);
       if (textRef.current) return;
       updateText(draft);
       if (draftTitle) updateTitle(draftTitle);
@@ -593,8 +605,19 @@ export function BotGroupComposer({
         })}
       </ScrollView>
     </View> : null}
-    {hint ? <Text accessibilityLiveRegion="polite" style={styles.hint}>{hint}</Text>
+    {hint ? <Text numberOfLines={2} accessibilityLiveRegion="polite" style={styles.hint}>{hint}</Text>
       : slowmodeHint ? <Text accessibilityLiveRegion="polite" style={styles.slowmodeHint} testID="botGroup.composer.slowmode">{slowmodeHint}</Text> : null}
+    {selectionQuotes.length > 0 ? <ScrollView keyboardShouldPersistTaps="always" style={styles.selectionQuotes}>
+      {selectionQuotes.map((quote, index) => <View key={index} style={styles.selectionQuote} testID="botGroup.composer.selectionQuote">
+        <Text numberOfLines={1} style={styles.selectionQuoteText}>{`${quote.authorName}: ${quote.text.slice(0, 200).replace(/\s+/g, ' ')}`}</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('message.quote.remove')} disabled={sending}
+          onPress={draftEditAction(() => setSelectionQuotes(current => current.filter(item => item !== quote)))}
+          style={({ pressed }) => [styles.selectionQuoteRemove, pressed && mobileInteractionStyles.pressed]}
+          testID="botGroup.composer.removeSelectionQuote">
+          <X size={iconSize.sm} color={colors.textSecondary} strokeWidth={iconStroke.regular} />
+        </Pressable>
+      </View>)}
+    </ScrollView> : null}
     <View><ResizableComposerInputRow
       resize={resize}
       autoMaxHeight={shell.composerMaxHeight}
@@ -738,6 +761,10 @@ export function BotGroupComposer({
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   topicOption: { flexDirection: 'row', flexShrink: 1, minWidth: 0, alignItems: 'center', gap: spacing.sm, minHeight: 44 },
   topicOptionText: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
+  selectionQuotes: { flexGrow: 0, maxHeight: 132 },
+  selectionQuote: { flexDirection: 'row', alignItems: 'center', minHeight: 44, borderLeftWidth: 2, borderLeftColor: colors.border, paddingLeft: spacing.md },
+  selectionQuoteText: { flex: 1, minWidth: 0, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+  selectionQuoteRemove: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   accessoryStack: { gap: spacing.xs },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingBottom: spacing.xs, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   titleInput: { flex: 1, minWidth: 0, color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold, paddingVertical: spacing.xs },

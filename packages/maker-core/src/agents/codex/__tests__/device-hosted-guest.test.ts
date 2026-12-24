@@ -117,6 +117,10 @@ interface Fixture {
   providerId?: string;
   guestProvider?: DeviceHostedSession['guestProvider'];
   subscriptionAccount?: NativeSubscriptionAccount;
+  contextWindowBudget?: number;
+  compactionPolicy?: StartSessionOptions['compactionPolicy'];
+  contextResolvers?: Pick<AgentDeps, 'resolveCodexThreadContextWindow' | 'resolveModelContextLimit'
+    | 'resolveModelCompactionPct' | 'resolveCodexContextWindowInfo'>;
   createCodexAuthTokenReader?: AgentDeps['createCodexAuthTokenReader'];
   prepareCodexExtraSpawnConfig?: AgentDeps['prepareCodexExtraSpawnConfig'];
   noFeatureList?: boolean;
@@ -191,6 +195,7 @@ async function startHosted(fixture: Fixture) {
       taskShellEnv: () => ({ CINDY_INPUT_HANDOFF_ROUTE: 'host-route' }),
     },
     binaryPath: process.execPath,
+    ...fixture.contextResolvers,
     prepareCodexExtraSpawnConfig: fixture.prepareCodexExtraSpawnConfig,
     createCodexAuthTokenReader: fixture.createCodexAuthTokenReader,
     logger: noopLogger(),
@@ -348,6 +353,8 @@ async function startHosted(fixture: Fixture) {
     extraDirs: fixture.extraDirs,
     writableDirs: fixture.writableDirs,
     deviceHosted,
+    contextWindowBudget: fixture.contextWindowBudget,
+    ...(fixture.compactionPolicy ? { compactionPolicy: fixture.compactionPolicy } : {}),
     ...(fixture.subscriptionAccount ? { [NATIVE_SUBSCRIPTION_ACCOUNT]: fixture.subscriptionAccount } : {}),
     ...(fixture.ghostRosterSnapshot !== undefined ? { ghostRosterSnapshot: fixture.ghostRosterSnapshot } : {}),
     ...(fixture.resume ? { resumeSessionId: '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000' } : {}),
@@ -376,6 +383,78 @@ afterEach(async () => {
 });
 
 describe('Codex device-hosted guest sessions', () => {
+  it.each([
+    { resume: false, budget: undefined, expected: 536_000 },
+    { resume: true, budget: 268_000, expected: 268_000 },
+  ])('uses the shared subscription window and compaction settings (resume: $resume, expected: $expected)', async ({ resume, budget, expected }) => {
+    const sharedProviderId = 'openai-sub-test';
+    const windowFor = (providerId?: string | null) => providerId === sharedProviderId ? 536_000 : 272_000;
+    const resolveInfo = vi.fn<NonNullable<AgentDeps['resolveCodexContextWindowInfo']>>(async () => null);
+    const fixture = await startHosted({
+      guest: true, resume, providerId: 'openai', guestProvider: { ...SHARED_PROVIDER, providerId: 'openai' },
+      subscriptionAccount: {
+        id: 'leased-account', configDir: await makeTempDir('maker-core-split-account-'),
+        sharedProviderId, assertCurrent() {}, readState: async () => ({ authenticated: true }),
+      },
+      contextWindowBudget: budget,
+      contextResolvers: {
+        resolveCodexThreadContextWindow: windowFor,
+        resolveModelContextLimit: windowFor,
+        resolveModelCompactionPct: providerId => providerId === sharedProviderId ? 80 : 90,
+        resolveCodexContextWindowInfo: resolveInfo,
+      },
+    });
+    const handle = await fixture.started;
+    try {
+      expect(fixture.getHost.mock.calls[0]?.[2]).toMatchObject({
+        customContextProviderId: sharedProviderId, customContextWindow: expected,
+        deviceHostedGuestProviderId: 'openai',
+      });
+      await handle.getCodexContextWindowInfo?.();
+      expect(resolveInfo.mock.calls[0]?.[1]).toMatchObject({
+        model_context_window: expected, model_auto_compact_token_limit: expected * 0.8,
+      });
+      expect(await handle.requiresModelSwitchRebuild?.('gpt-5.5', {
+        providerId: 'openai', contextWindowBudget: null,
+      })).toBe(budget !== undefined);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each([
+    { compactionPolicy: { mode: 'pct' as const, pct: 80 }, expectedCompactLimit: Math.floor(536_000 * 0.8) },
+    { compactionPolicy: { mode: 'native' as const }, expectedCompactLimit: Math.floor(536_000 * 0.9) },
+  ])('applies guest compactionPolicy $compactionPolicy.mode on custom-context thread/start despite host resolver', async ({ compactionPolicy, expectedCompactLimit }) => {
+    const sharedProviderId = 'openai-sub-test';
+    const windowFor = (providerId?: string | null) => providerId === sharedProviderId ? 536_000 : 272_000;
+    const fixture = await startHosted({
+      guest: true, resume: false, providerId: 'openai', guestProvider: { ...SHARED_PROVIDER, providerId: 'openai' },
+      subscriptionAccount: {
+        id: 'leased-account', configDir: await makeTempDir('maker-core-split-account-'),
+        sharedProviderId, assertCurrent() {}, readState: async () => ({ authenticated: true }),
+      },
+      compactionPolicy,
+      contextResolvers: {
+        resolveCodexThreadContextWindow: windowFor,
+        resolveModelContextLimit: windowFor,
+        resolveModelCompactionPct: () => 75,
+      },
+    });
+    const handle = await fixture.started;
+    try {
+      const startCall = fixture.request.mock.calls.find(([method]) => method === Method.ThreadStart);
+      expect(startCall?.[1]).toMatchObject({
+        config: {
+          model_context_window: 536_000,
+          model_auto_compact_token_limit: expectedCompactLimit,
+        },
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps the split subscription grant on guest startup and history-only fork', async () => {
     const account: NativeSubscriptionAccount = {
       id: 'leased-account', configDir: await makeTempDir('maker-core-split-account-'),
@@ -388,11 +467,15 @@ describe('Codex device-hosted guest sessions', () => {
     const fixture = await startHosted({
       guest: true, providerId: 'openai', guestProvider: { ...SHARED_PROVIDER, providerId: 'openai' },
       subscriptionAccount: account, prepareCodexExtraSpawnConfig: prepare,
+      contextResolvers: {
+        resolveCodexThreadContextWindow: provider => provider === account.sharedProviderId ? 536_000 : 272_000,
+      },
     });
     await expect(fixture.started).rejects.toThrow('captured guest proxy configuration');
     const hostOptions = { deviceHostedGuestProviderId: account.sharedProviderId, credentialMode: 'oauth-bearer' };
     expect(prepare).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       ...hostOptions, deviceHostedGuestSessionId: 'hosted-session', deviceHostedGuestModelIds: ['gpt-5.5'],
+      customContextProviderId: account.sharedProviderId, customContextWindow: 536_000,
     }));
     prepare.mockClear();
     await expect(fixture.agent.forkSdkSession({

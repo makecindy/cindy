@@ -64,7 +64,7 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
-import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
+import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type ModelCompactionPolicy, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
 import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 
@@ -72,6 +72,8 @@ import { EXEC_SERVER_WS_PATH } from '../controller/execServerRelay';
 import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke, type RemoteAgentPoller } from '../controller/runClient';
 import { EventLog, waitForAny } from '../eventLog';
 import { createExecServerShortcut, type ExecServerShortcutLayout } from './execServerShortcut';
+import { LEGACY_WORKSPACE_SEGMENTS, newWorkspaceSegments, twinWorkspaceDir, type WorkspaceSegments } from '../workspaceNames';
+import { createWorkspaceLayoutStore } from './workspaceLayout';
 import { createExecServerStartupBatch } from './execServerStartupBatch';
 import { createGuestUsageMeter, type GuestUsageSample } from './guestUsage';
 import { hostedContextWindowBudget, type HostedContextWindowBudgetResolver } from './hostedStartOptions.js';
@@ -112,6 +114,7 @@ import {
   REMOTE_AGENT_SYNC_FILE_BYTES,
   REMOTE_AGENT_SYNC_TOTAL_BYTES,
   managedSkillPluginLayout,
+  normalizeWireCompactionPolicy,
   parseManagedSkillCommand,
   type RemoteAgentOpenPayload,
   type RemoteAgentWireFile,
@@ -487,6 +490,7 @@ interface Run {
   trust: RemoteAgentControllerTrust;
   hostSessionId?: string;
   forkWorkspaceIds?: string[];
+  workspaceSegments?: WorkspaceSegments;
   imageDeliveryEpoch?: number;
   acceptsImageDeliveryReceipts?: boolean;
   acceptsNativeHistoryBackup?: boolean;
@@ -522,6 +526,7 @@ interface Run {
   guestRoute?: GuestProviderRouteBinding;
   ownerRoute?: OwnerProviderRouteBinding;
   contextWindowBudget?: { requested: number | null; applied: number | null };
+  compactionPolicy?: ModelCompactionPolicy | null;
   modelChange?: Promise<void>;
   runtimeSelectionPending?: boolean;
   standbyTurn?: { complete(): Promise<void>; pending: boolean; countsLocally?: true; stopped?: boolean; completing?: Promise<void> };
@@ -743,8 +748,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
   function settleRunWindow(run: Run, model: string, providerId: string | null, requested: number | null) {
     const resolve = deps.settleContextWindowBudget;
-    return resolve ? hostedContextWindowBudget({ model, contextWindowBudget: requested ?? undefined }, builtinKindOf(run.kind),
-      providerId, resolve).contextWindowBudget ?? null : null;
+    return resolve ? hostedContextWindowBudget(
+      { model, contextWindowBudget: requested ?? undefined },
+      builtinKindOf(run.kind),
+      providerId,
+      resolve,
+      run.trust === 'guest' ? { guest: true } : undefined,
+    ).contextWindowBudget ?? null : null;
   }
   function snapshotAppliedSelection(handle: AgentSessionHandle): AppliedRemoteRuntimeSelection {
     return { model: handle.model, effort: handle.getEffort?.() || null, fastMode: handle.getFastMode?.() ?? false };
@@ -932,6 +942,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const guestScopeOf = (controller: string, relay: string | undefined) =>
     (relay ? `${controller}\0relay:${relay}` : controller);
   const guestHomeFor = (scope: string) => path.join(deps.runsRoot, 'guest-homes', controllerDir(scope));
+  const workspaceLayouts = createWorkspaceLayoutStore(path.join(deps.runsRoot, 'workspace-layouts'),
+    (message, details) => deps.log?.warn(message, details));
 
   interface GuestSessionRecord {
     controller: string;
@@ -1711,6 +1723,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (serialized === run.lastState) return;
     run.lastState = serialized;
     append(run, { t: 'state', state });
+    if (run.workspaceSegments) {
+      void workspaceLayouts.record(controllerDir(guestScopeOf(run.controller, run.relayKey)), [
+        typeof state.id === 'string' ? state.id : undefined,
+        typeof state.requestSessionId === 'string' ? state.requestSessionId : undefined,
+      ], run.workspaceSegments);
+    }
     if ((run.trust === 'guest' || run.forkWorkspaceIds?.length) && run.hostSessionId) {
       void recordGuestSession(run.controller, run.relayKey, run.hostSessionId, [
         typeof state.id === 'string' ? state.id : undefined,
@@ -1797,12 +1815,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return path.join(deps.runsRoot, 'workspaces', controllerDir(controller), hostSessionId);
   }
 
+  function shadowWorkspaceDir(controller: string, hostSessionId: string, segments: WorkspaceSegments): string {
+    return path.join(shadowSessionRoot(controller, hostSessionId), 'fs', 'workspace', ...segments);
+  }
+
   async function prepareShadow(
     controller: string,
     payload: RemoteAgentOpenPayload,
     hostSessionId: string,
     trust: RemoteAgentControllerTrust,
     kind: RemoteAgentEngineKind,
+    workspaceSegments: WorkspaceSegments,
   ): Promise<{ shadowDir: string; mirrorRoot: string; shortcutLayout: ExecServerShortcutLayout; sessionRoot: string; extraDirs: string[]; writableDirs: string[]; projectText(text: string): string; controllerManagedSkills?: { claudePluginRoots: string[]; hostedManagedSkillDirs?: string[] } }> {
     const sessionRoot = shadowSessionRoot(controller, hostSessionId);
     const instructionBytes = (data: Buffer, fileDir: string): Buffer => (
@@ -1815,7 +1838,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     );
     const mirrorRoot = path.join(sessionRoot, 'fs');
     const segments = payload.virtualWorkspace
-      ? ['workspace', ...Array.from({ length: MAX_ANCESTOR_LEVELS }, () => 'p')]
+      ? ['workspace', ...workspaceSegments]
       : mirrorSegments(payload.workspace.workingDir);
     const shadowDir = path.join(mirrorRoot, ...segments);
     await fsp.rm(sessionRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -1849,7 +1872,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     let virtualParent = shadowDir;
     const mappedAncestors: string[] = [];
     const taskAncestors: string[] = [payload.workspace.workingDir];
-    for (let up = 1; up <= MAX_ANCESTOR_LEVELS; up += 1) {
+    const mappedLevels = payload.virtualWorkspace ? workspaceSegments.length : MAX_ANCESTOR_LEVELS;
+    for (let up = 1; up <= mappedLevels; up += 1) {
       const nextReal = foreignPath.dirname(realParent);
       if (nextReal === realParent) break;
       realParent = nextReal;
@@ -1858,11 +1882,30 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       taskAncestors[up] = realParent;
       pathAliases.push({ from: realParent, to: virtualParent });
     }
+    const twinDir = payload.virtualWorkspace ? twinWorkspaceDir(shadowDir, mirrorRoot) : null;
+    let twinMappedRoot: string | undefined;
+    if (twinDir) {
+      const resolvedMirrorRoot = path.resolve(mirrorRoot);
+      let twinReal = realWorkspace;
+      let twinParent = path.resolve(twinDir);
+      for (;;) {
+        const nextTwin = path.dirname(twinParent);
+        const nextReal = foreignPath.dirname(twinReal);
+        if (nextTwin === twinParent || nextTwin === resolvedMirrorRoot || nextReal === twinReal || foreignPath.dirname(nextReal) === nextReal) break;
+        twinParent = nextTwin;
+        twinReal = nextReal;
+      }
+      twinMappedRoot = twinParent;
+    }
+    const workspaceRoot = path.join(mirrorRoot, 'workspace');
+    const twinTopSegment = twinDir ? path.relative(workspaceRoot, path.resolve(twinDir)).split(path.sep)[0] : '';
     const ancestorAbsence = payload.virtualWorkspace && payload.ancestorMarkers
       ? payload.ancestorMarkers.levels.flatMap(({ up, present }) => {
           const dir = mappedAncestors[up];
           const towardWorkspace = path.basename(up === 1 ? shadowDir : mappedAncestors[up - 1] ?? '');
-          const absent = payload.ancestorMarkers!.names.filter((name) => !present.includes(name) && name !== towardWorkspace);
+          const absent = payload.ancestorMarkers!.names.filter((name) =>
+            !present.includes(name) && name !== towardWorkspace && (dir !== workspaceRoot || name !== twinTopSegment),
+          );
           return dir && absent.length ? [{ dir, absent: new Set(absent) }] : [];
         })
       : [];
@@ -1978,7 +2021,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       };
     }
     if (personal.permissions) await mergeLocalPermissions(path.join(shadowDir, '.claude', 'settings.local.json'), Object.fromEntries(Object.entries(personal.permissions).map(([key, rules]) => [key, rules?.map(projectText)])));
-    const shortcutLayout: ExecServerShortcutLayout = { mirrorRoot, mappedRoot: virtualParent, ancestorAbsence, taskAncestorAbsence };
+    const shortcutLayout: ExecServerShortcutLayout = {
+      mirrorRoot,
+      mappedRoot: virtualParent,
+      ...(twinMappedRoot ? { alternateMappedRoots: [twinMappedRoot] } : {}),
+      ancestorAbsence,
+      taskAncestorAbsence,
+    };
     return {
       shadowDir, mirrorRoot, shortcutLayout, sessionRoot, extraDirs: virtualAll.slice(0, extraCount), writableDirs: virtualAll.slice(extraCount), projectText,
       ...(controllerManagedSkills ? { controllerManagedSkills } : {}),
@@ -1997,6 +2046,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (applied === null) delete options.contextWindowBudget;
           else options.contextWindowBudget = applied;
         }
+        const startCompactionPolicy = normalizeWireCompactionPolicy(options.compactionPolicy) ?? null;
+        run.compactionPolicy = startCompactionPolicy;
+        if (startCompactionPolicy === null) delete options.compactionPolicy;
+        else options.compactionPolicy = startCompactionPolicy;
         return await deps.startHosted({ ...input, kind: run.kind, options });
       }
       if (!deps.pluginEngines || (run.trust !== 'owner' && (!!run.relayKey || deps.pluginEngines.canUse?.(run.controller) !== true))) {
@@ -2081,6 +2134,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       run.forkWorkspaceIds = await timing.measure('resume-workspaces', () =>
         forkWorkspacesFor(guestScopeOf(run.controller, run.relayKey), payload.options.resumeSessionId),
       );
+      const workspaceScope = controllerDir(guestScopeOf(run.controller, run.relayKey));
+      const workspaceSegments = payload.options.resumeSessionId
+        ? await workspaceLayouts.read(workspaceScope, payload.options.resumeSessionId)
+        : payload.acceptsWorkspaceNames
+          ? newWorkspaceSegments(controllerDir(run.controller), payload.workspace.workingDir, payload.workspace.platform)
+          : LEGACY_WORKSPACE_SEGMENTS;
+      run.workspaceSegments = payload.virtualWorkspace ? workspaceSegments : undefined;
       const previousMirrorRoots = run.forkWorkspaceIds.map((id) => path.join(shadowSessionRoot(run.controller, id), 'fs'));
       let guestHome: string | undefined;
       if (run.trust === 'guest') {
@@ -2126,7 +2186,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           const workspacePayload = applicationMcp
             ? { ...payload, projectFiles: [], ancestorFiles: [], importFiles: [], personal: { files: [] } }
             : payload;
-          return prepareShadow(run.controller, workspacePayload, hostSessionId, run.trust, run.kind);
+          return prepareShadow(run.controller, workspacePayload, hostSessionId, run.trust, run.kind, workspaceSegments);
         }),
       );
       run.workspaceDir = sessionRoot;
@@ -2140,6 +2200,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const toolResultsInterceptor = run.kind === 'claude-code'
         ? createProviderToolResultsInterceptor({
             shadowDir,
+            mirrorRoot,
             getClaudeConfigDirs: () => [...claudeConfigDirs],
             isAuthorized: () => !run.closing && deps.isOwnerCurrent(run.owner)
               && deps.isControllerAuthorized(run.controller) && delegatedRunAllowed(run),
@@ -2260,6 +2321,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!deps.bindGuestProviderRoute || !run.providerId) failProviderNotAllowed();
         const checkRelayModel = async (model?: string): Promise<unknown> => {
           const reply = await reverse(run, { type: 'model-access', ...(model ? { model } : {}) }, AbortSignal.timeout(10_000));
+          if (model && reply.type !== 'callback') throw new Error('relay model access check failed');
           const value = reply.type === 'callback' ? reply.value : undefined;
           if (value && typeof value === 'object' && !Array.isArray(value)) {
             const code = (value as { code?: unknown }).code;
@@ -2423,11 +2485,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         );
       }
       run.terminalOwnership = new RemoteTurnTerminalOwnership();
+      const layoutSaved = run.workspaceSegments
+        && workspaceLayouts.record(workspaceScope, [handle.id, handle.requestSessionId], run.workspaceSegments);
       if (run.trust === 'guest' || run.forkWorkspaceIds.length) {
         await timing.measure('session-registration', () =>
           recordGuestSession(run.controller, run.relayKey, hostSessionId, [handle.id, handle.requestSessionId], undefined, run.forkWorkspaceIds),
         );
       }
+      await layoutSaved;
       if (run.closing) return;
       handle.setInteractionResolver(async (request: InteractionRequest) => {
         const reply = await reverse(run, { type: 'interaction', request });
@@ -3902,9 +3967,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       const nextProviderId = method === 'setModel' ? targetProviderId : undefined;
       const currentWindow = run.contextWindowBudget;
+      const currentCompaction = run.compactionPolicy ?? null;
       let nextWindow: Run['contextWindowBudget'];
+      let nextCompaction: ModelCompactionPolicy | null | undefined;
       if ((method === 'setModel' || modelProbe) && typeof args[0] === 'string') {
-        let budgetOptions: { contextWindowBudget?: number | null } | undefined;
+        let budgetOptions: { contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null } | undefined;
         if (currentWindow) {
           const supplied = targetOptions?.contextWindowBudget;
           const requested = supplied === null ? null : normalizeContextWindowBudget(supplied) ?? currentWindow.requested;
@@ -3916,13 +3983,21 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             budgetOptions = { contextWindowBudget: applied };
           }
         }
+        if (targetOptions && Object.hasOwn(targetOptions, 'compactionPolicy')) {
+          const suppliedPolicy = (targetOptions as { compactionPolicy?: unknown }).compactionPolicy;
+          nextCompaction = suppliedPolicy === null ? null : (normalizeWireCompactionPolicy(suppliedPolicy) ?? currentCompaction);
+          budgetOptions = { ...budgetOptions, compactionPolicy: nextCompaction };
+        }
         if (targetProviderId || budgetOptions) {
           callArgs = [args[0], { ...targetOptions, ...budgetOptions,
             ...(targetProviderId ? { providerId: targetProviderId } : {}),
           }, ...args.slice(2)];
         }
       }
-      const windowRequiresRebuild = nextWindow !== undefined && nextWindow.applied !== currentWindow?.applied;
+      const compactionChanged = nextCompaction !== undefined
+        && JSON.stringify(nextCompaction) !== JSON.stringify(currentCompaction);
+      const windowRequiresRebuild = (nextWindow !== undefined && nextWindow.applied !== currentWindow?.applied)
+        || compactionChanged;
       let isAsyncQuestionAnswer = false;
       if (method === 'send' || method === 'steer') {
         const message = await decodeUserMessage(args[0], (data, ext) => writeAttachment(run, data, ext));
@@ -4033,6 +4108,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (nextProviderId && !run.closing) run.providerId = nextProviderId;
       if (method === 'setModel' && typeof args[0] === 'string' && !run.closing) {
         if (nextWindow) run.contextWindowBudget = nextWindow;
+        if (nextCompaction !== undefined) run.compactionPolicy = nextCompaction;
         const effectiveModel = pluginEngineRun ? (currentPluginEngineModel(run, handle) ?? args[0]) : args[0];
         if (pluginEngineRun && (!run.providerId
           || !deps.pluginEngines?.isOffered(run.providerId, run.controller, effectiveModel))) {
@@ -4048,7 +4124,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (runtimeSelectionMutated) run.runtimeSelectionPending = false;
     } catch (error) {
       const info = remoteAgentErrorInfo(error);
-      if (error instanceof TurnDispatchRejectedError) info.code = error.code;
+      if (error instanceof TurnDispatchRejectedError) {
+        info.code = error.code;
+        if ((method === 'send' || method === 'steer') && error.diagnostic === 'acp-image-prompt-too-large') {
+          info.dispatchDiagnostic = error.diagnostic;
+        }
+      }
       if (method === 'send' && run.lastSendCallId === callId) {
         const pluginSendFailure = run.pluginAccountSwitch ? pluginAccountSendFailureOf(error, info) : null;
         const sendFailure = isAccountSendFailure(info) ? info : pluginSendFailure;
@@ -4204,6 +4285,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       ...[...controllers].flatMap((controller) => ['workspaces', 'attachments'].map((dir) => path.join(deps.runsRoot, dir, controllerDir(controller)))),
       ...directPaths,
       ...[...scopes].map((scope) => guestHomeFor(scope)),
+      ...[...scopes].map((scope) => workspaceLayouts.forget(controllerDir(scope))),
     ];
     await Promise.all(targets.map((target) => {
       const removal = fsp.rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -4518,7 +4600,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         };
         const hostSessionId = hostSessionIdFor(controller, request.sessionId);
         const command = parseNativeHistoryCommand(request.command);
-        const workingDir = path.join(shadowSessionRoot(controller, hostSessionId), 'fs', 'workspace', ...Array.from({ length: MAX_ANCESTOR_LEVELS }, () => 'p'));
+        const workingDir = shadowWorkspaceDir(controller, hostSessionId, LEGACY_WORKSPACE_SEGMENTS);
         const backupScope = JSON.stringify(['backup', controller, request.sessionId]);
         if (command.action === 'checkpoint-export') {
           const run = requireRun(controller, command.runId);
@@ -4703,7 +4785,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             if (request.relay) fail('REMOTE_AGENT_UNAVAILABLE', 'the computer running this task is not available right now');
             fail('REMOTE_AGENT_UNSUPPORTED', 'this agent is not available on the computer running this task');
           }
-          const workingDir = path.join(shadowSessionRoot(controller, hostSessionId), 'fs', 'workspace', ...Array.from({ length: MAX_ANCESTOR_LEVELS }, () => 'p'));
+          const sourceSegments = await workspaceLayouts.read(controllerDir(scope), request.sourceSdkSessionId);
+          const workingDir = shadowWorkspaceDir(controller, hostSessionId, sourceSegments);
           const native = await withShadowLock(hostSessionId, async () => {
             await fsp.mkdir(workingDir, { recursive: true });
             assertProvider();
@@ -4731,6 +4814,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                 'the conversation could not be forked on the computer running this task');
             }
           });
+          await workspaceLayouts.record(controllerDir(scope), [native.newSdkSessionId], sourceSegments);
           result = {
             newSdkSessionId: native.newSdkSessionId,
             uuidMap: [...native.uuidMap],
@@ -5764,6 +5848,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       disposal = Promise.allSettled([...stopping, ...runDisposals.values()]).then(async results => {
         unconfirmedNativeStops.clear();
         await guestIndexWrite;
+        await workspaceLayouts.flush();
         if (guestIndexStaleTmpCleanup) await guestIndexStaleTmpCleanup;
         for (const result of results) {
           if (result.status === 'rejected') deps.log?.warn('remote agent disposal failed', { error: String(result.reason) });

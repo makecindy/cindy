@@ -14,6 +14,13 @@ type ScrollHandler = (e: { nativeEvent: { contentOffset: { y: number } } }) => v
 const scrollEvents = vi.hoisted(() => new WeakMap<HTMLElement, {
   scroll?: ScrollHandler; endDrag?: ScrollHandler; momentumEnd?: ScrollHandler;
 }>());
+const navigation = vi.hoisted(() => ({ rawPush: vi.fn(), guardedPush: vi.fn() }));
+const authState = vi.hoisted(() => ({
+  current: { isAuthenticated: false } as {
+    isAuthenticated: boolean;
+    getAccountDeletionAvailability?: () => Promise<{ available: boolean }>;
+  },
+}));
 const windowState = vi.hoisted(() => ({
   geometry: null as WindowGeometry | null,
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
@@ -24,9 +31,11 @@ const wallpaperState = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', async () => {
-  const box = ({ children, style, testID }: { children?: React.ReactNode; style?: unknown; testID?: string }) => {
+  const React = await import('react');
+  type BoxProps = { children?: React.ReactNode; style?: unknown; testID?: string; onClick?: () => void };
+  const box = ({ children, style, testID, onClick }: BoxProps) => {
     const flat = Object.assign({}, ...[style].flat(3).filter(Boolean));
-    return <div data-fill={flat.backgroundColor} data-padding-top={flat.paddingTop} data-testid={testID}>{children}</div>;
+    return <div data-fill={flat.backgroundColor} data-padding-top={flat.paddingTop} data-testid={testID} onClick={onClick}>{children}</div>;
   };
   const Scroll = ({ children, contentOffset, onScroll, onScrollEndDrag, onMomentumScrollEnd, testID }: {
     children?: React.ReactNode; contentOffset?: { y: number }; testID?: string;
@@ -41,8 +50,10 @@ vi.mock('react-native', async () => {
     }, [onScroll, onScrollEndDrag, onMomentumScrollEnd]);
     return <div ref={element} data-testid={testID} onScroll={e => onScroll?.({ nativeEvent: { contentOffset: { y: e.currentTarget.scrollTop } } })}>{children}</div>;
   };
+  const pressable = ({ onPress, ...rest }: Omit<BoxProps, 'onClick'> & { onPress?: () => void }) =>
+    React.createElement(box, { ...rest, onClick: onPress });
   return {
-    View: box, Pressable: box, ScrollView: Scroll, Platform: { get OS() { return layout.os; }, select: (v: Record<string, unknown>) => v[layout.os] ?? v.default },
+    View: box, Pressable: pressable, ScrollView: Scroll, Platform: { get OS() { return layout.os; }, select: (v: Record<string, unknown>) => v[layout.os] ?? v.default },
     StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: windowState.geometry?.width ?? (layout.persistent ? 1024 : 390), height: windowState.geometry?.height ?? 844 }),
   };
 });
@@ -55,7 +66,10 @@ vi.mock('@/platform/AdaptiveWindowContext', () => ({
     barEdge: 'none', regions: [], reservedRegionsSupported: false,
   },
 }));
-vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useRouter: () => ({}) }));
+vi.mock('expo-router', () => ({
+  Stack: { Screen: () => null },
+  useRouter: () => ({ push: navigation.rawPush, replace: vi.fn() }),
+}));
 vi.mock('lucide-react-native', () => ({ ChevronRight: () => null, ChevronDown: () => null, ChevronUp: () => null }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: React.PropsWithChildren) => <span>{children}</span> }));
 vi.mock('@/session/listDisclosureTransition', async () => ({ DisclosureItem: (await import('react-native')).View }));
@@ -67,12 +81,12 @@ vi.mock('@/theme/wallpaper', async importOriginal => ({
 vi.mock('@/theme/WallpaperBackdrop', () => ({ WallpaperBackdrop: () => null }));
 vi.mock('@/session/SessionHeaderNativeControls', () => ({ SessionHeaderNativeBlur: ({ height }: { height: number }) => <div data-testid="settings.headerBlur" data-height={height} /> }));
 vi.mock('@/session/useOptionalHeaderHeight', () => ({ useOptionalHeaderHeight: () => 88 }));
-vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ isAuthenticated: false }) }));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => authState.current }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ status: 'offline' }) }));
 vi.mock('@/device-link/selfHostedRelay', () => ({ useSelfHostedRelay: () => null }));
 vi.mock('@/handheld/handheldMode', () => ({ isHandheldModeSupported: () => false, useHandheldSettings: () => ({}) }));
 vi.mock('@/i18n/useLocale', () => ({ useLocale: () => ({ locale: 'zh-CN', effectiveLocale: 'zh-CN' }) }));
-vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => vi.fn() }));
+vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => navigation.guardedPush }));
 vi.mock('@/session/ResidentHomeList', () => ({ useSessionPaneLayout: () => layout }));
 vi.mock('@/voice-call/mobileVoiceCallStore', () => ({ useMobileVoiceFloatingTopInset: () => 0 }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {} }));
@@ -110,6 +124,9 @@ afterEach(() => {
   windowState.insets = { top: 0, left: 0, right: 0, bottom: 0 };
   wallpaperState.selected = 'none';
   wallpaperState.appearance = { visibility: null, blur: 0 };
+  navigation.rawPush.mockClear();
+  navigation.guardedPush.mockClear();
+  authState.current = { isAuthenticated: false };
 });
 
 it.each([false, true])('shows the setting descriptions in their groups (split=%s)', async split => {
@@ -143,6 +160,39 @@ it('keeps settings group titles and footers transparent over wallpaper while tin
   wallpaperState.appearance = { visibility: 0, blur: 0 };
   page.rerender(<SettingsScreen />);
   expect(page.getByTestId('settings.sharing').querySelector(`[data-fill="${expectedCardFill}"]`)).toBeNull();
+});
+
+describe('settings rows that navigate', () => {
+  it.each([
+    ['settings.sharedTasks.row', { pathname: '/shared-session', params: { mode: 'manage' } }],
+    ['settings.providerShares.row', '/provider-shares'],
+  ] as const)('sends %s through the guarded push and never through the raw router', async (testID, href) => {
+    await i18n.changeLanguage('zh-CN');
+    const page = render(<SettingsScreen />);
+    const row = page.getByTestId(testID);
+    fireEvent.click(row);
+    fireEvent.click(row);
+    expect.soft(navigation.rawPush).not.toHaveBeenCalled();
+    expect.soft(navigation.guardedPush).toHaveBeenCalledTimes(2);
+    expect(navigation.guardedPush).toHaveBeenNthCalledWith(1, href);
+    expect(navigation.guardedPush).toHaveBeenNthCalledWith(2, href);
+  });
+
+  it('sends the delete-account entry through the guarded push and never through the raw router', async () => {
+    authState.current = {
+      isAuthenticated: true,
+      getAccountDeletionAvailability: async () => ({ available: true }),
+    };
+    await i18n.changeLanguage('zh-CN');
+    const page = render(<SettingsScreen />);
+    const entry = await page.findByTestId('settings.deleteAccountButton');
+    fireEvent.click(entry);
+    fireEvent.click(entry);
+    expect.soft(navigation.rawPush).not.toHaveBeenCalled();
+    expect.soft(navigation.guardedPush).toHaveBeenCalledTimes(2);
+    expect(navigation.guardedPush).toHaveBeenNthCalledWith(1, '/account-deletion');
+    expect(navigation.guardedPush).toHaveBeenNthCalledWith(2, '/account-deletion');
+  });
 });
 
 describe('split settings beside the iPad window controls', () => {

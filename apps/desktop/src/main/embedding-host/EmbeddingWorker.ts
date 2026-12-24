@@ -5,7 +5,9 @@ import type { createLogger } from '../logger';
 import type { DbClient } from '../localDb/client/DbClient';
 import {
   getProvider,
+  isProviderPaused,
   isProviderSuspended,
+  listPausedProviderSources,
   listSuspendedProviderSources,
   setProviderSuspended,
   type EmbeddingJobForProvider,
@@ -131,11 +133,13 @@ export class EmbeddingWorker {
     this.suspendedWarned = false;
 
     const now = Date.now();
-    const suspendedSources = listSuspendedProviderSources();
+    const excludedSources = [
+      ...new Set([...listSuspendedProviderSources(), ...listPausedProviderSources()]),
+    ];
     const sourceFilter =
-      suspendedSources.length === 0
+      excludedSources.length === 0
         ? ''
-        : ` AND source NOT IN (${suspendedSources.map(() => '?').join(',')})`;
+        : ` AND source NOT IN (${excludedSources.map(() => '?').join(',')})`;
 
     const jobs = await this.opts.getDbClient().query<JobRow>(
       `SELECT rowid, source, source_id, chunk_index, model_id, vec_table, attempts
@@ -143,7 +147,7 @@ export class EmbeddingWorker {
           WHERE status = 'pending' AND scheduled_at <= ?${sourceFilter}
           ORDER BY scheduled_at ASC
           LIMIT ?`,
-      [now, ...suspendedSources, BATCH_SIZE],
+      [now, ...excludedSources, BATCH_SIZE],
     );
 
     this.lastTickAt = now;
@@ -167,7 +171,7 @@ export class EmbeddingWorker {
 
     for (const [source, sourceJobs] of bySource.entries()) {
       if (this.aborted) return;
-      if (isProviderSuspended(source)) continue;
+      if (isProviderSuspended(source) || isProviderPaused(source)) continue;
       const provider = getProvider(source);
       if (!provider) {
         this.opts.log.warn(
@@ -189,7 +193,7 @@ export class EmbeddingWorker {
         }));
         texts = await provider.getTextsForJobs(arg);
       } catch (err) {
-        if (isProviderSuspended(source)) continue;
+        if (isProviderSuspended(source) || isProviderPaused(source)) continue;
         this.opts.log.error(
           JSON.stringify({
             event: 'embeddingWorker.provider.failed',
@@ -206,7 +210,7 @@ export class EmbeddingWorker {
         continue;
       }
       if (this.aborted) return;
-      if (isProviderSuspended(source)) continue;
+      if (isProviderSuspended(source) || isProviderPaused(source)) continue;
       const textByRowid = new Map(texts.map((t) => [t.rowid, t.text]));
 
       const noTextJobs = sourceJobs.filter((j) => (textByRowid.get(j.rowid) ?? null) === null);
@@ -220,6 +224,11 @@ export class EmbeddingWorker {
       const liveJobs = sourceJobs.filter((j) => (textByRowid.get(j.rowid) ?? null) !== null);
       if (liveJobs.length === 0) continue;
 
+      let sendBlocked = false;
+      const canSend = (): boolean => {
+        sendBlocked ||= this.aborted || isProviderSuspended(source) || isProviderPaused(source);
+        return !sendBlocked;
+      };
       const byModel = groupBy(liveJobs, (j) => j.model_id);
       for (const [modelId, modelJobs] of byModel.entries()) {
         if (this.opts.isRouteSuspended?.(modelId as string)) {
@@ -232,9 +241,13 @@ export class EmbeddingWorker {
           );
           continue;
         }
+        if (!canSend()) break;
         const inputs = modelJobs.map((j) => textByRowid.get(j.rowid) as string);
         try {
-          const res = await this.opts.getClient().embed({ texts: inputs, model: modelId as never });
+          const res = await this.opts.getClient().embed(
+            { texts: inputs, model: modelId as never },
+            canSend,
+          );
           if (res.embeddings.length !== modelJobs.length) {
             throw new Error(
               `embedding count mismatch: got ${res.embeddings.length}, want ${modelJobs.length}`,
@@ -255,7 +268,7 @@ export class EmbeddingWorker {
             }),
           );
         } catch (err) {
-          if (isProviderSuspended(source)) break;
+          if (!canSend()) break;
           const code = err instanceof EmbeddingError ? err.code : 'UNKNOWN';
           const msg = err instanceof Error ? err.message : String(err);
           this.opts.log.error(
@@ -269,11 +282,10 @@ export class EmbeddingWorker {
             }),
           );
           const terminal =
-            code === 'INVALID_MODEL' && !this.aborted
-              ? await this.probeModelLevelInvalidModel(source, modelId as string)
+            code === 'INVALID_MODEL'
+              ? await this.probeModelLevelInvalidModel(source, modelId as string, canSend)
               : false;
-          if (this.aborted) return;
-          if (isProviderSuspended(source)) break;
+          if (!canSend()) break;
           const fc = await this.recordFailureBatch(modelJobs, `[${code}] ${msg}`, terminal);
           failCount += fc;
           if (terminal && !isProviderSuspended(source)) {
@@ -290,6 +302,7 @@ export class EmbeddingWorker {
           }
         }
       }
+      if (this.aborted) return;
     }
 
     this.opts.log.info(
@@ -302,12 +315,16 @@ export class EmbeddingWorker {
     );
   }
 
-  private async probeModelLevelInvalidModel(source: string, modelId: string): Promise<boolean> {
+  private async probeModelLevelInvalidModel(
+    source: string,
+    modelId: string,
+    canSend: () => boolean,
+  ): Promise<boolean> {
     try {
       await this.opts.getClient().embed({
         texts: [`cindy embedding probe ${Date.now()}`],
         model: modelId as never,
-      });
+      }, canSend);
       this.opts.log.warn(
         JSON.stringify({
           event: 'embeddingWorker.invalidModelProbe.requestLevel',

@@ -168,6 +168,7 @@ export async function shareDirectoryFixture(t: TestContext, settingsAuthority: '
   const worktree = createHostWorktreeLifecycle(group.profile);
   const build = (hook: LinkHook) => createHostDeviceLink({
     profileDir: group.profile, worktree, version: 'fixture', settingsAuthority,
+    readDeviceInfo: async () => ({ osVersion: 'fixture' }),
     revocationEvidence: () => evidence.format === undefined ? undefined : { format: evidence.format, counts: { ...evidence.counts } },
     ...options.desktopSettings ? { desktopSettings: (store, closeEpochs) => options.desktopSettings!(store, closeEpochs, group.profile) } : {},
     ...hook,

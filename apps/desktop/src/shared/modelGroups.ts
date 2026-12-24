@@ -383,6 +383,7 @@ export interface ModelGroupsConfig {
   autoStrategy?: Record<string, ModelGroupStrategy>;
   autoSwitchOff?: string[];
   autoReservePercent?: Record<string, number>;
+  autoEffort?: Record<string, ModelGroupEffort>;
   autoSources?: Record<string, ModelGroupSource[]>;
   autoExceptions?: Record<string, ModelGroupException[]>;
   autoModelPriorities?: Record<string, number>;
@@ -518,7 +519,7 @@ export interface ModelGroupAppliedException {
 }
 
 export type ModelGroupResolveResult = {
-  sharedQuotaAccounts?: Record<string, Pick<ProviderShareQuotaAccount, 'state' | 'windows'>[]>;
+  sharedQuotaAccounts?: Record<string, Pick<ProviderShareQuotaAccount, 'state' | 'windows' | 'capacityTier'>[]>;
   decisionId?: string;
   supportsDeferredSessionSelection?: true;
 } & (
@@ -1072,6 +1073,11 @@ export function normalizeModelGroupsConfig(raw: unknown): ModelGroupsConfig {
     .map(([id, percent]) => [id, sanitizeModelGroupReservePercent(percent)] as const)
     .filter((entry): entry is readonly [string, number] => entry[1] !== undefined)
     .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, number>;
+  const autoEffort = Object.fromEntries(Object.entries(value.autoEffort && typeof value.autoEffort === 'object' ? value.autoEffort : {})
+    .filter(([id]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id)
+    .map(([id, effort]) => [id, typeof effort === 'string' ? effort.trim() : ''] as const)
+    .filter((entry): entry is readonly [string, ModelGroupEffort] => (MODEL_GROUP_EFFORTS as readonly string[]).includes(entry[1]))
+    .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, ModelGroupEffort>;
   const autoSources = Object.fromEntries(Object.entries(value.autoSources && typeof value.autoSources === 'object' ? value.autoSources : {})
     .filter(([id]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id)
     .map(([id, sources]) => [id, normalizeSources(sources)] as const)
@@ -1094,6 +1100,7 @@ export function normalizeModelGroupsConfig(raw: unknown): ModelGroupsConfig {
     ...(Object.keys(autoName).length > 0 ? { autoName } : {}),
     ...(autoSwitchOff.length > 0 ? { autoSwitchOff } : {}),
     ...(Object.keys(autoReservePercent).length > 0 ? { autoReservePercent } : {}),
+    ...(Object.keys(autoEffort).length > 0 ? { autoEffort } : {}),
     ...(Object.keys(autoStrategy).length > 0 ? { autoStrategy } : {}),
     ...(Object.keys(autoSources).length > 0 ? { autoSources } : {}),
     ...(Object.keys(autoExceptions).length > 0 ? { autoExceptions } : {}),

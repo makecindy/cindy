@@ -21,4 +21,7 @@ const invitation = entry?.skills?.some(skill => skill.actions?.includes('ohos.wa
   skill.entities?.includes('entity.system.browsable') && skill.uris?.some(uri =>
     uri.scheme === 'cindycn' && uri.host === 'shared-task' && uri.path === 'join'));
 assert.ok(invitation, 'The installed entry ability must accept cindycn://shared-task/join');
+const fileOpen = entry?.skills?.some(skill => skill.actions?.includes('ohos.want.action.viewData') &&
+  skill.uris?.some(uri => uri.scheme === 'file' && uri.linkFeature === 'FileOpen' && uri.utd === 'com.adobe.pdf'));
+assert.ok(fileOpen, 'The installed entry ability must accept file viewData with linkFeature FileOpen');
 console.log(`${manifest.app.bundleName} ${manifest.app.versionName}: verified ${files.length} packaged resources`);

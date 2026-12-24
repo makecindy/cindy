@@ -947,6 +947,39 @@ describe('local application authorization and lifecycle', () => {
     expect((await changed.pair()).response.result.token).toBeUndefined();
     expect(changed.server().connections()).toEqual([]);
   });
+  it('advertises and serves pairing methods before authorization', async () => {
+    const f = await fixture({
+      approve: (signal) =>
+        new Promise<boolean>((resolve) =>
+          signal.addEventListener('abort', () => resolve(false), { once: true }),
+        ),
+    });
+    const methods = (await f.rpc('capabilities')).result.methods as string[];
+    for (const name of ['connect/start', 'connect/poll', 'connect/cancel'])
+      expect(methods.filter((method) => method === name)).toHaveLength(1);
+    for (const name of [
+      'models',
+      'session/open',
+      'send',
+      'steer',
+      'interrupt',
+      'instructions',
+      'events',
+      'tool/reply',
+      'session/close',
+      'connect/revoke',
+    ])
+      expect(methods).toContain(name);
+    const pair = (await f.rpc('connect/start', { client: 'HHH' })).result;
+    expect(pair.id).toEqual(expect.any(String));
+    expect((await f.rpc('connect/poll', { id: pair.id, claim: pair.claim })).result).toEqual({
+      state: 'waiting',
+    });
+    expect(await f.rpc('connect/cancel', { id: pair.id, claim: pair.claim })).toEqual({ result: {} });
+    expect((await f.rpc('connect/poll', { id: pair.id, claim: pair.claim })).error.code).toBe(
+      'PAIR_EXPIRED',
+    );
+  });
   it('cancels the native consent when HHH abandons pairing without creating a grant', async () => {
     let signal: AbortSignal | undefined;
     const f = await fixture({

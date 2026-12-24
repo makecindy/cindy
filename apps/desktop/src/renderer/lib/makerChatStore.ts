@@ -1,4 +1,6 @@
 import { omittedImageName } from './omittedImageName';
+import { isCompactingWorkingStatus } from '../../shared/workingStatus';
+import { readSucceededBackgroundCommandIds } from './backgroundCommandWakeup';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
@@ -7,7 +9,10 @@ import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-s
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { isExecutionPausedLocks, isHiddenPendingQueueClientId, isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
-import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
+import {
+  hasUnpausedQueuedInput,
+  resolveWorkdirBlockedQueueHeadClientId,
+} from '@/features/cc-agent/lib/queuedInputStatus';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
 import { isMemberTokenLimitPaused } from '../../shared/providerShareBudget';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
@@ -40,7 +45,27 @@ import { createPluginSecretPresentation, createPluginConnectionPresentation } fr
 import { TOOL_RESULT_PERSIST_CONTENT_LIMIT } from '../../shared/toolResultPersistCap';
 import { parsePluginConnectionInput, type InputHandoffSnapshot } from '@cindy/device-link';
 
-import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController, historyAfter, historyViewErrorCode, isHistoryViewUnavailable, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries, historyPrefetchVersion, historySnapshotCovers, historySnapshotForCache, selectHistoryPrefetchSessions, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
+import {
+  HISTORY_VIEW_VERSION,
+  HISTORY_WORK_PATCH_CHANNEL,
+  HistoryViewController,
+  classifyHistoryPrefetchError,
+  createHistoryPrefetchNegativeCache,
+  extractRemoteHistoryError,
+  historyAfter,
+  historyViewErrorCode,
+  isHistoryViewUnavailable,
+  mapHistoryViewMessages,
+  historyViewLeaves,
+  historyWorkSummaries,
+  historyPrefetchVersion,
+  historySnapshotCovers,
+  historySnapshotForCache,
+  selectHistoryPrefetchSessions,
+  type HistoryViewPage,
+  type HistoryDetailPage,
+  type HistoryWorkPatch,
+} from '@cindy/maker-shared/message-window';
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
@@ -56,7 +81,6 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { isPluginInstanceKey } from '../../shared/pluginIdentity';
-import { dbToMakerAgentKind } from '../../shared/agentKindConversion';
 import { isPluginEngineKind, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
 import {
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
@@ -83,6 +107,7 @@ import {
   markCodexPlanTurnFailed,
 } from '@cindy/maker-shared/message-render';
 import {
+  mergeAgentTaskUpdate,
   normalizeAgentTaskTerminalStatus,
   normalizeSubagentLastToolSummary,
   normalizeSubagentRecentActivities,
@@ -130,7 +155,13 @@ import type {
   AgentInputReference,
 } from '../../shared/agentInputQueue';
 import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdit } from '../../shared/manualQueueEdit';
-import { normalizeAgentInputClearBoundaryMs, queueDispatchRow, queueRowAtFront } from '../../shared/agentInputQueue';
+import {
+  getAgentInputAttachmentBlockType,
+  normalizeAgentInputClearBoundaryMs,
+  queueDispatchRow,
+  queueRowAtFront,
+} from '../../shared/agentInputQueue';
+import { isModelImageInputUnsupportedError } from '../../shared/inputError';
 import { hasUserVisibleText } from '../../shared/visibleText';
 import { readReviewRunMeta } from '../../shared/reviewRun';
 import { sharedProviderCredentialTrustInfo, type SharedProviderCredentialTrustInfo } from '../../shared/providerShareCredentialConsent';
@@ -198,7 +229,7 @@ import { setMirrorEffort, setMirrorFast } from '@/state/deviceLinkModelMirror';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import type { Effort } from '@/lib/userPreferences.types';
 import { emitAutoTitlePreview, emitAutoTitlePreviewCleared, emitPatch } from '@/lib/sessionsBus';
-import { clearSessionStarting, markSessionStarting, noteStartingTerminal } from '@/lib/sessionStartingStore';
+import { clearSessionStarting, getStartingInputClientId, markSessionStarting, noteStartingTerminal } from '@/lib/sessionStartingStore';
 import { createLogger } from '@/lib/logger';
 import {
   traceRemoteSendAccepted,
@@ -258,6 +289,7 @@ import {
 import type { IssueHarness } from '../../shared/issueRuntimeMetadata';
 import { resolveStaleCodexSubscriptionValueEstimate } from '../../shared/codexSubscriptionValue';
 import { normalizeTurnUsageDetails, type TurnUsageDetails } from '../../shared/turnUsageDetails';
+import { mediaValueEstimates } from '../../shared/mediaValueEstimates';
 import {
   legacyUsdMoney,
   normalizeRegionalMoney,
@@ -294,6 +326,10 @@ import {
   materializeAnnotatedAttachmentsForSend,
   needsAnnotationMaterialize,
 } from '@/lib/annotationBurnIn';
+import {
+  persistAnnotationMarks,
+  readPersistedAnnotationMarks,
+} from '@cindy/maker-shared/image-annotation-marks';
 import {
   annotationStrokesEqual,
   queuedAnnotationEditMeta,
@@ -427,6 +463,7 @@ function maintenanceInputRefused(error: unknown): boolean {
 
 export function remoteErrorMessageForBanner(error: unknown): string {
   const msg = error instanceof Error ? error.message : String(error);
+  if (extractIpcError(error)?.code === 'ATTACHMENT_SOURCE_UNAVAILABLE') return msg;
   if (maintenanceInputRefused(error)) return i18n.t('newChat.remoteOutbox.maintenanceRetry');
   const held = hostProfileHoldI18nKey(msg, 'send');
   if (held) return i18n.t(held);
@@ -491,6 +528,7 @@ function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandof
 }
 
 export interface ChatMessage {
+  persistedAgentKind?: Message['agentKind'];
   acp?: AcpToolPresentation;
   unsentInputReceivedAt?: number;
   cacheReceipt?: HistoryCacheReceipt;
@@ -519,6 +557,7 @@ export interface ChatMessage {
   payloadCompacted?: true;
   agentTaskStatus?: AgentTaskTerminalStatus;
   observedThinking?: string | null;
+  piToolResultUnconfirmed?: true;
   planUpdatedAtMs?: number;
   terminalPlanSnapshot?: boolean;
   terminalPlanAtMs?: number;
@@ -614,6 +653,7 @@ export interface ChatMessage {
   diagnosticOnly?: boolean;
   isSyntheticTrigger?: boolean;
   isContinuationTrigger?: boolean;
+  succeededBackgroundCommandIds?: string;
   images?: Array<ImageRef | { base64: string; mimeType: string; originalName?: string }>;
   files?: Array<{ name: string; path: string }>;
   retryFiles?: AttachedFile[];
@@ -630,6 +670,7 @@ export interface ChatMessage {
   userTurnMoney?: RegionalMoney;
   userTurnCostIsEstimate?: boolean;
   turnUsageDetails?: TurnUsageDetails;
+  mediaValueEstimates?: RegionalMoney[];
   modelMismatch?: { selected: string; actual: string; providerName?: string };
   remoteContentTruncated?: boolean;
   remoteRowsTrimmed?: boolean;
@@ -665,6 +706,7 @@ export interface AgentTaskUpdate {
   receiverThreadIds?: string[];
   workflowProgress?: WorkflowProgressEntry[];
   createdAt?: string;
+  runStartedAt?: string;
   updatedAt?: string;
 }
 
@@ -893,6 +935,7 @@ interface RemoteOptimisticSendRecord {
   needsDeliveryProof?: boolean;
   retryProofCurrent?: () => boolean;
   receiptEpoch?: number;
+  messageRemoval?: symbol;
   beforeEnqueue?: () => Promise<boolean>;
   preflightCompleted: boolean;
   materializationPending: boolean;
@@ -1458,6 +1501,7 @@ function registerRemoteOptimisticSend(
   if (!skipOutboxPersist) {
     record.outboxPersistence = persistRemoteOutboxMessage({
       deviceId,
+      companionId: isScopedPeer(deviceId) ? undefined : remoteProjectsStore.getRemoteCompanionId(sessionId, deviceId),
       sessionId,
       clientId: queued.clientId,
       deliveryMode,
@@ -1648,6 +1692,7 @@ function markRemoteOptimisticSendAccepted(
   record.phase = 'accepted';
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
+  remoteProjectsStore.settleOutboxOrigin(sessionId, clientId);
   removeRemoteOutboxMessage(sessionId, clientId);
   const onAccepted = record.onRemoteAccepted;
   record.onRemoteAccepted = undefined;
@@ -1888,6 +1933,7 @@ function clearRemoteOptimisticSend(
     !opts?.keepPersisted &&
     (deleted || opts?.forceRemovePersisted || hasPersistedRemoteOutboxMessage(sessionId, clientId))
   ) {
+    remoteProjectsStore.settleOutboxOrigin(sessionId, clientId);
     removeRemoteOutboxMessage(
       sessionId,
       clientId,
@@ -1919,6 +1965,7 @@ function clearRemoteOptimisticSendsForSession(
     !opts?.keepPersisted &&
     (deleted || opts?.forceRemovePersisted || hasPersistedRemoteOutboxSession(sessionId))
   ) {
+    remoteProjectsStore.settleOutboxOrigin(sessionId, null);
     removeRemoteOutboxSession(
       sessionId,
       opts?.forceRemovePersisted ? { force: true } : undefined,
@@ -2069,6 +2116,7 @@ export function invalidateLiveIngressForDataOwnerBoundary(): void {
   clearAllRemoteMessageRepairTimers();
   steerImageNames.clear();
   remoteHistoryPrefetchedAt.clear();
+  remoteHistoryPrefetchNegativeCache.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
   pendingDeferredLightSessions.clear();
@@ -2331,7 +2379,7 @@ type HiddenFailure = Pick<AgentInputProjection,
 
 export interface SessionChatState {
   remoteQueueSnapshot?: AgentInputProjection['queueSnapshot'];
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   agentSwitchIntent: AgentSwitchIntentRecord | null;
   agentSwitchIntentRev: number;
   remoteHostId: string | null;
@@ -2368,6 +2416,7 @@ export interface SessionChatState {
   hostErrorTailRecoveryId?: string;
   errorInstanceId?: string;
   errorPersistId: string | null;
+  liveErrorPersistedRow: ChatMessage | null;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   usageLimitWait: { resumeAt: number } | null;
@@ -2459,6 +2508,7 @@ export type SessionChatLightState = Pick<
   | 'errorCanContinue'
   | 'errorInstanceId'
   | 'errorPersistId'
+  | 'liveErrorPersistedRow'
   | 'disposedErrorPersistId'
   | 'credentialSwitchWait'
   | 'usageLimitWait'
@@ -2508,6 +2558,7 @@ export type SessionChatLightState = Pick<
   historyWindowHasIsland: boolean;
   queueHeadRetry: boolean;
   inputNotDispatched: boolean;
+  blockedQueueHeadClientId: string | null;
   failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
 };
@@ -2586,6 +2637,7 @@ function createInitialState(): SessionChatState {
     activeTurnRetryText: null,
     errorRetryText: null,
     errorPersistId: null,
+    liveErrorPersistedRow: null,
     disposedErrorPersistId: null,
     credentialSwitchWait: null,
     usageLimitWait: null,
@@ -2679,6 +2731,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   activeTurnRetryText: null,
   errorRetryText: null,
   errorPersistId: null,
+  liveErrorPersistedRow: null,
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
@@ -2765,6 +2818,7 @@ export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
   historyWindowHasIsland: false,
   queueHeadRetry: false,
   inputNotDispatched: false,
+  blockedQueueHeadClientId: null,
   worktreeRestoreRecheckKey: null,
 });
 
@@ -2879,6 +2933,7 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.errorCanContinue !== next.errorCanContinue ||
     prev.errorInstanceId !== next.errorInstanceId ||
     prev.errorPersistId !== next.errorPersistId ||
+    prev.liveErrorPersistedRow !== next.liveErrorPersistedRow ||
     prev.disposedErrorPersistId !== next.disposedErrorPersistId ||
     prev.credentialSwitchWait !== next.credentialSwitchWait ||
     prev.usageLimitWait !== next.usageLimitWait ||
@@ -3110,6 +3165,9 @@ interface LocalHistoryClear {
   boundary: number;
   deferredPatch?: string;
   received: Set<string>;
+  finishedTaskKeys?: Map<string, number>;
+  finishedPiRuns?: Set<string>;
+  taskSnapshot?: 'queued' | 'read';
   owner: DataOwnerGeneration;
 }
 
@@ -3119,6 +3177,46 @@ function currentLocalHistoryClear(sessionId: string): LocalHistoryClear | undefi
   const clear = localHistoryClears.get(sessionId);
   return clear && isDataOwnerGenerationCurrent(clear.owner) && !getStickySessionDeviceId(sessionId)
     ? clear : undefined;
+}
+
+const MAX_CLEARED_TASK_KEYS = 512;
+
+let clearedTaskFinishSequence = 0;
+
+function rememberFinishedTask(keys: Map<string, number>, key: string, sequence = ++clearedTaskFinishSequence): void {
+  keys.delete(key);
+  keys.set(key, sequence);
+  if (keys.size > MAX_CLEARED_TASK_KEYS) keys.delete(keys.keys().next().value!);
+}
+
+function piRunKey(taskKey: string, startedAt: string): string {
+  return JSON.stringify([taskKey, Date.parse(startedAt)]);
+}
+
+function rememberFinishedPiRun(clear: LocalHistoryClear, key: string, startedAt: string): void {
+  const runs = clear.finishedPiRuns ??= new Set();
+  const runKey = piRunKey(key, startedAt);
+  runs.delete(runKey);
+  runs.add(runKey);
+  if (runs.size > MAX_CLEARED_TASK_KEYS) runs.delete(runs.values().next().value!);
+}
+
+function appliedClearBoundary(sessionId: string): number | undefined {
+  const clear = currentLocalHistoryClear(sessionId);
+  return clear && !clear.pending ? clear.boundary : undefined;
+}
+
+function dropEndedClearedTasks(sessionId: string, state: SessionChatState): SessionChatState {
+  const clear = currentLocalHistoryClear(sessionId);
+  if (!clear || clear.pending || !state.taskUpdates?.size) return state;
+  const kept = [...state.taskUpdates].filter(([key, task]) => {
+    if (task.status === 'running' || Date.parse(task.createdAt ?? '') > clear.boundary) return true;
+    clear.finishedTaskKeys ??= new Map();
+    rememberFinishedTask(clear.finishedTaskKeys, key);
+    if (task.runStartedAt) rememberFinishedPiRun(clear, key, task.runStartedAt);
+    return false;
+  });
+  return kept.length === state.taskUpdates.size ? state : { ...state, taskUpdates: new Map(kept) };
 }
 
 function visibleHistoryRows(sessionId: string, rows: Message[]): Message[] {
@@ -3137,11 +3235,14 @@ function applyLocalHistoryClearPatch(sessionId: string, clearedAt: string): void
   }
   if (current && boundary <= current.boundary) return;
 
+  const afterClear = (row: { createdAt?: string }) => Date.parse(row.createdAt ?? '') > boundary;
   localHistoryClears.set(sessionId, {
     pending: false, boundary, owner: getDataOwnerGeneration(), received: new Set(),
+    finishedTaskKeys: current?.finishedTaskKeys,
+    finishedPiRuns: current?.finishedPiRuns,
+    taskSnapshot: current?.taskSnapshot === 'queued' && backgroundTaskReconcileTimers.has(sessionId) ? 'queued' : undefined,
   });
   noteRendererClearBoundary(sessionId, clearedAt);
-  const afterClear = (row: ChatMessage) => Date.parse(row.createdAt ?? '') > boundary;
   const cards = windowSystemCards.get(sessionId);
   if (cards) {
     for (const [id, card] of cards) if (!afterClear(card)) cards.delete(id);
@@ -3154,6 +3255,7 @@ function applyLocalHistoryClearPatch(sessionId: string, clearedAt: string): void
   setState(sessionId, state => ({
     ...state,
     messages: state.messages.filter(afterClear),
+    taskUpdates: new Map(state.taskUpdates),
     historyWindowIslands: EMPTY_WINDOW_ISLANDS,
     isLoadingMore: false,
     hasMoreMessages: false,
@@ -4255,6 +4357,36 @@ function applyErrorPersistedDirtySignal(sessionId: string, persistId?: string, i
   }));
 }
 
+function loadActivePiPersistedErrorRow(sessionId: string, persistId: string): void {
+  const state = sessions.get(sessionId);
+  if (!state || !_activeViewSessions.has(sessionId) || state.agentKind !== 'pi'
+    || state.remoteHostId || getStickySessionDeviceId(sessionId) || !state.error) return;
+  if (state.errorPersistId !== persistId) {
+    const pending = _deferredTurnErrorPersist.get(sessionId);
+    if (pending && !state.errorPersistId) {
+      void pending.promise.then(id => {
+        if (id === persistId) loadActivePiPersistedErrorRow(sessionId, persistId);
+      });
+    }
+    return;
+  }
+  if (state.liveErrorPersistedRow?.clientId === persistId) return;
+  const owner = getDataOwnerGeneration();
+  const incarnation = sessionIncarnations.get(sessionId);
+  const epoch = _liveErrorEpoch.get(sessionId) ?? 0;
+  void messageService.aroundClientId(sessionId, persistId, { radius: 0 }).then(rows => {
+    const current = sessions.get(sessionId);
+    if (!isDataOwnerGenerationCurrent(owner) || sessionIncarnations.get(sessionId) !== incarnation
+      || (_liveErrorEpoch.get(sessionId) ?? 0) !== epoch || !_activeViewSessions.has(sessionId)
+      || current?.agentKind !== 'pi' || current.remoteHostId || getStickySessionDeviceId(sessionId)
+      || !current.error || current.errorPersistId !== persistId) return;
+    const row = rows.find(item => item.sessionId === sessionId && item.clientId === persistId && item.role === 'error');
+    const mapped = row ? mapServerMessages([row])[0] : undefined;
+    if (!mapped || mapped.role !== 'error') return;
+    setState(sessionId, s => ({ ...s, liveErrorPersistedRow: mapped }));
+  }).catch((err: unknown) => log.warn('read active persisted error row failed:', err));
+}
+
 function leaveView(sessionId: string): void {
   const count = _activeViewSessions.get(sessionId);
   if (!count) return;
@@ -4573,6 +4705,7 @@ function setState(
   const prev = existing ?? createInitialState();
   let next = updater(prev);
   if (next === prev) return;
+  if (next.taskUpdates !== prev.taskUpdates) next = dropEndedClearedTasks(sessionId, next);
   if (next.hiddenFailure && !next.recoverableError) next = { ...next, hiddenFailure: undefined };
   if (next.errorCanContinue && (!next.error || (!opts.fromInputProjection
     && prev.hiddenFailure?.error !== next.error
@@ -4591,6 +4724,11 @@ function setState(
     _liveErrorEpoch.set(sessionId, (_liveErrorEpoch.get(sessionId) ?? 0) + 1);
   }
   let disposedTailOnHistoryLoad: string | null = null;
+  if ((prev.error !== next.error || prev.errorPersistId !== next.errorPersistId
+    || prev.errorInstanceId !== next.errorInstanceId)
+    && next.liveErrorPersistedRow) {
+    next = { ...next, liveErrorPersistedRow: null };
+  }
   if (_disposedLiveErrorIntents.size > 0) {
     invalidateDisposedLiveErrorIntentOnTransition(sessionId, prev, next);
     if (!prev.historyLoaded && next.historyLoaded && !next.error) {
@@ -5647,6 +5785,7 @@ function hydratePersistedMessage(
   for (const field of [
     'automationOrigin', 'sourceDevice', 'sourcePlugin', 'sourceGroup', 'dispatchRoute',
     'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId', 'sharedAuthorAccountId',
+    'succeededBackgroundCommandIds',
   ] as const) {
     if (persisted[field] === undefined) delete hydrated[field];
   }
@@ -5918,8 +6057,11 @@ function normalizeAgentTaskUpdate(
   const workflowProgress = normalizeWorkflowProgressEntries(raw.workflowProgress);
   const lastToolSummary = normalizeSubagentLastToolSummary(raw.lastToolSummary);
   const recentActivities = normalizeSubagentRecentActivities(raw.recentActivities);
+  const reportsRunStart = provider === 'pi' && raw.taskType === 'pi_subagent' &&
+    typeof raw.createdAt === 'string' && Number.isFinite(Date.parse(raw.createdAt));
   return {
     provider,
+    ...(reportsRunStart ? { runStartedAt: raw.createdAt as string } : {}),
     ...(provider === 'acp' ? { reportedActivity: reportedSubagentActivity(raw.reportedActivity) } : {}),
     taskId: taskId ?? parentToolUseId!,
     ...(parentToolUseId ? { parentToolUseId } : {}),
@@ -5928,7 +6070,7 @@ function normalizeAgentTaskUpdate(
     ...(typeof raw.description === 'string' && raw.description
       ? { description: raw.description }
       : {}),
-    ...(typeof raw.summary === 'string' && raw.summary ? { summary: raw.summary } : {}),
+    ...(typeof raw.summary === 'string' && (raw.summary || provider === 'acp') ? { summary: raw.summary } : {}),
     ...(typeof raw.outputFile === 'string' && raw.outputFile ? { outputFile: raw.outputFile } : {}),
     ...(usage && Object.keys(usage).length > 0 ? { usage } : {}),
     ...(typeof raw.lastToolName === 'string' && raw.lastToolName
@@ -5966,35 +6108,6 @@ function normalizeAgentTaskUpdate(
   };
 }
 
-function mergeAgentTaskUpdate(
-  prev: AgentTaskUpdate | undefined,
-  next: AgentTaskUpdate,
-): AgentTaskUpdate {
-  if (!prev) return next;
-  const hasNewToolActivity = next.lastToolName !== undefined || next.recentActivities !== undefined;
-  const lastToolSummary = next.lastToolSummary !== undefined
-    ? next.lastToolSummary
-    : hasNewToolActivity
-      ? undefined
-      : prev.lastToolSummary;
-  return {
-    ...prev,
-    ...next,
-    usage: next.usage ?? prev.usage,
-    title: next.title ?? prev.title,
-    description: next.description ?? prev.description,
-    summary: next.summary ?? prev.summary,
-    outputFile: next.outputFile ?? prev.outputFile,
-    lastToolName: next.lastToolName ?? prev.lastToolName,
-    lastToolSummary,
-    recentActivities: next.recentActivities ?? prev.recentActivities,
-    workflowProgress: next.workflowProgress ?? prev.workflowProgress,
-    createdAt: prev.createdAt ?? next.createdAt,
-    model: next.model === null ? null : (next.model ?? prev.model),
-    updatedAt: next.updatedAt ?? prev.updatedAt,
-  };
-}
-
 const WAKE_AGENT_TASK_TYPES: ReadonlySet<string> = new Set(['local_agent', 'local_workflow']);
 
 function isWakeAgentTask(task: AgentTaskUpdate): boolean {
@@ -6003,6 +6116,10 @@ function isWakeAgentTask(task: AgentTaskUpdate): boolean {
     typeof task.taskType === 'string' &&
     WAKE_AGENT_TASK_TYPES.has(task.taskType)
   );
+}
+
+function isFinishedAgentTask(task: AgentTaskUpdate): boolean {
+  return task.status === 'completed' || task.status === 'failed';
 }
 
 function hasRunningWakeTask(state: SessionChatState): boolean {
@@ -6253,6 +6370,22 @@ export function handleStreamEvent(
       ? stateBeforeReconnectCleanup
       : { ...stateBeforeReconnectCleanup, messages: messagesAfterReconnectCleanup };
   const incomingMeta = event.agentMeta ?? null;
+  const isSubagentProgressEvent =
+    typeof incomingMeta?.parentUuid === 'string' && incomingMeta.parentUuid.length > 0;
+  const compactingFallbackStatus =
+    isSubagentProgressEvent
+      ? null
+      : event.type === 'compact_boundary'
+        ? 'Thinking...'
+        : event.turnScope === 'background'
+          ? null
+          : event.type === 'text'
+            ? 'Generating...'
+            : event.type === 'thinking'
+              ? 'Thinking...'
+              : event.type === 'tool_use'
+                ? 'Working...'
+                : null;
   const phaseData = event.data as { phase?: unknown; runtimeRecovery?: boolean } | undefined;
   const assistantPhase = phaseData?.runtimeRecovery === true
     ? 'commentary'
@@ -6279,6 +6412,8 @@ export function handleStreamEvent(
   });
   let cachedAssistantMetaFields: ReturnType<typeof buildAssistantMetaFields> | undefined;
   const getAssistantMetaFields = () => (cachedAssistantMetaFields ??= buildAssistantMetaFields());
+  let skipCompactingFallback = false;
+  const reduced = ((): SessionChatState => {
   switch (event.type) {
     case 'text': {
       const { text, isFinal, isFullText } = event.data as {
@@ -6386,6 +6521,7 @@ export function handleStreamEvent(
             !last.isStreaming &&
             (!event.persistId || last.clientId === event.persistId)
           ) {
+            skipCompactingFallback = true;
             return textState;
           }
 
@@ -6587,6 +6723,35 @@ export function handleStreamEvent(
       const existing = [...keys]
         .map((key) => nextMap.get(key))
         .find((value): value is AgentTaskUpdate => Boolean(value));
+      const runStartDelta = Date.parse(update.runStartedAt ?? '') - Date.parse(existing?.runStartedAt ?? '');
+      if (runStartDelta < 0) return incomingMeta ? { ...state, lastAgentMeta: incomingMeta } : state;
+      const clear = currentLocalHistoryClear(event.sessionId);
+      const clearBoundary = appliedClearBoundary(event.sessionId);
+      const reportedRunStart = update.runStartedAt;
+      const finishedPiRun = reportedRunStart && clearBoundary !== undefined &&
+        [...keys].some((key) => clear?.finishedPiRuns?.has(piRunKey(key, reportedRunStart)));
+      if (finishedPiRun && (update.status === 'running' ||
+          (existing?.status === 'running' && existing.provider === 'pi' &&
+            existing.taskType === 'pi_subagent' && !existing.runStartedAt))) {
+        return incomingMeta ? { ...state, lastAgentMeta: incomingMeta } : state;
+      }
+      if (!existing && update.status !== 'running' && (update.createdAt
+        ? clearBoundary !== undefined && Date.parse(update.createdAt) <= clearBoundary
+        : [...keys].some((key) => clear?.finishedTaskKeys?.has(key)))) {
+        if (clear && update.createdAt) {
+          const finished = clear.finishedTaskKeys ??= new Map();
+          const newPiCompletion = reportedRunStart && !finishedPiRun;
+          const previousSequence = Math.max(0, ...[...keys].map(key => finished.get(key) ?? 0));
+          const sequence = newPiCompletion || !previousSequence
+            ? ++clearedTaskFinishSequence
+            : previousSequence;
+          for (const key of keys) {
+            if ((finished.get(key) ?? 0) < sequence) rememberFinishedTask(finished, key, sequence);
+            if (reportedRunStart) rememberFinishedPiRun(clear, key, reportedRunStart);
+          }
+        }
+        return incomingMeta ? { ...state, lastAgentMeta: incomingMeta } : state;
+      }
       const now = new Date().toISOString();
       const timedUpdate: AgentTaskUpdate = {
         ...update,
@@ -6595,16 +6760,19 @@ export function handleStreamEvent(
       };
       let merged: AgentTaskUpdate | undefined;
       for (const key of keys) {
-        merged = mergeAgentTaskUpdate(nextMap.get(key), merged ?? timedUpdate);
+        merged = mergeAgentTaskUpdate(runStartDelta > 0 ? undefined : nextMap.get(key), merged ?? timedUpdate);
       }
       if (!merged) merged = timedUpdate;
+      if (update.runStartedAt) merged = { ...merged, createdAt: update.runStartedAt };
+      if (clearBoundary !== undefined && Date.parse(merged.createdAt ?? '') <= clearBoundary &&
+          Date.parse(update.createdAt ?? '') > clearBoundary)
+        merged = { ...merged, createdAt: update.createdAt };
       for (const key of keys) nextMap.set(key, merged);
-      const wasAlreadyTerminal =
-        existing?.status === 'completed' || existing?.status === 'failed';
+      const wasAlreadyTerminal = existing !== undefined && isFinishedAgentTask(existing);
       const wakesAfterTerminal =
         !wasAlreadyTerminal &&
         !state.turnStoppedByUser &&
-        (merged.status === 'completed' || merged.status === 'failed') &&
+        isFinishedAgentTask(merged) &&
         isWakeAgentTask(merged);
       const nextWake = state.pendingTaskWake + (wakesAfterTerminal ? 1 : 0);
       const mainTurnDoneNotCrossed =
@@ -6647,7 +6815,10 @@ export function handleStreamEvent(
         const previous = finalized.messages[existingUpdatableToolIdx];
         if (toolName === 'update_plan' && !event.source &&
             (event.data as { runtimeActivity?: unknown })?.runtimeActivity === 'snapshot' &&
-            (previous.terminalPlanSnapshot === true || previous.turnCompleted === false)) return finalized;
+            (previous.terminalPlanSnapshot === true || previous.turnCompleted === false)) {
+          skipCompactingFallback = true;
+          return finalized;
+        }
         const assistantMetaFields = getAssistantMetaFields();
         const messages = finalized.messages.slice();
         messages[existingUpdatableToolIdx] = {
@@ -7348,18 +7519,38 @@ export function handleStreamEvent(
       const data = event.data as {
         boundaryId?: string;
         trigger: 'manual' | 'auto';
-        preTokens: number;
-        postTokens: number;
-        durationMs: number;
+        preTokens?: number;
+        postTokens?: number;
+        contextWindow?: number;
+        durationMs?: number;
       };
       const boundaryId =
         typeof data.boundaryId === 'string' && data.boundaryId ? data.boundaryId : undefined;
-      const clientId = boundaryId ? `compact:${boundaryId}` : crypto.randomUUID();
-      if (boundaryId && state.messages.some((message) => message.clientId === clientId)) {
-        return state;
+      let clientId: string;
+      if (boundaryId) {
+        clientId = `compact:${boundaryId}`;
+        if (state.messages.some((message) => message.clientId === clientId)) {
+          return state;
+        }
+      } else {
+        const fingerprint = compactBoundaryFingerprint(data as unknown as Record<string, unknown>);
+        const fallbackPrefix = `compact:fallback:${fingerprint}`;
+        if (hasTrailingFallbackCompactBoundary(state.messages, fallbackPrefix)) {
+          return state;
+        }
+        clientId = `${fallbackPrefix}:${crypto.randomUUID()}`;
       }
-      const nextState =
-        event.turnScope === 'background' ? state : finalizeStreamingInState(state);
+      const { preTokens, postTokens, contextWindow } = data;
+      const background = event.turnScope === 'background';
+      let nextState = background ? state : finalizeStreamingInState(state);
+      if (
+        background && data.trigger === 'auto' && !state.agentStatus.isRunning && !state.isStreaming &&
+        preTokens === state.agentStatus.contextTokens && Number.isSafeInteger(preTokens) &&
+        typeof postTokens === 'number' && Number.isSafeInteger(postTokens) && postTokens > 0 && postTokens < preTokens &&
+        typeof contextWindow === 'number' && Number.isSafeInteger(contextWindow) && contextWindow > 0
+      ) {
+        nextState = applyBackgroundStatus(state, { contextTokens: postTokens, contextWindow });
+      }
       return {
         ...nextState,
         messages: [
@@ -7381,6 +7572,73 @@ export function handleStreamEvent(
     default:
       return state;
   }
+  })();
+  if (
+    !skipCompactingFallback &&
+    compactingFallbackStatus !== null &&
+    reduced.messages !== state.messages
+  ) {
+    return clearCompactingAgentStatus(reduced, compactingFallbackStatus);
+  }
+  return reduced;
+}
+
+function matchesFallbackCompactClientId(clientId: string, fallbackPrefix: string): boolean {
+  return clientId === fallbackPrefix || clientId.startsWith(`${fallbackPrefix}:`);
+}
+
+function hasTrailingFallbackCompactBoundary(
+  messages: readonly ChatMessage[],
+  fallbackPrefix: string,
+): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.systemCardType !== 'compact') return false;
+    if (matchesFallbackCompactClientId(message.clientId, fallbackPrefix)) return true;
+  }
+  return false;
+}
+
+function clearCompactingAgentStatus(
+  state: SessionChatState,
+  fallbackRunningStatus: string,
+): SessionChatState {
+  if (!isCompactingWorkingStatus(state.agentStatus.status)) return state;
+  const nextStatus = state.agentStatus.isRunning ? fallbackRunningStatus : 'Done';
+  const { manualCompact: _manualCompact, ...restStatus } = state.agentStatus;
+  return {
+    ...state,
+    agentStatus: {
+      ...restStatus,
+      status: nextStatus,
+    },
+  };
+}
+
+function compactBoundaryFingerprint(data: Record<string, unknown>): string {
+  const canonical = canonicalCompactBoundaryJson(data);
+  return `${compactBoundaryFnv1aHex(canonical, 0x811c9dc5)}${compactBoundaryFnv1aHex(canonical, 0x9e3779b9)}`;
+}
+
+function canonicalCompactBoundaryJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalCompactBoundaryJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalCompactBoundaryJson(record[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? String(value);
+}
+
+function compactBoundaryFnv1aHex(value: string, seed: number): string {
+  let hash = seed >>> 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
 }
 
 function finalizeStreamingInState(state: SessionChatState): SessionChatState {
@@ -7584,10 +7842,14 @@ function applyBackgroundStatus(
   data: Record<string, unknown>,
 ): SessionChatState {
   const rawStatus = typeof data.status === 'string' ? data.status.trim() : '';
-  const status =
-    !rawStatus || (rawStatus === 'Done' && state.agentStatus.isRunning)
-      ? state.agentStatus.status
+  const status = !rawStatus
+    ? state.agentStatus.status
+    : rawStatus === 'Done' && state.agentStatus.isRunning
+      ? (isCompactingWorkingStatus(state.agentStatus.status) ? 'Thinking...' : state.agentStatus.status)
       : rawStatus;
+  const nextManualCompact = isCompactingWorkingStatus(status)
+    ? state.agentStatus.manualCompact
+    : undefined;
   let contextTokens = state.agentStatus.contextTokens;
   let contextWindow = state.agentStatus.contextWindow;
   let contextWindowFromRuntime = state.agentStatus.contextWindowFromRuntime;
@@ -7605,6 +7867,7 @@ function applyBackgroundStatus(
   }
   if (
     status === state.agentStatus.status &&
+    nextManualCompact === state.agentStatus.manualCompact &&
     contextTokens === state.agentStatus.contextTokens &&
     contextWindow === state.agentStatus.contextWindow &&
     contextWindowFromRuntime === state.agentStatus.contextWindowFromRuntime &&
@@ -7612,12 +7875,14 @@ function applyBackgroundStatus(
   ) {
     return state;
   }
+  const { manualCompact: _prevManualCompact, ...restAgentStatus } = state.agentStatus;
   return {
     ...state,
     contextReadingRevision,
     agentStatus: {
-      ...state.agentStatus,
+      ...restAgentStatus,
       status,
+      ...(nextManualCompact === true ? { manualCompact: true } : {}),
       contextTokens,
       contextWindow,
       contextWindowFromRuntime,
@@ -7833,6 +8098,12 @@ const BACKGROUND_TASK_RECONCILE_DELAY_MS = 3000;
 const WAKE_BRIDGE_RECONCILE_MIN_AGE_MS = 10_000;
 const backgroundTaskReconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const backgroundTaskReconcileEpoch = new Map<string, number>();
+const backgroundTaskReadBoundaries = new WeakMap<ReadonlySet<string>, {
+  boundary?: number;
+  owner: DataOwnerGeneration;
+  epoch: number;
+  finishSequence: number;
+}>();
 
 const REMOTE_MESSAGE_REPAIR_DELAY_MS = 1_500;
 const remoteMessageRepairTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; noticedAt: number }>();
@@ -7895,20 +8166,25 @@ function cancelBackgroundTaskReconcile(sessionId: string): void {
   }
 }
 
-function scheduleBackgroundTaskReconcile(sessionId: string): void {
+function scheduleBackgroundTaskReconcile(sessionId: string, refreshOnly = false): void {
   cancelBackgroundTaskReconcile(sessionId);
   const reconcileEpochAtSchedule = backgroundTaskReconcileEpoch.get(sessionId) ?? 0;
+  const owner = getDataOwnerGeneration();
   backgroundTaskReconcileTimers.set(
     sessionId,
     setTimeout(() => {
       backgroundTaskReconcileTimers.delete(sessionId);
       if ((backgroundTaskReconcileEpoch.get(sessionId) ?? 0) !== reconcileEpochAtSchedule) return;
-      if (isRemoteSessionSticky(sessionId)) return;
+      if (!isDataOwnerGenerationCurrent(owner) || isRemoteSessionSticky(sessionId)) return;
+      const clear = currentLocalHistoryClear(sessionId);
+      const refresh = clear?.taskSnapshot === 'queued' && _activeViewSessions.has(sessionId);
+      if (refreshOnly && !refresh) return;
       const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(sessionId);
       const capturedWakeBridge = makerChatStore.capturePendingWakeBridge(sessionId);
-      if (staleRunningCandidates.size === 0 && capturedWakeBridge.count === 0) return;
+      if (!refresh && staleRunningCandidates.size === 0 && capturedWakeBridge.count === 0) return;
       const api = window.electronAPI?.maker;
       if (!api?.listSessionBackgroundTasks) return;
+      if (refresh) clear.taskSnapshot = 'read';
       void api
         .listSessionBackgroundTasks(sessionId)
         .then(({ tasks, pendingContinuations }) => {
@@ -7918,7 +8194,7 @@ function scheduleBackgroundTaskReconcile(sessionId: string): void {
           ) {
             return;
           }
-          if (isRemoteSessionSticky(sessionId)) return;
+          if (!isDataOwnerGenerationCurrent(owner) || isRemoteSessionSticky(sessionId)) return;
           makerChatStore.seedBackgroundTaskSnapshots(sessionId, tasks, {
             staleRunningCandidates,
             reconcileWakeBridge: capturedWakeBridge,
@@ -7926,6 +8202,7 @@ function scheduleBackgroundTaskReconcile(sessionId: string): void {
               typeof pendingContinuations === 'number' ? pendingContinuations : null,
           });
 
+          if (refreshOnly) return;
           const candidateStillAlive = tasks.some(
             (task) =>
               (typeof task.taskId === 'string' && staleRunningCandidates.has(task.taskId)) ||
@@ -8909,11 +9186,15 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     if (!isCurrentLiveIngress(ingress)) return;
     const payload = raw as { sessionId?: string; status?: string } | null;
     if (payload?.sessionId) getRemoteHistoryView(payload.sessionId)?.invalidate();
-    if (!payload?.sessionId || payload.status !== 'closed') return;
-    bumpInteractionReconcileEpoch(payload.sessionId);
-    supersedeInputProjectionRequests(payload.sessionId, { supersedeOperations: true });
-    flushPendingTextDelta(payload.sessionId);
-    setState(payload.sessionId, forceFinalizeOnSessionClosed);
+    const sessionId = payload?.sessionId;
+    if (!sessionId || payload.status !== 'closed') return;
+    invalidateBackgroundTaskReconcile(sessionId);
+    cancelBackgroundTaskReconcile(sessionId);
+    backgroundTaskStaleRetrySessions.delete(sessionId);
+    bumpInteractionReconcileEpoch(sessionId);
+    supersedeInputProjectionRequests(sessionId, { supersedeOperations: true });
+    flushPendingTextDelta(sessionId);
+    setState(sessionId, forceFinalizeOnSessionClosed);
   };
   bindIpc(
     window.electronAPI.maker.onStatusChanged,
@@ -9496,11 +9777,25 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       userTurnCostUsd?: number;
       userTurnCostIsEstimate?: boolean;
       turnUsageDetails?: unknown;
+      mediaValueEstimates?: unknown;
     } | null;
     if (!p?.sessionId || !p.clientId) return;
     getRemoteHistoryView(p.sessionId)?.invalidate();
+    if (p.mediaValueEstimates !== undefined) {
+      const estimates = mediaValueEstimates(p.mediaValueEstimates);
+      const { sessionId, clientId } = p;
+      setState(sessionId, (s) => {
+        const idx = s.messages.findIndex((m) => m.clientId === clientId && m.role === 'user');
+        if (idx < 0) return s;
+        const msgs = s.messages.slice();
+        const { mediaValueEstimates: _previous, ...rest } = msgs[idx];
+        msgs[idx] = estimates.length ? { ...rest, mediaValueEstimates: estimates } : rest;
+        return { ...s, messages: msgs };
+      });
+      return;
+    }
     const turnCostIsEstimate = p.turnCostIsEstimate === true;
-    const turnUsageDetails = normalizeTurnUsageDetails(p.turnUsageDetails);
+    const turnUsageDetails = normalizeTurnUsageDetails(p.turnUsageDetails, turnCostIsEstimate);
     const normalizedTurnMoney = normalizeRegionalMoney(p.turnMoney);
     const legacyTurnCostUsd =
       typeof p.turnCostUsd === 'number' && p.turnCostUsd > 0
@@ -9508,7 +9803,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         : undefined;
     const turnMoney =
       normalizedTurnMoney ??
-      (legacyTurnCostUsd !== undefined ? legacyUsdMoney(legacyTurnCostUsd) : undefined);
+      (legacyTurnCostUsd !== undefined ? legacyUsdMoney(legacyTurnCostUsd, turnCostIsEstimate) : undefined);
     const { sessionId, clientId } = p;
     const userTurnMoney =
       normalizeRegionalMoney(p.userTurnMoney) ??
@@ -9921,6 +10216,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         return;
       }
       const change = raw as { status?: string; dataPathChangedDeviceId?: string } | null;
+      if (remoteOutboxRelayUnavailable && change?.status === 'online') remoteQueueHistoryReconnects += 1;
       remoteOutboxRelayUnavailable = change?.status !== 'online';
       if (change?.status !== 'online' || change.dataPathChangedDeviceId) {
         invalidateRemoteQueueConfirmations(change?.dataPathChangedDeviceId);
@@ -10016,6 +10312,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         p.sessionId,
         typeof p.persistId === 'string' ? p.persistId : undefined, p.errorInstanceId,
       );
+      if (typeof p.persistId === 'string' && p.persistId
+        && (!hostErrorReceiptRequired(p.sessionId) || (p.errorInstanceId
+          && p.errorInstanceId === sessions.get(p.sessionId)?.errorInstanceId))) {
+        loadActivePiPersistedErrorRow(p.sessionId, p.persistId);
+      }
     },
     'local-db-session-error-persisted',
   );
@@ -10279,6 +10580,7 @@ function __teardownGlobalListeners(): void {
   clearAllRemoteMessageRepairTimers();
   steerImageNames.clear();
   remoteHistoryPrefetchedAt.clear();
+  remoteHistoryPrefetchNegativeCache.clear();
   _viewedSessions.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
@@ -10471,6 +10773,12 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     errorRetryText: state.errorRetryText,
     inputNotDispatched: state.inputRecovery?.kind === 'queue-head'
       && queueHead?.clientId === state.inputRecovery.clientId,
+    blockedQueueHeadClientId: resolveWorkdirBlockedQueueHeadClientId({
+      inputRecovery: state.inputRecovery,
+      queueHeadClientId: queueHead?.clientId,
+      error: state.error,
+      recoverableError: state.recoverableError,
+    }),
     failedLocalCodexProviderId: state.inputRecovery?.kind === 'queue-head' && queueHead?.clientId === state.inputRecovery.clientId
       ? state.inputRecovery.failedLocalCodexProviderId : undefined,
     worktreeRestoreRecheckKey: worktreeRestoreRecheckKey(state.error, state.inputRecovery),
@@ -10480,6 +10788,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     errorCanContinue: state.errorCanContinue,
     errorInstanceId: state.errorInstanceId,
     errorPersistId: state.errorPersistId,
+    liveErrorPersistedRow: state.liveErrorPersistedRow,
     disposedErrorPersistId: state.disposedErrorPersistId,
     credentialSwitchWait: state.credentialSwitchWait,
     usageLimitWait: state.usageLimitWait,
@@ -10548,10 +10857,12 @@ function lightStateEqualsExceptAgentStatus(
     a.worktreeRestoreRecheckKey === b.worktreeRestoreRecheckKey &&
     a.queueHeadRetry === b.queueHeadRetry &&
     a.inputNotDispatched === b.inputNotDispatched &&
+    a.blockedQueueHeadClientId === b.blockedQueueHeadClientId &&
     a.failedLocalCodexProviderId === b.failedLocalCodexProviderId &&
     a.errorCanContinue === b.errorCanContinue &&
     a.errorInstanceId === b.errorInstanceId &&
     a.errorPersistId === b.errorPersistId &&
+    a.liveErrorPersistedRow === b.liveErrorPersistedRow &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
     a.credentialSwitchWait === b.credentialSwitchWait &&
     a.usageLimitWait === b.usageLimitWait &&
@@ -10722,10 +11033,18 @@ function hasPausedQueue(sessionId: string): boolean {
 function hasQueuedInput(sessionId: string): boolean {
   const state = sessions.get(sessionId);
   if (!state) return false;
+  const queueHead = state.inputRecovery?.kind === 'queue-head'
+    ? queueRowAtFront(state.pendingQueue, state.inputRecovery.clientId, state.queueHoldPerMessage) : undefined;
   return hasUnpausedQueuedInput({
     queuedCount: state.pendingQueue.filter((item) => !isHiddenPendingQueueClientId(item.clientId)).length,
     queuePaused: state.queuePaused,
     queueInteractionLocks: state.queueInteractionLocks,
+    queueHeadBlocked: resolveWorkdirBlockedQueueHeadClientId({
+      inputRecovery: state.inputRecovery,
+      queueHeadClientId: queueHead?.clientId,
+      error: state.error,
+      recoverableError: state.recoverableError,
+    }) !== null,
   });
 }
 
@@ -11119,8 +11438,7 @@ function syncActiveTurnsFromMain(): void {
       const active = items.filter(isActiveSessionSnapshot);
       for (const item of active) {
         setState(item.sessionId, (s) => {
-          const resolvedKind: SessionChatState['agentKind'] =
-            item.agentKind === 'acp' ? 'claude-code' : item.agentKind;
+          const resolvedKind: SessionChatState['agentKind'] = item.agentKind;
           const agentKindPatch = s.agentKind === resolvedKind ? null : resolvedKind;
           if (!item.isTurnRunning) {
             return agentKindPatch ? { ...s, agentKind: agentKindPatch } : s;
@@ -11900,11 +12218,13 @@ function invalidateRemoteQueueConfirmations(deviceId?: string): void {
 function beginRemoteQueueConfirmation(sessionId: string, record: RemoteOptimisticSendRecord) {
   const operation = beginInputProjectionOperation(sessionId, record.deviceId);
   const epoch = record.receiptEpoch;
+  const messageRemoval = record.messageRemoval;
   const isCurrent = () => !record.accepted && isRemoteOptimisticSendRegistered(sessionId, record)
     && getStickySessionDeviceId(sessionId) === record.deviceId
     && (_inputProjectionAuthorityEpoch.get(sessionId) ?? 0) === operation.epoch
     && (rendererClearGenerationBySession.get(sessionId) ?? 0) === record.clearGeneration
     && record.receiptEpoch === epoch
+    && record.messageRemoval === messageRemoval
     && !hasPendingRemoteClearFence(sessionId);
   return { isCurrent, operation };
 }
@@ -11934,6 +12254,7 @@ async function confirmRemoteQueueDelivery(
     projection = await readProjection();
     if (!isCurrent()) return 'unknown';
   }
+  const messagesEpoch = _messagesEpoch.get(sessionId) ?? 0;
   let persisted: Message | undefined;
   let exactMiss = false;
   const matches = (row: Message) => row.role === 'user' && row.sessionId === sessionId && row.clientId === clientId;
@@ -11957,6 +12278,7 @@ async function confirmRemoteQueueDelivery(
   }
   if (!isCurrent()) return 'unknown';
   if (persisted) {
+    if ((_messagesEpoch.get(sessionId) ?? 0) !== messagesEpoch) return 'unknown';
     settleRemoteOptimisticHistory(sessionId, clientId, persisted);
     return 'accepted';
   }
@@ -11989,6 +12311,55 @@ async function confirmRemoteQueueDelivery(
   if (!exactMiss) return 'unknown';
   record.retrySafe = projection.inputDeliveryVersion === 1;
   return 'missing';
+}
+
+let remoteQueueHistoryReconnects = 0;
+interface RemoteQueueHistoryRead {
+  attempt: string;
+  messagesEpoch: number;
+  pending: boolean;
+  requestedEpoch?: number;
+}
+
+const remoteQueueHistoryReads = new WeakMap<RemoteOptimisticSendRecord, RemoteQueueHistoryRead>();
+
+async function settleRemoteQueueHeadFromHistory(
+  sessionId: string,
+  historyRows: readonly { role: string; clientId: string }[],
+): Promise<void> {
+  const record = firstUnacceptedRemoteOptimisticSend(sessionId);
+  const clientId = record?.queued.clientId;
+  if (!record || !clientId || record.deliveryMode !== 'queue' || record.localDelivery?.state !== 'unconfirmed'
+      || record.localDelivery.checking || record.dispatching) return;
+  const confirmation = beginRemoteQueueConfirmation(sessionId, record);
+  if (!confirmation.isCurrent()) return;
+  const attempt = [remoteQueueHistoryReconnects, record.receiptEpoch, confirmation.operation.epoch, record.deviceId].join(':');
+  if (!historyRows.some((row) => row.role === 'user' && row.clientId === clientId)) return;
+  const messagesEpoch = _messagesEpoch.get(sessionId) ?? 0;
+  const previous = remoteQueueHistoryReads.get(record);
+  if (previous?.attempt === attempt) {
+    if (previous.pending && previous.messagesEpoch !== messagesEpoch) previous.requestedEpoch = messagesEpoch;
+    return;
+  }
+  const read: RemoteQueueHistoryRead = { attempt, messagesEpoch, pending: true };
+  remoteQueueHistoryReads.set(record, read);
+  try {
+    const rows = await aroundMessagesByClientIdForDevice(record.deviceId, sessionId, clientId, { radius: 0 }, true);
+    const persisted = rows.find((row) => row.id && row.role === 'user'
+      && row.sessionId === sessionId && row.clientId === clientId);
+    if (persisted && (_messagesEpoch.get(sessionId) ?? 0) === messagesEpoch && confirmation.isCurrent()) {
+      settleRemoteOptimisticHistory(sessionId, clientId, persisted);
+    }
+  } catch {
+    log.warn('remote queue history confirmation failed');
+  }
+  read.pending = false;
+  const latestEpoch = _messagesEpoch.get(sessionId) ?? 0;
+  if (latestEpoch === messagesEpoch || remoteQueueHistoryReads.get(record) !== read) return;
+  remoteQueueHistoryReads.delete(record);
+  if (read.requestedEpoch === latestEpoch && confirmation.isCurrent()) {
+    void settleRemoteQueueHeadFromHistory(sessionId, sessions.get(sessionId)?.messages ?? []);
+  }
 }
 
 async function retryRemotePendingMessage(sessionId: string, clientId: string, automatic = false): Promise<void> {
@@ -12026,10 +12397,13 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
 
 function discardRemotePendingMessage(
   sessionId: string, clientId: string, delivery: RemoteQueueDelivery,
+  blockedCompanionDeviceId?: string,
 ): void {
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
   if (!record || record.localDelivery !== delivery || delivery.checking || record.dispatching
       || record.accepted || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
+  if (blockedCompanionDeviceId !== undefined && (blockedCompanionDeviceId !== record.deviceId
+    || !record.needsDeliveryProof || !remoteProjectsStore.hasUnverifiedOutboxOrigin(sessionId, record.deviceId, clientId))) return;
   clearRemoteOptimisticSend(sessionId, clientId);
   setState(sessionId, state => ({
     ...state,
@@ -12408,7 +12782,12 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
   const sessionId = record.sessionId;
   if (remoteOptimisticSendRecords(sessionId)?.has(record.clientId)) return;
   trackPersistedRemoteOutboxMessage(record);
-  remoteProjectsStore.pinSessionOrigin(record.deviceId, sessionId);
+  const awaitingProof = record.deliveryMode === 'queue' && record.needsDeliveryProof;
+  if (awaitingProof && !isScopedPeer(record.deviceId)) {
+    remoteProjectsStore.restoreUnconfirmedOutboxOrigin(record.deviceId, sessionId, record.clientId, record.companionId);
+  } else {
+    remoteProjectsStore.pinSessionOrigin(record.deviceId, sessionId);
+  }
   const files = fromOutboxAttachments(record.queued.attachments);
   const queuedOpts = {
     ...(record.queued.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -12443,7 +12822,6 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     record.queued.content,
     files,
   );
-  const awaitingProof = record.deliveryMode === 'queue' && record.needsDeliveryProof;
   const knownBoundary = observedRemoteInputClearBoundary(sessionId);
   if (
     awaitingProof &&
@@ -12455,6 +12833,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
       (typeof record.expectedClearBoundaryMs === 'number' && record.expectedClearBoundaryMs < knownBoundary))
   ) {
     onRecoveredFailure(record.clientId);
+    remoteProjectsStore.settleOutboxOrigin(sessionId, record.clientId);
     removeRemoteOutboxMessage(sessionId, record.clientId);
     return;
   }
@@ -12607,11 +12986,12 @@ function retryInvalidatedInitialHistoryFetchIfNeeded(
 
 function dbAgentKindToMakerKind(
   dbKind: string | null | undefined,
-  fallback: 'claude-code' | 'codex' | 'pi' = 'claude-code',
-): 'claude-code' | 'codex' | 'pi' {
+  fallback: 'claude-code' | 'codex' | 'pi' | 'acp' = 'claude-code',
+): 'claude-code' | 'codex' | 'pi' | 'acp' {
   if (dbKind === 'codex') return 'codex';
   if (dbKind === 'cc') return 'claude-code';
   if (dbKind === 'pi') return 'pi';
+  if (dbKind === 'acp') return 'acp';
   return fallback;
 }
 
@@ -12784,6 +13164,10 @@ function createRemoteHistoryView(sessionId: string) {
       const readRows = new WeakSet(sessions.get(sessionId)?.messages ?? []);
       const page = await call<HistoryViewPage<Message>>('local-db:messages:view', [sessionId, { before, lazyDetails: true, ...(deviceId ? { workLines: true } : {}) }]);
       if (page == null) throw new Error('[CHANNEL_NOT_ALLOWED] History view is unavailable');
+      if (deviceId) {
+        remoteHistoryPrefetchNegativeCache.clearDeviceCapability(deviceId);
+        remoteHistoryPrefetchNegativeCache.clearSession(deviceId, sessionId);
+      }
       writeCache = writer;
       if (!before) {
         latestReadRows = readRows;
@@ -12877,6 +13261,9 @@ function createRemoteHistoryView(sessionId: string) {
             hasMoreMessages: snapshot.hasMore, isLoadingMore,
             oldestMessageId: snapshot.nextCursor };
     });
+    if (!snapshot.stale && !snapshot.error) {
+      void settleRemoteQueueHeadFromHistory(sessionId, available);
+    }
   };
   view.subscribe(() => {
     if (persistTimer) clearTimeout(persistTimer);
@@ -12912,9 +13299,21 @@ function createRemoteHistoryView(sessionId: string) {
 }
 
 const remoteHistoryPrefetchedAt = new Map<string, { version: string; owner: ReturnType<typeof getDataOwnerGeneration>; token: number }>();
+const remoteHistoryPrefetchNegativeCache = createHistoryPrefetchNegativeCache();
 const remoteHistoryPrefetchRuns = new Map<string, { again: boolean; request: HistoryPrefetchRequest }>();
 
+function clearRemoteHistoryPrefetchDeviceCapability(deviceId: string): void {
+  if (!deviceId) return;
+  remoteHistoryPrefetchNegativeCache.clearDeviceCapability(deviceId);
+}
+
+function clearRemoteHistoryPrefetchDevice(deviceId: string): void {
+  if (!deviceId) return;
+  remoteHistoryPrefetchNegativeCache.clearDevice(deviceId);
+}
+
 async function prefetchRemoteHistories(deviceId: string, sessionIds?: ReadonlySet<string>): Promise<void> {
+  if (!deviceId || remoteHistoryPrefetchNegativeCache.isDeviceActive(deviceId)) return;
   const run = remoteHistoryPrefetchRuns.get(deviceId);
   if (run) {
     run.again = true;
@@ -12933,9 +13332,14 @@ async function prefetchRemoteHistories(deviceId: string, sessionIds?: ReadonlySe
       state.again = false;
       const request = state.request;
       state.request = mergeHistoryPrefetchRequest(undefined, new Set());
+      if (!isDataOwnerGenerationCurrent(owner) || isRemoteDeviceMarkedDisconnected(deviceId)) return;
+      if (remoteHistoryPrefetchNegativeCache.isDeviceActive(deviceId)) return;
       const candidates = selectHistoryPrefetchSessions(remoteProjectsStore.getDeviceSessions(deviceId, 'active'), {
         limit: request.recent ? undefined : 0, targets: request.targets,
-        eligible: (session) => session.status === 'active' && session.source !== 'scheduler' && !getRemoteHistoryView(session.id),
+        eligible: (session) => session.status === 'active'
+          && session.source !== 'scheduler'
+          && !getRemoteHistoryView(session.id)
+          && !remoteHistoryPrefetchNegativeCache.isSessionActive(deviceId, session.id),
         prefetchedAt: (sessionId) => {
           const entry = remoteHistoryPrefetchedAt.get(key(sessionId));
           return entry && isDataOwnerGenerationCurrent(entry.owner)
@@ -12943,12 +13347,18 @@ async function prefetchRemoteHistories(deviceId: string, sessionIds?: ReadonlySe
         },
       });
       for (const session of candidates) {
-        if (!isCurrent(session.id)) continue;
+        if (!isDataOwnerGenerationCurrent(owner) || isRemoteDeviceMarkedDisconnected(deviceId)) return;
+        if (remoteHistoryPrefetchNegativeCache.isDeviceActive(deviceId)) return;
+        if (!isCurrent(session.id) || remoteHistoryPrefetchNegativeCache.isSessionActive(deviceId, session.id)) continue;
         const token = sessionCacheInvalidationToken(session.id);
+        const deviceLifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
         const previous = await readRemoteHistoryCache<HistoryChatMessage>(deviceId, session.id);
+        if (!isDataOwnerGenerationCurrent(owner) || isRemoteDeviceMarkedDisconnected(deviceId)) return;
+        if (!isCurrent(session.id) || token !== sessionCacheInvalidationToken(session.id) || getRemoteHistoryView(session.id)) continue;
         if (!historySnapshotCovers(previous, session)) {
           const write = remoteHistoryCacheWriter(deviceId, session.id);
           const readReceipt = nextHistoryCacheReceipt();
+          const negativeFence = remoteHistoryPrefetchNegativeCache.begin();
           const readPage = async (before?: string): Promise<HistoryViewPage<HistoryChatMessage> | null> => {
             const page = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:messages:view',
               [session.id, { lazyDetails: true, ...(before ? { before } : {}) }]) as HistoryViewPage<Message> | null;
@@ -12963,10 +13373,49 @@ async function prefetchRemoteHistories(deviceId: string, sessionIds?: ReadonlySe
             if (page) page = await readContinuousHistoryPage(page, previous, readPage,
               () => isCurrent(session.id) && token === sessionCacheInvalidationToken(session.id) && !getRemoteHistoryView(session.id));
           } catch (error) {
-            if (isHistoryViewUnavailable(error)) return;
-            throw error;
+            if (!isDataOwnerGenerationCurrent(owner) || isRemoteDeviceMarkedDisconnected(deviceId)) return;
+            if (!isCurrent(session.id) || token !== sessionCacheInvalidationToken(session.id) || getRemoteHistoryView(session.id)) continue;
+            const failure = classifyHistoryPrefetchError(error);
+            const hostRef = deviceId.slice(0, 8);
+            const sessionRef = session.id.slice(0, 8);
+            if (failure.kind === 'session-limit' || failure.kind === 'session-terminal') {
+              if (remoteHistoryPrefetchNegativeCache.recordSession(deviceId, session.id, negativeFence, {
+                isValid: () => isDataOwnerGenerationCurrent(owner) && sessionCacheInvalidationToken(session.id) === token,
+              })) {
+                log.warn('remote history prefetch skipped session', {
+                  hostRef,
+                  sessionRef,
+                  code: failure.code,
+                  ...(failure.reason ? { reason: failure.reason } : {}),
+                });
+              }
+              continue;
+            }
+            if (failure.kind === 'device-unsupported') {
+              if (remoteHistoryPrefetchNegativeCache.recordDevice(deviceId, negativeFence, {
+                isValid: () => isDataOwnerGenerationCurrent(owner)
+                  && remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) === deviceLifecycleEpoch,
+              })) {
+                log.warn('remote history prefetch paused device', {
+                  hostRef,
+                  sessionRef,
+                  code: failure.code,
+                });
+              }
+              return;
+            }
+            if (failure.kind === 'session-transient') {
+              log.debug('remote history prefetch range changed', { hostRef, sessionRef, code: failure.code });
+              continue;
+            }
+            if (remoteHistoryPrefetchNegativeCache.noteTransientFailure(deviceId, `abort:${failure.code}`, negativeFence)) {
+              log.warn('remote history prefetch aborted', { hostRef, sessionRef, code: failure.code });
+            }
+            return;
           }
-          if (page == null || !isCurrent(session.id) || getRemoteHistoryView(session.id)) continue;
+          if (page == null || !isCurrent(session.id) || token !== sessionCacheInvalidationToken(session.id) || getRemoteHistoryView(session.id)) continue;
+          remoteHistoryPrefetchNegativeCache.clearDeviceCapability(deviceId);
+          remoteHistoryPrefetchNegativeCache.clearSession(deviceId, session.id);
           const snapshot = historySnapshotForCache(page, previous,
             (candidate) => fitsRemoteHistoryCache(encodeRemoteHistory(candidate)), latestPage ?? page);
           if (!snapshot) continue;
@@ -12978,7 +13427,16 @@ async function prefetchRemoteHistories(deviceId: string, sessionIds?: ReadonlySe
         }
       }
     }
-  } catch {
+  } catch (error) {
+    if (isDataOwnerGenerationCurrent(owner) && !isRemoteDeviceMarkedDisconnected(deviceId)) {
+      const code = extractRemoteHistoryError(error).code;
+      if (remoteHistoryPrefetchNegativeCache.noteTransientFailure(deviceId, `failed:${code}`)) {
+        log.warn('remote history prefetch failed', {
+          hostRef: deviceId.slice(0, 8),
+          code,
+        });
+      }
+    }
   } finally {
     remoteHistoryPrefetchRuns.delete(deviceId);
   }
@@ -13521,6 +13979,11 @@ function removeMessagesByClientIds(
 ): void {
   const deletedClientIds = new Set(clientIds.filter(Boolean));
   if (deletedClientIds.size === 0) return;
+  for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
+    if (record.localDelivery?.checking && deletedClientIds.has(record.queued.clientId)) {
+      record.messageRemoval = Symbol();
+    }
+  }
   notifyMessageRemovals(sessionId, deletedClientIds);
   invalidateRemoteMessageCache(sessionId);
   const pending = pendingTextDeltaBatches.get(sessionId);
@@ -15373,7 +15836,7 @@ function autoTitleFallbackLabels(): AutoTitleFallbackLabels {
 function scheduleAutoName(
   sessionId: string,
   text: string,
-  agentKind: 'claude-code' | 'codex' | 'pi',
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp',
   isUserText = true,
 ): void {
   const fallbackTitle = normalizeAutoTitle(text);
@@ -15421,7 +15884,7 @@ function clearAutoTitlePreviewSafely(sessionId: string): void {
 function maybeAutoNameUnnamedSession(
   sessionId: string,
   seed: AutoTitleSeed | null,
-  agentKind: 'claude-code' | 'codex' | 'pi',
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp',
 ): void {
   if (!seed?.isUserText) return;
   if (sessions.get(sessionId)?.autoTitleDisabled === true) return;
@@ -15803,9 +16266,11 @@ async function sendMessageCore(
     }
     maybeAutoNameUnnamedSession(sessionId, autoTitleSeed, current.agentKind);
   };
+  const deferImageAutoTitle = !deviceLinkRemote && queued.createOpts.agentKind === 'codex' &&
+    queued.files?.some((file) => getAgentInputAttachmentBlockType(file.category, file.ext) === 'image');
   if (materializationPending && remoteRecord) {
     remoteRecord.onMaterializationReady = commitAutoTitle;
-  } else {
+  } else if (!deferImageAutoTitle) {
     commitAutoTitle();
   }
 
@@ -15830,7 +16295,10 @@ async function sendMessageCore(
         }));
       }
       const applied = applyInputProjectionOperationResponse(sessionId, operation, projection);
-      if (applied) markSessionHasUserMessage(sessionId);
+      if (applied) {
+        markSessionHasUserMessage(sessionId);
+      }
+      if (deferImageAutoTitle && isDataOwnerGenerationCurrent(operation.dataOwner)) commitAutoTitle();
       if (
         projection.pendingQueue.some((item) => item.clientId === queued.clientId)
         && (projection.queuePaused
@@ -15843,24 +16311,30 @@ async function sendMessageCore(
       return true;
     })
     .catch((err) => {
-      const message = remoteErrorMessageForBanner(err);
+      const imageUnsupported = isModelImageInputUnsupportedError(err);
+      if (imageUnsupported) {
+        if (getStartingInputClientId(sessionId) === queued.clientId) clearSessionStarting(sessionId);
+        toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+      }
       setState(sessionId, (s) => ({
         ...s,
-        error: message,
+        ...(!imageUnsupported && {
+          error: remoteErrorMessageForBanner(err),
+          usageLimitRecovery: null,
+          errorReason: null,
+          recoverableError: null,
+          errorRetryText: null,
+        }),
         pendingQueue: s.pendingQueue.filter(
           (item) => !(item.clientId === queued.clientId && item.isPendingEnqueue === true),
         ),
         messages: s.messages.filter(
           (item) => !(item.clientId === queued.clientId && item.isPendingPersist === true),
         ),
-        usageLimitRecovery: null,
-        errorReason: null,
-        recoverableError: null,
-        errorRetryText: null,
       }));
       if (opts?.onLocalInputRejected && !operation.origin) {
         const code = extractIpcError(err)?.code;
-        if (code === 'INVALID_PARAMS' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED_CAPABILITY') {
+        if (imageUnsupported || code === 'INVALID_PARAMS' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED_CAPABILITY') {
           opts.onLocalInputRejected();
         }
       }
@@ -17349,8 +17823,8 @@ function parseAskUserImages(raw: unknown): RenderImageAttachment[] | undefined {
       const annotationSourceUrl = typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
         ? item.annotationSourceUrl
         : undefined;
-      const annotationStrokes = annotationSourceUrl && Array.isArray(item.annotationStrokes) && item.annotationStrokes.length > 0
-        ? (item.annotationStrokes as ImageRef['annotationStrokes'])
+      const annotationStrokes = annotationSourceUrl
+        ? (readPersistedAnnotationMarks(item) ?? undefined)
         : undefined;
       images.push({
         url: item.url,
@@ -17387,7 +17861,7 @@ function serializeAskUserImageAttachments(files: readonly AttachedFile[]): Array
       ...(source?.annotated && source.annotationSourceUrl && source.annotationStrokes?.length
         ? {
             annotationSourceUrl: source.annotationSourceUrl,
-            annotationStrokes: source.annotationStrokes,
+            ...persistAnnotationMarks(source.annotationStrokes),
           }
         : {}),
     }];
@@ -17899,6 +18373,8 @@ function respondToPluginSetup(
     .catch((err) => {
       if (remoteOauth) { recordRemoteFailure(command, err); return; }
       log.error('Failed to respond to plugin setup:', err);
+      if (sessions.get(sessionId)?.pluginSetupCommandInFlight !== command) return;
+      toast.warning(i18n.t('newChat.pluginSetup.error.ACTION_FAILED'));
       setState(sessionId, (s) =>
         s.pluginSetupCommandInFlight === command ? { ...s, pluginSetupCommandInFlight: null } : s,
       );
@@ -18750,8 +19226,8 @@ function mirrorSessionFields(
   }
   const pluginEngineFlip = isPluginEngineKind(patch.agentKind);
   if (patch.agentKind === 'cc' || patch.agentKind === 'codex' || patch.agentKind === 'pi' || pluginEngineFlip) {
-    const nextKind = pluginEngineFlip ? 'claude-code' : dbToMakerAgentKind(patch.agentKind as string);
-    const intentTarget = pluginEngineFlip ? 'acp' : nextKind;
+    const nextKind = dbAgentKindToMakerKind(patch.agentKind as string);
+    const intentTarget = nextKind;
     setState(sessionId, (s) => {
       const intentApplied = !('runtimeEffective' in patch) &&
         !('agentSwitchIntent' in patch) && s.agentSwitchIntent?.target === intentTarget;
@@ -18855,6 +19331,8 @@ export const makerChatStore = {
   hasGithubStarBlockingWork,
   ensureInitialMessages,
   prefetchRemoteHistories,
+  clearRemoteHistoryPrefetchDeviceCapability,
+  clearRemoteHistoryPrefetchDevice,
   reloadMessages,
   removeMessagesByClientIds,
   removeMessageByClientId,
@@ -18943,6 +19421,12 @@ export const makerChatStore = {
   captureRunningClaudeTaskIds: (sessionId: string): ReadonlySet<string> => {
     const tasks = sessions.get(sessionId)?.taskUpdates;
     const out = new Set<string>();
+    backgroundTaskReadBoundaries.set(out, {
+      boundary: appliedClearBoundary(sessionId),
+      owner: getDataOwnerGeneration(),
+      epoch: backgroundTaskReconcileEpoch.get(sessionId) ?? 0,
+      finishSequence: clearedTaskFinishSequence,
+    });
     if (!tasks) return out;
     for (const task of tasks.values()) {
       if (task.status === 'running' && task.provider === 'claude-code') out.add(task.taskId);
@@ -18970,6 +19454,23 @@ export const makerChatStore = {
     },
   ): void => {
     const candidates = opts?.staleRunningCandidates;
+    const read = candidates && backgroundTaskReadBoundaries.get(candidates);
+    if (read && !isDataOwnerGenerationCurrent(read.owner)) return;
+    const clear = currentLocalHistoryClear(sessionId);
+    if (read && clear && !clear.pending && read.boundary !== clear.boundary) {
+      if (read.epoch !== (backgroundTaskReconcileEpoch.get(sessionId) ?? 0)) return;
+      const known = sessions.get(sessionId)?.taskUpdates;
+      if (clear.taskSnapshot !== 'read' && _activeViewSessions.has(sessionId) &&
+          (candidates?.size || tasks.some(task =>
+            task?.taskId && !known?.has(task.taskId) && !(task.toolUseId && known?.has(task.toolUseId)),
+          ))) {
+        clear.taskSnapshot = 'queued';
+        if (!backgroundTaskReconcileTimers.has(sessionId)) scheduleBackgroundTaskReconcile(sessionId, true);
+      }
+      if (opts?.reconcileWakeBridge) scheduleBackgroundTaskReconcile(sessionId);
+      return;
+    }
+    if (read && clear && !clear.pending) clear.taskSnapshot = 'read';
     if (!tasks.length && !(candidates && candidates.size > 0) && !opts?.reconcileWakeBridge?.count)
       return;
     setState(sessionId, (s) => {
@@ -18980,6 +19481,8 @@ export const makerChatStore = {
           next.taskUpdates?.has(t.taskId) ||
           (t.toolUseId ? next.taskUpdates?.has(t.toolUseId) : false);
         if (seen) continue;
+        if (read && [t.taskId, t.toolUseId].some((key) =>
+          key && (clear?.finishedTaskKeys?.get(key) ?? 0) > read.finishSequence)) continue;
         const provider = t.provider === 'pi' ? 'pi' : 'claude-code';
         next = handleStreamEvent(next, {
           sessionId,
@@ -19540,8 +20043,7 @@ function historyToolName(m: Message): string | undefined {
 
 export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
   const createdAtById = new Map(serverMsgs.map((m) => [m.clientId, m.createdAt]));
-  const serverIdByClientId = new Map(serverMsgs.map((m) => [m.clientId, m.id]));
-  const rowidById = new Map(serverMsgs.map((m) => [m.clientId, m.rowid]));
+  const rowByClientId = new Map(serverMsgs.map((m) => [m.clientId, m]));
   const receiptById = new Map(serverMsgs.map((m) => [m.clientId, m.cacheReceipt]));
   const remoteContentTruncatedById = new Map(
     serverMsgs.map((m) => [m.clientId, m.agentMeta?.remoteContentTruncated === true]),
@@ -19621,6 +20123,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
         ...(typeof m.agentMeta?.observedThinking === 'string'
           ? { observedThinking: m.agentMeta.observedThinking } : {}),
+        ...(m.agentMeta?.piToolResultUnconfirmed === true ? { piToolResultUnconfirmed: true as const } : {}),
         ...(toolName === 'update_plan' && c.terminalPlanSnapshot === true
           ? {
               terminalPlanSnapshot: true,
@@ -19939,6 +20442,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
             systemCardData: { ...handoffRecord },
           };
         }
+        const succeededBackgroundCommandIds = readSucceededBackgroundCommandIds(m.clientId, m.content);
         return {
           clientId: m.clientId,
           role: m.role,
@@ -19946,6 +20450,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           isStreaming: false,
           isSyntheticTrigger: true,
           isContinuationTrigger: isContinuationMessage(m),
+          ...(succeededBackgroundCommandIds ? { succeededBackgroundCommandIds } : {}),
           ...(m.agentMeta?.autoResume === true
             ? {
                 systemCardType: 'auto-resume' as const,
@@ -20020,6 +20525,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           ? { sessionReferences: parsed.sessionReferences }
           : {}),
         ...(automationOrigin && { automationOrigin }),
+        ...(mediaValueEstimates(m.agentMeta).length ? { mediaValueEstimates: mediaValueEstimates(m.agentMeta) } : {}),
         ...(sourceDevice && { sourceDevice }),
         ...(sourcePlugin && { sourcePlugin }),
         ...(delivery === 'turn' || delivery === 'steer' ? { delivery } : {}),
@@ -20088,7 +20594,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     }
     const agentMeta = m.agentMeta;
     const turnUsageDetails =
-      m.role === 'assistant' ? normalizeTurnUsageDetails(agentMeta?.turnUsageDetails) : undefined;
+      m.role === 'assistant' ? normalizeTurnUsageDetails(agentMeta?.turnUsageDetails, agentMeta?.turnCostIsEstimate === true) : undefined;
     const normalizedTurnMoney =
       m.role === 'assistant' ? normalizeRegionalMoney(agentMeta?.turnCost) : undefined;
     const legacyTurnCostUsd =
@@ -20105,7 +20611,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     const persistedTurnMoney =
       m.role === 'assistant'
         ? (normalizedTurnMoney ??
-          (legacyTurnCostUsd !== undefined ? legacyUsdMoney(legacyTurnCostUsd) : undefined))
+          (legacyTurnCostUsd !== undefined ? legacyUsdMoney(legacyTurnCostUsd, agentMeta?.turnCostIsEstimate === true) : undefined))
         : undefined;
     const persistedUserTurnMoney =
       m.role === 'assistant' && agentMeta
@@ -20198,8 +20704,9 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
   return mapped.map((cm): ChatMessage => {
     const ts = createdAtById.get(cm.clientId);
     const iso = mapServerCreatedAt(cm, ts);
-    const serverId = serverIdByClientId.get(cm.clientId);
-    const rowid = rowidById.get(cm.clientId);
+    const row = rowByClientId.get(cm.clientId);
+    const serverId = row?.id;
+    const rowid = row?.rowid;
     const cacheReceipt = receiptById.get(cm.clientId);
     const remoteContentTruncated = remoteContentTruncatedById.get(cm.clientId) === true;
     const remoteRowsTrimmed = remoteRowsTrimmedById.get(cm.clientId) === true;
@@ -20213,6 +20720,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       !remoteRowsTrimmed &&
       !legacyUserTurnCost &&
       !serverId &&
+      !row?.agentKind &&
       !hiddenBefore &&
       !hiddenAfter
     ) {
@@ -20226,6 +20734,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       ...(iso ? { createdAt: iso } : {}),
       ...(typeof serverId === 'string' && serverId.length > 0 ? { id: serverId } : {}),
       ...(rowid !== undefined ? { rowid } : {}),
+      ...(row?.agentKind ? { persistedAgentKind: row.agentKind } : {}),
       ...(cacheReceipt !== undefined ? { cacheReceipt } : {}),
       ...(remoteContentTruncated ? { remoteContentTruncated: true } : {}),
       ...(remoteRowsTrimmed ? { remoteRowsTrimmed: true } : {}),
@@ -20243,15 +20752,18 @@ function projectLegacyUserTurnCosts(
   let hasRealUserBoundary = false;
   let costUsd = 0;
   let hasEstimatedValue = false;
+  let hasActualCost = false;
   for (const message of serverMsgs) {
     if (message.role === 'user' && message.agentMeta?.autoResume !== true) {
       hasRealUserBoundary = true;
       costUsd = 0;
       hasEstimatedValue = false;
+      hasActualCost = Array.isArray(message.agentMeta?.mediaCosts) && message.agentMeta.mediaCosts.length > 0;
       continue;
     }
     if (message.role !== 'assistant' || !hasRealUserBoundary) continue;
     const meta = message.agentMeta;
+    hasActualCost ||= Boolean(meta?.turnCost ?? meta?.turnCostUsd) && meta?.turnCostIsEstimate !== true;
     if (
       typeof meta?.turnCostUsd !== 'number' ||
       !Number.isFinite(meta.turnCostUsd) ||
@@ -20261,14 +20773,14 @@ function projectLegacyUserTurnCosts(
     }
     costUsd += meta.turnCostUsd;
     hasEstimatedValue ||= meta.turnCostIsEstimate === true;
-    if (
-      !normalizeRegionalMoney(meta.userTurnCost) &&
-      (typeof meta.userTurnCostUsd !== 'number' || !(meta.userTurnCostUsd > 0))
-    ) {
+    if (!normalizeRegionalMoney(meta.userTurnCost)) {
+      const recorded = typeof meta.userTurnCostUsd === 'number' && meta.userTurnCostUsd > 0;
+      const userTurnCostUsd = recorded ? meta.userTurnCostUsd! : costUsd;
+      const userTurnCostIsEstimate = recorded ? meta.userTurnCostIsEstimate === true : hasEstimatedValue;
       projected.set(message.clientId, {
-        userTurnMoney: legacyUsdMoney(costUsd),
-        userTurnCostUsd: costUsd,
-        userTurnCostIsEstimate: hasEstimatedValue,
+        userTurnMoney: legacyUsdMoney(userTurnCostUsd, userTurnCostIsEstimate && !hasActualCost && userTurnCostUsd - costUsd < 1e-9),
+        userTurnCostUsd,
+        userTurnCostIsEstimate,
       });
     }
   }

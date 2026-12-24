@@ -77,6 +77,11 @@ it('only exposes a signal to request an isolated worktree in the IM project quer
     content: [{ type: 'text', text: 'history' }],
   });
   expect(input).toHaveBeenCalledWith('cindy:project-query:instance', JSON.stringify(args));
+  const blockedUrl = 'This read-only snapshot does not support reading that URL. The request was not sent to the website.';
+  input.mockResolvedValueOnce(JSON.stringify({ text: blockedUrl, isError: true }));
+  await expect(query.execute('id', {
+    operation: 'browser_read', arguments_json: '{"url":"https://example.org/"}',
+  }, undefined, undefined, { ui: { input } })).rejects.toThrow(blockedUrl);
   expect(context.registerCindyPlanTool).not.toHaveBeenCalled();
   expect(context.registerCindyQuestionTool).not.toHaveBeenCalled();
   registerTool.mockClear();
@@ -756,6 +761,62 @@ async function loadRejectedRequestHooks(): Promise<{
   };
   return { hooks, fire, commands };
 }
+
+it('inspects input item limits in the registered Pi retry command', async () => {
+  const { commands } = await loadRejectedRequestHooks();
+  const inspect = commands.get('cindy-retry-history')!;
+  const nonce = '3'.repeat(32);
+  const prefix = 'cindy:retry-history:' + nonce + ':';
+  const limit = 'Invalid input: Maximum of 1000 items allowed in input.';
+  for (const [errorMessage, requestTooLarge, provider] of [
+    ['400: ' + JSON.stringify({ code: 'InvalidParameter', message: limit }), true],
+    ['400 InvalidParameter: ' + limit, true],
+    [limit, true],
+    ['OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
+    ['Azure OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
+    ['OpenAI API error (400): ' + JSON.stringify({ message: 'Invalid input: expected string' }), false],
+    ['429: ' + limit, false],
+    [limit + 'images.', false],
+    ['cindy API error (400): ' + JSON.stringify({ message: limit }), true, 'cindy'],
+    ['cindy API error (400): 400 ' + limit, true, 'cindy'],
+    ['cindy API error (400): ' + JSON.stringify({ message: limit }), false, 'other'],
+    ['cindy API error (400): ' + JSON.stringify({ message: limit }), false],
+    ['400 {"error":{"message":"[invalid_request_error] decoded body exceeds 50331648 bytes"}}', true],
+    ['502 {"error":{"message":"decoded body exceeds 50331648 bytes"}}', false],
+  ] as [string, boolean, string?][]) {
+    const notify = vi.fn();
+    await inspect(encodeURIComponent(JSON.stringify({ nonce, entryId: 'u' })), {
+      sessionManager: {
+        getLeafId: () => 'f',
+        getBranch: () => [
+          { id: 'u', type: 'message', message: { role: 'user', content: 'draft' } },
+          { id: 'f', type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider, errorMessage } },
+        ],
+      },
+      ui: { notify },
+    });
+    expect(notify).toHaveBeenCalledOnce();
+    const text = notify.mock.calls[0]![0] as string;
+    expect(text.startsWith(prefix)).toBe(true);
+    expect(JSON.parse(text.slice(prefix.length)).branch).toEqual({ parentId: null, requestTooLarge });
+  }
+  const notifyBoth = vi.fn();
+  await inspect(encodeURIComponent(JSON.stringify({ nonce, entryId: 'u' })), {
+    sessionManager: {
+      getLeafId: () => 'f2',
+      getBranch: () => [
+        { id: 'u', type: 'message', message: { role: 'user', content: 'draft' } },
+        { id: 'f1', type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'cindy', errorMessage: 'cindy API error (400): ' + JSON.stringify({ message: limit }) } },
+        { id: 'f2', type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'cindy', errorMessage: '400 {"error":{"message":"[invalid_request_error] decoded body exceeds 50331648 bytes"}}' } },
+      ],
+    },
+    ui: { notify: notifyBoth },
+  });
+  expect(notifyBoth).toHaveBeenCalledOnce();
+  const bothText = notifyBoth.mock.calls[0]![0] as string;
+  expect(bothText.startsWith(prefix)).toBe(true);
+  expect(JSON.parse(bothText.slice(prefix.length)).branch).toEqual({ parentId: null, requestTooLarge: true });
+});
 
 it.each([
   [{ shellPath: '/fixture/custom shell', shellCommandPrefix: ' export PROBE=ok\n' }, '/fixture/custom shell', ' export PROBE=ok\n'],
@@ -2550,6 +2611,149 @@ describe('cindy-bridge extension source', () => {
     expectRejectedToolCallRecovery(out.contents[2].parts[1].text);
   });
 
+  it('strips NUL from tool_result text while keeping layout, ANSI and image blocks', async () => {
+    const live = await loadRejectedRequestHooks();
+    const ctx = { ui: { confirm: vi.fn(), notify: vi.fn() } };
+    const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' };
+    const event = {
+      toolName: 'read',
+      toolCallId: 'call_nul',
+      content: [
+        { type: 'text', text: 'foo\u0000\u0000bar\n\t\x1b[31mred\x1b[0m' },
+        image,
+      ],
+    };
+    const out = await live.fire('tool_result', event, ctx);
+    expect(out).toEqual({
+      content: [
+        { type: 'text', text: 'foobar\n\t\x1b[31mred\x1b[0m' },
+        image,
+      ],
+    });
+    expect((event.content[0] as { text: string }).text).toBe('foo\u0000\u0000bar\n\t\x1b[31mred\x1b[0m');
+
+    const clean = {
+      toolName: 'read',
+      toolCallId: 'call_clean',
+      content: [{ type: 'text', text: 'plain\n\t\x1b[0m' }, image],
+    };
+    expect(await live.fire('tool_result', clean, ctx)).toBeUndefined();
+  });
+
+  it('strips NUL in the context hook from string content and text blocks', async () => {
+    const live = await loadRejectedRequestHooks();
+    const image = { type: 'image', mimeType: 'image/png', data: 'AAAA' };
+    const messages = [
+      { role: 'user', content: 'hello\u0000world\n\tline' },
+      { role: 'assistant', stopReason: 'stop', content: [
+        { type: 'text', text: 'answer\u0000text' },
+        { ...image },
+      ] },
+      { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', isError: false,
+        content: [{ type: 'text', text: 'out\u0000put' }, image] },
+    ];
+    const out = await live.fire('context', { messages }, { model: { api: 'openai-completions' } });
+    expect(out.messages[0].content).toBe('helloworld\n\tline');
+    expect(out.messages[1].content[0].text).toBe('answertext');
+    expect(out.messages[1].content[1]).toBe(messages[1].content[1]);
+    expect(out.messages[2].content[0].text).toBe('output');
+    expect(out.messages[2].content[1]).toBe(messages[2].content[1]);
+    expect(messages[0].content).toBe('hello\u0000world\n\tline');
+
+    const clean = [{ role: 'user', content: 'plain' }];
+    expect(await live.fire('context', { messages: clean }, { model: { api: 'openai-completions' } })).toBeUndefined();
+  });
+
+  it('strips NUL before provider requests across chat, responses, anthropic and google payloads', async () => {
+    const live = await loadRejectedRequestHooks();
+    const prepare = (payload: any, model: any) =>
+      live.fire('before_provider_request', { payload }, { model, ui: { notify: vi.fn() } });
+
+    const chatPayload = {
+      messages: [
+        { role: 'system', content: 'sys\u0000tem' },
+        { role: 'user', content: 'hi\u0000\n\t\x1b[31mred\x1b[0m' },
+        { role: 'user', content: [
+          { type: 'text', text: 'pa\u0000rt' },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,AA\u0000BB' } },
+        ] },
+        { role: 'assistant', content: null, tool_calls: [
+          { type: 'function', id: 'call_1', function: { name: 'bash', arguments: '{}' } },
+        ] },
+        { role: 'tool', tool_call_id: 'call_1', content: 'tool\u0000out' },
+      ],
+    };
+    const chatOut = await prepare(chatPayload, { api: 'openai-completions', provider: 'test', id: 'chat-model' });
+    expect(chatOut.messages[0].content).toBe('system');
+    expect(chatOut.messages[1].content).toBe('hi\n\t\x1b[31mred\x1b[0m');
+    expect(chatOut.messages[2].content[0].text).toBe('part');
+    expect(chatOut.messages[2].content[1].image_url.url).toBe('data:image/png;base64,AA\u0000BB');
+    expect(chatOut.messages[4].content).toBe('toolout');
+    expect(chatPayload.messages[0].content).toBe('sys\u0000tem');
+
+    const responsesPayload = {
+      instructions: 'inst\u0000ructions',
+      input: [
+        { role: 'developer', content: 'dev\u0000eloper' },
+        { role: 'user', content: [{ type: 'input_text', text: 'in\u0000put' }] },
+        { type: 'function_call_output', call_id: 'call_2', output: 'out\u0000put' },
+        { type: 'function_call_output', call_id: 'call_3', output: [
+          { type: 'input_text', text: 'part\u0000out' },
+          { type: 'input_image', image_url: 'data:image/png;base64,AA\u0000BB' },
+        ] },
+      ],
+    };
+    const responsesOut = await prepare(responsesPayload, { api: 'openai-responses', provider: 'test', id: 'resp-model' });
+    expect(responsesOut.instructions).toBe('instructions');
+    expect(responsesOut.input[0].content).toBe('developer');
+    expect(responsesOut.input[1].content[0].text).toBe('input');
+    expect(responsesOut.input[2].output).toBe('output');
+    expect(responsesOut.input[3].output[0].text).toBe('partout');
+    expect(responsesOut.input[3].output[1].image_url).toBe('data:image/png;base64,AA\u0000BB');
+
+    const anthropicPayload = {
+      system: [{ type: 'text', text: 'sys\u0000tem' }],
+      messages: [
+        { role: 'user', content: [
+          { type: 'tool_result', tool_use_id: 'call_4', content: [
+            { type: 'text', text: 'res\u0000ult' },
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA\u0000BB' } },
+          ] },
+          { type: 'text', text: 'que\u0000stion' },
+        ] },
+        { role: 'assistant', content: [{ type: 'text', text: 'ans\u0000wer' }] },
+      ],
+    };
+    const anthropicOut = await prepare(anthropicPayload, { api: 'anthropic-messages', provider: 'test', id: 'claude-model' });
+    expect(anthropicOut.system[0].text).toBe('system');
+    expect(anthropicOut.messages[0].content[0].content[0].text).toBe('result');
+    expect(anthropicOut.messages[0].content[0].content[1].source.data).toBe('AA\u0000BB');
+    expect(anthropicOut.messages[0].content[1].text).toBe('question');
+    expect(anthropicOut.messages[1].content[0].text).toBe('answer');
+
+    const googlePayload = {
+      config: { systemInstruction: 'sys\u0000tem', temperature: 0.25 },
+      contents: [
+        { role: 'user', parts: [
+          { text: 'que\u0000stion' },
+          { inlineData: { mimeType: 'image/png', data: 'AA\u0000BB' } },
+        ] },
+        { role: 'user', parts: [
+          { functionResponse: { name: 'bash', response: { output: 'res\u0000ult' } } },
+        ] },
+      ],
+    };
+    const googleOut = await prepare(googlePayload, { api: 'google-generative-ai', provider: 'test', id: 'gemini-model' });
+    expect(googleOut.config.systemInstruction).toBe('system');
+    expect(googleOut.config.temperature).toBe(0.25);
+    expect(googleOut.contents[0].parts[0].text).toBe('question');
+    expect(googleOut.contents[0].parts[1].inlineData.data).toBe('AA\u0000BB');
+    expect(googleOut.contents[1].parts[0].functionResponse.response.output).toBe('result');
+
+    const cleanPayload = { messages: [{ role: 'user', content: 'plain' }] };
+    expect(await prepare(cleanPayload, { api: 'openai-completions', provider: 'test', id: 'chat-model' })).toBe(cleanPayload);
+  });
+
   it('keeps context rejection filtering linear across 3000 historical rejections (pi#12150)', () => {
     const filter = loadRejectedContextFilter();
     const validation = (index: number) =>
@@ -3778,7 +3982,7 @@ it('intercepts a double-wrapped envelope and an entry-tool name before they reac
   });
 });
 
-it('rejects misplaced args2 before approval only for helper send_to_session', async () => {
+it('rejects misplaced inner args before approval only for helper send_to_session', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const compiled = ts.transpileModule(
     source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
@@ -3810,10 +4014,23 @@ it('rejects misplaced args2 before approval only for helper send_to_session', as
   };
   expect(gateway.resolveHookedCall('cindy_mcp_call_tool', malformed)).toBeNull();
   await expect(gateway.executeCall(malformed)).rejects.toThrow(/send_to_session.*args2.*args[.]args/);
+  for (const [args, keys] of [
+    [{ name: 'send_to_session', args_level: null }, 'args.args_level'],
+    [{ name: 'send_to_session', ...malformed.args.args2 }, 'args.message, args.target_session_id'],
+    [{ name: 'send_to_session', args_level: null, args2: null }, 'args.args2, args.args_level'],
+    [{ name: 'send_to_session', args2: null, args_level: null }, 'args.args2, args.args_level'],
+    [{ name: 'send_to_session', ['k'.repeat(41)]: null, 'library:assets/x': null, 'a\nb': null }, 'unrecognized keys'],
+    [{ name: 'send_to_session', args_level: null, 'a\nb': null }, 'args.args_level'],
+    [{ name: 'send_to_session', f: 1, e: 1, d: 1, c: 1, b: 1, a: 1 }, 'args.a, args.b, args.c, args.d, args.e'],
+  ] as const) {
+    expect(gateway.resolveHookedCall('cindy_mcp_call_tool', { ...malformed, args })).toBeNull();
+    await expect(gateway.executeCall({ ...malformed, args })).rejects.toThrow(`Received ${keys} instead of args.args.`);
+  }
   expect(requests).toHaveLength(0);
 
   const valid = { name: 'send_to_session', args: malformed.args.args2 };
-  for (const args of [valid, { ...valid, args2: { message: 'ignored' } }, { name: 'another_tool', args2: {} }]) {
+  for (const args of [valid, { ...valid, args2: { message: 'ignored' } }, { name: 'another_tool', args2: {} },
+    { name: 'list_tasks', args_level: null }, { name: 'send_to_session' }]) {
     await gateway.executeCall({ ...malformed, args });
     expect(requests.at(-1)?.params).toEqual({ name: 'call_tool', arguments: args });
   }
@@ -3830,7 +4047,7 @@ it('rejects misplaced args2 before approval only for helper send_to_session', as
     await gateway.executeCall({ ...malformed, server });
     expect(requests.at(-1)?.params).toEqual({ name: 'call_tool', arguments: malformed.args });
   }
-  expect(requests).toHaveLength(5);
+  expect(requests).toHaveLength(7);
 });
 
 it('passes through inner tools that legitimately declare an args parameter, repeatedly', async () => {

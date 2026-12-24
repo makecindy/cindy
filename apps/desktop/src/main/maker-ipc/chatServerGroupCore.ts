@@ -4,7 +4,7 @@ import {
   BOT_GROUP_ASSISTANT_AVATAR, BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_JOIN_REQUEST_REASON_MAX_CHARS,
   BOT_GROUP_MAX_MEMBERS, BOT_GROUP_NAME_MAX_CHARS,
   BOT_GROUP_SLOWMODE_MAX_SECONDS, botGroupPictureUrl,
-  botGroupMessageHeadline, botGroupMessageSummaryText, canDeleteBotGroupMessage, canLockBotGroupTopic,
+  botGroupMessageHeadline, botGroupMessageSummaryText, botGroupOwnWords, canDeleteBotGroupMessage, canLockBotGroupTopic,
   chatGroupNotificationPreference,
   groupAssistantNoticeCode, groupAssistantNoticeReason, isBotGroupAssistantNoticeHidden,
   normalizeBotGroupJoinNote, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle,
@@ -69,7 +69,7 @@ export function applyActorChangedEvent(
   return true;
 }
 export interface Member { id: string; kind: 'human' | 'bot' | 'integration'; name: string; state: string; role: 'owner' | 'admin' | 'member' | 'guest';
-  displayName: string; avatar: string | null; groupAvatar?: string | null; defaultAvatarUrl?: string | null; nickname: string | null; ownerActorId: string; ownerName: string;
+  displayName?: string; avatar: string | null; groupAvatar?: string | null; defaultAvatarUrl?: string | null; nickname: string | null; ownerActorId: string; ownerName: string;
   orgName?: string | null; department?: string | null; departmentPath?: string | null; external?: boolean; showOrgName?: boolean;
   guestAccess: 'none' | 'chat' | 'tools'; accessRevision: number;
   assistant?: boolean }
@@ -161,7 +161,7 @@ export const titleWords = (m?: Message) => {
   if (!m || m.deleted || m.origin === 'system') return '';
   const titled = normalizeBotGroupTopicTitle(m.title);
   if (titled) return titled;
-  return m.content.filter(block => block.type === 'text').map(block => block.text).join(' ').trim();
+  return m.content.filter(block => block.type === 'text').map(block => botGroupOwnWords(block.text ?? '')).join(' ').trim();
 };
 
 function titleMentionMembers(members: readonly Member[], labelOf: (member: Member, all: readonly Member[]) => string): BotGroupMentionMember[] {
