@@ -1,7 +1,6 @@
 import { i18n } from '@/i18n';
 import { formatPresentationDate } from '@/i18n/dateFormatters';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
-import { memoizedTranslation } from '@/i18n/translationMemo';
 import {
   buildRemoteSessionCardPreview as buildRemoteSessionCardPreviewShared,
   buildRemoteSessionListContext as buildRemoteSessionListContextShared,
@@ -20,7 +19,7 @@ export * from '@cindy/maker-shared/session-list';
 type ListTranslator = (key: string, values?: Record<string, string | number>) => string;
 
 export function createSessionListTranslator(): ListTranslator {
-  return memoizedTranslation;
+  return i18n.t as ListTranslator;
 }
 
 export function buildRemoteSessionSections(

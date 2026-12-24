@@ -189,8 +189,24 @@ function isCodexAccountProvider(providerId?: string | null): boolean {
   );
 }
 
+function isOpenAiSubscriptionPoolProvider(providerId?: string | null): boolean {
+  return (
+    !!providerId &&
+    getActiveCatalog().providers.some(
+      (provider) =>
+        provider.id === providerId &&
+        provider.auth?.method === 'oauth' &&
+        provider.subscriptionPool === 'openai',
+    )
+  );
+}
+
 function isOpenAiSubscriptionProviderId(providerId?: string | null): boolean {
-  return providerId === 'openai' || isCodexAccountProvider(providerId);
+  return (
+    providerId === 'openai' ||
+    isCodexAccountProvider(providerId) ||
+    isOpenAiSubscriptionPoolProvider(providerId)
+  );
 }
 
 async function invalidateCodexAccount(providerId: string, reason: string, failedAccessToken: string): Promise<void> {

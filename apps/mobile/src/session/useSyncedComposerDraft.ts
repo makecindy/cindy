@@ -17,6 +17,7 @@ import {
 } from '@cindy/device-link';
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 import { subscribeRemoteComposerDraftChanged } from '@/device-link/DeviceLinkContext';
+import { jsonValuesEqual } from '@/device-link/jsonValuesEqual';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
   clearPendingRemoteDraftAttachmentRemoval,
@@ -440,6 +441,12 @@ export function useSyncedComposerDraft(
     [],
   );
 
+  const applyRemoteAttachments = useCallback((incoming: readonly ComposerDraftAttachment[]) => {
+    const merged = mergeAttachmentsWithLocal(incoming);
+    if (jsonValuesEqual(merged, optionsRef.current.getCurrentAttachments())) return;
+    optionsRef.current.onApplyRemoteAttachments(merged);
+  }, [mergeAttachmentsWithLocal]);
+
   const invokeMutate = useCallback(
     async (
       targetDeviceId: string,
@@ -838,9 +845,8 @@ export function useSyncedComposerDraft(
       try {
         if (op === 'addAttachment' || op === 'removeAttachment') {
           const hasUnsyncedLocalText = localPending !== null;
-          const merged = mergeAttachmentsWithLocal(record.attachments);
           if (hasUnsyncedLocalText) deferredRemoteTextRef.current = record;
-          optionsRef.current.onApplyRemoteAttachments(merged);
+          applyRemoteAttachments(record.attachments);
           if (persist) {
             persistLocalSnapshot(
               targetDeviceId,
@@ -860,8 +866,7 @@ export function useSyncedComposerDraft(
         }
         const remainingPending = getPendingText(targetDeviceId, targetSessionKey);
         deferredRemoteTextRef.current = remainingPending ? record : null;
-        const merged = mergeAttachmentsWithLocal(record.attachments);
-        optionsRef.current.onApplyRemoteAttachments(merged);
+        applyRemoteAttachments(record.attachments);
 
         if (!remainingPending && currentText !== record.text &&
           !(currentText.trim() === '' && record.text === '')) {
@@ -882,7 +887,7 @@ export function useSyncedComposerDraft(
         applyingRemoteRef.current = false;
       }
     },
-    [canConfirmDraftText, getPendingClearFlight, getPendingText, mergeAttachmentsWithLocal, noteDraftPresence, persistLocalSnapshot],
+    [canConfirmDraftText, getPendingClearFlight, getPendingText, applyRemoteAttachments, noteDraftPresence, persistLocalSnapshot],
   );
 
   const observeLocalClear = useCallback((
@@ -1579,8 +1584,7 @@ export function useSyncedComposerDraft(
           optionsRef.current.onApplyRemoteText(cached.text);
         }
         if (cached.attachments.length > 0) {
-          const merged = mergeAttachmentsWithLocal(cached.attachments);
-          optionsRef.current.onApplyRemoteAttachments(merged);
+          applyRemoteAttachments(cached.attachments);
         }
       } finally {
         applyingRemoteRef.current = false;
@@ -1601,7 +1605,7 @@ export function useSyncedComposerDraft(
         textTimerRef.current = null;
       }
     };
-  }, [deviceId, sessionKey, paused, applyRecord, clearPresentation, getPendingText, mergeAttachmentsWithLocal, noteClearedAt, observeLocalClear, restorePendingText]);
+  }, [deviceId, sessionKey, paused, applyRecord, applyRemoteAttachments, clearPresentation, getPendingText, noteClearedAt, observeLocalClear, restorePendingText]);
 
   useEffect(() => () => {
     const targetDeviceId = optionsRef.current.deviceId;

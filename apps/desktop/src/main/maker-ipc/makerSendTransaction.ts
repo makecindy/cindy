@@ -151,6 +151,8 @@ import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_INTERRUPTED_CONTINUATION,
   extractAutoReviewComposerQuotes,
+  isUntrustedInputSource,
+  readAutoReviewUserText,
   restoreAutoReviewUserIntent,
   restoreDelegatedAutoReviewIntent,
   restoreInterruptedContinuationScope,
@@ -353,6 +355,7 @@ export interface MakerSendTransactionSession {
   hasStartedClosing?(): boolean;
   codexThreadMayHaveRollout?: boolean;
   isTurnRunning(): boolean;
+  hasPendingAsyncQuestions?(): boolean;
   getPluginEngineCommandNames?(): readonly string[];
   hasRecyclableProjectResourceDrift?(): boolean;
   send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult>;
@@ -489,6 +492,8 @@ export interface MakerSendTransactionDeps {
   beforeDispatchDirectUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
   prepareProductTurn?: (sessionId: string) => (() => void) | undefined;
   assertBeforeVendorDispatch?: (sessionId: string, sendOpts: unknown, scheduled: boolean) => void;
+  onProviderDispatch?: (sessionId: string) => void;
+  onProviderDispatchRejected?: (sessionId: string, message?: string) => void;
   beforeProviderStart?: (sessionId: string, sendOpts: unknown) => Promise<void>;
   assertQuotaContinuation?: (sessionId: string, sendOpts: unknown) => Promise<void>;
   onUndispatchedDirectUserTurn?: (sessionId: string) => void;
@@ -528,6 +533,7 @@ export interface MakerSendTransactionDeps {
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
     freshInputClientId?: string,
     userInitiatedRecovery?: boolean,
+    continueAfterError?: boolean,
   ): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
@@ -1222,6 +1228,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       });
       return null;
     }
+    if (sess.hasPendingAsyncQuestions?.()) {
+      deps.log.warn('send: active Orca session needs MCP rehydrate but async questions are pending', {
+        sessionId,
+      });
+      return null;
+    }
     return rehydrateActiveSession(sessionId, co, fromDeviceLinkClient, 'orca', preferFallbackOnMissing);
   }
 
@@ -1525,18 +1537,29 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let retryHandoff: { full: string; forRetry: string } | undefined;
       const retrySource = requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId;
       const inputOrigin = requestedSendOpts[MAIN_OWNED_SEND_CONTEXT]?.origin ?? sendOrigin;
-      const freshInputClientId = clientId && !retrySource && !requestedSendOpts.retryUserClientId &&
-        !isAutoResume && !isSharedTask && !requestedSendOpts.directSessionRecovery &&
+      const localInput = clientId && !retrySource && !requestedSendOpts.retryUserClientId &&
+        !isAutoResume && !requestedSendOpts.peerInbox && !requestedSendOpts.persistUserMessage?.sharedTaskAuthor &&
+        !requestedSendOpts.directSessionRecovery &&
         !requestedSendOpts[ASYNC_QUESTION_ANSWER] && !requestedSendOpts[MCP_APP_MESSAGE_GUARD] &&
         (!inputOrigin || (inputOrigin as { kind?: unknown }).kind === 'desktop') &&
-        requestedSendOpts.persistUserMessage?.delivery !== 'steer' &&
-        !/^(?:\/|\[UI_ACTION_TRIGGER\])/.test(nextInputText.trimStart())
+        requestedSendOpts.persistUserMessage?.delivery !== 'steer';
+      const freshInputClientId = localInput && !isSharedTask && !/^(?:\/|\[UI_ACTION_TRIGGER\])/.test(nextInputText.trimStart())
         ? clientId : undefined;
+      const receipt = requestedSendOpts.persistUserMessage?.[FORWARDED_REQUEST_RECEIPT];
+      const manualContinuation = localInput && isContinueAfterErrorPrompt && !scheduled && !hasImages &&
+        !requestedSendOpts.fromDeviceLinkClient && !requestedSendOpts.fromMobileClient &&
+        !requestedSendOpts[QUEUED_TURN_BATCH] && typeof receipt === 'object' && receipt !== null &&
+        receipt.kind === 'delegated-continuation' && receipt.interrupted === true;
+      const userInitiatedRecovery = requestedSendOpts.userInitiatedRecovery === true && !isAutoResume;
       try {
-        await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
-          userClientId: retrySource,
-          onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
-        } : undefined, freshInputClientId, requestedSendOpts.userInitiatedRecovery === true && !isAutoResume);
+        if (manualContinuation) {
+          await deps.prepareUnhealthySession?.(sessionId, undefined, undefined, userInitiatedRecovery, true);
+        } else {
+          await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
+            userClientId: retrySource,
+            onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
+          } : undefined, freshInputClientId, userInitiatedRecovery);
+        }
       } catch (error) {
         if (!(error instanceof SharedMemoryScrubBlockedError)) throw error;
         return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', error.message));
@@ -1851,6 +1874,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let userMessagePersisted = !!recovery || alreadyPersistedUserMessage;
       let providerDispatchStarted = false;
       let awaitingSendAck = false;
+      let providerDispatchRejected = false;
       let reservedRetryGeneration: number | undefined;
       let undoSchedulerRetryDispatch: (() => void) | undefined;
       let sendAccepted = false;
@@ -2248,10 +2272,16 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         } catch {
           deps.log.warn('auto-review user history unavailable', { sessionId });
         }
+        const unverifiedInput = persistUserMessage !== null
+          && Object.hasOwn(persistUserMessage, AUTO_REVIEW_SOURCE_CONTENT)
+          && persistUserMessage[AUTO_REVIEW_SOURCE_CONTENT] === undefined;
+        const currentContent = persistUserMessage?.content ?? { text: trustedUserText };
         restoredAutoReviewIntent = restoreAutoReviewUserIntent(history, {
           clientId: persistUserMessage?.clientId ?? '',
-          content: persistUserMessage?.content ?? { text: trustedUserText },
+          content: currentContent,
           authoredText: trustedUserText,
+          discardEarlier: (unverifiedInput || isUntrustedInputSource(persistUserMessage) || isUntrustedInputSource(so))
+            && readAutoReviewUserText(currentContent) === null,
         });
         if (
           !persistUserMessage?.sharedTaskAuthor &&
@@ -2749,7 +2779,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             }
             providerDispatchStarted = true;
           },
-          onProviderDispatch: () => { awaitingSendAck = true; },
+          onProviderDispatch: () => {
+            awaitingSendAck = true;
+            providerDispatchRejected = false;
+            deps.onProviderDispatch?.(sessionId);
+          },
+          onProviderDispatchRejected: (message?: string) => {
+            providerDispatchRejected = true;
+            deps.onProviderDispatchRejected?.(sessionId, message);
+          },
         }));
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
           : reconnect ? reconnect.captureOffer(send, sendEvidence, reconnectInput?.liveQuotaOnly) : send());
@@ -2758,7 +2796,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         if (sendResult.accepted) {
           wireNotePlan?.commit();
           rosterNote?.accept();
-        } else if (awaitingSendAck && sendResult.reason === 'cancelled-before-dispatch' && !sendEvidence?.failure) {
+        } else if (awaitingSendAck && !providerDispatchRejected && sendResult.reason === 'cancelled-before-dispatch' && !sendEvidence?.failure) {
           wireNotePlan?.markDeviceUncertain();
         } else {
           wireNotePlan?.[Symbol.dispose]();

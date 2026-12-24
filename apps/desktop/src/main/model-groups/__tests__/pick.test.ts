@@ -876,6 +876,24 @@ describe('createModelGroupResolver with sources on other computers', () => {
     expect(result.trace[0]).toMatchObject({ state: 'skipped', why: 'unavailable', agentDeviceId: 'dev-2' });
   });
 
+  it.each([
+    ['locations-unread', { locations: async () => { throw new Error('NOT_CONNECTED'); } }],
+    ['not-listed', { locations: async () => ({ locations: [] }) }],
+    ['catalog-unread', { remoteViews: async () => { throw new Error('NOT_CONNECTED'); } }],
+    ['accounts-unavailable', { poolQuota: () => ({ available: false, windows: null }) }],
+    ['engine-not-ready', { harnessInstalled: async () => false }],
+    ['model-not-selectable', { remoteViews: async () => ({ views: [{ ...view('a', 'Studio'), connected: false }], stale: false }) }],
+  ] as const)('reports %s when the only remote source cannot be used', async (reason, overrides) => {
+    const reportUnavailableRemoteSources = vi.fn();
+    const { resolver } = make(groups('order', [REMOTE]), { ...overrides, reportUnavailableRemoteSources });
+    const result = await resolver.resolve({ selection });
+    expect(result).toMatchObject({ outcome: 'unavailable', trace: [{ why: 'unavailable', agentDeviceId: 'dev-2' }] });
+    expect(result.trace[0]).not.toHaveProperty('remoteUnavailableReason');
+    expect(reportUnavailableRemoteSources).toHaveBeenCalledExactlyOnceWith([reason]);
+    await resolver.resolve({ selection, dryRun: true });
+    expect(reportUnavailableRemoteSources).toHaveBeenCalledOnce();
+  });
+
   it('does not wait past the time limit for a computer that never answers, and keeps the user\'s model when nothing else is left', async () => {
     vi.useFakeTimers();
     const { resolver } = make(groups('order', [REMOTE]), { remoteViews: () => new Promise<{ views: ProviderView[]; stale: boolean }>(() => undefined) });
@@ -1245,6 +1263,40 @@ it('resolves flattened per-account candidates with individual quotas without inv
     ['second', 'OpenAI · second@example.com', 'picked', 'expiring'],
     [null, 'OpenAI-Codex', 'standby', 'secondaryReserve'],
   ]);
+});
+
+it('explains an exhausted local account by its reset time and never picks it', async () => {
+  const until = NOW + 3 * 24 * HOUR;
+  const openai = {
+    id: 'openai', name: 'OpenAI', source: 'builtin', connected: true, agents: ['codex'], routing: { codex: {} },
+    models: { codex: [{ id: 'gpt-6.2', name: 'GPT-6.2', mode: 'chat', efforts: ['high'] }] },
+  } as unknown as ProviderView;
+  const accounts = ['exhausted', 'signed-out', 'ready'].map((accountId) =>
+    ({ agentKind: 'codex' as const, providerId: 'openai', accountId, model: 'gpt-6.2' }));
+  const resolver = (candidates: ModelGroupRoute['candidates']) => createModelGroupResolver({
+    config: () => ({ routes: [{ id: 'r1', name: 'Accounts', strategy: 'order', candidates }] }),
+    views: async () => [openai],
+    agents: () => ['codex'],
+    harnessInstalled: async () => true,
+    localAccount: (_providerId, accountId) => ({
+      available: accountId === 'ready',
+      label: accountId,
+      ...(accountId === 'exhausted' ? { quotaLimit: { untilMs: until } } : {}),
+    }),
+    quotaWindows: async () => new Map(),
+    scope: () => 'owner',
+    now: () => NOW,
+  });
+  const selection = { type: 'route', id: 'r1' } as const;
+  const blocked = await resolver(accounts.slice(0, 2)).resolve({ selection });
+  expect(blocked.outcome).toBe('unavailable');
+  expect(blocked.trace).toEqual([
+    expect.objectContaining({ accountId: 'exhausted', state: 'skipped', why: 'limited', limitedUntilMs: until }),
+    expect.objectContaining({ accountId: 'signed-out', state: 'skipped', why: 'unavailable' }),
+  ]);
+  expect(await resolver(accounts).resolve({ selection })).toMatchObject({
+    outcome: 'routed', route: { accountId: 'ready' },
+  });
 });
 
 it('skips held standalone and account-qualified Keys before preview or dispatch', async () => {
