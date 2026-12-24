@@ -203,6 +203,8 @@
     "modelUnavailableReselect": "{{model}} tidak lagi tersedia di komputer ini. Pilih model lain sebelum mengirim.",
     "cancel": "Batal",
     "stopRun": "Hentikan",
+    "expandRecommendation": "Bentangkan rekomendasi",
+    "collapseRecommendation": "Ciutkan rekomendasi",
     "dismissRecommendation": "Tutup rekomendasi",
     "delete": "Hapus",
     "openContextPanel": "Buka panel konteks",

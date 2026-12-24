@@ -203,6 +203,8 @@
     "modelUnavailableReselect": "{{model}} 在這台電腦上已無法使用，請重新選擇模型後再傳送。",
     "cancel": "取消",
     "stopRun": "停止",
+    "expandRecommendation": "展開推薦",
+    "collapseRecommendation": "收合推薦",
     "dismissRecommendation": "關閉推薦",
     "delete": "刪除",
     "openContextPanel": "開啟上下文面板",

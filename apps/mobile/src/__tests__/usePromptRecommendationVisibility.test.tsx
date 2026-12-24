@@ -33,14 +33,17 @@ it('keeps an accepted suggestion hidden after closing the keyboard with the unse
   await render({ draft: '' }); expect(value.visible).toBe(true);
 });
 
-it.each(['blur', 'keyboard'] as const)('waits for both blur and keyboard dismissal after clearing (%s first)', async first => {
-  await render({ active: true, keyboardVisible: true, draft: 'Continue work' });
-  await render({ draft: '' }); expect(value.visible).toBe(false);
-  await render(first === 'blur' ? { active: false } : { keyboardVisible: false });
-  expect(value.visible).toBe(false);
-  await render({ active: false, keyboardVisible: false });
+it.each([
+  { active: true, keyboardVisible: false },
+  { active: false, keyboardVisible: true },
+  { active: true, keyboardVisible: true },
+])('shows the suggestion for an empty draft with composer state %o', async (composer) => {
+  await render(composer);
   expect(value.visible).toBe(true);
-  await render({ active: true }); expect(value.visible).toBe(false);
+  await render({ draft: 'Continue work' });
+  expect(value.visible).toBe(false);
+  await render({ draft: '' });
+  expect(value.visible).toBe(true);
 });
 
 it('does not cover an existing draft, even whitespace, when a task is reopened', async () => {

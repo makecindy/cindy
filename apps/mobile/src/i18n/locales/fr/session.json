@@ -206,6 +206,8 @@
     "modelUnavailableReselect": "{{model}} n'est plus disponible sur cet ordinateur. Choisissez un autre modèle avant d'envoyer.",
     "cancel": "Annuler",
     "stopRun": "Arrêter",
+    "expandRecommendation": "Développer la recommandation",
+    "collapseRecommendation": "Réduire la recommandation",
     "dismissRecommendation": "Fermer la recommandation",
     "delete": "Supprimer",
     "openContextPanel": "Ouvrir le panneau de contexte",
