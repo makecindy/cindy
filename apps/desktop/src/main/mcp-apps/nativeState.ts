@@ -1,7 +1,7 @@
 import { PLUGIN_UI_INTEREST_LIMIT, pluginUiInterestKey, type PluginUiInterest, type PluginUiTarget, type PluginUiControlState, type PluginUiStateChange } from '../../shared/pluginUi.js';
 
 interface Interest extends PluginUiInterest { authority: object }
-interface Group { owner: string; epoch: string; interests: Map<string, Interest> }
+interface Group { remote: PluginUiInterest[]; owner: string; epoch: string; interests: Map<string, Interest> }
 interface Snapshot { owner: string; authority: object; change: PluginUiStateChange }
 
 export class NativePluginUiState {
@@ -13,13 +13,38 @@ export class NativePluginUiState {
   private pending = new Map<string, { group: Group; changes: Map<string, PluginUiStateChange> }>();
   private scheduled = false;
   private revision = 0;
+  private remoteSequence = 0;
+  private remoteSubscriptions = new Map<string, { authority: object; id: string }>();
   constructor(private readonly deps: {
     owner(): string;
+    remoteAvailable?(deviceId: string): boolean;
     authority(interest: PluginUiInterest): object | undefined;
     send(caller: string, epoch: string, updates: PluginUiStateChange[]): void;
     demand(instance: string, consumers: PluginUiInterest[]): void;
     initialRevision?: number;
   }) { this.revision = deps.initialRevision ?? 0; }
+
+  private authority(entry: PluginUiInterest) {
+    if (entry.deviceId && !this.deps.remoteAvailable?.(entry.deviceId)) return undefined;
+    return this.deps.authority(entry);
+  }
+
+  refreshRemote(): void {
+    for (const [caller, group] of [...this.groups]) {
+      if (!group.remote.length || group.owner !== this.deps.owner()) continue;
+      if (!group.remote.some(entry => this.authority(entry) !== group.interests.get(pluginUiInterestKey(entry))?.authority)) continue;
+      const local = [...group.interests.values()].filter(entry => !entry.deviceId);
+      const updates = this.subscribe(caller, group.epoch, [...local, ...group.remote]);
+      const current = this.groups.get(caller);
+      for (const [key, entry] of group.interests) {
+        if (entry.deviceId && !current?.interests.has(key))
+          updates.push({ key, revision: ++this.revision, state: { visible: false } });
+      }
+      if (updates.length) {
+        try { this.deps.send(caller, group.epoch, updates); } catch { this.release(caller); }
+      }
+    }
+  }
 
   consumers(instance: string): PluginUiInterest[] | undefined {
     const entries = this.demands.get(instance);
@@ -28,7 +53,7 @@ export class NativePluginUiState {
       const key = pluginUiInterestKey(entry);
       return [...this.routes.get(key) ?? []].some(caller => {
         const group = this.groups.get(caller), binding = group?.interests.get(key);
-        return group?.owner === this.deps.owner() && binding && this.deps.authority(binding) === binding.authority;
+        return group?.owner === this.deps.owner() && binding && this.authority(binding) === binding.authority;
       });
     });
     return current.length ? current : undefined;
@@ -37,7 +62,7 @@ export class NativePluginUiState {
   snapshot(caller: string, interest: PluginUiInterest): PluginUiControlState | undefined {
     const group = this.groups.get(caller), key = pluginUiInterestKey(interest);
     const entry = group?.interests.get(key), snapshot = this.latest.get(key);
-    return group?.owner === this.deps.owner() && entry && this.deps.authority(entry) === entry.authority &&
+    return group?.owner === this.deps.owner() && entry && this.authority(entry) === entry.authority &&
       snapshot?.owner === group.owner && snapshot.authority === entry.authority ? snapshot.change.state : undefined;
   }
 
@@ -45,13 +70,15 @@ export class NativePluginUiState {
     const changed = new Set<string>();
     const retained = new Map(this.latest);
     this.remove(caller, changed);
-    const group: Group = { owner: this.deps.owner(), epoch, interests: new Map() };
+    const group: Group = { remote: entries.filter(entry => entry.deviceId), owner: this.deps.owner(), epoch, interests: new Map() };
     this.groups.set(caller, group);
     for (const entry of entries) {
-      const authority = this.deps.authority(entry);
+      const authority = this.authority(entry);
       if (!authority) continue;
       const key = pluginUiInterestKey(entry);
       if (group.interests.has(key)) continue;
+      if (entry.deviceId && this.remoteSubscriptions.get(key)?.authority !== authority)
+        this.remoteSubscriptions.set(key, { authority, id: String(++this.remoteSequence) });
       group.interests.set(key, { ...entry, authority });
       const snapshot = retained.get(key);
       if (snapshot?.owner === group.owner && snapshot.authority === authority) this.latest.set(key, snapshot);
@@ -67,7 +94,9 @@ export class NativePluginUiState {
     this.updateDemand(changed);
     return [...group.interests].flatMap(([key, entry]) => {
       const snapshot = this.latest.get(key);
-      return snapshot?.owner === group.owner && snapshot.authority === entry.authority ? [snapshot.change] : [];
+      if (snapshot?.owner === group.owner && snapshot.authority === entry.authority) return [snapshot.change];
+      // The renderer hides remote defaults until the host confirms access.
+      return entry.deviceId ? [{ key, revision: ++this.revision, state: {} }] : [];
     });
   }
 
@@ -92,12 +121,14 @@ export class NativePluginUiState {
   }
 
   private updateDemand(instances: Set<string>) {
+    for (const key of this.remoteSubscriptions.keys()) if (!this.routes.has(key)) this.remoteSubscriptions.delete(key);
     for (const instance of instances) {
       const entries = new Map<string, PluginUiInterest>();
       for (const keys of this.byInstance.get(instance)?.values() ?? []) for (const key of keys) {
         const caller = this.routes.get(key)?.values().next().value;
         const entry = caller && this.groups.get(caller)?.interests.get(key);
         if (entry) entries.set(key, { instanceId: instance, id: entry.id, sessionId: entry.sessionId ?? null,
+          ...(entry.deviceId ? { deviceId: entry.deviceId, subscriptionId: this.remoteSubscriptions.get(key)?.id } : {}),
           ...(entry.clientId ? { clientId: entry.clientId } : {}) });
       }
       const next = [...entries].sort(([a], [b]) => a.localeCompare(b)).map(([, entry]) => entry);
@@ -114,7 +145,8 @@ export class NativePluginUiState {
     const deliveries: Array<{ caller: string; group: Group; key: string }> = [];
     for (const key of selected) for (const caller of this.routes.get(key) ?? []) {
       const group = this.groups.get(caller), entry = group?.interests.get(key);
-      if (group && entry && group.owner === this.deps.owner() && this.deps.authority(entry) === entry.authority)
+      if (entry?.deviceId && (!target || target.subscriptionId !== this.remoteSubscriptions.get(key)?.id)) continue;
+      if (group && entry && group.owner === this.deps.owner() && this.authority(entry) === entry.authority)
         deliveries.push({ caller, group, key });
     }
     if (!deliveries.length) return false;
@@ -159,7 +191,7 @@ export class NativePluginUiState {
       if (this.groups.get(caller) !== group || group.owner !== this.deps.owner()) continue;
       const current = [...changes.values()].filter(change => {
         const entry = group.interests.get(change.key);
-        return entry && this.deps.authority(entry) === entry.authority;
+        return entry && this.authority(entry) === entry.authority;
       });
       if (!current.length) continue;
       try { this.deps.send(caller, group.epoch, current); } catch { this.release(caller); }
