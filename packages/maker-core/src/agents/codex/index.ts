@@ -56,6 +56,7 @@ import {
   type CodexDownshiftModelRejection,
   type CodexUpstreamCapacitySignal,
   type CodexExtraSpawnConfig,
+  type ModelCompactionPolicy,
   type StartSessionOptions,
   type OneShotOptions,
   type PinnedSkillInvocation,
@@ -1056,6 +1057,96 @@ const CODEX_TOOL_ITEM_TYPES: ReadonlySet<string> = new Set([
   'imageView',
   'fileChange',
 ]);
+
+function stableCodexToolSignatureValue(value: unknown): string | null {
+  if (value === undefined) return '';
+  try {
+    const text = JSON.stringify(value, (_key, val: unknown) => {
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        return Object.fromEntries(
+          Object.entries(val).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        );
+      }
+      return val;
+    });
+    if (typeof text !== 'string') return null;
+    return text.length > 4096 ? `${text.slice(0, 4096)}:${text.length}` : text;
+  } catch {
+    return null;
+  }
+}
+
+function codexCompletedToolSignature(item: unknown): string | null {
+  if (!item || typeof item !== 'object') return null;
+  const rec = item as Record<string, unknown>;
+  const status = typeof rec.status === 'string' ? rec.status : null;
+  if (status !== null && status !== 'completed') return null;
+  const requiredString = (value: unknown): string | null =>
+    typeof value === 'string' && value.trim() ? value : null;
+  switch (rec.type) {
+    case 'commandExecution': {
+      const command = requiredString(rec.command);
+      if (!command) return null;
+      const cwd = typeof rec.cwd === 'string' ? rec.cwd : '';
+      return `commandExecution:${cwd}\n${command}`;
+    }
+    case 'mcpToolCall': {
+      const tool = requiredString(rec.tool);
+      if (!tool) return null;
+      const args = stableCodexToolSignatureValue(rec.arguments);
+      if (args === null) return null;
+      const server = typeof rec.server === 'string' ? rec.server : '';
+      return `mcpToolCall:${server}:${tool}:${args}`;
+    }
+    case 'dynamicToolCall': {
+      const tool = requiredString(rec.tool);
+      if (!tool) return null;
+      const args = stableCodexToolSignatureValue(rec.arguments);
+      if (args === null) return null;
+      const namespace = typeof rec.namespace === 'string' ? rec.namespace : '';
+      return `dynamicToolCall:${namespace}:${tool}:${args}`;
+    }
+    case 'collabAgentToolCall': {
+      const tool = requiredString(rec.tool);
+      if (!tool) return null;
+      const receivers = Array.isArray(rec.receiverThreadIds)
+        ? rec.receiverThreadIds.filter((id): id is string => typeof id === 'string').join(',')
+        : '';
+      const model = typeof rec.model === 'string' ? rec.model : '';
+      return `collabAgentToolCall:${tool}:${receivers}:${model}`;
+    }
+    case 'webSearch': {
+      if (rec.action === undefined || rec.action === null) return null;
+      const action = stableCodexToolSignatureValue(rec.action);
+      return action ? `webSearch:${action}` : null;
+    }
+    case 'imageGeneration': {
+      const target = requiredString(rec.savedPath) ?? requiredString(rec.revisedPrompt);
+      return target ? `imageGeneration:${target}` : null;
+    }
+    case 'imageView': {
+      const path = requiredString(rec.path);
+      return path ? `imageView:${path}` : null;
+    }
+    case 'fileChange': {
+      if (!Array.isArray(rec.changes)) return null;
+      const parts: string[] = [];
+      for (const change of rec.changes) {
+        if (!change || typeof change !== 'object') continue;
+        const entry = change as Record<string, unknown>;
+        const path = requiredString(entry.path);
+        if (!path) continue;
+        const kind = entry.kind && typeof entry.kind === 'object'
+          ? (entry.kind as Record<string, unknown>).type
+          : null;
+        parts.push(`${path}:${typeof kind === 'string' ? kind : 'update'}`);
+      }
+      return parts.length ? `fileChange:${parts.join(',')}` : null;
+    }
+    default:
+      return null;
+  }
+}
 
 function codexPermissionStrictnessRank(mode: PermissionMode): number {
   switch (mode) {
@@ -4090,10 +4181,20 @@ assertRouteCurrent();
     const contextProviderFor = (providerId: string | null | undefined) =>
       codexContextProviderId(providerId, nativeSubscriptionAccount);
     const initialContextProvider = contextProviderFor(opts.providerId);
+    let mutableCompactionPolicy: ModelCompactionPolicy | undefined = opts.compactionPolicy;
+    const resolveEffectiveCompactionPct = (
+      providerId: string | null | undefined,
+      modelId: string,
+      policy: ModelCompactionPolicy | null | undefined = mutableCompactionPolicy,
+    ): number | null => {
+      if (policy?.mode === 'native') return null;
+      if (policy?.mode === 'pct') return policy.pct;
+      return this.deps.resolveModelCompactionPct?.(contextProviderFor(providerId), modelId) ?? null;
+    };
     let activeTurnModel: string | undefined = opts.model;
     let activeTurnWireModel: string | undefined = opts.model;
     let activeTurnContextLimit = this.deps.resolveModelContextLimit?.(initialContextProvider, opts.model) ?? null;
-    let activeTurnCompactionPct = this.deps.resolveModelCompactionPct?.(initialContextProvider, opts.model) ?? 90;
+    let activeTurnCompactionPct = resolveEffectiveCompactionPct(opts.providerId, opts.model) ?? 90;
     let mutableContextWindowBudget: number | null =
       typeof opts.contextWindowBudget === 'number' && Number.isSafeInteger(opts.contextWindowBudget)
       && opts.contextWindowBudget > 0
@@ -6128,7 +6229,10 @@ assertRouteCurrent();
                 (method, params, requestOpts) => host.request(method, params, requestOpts),
                 threadId, 'cindy', 1_000,
               );
-              return report.state === 'connected' && report.tools.some(tool => tool.name === 'ghost_call');
+              return report.state === 'connected' && (
+                report.tools.some(tool => tool.name === 'ghost_call')
+                || ['list_tools', 'call_tool'].every(name => report.tools.some(tool => tool.name === name))
+              );
             },
           });
         }
@@ -6477,6 +6581,7 @@ assertRouteCurrent();
                   : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                     ? 'priority'
                     : 'standard');
+              const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
               const childSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
                 id: nextCodexUsageReceiptId('codex-child'),
                 ...seg,
@@ -6486,6 +6591,9 @@ assertRouteCurrent();
                 } : {}),
                 ...(childModel ? { model: childModel } : {}),
                 ...(requestModel ? { requestModel } : {}),
+                ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+                  ? { requestedAt: observedRequestedAt }
+                  : {}),
                 modelConfirmed: childModelConfirmed,
                 priceVariant,
               }));
@@ -6732,9 +6840,9 @@ assertRouteCurrent();
       return JSON.stringify({ profile, writableDirs: mutableWritableDirs });
     }
 
-    const currentCompactionPct = () => this.deps.resolveModelCompactionPct?.(
-      contextProviderFor(mutableProviderId), mutableCatalogModel ?? mutableModel,
-    ) ?? null;
+    const currentCompactionPct = () => resolveEffectiveCompactionPct(
+      mutableProviderId, mutableCatalogModel ?? mutableModel,
+    );
     const currentContextLimit = (): number | null => {
       if (mutableContextWindowBudget !== null) return mutableContextWindowBudget;
       const limit = this.deps.resolveModelContextLimit?.(contextProviderFor(mutableProviderId), mutableCatalogModel ?? mutableModel);
@@ -6912,7 +7020,13 @@ assertRouteCurrent();
           ? { 'mcp_servers.cindy_memory.enabled': false }
           : {}),
         ...(typeof threadContextWindow === 'number' && threadContextWindow > 0
-          && (useTargetBudget || !usesCustomContextHost || localToolCatalog || threadContextWindow !== initialCustomContextWindow)
+          && (
+            useTargetBudget
+            || !usesCustomContextHost
+            || localToolCatalog
+            || threadContextWindow !== initialCustomContextWindow
+            || mutableCompactionPolicy !== undefined
+          )
           ? {
               model_context_window: Math.floor(threadContextWindow),
               model_auto_compact_token_limit: Math.max(
@@ -9162,7 +9276,11 @@ assertRouteCurrent();
       const id = typeof rec.id === 'string' ? rec.id : null;
       if (!type || !id || !CODEX_TOOL_ITEM_TYPES.has(type)) return;
       if (phase === 'started') pendingToolItemIds.add(id);
-      else pendingToolItemIds.delete(id);
+      else {
+        pendingToolItemIds.delete(id);
+        const signature = codexCompletedToolSignature(item);
+        if (signature) compactionStormTracker.noteToolCompletion(signature);
+      }
       armUpstreamIdle();
     }
 
@@ -10060,6 +10178,11 @@ assertRouteCurrent();
       const toolTitle = stringFromMeta(meta, 'tool_title');
       const innerToolName = mcpInnerToolName(params);
       const toolUseId = activeMcpToolUseId(params);
+      const approvalContext = mcpToolApprovalContext(params);
+      const isCindyMultiplexedCall = approvalContext.serverName === 'cindy' && (
+        approvalContext.toolName === 'call_tool'
+        || !approvalContext.toolName
+      );
       const requestId = rpc ? serverInteractionId(rpc.requestId) : `mcp-elicitation:${params.serverName}:${params.turnId ?? params.threadId}:${++mcpElicitationSeq}`;
       if (rpc && resolvedWhileBufferedRequestIds.delete(String(rpc.requestId))) return { action: 'cancel', content: null, _meta: null };
       const decision = await awaitApprovalDecision(
@@ -10076,7 +10199,7 @@ assertRouteCurrent();
           title: `Allow Codex to use ${innerToolName ?? toolTitle ?? params.serverName}?`,
           description: params.message,
           suggestions:
-            approvalPolicy !== 'prompt-each-time' && mcpElicitationAllowsSession(params)
+            !isCindyMultiplexedCall && approvalPolicy !== 'prompt-each-time' && mcpElicitationAllowsSession(params)
               ? codexSessionApprovalSuggestions()
               : undefined,
         },
@@ -10096,7 +10219,7 @@ assertRouteCurrent();
         return { action: 'accept', content: null, _meta: null };
       }
       if (decision.decision === 'acceptForSession') {
-        return approvalPolicy === 'prompt-each-time'
+        return isCindyMultiplexedCall || approvalPolicy === 'prompt-each-time'
           ? { action: 'accept', content: null, _meta: null }
           : { action: 'accept', content: null, _meta: { persist: 'session' } };
       }
@@ -10600,14 +10723,16 @@ assertRouteCurrent();
         if (!readIsActive() || params.namespace) return reviewReadDenied();
         if (projectQuery && imQuery) {
           const policy = activeTurnPermissionPolicy;
-          const text = await runProjectQuery(params.arguments, {
+          const result = await runProjectQuery(params.arguments, {
             query: imQuery, deps: this.deps, policy, resolve: dispatchInteraction,
             isCurrent: () => readIsActive() && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
             context: { agentKind: 'codex', workingDir: opts.workingDir, vendorOptions: vo,
               sessionId: sid, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
             memoryEnabled: makerMemoryEnabled,
           });
-          return text ? { success: true, contentItems: [{ type: 'inputText', text }] } : reviewReadDenied();
+          if (!result) return reviewReadDenied();
+          const success = typeof result === 'string';
+          return { success, contentItems: [{ type: 'inputText', text: success ? result : result.error }] };
         }
         if (requestWorktree && imQuery) {
           if (activeToolsDisabled || !params.arguments || typeof params.arguments !== 'object'
@@ -12511,11 +12636,15 @@ assertRouteCurrent();
                 : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                   ? 'priority'
                   : 'standard');
+            const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
             const lateSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
               id: nextCodexUsageReceiptId('codex'),
               ...seg,
               ...(resolvedModel ? { model: resolvedModel } : {}),
               ...(requestModel ? { requestModel } : {}),
+              ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+                ? { requestedAt: observedRequestedAt }
+                : {}),
               modelConfirmed,
               priceVariant,
             }));
@@ -12579,12 +12708,16 @@ assertRouteCurrent();
               : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                 ? 'priority'
                 : 'standard');
+          const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
           const acceptedSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
             [MODEL_REQUEST_SOURCE]: { agent: 'codex', threadId: params.threadId, turnId: params.turnId },
             id: nextCodexUsageReceiptId('codex'),
             ...seg,
             ...(resolvedModel ? { model: resolvedModel } : {}),
             ...(requestModel ? { requestModel } : {}),
+            ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+              ? { requestedAt: observedRequestedAt }
+              : {}),
             modelConfirmed,
             priceVariant,
           }));
@@ -12623,7 +12756,10 @@ assertRouteCurrent();
           });
           if (totalInput > 0) return;
         }
-        const stormDecision = compactionStormTracker.noteUsage(totalInput, Date.now());
+        const stormDecision = compactionStormTracker.noteUsage(totalInput, Date.now(), {
+          reportedContextWindow: reportedWindow,
+          outputTokens: last.outputTokens ?? 0,
+        });
         if (stormDecision?.escalate) {
           const { reason, message } = buildCompactionStormTerminalError({
             ineffectiveCount: stormDecision.ineffectiveCount,
@@ -14544,12 +14680,15 @@ assertRouteCurrent();
 
       async setModel(
         newModel: string,
-        setOpts?: { providerId?: string | null; contextWindowBudget?: number | null },
+        setOpts?: { providerId?: string | null; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
       ) {
         if (manualCompact) throw new Error('Cannot switch models while Codex is compacting');
         if (reviewMode) return;
         if (setOpts?.contextWindowBudget !== undefined) {
           mutableContextWindowBudget = setOpts.contextWindowBudget;
+        }
+        if (setOpts?.compactionPolicy !== undefined) {
+          mutableCompactionPolicy = setOpts.compactionPolicy ?? undefined;
         }
         invalidateContextRoute();
         const requiresRebuild = await modelSwitchRequiresRebuild(newModel, setOpts);

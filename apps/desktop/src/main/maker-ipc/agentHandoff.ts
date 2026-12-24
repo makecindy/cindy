@@ -262,6 +262,10 @@ function unwrapShellCommand(cmd: string): string {
   return trimmed;
 }
 
+function stripNulChars(text: string): string {
+  return text.includes('\u0000') ? text.replace(/\u0000/g, '') : text;
+}
+
 export function extractPlainText(content: unknown): string {
   if (typeof content === 'string') {
     if (content.length === 0) return '';
@@ -270,10 +274,10 @@ export function extractPlainText(content: unknown): string {
       try {
         return extractPlainText(JSON.parse(content));
       } catch {
-        return content;
+        return stripNulChars(content);
       }
     }
-    return content;
+    return stripNulChars(content);
   }
   if (Array.isArray(content)) {
     const parts: string[] = [];
@@ -283,15 +287,15 @@ export function extractPlainText(content: unknown): string {
         if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text);
       }
     }
-    return parts.join('\n');
+    return stripNulChars(parts.join('\n'));
   }
   if (content && typeof content === 'object') {
     const c = content as Record<string, unknown>;
     if (typeof c.text === 'string') {
-      return projectPersistedAgentFacingUserText(c) ?? c.text;
+      return stripNulChars(projectPersistedAgentFacingUserText(c) ?? c.text);
     }
-    if (typeof c.message === 'string') return c.message;
-    if (isOrcaCommunicationRecord(c)) return c.content;
+    if (typeof c.message === 'string') return stripNulChars(c.message);
+    if (isOrcaCommunicationRecord(c)) return stripNulChars(c.content);
   }
   return '';
 }
@@ -823,10 +827,10 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
   let footer = '';
   let audioDataTargets: WeakSet<object> | undefined;
   if (typeof content === 'string' && !serializeInput) {
-    if (!/^[{\[]/.test(content.trimStart())) return withoutImageData(content);
+    if (!/^[{\[]/.test(content.trimStart())) return stripNulChars(withoutImageData(content));
     try { value = JSON.parse(content); } catch {
       const truncated = mode === 'acp-recovery' && readTruncatedToolResult(content);
-      if (!truncated) return withoutImageData(content);
+      if (!truncated) return stripNulChars(withoutImageData(content));
       ({ value, footer, audioDataTargets } = truncated);
     }
   }
@@ -850,14 +854,18 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
         return '[image omitted]';
       }
       if (typeof item === 'string') {
-        const text = withoutImageData(item);
-        if (text !== item) omittedMedia = true;
-        return text;
+        const withoutMedia = withoutImageData(item);
+        if (withoutMedia !== item) omittedMedia = true;
+        return stripNulChars(withoutMedia);
       }
       return item;
     }) ?? '';
-    if (footer && !omittedAudio && typeof content === 'string') return withoutImageData(content);
-    return !serializeInput && typeof content === 'string' && !omittedMedia ? content : serialized + footer;
+    if (footer && !omittedAudio && typeof content === 'string') {
+      return stripNulChars(withoutImageData(content));
+    }
+    return stripNulChars(
+      !serializeInput && typeof content === 'string' && !omittedMedia ? content : serialized + footer,
+    );
   } catch { return '(result could not be replayed)'; }
 }
 
@@ -1434,13 +1442,12 @@ function latestHandoffIndexes(entries: ReplayEntry[]): number[] {
   return [...new Set([latest('assistant'), result, paired, latest('tool_use')])].filter(index => index >= 0);
 }
 
-function latestDirectAttachmentOnlyIndex(entries: ReplayEntry[]): number {
+function latestDirectAttachmentIndex(entries: ReplayEntry[]): number {
   const index = entries.findLastIndex(entry => {
     const source = entry.record?.budgetClass;
     return isUserReplayRole(entry.role) && source !== undefined && source !== 'background';
   });
-  const record = entries[index]?.record;
-  return record?.marker && !record.text ? index : -1;
+  return entries[index]?.record?.marker ? index : -1;
 }
 
 function abbreviateScheduledRepeats(entries: ReplayEntry[]) {
@@ -1572,14 +1579,15 @@ function selectReplay(
   for (const [index, entry] of entries.entries()) {
     if (isUserReplayRole(entry.role)) users.push(index);
   }
-  const attachmentIndex = latestDirectAttachmentOnlyIndex(entries);
+  const attachmentIndex = latestDirectAttachmentIndex(entries);
   const attachmentRecord = entries[attachmentIndex]?.record;
+  const attachmentOnly = attachmentRecord !== undefined && !attachmentRecord.text.trim();
   const resetUserSelection = () => {
     selected.fill(undefined);
     remChars = emptyChars;
     remUnits = emptyUnits;
     remBytes = emptyBytes;
-    if (attachmentRecord) keep(attachmentIndex, replayLine(attachmentRecord));
+    if (attachmentOnly) keep(attachmentIndex, replayLine(attachmentRecord));
   };
   resetUserSelection();
   for (const index of users) {
@@ -1666,7 +1674,7 @@ function selectReplay(
     recentToolReserveBytes = Math.floor(outcomeReserveBytes * 0.75);
   }
 
-  const keptAttachment = attachmentRecord !== undefined && selected[attachmentIndex] !== undefined
+  let keptAttachment = attachmentOnly && selected[attachmentIndex] !== undefined
     && keep(attachmentIndex, replayLine(attachmentRecord));
 
   for (const index of priority) keepExcerpt(index, HANDOFF_RECENT_TOOL_EXCERPT_CHARS);
@@ -1716,6 +1724,10 @@ function selectReplay(
     if (expandable && selected[index]) toolsToExpand.push(index);
   };
   for (let index = entries.length - 1; index >= recentStart; index--) keepAssistant(index, true);
+  const attachmentLine = selected[attachmentIndex]?.line;
+  if (attachmentRecord && !attachmentOnly && attachmentLine !== undefined) {
+    keptAttachment = keep(attachmentIndex, `${attachmentLine}\n${attachmentRecord.marker}`);
+  }
   for (let index = entries.length - 1; index >= recentStart; index--) keepTool(index, true);
   for (let index = recentStart - 1; index >= 0; index--) keepAssistant(index, priority.includes(index));
   for (let index = recentStart - 1; index >= 0; index--) keepTool(index, priority.includes(index));
@@ -1748,7 +1760,11 @@ function selectReplay(
     const position = markerPositions.get(index);
     return position !== undefined && lines[position]!.endsWith(entries[index]!.record!.marker!);
   };
-  return { lines, selected, retainedMarker };
+  const keepsLatestRequest = retainedMarker(attachmentIndex) && (attachmentOnly || users.every(index => {
+    const record = entries[index]!.record!;
+    return record.budgetClass === 'background' || selected[index]?.line.startsWith(replayLine(record, record.text, false));
+  }));
+  return { lines, selected, retainedMarker, keepsLatestRequest };
 }
 
 function condenseReplay(
@@ -1759,35 +1775,35 @@ function condenseReplay(
   byteRoom: number,
   agentSwitch: boolean,
   prioritizeSources: boolean,
-): string[] {
+): Pick<ReturnType<typeof selectReplay>, 'lines' | 'keepsLatestRequest'> {
   const select = (source: ReplayEntry[], priority: number[]) =>
     selectReplay(source, charRoom, effectiveCharScale, unitRoom, byteRoom, priority, prioritizeSources);
   const baseline = select(entries, []);
-  if (!agentSwitch) return baseline.lines;
+  if (!agentSwitch) return baseline;
   const priority = latestHandoffIndexes(entries);
   const { revised, repeats } = abbreviateScheduledRepeats(entries);
-  if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline.lines;
+  if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline;
   const candidate = select(revised, priority);
   for (const i of priority) {
     const line = candidate.selected[i]?.line;
-    if (line === undefined) return baseline.lines;
+    if (line === undefined) return baseline;
     if (line.length < (baseline.selected[i]?.line.length ?? 0) && line !== replayLine(entries[i]!.record!)) {
-      return baseline.lines;
+      return baseline;
     }
   }
   for (const [i, entry] of entries.entries()) {
     if (!isUserReplayRole(entry.role)) continue;
-    if (entry.record?.marker && baseline.retainedMarker(i) && !candidate.retainedMarker(i)) return baseline.lines;
+    if (entry.record?.marker && baseline.retainedMarker(i) && !candidate.retainedMarker(i)) return baseline;
     const original = repeats.get(i);
     if (original !== undefined) {
       if (!candidate.selected[i] || candidate.selected[original]?.line !== replayLine(entries[original]!.record!)) {
-        return baseline.lines;
+        return baseline;
       }
     } else if ((candidate.selected[i]?.line.length ?? 0) < (baseline.selected[i]?.line.length ?? 0)) {
-      return baseline.lines;
+      return baseline;
     }
   }
-  return candidate.lines;
+  return candidate;
 }
 
 export function buildHandoff(
@@ -1969,6 +1985,7 @@ function buildHandoffJointBudget(
     utf8Bytes(text) <= byteLimit;
 
   const sqlTruncated = opts.sqlTruncated === true;
+  let completeWords: string | undefined;
   if (entries.every(entry => entry.record !== undefined)) {
     const completeLines = entries.map(({ record }) => replayLine(record!));
     const completeText = render(completeLines, sqlTruncated);
@@ -1990,7 +2007,7 @@ function buildHandoffJointBudget(
           unitLimit - tokenUnits(base),
           byteLimit - utf8Bytes(base),
         );
-        const attachmentIndex = latestDirectAttachmentOnlyIndex(entries);
+        const attachmentIndex = latestDirectAttachmentIndex(entries);
         if (!sqlTruncated || attachmentIndex < 0 || lines[attachmentIndex]!.endsWith(entries[attachmentIndex]!.record!.marker!)) {
           const withMarkers = render(lines, sqlTruncated || !markersAllFit);
           return {
@@ -1998,6 +2015,8 @@ function buildHandoffJointBudget(
             handoffCoverage: !sqlTruncated && markersAllFit ? 'complete' : 'condensed',
           };
         }
+        const words = render(lines, sqlTruncated);
+        completeWords = fitsAll(words) ? words : base;
       }
     }
   }
@@ -2009,8 +2028,11 @@ function buildHandoffJointBudget(
   const condensed = charRoom > 0 && unitRoom > 0 && byteRoom > 0
     ? condenseReplay(entries, charRoom, effectiveCharScale, unitRoom, byteRoom, opts.reason === 'agent-switch',
       opts.companion === true && opts.mode === 'full')
-    : [];
-  const text = render(condensed, true);
+    : undefined;
+  if (completeWords !== undefined && !condensed?.keepsLatestRequest) {
+    return { handoff: completeWords, handoffCoverage: 'condensed' };
+  }
+  const text = render(condensed?.lines ?? [], true);
   if (fitsAll(text)) {
     return { handoff: text, handoffCoverage: 'condensed' };
   }

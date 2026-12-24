@@ -13,3 +13,13 @@ describe('plugin subscription login errors', () => {
     expect(subscriptionAccountErrorKey(error)).toBe(`subscriptionAccounts.${key}`);
   });
 });
+
+it.each([
+  ['codex_config_invalid', 'codexConfigInvalid'],
+  ['codex_cli_exited', 'codexCliExited'],
+  ['codex_rpc_error', 'codexRpcError'],
+  ['codex_auth_mode_apikey', 'codexAuthModeApiKey'],
+])('maps the fixed Codex failure %s', (reason, key) => {
+  expect(subscriptionAccountErrorKey(new Error(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`)))
+    .toBe(`subscriptionAccounts.${key}`);
+});

@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";
 import * as Linking from "expo-linking";
 import { useTranslation } from "react-i18next";
-import { taskSnoozeUntil } from "@cindy/maker-shared/live-task-priority";
+import { taskInboxWakeAt } from "@cindy/maker-shared/live-task-priority";
 import { useAuth } from "@/auth/AuthContext";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
-import { readHomeTaskFilterMetadata, subscribeHomeTaskFilterMetadata } from "@/session/homeTaskFilterMetadata";
+import { readHomeTaskFilterMetadata, subscribeHomeTaskFilterMetadata, type HomeTaskFilterMetadata } from "@/session/homeTaskFilterMetadata";
 import { projectOrcaQuestionRows } from "@/session/orcaQuestionRows";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
 import type { RemoteSession } from "@/session/types";
@@ -24,6 +24,8 @@ import {
   startActivityPushSync,
   type ActivityRecoveryState,
 } from "./agentActivityPush";
+
+const RESUME_SYNC_DELAY_MS = 1_500;
 
 export function AgentActivityBridge() {
   const {
@@ -274,8 +276,14 @@ export function AgentActivityBridge() {
     if (!native || !initialized || !isAuthenticated || !accountId ||
         !preferencesHydrated || !localEnabled) return;
     const readRegistration = native.getPushRegistration?.bind(native);
+    let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+    let leaving = false;
     let snoozeTimer: ReturnType<typeof setTimeout> | undefined;
-    const scheduleSnoozeWake = (sessions: ReturnType<typeof remoteSessionStore.getHomeSessions>, nowMs: number) => {
+    const scheduleSnoozeWake = (
+      sessions: ReturnType<typeof remoteSessionStore.getHomeSessions>,
+      nowMs: number,
+      autoRuns: HomeTaskFilterMetadata["autoRuns"],
+    ) => {
       if (snoozeTimer !== undefined) {
         clearTimeout(snoozeTimer);
         snoozeTimer = undefined;
@@ -288,8 +296,7 @@ export function AgentActivityBridge() {
       let earliest = Number.POSITIVE_INFINITY;
       for (const session of sessions) {
         if (session.status !== "active") continue;
-        const until = taskSnoozeUntil(session);
-        if (until > nowMs && until < earliest) earliest = until;
+        earliest = Math.min(earliest, taskInboxWakeAt(session, autoRuns?.(session), nowMs));
       }
       if (!Number.isFinite(earliest)) return;
       snoozeTimer = setTimeout(() => {
@@ -308,17 +315,20 @@ export function AgentActivityBridge() {
       const homeMetadata = readHomeTaskFilterMetadata(accountId);
       const filterInputs = { nowMs, cloudTeammateIds: cloudIds, cindyTeammateIds: cindyIds, homeMetadata };
       const sessions = remoteSessionStore.getHomeSessions();
-      scheduleSnoozeWake(sessions, nowMs);
+      scheduleSnoozeWake(sessions, nowMs, homeMetadata?.autoRuns);
+      const deviceOnline = new Map<string, boolean>();
+      const isDeviceOnline = (deviceId: string) => {
+        const known = deviceOnline.get(deviceId);
+        if (known !== undefined) return known;
+        const reachable =
+          (getConnectionState?.(deviceId).status ?? status) === "online" &&
+          getPresenceAvailability(deviceId) !== false &&
+          (!getSubscriptionIdentity || getSubscriptionIdentity(deviceId, ["sessions"]) !== null);
+        deviceOnline.set(deviceId, reachable);
+        return reachable;
+      };
       const online = sessions.filter(
-        (session) =>
-          !!session.deviceLinkDeviceId &&
-          (getConnectionState?.(session.deviceLinkDeviceId).status ??
-            status) === "online" &&
-          getPresenceAvailability(session.deviceLinkDeviceId) !== false &&
-          (!getSubscriptionIdentity ||
-            getSubscriptionIdentity(session.deviceLinkDeviceId, [
-              "sessions",
-            ]) !== null),
+        (session) => !!session.deviceLinkDeviceId && isDeviceOnline(session.deviceLinkDeviceId),
       );
       const onlineRows = new Set(online);
       const { pendingCounts, visibleWorkers, workerTargets } = projectOrcaQuestionRows(
@@ -404,7 +414,7 @@ export function AgentActivityBridge() {
         })) return undefined;
       }
       return null;
-    }, native, () => AppState.currentState === "active",
+    }, native, () => leaving || (AppState.currentState === "active" && resumeTimer === undefined),
     readRegistration
       ? async () => (await readRegistration()).isStale === true
       : undefined);
@@ -425,8 +435,17 @@ export function AgentActivityBridge() {
     refreshLocal.current = (force = false) => controller.sync(force);
     resume();
     const listener = AppState.addEventListener("change", (state) => {
-      if (state === "active") resume();
-      else {
+      const resumePending = resumeTimer !== undefined;
+      clearTimeout(resumeTimer);
+      resumeTimer = undefined;
+      if (state === "active") {
+        resumeTimer = setTimeout(() => { resumeTimer = undefined; resume(); }, RESUME_SYNC_DELAY_MS);
+      } else {
+        if (resumePending) {
+          leaving = true;
+          controller.sync(true);
+          leaving = false;
+        }
         clearInterval(heartbeat);
         heartbeat = undefined;
         if (snoozeTimer !== undefined) {
@@ -438,6 +457,7 @@ export function AgentActivityBridge() {
     return () => {
       refreshLocal.current = () => {};
       controller.dispose();
+      clearTimeout(resumeTimer);
       clearInterval(heartbeat);
       if (snoozeTimer !== undefined) clearTimeout(snoozeTimer);
       unsubscribe();
