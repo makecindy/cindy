@@ -17650,15 +17650,26 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       ws.push({ ...retry!, src: 'phone' });
       await vi.advanceTimersByTimeAsync(1);
       h.client.sendInvokeResult('phone', 'old', { ok: true, result: [] });
-      for (let i = 1; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) h.client.sendPush('phone', 'local-db:messages:created', { i });
+      const liveReplyIds = Array.from({ length: MAX_TRANSPORT_PENDING_MESSAGES - 1 }, (_, i) => `live-${i}`);
+      for (const id of liveReplyIds) h.client.sendInvokeResult('phone', id, { ok: true, result: id });
       now += 3_999;
       expect(() => h.client.sendInvokeResult('phone', 'live', { ok: true, result: 1 })).toThrow(/buffer is full/);
       now += 2;
       const before = ws.sent.length;
       await open('phone', 'stream2');
       h.client.sendInvokeResult('phone', 'deferred', { ok: true, result: [] });
+      expect(h.client.hasPendingInvokeResult('phone', 'deferred')).toBe(false);
       h.client.sendInvokeResult('phone', 'latest', { ok: true, result: 2 });
-      expect(ws.sent.slice(before).filter(e => e.kind === 'invoke-result').map(e => e.id)).toEqual(['latest']);
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES && h.client.getReliableSendQueueDepth('phone') > 0; i++) {
+        const { streamId, seq } = parseTransportPayload(ws.sent.filter(e => parseTransportPayload(e.payload)).at(-1)!.payload)!.meta;
+        ws.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'phone', payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId, ackSeq: seq },
+        } });
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(h.client.getReliableSendQueueDepth('phone')).toBe(0);
+      const delivered = ws.sent.slice(before).filter(e => e.kind === 'invoke-result').map(e => e.id);
+      expect([...new Set(delivered)]).toEqual([...liveReplyIds, 'latest']);
     } finally {
       h.client.stop();
       vi.useRealTimers();
