@@ -3900,6 +3900,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const snapshot = holdToTalkDraftSnapshotRef.current;
       if (!snapshot || !canUseComposer || !currentSession
         || queueEditingRef.current || messageEditingRef.current) return null;
+      // 录音期间草稿、附件或引用变过时，结束时不会自动发送，所以一开始就不显示发送气泡。
+      if (input.initial && (
+        draftRef.current !== snapshot.initialDraft
+        || snapshot.initialAttachments !== attachmentsRef.current
+        || snapshot.initialUploadCount !== getPendingUploadCount()
+        || snapshot.initialReply !== getPendingCompanionReplyQuote(companionReplyQuoteScope(deviceId, sessionId))
+        || !composerDocumentsEqual(snapshot.initialDocument, composerDocumentRef.current)
+      )) return null;
       return buildVoiceSendPreviewItem({
         ...input, sessionId, snapshot, attachments: attachmentsRef.current, attachmentPreviews, pendingUploads,
         replyQuote: snapshot.initialReply,
@@ -16659,7 +16667,7 @@ function SessionComposerInput({
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
   const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);
   const composerQuoteCount = composerDocumentQuotes(composerDocument).length;
-  const draftMovedToBubble = voiceBubbleShown && !composerFocused;
+  const draftMovedToBubble = voiceBubbleShown;
   const visibleDraft = draftMovedToBubble ? '' : draft;
   const composerSending = sending && !draftMovedToBubble;
   const composerLayout = useMemo(() => buildSessionComposerLayout({
@@ -17192,7 +17200,7 @@ function SessionComposerInput({
                           ? <MinimizedVoiceToolbar recording={holdToTalk.minimized} draft={draft} plain={split} />
                           : controls.toolbar}
                         trailing={composerCardActive ? null : controls.trailing}
-                        value={draft}
+                        value={visibleDraft}
                         voicePlacement={composerVoicePlacement}
                       />
                     </View>

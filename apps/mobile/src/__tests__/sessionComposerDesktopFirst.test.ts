@@ -111,7 +111,7 @@ describe('mobile session composer desktop-first surface', () => {
     const sharedSource = readTextLf(resolve(process.cwd(), 'src/session/MobileComposerInputRow.tsx'), 'utf8');
     const attachmentTraySource = readTextLf(resolve(process.cwd(), 'src/session/ComposerAttachmentTray.tsx'), 'utf8');
     const composerInputStart = source.indexOf('<ResizableComposerInputRow');
-    const composerInputEnd = source.indexOf('/>', source.indexOf('value={draft}', composerInputStart)) + 2;
+    const composerInputEnd = source.indexOf('/>', source.indexOf('value={visibleDraft}', composerInputStart)) + 2;
     const composerInputSource = source.slice(composerInputStart, composerInputEnd);
     const attachmentButtonStart = source.indexOf('const renderComposerAttachmentButton = () => (');
     const attachmentButtonEnd = source.indexOf('const renderComposerStopButton = () => (', attachmentButtonStart);
@@ -732,7 +732,7 @@ describe('mobile session composer desktop-first surface', () => {
     const voiceEnd = source.indexOf('const removeRemoteFileAttachment = useCallback', voiceStart);
     const voiceSource = source.slice(voiceStart, voiceEnd);
     const composerInputStart = source.indexOf('<ResizableComposerInputRow');
-    const composerInputEnd = source.indexOf('/>', source.indexOf('value={draft}', composerInputStart)) + 2;
+    const composerInputEnd = source.indexOf('/>', source.indexOf('value={visibleDraft}', composerInputStart)) + 2;
     const composerInputSource = source.slice(composerInputStart, composerInputEnd);
 
     expect(voiceSource).toContain('readCurrentDraft: () => draftRef.current');
@@ -772,8 +772,9 @@ describe('mobile session composer desktop-first surface', () => {
     expect(voiceSource).toContain('await sendLatest({ documentOverride: latestDocument });');
     expect(composerInputSource).toContain('inputTestID="session.composerInput"');
     expect(sharedSource).toContain('testID={inputTestID}');
-    expect(composerInputSource).toContain('value={draft}');
+    expect(composerInputSource).toContain('value={visibleDraft}');
     expect(composerInputSource).toContain('onChangeText={setComposerDraft}');
+    expect(source).toContain('const draftMovedToBubble = voiceBubbleShown;');
     expect(source).toContain('testID="session.voiceStatus"');
     expect(source).not.toContain('mobileVoiceStateLabel(voiceState)');
     expect(source).toContain('const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);');

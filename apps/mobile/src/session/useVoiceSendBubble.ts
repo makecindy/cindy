@@ -12,7 +12,7 @@ interface VoiceSendEntry {
 
 export function useVoiceSendBubble({ scope, buildItem, onShown }: {
   scope: string;
-  buildItem(input: { clientId: string; sentAt: number; transcript: string }): MobilePendingSendItem | null;
+  buildItem(input: { clientId: string; sentAt: number; transcript: string; initial: boolean }): MobilePendingSendItem | null;
   onShown?(clientId: string): void;
 }) {
   const [item, setItem] = useState<MobilePendingSendItem | null>(null);
@@ -24,7 +24,7 @@ export function useVoiceSendBubble({ scope, buildItem, onShown }: {
   const readClientId = useCallback(() => current.current?.clientId, []);
   const show = (transcript: string) => {
     const entry = current.current ?? { clientId: createOutboxClientId(), sentAt: Date.now(), sending: false };
-    const next = buildItem({ clientId: entry.clientId, sentAt: entry.sentAt, transcript });
+    const next = buildItem({ clientId: entry.clientId, sentAt: entry.sentAt, transcript, initial: !current.current });
     if (!next) return;
     setItem(next);
     if (current.current) return;

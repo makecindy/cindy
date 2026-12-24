@@ -8705,6 +8705,8 @@ function NewSessionComposerInput({
     scope: 'new-session',
     buildItem: (input) => {
       const snapshot = voiceDraftSnapshotRef.current;
+      // 录音期间草稿变过时，结束时不会自动发送，所以一开始就不显示发送气泡。
+      if (input.initial && snapshot && snapshot.initialDraft !== firstMessage) return null;
       return snapshot && buildVoiceSendPreviewItem({
         ...input, sessionId: 'new-session',
         snapshot: { ...snapshot, initialDocument: textComposerDocument(snapshot.initialDraft) },

@@ -4913,8 +4913,8 @@ const PREVIEW_PENDING_SEND_ACTIONS: PendingSendBubbleActions = {
 };
 
 export function PendingSendMessage({ item, screenWidth }: { item: MobilePendingSendItem; screenWidth: number }) {
-  const actions = useMemo(() => ({ pendingSend: PREVIEW_PENDING_SEND_ACTIONS, screenWidth }), [screenWidth]);
-  return <RenderItemView actions={actions} item={item} />;
+  const previewActions = useMemo(() => ({ pendingSend: PREVIEW_PENDING_SEND_ACTIONS, screenWidth }), [screenWidth]);
+  return <RenderItemView actions={previewActions} item={item} />;
 }
 
 const RenderListItemView = memo(function RenderListItemView({
