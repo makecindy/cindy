@@ -163,7 +163,7 @@ import { broadcastMessageRow, rebroadcastAgentSwitchBoundary } from './messages'
 import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
 import { parseSessionStatusIds, SESSION_STATUS_PROJECTION, type PluginSessionStatus } from '../../../shared/pluginObserve.js';
 import { isScopedPeer } from '@cindy/device-link';
-import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke } from '../../device-link/invoke-context.js';
 import { readRemoteTaskPage } from './remoteTaskPage.js';
 import {
   assertTrustedAppRendererEvent,
@@ -1482,16 +1482,24 @@ export function registerSessionIpc(
   });
 
   ipcMain.handle(SESSION_DELETE_STATUS_CHANNEL, (_e, ...args: unknown[]) => readRemoteSessionDeletionStatus(args));
-  ipcMain.handle('local-db:sessions:patch-meta', async (_e, id: unknown, patch: unknown) => {
+  ipcMain.handle('local-db:sessions:patch-meta', async (_e, id: unknown, patch: unknown, titleOptions?: unknown) => {
     const sid = requireString(id, 'id');
     const p = requireObject(patch, 'patch');
     const completion = resolveInboxCompletionIntent(p, getDeviceLinkInvokeContext(), opts.completeInbox);
     if (completion) return completion.complete(sid);
     if ('archiveSideChatParentId' in p && !isDeviceLinkInvoke()) assertTrustedAppRendererEvent(_e);
+    let remoteTitle: { repeatsInput?: boolean } | undefined;
+    if (isDeviceLinkInvoke() && typeof p.title === 'string') {
+      const repeatsInput = titleOptions === undefined ? undefined : requireObject(titleOptions, 'titleOptions').titleRepeatsInput;
+      if (repeatsInput !== undefined && typeof repeatsInput !== 'boolean') {
+        throwIpcError('INVALID_PARAMS', 'titleRepeatsInput must be a boolean');
+      }
+      if (repeatsInput !== undefined || !isMobileControllerInvoke()) remoteTitle = { repeatsInput };
+    }
     const updated = await patchSessionMetaInDb(
       sid,
       p as Parameters<typeof patchSessionMetaInDb>[1],
-      { isBusyForArchive },
+      { isBusyForArchive, remoteTitle },
     );
     return updated;
   });
