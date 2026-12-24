@@ -10,7 +10,7 @@ import { getSceneAppState, subscribeSceneAppState } from "@/platform/appForegrou
 import { controlRegion } from "@/platform/windowGeometry";
 import { FoldDesktopKeyboard } from "./FoldDesktopKeyboard";
 import { remoteClipboardIntent } from "./remoteKeyInput";
-import { RemoteKeySurface, type SystemKeyAction } from "./RemoteKeySurface";
+import { RemoteKeySurface, type RemoteKeySurfaceInput, type SystemKeyAction } from "./RemoteKeySurface";
 import {
   AllWindowsIcon,
   OmarchyMenuIcon,
@@ -1083,12 +1083,6 @@ export function RemoteDesktopSession({
   );
   const inputAllowed = (controlling: boolean) =>
     controlling && !viewOnlyRef.current && !viewerMedia.waitingForDisplay && !waitingForRecoveryFrame.current && sceneAllowsInput(getSceneAppState());
-  const suspendMediaInput = () => {
-    if (waitingForRecoveryFrame.current) return;
-    waitingForRecoveryFrame.current = true;
-    setFieldTap(null);
-    send({ type: "control", enabled: false, release: true });
-  };
   const safety = useRemoteDesktopSafety(
     deviceId,
     lease,
@@ -1099,7 +1093,7 @@ export function RemoteDesktopSession({
     exitLock.current,
     Boolean(handoff || screenPlugin),
   );
-  const keyResync = useRef<(() => void) | null>(null);
+  const keySurfaceInput = useRef<RemoteKeySurfaceInput | null>(null);
   const heldKeyCodes = useRef(new Set<string>());
   const copySyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const keyPasteGate = useRef<Promise<void> | null>(null);
@@ -1124,6 +1118,14 @@ export function RemoteDesktopSession({
     }
   }, []);
   useEffect(() => resetKeySurfaceState, [resetKeySurfaceState]);
+  const suspendMediaInput = () => {
+    if (waitingForRecoveryFrame.current) return;
+    waitingForRecoveryFrame.current = true;
+    keySurfaceInput.current?.reset();
+    resetKeySurfaceState();
+    setFieldTap(null);
+    send({ type: "control", enabled: false, release: true });
+  };
   const transferClipboard = async (action: "copy" | "paste") => {
     const current = active.current;
     const epoch = generation.current;
@@ -1141,7 +1143,7 @@ export function RemoteDesktopSession({
       check();
       resetKeySurfaceState();
       send({ type: "events", events: [{ kind: "release" }] });
-      keyResync.current?.();
+      keySurfaceInput.current?.resync();
       if (
         caps?.clipboardContent &&
         remotePresentation?.readClipboard &&
@@ -4374,7 +4376,7 @@ export function RemoteDesktopSession({
         },
     enabled: canInput && appState === "active",
     allowInput: foldKeyInputAllowed,
-    resyncRef: keyResync,
+    inputRef: keySurfaceInput,
     send: sendKeySurface,
     systemActions: foldSystemActions,
     undo: foldUndo,

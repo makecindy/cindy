@@ -6548,6 +6548,86 @@ describe("remote desktop controls", () => {
     ]);
   });
 
+  it.each(["video", "screenshots"])("clears full-keyboard modifiers before recovering native input via %s", async (recovery) => {
+    fixture.nativeMedia = true;
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    const native = (type: string, attemptId = "current") =>
+      fixture.nativeMessage!({
+        nativeEvent: { data: JSON.stringify({ type, epoch: "lease", attemptId, sdp: "offer" }) },
+      });
+    await act(async () => native("iceConfig"));
+    await act(async () => native("offer"));
+    await act(async () => native("streaming"));
+    act(() => button("keyboard").click());
+    act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+    const keys = () => fixture.views["remoteDesktop.keys"];
+    const key = (id: string) => fixture.views[`remoteDesktop.key.${id}`];
+    act(() => keys().onLayout({ nativeEvent: { layout: { width: 370, height: 276 } } }));
+    const at = (id: string, identifier: number) => {
+      const style = Object.assign({}, ...key(id).style.flat(Infinity).filter(Boolean));
+      return {
+        nativeEvent: {
+          identifier,
+          locationX: style.left + style.width / 2,
+          locationY: style.top + style.height / 2,
+        },
+      };
+    };
+    const tap = (id: string) => {
+      keys().onTouchStart(at(id, 2));
+      keys().onTouchEnd(at(id, 2));
+    };
+    const events = () => sent().filter(({ type }) => type === "events").flatMap(({ events }) => events);
+    const control = () => sent().filter(({ type }) => type === "control");
+    const ctrl = at("ControlLeft.left", 1);
+    fixture.post.mockClear();
+    act(() => {
+      keys().onTouchStart(ctrl);
+      tap("KeyA");
+    });
+    expect(events()).toEqual([
+      { kind: "key", code: "ControlLeft", down: true },
+      { kind: "key", code: "KeyA", down: true },
+      { kind: "key", code: "KeyA", down: false },
+    ]);
+    expect(key("ControlLeft.left").accessibilityState.selected).toBe(true);
+
+    fixture.post.mockClear();
+    await act(async () => {
+      native(recovery === "video" ? "reconnecting" : "fallback");
+      native("streaming", "stale");
+      tap("KeyB");
+      expect(control()).toEqual([{ type: "control", enabled: false, release: true }]);
+      expect(events()).toEqual([]);
+      if (recovery === "video") native("streaming");
+    });
+    if (recovery === "screenshots") await viewerMessage({ type: "framePresented" });
+    expect(control().at(-1)).toEqual({ type: "control", enabled: true });
+    expect(key("ControlLeft.left").accessibilityState.selected).toBe(false);
+    act(() => {
+      tap("KeyB");
+      keys().onTouchEnd(ctrl);
+    });
+    expect(events()).toEqual([
+      { kind: "key", code: "KeyB", down: true },
+      { kind: "key", code: "KeyB", down: false },
+    ]);
+
+    fixture.post.mockClear();
+    act(() => {
+      keys().onTouchStart(ctrl);
+      tap("KeyB");
+      keys().onTouchEnd(ctrl);
+    });
+    expect(events()).toEqual([
+      { kind: "key", code: "ControlLeft", down: true },
+      { kind: "key", code: "KeyB", down: true },
+      { kind: "key", code: "KeyB", down: false },
+      { kind: "key", code: "ControlLeft", down: false },
+    ]);
+  });
+
   it("presses a still-held modifier again after the clipboard control released input", async () => {
     fixture.nativeMenus = true;
     const original = fixture.invoke.getMockImplementation()!;
