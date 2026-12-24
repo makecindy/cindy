@@ -70,7 +70,9 @@ export function adaptComputerDriverArgs(
   const schema = schemas.get(name);
   if (!schema)
     throw new ComputerContractError(
-      `Installed driver does not advertise ${name}. Check the driver installation/version.`,
+      name === 'list_windows'
+        ? 'Installed driver does not advertise list_windows. Request the window list again to re-probe the driver; if it is still missing, check for an update or reinstall a compatible driver.'
+        : `Installed driver does not advertise ${name}. Check the driver installation/version.`,
     );
   const props = schema.properties ?? {};
   const args = { ...input };
