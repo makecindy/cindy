@@ -28,10 +28,10 @@ export function WinterSnow() {
     } catch {
       return;
     }
+    let origin = surface.getBoundingClientRect();
     const canvas = document.createElement('canvas');
     canvas.className = 'winter-snow-canvas';
     surface.append(canvas);
-    let origin = surface.getBoundingClientRect();
     const post = (message: WinterSnowMessage, transfer?: Transferable[]) => {
       if (transfer) worker.postMessage(message, transfer);
       else worker.postMessage(message);

@@ -2,7 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { AgentKind } from '@cindy/model-providers/types';
-import { isOrcaWorkerPrefsWindowUnavailable, parseOrcaWorkerPermissionPreference, type OrcaExecutionDeviceView, type OrcaWorkerPermissionPreference } from '@cindy/device-link';
+import {
+  isOrcaWorkerPrefsWindowUnavailable,
+  isScopedPeer,
+  parseOrcaWorkerPermissionPreference,
+  type OrcaExecutionDeviceView,
+  type OrcaWorkerPermissionPreference,
+} from '@cindy/device-link';
+import { classifySyncErrorCode } from '@/debug/syncErrorCode';
 import type { MobileModelOption } from '@/session/agentCapabilities';
 import {
   archiveOrcaWorker,
@@ -15,6 +22,7 @@ import {
   idleOrcaWorker,
   isOrcaAmbiguousTimeout,
   isOrcaDispatchOutcomeUnconfirmed,
+  isOrcaSettingsDeterministicallyDenied,
   isOrcaUnsupportedError,
   parseOrcaExecutionDevices,
   narrowOrcaWorkerProvider,
@@ -183,6 +191,81 @@ export function beginOptimisticWorkerArchive(
   };
 }
 
+const ORCA_SETTINGS_DENIAL_COOLDOWN_MS = 5 * 60_000;
+
+interface OrcaSettingsReadScope {
+  maker: MobileMakerTransport;
+  deviceId: string | null | undefined;
+  connectionEpoch: number | undefined;
+}
+
+function sameOrcaSettingsScope(a: OrcaSettingsReadScope, b: OrcaSettingsReadScope): boolean {
+  return a.maker === b.maker && a.deviceId === b.deviceId && a.connectionEpoch === b.connectionEpoch;
+}
+
+function useOrcaSettingsReadGate(params: OrcaSettingsReadScope & { source: 'team' | 'worker-form' }) {
+  const { maker, deviceId, connectionEpoch, source } = params;
+  const scopeRef = useRef<OrcaSettingsReadScope>({ maker, deviceId, connectionEpoch });
+  const deniedRef = useRef<(OrcaSettingsReadScope & { until: number }) | null>(null);
+  const lastWarnTagRef = useRef<string | null>(null);
+  const readSeqRef = useRef(0);
+  const settledSeqRef = useRef(0);
+  const barrierSeqRef = useRef(0);
+  const currentScope: OrcaSettingsReadScope = { maker, deviceId, connectionEpoch };
+  if (!sameOrcaSettingsScope(scopeRef.current, currentScope)) {
+    scopeRef.current = currentScope;
+    deniedRef.current = null;
+    lastWarnTagRef.current = null;
+    settledSeqRef.current = readSeqRef.current;
+    barrierSeqRef.current = readSeqRef.current;
+  }
+
+  const read = useCallback((options: { force: boolean }): Promise<unknown> => {
+    const attempt = scopeRef.current;
+    if (isScopedPeer(attempt.deviceId)) return Promise.resolve(null);
+    const deniedState = deniedRef.current;
+    if (!options.force && deniedState && sameOrcaSettingsScope(deniedState, attempt)) {
+      if (Date.now() < deniedState.until) return Promise.resolve(null);
+      deniedRef.current = null;
+    }
+    const ticket = ++readSeqRef.current;
+    return Promise.resolve()
+      .then(() => attempt.maker.orca.getCollaborationSettings?.())
+      .then((value) => {
+        if (!sameOrcaSettingsScope(scopeRef.current, attempt) || ticket <= barrierSeqRef.current) return null;
+        if (ticket > settledSeqRef.current) {
+          settledSeqRef.current = ticket;
+          deniedRef.current = null;
+          lastWarnTagRef.current = null;
+        }
+        return value;
+      })
+      .catch((error) => {
+        if (sameOrcaSettingsScope(scopeRef.current, attempt)) {
+          const denied = isOrcaSettingsDeterministicallyDenied(error);
+          const code = classifySyncErrorCode(error);
+          const warnTag = `${denied ? 'denied' : 'transient'}:${code}`;
+          if (denied && ticket > settledSeqRef.current) {
+            settledSeqRef.current = ticket;
+            barrierSeqRef.current = ticket;
+            deniedRef.current = { ...attempt, until: Date.now() + ORCA_SETTINGS_DENIAL_COOLDOWN_MS };
+          }
+          if (lastWarnTagRef.current !== warnTag) {
+            lastWarnTagRef.current = warnTag;
+            console.warn('[orca-collab] collaboration settings read failed', {
+              source,
+              code,
+              denied,
+            });
+          }
+        }
+        return null;
+      });
+  }, [source]);
+
+  return { scopeRef, read };
+}
+
 export function useOrcaTeam(params: {
   maker: MobileMakerTransport;
   deviceId: string | null;
@@ -202,18 +285,26 @@ export function useOrcaTeam(params: {
   snapshotRef.current = snapshot;
   const teamKeyRef = useRef(`${deviceId ?? ''}\n${leadSessionId ?? ''}`);
   teamKeyRef.current = `${deviceId ?? ''}\n${leadSessionId ?? ''}`;
+  const settingsGate = useOrcaSettingsReadGate({
+    source: 'team',
+    maker,
+    deviceId,
+    connectionEpoch,
+  });
 
-  const refresh = useCallback(async () => {
+  const loadTeam = useCallback(async (forceSettings: boolean) => {
     const generation = ++generationRef.current;
-    if (!leadSessionId) {
+    const attemptMaker = settingsGate.scopeRef.current.maker;
+    const attemptDeviceId = settingsGate.scopeRef.current.deviceId;
+    if (!leadSessionId || isScopedPeer(attemptDeviceId)) {
       setSnapshot(EMPTY_TEAM);
       return;
     }
     setSnapshot((current) => ({ ...current, loading: true }));
     try {
       const [workers, settings] = await Promise.all([
-        makerRef.current.orca.listWorkers(leadSessionId),
-        includeSettings ? makerRef.current.orca.getCollaborationSettings().catch(() => null) : null,
+        attemptMaker.orca.listWorkers(leadSessionId),
+        includeSettings ? settingsGate.read({ force: forceSettings }) : null,
       ]);
       if (generation !== generationRef.current) return;
       setSnapshot((current) => ({
@@ -230,27 +321,29 @@ export function useOrcaTeam(params: {
         error: describeOrcaError(error, 'session.collab.errors.loadFailed'),
       }));
     }
-  }, [includeSettings, leadSessionId]);
+  }, [includeSettings, leadSessionId, settingsGate.read, settingsGate.scopeRef]);
+
+  const refresh = useCallback(() => loadTeam(true), [loadTeam]);
 
   useEffect(() => {
     setSnapshot(EMPTY_TEAM);
-    void refresh();
+    void loadTeam(false);
     return () => { generationRef.current += 1; };
-  }, [deviceId, refresh]);
+  }, [deviceId, loadTeam]);
 
   const seenEpochRef = useRef(connectionEpoch);
   useEffect(() => {
     if (seenEpochRef.current === connectionEpoch) return;
     seenEpochRef.current = connectionEpoch;
-    void refresh();
-  }, [connectionEpoch, refresh]);
+    void loadTeam(false);
+  }, [connectionEpoch, loadTeam]);
 
   useEffect(() => {
-    if (!deviceId || !leadSessionId) return undefined;
+    if (!deviceId || !leadSessionId || isScopedPeer(deviceId)) return undefined;
     return subscribeRemoteOrcaWorkerChanged((pushDeviceId, pushLeadSessionId) => {
-      if (pushDeviceId === deviceId && pushLeadSessionId === leadSessionId) void refresh();
+      if (pushDeviceId === deviceId && pushLeadSessionId === leadSessionId) void loadTeam(false);
     });
-  }, [deviceId, leadSessionId, refresh]);
+  }, [deviceId, leadSessionId, loadTeam]);
 
   const dropWorker = useCallback((worker: OrcaTeamWorker) => {
     const teamKey = teamKeyRef.current;
@@ -518,8 +611,17 @@ export function useOrcaWorkerForm(params: {
         : current);
     }
   }, [maker, params.executionDevicesEnabled]);
+  const executionSettingsGate = useOrcaSettingsReadGate({
+    source: 'worker-form',
+    maker,
+    deviceId: taskHostDeviceId,
+    connectionEpoch,
+  });
+  const wasExecutionFormActiveRef = useRef(false);
   useEffect(() => {
-    if (!active || !params.executionDevicesEnabled) {
+    const opening = active && !wasExecutionFormActiveRef.current;
+    wasExecutionFormActiveRef.current = active;
+    if (!active || !params.executionDevicesEnabled || isScopedPeer(taskHostDeviceId)) {
       setExecutionDevicesLoading(false);
       return undefined;
     }
@@ -528,7 +630,7 @@ export function useOrcaWorkerForm(params: {
     setExecutionDevicesError(null);
     void Promise.all([
       maker.orca.listExecutionDevices(),
-      Promise.resolve().then(() => maker.orca.getCollaborationSettings?.()).catch(() => null),
+      executionSettingsGate.read({ force: opening }),
     ])
       .then(([value, settings]) => {
         if (cancelled) return;
@@ -544,7 +646,7 @@ export function useOrcaWorkerForm(params: {
       })
       .finally(() => { if (!cancelled) setExecutionDevicesLoading(false); });
     return () => { cancelled = true; };
-  }, [active, connectionEpoch, maker, params.executionDevicesEnabled]);
+  }, [active, connectionEpoch, executionSettingsGate.read, maker, params.executionDevicesEnabled, taskHostDeviceId]);
 
   useEffect(() => {
     formEpochRef.current += 1;

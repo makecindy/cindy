@@ -6,7 +6,7 @@ import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/s
 import { translateSdkMessage, newRuntimeState, type TurnState } from '../../../../../../packages/maker-core/src/agents/claude-code/translator.js';
 import { type AgentEvent } from '../../../../../../packages/maker-core/src/types/events.js';
 import { computeModelUsageDeltas, type ModelUsageCumulative } from '../../usage/modelUsageDelta.js';
-import { normalizeTurnUsageSegments, resolveClaudeTurnCostSinks } from '../../usage/turnCostCalculator.js';
+import { buildClaudeTurnUsageDetails, normalizeTurnUsageSegments, resolveClaudeTurnCostSinks } from '../../usage/turnCostCalculator.js';
 
 
 import {
@@ -760,7 +760,7 @@ it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', '
   },
 );
 
-it.each(['sdk-sees-later', 'confirmed-fast', 'same-count-tariffs', 'truncated-later', 'larger-old-receipt', 'old-model-partial', 'old-model-complete', 'ambiguous-tariff', 'conflicting-proxy-only', 'two-owners', 'one-owner-streamed', 'duplicate'])(
+it.each(['sdk-sees-later', 'confirmed-fast', 'same-count-tariffs', 'truncated-later', 'larger-old-receipt', 'old-model-partial', 'old-model-complete', 'ambiguous-tariff', 'conflicting-proxy-only', 'two-owners', 'one-owner-streamed', 'duplicate', 'earlier estimate', 'later estimate'])(
   'settles same-ID receipts using their owner and unambiguous usage (%s)', async mode => {
     const { bridge, queue, sdkSessionId, ctx } = billingFixture();
     const largerOldReceipt = mode === 'larger-old-receipt';
@@ -781,14 +781,16 @@ it.each(['sdk-sees-later', 'confirmed-fast', 'same-count-tariffs', 'truncated-la
     for (const reqId of [1, 2]) {
       const model = models[reqId - 1] ?? models[0]!;
       const largerRequest = reqId === (largerOldReceipt ? 1 : 2);
-      const input = mode === 'same-count-tariffs' || largerRequest && !oldModel && !separate && mode !== 'duplicate' ? 200 : 100;
+      const replay = mode === 'earlier estimate' || mode === 'later estimate';
+      const provisional = mode === 'earlier estimate' && reqId === 1 || mode === 'later estimate' && reqId === 2;
+      const input = mode === 'same-count-tariffs' || largerRequest && !oldModel && !separate && !replay && mode !== 'duplicate' ? 200 : 100;
       const usage = { input_tokens: input, output_tokens: input / 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
       const message = {
         id: 'reused',
         model: oldModel && reqId === 1 ? 'model-a' : model,
         usage: mode === 'old-model-partial' && reqId === 1
           ? { input_tokens: input, output_tokens: input / 10 }
-          : usage,
+          : provisional ? { ...usage, input_tokens: 200 } : usage,
       };
       createClaudeSubagentUsageRequestTransform(bridge)({ ...requestPayload(model, model), speed: mode === 'ambiguous-tariff' || (confirmedFast && reqId === 2) ? 'fast' : 'standard' }, {
         reqId, method: 'POST', url: '/v1/messages',
@@ -797,7 +799,7 @@ it.each(['sdk-sees-later', 'confirmed-fast', 'same-count-tariffs', 'truncated-la
       const sink = openObservation(bridge, reqId, model, model);
       const frames = [
         { type: 'message_start', message },
-        { type: 'message_delta', usage: confirmedFast ? usage : { output_tokens: usage.output_tokens } },
+        { type: 'message_delta', usage: confirmedFast || replay ? usage : { output_tokens: usage.output_tokens } },
         ...((oldModel || largerOldReceipt || mode === 'truncated-later') && reqId === 2 ? [] : [{ type: 'message_stop' }]),
       ];
       sink?.onData?.(Buffer.from(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')));
@@ -1062,6 +1064,141 @@ it.each([
   );
   expect(perModel).toHaveLength(1);
   expect(perModel[0]?.money?.amount).toBeCloseTo(expectedAmount, 10);
+});
+
+it.each([
+  { delivery: 'completed', input: 42_000, write: 0, finalInput: 0, finalWrite: 2_000, read: 40_000, output: 120 },
+  { delivery: 'background', input: 42_000, write: 0, finalInput: 0, finalWrite: 2_000, read: 40_000, output: 120 },
+  { delivery: 'replay', input: 183_375, write: 0, finalInput: 11_744, finalWrite: 0, read: 201_010, output: 4_091 },
+  { delivery: 'split omitted', input: 500, write: 60, finalInput: 0, finalWrite: 20, read: 0, output: 10 },
+  { delivery: 'split zero', input: 500, write: 60, finalInput: 0, finalWrite: 50, read: 0, output: 10 },
+  { delivery: 'missing', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'missing', input: 100, write: 0, finalInput: 100, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'unobserved request', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'no task total', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'child already settled', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'unseen parent request', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'different task', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'another pending task', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'missing second receipt', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'conflicting totals', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'child used tools', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'task failed', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'incomplete parent counts', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'different snapshot', input: 500, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'stream agrees', input: 500, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'stream disagrees', input: 500, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+])('uses confirmed child usage in turn details ($delivery, $input to $finalInput)', async ({
+  delivery, input, write, finalInput, finalWrite, read, output,
+}) => {
+  const { bridge, ctx, queue, sdkSessionId } = billingFixture();
+  const emit = (msg: Parameters<typeof translateSdkMessage>[0]) => translateSdkMessage(msg, queue, ctx);
+  const model = 'main-model';
+  const prompt = 'Summarize repository';
+  const main = { input_tokens: 30, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  const start = {
+    ...main, input_tokens: input, output_tokens: 0, cache_creation_input_tokens: write,
+    ...(write ? { cache_creation: { ephemeral_1h_input_tokens: 40 } } : {}),
+  };
+  const final = {
+    input_tokens: finalInput, output_tokens: output, cache_read_input_tokens: read, cache_creation_input_tokens: finalWrite,
+    ...(delivery === 'split zero' ? { cache_creation: { ephemeral_1h_input_tokens: 0 } } : {}),
+  };
+  emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'main', model, usage: main } } });
+  emit({ type: 'stream_event', event: { type: 'message_delta', usage: main } });
+  emit({ type: 'stream_event', event: { type: 'message_stop' } });
+  emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Agent', id: 'tool', input: { prompt } }] } });
+  const completed = delivery === 'completed' || delivery === 'missing' || delivery === 'unobserved request';
+  const result = {
+    type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool', content: 'accepted' }] },
+    tool_use_result: { status: completed ? 'completed' : 'async_launched', agentId: 'child', resolvedModel: model, prompt },
+  };
+  if (!completed) emit(result);
+  if (delivery !== 'missing') {
+    createClaudeSubagentUsageRequestTransform(bridge)(requestPayload(model, prompt), {
+      reqId: 1, method: 'POST', url: '/v1/messages',
+      headers: { 'x-claude-code-session-id': sdkSessionId, 'x-claude-code-agent-id': 'child' },
+    });
+    const sink = openObservation(bridge, 1, model, prompt);
+    const frames: Array<Record<string, unknown>> = [
+      { type: 'message_start', message: { id: 'child-message', model, usage: start } },
+      { type: 'message_delta', usage: final },
+    ];
+    if (delivery === 'replay') frames.push(...frames);
+    frames.push({ type: 'message_stop' });
+    sink?.onData?.(Buffer.from(frames.map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('')));
+    sink?.onEnd?.();
+  }
+  const stale = delivery === 'different snapshot';
+  if (completed) emit(result);
+  else if (delivery.startsWith('stream')) {
+    for (const event of [
+      { type: 'message_start', message: { id: 'child-message', model, usage: start } },
+      { type: 'message_delta', usage: delivery === 'stream agrees' ? final : { ...final, input_tokens: input } },
+      { type: 'message_stop' },
+    ]) emit({ type: 'stream_event', parent_tool_use_id: 'tool', event });
+  } else emit({ type: 'assistant', parent_tool_use_id: 'tool', message: {
+    id: 'child-message', model, usage: stale ? { ...start, input_tokens: 700 } : start, content: [{ type: 'text', text: 'done' }],
+  } });
+  if (delivery === 'missing second receipt') {
+    createClaudeSubagentUsageRequestTransform(bridge)(requestPayload(model, prompt), {
+      reqId: 2, method: 'POST', url: '/v1/messages',
+      headers: { 'x-claude-code-session-id': sdkSessionId, 'x-claude-code-agent-id': 'child' },
+    });
+  }
+  if (delivery === 'conflicting totals') {
+    emit({
+      type: 'system', subtype: 'task_notification', tool_use_id: 'tool', task_id: 'child',
+      status: 'completed', usage: { total_tokens: 10, tool_uses: 0 },
+    });
+  }
+  if (delivery !== 'no task total') {
+    emit({
+      type: 'system', subtype: 'task_notification', tool_use_id: 'tool',
+      status: delivery === 'task failed' ? 'failed' : 'completed',
+      task_id: delivery === 'different task' ? 'unrelated' : 'child',
+      usage: {
+        total_tokens: delivery === 'child already settled' ? output
+          : Math.max(input, finalInput) + Math.max(write, finalWrite) + read + output,
+        tool_uses: delivery === 'child used tools' ? 1 : 0,
+      },
+    });
+  }
+  if (delivery === 'another pending task') {
+    emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Agent', id: 'other', input: { prompt } }] } });
+  }
+  const extra = delivery === 'unobserved request';
+  const counters = {
+    inputTokens: main.input_tokens + (extra ? 300 : finalInput || input),
+    outputTokens: main.output_tokens + output + (extra ? 30 : 0),
+    cacheReadInputTokens: read, cacheCreationInputTokens: finalWrite, costUSD: 0,
+  };
+  const parentUsage = delivery === 'unseen parent request' ? { ...main, input_tokens: main.input_tokens + 100 }
+    : delivery === 'incomplete parent counts' ? { ...main, cache_read_input_tokens: undefined } : main;
+  emit({ type: 'result', result: 'done', usage: parentUsage, modelUsage: { [model]: counters } });
+  queue.end();
+  const messages: AgentEvent[] = [];
+  for await (const event of queue) if (event.type === 'done') messages.push(event);
+  expect(messages).toHaveLength(1);
+  const done = messages[0]!.data as { modelUsage: Record<string, unknown>; usageSegments: unknown; usageSegmentsComplete: boolean };
+  const { deltas, next } = computeModelUsageDeltas(undefined, done.modelUsage, undefined, { cumulativeStartsAtZero: true });
+  const { perModel } = resolveClaudeTurnCostSinks(deltas, {}, {
+    providerId: 'supplier', billingRoute: 'provider-api', region: 'global', selectedModel: model,
+    opaqueModelId: delivery === 'completed',
+  }, normalizeTurnUsageSegments(done.usageSegments), done.usageSegmentsComplete);
+  const detail = buildClaudeTurnUsageDetails(main, perModel.map(({ deltas: tokens }) => ({
+    model, inputTokensDelta: tokens.inputTokens, outputTokensDelta: tokens.outputTokens, costUsdDelta: 0,
+    cacheReadTokensDelta: tokens.cacheReadTokens, cacheCreateTokensDelta: tokens.cacheCreateTokens,
+  })), model, perModel);
+  const keepReported = ['missing', 'stream disagrees', 'no task total', 'child already settled', 'unseen parent request',
+    'different task', 'another pending task', 'missing second receipt', 'conflicting totals', 'child used tools',
+    'task failed', 'incomplete parent counts'].includes(delivery);
+  const expectedInput = stale ? 700 : extra ? 300 : keepReported ? input : finalInput;
+  expect(detail).toMatchObject({
+    inputTokens: main.input_tokens + expectedInput, outputTokens: counters.outputTokens, cacheReadTokens: read,
+    cacheCreateTokens: finalWrite,
+  });
+  expect(next.get(model)).toMatchObject(counters);
 });
 
 it.each([

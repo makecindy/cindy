@@ -11,7 +11,12 @@ import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from '
 import type { HeapContext, JsStallContext } from './runtimePressure';
 import { isSyncErrorCode } from './syncErrorCode';
 import { crashEvidence, safeCrashClass, safeCrashId, safeCrashScene, safeProcessEvidence } from './androidCrashEvidence';
-import { JS_ERROR_NAMES } from './diagnosticEvents';
+import {
+  JS_ERROR_NAMES,
+  safeJsErrorBundleSource,
+  safeJsErrorComponent,
+  safeJsErrorReason,
+} from './diagnosticEvents';
 
 export type StructuredDiagnosticSink = (input: StructuredDiagnosticEventInput) => boolean | void;
 
@@ -49,20 +54,50 @@ function compactMeta(entries: Record<string, string | number | boolean | null | 
 
 export type StructuredJsErrorKind = 'render' | 'uncaught';
 
+function formatJsErrorFrameStack(
+  fields: {
+    line1?: unknown;
+    column1?: unknown;
+    line2?: unknown;
+    column2?: unknown;
+    line3?: unknown;
+    column3?: unknown;
+  },
+): string | undefined {
+  const frames: string[] = [];
+  const pairs: readonly [unknown, unknown][] = [
+    [fields.line1, fields.column1],
+    [fields.line2, fields.column2],
+    [fields.line3, fields.column3],
+  ];
+  for (let index = 0; index < pairs.length; index += 1) {
+    const line = boundedCount(pairs[index]![0]);
+    const column = boundedCount(pairs[index]![1]);
+    if (line === undefined || column === undefined) continue;
+    frames.push(`#${index + 1} ${line}:${column}`);
+  }
+  return frames.length > 0 ? frames.join('\n') : undefined;
+}
+
 export function buildJsErrorDiagnostic(
   kind: StructuredJsErrorKind,
   fields: Readonly<Record<string, number | string>>,
 ): StructuredDiagnosticEventInput {
   const name = JS_ERROR_NAMES.find((value) => value === fields.name) ?? 'other';
+  const stack = formatJsErrorFrameStack(fields);
   return {
     level: 'error',
     category: kind === 'render' ? 'react-error' : 'runtime-error',
     code: kind === 'render' ? 'JS_RENDER_ERROR' : 'JS_UNCAUGHT_ERROR',
     message: kind === 'render' ? 'render error' : 'uncaught error',
+    ...(stack ? { stack } : {}),
     meta: compactMeta({
       errorName: name,
       line: boundedCount(fields.line1),
       column: boundedCount(fields.column1),
+      component: safeJsErrorComponent(fields.component),
+      reason: safeJsErrorReason(fields.reason),
+      source: safeJsErrorBundleSource(fields.source),
       fatal: kind === 'uncaught',
       handled: kind === 'render',
     }),
@@ -130,17 +165,29 @@ export function buildLaunchJsCrashDiagnostic(
   now?: number,
 ): StructuredDiagnosticEventInput {
   const name = JS_ERROR_NAMES.find((value) => value === record.name) ?? 'other';
+  const stack = formatJsErrorFrameStack(record);
+  const stage = record.stage === 'runtime' ? 'runtime' : 'launch';
+  const isLaunch = stage === 'launch';
   return {
+    route: null,
     ts: record.timestampMs,
     level: 'error',
     category: record.kind === 'render' ? 'react-error' : 'runtime-error',
-    code: record.kind === 'render' ? 'JS_LAUNCH_RENDER_ERROR' : 'JS_LAUNCH_UNCAUGHT_ERROR',
-    message: record.kind === 'render' ? 'launch render error' : 'launch uncaught error',
+    code: record.kind === 'render'
+      ? (isLaunch ? 'JS_LAUNCH_RENDER_ERROR' : 'JS_RENDER_ERROR')
+      : (isLaunch ? 'JS_LAUNCH_UNCAUGHT_ERROR' : 'JS_UNCAUGHT_ERROR'),
+    message: record.kind === 'render'
+      ? (isLaunch ? 'launch render error' : 'render error')
+      : (isLaunch ? 'launch uncaught error' : 'uncaught error'),
+    ...(stack ? { stack } : {}),
     meta: compactMeta({
       errorName: name,
       line: boundedCount(record.line1),
       column: boundedCount(record.column1),
-      stage: 'launch',
+      component: safeJsErrorComponent(record.component),
+      reason: safeJsErrorReason(record.reason),
+      source: safeJsErrorBundleSource(record.source),
+      stage,
       fatal: true,
       handled: false,
       elapsedMs: now !== undefined ? boundedCount(Math.max(0, now - record.timestampMs)) : undefined,
@@ -373,7 +420,7 @@ const HEALTH_MEASUREMENTS = [
   'durationMs', 'connectMs', 'subscribeMs', 'contentMs', 'foregroundElapsedMs', 'stallCount', 'previousItemCount',
   'heapMiBTotal', 'heapGrowthMiBTotal', 'heapSizeMiBTotal', 'externalMiBTotal', 'gcCount', 'messageCacheMiBTotal',
   'evictedCount', 'historyMessageCount', 'historyConsumerCount', 'detachedCount', 'storeSubscriberCount',
-  'mountedWebViewCount', 'openedTaskCount',
+  'mountedWebViewCount', 'openedTaskCount', 'storeRebuildMs', 'storeNotifyMs', 'homeBuildMs',
 ];
 
 function healthMeasurements(fields: Record<string, unknown>): Record<string, number | undefined> {
@@ -446,6 +493,11 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
   if (last !== undefined && now >= last && now - last < 60_000) return false;
   const accepted = emit(() => {
     const fields: Record<string, unknown> = { ...signal };
+    if (signal.code === 'JS_STALL_BURST' && signal.storeNotifyMs !== undefined) {
+      delete fields.heapSizeMiBTotal;
+      delete fields.externalMiBTotal;
+      delete fields.gcCount;
+    }
     return {
       level: 'warn',
       ...HEALTH_EVENTS[code],
