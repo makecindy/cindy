@@ -370,7 +370,7 @@ html:lang(ko) {
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror :is(ul, ol) {
   margin: 0;
-  --composer-list-padding: 1.5em;
+  --composer-list-padding: max(1.5em, 3ch);
   --composer-list-marker-extra: 0em;
   padding-inline-start: 0;
 }
@@ -378,28 +378,28 @@ html:lang(ko) {
   --composer-list-marker-extra: 0.7em;
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='2'] {
-  --composer-list-padding: 2.2em;
+  --composer-list-padding: max(2.2em, 4ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='3'] {
-  --composer-list-padding: 2.8em;
+  --composer-list-padding: max(2.8em, 5ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='4'] {
-  --composer-list-padding: 3.4em;
+  --composer-list-padding: max(3.4em, 6ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='5'] {
-  --composer-list-padding: 4em;
+  --composer-list-padding: max(4em, 7ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='6'] {
-  --composer-list-padding: 4.6em;
+  --composer-list-padding: max(4.6em, 8ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='7'] {
-  --composer-list-padding: 5.2em;
+  --composer-list-padding: max(5.2em, 9ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='8'] {
-  --composer-list-padding: 5.8em;
+  --composer-list-padding: max(5.8em, 10ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='9'] {
-  --composer-list-padding: 6.4em;
+  --composer-list-padding: max(6.4em, 11ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ul {
   list-style-type: disc;
@@ -432,25 +432,25 @@ html:lang(ko) {
   display: block;
   box-sizing: border-box;
   width: 100%;
-  padding-left: calc(1em + var(--composer-list-hang, 1.25em));
+  padding-inline-start: calc(1em + var(--composer-list-hang, 1.25em));
   text-indent: var(--composer-list-hang-negative, -1.25em);
   overflow-wrap: anywhere;
 }
 .ProseMirror .composer-list-prefix-indent {
-  padding-left: 1em;
+  padding-inline-start: 1em;
 }
 .ProseMirror .composer-list-fallback-container {
   display: block;
   box-sizing: border-box;
   width: 100%;
-  padding-left: calc(1em + var(--composer-list-fallback-indent, 1.25em));
+  padding-inline-start: calc(1em + var(--composer-list-fallback-indent, 1.25em));
   overflow-wrap: anywhere;
 }
 .ProseMirror .composer-list-fallback-prefix {
   display: inline-block;
   box-sizing: border-box;
   width: var(--composer-list-fallback-indent, 1.25em);
-  margin-left: calc(0px - var(--composer-list-fallback-indent, 1.25em));
+  margin-inline-start: calc(0px - var(--composer-list-fallback-indent, 1.25em));
   white-space: pre;
   vertical-align: top;
 }
@@ -462,7 +462,7 @@ html:lang(ko) {
   display: inline-block;
   box-sizing: border-box;
   width: calc(100% + 1em + var(--composer-list-fallback-indent, 1.25em));
-  margin-left: calc(-1em - var(--composer-list-fallback-indent, 1.25em));
+  margin-inline-start: calc(-1em - var(--composer-list-fallback-indent, 1.25em));
   vertical-align: top;
   overflow-wrap: anywhere;
 }
@@ -473,7 +473,7 @@ html:lang(ko) {
   display: inline-block;
   box-sizing: border-box;
   width: 100%;
-  padding-left: calc(1em + var(--composer-list-hang, 1.25em));
+  padding-inline-start: calc(1em + var(--composer-list-hang, 1.25em));
   text-indent: var(--composer-list-hang-negative, -1.25em);
   vertical-align: top;
   overflow-wrap: anywhere;
@@ -483,22 +483,22 @@ html:lang(ko) {
 }
 .ProseMirror .composer-list-block-indent.composer-list-quote,
 .ProseMirror .composer-list-line-indent.composer-list-quote {
-  padding-left: var(--composer-list-hang, 1.25em);
+  padding-inline-start: var(--composer-list-hang, 1.25em);
 }
 .ProseMirror .composer-list-long-run-marker.composer-list-quote {
   width: var(--composer-list-hang, 1.25em);
-  padding-left: 0;
+  padding-inline-start: 0;
 }
 .ProseMirror .composer-list-long-run-body.composer-list-quote {
   width: calc(100% - var(--composer-list-hang, 1.25em));
   max-width: calc(100% - var(--composer-list-hang, 1.25em));
 }
 .ProseMirror .composer-list-fallback-container.composer-list-quote-container {
-  padding-left: var(--composer-list-fallback-indent, 1.25em);
+  padding-inline-start: var(--composer-list-fallback-indent, 1.25em);
 }
 .ProseMirror .composer-list-quote-container .composer-list-fallback-unindented {
   width: calc(100% + var(--composer-list-fallback-indent, 1.25em));
-  margin-left: calc(0px - var(--composer-list-fallback-indent, 1.25em));
+  margin-inline-start: calc(0px - var(--composer-list-fallback-indent, 1.25em));
 }
 .ProseMirror .composer-list-tab-indent {
   tab-size: 8ch;
@@ -570,7 +570,7 @@ html:lang(ko) {
   display: inline-block;
   box-sizing: border-box;
   width: calc(1em + var(--composer-list-hang, 1.25em));
-  padding-left: 1em;
+  padding-inline-start: 1em;
   overflow: visible;
   white-space: nowrap;
   vertical-align: top;

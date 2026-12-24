@@ -941,7 +941,11 @@ import {
   sessions,
   schedules,
 } from '../localDb/schema.js';
-import { groupBotModelRoute } from '../../shared/groupBotSettings.js';
+import {
+  extractGroupBotProfileFallback,
+  groupBotModelRoute,
+  groupBotModelRouteOverrideOf,
+} from '../../shared/groupBotSettings.js';
 import { selectBotFallbackRoute, normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from './botModelRouteReconciler.js';
 import { BotRouteWaitingForIdleError } from './modelSelectionBusyError.js';
@@ -951,7 +955,13 @@ import {
   followMovedCindyAutoRoutes,
   stagedCindyAutoSwitch,
 } from './cindyAutoRouteFollow.js';
-import { readEffectiveBotModelChain, readEffectiveBotModelSelection, readEffectiveBotPrimaryRoute, setBotModelGroupPreview } from '../maker-host/bot-model-chain-settings-store.js';
+import {
+  fillBotModelGroupRoutes,
+  readEffectiveBotModelChain,
+  readEffectiveBotModelSelection,
+  readEffectiveBotPrimaryRoute,
+  setBotModelGroupPreview,
+} from '../maker-host/bot-model-chain-settings-store.js';
 import type { BotModelGroupPick } from '../maker-host/bot-model-chain-settingsCore.js';
 import {
   isOrcaWorkerPermissionMode,
@@ -1651,6 +1661,8 @@ import {
   CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
   REMOTE_RUN_ENDED_REASON,
   isRemoteRunEndedContinuationPrompt,
+  isRemoteExecBackgroundWakeupClientId,
+  isSyntheticTriggerText,
 } from '@cindy/maker-shared/synthetic-trigger';
 import {
   createContextOverflowRollover,
@@ -1717,9 +1729,11 @@ import { readCompanionFailoverSnapshot as readCompanionFailoverSnapshotFor } fro
 import { hasStartupAutoResumeStoppedIn, OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS, startupContinueQueuedItem } from './startupResumeRules.js';
 import {
   StartupInterruptedAutoResumeRunner,
+  type StartupInterruptedEligibility,
   type StartupInterruptedAutoResumeSummary,
 } from './startupInterruptedAutoResume.js';
 import {
+  classifyStartupWorkerProviderProbeFailure,
   createStartupWorkerProviderReachability,
   type StartupWorkerProviderReachability,
 } from './startupWorkerProviderReachability.js';
@@ -2682,6 +2696,14 @@ let lastHardOfflineAt = 0;
 let lastOutboundOnlineAt = 0;
 let activeConnectivityProbe: Promise<boolean> | null = null;
 let activeConnectivityProbeInvalidated = false;
+let lastConnectivityProbeFailure: { reason: string; reportedAt: number } | null = null;
+
+function logConnectivityProbeFailure(reason: 'system-offline' | 'gateway-5xx' | 'timeout' | 'transport'): void {
+  const now = Date.now();
+  if (lastConnectivityProbeFailure?.reason === reason && now - lastConnectivityProbeFailure.reportedAt < 60_000) return;
+  lastConnectivityProbeFailure = { reason, reportedAt: now };
+  log.info('outbound connectivity probe failed', { reason });
+}
 
 function noteHostHardOfflineFailure(): void {
   lastHardOfflineAt = Date.now();
@@ -2710,7 +2732,10 @@ function resolveConnectivityProbeUrl(): string | null {
 }
 
 export async function checkHostOutboundConnectivity(): Promise<boolean> {
-  if (!net.isOnline()) return false;
+  if (!net.isOnline()) {
+    logConnectivityProbeFailure('system-offline');
+    return false;
+  }
   if (activeConnectivityProbe) {
     return activeConnectivityProbeInvalidated
       ? activeConnectivityProbe.then(checkHostOutboundConnectivity)
@@ -2720,14 +2745,16 @@ export async function checkHostOutboundConnectivity(): Promise<boolean> {
   const run: Promise<boolean> = (async () => {
     const probeUrl = resolveConnectivityProbeUrl();
     if (!probeUrl) return true;
+    const signal = AbortSignal.timeout(OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS);
     try {
-      const response = await outboundFetch(probeUrl, {
-        method: 'HEAD',
-        signal: AbortSignal.timeout(OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS),
-        cache: 'no-store',
-      });
-      return response.status !== 502 && response.status !== 503 && response.status !== 504;
-    } catch {
+      const response = await outboundFetch(probeUrl, { method: 'HEAD', signal, cache: 'no-store' });
+      const online = response.status !== 502 && response.status !== 503 && response.status !== 504;
+      if (online) lastConnectivityProbeFailure = null;
+      else logConnectivityProbeFailure('gateway-5xx');
+      return online;
+    } catch (error) {
+      logConnectivityProbeFailure(signal.aborted || (error instanceof Error && error.name === 'TimeoutError')
+        ? 'timeout' : 'transport');
       return false;
     }
   })().finally(() => {
@@ -3219,10 +3246,12 @@ export function notifyNetworkRecoveryConnectivityChange(
 ): void {
   activeConnectivityProbeInvalidated = true;
   networkRecoveryAutoResume.notifyNetworkChanged(source);
+  activeStartupAutoResumeRunner?.notifyNetworkChanged();
 }
 
 export function notifyNetworkRecoveryRemoteDeviceOnline(agentDeviceId: string): void {
   networkRecoveryAutoResume.notifyRemoteDeviceOnline(agentDeviceId);
+  activeStartupAutoResumeRunner?.notifyNetworkChanged();
 }
 
 export function notifyNetworkRecoveryConnectivityConfirmed(): void {
@@ -3254,6 +3283,8 @@ let orcaInterAgentDispatcherHolder: OrcaInterAgentDispatcher | null = null;
 let startupOrcaWorkerContinuationHolder:
   | ((sessionId: string, assertCurrent: () => Promise<void>, enqueue: (item: AgentInputQueuedMessage) => boolean) => Promise<boolean>)
   | null = null;
+let captureStartupOrcaLeadAuthority: ((leadSessionId: string) => Promise<() => Promise<void>>) | null = null;
+type StartupWorkerRouteReachability = (agentDeviceId: string | null, leadSessionId: string) => Promise<boolean>;
 let startupAutoResumeState: {
   scope: string;
   promise: Promise<StartupInterruptedAutoResumeSummary>;
@@ -3286,7 +3317,14 @@ export const startupAutoContinuePending = new StartupAutoContinuePending({
 function createStartupRunWorkerProviderReachability(): StartupWorkerProviderReachability {
   return createStartupWorkerProviderReachability({
     isPeerOnline: isDeviceLinkPeerOnline,
-    probe: async (agentDeviceId) => (await remoteBackgroundInvoke(agentDeviceId, REMOTE_AGENT_CHANNEL, [{ op: 'caps' }])).ok,
+    probe: async (agentDeviceId) => {
+      try {
+        const result = await remoteBackgroundInvoke(agentDeviceId, REMOTE_AGENT_CHANNEL, [{ op: 'caps' }], { noResultCache: true });
+        return result.ok ? true : classifyStartupWorkerProviderProbeFailure(result.error);
+      } catch (error) {
+        return classifyStartupWorkerProviderProbeFailure(error);
+      }
+    },
     now: () => Date.now(),
     setTimer: (fn, delayMs) => {
       const timer = setTimeout(fn, delayMs);
@@ -3327,7 +3365,7 @@ function buildStartupContinueQueuedItem(
 
 async function isStartupContinuableOrcaWorker(
   sessionId: string,
-  isProviderReachable: StartupWorkerProviderReachability,
+  isProviderReachable: StartupWorkerRouteReachability,
   existingRemoteWait = false,
 ): Promise<boolean> {
   if (!startupOrcaWorkerContinuationHolder
@@ -3337,52 +3375,62 @@ async function isStartupContinuableOrcaWorker(
   const link = await getWorkerLink({ workerSessionId: sessionId });
   if (!link) return false;
   const worker = (await listWorkersByLead(link.leadSessionId)).find((candidate) => candidate.sessionId === sessionId);
-  return !!worker && !worker.executionDevice && (
-    !worker.session.agentDeviceId || await isProviderReachable(worker.session.agentDeviceId)
-  );
+  return !!worker && !worker.executionDevice
+    && await isProviderReachable(worker.session.agentDeviceId ?? null, link.leadSessionId);
 }
 
-async function isStartupInterruptedCandidateEligible(
+async function readEligibleStartupInterruptedCandidate(
   sessionId: string,
-  isWorkerProviderReachable?: StartupWorkerProviderReachability,
-): Promise<boolean> {
+  isWorkerProviderReachable?: StartupWorkerRouteReachability,
+): Promise<SessionRowSnapshot | null> {
   const coordinator = agentInputCoordinatorHolder;
-  if (!coordinator) return false;
-  if (sessionTurnActivityTracker.isSessionInTurn(sessionId)) return false;
-  if (!coordinator.canResumeStartupInterruptedTurn(sessionId)) return false;
+  if (!coordinator) return null;
+  if (sessionTurnActivityTracker.isSessionInTurn(sessionId)) return null;
+  if (!coordinator.canResumeStartupInterruptedTurn(sessionId)) return null;
   if (hasSavedOrActiveUsageLimitWait(sessionId) || hasSavedOrActiveNetworkRecoveryWait(sessionId)) {
-    return false;
+    return null;
   }
   const row = await getSessionRowSnapshot(sessionId);
-  if (!row || row.status !== 'active' || !row.workingDir) return false;
+  if (!row || row.status !== 'active' || !row.workingDir) return null;
   if (
     typeof row.activeTurnStartedAt !== 'number' ||
     row.activeTurnStartedAt <= (row.lastTurnEndedAt ?? 0)
   ) {
-    return false;
+    return null;
   }
-  return isStartupInterruptedSessionEligible(sessionId, row, isWorkerProviderReachable);
+  return await isStartupInterruptedSessionEligible(sessionId, row, isWorkerProviderReachable) ? row : null;
+}
+
+async function isStartupInterruptedCandidateEligible(
+  sessionId: string,
+  isWorkerProviderReachable?: StartupWorkerRouteReachability,
+): Promise<boolean> {
+  return (await readEligibleStartupInterruptedCandidate(sessionId, isWorkerProviderReachable)) !== null;
+}
+
+async function classifyStartupInterruptedCandidate(
+  sessionId: string,
+  checkWorker: StartupWorkerRouteReachability,
+): Promise<boolean | 'worker'> {
+  const row = await readEligibleStartupInterruptedCandidate(sessionId, checkWorker);
+  return row?.orcaRole === 'worker' ? 'worker' : row !== null;
 }
 
 async function isStartupInterruptedSessionEligible(
   sessionId: string,
   row: SessionRowSnapshot,
-  isWorkerProviderReachable?: StartupWorkerProviderReachability,
+  isWorkerProviderReachable?: StartupWorkerRouteReachability,
   existingRemoteWait = false,
 ): Promise<boolean> {
   if (parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
   if (isSessionSharedTaskActive(sessionId)) return false;
   if (await goalOwnsUsageLimitProbe?.(sessionId).catch(() => false)) return false;
-  if (row.orcaRole === 'worker' && !(
-    isWorkerProviderReachable && await isStartupContinuableOrcaWorker(sessionId, isWorkerProviderReachable, existingRemoteWait)
-  )) {
-    return false;
-  }
   if (row.source === 'bot') {
     const companion = await readCompanionFailoverSnapshot(sessionId);
     if (!isStartupResumableBotSession(companion)) return false;
   }
-  return true;
+  return row.orcaRole !== 'worker' || !!isWorkerProviderReachable
+    && await isStartupContinuableOrcaWorker(sessionId, isWorkerProviderReachable, existingRemoteWait);
 }
 
 async function parkInterruptedSessionForNetworkRecovery(sessionId: string): Promise<boolean> {
@@ -3475,7 +3523,10 @@ async function resumeStartupScheduledContinuation(
 
 async function resumeStartupInterruptedSessionNow(
   sessionId: string,
-  isWorkerProviderReachable: StartupWorkerProviderReachability,
+  isWorkerProviderReachable: StartupWorkerRouteReachability,
+  isAttemptCurrent: () => boolean = () => true,
+  assertWaitingLeadCurrent?: () => Promise<void>,
+  onWorkerEnqueued?: () => void,
 ): Promise<boolean> {
   const coordinator = agentInputCoordinatorHolder;
   if (!coordinator) return false;
@@ -3490,7 +3541,7 @@ async function resumeStartupInterruptedSessionNow(
   const generation = coordinator.getGeneration(sessionId);
   const isOwnerCurrent = () => coordinator === agentInputCoordinatorHolder && scope === activeOwnerScopeKey()
     && coordinator.getGeneration(sessionId) === generation;
-  const isCurrent = () => isOwnerCurrent() && (row.orcaRole === 'worker'
+  const isCurrent = () => isAttemptCurrent() && isOwnerCurrent() && (row.orcaRole === 'worker'
     ? coordinator.canResumeStartupInterruptedWorker(sessionId)
     : coordinator.canResumeStartupInterruptedTurn(sessionId));
   const noteDispatchStarting = (...worker: [clientId?: string]) => {
@@ -3505,11 +3556,14 @@ async function resumeStartupInterruptedSessionNow(
     const continueWorker = startupOrcaWorkerContinuationHolder;
     if (!continueWorker || !isCurrent()) return false;
     return continueWorker(sessionId, async () => {
-      if (!isOwnerCurrent() || isAppSessionBoundaryPending() || coordinator.getLastUserActionAt(sessionId) !== null) {
+      if (assertWaitingLeadCurrent) await assertWaitingLeadCurrent();
+      if (!isAttemptCurrent() || !isOwnerCurrent() || isAppSessionBoundaryPending()
+        || coordinator.getLastUserActionAt(sessionId) !== null) {
         throw new Error('Startup continuation was superseded');
       }
     }, (item) => {
       if (isAppSessionBoundaryPending() || !isCurrent() || !coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) return false;
+      onWorkerEnqueued?.();
       noteDispatchStarting(item.clientId);
       return true;
     });
@@ -3532,6 +3586,18 @@ async function resumeStartupInterruptedSessionNow(
   if (!isCurrent()) return false;
   enqueue(queued);
   return true;
+}
+
+function cancelCoveredStartupContinuation(sessionId: string): void {
+  if (activeStartupAutoResumeRunner?.isCovering(sessionId)) activeStartupAutoResumeRunner.cancelSession(sessionId);
+}
+
+function noteStartupUserInput(sessionId: string, text: string, clientId?: unknown): void {
+  const runner = activeStartupAutoResumeRunner;
+  if (!runner || startupAutoResumeState?.scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
+    || isSyntheticTriggerText(text) || isRemoteExecBackgroundWakeupClientId(clientId)
+    || getDeviceLinkInvokeContext()?.sharedTask) return;
+  if (runner.noteUserInput(sessionId)) startupAutoContinuePending.release(sessionId);
 }
 
 export function cancelStartupInterruptedAutoResume(): void {
@@ -3562,9 +3628,32 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     startupAutoResumeState = { scope, promise: fallback };
     return fallback;
   }
-  const isWorkerProviderReachable = createStartupRunWorkerProviderReachability();
-  const runner = new StartupInterruptedAutoResumeRunner({
-    isAutoResumeEnabled: () => isStartupInterruptedAutoResumeEnabled(),
+  const settingsEnabledAtStartup = readInterruptedTurnAutoResumeSettings().enabled;
+  let isWorkerProviderReachable = createStartupRunWorkerProviderReachability();
+  const leadAuthorities = new Map<string, { leadSessionId: string; assertCurrent: () => Promise<void> }>();
+  const checkWithWorkerProvider = async (
+    sessionId: string,
+    check: (isReachable: StartupWorkerRouteReachability) => Promise<boolean>,
+  ): Promise<StartupInterruptedEligibility> => {
+    let providerUnavailable = false;
+    const eligible = await check(async (agentDeviceId, leadSessionId) => {
+      const saved = leadAuthorities.get(sessionId);
+      if (!saved || saved.leadSessionId !== leadSessionId || await hasStartupAutoResumeStopped(sessionId)) return false;
+      await saved.assertCurrent();
+      if (!agentDeviceId) return true;
+      const reachable = await isWorkerProviderReachable(agentDeviceId);
+      if (reachable === 'ineligible') return false;
+      await saved.assertCurrent();
+      providerUnavailable = !reachable;
+      return reachable;
+    });
+    if (scope !== activeOwnerScopeKey()) return false;
+    return eligible || (providerUnavailable ? 'provider-unreachable' : false);
+  };
+  const runner: StartupInterruptedAutoResumeRunner = new StartupInterruptedAutoResumeRunner({
+    isAutoResumeEnabled: () => settingsEnabledAtStartup
+      ? readInterruptedTurnAutoResumeSettings().enabled
+      : isStartupInterruptedAutoResumeEnabled(),
     listCandidates: () =>
       listInterruptedResumeCandidateRows(
         ({ botId, role, profileStatus }) =>
@@ -3575,19 +3664,41 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       if (scope !== activeOwnerScopeKey()) return false;
       await agentInputCoordinatorHolder?.ensureQueueRestored(sessionId);
       if (scope !== activeOwnerScopeKey()) return false;
-      return isStartupInterruptedCandidateEligible(sessionId, isWorkerProviderReachable);
+      return classifyStartupInterruptedCandidate(sessionId, async (_agentDeviceId, leadSessionId) => {
+        const assertCurrent = await captureStartupOrcaLeadAuthority?.(leadSessionId);
+        if (!assertCurrent) return false;
+        await assertCurrent();
+        if (scope !== activeOwnerScopeKey()) return false;
+        leadAuthorities.set(sessionId, { leadSessionId, assertCurrent });
+        return true;
+      });
     },
     isAutoResumeStopped: hasStartupAutoResumeStopped,
     probeConnectivity: probeHostOutboundConnectivity,
-    isStillEligible: async (sessionId) =>
-      scope === activeOwnerScopeKey()
-      && (await isStartupInterruptedCandidateEligible(sessionId, isWorkerProviderReachable))
-      && scope === activeOwnerScopeKey(),
-    resumeSessionNow: (sessionId) => resumeStartupInterruptedSessionNow(sessionId, isWorkerProviderReachable),
+    isStillEligible: async (sessionId) => scope === activeOwnerScopeKey()
+      && checkWithWorkerProvider(sessionId, isReachable => isStartupInterruptedCandidateEligible(sessionId, isReachable)),
+    resumeSessionNow: (sessionId, isAttemptCurrent) => checkWithWorkerProvider(sessionId, isReachable =>
+      resumeStartupInterruptedSessionNow(
+        sessionId, isReachable, () => runner.isCovering(sessionId) && (isAttemptCurrent?.() ?? true),
+        leadAuthorities.get(sessionId)?.assertCurrent,
+        () => runner.noteWorkerEnqueued(sessionId),
+      )),
+    onNetworkWaiting: (sessionId) => {
+      void listInterruptedPendingRows({ sessionId }).then(([row]) => {
+        if (row && scope === activeOwnerScopeKey() && runner.isWaitingForNetwork(sessionId)) {
+          startupAutoContinuePending.noteDispatchStarting(sessionId, row.startedAt);
+        }
+      }).catch(() => {});
+    },
+    onNetworkRestored: () => { isWorkerProviderReachable = createStartupRunWorkerProviderReachability(); },
+    now: Date.now,
     parkForNetworkRecovery: parkInterruptedSessionForNetworkRecovery,
     onBatchScheduled: (sessionIds) => startupAutoContinuePending.decide(scope, sessionIds),
-    onDispatchSettled: (sessionId, continued) =>
-      continued ? startupAutoContinuePending.noteDispatched(sessionId) : startupAutoContinuePending.release(sessionId),
+    onDispatchSettled: (sessionId, continued) => {
+      leadAuthorities.delete(sessionId);
+      if (continued) startupAutoContinuePending.noteDispatched(sessionId);
+      else startupAutoContinuePending.release(sessionId);
+    },
     setTimer: (fn, delayMs) => {
       const timer = setTimeout(fn, delayMs);
       timer.unref?.();
@@ -3604,6 +3715,9 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       return { mode: 'none', count: 0 };
     })
     .then((summary) => {
+      for (const sessionId of leadAuthorities.keys()) {
+        if (!runner.isCovering(sessionId)) leadAuthorities.delete(sessionId);
+      }
       startupAutoContinuePending.decide(scope, []);
       return summary;
     })
@@ -4460,6 +4574,7 @@ async function withPreSendAutoResumeRebuild<T>(
 }
 
 function resetAutomaticRecoveryForExplicitStop(sessionId: string): void {
+  cancelCoveredStartupContinuation(sessionId);
   getPluginPublisherConfirmBridge().cancelSession(sessionId);
   mcpSetupBridge.cleanupForSession(sessionId);
   silentStopAutoResumeGuard.noteSessionReset(sessionId);
@@ -9320,6 +9435,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     forgetPendingModelSelection: (sessionId) => agentSwitchPending.forget(sessionId),
     clearDeferredCredentialSelection: sessionId => pendingCredentialSwitchHolder?.clearDeferredSelection(sessionId),
     cancelPendingRemoteStart: (sessionId) => {
+      cancelCoveredStartupContinuation(sessionId);
       agentInputCoordinatorHolder?.cancelLiveQuotaRecovery(sessionId);
       providerGroupService?.noteUserAction(sessionId);
       cancelPendingRemoteStart(sessionId);
@@ -9329,6 +9445,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     broadcastSessionRuntimeProjection,
     log,
   }), sessionId => {
+    cancelCoveredStartupContinuation(sessionId);
     agentInputCoordinatorHolder?.cancelLiveQuotaRecovery(sessionId);
     providerGroupService?.noteUserAction(sessionId);
   });
@@ -13283,8 +13400,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         remoteBackgroundInvoke(target, channel, args, { preSend: () => {
           if (getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Worker account changed');
         }, noResultCache: true }));
-      return invoke([{ op: 'worker-archive', sessionId, acceptsArchiveReasons: true }]);
+      try {
+        return await invoke([{ op: 'worker-archive', sessionId, acceptsArchiveReasons: true }]);
+      } catch (error) {
+        const code = /^\[([A-Z_]+)\]/.exec(error instanceof Error ? error.message : '')?.[1];
+        log.warn('Orca Worker previous provider archive failed', { deviceId, sessionId, operation: 'worker-archive', code });
+        throw error;
+      }
     },
+    deviceDisplayName: deviceId => describeAgentDevice(deviceId),
     providerArchive: async (deviceId, sessionId, runId, check) => {
       const owner = getCurrentDbClientSnapshot();
       if (!owner || isProviderShareAgentDeviceId(deviceId)) throwIpcError('UNSUPPORTED_CAPABILITY', 'Worker requires a same-account provider');
@@ -18383,6 +18507,36 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return listed.ok ? listed.paths : [];
     },
     validateProjectDir: validateGroupProjectDir,
+    readBotProfileFallback: async (botId) => {
+      const [row] = await getDbClient().drizzle
+        .select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
+        .from(botProfiles)
+        .innerJoin(
+          botProfileVersions,
+          and(
+            eq(botProfileVersions.botId, botProfiles.id),
+            eq(botProfileVersions.version, botProfiles.currentVersion),
+          ),
+        )
+        .where(eq(botProfiles.id, botId))
+        .limit(1);
+      if (!row) return undefined;
+      let parsed: Record<string, unknown> = {};
+      if (row.capabilitiesJson) {
+        try {
+          const raw = JSON.parse(row.capabilitiesJson);
+          if (raw && typeof raw === 'object' && !Array.isArray(raw)) parsed = raw as Record<string, unknown>;
+        } catch {
+          return undefined;
+        }
+      }
+      const primary = await readEffectiveBotPrimaryRoute(parsed).catch(() => null);
+      return extractGroupBotProfileFallback(primary ? { ...parsed, modelChain: [primary] } : parsed);
+    },
+    fillModelGroupRoute: async (route) => {
+      const [filled] = await fillBotModelGroupRoutes([groupBotModelRoute(route)]);
+      return filled ? groupBotModelRouteOverrideOf(filled) : route;
+    },
   });
   ipcMain.handle(MAKER_INVOKE.GROUP_BOT_SETTINGS_LIST, async (event, groupIdRaw: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -21169,6 +21323,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!result.ok) {
         return { ok: false, dispatchOutcome: result.dispatchOutcome };
       }
+      if (!hostContinuation) activeStartupAutoResumeRunner?.cancelWaitingWorker(targetSessionId);
       return {
         ok: true,
         mode: result.mode,
@@ -21205,6 +21360,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         onAcceptedCommit,
       });
       if (!result.ok) return { ok: false, dispatchOutcome: result.dispatchOutcome };
+      activeStartupAutoResumeRunner?.cancelWaitingWorker(targetSessionId);
       return {
         ok: true,
         mode: result.mode,
@@ -21370,6 +21526,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         throw new PluginTaskError('PERMISSION_DENIED', 'Task permissions changed before delivery');
     };
   };
+  captureStartupOrcaLeadAuthority = leadSessionId => captureOrcaDeliveryAuthority(leadSessionId, true);
 
   async function discardWorkerWorktree(sessionId: string, assertLease?: () => void): Promise<void> {
     await withSendToSessionLock(sessionId, async () => {
@@ -24284,6 +24441,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     interruptedTurnAutoResumeGuard,
     usageLimitAutoResume: {
       noteUserAction: (sessionId: string) => {
+        activeStartupAutoResumeRunner?.cancelWaitingWorker(sessionId);
         usageLimitAutoResume.noteUserAction(sessionId);
         networkRecoveryAutoResume.noteUserAction(sessionId);
       },
@@ -25373,6 +25531,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
     },
     {
+      onDirectUserInput: noteStartupUserInput,
       sendToAgentAccepted: async (sessionId, message, createOpts, sendOpts) => {
         if (handoffProvisioningHolder?.isBlocked(sessionId)) {
           throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
@@ -26415,6 +26574,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     noteSessionClearBoundary,
     onUserAction: (sessionId) => {
+      cancelCoveredStartupContinuation(sessionId);
       usageLimitAutoResume.noteUserAction(sessionId);
       networkRecoveryAutoResume.noteUserAction(sessionId);
       turnNotificationRegistry.onUserAction(sessionId);
@@ -27426,6 +27586,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ? { ...inputCoordinator.getProjection(sid), inputDeliveryVersion: 1, accepted: true }
           : inputCoordinator.getProjection(sid);
       }
+      if (!isPluginInput && !isAutomaticInputOriginKind(parsed.origin?.kind)) {
+        noteStartupUserInput(sid, parsed.text, parsed.clientId);
+      }
       if (!deviceLinkInvoke && !isAutomaticInputOriginKind(parsed.origin?.kind) &&
           Array.isArray(parsed.files) && parsed.files.some(file => file?.category === 'image' &&
             typeof file.ext === 'string' && getAgentInputAttachmentBlockType(file.category, file.ext) === 'image')) {
@@ -27753,6 +27916,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const steeringStoredQueueItem =
         steerOpts?.removeFromQueue === true &&
         inputCoordinator.hasPendingQueueItem(sid, parsed.clientId);
+      if (!steerOpts?.removeFromQueue && !isAutomaticInputOriginKind(parsed.origin?.kind)) {
+        noteStartupUserInput(sid, parsed.text, parsed.clientId);
+      }
       const materialized = steeringStoredQueueItem
         ? {
             item: parsed,

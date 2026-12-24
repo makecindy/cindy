@@ -590,7 +590,7 @@ export interface SchedulerRunnerRuntime {
     Promise<{
       hasTarget: boolean;
       finish(text: string, silent?: boolean): Promise<string | { needsConfirmation: true } | undefined>;
-      advancePersistentBinding?(previous: Schedule, next: Schedule): Promise<void>;
+      advanceHostScheduleUpdate?(previous: Schedule, next: Schedule): Promise<void>;
     } | undefined>;
   didSystemSuspendSince?(sinceMs: number): boolean | undefined;
   remotePiNotFoundHint(): string;
@@ -1932,7 +1932,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             `[runner] persistent session ${sessionId} unavailable; auto-rebinding`,
           );
           try {
-            await this.updatePersistentBinding(schedule.id, holder, sessionId, undefined, ctx.runId);
+            const rebound = await this.updatePersistentBinding(schedule.id, holder, sessionId, undefined, ctx.runId);
+            if (rebound) schedule = { ...schedule, workspaceKind: rebound.workspaceKind };
           } catch (err) {
             this.deps.logger.warn?.('[runner] persistent rebind clear failed', err);
           }
@@ -2263,9 +2264,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
       });
       if (schedule.workspaceKind !== 'dialogue' && this.scheduler) {
         try {
-          await this.scheduler.updateFromCurrent(schedule.id, async current =>
-            current.workspaceKind !== 'dialogue' && !current.useWorktree && !(current.workingDir ?? '').trim()
-              ? { workspaceKind: 'dialogue' } : {}, undefined, { exemptRunId: ctx.runId });
+          let dialoguePrevious: Schedule | undefined;
+          const next = await this.scheduler.updateFromCurrent(schedule.id, async current => {
+            if (
+              current.workspaceKind === 'dialogue' || current.targetSessionId || current.useWorktree ||
+              (current.workingDir ?? '').trim() !== '' || (current.executionMode ?? 'agent') === 'script'
+            ) {
+              return null;
+            }
+            dialoguePrevious = current;
+            return { workspaceKind: 'dialogue' };
+          }, undefined, { exemptRunId: ctx.runId });
+          if (dialoguePrevious) await holder.cindyGroupDelivery?.advanceHostScheduleUpdate?.(dialoguePrevious, next);
         } catch (err) {
           this.deps.logger.warn?.('[runner] persist dialogue workspaceKind failed', err);
         }
@@ -5125,20 +5135,55 @@ export class MakerScheduleRunner implements ScheduleRunner {
     };
   }
 
+  private async persistDialogueWorkspaceKind(
+    savedDefinition: Schedule,
+    holder: EphemeralSessionHolder,
+  ): Promise<void> {
+    if (!this.scheduler) return;
+    if (typeof this.scheduler.updateFromCurrent === 'function') {
+      let previous: Schedule | undefined;
+      const next = await this.scheduler.updateFromCurrent(savedDefinition.id, async current => {
+        if (
+          current.workspaceKind === 'dialogue' ||
+          current.targetSessionId ||
+          current.useWorktree ||
+          (current.workingDir ?? '').trim() !== '' ||
+          (current.executionMode ?? 'agent') === 'script'
+        ) {
+          return null;
+        }
+        previous = current;
+        return { workspaceKind: 'dialogue' };
+      });
+      if (previous) {
+        await holder.cindyGroupDelivery?.advanceHostScheduleUpdate?.(previous, next);
+      }
+      return;
+    }
+    const next = await this.scheduler.update(savedDefinition.id, { workspaceKind: 'dialogue' });
+    if (next) {
+      await holder.cindyGroupDelivery?.advanceHostScheduleUpdate?.(savedDefinition, next);
+    }
+  }
+
   private async updatePersistentBinding(
     scheduleId: string,
     holder: EphemeralSessionHolder,
     oldTarget: string | undefined,
     newTarget: string | undefined,
     runId: string,
-  ): Promise<void> {
+  ): Promise<Schedule | undefined> {
     let previous: Schedule | undefined;
     const next = await this.scheduler!.updateFromCurrent(scheduleId, async current => {
-      if (!current.persistentSession || current.targetSessionId !== oldTarget) return {};
+      if (!current.persistentSession || current.targetSessionId !== oldTarget) return null;
       previous = current;
       return { targetSessionId: newTarget };
     }, undefined, { exemptRunId: runId });
-    if (previous) await holder.cindyGroupDelivery?.advancePersistentBinding?.(previous, next);
+    if (previous) {
+      await holder.cindyGroupDelivery?.advanceHostScheduleUpdate?.(previous, next);
+      return next;
+    }
+    return undefined;
   }
 
   private async finalizeRun(

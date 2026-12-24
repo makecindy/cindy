@@ -31,6 +31,7 @@ import { checkReservation } from '../checkoutReservationCore';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
 import { prepareProjectCheckout } from '../projectCheckoutCore';
 import { createWorktree, discardPrecreatedWorktree, ensureBackgroundCheckoutReady, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
+import { GitExecError } from '../gitExec';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
 import { getForRead, set as registerWorktree } from '../worktreeStore';
 import { readRecycleRecord } from '../recycleJournal';
@@ -52,7 +53,20 @@ const failure = vi.hoisted(() => ({
   onRemove: null as ((args: readonly string[], cwd: string) => void) | null,
   onWithdrawBranch: null as ((args: readonly string[], cwd: string) => void) | null,
   hideHookCommand: false,
+  createWorktreeOverride: null as ((...args: unknown[]) => unknown) | null,
 }));
+vi.mock('../WorktreeManager', async (load) => {
+  const actual = await load<typeof import('../WorktreeManager')>();
+  return {
+    ...actual,
+    createWorktree: (...args: Parameters<typeof actual.createWorktree>) => {
+      if (failure.createWorktreeOverride) {
+        return failure.createWorktreeOverride(...args) as ReturnType<typeof actual.createWorktree>;
+      }
+      return actual.createWorktree(...args);
+    },
+  };
+});
 vi.mock('../gitExec', async (load) => {
   const actual = await load<typeof import('../gitExec')>();
   return { ...actual, gitExec: (...args: Parameters<typeof actual.gitExec>) => {
@@ -288,6 +302,104 @@ it('refuses to resume or activate a modified reservation and leaves the replacem
   expect((await createWorktree(request, options)).ok).toBe(false);
   expect(getForRead(id)?.generation).toBe(meta.generation);
   expect(await fs.readFile(marker, 'utf8')).toBe('replacement');
+  expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
+}, 30_000);
+
+it('preserves sanitized git summary and incomplete checkout warning when createWorktree returns ok:false', async () => {
+  const { id, meta, request } = await reserve();
+  const secretPath = path.join(meta.baseRepo, 'private-dir', 'secret.txt');
+  const rawError = {
+    kind: 'unknown' as const,
+    message: '操作失败',
+    rawStderr: `fatal: unable to read sha1 file of ${secretPath} token=ghp_supersecret123`,
+  };
+  failure.createWorktreeOverride = async () => ({ ok: false, error: rawError });
+  try {
+    const opts = { workingDir: meta.path, agentKind: request.agentKind, reviewMode: true } as CreateSessionOptions;
+    let caught: unknown;
+    try {
+      await prepareProjectCheckout(id, opts, guard);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain('fatal: unable to read sha1 file');
+    expect(message).toContain('隔离工作区未完整检出');
+    expect(message).toContain('请勿在该目录继续修改代码');
+    expect(message).not.toContain(secretPath);
+    expect(message).not.toContain('ghp_supersecret123');
+    await checkReservation(meta);
+    expect(getForRead(id)?.generation).toBe(meta.generation);
+  } finally {
+    failure.createWorktreeOverride = null;
+  }
+}, 30_000);
+
+it('preserves built-in hints when formatting incomplete checkout errors', async () => {
+  const { id, meta, request } = await reserve();
+  const cases = [
+    {
+      error: {
+        kind: 'git-not-installed' as const,
+        message: '未检测到 git 命令',
+        hint: '请先安装 git(https://git-scm.com/downloads)后重试',
+      },
+    },
+    {
+      error: {
+        kind: 'lfs-error' as const,
+        message: 'LFS 操作失败',
+        hint: '请检查 git-lfs 安装与认证(git lfs install / git lfs pull)',
+      },
+    },
+    {
+      error: {
+        kind: 'permission-denied' as const,
+        message: '文件或目录权限不足或被占用',
+        hint: '请关闭可能占用文件的程序(编辑器/终端/杀毒软件)后重试',
+      },
+    },
+  ];
+  try {
+    for (const { error } of cases) {
+      failure.createWorktreeOverride = async () => ({ ok: false, error });
+      const opts = { workingDir: meta.path, agentKind: request.agentKind, reviewMode: true } as CreateSessionOptions;
+      await expect(prepareProjectCheckout(id, opts, guard)).rejects.toThrow(error.hint);
+    }
+  } finally {
+    failure.createWorktreeOverride = null;
+  }
+}, 30_000);
+
+it('surfaces timeout reason and incomplete checkout warning when git worktree add times out', async () => {
+  const { id, repo, meta, snapshot } = await reserve();
+  failure.onAdd = () => {
+    throw new GitExecError({
+      args: ['worktree', 'add', '-b', meta.branch, meta.path, meta.pendingCommit!],
+      exitCode: null,
+      stdout: '',
+      stderr: 'timed out after 120000ms; process tree terminated',
+      timedOut: true,
+    });
+  };
+  try {
+    let caught: unknown;
+    try {
+      await snapshot.activate(new AbortController().signal);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain('隔离工作区未完整检出');
+    expect(message).toContain('超时');
+    expect(message).toContain('timed out after 120000ms');
+  } finally {
+    failure.onAdd = null;
+  }
+  await checkReservation(meta);
+  expect(getForRead(id)?.generation).toBe(meta.generation);
   expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
 }, 30_000);
 

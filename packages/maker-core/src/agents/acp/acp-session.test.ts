@@ -352,6 +352,43 @@ describe('openAcpSession handshake', () => {
     expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
   });
 
+  it('carries the last subagent reply into the terminal update and tool result, bounded and with late descriptions', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const chunk = (text: string, sessionId: string, kind = 'agent_message_chunk') =>
+      agent.update({ sessionUpdate: kind, content: { type: 'text', text } }, sessionId);
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', title: 'Counter' });
+    chunk('intermediate draft', 'child');
+    agent.update({ sessionUpdate: 'session_message', messageId: 'peer-1',
+      content: [{ type: 'text', text: 'Peer note after the draft' }] }, 'child');
+    agent.update({ sessionUpdate: 'session_message', messageId: 'final-1', senderSessionId: 'child',
+      content: [{ type: 'text', text: `Final answer ${'x'.repeat(9000)}` }] }, 'child');
+    chunk('   ', 'child');
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', description: 'Count the rows' });
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', state: { state: 'idle', stopReason: 'end_turn' } });
+    await session.close();
+    await ended;
+    const updates = events.filter(event => event.type === 'agent_task_update').map(event => event.data as AcpRecord);
+    const terminal = updates.at(-1)!;
+    expect(terminal).toMatchObject({
+      provider: 'acp', status: 'completed', title: 'Counter', description: 'Count the rows',
+    });
+    expect(typeof terminal.summary).toBe('string');
+    expect((terminal.summary as string).startsWith('Final answer ')).toBe(true);
+    expect((terminal.summary as string).length).toBe(8192);
+    expect((terminal.summary as string).endsWith('…')).toBe(true);
+    const full = events.filter(event => event.type === 'tool_result_full').map(event => event.data as AcpRecord);
+    expect(full).toEqual([{ toolUseId: expect.any(String), fullText: terminal.summary, isError: false }]);
+    const toolUses = events.filter(event => event.type === 'tool_use').map(event => event.data as AcpRecord);
+    expect(toolUses[0]).toMatchObject({ toolName: 'acp:subagent', input: { name: 'Counter' } });
+    expect(toolUses.at(-1)).toMatchObject({
+      toolUseId: toolUses[0]!.toolUseId,
+      toolName: 'acp:subagent',
+      acpInputPatch: true,
+      input: { name: 'Counter', description: 'Count the rows' },
+    });
+  });
+
   it.each([
     ['local', ''],
     ['remote', ''],

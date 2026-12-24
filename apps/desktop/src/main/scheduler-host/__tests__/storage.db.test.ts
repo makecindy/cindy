@@ -1596,68 +1596,62 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     }
   });
 
-  it.each(['same', 'write', 'facade', 'error'] as const)(
-    'shares only matching live sidebar statistics and releases them after settlement: %s',
-    async (change) => {
-      const harness = createStorageHarness();
-      const first = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      try {
-        await harness.storage.insert(baseSchedule({ id: 'sch-shared-stats' }));
-        await harness.storage.insertRun({ id: 'run-shared-stats', scheduleId: 'sch-shared-stats', status: 'success', firedAt: 1 });
-        let scans = 0;
-        const transport: DbTransport = {
-          async send<R>(op: string, args: unknown): Promise<R> {
-            const { sql: query, params } = args as { sql: string; params: unknown[] };
-            if (op === 'run' || op === 'rawRun') {
-              const info = harness.sqlite.prepare(query).run(...params);
-              return { changes: info.changes, lastInsertRowid: Number(info.lastInsertRowid) } as R;
-            }
-            if (op !== 'rawAll') throw new Error('unexpected operation: ' + op);
-            const rows = harness.sqlite.prepare(query).raw().all(...params);
-            if (query.includes('coalesce(max(') && query.includes('fired_at') && query.includes('read_at')) {
-              if (++scans === 1) {
-                first.resolve();
-                await release.promise;
-                if (change === 'error') throw new Error('temporary read failure');
-              }
-            }
-            return rows as R;
-          },
-          on() {},
-          onTerminated() {},
-          async close() {},
-        };
-        let db = createDrizzleProxy(transport) as SchedulerDrizzleDb;
-        const storage = new DrizzleScheduleStorage(() => db);
-        const full = storage.listSidebarIndexRuns();
-        await first.promise;
-        if (change === 'write') {
-          await storage.insertRun({ id: 'post-write', scheduleId: 'sch-shared-stats', status: 'success', firedAt: 2 });
-        } else if (change === 'facade') {
-          db = createDrizzleProxy(transport) as SchedulerDrizzleDb;
-        }
-        const compact = storage.listSidebarIndexRuns({ compact: true });
-        const results = Promise.allSettled([full, compact]);
-        await new Promise<void>(resolve => setImmediate(resolve));
-        release.resolve();
-        if (change === 'error') {
-          expect((await results).map(r => r.status)).toEqual(['rejected', 'rejected']);
-        } else {
-          const [fullRows, compactRows] = await Promise.all([full, compact]);
-          expect(fullRows.some(r => r.runId === 'run-shared-stats')).toBe(true);
-          expect(compactRows).toEqual([]);
-        }
-        const beforeFresh = change === 'write' || change === 'facade' ? 2 : 1;
-        expect(scans).toBe(beforeFresh);
-        await storage.listSidebarIndexRuns({ compact: true });
-        expect(scans).toBe(beforeFresh + 1);
-      } finally {
-        release.resolve();
-        harness.close();
-      }
-    },
-  );
+  it('validates a cached sidebar index without scanning scheduler tables', async () => {
+    const queries: Array<{ query: string; params: unknown[] }> = [];
+    const harness = createStorageHarness(queries);
+    try {
+      await harness.storage.insert(baseSchedule({ id: 'sch-revision' }));
+      await harness.storage.insertRun({
+        id: 'run-revision',
+        scheduleId: 'sch-revision',
+        status: 'skipped',
+        firedAt: 1,
+      });
+      const first = await harness.storage.listSidebarIndexRuns();
+      queries.length = 0;
+      const second = await harness.storage.listSidebarIndexRuns();
+      expect(second).toBe(first);
+      expect(queries.map((entry) => entry.query)).toEqual([expect.stringMatching(/pragma_data_version/i)]);
+    } finally {
+      harness.close();
+    }
+  });
+
+  it('rebuilds the sidebar index after another connection changes scheduler rows', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sidebar-index-revision-'));
+    const path = join(dir, 'schedule.sqlite');
+    const first = createStorageHarness(undefined, path);
+    const second = new Database(path);
+    try {
+      await first.storage.insert(baseSchedule({ id: 'sch-other-connection', nextFireAt: 100 }));
+      await first.storage.insertRun({
+        id: 'run-other-connection',
+        scheduleId: 'sch-other-connection',
+        status: 'running',
+        firedAt: 1,
+      });
+      const cached = await first.storage.listSidebarIndexRuns();
+      expect(await first.storage.listSidebarIndexRuns()).toBe(cached);
+
+      second.prepare(
+        "UPDATE schedule_runs SET status = 'success', finished_at = 2 WHERE id = 'run-other-connection'",
+      ).run();
+      const afterRun = await first.storage.listSidebarIndexRuns();
+      expect(afterRun).not.toBe(cached);
+      expect(afterRun.find((run) => run.runId === 'run-other-connection')?.status).toBe('success');
+
+      second.prepare(
+        "UPDATE schedules SET next_fire_at = 200 WHERE id = 'sch-other-connection'",
+      ).run();
+      const afterSchedule = await first.storage.listSidebarIndexRuns();
+      expect(afterSchedule).not.toBe(afterRun);
+      expect(afterSchedule.find((run) => run.runId === 'run-other-connection')?.nextFireAt).toBe(200);
+    } finally {
+      second.close();
+      first.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it('coalesces concurrent listSidebarIndexRuns reads without parallel fan-out and isolates post-write reads', async () => {
     const harness = createStorageHarness();

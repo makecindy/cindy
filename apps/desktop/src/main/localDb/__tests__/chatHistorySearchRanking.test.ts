@@ -1,10 +1,11 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DbClient } from '../client/DbClient.js';
 import { prepareChatHistorySearch, searchChatHistoryHybrid } from '../chatHistorySearch';
 import { cjkSeg } from '../cjkSeg';
 
-const state = vi.hoisted(() => ({ client: null as unknown }));
+const state = vi.hoisted(() => ({ client: null as DbClient | null }));
 vi.mock('../client/current', () => ({ getDbClient: () => state.client }));
 vi.mock('../../embedding-host', () => ({ getEmbeddingService: () => null }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ info() {}, warn() {} }) }));
@@ -65,7 +66,7 @@ describe('history FTS ranking through production search', () => {
     for (let i = 0; i < 65; i++) add(`hidden-${i}`, 'hidden', 'user', 2000, 'alpha alpha alpha alpha');
     state.client = {
       drizzle: drizzle(db), vecAvailable: false,
-      query: async (sql: string, params: unknown[] = []) => {
+      query: async <T = unknown,>(sql: string, params: unknown[] = []): Promise<T[]> => {
         const actual = db.prepare(sql).all(...params);
         if (sql.includes('ORDER BY') && sql.includes('messages_fts MATCH')) {
           const legacy = sql.replace("AND messages_fts.rank MATCH 'bm25()'", '')
@@ -73,9 +74,9 @@ describe('history FTS ranking through production search', () => {
           comparisons.push({ actual, legacy: db.prepare(legacy).all(...params) });
           plans.push(...db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...params).map(row => (row as { detail: string }).detail));
         }
-        return actual;
+        return actual as T[];
       },
-    };
+    } as unknown as DbClient;
   });
 
   afterEach(() => {
@@ -449,5 +450,509 @@ describe('history FTS ranking through production search', () => {
       'json-nl-ident',
       'json-tab-ident',
     ]);
+  });
+
+  it('preserves earlier FTS stage hits and marks poolCapped on later SQLITE_BUSY while rethrowing client-not-ready errors', async () => {
+    add('phrase-hit', 'a', 'assistant', 1000, 'alpha beta exact phrase');
+    add('and-hit', 'a', 'assistant', 1100, 'alpha middle text beta');
+
+    const baseClient = state.client!;
+    for (const filterVisible of [true, false]) {
+      let ftsCalls = 0;
+      const busyClient: DbClient = {
+        ...baseClient,
+        query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
+          if (sql.includes('messages_fts')) {
+            ftsCalls += 1;
+            if (ftsCalls === 2) {
+              throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+            }
+          }
+          return baseClient.query<T>(sql, params);
+        },
+      };
+      const fetchPage = await prepareChatHistorySearch(
+        {
+          ...defaults,
+          sessionIds: ['a'],
+          query: 'alpha beta',
+          filterVisibleConversationHits: filterVisible,
+        },
+        () => busyClient,
+      );
+      const res = await fetchPage({ limit: 10, offset: 0 });
+      expect(res.hits.map((hit) => hit.messageId)).toEqual(['phrase-hit']);
+      expect(res.poolCapped).toBe(true);
+    }
+
+    const stage0BusyClient: DbClient = {
+      ...baseClient,
+      query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
+        if (sql.includes('messages_fts')) {
+          throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+        }
+        return baseClient.query<T>(sql, params);
+      },
+    };
+    const stage0Page = await prepareChatHistorySearch(
+      { ...defaults, sessionIds: ['a'], query: 'alpha beta' },
+      () => stage0BusyClient,
+    );
+    const stage0Res = await stage0Page({ limit: 10, offset: 0 });
+    expect(stage0Res.hits).toEqual([]);
+    expect(stage0Res.poolCapped).toBe(true);
+
+    let switched = false;
+    const ownerSwitchClient: DbClient = {
+      ...baseClient,
+      query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
+        if (sql.includes('messages_fts')) {
+          switched = true;
+          throw new Error('aborted during switch');
+        }
+        return baseClient.query<T>(sql, params);
+      },
+    };
+    await expect(
+      prepareChatHistorySearch(
+        { ...defaults, sessionIds: ['a'], query: 'alpha beta' },
+        () => {
+          if (switched) throw Object.assign(new Error('owner changed'), { code: 'HOST_OWNER_CHANGED' });
+          return ownerSwitchClient;
+        },
+      ),
+    ).rejects.toThrow('owner changed');
+
+    const notReadyClient: DbClient = {
+      ...baseClient,
+      query: async <T,>(): Promise<T[]> => {
+        throw Object.assign(new Error('not ready'), { code: 'HOST_NOT_READY' });
+      },
+    };
+    await expect(
+      prepareChatHistorySearch(
+        { ...defaults, sessionIds: ['a'], query: 'alpha beta' },
+        () => notReadyClient,
+      ),
+    ).rejects.toThrow('not ready');
+
+    const dbClientNotReady: DbClient = {
+      ...baseClient,
+      query: async <T,>(): Promise<T[]> => {
+        throw new Error('DbClient not ready');
+      },
+    };
+    await expect(
+      prepareChatHistorySearch(
+        { ...defaults, sessionIds: ['a'], query: 'alpha beta' },
+        () => dbClientNotReady,
+      ),
+    ).rejects.toThrow('DbClient not ready');
+
+    const longBody = `${'alpha '.repeat(2)}beta ${'x'.repeat(17_000)}`;
+    add('long-and-hit', 'a', 'assistant', 1200, longBody);
+    let sawCrossJoinAfterHydrateFail = false;
+    const hydrateFailClient: DbClient = {
+      ...baseClient,
+      query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
+        if (sql.includes('json_each(')) {
+          throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+        }
+        if (sql.includes('CROSS JOIN messages m')) {
+          sawCrossJoinAfterHydrateFail = true;
+        }
+        return baseClient.query<T>(sql, params);
+      },
+    };
+    const hydrateFailPage = await prepareChatHistorySearch(
+      {
+        ...defaults,
+        sessionIds: ['a'],
+        query: 'alpha beta',
+        filterVisibleConversationHits: true,
+      },
+      () => hydrateFailClient,
+    );
+    const hydrateFailRes = await hydrateFailPage({ limit: 10, offset: 0 });
+    expect(hydrateFailRes.poolCapped).toBe(true);
+    expect(sawCrossJoinAfterHydrateFail).toBe(false);
+  });
+
+  it('aborts instead of recording a partial result when the owner client is replaced after a failed query', async () => {
+    add('phrase-hit', 'a', 'assistant', 1000, 'alpha beta exact phrase');
+    const baseClient = state.client!;
+    let ftsCalls = 0;
+    const failingOwnerClient: DbClient = {
+      ...baseClient,
+      query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
+        if (sql.includes('messages_fts')) {
+          ftsCalls += 1;
+          if (ftsCalls === 2) throw new Error('database handle closed by owner switch');
+        }
+        return baseClient.query<T>(sql, params);
+      },
+    };
+    const replacementClient: DbClient = { ...baseClient };
+    let replaced = false;
+    const original = failingOwnerClient.query.bind(failingOwnerClient);
+    failingOwnerClient.query = (async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
+      try {
+        return await original<T>(sql, params);
+      } catch (error) {
+        replaced = true;
+        throw error;
+      }
+    }) as DbClient['query'];
+
+    await expect(
+      prepareChatHistorySearch(
+        { ...defaults, sessionIds: ['a'], query: 'alpha beta' },
+        () => (replaced ? replacementClient : failingOwnerClient),
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('runs one bounded cloud-history scan query and still reaches matches beyond the first page', async () => {
+    const insertRaw = (id: string, clientId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, clientId, 'a', 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+        .run(id, 'a', 'assistant', cjkSeg(content));
+    };
+    for (let i = 0; i < 30; i++) {
+      insertRaw(
+        `scan-noise-${i}`,
+        `cloud-history:scan-noise-${i}`,
+        JSON.stringify([{ type: 'text', text: `noise ${i} ` }, { type: 'text', text: 'plain' }]),
+        5000 + i,
+      );
+    }
+    insertRaw(
+      'scan-target',
+      'cloud-history:scan-target',
+      JSON.stringify([{ type: 'text', text: 'run bui' }, { type: 'text', text: 'ld step' }]),
+      4000,
+    );
+
+    const baseClient = state.client!;
+    let scanQueries = 0;
+    const countingClient: DbClient = {
+      ...baseClient,
+      query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
+        if (sql.includes('CROSS JOIN messages m')) scanQueries += 1;
+        return baseClient.query<T>(sql, params);
+      },
+    };
+    const fetchPage = await prepareChatHistorySearch(
+      {
+        ...defaults,
+        sessionIds: ['a'],
+        query: 'build',
+        ftsPoolLimit: 10,
+        fusePoolLimit: 10,
+        filterVisibleConversationHits: false,
+      },
+      () => countingClient,
+    );
+    const res = await fetchPage({ limit: 10, offset: 0 });
+    expect(res.hits.map((hit) => hit.messageId)).toContain('scan-target');
+    expect(scanQueries).toBe(1);
+
+    scanQueries = 0;
+    const missPage = await prepareChatHistorySearch(
+      {
+        ...defaults,
+        sessionIds: ['a'],
+        query: 'zzzabsent',
+        ftsPoolLimit: 5,
+        fusePoolLimit: 5,
+        filterVisibleConversationHits: false,
+      },
+      () => countingClient,
+    );
+    const missRes = await missPage({ limit: 5, offset: 0 });
+    expect(missRes.hits).toEqual([]);
+    expect(scanQueries).toBe(1);
+  });
+
+  it('recovers split Chinese and single English words in cloud-history across pages with visibleTier narrowing', async () => {
+    const splitZh = JSON.stringify([
+      { type: 'text', text: '检查登' },
+      { type: 'text', text: '录失败原因' },
+    ]);
+    const nonAdjacentZh = JSON.stringify([
+      { type: 'text', text: '登' },
+      { type: 'text', text: '陆后录入日志' },
+    ]);
+    const splitEn = JSON.stringify([
+      { type: 'text', text: 'run bui' },
+      { type: 'text', text: 'ld step' },
+    ]);
+    const splitSubstringEn = JSON.stringify([
+      { type: 'text', text: 'rebui' },
+      { type: 'text', text: 'lding cache' },
+    ]);
+    const splitPairEn = JSON.stringify([
+      { type: 'text', text: 'bui' },
+      { type: 'text', text: 'ld target now' },
+    ]);
+    const insertRaw = (id: string, clientId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, clientId, 'a', 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+        .run(id, 'a', 'assistant', cjkSeg(content));
+    };
+
+    insertRaw('zh-split', 'cloud-history:zh-split', splitZh, 2000);
+    insertRaw('zh-non-adj', 'cloud-history:zh-non-adj', nonAdjacentZh, 2100);
+    insertRaw('en-split-old', 'cloud-history:en-split-old', splitEn, 1000);
+    insertRaw('en-substring', 'cloud-history:en-substring', splitSubstringEn, 3000);
+    insertRaw('en-pair', 'cloud-history:en-pair', splitPairEn, 2500);
+    add('en-and', 'a', 'assistant', 2600, `build ${'spacer '.repeat(40)} target`);
+
+    for (let i = 0; i < 60; i++) {
+      const filler = JSON.stringify([{ type: 'text', text: `note ${i} ` }, { type: 'text', text: 'plain' }]);
+      insertRaw(`cloud-noise-${i}`, `cloud-history:noise-${i}`, filler, 4000 + i);
+    }
+    for (let i = 0; i < 10; i++) {
+      insertRaw(`cloud-bracket-${i}`, `cloud-history:bracket-${i}`, `[附件: img-${i}.png] note`, 5000 + i);
+    }
+
+    for (const filterVisible of [true, false]) {
+      const zhRes = await searchChatHistoryHybrid({
+        ...defaults,
+        sessionIds: ['a'],
+        query: '登录失败',
+        filterVisibleConversationHits: filterVisible,
+      });
+      expect(zhRes.hits.map((hit) => hit.messageId)).toEqual(['zh-split']);
+      expect(zhRes.hits[0]?.snippet).toContain('<mark>登录失败</mark>');
+      expect(zhRes.hits[0]?.snippet).not.toContain('"type"');
+    }
+
+    const toolSingleEn = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'build',
+      ftsPoolLimit: 50,
+      fusePoolLimit: 50,
+      filterVisibleConversationHits: false,
+    });
+    const toolSingleIds = toolSingleEn.hits.map((hit) => hit.messageId);
+    expect(toolSingleIds).toContain('en-split-old');
+    expect(toolSingleIds).not.toContain('en-substring');
+    const splitHit = toolSingleEn.hits.find((hit) => hit.messageId === 'en-split-old');
+    expect(splitHit?.snippet).toContain('<mark>build</mark>');
+    expect(splitHit?.snippet).not.toContain('"type"');
+
+    const toolPairEn = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'build target',
+      ftsPoolLimit: 50,
+      fusePoolLimit: 50,
+      filterVisibleConversationHits: false,
+    });
+    expect(toolPairEn.hits[0]?.messageId).toBe('en-pair');
+    expect(toolPairEn.hits[0]?.snippet).not.toContain('"type"');
+  });
+
+  it('does not mark poolCapped when visible or multi-page rows exactly equal the limit boundary', async () => {
+    for (let i = 0; i < 5; i++) {
+      add(`exact-${i}`, 'a', 'assistant', 1000 + i, `exactboundary item ${i}`);
+    }
+    const exactSinglePage = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'exactboundary',
+      ftsPoolLimit: 5,
+      fusePoolLimit: 5,
+      filterVisibleConversationHits: true,
+    });
+    expect(exactSinglePage.hits).toHaveLength(5);
+    expect(exactSinglePage.poolCapped).toBe(false);
+
+    for (let i = 0; i < 19; i++) {
+      const hidden = JSON.stringify({
+        text: `plain text ${i}`,
+        files: [{ name: 'fourpageboundary.txt', path: `/tmp/fourpageboundary-${i}.txt` }],
+      });
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(`hidden-4p-${i}`, `hidden-4p-${i}`, 'a', 'user', hidden, 2000 + i, null);
+      db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+        .run(`hidden-4p-${i}`, 'a', 'user', cjkSeg(hidden));
+    }
+    add('visible-4p', 'a', 'assistant', 1500, 'fourpageboundary visible');
+
+    const exactFourPages = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'fourpageboundary',
+      ftsPoolLimit: 5,
+      fusePoolLimit: 5,
+      filterVisibleConversationHits: true,
+    });
+    expect(exactFourPages.hits.map((hit) => hit.messageId)).toEqual(['visible-4p']);
+    expect(exactFourPages.poolCapped).toBe(false);
+
+    add('overflow-4p', 'a', 'assistant', 1400, 'fourpageboundary overflow');
+    const overFourPages = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'fourpageboundary',
+      ftsPoolLimit: 5,
+      fusePoolLimit: 5,
+      filterVisibleConversationHits: true,
+    });
+    expect(overFourPages.poolCapped).toBe(true);
+  });
+
+  it('enforces literal underscore filters in multi-token OR queries and shields ordinary hits from >4 pages of high-BM25 cloud-history noise', async () => {
+    add('other-session-leak', 'b', 'assistant', 9000, 'foo_bar baz_qux in session b');
+    add('space-noise', 'a', 'assistant', 8000, 'foo bar noise only');
+    add('space-noise-2', 'a', 'assistant', 8001, 'baz qux noise only');
+    add('baz-only', 'a', 'assistant', 7000, 'handle baz request');
+    const nlUmlaut = JSON.stringify([{ type: 'text', text: 'check:\nÜ_build ok' }]);
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('nl-umlaut', 'nl-umlaut', 'a', 'assistant', nlUmlaut, 6500, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('nl-umlaut', 'a', 'assistant', cjkSeg(nlUmlaut));
+    const nlFooBar = JSON.stringify([{ type: 'text', text: 'check:\nfoo_bar ok' }]);
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('nl-foo-bar', 'nl-foo-bar', 'a', 'assistant', nlFooBar, 6600, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('nl-foo-bar', 'a', 'assistant', cjkSeg(nlFooBar));
+
+    const longBody = `${'documentation paragraph '.repeat(120)} foo_bar ${'closing notes '.repeat(120)}`;
+    add('ordinary-long-true-hit', 'a', 'assistant', 1000, longBody);
+
+    for (let i = 0; i < 45; i++) {
+      const cloudMultiNoise = JSON.stringify([{ type: 'text', text: 'foo ' }, { type: 'text', text: 'bar' }]);
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(`cloud-foo-bar-multi-${i}`, `cloud-history:foo-bar-multi-${i}`, 'a', 'assistant', cloudMultiNoise, 5000 + i, null);
+      db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+        .run(`cloud-foo-bar-multi-${i}`, 'a', 'assistant', cjkSeg(cloudMultiNoise));
+    }
+    for (let i = 0; i < 10; i++) {
+      const cloudSingleNoise = JSON.stringify([{ type: 'text', text: 'foo bar' }]);
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(`cloud-foo-bar-single-${i}`, `cloud-history:foo-bar-single-${i}`, 'a', 'assistant', cloudSingleNoise, 5100 + i, null);
+      db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+        .run(`cloud-foo-bar-single-${i}`, 'a', 'assistant', cjkSeg(cloudSingleNoise));
+    }
+
+    for (const filterVisible of [true, false]) {
+      const singleRes = await searchChatHistoryHybrid({
+        ...defaults,
+        sessionIds: ['a'],
+        query: 'foo_bar',
+        ftsPoolLimit: 10,
+        fusePoolLimit: 10,
+        filterVisibleConversationHits: filterVisible,
+      });
+      expect(singleRes.hits.map((hit) => hit.messageId).sort()).toEqual([
+        'nl-foo-bar',
+        'ordinary-long-true-hit',
+      ]);
+
+      const multiRes = await searchChatHistoryHybrid({
+        ...defaults,
+        sessionIds: ['a'],
+        query: 'foo_bar baz',
+        ftsPoolLimit: 10,
+        fusePoolLimit: 10,
+        filterVisibleConversationHits: filterVisible,
+      });
+      const multiIds = multiRes.hits.map((hit) => hit.messageId);
+      expect(multiIds).toContain('ordinary-long-true-hit');
+      expect(multiIds).toContain('nl-foo-bar');
+      expect(multiIds).toContain('baz-only');
+      expect(multiIds).not.toContain('space-noise');
+      expect(multiIds).not.toContain('other-session-leak');
+      expect(multiIds.some((id) => id.startsWith('cloud-foo-bar-'))).toBe(false);
+
+      const dualUnderscoreRes = await searchChatHistoryHybrid({
+        ...defaults,
+        sessionIds: ['a'],
+        query: 'foo_bar baz_qux',
+        ftsPoolLimit: 10,
+        fusePoolLimit: 10,
+        filterVisibleConversationHits: filterVisible,
+      });
+      expect(dualUnderscoreRes.hits.map((hit) => hit.messageId).sort()).toEqual([
+        'nl-foo-bar',
+        'ordinary-long-true-hit',
+      ]);
+    }
+
+    const umlautRes = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'foo_bar Ü_build',
+      ftsPoolLimit: 10,
+      fusePoolLimit: 10,
+      filterVisibleConversationHits: true,
+    });
+    expect(umlautRes.hits.map((hit) => hit.messageId).sort()).toEqual([
+      'nl-foo-bar',
+      'nl-umlaut',
+      'ordinary-long-true-hit',
+    ]);
+
+    const baseClient = state.client!;
+    let nonCloudInitFtsQueries = 0;
+    const countingClient: DbClient = {
+      ...baseClient,
+      query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
+        if (sql.includes('messages_fts') && !sql.includes('m.content GLOB ?')) {
+          nonCloudInitFtsQueries += 1;
+        }
+        return baseClient.query<T>(sql, params);
+      },
+    };
+    const initPage = await prepareChatHistorySearch(
+      { ...defaults, sessionIds: ['a'], query: '__init__', filterVisibleConversationHits: false },
+      () => countingClient,
+    );
+    await initPage({ limit: 10, offset: 0 });
+    expect(nonCloudInitFtsQueries).toBe(1);
+
+    const splitCloudTrue = JSON.stringify([
+      { type: 'text', text: 'foo_' },
+      { type: 'text', text: 'bar' },
+    ]);
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('cloud-split-true', 'cloud-history:split-true', 'c', 'assistant', splitCloudTrue, 2000, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('cloud-split-true', 'c', 'assistant', cjkSeg(splitCloudTrue));
+    add('ordinary-c', 'c', 'assistant', 1000, longBody);
+    const splitRes = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['c'],
+      query: 'foo_bar',
+      ftsPoolLimit: 10,
+      fusePoolLimit: 10,
+      filterVisibleConversationHits: false,
+    });
+    expect(splitRes.hits.map((hit) => hit.messageId)).toEqual(['ordinary-c', 'cloud-split-true']);
+  });
+
+  it('folds Greek final sigma consistently between FTS5 and visible tier checks', async () => {
+    add('greek-osa', 'a', 'assistant', 1000, 'check ΟΣΑ prefix match');
+    add('greek-odos', 'a', 'assistant', 1100, 'follow οδος route');
+    const odosRes = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'ΟΔΟΣ',
+      filterVisibleConversationHits: true,
+    });
+    expect(odosRes.hits.map((hit) => hit.messageId)).toEqual(['greek-odos']);
+    const sigmaRes = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'οδοσ',
+      filterVisibleConversationHits: true,
+    });
+    expect(sigmaRes.hits.map((hit) => hit.messageId)).toEqual(['greek-odos']);
   });
 });

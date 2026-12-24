@@ -126,6 +126,7 @@ export interface DeviceLinkState {
   controlledBy: ControlledByDevice[];
   revokedControllers: string[];
   disabledControlDeviceIds: string[];
+  revokedByRemoteDeviceIds?: string[];
   unresponsiveDeviceIds: string[];
   untrustedTransportDeviceIds?: string[];
 }
