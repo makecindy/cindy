@@ -454,6 +454,50 @@ describe('ACP transient runtime rebuild recovery', () => {
     expect(JSON.stringify(h.dispatched[1]?.message)).not.toContain('Q09SUlVQVEVE');
   });
 
+  it('keeps recovery instead of dispatching an empty message when retrying an attachment-only unreadable-media turn', async () => {
+    const h = createRebuildHarness();
+    const sid = 'unreadable-media-attachment-only';
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = makeAgyItem('u1', '');
+    item.persistedContent = JSON.stringify({ text: '', images: [{ url: '/repo/clip.mp4', mimeType: 'video/mp4' }] });
+    item.files = [{
+      id: 'f1',
+      name: 'clip.mp4',
+      path: '/repo/clip.mp4',
+      ext: '.mp4',
+      size: 16,
+      category: 'file',
+      mimeType: 'video/mp4',
+      base64: 'Q09SUlVQVEVE',
+    }];
+    item.chatMessage = {
+      ...item.chatMessage,
+      content: '',
+      images: [{ url: '/repo/clip.mp4', mimeType: 'video/mp4', originalName: 'clip.mp4' }],
+    };
+    h.coordinator.enqueue(sid, item);
+    await h.waitForDispatched(sid, 1);
+    expect(JSON.stringify(h.dispatched[0]?.message)).toContain('Q09SUlVQVEVE');
+
+    h.setRunning(false);
+    const failure = readUnreadableMediaFailure();
+    h.coordinator.onTurnEvent(sid, 'error', failure.message, failure.signals);
+
+    const outcome = await h.coordinator.retryLastErrorWithOutcome(sid);
+    expect(outcome.outcome).toBe('no-progress');
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.closeSessionForRebuild).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).error).toBe(UNREADABLE_MEDIA_MESSAGE);
+    expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('active-turn');
+
+    h.coordinator.clearError(sid);
+    h.coordinator.enqueue(sid, makeAgyItem('u2', 'describe the frames instead'));
+    await h.waitForDispatched(sid, 2);
+    expect(h.closeSessionForRebuild).toHaveBeenCalledTimes(1);
+    expect(h.dispatched[1]?.runtimeId).toBe(2);
+    expect(h.dispatched[1]?.message).toEqual({ type: 'user', content: 'describe the frames instead' });
+  });
+
   it('keeps other 400s and quoted user text from poisoning the runtime', async () => {
     const cases: Array<[string, string]> = [
       ['other 400', 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the request is malformed.'],

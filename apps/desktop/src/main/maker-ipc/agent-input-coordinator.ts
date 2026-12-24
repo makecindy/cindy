@@ -4364,8 +4364,14 @@ export class AgentInputCoordinator {
     const quotaOrigin = (usageWait || networkWait) ? this.scheduledQuotaOrigin(sessionId) : undefined;
     let retryItem = recovery.kind === 'active-turn' ? recovery.item : null;
     if (retryItem && groupRecovery) retryItem = { ...retryItem, text: groupRecoveryText };
-    const stripUnreadableMedia = !automatic && this.acpUnreadableMediaRecoveries.has(recovery);
-    if (stripUnreadableMedia && retryItem) retryItem = stripQueuedMessageAttachments(retryItem);
+    const stripUnreadableMedia = !continueItem && !automatic && this.acpUnreadableMediaRecoveries.has(recovery);
+    if (stripUnreadableMedia && retryItem) {
+      retryItem = stripQueuedMessageAttachments(retryItem);
+      if (!hasRetryableQueuedContent(retryItem)) {
+        log.debug('attachment-only retry skipped for unreadable media rejection', { sessionId });
+        return { projection: this.getProjection(sessionId), outcome: 'no-progress' };
+      }
+    }
     const stripUnsupportedImages = !continueItem && retryItem !== null &&
       isUnsupportedResponsesImageErrorPayload(state.error ?? state.stickyError, { includeAnthropicFeature: false });
     if (stripUnsupportedImages && retryItem) {
