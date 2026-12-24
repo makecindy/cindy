@@ -291,6 +291,7 @@ import {
   expediteDeviceResponsivenessProbe,
   isDeviceProbeDue,
   noteAppLifecycleState,
+  noteLocalLifecycleInterruption,
   resetDeviceResponsivenessTracking,
   settleDeviceSend,
   unresponsiveDevicesStore,
@@ -1765,8 +1766,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     let sessionUpgrade: MobileAgentNetSessionUpgradeController | null = null;
     let lastSuspendResetAt = Number.NEGATIVE_INFINITY;
     const resetAfterSuspendOnce = () => {
+      noteLocalLifecycleInterruption();
       if (!agentNetEnabled) return;
-      const now = Date.now();
+      const now = performance.now();
       if (now - lastSuspendResetAt < 2_000) return;
       lastSuspendResetAt = now;
       resetMobileAgentNetAfterSuspend();
@@ -2006,7 +2008,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             addresses: ips?.length ?? 0,
           });
           if (effectiveAppState === 'active') {
-            if (agentNetEnabled) notifyMobileAgentNetNetworkChanged({ routeChanged: false });
+            if (primaryEncrypted || agentNetEnabled || isMobileAgentNetActive()) notifyMobileAgentNetNetworkChanged({ routeChanged: false });
             client.notifyNetworkChanged({ urgent: true });
           }
           return;
@@ -3896,6 +3898,8 @@ function sendOpenLinkWithAccessHandling(
   return withAccessRevokedHandling(deviceId, () => sendOpenLink(client, deviceId, allowProbe, preSend, pendingReplyRecovery));
 }
 
+const DEFAULT_MOBILE_SEND_TIMEOUT_MS = 30_000;
+
 async function sendOpenLink(
   client: PeerLinks,
   deviceId: string,
@@ -3904,7 +3908,9 @@ async function sendOpenLink(
   pendingReplyRecovery = false,
 ): Promise<LinkAcceptPayload> {
   preSend?.();
-  const slot = pendingReplyRecovery ? null : acquireDeviceSendSlot(deviceId, undefined, { allowProbe });
+  const slot = pendingReplyRecovery
+    ? null
+    : acquireDeviceSendSlot(deviceId, undefined, { allowProbe, timeoutMs: DEFAULT_MOBILE_SEND_TIMEOUT_MS });
   try {
     await ensureOnlineForRequest(client, deviceId);
   } catch (err) {
@@ -3968,10 +3974,11 @@ async function sendInvoke<T>(
   opts?: SendInvokeOptions,
 ): Promise<T> {
   recordInvokeSent(channel);
+  const requestTimeoutMs = opts?.requestTimeoutMs ?? resolveMobileInvokeTimeoutMs(channel, args);
   const slot = acquireDeviceSendSlot(deviceId, opts?.responsivenessCohort, {
     allowProbe: opts?.allowProbe,
+    timeoutMs: requestTimeoutMs ?? DEFAULT_MOBILE_SEND_TIMEOUT_MS,
   });
-  const requestTimeoutMs = opts?.requestTimeoutMs ?? resolveMobileInvokeTimeoutMs(channel, args);
   try {
     await ensureOnlineForRequest(client, deviceId, {
       cancelBeforeWrite: opts?.cancelBeforeWrite,
@@ -4047,7 +4054,7 @@ async function sendSubscribe(
   shouldSend?: () => boolean,
 ): Promise<boolean> {
   const attemptOnce = async (): Promise<boolean> => {
-    const slot = acquireDeviceSendSlot(deviceId);
+    const slot = acquireDeviceSendSlot(deviceId, undefined, { timeoutMs: SUBSCRIBE_INVOKE_TIMEOUT_MS });
     try {
       await ensureOnlineForRequest(client, deviceId, { requestTimeoutMs: SUBSCRIBE_INVOKE_TIMEOUT_MS });
     } catch (err) {
@@ -4096,7 +4103,7 @@ async function sendUnsubscribe(
   topics: readonly string[],
   shouldSendTopic?: (topic: string) => boolean,
 ): Promise<void> {
-  const slot = acquireDeviceSendSlot(deviceId);
+  const slot = acquireDeviceSendSlot(deviceId, undefined, { timeoutMs: DEFAULT_MOBILE_SEND_TIMEOUT_MS });
   try {
     await ensureOnlineForRequest(client, deviceId);
   } catch (err) {

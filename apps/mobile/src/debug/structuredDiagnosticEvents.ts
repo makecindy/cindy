@@ -11,7 +11,12 @@ import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from '
 import type { HeapContext, JsStallContext } from './runtimePressure';
 import { isSyncErrorCode } from './syncErrorCode';
 import { crashEvidence, safeCrashClass, safeCrashId, safeCrashScene, safeProcessEvidence } from './androidCrashEvidence';
-import { JS_ERROR_NAMES } from './diagnosticEvents';
+import {
+  JS_ERROR_NAMES,
+  safeJsErrorBundleSource,
+  safeJsErrorComponent,
+  safeJsErrorReason,
+} from './diagnosticEvents';
 
 export type StructuredDiagnosticSink = (input: StructuredDiagnosticEventInput) => boolean | void;
 
@@ -49,20 +54,50 @@ function compactMeta(entries: Record<string, string | number | boolean | null | 
 
 export type StructuredJsErrorKind = 'render' | 'uncaught';
 
+function formatJsErrorFrameStack(
+  fields: {
+    line1?: unknown;
+    column1?: unknown;
+    line2?: unknown;
+    column2?: unknown;
+    line3?: unknown;
+    column3?: unknown;
+  },
+): string | undefined {
+  const frames: string[] = [];
+  const pairs: readonly [unknown, unknown][] = [
+    [fields.line1, fields.column1],
+    [fields.line2, fields.column2],
+    [fields.line3, fields.column3],
+  ];
+  for (let index = 0; index < pairs.length; index += 1) {
+    const line = boundedCount(pairs[index]![0]);
+    const column = boundedCount(pairs[index]![1]);
+    if (line === undefined || column === undefined) continue;
+    frames.push(`#${index + 1} ${line}:${column}`);
+  }
+  return frames.length > 0 ? frames.join('\n') : undefined;
+}
+
 export function buildJsErrorDiagnostic(
   kind: StructuredJsErrorKind,
   fields: Readonly<Record<string, number | string>>,
 ): StructuredDiagnosticEventInput {
   const name = JS_ERROR_NAMES.find((value) => value === fields.name) ?? 'other';
+  const stack = formatJsErrorFrameStack(fields);
   return {
     level: 'error',
     category: kind === 'render' ? 'react-error' : 'runtime-error',
     code: kind === 'render' ? 'JS_RENDER_ERROR' : 'JS_UNCAUGHT_ERROR',
     message: kind === 'render' ? 'render error' : 'uncaught error',
+    ...(stack ? { stack } : {}),
     meta: compactMeta({
       errorName: name,
       line: boundedCount(fields.line1),
       column: boundedCount(fields.column1),
+      component: safeJsErrorComponent(fields.component),
+      reason: safeJsErrorReason(fields.reason),
+      source: safeJsErrorBundleSource(fields.source),
       fatal: kind === 'uncaught',
       handled: kind === 'render',
     }),
@@ -130,12 +165,14 @@ export function buildLaunchJsCrashDiagnostic(
   now?: number,
 ): StructuredDiagnosticEventInput {
   const name = JS_ERROR_NAMES.find((value) => value === record.name) ?? 'other';
+  const stack = formatJsErrorFrameStack(record);
   return {
     ts: record.timestampMs,
     level: 'error',
     category: record.kind === 'render' ? 'react-error' : 'runtime-error',
     code: record.kind === 'render' ? 'JS_LAUNCH_RENDER_ERROR' : 'JS_LAUNCH_UNCAUGHT_ERROR',
     message: record.kind === 'render' ? 'launch render error' : 'launch uncaught error',
+    ...(stack ? { stack } : {}),
     meta: compactMeta({
       errorName: name,
       line: boundedCount(record.line1),
