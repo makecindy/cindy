@@ -5196,6 +5196,7 @@
             "sliderAria": "Adjust the automatic compaction threshold",
             "restoreAria": "Restore the default automatic compaction ratio",
             "timing": "Applies to all available engines for this model and source on subsequent runs, without interrupting a response.",
+            "codexCeiling": "Codex caps the auto-compaction threshold at {{max}}% of the total context window.",
             "nativeValue": "Engine native"
           },
           "antigravityHydrogenDescription": "Designed for everyday coding and fast execution.",
@@ -7104,6 +7105,7 @@
           "noAuthDb": "No browser login data was found to copy. Sign in to your regular browser first, or turn off “Use my browser logins” and sign in to the agent browser.",
           "copyFailed": "Couldn’t copy your browser logins. Quit your regular browser completely and try again, or turn off “Use my browser logins.”",
           "headlessForbidden": "Your browser logins can’t be used while the agent browser is running in headless mode.",
+          "statusUnavailable": "The browser service is unavailable. Try again.",
           "stopFailed": "Close the agent browser completely, then try again.",
           "appBoundEncryptionUnsupported": "Windows protects these browser logins with App-Bound Encryption, so Cindy can’t copy them. Turn off “Use my browser logins,” open the agent browser, and sign in there once."
         },
@@ -9262,6 +9264,10 @@
         "searchPlaceholderChannels": "Search by channel name",
         "emptyLocal": "No groups recorded yet. @mention the bot once in a group and it will show up here.",
         "emptyChannels": "No channels are open yet. Turn on the channels the bot works in under Server channels first.",
+        "topicVideos": {
+          "label": "Receive videos quoted in threads",
+          "hint": "Reply to a video and @mention the bot in a thread in this group to prioritize that video as an attachment (up to 30 MB). A video alone won’t start a session."
+        },
         "members": {
           "label": "Members can ask too",
           "hint": "When on, other members who @mention the bot also get answers, using this group’s project and model. Their questions run at Auto review at most, so actions still need your approval; your own questions use this group’s permissions.",
@@ -11931,6 +11937,16 @@
           "loadFailed": "Couldn't load",
           "noMembers": "No matching members",
           "addEmail": "Add by email {{email}}",
+          "importEmails": "Import emails",
+          "importHint": "Members who join the organization later with these addresses will also see the plugin.",
+          "pasteEmails": "Paste emails, one per line or separated by commas",
+          "chooseFile": "Choose file",
+          "fileHint": "CSV or XLSX (first sheet), up to 1 MB. For multiple columns, label the target column Email.",
+          "importError": "Could not import. Check the format, size and email column.",
+          "importSummary": "To add {{count}} · Duplicates skipped {{duplicates}}",
+          "invalidEmails": "Invalid addresses skipped ({{count}})",
+          "emailLimit": "The list would contain {{total}} addresses. Reduce it to {{max}} or fewer.",
+          "addEmails": "Add emails ({{count}})",
           "selected": "{{count}} selected",
           "clear": "Clear",
           "noneSelected": "Nothing selected yet",
@@ -14556,6 +14572,7 @@
       "working": "Updating…",
       "actionFailed": "The action did not finish. Try again shortly.",
       "deleteFailed": "The buddy was not deleted.",
+      "localCopyDeleted": "Only the buddy’s copy on this computer was deleted.",
       "restart": "Restart buddy",
       "restartDescription": "Stop the current run and prepare a fresh start. Conversation history, memories, and files are kept.",
       "restarting": "Restarting…",
@@ -15845,7 +15862,7 @@
       "learned": {
         "group": "Learned skills",
         "loadFailed": "Couldn’t load learned skills.",
-        "empty": "No learned skills yet. Nightly learning saves approaches that keep coming up as skills, or you can ask it to remember one in chat.",
+        "empty": "No learned skills yet. You can ask the buddy in chat to remember a method as a skill.",
         "meta": "Learned · Updated {{date}}",
         "metaUndated": "Learned",
         "missing": "This skill no longer exists.",
@@ -18380,6 +18397,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Read-only snapshot",
+      "readOnlySnapshotDescription": "The browser can only read approved documentation sites, and desktop tools are unavailable. The selected permission mode takes effect after an isolated copy is checked out.",
       "triggerAria": "Select permission mode: {{label}}",
       "listAria": "Permission modes",
       "autoFallback": "Auto-review is temporarily unavailable. Switched to Default permissions and will ask when needed.",
@@ -18770,7 +18789,20 @@
       "approve": "Approve the plan and start coding",
       "feedbackPlaceholder": "Tell the agent what to do instead",
       "cancel": "Dismiss this plan",
-      "submitFeedbackAria": "Send feedback"
+      "submitFeedbackAria": "Send feedback",
+      "selectionCommentRegion": "Comment on selected text",
+      "addComment": "Add comment",
+      "dismissSelection": "Dismiss selection",
+      "commentPlaceholder": "Write a comment about the selected text",
+      "commentInputAria": "Comment on selected text",
+      "saveComment": "Save comment",
+      "cancelComment": "Cancel",
+      "commentsLabel": "Comments on selected text",
+      "editComment": "Edit comment",
+      "deleteComment": "Delete comment",
+      "editCommentPlaceholder": "Edit comment",
+      "feedbackQuoteLabel": "Quoted text",
+      "feedbackCommentLabel": "Comment"
     },
     "pastedText": {
       "pluginContextLabel": "Attached context",
@@ -19313,6 +19345,7 @@
     "cindyServiceUnavailable": "The Cindy voice service is unavailable. Check your network or switch the service source.",
     "asrServiceUnavailable": "Voice recognition service failed to connect. Check your network and try again.",
     "emptyTranscript": "Speech was detected, but no text was recognized. Try again.",
+    "noSoundDetectedCheckMicrophone": "No sound was detected. Check that your microphone is on and the right one is selected, then try again.",
     "speakerFiltered": "Ignored someone else’s voice",
     "connectionInterrupted": "The voice connection was interrupted. Check your network and try again.",
     "recognitionStalled": "Voice recognition stopped returning results. Try again.",
@@ -19752,6 +19785,7 @@
       "overloadBusy": "The model provider is temporarily busy and has no available capacity. Click Retry or switch to another model.",
       "overloadBusyNoRetry": "The model provider is temporarily busy and has no available capacity. Try again later or switch to another model.",
       "streamInterrupted": "The reply stream from the model provider was interrupted mid-response. Click Retry to try again.",
+      "streamInterruptedSavedReply": "The reply was interrupted. The text received so far has been saved.",
       "streamInterruptedNoRetry": "The reply stream from the model provider was interrupted mid-response. Try again later.",
       "networkShowRaw": "Error Details",
       "networkHideRaw": "Hide Details",
@@ -21644,6 +21678,7 @@
       },
       "renameFailed": "Rename failed",
       "pinFailed": "Operation failed",
+      "projectPinSaveFailed": "Couldn’t save the project’s pin status. If this keeps happening, upload logs from Settings → About.",
       "muteNotificationsFailed": "Failed to update notification settings",
       "deleteFailed": "Delete failed. Try again.",
       "deleteUnconfirmed": "Deletion has not been confirmed yet. Refresh the session list later to check.",
@@ -25422,6 +25457,8 @@
         "invalid": "Some settings need attention.",
         "conflict": "This saved team was updated elsewhere.",
         "writeFailed": "Could not save the team changes.",
+        "clearExecutionDevice": "Run on the SSH host",
+        "clearCompanion": "Remove buddy",
         "fix": {
           "executionDevice": "Check the computer that runs this member.",
           "companion": "Check this member’s buddy.",
@@ -27780,6 +27817,8 @@
     "reading": "Reading settings on “{{name}}”…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "Cindy on “{{name}}” is too old to move from. Update Cindy on that computer, then try again",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Couldn't read settings. Check this computer’s connection and try again.",
+      "SETUP_READ_FAILED": "Couldn't read settings from “{{name}}”. Try again.",
       "SETUP_SOURCE_UNAVAILABLE": "Couldn't read settings on “{{name}}”. That computer needs to be online with “Allow same-account devices to control this machine” turned on",
       "SETUP_SNAPSHOT_INVALID": "Settings from “{{name}}” couldn't be read. This happens when the two computers run different Cindy versions; update both to the same version, then try again",
       "SETUP_PLAN_EXPIRED": "This list has expired. Read the settings on “{{name}}” again",

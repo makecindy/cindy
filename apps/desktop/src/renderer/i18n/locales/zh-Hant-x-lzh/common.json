@@ -5135,6 +5135,7 @@
             "defaultBadge": "預設",
             "sliderAria": "調整自動壓縮門檻",
             "restoreAria": "還原自動壓縮的預設比例",
+            "codexCeiling": "Codex 自動壓縮之限，至多為全窗之 {{max}}%。",
             "nativeValue": "引擎本制"
           },
           "antigravityHydrogenDescription": "宜日常編程，執行迅捷。",
@@ -7043,6 +7044,7 @@
           "noAuthDb": "未得可複製之瀏覽器登入資料。請先於日常瀏覽器登入，或關閉「用我之瀏覽器登入態」後於 Agent 專用瀏覽器中登入。",
           "copyFailed": "無法複製瀏覽器登入態。請完全結束日常瀏覽器後再試，或關閉「用我之瀏覽器登入態」。",
           "headlessForbidden": "Agent 專用瀏覽器以無介面模式執行時，不能用君之瀏覽器登入狀態。",
+          "statusUnavailable": "瀏覽之服務有故，請再試。",
           "stopFailed": "請盡闔 Agent 專用之瀏覽器，而後再試。",
           "appBoundEncryptionUnsupported": "Windows 已以應用程式繫結加密護此等瀏覽器登入狀態，Cindy 無法複製。請關閉「用我之瀏覽器登入態」，開 Agent 專用瀏覽器並於其中登入一次。"
         },
@@ -9200,6 +9202,10 @@
         "searchPlaceholderChannels": "以頻道名索之",
         "emptyLocal": "尚未記機器人所在之群。於群中 @ 機器人一言，此處乃列其群。",
         "emptyChannels": "尚無所開之頻道。先於「伺服器頻道」中開機器人所事之頻道。",
+        "topicVideos": {
+          "label": "收話題中所引影片",
+          "hint": "於本群話題中回覆影片並 @ 機器人，則優先附此影片（至多 30 MB）。僅發影片不啟任務。"
+        },
         "members": {
           "label": "群眾亦可發問",
           "hint": "開之，則群中他人 @ 機器人亦得其答，用此群之項目與模型。其問至多以「自審」行之，有所作為者仍待汝許；汝自問者從此群之權柄。",
@@ -11868,6 +11874,16 @@
           "loadFailed": "載入未成",
           "noMembers": "無相合之人",
           "addEmail": "以郵址添 {{email}}",
+          "importEmails": "批量匯入郵址",
+          "importHint": "後以此郵址入組織者，亦可見法器。",
+          "pasteEmails": "貼上郵址，每行一址，或以逗號分隔",
+          "chooseFile": "擇檔",
+          "fileHint": "可用 CSV 或 XLSX 首表，限 1 MB。若有多欄，請以「電子郵件」或 Email 名其欄。",
+          "importError": "匯入未成。請核格式、大小及郵址欄後再試。",
+          "importSummary": "待添 {{count}} 址，重者 {{duplicates}} 已略",
+          "invalidEmails": "格式有誤，已略 {{count}} 址",
+          "emailLimit": "合舊址共 {{total}}，至多 {{max}}，請刪減後再添。",
+          "addEmails": "添 {{count}} 郵址",
           "selected": "已擇 {{count}} 項",
           "clear": "盡除",
           "noneSelected": "尚未擇",
@@ -14486,6 +14502,7 @@
       "working": "方更…",
       "actionFailed": "操作未竟，請稍後再試。",
       "deleteFailed": "刪除未竟。",
+      "localCopyDeleted": "僅刪此機之同伴副本。",
       "restart": "重啟同伴",
       "restartDescription": "止當前之行而重備，言談錄、記憶與卷皆存。",
       "restarting": "方重啟…",
@@ -15772,7 +15789,7 @@
       "learned": {
         "group": "所習技藝",
         "loadFailed": "所習技藝未能載入。",
-        "empty": "尚無所習之技藝。夜習將屢用之法輯為技藝，君亦可於言談中令其記之。",
+        "empty": "尚無所習之技藝。君可於言談中令其將一法記為技藝。",
         "meta": "自習而得 · 更於 {{date}}",
         "metaUndated": "自習而得",
         "missing": "此技藝已不存。",
@@ -18291,6 +18308,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "唯讀快照",
+      "readOnlySnapshotDescription": "瀏覽器惟可閱指定文檔網站，桌面操作之具暫不可用。檢出隔離副本後，所擇權限始生效。",
       "triggerAria": "擇權柄模式：{{label}}",
       "listAria": "權柄模式",
       "autoFallback": "自動審批暫不可用，已切換為預設權柄；需時將詢問君。",
@@ -18681,7 +18700,20 @@
       "approve": "准此謀而始編碼",
       "feedbackPlaceholder": "告 Agent 當如何為之",
       "cancel": "罷此謀",
-      "submitFeedbackAria": "遣回饋"
+      "submitFeedbackAria": "遣回饋",
+      "selectionCommentRegion": "為選文加評",
+      "addComment": "加評",
+      "dismissSelection": "罷選",
+      "commentPlaceholder": "就選文作評",
+      "commentInputAria": "評選文",
+      "saveComment": "存評",
+      "cancelComment": "罷",
+      "commentsLabel": "選文之評",
+      "editComment": "修評",
+      "deleteComment": "刪評",
+      "editCommentPlaceholder": "修評",
+      "feedbackQuoteLabel": "所引原文",
+      "feedbackCommentLabel": "己見"
     },
     "pastedText": {
       "pluginContextLabel": "所附資料",
@@ -19213,6 +19245,7 @@
     "cindyServiceUnavailable": "Cindy 官方聲服暫不可用，請察網路，或易其服源。",
     "asrServiceUnavailable": "識聲之服連線未成，請察網路，或稍後再試。",
     "emptyTranscript": "已聞其聲，而未識一字，請再試。",
+    "noSoundDetectedCheckMicrophone": "未聞其聲，請檢查麥克風是否已開啟並選對裝置，然後再試。",
     "speakerFiltered": "他人之聲已略",
     "connectionInterrupted": "聲之連線中斷，請察網路後再試。",
     "recognitionStalled": "識聲不復有所回，請再試。",
@@ -19638,6 +19671,7 @@
       "overloadBusy": "模型供方暫繁，無餘力可承。可點「重試」，或更他型。",
       "overloadBusyNoRetry": "模型供方暫繁，無餘力可承。可少頃再試，或更他型。",
       "streamInterrupted": "模型供方傳覆中斷，可點「重試」。",
+      "streamInterruptedSavedReply": "答覆中斷，已得之文仍存。",
       "streamInterruptedNoRetry": "模型供方傳覆中斷，請少頃再試。",
       "networkShowRaw": "謬誤詳情",
       "networkHideRaw": "收詳情",
@@ -21530,6 +21564,7 @@
       },
       "renameFailed": "易名未成",
       "pinFailed": "操作未成",
+      "projectPinSaveFailed": "項目置首之狀未能存。若屢發，可於設定之「關於」上呈日誌。",
       "muteNotificationsFailed": "設訊免擾未成",
       "deleteFailed": "刪除未成，請再試",
       "deleteUnconfirmed": "刪否未明，請稍候重整差事錄查看",
@@ -25277,6 +25312,8 @@
         "invalid": "有規制須正。",
         "conflict": "此常用團隊已於他處更新。",
         "writeFailed": "未能存團隊之改。",
+        "clearExecutionDevice": "改由 SSH 主機運行",
+        "clearCompanion": "移除同伴",
         "fix": {
           "executionDevice": "請察此成員所用之機。",
           "companion": "請察所選同伴。",
@@ -27753,6 +27790,8 @@
     "reading": "方讀「{{name}}」之規制…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "「{{name}}」上的 Cindy 版本較舊，不支援遷移。更新那台電腦上的 Cindy 後再試",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "未能讀取設定。請察本機之連線，而後再試。",
+      "SETUP_READ_FAILED": "未能讀取「{{name}}」之設定。請再試。",
       "SETUP_SOURCE_UNAVAILABLE": "未能讀取「{{name}}」上的設定。遷移需要那台電腦上線，並開啟「允許同帳號裝置控制本機」",
       "SETUP_SNAPSHOT_INVALID": "「{{name}}」回傳的設定無法辨識。兩台電腦的 Cindy 版本不同時會出現這種情況，更新到同一版本後再試",
       "SETUP_PLAN_EXPIRED": "遷移清單已過期，需要重新讀取「{{name}}」上的設定",

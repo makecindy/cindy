@@ -181,7 +181,8 @@ test('tasks.list omission retirement respects admissionEpoch across concurrent s
           res.end(JSON.stringify({ sharedTasks: [] }));
           return;
         }
-        res.end(JSON.stringify({ sharedTasks: [] }));
+        res.end(JSON.stringify({ sharedTasks: [], authorityIncomplete: listCount === 3,
+          unavailableSharedTaskIds: listCount === 2 ? [resourceId] : ['other-task'] }));
         return;
       }
       if (pathname.endsWith('/shared-tasks/' + resourceId)) {
@@ -222,6 +223,12 @@ test('tasks.list omission retirement respects admissionEpoch across concurrent s
 
     assert.equal(api.routeFor(resourceId)?.retired, false);
     assert.equal(api.routeFor(resourceId)?.memberId, 'member-v1');
+    assert.equal(api.routeFor(resourceId)?.seed, initialSeed);
+
+    const pending = await api.tasks.list();
+    assert.equal(api.routeFor(resourceId)?.retired, false);
+    assert.deepEqual(pending.pendingGuestPeers, new Set([sharedTaskHostPeer(resourceId, host.deviceId)]));
+    assert.deepEqual((await api.tasks.list()).pendingGuestPeers, pending.pendingGuestPeers);
     assert.equal(api.routeFor(resourceId)?.seed, initialSeed);
 
     detailMemberId = 'member-v2';
