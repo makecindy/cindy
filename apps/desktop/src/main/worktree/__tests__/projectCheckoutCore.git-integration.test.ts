@@ -19,6 +19,7 @@ import { beginAppSessionBoundary, commitVolatileAppSession } from '../../appSess
 import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
 import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from '../../maker-ipc/orcaRemoteWorkerWorktreeReceiverCore';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
+import { ensureSessionFlagRegistryLoaded, isPersistedOrcaWorkerSessionSync } from '../../localDb/sessionFlagRegistry';
 import { createOwnedWorkerLedger, ownedWorkerRecoveryKey } from '../../maker-ipc/orcaRemoteWorkerWorktreeCore';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
 import * as schema from '../../localDb/schema';
@@ -1501,7 +1502,7 @@ it('protects a prepared Worker checkout when its ledger cannot be read', async (
   });
 }, 30_000);
 
-it.each(['direct', 'retry'])('archives the real execution task, restores dirty data, and detaches it from its Lead (%s)', async mode => {
+it.each(['direct', 'retry', 'local-worker'])('archives the real execution task, restores dirty data, and detaches it from its Lead (%s)', async mode => {
   const source = await reserve();
   const publishArchive = vi.fn();
   const archive = { publishArchive, deferRecycle: mode === 'retry' };
@@ -1515,6 +1516,9 @@ it.each(['direct', 'retry'])('archives the real execution task, restores dirty d
     if (reply.state !== 'ready') throw new Error('Expected Worker worktree');
     const actual = reply.worker.workingDir;
     const originalLink = sqlite.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(identity.sessionId);
+    if (mode === 'local-worker') sqlite.prepare("UPDATE sessions SET orca_role='worker' WHERE id=?").run(identity.sessionId);
+    await ensureSessionFlagRegistryLoaded();
+    expect(isPersistedOrcaWorkerSessionSync(identity.sessionId)).toBe(true);
     await fs.writeFile(path.join(actual, 'project.txt'), 'unsaved edit');
     await fs.writeFile(path.join(actual, 'untracked.txt'), 'new file');
     setRuntime(identity.sessionId, false);
@@ -1525,6 +1529,7 @@ it.each(['direct', 'retry'])('archives the real execution task, restores dirty d
       expect(publishArchive.mock.calls).toEqual([[identity.sessionId, { status: 'archived' }]]);
       expect(sqlite.prepare('SELECT status, orca_remote_lead AS lead FROM sessions WHERE id=?').get(identity.sessionId))
         .toEqual({ status: 'archived', lead: expect.any(String) });
+      expect(isPersistedOrcaWorkerSessionSync(identity.sessionId)).toBe(true);
       archive.deferRecycle = false;
     }
     expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
@@ -1535,6 +1540,7 @@ it.each(['direct', 'retry'])('archives the real execution task, restores dirty d
     expect(isRunning()).toBe(false);
     expect(sqlite.prepare('SELECT status, orca_remote_lead AS lead FROM sessions WHERE id=?').get(identity.sessionId))
       .toEqual({ status: 'archived', lead: null });
+    expect(isPersistedOrcaWorkerSessionSync(identity.sessionId)).toBe(mode === 'local-worker');
     await expect(fs.stat(actual)).rejects.toMatchObject({ code: 'ENOENT' });
     await restoreRecordedWorktreeWith(identity.sessionId, actual, {
       extractRecoveryArchive: async () => { throw new Error('Unexpected external archive'); },

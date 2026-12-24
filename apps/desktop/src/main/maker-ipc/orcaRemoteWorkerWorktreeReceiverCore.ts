@@ -6,6 +6,7 @@ import { parseOrcaRemoteWorkerWorktreeRequest, type OrcaRemoteWorkerOpenResult }
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
+import { notePersistedOrcaWorkerSession } from '../localDb/sessionFlagRegistry.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
 import { invalidateSessionGetFlight } from '../localDb/ipc/sessionGetSingleFlight.js';
 import { parseOrcaRemoteLead, serializeOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
@@ -479,12 +480,15 @@ export function createOwnedWorkerReceiverHandler(ports: {
             const archived = await read(entry.sessionId);
             access();
             if (!archived || archived.status !== 'archived' || !linked(entry, archived)) return 'pending';
+            let remainsWorker = false;
             persist(db => {
               const result = db.update(sessions).set({ orcaRemoteLead: null }).where(and(
                 eq(sessions.id, entry.sessionId), eq(sessions.status, 'archived'), eq(sessions.orcaRemoteLead, archived.remoteLead!),
-              )).run();
-              if (!result.changes) throw new Error('[PRECONDITION_FAILED] Archived Worker session changed');
+              )).returning({ orcaRole: sessions.orcaRole }).get();
+              if (!result) throw new Error('[PRECONDITION_FAILED] Archived Worker session changed');
+              remainsWorker = result.orcaRole === 'worker';
             });
+            notePersistedOrcaWorkerSession(entry.sessionId, remainsWorker, account.client);
             invalidateSessionGetFlight(entry.sessionId);
             ports.publishArchive(entry.sessionId, { status: 'archived', orcaRemoteLead: null });
             return 'settled';
