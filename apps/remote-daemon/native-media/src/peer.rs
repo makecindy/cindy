@@ -1962,6 +1962,7 @@ impl MediaHost {
                         mac_h264_profile_for_fmtp(high_h264_fmtp),
                     );
                     tasks.lock().await.push(tokio::spawn(async move {
+                        let mut failure_reason = "capture-helper-exited";
                         for retry in [false, true] {
                             if stopped_ref.load(Ordering::SeqCst) {
                                 return;
@@ -2098,13 +2099,31 @@ impl MediaHost {
                                 }
                             }
                             let _ = stdin_slot.lock().await.take();
-                            let killed = child.kill().await.is_ok();
+                            let killed = if !timed_out && !stopped_ref.load(Ordering::SeqCst) {
+                                match tokio::time::timeout(
+                                    Duration::from_millis(500),
+                                    child.wait(),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(status)) => {
+                                        failure_reason =
+                                            crate::mac_capture::capture_exit_failure_reason(
+                                                status.code(),
+                                            );
+                                        false
+                                    }
+                                    _ => child.kill().await.is_ok(),
+                                }
+                            } else {
+                                child.kill().await.is_ok()
+                            };
                             if !timed_out || !killed || retry {
                                 break;
                             }
                             *cursor_ref.lock().await = None;
                         }
-                        fail_session(&failure_tx, &stopped_ref, "capture-helper-exited");
+                        fail_session(&failure_tx, &stopped_ref, failure_reason);
                     }));
                 }
                 VideoSourceConfig::WindowsDisplay {
@@ -4168,6 +4187,134 @@ mod tests {
         assert!(custom_audio.contains("a=sendonly"), "{custom_audio}");
         assert!(custom_audio.contains("opus/48000/2"), "{custom_audio}");
 
+        host.stop(None, "test-done").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn h264_command_user_stop_exit_reports_capture_user_stopped_and_allows_new_session() {
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+        let (failure_tx, mut failure_rx) = mpsc::unbounded_channel();
+        let mut host = MediaHost::new(events_tx, failure_tx);
+
+        let make_offer = || async {
+            let mut me = MediaEngine::default();
+            me.register_default_codecs().unwrap();
+            let mut reg = Registry::new();
+            reg = register_default_interceptors(reg, &mut me).unwrap();
+            let api = APIBuilder::new()
+                .with_media_engine(me)
+                .with_interceptor_registry(reg)
+                .with_setting_engine(IceMode::current().settings())
+                .build();
+            let pc = api
+                .new_peer_connection(RTCConfiguration {
+                    bundle_policy: RTCBundlePolicy::MaxBundle,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let _dc = pc.create_data_channel("input-v1", None).await.unwrap();
+            pc.add_transceiver_from_kind(
+                RTPCodecType::Video,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+            let offer = pc.create_offer(None).await.unwrap();
+            let mut gather = pc.gathering_complete_promise().await;
+            pc.set_local_description(offer).await.unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(3), gather.recv()).await;
+            let sdp = pc.local_description().await.unwrap().sdp;
+            let _ = pc.close().await;
+            sdp
+        };
+
+        let offer_sdp = make_offer().await;
+        host.handle_offer(
+            "lease-user-stop".to_string(),
+            None,
+            offer_sdp.clone(),
+            vec![],
+            false,
+            VideoSettings::default(),
+            false,
+            false,
+            Some(VideoSourceConfig::H264Command {
+                executable: "/bin/sh".to_string(),
+                args: vec![
+                    "-c".to_string(),
+                    format!("exit {}", crate::mac_capture::CAPTURE_USER_STOPPED_EXIT_CODE),
+                ],
+            }),
+        )
+        .await
+        .expect("offer with exiting helper succeeds");
+
+        let failure = tokio::time::timeout(Duration::from_secs(3), failure_rx.recv())
+            .await
+            .expect("failure arrives promptly")
+            .expect("failure channel open");
+        assert_eq!(failure.reason, "capture-user-stopped");
+        host.handle_failure(failure).await;
+
+        let mut saw_user_stopped = false;
+        while let Ok(event) = events_rx.try_recv() {
+            if let HostEvent::Stopped { lease, reason } = event {
+                if lease == "lease-user-stop" && reason == "capture-user-stopped" {
+                    saw_user_stopped = true;
+                }
+            }
+        }
+        assert!(saw_user_stopped);
+
+        host.handle_offer(
+            "lease-regular-exit".to_string(),
+            None,
+            offer_sdp.clone(),
+            vec![],
+            false,
+            VideoSettings::default(),
+            false,
+            false,
+            Some(VideoSourceConfig::H264Command {
+                executable: "/bin/sh".to_string(),
+                args: vec!["-c".to_string(), "exit 5".to_string()],
+            }),
+        )
+        .await
+        .expect("new offer succeeds after user stop");
+
+        let regular = tokio::time::timeout(Duration::from_secs(3), failure_rx.recv())
+            .await
+            .expect("regular failure arrives promptly")
+            .expect("failure channel open");
+        assert_eq!(regular.reason, "capture-helper-exited");
+        host.handle_failure(regular).await;
+
+        let restarted_answer = host
+            .handle_offer(
+                "lease-restarted".to_string(),
+                None,
+                offer_sdp,
+                vec![],
+                false,
+                VideoSettings::default(),
+                false,
+                false,
+                Some(VideoSourceConfig::Synthetic {
+                    width: 320,
+                    height: 180,
+                    fps: 15,
+                    audio: false,
+                }),
+            )
+            .await
+            .expect("new sharing session starts cleanly after user stop");
+        assert!(restarted_answer.contains("m=video"));
         host.stop(None, "test-done").await;
     }
 

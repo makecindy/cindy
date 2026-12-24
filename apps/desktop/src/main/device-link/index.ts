@@ -174,6 +174,7 @@ import { keepAwakeController } from './power-blocker';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { createDnsFallbackLookup } from './dnsFallbackLookup';
 import {
+  setSharedGuestRemotePluginEnginesReader,
   wireInboundDispatch,
   attachDaemonInboundBridge,
   noteDaemonInboundLinkAccepted,
@@ -275,7 +276,7 @@ import { tapRemoteModelCatalogChange } from './broadcast-tap.js';
 import { broadcast } from './windowBroadcast.js';
 export { broadcast };
 import { isLiveShareCatalogRead, parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
-import { PLUGIN_ENGINES_INVOKE } from '../../shared/pluginEngines.js';
+import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
 import { type ProviderMetadataReadOptions, expireProviderMetadataFreshness, handleProviderMetadataSourcePush, invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderDirectoryDenied, onProviderMetadataDenied, isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
 import { retireControlOffRetention } from './controlOffRetention.js';
 import { bumpDeviceAccessGeneration, deviceAccessGeneration, noteControllerAccessAllowed, notifyDeviceAccessChanged, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
@@ -2312,6 +2313,26 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   });
   wireInboundDispatch(client);
   setDispatchPresenceOfflineCheck(isPresenceExplicitlyOffline);
+  setSharedGuestRemotePluginEnginesReader({
+    listRemotePluginEngines: async (deviceId) => {
+      const reply = await remoteBackgroundInvoke(
+        deviceId,
+        PLUGIN_ENGINES_INVOKE.LIST,
+        [{ includeIcons: false }],
+      );
+      return reply.ok ? parseOfferedPluginEngines(reply.result) : [];
+    },
+    listRemoteProviders: async (deviceId) => {
+      const reply = await remoteBackgroundInvoke(deviceId, 'maker:provider:list', []);
+      if (!reply.ok || !reply.result) return [];
+      if (Array.isArray(reply.result)) return reply.result as import('@cindy/model-providers').ProviderView[];
+      const record = reply.result as { providers?: unknown };
+      return Array.isArray(record.providers)
+        ? (record.providers as import('@cindy/model-providers').ProviderView[])
+        : [];
+    },
+    selfDeviceId: () => getSelfDeviceId(),
+  });
 
   startBusyReporting();
 

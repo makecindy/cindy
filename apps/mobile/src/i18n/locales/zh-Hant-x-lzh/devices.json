@@ -32,6 +32,7 @@
   "usageOther": "其餘",
   "usageTitle": "用度總覽",
   "usageAutomatic": "自動",
+  "usageAutomaticAway": "暫不能通 {{name}}",
   "usageAllComputers": "諸電腦",
   "usageAllWaitingNotice": "尚未同步：{{names}}",
   "usageAllOutdatedNotice": "須更新 Cindy：{{names}}",

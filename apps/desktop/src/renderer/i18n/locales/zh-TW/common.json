@@ -4401,6 +4401,8 @@
         "modelFilterAll": "全部模型",
         "modelFilterTotal": "{{shown}} / {{total}} 個",
         "nextTurnTarget": "下一輪 → {{target}}",
+        "nextTurnDisabledSource": "來源已停用 · 下一輪將自動切換來源",
+        "nextTurnDisabledModel": "模型已停用 · 下一輪將自動切換來源",
         "count": {
           "running_other": "{{count}} 個執行中",
           "awaiting_other": "{{count}} 個等你處理",
@@ -5044,6 +5046,8 @@
           "close": "關閉",
           "saved": "API 估價已儲存",
           "invalid": "請輸入有效且不小於 0 的輸入、輸出價格",
+          "invalidFields": "{{fields}}：請填寫有效且不小於 0 的價格",
+          "invalidSeparator": "{{fields}}：請用小數點填寫價格，例如 0.8",
           "loadFailed": "API 估價載入失敗，請重試",
           "saveFailed": "API 估價儲存失敗，請重試",
           "timeOfUse": "分時計價（峰谷單價）",
@@ -6689,6 +6693,15 @@
       "options": {
         "sidebar": "內建瀏覽器",
         "external": "系統預設瀏覽器"
+      },
+      "preview": {
+        "label": "媒體與檔案",
+        "description": "圖片、影片、音訊、文件、試算表、PDF、流程圖與 3D 模型的預設開啟方式。",
+        "ariaLabel": "選擇媒體與檔案的預設開啟方式",
+        "options": {
+          "modal": "彈窗預覽",
+          "sidebar": "側邊欄"
+        }
       }
     },
     "streamFade": {
@@ -11427,7 +11440,19 @@
         "stars_other": "{{count}} 星",
         "textOptional": "評價文字（選填）",
         "howWasIt": "用起來怎麼樣？",
-        "experiencePrompt": "用它做了什麼？哪一步很順手，或遇到了什麼困難？（選填）",
+        "addExperience": "補一句使用感受…",
+        "experiencePrompt": "一開始有點摸不著頭緒，設好之後還挺順手的",
+        "sharePrompt": "以前得切好幾個視窗，現在不用了",
+        "uninstallPrompt": "我想一次弄完，但它只能一個個來",
+        "quick": "順手評一下",
+        "writeOne": "寫一句",
+        "pickStars": "先選個星等吧",
+        "publicNote": "短評審核後公開",
+        "uninstallNote": "解除安裝時一併送出，公開插件的短評需審核",
+        "submitFailed": "評價未能送出。",
+        "sent": "已送出",
+        "tabWithCount": "評價（{{count}}）",
+        "textOnly": "只看有文字的評價（{{count}}）",
         "submit": "提交評價",
         "update": "更新評價",
         "cancel": "取消",
@@ -18334,6 +18359,7 @@
       "waitingForDevice": "尚未傳送，待另一台電腦重新連線後傳送",
       "stopping": "停止處理中",
       "queued": "排隊中",
+      "workdirMissing": "未傳送，找不到工作目錄",
       "editingInComposer": "正在下方輸入框編輯…",
       "moveUp": "提前一位",
       "moveDown": "延後一位",
@@ -20230,6 +20256,10 @@
       "openLink": "開啟連結",
       "anchorNotFound": "未找到對應標題",
       "openInSidebarBrowser": "在側邊欄開啟",
+      "openInPopupPreview": "在彈窗中預覽",
+      "openInSidebarBrowserTip": "在側邊欄開啟（可在設定中切換預設）",
+      "sidebarPreviewSettingHint": "可在設定中將媒體與檔案設為預設側邊欄開啟",
+      "openPreviewSettings": "前往設定",
       "openInSidebarFileBrowser": "在檔案列表中定位",
       "openInSidebarFileBrowserFailed": "在側邊欄檔案瀏覽器中開啟失敗",
       "openInSidebarFileBrowserOutsideWorkdir": "該檔案不在當前任務工作目錄內，無法在側邊欄檔案瀏覽器中定位",
@@ -22916,7 +22946,8 @@
         "finishSendToGroup": "發到群組",
         "groupPickerPlaceholder": "選擇群組",
         "groupSenderAssistant": "@Cindy",
-        "device": "執行裝置"
+        "device": "執行裝置",
+        "timezone": "時區"
       },
       "runSession": {
         "label": "執行任務",
@@ -23235,7 +23266,13 @@
       },
       "runSettings": "執行設定",
       "deviceOfflineWarning": "{{device}} 目前離線，草稿已保留，裝置上線後可儲存。",
-      "remoteWorkingDirPlaceholder": "輸入或貼上目標裝置上的目錄路徑"
+      "remoteWorkingDirPlaceholder": "輸入或貼上目標裝置上的目錄路徑",
+      "timezone": {
+        "common": "常用時區",
+        "all": "全部時區",
+        "searchPlaceholder": "搜尋城市或時區…",
+        "noResults": "沒有符合的時區"
+      }
     },
     "chips": {
       "selectProject": "選擇專案",
@@ -25274,6 +25311,7 @@
       "enableBotCollabDescription": "開啟一條由 {{name}} 統籌的獨立協同任務，並選一位夥伴或 Worker 加入。",
       "companionLeadDefaultTitle": "{{name}} · 協同",
       "companionGoalLabel": "這次協同要做什麼",
+      "companionGoalRequired": "請填寫「這次協同要做什麼」。",
       "carrySourceContext": "帶上與 {{name}} 最近的對話上下文（{{count}} 則）",
       "companionGoalPlaceholderWithContext": "說明本次目標或分工（留空則沿用與 {{name}} 最近的對話繼續）",
       "companionGoalPlaceholderNoContext": "描述這次想一起完成的任務或交給對方做的事…",
@@ -28739,8 +28777,10 @@
     "turnSwitch": {
       "alignment": "按路由比例調整，從 {{from}} 換到 {{to}}",
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",
-      "sourceDisabled": "你在智慧路由裡關掉了 {{source}}，已自動換來源",
-      "sourceDisabledCredits": "你在智慧路由裡關掉了 {{source}}，已自動換來源，這次用的是 credits",
+      "sourceDisabled": "{{source}} 已停用，已自動切換來源",
+      "sourceDisabledCredits": "{{source}} 已停用，已自動切換來源，這次使用 credits",
+      "modelDisabled": "模型 {{source}} 已停用，已自動切換來源",
+      "modelDisabledCredits": "模型 {{source}} 已停用，已自動切換來源，這次使用 credits",
       "imageInput": "本輪包含圖片，自動切換至支援視覺的來源",
       "cacheExpired": "任務隔了較久才繼續，依路由重新挑選來源"
     },
