@@ -154,6 +154,134 @@ if (process.argv.includes('--early-dispose')) {
   assert.equal(result.shellId, 'powershell');
   manager.write(id, 'cmd /c "start /b ping -n 10 127.0.0.1 >nul"; if ($LASTEXITCODE -eq 0) { Write-Output (\'CINDY_PTY_\' + \'BACKGROUND_READY\') }\r');
   process.once('beforeExit', () => assert.equal(shellExits, 2));
+} else if (process.argv.includes('--concurrent-stress')) {
+  const ROUNDS = 8;
+  const QUICK_PER_ROUND = 10;
+  const KEEP_ID = 'keep';
+  const tokenPrefix = `CINDY_PTY_STRESS_${process.pid}`;
+  const keepToken = `${tokenPrefix}_KEEP_READY`;
+  const keepAliveToken = `${tokenPrefix}_KEEP_ALIVE`;
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pty-stress-'));
+  const exitCounts = new Map<string, number>();
+  const expectedExitIds = new Set<string>([KEEP_ID]);
+  const exitWaiters = new Set<() => void>();
+  let keepOutput = '';
+  let keepReady = false;
+  let keepAliveSeen = false;
+  let resolveKeepReady!: () => void;
+  let resolveKeepAlive!: () => void;
+  const keepReadyPromise = new Promise<void>((resolve) => { resolveKeepReady = resolve; });
+  const keepAlivePromise = new Promise<void>((resolve) => { resolveKeepAlive = resolve; });
+
+  async function withDeadline<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), ms);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function waitForExit(ids: string[], label: string): Promise<void> {
+    return withDeadline(new Promise<void>((resolve) => {
+      const check = () => {
+        if (!ids.every((id) => (exitCounts.get(id) ?? 0) === 1)) return;
+        exitWaiters.delete(check);
+        resolve();
+      };
+      exitWaiters.add(check);
+      check();
+    }), 20_000, label);
+  }
+
+  const manager = new PtyManager<typeof owner>({
+    sink: {
+      emitData: (_owner, { id, chunk }) => {
+        if (id !== KEEP_ID) return;
+        keepOutput += chunk;
+        if (!keepReady && keepOutput.includes(keepToken)) {
+          keepReady = true;
+          resolveKeepReady();
+        }
+        if (!keepAliveSeen && keepOutput.includes(keepAliveToken)) {
+          keepAliveSeen = true;
+          resolveKeepAlive();
+        }
+      },
+      emitExit: (_owner, { id }) => {
+        const count = (exitCounts.get(id) ?? 0) + 1;
+        exitCounts.set(id, count);
+        if (count > 1) assert.fail(`duplicate exit notification for ${id}`);
+        assert.ok(expectedExitIds.has(id), `unexpected exit notification for ${id}`);
+        for (const waiter of [...exitWaiters]) waiter();
+      },
+    },
+  });
+
+  void (async () => {
+    const cmd = process.env.ComSpec ?? 'cmd.exe';
+    manager.create({
+      id: KEEP_ID,
+      cwd: workDir,
+      owner,
+      program: { command: cmd, args: ['/d', '/q', '/k'] },
+    });
+    manager.write(KEEP_ID, `echo ${keepToken}\r`);
+    await withDeadline(keepReadyPromise, 15_000, 'retained terminal readiness');
+
+    for (let round = 0; round < ROUNDS; round++) {
+      const roundIds: string[] = [];
+      for (let index = 0; index < QUICK_PER_ROUND; index++) {
+        const quickId = `quick-${round}-${index}`;
+        expectedExitIds.add(quickId);
+        roundIds.push(quickId);
+        manager.create({
+          id: quickId,
+          cwd: workDir,
+          owner,
+          program: {
+            command: cmd,
+            args: ['/d', '/q', '/c', `echo ${tokenPrefix}_${round}_${index}`],
+          },
+        });
+        manager.resize(quickId, 90 + ((round + index) % 20), 30);
+        if (index % 5 === 4) {
+          const stopId = `stop-${round}-${index}`;
+          expectedExitIds.add(stopId);
+          roundIds.push(stopId);
+          manager.create({
+            id: stopId,
+            cwd: workDir,
+            owner,
+            program: { command: process.execPath, args: ['-e', 'setInterval(() => {}, 60000)'] },
+          });
+          manager.stop(stopId);
+        }
+      }
+      await waitForExit(roundIds, `round ${round} exits`);
+    }
+
+    manager.write(KEEP_ID, `echo ${keepAliveToken}\r`);
+    await withDeadline(keepAlivePromise, 15_000, 'retained terminal after stress');
+    manager.write(KEEP_ID, 'exit\r');
+    await waitForExit([KEEP_ID], 'retained terminal exit');
+
+    for (const id of expectedExitIds) {
+      assert.equal(exitCounts.get(id), 1, `exit notification count for ${id}`);
+      manager.dispose(id);
+    }
+    assert.equal(manager.unexitedCount(), 0);
+    fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    assert.equal(fs.existsSync(workDir), false, 'stress workDir was not removed');
+  })().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
 } else {
   const token = 'CINDY_PTY_OUTPUT_0123456789';
   let output = '';
