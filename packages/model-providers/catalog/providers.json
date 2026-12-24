@@ -432,6 +432,233 @@
   ],
   "presets": [
     {
+      "id": "tencent-tokenhub",
+      "name": "腾讯云 TokenHub",
+      "docsUrl": "https://cloud.tencent.com/document/product/1823",
+      "regionHint": "cn",
+      "models": [
+        {
+          "id": "hy4-flash",
+          "name": "Hy4 flash",
+          "contextWindow": 1024000,
+          "supportsImageInput": false,
+          "engineOverrides": {
+            "pi": {
+              "piApi": "openai-completions",
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "reasoningDefaultEffort": "medium"
+            }
+          },
+          "maxOutputTokens": 64000
+        },
+        {
+          "id": "deepseek-v4.1-flash",
+          "name": "DeepSeek-V4.1-Flash",
+          "contextWindow": 1024000,
+          "supportsImageInput": false,
+          "engineOverrides": {
+            "pi": {
+              "piApi": "openai-completions",
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "reasoningDefaultEffort": "medium"
+            }
+          },
+          "maxOutputTokens": 348000
+        }
+      ],
+      "runtimes": {
+        "pi": {
+          "baseUrl": "https://tokenhub.tencentmaas.com/v1",
+          "modelsUrl": "https://tokenhub.tencentmaas.com/v1/models",
+          "wireProtocol": "openai-chat",
+          "media": {
+            "protocol": "tencent-tokenhub",
+            "models": [
+              {
+                "id": "seedream-image-v5.5",
+                "name": "Seedream-Image-v5.5",
+                "mode": "image_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "image"
+                  ]
+                }
+              },
+              {
+                "id": "minimax-image-h3-highspeed",
+                "name": "Minimax-Image-H3-Highspeed",
+                "mode": "image_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "image"
+                  ]
+                }
+              },
+              {
+                "id": "custom-model-gn-v4",
+                "name": "Google 生图 v4",
+                "mode": "image_generation",
+                "modalities": {
+                  "input": [
+                    "text"
+                  ],
+                  "output": [
+                    "image"
+                  ]
+                }
+              },
+              {
+                "id": "custom-model-gn-v3.0",
+                "name": "Google 生图 v3.0",
+                "mode": "image_generation",
+                "modalities": {
+                  "input": [
+                    "text"
+                  ],
+                  "output": [
+                    "image"
+                  ]
+                }
+              },
+              {
+                "id": "custom-model-og-v2.6-s",
+                "name": "OpenAI 生图 v2.6",
+                "mode": "image_generation",
+                "modalities": {
+                  "input": [
+                    "text"
+                  ],
+                  "output": [
+                    "image"
+                  ]
+                }
+              },
+              {
+                "id": "minimax-video-h3-max",
+                "name": "MiniMax-Video-H3-Max",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "wand-vega-video-1.0-lite",
+                "name": "WAND-Vega-Video-1.0-Lite",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "wand-vega-video-1.5-lite",
+                "name": "WAND-Vega-Video-1.5-Lite",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "wand-vega-video-1.0-pro",
+                "name": "WAND-Vega-Video-1.0-Pro",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "wand-vega-video-1.5-pro",
+                "name": "WAND-Vega-Video-1.5-Pro",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "wand-vega-video-1.0-rtc",
+                "name": "WAND-Vega-Video-1.0-RTC",
+                "mode": "video_generation",
+                "modalities": {
+                  "input": [
+                    "text",
+                    "image"
+                  ],
+                  "output": [
+                    "video"
+                  ]
+                }
+              },
+              {
+                "id": "minimax-speech-2.8-hd",
+                "name": "MiniMax-Speech-2.8-HD",
+                "mode": "audio_speech",
+                "modalities": {
+                  "input": [
+                    "text"
+                  ],
+                  "output": [
+                    "audio"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "codex": {
+          "baseUrl": "https://tokenhub.tencentmaas.com/v1",
+          "modelsUrl": "https://tokenhub.tencentmaas.com/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
       "id": "sub2api",
       "name": "Sub2API",
       "docsUrl": "https://github.com/Wei-Shaw/sub2api",
@@ -842,6 +1069,19 @@
       "nameZhTW": "Kimi Code（程式設計計劃包月）",
       "docsUrl": "https://www.kimi.com/zh-cn/help/kimi-code/third-party-agents",
       "models": [
+        {
+          "id": "k3.2-flash",
+          "name": "Kimi K3.2 Flash",
+          "contextWindow": 1048576,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": ["low", "high", "max"],
+              "reasoningDefaultEffort": "high"
+            }
+          }
+        },
         {
           "id": "k3.1-pro",
           "name": "Kimi K3.1 Pro",

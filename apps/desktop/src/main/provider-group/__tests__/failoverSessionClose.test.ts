@@ -196,6 +196,7 @@ function setup(options: {
     },
   };
   const onUserAction = createUserActionHandler({
+    cancelCoveredStartupContinuation: vi.fn(),
     providerGroupService: providerGroupServicePort,
     usageLimitAutoResume: { noteUserAction: vi.fn() },
     networkRecoveryAutoResume: { noteUserAction: vi.fn() },

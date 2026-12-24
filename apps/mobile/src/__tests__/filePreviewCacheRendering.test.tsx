@@ -24,6 +24,7 @@ vi.mock('react-native', async () => {
     createElement('div', { 'data-testid': testID }, children);
   return {
     View, Text: View, ActivityIndicator: () => null, Alert: {}, Platform: { OS: 'ios' },
+    AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
     Pressable: ({ children, disabled, onPress, accessibilityLabel, testID }: {
       children?: ReactNode; disabled?: boolean; onPress?: () => void; accessibilityLabel?: string; testID?: string;
     }) => createElement('div', { 'aria-label': accessibilityLabel, 'data-testid': testID,

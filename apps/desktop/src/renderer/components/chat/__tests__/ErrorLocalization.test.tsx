@@ -5,6 +5,7 @@ import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
 import { CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE, ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_MODEL_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
 import es from '@/i18n/locales/es/common.json';
 import fr from '@/i18n/locales/fr/common.json';
@@ -143,6 +144,64 @@ it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a re
     <ErrorMessageCard message={message} reason={reason} />
   </I18nextProvider>);
   expect(screen.getByText(/本次请求超过了模型的上下文上限。可以新建任务/)).toBeTruthy();
+});
+
+describe('companion default model hint', () => {
+  const unknown = '[MODEL_CONTEXT_USAGE_UNKNOWN] The context cannot be verified';
+  const show = async (locale: keyof typeof locales, error: string, surface: 'live' | 'tail', props: { sessionSource?: string; deviceLinkDeviceId?: string }) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: locale, resources: { [locale]: { translation: locales[locale] } } });
+    const { container } = render(<MemoryRouter><I18nextProvider i18n={i18n}>{surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={error} agentKind="pi" {...props} onReselectFailedModel={vi.fn()} onContinue={vi.fn()} onDismiss={vi.fn()} />
+      : <ErrorBanner error={error} agentKind="pi" {...props} inputNotDispatched queuedSendRecovery retryText="original" onRetry={vi.fn()} onReselectFailedModel={vi.fn()} />}</I18nextProvider></MemoryRouter>);
+    const shown = { text: container.textContent ?? '', buttons: [...container.querySelectorAll('button')].map(button => button.textContent || button.title) };
+    cleanup();
+    return shown;
+  };
+
+  it.each(SUPPORTED_LOCALES)('follows the original notice and names the real settings path in %s', async locale => {
+    const { ipcError, settings } = locales[locale];
+    for (const surface of ['live', 'tail'] as const) {
+      const companion = await show(locale, unknown, surface, { sessionSource: 'bot' });
+      const ordinary = await show(locale, unknown, surface, { sessionSource: 'desktop' });
+      const [before, hint] = companion.text.split(ipcError.MODEL_CONTEXT_USAGE_UNKNOWN);
+      expect(before).toBe('');
+      expect(hint).toContain(`${settings.tabs.providers} → ${settings.tabs.modelGroups}`);
+      expect(hint).not.toMatch(/\{\{|chat\.errorBanner/);
+      expect(ordinary.text).toContain(ipcError.MODEL_CONTEXT_USAGE_UNKNOWN);
+      expect(ordinary.text).not.toContain('→');
+      expect(companion.buttons).toEqual(ordinary.buttons);
+    }
+  });
+
+  it('uses the approved Chinese sentence', async () => {
+    expect((await show('zh-CN', unknown, 'live', { sessionSource: 'bot' })).text)
+      .toContain(`${zhCN.ipcError.MODEL_CONTEXT_USAGE_UNKNOWN}。如果刚改过伙伴的默认模型，可在「模型供应商 → 智能路由」里改回原模型。`);
+  });
+
+  it('is only shown for a companion on this computer, not on another of the user\'s devices', async () => {
+    for (const surface of ['live', 'tail'] as const) {
+      const local = await show('zh-CN', unknown, surface, { sessionSource: 'bot' });
+      const remote = await show('zh-CN', unknown, surface, { sessionSource: 'bot', deviceLinkDeviceId: 'other-computer' });
+      expect(local.text).toContain('智能路由');
+      expect(remote.text).toContain(zhCN.ipcError.MODEL_CONTEXT_USAGE_UNKNOWN);
+      expect(remote.text).not.toContain('智能路由');
+    }
+  });
+
+  it.each([
+    ['ordinary tasks', unknown, { sessionSource: 'desktop' }],
+    ['an unknown source', unknown, {}],
+    ['shared task guests', unknown, { sessionSource: 'bot', deviceLinkDeviceId: sharedTaskHostPeer('shared-task', 'desktop') }],
+    ['a generic refusal', '[PRECONDITION_FAILED] The context cannot be verified', { sessionSource: 'bot' }],
+    ['an unknown target window', '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] The context cannot be verified', { sessionSource: 'bot' }],
+  ])('stays hidden for %s', async (_name, error, props) => {
+    for (const surface of ['live', 'tail'] as const) {
+      const { text } = await show('zh-CN', error, surface, props);
+      expect(text).not.toBe('');
+      expect(text).not.toContain('智能路由');
+    }
+  });
 });
 
 it.each([false, true])('only offers model selection for a confirmed binding removal on the %s history surface', async (past) => {
@@ -412,6 +471,37 @@ it.each([
   fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
   expect(screen.getByText(text => text.includes(detail))).toBeTruthy();
   expect(screen.queryByText(/synthetic-fixture-secret/)).toBeNull();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledExactlyOnceWith('原消息', 'original-client');
+});
+
+it.each([
+  ['codex', undefined, true],
+  ['cc', undefined, true],
+  ['pi', undefined, true],
+  ['acp', undefined, true],
+  ['codex', 'other-computer', true],
+  ['codex', undefined, false],
+] as const)('reports missing working directory instead of Queued (%s, %s, %s)', async (agentKind, agentDeviceId, queuedSendRecovery) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const retry = vi.fn();
+  const error = 'WORKDIR_MISSING: working directory is missing for session s1';
+  render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error} agentKind={agentKind} agentDeviceId={agentDeviceId}
+      queuedSendRecovery={queuedSendRecovery} inputNotDispatched={queuedSendRecovery}
+      retryText="原消息" getRecoveryClientId={() => 'original-client'} onRetry={retry} />
+  </I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.workdirMissing)).toBeTruthy();
+  expect(screen.queryByText(zhCN.newChat.pendingQueue.queued)).toBeNull();
+  expect(screen.queryByText(zhCN.chat.errorBanner.messageNotSent)).toBeNull();
+  expect(screen.getByText(
+    queuedSendRecovery
+      ? zhCN.chat.errorBanner.workdirMissingQueuedRecovery
+      : zhCN.chat.errorBanner.workdirMissingRecovery,
+  )).toBeTruthy();
+  fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+  expect(screen.getByText(text => text.includes('WORKDIR_MISSING'))).toBeTruthy();
   fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
   expect(retry).toHaveBeenCalledExactlyOnceWith('原消息', 'original-client');
 });
@@ -768,6 +858,18 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     expect(screen.getByText(i18n.t('chat.errorBanner.networkShowRaw')).getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByText(i18n.t('chat.errorBanner.replyFailed'))).toBeNull();
     expect(screen.queryByText(error)).toBeNull();
+  });
+
+  it('names an unavailable attachment without offering a blind retry', async () => {
+    const i18n = createInstance();
+    await i18n.init({ lng: locale, fallbackLng: 'en', resources: Object.fromEntries(Object.entries(locales).map(([lng, common]) => [lng, { translation: common }])) });
+    const failure = new Error("Error invoking remote method 'maker:input:enqueue': Error: [ATTACHMENT_SOURCE_UNAVAILABLE] sample.png");
+    render(<I18nextProvider i18n={i18n}>
+      <ErrorBanner error={remoteErrorMessageForBanner(failure)} retryText="Original draft" onRetry={vi.fn()} />
+    </I18nextProvider>);
+    expect(screen.getByText(i18n.t('chat.errorBanner.attachmentSourceUnavailableNamed', { name: 'sample.png' }))).toBeTruthy();
+    expect(screen.getByText(i18n.t('chat.errorBanner.attachmentSourceUnavailableRecovery'))).toBeTruthy();
+    expect(screen.queryByTitle(i18n.t('chat.errorBanner.retryTitle'))).toBeNull();
   });
 
   it.each([

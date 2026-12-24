@@ -17,6 +17,7 @@ import {
   type TurnReplyItemKind,
 } from '@cindy/maker-shared/turn-top-anchor';
 import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
+import type { SessionComposerSlot } from '@cindy/maker-shared/session-operation';
 import type {
   MobileMessageRenderItem,
   MobileWorkChildItem,
@@ -64,17 +65,34 @@ export function mobileMessageListBottomPadding(bottomOverlayHeight?: number, con
   return Math.max(MOBILE_MESSAGE_LIST_BOTTOM_PADDING, Math.ceil(bottomOverlayHeight));
 }
 
-export function companionInteractionBottomInset({ platform, kind, collapsed, composerEditable, bottomOverlayHeight, gap }: {
-  platform: string;
-  kind: string | null;
-  collapsed: boolean;
-  composerEditable: boolean;
-  bottomOverlayHeight: number;
-  gap: number;
-}): number {
-  const composerCoversCard = composerEditable
-    && (kind === 'phone_diagnostics' || (platform === 'ios' && kind === 'ask_user_question' && collapsed));
-  return composerCoversCard ? (bottomOverlayHeight || MOBILE_MESSAGE_LIST_BOTTOM_PADDING) + gap : gap;
+export interface SessionContentBottomInsetInput {
+  bottomOverlayHeight?: number;
+  companionInlineInteraction: boolean;
+  inlineFeedbackInteraction: boolean;
+  shareSelectionActive: boolean;
+  composerSlot: SessionComposerSlot;
+  nativeComposerFrameAvailable: boolean;
+  inlineGap: number;
+}
+
+export function resolveSessionContentBottomInset(
+  input: SessionContentBottomInsetInput,
+): number | undefined {
+  const measuredOverlayHeight = typeof input.bottomOverlayHeight === 'number'
+    && Number.isFinite(input.bottomOverlayHeight)
+    && input.bottomOverlayHeight > 0
+    ? input.bottomOverlayHeight
+    : 0;
+  if (input.companionInlineInteraction && !input.inlineFeedbackInteraction && !input.shareSelectionActive) {
+    if (input.composerSlot === 'pending-interaction') {
+      return input.inlineGap;
+    }
+    return (measuredOverlayHeight || MOBILE_MESSAGE_LIST_BOTTOM_PADDING) + input.inlineGap;
+  }
+  if (input.nativeComposerFrameAvailable && input.composerSlot === 'editable' && !input.shareSelectionActive) {
+    return measuredOverlayHeight > 0 ? measuredOverlayHeight : MOBILE_MESSAGE_LIST_BOTTOM_PADDING;
+  }
+  return undefined;
 }
 
 export function mobileMessageListNearBottomThreshold(bottomOverlayHeight?: number): number {
@@ -496,6 +514,17 @@ function findMobileTurnReplyEndIndex(
     endIndex = j;
   }
   return endIndex;
+}
+
+export function mobileSplitReplyOpening(items: readonly MobileMessageRenderItem[], tailIndex: number) {
+  const tail = items[tailIndex];
+  if (tailIndex < 1 || tail?.type !== 'message' || tail.message.kind !== 'assistant') return;
+  const previous = items[tailIndex - 1];
+  if (previous.type !== 'message' || previous.message.kind !== 'assistant') return;
+  const reply = findMobileLatestTurnReply(items);
+  if (reply && reply.index < tailIndex && findMobileTurnReplyEndIndex(items, reply.index) === tailIndex) {
+    return { key: reply.key, index: reply.index };
+  }
 }
 
 export interface MobileTurnMeasuredGeometryState {

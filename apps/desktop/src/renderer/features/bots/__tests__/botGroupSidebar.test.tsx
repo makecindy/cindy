@@ -819,7 +819,7 @@ describe('icon strip mentions', () => {
     expect(count.firstElementChild?.className).toContain('bg-[var(--bot-unread-bg)]');
     expect(count.firstElementChild?.className).toContain('text-[var(--bot-unread-fg)]');
     expect(count.firstElementChild?.getAttribute('aria-label')).toBe(
-      `${translate('sidebar.teammateUnreadCount', { count: 12 })} · ${translate('bots.groupChat.server.thread.hintMentioned')}`,
+      `${translate('sidebar.teammateUnreadMessageCount', { count: 12 })} · ${translate('bots.groupChat.server.thread.hintMentioned')}`,
     );
     expect(view.container.querySelector('[data-teammate-status]')).toBeNull();
     switchView();

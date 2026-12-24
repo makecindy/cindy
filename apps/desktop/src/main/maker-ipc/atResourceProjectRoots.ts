@@ -1,24 +1,26 @@
-import { assertProjectRoot, assertProjectRootSync, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import {
+  assertProjectRoot,
+  assertProjectRootSync,
+  resolvePersistedProjectRoot,
+  sameProjectRootIdentity,
+  type ProjectRootIdentity,
+} from '@cindy/maker-core/at-resources';
 import { listRegisteredProjectPaths } from '../localDb/ipc/recentWorkdirsCore.js';
 import { readAtResourceRootGrants, resolveAtResourceRoot, withProjectRootLock } from '../projectDirectoryStore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import path from 'node:path';
 
-function sameRoot(left: ProjectRootIdentity, right: ProjectRootIdentity) {
-  return left.path === right.path && left.canonical === right.canonical && left.ancestors.length === right.ancestors.length
-    && left.ancestors.every((identity, index) => identity === right.ancestors[index]);
-}
-
-function findGrant(projects: readonly string[], requested: string) {
+async function findGrant(projects: readonly string[], requested: string) {
   const grant = readAtResourceRootGrants(projects).find(({ root }) => path.relative(root.path, requested) === '');
   if (!grant) return [];
+  const liveRoot: ProjectRootIdentity = await resolvePersistedProjectRoot(grant.root).catch(() => grant.root);
   return [{
-    ...grant.root,
+    ...liveRoot,
     async prepareReply(check: () => void) {
       check();
       let projects: string[];
       try {
-        await assertProjectRoot(grant.root);
+        await assertProjectRoot(liveRoot);
         projects = await listRegisteredProjectPaths();
       } catch {
         check();
@@ -29,12 +31,12 @@ function findGrant(projects: readonly string[], requested: string) {
         let stillGranted = false;
         try {
           stillGranted = readAtResourceRootGrants(projects).some(current => current.project === grant.project
-            && current.attachmentScope === grant.attachmentScope && sameRoot(current.root, grant.root));
+            && current.attachmentScope === grant.attachmentScope && sameProjectRootIdentity(current.root, grant.root));
         } catch {
         }
         if (!stillGranted) throwIpcError('PERMISSION_DENIED', 'Project registration changed');
         try {
-          assertProjectRootSync(grant.root);
+          assertProjectRootSync(liveRoot);
         } catch {
           throwIpcError('PERMISSION_DENIED', 'Project directory changed');
         }
@@ -46,7 +48,8 @@ function findGrant(projects: readonly string[], requested: string) {
 export async function listAtResourceProjectRoots(requested: string, check: () => void, checkMigration = check) {
   const registered = await listRegisteredProjectPaths();
   check();
-  const found = findGrant(registered, requested);
+  const found = await findGrant(registered, requested);
+  check();
   if (found.length) return found;
   const write = () => { check(); checkMigration(); };
   return withProjectRootLock(write, async () => {
@@ -54,6 +57,8 @@ export async function listAtResourceProjectRoots(requested: string, check: () =>
     check();
     await resolveAtResourceRoot(current, requested, write);
     check();
-    return findGrant(current, requested);
+    const migrated = await findGrant(current, requested);
+    check();
+    return migrated;
   });
 }

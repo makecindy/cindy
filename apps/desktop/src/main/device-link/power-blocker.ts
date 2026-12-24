@@ -12,7 +12,9 @@ export interface PowerSaveBlockerBackend {
 
 export class KeepAwakeController {
   private blockerId: number | null = null;
-  private userEnabled = false;
+  private acEnabled = false;
+  private batteryEnabled = false;
+  private onBattery = false;
   private privacyScreen = false;
 
   constructor(private readonly backend: PowerSaveBlockerBackend = {
@@ -25,8 +27,14 @@ export class KeepAwakeController {
     return this.blockerId !== null && this.backend.isStarted(this.blockerId);
   }
 
-  apply(enabled: boolean): void {
-    this.userEnabled = enabled;
+  apply(enabled: boolean, batteryEnabled = enabled): void {
+    this.acEnabled = enabled;
+    this.batteryEnabled = batteryEnabled;
+    this.sync();
+  }
+
+  setOnBattery(onBattery: boolean): void {
+    this.onBattery = onBattery;
     this.sync();
   }
 
@@ -36,7 +44,7 @@ export class KeepAwakeController {
   }
 
   private sync(): void {
-    const enabled = this.userEnabled || this.privacyScreen;
+    const enabled = this.privacyScreen || (this.onBattery ? this.batteryEnabled : this.acEnabled);
     if (enabled) {
       if (this.active) return;
       this.blockerId = this.backend.start('prevent-app-suspension');
