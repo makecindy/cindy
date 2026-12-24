@@ -675,7 +675,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           const ref = message.process;
           if (!ref) return;
           if (processOrigin.deviceId) remoteProjectsStore.pinSessionOrigin(processOrigin.deviceId, ref.sessionId);
-          void resolveSessionRoute(ref.sessionId, undefined, processOrigin.deviceId ? { remote: true } : undefined).then((route) => {
+          void resolveSessionRoute(ref.sessionId, undefined, processOrigin.deviceId ? { remote: true } : { messageClientId: ref.clientId }).then((route) => {
             const jumpState = ref.clientId
               ? {
                   searchJump: {

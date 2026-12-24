@@ -26,6 +26,7 @@ import {
 } from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
 
 import { useBotProfiles, useBotUnreadCounts } from '@/features/bots/botStore';
+import { withTopicUnreadCounts } from '@/features/bots/botTopicUnread';
 import { useBotGroupList } from '@/features/bots/botGroupStore';
 import { isBotGroupUnread, subscribeBotReadState, getBotLastReadAtMap } from '@/features/bots/botReadState';
 import { useCompanionIslandChats } from '@/features/bots/useCompanionIslandChats';
@@ -65,7 +66,8 @@ export function AppBadgeAttentionSync() {
   const remoteBots = useMemo(() => cloudRemoteBots(cloud, rosterRemoteBots), [cloud, rosterRemoteBots]);
   useCompanionIslandChats(allBots, bots, unread, remoteBots);
   const groupReadRevision = useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
-  const unreadLocalBots = bots.filter(bot => bot.status !== 'archived' && bot.status !== 'deleting' && !bot.hiddenAt && (unread[bot.id] ?? 0) > 0).length;
+  const unreadWithTopics = useMemo(() => withTopicUnreadCounts(bots, unread), [bots, unread]);
+  const unreadLocalBots = bots.filter(bot => bot.status !== 'archived' && bot.status !== 'deleting' && !bot.hiddenAt && (unreadWithTopics[bot.id] ?? 0) > 0).length;
   const unreadAttentionGroups = useMemo(
     () => groups.filter(group => !group.archived && isBotGroupUnread(group) && isGroupAttentionEligible(group)),
     [groups, groupReadRevision],

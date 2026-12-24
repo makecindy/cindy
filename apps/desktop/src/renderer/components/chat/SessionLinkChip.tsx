@@ -122,7 +122,9 @@ export function useSessionLinkTarget(href: string) {
         await window.electronAPI.maker.openSessionInNewWindow(sessionId, deviceId, messageClientId);
         return null;
       }
-      return resolveSessionRoute(sessionId, localSession ?? remoteSession, { remote: !!deviceId });
+      return resolveSessionRoute(sessionId, localSession ?? remoteSession, {
+        remote: !!deviceId, ...(messageClientId ? { messageClientId } : {}),
+      });
     };
     await resolveTargetRoute().then((route) => {
       if (!route || !active()) return;

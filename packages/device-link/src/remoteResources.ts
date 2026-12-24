@@ -60,6 +60,10 @@ export interface RemoteResourceDisplay {
   timestamp?: number;
   lastReplyAt?: number;
   lastReadAt?: number;
+  unreadCount?: number;
+  topicUnreadCount?: number;
+  topicPreview?: RemoteText;
+  topicTimestamp?: number;
   inboxSnooze?: { snoozedUntil: string | null; snoozedAt: string | null; userSendAt: string | null };
   pinned?: boolean;
   pinnedAt?: number;

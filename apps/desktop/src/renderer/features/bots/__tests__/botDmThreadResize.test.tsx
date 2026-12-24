@@ -17,6 +17,8 @@ const h = vi.hoisted(() => ({
   params: new URLSearchParams(),
   snapshots: new Map<string, unknown>(),
   detached: false,
+  readThrough: undefined as undefined | ((at: number) => void),
+  markRead: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -39,16 +41,21 @@ vi.mock('@/lib/makerChatStore', () => ({
 }));
 vi.mock('../botStore', () => ({ useBotProfiles: () => h.profiles }));
 vi.mock('../botReadState', () => ({
-  botDmThreadReadKey: () => 'dm-thread-read',
-  markBotRead: vi.fn(),
+  botDmThreadReadKey: (sessionId: string) => `thread:${sessionId}`,
+  markBotRead: h.markRead,
   isBotDmThreadUnread: () => false,
   subscribeBotReadState: () => () => {},
 }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: ({ hideRuntimeControls, messageStreamHeader }: { hideRuntimeControls?: boolean; messageStreamHeader?: ReactNode }) => <div data-thread-session="rendered">
-    {messageStreamHeader}
-    {!hideRuntimeControls && <button type="button">Switch model</button>}
-  </div>,
+  CCAgentSessionView: ({ hideRuntimeControls, messageStreamHeader, onBotReadThrough }: {
+    hideRuntimeControls?: boolean; messageStreamHeader?: ReactNode; onBotReadThrough?: (at: number) => void;
+  }) => {
+    h.readThrough = onBotReadThrough;
+    return <div data-thread-session="rendered">
+      {messageStreamHeader}
+      {!hideRuntimeControls && <button type="button">Switch model</button>}
+    </div>;
+  },
 }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => h.detached }));
 vi.mock('../BotGroupTimelineItem', () => ({
@@ -70,6 +77,11 @@ function SummaryProbe({ visible }: { visible: boolean }) {
   return <span>{threads.get('c1')?.replyCount ?? 0} replies</span>;
 }
 
+function IndexToggle() {
+  const topics = useBotDmThreads();
+  return <button type="button" onClick={topics?.toggleIndex}>Topics</button>;
+}
+
 function OpenThreadButton({ rootClientId }: { rootClientId: string }) {
   const threads = useBotDmThreads() as BotDmThreadsValue;
   const open = useCallback(() => threads.openThread(rootClientId), [threads, rootClientId]);
@@ -83,6 +95,8 @@ beforeEach(() => {
   h.params = new URLSearchParams();
   h.profiles = [];
   h.openTab.mockClear();
+  h.markRead.mockClear();
+  h.readThrough = undefined;
   h.getProfile.mockReset().mockImplementation(async id => h.profiles.find(profile => profile.id === id));
   h.detached = false;
   h.ensure.mockReset().mockResolvedValue({ ok: true, sessionId: 'thread-1', created: true });
@@ -226,10 +240,52 @@ describe('private topic panel resize', () => {
     }
   });
 
+  it('lists unread topics first with their count and last sentence, and keeps the rows while refreshing', async () => {
+    const topic = (id: string, lastMessageAt: number | null, unreadCount?: number, lastMessagePreview?: string) => ({
+      id, title: id, role: 'thread', status: 'active', updatedAt: 1_000, unreadCount, lastMessageAt, lastMessagePreview,
+      threadRoot: { rootSessionId: 'chat', rootClientId: id } });
+    const sessions = [topic('Read recently', 9_000, 0, 'seen'), topic('Unread older', 2_000, 120, 'older reply'),
+      topic('Unread newer', 3_000, 2, 'newer reply'), topic('Never answered', null)];
+    h.profiles = [{ id: 'bot', sessions }] as unknown as typeof h.profiles;
+    const host = <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}><IndexToggle /></BotDmThreadHost>;
+    const view = render(host);
+    fireEvent.click(screen.getByText('Topics'));
+    await screen.findByText('Unread newer');
+    const rows = () => [...view.container.querySelectorAll('[data-topic-session]')].map(row => row.getAttribute('data-topic-session'));
+    const unread = () => [...view.container.querySelectorAll('[data-topic-unread]')].map(row => row.textContent);
+    expect(rows()).toEqual(['Unread newer', 'Unread older', 'Read recently', 'Never answered']);
+    expect(unread()).toEqual(['2', '99+']);
+    expect(screen.getByText('newer reply')).toBeTruthy();
+
+    const refreshed = Promise.withResolvers<unknown>();
+    h.getProfile.mockReturnValueOnce(refreshed.promise);
+    h.profiles = [{ id: 'bot', sessions: [...sessions] }] as unknown as typeof h.profiles;
+    view.rerender(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}><IndexToggle /></BotDmThreadHost>);
+    expect(rows()).toHaveLength(4);
+    await act(async () => refreshed.resolve({ id: 'bot', sessions: sessions.map(row => ({ ...row, unreadCount: 0 })) }));
+    expect(unread()).toEqual([]);
+    expect(rows()[0]).toBe('Read recently');
+    expect(h.markRead).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('records a topic as read only from what the reply list confirms (embedded=%s)', embedded => {
+    const view = render(<BotDmThreadPanel embedded={embedded} visible bot={{ id: 'bot', name: 'Cindy' }}
+      rootSessionId="chat" rootClientId="c1" state={{ kind: 'ready', sessionId: 'thread-1' }}
+      mentions={[]} onClose={vi.fn()} onRetry={vi.fn()} />);
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(h.markRead).not.toHaveBeenCalled();
+    h.readThrough?.(4_200);
+    expect(h.markRead.mock.calls).toEqual([['thread:thread-1', 4_200]]);
+    view.unmount();
+  });
+
   function restoredTopic() {
     return <BotDmThreadPanel embedded visible bot={{ id: 'bot', name: 'Cindy' }}
       rootSessionId="chat" rootClientId="older" state={{ kind: 'ready', sessionId: 'thread-1' }}
-      mentions={[]} lastAssistantAt={null} onClose={vi.fn()} onRetry={vi.fn()} />;
+      mentions={[]} onClose={vi.fn()} onRetry={vi.fn()} />;
   }
 
   it('waits for a cold root after remount and ignores an obsolete owner response', async () => {
@@ -278,7 +334,7 @@ describe('private topic panel resize', () => {
     h.around.mockResolvedValue([{ clientId: 'older', role: 'assistant', content: 'old root message' }]);
     const panel = (visible: boolean) => <BotDmThreadPanel embedded visible={visible}
       bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" rootClientId="older"
-      state={{ kind: 'ready', sessionId: 'thread-1' }} mentions={[]} lastAssistantAt={null}
+      state={{ kind: 'ready', sessionId: 'thread-1' }} mentions={[]}
       onClose={vi.fn()} onRetry={vi.fn()} />;
     const view = render(panel(false));
     expect(h.around).not.toHaveBeenCalled();
@@ -430,7 +486,6 @@ describe('private topic panel resize', () => {
         rootClientId={rootClientId}
         state={{ kind: 'ready', sessionId: 'thread-1' }}
         mentions={[]}
-        lastAssistantAt={null}
         onRetry={() => undefined}
         onClose={() => undefined}
       />,

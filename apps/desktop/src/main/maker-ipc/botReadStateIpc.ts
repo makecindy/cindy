@@ -5,7 +5,7 @@ import { getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
 import { createLogger } from '../logger.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { broadcastBotGroupRemoteResourceChanged } from './botGroupRemoteResourceInvalidation.js';
-import { broadcastBotRemoteResourceChanged } from './botRemoteResourceInvalidation.js';
+import { broadcastBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForTopics } from './botRemoteResourceInvalidation.js';
 import {
   applyBotReadStateUpdate,
   loadBotReadState,
@@ -54,11 +54,17 @@ export function registerBotReadStateIpc(): void {
   registered = true;
   onBotReadStateChanged((changed) => {
     broadcastSnapshot();
+    const changedBots = new Set<string>();
     for (const key of changed) {
       if (key.startsWith('thread:')) continue;
       if (key.startsWith('group:')) broadcastBotGroupRemoteResourceChanged(key.slice('group:'.length));
-      else broadcastBotRemoteResourceChanged(key, { local: false });
+      else {
+        changedBots.add(key);
+        broadcastBotRemoteResourceChanged(key, { local: false });
+      }
     }
+    scheduleBotRemoteResourceChangedForTopics(
+      changed.filter(key => key.startsWith('thread:')).map(key => key.slice('thread:'.length)), changedBots);
   });
 
   ipcMain.handle('local-db:bots:read-state:get', (event) => {

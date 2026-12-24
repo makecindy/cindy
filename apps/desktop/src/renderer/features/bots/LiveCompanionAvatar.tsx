@@ -6,6 +6,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { useBotProfiles, useBotUnreadCounts, type BotProfile } from './botStore';
+import { botTopicUnreadCount } from './botTopicUnread';
 import { withoutBotHiddenLanes } from './botGroupLane';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots } from './companionCloudPresentation';
@@ -112,8 +113,8 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
     });
   }
 
-  const unread = (unreadByBotId[bot.id] ?? 0) > 0;
   const sessions = localBot && Array.isArray(localBot.sessions) ? localBot.sessions : [];
+  const unread = (unreadByBotId[bot.id] ?? 0) + botTopicUnreadCount({ sessions }) > 0;
   const canonicalActivity = sessionId ? islandActivity.get(sessionId) : undefined;
   const status = localBot
     ? resolveTeammateStatus({

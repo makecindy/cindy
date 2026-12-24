@@ -130,7 +130,7 @@ export function CindyDeviceRow({
           {showRunning ? <TeammateRunningPreview>{subtitle}</TeammateRunningPreview> : subtitle}
         </span>
         <span className="flex min-h-4 items-center justify-end gap-1">
-          <TeammateRowStatus status={status} inline />
+          <TeammateRowStatus status={status} unreadCount={current.unreadCount} inline />
           {trailingAction}
         </span>
       </div>

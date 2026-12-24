@@ -1,5 +1,6 @@
 import { botDmThreadActiveIdsSql } from '../botDmThreadAuthorityCore.js';
-import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lte, ne, not, notInArray, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/sqlite-core';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseBotGroupIdFromRouteKey } from '../../../shared/botGroupChat.js';
 import { parseBotDmThreadRouteKey } from '../../../shared/botDmThread.js';
@@ -27,6 +28,7 @@ export interface BotDirectoryOwner {
 
 interface BotProfileProjectionPorts {
   isTurnRunning(id: string): boolean;
+  readTopicActivity(topicSessionIds: readonly string[]): Promise<ReadonlyMap<string, BotTopicActivity>>;
   readModelChain(config: Record<string, unknown>): Promise<BotModelRoute[]>;
 }
 
@@ -138,7 +140,7 @@ export async function readBotDirectoryChatPreview(
 
 const CANONICAL_UNREAD_SCAN = 100;
 
-async function countCanonicalUnread(
+export async function countCanonicalUnread(
   db: DbClient['drizzle'],
   canonicalSessionId: string | null,
   clearedAt: number | null,
@@ -173,6 +175,162 @@ async function countCanonicalUnread(
     if (count >= CANONICAL_UNREAD_SCAN || rows.length < CANONICAL_UNREAD_SCAN) return Math.min(count, CANONICAL_UNREAD_SCAN);
     offset += rows.length;
   }
+}
+
+const TOPIC_BATCH = 100;
+
+export interface BotTopicActivity {
+  unreadCount: number;
+  lastMessagePreview: string | null;
+  lastMessageAt: number | null;
+}
+
+function replyEndedInFailure() {
+  return sql`(COALESCE(json_extract(${messages.agentMeta}, '$.turnCompleted'), 1) = 0 AND COALESCE((
+    SELECT following.role FROM messages AS following
+    WHERE following.session_id = ${messages.sessionId} AND following.created_at > ${messages.createdAt}
+      AND following.rewind_at IS NULL AND following.role IN ('user', 'assistant', 'error')
+    ORDER BY following.created_at LIMIT 1
+  ), '') = 'error')`;
+}
+
+function startsWithVisibleLetter() {
+  return sql`${messages.content} GLOB '"[A-Za-z㐀-䶿一-鿿ぁ-ゖァ-ヺ가-힣]*'`;
+}
+
+const topicParentId = sql`json_extract(${messages.agentMeta}, '$.parentUuid')`;
+
+function hasNoVisibleText() {
+  return sql`(${messages.content} IN ('', '""') OR (${topicParentId} IS NOT NULL
+    AND (${topicParentId} LIKE 'toolu\\_%' ESCAPE '\\' OR ${topicParentId} LIKE 'call\\_%' ESCAPE '\\')))`;
+}
+
+const HEX = '[0-9A-Fa-f]';
+const UUID_GLOB = [8, 4, 4, 4, 12].map(length => HEX.repeat(length)).join('-');
+
+function hasOrdinaryParent() {
+  return sql`(COALESCE(${topicParentId}, '') = '' OR ${topicParentId} GLOB ${UUID_GLOB})`;
+}
+
+export const botTopicReadKey = (topicSessionId: string) => `thread:${topicSessionId}`;
+
+export async function readBotTopicActivity(
+  db: DbClient['drizzle'],
+  topicSessionIds: readonly string[],
+  options: {
+    readPositions: ReadonlyMap<string, number>;
+    isTurnRunning(id: string): boolean;
+    assertCurrent(): void;
+  },
+): Promise<Map<string, BotTopicActivity>> {
+  const picked = alias(messages, 'picked');
+  const activity = new Map<string, BotTopicActivity>();
+  const topicIds = [...new Set(topicSessionIds)];
+  for (let start = 0; start < topicIds.length; start += TOPIC_BATCH) {
+    const batch = topicIds.slice(start, start + TOPIC_BATCH);
+    const running = batch.filter(id => options.isTurnRunning(id));
+    const readAt = JSON.stringify(Object.fromEntries(batch.flatMap(id => {
+      const at = options.readPositions.get(botTopicReadKey(id));
+      return at === undefined ? [] : [[id, at]];
+    })));
+    const surelyVisible = sql`(${startsWithVisibleLetter()} AND ${hasOrdinaryParent()})`;
+    const rowsOf = (unread: boolean, sure = false) => sql`FROM ${messages} WHERE ${and(
+      sql`${messages.sessionId} = ${sessions.id}`,
+      unread ? eq(messages.role, 'assistant') : inArray(messages.role, ['user', 'assistant']),
+      sql`${messages.createdAt} > MAX(COALESCE(${sessions.clearedAt}, 0), ${unread
+        ? sql`COALESCE((SELECT position.value FROM json_each(${readAt}) AS position WHERE position.key = ${sessions.id}), 0)` : 0})`,
+      isNull(messages.rewindAt),
+      not(hasNoVisibleText()),
+      or(eq(messages.role, 'user'), and(...canonicalReplyVisibility())),
+      unread ? sure ? surelyVisible : not(surelyVisible) : undefined,
+      unread ? not(replyEndedInFailure()) : undefined,
+      running.length ? or(eq(messages.role, 'user'), notInArray(messages.sessionId, running), canonicalReplyCompleted()) : undefined,
+      sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.autoResume') IS NOT 1)`,
+      sql`(${messages.agentMeta} IS NULL OR json_type(${messages.agentMeta}, '$.botDirectMessage') IS NULL)`,
+      sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.botPrivateReply') IS NOT 1)`,
+    )}`;
+    const readPage = async (ids: string[], unread: boolean, limit: number, offset: number) => {
+      const rows = await db
+        .select({
+          topicId: sessions.id,
+          role: picked.role,
+          content: picked.content,
+          createdAt: picked.createdAt,
+          parentUuid: sql<unknown>`json_extract(${picked.agentMeta}, '$.parentUuid')`,
+        })
+        .from(sessions)
+        .innerJoin(picked, sql`${picked.id} IN (SELECT ${messages.id} ${rowsOf(unread)}
+          ORDER BY ${messages.createdAt} DESC, ${messages.id} DESC LIMIT ${limit} OFFSET ${offset})`)
+        .where(inArray(sessions.id, ids))
+        .orderBy(sessions.id, desc(picked.createdAt), desc(picked.id));
+      options.assertCurrent();
+      const byTopic = new Map<string, { fetched: number; visible: { preview: string; createdAt: number }[] }>();
+      for (const row of rows) {
+        const page = byTopic.get(row.topicId) ?? { fetched: 0, visible: [] };
+        byTopic.set(row.topicId, page);
+        page.fetched += 1;
+        if (typeof row.parentUuid === 'string' && isSubagentParentToolUseId(row.parentUuid)) continue;
+        const preview = extractMessagePreview(row.content, row.role);
+        if (preview) page.visible.push({ preview, createdAt: row.createdAt });
+      }
+      return byTopic;
+    };
+    for (const id of batch) activity.set(id, { unreadCount: 0, lastMessagePreview: null, lastMessageAt: null });
+    for (let ids = batch, offset = 0, limit = 1; ids.length;) {
+      const page = await readPage(ids, false, limit, offset);
+      for (const [id, { visible }] of page) {
+        if (visible[0]) Object.assign(activity.get(id)!, { lastMessagePreview: visible[0].preview, lastMessageAt: visible[0].createdAt });
+      }
+      ids = ids.filter(id => page.get(id)?.fetched === limit && !page.get(id)?.visible.length);
+      offset += limit;
+      limit = CANONICAL_PREVIEW_SCAN;
+    }
+    const unreadIds = batch.filter(id => (activity.get(id)?.lastMessageAt ?? 0) > (options.readPositions.get(botTopicReadKey(id)) ?? 0));
+    const counted = unreadIds.length ? await db.select({
+      topicId: sessions.id,
+      unreadCount: sql<number>`(SELECT COUNT(*) FROM (SELECT 1 ${rowsOf(true, true)} LIMIT ${CANONICAL_UNREAD_SCAN}))`,
+    }).from(sessions).where(inArray(sessions.id, unreadIds)) : [];
+    options.assertCurrent();
+    for (const { topicId, unreadCount } of counted) activity.get(topicId)!.unreadCount = unreadCount;
+    for (let ids = counted.filter(topic => topic.unreadCount < CANONICAL_UNREAD_SCAN).map(topic => topic.topicId), offset = 0;
+      ids.length; offset += CANONICAL_UNREAD_SCAN) {
+      const page = await readPage(ids, true, CANONICAL_UNREAD_SCAN, offset);
+      for (const [id, { visible }] of page) {
+        const topic = activity.get(id)!;
+        topic.unreadCount = Math.min(topic.unreadCount + visible.length, CANONICAL_UNREAD_SCAN);
+      }
+      ids = ids.filter(id => page.get(id)?.fetched === CANONICAL_UNREAD_SCAN && activity.get(id)!.unreadCount < CANONICAL_UNREAD_SCAN);
+    }
+  }
+  return activity;
+}
+
+export async function clampBotTopicReadAt(
+  db: DbClient['drizzle'],
+  topicSessionId: string,
+  at: number,
+  lastReadAt: number,
+  live: { running: boolean; pendingItemIds: readonly string[] },
+): Promise<number> {
+  const [topic] = await db.select({ clearedAt: sessions.clearedAt }).from(sessions).where(eq(sessions.id, topicSessionId)).limit(1);
+  const clearedAt = topic?.clearedAt ?? null;
+  const latest = await readBotDirectoryChatPreview(db, topicSessionId, clearedAt, live.running, true);
+  const readAt = Math.min(Math.floor(at), latest.createdAt ?? 0);
+  const floor = Math.max(clearedAt ?? 0, lastReadAt);
+  if (readAt <= floor) return readAt;
+  const unconfirmed = sql`(COALESCE(json_extract(${messages.agentMeta}, '$.samplingAttemptPending'), 0) != 0
+    AND json_extract(${messages.agentMeta}, '$.agentMessageId') IN (SELECT value FROM json_each(${JSON.stringify(live.pendingItemIds)})))`;
+  const [held] = await db.select({ createdAt: messages.createdAt }).from(messages).where(and(
+    eq(messages.sessionId, topicSessionId),
+    eq(messages.role, 'assistant'),
+    isNull(messages.rewindAt),
+    gt(messages.createdAt, floor),
+    lte(messages.createdAt, readAt),
+    live.running
+      ? or(unconfirmed, and(sql`${canonicalReplyCompleted()} IS NOT 1`, ...canonicalReplyVisibility()))
+      : unconfirmed,
+  )).orderBy(messages.createdAt).limit(1);
+  return held ? held.createdAt - 1 : readAt;
 }
 
 export async function readBotProfileProjection(
@@ -254,6 +412,8 @@ export async function readBotProfileProjection(
     isBotFailureAttentionWorthy(failureReason);
   const activeTopics = new Set(links.some(link => link.role === 'thread' && byId.get(link.sessionId)?.status === 'active')
     ? (await owner.client.query<{ sessionId: string }>(botDmThreadActiveIdsSql, [botId])).map(topic => topic.sessionId) : []);
+  owner.assertCurrent();
+  const topicActivity = await ports.readTopicActivity([...activeTopics]);
   owner.assertCurrent();
   return {
     id: profile.id,
@@ -355,6 +515,7 @@ export async function readBotProfileProjection(
           role: link.role,
           ...(groupId ? { groupId } : {}),
           ...(threadRoot ? { threadRoot } : {}),
+          ...(threadRoot && link.archivedAt === null ? topicActivity.get(row.id) : {}),
           ...(threadRoot && link.archivedAt !== null ? { threadLinkArchived: true } : {}),
           profileVersion: link.profileVersion,
           runtimeSnapshot: runtimeBySession.has(row.id)
@@ -403,10 +564,11 @@ export function readLastReadAtMap(raw: unknown): Map<string, number> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   const value = (raw as { lastReadAtByBotId?: unknown }).lastReadAtByBotId;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+  let ordinary = 0;
   for (const [botId, at] of Object.entries(value as Record<string, unknown>)) {
-    if (out.size >= MAX_READ_STATE_ENTRIES) break;
     if (!botId || botId.length > 128) continue;
     if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) continue;
+    if (!botId.startsWith('thread:') && ++ordinary > MAX_READ_STATE_ENTRIES) continue;
     out.set(botId, Math.floor(at));
   }
   return out;
@@ -418,8 +580,8 @@ export function mergeBotReadPositions(
   acknowledged: Record<string, number>,
 ): Map<string, number> {
   for (const [key, at] of Object.entries(host)) {
-    if (key.startsWith('group:') || key.startsWith('thread:')) continue;
-    const readAt = fromRenderer.has(key) ? acknowledged[key] ?? 0 : at;
+    if (key.startsWith('group:')) continue;
+    const readAt = fromRenderer.has(key) && !key.startsWith('thread:') ? acknowledged[key] ?? 0 : at;
     if (readAt > (fromRenderer.get(key) ?? 0)) fromRenderer.set(key, readAt);
   }
   return fromRenderer;

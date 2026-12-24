@@ -162,7 +162,19 @@ function bot(fixture: BotFixture) {
   };
 }
 
+const topic = (id: string, unreadCount: number, lastMessageAt: number, lastMessagePreview = `${id} reply`, extra = {}) =>
+  ({ id, role: 'thread', kind: 'thread', status: 'active', updatedAt: 1,
+    threadRoot: { rootSessionId: 'root', rootClientId: id }, unreadCount, lastMessageAt, lastMessagePreview, ...extra });
+
+const withTopics = <T extends { sessions: unknown[] }>(profile: T, ...topics: unknown[]) =>
+  ({ ...profile, sessions: [...profile.sessions, ...topics] });
+
+const rowCount = (name: string) => screen.getByTitle(name).closest('button')
+  ?.querySelector('[data-teammate-unread-count]')?.textContent?.trim();
+
 let messageListeners: Array<(payload: unknown) => void> = [];
+let deletedListeners: Array<(payload: unknown) => void> = [];
+let patchedListeners: Array<(payload: unknown) => void> = [];
 
 async function renderSidebar(props?: Parameters<typeof TeammatesSection>[0]) {
   const view = render(<TeammatesSection {...props} />);
@@ -175,6 +187,8 @@ beforeEach(() => {
   mocks.search = '';
   mocks.cindyIds = new Set<string>();
   messageListeners = [];
+  deletedListeners = [];
+  patchedListeners = [];
   window.localStorage.clear();
   resetBotReadStateForTests();
   resetPartnerTaskDoneAckForTests();
@@ -215,6 +229,16 @@ beforeEach(() => {
             return () => {
               messageListeners = messageListeners.filter((entry) => entry !== cb);
             };
+          },
+          onDeleted: (cb: (payload: unknown) => void) => {
+            deletedListeners.push(cb);
+            return () => { deletedListeners = deletedListeners.filter((entry) => entry !== cb); };
+          },
+        },
+        sessionsPush: {
+          onPatched: (cb: (payload: unknown) => void) => {
+            patchedListeners.push(cb);
+            return () => { patchedListeners = patchedListeners.filter((entry) => entry !== cb); };
           },
         },
       },
@@ -870,18 +894,18 @@ describe('TeammatesSection header', () => {
     expect(screen.getByRole('button', { name: 'Writer' }).hasAttribute('aria-current')).toBe(false);
   });
 
-  it('keeps a completed unread reply green after the live snapshot is removed, then clears on read', async () => {
+  it('keeps the completed unread count after the live snapshot is removed, then clears on read', async () => {
     mocks.profiles = [{ ...bot({ id: 'bot-1', name: 'Writer' }), lastMessageRole: 'assistant' }];
     mocks.unread = { 'bot-1': 1 };
     mocks.islandActivity = new Map([['bot-1-chat', { sessionId: 'bot-1-chat', phase: 'completed' }]]);
     const view = await renderSidebar();
-    expect(view.container.querySelector('[data-teammate-status="done"]')).not.toBeNull();
+    expect(rowCount('Writer')).toBe('1');
     mocks.islandActivity = new Map();
     view.rerender(<TeammatesSection />);
-    expect(view.container.querySelector('[data-teammate-status="done"]')).not.toBeNull();
+    expect(rowCount('Writer')).toBe('1');
     mocks.unread = {};
     view.rerender(<TeammatesSection />);
-    expect(view.container.querySelector('[data-teammate-status]')).toBeNull();
+    expect(view.container.querySelector('[data-teammate-row-status]')).toBeNull();
   });
 
   it('keeps a pending decision ahead of an error like the shared resolver, even after read acknowledgement', async () => {
@@ -1210,14 +1234,14 @@ describe('TeammatesSection rows', () => {
     }
   });
 
-  it('uses a green unread point without an inverse selection color', async () => {
+  it('replaces the unread point with a neutral count', async () => {
     mocks.profiles = [bot({ id: 'bot-1', name: 'Busy' })];
     mocks.unread = { 'bot-1': 2 };
     const view = await renderSidebar();
-    const point = view.container.querySelector('[data-teammate-status="unread"] > span') as HTMLElement;
-    expect(point.style.backgroundColor).toBe('var(--card-status-done)');
-    expect(point.closest('[data-teammate-row-status]')).not.toBeNull();
-    expect(view.container.querySelector('[data-teammate-status]')?.textContent).toBe('');
+    const badge = screen.getByLabelText('sidebar.teammateUnreadMessageCount:{"count":2}');
+    expect(badge.className).toContain('--surface-chip');
+    expect(badge.closest('[data-teammate-row-status]')).not.toBeNull();
+    expect(view.container.querySelector('[data-teammate-status]')).toBeNull();
   });
 
   it('keeps settings and import out of each row while the row itself opens chat', async () => {
@@ -1277,7 +1301,7 @@ describe('TeammatesSection rows', () => {
     expect(screen.getByTestId('bot-delete-dialog').textContent).toBe('PR steward');
   });
 
-  it('shows a single unread point for unread Bots regardless of count', async () => {
+  it('shows capped unread counts and keeps the preview weight unchanged', async () => {
     mocks.profiles = [
       bot({ id: 'bot-read', name: 'Read', lastMessagePreview: 'Nothing new' }),
       bot({ id: 'bot-unread', name: 'Unread', lastMessagePreview: 'Fresh reply' }),
@@ -1287,12 +1311,11 @@ describe('TeammatesSection rows', () => {
 
     await renderSidebar();
 
-    expect(screen.getAllByLabelText('bots.avatarStatus.unread')).toHaveLength(2);
-    expect(screen.queryByText('99+')).toBeNull();
-    expect(screen.queryByLabelText('bots.list.unread:{"count":0}')).toBeNull();
+    expect(rowCount('Unread')).toBe('3');
+    expect(rowCount('Flooded')).toBe('99+');
+    expect(rowCount('Read')).toBeUndefined();
     expect(screen.getByText('Nothing new').className).not.toContain('font-medium');
     expect(screen.getByText('Fresh reply').className).not.toContain('font-medium');
-    expect(screen.getAllByLabelText('bots.avatarStatus.unread').every(point => point.textContent === '')).toBe(true);
     expect(screen.getByText('Read').className).not.toContain('font-medium');
     expect(screen.getByText('Unread').className).toContain('font-medium');
   });
@@ -1524,6 +1547,117 @@ describe('TeammatesSection rows', () => {
       vi.advanceTimersByTime(2000);
     });
     expect(mocks.refreshBotProfiles).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('topic replies in the teammate list', () => {
+  const names = (container: HTMLElement) => [...container.querySelectorAll('button [title]')]
+    .map(element => element.getAttribute('title')).filter(title => title && /^Mate|^Writer|^Editor/.test(title));
+
+  it('adds topic replies to the main chat count and shows whichever message is newer', async () => {
+    mocks.profiles = [
+      withTopics(bot({ id: 'writer', name: 'Writer', lastMessagePreview: 'main words', lastMessageAt: 100 }),
+        topic('t1', 2, 300, 'topic words'), topic('t2', 1, 200)),
+      withTopics(bot({ id: 'editor', name: 'Editor', lastMessagePreview: 'newer main words', lastMessageAt: 400 }),
+        topic('t3', 0, 50)),
+    ];
+    mocks.unread = { writer: 3 };
+    const view = await renderSidebar();
+    expect(rowCount('Writer')).toBe('6');
+    expect(screen.getByText('topic words')).toBeTruthy();
+    expect(screen.queryByText('main words')).toBeNull();
+    expect(rowCount('Editor')).toBeUndefined();
+    expect(screen.getByText('newer main words')).toBeTruthy();
+    expect(screen.getByTitle('Writer').className).toContain('font-medium');
+    expect(names(view.container)).toEqual(['Editor', 'Writer']);
+  });
+
+  it('sorts by the newer topic reply while pinned teammates stay first', async () => {
+    mocks.profiles = [
+      { ...bot({ id: 'editor', name: 'Editor', lastMessageAt: 10 }), pinnedAt: 1 },
+      bot({ id: 'm1', name: 'Mate 1', lastMessageAt: 200 }),
+      withTopics(bot({ id: 'writer', name: 'Writer', lastMessageAt: 100 }), topic('t1', 1, 300)),
+    ];
+    expect(names((await renderSidebar()).container)).toEqual(['Editor', 'Writer', 'Mate 1']);
+  });
+
+  it('keeps the waiting dot next to the count and a running row still counts', async () => {
+    mocks.profiles = [withTopics(bot({ id: 'writer', name: 'Writer' }), topic('t1', 100, 300))];
+    mocks.islandActivity = new Map([['writer-chat', { sessionId: 'writer-chat', phase: 'needs-interaction' }]]);
+    const view = await renderSidebar();
+    expect(view.container.querySelector('[data-teammate-status="awaiting"]')).not.toBeNull();
+    expect(rowCount('Writer')).toBe('99+');
+    mocks.islandActivity = new Map([['writer-chat', { sessionId: 'writer-chat', phase: 'running' }]]);
+    view.rerender(<TeammatesSection />);
+    expect(view.container.querySelector('[data-teammate-status]')).toBeNull();
+    expect(rowCount('Writer')).toBe('99+');
+  });
+
+  it('always reveals teammates with unread topics when the list only shows the first five', async () => {
+    mocks.profiles = [
+      ...Array.from({ length: 7 }, (_, index) => ({ ...bot({ id: `m${index}`, name: `Mate ${index}`, lastMessageAt: 1000 - index }), pinnedAt: 100 - index })),
+      withTopics(bot({ id: 'writer', name: 'Writer', lastMessageAt: 1 }), topic('t1', 1, 2)),
+      bot({ id: 'editor', name: 'Editor', lastMessageAt: 1 }),
+    ];
+    mocks.params = { botId: 'editor' };
+    const view = await renderSidebar();
+    expect(names(view.container)).toEqual(['Mate 0', 'Mate 1', 'Mate 2', 'Mate 3', 'Writer', 'Editor']);
+    expect(screen.getByText('ccAgent.sidebar.showAllSessions:{"count":9}')).toBeTruthy();
+    fireEvent.click(screen.getByText('bots.title'));
+    expect(names(view.container)).toEqual(['Writer']);
+  });
+
+  it('lights the icon strip for topic-only replies', async () => {
+    mocks.profiles = [withTopics(bot({ id: 'writer', name: 'Writer' }), topic('t1', 1, 2))];
+    writeTeammatesViewMode('fixture-owner', 'icons');
+    await renderSidebar();
+    expect(screen.getByRole('button', { name: 'Writer · bots.avatarStatus.unread' })).toBeTruthy();
+  });
+
+  it('ignores archived or unavailable topics and every topic when topics cannot be opened', async () => {
+    mocks.profiles = [withTopics(bot({ id: 'writer', name: 'Writer', lastMessagePreview: 'main words', lastMessageAt: 1 }),
+      { ...topic('archived', 0, 900), unreadCount: undefined }, topic('t1', 2, 800, 'topic words'))];
+    const view = await renderSidebar();
+    expect(rowCount('Writer')).toBe('2');
+    expect(screen.getByText('topic words')).toBeTruthy();
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    mocks.profiles = [...mocks.profiles];
+    view.rerender(<TeammatesSection />);
+    expect(rowCount('Writer')).toBeUndefined();
+    expect(screen.getByText('main words')).toBeTruthy();
+  });
+
+  it('counts topics of the current computer on the merged Cindy row only', async () => {
+    mocks.profiles = [{ ...withTopics(bot({ id: 'cindy-default', name: 'Cindy', lastMessageAt: 1 }), topic('t1', 4, 900, 'topic words')), templateId: 'cindy' }];
+    mocks.remoteBots = [{ id: 'cindy-default', name: 'Cindy', templateId: 'cindy', deviceId: 'dev-b', deviceName: 'Mini', online: true,
+      avatar: '', avatarColor: '', description: '', preview: 'remote words', activityAt: 5, sessionId: 'remote-chat' }];
+    await renderSidebar();
+    const row = screen.getByTestId('cindy-device-row');
+    expect(row.querySelector('[data-teammate-unread-count]')?.textContent).toBe('4');
+    expect(row.textContent).toContain('topic words');
+  });
+
+  it('refreshes once when a topic is archived, cleared or has a message withdrawn', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    mocks.profiles = [withTopics(bot({ id: 'writer', name: 'Writer' }), topic('t1', 1, 2))];
+    const view = render(<UnreadSync />);
+    mocks.refreshBotProfiles.mockClear();
+    act(() => {
+      for (const listener of deletedListeners) listener({ sessionId: 'writer-chat', clientId: 'root' });
+      for (const listener of patchedListeners) listener({ sessionId: 't1', patch: { status: 'archived' } });
+      for (const listener of patchedListeners) listener({ sessionId: 't1', patch: { clearedAt: 'now' } });
+      vi.advanceTimersByTime(120);
+    });
+    expect(mocks.refreshBotProfiles).toHaveBeenCalledTimes(1);
+    act(() => {
+      for (const listener of deletedListeners) listener({ sessionId: 'someone-else', clientId: 'x' });
+      for (const listener of patchedListeners) listener({ sessionId: 't1', patch: { title: 'New title' } });
+      vi.advanceTimersByTime(120);
+    });
+    expect(mocks.refreshBotProfiles).toHaveBeenCalledTimes(1);
+    view.unmount();
+    expect(deletedListeners).toHaveLength(0);
+    expect(patchedListeners).toHaveLength(0);
   });
 });
 

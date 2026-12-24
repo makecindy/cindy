@@ -11,6 +11,7 @@ import { isPlanTurnWorking } from '@/features/cc-agent/lib/planTurnActivity';
 import type { Message, Session } from '@/lib/ccAgent.types';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
 import { findErrorTailMessage, hasSavedPiInterruptedReply } from '@/lib/errorTailMessage';
+import { latestSettledAssistantMs } from '@/features/bots/botConversationPresentation';
 import { clearSessionStarting, hasStartingTerminal } from '@/lib/sessionStartingStore';
 
 vi.mock('@/lib/messageService', () => ({
@@ -3338,6 +3339,31 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(patchOnlySessionId).messages).toEqual([
       expect.objectContaining({ clientId: 'fair-tool-row', role: 'tool_use' }),
     ]);
+  });
+
+  it.each([
+    ['the task closes', () => onStatusChanged?.({ sessionId: SESSION_ID, status: 'closed' })],
+    ['the user stops it', () => makerChatStore.stopSession(SESSION_ID)],
+    ['the turn is cancelled', () => onEvent?.({ sessionId: SESSION_ID, event: { type: 'done', source: 'claude-code', data: { cancelled: true } } })],
+    ['the turn fails', () => onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'claude-code', data: { message: 'failed' } } })],
+    ['the app reloads saved messages', () => {
+      makerChatStore.purgeSession(SESSION_ID);
+      emitDbMessageCreated({ clientId: 'assistant-1', role: 'assistant', content: 'half', createdAt: new Date().toISOString() });
+    }],
+  ])('lets an unfinished companion reply be read once %s', (_name, interrupt) => {
+    emitStatus({ status: 'Running', isRunning: true });
+    emitTextDelta('half');
+    vi.advanceTimersByTime(32);
+    const readAt = () => latestSettledAssistantMs(makerChatStore.getSnapshot(SESSION_ID).messages
+      .map(message => ({ type: 'message' as const, key: message.clientId, message })));
+    expect(readAt()).toBe(0);
+
+    interrupt();
+    vi.advanceTimersByTime(32);
+
+    const reply = makerChatStore.getSnapshot(SESSION_ID).messages.find(message => message.clientId === 'assistant-1');
+    expect(reply?.isStreaming).toBe(false);
+    expect(readAt()).toBe(Date.parse(reply!.createdAt!));
   });
 
   it('flushes pending text before a closed status finalizes the session', () => {

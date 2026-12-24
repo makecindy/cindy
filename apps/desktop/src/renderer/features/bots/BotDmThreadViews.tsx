@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { isDesktopOwnUserBubble } from '@/appearance/userBubblePreference';
@@ -69,14 +69,13 @@ export type BotDmThreadPanelState =
   | { kind: 'ready'; sessionId: string }
   | { kind: 'failed'; message: string };
 
-export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize, embedded = false, visible = true }: {
+export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, replyCount, onRetry, onClose, resize, embedded = false, visible = true }: {
   bot: BotChatIdentity;
   rootSessionId: string;
   sidebarSessionId?: string;
   rootClientId: string;
   state: BotDmThreadPanelState;
   mentions: readonly ComposerBotMention[];
-  lastAssistantAt: number | null;
   replyCount?: number;
   onRetry: () => void;
   onClose: () => void;
@@ -91,20 +90,9 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
   const panelRef = useRef<HTMLElement>(null);
   const threadSessionId = state.kind === 'ready' ? state.sessionId : null;
 
-  useEffect(() => {
-    if (!threadSessionId || !visible) return;
-    const markRead = () => {
-      if (document.visibilityState !== 'visible') return;
-      markBotRead(botDmThreadReadKey(threadSessionId), Math.max(Date.now(), lastAssistantAt ?? 0));
-    };
-    markRead();
-    document.addEventListener('visibilitychange', markRead);
-    window.addEventListener('focus', markRead);
-    return () => {
-      document.removeEventListener('visibilitychange', markRead);
-      window.removeEventListener('focus', markRead);
-    };
-  }, [lastAssistantAt, threadSessionId, visible]);
+  const markReadThrough = useCallback((at: number) => {
+    if (threadSessionId) markBotRead(botDmThreadReadKey(threadSessionId), at);
+  }, [threadSessionId]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -182,6 +170,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
             hideRuntimeControls={isSidebarWindow()}
             focusComposerOnOpen={visible}
             viewVisible={visible}
+            onBotReadThrough={markReadThrough}
             navigationMode="sidebar-embedded"
             sidebarTargetSessionId={sidebarSessionId}
             botIdentity={{ ...bot, sessionId: state.sessionId }}

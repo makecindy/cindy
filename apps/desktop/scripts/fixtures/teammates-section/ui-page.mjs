@@ -766,7 +766,12 @@ export default {
     if (ui.case === 'states') {
       const expandedAvatar = await selectedRow.locator('[aria-hidden="true"]').first().boundingBox();
       assert.equal(await page.locator('[data-teammate-status="running"]').count(), 0, 'expanded running uses the subtitle only');
-      for (const state of ['awaiting', 'done', 'unread', 'error']) {
+      for (const name of ['Researcher', 'Designer']) {
+        const row = page.locator('[data-sidebar-section="teammates"] button').filter({ has: page.getByTitle(name, { exact: true }) });
+        assert.equal((await row.locator('[data-teammate-unread-count]').innerText()).trim(), '1');
+        assert.equal(await row.locator('[data-teammate-status]').count(), 0, 'the unread count replaces the finished point');
+      }
+      for (const state of ['awaiting', 'error']) {
         const dot = page.locator(`[data-teammate-status="${state}"]`);
         assert.equal(await dot.count(), 1);
         const size = await dot.evaluate(node => ({ width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height }));

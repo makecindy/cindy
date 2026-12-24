@@ -889,7 +889,7 @@ describe('sidebar-embedded session navigation boundary', () => {
     fireEvent.click(screen.getByRole('button'));
     await waitFor(() =>
       expect(mocks.resolveSessionRoute).toHaveBeenCalledWith(
-        'session-message', expect.objectContaining({ id: 'session-message' }), { remote: false },
+        'session-message', expect.objectContaining({ id: 'session-message' }), { remote: false, messageClientId: 'client-1' },
       ),
     );
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-message', {

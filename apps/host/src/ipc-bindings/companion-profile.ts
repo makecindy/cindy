@@ -244,7 +244,7 @@ export async function createCompanionProfileOnHost(
       assertDelivery();
       if (!row) throwIpcError('NOT_FOUND', 'Bot does not exist');
       return readBotProfileProjection(owner, row, row.canonicalSessionId, null, {
-        isTurnRunning: () => false, readModelChain: ports.readEffectiveBotModelChain,
+        isTurnRunning: () => false, readTopicActivity: async () => new Map(), readModelChain: ports.readEffectiveBotModelChain,
       });
     },
     readBotInvitationLocale(rawLocale) {

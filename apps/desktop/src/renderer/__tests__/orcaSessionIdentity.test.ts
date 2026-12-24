@@ -202,6 +202,15 @@ describe('orcaSessionIdentity', () => {
     await expect(resolveSessionRoute('plain-3', { orcaRole: null })).resolves.toBe('/cc-agent/plain-3');
   });
 
+  it('keeps a located topic message on its own address and opens an unlocated topic beside the main chat', async () => {
+    bots.profiles = [{ id: 'bot-a', sessions: [
+      { id: 'bot-main', role: 'canonical', kind: 'chat' }, { id: 'topic', role: 'thread', kind: 'thread', status: 'active', unreadCount: 0 },
+    ] }];
+    await expect(resolveSessionRoute('topic', { orcaRole: null })).resolves.toBe('/bots/bot-a/session/bot-main?thread=topic');
+    await expect(resolveSessionRoute('topic', { orcaRole: null }, { messageClientId: 'm1' })).resolves.toBe('/cc-agent/topic');
+    await expect(resolveSessionRoute('bot-main', { orcaRole: null }, { messageClientId: 'm1' })).resolves.toBe('/bots/bot-a/session/bot-main');
+  });
+
   it('falls back to the ordinary route while Bot profiles are not loaded, without waiting on IPC', async () => {
     bots.loaded = false;
     bots.profiles = [{ id: 'bot-a', sessions: [{ id: 'bot-main', role: 'canonical', kind: 'chat' }] }];

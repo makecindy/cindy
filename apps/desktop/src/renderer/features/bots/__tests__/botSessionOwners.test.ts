@@ -48,6 +48,25 @@ describe('伙伴归属表', () => {
     expect(botRouteForOwnedSession([bot], 'current')?.route).toBe('/cc-agent/current');
   });
 
+  it('opens a topic inside its companion page only while that topic can be opened', () => {
+    const topic = (over: Record<string, unknown>) => profile({ id: 'bot/a', sessions: [
+      { id: 's-main', role: 'canonical' }, { id: 't/1', role: 'thread', status: 'active', ...over },
+    ] as unknown as BotProfile['sessions'] });
+    const inPlace = { route: '/cc-agent/t%2F1', consumesAlert: false };
+    vi.stubGlobal('window', { electronAPI: {} });
+    try {
+      expect(botRouteForOwnedSession([topic({ unreadCount: 0 })], 't/1'))
+        .toEqual({ route: '/bots/bot%2Fa/session/s-main?thread=t%2F1', consumesAlert: false });
+      expect(botRouteForOwnedSession([topic({ unreadCount: 0 })], 't/1', 'message-1')).toEqual(inPlace);
+      expect(botRouteForOwnedSession([topic({})], 's-main', 'message-1')?.route).toBe('/bots/bot%2Fa/session/s-main');
+      expect(botRouteForOwnedSession([topic({ status: 'archived' })], 't/1')).toEqual(inPlace);
+      vi.stubGlobal('window', { electronAPI: { hostClientMode: true } });
+      expect(botRouteForOwnedSession([topic({ unreadCount: 0 })], 't/1')).toEqual(inPlace);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('没有注册表投影时不使用兼容镜像认领任务', () => {
     expect(findBotProfileForSession([profile({ sessions: [] })], 's-main')).toBeUndefined();
   });
@@ -135,6 +154,28 @@ describe('伙伴归属表', () => {
 });
 
 describe('通知入口在伙伴投影未加载时的路由', () => {
+  it.each([true, false])('keeps the message position of a topic link and opens the companion page without one (loaded=%s)', async loaded => {
+    vi.stubGlobal('window', { electronAPI: {} });
+    const profiles = [profile({ id: 'bot-a', sessions: [
+      { id: 's-main', role: 'canonical' }, { id: 'topic', role: 'thread', status: 'active', unreadCount: 0 },
+    ] as unknown as BotProfile['sessions'] })];
+    const openOrdinary = vi.fn();
+    const openBotRoute = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: (id, message) => loaded ? botRouteForOwnedSession(profiles, id, message) : null,
+      resolveBotRoute: (id, message) => resolveBotRouteForSessionEntry(id, { readProfiles: () => [], loadProfiles: async () => profiles }, message),
+      openBotRoute, openOrdinary, consumeAlert: vi.fn(),
+    });
+    try {
+      open('topic', 'message-1');
+      await vi.waitFor(() => expect(openOrdinary).toHaveBeenCalledWith('topic', 'message-1', expect.any(Function)));
+      await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+      expect(openBotRoute).not.toHaveBeenCalled();
+      open('topic');
+      await vi.waitFor(() => expect(openBotRoute).toHaveBeenCalledWith('/bots/bot-a/session/s-main?thread=topic', undefined, undefined, 'topic'));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it.each([true, false])('routes an explicit device without letting a same-id local Bot win (remote=%s)', async (remote) => {
     const openOrdinary = vi.fn();
     const openBotRoute = vi.fn();
@@ -254,7 +295,7 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     });
     open('plain', 'message-1', 'entry-1');
     expect(openOrdinary).toHaveBeenCalledWith('plain', 'message-1', expect.any(Function));
-    expect(resolveBotRoute).toHaveBeenCalledWith('plain');
+    expect(resolveBotRoute).toHaveBeenCalledWith('plain', 'message-1');
   });
 
   it('连续点击时，先点的慢查询不会覆盖后点的导航', async () => {

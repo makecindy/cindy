@@ -95,6 +95,16 @@ describe('buildSessionNotifyPayload', () => {
     expect(long.title).toHaveLength(NOTIFY_TITLE_MAX_LENGTH);
   });
 
+  it('opens a topic reply at that topic and falls back to the task when the link is too long', () => {
+    const threadRoot = { rootSessionId: 'chat/1', rootClientId: 'root 1' };
+    const topic = { ...base, teammateBotId: 'bot-1', linkToTeammate: false, threadRoot };
+    expect(buildSessionNotifyPayload(topic).deepLink).toBe('/sessions/session-1234?deviceId=desktop-abcd&resourceCollectionId=teammates&resourceId=bot-1&resourceKind=bot'
+      + '&resourceThreadRootSessionId=chat%2F1&resourceThreadRootClientId=root%201');
+    expect(buildSessionNotifyPayload({ ...topic, threadRoot: undefined }).deepLink).toBe('/sessions/session-1234?deviceId=desktop-abcd');
+    expect(buildSessionNotifyPayload({ ...topic, threadRoot: { ...threadRoot, rootClientId: 'x'.repeat(NOTIFY_DEEP_LINK_MAX_LENGTH) } }).deepLink)
+      .toBe('/sessions/session-1234?deviceId=desktop-abcd');
+  });
+
   it('opens a teammate main chat as that teammate, with the same params the roster uses', () => {
     const payload = buildSessionNotifyPayload({ ...base, teammateBotId: 'bot/1' });
     expect(payload.deepLink).toBe(

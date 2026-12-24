@@ -1100,6 +1100,46 @@ describe('notificationService — channels 分发', () => {
     expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', teammateBotId: 'bot-1', teammateAvatar: { kind: 'preset', value: 'cindy' } }));
   });
 
+  it.each(['done', 'needs-reply', 'error'] as const)('forwards the topic root of a topic %s to the phone', async (kind) => {
+    const { initNotificationService } = await freshService();
+    initNotificationService(baseDeps(makeFeishuIm('ou_owner')));
+    const threadRoot = { rootSessionId: 'main', rootClientId: 'root-1' };
+    readSessionNotificationPreview.mockImplementation(async (_id, includeReply = true) => ({
+      teammateName: 'Cindy', teammateBotId: 'bot-1', linkToTeammate: false, threadRoot, eventId: 'turn:100:200',
+      ...(includeReply ? { reply: { clientId: 'final-2', text: 'Done' } } : {}),
+    }));
+    await invokeHandler({ sessionId: 'thread-1', title: 'Topic', kind, channels: { desktop: false, feishu: false, mobile: true } });
+    await flushAsync();
+    expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'thread-1', linkToTeammate: false, threadRoot }));
+  });
+
+  it.each(['on time', 'late'] as const)('opens the topic, not one message in it, from a desktop notification (%s preview)', async (timing) => {
+    const { initNotificationService } = await freshService();
+    const { openMainWindowSession } = await import('../deepLink');
+    vi.mocked(openMainWindowSession).mockClear();
+    initNotificationService(baseDeps(makeFeishuIm('ou_owner')));
+    getSessionNotificationTurnSignal.mockReturnValue({ id: 'signal:1', ended: true, persistedEventId: 'turn:100:200', fallbackEventId: 'turn:100:200:signal-1' });
+    const barrier = Promise.withResolvers<void>();
+    if (timing === 'on time') barrier.resolve();
+    readSessionNotificationPreview.mockImplementation(async (_id, includeReply = true) => {
+      if (includeReply) await barrier.promise;
+      return { teammateName: 'Cindy', teammateBotId: 'bot-1', linkToTeammate: false, eventId: 'turn:100:200',
+        threadRoot: { rootSessionId: 'main', rootClientId: 'root-1' },
+        ...(includeReply ? { reply: { clientId: 'final-2', text: 'Done' } } : {}) };
+    });
+    vi.useFakeTimers();
+    try {
+      await registeredHandlers.get('notification:show-session-event')!({}, {
+        sessionId: 'thread-1', title: 'Topic', kind: 'done', channels: { desktop: true, feishu: false, mobile: false },
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      barrier.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      notificationInstances.at(-1)!.emit('click');
+      expect(openMainWindowSession).toHaveBeenCalledExactlyOnceWith('thread-1', {});
+    } finally { vi.useRealTimers(); }
+  });
+
   it('preserves noncanonical session routing when forwarding teammate identity and avatar', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm('ou_owner')));

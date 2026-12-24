@@ -175,6 +175,31 @@ it('resolves teammate identity and avatar for companion DM thread and routine se
   });
 });
 
+it('carries the topic root only while that topic can be opened', async () => {
+  const db = drizzle(sqlite);
+  setCurrentDbClient(client = { ...client, query: async (query: string, params: unknown[]) => sqlite.prepare(query).all(...params) } as unknown as DbClient, 'test-user');
+  db.update(botProfiles).set({ canonicalSessionId: 'main', status: 'active' }).run();
+  db.insert(sessions).values({ id: 'topic', createdAt: 0, updatedAt: 0, source: 'bot', status: 'active', activeTurnStartedAt: 100, lastTurnEndedAt: 200 }).run();
+  db.insert(botSessionLinks).values({ id: 'link-topic', createdAt: 0, sessionId: 'topic', botId: 'bot-1', role: 'thread', routeKey: 'dm-thread:main:root-1' }).run();
+  add('root-1', 'user', 'Root question', 50);
+  expect((await readSessionNotificationPreview('topic')).threadRoot).toEqual({ rootSessionId: 'main', rootClientId: 'root-1' });
+  expect(await readSessionNotificationPreview('main')).not.toHaveProperty('threadRoot');
+  sqlite.exec("UPDATE messages SET rewind_at = 60 WHERE client_id = 'root-1'");
+  expect(await readSessionNotificationPreview('topic')).not.toHaveProperty('threadRoot');
+});
+
+it.each([[0, true], [undefined, false]])('carries the topic root from the Host only when it reports topic activity (%s)', async (unreadCount, opens) => {
+  clearCurrentDbClient(client);
+  const threadRoot = { rootSessionId: 'host-main', rootClientId: 'root-1' };
+  configureSessionNotificationPreviewHostReader({
+    readSession: async id => ({ id, source: 'bot', activeTurnStartedAt: 500, lastTurnEndedAt: 600, clearedAt: null }),
+    listBots: async () => [{ id: 'bot-host', name: 'Mochi', avatar: '', status: 'active', canonicalSessionId: 'host-main',
+      sessions: [{ id: 'host-topic', role: 'thread', threadRoot, unreadCount }] }],
+    listMessages: async () => [],
+  });
+  expect((await readSessionNotificationPreview('host-topic')).threadRoot).toEqual(opens ? threadRoot : undefined);
+});
+
 it('reads companion identity, avatar, and reply preview from the Host reader in hostClientMode when no local DbClient exists', async () => {
   clearCurrentDbClient(client);
   let replyContent: unknown = '已经帮你整理好了';

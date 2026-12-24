@@ -62,17 +62,17 @@ export function orcaWorkerSessionRoute(leadSessionId: string, workerSessionId: s
   return `/cc-agent/${encodeURIComponent(leadSessionId)}?${params}`;
 }
 
-function loadedBotChatRoute(sessionId: string): string | null {
+function loadedBotChatRoute(sessionId: string, messageClientId?: string): string | null {
   const profiles = readLoadedBotProfiles();
   if (!profiles) return null;
-  const route = botRouteForOwnedSession(profiles, sessionId)?.route;
+  const route = botRouteForOwnedSession(profiles, sessionId, messageClientId)?.route;
   return route && !route.startsWith('/cc-agent/') ? route : null;
 }
 
 export async function resolveSessionRoute(
   sessionId: string,
   session?: Pick<Session, 'orcaRole'> & Partial<Pick<Session, 'source' | 'status'>> | null,
-  options?: { remote?: boolean },
+  options?: { remote?: boolean; messageClientId?: string },
 ): Promise<string> {
   const targetSession = session ?? (await getSessionFor(sessionId).catch(() => null));
   if (!CINDY_MAKE_ENABLED && isCindyMakeSource(targetSession?.source)) return '/cc-agent';
@@ -89,7 +89,7 @@ export async function resolveSessionRoute(
     return workflow ? orcaWorkerSessionRoute(workflow.leadSessionId, sessionId) : '/cc-agent';
   }
 
-  const botRoute = options?.remote ? null : loadedBotChatRoute(sessionId);
+  const botRoute = options?.remote ? null : loadedBotChatRoute(sessionId, options?.messageClientId);
   if (botRoute) return botRoute;
 
   return `/cc-agent/${sessionId}`;
