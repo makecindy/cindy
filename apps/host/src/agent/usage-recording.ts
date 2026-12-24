@@ -40,6 +40,7 @@ import { applyScheduleRunCostMetaChange, recordScheduleRunCostDirect } from '../
 import { onUsagePricingChanged } from '../../../desktop/src/main/usage/pricingChanges.ts';
 import type { CodexProxyAuthInjection } from '../../../desktop/src/main/maker-host/codex-proxy-host.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
+import { notifyHostScheduleChanged } from './schedule-changed.ts';
 import type { HostUsagePricing } from './usage-pricing.ts';
 
 const log = createLogger('host-usage-recording');
@@ -170,7 +171,10 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     broadcastSessionTokens,
     rebroadcastTodaySpend: async () => {},
     rebroadcastCodexTodayUsage: () => {},
-    broadcastSchedulerChanged: () => {},
+    broadcastSchedulerChanged: scheduleId => {
+      const current = context.getStore();
+      if (current && ownerHolds(current, 'broadcastSchedulerChanged')) notifyHostScheduleChanged(scheduleId);
+    },
     triggerClaudeAccountUsageRefresh: (force) =>
       quotaRefreshers.triggerClaudeAccountUsageRefresh?.(force) ?? Promise.resolve(),
     triggerClaudeSubscriptionUsageRefresh: (providerId, opts) => {
