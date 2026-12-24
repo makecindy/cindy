@@ -60,13 +60,18 @@ const IPC_CAUSE_CODES = new Set<string>([
 
 const IPC_CAUSE_SCAN_CHARS = 160;
 
+const NAMED_CHANNEL_DENIAL = /^(\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\] )?channel '([^']{1,200})' not allowed( remotely| for shared providers)?$/;
+const REDACTED_CHANNEL = 'UNKNOWN';
+
 function channelDenialCause(channel: string, message?: string): string {
-  const remote = `channel '${channel}' not allowed remotely`;
+  const named = message === undefined ? null : NAMED_CHANNEL_DENIAL.exec(message);
+  if (named) {
+    if (named[2] !== channel && channel !== REDACTED_CHANNEL) return 'OTHER';
+    if (named[3] === ' remotely') return named[1] ? 'TAGGED_REMOTE_DENIAL' : 'REMOTE_DENIAL';
+    if (named[1]) return 'OTHER';
+    return named[3] ? 'SHARED_PROVIDER_DENIAL' : 'CHANNEL_DENIAL';
+  }
   switch (message) {
-    case remote: return 'REMOTE_DENIAL';
-    case `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] ${remote}`: return 'TAGGED_REMOTE_DENIAL';
-    case `channel '${channel}' not allowed`: return 'CHANNEL_DENIAL';
-    case `channel '${channel}' not allowed for shared providers`: return 'SHARED_PROVIDER_DENIAL';
     case 'An account-owned link is required': return 'ACCOUNT_LINK_REQUIRED';
     case 'Encrypted transport required': return 'ENCRYPTION_REQUIRED';
     case 'Untrusted transport mode': return 'UNTRUSTED_TRANSPORT';

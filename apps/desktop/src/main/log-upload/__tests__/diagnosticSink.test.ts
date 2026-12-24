@@ -163,15 +163,20 @@ describe('diagnosticSink', () => {
     denied(`channel '${channel}' not allowed remotely /Users/alice?token=secret`);
     denied('PRIVATE_ALICE ENCRYPTION_REQUIRED');
     denied();
+    recordSyncDiagnostic({
+      operation: 'invoke', channel: 'UNKNOWN', code: 'CHANNEL_NOT_ALLOWED',
+      rawError: "channel 'private:unlisted-channel' not allowed remotely",
+    });
     const events = reporter.peekQueue().map(({ event }) => event);
     expect(events.map(event => event.meta?.code)).toEqual([
       'REMOTE_DENIAL', 'TAGGED_REMOTE_DENIAL', 'CHANNEL_DENIAL', 'SHARED_PROVIDER_DENIAL',
       'ACCOUNT_LINK_REQUIRED', 'ENCRYPTION_REQUIRED', 'UNTRUSTED_TRANSPORT', 'TRANSPORT_DISABLED', 'OTHER',
+      'REMOTE_DENIAL',
     ]);
-    expect(events.at(-1)).toMatchObject({
+    expect(events.at(-2)).toMatchObject({
       code: 'SYNC_CHANNEL_NOT_ALLOWED', meta: { channel, reason: 'CHANNEL_NOT_ALLOWED', repeatCount: 4 },
     });
-    expect(JSON.stringify(events)).not.toMatch(/PRIVATE_ALICE|Users|secret|alice|maker:schedule|not allowed/);
+    expect(JSON.stringify(events)).not.toMatch(/PRIVATE_ALICE|Users|secret|alice|maker:schedule|private:unlisted|not allowed/);
   });
 
   it('keeps timeout metadata unchanged and the collection kind optional', () => {
