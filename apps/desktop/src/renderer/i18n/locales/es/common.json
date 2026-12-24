@@ -15995,7 +15995,7 @@
       "learned": {
         "group": "Habilidades aprendidas",
         "loadFailed": "No se pudieron cargar las habilidades aprendidas.",
-        "empty": "Aún no hay habilidades aprendidas. El aprendizaje nocturno convierte en habilidades los métodos que se repiten, o puedes pedirle en el chat que recuerde uno.",
+        "empty": "Aún no hay habilidades aprendidas. Puedes pedirle en el chat que recuerde un método como habilidad.",
         "meta": "Aprendida · Actualizada el {{date}}",
         "metaUndated": "Aprendida",
         "missing": "Esta habilidad ya no existe.",
@@ -18558,6 +18558,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Instantánea de solo lectura",
+      "readOnlySnapshotDescription": "El navegador solo puede leer los sitios de documentación autorizados y las herramientas de escritorio no están disponibles. El modo de permisos seleccionado se aplica tras crear una copia aislada.",
       "triggerAria": "Seleccionar modo de permisos: {{label}}",
       "listAria": "Modos de permisos",
       "autoFallback": "La revisión automática no está disponible temporalmente. Se cambió a los permisos predeterminados y se te pedirá autorización cuando sea necesario.",
