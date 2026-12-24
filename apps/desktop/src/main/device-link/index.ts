@@ -341,6 +341,7 @@ import {
   ensureInvokeLinkReady,
   invokeWithClosedLinkRecovery,
   isMemberLinkInvoke,
+  isOrdinaryDeviceRevocationCatalogChannel,
   recoverMemberInboundLink,
   requiresSessionLink,
   type AcceptedRemoteHandshake,
@@ -838,6 +839,9 @@ const externalSettingsPoller = createExternalSettingsPoller({
   onControllerGone: (deviceId) => {
     remoteControlConsent.peerRevoked(deviceId);
     remotePluginCallService.onPeerRevoked(deviceId);
+  },
+  onPeerRestored: (deviceId) => {
+    remotePluginCallService.onPeerRestored(deviceId);
   },
   reconcileConsentAuth: () => remoteControlConsent.reconcileAuth(),
   invalidatePluginSync: (deviceId) => pluginSyncAccess.invalidate(deviceId),
@@ -3324,6 +3328,7 @@ export async function restoreController(deviceId: string) {
       sshAccessTarget?.peerOnline(deviceId);
       remotePluginCallService.onPeerRestored(deviceId);
       client?.sendPresence({ remoteControlEnabled });
+      externalSettingsPoller.markControllerRestoredBaseline(deviceId);
       pollExternalSettingsChange(undefined, true);
       log.info(`access restored for controller ${shortDeviceRef(deviceId)}`);
     },
@@ -3764,14 +3769,54 @@ async function remoteInvokeLive(
     assertLinkNotClosedSinceStart();
     options?.preSend?.();
   };
+  const recordCatalogRevocation = !isScopedPeer(deviceId) && isOrdinaryDeviceRevocationCatalogChannel(channel);
+  const catalogOwner = activeOwnerScopeKey();
+  let sentHandshake: AcceptedRemoteHandshake | undefined;
+  let sentCaptured = false;
+  let sentDelegated = false;
+  let sentClient: typeof client = null;
+  let sentBridge: ReturnType<typeof getActiveRemoteDaemonBridge> = null;
+  let sentBridgeEpoch: number | undefined;
+  const captureWireSend = (delegatedNow: boolean, wireClient: typeof client): void => {
+    if (!recordCatalogRevocation) return;
+    sentHandshake = acceptedHandshakeByPeer.get(deviceId);
+    sentDelegated = delegatedNow;
+    sentClient = wireClient;
+    sentBridge = delegatedNow ? getActiveRemoteDaemonBridge() : null;
+    sentBridgeEpoch = sentBridge?.currentConnectionEpoch;
+    sentCaptured = true;
+  };
+  const noteCatalogDenialIfCurrent = (result: InvokeResultPayload): InvokeResultPayload => {
+    if (!recordCatalogRevocation || !sentCaptured || result.ok || result.error.code !== 'ACCESS_REVOKED') {
+      return result;
+    }
+    if (
+      (openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch
+      || activeOwnerScopeKey() !== catalogOwner
+      || isAppSessionBoundaryPending()
+      || isDelegatedToLiveDaemon() !== sentDelegated
+      || (sentDelegated
+        ? getActiveRemoteDaemonBridge() !== sentBridge || sentBridge?.currentConnectionEpoch !== sentBridgeEpoch
+        : client !== sentClient)
+    ) {
+      return result;
+    }
+    if (acceptedHandshakeByPeer.get(deviceId) !== sentHandshake) {
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'catalog denial predates the current handshake');
+    }
+    noteRemoteAccessRevoked(deviceId);
+    return result;
+  };
   if (options?.cancelBeforeWrite) {
     options.cancelBeforeWrite.throwIfAborted();
     const readyClient = client;
     if (isDelegatedToLiveDaemon() || !readyClient?.isLinkReady(deviceId) || readyClient.needsLinkRecovery(deviceId)) {
       throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready link');
     }
-    return readyClient.invoke(deviceId, { channel, args }, options.requestTimeoutMs ?? resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+    captureWireSend(false, readyClient);
+    const result = await readyClient.invoke(deviceId, { channel, args }, options.requestTimeoutMs ?? resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
       { ...options, diagnosticSource: options.diagnosticSource ?? 'main', preSend });
+    return noteCatalogDenialIfCurrent(result);
   }
   const daemonOptions = () => ({
     ...(options?.preSend || getActiveRemoteDaemonBridge()?.supportsOutboundPreSendCheck ? { preSend } : {}),
@@ -3795,6 +3840,7 @@ async function remoteInvokeLive(
     return client.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
   }
   const invoke = async (): Promise<InvokeResultPayload> => {
+    sentCaptured = false;
     await ensureOnlineForRequest(deviceId);
     preSend();
     if (isDelegatedToLiveDaemon()) {
@@ -3804,6 +3850,7 @@ async function remoteInvokeLive(
         preSend,
       );
       preSend();
+      captureWireSend(true, null);
       try {
         return await invokeOutboundViaRemoteDaemon(
           deviceId,
@@ -3845,6 +3892,7 @@ async function remoteInvokeLive(
       () => openRemoteLink(deviceId, { observed: false, preSend }),
       preSend,
     );
+    captureWireSend(false, invokeClient);
     return invokeClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
   };
   const invokeWithRecovery = (): Promise<InvokeResultPayload> =>
@@ -3864,13 +3912,13 @@ async function remoteInvokeLive(
     const handshake = !isScopedPeer(deviceId) && isMemberLinkInvoke(channel, args)
       ? acceptedHandshakeByPeer.get(deviceId)
       : undefined;
-    if (!handshake) return invokeWithRecovery();
+    if (!handshake) return noteCatalogDenialIfCurrent(await invokeWithRecovery());
     const owner = activeOwnerScopeKey();
     const openingClient = client;
     const delegated = isDelegatedToLiveDaemon();
     const bridge = delegated ? getActiveRemoteDaemonBridge() : null;
     const bridgeEpoch = bridge?.currentConnectionEpoch;
-    const result = await invokeWithRecovery();
+    const result = noteCatalogDenialIfCurrent(await invokeWithRecovery());
     if (acceptedHandshakeByPeer.get(deviceId) !== handshake) return result;
     const assertRecoveryCurrent = (): void => {
       preSend();
@@ -4192,6 +4240,9 @@ export async function remoteUnsubscribe(
 ): Promise<InvokeResultPayload> {
   topics = sharedTaskTopics(deviceId, topics);
   assertNotStandby();
+  if (!isScopedPeer(deviceId) && revokedByRemote.has(deviceId)) {
+    return { ok: true, result: null };
+  }
   if (isDelegatedToLiveDaemon()) {
     return invokeOutboundViaRemoteDaemon(deviceId, {
       channel: DL_UNSUBSCRIBE_CHANNEL,

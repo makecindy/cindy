@@ -634,16 +634,28 @@ async function readProviderMetadataOnce(
       if (!capturedScope.current()) throw new Error('Metadata scope changed');
       let result: InvokeResultPayload;
       const requestedAt = { wall: Date.now(), mono: performance.now() };
+      const sameLiveRuntime = () => !isAppSessionBoundaryPending()
+        && activeOwnerScopeKey() === meta.owner
+        && getClientEndpoint('deviceLinkApiBaseUrl') === meta.endpoint
+        && generation === meta.generation;
       try {
         result = await request();
       } catch (error) {
+        if (isProviderMetadataDenial(error)) {
+          if (!sameLiveRuntime()) throw new Error('Metadata scope changed');
+          if (capturedScope.current() && !fence.invalidated) notifyTargetDenial(target, resource);
+          throw error;
+        }
         if (!capturedScope.current() || fence.invalidated) throw new Error('Metadata scope changed');
-        if (isProviderMetadataDenial(error)) notifyTargetDenial(target, resource);
         throw error;
+      }
+      if (!result.ok && isProviderMetadataDenial(result.error)) {
+        if (!sameLiveRuntime()) throw new Error('Metadata scope changed');
+        if (capturedScope.current() && !fence.invalidated) notifyTargetDenial(target, resource);
+        return result;
       }
       if (!capturedScope.current() || fence.invalidated) throw new Error('Metadata scope changed');
       if (!result.ok) {
-        if (isProviderMetadataDenial(result.error)) notifyTargetDenial(target, resource);
         return result;
       }
       const value = result.result;

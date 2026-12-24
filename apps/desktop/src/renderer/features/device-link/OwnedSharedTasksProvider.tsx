@@ -12,7 +12,7 @@ import {
   excludeClosedOwnedShares,
   filterVisibleSharedTasks,
   subscribeOwnedShareClosure,
-  handleSharedTaskHostPresence,
+  subscribeSharedTaskHostPresence,
   subscribeSharedTaskPeerRecovery,
 } from './sharedTaskVisibility';
 
@@ -88,9 +88,7 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
     const offRecovery = subscribeSharedTaskPeerRecovery(() => {
       if (current()) poller.refresh();
     });
-    const offPresence = window.electronAPI.deviceLink.onPresenceChanged?.((snap) => {
-      if (current()) handleSharedTaskHostPresence(snap);
-    });
+    const offPresence = subscribeSharedTaskHostPresence(current);
     const offStatus = window.electronAPI.deviceLink.onStatusChanged?.((state) => {
       if (current() && state.status === 'online') {
         clearAllSharedTaskRemoteDisabled();

@@ -2135,4 +2135,231 @@ describe('late cold-start cache hydrate', () => {
     expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
   });
 
+  it('suppresses busy toggles and directory reseeds for a revoked peer and recovers via deferred probe after legacy restore during backoff', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    const slowBase = {
+      ...peers.find((p) => p.deviceId === 'slow')!,
+      deviceName: 'slow',
+      remoteDesktopEnabled: false,
+      busy: false,
+    };
+    act(() => listeners.onPresenceChanged(slowBase));
+    await settle();
+
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(false);
+
+    subscribe.mockClear();
+    for (let i = 0; i < 20; i++) {
+      act(() => listeners.onPresenceChanged({ ...slowBase, busy: i % 2 === 0 }));
+    }
+    act(() => listeners.onPresenceChanged({ ...slowBase, busy: true, remoteDesktopEnabled: true }));
+    act(() => listeners.onControlTargetChanged({ deviceId: 'other', enabled: true, disabledControlDeviceIds: [] }));
+    await settle();
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(0);
+
+    const revokedError = new Error("Error invoking remote method 'device-link:subscribe': Error: [DEVICE_LINK_ACCESS_REVOKED] revoked");
+    subscribe.mockImplementation(async (peer: string) => {
+      if (peer === 'slow') {
+        listeners.onAccessRevoked({ deviceId: 'slow' });
+        throw revokedError;
+      }
+      return {};
+    });
+
+    const settledSnap = { ...slowBase, busy: true, remoteDesktopEnabled: true };
+    act(() => listeners.onPresenceChanged(settledSnap));
+    await settle();
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+
+    subscribe.mockImplementation(async () => ({}));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      listeners.onPresenceChanged(settledSnap);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(75_000);
+    });
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow').length).toBeGreaterThanOrEqual(2);
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+
+  it('defers reconnect presence dumps for revoked peers and keeps eligible clean on transient probe failures', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    const slowBase = {
+      ...peers.find((p) => p.deviceId === 'slow')!,
+      deviceName: 'slow',
+      remoteDesktopEnabled: false,
+      busy: false,
+    };
+    act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
+    act(() => listeners.onPresenceChanged(slowBase));
+    await settle();
+
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
+    subscribe.mockClear();
+
+    subscribe.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] transient timeout'));
+    act(() => listeners.onPresenceChanged(slowBase));
+    await settle();
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(false);
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+
+    act(() => {
+      listeners.onStatusChanged({ status: 'connecting', directDataDeviceIds: [] });
+      listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] });
+    });
+    await settle();
+    subscribe.mockClear();
+    subscribe.mockImplementation(async () => ({}));
+
+    act(() => listeners.onPresenceChanged({ ...slowBase, busy: true }));
+    await settle();
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(85_000);
+    });
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow').length).toBeGreaterThanOrEqual(1);
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+
+  it('retains a mid-probe legacy restore presence across onAccessRevoked-before-reject IPC ordering', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    const slowBase = {
+      ...peers.find((p) => p.deviceId === 'slow')!,
+      deviceName: 'slow',
+      remoteDesktopEnabled: false,
+      busy: false,
+    };
+    act(() => listeners.onPresenceChanged(slowBase));
+    await settle();
+
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
+    subscribe.mockClear();
+
+    const pendingDeny = deferred<object>();
+    subscribe.mockImplementationOnce(() => pendingDeny.promise);
+    act(() => listeners.onPresenceChanged(slowBase));
+    await settle();
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+
+    act(() => listeners.onPresenceChanged(slowBase));
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    subscribe.mockImplementation(async () => ({}));
+    pendingDeny.reject(new Error("Error invoking remote method 'device-link:subscribe': Error: [DEVICE_LINK_ACCESS_REVOKED] revoked"));
+    await settle();
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(85_000);
+    });
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow').length).toBeGreaterThanOrEqual(2);
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+
+  it('recovers without unsubscribing when probe subscribe emits peer-link-reopened before resolving, and skips offline peers', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    const slowBase = {
+      ...peers.find((p) => p.deviceId === 'slow')!,
+      deviceName: 'slow',
+      remoteDesktopEnabled: false,
+      busy: false,
+    };
+    act(() => listeners.onPresenceChanged(slowBase));
+    await settle();
+
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
+    const unsubscribe = vi.mocked(window.electronAPI.deviceLink.unsubscribe);
+    const listDevices = vi.mocked(window.electronAPI.deviceLink.listDevices);
+    subscribe.mockClear();
+    unsubscribe.mockClear();
+
+    const pendingProbe = deferred<object>();
+    subscribe.mockImplementationOnce(() => pendingProbe.promise);
+    listDevices.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] directory failed'));
+    act(() => listeners.onPresenceChanged(slowBase));
+    await settle();
+
+    getState.mockResolvedValueOnce({ linkStatus: 'online', disabledControlDeviceIds: [], revokedByRemoteDeviceIds: [] });
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+    await settle();
+
+    subscribe.mockImplementation(async () => ({}));
+    pendingProbe.resolve({});
+    await settle();
+
+    expect(unsubscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(0);
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
+    unsubscribe.mockClear();
+
+    const offlineProbe = deferred<object>();
+    subscribe.mockImplementationOnce(() => offlineProbe.promise);
+    act(() => listeners.onPresenceChanged(slowBase));
+    await settle();
+    act(() => listeners.onPresenceChanged({ ...slowBase, online: false }));
+    offlineProbe.resolve({});
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(false);
+    expect(unsubscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+
+    act(() => listeners.onPresenceChanged(slowBase));
+    await settle();
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
+    const staleDeny = deferred<object>();
+    subscribe.mockImplementationOnce(() => staleDeny.promise);
+    act(() => listeners.onPresenceChanged(slowBase));
+    await settle();
+
+    subscribe.mockImplementation(async () => ({}));
+    act(() => revokedDevicesStore.clearRevoked('slow'));
+    await settle();
+    staleDeny.reject(new Error("Error invoking remote method 'device-link:subscribe': Error: [DEVICE_LINK_ACCESS_REVOKED] stale"));
+    await settle();
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+
 });

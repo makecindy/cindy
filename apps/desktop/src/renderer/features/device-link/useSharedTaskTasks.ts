@@ -19,7 +19,7 @@ import {
   clearAllSharedTaskRemoteDisabled,
   clearSharedTaskHostRemoteDisabled,
   clearSharedTaskPeerRemoteDisabled,
-  handleSharedTaskHostPresence,
+  subscribeSharedTaskHostPresence,
   isSharedTaskPeerRemoteDisabledCoolingDown,
   leaveHiddenSharedTask,
   recordSharedTaskPeerRemoteDisabled,
@@ -130,9 +130,7 @@ export function useSharedTaskTasks(): void {
         refresh();
       }
     });
-    const offPresence = window.electronAPI.deviceLink.onPresenceChanged?.((snap) => {
-      if (currentOwner()) handleSharedTaskHostPresence(snap);
-    });
+    const offPresence = subscribeSharedTaskHostPresence(currentOwner);
     const forgetReadCompletion = ({ deviceId }: { deviceId: string }) => {
       if (currentOwner()) forgetLegacySharedTaskCompletions(deviceId);
     };

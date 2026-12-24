@@ -25,6 +25,18 @@ const MAX_CONFIRMED_SOURCE_ENTRIES = 512;
 const MAX_CLOSED_OWNED_SHARES = 512;
 const remoteDisabledCooldown = new RemoteDisabledPeerCooldown();
 const unavailablePresenceHosts = new Set<string>();
+interface HostPresenceBaseline {
+  online: boolean;
+  remoteControlEnabled: boolean;
+  remoteDesktopEnabled: boolean;
+  busy: boolean;
+  deviceName: string;
+  appVersion: string;
+}
+const lastHostPresenceByDevice = new Map<string, HostPresenceBaseline>();
+const hostPresenceGuards = new Set<() => boolean>();
+let unsubscribeHostPresence: (() => void) | null = null;
+let subscribedHostPresenceApi: unknown = null;
 const confirmedSessionSources = new Map<string, string | null>();
 const closedOwnedShares = new Set<string>();
 const closureListeners = new Set<() => void>();
@@ -38,6 +50,7 @@ function ensureCooldownOwnerScope(): RemoteDisabledPeerCooldown {
     cooldownOwnerScopeKey = key;
     remoteDisabledCooldown.clear();
     unavailablePresenceHosts.clear();
+    lastHostPresenceByDevice.clear();
     confirmedSessionSources.clear();
     closedOwnedShares.clear();
   }
@@ -133,9 +146,29 @@ export function clearSharedTaskHostRemoteDisabled(hostDeviceId: string): boolean
   return cleared;
 }
 
-export function handleSharedTaskHostPresence({ deviceId, online, remoteControlEnabled }: Pick<PresenceSnapshot, 'deviceId' | 'online' | 'remoteControlEnabled'>): void {
+export function handleSharedTaskHostPresence(
+  snap: Pick<PresenceSnapshot, 'deviceId' | 'online' | 'remoteControlEnabled'> &
+    Partial<Pick<PresenceSnapshot, 'remoteDesktopEnabled' | 'busy' | 'deviceName' | 'appVersion'>>,
+): void {
+  const { deviceId, online, remoteControlEnabled } = snap;
   if (isScopedPeer(deviceId)) return;
   const gate = ensureCooldownOwnerScope();
+  const prev = lastHostPresenceByDevice.get(deviceId);
+  const next: HostPresenceBaseline = {
+    online: online === true,
+    remoteControlEnabled: remoteControlEnabled !== false,
+    remoteDesktopEnabled: snap.remoteDesktopEnabled === true,
+    busy: snap.busy === true,
+    deviceName: snap.deviceName ?? '',
+    appVersion: snap.appVersion ?? '',
+  };
+  if (lastHostPresenceByDevice.has(deviceId)) {
+    lastHostPresenceByDevice.delete(deviceId);
+  } else if (lastHostPresenceByDevice.size >= REMOTE_DISABLED_COOLDOWN_MAX_PEERS) {
+    const oldest = lastHostPresenceByDevice.keys().next().value;
+    if (oldest !== undefined) lastHostPresenceByDevice.delete(oldest);
+  }
+  lastHostPresenceByDevice.set(deviceId, next);
   if (online !== true || remoteControlEnabled === false) {
     if (!unavailablePresenceHosts.has(deviceId)) {
       if (unavailablePresenceHosts.size >= REMOTE_DISABLED_COOLDOWN_MAX_PEERS) {
@@ -148,7 +181,48 @@ export function handleSharedTaskHostPresence({ deviceId, online, remoteControlEn
     return;
   }
   const recovered = unavailablePresenceHosts.delete(deviceId);
+  if (
+    !recovered &&
+    prev &&
+    prev.online &&
+    prev.remoteControlEnabled &&
+    (prev.busy !== next.busy ||
+      prev.remoteDesktopEnabled !== next.remoteDesktopEnabled ||
+      prev.deviceName !== next.deviceName ||
+      prev.appVersion !== next.appVersion)
+  ) {
+    return;
+  }
   if (gate.clearHostDevice(deviceId, { includeUnreachable: recovered })) notifyRecovery(deviceId);
+}
+
+export function subscribeSharedTaskHostPresence(isCurrent: () => boolean): () => void {
+  const api = window.electronAPI?.deviceLink?.onPresenceChanged;
+  if (typeof api !== 'function') return () => undefined;
+  if (subscribedHostPresenceApi !== api) {
+    unsubscribeHostPresence?.();
+    unsubscribeHostPresence = null;
+    subscribedHostPresenceApi = api;
+  }
+  hostPresenceGuards.add(isCurrent);
+  if (!unsubscribeHostPresence) {
+    unsubscribeHostPresence = api((snap) => {
+      for (const guard of hostPresenceGuards) {
+        if (guard()) {
+          handleSharedTaskHostPresence(snap);
+          return;
+        }
+      }
+    });
+  }
+  return () => {
+    hostPresenceGuards.delete(isCurrent);
+    if (hostPresenceGuards.size === 0) {
+      unsubscribeHostPresence?.();
+      unsubscribeHostPresence = null;
+      subscribedHostPresenceApi = null;
+    }
+  };
 }
 
 export function clearAllSharedTaskRemoteDisabled(): void {

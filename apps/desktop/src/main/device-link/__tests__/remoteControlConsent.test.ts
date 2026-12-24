@@ -1085,4 +1085,71 @@ describe('remote control consent', () => {
       await fs.rm(sharedDir, { recursive: true, force: true });
     }
   });
+
+  it('notifies onPeerRestored and sends presence for externally restored and revoked-then-restored untracked controllers', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-external-restore-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+      await storeHolder.updateDeviceLinkSetting('revokedControllers', () => ['peer-restored']);
+
+      const onPeerRestored = vi.fn();
+      const fakeClient = { closeLink: vi.fn(), sendPresence: vi.fn() };
+      const poller = createExternalSettingsPoller({
+        isOwner: () => true,
+        getClient: () => fakeClient as never,
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        syncRemoteControlAccessGeneration: vi.fn(() => 0),
+        syncDeviceAccessGeneration: vi.fn(() => 0),
+        bumpDeviceAccessGeneration: vi.fn(() => 0),
+        noteControllerAccessAllowed: vi.fn(),
+        getTrackedControllerIds: () => [],
+        isControllerLinkBeforeRevocation: () => false,
+        dropAllControllers: vi.fn(),
+        dropControllersBeforeRevocation: vi.fn(() => []),
+        forgetControllerInvokeState: vi.fn(),
+        handleControllerOffline: vi.fn(),
+        purgeRevokedController: vi.fn(),
+        onPeerRestored,
+      });
+
+      poller.refreshBaseline();
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', () => []);
+      poller.poll();
+      expect(onPeerRestored).toHaveBeenCalledExactlyOnceWith('peer-restored');
+      expect(fakeClient.sendPresence).toHaveBeenCalledTimes(1);
+
+      onPeerRestored.mockClear();
+      fakeClient.sendPresence.mockClear();
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-untracked']);
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => ids.filter((id) => id !== 'peer-untracked'));
+      poller.poll();
+      expect(onPeerRestored).toHaveBeenCalledExactlyOnceWith('peer-untracked');
+      expect(fakeClient.sendPresence).toHaveBeenCalledTimes(1);
+
+      onPeerRestored.mockClear();
+      fakeClient.sendPresence.mockClear();
+      fakeClient.closeLink.mockClear();
+      await storeHolder.updateDeviceLinkSetting('revokedControllers', () => ['peer-a']);
+      poller.refreshBaseline();
+      await storeHolder.updateDeviceLinkSetting('revokedControllers', (ids) => ids.filter((id) => id !== 'peer-a'));
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-b']);
+      poller.markControllerRestoredBaseline('peer-a');
+      poller.poll(undefined, true);
+      expect(onPeerRestored).not.toHaveBeenCalled();
+      expect(fakeClient.sendPresence).not.toHaveBeenCalled();
+      expect(fakeClient.closeLink).toHaveBeenCalledExactlyOnceWith('peer-b', 'revoked', 'inbound');
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
+  });
 });

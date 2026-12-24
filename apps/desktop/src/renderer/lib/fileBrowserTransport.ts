@@ -1,3 +1,5 @@
+import { isScopedPeer } from '@cindy/device-link';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { createLogger } from '@/lib/logger';
 import { createDeviceFileOperations } from '@cindy/device-link';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
@@ -217,6 +219,9 @@ export async function startWatchFor(
   if (!deviceId) {
     await window.electronAPI.fileBrowser.startWatch(params);
     return;
+  }
+  if (!isScopedPeer(deviceId) && revokedDevicesStore.has(deviceId)) {
+    throw new Error('[DEVICE_LINK_ACCESS_REVOKED] access revoked by target device');
   }
   await window.electronAPI.deviceLink.subscribe(deviceId, [`fs-watch:${params.workdir}`]);
 }

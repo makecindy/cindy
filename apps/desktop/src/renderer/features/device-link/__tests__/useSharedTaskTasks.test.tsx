@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { applySecondaryWindowAssignment } from '@/lib/secondaryWindow';
-import { clearSharedTaskHostRemoteDisabled } from '../sharedTaskVisibility';
+import { clearSharedTaskHostRemoteDisabled, subscribeSharedTaskHostPresence } from '../sharedTaskVisibility';
 import { notifySharedTaskMembershipChanged, useSharedTaskTasks } from '../useSharedTaskTasks';
 import { acknowledgeSharedTaskCompletion, applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity } from '../remoteSessionActivityStore';
 
@@ -399,5 +399,43 @@ it('does not poll shared tasks from a prewarmed window until it is assigned', as
     expect(state.openLink).toHaveBeenCalledExactlyOnceWith(peer);
   } finally {
     window.history.replaceState(null, '', original);
+  }
+});
+
+it('ignores busy-only presence toggles on a REMOTE_DISABLED host even when a second presence subscriber is active', async () => {
+  const presenceListeners = new Set<(snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean; busy: boolean }) => void>();
+  Object.assign(window.electronAPI.deviceLink, {
+    onPresenceChanged: (listener: (snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean; busy: boolean }) => void) => {
+      presenceListeners.add(listener);
+      return () => { presenceListeners.delete(listener); };
+    },
+  });
+  const emitPresence = (snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean; busy: boolean }) => {
+    for (const listener of presenceListeners) listener({ ...snap });
+  };
+  let disabled = true;
+  state.invoke.mockImplementation(async (_targetPeer: string, _channel: string, [sessionId]: [string]) => {
+    if (disabled) throw new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled');
+    return { id: sessionId, source: 'desktop' };
+  });
+
+  const extraOff = subscribeSharedTaskHostPresence(() => true);
+  try {
+    await render();
+    expect(presenceListeners.size).toBe(1);
+    const base = { deviceId: task.hostDeviceId, online: true, remoteControlEnabled: true, busy: false };
+    await act(async () => { emitPresence(base); await Promise.resolve(); });
+    const callsAfterInitial = state.invoke.mock.calls.length;
+
+    await act(async () => { emitPresence({ ...base, busy: true }); await Promise.resolve(); });
+    await act(async () => { emitPresence({ ...base, busy: false }); await Promise.resolve(); });
+    expect(state.invoke).toHaveBeenCalledTimes(callsAfterInitial);
+
+    disabled = false;
+    await act(async () => { emitPresence({ ...base, busy: false }); await Promise.resolve(); });
+    expect(state.invoke).toHaveBeenCalledTimes(callsAfterInitial + 1);
+    expect(state.setSessions).toHaveBeenCalledWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+  } finally {
+    extraOff();
   }
 });

@@ -2,6 +2,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useRemoteSessionSync } from '../features/cc-agent/hooks/useRemoteSessionSync';
+import { revokedDevicesStore } from '../features/device-link/revokedDevicesStore';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
 const mocks = vi.hoisted(() => ({ reconcile: vi.fn(async () => true), running: false, devices: ['host', 'neighbor'], query: vi.fn(async () => true), finalize: vi.fn() }));
@@ -26,6 +27,7 @@ vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
 }));
 afterEach(() => {
   cleanup();
+  revokedDevicesStore.clearAll();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -371,4 +373,37 @@ it('settles a completed remote turn after peer-reset history recovery', async ()
   expect(mocks.query).toHaveBeenCalledExactlyOnceWith('session', 'host');
   expect(mocks.running).toBe(false);
   expect(mocks.reconcile).toHaveBeenCalledWith('session', { force: true });
+});
+
+it('blocks subscribe and presence recovery while peer is revoked and skips busy-only presence when ready', async () => {
+  vi.useFakeTimers();
+  const events = recoveryEvents();
+  const hook = renderHook(() => useRemoteSessionSync('session', 'host'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(hook.result.current.contentState).toBe('ready');
+  const callsAfterReady = events.subscribe.mock.calls.length;
+
+  await act(async () => {
+    events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(events.subscribe).toHaveBeenCalledTimes(callsAfterReady);
+
+  await act(async () => {
+    revokedDevicesStore.markRevoked('host');
+    events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+    events.status.emit({ status: 'online' });
+    hook.result.current.resync();
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+  expect(hook.result.current.contentState).toBe('syncing');
+  expect(events.subscribe).toHaveBeenCalledTimes(callsAfterReady);
+
+  await act(async () => {
+    revokedDevicesStore.clearRevoked('host');
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(events.subscribe).toHaveBeenCalledTimes(callsAfterReady + 1);
+  expect(hook.result.current.contentState).toBe('ready');
+  hook.unmount();
 });

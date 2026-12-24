@@ -4,12 +4,12 @@ import { expect, it, vi } from 'vitest';
 import * as deviceLink from '@cindy/device-link';
 import { DeviceLinkError, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
 import { routeLinkCloseForReopen } from '../transportTimeoutReopen';
-import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink, requiresSessionLink, MEMBER_LINK_NOT_OPEN_MESSAGE } from '../linkRecovery';
+import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, isOrdinaryDeviceRevocationCatalogChannel, recoverMemberInboundLink, requiresSessionLink, MEMBER_LINK_NOT_OPEN_MESSAGE } from '../linkRecovery';
 
 const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const entries = new Set([
   'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke', 'backgroundInvokeDevice', 'backgroundInvokeDeviceLive',
-  'openRemoteLink', 'remoteSubscribe', 'assertRemoteControlTargetEnabled', 'assertRemoteControlTargetEnabledAfterReopen',
+  'openRemoteLink', 'remoteSubscribe', 'remoteUnsubscribe', 'assertRemoteControlTargetEnabled', 'assertRemoteControlTargetEnabledAfterReopen',
   'getRemoteLinkCloseEpoch', 'noteRemoteAccessRevoked', 'hasOutboundControlIntent',
 ]);
 const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && entries.has(node.name?.text ?? ''));
@@ -41,7 +41,7 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
   const deps = {
     ...deviceLink,
     routeLinkCloseForReopen, primaryPeerRestartObserver: { onLinkClose() {} }, handleProviderMetadataSourcePush() {},
-    ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink, requiresSessionLink,
+    ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, isOrdinaryDeviceRevocationCatalogChannel, recoverMemberInboundLink, requiresSessionLink,
     readDeviceLinkSettings: () => settings, activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
     acceptedHandshakeByPeer: new Map(), openLinkCloseEpochs: epochs, revokedByRemote: revoked, openLinkInFlight: new Map(), peerAccessRevision: 0,
     daemonOutboundLinks: new Set(), isDelegatedToLiveDaemon: () => daemon,
@@ -60,7 +60,7 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
     sshAccessController: null, pluginSyncAccess: { invalidate() {} }, notifyRemotePushChannel() {}, broadcast: vi.fn(),
     DEVICE_LINK_PUSH: { PEER_LINK_REOPENED: 'device-link:peer-link-reopened' }, notifyRemoteLinkClosed() {}, transportTimeoutReopen: { cancel: vi.fn() }, cancelSubscriptionReplay() {},
   };
-  const api = new Function(...Object.keys(deps), compiled + ';return { remoteBackgroundInvoke, remoteInvoke, remoteSubscribe, openRemoteLink, hasOutboundControlIntent, handleInboundControlFrame };')(...Object.values(deps));
+  const api = new Function(...Object.keys(deps), compiled + ';return { remoteBackgroundInvoke, remoteInvoke, remoteSubscribe, remoteUnsubscribe, openRemoteLink, hasOutboundControlIntent, handleInboundControlFrame };')(...Object.values(deps));
   const read = (id = 'host') => api.remoteBackgroundInvoke(id, 'local-db:sessions:list', []);
   const subscribe = (id = 'host', topics = ['sessions']) => api.remoteSubscribe(id, topics);
   const revoke = () => api.handleInboundControlFrame({ kind: 'link-close', src: 'host', payload: { reason: 'revoked' } });
@@ -341,4 +341,34 @@ it('notifies the renderer and replays subscriptions when a plugin handshake rest
 
   hook('host');
   expect(broadcast).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])('marks an ordinary peer revoked on direct catalog ACCESS_REVOKED and short-circuits unsubscribe (daemon=%s)', async daemon => {
+  for (const channel of ['maker:provider:list', 'maker:get-capabilities', 'maker:list-available-agents', 'maker:list-plugin-engines', 'maker:agent:status']) {
+    const h = setup(daemon);
+    h.invoke.mockResolvedValueOnce(denied);
+    await expect(h.api.remoteInvoke('host', channel, [])).resolves.toEqual(denied);
+    expect(h.revoked.has('host')).toBe(true);
+    await expect(h.api.remoteInvoke('host', channel, [])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    await expect(h.api.remoteUnsubscribe('host', ['sessions'])).resolves.toEqual({ ok: true, result: null });
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+  }
+});
+
+it.each([false, true])('ignores stale direct catalog ACCESS_REVOKED after concurrent reopen and leaves scoped peers untouched (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  h.invoke.mockImplementationOnce(async () => {
+    await h.api.openRemoteLink('host', { explicit: true });
+    return denied;
+  });
+  await expect(h.api.remoteInvoke('host', 'maker:provider:list', [])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(h.revoked.has('host')).toBe(false);
+  await expect(h.read()).resolves.toMatchObject({ ok: true });
+
+  const scoped = setup(daemon);
+  scoped.invoke.mockResolvedValue(denied);
+  const sharePeer = providerShareHostPeer('share', 'host');
+  await expect(scoped.api.remoteInvoke(sharePeer, 'maker:provider:list', [])).resolves.toEqual(denied);
+  expect(scoped.revoked.size).toBe(0);
 });

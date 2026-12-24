@@ -9,6 +9,17 @@ import {
 
 export const MEMBER_LINK_NOT_OPEN_MESSAGE = 'Member request was not admitted: reopen the control link';
 const MEMBER_LINK_RECOVERY_COOLDOWN_MS = 3_000;
+const ORDINARY_DEVICE_REVOCATION_CATALOG_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:list',
+  'maker:get-capabilities',
+  'maker:list-available-agents',
+  'maker:list-plugin-engines',
+  'maker:agent:status',
+]);
+
+export function isOrdinaryDeviceRevocationCatalogChannel(channel: string): boolean {
+  return ORDINARY_DEVICE_REVOCATION_CATALOG_CHANNELS.has(channel);
+}
 
 export interface AcceptedRemoteHandshake {
   memberRecoveryAttempted?: true;

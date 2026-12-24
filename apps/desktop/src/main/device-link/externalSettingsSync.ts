@@ -61,6 +61,7 @@ export interface ExternalSettingsPollerDeps<TClient extends ExternalSettingsPoll
   handleControllerOffline: (deviceId: string) => void;
   purgeRevokedController: (deviceId: string) => void;
   onControllerGone?: (deviceId: string) => void;
+  onPeerRestored?: (deviceId: string) => void;
   reconcileConsentAuth?: () => void;
   invalidatePluginSync?: (deviceId: string) => void;
   cancelPendingPowerActions?: (filter?: { controllerDeviceId?: string }) => void;
@@ -115,6 +116,15 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
   function setRemoteTerminalEnabledBaseline(enabled: boolean): void {
     if (appliedSnapshot) {
       appliedSnapshot = { ...appliedSnapshot, remoteTerminalEnabled: enabled };
+    }
+  }
+
+  function markControllerRestoredBaseline(deviceId: string): void {
+    if (appliedSnapshot) {
+      appliedSnapshot = {
+        ...appliedSnapshot,
+        revokedControllers: appliedSnapshot.revokedControllers.filter((id) => id !== deviceId),
+      };
     }
   }
 
@@ -235,6 +245,7 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
     }
 
     let droppedStaleRestoredCount = 0;
+    const restoredForNotification = new Set<string>(restored);
     if (bumpedDeviceVersions.size > 0) {
       const trackedIds = new Set(deps.getTrackedControllerIds());
       const bumpedDeviceIds = new Set(bumpedDeviceVersions.keys());
@@ -251,12 +262,9 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
         if (!deps.reconcileConsentAuth && (droppedSet.has(deviceId) || !trackedIds.has(deviceId))) {
           deps.onControllerGone?.(deviceId);
         }
-        if (droppedSet.has(deviceId)) {
+        if (droppedSet.has(deviceId) || !trackedIds.has(deviceId)) {
           droppedStaleRestoredCount += 1;
-          deps.invalidatePluginSync?.(deviceId);
-          deps.noteControllerAccessAllowed(deviceId);
-          deps.log?.info(`access revoked and restored externally for controller ${ref(deviceId)}`);
-        } else if (!trackedIds.has(deviceId)) {
+          restoredForNotification.add(deviceId);
           deps.invalidatePluginSync?.(deviceId);
           deps.noteControllerAccessAllowed(deviceId);
           deps.log?.info(`access revoked and restored externally for controller ${ref(deviceId)}`);
@@ -273,6 +281,7 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
 
     if (restored.length > 0 || droppedStaleRestoredCount > 0) {
       for (const deviceId of restored) deps.noteControllerAccessAllowed(deviceId);
+      for (const deviceId of restoredForNotification) deps.onPeerRestored?.(deviceId);
       client.sendPresence({ remoteControlEnabled: current.remoteControlEnabled });
       if (restored.length > 0) {
         deps.log?.info(`access restored for ${restored.length} controller(s) (external settings change)`);
@@ -285,6 +294,7 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
     refreshBaseline,
     setRemoteDesktopEnabledBaseline,
     setRemoteTerminalEnabledBaseline,
+    markControllerRestoredBaseline,
     poll,
   };
 }

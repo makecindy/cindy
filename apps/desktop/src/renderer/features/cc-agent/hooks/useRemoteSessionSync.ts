@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
 
 import { localDeviceControl, useLocalControlEpoch } from '@/features/device-link/localDeviceControl';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { createLogger } from '@/lib/logger';
 import { createRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -276,10 +277,12 @@ export function useRemoteSessionSync(
     setContent({ sessionId, deviceId, state: 'syncing' });
     if (controlEpoch === null) return;
     const control = localDeviceControl();
+    const isPeerRevoked = () => !isScopedPeer(deviceId) && revokedDevicesStore.has(deviceId);
+    let peerRevoked = isPeerRevoked();
     let relayAvailable: boolean | undefined;
     let peerAvailable = remoteProjectsStore.getDeviceIds().includes(deviceId);
     let peerResponsive: boolean | undefined;
-    const canRead = () => control.epoch(deviceId) === controlEpoch && relayAvailable !== false && peerAvailable && peerResponsive !== false;
+    const canRead = () => control.epoch(deviceId) === controlEpoch && !isPeerRevoked() && relayAvailable !== false && peerAvailable && peerResponsive !== false;
     const subscription = createRemoteSessionSubscription(deviceId, sessionId);
     let disposed = false;
     const subscribe = async () => {
@@ -348,6 +351,13 @@ export function useRemoteSessionSync(
       recovery.invalidate(canRead());
       if (canRead()) engine.handleOnline();
     });
+    const offRevoked = revokedDevicesStore.subscribe(() => {
+      const revoked = isPeerRevoked();
+      if (peerRevoked === revoked) return;
+      peerRevoked = revoked;
+      recovery.invalidate(canRead());
+      if (!revoked && canRead()) engine.handleOnline();
+    });
     const offPeerReset = window.electronAPI.deviceLink.onPeerLinkReset?.((p) => {
       if (p.deviceId !== deviceId) return;
       recovery.invalidate(relayAvailable !== false && peerAvailable !== false && peerResponsive !== false);
@@ -364,12 +374,13 @@ export function useRemoteSessionSync(
       engine.handleOnline();
     });
     const offPresence = window.electronAPI.deviceLink.onPresenceChanged((snap) => {
-      if (snap.deviceId === deviceId) {
-        const available = snap.online && snap.remoteControlEnabled;
-        const changed = peerAvailable !== available;
-        peerAvailable = available;
-        if (changed) recovery.invalidate(canRead());
-      }
+      if (snap.deviceId !== deviceId) return;
+      const available = snap.online && snap.remoteControlEnabled;
+      const changed = peerAvailable !== available;
+      peerAvailable = available;
+      if (changed) recovery.invalidate(canRead());
+      if (!available || isPeerRevoked()) return;
+      if (!changed && recovery.isReady()) return;
       engine.handlePresence(snap.deviceId, snap.online);
     });
     const offResponsiveness = window.electronAPI.deviceLink.onResponsivenessChanged((p) => {
@@ -393,6 +404,7 @@ export function useRemoteSessionSync(
       disposed = true;
       recovery.dispose();
       offDevices();
+      offRevoked();
       offStatus();
       offPresence();
       offResponsiveness();

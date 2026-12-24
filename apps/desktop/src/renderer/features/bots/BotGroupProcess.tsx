@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { isScopedPeer, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { projectBotGroupProcess, readBotGroupProcessMessages, type BotGroupProcessRef, type BotGroupProcessMessage, type BotGroupMemberView } from '../../../shared/botGroupChat';
 import { WorkGroupBlock, TeammateWorkSegment, type WorkGroupChild } from '@/components/chat/WorkGroupBlock';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
@@ -8,6 +8,7 @@ import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { createRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { useBotProfiles } from './botStore';
 import { companionRunsHere } from './companionCloudPresentation';
@@ -69,11 +70,18 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
     let refreshPending = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const subscription = deviceId ? createRemoteSessionSubscription(deviceId, process.sessionId) : undefined;
+    const isPeerRevoked = () => !!deviceId && !isScopedPeer(deviceId) && revokedDevicesStore.has(deviceId);
     let closed = false;
     let peerAvailable: boolean | undefined;
     const stopUpdates = () => { if (closed) return; closed = true; clearTimeout(timer); off(); recoveryOffs.forEach(off => off?.()); subscription?.release(); if (current()) setSubscriptionFailed(false); };
     const refresh = () => {
       if (!current() || closed) return;
+      if (isPeerRevoked()) {
+        setResult(previous => ({ messages: previous?.messages ?? [], failed: true }));
+        setSubscriptionFailed(true);
+        setLoading(false);
+        return;
+      }
       if (reading) { refreshPending = true; return; }
       clearTimeout(timer);
       reading = true;
@@ -106,7 +114,7 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
         if (isDataOwnerPushCurrent(stamp)) changed(sessionId);
       });
     const recover = () => {
-      if (!current() || closed) return;
+      if (!current() || closed || isPeerRevoked()) return;
       void subscription?.subscribe({ reuse: true }).then(() => {
         if (current() && !closed) setSubscriptionFailed(false);
         changed(process.sessionId);
@@ -117,6 +125,7 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
         }
       });
     };
+    let peerRevoked = isPeerRevoked();
     const recoveryOffs = deviceId ? [
       window.electronAPI.deviceLink.onPeerLinkReset?.(p => {
         if (p.deviceId === deviceId) recover();
@@ -126,7 +135,7 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
         const available = p.online && p.remoteControlEnabled;
         const recovered = available && peerAvailable !== true;
         peerAvailable = available;
-        if (recovered) recover();
+        if (recovered && !isPeerRevoked()) recover();
       }),
       window.electronAPI.deviceLink.onResponsivenessChanged?.(p => {
         if (p.deviceId === deviceId && !p.unresponsive && p.recovered !== false) recover();
@@ -136,13 +145,33 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
         if (p.status === 'stopped') peerAvailable = false;
         if (p.status === 'online' || p.directDataDeviceIds?.includes(deviceId)) recover();
       }),
+      revokedDevicesStore.subscribe(() => {
+        if (!current() || closed) return;
+        const revoked = isPeerRevoked();
+        if (peerRevoked === revoked) return;
+        peerRevoked = revoked;
+        if (revoked) {
+          peerAvailable = false;
+          setSubscriptionFailed(true);
+          setLoading(false);
+        } else {
+          recover();
+        }
+      }),
     ] : [];
-    void subscription?.subscribe().then(() => {
-      if (current() && !closed) peerAvailable ??= true;
-    }).catch(() => {
-      if (current() && !closed) { peerAvailable = false; setSubscriptionFailed(true); }
-    });
-    refresh();
+    if (isPeerRevoked()) {
+      peerAvailable = false;
+      setSubscriptionFailed(true);
+      setResult(previous => ({ messages: previous?.messages ?? [], failed: true }));
+      setLoading(false);
+    } else {
+      void subscription?.subscribe().then(() => {
+        if (current() && !closed) peerAvailable ??= true;
+      }).catch(() => {
+        if (current() && !closed) { peerAvailable = false; setSubscriptionFailed(true); }
+      });
+      refresh();
+    }
     return () => {
       cancelled = true;
       stopUpdates();

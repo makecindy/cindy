@@ -1621,4 +1621,41 @@ describe('controlled routed catalog continuity', () => {
     resolveLiveSibling({ ok: true, result: { availableModels: [{ id: 'live-ok' }] } });
     await expect(liveSibling).resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'live-ok' }] } });
   });
+
+  it('returns ACCESS_REVOKED on live-only read when the request invalidates the target fence', async () => {
+    for (let i = 0; i < 1024; i++) captureProviderMetadataContinuityScope(`cap-fill-self-${i}`);
+    let allowed = true;
+    const deniedPayload: InvokeResultPayload = {
+      ok: false,
+      error: { code: 'ACCESS_REVOKED', message: 'revoked' },
+    };
+    await expect(
+      read(
+        'self-invalidated-live',
+        'maker:provider:list',
+        [],
+        async () => {
+          invalidate('self-invalidated-live');
+          allowed = false;
+          return deniedPayload;
+        },
+        () => allowed,
+      ),
+    ).resolves.toEqual(deniedPayload);
+
+    let allowedThrown = true;
+    await expect(
+      read(
+        'self-invalidated-live-thrown',
+        'maker:provider:list',
+        [],
+        async () => {
+          invalidate('self-invalidated-live-thrown');
+          allowedThrown = false;
+          throw Object.assign(new Error('[ACCESS_REVOKED] revoked'), { code: 'ACCESS_REVOKED' });
+        },
+        () => allowedThrown,
+      ),
+    ).rejects.toThrow('ACCESS_REVOKED');
+  });
 });
