@@ -439,6 +439,18 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     }
   });
 
+  it('reuses the same companion topic for later replies and keeps another root independent', async () => {
+    const topic = { botId: 'bot', rootSessionId: 'chat', rootClientId: 'a', threadSessionId: 'one' };
+    const first = await openDmThreadTab({ ...topic, focusMessageId: 'second' });
+    const other = await openDmThreadTab({ ...topic, rootClientId: 'b', threadSessionId: 'two', focusMessageId: 'fourth' });
+    expect(other).not.toBe(first);
+    expect(await openDmThreadTab({ ...topic, focusMessageId: 'third' })).toBe(first);
+    const tabs = getBucket('chat').tabs;
+    expect(tabs).toHaveLength(2);
+    expect(tabs.find(tab => tab.id === first)?.state).toMatchObject({ ...topic, focusMessageId: 'third' });
+    expect(tabs.find(tab => tab.id === other)?.state).toMatchObject({ threadSessionId: 'two', focusMessageId: 'fourth' });
+  });
+
   it('opens, deduplicates, and focuses popped-out windows for companion DM topic tabs', async () => {
     const tabId = await openDmThreadTab({
       botId: 'bot-1',

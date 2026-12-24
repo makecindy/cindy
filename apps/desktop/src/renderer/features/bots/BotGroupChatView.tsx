@@ -67,7 +67,7 @@ import type {
 } from '../../../shared/botGroupChat';
 import { botGroupQuoteFromMessage, isBotGroupMessageEditable, isBotGroupMessageQuotable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
 import { useBotGroupMessageEdit } from './useBotGroupMessageEdit';
-import { canMentionAllInBotGroup } from './botGroupPresentation';
+import { canMentionAllInBotGroup, type BotGroupMentionContextInput } from './botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
 import { BotChatContentActions } from './BotChatContentActions';
 import { useRegisterContentHeader } from '../feature-context';
@@ -2149,7 +2149,18 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           executor: runsOn ? { deviceName, ...(runsOn.here ? { here: true } : {}), ...(runsOn.model ? { model: runsOn.model } : {}) } : undefined }] : [];
       })
     : []), [group, memberById, workTargets, remoteDevices]);
-  const speakers = allSpeakers.filter(speaker => speaker.threadRootId === null || (!speaker.sourceMessageId && !speaker.threadRootId));
+  const speakers = useMemo(
+    () => allSpeakers.filter(speaker => speaker.threadRootId === null || (!speaker.sourceMessageId && !speaker.threadRootId)),
+    [allSpeakers],
+  );
+  const mentionContext = useMemo<BotGroupMentionContextInput>(() => ({
+    mode: 'group',
+    messages: group?.messages ?? [],
+    quoteMessageId: quoteDraft?.messageId ?? null,
+    quoteAuthorName: quoteDraft?.authorName ?? null,
+    activeSpeakerIds: speakers.map(speaker => speaker.member.botId),
+    topicText: [group?.name, group?.topic].filter(Boolean).join(' '),
+  }), [group?.messages, group?.name, group?.topic, quoteDraft?.authorName, quoteDraft?.messageId, speakers]);
   const liveEntries = interleaveBotGroupWork(displayRows.map(row => row.outbox?.messageId
     ? { ...row, serverMessageId: row.outbox.messageId } : row), !separate && !accessRefused && !sharing && !group?.archived && !group?.dissolvedAt ? speakers : []);
   const viewportEntries = liveEntries.map(entry => {
@@ -2571,6 +2582,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                 />
               </div>
             ) : <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
+            mentionContext={mentionContext}
             groupId={group.id}
             conversationKind={direct ? 'direct' : undefined}
             topicMode={topicMode}

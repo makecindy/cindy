@@ -46,45 +46,74 @@ const gzipAsync = promisify(gzip);
 const INLINE_PAYLOAD_BYTES = 64 * 1024;
 const PREFERRED_UPLOAD_CHUNK_BYTES = 64 * 1024;
 const UPLOAD_SLOTS_PER_PEER = 4;
+const REPLY_SLOTS_PER_PEER = 6;
 const UPLOAD_WINDOW_START = 2;
 const UPLOAD_SLOW_CHUNK_MS = 10_000;
 const UPLOAD_CHUNK_RETRIES = 2;
 const UPLOAD_RETRY_BASE_MS = 500;
 
-class UploadSlots {
+class PeerSlots {
   private used = 0;
-  private readonly waiting: Array<() => void> = [];
+  private readonly waiting = new Set<() => void>();
 
-  async acquire(): Promise<void> {
-    if (this.used < UPLOAD_SLOTS_PER_PEER) {
+  constructor(private readonly limit: number) {}
+
+  acquire(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    if (this.used < this.limit) {
       this.used += 1;
-      return;
+      return Promise.resolve();
     }
-    await new Promise<void>((resolve) => this.waiting.push(resolve));
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        if (!this.waiting.delete(grant)) return;
+        signal?.removeEventListener('abort', onAbort);
+        reject(signal?.reason);
+      };
+      const grant = () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      this.waiting.add(grant);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   release(): void {
-    const next = this.waiting.shift();
-    if (next) next();
-    else this.used -= 1;
+    const next = this.waiting.values().next().value;
+    if (next) {
+      this.waiting.delete(next);
+      next();
+    } else {
+      this.used -= 1;
+    }
   }
 }
-const uploadSlots = new WeakMap<RemoteAgentPoller, UploadSlots>();
+const uploadSlots = new WeakMap<RemoteAgentPoller, PeerSlots>();
+const replySlots = new WeakMap<RemoteAgentPoller, PeerSlots>();
 
 const MAX_LINE_BYTES = 64 * 1024 * 1024;
 const CLOSE_DRAIN_MS = 5_000;
 const MAX_REPLY_DELIVER_ATTEMPTS = 30;
 const MAX_PUSH_DELIVER_ATTEMPTS = 30;
 const deliveryGates = new WeakMap<RemoteAgentPoller, RemoteAgentDeliveryGate>();
+const bulkDeliveryGates = new WeakMap<RemoteAgentPoller, RemoteAgentDeliveryGate>();
 
 export class RemoteAgentRemoteError extends Error {
   readonly info: RemoteAgentErrorInfo;
+  readonly code?: 'UNSUPPORTED_CAPABILITY';
+  readonly capability?: 'manualCompact';
 
   constructor(raw: RemoteAgentErrorInfo, readonly phase?: 'start') {
     const info = readRemoteAgentErrorInfo(raw);
     super(info.message || info.code);
     this.info = info;
     this.name = info.name ?? 'RemoteAgentRemoteError';
+    if (info.code === 'UNSUPPORTED_CAPABILITY') this.code = info.code;
+    if (info.code === 'UNSUPPORTED_CAPABILITY' && info.name === 'NotSupportedError'
+      && info.message.startsWith("Capability 'manualCompact' not supported")) {
+      this.capability = 'manualCompact';
+    }
   }
 }
 
@@ -168,6 +197,7 @@ export class RemoteAgentRunClient implements PolledRun {
   private readonly inflight = new Map<string, AbortController>();
   private readonly deliveryAbort = new AbortController();
   private readonly deliveryGate: RemoteAgentDeliveryGate;
+  private readonly bulkDeliveryGate: RemoteAgentDeliveryGate;
 
   private readonly invoke: RemoteAgentInvoke;
 
@@ -186,6 +216,9 @@ export class RemoteAgentRunClient implements PolledRun {
     let gate = deliveryGates.get(poller);
     if (!gate) { gate = new RemoteAgentDeliveryGate(); deliveryGates.set(poller, gate); }
     this.deliveryGate = gate;
+    let bulkGate = bulkDeliveryGates.get(poller);
+    if (!bulkGate) { bulkGate = new RemoteAgentDeliveryGate(); bulkDeliveryGates.set(poller, bulkGate); }
+    this.bulkDeliveryGate = bulkGate;
     this.drained = new Promise<void>((resolve) => {
       this.markDrained = resolve;
     });
@@ -248,7 +281,7 @@ export class RemoteAgentRunClient implements PolledRun {
   private async uploadChunks(chunks: number, chunk: (index: number) => string, uploadId: string,
     requireOpen: () => void, invoke: RemoteAgentInvoke): Promise<void> {
     let slots = uploadSlots.get(this.poller);
-    if (!slots) { slots = new UploadSlots(); uploadSlots.set(this.poller, slots); }
+    if (!slots) { slots = new PeerSlots(UPLOAD_SLOTS_PER_PEER); uploadSlots.set(this.poller, slots); }
     let window = Math.min(UPLOAD_WINDOW_START, chunks);
     let failure: { error: unknown } | null = null;
     const running = new Set<Promise<void>>();
@@ -374,7 +407,7 @@ export class RemoteAgentRunClient implements PolledRun {
 
   async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal,
     onDispatch?: () => void, assertScheduledModelCurrent?: () => void, cancelBeforeWrite = false,
-    onRequestWritten?: () => void): Promise<unknown> {
+    onRequestWritten?: () => void, authorizeDispatch?: () => Promise<void>): Promise<unknown> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on the other computer.');
     if (method === 'abort' || method === 'requestGracefulStop') this.sendGeneration += 1;
     if (method === 'setModel') this.modelGeneration += 1;
@@ -416,16 +449,22 @@ export class RemoteAgentRunClient implements PolledRun {
     void result.catch(() => undefined);
     try {
       const payload = await this.payload(args, this.newId(), requireActive);
+      if (authorizeDispatch) await authorizeDispatch();
       requireActive();
       const schedule = method === 'setModel' ? currentScheduledModelDispatch() : undefined;
       const retrySignal = schedule?.signal && signal
         ? AbortSignal.any([schedule.signal, signal])
         : schedule?.signal ?? signal;
+      const compactPreSend = method === 'compactSession' && onDispatch ? () => {
+        requireActive();
+        onDispatch();
+      } : undefined;
       const dispatch = (retry: boolean) => this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
         ...(sendMethod || onRequestWritten ? { onRequestWritten: () => {
           requestWritten = true;
           onRequestWritten?.();
         } } : {}),
+        ...(compactPreSend && { preSend: compactPreSend }),
         ...((retry || cancelBeforeWrite) && retrySignal ? { cancelBeforeWrite: retrySignal } : {}),
         ...(assertScheduledModelCurrent && method === 'setModel' ? {
           assertScheduledModelCurrent: requireActive,
@@ -695,10 +734,25 @@ export class RemoteAgentRunClient implements PolledRun {
       if (this.closed || signal.aborted) return;
       try {
         const requireActive = () => { if (signal.aborted) throw signal.reason; };
-        const invoke: RemoteAgentInvoke = args => this.deliveryGate.invoke(() => this.invoke(args), signal);
-        payload ??= await this.payload(reply, uploadId, requireActive, invoke);
+        const uploadInvoke: RemoteAgentInvoke = args => this.bulkDeliveryGate.invoke(() => this.invoke(args), signal);
+        payload ??= await this.payload(reply, uploadId, requireActive, uploadInvoke);
         requireActive();
-        await invoke([{ op: 'reply', runId: this.runId, requestId, payload }]);
+        const bulkReply = reply.type === 'http' || 'uploadId' in payload;
+        const replyInvoke: RemoteAgentInvoke = args => (bulkReply ? this.bulkDeliveryGate : this.deliveryGate)
+          .invoke(() => this.invoke(args), signal);
+        if (bulkReply) {
+          let slots = replySlots.get(this.poller);
+          if (!slots) { slots = new PeerSlots(REPLY_SLOTS_PER_PEER); replySlots.set(this.poller, slots); }
+          await slots.acquire(signal);
+          try {
+            requireActive();
+            await replyInvoke([{ op: 'reply', runId: this.runId, requestId, payload }]);
+          } finally {
+            slots.release();
+          }
+        } else {
+          await replyInvoke([{ op: 'reply', runId: this.runId, requestId, payload }]);
+        }
         return;
       } catch (error) {
         if (payload) this.recordInvokeTimeout(error, 'reply-invoke-timeout', () => ({ requestRef: requestId.slice(0, 8), attempt }));

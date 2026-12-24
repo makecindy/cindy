@@ -338,6 +338,96 @@ describe('outbound invoke admission', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  it('keeps remote-agent HTTP reply and upload bursts from starving push and poll on the same physical host', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+    const pending: Promise<unknown>[] = [];
+    const peers = ['dev-b', providerShareHostPeer('share-a', 'dev-b'), providerShareHostPeer('share-b', 'dev-b')];
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack(['provider-share-v1']);
+      for (let n = 0; n < 4; n++) {
+        pending.push(h.client.invoke(peers[n % peers.length], { channel: 'maker:agent:status', args: [] }).catch(e => e));
+      }
+      pending.push(h.client.invoke('dev-b', { channel: 'file-browser:remote-op', args: [{ op: 'stat' }] }).catch(e => e));
+      pending.push(h.client.invoke(peers[1], {
+        channel: REMOTE_AGENT_CHANNEL,
+        args: [{ op: 'upload', uploadId: 'up-1', index: 0, data: 'eA==' }],
+      }).catch(e => e));
+      for (let n = 0; n < 12; n++) {
+        pending.push(h.client.invoke(peers[n % peers.length], {
+          channel: REMOTE_AGENT_CHANNEL,
+          args: [{ op: 'reply', runId: `run-${n}`, requestId: `req-${n}`, payload: { json: { type: 'http', status: 200, headers: [] } } }],
+        }).catch(e => e));
+      }
+      const push = h.client.invoke(peers[1], {
+        channel: REMOTE_AGENT_CHANNEL,
+        args: [{ op: 'push', runId: 'codex-run', seq: 1, frames: [{ connId: 'c1', kind: 'message', data: '{}' }] }],
+      });
+      const poll = h.client.invoke('dev-b', {
+        channel: REMOTE_AGENT_CHANNEL,
+        args: [{ op: 'poll', runs: [{ runId: 'codex-run', cursor: 0 }] }],
+      });
+      pending.push(push.catch(e => e), poll.catch(e => e));
+      await vi.advanceTimersByTimeAsync(0);
+      const sentInvokes = h.current().sent.filter(frame => frame.kind === 'invoke');
+      const bulkSent = sentInvokes.filter(frame => {
+        const p = frame.payload as InvokePayload;
+        const req = p.args?.[0] as { op?: string } | undefined;
+        return p.channel === 'file-browser:remote-op'
+          || (p.channel === REMOTE_AGENT_CHANNEL && (req?.op === 'upload' || req?.op === 'reply'));
+      });
+      expect(bulkSent).toHaveLength(6);
+      const pushFrame = sentInvokes.find(frame => ((frame.payload as InvokePayload).args?.[0] as { op?: string } | undefined)?.op === 'push');
+      const pollFrame = sentInvokes.find(frame => ((frame.payload as InvokePayload).args?.[0] as { op?: string } | undefined)?.op === 'poll');
+      expect(pushFrame).toBeDefined();
+      expect(pollFrame).toBeDefined();
+      const answer = (frame: Envelope) => h.current().push({
+        v: PROTOCOL_VERSION, kind: 'invoke-result', id: frame.id, src: frame.dst, dst: 'dev-self',
+        ...(frame.providerShare ? { providerShare: { ...frame.providerShare, source: { role: 'host' }, target: { role: 'guest', memberId: 'member' } } } : {}),
+        payload: { ok: true, result: {} },
+      });
+      answer(pushFrame!);
+      answer(pollFrame!);
+      await expect(Promise.all([push, poll])).resolves.toEqual([{ ok: true, result: {} }, { ok: true, result: {} }]);
+    } finally { h.client.stop(); await Promise.allSettled(pending); vi.useRealTimers(); }
+  });
+
+  it('bounds host background remote-agent HTTP replies so background push and poll are admitted immediately', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+    const pending: Promise<unknown>[] = [];
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      for (let n = 0; n < 6; n++) {
+        pending.push(h.client.invoke('dev-b', {
+          channel: REMOTE_AGENT_CHANNEL,
+          args: [{ op: 'reply', runId: `host-run-${n}`, requestId: `host-req-${n}`, payload: { json: { type: 'http', status: 200, headers: [] } } }],
+        }, 30_000, { background: true }).catch(e => e));
+      }
+      const push = h.client.invoke('dev-b', {
+        channel: REMOTE_AGENT_CHANNEL,
+        args: [{ op: 'push', runId: 'host-run-0', seq: 1, frames: [{ connId: 'c1', kind: 'message', data: '{}' }] }],
+      }, 30_000, { background: true });
+      const poll = h.client.invoke('dev-b', {
+        channel: REMOTE_AGENT_CHANNEL,
+        args: [{ op: 'poll', runs: [{ runId: 'host-run-0', cursor: 0 }] }],
+      }, 30_000, { background: true });
+      pending.push(push.catch(e => e), poll.catch(e => e));
+      await vi.advanceTimersByTimeAsync(0);
+      const sentInvokes = h.current().sent.filter(frame => frame.kind === 'invoke');
+      const sentOps = sentInvokes.map(frame => ((frame.payload as InvokePayload).args?.[0] as { op?: string } | undefined)?.op);
+      expect(sentOps.filter(op => op === 'reply')).toHaveLength(2);
+      const pushFrame = sentInvokes.find(frame => ((frame.payload as InvokePayload).args?.[0] as { op?: string } | undefined)?.op === 'push');
+      const pollFrame = sentInvokes.find(frame => ((frame.payload as InvokePayload).args?.[0] as { op?: string } | undefined)?.op === 'poll');
+      expect(pushFrame).toBeDefined();
+      expect(pollFrame).toBeDefined();
+      for (const frame of [pushFrame!, pollFrame!]) {
+        h.current().push({ v: PROTOCOL_VERSION, kind: 'invoke-result', id: frame.id, src: frame.dst, dst: 'dev-self', payload: { ok: true, result: {} } });
+      }
+      await expect(Promise.all([push, poll])).resolves.toEqual([{ ok: true, result: {} }, { ok: true, result: {} }]);
+    } finally { h.client.stop(); await Promise.allSettled(pending); vi.useRealTimers(); }
+  });
+
   it.each([
     ['list', { collectionId: 'teammates' }, 'teammates'],
     ['get', { ref: { collectionId: 'plugins' } }, 'plugins'],
@@ -17650,15 +17740,26 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       ws.push({ ...retry!, src: 'phone' });
       await vi.advanceTimersByTimeAsync(1);
       h.client.sendInvokeResult('phone', 'old', { ok: true, result: [] });
-      for (let i = 1; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) h.client.sendPush('phone', 'local-db:messages:created', { i });
+      const liveReplyIds = Array.from({ length: MAX_TRANSPORT_PENDING_MESSAGES - 1 }, (_, i) => `live-${i}`);
+      for (const id of liveReplyIds) h.client.sendInvokeResult('phone', id, { ok: true, result: id });
       now += 3_999;
       expect(() => h.client.sendInvokeResult('phone', 'live', { ok: true, result: 1 })).toThrow(/buffer is full/);
       now += 2;
       const before = ws.sent.length;
       await open('phone', 'stream2');
       h.client.sendInvokeResult('phone', 'deferred', { ok: true, result: [] });
+      expect(h.client.hasPendingInvokeResult('phone', 'deferred')).toBe(false);
       h.client.sendInvokeResult('phone', 'latest', { ok: true, result: 2 });
-      expect(ws.sent.slice(before).filter(e => e.kind === 'invoke-result').map(e => e.id)).toEqual(['latest']);
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES && h.client.getReliableSendQueueDepth('phone') > 0; i++) {
+        const { streamId, seq } = parseTransportPayload(ws.sent.filter(e => parseTransportPayload(e.payload)).at(-1)!.payload)!.meta;
+        ws.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'phone', payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId, ackSeq: seq },
+        } });
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(h.client.getReliableSendQueueDepth('phone')).toBe(0);
+      const delivered = ws.sent.slice(before).filter(e => e.kind === 'invoke-result').map(e => e.id);
+      expect([...new Set(delivered)]).toEqual([...liveReplyIds, 'latest']);
     } finally {
       h.client.stop();
       vi.useRealTimers();
