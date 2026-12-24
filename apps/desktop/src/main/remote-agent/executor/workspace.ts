@@ -220,16 +220,17 @@ function assignedVariableValue(
   upTo: number,
   name: string,
   isCode: (index: number) => boolean,
-): string | undefined {
+): { value: string | undefined; exported: boolean } {
   type Scope = {
+    exported: boolean;
     segmentStart: number;
     value: string | undefined;
     status: boolean | undefined;
     connector: string;
   };
-  let scope: Scope = { segmentStart: start, value: undefined, status: undefined, connector: '' };
+  let scope: Scope = { segmentStart: start, exported: false, value: undefined, status: undefined, connector: '' };
   const parents: Array<{ scope: Scope; close: string }> = [];
-  const assignment = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/;
+  const assignment = /^\s*(export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/;
   const continuations = new Set<number>();
   for (const token of command.slice(start, upTo).matchAll(/&&|\|\||[;&|()\n\x60]/g)) {
     const index = start + token.index;
@@ -242,7 +243,7 @@ function assignedVariableValue(
     const parent = parents.at(-1);
     if (operator === '(' || (operator === '\x60' && parent?.close !== operator)) {
       parents.push({ scope, close: operator === '(' ? ')' : operator });
-      scope = { segmentStart: index + 1, value: scope.value, status: undefined, connector: '' };
+      scope = { segmentStart: index + 1, exported: scope.exported, value: scope.value, status: undefined, connector: '' };
       continue;
     }
     if (operator === ')' || operator === '\x60') {
@@ -267,16 +268,23 @@ function assignedVariableValue(
       const assigned = prefix && readAssignedValue(segment + operator, prefix[0].length, segment.length + 1);
       const standalone = assigned && assigned.end <= segment.length && !segment.slice(assigned.end).trim();
       const synchronous = operator !== '&' && operator !== '|' && scope.connector !== '|';
-      if (executes && standalone && synchronous && prefix?.[1] === name) scope.value = assigned.value;
       const simple = segment.trim();
-      scope.status = executes && synchronous && (standalone || /^(?:true|:|false)$/.test(simple))
+      const exportName = /^export\s+([A-Za-z_][A-Za-z0-9_]*)$/.exec(simple);
+      if (executes && synchronous) {
+        if (standalone && prefix?.[2] === name) {
+          scope.value = assigned.value;
+          if (prefix[1]) scope.exported = true;
+        }
+        if (exportName?.[1] === name) scope.exported = true;
+      }
+      scope.status = executes && synchronous && (standalone || exportName || /^(?:true|:|false)$/.test(simple))
         ? simple !== 'false'
         : undefined;
     }
     scope.segmentStart = index + operator.length;
     scope.connector = operator;
   }
-  return scope.value;
+  return scope;
 }
 
 function variableSuffixReachesPathBoundary(
@@ -1362,13 +1370,21 @@ export class ExecutorWorkspace {
       const payloadStart = nested && state.payloadScript ? state.payloadStart : 0;
       const variableValue = (name: string): string | undefined => {
         const scanner = contextAt(payloadStart);
-        return assignedVariableValue(text, payloadStart, upTo, name, (index) => {
+        const local = assignedVariableValue(text, payloadStart, upTo, name, (index) => {
           advanceState(scanner, index);
           if (scanner.escaped) return false;
           return payloadStart
             ? scanner.payloadStart === payloadStart && scanner.payloadScript && scanner.innerQuote === 'none'
             : scanner.quote === 'none';
         });
+        if (!payloadStart || local.value !== undefined) return local.value;
+        const outer = contextAt(0);
+        const parent = assignedVariableValue(text, 0, payloadStart, name, (index) => {
+          advanceState(outer, index);
+          return !outer.escaped && outer.quote === 'none';
+        });
+        // A known shell-local assignment leaves the variable unset in the child.
+        return parent.exported || parent.value === undefined ? parent.value : '';
       };
       const outerClose = nested ? (state.quote === 'single' ? "'" : '"') : undefined;
       return variableSuffixReachesPathBoundary(text, expansion, variableValue, outerClose, (index, quoted) => {

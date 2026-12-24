@@ -702,6 +702,12 @@ describe('remote provider file paths', () => {
     ['quoted continuation with an empty value', 'gap=; part=; cat "@"$gap"${part}"/file', 'project'],
     ['quoted continuation with a name', 'gap=; part=-backup; cat "@"$gap"$part"/file', 'p-backup'],
     ['nested quoted continuation', `bash -c 'gap=; part=/sub; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['inherited directory', `export part=/sub; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['unexported name', `part=-backup; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project'],
+    ['child override', `export part=/sub; bash -c 'gap=; part=-backup; cat "@"$gap"$part"/file'`, 'p-backup'],
+    ['explicit empty override', `export part=-backup; bash -c 'gap=; part=; cat "@"$gap"$part"/file'`, 'project'],
+    ['export followed by reassignment', `export part=-backup; part=/sub; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['short-circuited export', `part=-backup; false && export part=-backup; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project'],
     ['consecutive expansions', 'suffix=; tail=-backup; cat "@"${suffix}${tail}/file', 'p-backup'],
   ])('maps and reads the Bash path after %s', async (_case, script, destination) => {
     const { parent, workingDir, workspace, executor } = setup(path.join(root, 'project'));
