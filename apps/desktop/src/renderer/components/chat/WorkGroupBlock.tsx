@@ -69,6 +69,7 @@ export type WorkGroupChild =
       key: string;
       toolCalls: ChatMessage[];
       resultMap: Map<string, string>;
+      resultIsErrorMap?: Map<string, boolean>;
       settledIds: Set<string>;
     }
   | { kind: 'thinking'; key: string; message: ChatMessage }
