@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { promises as fs } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { utilityProcess } from 'electron';
@@ -13,9 +13,12 @@ import * as desktopRuntime from '../sessionImportRuntime.desktop';
 
 installImportRuntime(desktopRuntime);
 
-const fixtures = vi.hoisted(() => ({ sessions: [] as SourceSession[] }));
+const fixtures = vi.hoisted(() => ({ sessions: [] as SourceSession[], otherList: vi.fn(() => ({ sessions: [], internalCount: 0 })) }));
 vi.mock('../sources/index.js', () => ({
-  SOURCE_ADAPTERS: [{ id: 'codex', label: 'Codex', list: () => ({ sessions: fixtures.sessions, internalCount: 0 }) }],
+  SOURCE_ADAPTERS: [
+    { id: 'codex', label: 'Codex', list: () => ({ sessions: fixtures.sessions, internalCount: 0 }) },
+    { id: 'pi', label: 'Pi', list: fixtures.otherList },
+  ],
 }));
 vi.mock('../../localDb/client/current.js', () => ({
   getCurrentDbClientUserId: () => 'fixture',
@@ -200,5 +203,36 @@ it('lists no other-tool sessions in an isolated development sandbox unless host 
     expect((await scanImportSources(true)).candidates.map(c => c.title)).toEqual(['Host task']);
   } finally {
     vi.unstubAllEnvs();
+  }
+});
+
+it('uses only fixture sources and fails closed when a fixture source is linked outside', async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'cindy-import-fixture-'));
+  try {
+    const root = await realpath(temp);
+    const home = path.join(root, 'home');
+    const external = path.join(root, 'external');
+    for (const directory of ['.codex', '.claude/projects']) {
+      await mkdir(path.join(home, directory), { recursive: true });
+    }
+    await mkdir(external);
+    await symlink(external, path.join(home, '.claude', 'skills'), 'junction');
+    await symlink(external, path.join(home, '.codex', 'skills'), 'junction');
+    fixtures.sessions = [
+      { source: 'codex', sourceSessionId: 'fixture', cwd: '', dialogue: true, title: 'Fixture task',
+        createdAt: 0, updatedAt: 1, archived: false, sizeBytes: 0, locator: '' },
+    ];
+    fixtures.otherList.mockClear();
+    vi.stubEnv('XDT_ISOLATED', '1');
+    vi.stubEnv('XDT_ISOLATED_HOST_HISTORY', '1');
+    vi.stubEnv('XDT_ISOLATED_HISTORY_FIXTURE_HOME', home);
+    expect((await scanImportSources(true)).candidates.map(c => c.id)).toEqual(['fixture']);
+    expect(fixtures.otherList).not.toHaveBeenCalled();
+    await symlink(external, path.join(home, '.codex', 'sessions'), 'junction');
+    expect((await scanImportSources(true)).candidates).toEqual([]);
+    expect(fixtures.otherList).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(temp, { recursive: true, force: true });
   }
 });

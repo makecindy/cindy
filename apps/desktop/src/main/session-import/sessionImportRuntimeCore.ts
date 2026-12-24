@@ -22,10 +22,15 @@ interface RuntimePorts<Codex, Media> {
   appPath(name: AppPath): string | null;
   dialogues(): string[];
   readsHostHistory?(): boolean;
+  fixtureHome?(): string | undefined;
 }
 
 export function readsHostImportHistory(env: Readonly<Record<string, string | undefined>>, packaged: boolean): boolean {
   return packaged || env.XDT_ISOLATED !== '1' || env.XDT_ISOLATED_HOST_HISTORY === '1';
+}
+
+export function isolatedImportFixtureHome(env: Readonly<Record<string, string | undefined>>, packaged: boolean): string | undefined {
+  return !packaged && env.XDT_ISOLATED === '1' ? env.XDT_ISOLATED_HISTORY_FIXTURE_HOME : undefined;
 }
 
 export function createSessionImportRuntimeCore<Codex, Media>(ports: RuntimePorts<Codex, Media>) {
@@ -89,6 +94,7 @@ export function createSessionImportRuntimeCore<Codex, Media>(ports: RuntimePorts
       return {
         userData: ports.appPath('userData'), appData: ports.appPath('appData'), dialogues: ports.dialogues(),
         readsHostHistory: ports.readsHostHistory?.() ?? true,
+        fixtureHome: ports.fixtureHome?.(),
       };
     },
   };

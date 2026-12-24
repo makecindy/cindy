@@ -15,6 +15,7 @@ import type {
   NormalizedImage,
   NormalizedMessage,
   ReadContext,
+  ScanContext,
   SourceAdapter,
   SourceListResult,
   SourceSession,
@@ -254,8 +255,8 @@ async function headSummary(file: string): Promise<{ title: string; cwd: string; 
   return { title, cwd, internal: false, ok: saw, cindy };
 }
 
-async function list(): Promise<SourceListResult> {
-  const root = resolveClaudeProjectsRoot();
+async function list(ctx: ScanContext): Promise<SourceListResult> {
+  const root = ctx.fixtureHome ? path.join(ctx.fixtureHome, '.claude', 'projects') : resolveClaudeProjectsRoot();
   const files = await walkFiles(root, (name) => name.endsWith('.jsonl'), {
     maxDepth: 1,
     skipDir: (name) => name === 'subagents' || name === 'tool-results',

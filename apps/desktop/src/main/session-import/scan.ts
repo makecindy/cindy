@@ -8,6 +8,7 @@ import { importExecution, importRuntime } from './sessionImportOwnership.js';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
 import { defaultClassifyEnv, groupFor, hiddenCategoryFor, isOwnEditionDialoguePath, isPeerEditionDialoguePath, type ClassifyEnv } from './classify.js';
+import { validateImportFixtureHome } from './importFixtureCore.js';
 import { peerEditionUserDataDirs } from './peerEditions.js';
 import { scanCandidateDirectories } from './scanCandidateDirectories.js';
 import { SOURCE_ADAPTERS } from './sources/index.js';
@@ -308,11 +309,17 @@ export function mergeScannedSessions(params: {
 async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> {
   const startedAt = Date.now();
   const paths = importRuntime().scanPaths();
-  const peerDirs = peerEditionUserDataDirs(paths.userData);
+  const fixtureRequested = paths.fixtureHome !== undefined;
+  const fixtureHome = paths.fixtureHome ? await validateImportFixtureHome(paths.fixtureHome) : undefined;
+  const peerDirs = fixtureRequested ? [] : peerEditionUserDataDirs(paths.userData);
   const env = defaultClassifyEnv({ appDataDir: paths.appData, dialogueRoots: paths.dialogues, peerEditionDirs: peerDirs, ownEditionDir: paths.userData });
-  const ctx = { homeDir: paths.homeDir ?? os.homedir(), cindyUserDataDir: paths.userData, peerEditionUserDataDirs: peerDirs };
+  const ctx = { homeDir: fixtureHome ?? paths.homeDir ?? os.homedir(), cindyUserDataDir: paths.userData, peerEditionUserDataDirs: peerDirs, fixtureHome };
+  const overrides = importExecution.getStore()?.sources;
+  const sources = fixtureRequested
+    ? (fixtureHome ? (overrides ?? SOURCE_ADAPTERS).filter(adapter => adapter.id === 'claude' || adapter.id === 'codex') : [])
+    : (overrides ?? (paths.readsHostHistory === false ? [] : SOURCE_ADAPTERS));
   const [settled, existing] = await Promise.all([
-    Promise.all((importExecution.getStore()?.sources ?? (paths.readsHostHistory === false ? [] : SOURCE_ADAPTERS)).map(async (adapter) => {
+    Promise.all(sources.map(async (adapter) => {
       try {
         return { adapter, result: await adapter.list(ctx), error: null as string | null };
       } catch (err) {
@@ -326,6 +333,7 @@ async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> 
   log.info('session import scan complete', {
     ms: Date.now() - startedAt,
     candidates: result.candidates.length,
+    ...(fixtureRequested ? { fixtureScope: fixtureHome ? 'active' : 'rejected' } : {}),
     hidden: result.hiddenCounts,
     errors: result.sourceErrors.map((e) => e.id),
   });

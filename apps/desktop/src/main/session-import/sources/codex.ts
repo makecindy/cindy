@@ -84,12 +84,14 @@ function resolveRolloutFile(
   recorded: string,
   threadId: string,
   byThread: Map<string, Array<{ file: string; mtimeMs: number; size: number }>>,
+  useRecordedPath: boolean,
 ): { file: string; size: number } | null {
   const candidates = byThread.get(threadId.toLowerCase()) ?? [];
   for (const p of [recorded, recorded ? `${recorded}.zst` : '']) {
     if (!p) continue;
     const hit = candidates.find((c) => path.resolve(c.file) === path.resolve(p));
     if (hit) return { file: hit.file, size: hit.size };
+    if (!useRecordedPath) continue;
     try {
       const st = fs.statSync(p);
       if (st.isFile() && st.size > 0) return { file: p, size: st.size };
@@ -187,7 +189,9 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
   let internalCount = 0;
   let unreadableCount = 0;
   const internalIds = new Set<string>();
-  const homes = scannedCodexHomes(discoverExternalCodexHomesSync(), ctx.peerEditionUserDataDirs ?? [], getDesktopCodexHome());
+  const homes = ctx.fixtureHome
+    ? [{ home: path.join(ctx.fixtureHome, '.codex'), peerEdition: false, ownEdition: false }]
+    : scannedCodexHomes(discoverExternalCodexHomesSync(), ctx.peerEditionUserDataDirs ?? [], getDesktopCodexHome());
   for (const { home, peerEdition, ownEdition } of homes) {
     const projectless = readProjectlessThreadIds(home);
     const index = readSessionIndex(home);
@@ -257,7 +261,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
       }
       const thread = normalizeThreadRow(home, dbPath, row, projectless, index);
       if (!thread) continue;
-      const file = resolveRolloutFile(thread.rolloutPath, id, byThread);
+      const file = resolveRolloutFile(thread.rolloutPath, id, byThread, !ctx.fixtureHome);
       if (!file) {
         unreadableCount += 1;
         continue;

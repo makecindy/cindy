@@ -87,7 +87,7 @@ it('keeps progress, creation, scan roots, media and Codex bound to the original 
   expect(await f.runtime.codex()).toBe(f.codex);
   expect(await f.runtime.media()).toBe(f.media);
   expect(await f.runtime.modelProvider('provider', 'model')).toBe('provider/model');
-  expect(f.runtime.scanPaths()).toEqual({ userData: '/profile', appData: null, dialogues: ['/workspace'], readsHostHistory: true });
+  expect(f.runtime.scanPaths()).toEqual({ userData: '/profile', appData: null, dialogues: ['/workspace'], readsHostHistory: true, fixtureHome: undefined });
 });
 
 it('keeps isolated development sandboxes away from other tools’ local history unless explicitly allowed', () => {

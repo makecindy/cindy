@@ -39,6 +39,7 @@ export interface ScanContext {
   homeDir: string;
   cindyUserDataDir: string | null;
   peerEditionUserDataDirs?: readonly string[];
+  fixtureHome?: string;
   signal?: AbortSignal;
 }
 
