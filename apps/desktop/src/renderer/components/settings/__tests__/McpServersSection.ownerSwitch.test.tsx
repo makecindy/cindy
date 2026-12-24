@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { McpServersSection } from '../McpServersSection';
 import { __testing, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { CustomMcpConfig } from '@/../shared/customMcp';
@@ -47,4 +47,40 @@ it('does not keep the previous owner list when the new owner fetch fails', async
   act(() => setDataOwnerGeneration('owner-b', 2));
   await waitFor(() => expect(listCustomMcpServers).toHaveBeenCalledTimes(2));
   expect(screen.queryByText('owner-a-server')).toBeNull();
+});
+
+it('reports a failed first read and restores the list on retry', async () => {
+  const listCustomMcpServers = vi.fn()
+    .mockRejectedValueOnce(new Error('MCP header credentials are unreadable'))
+    .mockResolvedValueOnce({ servers: [server('saved-server')] });
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+    listCustomMcpServers, onMcpChanged: () => () => {},
+  } } });
+  setDataOwnerGeneration('owner-a', 1);
+  render(<McpServersSection />);
+  expect(await screen.findByText('bots.capabilities.mcpLoadFailed')).toBeTruthy();
+  expect(screen.getByText('settings.mcp.addCustom.title')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'bots.retry' }));
+  expect(await screen.findByText('saved-server')).toBeTruthy();
+  expect(screen.queryByText('bots.capabilities.mcpLoadFailed')).toBeNull();
+});
+
+it('keeps showing the cached list when a later read fails', async () => {
+  const listCustomMcpServers = vi.fn()
+    .mockResolvedValueOnce({ servers: [server('cached-server')] })
+    .mockRejectedValueOnce(new Error('offline'));
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+    listCustomMcpServers, onMcpChanged: () => () => {},
+  } } });
+  setDataOwnerGeneration('owner-a', 1);
+  render(<McpServersSection />);
+  await screen.findByText('cached-server');
+  cleanup();
+
+  render(<McpServersSection />);
+  await waitFor(() => expect(listCustomMcpServers).toHaveBeenCalledTimes(2));
+  await act(async () => {});
+  expect(screen.getByText('cached-server')).toBeTruthy();
+  expect(screen.queryByText('bots.capabilities.mcpLoadFailed')).toBeNull();
 });

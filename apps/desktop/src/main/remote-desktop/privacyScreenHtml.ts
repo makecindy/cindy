@@ -1,5 +1,6 @@
 import illustration from '../../renderer/assets/splash/illustration.webp?inline';
 import wordmark from '../../renderer/assets/splash/wordmark.png?inline';
+import type { AwayGuardAppearance } from '../../shared/awayGuard';
 
 export const escapeHtml = (value: string) =>
   value.replace(
@@ -26,7 +27,20 @@ export function privacyScreenDriftCss(step: number): string {
   return `.drift{--drift-x:${x}vw;--drift-y:${y}vh}`;
 }
 
-export function privacyScreenHtml(status: string, hint: string): string {
+export function privacyScreenHtml(
+  status: string,
+  hint: string,
+  appearance: AwayGuardAppearance = 'default',
+): string {
+  if (appearance === 'black') {
+    return `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}
+body{cursor:none}
+</style></head><body></body></html>`;
+  }
   const brightS = PRIVACY_SCREEN_BRIGHT_MS / 1000;
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
