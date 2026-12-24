@@ -13694,6 +13694,22 @@
         "disabledWriteGate": "当前之态不许提交或推送。",
         "disabledWriteGateWithReasons": "此时暂不能提交或推送：{{reasons}}。"
       },
+      "localMerge": {
+        "target": "合并到本地分支",
+        "preview": "预览合并",
+        "confirm": "确认快进",
+        "summary": "{{commits}} 个提交 · {{files}} 个文件",
+        "excluded": "未提交的改动不会合入。",
+        "merged": "已在本地合并，未推送远端，已保留 worktree。",
+        "stale": "状态已变化，请重新预览。",
+        "blocked": "请检查分支和读写权限后重新预览。",
+        "dirty": "请先处理目标工作区的改动，再重新预览。",
+        "operation": "请先结束正在进行的 Git 操作，再重新预览。",
+        "diverged": "分支已分叉，未检测到冲突。请手动变基或合并。",
+        "conflict": "请先手动解决以下冲突再重试。",
+        "current": "没有新提交需要合并。",
+        "running": "请等待任务结束。"
+      },
       "push": {
         "submit": "推送",
         "ready_one": "将推送 {{count}} 个本地提交。",

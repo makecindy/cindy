@@ -13868,6 +13868,22 @@
         "disabledWriteGate": "O estado atual não permite fazer commit ou enviar.",
         "disabledWriteGateWithReasons": "Fazer commit ou enviar está temporariamente indisponível: {{reasons}}."
       },
+      "localMerge": {
+        "target": "Mesclar na branch local",
+        "preview": "Prévia",
+        "confirm": "Confirmar avanço rápido",
+        "summary": "Commits: {{commits}} · Arquivos: {{files}}",
+        "excluded": "Alterações sem commit serão excluídas da mesclagem.",
+        "merged": "Mesclagem local concluída. Nenhum push. Árvore de trabalho mantida.",
+        "stale": "O estado mudou. Atualize a prévia.",
+        "blocked": "Verifique a branch e as permissões e atualize a prévia.",
+        "dirty": "Limpe a árvore de destino e atualize a prévia.",
+        "operation": "Conclua a operação Git e atualize a prévia.",
+        "diverged": "As branches divergiram sem conflitos. Faça rebase ou mescle manualmente.",
+        "conflict": "Resolva estes conflitos manualmente antes de tentar novamente.",
+        "current": "Nenhum commit novo.",
+        "running": "Aguarde o fim da tarefa."
+      },
       "push": {
         "submit": "Enviar",
         "ready_one": "Enviar {{count}} commit local.",

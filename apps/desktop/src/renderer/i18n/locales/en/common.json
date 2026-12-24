@@ -13757,6 +13757,22 @@
         "disabledWriteGate": "The current state does not allow committing or pushing.",
         "disabledWriteGateWithReasons": "Committing or pushing is temporarily unavailable: {{reasons}}."
       },
+      "localMerge": {
+        "target": "Merge into local branch",
+        "preview": "Preview merge",
+        "confirm": "Fast-forward",
+        "summary": "Commits: {{commits}} · Files: {{files}}",
+        "excluded": "Uncommitted changes are excluded.",
+        "merged": "Merged locally. Nothing pushed. Worktree retained.",
+        "stale": "State changed. Preview again.",
+        "blocked": "Check the branch and permissions, then preview again.",
+        "dirty": "Clean the target working tree first, then preview again.",
+        "operation": "Finish the Git operation first, then preview again.",
+        "diverged": "Branches diverged without conflicts. Rebase or merge manually.",
+        "conflict": "Resolve these conflicts manually before retrying.",
+        "current": "No new commits to merge.",
+        "running": "Wait for the session to finish."
+      },
       "push": {
         "submit": "Push",
         "ready_one": "Push {{count}} local commit.",

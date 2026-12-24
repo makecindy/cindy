@@ -1,3 +1,4 @@
+import { LocalMerge } from './LocalMerge';
 import { Badge } from '@/components/ui/badge';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { SearchInput } from '@/components/ui/search-input';
@@ -1604,6 +1605,21 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
             />}
           </div>
         </div>
+        {source === 'branch' && sessionId && !svn && !deviceLinkDeviceId &&
+          !window.electronAPI.hostClientMode && data?.scope.worktreePath && data.scope.branch &&
+          data.scope.source !== 'remote' && window.electronAPI.gitReview.previewLocalMerge &&
+          window.electronAPI.gitReview.localMerge && (
+            <LocalMerge
+              key={JSON.stringify([sessionId, data.scope.repoRoot, data.scope.branch])}
+              sessionId={sessionId}
+              sourceBranch={data.scope.branch}
+              candidates={branchCandidates}
+              disabled={!canWrite}
+              preview={window.electronAPI.gitReview.previewLocalMerge}
+              merge={window.electronAPI.gitReview.localMerge}
+              refresh={sourceState.refresh}
+            />
+          )}
         {!svn && effectiveWriteDisabledReasons.length > 0 && (
           <div className="mt-2 flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-2.5 py-2 text-11 leading-relaxed text-[var(--text-secondary)]">
             <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
