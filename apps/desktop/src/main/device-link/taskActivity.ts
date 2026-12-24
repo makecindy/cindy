@@ -34,12 +34,13 @@ export interface StartupInterruptedTask {
   title: string;
   startedAt: number;
   direct: boolean;
-  interruptions: string[];
+  interruptions: [sessionId: string, startedAt: number][];
 }
 
 export interface StartupInterruptedActivity {
   waiting: boolean;
   unresolved: string[] | null;
+  exhausted?: boolean;
   tasks: StartupInterruptedTask[];
 }
 
@@ -61,8 +62,7 @@ export function createStartupInterruptedActivityReader(
     },
     async refresh(replace = false) {
       const state = current();
-      if (!state || (state.cached?.waiting === false && state.cached.unresolved?.length === 0)
-        || (state.reading && !replace)) return;
+      if (!state || state.cached?.exhausted || (state.reading && !replace)) return;
       const request = {};
       state.reading = request;
       try {
@@ -70,6 +70,7 @@ export function createStartupInterruptedActivityReader(
         if (state !== current() || state.reading !== request) return;
         if (activity.unresolved !== null) state.cached = activity;
         changed(activity);
+        return activity;
       } finally {
         if (state.reading === request) state.reading = undefined;
       }
@@ -98,7 +99,8 @@ export function projectHostTaskActivity(
     ? hostTaskActivityCompanion(first.companion)
     : undefined;
   const waitingCount = waiting.length + interruptedIds.size;
-  const unreadCount = candidates.filter(row => !interruptedIds.has(row.sessionId) && (row.phase === 'completed' || row.phase === 'error')).length;
+  const interruptedSources = new Set(interrupted.flatMap(task => task.interruptions.map(([id]) => id)));
+  const unreadCount = candidates.filter(row => !interruptedSources.has(row.sessionId) && (row.phase === 'completed' || row.phase === 'error')).length;
   const runningCount = candidates.filter((row) => row.phase === 'running').length;
   const ongoingRow = waitingCount === 0 && unreadCount > 0 && runningCount > 0
     ? candidates.find((row) => row.phase === 'running')

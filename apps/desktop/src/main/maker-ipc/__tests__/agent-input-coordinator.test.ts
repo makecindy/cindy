@@ -29213,3 +29213,16 @@ describe('queued steer and original turn failure', () => {
   });
 
 });
+
+it.each([false, true])('distinguishes a restore pause from an owner pause for queued continuation (%s)', async queuePausedByUser => {
+  const h = createHarness();
+  const sid = 'restored-interruption-continuation';
+  h.setLoadQueueSnapshot(async () => ({
+    items: [makeItem('continuation', CONTINUE_AFTER_APP_EXIT_PROMPT, { originalSyntheticTrigger: 'continue' })],
+    orcaReportsStopped: false,
+    queuePausedByUser,
+  }));
+  await h.coordinator.ensureQueueRestored(sid);
+  expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: true, pendingQueue: [expect.any(Object)] });
+  expect(h.coordinator.hasPendingInterruptionContinuation(sid)).toBe(!queuePausedByUser);
+});

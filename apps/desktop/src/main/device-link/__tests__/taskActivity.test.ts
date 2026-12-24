@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AgentIslandSessionSnapshot } from '../../../shared/agentIsland.js';
 import type { SessionInboxFacts } from '../../localDb/sessionInboxFacts.js';
-import { createStartupInterruptedActivityReader, createTaskActivityPublisher, keepInboxCountedTasks, projectHostTaskActivity, type StartupInterruptedActivity } from '../taskActivity';
+import { createStartupInterruptedActivityReader, createTaskActivityPublisher, keepInboxCountedTasks, projectHostTaskActivity, type StartupInterruptedActivity, type StartupInterruptedTask } from '../taskActivity';
 
 afterEach(() => vi.useRealTimers());
 const row = (sessionId: string, phase: AgentIslandSessionSnapshot['phase'], attention = false) =>
@@ -123,8 +123,8 @@ it('coalesces bursts, uploads the latest state and aborts the previous connectio
 });
 
 it('projects startup interruptions as waiting without counting a Lead twice', () => {
-  const interrupted = [{
-    sessionId: 'lead', title: 'My task', startedAt: 1, direct: true, interruptions: ['lead:1', 'worker:2'],
+  const interrupted: StartupInterruptedTask[] = [{
+    sessionId: 'lead', title: 'My task', startedAt: 1, direct: true, interruptions: [['lead', 1], ['worker', 2]],
   }];
   expect(projectHostTaskActivity([row('lead', 'error', true)], { interrupted })).toMatchObject({
     waitingCount: 1,
@@ -139,7 +139,7 @@ it('projects startup interruptions as waiting without counting a Lead twice', ()
 const startupActivity = (sessionId: string): StartupInterruptedActivity => ({
   waiting: false,
   unresolved: [sessionId],
-  tasks: [{ sessionId, title: sessionId, startedAt: 1, direct: true, interruptions: [sessionId] }],
+  tasks: [{ sessionId, title: sessionId, startedAt: 1, direct: true, interruptions: [[sessionId, 1]] }],
 });
 
 it.each(['rejected', 'hung', 'superseded'] as const)(
@@ -189,7 +189,7 @@ it('skips all later reads for a settled empty database and starts fresh after re
   let key = 'account-a:db-1';
   const load = vi.fn<() => Promise<StartupInterruptedActivity>>()
     .mockResolvedValueOnce({ waiting: true, unresolved: null, tasks: [] })
-    .mockResolvedValueOnce({ waiting: false, unresolved: [], tasks: [] })
+    .mockResolvedValueOnce({ waiting: false, unresolved: [], tasks: [], exhausted: true })
     .mockResolvedValue(startupActivity('new'));
   const reader = createStartupInterruptedActivityReader(() => key, load, vi.fn());
   await reader.refresh();
@@ -205,4 +205,24 @@ it('skips all later reads for a settled empty database and starts fresh after re
   expect(reader.cached()).toBeUndefined();
   await reader.refresh();
   expect(load).toHaveBeenCalledTimes(4);
+});
+
+it('preserves a completed unread Lead when the interruption comes from its Worker', () => {
+  const interrupted: StartupInterruptedTask[] = [{
+    sessionId: 'lead', title: 'My task', startedAt: 1, direct: false, interruptions: [['worker', 1]],
+  }];
+  expect(projectHostTaskActivity([row('lead', 'completed', true)], { interrupted })).toMatchObject({
+    waitingCount: 1, unreadCount: 1, selected: { sessionId: 'lead', status: 'attention' },
+  });
+});
+
+it('reads again when durable interruptions were temporarily filtered out', async () => {
+  const load = vi.fn<() => Promise<StartupInterruptedActivity>>()
+    .mockResolvedValueOnce({ waiting: false, unresolved: [], tasks: [] })
+    .mockResolvedValueOnce(startupActivity('visible-again'));
+  const reader = createStartupInterruptedActivityReader(() => 'account:db', load, vi.fn());
+  await reader.refresh();
+  await reader.refresh();
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(reader.cached()?.tasks[0].sessionId).toBe('visible-again');
 });

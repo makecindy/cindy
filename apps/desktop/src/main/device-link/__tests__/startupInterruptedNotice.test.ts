@@ -12,10 +12,11 @@ vi.mock('../../maker-host/override-settings-file.js', () => ({ createOverrideSet
 afterEach(() => vi.useRealTimers());
 
 const task = (sessionId: string, ...interruptions: string[]): StartupInterruptedTask => ({
-  sessionId, title: sessionId, startedAt: 1, direct: true, interruptions,
+  sessionId, title: sessionId, startedAt: 1, direct: true,
+  interruptions: interruptions.map(key => [key.split(':')[0], 1]),
 });
 const activity = (
-  tasks: StartupInterruptedTask[], waiting = false, unresolved: string[] | null = tasks.flatMap(item => item.interruptions),
+  tasks: StartupInterruptedTask[], waiting = false, unresolved: string[] | null = tasks.flatMap(item => item.interruptions.map(key => JSON.stringify(key))),
 ): StartupInterruptedActivity => ({ waiting, tasks, unresolved });
 const allowed = () => true;
 
@@ -27,7 +28,7 @@ function harness() {
   let stored: ReturnType<NonNullable<Parameters<typeof createStartupInterruptedNotice>[2]>> = [];
   let current = activity([]);
   const make = () => {
-    const notice = createStartupInterruptedNotice(send, () => notice.update(current, allowed),
+    const notice = createStartupInterruptedNotice(send, (_account, finish) => finish(current, allowed),
       () => stored, next => { stored = next; }, retire);
     return notice;
   };
@@ -53,7 +54,7 @@ it('closes at three minutes with only confirmed failures, even if an online even
   const notice = make();
   const first = task('first', 'first:1');
   const late = task('late', 'late:1');
-  setCurrent(activity([first], true, ['first:1', 'late:1']));
+  setCurrent(activity([first], true, [JSON.stringify(['first', 1]), JSON.stringify(['late', 1])]));
   notice.online();
   await vi.advanceTimersByTimeAsync(100_000);
   notice.online();
@@ -84,7 +85,7 @@ it('does not notify again on restart, or retire the old notice during an automat
   const id = send.mock.calls[0][0];
   const secondBoot = make();
   secondBoot.online();
-  secondBoot.update(activity([], true, ['worker:1']), allowed);
+  secondBoot.update(activity([], true, [JSON.stringify(['worker', 1])]), allowed);
   expect(retire).not.toHaveBeenCalled();
   secondBoot.update(activity([task('lead', 'worker:1')]), allowed);
   expect(send).toHaveBeenCalledTimes(1);
@@ -139,4 +140,49 @@ it('allows one notification for each account, without resetting when returning t
   notice.online('account-a');
   notice.update(activity([task('another', 'another:1')]), allowed, 'account-a');
   expect(send.mock.calls.map(([, tasks]) => tasks[0].sessionId)).toEqual(['a', 'b']);
+});
+
+it.each(['offline', 'other account'] as const)('does not reopen the notification window after being %s at the cutoff', async () => {
+  vi.useFakeTimers();
+  const send = vi.fn();
+  const refresh = vi.fn(async () => {});
+  const notice = createStartupInterruptedNotice(send, refresh, () => [], vi.fn(), vi.fn());
+  notice.online('original');
+  await vi.advanceTimersByTimeAsync(180_000);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  notice.online('original');
+  notice.update(activity([task('late', 'late:1')]), allowed, 'original');
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('retains a 31-day-old active notice until its own interruption resolves (%s)', resolved => {
+  const { send, retire, make } = harness();
+  const original = task('original', 'original:1');
+  const before = make();
+  before.online();
+  before.update(activity([original]), allowed);
+  const id = send.mock.calls[0][0];
+  vi.setSystemTime(Date.now() + 31 * 86_400_000);
+  const after = make();
+  after.online();
+  after.update(activity(resolved ? [] : [original]), allowed);
+  expect(send).toHaveBeenCalledTimes(1);
+  if (resolved) expect(retire).toHaveBeenCalledExactlyOnceWith(id);
+  else expect(retire).not.toHaveBeenCalled();
+});
+
+it('ignores a cutoff read that returns after its own timeout', async () => {
+  vi.useFakeTimers();
+  const send = vi.fn();
+  let respond!: () => void;
+  const notice = createStartupInterruptedNotice(send, (_account, finish) => new Promise<void>(resolve => {
+    respond = () => {
+      finish(activity([task('too-late', 'too-late:1')]), allowed);
+      resolve();
+    };
+  }), () => [], vi.fn(), vi.fn());
+  notice.online();
+  await vi.advanceTimersByTimeAsync(182_000);
+  respond();
+  expect(send).not.toHaveBeenCalled();
 });

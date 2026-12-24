@@ -3808,40 +3808,41 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
   const rows = await listInterruptedPendingRows({ includeBotTasks: true });
   const questions = await findInterruptedAwaitingAnswerCards(rows);
   const groups = new Map<string, StartupInterruptedTask>();
-  const unresolved: string[] = [];
+  const unresolved = new Set(rows.map(({ sessionId, startedAt }) => JSON.stringify([sessionId, startedAt])));
+  const leads = new Map<string, Awaited<ReturnType<typeof readLead>>>();
+  const canOpen = async (id: string) => ['ordinary', 'visible'].includes(await readRemoteBotSessionAccess(id, 'active-session'));
+  const readLead = (id: string) => Promise.all([getSessionRowSnapshotStrict(id), listWorkersByLead(id), canOpen(id)]);
   let waiting = false;
   for (const { sessionId, startedAt } of rows) {
     if (!current()) return pending;
-    if (questions.has(sessionId) || hasPendingAgentInteractionForSession(sessionId) || isSessionSharedTaskActive(sessionId)
-      || agentInputCoordinatorHolder?.isExecutionPaused(sessionId)
-      || agentInputCoordinatorHolder?.getLastUserActionAt(sessionId) != null
-      || await hasStartupAutoResumeStopped(sessionId)) continue;
+    const key = JSON.stringify([sessionId, startedAt]);
     const row = await getSessionRowSnapshotStrict(sessionId);
     if (!row || row.activeTurnStartedAt !== startedAt || row.status !== 'active' || row.hiddenAt != null
-      || (row.clearedAt ?? 0) >= startedAt || (row.lastTurnEndedAt ?? 0) >= startedAt
-      || (row.userSendAt ?? 0) >= getSessionInterruptionBootAt()
-      || row.remoteHostId || row.orcaRemoteLead || sessionTurnActivityTracker.isSessionInTurn(sessionId)) continue;
-    const key = JSON.stringify([sessionId, startedAt]);
+      || Math.max(row.clearedAt ?? 0, row.lastTurnEndedAt ?? 0) >= startedAt || (row.userSendAt ?? 0) >= getSessionInterruptionBootAt()
+      || row.remoteHostId || row.orcaRemoteLead || sessionTurnActivityTracker.isSessionInTurn(sessionId)
+      || agentInputCoordinatorHolder?.getLastUserActionAt(sessionId) != null || await hasStartupAutoResumeStopped(sessionId)) {
+      unresolved.delete(key);
+      continue;
+    }
+    if (questions.has(sessionId) || hasPendingAgentInteractionForSession(sessionId) || isSessionSharedTaskActive(sessionId)
+      || agentInputCoordinatorHolder?.isExecutionPaused(sessionId)) continue;
     if (startupAutoContinuePending.hasResponsibility(sessionId) || activeStartupAutoResumeRunner?.isWaitingForNetwork(sessionId)
       || hasSavedOrActiveNetworkRecoveryWait(sessionId) || hasSavedOrActiveUsageLimitWait(sessionId)
       || goalStartupResumeObserver?.isCovering(sessionId)
       || agentInputCoordinatorHolder?.hasPendingInterruptionContinuation(sessionId)) {
       waiting = true;
-      unresolved.push(key);
       continue;
     }
-    const link = row.orcaRole === 'worker' ? await getWorkerLink({ workerSessionId: sessionId }) : null;
-    const worker = link && (await listWorkersByLead(link.leadSessionId)).find(item => item.sessionId === sessionId);
-    if (worker?.status === 'done' || worker?.executionDevice) continue;
-    const lead = worker && link ? await getSessionRowSnapshotStrict(link.leadSessionId) : null;
-    const canOpen = async (id: string) => {
-      const access = await readRemoteBotSessionAccess(id, 'active-session');
-      return access === 'ordinary' || access === 'visible';
-    };
-    const targetId = lead?.status === 'active' && lead.hiddenAt == null && !lead.remoteHostId
-      && lead.workingDir && link && !isSessionSharedTaskActive(link.leadSessionId)
-      && !agentInputCoordinatorHolder?.isExecutionPaused(link.leadSessionId)
-      && await canOpen(link.leadSessionId) ? link.leadSessionId : sessionId;
+    const leadId = row.orcaRole === 'worker' ? (await getWorkerLink({ workerSessionId: sessionId }))?.leadSessionId : undefined;
+    if (leadId && !leads.has(leadId)) leads.set(leadId, await readLead(leadId));
+    const [lead, workers, open] = leadId ? leads.get(leadId) ?? [] : [];
+    const worker = workers?.find(item => item.sessionId === sessionId);
+    if (worker?.status === 'done' || worker?.executionDevice) {
+      unresolved.delete(key);
+      continue;
+    }
+    const targetId = worker && leadId && open && lead?.status === 'active' && lead.hiddenAt == null && !lead.remoteHostId
+      && lead.workingDir && !isSessionSharedTaskActive(leadId) && !agentInputCoordinatorHolder?.isExecutionPaused(leadId) ? leadId : sessionId;
     if (targetId === sessionId && !await canOpen(sessionId)) continue;
     const target = targetId === sessionId ? row : lead;
     const direct = row.orcaRole !== 'worker' && row.source !== 'scheduler' && row.userSendAt != null;
@@ -3850,13 +3851,12 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
     };
     task.startedAt = Math.max(task.startedAt, startedAt);
     task.direct ||= direct;
-    task.interruptions.push(key);
-    unresolved.push(key);
+    task.interruptions.push([sessionId, startedAt]);
     groups.set(targetId, task);
   }
   const tasks = [...groups.values()].sort((a, b) =>
     Number(b.direct) - Number(a.direct) || b.startedAt - a.startedAt || a.sessionId.localeCompare(b.sessionId));
-  return current() ? { waiting, unresolved, tasks } : pending;
+  return current() ? { waiting, unresolved: [...unresolved], tasks, exhausted: rows.length === 0 } : pending;
 }
 
 export async function listStartupAutoResumeCoveredSessionIds(

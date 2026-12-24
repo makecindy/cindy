@@ -1271,7 +1271,6 @@ export interface DeviceLinkServiceOptions {
 
 let stopNetworkWatch: (() => void) | null = null;
 let taskActivityShareChanged: (() => void) | null = null;
-let taskActivityOnlineChanged: ((online: boolean) => void) | null = null;
 
 export function refreshDeviceLinkTaskActivity(): void {
   taskActivityShareChanged?.();
@@ -1613,7 +1612,6 @@ export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState | null):
     presenceRemoteDesktopByDevice.clear();
     remotePluginCallService.onTransportDisconnected();
   }
-  if ((edge?.connected === true) !== wasConnected) taskActivityOnlineChanged?.(edge?.connected === true);
   if (edge?.connected && !wasConnected) expireProviderMetadataFreshness(undefined, getDirectDataDeviceIds());
   broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, {
     status: getDeviceLinkStatus(),
@@ -1691,6 +1689,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     const user = authManager.getCurrentUserId();
     return user ? JSON.stringify([authManager.getActiveAuthRealm(), user]) : null;
   };
+  const canNotifyStartupTask = (task: StartupInterruptedActivity['tasks'][number]) => readDeviceLinkSettings().remoteControlEnabled
+    && options.isDesktopFocused?.() !== true && !isSessionNotificationsMutedSync(task.sessionId)
+    && getControllersForTopic(`session:${task.sessionId}`).length === 0;
   let startupNotice: ReturnType<typeof createStartupInterruptedNotice> | undefined;
   const startupReader: ReturnType<typeof createStartupInterruptedActivityReader> | undefined =
     options.readStartupInterruptedActivity && createStartupInterruptedActivityReader(
@@ -1701,12 +1702,11 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       options.readStartupInterruptedActivity,
       activity => {
         const account = noticeAccount();
-        if (!account || getDeviceLinkStatus() !== 'online') return;
+        if (!account || client?.getStatus() !== 'online') return;
         const enabled = readDeviceLinkSettings().remoteControlEnabled;
         if (activity.unresolved !== null) options.taskActivity?.setStartupInterruptedTasks?.(enabled ? activity.tasks : []);
         try {
-          startupNotice?.update(activity, task => enabled && options.isDesktopFocused?.() !== true
-            && !isSessionNotificationsMutedSync(task.sessionId) && getControllersForTopic(`session:${task.sessionId}`).length === 0, account);
+          startupNotice?.update(activity, canNotifyStartupTask, account);
         } catch {
           log.warn('Startup interruption notification could not be processed');
         }
@@ -1722,11 +1722,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       title: tasks.length === 1 && target.title.trim() ? target.title : t('chat.interruptedResumeDialog.title'),
       fallbackBody: tCount('chat.interruptedResumeDialog.continueFailed', tasks.length),
     });
-    const notice = { ...payload, notificationId: id, collapseId: id, recipientId };
-    if (isDelegatedToLiveDaemon()) sendNotifyViaRemoteDaemon(notice);
-    else if (client) sendNotifyToPhones(client, notice);
-  }, async account => {
-    if (account === noticeAccount() && getDeviceLinkStatus() === 'online') await startupReader.refresh(true);
+    if (client) sendNotifyToPhones(client, { ...payload, notificationId: id, collapseId: id, recipientId });
+  }, async (account, finish) => {
+    if (account !== noticeAccount() || client?.getStatus() !== 'online') return;
+    const db = getCurrentDbClientSnapshot();
+    const activity = await startupReader.refresh(true);
+    if (activity && db === getCurrentDbClientSnapshot() && account === noticeAccount() && client?.getStatus() === 'online') finish(activity, canNotifyStartupTask);
   });
   const taskActivityPublisher = createTaskActivityPublisher(async signal => {
     if (activeSelfHostedRelay() || isAppSessionBoundaryPending()) return;
@@ -1763,14 +1764,8 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   const unsubscribeTaskActivity = options.taskActivity?.subscribeTaskOverview(taskActivityPublisher.changed);
   taskActivityShareChanged = taskActivityPublisher.changed;
   const stopDbActivity = startupReader && onCurrentDbClientInstalled(taskActivityPublisher.changed);
-  const setTaskActivityOnline = (online: boolean) => {
-    if (!online) startupReader?.invalidate();
-    taskActivityPublisher.setOnline(online);
-    if (online) startupNotice?.online(noticeAccount());
-  };
-  taskActivityOnlineChanged = startupNotice ? setTaskActivityOnline : null;
   onQuit('task-activity-push', () => {
-    taskActivityOnlineChanged = taskActivityShareChanged = null;
+    taskActivityShareChanged = null;
     startupReader?.invalidate();
     stopDbActivity?.();
     unsubscribeTaskActivity?.();
@@ -2201,7 +2196,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
 
   client.onStatusChange((status) => {
     lastActivityUpload = undefined;
-    if (!delegatedToDaemon || !startupNotice) setTaskActivityOnline(status === 'online');
+    taskActivityPublisher.setOnline(status === 'online');
+    if (status === 'online') startupNotice?.online(noticeAccount());
+    else startupReader?.invalidate();
     if (status !== 'online') {
       remoteControlConsent.reset();
       stopFilePeers();
