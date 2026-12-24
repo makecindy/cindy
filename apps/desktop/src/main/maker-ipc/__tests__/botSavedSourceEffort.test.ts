@@ -281,4 +281,16 @@ describe('task effort before the first companion send', () => {
     h.source.config.routes[0]!.effort = 'low';
     expect((await h.open().preview(h.id))?.effort).toBe('medium');
   });
+
+  it.each([false, true])('still switches away from a disabled source after a manual effort change on an applied session (bound=%s)', async bound => {
+    const h = conversation(bound, FULL, null);
+    await h.reconcile(h.id);
+    expect(h.apply).not.toHaveBeenCalled();
+    h.source.config.routes[0]!.candidates[0]!.off = true;
+    await h.set(h.id, 'medium', true);
+    await h.reconcile(h.id);
+    expect(h.apply).toHaveBeenCalledTimes(1);
+    expect(h.current).toMatchObject({ providerId: 'b', effort: 'medium' });
+    expect(getSessionEffort(h.id)).toBe('medium');
+  });
 });

@@ -360,7 +360,7 @@ export function createBotModelRouteReconciler(deps: {
       const previous = cached ?? await deps.applied?.get(sessionId);
       if (deps.ownerEpoch() !== epoch || revisions.get(sessionId) !== revision || state.isReadOnlyCopy?.()) return;
       const key = previous !== undefined && !previous.startsWith(pendingEffortPrefix)
-        ? appliedEffortKey(state, effort)
+        ? appliedEffortKeyFor(parseAppliedEffortKey(previous)?.key ?? previous, effort)
         : pendingEffortKey(state, effort);
       configured.set(sessionId, key);
       await deps.applied?.set(sessionId, key);
