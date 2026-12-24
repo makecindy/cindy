@@ -2,7 +2,6 @@ import path from 'node:path';
 
 import type { AgentKind, Catalog } from '@cindy/model-providers';
 import {
-  DEFAULT_MODEL_COMPACTION_PCT,
   MAX_MODEL_COMPACTION_PCT,
   MIN_MODEL_COMPACTION_PCT,
   modelCompactionTarget,
@@ -26,12 +25,33 @@ export interface ModelContextLimitPrefs {
 
 const DEFAULTS: ModelContextLimitPrefs = { limits: {} };
 
+const REMOTE_SCOPE_PREFIX = 'remote:';
+
 export function modelContextLimitKey(
   agent: AgentKind,
   providerId: string,
   modelId: string,
+  agentDeviceId?: string | null,
 ): string {
-  return `${agent}:${providerId}:${modelId}`;
+  const scope = typeof agentDeviceId === 'string' && agentDeviceId.trim().length > 0
+    ? agentDeviceId.trim()
+    : null;
+  return scope
+    ? `${REMOTE_SCOPE_PREFIX}${encodeURIComponent(scope)}:${agent}:${providerId}:${modelId}`
+    : `${agent}:${providerId}:${modelId}`;
+}
+
+function modelCompactionKey(
+  providerId: string,
+  modelId: string,
+  agentDeviceId?: string | null,
+): string {
+  const scope = typeof agentDeviceId === 'string' && agentDeviceId.trim().length > 0
+    ? agentDeviceId.trim()
+    : null;
+  return scope
+    ? JSON.stringify([`${REMOTE_SCOPE_PREFIX}${scope}`, providerId, modelId])
+    : JSON.stringify([providerId, modelId]);
 }
 
 function clampLimit(value: unknown): number | null {
@@ -109,12 +129,40 @@ export function inspectModelContextLimits(ownerRoot: string) {
 }
 
 export function readModelContextLimits(): Record<string, number> {
-  return readPrefs().limits;
+  return Object.fromEntries(
+    Object.entries(readPrefs().limits).filter(([key]) => !key.startsWith(REMOTE_SCOPE_PREFIX)),
+  );
 }
 
-export function readModelCompactionPct(providerId: string, modelId: string): number | null {
-  const pct = readPrefs().compactionPcts?.[JSON.stringify([providerId, modelId])] ?? null;
-  return pct === DEFAULT_MODEL_COMPACTION_PCT ? null : pct;
+export function readModelCompactionPct(
+  providerId: string,
+  modelId: string,
+  agentDeviceId?: string | null,
+): number | null {
+  return readPrefs().compactionPcts?.[modelCompactionKey(providerId, modelId, agentDeviceId)] ?? null;
+}
+
+export function clearRemoteModelContextPrefs(agentDeviceId: string): void {
+  const scope = agentDeviceId.trim();
+  if (!scope) return;
+  store.invalidateIfChanged();
+  const current = store.read();
+  const limitPrefix = `${REMOTE_SCOPE_PREFIX}${encodeURIComponent(scope)}:`;
+  const compactionPrefix = `[${JSON.stringify(`${REMOTE_SCOPE_PREFIX}${scope}`)},`;
+  const nextLimits = Object.fromEntries(
+    Object.entries(current.limits).filter(([key]) => !key.startsWith(limitPrefix)),
+  );
+  const previousCompaction = current.compactionPcts ?? {};
+  const nextCompaction = Object.fromEntries(
+    Object.entries(previousCompaction).filter(([key]) => !key.startsWith(compactionPrefix)),
+  );
+  if (
+    Object.keys(nextLimits).length === Object.keys(current.limits).length &&
+    Object.keys(nextCompaction).length === Object.keys(previousCompaction).length
+  ) {
+    return;
+  }
+  store.writePatch({ limits: nextLimits, compactionPcts: nextCompaction });
 }
 
 function dropCachedStore(): void {
@@ -155,17 +203,19 @@ export function resolveModelCompactionPct(
   agent: AgentKind,
   providerId: string | null | undefined,
   modelId: string,
-): number {
+  agentDeviceId?: string | null,
+): number | null {
+  if (typeof agentDeviceId === 'string' && agentDeviceId.trim().length > 0) {
+    if (!providerId || !modelId) return null;
+    return readModelCompactionPct(providerId, modelId, agentDeviceId);
+  }
   const provider = catalog.providers.find((entry) => entry.id === providerId);
   const target = provider ? modelCompactionTarget(provider, agent, modelId) : null;
-  return (
-    (target ? readModelCompactionPct(target.providerId, target.modelId) : null) ??
-    DEFAULT_MODEL_COMPACTION_PCT
-  );
+  return target ? readModelCompactionPct(target.providerId, target.modelId) : null;
 }
 
 export async function writeModelCompactionWithRefresh(
-  targets: readonly { providerId: string; modelId: string }[],
+  targets: readonly { providerId: string; modelId: string; agentDeviceId?: string | null }[],
   pct: number | null,
   refresh: () => Promise<void>,
   refreshAfterRollback: () => Promise<void>,
@@ -178,12 +228,12 @@ export async function writeModelCompactionWithRefresh(
   )
     throw new Error('invalid compaction percentage');
   const filePath = ownerScopedUserDataPath('model-context-limit-prefs.json');
-  const desired = pct === DEFAULT_MODEL_COMPACTION_PCT ? null : pct;
+  const desired = pct;
   const previous = { ...readPrefs().compactionPcts };
   const next = { ...previous };
   for (const target of targets) {
     if (!target.providerId || !target.modelId) throw new Error('invalid compaction target');
-    const key = JSON.stringify([target.providerId, target.modelId]);
+    const key = modelCompactionKey(target.providerId, target.modelId, target.agentDeviceId);
     if (desired === null) delete next[key];
     else next[key] = desired;
   }
@@ -196,7 +246,7 @@ export async function writeModelCompactionWithRefresh(
     const originalStore = createStore(() => filePath);
     const restored = { ...originalStore.read().compactionPcts };
     for (const target of targets) {
-      const key = JSON.stringify([target.providerId, target.modelId]);
+      const key = modelCompactionKey(target.providerId, target.modelId, target.agentDeviceId);
       if ((restored[key] ?? null) !== desired) continue;
       if (previous[key] === undefined) delete restored[key];
       else restored[key] = previous[key];
@@ -217,18 +267,20 @@ export function readModelContextLimit(
   agent: AgentKind,
   providerId: string,
   modelId: string,
+  agentDeviceId?: string | null,
 ): number | null {
   if (!providerId || !modelId) return null;
-  return readPrefs().limits[modelContextLimitKey(agent, providerId, modelId)] ?? null;
+  return readPrefs().limits[modelContextLimitKey(agent, providerId, modelId, agentDeviceId)] ?? null;
 }
 
 export function isModelContextLimitCustomized(
   agent: AgentKind,
   providerId: string,
   modelId: string,
+  agentDeviceId?: string | null,
 ): boolean {
   if (!providerId || !modelId) return false;
-  return modelContextLimitKey(agent, providerId, modelId) in readPrefs().limits;
+  return modelContextLimitKey(agent, providerId, modelId, agentDeviceId) in readPrefs().limits;
 }
 
 export function writeModelContextLimit(
@@ -236,12 +288,13 @@ export function writeModelContextLimit(
   providerId: string,
   modelId: string,
   limit: number | null,
+  agentDeviceId?: string | null,
 ): number | null {
-  return writeModelContextLimits([{ agent, providerId, modelId }], limit);
+  return writeModelContextLimits([{ agent, providerId, modelId, agentDeviceId }], limit);
 }
 
 export function writeModelContextLimits(
-  targets: readonly { agent: AgentKind; providerId: string; modelId: string }[],
+  targets: readonly { agent: AgentKind; providerId: string; modelId: string; agentDeviceId?: string | null }[],
   limit: number | null,
 ): number | null {
   const next = limit === null ? null : clampLimit(limit);
@@ -250,7 +303,7 @@ export function writeModelContextLimits(
   const limits = { ...store.read().limits };
   for (const target of targets) {
     if (!target.providerId || !target.modelId) throw new Error('invalid context target');
-    const key = modelContextLimitKey(target.agent, target.providerId, target.modelId);
+    const key = modelContextLimitKey(target.agent, target.providerId, target.modelId, target.agentDeviceId);
     if (next === null) delete limits[key];
     else limits[key] = next;
   }
@@ -260,13 +313,13 @@ export function writeModelContextLimits(
 }
 
 export async function writeModelContextLimitsWithRefresh(
-  targets: readonly { agent: AgentKind; providerId: string; modelId: string }[],
+  targets: readonly { agent: AgentKind; providerId: string; modelId: string; agentDeviceId?: string | null }[],
   limit: number | null,
   refresh: () => Promise<void>,
   refreshAfterRollback?: () => Promise<void>,
 ): Promise<void> {
   const filePath = ownerScopedUserDataPath('model-context-limit-prefs.json');
-  const previous = { ...readModelContextLimits() };
+  const previous = { ...readPrefs().limits };
   const written = writeModelContextLimits(targets, limit);
   try {
     await refresh();
@@ -274,7 +327,7 @@ export async function writeModelContextLimitsWithRefresh(
     const originalStore = createStore(() => filePath);
     const limits = { ...originalStore.read().limits };
     for (const target of targets) {
-      const key = modelContextLimitKey(target.agent, target.providerId, target.modelId);
+      const key = modelContextLimitKey(target.agent, target.providerId, target.modelId, target.agentDeviceId);
       if ((limits[key] ?? null) !== written) continue;
       if (previous[key] === undefined) delete limits[key];
       else limits[key] = previous[key];

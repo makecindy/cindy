@@ -330,8 +330,101 @@ export default {
         route: '/bots/mate-1',
       },
     },
+    'nested-collapsed-spacing': {
+      about: 'Collapsed nested task disclosures on Cindy and groups keep uniform 2px row gaps matching rows without nested tasks',
+      data: {
+        sidebarWidth: 300,
+        profiles: [
+          {
+            ...profiles[0], id: 'cindy-default', templateId: 'cindy', name: 'Cindy',
+            avatar: 'cindy://avatar/preset/cindy', pinnedAt: 300, lastMessageAt: Date.now() - 60000,
+            lastMessagePreview: 'Ready', sessions: [{ id: 'cindy-chat', kind: 'chat', role: 'canonical' }],
+          },
+          {
+            ...profiles[1], id: 'mate-assistant', name: '小助理',
+            avatar: 'cindy://avatar/preset/dash', pinnedAt: 100, lastMessageAt: Date.now() - 120000,
+            lastMessagePreview: '已在 Gmail 确认回信发给了 William Liu',
+            sessions: [{ id: 'assistant-chat', kind: 'chat', role: 'canonical' }],
+          },
+          {
+            ...profiles[2], id: 'mate-analyst', name: '数据师',
+            avatar: 'cindy://avatar/preset/lizi', lastMessageAt: Date.now() - 180000,
+            lastMessagePreview: 'Cindy 双站 GA4 日报',
+            sessions: [{ id: 'analyst-chat', kind: 'chat', role: 'canonical' }],
+          },
+        ],
+        remoteBots: [],
+        groups: [
+          {
+            id: 'group-feedback', name: 'Cindy反馈交流', external: true, notificationMode: 'none',
+            replyMode: 'all', speakingMode: 'auto',
+            members: ['cindy', 'dash', 'lizi'].map((preset, index) => ({
+              botId: `fb-${index}`, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'violet', status: 'active',
+            })),
+            speakingBotIds: [], organizerBotId: 'fb-0', projectDir: null,
+            assistantSessionIds: ['group-nested-1'],
+            lastMessage: { authorKind: 'user', isSelf: false, authorName: 'mingzaily', preview: '左边列表筛选项 放出来之后间距更清楚', createdAt: Date.now() - 90000 },
+            planningBotId: null, openPlan: null, createdAt: 1, updatedAt: Date.now() - 90000,
+          },
+          {
+            id: 'group-plugin', name: 'Cindy Plugin For XD', notificationMode: 'none',
+            replyMode: 'all', speakingMode: 'auto',
+            members: ['dash', 'lizi'].map((preset, index) => ({
+              botId: `pl-${index}`, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'blue', status: 'active',
+            })),
+            speakingBotIds: [], organizerBotId: 'pl-0', projectDir: null,
+            lastMessage: { authorKind: 'user', isSelf: false, authorName: '章弘毅', preview: '我在使用 Cindy 进行 Windows 桌面端验收', createdAt: Date.now() - 240000 },
+            planningBotId: null, openPlan: null, createdAt: 1, updatedAt: Date.now() - 240000,
+          },
+        ],
+        sessions: [
+          {
+            id: 'cindy-nested-1', title: 'Investigate sidebar spacing', userId: 'ui-fixture', status: 'active',
+            workspaceKind: 'dialogue', agentKind: 'pi', source: 'desktop', workingDir: '/example', projectDir: null,
+            createdBySession: { kind: 'session', sessionId: 'cindy-chat', botId: 'cindy-default', botName: 'Cindy' },
+            userSendAt: new Date(Date.now() - 60000).toISOString(),
+            lastActivityAt: new Date(Date.now() - 60000).toISOString(),
+            createdAt: new Date(Date.now() - 60000).toISOString(),
+            updatedAt: new Date(Date.now() - 60000).toISOString(),
+            _count: { messages: 1 },
+          },
+          {
+            id: 'group-nested-1', title: 'Group feedback triage', userId: 'ui-fixture', status: 'active',
+            workspaceKind: 'dialogue', agentKind: 'pi', source: 'desktop', workingDir: '/example', projectDir: null,
+            createdBySession: { kind: 'session', sessionId: 'group-feedback-origin', groupId: 'group-feedback' },
+            userSendAt: new Date(Date.now() - 90000).toISOString(),
+            lastActivityAt: new Date(Date.now() - 90000).toISOString(),
+            createdAt: new Date(Date.now() - 90000).toISOString(),
+            updatedAt: new Date(Date.now() - 90000).toISOString(),
+            _count: { messages: 1 },
+          },
+        ],
+        activities: [
+          ['cindy-chat', { sessionId: 'cindy-chat', phase: 'running', workingPhase: 'thinking', startedAtMs: null }],
+          ['cindy-nested-1', { sessionId: 'cindy-nested-1', phase: 'needs-interaction' }],
+          ['group-nested-1', { sessionId: 'group-nested-1', phase: 'needs-interaction' }],
+        ],
+        route: '/bots',
+      },
+    },
   },
   async check(page, ui) {
+    if (ui.case === 'nested-collapsed-spacing') {
+      const section = page.locator('[data-sidebar-section="teammates"]');
+      await section.getByTestId('bot-nested-toggle').nth(1).waitFor();
+      await ui.capture('buddies-list', { locator: section });
+      const gaps = await section.evaluate((root) => {
+        const rects = [...root.querySelectorAll('[data-testid="cindy-device-row"], [data-bot-group-id], .group.relative.flex.w-full.min-w-0.items-center.rounded-lg')]
+          .map((el) => el.getBoundingClientRect())
+          .sort((a, b) => a.top - b.top);
+        return rects.slice(1).map((rect, index) => Math.round(rect.top - rects[index].bottom));
+      });
+      assert.equal(gaps.length, 4, `expected 4 gaps between 5 rows, got ${JSON.stringify(gaps)}`);
+      for (const gap of gaps) {
+        assert.equal(gap, 2, `expected every collapsed row gap to be 2px, got ${JSON.stringify(gaps)}`);
+      }
+      return;
+    }
     if (ui.case === 'startup-read-pending') {
       assert.equal(await page.getByRole('status').innerText(), await ui.t('ccAgent.common.loading'));
       assert.equal(await page.getByRole('status').isVisible(), true);

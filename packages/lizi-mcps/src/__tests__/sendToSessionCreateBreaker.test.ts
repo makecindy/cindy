@@ -10,6 +10,8 @@ import { createSendToSessionCreateDeduplicator } from '../xdt-helper/sendToSessi
 import {
   computeSendToSessionMaxConcurrentRunning,
   createSendToSessionCreateBreaker,
+  formatSendToSessionCreateBreakerMessage,
+  type SendToSessionCreateBreakerReason,
   type SendToSessionCreateBreakerTrippedEvent,
 } from '../xdt-helper/sendToSessionCreateBreaker.js';
 
@@ -135,6 +137,8 @@ describe('createSendToSessionCreateBreaker', () => {
     expect(blockedData.breaker_reason).toBe('caller_burst_limit');
     expect(blockedData.current).toBe(12);
     expect(blockedData.limit).toBe(12);
+    expect(String(blockedData.hint)).not.toContain('派生任务沿来源链累计深度');
+    expect(String(blockedData.hint)).not.toContain('手动新建独立任务');
     expect(typeof blockedData.retry_after_seconds).toBe('number');
     expect(Number(blockedData.retry_after_seconds)).toBeGreaterThan(500);
     expect(sendToSession).toHaveBeenCalledTimes(12);
@@ -292,7 +296,30 @@ describe('createSendToSessionCreateBreaker', () => {
     expect(blockedData.breaker_reason).toBe('delegation_depth_limit');
     expect(blockedData.current).toBe(4);
     expect(blockedData.limit).toBe(4);
+    const depthHint = String(blockedData.hint);
+    expect(depthHint).toContain('当前任务的嵌套派单深度已达 4 层（上限 4 层）');
+    expect(depthHint).toContain('派生任务沿来源链累计深度');
+    expect(depthHint).toContain('界面手动新建独立任务');
+    expect(depthHint).toContain('从 0 层重新计算');
+    expect(depthHint).toContain('继续给已有任务发消息');
+    expect(depthHint).toContain('请勿循环重试');
     expect(sendToSession).toHaveBeenCalledTimes(1);
+
+    const otherReasons: SendToSessionCreateBreakerReason[] = [
+      'concurrency_limit',
+      'caller_burst_limit',
+      'host_burst_limit',
+      'caller_hourly_limit',
+      'host_hourly_limit',
+      'caller_daily_limit',
+      'host_daily_limit',
+    ];
+    for (const reason of otherReasons) {
+      const message = formatSendToSessionCreateBreakerMessage({ reason, current: 4, limit: 4 });
+      expect(message).not.toContain('派生任务沿来源链累计深度');
+      expect(message).not.toContain('手动新建独立任务');
+      expect(message).not.toContain('从 0 层重新计算');
+    }
   });
 
   it('allows creation when the checks fail and logs only throttled, controlled diagnostics', async () => {

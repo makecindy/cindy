@@ -47,15 +47,26 @@ function unnamedDeviceLabel(): string {
     : enDevices.cloudCompanion.unknownDevice;
 }
 
+const translatedUnknownDeviceLabels = new Map<string, string>();
+
+function isTranslatedUnknownDevice(base: string): boolean {
+  return SUPPORTED_LOCALES.some((locale) => {
+    let label = translatedUnknownDeviceLabels.get(locale);
+    if (label === undefined) {
+      if (!i18n.getDataByLanguage(locale)) return false;
+      const resource = i18n.getResource(locale, 'common', 'devices.cloudCompanion.unknownDevice');
+      label = typeof resource === 'string' ? resource.trim().toLowerCase() : '';
+      translatedUnknownDeviceLabels.set(locale, label);
+    }
+    return label === base;
+  });
+}
+
 function isUnknownDevicePlaceholder(label: string): boolean {
   const base = normalizeDeviceDisplayName(label.replace(/\s+\(\d+\)$/, ''))?.toLowerCase();
   if (!base) return true;
   if (LEGACY_UNKNOWN_DEVICE_LABELS.has(base) || CURRENT_UNKNOWN_DEVICE_LABELS.has(base)) return true;
-  if (!i18n.isInitialized) return false;
-  return SUPPORTED_LOCALES.some((locale) => {
-    const resource = i18n.getResource(locale, 'common', 'devices.cloudCompanion.unknownDevice');
-    return typeof resource === 'string' && resource.trim().toLowerCase() === base;
-  });
+  return i18n.isInitialized && isTranslatedUnknownDevice(base);
 }
 
 function knownLabel(deviceId: string, name?: string | null): string | undefined {

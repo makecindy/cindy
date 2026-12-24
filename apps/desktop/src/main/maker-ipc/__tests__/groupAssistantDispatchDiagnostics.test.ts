@@ -1,0 +1,306 @@
+import { createHash } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
+import { createChatExecutionCore, type ChatExecutionCorePorts, type Execution } from '../chatExecutionCore.js';
+import type { Member, Message, Room, Snapshot } from '../chatServerGroupCore.js';
+import type { ChatAssistantSessionRecord, ChatLiveTaskCardRecord, ChatPendingTaskCardRecord, ChatPrivateTaskReturnRecord } from '../chatServerWorkspaces.js';
+
+const ref = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 16);
+const ROOM_ID = '10000000-0000-4000-8000-000000000001';
+const SELF_ID = '10000000-0000-4000-8000-000000000002';
+const CINDY_ID = '10000000-0000-4000-8000-000000000003';
+const MESSAGE_A = '20000000-0000-4000-8000-000000000001';
+const MESSAGE_B = '20000000-0000-4000-8000-000000000002';
+const MESSAGE_CORRECT_B = '20000000-0000-4000-8000-000000000003';
+const MESSAGE_FOLLOW_A = '20000000-0000-4000-8000-000000000004';
+const MESSAGE_CARD_ROOT = '20000000-0000-4000-8000-000000000010';
+const MESSAGE_CARD_ONE = '20000000-0000-4000-8000-000000000011';
+const MESSAGE_CARD_TWO = '20000000-0000-4000-8000-000000000012';
+const CARD_TASK_ID = 'task-card-77';
+
+const members: Member[] = [
+  { id: SELF_ID, kind: 'human', name: 'Owner', displayName: 'Owner', state: 'joined', role: 'owner', avatar: null,
+    nickname: null, ownerActorId: SELF_ID, ownerName: 'Owner', guestAccess: 'none', accessRevision: 1 },
+  { id: CINDY_ID, kind: 'bot', assistant: true, name: 'Cindy', displayName: 'Cindy', state: 'joined', role: 'member',
+    avatar: null, nickname: null, ownerActorId: CINDY_ID, ownerName: 'Cindy', guestAccess: 'none', accessRevision: 1 },
+];
+
+function message(id: string, seq: number, text: string, extra: Partial<Message> = {}): Message {
+  return { id, seq: String(seq), authorId: SELF_ID, author: { kind: 'human', name: 'Owner' },
+    content: [{ type: 'text', text }], origin: 'user', createdAt: '2026-12-01T00:00:00.000Z',
+    deleted: false, threadRootId: null, ...extra };
+}
+
+function request(id: string, sourceMessageId: string, contextSeq: string, extra: Partial<Execution> = {}): Execution {
+  return { id, conversation_id: ROOM_ID, source_message_id: sourceMessageId, bot_id: CINDY_ID,
+    requester_id: SELF_ID, context_seq: contextSeq, epoch: 1, status: 'running', access_mode: 'owner',
+    access_revision: 1, ...extra };
+}
+
+function createHarness(options: { chatMode?: 'standard' | 'topic'; cards?: Record<string, ChatLiveTaskCardRecord> } = {}) {
+  const chatMode = options.chatMode ?? 'standard';
+  const history: Message[] = [];
+  let assistantSessions: Record<string, ChatAssistantSessionRecord> = {};
+  let liveCards: Record<string, ChatLiveTaskCardRecord> = structuredClone(options.cards ?? {});
+  let pendingCards: Record<string, ChatPendingTaskCardRecord> = {};
+  let privateOpeners: Record<string, ChatPrivateTaskReturnRecord> = {};
+  const assistantSessionsCalls: Array<{ sessionId?: string; title: string; projectDir: string | null }> = [];
+  const diagnostics: Array<Record<string, unknown>> = [];
+  const warnings: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+  const executionUpdates: Array<{ executionId: string; body: Record<string, unknown> }> = [];
+  let assistantTaskCount = 0;
+
+  const snapshot = async (): Promise<Snapshot> => ({
+    room: { id: ROOM_ID, kind: 'group', name: 'Secret Group Name', topic: '', description: '',
+      response_mode: 'all', speaking_mode: 'auto', chat_mode: chatMode,
+      created_at: '2026-12-01T00:00:00.000Z', updated_at: '2026-12-01T00:00:00.000Z', revision: 1, archived: false } as Room,
+    members,
+    messages: [],
+    cursor: '1',
+  });
+
+  const requestApi = vi.fn(async (route: string, method = 'GET', body?: Record<string, unknown>) => {
+    if (method === 'GET') {
+      if (route === `/conversations/${ROOM_ID}/members`) return members;
+      const single = new RegExp(`^/conversations/${ROOM_ID}/messages/([0-9a-f-]{36})$`).exec(route);
+      if (single) return history.find(item => item.id === single[1]);
+      if (route.startsWith(`/conversations/${ROOM_ID}/messages?`)) {
+        const params = new URLSearchParams(route.slice(route.indexOf('?') + 1));
+        const before = BigInt(params.get('before') ?? '0');
+        const root = params.get('threadRootId');
+        return history.filter(item => (root ? item.threadRootId === root : !item.threadRootId) && BigInt(item.seq) < before);
+      }
+      return [];
+    }
+    const executionRoute = new RegExp(`^/conversations/${ROOM_ID}/executions/([^/]+)$`).exec(route);
+    if (method === 'POST' && executionRoute) {
+      executionUpdates.push({ executionId: executionRoute[1]!, body: body ?? {} });
+      return {};
+    }
+    if (method === 'POST') return { id: '70000000-0000-4000-8000-000000000001', revision: 1 };
+    return {};
+  });
+
+  const dispatch = vi.fn(async (input: { targetSessionId: string; onAccepted?: () => Promise<void> }) => {
+    await input.onAccepted?.();
+    return { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' as const };
+  });
+
+  const log = {
+    info: vi.fn((entry: string, meta?: Record<string, unknown>) => {
+      if (entry === 'Group Cindy dispatch diagnostic' && meta) diagnostics.push(meta);
+    }),
+    warn: vi.fn((entry: string, meta?: Record<string, unknown>) => { warnings.push({ message: entry, meta }); }),
+  };
+
+  const taskCardStore = {
+    read: () => structuredClone(liveCards),
+    save: (value: Record<string, ChatLiveTaskCardRecord>) => { liveCards = structuredClone(value); },
+    readPendingCards: () => structuredClone(pendingCards),
+    savePendingCards: (value: Record<string, ChatPendingTaskCardRecord>) => { pendingCards = structuredClone(value); },
+    readPrivateOpeners: () => structuredClone(privateOpeners),
+    savePrivateOpeners: (value: Record<string, ChatPrivateTaskReturnRecord>) => { privateOpeners = structuredClone(value); },
+  };
+
+  const core = createChatExecutionCore({
+    current: () => true,
+    request: requestApi,
+    workRequest: requestApi,
+    runtime: {
+      dispatch,
+      abortLane: vi.fn(async () => {}),
+      closeLanes: vi.fn(async () => {}),
+      syncLanePermission: vi.fn(async () => {}),
+      ensureGroupAssistantSession: vi.fn(async (input: { sessionId?: string; title: string; projectDir: string | null }) => {
+        assistantSessionsCalls.push(input);
+        return { ok: true as const, sessionId: input.sessionId ?? `assistant-task-${++assistantTaskCount}`, created: !input.sessionId };
+      }),
+      readGroupTaskStatus: vi.fn(async (taskId: string) => taskId === CARD_TASK_ID ? { title: 'Secret Card Title', state: 'running' as const } : null),
+      log,
+    },
+    selfId: SELF_ID,
+    selfDeviceId: null,
+    actors: [],
+    executorId: 'executor-test',
+    assistantActorId: CINDY_ID,
+    boundAssistantDevice: true,
+    supportsExecutor: false,
+    supportsTeammateMentions: false,
+    singleSpeaker: false,
+    companionHome: false,
+    directRoomClaims: false,
+    personalMask: false,
+    personalMaskTools: false,
+    localBot: () => undefined,
+    disableTeammateMentions: () => {},
+    deviceName: () => 'Test Device',
+    readSnapshot: snapshot,
+    snapshot,
+    recentSnapshot: snapshot,
+    groupRoom: async () => ROOM_ID,
+    subscribe: () => {},
+    changed: vi.fn(),
+    wakeWork: vi.fn(),
+    hasPlanning: () => false,
+    replacePlanIntent: async () => ({}),
+    quoteSnapshot: vi.fn(async () => ({ messageId: '', authorName: '', authorKind: 'user', excerpt: '',
+      attachmentCount: 0, attachmentName: null, sequence: null })),
+    projection: {
+      memberName: (member: Member) => member.displayName ?? member.name,
+      publicMemberName: (member: Member) => member.displayName ?? member.name,
+      agentMemberName: (member: Member) => member.displayName ?? member.name,
+      messageView: (item: Message) => item as never,
+      isAssistant: (member: Member) => member.assistant === true,
+    },
+    workspaces: () => ({ read: () => null, save: () => {}, remove: () => {} }) as never,
+    projectFolders: {
+      forWork: async () => ({ dir: null, continueConversation: false }),
+      registered: async () => false,
+    } as never,
+    ensureLaneRoom: async () => {},
+    joinLaneRoom: async () => {},
+    media: { download: vi.fn(), upload: vi.fn(async () => []) } as never,
+    prepareReplyFiles: async (text: string) => ({ text, attachments: [] }) as never,
+    prepareReplyImages: async (text: string) => ({ text, attachments: [] }) as never,
+    statFile: async () => ({ isFile: () => false, size: 0 }),
+    translate: (key: string) => key,
+    taskCardStore: () => taskCardStore,
+    assistantSessionStore: () => ({
+      read: () => structuredClone(assistantSessions),
+      save: (value: Record<string, ChatAssistantSessionRecord>) => { assistantSessions = structuredClone(value); },
+    }),
+    storedReply: async () => null,
+    inputSender: async () => null,
+    registerToolAuthority: () => () => {},
+    denyTool: () => new Error('denied') as never,
+  } as unknown as ChatExecutionCorePorts);
+
+  const dispatchAndWait = async (execution: Execution) => {
+    const dispatchCount = dispatch.mock.calls.length;
+    const diagnosticCount = diagnostics.length;
+    core.acceptClaim(execution);
+    await vi.waitFor(() => expect(dispatch.mock.calls.length).toBe(dispatchCount + 1));
+    await vi.waitFor(() => expect(diagnostics.length).toBe(diagnosticCount + 1));
+    return dispatch.mock.calls.at(-1)![0] as {
+      targetSessionId: string; clientId: string; message: string; origin: Record<string, unknown>;
+    };
+  };
+
+  const reply = async (input: { targetSessionId: string; clientId: string }, text: string) => {
+    expect(await core.settleLaneTurn({ sessionId: input.targetSessionId, activeInputClientId: input.clientId,
+      outcome: 'done', resultText: text })).toBe(true);
+  };
+
+  return { core, history, dispatch, dispatchAndWait, reply, diagnostics, warnings, executionUpdates,
+    assistantSessionsCalls, assistantSessions: () => assistantSessions, liveCards: () => liveCards };
+}
+
+describe('group Cindy dispatch diagnostics', () => {
+  it('keeps same-group topic tasks reused and isolated while correlating redacted dispatch diagnostics', async () => {
+    const harness = createHarness({ chatMode: 'topic' });
+    const { history, dispatchAndWait, reply, diagnostics, warnings, executionUpdates } = harness;
+
+    history.push(
+      message(MESSAGE_A, 1, 'Topic A private question', { title: 'Secret Topic Title A' }),
+      message(MESSAGE_B, 2, 'Topic B private question', { title: 'Secret Topic Title B' }),
+      message(MESSAGE_CORRECT_B, 3, 'Correction in topic B only', { threadRootId: MESSAGE_B, title: 'Secret Correction Title' }),
+      message(MESSAGE_FOLLOW_A, 4, 'Follow up in topic A only', { threadRootId: MESSAGE_A, title: 'Secret Followup Title' }),
+    );
+
+    const firstA = await dispatchAndWait(request('execution-a1', MESSAGE_A, '1'));
+    await reply(firstA, 'Reply from task A first');
+    const firstB = await dispatchAndWait(request('execution-b1', MESSAGE_B, '2'));
+    await reply(firstB, 'Reply from task B first');
+    const correctB = await dispatchAndWait(request('execution-b2', MESSAGE_CORRECT_B, '3'));
+    await reply(correctB, 'Reply from task B correction');
+    const followA = await dispatchAndWait(request('execution-a2', MESSAGE_FOLLOW_A, '4'));
+    await reply(followA, 'Reply from task A followup');
+
+    expect([firstA.targetSessionId, firstB.targetSessionId, correctB.targetSessionId, followA.targetSessionId])
+      .toEqual(['assistant-task-1', 'assistant-task-2', 'assistant-task-2', 'assistant-task-1']);
+    expect(firstA.message).toContain('Topic A private question');
+    expect(firstA.message).not.toContain('Topic B private question');
+    expect(firstB.message).toContain('Topic B private question');
+    expect(firstB.message).not.toContain('Topic A private question');
+    expect(correctB.message).toContain('Correction in topic B only');
+    for (const foreign of ['Topic A private question', 'Follow up in topic A only']) expect(correctB.message).not.toContain(foreign);
+    expect(followA.message).toContain('Follow up in topic A only');
+    for (const foreign of ['Topic B private question', 'Correction in topic B only']) expect(followA.message).not.toContain(foreign);
+
+    const completions = executionUpdates.filter(update => update.body.action === 'complete');
+    expect(completions.map(update => [update.executionId, update.body.content])).toEqual([
+      ['execution-a1', [expect.objectContaining({ type: 'text', text: 'Reply from task A first' }), expect.anything()]],
+      ['execution-b1', [expect.objectContaining({ type: 'text', text: 'Reply from task B first' }), expect.anything()]],
+      ['execution-b2', [expect.objectContaining({ type: 'text', text: 'Reply from task B correction' }), expect.anything()]],
+      ['execution-a2', [expect.objectContaining({ type: 'text', text: 'Reply from task A followup' }), expect.anything()]],
+    ]);
+    for (const completion of completions) {
+      const text = (completion.body.content as Array<{ type: string; text?: string }>).find(block => block.type === 'text')?.text;
+      const others = completions.filter(other => other !== completion).flatMap(other =>
+        (other.body.content as Array<{ type: string; text?: string }>).filter(block => block.type === 'text').map(block => block.text));
+      expect(others).not.toContain(text);
+    }
+    expect(warnings).toEqual([]);
+
+    expect(diagnostics).toEqual([
+      { branch: 'assistant', sourceMessage: ref(MESSAGE_A), sourceThread: null, serverTarget: 'missing', resolvedThread: ref(MESSAGE_A), dispatchedTask: ref('assistant-task-1') },
+      { branch: 'assistant', sourceMessage: ref(MESSAGE_B), sourceThread: null, serverTarget: 'missing', resolvedThread: ref(MESSAGE_B), dispatchedTask: ref('assistant-task-2') },
+      { branch: 'assistant', sourceMessage: ref(MESSAGE_CORRECT_B), sourceThread: ref(MESSAGE_B), serverTarget: 'missing', resolvedThread: ref(MESSAGE_B), dispatchedTask: ref('assistant-task-2') },
+      { branch: 'assistant', sourceMessage: ref(MESSAGE_FOLLOW_A), sourceThread: ref(MESSAGE_A), serverTarget: 'missing', resolvedThread: ref(MESSAGE_A), dispatchedTask: ref('assistant-task-1') },
+    ]);
+    const logged = JSON.stringify(diagnostics);
+    for (const secret of [ROOM_ID, SELF_ID, CINDY_ID, MESSAGE_A, MESSAGE_B, MESSAGE_CORRECT_B, MESSAGE_FOLLOW_A,
+      'assistant-task-1', 'assistant-task-2', 'Secret Group Name', 'Secret Topic Title A', 'Secret Topic Title B',
+      'Secret Correction Title', 'Secret Followup Title', 'Topic A private question', 'Topic B private question',
+      'Correction in topic B only', 'Follow up in topic A only']) {
+      expect(logged).not.toContain(secret);
+    }
+  });
+
+  it('distinguishes a missing server target from an explicit null target', async () => {
+    const harness = createHarness({ chatMode: 'topic' });
+    const { history, dispatchAndWait, diagnostics } = harness;
+
+    history.push(message(MESSAGE_A, 1, 'First topic root'), message(MESSAGE_B, 2, 'Second top-level post'));
+    const missing = await dispatchAndWait(request('execution-missing', MESSAGE_A, '1'));
+    const explicitNull = await dispatchAndWait(request('execution-null', MESSAGE_B, '2', { target_thread_root_id: null }));
+
+    expect(missing.targetSessionId).not.toBe(explicitNull.targetSessionId);
+    expect(diagnostics).toEqual([
+      { branch: 'assistant', sourceMessage: ref(MESSAGE_A), sourceThread: null, serverTarget: 'missing', resolvedThread: ref(MESSAGE_A), dispatchedTask: ref(missing.targetSessionId) },
+      { branch: 'assistant', sourceMessage: ref(MESSAGE_B), sourceThread: null, serverTarget: null, resolvedThread: null, dispatchedTask: ref(explicitNull.targetSessionId) },
+    ]);
+  });
+
+  it('marks task-card continuation and traces the actually dispatched card task', async () => {
+    const card: ChatLiveTaskCardRecord = {
+      messageId: MESSAGE_CARD_ROOT, roomId: ROOM_ID, botId: CINDY_ID, threadRootId: null, taskId: CARD_TASK_ID,
+      deviceId: null, title: 'Secret Card Title', requesterName: 'Owner', botName: 'Cindy', state: 'running',
+      revision: 1, createdAt: Date.now(), requesterId: SELF_ID, openerTaskId: 'assistant-task-0',
+    };
+    const harness = createHarness({ cards: { [MESSAGE_CARD_ROOT]: card } });
+    const { history, dispatchAndWait, diagnostics, assistantSessionsCalls } = harness;
+
+    history.push(
+      message(MESSAGE_CARD_ROOT, 1, 'Card root question', { authorId: CINDY_ID, author: { kind: 'bot', name: 'Cindy' }, origin: 'bot' }),
+      message(MESSAGE_CARD_ONE, 2, 'Continue the card task one', { threadRootId: MESSAGE_CARD_ROOT }),
+      message(MESSAGE_CARD_TWO, 3, 'Continue the card task two', { threadRootId: MESSAGE_CARD_ROOT }),
+    );
+
+    const first = await dispatchAndWait(request('execution-card-1', MESSAGE_CARD_ONE, '2'));
+    const second = await dispatchAndWait(request('execution-card-2', MESSAGE_CARD_TWO, '3'));
+
+    expect([first.targetSessionId, second.targetSessionId]).toEqual([CARD_TASK_ID, CARD_TASK_ID]);
+    expect(first.origin).toMatchObject({ groupThread: { messageId: MESSAGE_CARD_ONE, threadRootId: MESSAGE_CARD_ROOT } });
+    expect(second.origin).toMatchObject({ groupThread: { messageId: MESSAGE_CARD_TWO, threadRootId: MESSAGE_CARD_ROOT } });
+    expect(assistantSessionsCalls).toHaveLength(0);
+    expect(diagnostics).toEqual([
+      { branch: 'task-card', sourceMessage: ref(MESSAGE_CARD_ONE), sourceThread: ref(MESSAGE_CARD_ROOT), serverTarget: 'missing', resolvedThread: ref(MESSAGE_CARD_ROOT), dispatchedTask: ref(CARD_TASK_ID) },
+      { branch: 'task-card', sourceMessage: ref(MESSAGE_CARD_TWO), sourceThread: ref(MESSAGE_CARD_ROOT), serverTarget: 'missing', resolvedThread: ref(MESSAGE_CARD_ROOT), dispatchedTask: ref(CARD_TASK_ID) },
+    ]);
+    const logged = JSON.stringify(diagnostics);
+    for (const secret of [ROOM_ID, CINDY_ID, MESSAGE_CARD_ROOT, MESSAGE_CARD_ONE, MESSAGE_CARD_TWO, CARD_TASK_ID,
+      'Secret Card Title', 'Card root question', 'Continue the card task one', 'Continue the card task two']) {
+      expect(logged).not.toContain(secret);
+    }
+  });
+});

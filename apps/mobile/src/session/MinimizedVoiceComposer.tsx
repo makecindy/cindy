@@ -87,7 +87,7 @@ export function MinimizedVoiceToolbar({ recording, draft }: { recording: Minimiz
   const pulse = useRef(new Animated.Value(1)).current;
   const [elapsed, setElapsed] = useState(() => Math.floor((Date.now() - recording.startedAtMs) / 1000));
   const disabled = !(draft.trim() || (recording.settled + recording.pending).trim());
-  const seconds = Math.min(Math.ceil(recording.limitSeconds), Math.max(0, elapsed));
+  const seconds = Math.max(0, elapsed);
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
   useEffect(() => {
@@ -123,13 +123,15 @@ export function MinimizedVoiceToolbar({ recording, draft }: { recording: Minimiz
           <X color={colors.textPrimary} size={iconSize.md} />
         </View>
       </Pressable>
-      <Pressable accessibilityRole="button" onPress={() => run(recording.expand)}
-        style={[styles.target, styles.expandTarget]} testID="minimizedVoice.expand">
-        <View style={[styles.chip, styles.pill]}>
-          <ChevronUp color={colors.textPrimary} size={iconSize.sm} />
-          <Text numberOfLines={1} style={styles.label}>{t('composer.holdToTalk.expand')}</Text>
-        </View>
-      </Pressable>
+      {recording.expandable !== false ? (
+        <Pressable accessibilityRole="button" onPress={() => run(recording.expand)}
+          style={[styles.target, styles.expandTarget]} testID="minimizedVoice.expand">
+          <View style={[styles.chip, styles.pill]}>
+            <ChevronUp color={colors.textPrimary} size={iconSize.sm} />
+            <Text numberOfLines={1} style={styles.label}>{t('composer.holdToTalk.expand')}</Text>
+          </View>
+        </Pressable>
+      ) : null}
       <ComposerToolbarSpacer />
       <Pressable accessibilityRole="button" accessibilityLabel={t('session.common.voiceStopRecording')}
         accessibilityValue={{ text: clock }} onPress={() => run(recording.stop)}
