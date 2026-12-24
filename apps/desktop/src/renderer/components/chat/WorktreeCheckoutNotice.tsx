@@ -10,7 +10,6 @@ export function WorktreeCheckoutNotice({
   style?: React.CSSProperties;
 }) {
   const { t } = useTranslation();
-  // Reservation state comes from the registry, independent of checkout liveness.
   const worktree = useWorktreeForSession(sessionId, { includeInvalid: true });
   if (!worktree?.pendingCommit || !worktree.branch) return null;
 
