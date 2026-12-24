@@ -114,7 +114,9 @@ export function HtmlFileReader({ html, previewUrl, testID, javaScriptEnabled = t
         onRenderProcessGone={fail}
         onContentProcessDidTerminate={fail}
         onError={fail}
-        onHttpError={fail}
+        onHttpError={(event) => {
+          if (!previewUrl || interceptSnapshotNavigation(event.nativeEvent.url, previewUrl, ['/index.html'])) fail();
+        }}
         incognito
         allowUniversalAccessFromFileURLs={false}
         javaScriptCanOpenWindowsAutomatically={false}

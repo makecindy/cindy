@@ -139,6 +139,16 @@ it.each(['html', 'markdown'])('reports %s renderer loss once to its retry owner 
   expect(onPageSwipe).not.toHaveBeenCalled();
 });
 
+it('treats only the document HTTP error as fatal for a large HTML preview URL', () => {
+  const onFailure = vi.fn();
+  render(<HtmlFileReader html="" previewUrl="http://127.0.0.1:1234/index.html" onFailure={onFailure} />);
+  const web = state.web;
+  act(() => web.onHttpError({ nativeEvent: { url: 'http://127.0.0.1:1234/favicon.ico', statusCode: 404 } }));
+  expect(onFailure).not.toHaveBeenCalled();
+  act(() => web.onHttpError({ nativeEvent: { url: 'http://127.0.0.1:1234/index.html', statusCode: 500 } }));
+  expect(onFailure).toHaveBeenCalledTimes(1);
+});
+
 it.each(['pdf', 'glb', 'gltf'])('loads Android %s from bounded reads outside the HTML', async extension => {
   state.platform.OS = 'android';
   const chunk = 192 * 1024;
