@@ -749,7 +749,10 @@ describe('iOS Live Activity lock screen banner colors', () => {
     expect(counts).toContain('@Environment(\\.isDynamicIslandLimitedInWidth)');
 
     const mascot = between('private struct AgentActivityMascot', 'private struct AgentActivityCounts');
-    expect(mascot).toContain('private var hasPending: Bool { state.attentionCount > 0 && state.status != "stale" }');
+    expect(mascot).toContain('private var hasPending: Bool { state.status != "stale" && (state.attentionCount > 0 || state.status == "attention") }');
+    expect(mascot).toContain('.accessibilityLabel(accessibilityText ?? Text(state.detail))');
+    expect(counts).toContain('.fixedSize(horizontal: compact, vertical: compact)');
+    expect(counts).not.toMatch(/\.fixedSize\(\)\n  \}/);
     expect(mascot).toContain('} else if showsStatusDot || hasPending {');
     expect(mascot).toContain('Circle().fill(showsStatusDot ? state.tint : AgentActivityPalette.attention)');
     expect(mascot).not.toContain('showsCompanion || ');
@@ -760,6 +763,9 @@ describe('iOS Live Activity lock screen banner colors', () => {
     expect(label).toContain('activity.pendingCount');
     expect(label).toContain('activity.unreadCount');
     expect(label).toContain('Text("activity.inProgress")');
-    expect(between('} minimal: {', '.keylineTint(state.tint)')).toContain('agentActivityCountLabel(state)');
+    const minimal = between('} minimal: {', '.keylineTint(state.tint)');
+    expect(minimal).toContain('accessibilityText: state.count > 0');
+    expect(minimal).toContain('agentActivityCountLabel(state)');
+    expect(minimal).not.toContain('.accessibilityLabel(');
   });
 });

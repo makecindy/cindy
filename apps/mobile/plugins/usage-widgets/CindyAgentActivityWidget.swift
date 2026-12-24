@@ -103,6 +103,7 @@ private struct AgentActivityMascot: View {
   let size: CGFloat
   var showBadge = false
   var showsStatusDot = false
+  var accessibilityText: Text?
 
   var body: some View {
     identity
@@ -119,12 +120,12 @@ private struct AgentActivityMascot: View {
             .overlay(Circle().stroke(.black, lineWidth: max(1, size * 0.06)))
         }
       }
-      .accessibilityLabel(Text(state.detail))
+      .accessibilityLabel(accessibilityText ?? Text(state.detail))
   }
 
   @Environment(\.redactionReasons) private var redactionReasons
 
-  private var hasPending: Bool { state.attentionCount > 0 && state.status != "stale" }
+  private var hasPending: Bool { state.status != "stale" && (state.attentionCount > 0 || state.status == "attention") }
 
   private var showsCompanion: Bool {
     state.companion != nil && state.status != "running" && !redactionReasons.contains(.privacy)
@@ -194,7 +195,7 @@ private struct AgentActivityCounts: View {
         }
       }
     }
-    .fixedSize()
+    .fixedSize(horizontal: compact, vertical: compact)
   }
 
   private func number(_ value: Int, capped: Bool) -> Text {
@@ -391,8 +392,8 @@ private enum AgentActivityPresentation {
           #endif
         }
       } minimal: {
-        AgentActivityMascot(state: state, size: 27, showBadge: true, showsStatusDot: true)
-          .accessibilityLabel(state.count > 0 ? Text(state.detail) + Text(verbatim: ", ") + agentActivityCountLabel(state) : Text(state.detail))
+        AgentActivityMascot(state: state, size: 27, showBadge: true, showsStatusDot: true,
+                            accessibilityText: state.count > 0 ? Text(state.detail) + Text(verbatim: ", ") + agentActivityCountLabel(state) : nil)
       }
       .keylineTint(state.tint)
     }
