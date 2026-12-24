@@ -322,11 +322,12 @@ test('the share event and roster shells stay dormant: no production importer, ch
     path.join('host', 'src', 'agent', 'wave4', 'providerShareRosterCore.ts'),
     path.join('desktop', 'src', 'main', 'host-window-adapters', 'providerShareWindowPushCore.ts'),
     path.join('desktop', 'src', 'main', 'host-window-adapters', 'providerShareRosterSaveCore.ts'),
+    path.join('desktop', 'src', 'main', 'host-window-adapters', 'providerShareWindowDispatchCore.ts'),
   ];
   const users = ['host', 'desktop'].flatMap(app => fs.readdirSync(path.join(apps, app, 'src'), { recursive: true }).map(String)
     .map(file => path.join(app, 'src', file))
     .filter(file => /\.[cm]?[jt]sx?$/.test(file) && !/\.test\.|__tests__/.test(file) &&
-      /provider-share-events|providerShare(?:Events|Roster|RosterSave|WindowPush)Core|createHostProviderShareEvents|createProviderShareWindowPush|saveProviderShareRoster/
+      /provider-share-events|providerShare(?:Events|Roster|RosterSave|WindowPush|WindowDispatch)Core|createHostProviderShareEvents|createProviderShareWindowPush|createProviderShareWindowDispatch|saveProviderShareRoster/
         .test(fs.readFileSync(path.join(apps, file), 'utf8'))));
   assert.deepEqual(users.filter(file => !mine.includes(file)), []);
   assert.equal(users.length, mine.length);

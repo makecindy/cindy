@@ -74,12 +74,15 @@ vi.mock('react-i18next', () => ({
         'todaySpend.codex.daysWindow': '{{days}}天',
         'todaySpend.codex.windowSegment': '{{label}} 剩余 {{remaining}}',
         'todaySpend.sessionCostLabel': '本任务 {{cost}}',
+        'todaySpend.sessionValueEstimateLabel': '本任务估值 {{cost}}',
         'todaySpend.creditLabel': '{{used}}/{{total}}',
         'todaySpend.tooltip.creditUsed': '账号已用 {{used}} · 总额 {{total}}',
         'quotaCard.balanceLabel': '余额',
         'todaySpend.tooltip.sessionUsed': '本任务已用 {{cost}}',
         'todaySpend.codex.sessionValueLabel': '本任务价值 {{cost}}',
         'todaySpend.sessionEstimateLabel': '本任务估算费用 {{cost}}',
+        'providerAccountUsage.deepSeek.chipBalance': '余额 {{balance}}',
+        'providerAccountUsage.deepSeek.balanceLine': '总额 {{total}}（赠送 {{granted}} · 充值 {{toppedUp}}）',
         'todaySpend.unit.day': '天',
         'todaySpend.unit.hour': '小时',
         'todaySpend.unit.minute': '分钟',
@@ -996,7 +999,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
     expect(trigger.querySelector('[class*="quota-bar-crit"]')).toBeNull();
     expect(trigger.textContent).toContain('5h 剩余 12%');
     expect(trigger.textContent).toContain('周限 剩余 80%');
-    expect(trigger.textContent).toContain('本任务价值 $7.82');
+    expect(trigger.textContent).toContain('本任务估值 $7.82');
   });
 
   it('服务端拒绝单独标红，额度按自身水位上色且任务价值保持常色', () => {
@@ -1072,7 +1075,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
     const trigger = screen.getByTestId('task-usage-trigger');
     expect(trigger.textContent).toContain('Fable 周限 剩余 90%');
     expect(trigger.textContent).toContain('总周 剩余 24%');
-    expect(trigger.textContent).toContain('本任务价值 $8.15');
+    expect(trigger.textContent).toContain('本任务估值 $8.15');
     expect(trigger.className).not.toContain('error-fg');
     expect(Array.from(trigger.querySelectorAll('[class*="quota-bar-warn"]')).map(el => el.textContent)).toEqual(['24%']);
     expect(trigger.querySelector('[class*="error-fg"]')).toBeNull();
@@ -1518,7 +1521,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
     renderClaudeSubscriptionChip();
     const chip = screen.getByTestId('task-usage-trigger');
     expect(chip.textContent).toContain('本任务已用 ¥1.00');
-    expect(chip.textContent).toContain('本任务价值 $0.50');
+    expect(chip.textContent).toContain('本任务估值 $0.50');
     const { card } = openCardFromHover();
     const section = within(card).getByTestId('quota-session-usage');
     expect(within(section).getByText('本任务已用 ¥1.00')).toBeTruthy();
@@ -1562,7 +1565,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
     expect(screen.getByText('本轮估算费用：$0.46')).toBeTruthy();
   });
 
-  it('纯订阅价值估算仍标为本任务价值', () => {
+  it('纯订阅价值估算在状态栏标为本任务估值并在卡片保留本任务价值', () => {
     const estimatedValueMoney = usdMoney(0.5, 'value-estimate');
     mocks.sessionUsage = {
       actualMoney: null,
@@ -1572,13 +1575,147 @@ describe('TodaySpendChip Claude subscription popover', () => {
 
     renderClaudeSubscriptionChip();
     expect(screen.getByTestId('task-usage-trigger').textContent).toContain(
-      '本任务价值 $0.50',
+      '本任务估值 $0.50',
     );
     const { card } = openCardFromHover();
     const sessionSection = within(card).getByTestId('quota-session-usage');
 
     expect(within(sessionSection).getByText('本任务价值 $0.50')).toBeTruthy();
     expect(within(sessionSection).queryByText('本任务已用 $0.50')).toBeNull();
+  });
+
+  it('人民币账户余额与美元纯估值并排展示时标明本任务估值且保留各自币种和明细', async () => {
+    mocks.providers = [{
+      id: 'deepseek',
+      auth: { method: 'apiKey' },
+      routing: { pi: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' } },
+    } as ProviderView];
+    mocks.fetchProviderAccountUsage.mockResolvedValue({
+      status: 'ready',
+      stale: false,
+      snapshot: {
+        kind: 'deepseek-balance',
+        fetchedAt: Date.now(),
+        isAvailable: true,
+        balances: [
+          { currency: 'CNY', totalBalance: '100.36', grantedBalance: '0.00', toppedUpBalance: '100.36' },
+        ],
+      },
+    });
+    const estimatedValueMoney = usdMoney(0.68, 'value-estimate');
+    mocks.sessionUsage = {
+      actualMoney: null,
+      estimatedValueMoney,
+      totalMoney: estimatedValueMoney,
+    };
+    setLatestUsageMessage({
+      turnMoney: usdMoney(0.46, 'value-estimate'),
+      userTurnMoney: usdMoney(0.46, 'value-estimate'),
+      turnCostIsEstimate: true,
+      userTurnCostIsEstimate: true,
+    });
+
+    render(<TodaySpendChip vendorKey="pi" providerId="deepseek" sessionId="session-1" />);
+    await act(async () => {});
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('余额 ¥100.36');
+    expect(trigger.textContent).toContain('本任务估值 $0.68');
+    expect(trigger.textContent).not.toContain('本任务价值');
+    expect(trigger.textContent).not.toContain('本任务 $0.68');
+
+    const { card } = openCardFromHover();
+    expect(within(card).getByText('DeepSeek')).toBeTruthy();
+    expect(card.textContent).toContain('总额 ¥100.36（赠送 ¥0.00 · 充值 ¥100.36）');
+    const sessionSection = within(card).getByTestId('quota-session-usage');
+    expect(within(sessionSection).getByText('本任务价值 $0.68')).toBeTruthy();
+    expect(within(card).getByText('本轮 token 价值：$0.46')).toBeTruthy();
+  });
+
+  it('人民币账户余额旁展示实际费用和同币种混合合计时仍保持本任务文案', async () => {
+    mocks.providers = [{
+      id: 'deepseek',
+      auth: { method: 'apiKey' },
+      routing: { pi: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' } },
+    } as ProviderView];
+    mocks.fetchProviderAccountUsage.mockResolvedValue({
+      status: 'ready',
+      stale: false,
+      snapshot: {
+        kind: 'deepseek-balance',
+        fetchedAt: Date.now(),
+        isAvailable: true,
+        balances: [
+          { currency: 'CNY', totalBalance: '100.36', grantedBalance: '0.00', toppedUpBalance: '100.36' },
+        ],
+      },
+    });
+    const actualMoney = usdMoney(0.68);
+    mocks.sessionUsage = {
+      actualMoney,
+      estimatedValueMoney: null,
+      totalMoney: actualMoney,
+    };
+
+    const view = render(<TodaySpendChip vendorKey="pi" providerId="deepseek" sessionId="session-1" />);
+    await act(async () => {});
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('余额 ¥100.36');
+    expect(trigger.textContent).toContain('本任务 $0.68');
+    expect(trigger.textContent).not.toContain('本任务估值');
+
+    mocks.sessionUsage = {
+      actualMoney: usdMoney(0.25),
+      estimatedValueMoney: usdMoney(0.5, 'value-estimate'),
+      totalMoney: {
+        ...usdMoney(0.75),
+        approximate: true,
+        estimateReasons: ['subscription-value'],
+      },
+    };
+    view.rerender(<TodaySpendChip vendorKey="pi" providerId="deepseek" sessionId="session-2" />);
+    await act(async () => {});
+
+    expect(trigger.textContent).toContain('余额 ¥100.36');
+    expect(trigger.textContent).toContain('本任务 $0.75');
+    expect(trigger.textContent).not.toContain('本任务估值');
+  });
+
+  it('多币种纯估值在状态栏使用本任务估值并保留全部原生币种', async () => {
+    mocks.providers = [{
+      id: 'deepseek',
+      auth: { method: 'apiKey' },
+      routing: { pi: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' } },
+    } as ProviderView];
+    mocks.fetchProviderAccountUsage.mockResolvedValue({
+      status: 'ready',
+      stale: false,
+      snapshot: {
+        kind: 'deepseek-balance',
+        fetchedAt: Date.now(),
+        isAvailable: true,
+        balances: [
+          { currency: 'CNY', totalBalance: '100.36', grantedBalance: '0.00', toppedUpBalance: '100.36' },
+        ],
+      },
+    });
+    const usdEstimate = usdMoney(0.68, 'value-estimate');
+    const cnyEstimate: RegionalMoney = { ...usdMoney(2, 'value-estimate'), currency: 'CNY' };
+    mocks.sessionUsage = {
+      actualMoney: null,
+      estimatedValueMoney: usdEstimate,
+      estimatedAmounts: [usdEstimate, cnyEstimate],
+      totalMoney: null,
+    };
+
+    render(<TodaySpendChip vendorKey="pi" providerId="deepseek" sessionId="session-1" />);
+    await act(async () => {});
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('余额 ¥100.36');
+    expect(trigger.textContent).toContain('本任务估值 $0.68 + ¥2.00');
+    expect(trigger.textContent).not.toContain('本任务价值');
   });
 
   it('等额累计投影仍只展示一份用户轮明细', () => {

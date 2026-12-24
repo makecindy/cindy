@@ -2243,6 +2243,31 @@ it.each([
   }
 });
 
+it.each([
+  ['Bash', JSON.stringify({ text: 'saved', cindy_process_media: [{ kind: 'image', url: `cindy-media://blobs/${'a'.repeat(64)}.png` }] })],
+  ['mcp:cindy:media', JSON.stringify({ ok: true, url: `cindy-media://blobs/${'a'.repeat(64)}.png`,
+    xdt_image_urls: [`cindy-media://blobs/${'a'.repeat(64)}.png`] })],
+] as const)('previews the image a %s step produced inside that step', (toolName, result) => {
+  const rows: RemoteMessage[] = [
+    { ...msg(`${toolName}-new-ask`, 'Take a screenshot', null), role: 'user' },
+    { ...msg(`${toolName}-new-step`, { toolName, toolUseId: `${toolName}-new-step`, input: {} }, null), role: 'tool_use', toolUseId: `${toolName}-new-step` },
+    { ...msg(`${toolName}-new-result`, result, null), role: 'tool_result', toolUseId: `${toolName}-new-step` },
+    { ...msg(`${toolName}-new-reply`, 'Done.', { assistantPhase: 'final_answer', turnCompleted: true }), role: 'assistant' },
+  ];
+  const mounted = mount([], { items: buildMobileMessageRenderItems(rows) });
+  try {
+    for (const toggle of mounted.host.querySelectorAll<HTMLElement>('[data-testid="message.workGroupToggle"], [data-testid="message.toolGroupToggle"]')) {
+      act(() => toggle.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    }
+    const row = mounted.host.querySelector('[data-testid="message.toolRow"]')!;
+    const outside = mounted.host.querySelectorAll('[data-testid="message.toolMediaBlock"] [data-testid="message.mediaPreviewButton"]').length;
+    expect(row).not.toBeNull();
+    expect(mounted.host.querySelectorAll('[data-testid="message.mediaPreviewButton"]')).toHaveLength(outside + 1);
+  } finally {
+    mounted.unmount();
+  }
+});
+
 it.each([true, false])('aligns tool audio to the reply column when a Bot portrait is present (%s)', (companion) => {
   const tool = { ...msg('voice-tool', { toolName: 'mcp:cindy:ghost_call', toolUseId: 'voice-call' }, null), role: 'tool_use' as const };
   const result = { ...msg('voice-result', { xdt_audio_tracks: [{ title: 'Tone.wav', xdt_audio_url: 'xdt-audio://tone.wav' }] }, null),

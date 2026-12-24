@@ -16,6 +16,7 @@ import {
   ChevronsUpDown,
   X,
 } from 'lucide-react-native';
+import { resolveSystemTimezone } from '@cindy/maker-shared/schedule-form';
 import type {
   RemoteSchedule,
   RemoteScheduleWriteInput,
@@ -410,13 +411,13 @@ export function AutomationFormSheet({
     }));
   }, [activeIntervalMinutes, t]);
 
+  const activeTimezone = draft.timezone.trim() || resolveSystemTimezone();
   const timezoneOptions = useMemo<DropdownOption[]>(() => {
-    const current = draft.timezone.trim();
-    const list = current && !COMMON_TIMEZONES.includes(current)
-      ? [current, ...COMMON_TIMEZONES]
+    const list = !COMMON_TIMEZONES.includes(activeTimezone)
+      ? [activeTimezone, ...COMMON_TIMEZONES]
       : [...COMMON_TIMEZONES];
     return list.map((tz) => ({ value: tz, label: tz }));
-  }, [draft.timezone]);
+  }, [activeTimezone]);
 
   const showTimezonePicker =
     cadence.preset === 'daily' || cadence.preset === 'weekdays' || cadence.preset === 'custom';
@@ -724,8 +725,8 @@ export function AutomationFormSheet({
                   <View style={styles.divider} />
                   <FormDropdownRow
                     label={t('automations.form.timezone')}
-                    valueLabel={draft.timezone || 'Asia/Shanghai'}
-                    value={draft.timezone || 'Asia/Shanghai'}
+                    valueLabel={activeTimezone}
+                    value={activeTimezone}
                     options={timezoneOptions}
                     disabled={saving}
                     onSelect={(timezone) => setDraft((prev) => ({ ...prev, timezone }))}

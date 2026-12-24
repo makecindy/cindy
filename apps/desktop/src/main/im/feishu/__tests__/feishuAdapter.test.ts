@@ -87,7 +87,9 @@ const sendMarkdownText = vi.fn<(_userId: string, _text: string) => Promise<{ mes
 const getChatName = vi.fn<(chatId: string) => Promise<string | null>>(async () => null);
 const getStatus = vi.fn<() => IMStatus>(() => ({ kind: 'connected', appId: 'cli_abc' }));
 const getBotAppId = vi.fn<() => string | null>(() => 'cli_abc');
+const resolveTopicVideo = vi.fn<FeishuIM['resolveTopicVideo']>();
 const fakeIm = {
+  resolveTopicVideo,
   getBotAppId,
   getService,
   fetchChatHistoryPage,
@@ -394,6 +396,51 @@ describe('feishu group lane adapter hooks', () => {
 
     scopeMocks.readImDefaultSettings.mockReturnValue({ groupPermissionMode: 'auto' });
     expect(adapter.sessions.permissionModeFor?.('g/oc_chat1/omt_t1')).toBe('auto');
+  });
+
+  it('only prioritizes an explicitly quoted topic video in an opted-in group and never downloads it twice', async () => {
+    const previous = scopeMocks.root;
+    scopeMocks.root = await fs.mkdtemp(path.join(os.tmpdir(), 'feishu-video-'));
+    const event = groupEvent({ senderId: 'g/oc_chat1/omt_topic', invoked: true, feishuTopicParentId: 'om_clip' });
+    const ref = { kind: 'file' as const, fileName: 'clip.mp4', fileKey: 'file_clip', messageId: 'om_clip', video: true };
+    const video = { kind: 'file' as const, originalName: ref.fileName, absPath: '/fixtures/clip.mp4', mimeType: 'video/mp4' };
+    const prepare = () => adapter.prepareAgentTurnText!(event);
+    try {
+      downloadMessageAttachments.mockClear();
+      writeImChatSettings('feishu', 'cli_abc', 'oc_chat1', { members: false }, null);
+      expect(await prepare()).toBeNull();
+      writeImChatSettings('feishu', 'cli_abc', 'oc_chat1', { receiveTopicVideos: true }, null);
+      await adapter.prepareAgentTurnText!({ ...event, invoked: false });
+      await adapter.prepareAgentTurnText!({ ...event, protectedContent: true });
+      await adapter.prepareAgentTurnText!({ ...event, senderId: 'g/oc_other/omt_topic', chatId: 'oc_other' });
+      expect(resolveTopicVideo).not.toHaveBeenCalled();
+      resolveTopicVideo.mockResolvedValue({
+        replyContext: { messageId: 'om_clip', author: 'user', text: '[文件: clip.mp4]' }, attachments: [ref],
+      });
+      downloadMessageAttachments.mockResolvedValueOnce({ attachments: [video], unsupported: [] });
+      fetchChatHistoryPage.mockResolvedValueOnce(historyPage([
+        historyEntry({ threadId: 'omt_topic', messageId: 'om_clip', attachments: [ref] }),
+      ]));
+      const result = await prepare();
+      expect(resolveTopicVideo).toHaveBeenCalledExactlyOnceWith('om_clip', 'oc_chat1', 'omt_topic');
+      expect(downloadMessageAttachments).toHaveBeenCalledExactlyOnceWith('om_clip', [ref]);
+      expect(result?.contextAttachments).toEqual([video]);
+      expect(result?.replyContext?.attachmentCount).toBe(1);
+      for (const type of ['oversize', 'download_failed:file']) {
+        downloadMessageAttachments.mockResolvedValueOnce({ attachments: [], unsupported: [{ type, label: 'private detail' }] });
+        const failed = await prepare();
+        expect(failed?.agentText).toContain(type === 'oversize' ? '超过 30' : '没有下载权限');
+        expect(failed?.agentText).not.toContain('private detail');
+        expect(failed?.contextAttachments).toBeUndefined();
+      }
+      writeImChatSettings('feishu', 'cli_abc', 'oc_chat1', { receiveTopicVideos: false }, null);
+      expect(await prepare()).toBeNull();
+      expect(resolveTopicVideo).toHaveBeenCalledTimes(3);
+    } finally {
+      const root = scopeMocks.root;
+      scopeMocks.root = previous;
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 
   it('按群设置: 只作用于该群的主线与话题; 私聊、别的群与伙伴连接仍按渠道设置', async () => {

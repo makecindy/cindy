@@ -594,6 +594,29 @@ describe('feishu outbound lane routing', () => {
     );
   });
 
+  it.each(['media', 'file'])('resolves %s video only from the exact parent and topic', async (msg_type) => {
+    const parent = {
+      message_id: 'om_parent', chat_id: 'oc_group1', thread_id: 'omt_topic', msg_type,
+      body: { content: JSON.stringify({ file_key: 'file_clip', file_name: 'clip.MP4', image_key: 'img_cover' }) },
+    };
+    const resolve = () => outbound.resolveTopicVideo('om_parent', 'oc_group1', 'omt_topic');
+    larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [parent] } });
+    expect((await resolve())?.attachments).toEqual([
+      { kind: 'file', messageId: 'om_parent', fileKey: 'file_clip', fileName: 'clip.MP4', video: true },
+    ]);
+    for (const change of [
+      { message_id: 'om_other' }, { chat_id: 'oc_other' }, { thread_id: 'omt_other' },
+      { deleted: true }, { msg_type: 'merge_forward' }, { msg_type: 'image' },
+      { msg_type: 'file', body: { content: JSON.stringify({ file_key: 'file_doc', file_name: 'notes.pdf' }) } },
+      { body: { content: '{}' } },
+    ]) {
+      larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [{ ...parent, ...change }] } });
+      expect(await resolve()).toBeNull();
+    }
+    larkMocks.getMessage.mockResolvedValueOnce({ code: 99991672 });
+    expect(await resolve()).toBeNull();
+  });
+
   it('resolves an exact reply message from the same chat', async () => {
     larkMocks.getMessage.mockResolvedValueOnce({
       code: 0,
