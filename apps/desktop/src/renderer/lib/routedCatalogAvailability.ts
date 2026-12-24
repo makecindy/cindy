@@ -12,6 +12,7 @@ import {
 } from '../../shared/controlledModelCatalog';
 
 export const ROUTED_CATALOG_NEGATIVE_TTL_MS = 5 * 60_000;
+export const ROUTED_CATALOG_UNAVAILABLE_MAX_TTL_MS = 15 * 60_000;
 export const MODEL_CATALOG_SOURCE_UNAVAILABLE =
   '[PRECONDITION_FAILED] Model source is unavailable on the task computer';
 
@@ -23,9 +24,12 @@ const ABSENCE_PRECONDITION_MESSAGES = new Set([
 ]);
 
 const ACCESS_PRECONDITION_MESSAGES = new Set([
+  'Model source refused access on the task computer',
   'Same-account remote control required',
   'Model catalog account changed',
 ]);
+
+const CONSECUTIVE_UNAVAILABLE_PRECONDITION_MESSAGE = 'Model source is currently unavailable';
 
 export interface RoutedCatalogReadTicket {
   readonly owner: DataOwnerGeneration;
@@ -33,7 +37,7 @@ export interface RoutedCatalogReadTicket {
   readonly seq: number;
 }
 
-type NegativeRefusalKind = 'absence' | 'access';
+type NegativeRefusalKind = 'absence' | 'access' | 'unavailable';
 
 interface NegativeRefusal {
   untilWall: number;
@@ -45,6 +49,8 @@ interface RouteEntry {
   minEpoch: number;
   minAbsenceEpoch: number;
   refusal?: NegativeRefusal;
+  unavailableStrikes?: number;
+  lastUnavailableBatchFloor?: number;
 }
 
 interface OwnerRouteAvailability {
@@ -150,7 +156,7 @@ function errorCodeOf(error: unknown): string | undefined {
   return undefined;
 }
 
-function refusalKindOf(error: unknown): NegativeRefusalKind | null {
+function refusalKindOf(error: unknown): Exclude<NegativeRefusalKind, 'unavailable'> | null {
   if (isProviderAccessDeniedError(error)) return 'access';
   const ipc = extractIpcError(error);
   if (ipc?.code === 'PRECONDITION_FAILED') {
@@ -169,6 +175,12 @@ export function isDeterministicRoutedCatalogRefusal(error: unknown): boolean {
   return refusalKindOf(error) !== null;
 }
 
+function isConsecutiveUnavailablePrecondition(error: unknown): boolean {
+  const ipc = extractIpcError(error);
+  return ipc?.code === 'PRECONDITION_FAILED'
+    && ipc.message.trim() === CONSECUTIVE_UNAVAILABLE_PRECONDITION_MESSAGE;
+}
+
 export function captureRoutedCatalogReadTicket(routeKey: string): RoutedCatalogReadTicket | null {
   if (!parseModelCatalogKey(routeKey)) return null;
   const owner = getDataOwnerGeneration();
@@ -182,12 +194,15 @@ export function noteRoutedCatalogSuccess(ticket: RoutedCatalogReadTicket | null)
   const entry = ensureRouteEntry(state, ticket.routeKey);
   entry.minEpoch = Math.max(entry.minEpoch, ++state.seq);
   delete entry.refusal;
+  delete entry.unavailableStrikes;
+  delete entry.lastUnavailableBatchFloor;
 }
 
 export function noteRoutedCatalogRefusal(ticket: RoutedCatalogReadTicket | null, error: unknown): void {
   if (!ticket || !isDataOwnerGenerationCurrent(ticket.owner)) return;
   const kind = refusalKindOf(error);
-  if (!kind) return;
+  const consecutiveUnavailable = !kind && isConsecutiveUnavailablePrecondition(error);
+  if (!kind && !consecutiveUnavailable) return;
   const route = parseModelCatalogKey(ticket.routeKey);
   if (!route) return;
   const state = getOwnerState(ticket.owner);
@@ -201,10 +216,30 @@ export function noteRoutedCatalogRefusal(ticket: RoutedCatalogReadTicket | null,
   );
   if (ticket.seq <= effectiveFloor) return;
   const entry = ensureRouteEntry(state, ticket.routeKey);
+  if (kind) {
+    delete entry.unavailableStrikes;
+    delete entry.lastUnavailableBatchFloor;
+    entry.refusal = {
+      untilWall: Date.now() + ROUTED_CATALOG_NEGATIVE_TTL_MS,
+      untilMono: performance.now() + ROUTED_CATALOG_NEGATIVE_TTL_MS,
+      kind,
+    };
+    return;
+  }
+  if (entry.refusal && isRefusalLive(entry.refusal) && entry.refusal.kind === 'access') return;
+  if (entry.lastUnavailableBatchFloor !== undefined && ticket.seq <= entry.lastUnavailableBatchFloor) return;
+  const strikes = (entry.unavailableStrikes ?? 0) + 1;
+  entry.unavailableStrikes = strikes;
+  entry.lastUnavailableBatchFloor = ++state.seq;
+  if (strikes < 2) return;
+  const ttlMs = Math.min(
+    ROUTED_CATALOG_NEGATIVE_TTL_MS * 2 ** (strikes - 2),
+    ROUTED_CATALOG_UNAVAILABLE_MAX_TTL_MS,
+  );
   entry.refusal = {
-    untilWall: Date.now() + ROUTED_CATALOG_NEGATIVE_TTL_MS,
-    untilMono: performance.now() + ROUTED_CATALOG_NEGATIVE_TTL_MS,
-    kind,
+    untilWall: Date.now() + ttlMs,
+    untilMono: performance.now() + ttlMs,
+    kind: 'unavailable',
   };
 }
 
@@ -212,6 +247,8 @@ function clearRouteInState(state: OwnerRouteAvailability, routeKey: string): voi
   const entry = ensureRouteEntry(state, routeKey);
   entry.minEpoch = Math.max(entry.minEpoch, ++state.seq);
   delete entry.refusal;
+  delete entry.unavailableStrikes;
+  delete entry.lastUnavailableBatchFloor;
 }
 
 export function clearRoutedCatalogNegativeCache(routeKey: string): void {
@@ -229,6 +266,8 @@ export function clearRoutedCatalogNegativeCacheForTaskDevice(taskDeviceId: strin
     if (parseModelCatalogKey(key)?.taskDeviceId !== taskDeviceId) continue;
     entry.minEpoch = Math.max(entry.minEpoch, nextFloor);
     delete entry.refusal;
+    delete entry.unavailableStrikes;
+    delete entry.lastUnavailableBatchFloor;
   }
 }
 
@@ -240,6 +279,8 @@ export function clearRoutedCatalogNegativeCacheForAgentDevice(agentDeviceId: str
     if (parseModelCatalogKey(key)?.agentDeviceId !== agentDeviceId) continue;
     entry.minEpoch = Math.max(entry.minEpoch, nextFloor);
     delete entry.refusal;
+    delete entry.unavailableStrikes;
+    delete entry.lastUnavailableBatchFloor;
   }
 }
 

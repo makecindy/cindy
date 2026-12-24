@@ -210,11 +210,14 @@ export class RemoteDesktopService {
           onKeyframeNeeded: (lease) => {
             if (this.controller.hasLease(lease)) this.adapter.requestKeyframe?.(lease);
           },
-          onStopped: (lease) => {
+          onStopped: (lease, reason) => {
             const offer = this.mediaOffers.get(lease);
             if (offer) {
               this.stoppedOffers.set(lease, offer);
               this.retireMedia(offer, false);
+            }
+            if (reason === 'capture-user-stopped') {
+              this.stopLeaseByUser(lease);
             }
           },
           onExit: () => {

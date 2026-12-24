@@ -97,6 +97,7 @@ export interface MobileUsageWidgetSnapshot {
   moneySymbol: string;
   sources: MobileUsageWidgetSource[];
   routing?: MobileUsageWidgetRouting;
+  localTokens7d?: number | null;
   usage: {
     scope: 'local' | 'all';
     days: string[];

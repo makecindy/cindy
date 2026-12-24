@@ -165,6 +165,23 @@ export function parseMessageToolUse(message: MessageNormalizeSourceMessageLike):
   };
 }
 
+const COMMAND_TOOL_NAME = /^(?:bash|powershell|exec|exec_command|shell|local_shell|run_command|commandexecution)$/i;
+const MERGED_RESULT_SUMMARY_MAX_CHARS = 200;
+
+export function isToolResultOfAnotherTool(
+  tool: Pick<MessageNormalizeToolUse, 'toolUseId' | 'toolName'>,
+  result: { toolUseId?: string | null; content: string },
+  toolNameByUseId: ReadonlyMap<string, string>,
+): boolean {
+  if (!result.toolUseId || result.toolUseId === tool.toolUseId) return false;
+  const owner = toolNameByUseId.get(result.toolUseId);
+  if (owner === undefined) return false;
+  if (owner !== tool.toolName || COMMAND_TOOL_NAME.test(owner)) return true;
+  const text = result.content.trim();
+  return text.length > MERGED_RESULT_SUMMARY_MAX_CHARS || text.includes('\n')
+    || text.includes('cindy_process_media') || text.includes('tool_result_compacted');
+}
+
 export function buildMessageToolResultPairing<
   TMessage extends MessageNormalizeSourceMessageLike,
 >(
@@ -208,8 +225,9 @@ export function buildMessageToolResultPairing<
 
     const adjacent = sortedMessages[index + 1];
     if (adjacent?.role !== 'tool_result') continue;
-    settledAdjacencyMessageKeys.add(messageNormalizeKey(message));
     const content = contentToPreview(adjacent.content);
+    if (isToolResultOfAnotherTool(tool, { toolUseId: readToolResultUseId(adjacent), content }, toolNameByUseId)) continue;
+    settledAdjacencyMessageKeys.add(messageNormalizeKey(message));
     if (shouldHideToolResult(tool.toolName, content)) continue;
     adjacencyResultByMessageKey.set(messageNormalizeKey(message), content);
   }

@@ -438,7 +438,7 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
         return { authenticated: false, errorReason: invalidated.reason, credentialScope: invalidated.credentialScope };
       }
       const held = isProfileHeld();
-      if (!held) await systemLogin.reconcile();
+      if (!held) await systemLogin.reconcile(opts?.retrySharedLink ? { ignoreBackoff: true } : undefined);
       const sharedLinkReason = codexSharedAuthLinkUnavailableReason({
         linkUnavailable: systemLogin.sharedAuthLinkUnavailable(),
         systemAuthPresent: !!systemAuthPath && existsSync(systemAuthPath),
@@ -517,7 +517,7 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
         && !(opts?.providerId && accounts?.isCodexAccountProvider(opts.providerId));
       if (reconcileForSpawn && !isProfileHeld()) {
         if (readHostCodexInvalidation(codexHome, systemAuthPath)) detachSuppressedLegacyCodexHardlink(codexHome, systemAuthPath);
-        else await systemLogin.reconcile();
+        else await systemLogin.reconcile(opts?.retrySharedLink ? { ignoreBackoff: true } : undefined);
       }
       if (opts?.providerId === 'openai' || opts?.credentialMode === 'oauth-bearer') {
         native?.assertNativeLoginUsable?.();

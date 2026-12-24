@@ -421,6 +421,7 @@
     "codexResumeNotReady": "Codex 暫不能復此差事，請稍後再試",
     "targetModelWindowUnverified": "所易型號之視窗暫未能驗，故未易。可於模型清單中改擇可用之型號，再續遣佇列。",
     "acpModelNotOffered": "法器引擎未備所選型號。差事擁有者可試於輸入框旁改擇他型號，而後再試。若無可用之型號，請察引擎連線。",
+    "workdirMissing": "此差事之工作目錄已亡，此信未發。復原目錄後再試，或另開新差事以續之。",
     "credentialSwitchWait": "方候他 Codex 差事終了，終則自遣",
     "aborting": "方止，排隊之訊仍留於此",
     "paused": "佇列已暫止，排隊之訊不自遣",

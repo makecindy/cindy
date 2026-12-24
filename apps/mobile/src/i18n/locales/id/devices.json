@@ -32,6 +32,7 @@
   "usageOther": "Lainnya",
   "usageTitle": "Ringkasan pemakaian",
   "usageAutomatic": "Otomatis",
+  "usageAutomaticAway": "{{name}} belum dapat dihubungi saat ini",
   "usageAllComputers": "Semua komputer",
   "usageAllWaitingNotice": "Menunggu data: {{names}}",
   "usageAllOutdatedNotice": "Perbarui Cindy di: {{names}}",

@@ -27,7 +27,10 @@ import { useProviders } from '@/hooks/useProviders';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { providerDisplayNameById } from '@/lib/providerDisplayName';
-import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
+import {
+  isCodexResumeNotReadyProjectionError,
+  isWorkdirMissingProjectionError,
+} from '@cindy/maker-shared/agent-input-projection';
 import {
   canOfferCodexHistoryRecovery,
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
@@ -254,6 +257,7 @@ export function ErrorBanner({
   const isProviderSafetyRefusal =
     errorReason === PROVIDER_SAFETY_REFUSAL_REASON ||
     isProviderSafetyRefusalError(error, errorReason);
+  const isWorkdirMissing = isWorkdirMissingProjectionError(error);
   const isCredentialSwitchBusy = error.startsWith('CREDENTIAL_SWITCH_BUSY:');
   const isAccountBoundaryPending =
     /Ghost skill projection (?:is not stable|is quarantined)|projection boundary lock is busy/.test(
@@ -606,6 +610,9 @@ export function ErrorBanner({
     displayError = unavailableAttachmentName
       ? t('chat.errorBanner.attachmentSourceUnavailableNamed', { name: unavailableAttachmentName })
       : t('chat.errorBanner.attachmentSourceUnavailable');
+  } else if (isWorkdirMissing) {
+    displayError = t('chat.errorBanner.workdirMissing');
+    hasSpecialGuidance = false;
   } else if (acpModelNotOffered) {
     displayError = t('chat.errorBanner.acpModelNotOffered');
     showQueuedSendRecovery = canRetryQueueHead;
@@ -1035,6 +1042,12 @@ export function ErrorBanner({
           ? t('chat.errorBanner.attachmentSourceUnavailableRecovery')
           : isAttachmentAccessDenied
           ? t('chat.errorBanner.attachmentAccessDeniedRecovery')
+          : isWorkdirMissing
+            ? t(
+                canRetryQueueHead
+                  ? 'chat.errorBanner.workdirMissingQueuedRecovery'
+                  : 'chat.errorBanner.workdirMissingRecovery',
+              )
           : isCodexFallbackMetadataStale
             ? t('chat.errorBanner.codexFallbackMetadataStaleRecovery')
             : showQueuedSendRecovery
