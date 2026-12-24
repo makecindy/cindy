@@ -3607,6 +3607,7 @@ for (const mode of ['history', 'provider', 'locked', 'repeated', 'new-turn', 're
       }
     }
     await elapse();
+    await settleUntil(() => headSignals >= 1, 'the queued head input reached the engine');
     assert.equal(headSignals, 1);
     await elapse();
     assert.equal(headSignals, 1);
