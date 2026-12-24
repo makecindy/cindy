@@ -1,7 +1,6 @@
 import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 import '@/styles/chatContentDirection.css';
 import { TaskPetInput } from '@/cindy-brain/ComposerPetSlot';
-import { WinterCap } from '@/components/xmas/WinterDecor';
 import {
   useCallback,
   useEffect,
@@ -6656,16 +6655,48 @@ export function ChatInput({
           : null;
       const targetContextWindow =
         verifiedTargetContextWindow ??
-        (targetProviderId !== undefined
-          ? targetRouteProviderId && targetAgentKind
-            ? resolveProviderModelContextWindow({
-                providers,
-                providerId: targetRouteProviderId,
-                modelId: newModelId,
-                agentKind: targetAgentKind,
-              })
-            : undefined
-          : getModelById(newModelId, remoteDeviceId)?.contextWindow);
+        await (async (): Promise<number | undefined> => {
+          if (targetProviderId === undefined) return getModelById(newModelId, remoteDeviceId)?.contextWindow;
+          if (!targetRouteProviderId || !targetAgentKind) return undefined;
+          if (targetAgentKind === 'pi' || remoteDeviceId || remoteHostId) {
+            return resolveProviderModelContextWindow({
+              providers,
+              providerId: targetRouteProviderId,
+              modelId: newModelId,
+              agentKind: targetAgentKind,
+              ...(remoteDeviceId || remoteHostId ? { effectiveWindow: false } : {}),
+            });
+          }
+          if (typeof window === 'undefined') return undefined;
+          try {
+            const bounds = await window.electronAPI?.maker?.getSessionContextWindowBounds?.(sessionId, {
+              agent: targetAgentKind,
+              providerId: targetRouteProviderId,
+              model: newModelId,
+            });
+            if (!bounds) return undefined;
+            const validBudget =
+              bounds.budget === null ||
+              (typeof bounds.budget === 'number' && Number.isFinite(bounds.budget) && bounds.budget > 0);
+            const validModelLimit =
+              bounds.modelLimit === null ||
+              (typeof bounds.modelLimit === 'number' && Number.isFinite(bounds.modelLimit) && bounds.modelLimit > 0);
+            if (!validBudget || !validModelLimit) return undefined;
+            return resolveProviderModelContextWindow({
+              providers,
+              providerId: targetRouteProviderId,
+              modelId: newModelId,
+              agentKind: targetAgentKind,
+              sessionBudget: bounds.budget,
+              modelLimit: bounds.modelLimit,
+            });
+          } catch (boundsError) {
+            if (typeof log !== 'undefined') {
+              log.warn('model switch context window bounds lookup failed:', boundsError);
+            }
+            return undefined;
+          }
+        })();
       const hasVerifiedTargetWindow =
         typeof targetContextWindow === 'number' &&
         Number.isFinite(targetContextWindow) &&
@@ -8982,9 +9013,7 @@ export function ChatInput({
       {composerHeaderTarget === undefined ? pluginHeader : composerRegionVisible && pluginHeader &&
         composerHeaderTarget && createPortal(pluginHeader, composerHeaderTarget)}
       <div ref={paletteAnchorRef} className="relative w-full">
-        {composerRegionVisible && <TaskPetInput anchor={paletteAnchorRef} editor={editor}>
-          {active => <WinterCap editor={editor} mascot={!active && Boolean(sessionId)} busy={showStopButton} />}
-        </TaskPetInput>}
+        {composerRegionVisible && <TaskPetInput anchor={paletteAnchorRef} editor={editor} />}
         <ComposerCard
           ref={mergedCardRef}
           framed={showFusedWrapper}

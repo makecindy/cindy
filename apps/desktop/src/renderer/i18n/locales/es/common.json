@@ -2229,6 +2229,8 @@
       "tasks": "Tareas",
       "tokenUnit": "tokens",
       "noTasksToday": "Aún no hay tareas hoy",
+      "pinPanel": "Fijar tarjeta",
+      "unpinPanel": "Desfijar tarjeta",
       "tabUnread": "No leídos",
       "tabOngoing": "En progreso",
       "tabUsage": "Uso de hoy",
@@ -2775,19 +2777,6 @@
       },
       "title": "Apariencia",
       "modeLabel": "Modo de apariencia",
-      "limitedAppearance": {
-        "label": "Efectos de la interfaz",
-        "mascot": "Gato festivo",
-        "options": {
-          "off": "Ninguno",
-          "christmas": "Navidad blanca"
-        },
-        "menu": {
-          "hideMascot": "Ocultar gato",
-          "closeAll": "Desactivar todo",
-          "openSettings": "Abrir ajustes de apariencia"
-        }
-      },
       "appIcon": {
         "label": "Icono del Dock",
         "description": "Elige el icono que usa la app en el Dock",
@@ -3119,6 +3108,12 @@
           "label": "Mostrar pantalla de privacidad después de",
           "hint": "Tiempo sin tocar el teclado ni el mouse antes de mostrar la pantalla de privacidad. De forma predeterminada, el tiempo en que el sistema apaga la pantalla.",
           "system": "Tiempo de apagado"
+        },
+        "appearance": {
+          "label": "Apariencia de la pantalla de privacidad",
+          "hint": "De forma predeterminada se muestran la ilustración, el logotipo y el estado. Negro sólido solo muestra una pantalla negra.",
+          "default": "Predeterminada",
+          "black": "Negro sólido"
         },
         "hintWindows": "Evita que el equipo entre en suspensión por inactividad. La pantalla se mantiene encendida mientras hay tareas de este equipo en ejecución o a punto de empezar. Sin tareas, aún puede apagarse o bloquearse. Cuando no estás, una pantalla de privacidad cubre la pantalla y la IA puede seguir trabajando mientras no esté bloqueada; al pulsar una tecla o hacer clic se bloquea.",
         "hintLinux": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
@@ -3884,7 +3879,8 @@
             "hint": "Elige el formato de mensaje que implementa el servicio ASR.",
             "ariaLabel": "Protocolo ASR personalizado en tiempo real",
             "openai": "Transcripción OpenAI",
-            "qwen": "ASR en tiempo real de Qwen"
+            "qwen": "ASR en tiempo real de Qwen",
+            "openaiHttpBatch": "Lote HTTP compatible con OpenAI"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3895,7 +3891,8 @@
           "model": {
             "label": "Modelo ASR",
             "hint": "El modelo exacto de reconocimiento de voz aceptado por este servicio.",
-            "placeholder": "ID del modelo de reconocimiento de voz"
+            "placeholder": "ID del modelo de reconocimiento de voz",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "Clave API de ASR",
@@ -3906,7 +3903,25 @@
             "savedPlaceholder": "Clave guardada: introduce un nuevo valor para reemplazarla",
             "clear": "Quitar clave"
           },
-          "save": "Guardar servicio de voz"
+          "save": "Guardar servicio de voz",
+          "httpBatchNotice": "Llama a un endpoint compatible con OpenAI POST /v1/audio/transcriptions al detener la grabación. Puedes indicar una URL y clave propias o reutilizar un proveedor de modelos compatible.",
+          "providerSource": {
+            "label": "Origen de conexión",
+            "hint": "Introduce una URL HTTP y clave propias o reutiliza un proveedor compatible con OpenAI ya configurado.",
+            "ariaLabel": "Origen de conexión de ASR por lotes HTTP personalizado",
+            "standalone": "URL y clave API propias",
+            "standaloneHint": "Usa la URL y la clave API cifrada localmente configuradas abajo",
+            "unsupported": "Este proveedor de modelos no admite transcripción por lotes HTTP.",
+            "missingKey": "No hay una clave API guardada para este proveedor de modelos.",
+            "unavailable": "El proveedor seleccionado no está disponible o ya no está configurado.",
+            "activeEndpoint": "Reutilizando credenciales y dirección del proveedor seleccionado: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "URL base o URL del endpoint",
+            "hint": "Introduce una URL base https:// (http:// solo para bucle local) o la URL completa /v1/audio/transcriptions. No se duplica /v1.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Introduce una URL https:// válida (http:// solo para bucle local) sin credenciales, #fragmento ni parámetros de consulta no admitidos."
+          }
         },
         "credential": {
           "gatewayKey": "Requiere que tu puerta de enlace de IA admita esta ruta ASR en tiempo real",
@@ -3920,7 +3935,8 @@
           "elevenlabsMissing": "No hay ninguna clave de ElevenLabs configurada (variable de entorno); este modelo no está disponible.",
           "customAsrConfigMissing": "Completa y guarda la configuración del servicio ASR en tiempo real antes de iniciar la entrada de voz.",
           "customAsrKeyMissing": "Agrega y guarda una clave API para el servicio ASR personalizado en tiempo real.",
-          "codexRealtimeUnsupported": "El inicio de sesión de Codex no se puede usar para el reconocimiento de voz en tiempo real. Elige un servicio ASR compatible."
+          "codexRealtimeUnsupported": "El inicio de sesión de Codex no se puede usar para el reconocimiento de voz en tiempo real. Elige un servicio ASR compatible.",
+          "customAsrProviderUnavailable": "El proveedor de modelos seleccionado no está disponible o no admite transcripción por lotes HTTP."
         },
         "manageProviders": "Abrir proveedores de modelos",
         "reset": "Restablecer los valores predeterminados",
@@ -5772,7 +5788,13 @@
         "manualAdd": "Agregar un modelo manualmente",
         "manualId": "ID del modelo",
         "saveProvider": "Guardar proveedor",
-        "removeModel": "Quitar modelo"
+        "removeModel": "Quitar modelo",
+        "manualContextWindow": "Límite de contexto (opcional)",
+        "manualContextWindowHint": "Introduce los tokens o usa K o M según la capacidad real del modelo. Déjalo en blanco si no lo conoces.",
+        "manualContextWindowUnverified": "Ventana de contexto sin verificar",
+        "manualContextWindowUnverifiedHint": "La ventana de contexto no está verificada. Puedes indicarla aquí o más tarde en «Configuración avanzada» del modelo.",
+        "editContextWindow": "Definir límite",
+        "manualContextWindowValue": "Límite de contexto: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Gestionado por su organización",
@@ -9415,7 +9437,7 @@
       },
       "sections": {
         "defaults": "Predeterminados de tareas nuevas",
-        "defaultsHint": "Se usan cuando un mensaje inicia una tarea nueva.",
+        "defaultsHint": "Se usan cuando un mensaje inicia una tarea nueva. Si cambias el modelo, las tareas existentes también cambian a partir del siguiente mensaje.",
         "chats": "Grupos y mensajes directos",
         "chatsHint": "Abre una fila para darle su propio proyecto, modelo y permisos. Lo demás sigue los predeterminados de arriba.",
         "more": "Más ajustes",
@@ -9429,6 +9451,40 @@
         "emptyDescription": "Conecta uno ahora. Puedes añadir más después.",
         "addTitle": "Añadir un bot",
         "officialBadge": "Oficial"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} tarea existente no sigue este modelo",
+        "notFollowing_other": "{{count}} tareas existentes no siguen este modelo",
+        "notFollowing_many": "{{count}} tareas existentes no siguen este modelo",
+        "follow": "Cambiar también a este modelo",
+        "followed_one": "{{count}} tarea usará este modelo a partir del siguiente mensaje",
+        "followed_other": "{{count}} tareas usarán este modelo a partir del siguiente mensaje",
+        "followed_many": "{{count}} tareas usarán este modelo a partir del siguiente mensaje",
+        "followFailed": "No se pudo cambiar el modelo de las tareas existentes. Inténtalo de nuevo."
+      },
+      "changeAll": {
+        "title": "Cambiar todos los modelos",
+        "hint": "Pasa los bots, los proyectos y las tareas existentes a un mismo modelo",
+        "model": "Modelo nuevo",
+        "bots": "Bots",
+        "none": "Ninguno",
+        "projects": "Proyectos",
+        "projectsHint": "Los proyectos sin modelo propio siguen el predeterminado y también cambian",
+        "projectsValue_one": "{{count}} con modelo propio",
+        "projectsValue_other": "{{count}} con modelo propio",
+        "projectsValue_many": "{{count}} con modelo propio",
+        "tasks": "Tareas existentes",
+        "tasksHint": "Usan el modelo nuevo a partir del siguiente mensaje",
+        "tasksValue_one": "{{count}} tarea",
+        "tasksValue_other": "{{count}} tareas",
+        "tasksValue_many": "{{count}} tareas",
+        "unchanged": "Los modelos elegidos para un grupo o chat privado concreto no cambian, y los permisos tampoco.",
+        "confirm": "Cambiar todo",
+        "done_one": "Todo cambiado. {{count}} tarea existente usará el modelo nuevo a partir del siguiente mensaje.",
+        "done_other": "Todo cambiado. {{count}} tareas existentes usarán el modelo nuevo a partir del siguiente mensaje.",
+        "done_many": "Todo cambiado. {{count}} tareas existentes usarán el modelo nuevo a partir del siguiente mensaje.",
+        "partial": "No se pudo cambiar: {{names}}. Las tareas existentes aún no han cambiado. Inténtalo de nuevo.",
+        "unsupported": "{{names}} no admite este modelo y no ha cambiado."
       }
     },
     "shortcuts": {
@@ -9844,6 +9900,10 @@
         "globalOccupied": "Otra aplicación ya la está usando. Elige otra combinación."
       },
       "items": {
+        "show-main-window": {
+          "label": "Mostrar la ventana principal",
+          "description": "Trae {{appName}} al primer plano desde cualquier aplicación"
+        },
         "away-guard": {
           "label": "Abrir pantalla de privacidad",
           "description": "Cubre al instante todas las pantallas mientras la IA sigue trabajando; pulsar una tecla o hacer clic bloquea el Mac"
@@ -10376,6 +10436,7 @@
         "rerecord": "Grabar de nuevo"
       },
       "yielded": {
+        "savedVoice": "La entrada de voz de esta cuenta usa esta combinación de teclas. Tu atajo volverá a funcionar cuando la combinación quede libre.",
         "shortcut": "El atajo predeterminado cedió ante tu asignación «{{name}}». Haz clic para asignar otra tecla.",
         "voice": "El atajo predeterminado cedió ante tu atajo de entrada de voz. Haz clic para asignar otra tecla."
       },
@@ -12085,6 +12146,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Guardar e iniciar sesión con OAuth",
+      "oauthSignIn": "Iniciar sesión con OAuth",
+      "oauthConnected": "OAuth conectado",
+      "oauthFailed": "Se guardó, pero falló el inicio de sesión con OAuth. Comprueba la URL e inténtalo de nuevo.",
+      "oauthRemote": "Para OAuth, inicia sesión en este equipo en Ajustes → Herramientas externas.",
       "title": "Herramientas externas",
       "subtitle": "Conecta tus propios servidores MCP remotos. Los servidores HTTP/Streamable HTTP funcionan con Claude y Codex; SSE solo funciona con Claude.",
       "cancel": "Cancelar",
@@ -14707,6 +14773,7 @@
       "working": "Actualizando…",
       "actionFailed": "La acción no se completó. Inténtalo de nuevo en unos momentos.",
       "deleteFailed": "El amigo no fue eliminado.",
+      "localCopyDeleted": "Solo se eliminó la copia del amigo en este equipo.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Detén la ejecución actual y prepara un nuevo inicio. Se conservan el historial de conversaciones, los recuerdos y los archivos.",
       "restarting": "Reiniciando…",
@@ -15028,7 +15095,10 @@
         "allBotsHint": "Solo amigos",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Abrir chat directo",
-        "copyName": "Copiar nombre"
+        "copyName": "Copiar nombre",
+        "myBuddyTag": "Mi amigo",
+        "inThreadHint": "Este hilo",
+        "recentHint": "Reciente"
       },
       "composer": {
         "label": "Mensaje de chat grupal",
@@ -15582,10 +15652,9 @@
           "noTeammates": "Aún no tienes ningún amigo",
           "createTeammate": "Crear amigo",
           "back": "Volver a la configuración del grupo",
-          "about": "Acerca de",
+          "about": "Información del grupo",
           "edit": "Editar",
-          "add": "Agregar",
-          "aboutEmpty": "Agrega un tema y una descripción para que los nuevos miembros sepan para qué es este grupo.",
+          "aboutEmpty": "Puedes editar el nombre, el tema y la descripción del grupo.",
           "showMore": "Mostrar más",
           "showLess": "Mostrar menos",
           "you": "Tú",
@@ -15639,7 +15708,7 @@
           "unarchiveRowHint": "Reanudar los mensajes y el trabajo de los amigos",
           "dissolveRowHint": "No se puede deshacer; nadie podrá enviar mensajes",
           "editTitle": "Editar información del grupo",
-          "topicHint": "Se muestra primero en la sección Acerca de",
+          "topicHint": "Se muestra primero en la sección Información del grupo",
           "descriptionHint": "Los amigos leen la descripción más reciente cada vez que responden.",
           "companionTitle": "{{name}} en este grupo",
           "yourTeammate": "Tu amigo",
@@ -18426,6 +18495,7 @@
       "viewAvailableEngines": "Ver motores disponibles para este modelo…",
       "effortStatus": {
         "unknown": "Esta conexión no proporcionó niveles de intensidad.",
+        "unknownManual": "Puedes elegir el nivel de intensidad manualmente en los ajustes avanzados de este modelo.",
         "fixed": "Fijo",
         "none": "Sin niveles ajustables"
       },
@@ -19873,6 +19943,8 @@
       "sharedTurnBusy": "Tu mensaje no se envió. La computadora que ejecuta el Agent todavía está procesando el mensaje anterior. Vuelve a intentarlo en un momento.",
       "sharedTurnStopped": "Tu mensaje no se envió. La computadora que ejecuta el Agent lo detuvo antes de enviarlo.",
       "acpPluginUpdateInterrupted": "El complemento del motor se detuvo para actualizarse e interrumpió esta respuesta. Puedes continuar en esta tarea cuando se reinicie.",
+      "acpInlineMediaLimit": "Las imágenes y otros archivos multimedia de esta conversación superan el límite de tamaño del motor.",
+      "continueWithText": "Continuar solo con texto",
       "acpExecutorStepInterrupted": "El motor del complemento encontró un error interno de estado de ejecución e interrumpió esta respuesta. Vuelve a intentarlo o continúa en esta tarea para iniciar un nuevo proceso del motor.",
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
@@ -19953,6 +20025,7 @@
       "overloadBusy": "El proveedor de modelos está ocupado temporalmente y sin capacidad disponible. Pulsa «Reintentar» o cambia de modelo.",
       "overloadBusyNoRetry": "El proveedor de modelos está ocupado temporalmente y sin capacidad disponible. Vuelve a intentarlo más tarde o cambia de modelo.",
       "streamInterrupted": "La respuesta del proveedor de modelos se interrumpió a mitad de transmisión. Pulsa «Reintentar».",
+      "streamInterruptedSavedReply": "La respuesta se interrumpió. Se ha guardado el texto recibido hasta ahora.",
       "streamInterruptedNoRetry": "La respuesta del proveedor de modelos se interrumpió a mitad de transmisión. Inténtalo de nuevo más tarde.",
       "networkShowRaw": "Detalles del error",
       "networkHideRaw": "Ocultar detalles",
@@ -21536,6 +21609,7 @@
     },
     "layout": {
       "new": "Nuevo",
+      "newHint": "Las tareas nuevas son tareas normales y no se asignan automáticamente a un amigo",
       "automations": "Automatizaciones",
       "markAllAsRead": "Marcar todo como leído",
       "markedAsRead_one": "Se marcó {{count}} ejecución como leída",
@@ -21747,6 +21821,7 @@
         "acp": "Motor de complemento"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "Proyecto",
         "flat": "Lista plana",
         "device": "Dispositivo",
@@ -21755,6 +21830,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Dentro de cada proyecto por worktree",
         "device": "Nivel exterior",
         "dialogue": "Tareas sin proyecto",
         "automation": "Ejecuciones de automatizaciones",
@@ -21914,6 +21990,7 @@
       },
       "renameFailed": "Error al cambiar el nombre",
       "pinFailed": "Operación fallida",
+      "projectPinSaveFailed": "No se pudo guardar el estado de fijación del proyecto. Si vuelve a ocurrir, carga los registros en Configuración → Acerca de.",
       "muteNotificationsFailed": "No se pudo actualizar la configuración de notificaciones",
       "deleteFailed": "No se pudo eliminar. Vuelve a intentarlo",
       "deleteUnconfirmed": "Aún no se ha confirmado la eliminación. Actualiza la lista de tareas más tarde para comprobarlo.",
@@ -22211,6 +22288,7 @@
       },
       "railNavCount": "Tareas: {{count}}",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "Proyecto",
         "dialogue": "Conversación",
         "automation": "Automatización",
@@ -26125,6 +26203,7 @@
       "cleared": "Objetivo quitado"
     },
     "wake": "Despertar objetivo",
+    "wakeByMessage": "Envía un mensaje para continuar.",
     "networkResumeNotice": "Red restablecida — reanudando el objetivo"
   },
   "review": {

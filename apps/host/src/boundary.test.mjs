@@ -297,7 +297,7 @@ test('25b: serve refuses to publish the projection owner and writes no state', a
   assert.equal(fs.existsSync(boundary.__testing.quarantinePath()), false);
 });
 
-async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social = ['google'] } = {}) {
+async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social = ['google'], phone = false } = {}) {
   const { createServer } = await import('node:http');
   const hits = [];
   let member = 'member-a';
@@ -306,7 +306,8 @@ async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social 
     hits.push(request.url);
     const json = (value) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     const membership = { id: member, kind, role: 'owner', displayName: 'Fixture', email: null, orgId: null, orgName: null };
-    if (request.url === '/api/auth/providers') return json({ region, attribution: 'email', email: true, phone: false, social });
+    if (request.url === '/api/auth/providers') return json({ region, attribution: 'email', email: true, phone, social });
+    if (request.url === '/api/auth/phone/request-code') return json({ status: 'sent' });
     if (request.url === '/api/auth/sso/discovery') {
       if (discoveryStatus === 404) {
         return response.writeHead(404, { 'content-type': 'application/json' })
@@ -317,7 +318,7 @@ async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social 
         connections: [{ protocol: 'oidc', connectionId: `sso-${region}`, connectionName: 'SSO' }] });
     }
     if (request.url === '/api/auth/desktop/callback/poll') return json({ status: 'ok', code: 'fixture-code' });
-    if (request.url === '/api/auth/token') return json({ status: 'ok', accessToken: 'fixture-access', refreshToken: `fixture-refresh-${member}`, membership });
+    if (request.url === '/api/auth/token' || request.url === '/api/auth/phone/verify-code') return json({ status: 'ok', accessToken: 'fixture-access', refreshToken: `fixture-refresh-${member}`, membership });
     if (request.url === '/api/auth/logout') return json({ status: 'ok' });
     return response.writeHead(404).end('{}');
   });
@@ -354,6 +355,77 @@ async function loginEnvironment(t, root, profile, port) {
     ...deps } });
   return { login, records, diagnostics };
 }
+
+function phoneTerminal(answers, lines) {
+  const stdin = new PassThrough();
+  const stdoutStream = new PassThrough();
+  stdin.isTTY = stdoutStream.isTTY = true;
+  stdoutStream.on('data', chunk => {
+    lines.push(chunk.toString());
+    if (/Select a method|Phone number|Verification URL|SMS code/.test(chunk.toString())) {
+      const answer = answers.shift();
+      queueMicrotask(() => stdin.write(answer === undefined ? '\x03' : answer + '\r'));
+    }
+  });
+  return { stdin, stdoutStream };
+}
+
+test('phone CLI login saves a reusable session without browser authorization or echo', async t => {
+  const { root, profile, observer } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, records, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const { AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const { parseAuthSessionRecord } = await import('@cindy/auth-client');
+  const lines = [];
+  const result = await login({}, line => lines.push(line), ['--method=phone'],
+    phoneTerminal(['13800138000', '012345'], lines));
+  assert.equal(result.method, 'phone');
+  assert.deepEqual(auth.hits, ['/api/auth/providers', '/api/auth/phone/request-code', '/api/auth/phone/verify-code']);
+  assert.equal(observer.readSkillProjectionBoundaryStatus('member-a'), 'stable');
+  assert.equal(parseAuthSessionRecord(records.get(AUTH_SESSION_KEY)).refreshToken, 'fixture-refresh-member-a');
+  const { projectAdoptedSession } = await import('./credentials/session.mjs');
+  assert.deepEqual(projectAdoptedSession({ read: key => records.get(key) }), { authenticated: true, realm: result.realm });
+  const saved = new Map(records);
+  auth.setMember('member-b');
+  await assert.rejects(login({ readStatus: async () => ({ running: true, runtime: { owner: 'member-a' } }) },
+    undefined, [], phoneTerminal(['13800138000', '012345'], lines)), /running another account/);
+  assert.equal(auth.hits.at(-1), '/api/auth/logout');
+  assert.deepEqual(records, saved);
+  assert.doesNotMatch([...lines, ...diagnostics].join(''), /13800138000|012345|fixture-access|fixture-refresh/);
+});
+
+test('phone CLI gates SMS on a valid challenge and handles cancellation and service errors', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth();
+  t.after(auth.close);
+  const { login, records } = await loginEnvironment(t, root, profile, auth.port);
+  const lines = [];
+  const calls = [];
+  const client = {
+    getProviders: async () => ({ social: ['apple', 'google'], phone: true, captcha: { requiredFor: ['phone_request_code'] } }),
+    requestCode: async (...args) => calls.push(args),
+    verifyCode: async () => { throw Object.assign(new Error('private 012345'), { code: 'INVALID_CODE' }); },
+  };
+  const run = answers => login({ createAuthClient: () => client }, line => lines.push(line), [], phoneTerminal(answers, lines));
+  const url = 'https://127.0.0.1:' + auth.port + '/captcha/turnstile';
+  await assert.rejects(run(['3', '13800138000']), /cancelled/i);
+  await assert.rejects(run(['3', '13800138000', 'https://wrong.invalid/captcha/turnstile#cindy-captcha=ok.secret']), /challenge/i);
+  assert.equal(calls.length, 0);
+  await assert.rejects(run(['3', '13800138000', url + '#cindy-captcha=ok.secret%2Bvalue', '012345']), /INVALID_CODE/);
+  assert.deepEqual(calls, [['phone', '13800138000', { captchaToken: 'secret+value' }]]);
+  client.getProviders = async () => ({ social: ['apple', 'google'], phone: true });
+  client.requestCode = async (_kind, _phone, options) => {
+    if (!options.captchaToken) throw Object.assign(new Error(), { code: 'CAPTCHA_REQUIRED' });
+    calls.push(options);
+  };
+  await assert.rejects(run(['3', '13800138000', url + '#cindy-captcha=ok.secret', '012345']), /INVALID_CODE/);
+  assert.deepEqual(calls[1], { captchaToken: 'secret' });
+  assert.ok(lines.join('').includes(url));
+  assert.doesNotMatch(lines.join(''), /secret|012345|13800138000/);
+  assert.equal(records.size, 0);
+  await assert.rejects(login({}, undefined, ['--method=phone']), /unsupported login method/);
+});
 
 test('personal CLI login chooses in a TTY and gives a method code outside one', async (t) => {
   const { root, profile } = await skillBoundaryProfile(t);
