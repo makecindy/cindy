@@ -158,13 +158,13 @@ export function compactWindowDiscovery<T>(read: T): T {
 
 export async function readManagedPng(file: string): Promise<string | undefined> {
   try {
-    const before = await fs.lstat(file);
-    if (!before.isFile() || before.nlink !== 1 || before.size > INLINE_IMAGE_TARGET_BYTES) return;
+    const before = await fs.lstat(file, { bigint: true });
+    if (!before.isFile() || before.nlink !== 1n || before.size > INLINE_IMAGE_TARGET_BYTES) return;
     const handle = await fs.open(file, REGULAR_FILE_READ_FLAGS);
     try {
-      const stat = await handle.stat();
+      const stat = await handle.stat({ bigint: true });
       if (!stat.isFile() || stat.dev !== before.dev || stat.ino !== before.ino || stat.size !== before.size) return;
-      const bytes = Buffer.alloc(stat.size);
+      const bytes = Buffer.alloc(Number(stat.size));
       const { bytesRead } = await handle.read(bytes);
       if (bytesRead === bytes.length && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
         return bytes.toString('base64');
@@ -173,7 +173,6 @@ export async function readManagedPng(file: string): Promise<string | undefined> 
       await handle.close();
     }
   } catch {
-    // A newer capture can retire the file. Keep the original text result.
     return undefined;
   }
 }

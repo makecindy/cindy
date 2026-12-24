@@ -656,7 +656,6 @@ export interface ComputerMcpCallContext {
   hostCaller?: Extract<import('./tool-call-authority.js').HostToolCaller, { kind: 'plugin' }>;
   assertCurrent?: () => void;
   observationPurpose?: 'recovery';
-  /** Original PNG bytes from this read’s host-managed output only. */
   onManagedScreenshot?: (png: string) => void;
   signal?: AbortSignal;
   agentKind?: string;
