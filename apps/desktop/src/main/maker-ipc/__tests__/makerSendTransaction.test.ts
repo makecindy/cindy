@@ -92,7 +92,7 @@ import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
 import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute, VOICE_DICTATION_INPUT_NOTE } from '@cindy/maker-shared/message-source';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearOrcaMcpHydrated, markOrcaMcpHydratedIfNeeded } from '../orcaMcpHydrationCache.js';
+import { clearOrcaMcpHydrated, isOrcaMcpHydrated, markOrcaMcpHydratedIfNeeded } from '../orcaMcpHydrationCache.js';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
@@ -6756,6 +6756,141 @@ describe('maker SEND transaction', () => {
       await Promise.allSettled(toolResults);
       await client.close();
       await mcp.close();
+    }
+  });
+
+  it.each(['ordinary send', 'Worker report'] as const)('keeps a live ACP session with cindy_orca mounted and injects the Lead briefing before %s', async entry => {
+    const id = entry === 'ordinary send' ? 'acp-mounted-lead-send' : 'acp-mounted-lead-report';
+    const workDir = path.join(os.tmpdir(), 'acp-mounted-lead-fixture');
+    const nativeId = 'native-history-id';
+    const history: unknown[] = [];
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    let live: MakerSendTransactionSession | undefined;
+    let closed = 0;
+    let rebuilt = 0;
+    const handoff = createAcpLeadBriefingHandoff({
+      currentOwner: () => 'owner', readActiveTeamId: async () => 'team', readRole: async () => 'lead',
+    });
+    let onLine: ((line: string) => void) | undefined;
+    const transport: AcpLineTransport = {
+      write(line) {
+        const request = JSON.parse(line) as { id?: number; method: string; params: Record<string, unknown> };
+        calls.push(request);
+        const reply = (result: object) => queueMicrotask(() => onLine?.(JSON.stringify({ jsonrpc: '2.0', id: request.id, result })));
+        const { method, params } = request;
+        if (method === 'initialize') reply({ protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } } });
+        if (method === 'session/new') reply({ sessionId: nativeId });
+        if (method === 'session/resume') reply({});
+        if (method === 'session/prompt') {
+          history.push(params.prompt);
+          reply({ stopReason: 'end_turn' });
+        }
+      },
+      onLine(listener) { onLine = listener; return () => { onLine = undefined; }; },
+      onClose: () => () => {},
+      close: async () => {},
+    };
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: createConsoleLogger('acp-test'), clientInfo: { name: 'test', version: '1' },
+      endpoints: { connect: async () => transport },
+      preparePiExtraSpawnConfig: async () => ({
+        mcpBridge: { token: 'fixture', servers: [{ name: 'cindy_orca', url: 'http://127.0.0.1:1/mcp/cindy_orca' }] },
+      }),
+    });
+    const opts = { id, agentKind: 'acp' as const, workDir, workingDir: workDir, model: '', providerId: 'acp-plugin:example:example' };
+    let handle = await engine.startSession(opts);
+    const liveAdapter = () => createSession({
+      id, workDir, agentKind: 'acp',
+      isTurnRunning: () => handle.isTurnRunning?.() ?? false,
+      hasAcceptedMcpServer: name => handle.hasAcceptedMcpServer?.(name) ?? false,
+      send: async (message, sendOpts) => {
+        await sendOpts?.onAccepted?.();
+        await handle.send(typeof message === 'string' ? ordinaryUserMessage(message) : message, sendOpts);
+        return { accepted: true };
+      },
+    });
+    try {
+      live = liveAdapter();
+      await handle.send(ordinaryUserMessage('original native transcript'));
+      await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+      expect(handle.hasAcceptedMcpServer?.('cindy_orca')).toBe(true);
+      const vendorOptions = { orcaRole: 'lead', orcaWorkflowId: 'team', orcaLeadSessionId: id };
+      const briefing = renderOrcaRoleInstructions({ ...opts, vendorOptions })!;
+      const clearHydrated = vi.fn(() => clearOrcaMcpHydrated(id));
+      await applyLeadVendorOptions(handoff, { leadSessionId: id, teamId: 'team', newTeam: true }, {
+        agentKind: 'acp', workDir,
+        hasAcceptedMcpServer: name => live?.hasAcceptedMcpServer?.(name),
+        setVendorOptions: patch => handle.setVendorOptions!(patch),
+      }, clearHydrated);
+      const warn = vi.fn();
+      const { deps } = createDeps({
+        getSession: () => live,
+        closeSession: vi.fn(async () => { closed += 1; await handle.close(); live = undefined; }),
+        isOrcaMcpHydrated,
+        synthesizeOrcaVendorOptionsFromDb: async (_id, next) => { next.orcaRole = 'lead'; next.vendorOptions = vendorOptions; return true; },
+        reconcileCreateOptsWithDb: createSessionOptionsReconciler({
+          log: { warn }, readSession: async () => ({ ...opts, sdkSessionId: nativeId, permissionMode: 'ask' }),
+        }),
+        bootstrapSession: vi.fn(async next => {
+          rebuilt += 1;
+          await prepareAcpRoleBriefingForStart(next, handoff);
+          handle = await engine.startSession(next);
+          live = liveAdapter();
+          return { session: live, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+        }),
+      });
+      const tx = createMakerSendTransaction(deps);
+      const report = { source: 'worker' as const, rawContent: 'finished', workerId: 'worker-1', reportClientId: 'report-1', autoBridge: true as const };
+      if (entry === 'ordinary send') {
+        await expect(tx.sendToAgentAccepted(id, 'continue', opts)).resolves.toMatchObject({ accepted: true });
+      } else {
+        const createDbMessage = vi.fn(async () => {});
+        const buildCreateOptsForQueuedSession = async () => ({
+          agentKind: 'claude-code' as const, workingDir: workDir, model: opts.model, orcaRole: 'lead' as const,
+        });
+        const dispatcher = createOrcaInterAgentDispatcher({
+          createId: () => 'generated-id',
+          getSessionMeta: async () => opts,
+          getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null }),
+          getLiveSession: () => live,
+          shouldQueueNewTurn: () => false, hasSendToSessionLock: () => false,
+          buildCreateOptsForQueuedSession,
+          hydrateOrcaSessionIfNeeded: async sessionId => {
+            await tx.hydrateActiveOrcaSession(sessionId, await buildCreateOptsForQueuedSession());
+          },
+          enqueueQueuedMessage: () => { throw new Error('unexpected queue'); },
+          reserveNextQueuedMessage: async () => false,
+          sendToSessionInternal: async () => { throw new Error('unexpected cold send'); },
+          createDbMessage, planOrcaRosterNote: async () => null,
+          beginDirectTurnChangeSet: async () => {}, abortDirectTurnChangeSet: () => {},
+          resolveWorkerSenderLabel: async (_workerId, fallback) => fallback,
+          isSessionRunningError: () => false,
+        });
+        await expect(dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+          ...report, targetSessionId: id, senderLabel: 'Worker', meta: { source: 'orca', context: 'report' },
+        })).resolves.toMatchObject({ ok: true, mode: 'dispatched', agentKind: 'acp' });
+      }
+      expect(warn).not.toHaveBeenCalled();
+      expect(closed).toBe(0);
+      expect(rebuilt).toBe(0);
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(clearHydrated).not.toHaveBeenCalled();
+      expect(calls.filter(call => call.method === 'session/new')).toHaveLength(1);
+      expect(calls.filter(call => call.method === 'session/resume')).toEqual([]);
+      expect(history).toHaveLength(2);
+      expect(history[0]).toEqual([{ type: 'text', text: 'original native transcript' }]);
+      expect(history[1]).toEqual([
+        { type: 'text', text: briefing },
+        { type: 'text', text: entry === 'Worker report' ? formatOrcaAgentText({ ...report, reportId: report.reportClientId }) : 'continue' },
+      ]);
+      expect(isOrcaMcpHydrated(id)).toBe(true);
+      await live!.send(ordinaryUserMessage('next'));
+      expect(history[2]).toEqual([{ type: 'text', text: 'next' }]);
+    } finally {
+      await handle.close();
+      clearOrcaMcpHydrated(id);
     }
   });
 
