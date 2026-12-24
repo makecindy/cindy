@@ -14,7 +14,7 @@ export interface CompanionMemoryEntry { id: string; title: string; preview: stri
 export interface CompanionMemoryGroup { id: string; title: string; count: number; entries: CompanionMemoryEntry[] }
 export interface CompanionMemoryDetail {
   resourceId: string; revision: string; title: string; body: string; kind: string; timestamp?: number;
-  form?: ProfilePanel; remove?: ProfilePanel; data: CompanionProfileData;
+  form?: ProfilePanel; remove?: ProfilePanel; data: CompanionProfileData; saved?: true;
 }
 export type CompanionMemoryView = 'list' | 'detail' | 'edit';
 export type CompanionMemorySaveState = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
@@ -34,6 +34,8 @@ const sameContent = (left: Content, right: Content) => {
   const a = normalized(left); const b = normalized(right);
   return a.title === b.title && a.body === b.body;
 };
+const unchangedSince = (shown: CompanionMemoryDetail, next: CompanionMemoryDetail) =>
+  next.revision === shown.revision || (!!shown.saved && sameContent(next, shown));
 const isNotFound = (error: unknown) => /(^|\[|\s)NOT_FOUND(\]|\s|:|$)/.test(error instanceof Error ? error.message : String(error));
 
 function toDetail(data: CompanionProfileData, locale: string): CompanionMemoryDetail {
@@ -110,7 +112,6 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
   const draftRef = useRef<Content>(draft);
   const saveStateRef = useRef<CompanionMemorySaveState>('idle');
   const base = useRef<CompanionMemoryDetail | null>(null);
-  const accepted = useRef<Content | null>(null);
   const queryRef = useRef('');
   const listStale = useRef(false);
   const inFlight = useRef(false);
@@ -139,7 +140,7 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
   }, [o.listResourceId, o.online, o.openLink, o.deviceId, o.invoke, o.collectionId, o.resourceKind, locale]);
 
   useEffect(() => {
-    generation.current++; inFlight.current = false; base.current = null; accepted.current = null; queryRef.current = '';
+    generation.current++; inFlight.current = false; base.current = null; queryRef.current = '';
     if (searchTimer.current) clearTimeout(searchTimer.current);
     setView('list'); setList(null); setListFailed(false); setListLoading(false); setQueryState(''); setDetail(null); setDetailId('');
     setDetailFailed(false); setMissing(false); setChanged(false); setDeleteFailed(false); setLatest(null); setSaveState('idle'); setBusy(false); setReceipt(null);
@@ -164,7 +165,7 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
     try {
       const next = await readDetail(resourceId);
       if (!current()) return;
-      base.current = next; accepted.current = null; setDetail(next);
+      base.current = next; setDetail(next);
     } catch (error) {
       if (!current()) return;
       if (isNotFound(error)) setMissing(true); else setDetailFailed(true);
@@ -190,7 +191,14 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
     const { title, body } = normalized(draftRef.current);
     return !!title && Array.from(title).length <= COMPANION_MEMORY_TITLE_MAX && !!body && !memoryBodyTooLong(body);
   };
-  const adopt = (next: CompanionMemoryDetail) => { base.current = next; accepted.current = null; setDetail(next); };
+  const adopt = (next: CompanionMemoryDetail) => { detailSequence.current++; base.current = next; setDetail(next); };
+  const refreshSaved = async (resourceId: string) => {
+    const sequence = ++detailSequence.current; const started = generation.current;
+    try {
+      const next = await readDetail(resourceId);
+      if (sequence === detailSequence.current && started === generation.current && viewRef.current !== 'list') setDetail(next);
+    } catch { }
+  };
   const conflict = (next: CompanionMemoryDetail) => { setLatest(next); setSaveState('conflict'); };
   const markMissing = () => { setMissing(true); setSaveState('idle'); };
 
@@ -205,7 +213,7 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
     try {
       const fresh = await readDetail(current.resourceId);
       if (stale()) return false;
-      if (fresh.revision !== current.revision && !(accepted.current && sameContent(fresh, accepted.current))) { conflict(fresh); return false; }
+      if (!unchangedSince(current, fresh)) { conflict(fresh); return false; }
       adopt(fresh); expected = fresh.revision;
       const action = fresh.form?.action;
       if (!action || action.disabled) { setSaveState('error'); return false; }
@@ -218,9 +226,8 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
         if (stale()) return false;
         const toast = response.effects.find(effect => effect.kind === 'toast');
         if (toast?.kind === 'toast') setReceipt(toast.message);
-        accepted.current = submitted; listStale.current = true;
-        try { const next = await readDetail(current.resourceId); if (!stale()) adopt(next); } catch { }
-        if (stale()) return false;
+        adopt({ ...fresh, ...submitted, saved: true }); listStale.current = true;
+        void refreshSaved(current.resourceId);
       }
       setSaveState('saved');
       return true;
@@ -281,7 +288,7 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
     try {
       const fresh = await readDetail(current.resourceId);
       if (stale()) return;
-      if (fresh.revision !== current.revision) { changedMeanwhile(fresh); return; }
+      if (!unchangedSince(current, fresh)) { changedMeanwhile(fresh); return; }
       const action = fresh.remove?.action;
       if (!action || action.disabled) { setDeleteFailed(true); return; }
       const response = await invokeRemoteResourceAction(o.invoke, { deviceId: o.deviceId, deviceName: o.deviceName },
@@ -296,7 +303,7 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
       try {
         const next = await readDetail(current.resourceId);
         if (stale()) return;
-        if (next.revision !== current.revision) { changedMeanwhile(next); return; }
+        if (!unchangedSince(current, next)) { changedMeanwhile(next); return; }
       } catch (readError) {
         if (stale()) return;
         if (isNotFound(readError)) { finishDeleted(); return; }
