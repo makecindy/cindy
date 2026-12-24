@@ -2004,7 +2004,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             addresses: ips?.length ?? 0,
           });
           if (effectiveAppState === 'active') {
-            if (agentNetEnabled) notifyMobileAgentNetNetworkChanged({ routeChanged: false });
+            if (primaryEncrypted || agentNetEnabled || isMobileAgentNetActive()) notifyMobileAgentNetNetworkChanged({ routeChanged: false });
             client.notifyNetworkChanged({ urgent: true });
           }
           return;
