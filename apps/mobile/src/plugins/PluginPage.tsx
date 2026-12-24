@@ -40,7 +40,8 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from "@/theme";
-import { invokePlugin, loadPluginPageAssets } from "./pluginClient";
+import { invokePlugin } from "./pluginClient";
+import { preparePageAssets } from "./pluginAssetCache";
 import { PluginNativeIntent } from "./PluginNativeIntent";
 import { canPausePreview, usePluginPreviewResume } from "./usePluginPreviewResume";
 import { PluginDirectoryPicker } from "./PluginDirectoryPicker";
@@ -251,14 +252,20 @@ export function PluginPage({
     };
     const load = async () => {
       try {
-        const opened = await call<PluginPageDocument>(`open:${surface}`, { modelPickerRemoteSources: true });
+        const assetsRequest = preparePageAssets(owner, deviceId, pluginId, surface);
+        const opened = await call<PluginPageDocument>(`open:${surface}`, {
+          modelPickerRemoteSources: true,
+          ...assetsRequest.hints,
+        });
         if (!current()) {
           close(opened);
           return;
         }
-        page = opened;
-        const assets = await loadPluginPageAssets(
+        const { assetBundle, ...document } = opened;
+        page = document;
+        const assets = await assetsRequest.load(
           page,
+          assetBundle,
           (path, offset) => call("asset", { path, offset }),
           visible,
         );

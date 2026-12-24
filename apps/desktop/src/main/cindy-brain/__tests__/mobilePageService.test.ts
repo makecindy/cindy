@@ -6,10 +6,10 @@ import { toGhostPluginDetail } from '../../../renderer/features/plugin/lib/ghost
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { parseRemoteResourceGetRequest, type PluginPageDocument } from '@cindy/device-link';
 function setup(
-  projection: Pick<
+  projection: Partial<Pick<
     ConstructorParameters<typeof MobilePluginPages>[0],
-    'setupAssessment' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme'
-  > = {},
+    'setupAssessment' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme' | 'asset' | 'bundle'
+  >> = {},
 ) {
   let owner = 'a',
     now = 1_000,
@@ -56,8 +56,8 @@ function setup(
     clearUnread,
     setEnabled,
     taskSettings,
-    bundle: async () => [{ path: 'panel.html', mime: 'text/html', size: 3 }],
-    asset: async () => ({ mime: 'text/html', base64: 'YWJj' }),
+    bundle: projection.bundle ?? (async () => [{ path: 'panel.html', mime: 'text/html', size: 3 }]),
+    asset: projection.asset ?? (async () => ({ mime: 'text/html', base64: 'YWJj' })),
     connect: async () => {},
     post,
     poll: async () => [],
@@ -115,6 +115,35 @@ function setup(
   };
 }
 describe('mobile plugin pages', () => {
+  it('inlines small pages once, renews the lease on a hit and reloads equal-length edits', async () => {
+    let base64 = 'YWJj';
+    const asset = vi.fn(async () => ({ mime: 'text/html', base64 }));
+    const h = setup({ asset });
+    const open = async (input: object) => (await h.invoke('open:panel', input)).result as PluginPageDocument;
+    expect((await open({})).assetBundle).toBeUndefined();
+    expect(asset).not.toHaveBeenCalled();
+    const first = await open({ assetBundleVersion: 1 });
+    expect(first.assetBundle?.data).toEqual(['YWJj']);
+    const hint = { assetBundleVersion: 1, cachedAssetRevision: first.assetBundle?.revision };
+    const hit = await open(hint);
+    expect(hit.pageId).not.toBe(first.pageId);
+    expect(hit.assetBundle).toEqual({ version: 1, revision: hint.cachedAssetRevision });
+    base64 = 'ZGVm';
+    const fresh = await open(hint);
+    expect(fresh.assetBundle?.revision).not.toBe(hint.cachedAssetRevision);
+    expect(fresh.assetBundle?.data).toEqual([base64]);
+    const large = setup({ bundle: async () => [{ path: 'panel.html', mime: 'text/html', size: 49153 }], asset });
+    const oldPath = await large.invoke('open:panel', hint);
+    expect((oldPath.result as PluginPageDocument).assetBundle).toBeUndefined();
+    expect(asset).toHaveBeenCalledTimes(3);
+  });
+  it('rechecks the authenticated controller during an inline asset read', async () => {
+    const h = setup({ asset: async () => {
+      h.changePeer();
+      return { mime: 'text/html', base64: 'YWJj' };
+    } });
+    await expect(h.invoke('open:panel', { assetBundleVersion: 1 })).rejects.toThrow();
+  });
   it.each([
     { controller: 'legacy', capable: false, remoteInitial: true, localAnswer: true },
     { controller: 'source-aware', capable: true, remoteInitial: true, localAnswer: false },

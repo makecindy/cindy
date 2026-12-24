@@ -37,6 +37,24 @@ async function backToMarket() {
   await settle(14);
 }
 
+it("opens a panel without a management snapshot and loads management when the user opens details", async () => {
+  realManagementHost();
+  const sample = row();
+  sample.item.actions.push({ id: "open:panel", label: "Panel" });
+  const snapshots = () => fixture.wire.mock.calls.filter((call) => call[2]?.[0]?.actionId === "management:snapshot");
+  await act(async () => root.render(createElement(PluginsScreen)));
+  await act(async () => fixture.props.get("directory").onOpen(sample));
+  await settle(12);
+  expect(fixture.props.get("header").right.props.accessibilityLabel).toBe("plugins.details");
+  expect(snapshots()).toHaveLength(0);
+  await act(async () => fixture.props.get("header").right.props.onPress());
+  await settle(12);
+  expect(snapshots()).toHaveLength(1);
+  expect(fixture.props.get("detail").model).toBeDefined();
+  await act(async () => fixture.props.get("header").onBack());
+  await settle(8);
+  expect(snapshots()).toHaveLength(1);
+});
 it("reads selected plugin details when its computer comes online", async () => {
   fixture.online = false;
   fixture.blocks = [

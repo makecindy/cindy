@@ -250,8 +250,11 @@ export interface PluginPageDocument {
   entry: string;
   channels: string[];
   files: PluginPageFile[];
+  assetBundle?: { version: 1; revision: string; data?: string[] };
   unreadAt?: number;
 }
+export const PLUGIN_PAGE_INLINE_BYTES = 96 * 1024;
+export const PLUGIN_PAGE_INLINE_FILES = 8;
 export interface PluginPageEvent {
   sequence: number;
   channel: string;

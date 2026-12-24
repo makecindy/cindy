@@ -163,6 +163,7 @@ function PluginDirectory() {
   const [selected, setSelected] = useState<{
     row: HostedRemoteCollectionItem;
     surface?: PluginPageSurface;
+    managementRequested?: boolean;
   }>();
   const noticeScope = JSON.stringify([
     selected?.row.key,
@@ -201,7 +202,7 @@ function PluginDirectory() {
         list.isOnline(selected.row.host)
       : false,
   };
-  const managementHost = selected?.row.host;
+  const managementHost = selected?.managementRequested ? selected.row.host : undefined;
   const management = usePluginManagement(
     managementHost?.deviceId,
     !!managementHost &&
@@ -420,7 +421,9 @@ function PluginDirectory() {
       owner = getMobileAuthOwner();
     market.closeDetail();
     setSelected((current) =>
-      current?.row.key === row.key ? { ...current, row } : { row },
+      current?.row.key === row.key
+        ? { ...current, row, managementRequested: true }
+        : { row, managementRequested: true },
     );
     setDetailOpen(true);
     setSettingsOpen(false);
@@ -528,7 +531,11 @@ function PluginDirectory() {
     market.closeDetail();
     setDetailOpen(false);
     setSettingsOpen(false);
-    setSelected({ row, surface: action.id.slice(5) as PluginPageSurface });
+    setSelected((previous) => ({
+      row,
+      surface: action.id.slice(5) as PluginPageSurface,
+      managementRequested: previous?.row.key === row.key && previous.managementRequested,
+    }));
   };
   const openTask = useCallback(
     (sessionId: string) => {
