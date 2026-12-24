@@ -50,4 +50,15 @@ describe('sidebarWindowPreload drop classification contract', () => {
     expect(api.stageChatAttachment).toBeTypeOf('function');
     expect(api.cleanupStagedChatAttachments).toBeTypeOf('function');
   });
+
+  it('exposes group prompt prediction through the same local IPC entry as the main window', async () => {
+    await import('../sidebarWindowPreload');
+    const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')?.[1];
+    expect(api.maker.predictGroupPrompt).toBeTypeOf('function');
+
+    const request = { groupContext: [{ role: 'assistant', content: '还有两张票' }] };
+    bridge.invoke.mockClear().mockResolvedValueOnce({ prompt: '几点发车？' });
+    await expect(api.maker.predictGroupPrompt(request)).resolves.toEqual({ prompt: '几点发车？' });
+    expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:predict-prompt', request);
+  });
 });

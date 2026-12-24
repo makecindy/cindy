@@ -356,6 +356,8 @@ export function useBotGroupMentionPicker({
 
   return {
     list,
+    open,
+    caret,
     textareaProps,
     onChange,
     onKeyDown,

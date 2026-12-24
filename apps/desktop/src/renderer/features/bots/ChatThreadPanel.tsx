@@ -1272,6 +1272,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
           ) : (
             <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
               mode="thread"
+              replyScope={visible && hasRead && !error && !speakers.length && root && !root.deleted
+                ? { groupId: group.id, rootId, root, messages: realReplies } : undefined}
               groupId={group.id}
               draftKey={attachmentScope}
               attachmentScope={attachmentScope}

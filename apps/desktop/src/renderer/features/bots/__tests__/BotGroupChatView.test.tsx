@@ -4,6 +4,12 @@ import { InvokeScheduler } from '../../../../../../../packages/device-link/src/i
 
 import { copyRenderedSelection } from '../../../../test/vitest/rendererSelectionStyles';
 
+import {
+  beginPromptRecommendationPrediction, clearPromptRecommendationSession,
+  recoverPromptRecommendation, resolvePromptRecommendationPrediction,
+} from '@/lib/promptRecommendationStore';
+import { useGroupPromptRecommendation, type GroupReplyScope } from '../useGroupPromptRecommendation';
+import { localGroupTaskIdentity } from '../botGroupTaskResultRead';
 import { useBotGroupQuoteDraft } from '../useBotGroupQuoteDraft';
 import { useLayoutEffect, useState } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
@@ -527,6 +533,250 @@ beforeEach(() => {
 });
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+// unit: the task editor tests do not exercise group mentions or the thread composer.
+// Minimal input: a settled buddy reply, followed by an empty or mention-only draft.
+describe('group Tab recommendation', () => {
+  it('references only the exact locally dispatched reply and turn when requesting a cached suggestion', async () => {
+    vi.useFakeTimers();
+    const sessionId = 'local-task';
+    const clientId = 'group-task:execution:1';
+    const status = vi.spyOn(makerChatStore, 'getPromptRecommendationCompletionStatus').mockReturnValue({
+      turnStoppedByUser: false, hasTerminalError: false, sideTask: false,
+      hasBackgroundAgentWork: false, hasAutoDrainingQueue: false,
+    });
+    const source = vi.spyOn(makerChatStore, 'getLastGroupTaskReply').mockReturnValue({ clientId, answerId: 'a', content: '有票' });
+    onTestFinished(() => {
+      clearPromptRecommendationSession(sessionId);
+      status.mockRestore();
+      source.mockRestore();
+      vi.useRealTimers();
+    });
+    resetCompanionCloudStoreForTests({ enabled: true, selfDeviceId: 'here', humanActorId: 'me', demotedBotIds: [], actors: [] });
+    recoverPromptRecommendation(sessionId, 123);
+    const seq = beginPromptRecommendationPrediction(sessionId, 123)!;
+    resolvePromptRecommendationPrediction(sessionId, 123, seq, '几点发车？');
+    const predict = vi.fn<typeof window.electronAPI.maker.predictGroupPrompt>().mockResolvedValue({ prompt: '几点发车？' });
+    Object.assign(window.electronAPI.maker, { predictGroupPrompt: predict });
+    const task = msg({ id: 'task', content: '', task: {
+      state: 'completed', title: '查票', summary: '有票',
+      meta: { v: 1, role: 'delegation-request', delegationId: 'delegation-1', fromBotId: 'mimi', fromBotName: '咪咪',
+        toBotId: null, toBotName: '', parentSessionId: 'group-lane', childSessionId: sessionId, objective: '查票' },
+    } });
+    const reply = msg({ authorKind: 'bot', authorBotId: 'mimi', content: '有票',
+      process: { groupId: 'g1', deviceId: 'here', executionId: 'execution', clientId, sessionId } });
+    const { rerender } = renderHook((message: BotGroupMessageView) =>
+      useGroupPromptRecommendation({ groupId: 'g1', messages: [task, message] }, true, '', [], 0, detail().members),
+    { initialProps: reply });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(predict.mock.calls[0]?.[0].completedTask).toEqual({ id: sessionId, revision: 123 });
+    rerender({ ...reply, revision: 2, content: '原文已编辑' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(predict).toHaveBeenCalledTimes(2);
+    expect(predict.mock.calls[1]?.[0].completedTask).toBeUndefined();
+  });
+
+  it('does not reuse a task cache when the delegation identity is missing', async () => {
+    vi.useFakeTimers();
+    const sessionId = 'local-task';
+    const clientId = 'group-task:execution:1';
+    const status = vi.spyOn(makerChatStore, 'getPromptRecommendationCompletionStatus').mockReturnValue({
+      turnStoppedByUser: false, hasTerminalError: false, sideTask: false,
+      hasBackgroundAgentWork: false, hasAutoDrainingQueue: false,
+    });
+    const source = vi.spyOn(makerChatStore, 'getLastGroupTaskReply').mockReturnValue({ clientId, answerId: 'a', content: '有票' });
+    onTestFinished(() => {
+      clearPromptRecommendationSession(sessionId);
+      status.mockRestore();
+      source.mockRestore();
+      vi.useRealTimers();
+    });
+    resetCompanionCloudStoreForTests({ enabled: true, selfDeviceId: 'here', humanActorId: 'me', demotedBotIds: [], actors: [] });
+    recoverPromptRecommendation(sessionId, 123);
+    const seq = beginPromptRecommendationPrediction(sessionId, 123)!;
+    resolvePromptRecommendationPrediction(sessionId, 123, seq, '几点发车？');
+    const predict = vi.fn<typeof window.electronAPI.maker.predictGroupPrompt>().mockResolvedValue({ prompt: '几点发车？' });
+    Object.assign(window.electronAPI.maker, { predictGroupPrompt: predict });
+    const reply = msg({ authorKind: 'bot', authorBotId: 'mimi', content: '有票',
+      process: { groupId: 'g2', deviceId: 'here', executionId: 'execution', clientId, sessionId } });
+    renderHook(() => useGroupPromptRecommendation(
+      { groupId: 'g2', messages: [reply] }, true, '', [], 0, detail().members,
+    ));
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(predict).toHaveBeenCalledTimes(1);
+    expect(predict.mock.calls[0]?.[0].completedTask).toBeUndefined();
+  });
+
+  it('does not treat duplicate local delegations as one task identity', () => {
+    onTestFinished(() => { vi.useRealTimers(); });
+    resetCompanionCloudStoreForTests({ enabled: true, selfDeviceId: 'here', humanActorId: 'me', demotedBotIds: [], actors: [] });
+    const makeTask = (delegationId: string) => msg({ id: delegationId, content: '', task: {
+      state: 'completed', title: '查票', summary: '有票',
+      meta: { v: 1, role: 'delegation-request', delegationId, fromBotId: 'mimi', fromBotName: '咪咪',
+        toBotId: null, toBotName: '', parentSessionId: 'group-lane', childSessionId: 'local-task', objective: '查票' },
+    } });
+    const reply = msg({ authorKind: 'bot', authorBotId: 'mimi', content: '有票',
+      process: { groupId: 'g1', deviceId: 'here', executionId: 'execution',
+        clientId: 'group-task:execution:1', sessionId: 'local-task' } });
+    expect(localGroupTaskIdentity('g1', detail().members,
+      [makeTask('delegation-1'), makeTask('delegation-2'), reply], reply)).toBeNull();
+  });
+
+  it('coalesces consecutive replies and invalidates a late result across rooms and threads', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const first = msg({ authorKind: 'bot', authorBotId: 'mimi', content: '第一条' });
+    const next = msg({ id: 'next', sequence: 2, authorKind: 'bot', authorBotId: 'xiaoman', content: '第二条' });
+    let finish!: (value: { prompt: string }) => void;
+    const predict = vi.fn<typeof window.electronAPI.maker.predictGroupPrompt>()
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({ prompt: '当前话题建议' });
+    Object.assign(window.electronAPI.maker, { predictGroupPrompt: predict });
+    const { result, rerender } = renderHook((scope: GroupReplyScope) =>
+      useGroupPromptRecommendation(scope, true, '', [], 0, []),
+    { initialProps: { groupId: 'g1', messages: [first] } as GroupReplyScope });
+    const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(300);
+    rerender({ groupId: 'g1', messages: [first, next] });
+    await advance(600);
+    expect(predict).toHaveBeenCalledTimes(1);
+    rerender({ groupId: 'g2', messages: [first, next] });
+    rerender({ groupId: 'g2', rootId: 'topic', messages: [{ ...next, threadRootId: 'topic' }] });
+    await act(async () => finish({ prompt: '旧群建议' }));
+    expect(result.current.prompt).toBeNull();
+    await advance(600);
+    expect(result.current.prompt).toBe('当前话题建议');
+    expect(predict).toHaveBeenCalledTimes(2);
+    rerender({ groupId: 'g2', rootId: 'topic', messages: [msg({ threadRootId: 'topic', content: '新消息' })] });
+    expect(result.current.prompt).toBeNull();
+  });
+
+  it('invalidates a suggestion when an earlier message in the bounded context changes', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const earlier = msg({ id: 'earlier', sequence: 1, authorKind: 'user', content: '周六出发' });
+    const reply = msg({ id: 'reply', sequence: 2, authorKind: 'bot', authorBotId: 'mimi', content: '还有两张票' });
+    const predict = vi.fn(async ({ groupContext }: { groupContext: unknown[] }) => ({
+      prompt: JSON.stringify(groupContext).includes('周日') ? '周日几点出发？' : '周六几点出发？',
+    }));
+    Object.assign(window.electronAPI.maker, { predictGroupPrompt: predict });
+    const { result, rerender } = renderHook((scope: GroupReplyScope) =>
+      useGroupPromptRecommendation(scope, true, '', [], 0, detail().members),
+    { initialProps: { groupId: 'g1', messages: [earlier, reply] } as GroupReplyScope });
+    const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(600);
+    expect(result.current.prompt).toBe('周六几点出发？');
+
+    rerender({ groupId: 'g1', messages: [{ ...earlier, revision: 2, content: '周日出发' }, reply] });
+    expect(result.current.prompt).toBeNull();
+    await advance(600);
+    expect(result.current.prompt).toBe('周日几点出发？');
+    expect(predict).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses an eligible bot root for an otherwise empty topic and rejects an unfinished root', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const root = msg({ id: 'root', sequence: 1, authorKind: 'bot', authorBotId: 'mimi',
+      authorName: '咪咪', content: '还有两张票' });
+    const predict = vi.fn<typeof window.electronAPI.maker.predictGroupPrompt>()
+      .mockResolvedValue({ prompt: '几点发车？' });
+    Object.assign(window.electronAPI.maker, { predictGroupPrompt: predict });
+    const { result, rerender } = renderHook((scope: GroupReplyScope) =>
+      useGroupPromptRecommendation(scope, true, '', [], 0, detail().members),
+    { initialProps: { groupId: 'g1', rootId: 'root', root, messages: [] } as GroupReplyScope });
+    const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(600);
+    expect(result.current.prompt).toBe('几点发车？');
+    expect(predict.mock.calls[0]?.[0].groupContext).toContainEqual(expect.objectContaining({ content: expect.stringContaining('还有两张票') }));
+
+    rerender({ groupId: 'g1', rootId: 'root',
+      root: { ...root, liveTask: { taskId: 'task', deviceId: 'here', title: '查票', state: 'running', requesterName: '', botName: '咪咪' } },
+      messages: [] });
+    expect(result.current.prompt).toBeNull();
+    await advance(600);
+    expect(predict).toHaveBeenCalledTimes(1);
+  });
+
+  it('confirms the highlighted buddy first and ignores a late suggestion for the previous buddy', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const one = msg({ id: 'a', authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '安排住宿' });
+    const two = msg({ id: 'b', sequence: 2, authorKind: 'bot', authorBotId: 'xiaoman', authorName: '小满', content: '安排车票' });
+    const elsewhere = msg({ id: 'c', sequence: 3, threadRootId: 'other', content: '另一话题' });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [one, two, elsewhere] }) });
+    let finish!: (value: { prompt: string }) => void;
+    const predict = vi.fn<typeof window.electronAPI.maker.predictGroupPrompt>()
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({ prompt: '请订票' });
+    Object.assign(window.electronAPI.maker, { predictGroupPrompt: predict });
+    renderView();
+    const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(0);
+    const input = screen.getByLabelText('bots.groupChat.composer.label') as HTMLTextAreaElement;
+    act(() => input.focus());
+    for (const name of ['咪咪', '小满']) {
+      fireEvent.change(input, { target: { value: '@' + name.slice(0, 1) } });
+      expect(fireEvent.keyDown(input, { key: 'Tab' })).toBe(false);
+      expect(input.value).toBe('@' + name + ' ');
+      await advance(600);
+    }
+    expect(predict).toHaveBeenCalledTimes(2);
+    const requests = predict.mock.calls.map(([r]) => r.groupContext);
+    expect(requests[0]?.at(-1)?.content).toContain('咪咪');
+    expect(requests[1]?.at(-1)?.content).toContain('小满');
+    expect(JSON.stringify(requests)).not.toContain('另一话题');
+    await act(async () => finish({ prompt: '请订房' }));
+    fireEvent.keyDown(input, { key: 'Tab' });
+    expect(input.value).toBe('@小满 请订票');
+    expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['main', 'thread'] as const)('fills only the editable %s draft and respects IME and the preference', async pane => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const reply = msg({ id: 'answer', sequence: 2, authorKind: 'bot', authorBotId: 'xiaoman',
+      authorName: '小满', content: '还有两张票', threadRootId: pane === 'thread' ? 'u1' : null });
+    const root = msg({ id: 'u1', content: '查余票' });
+    const predict = vi.fn<typeof window.electronAPI.maker.predictGroupPrompt>()
+      .mockResolvedValue({ prompt: '几点发车？' });
+    Object.assign(window.electronAPI.maker, { predictGroupPrompt: predict });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({
+      serverBacked: pane === 'thread', messages: pane === 'thread' ? [root] : [root, reply],
+    }) });
+    mocks.thread.mockResolvedValue({ ok: true, root, replies: [reply], hasMore: false });
+    window.localStorage.setItem('prompt-recommendation-enabled', 'false');
+    renderView();
+    const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(0);
+    if (pane === 'thread') {
+      fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.startTopic' }));
+      await advance(0);
+    }
+    const input = screen.getByLabelText(pane === 'thread' ? 'bots.groupChat.server.replyPlaceholder' : 'bots.groupChat.composer.label') as HTMLTextAreaElement;
+    await advance(600);
+    expect(predict).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(input, { key: 'Tab' })).toBe(true);
+    window.localStorage.setItem('prompt-recommendation-enabled', 'true');
+    act(() => window.dispatchEvent(new StorageEvent('storage', { key: 'prompt-recommendation-enabled', newValue: 'true' })));
+    await advance(600);
+    expect(predict).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('几点发车？')).toBeTruthy();
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Tab', isComposing: true });
+    expect(input.value).toBe('');
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
+    expect(input.value).toBe('');
+    expect(fireEvent.keyDown(input, { key: 'Tab' })).toBe(false);
+    expect(input.value).toBe('几点发车？');
+    fireEvent.change(input, { target: { value: '改过的草稿' } });
+    fireEvent.keyDown(input, { key: 'Tab' });
+    expect(input.value).toBe('改过的草稿');
+    expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+    expect(mocks.reply).not.toHaveBeenCalled();
+  });
+});
 
 describe('BotGroupChatView', () => {
   it.each(['hidden', 'owner', 'generation', 'revision'] as const)('rejects a late sidebar preview after %s', async boundary => {

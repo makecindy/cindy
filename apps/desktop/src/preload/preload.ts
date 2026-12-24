@@ -8511,6 +8511,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       isUserText?: boolean;
     }): Promise<{ applied: boolean; done: boolean }> =>
       ipcRenderer.invoke('maker:auto-title', request),
+    predictGroupPrompt: (request: import('../shared/groupPrompt').GroupPromptRequest): Promise<{ prompt: string | null }> =>
+      ipcRenderer.invoke('maker:predict-prompt', request),
     predictNextPrompt: (request: {
       sessionId: string;
       agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';

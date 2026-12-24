@@ -1,3 +1,4 @@
+import { PromptRecommendationOverlay } from './PromptRecommendationOverlay';
 import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 import '@/styles/chatContentDirection.css';
 import { TaskPetInput } from '@/cindy-brain/ComposerPetSlot';
@@ -9306,30 +9307,8 @@ export function ChatInput({
                   </div>
                 )}
                 {showRecommendationOverlay && !showPromptPreview && (
-                  <div
-                    className={cn(
-                      'pointer-events-none absolute left-0 top-0 inline-flex max-w-full min-w-0 items-center py-[3px]',
-                      'text-15 leading-[1.467] font-normal',
-                      'text-[var(--chat-input-placeholder-subtle)]',
-                    )}
-                  >
-                    <span className="min-w-0 truncate" aria-hidden="true">
-                      {recommendedPrompt}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`${t('newChat.chatInput.recommendationShortcut')}: ${recommendedPrompt ?? ''}`}
-                      className={cn(
-                        'pointer-events-auto ml-1 inline-flex h-4 min-w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-[4px] border border-current',
-                        'bg-transparent px-0.5 text-11 font-normal leading-none text-inherit',
-                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                      )}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={acceptPromptRecommendation}
-                    >
-                      {t('newChat.chatInput.recommendationShortcut')}
-                    </button>
-                  </div>
+                  <PromptRecommendationOverlay recommendedPrompt={recommendedPrompt}
+                    onClick={acceptPromptRecommendation} />
                 )}
               </div>
             </VoiceInputPointerHintLayer>

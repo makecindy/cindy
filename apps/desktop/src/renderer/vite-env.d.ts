@@ -8209,6 +8209,7 @@ interface ElectronAPI {
       isUserText?: boolean;
     }) => Promise<{ applied: boolean; done: boolean }>;
     /** 输入框推荐提示词:turn 结束后预测用户下一步输入。 */
+    predictGroupPrompt: (request: import('../shared/groupPrompt').GroupPromptRequest) => Promise<{ prompt: string | null }>;
     predictNextPrompt: (request: {
       sessionId: string;
       /** 'acp' = plugin-engine task (auxiliary chain only). */

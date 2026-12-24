@@ -1,3 +1,5 @@
+import { PromptRecommendationOverlay } from '@/components/new-chat/PromptRecommendationOverlay';
+import { useGroupPromptRecommendation, type GroupReplyScope } from './useGroupPromptRecommendation';
 import {
   useCallback,
   useEffect,
@@ -176,6 +178,7 @@ export function BotGroupComposer({
   ref,
   groupId,
   mode = 'group',
+  replyScope,
   assistantEnabled,
   conversationKind,
   draftKey,
@@ -214,6 +217,7 @@ export function BotGroupComposer({
   assistantEnabled?: boolean;
   conversationKind?: 'direct';
   mode?: 'group' | 'thread';
+  replyScope?: GroupReplyScope;
   draftKey: string;
   members: readonly BotGroupMemberView[];
   running: boolean;
@@ -787,7 +791,22 @@ export function BotGroupComposer({
     : thread ? t('bots.groupChat.server.sendReply') : t('bots.send');
   const moreLabel = t('bots.groupChat.composer.more');
   const removeDivisionLabel = t('bots.groupChat.composer.removeDivision');
-  const placeholder = thread
+  const { prompt, consume } = useGroupPromptRecommendation(
+    !running && !conversationKind ? replyScope : undefined,
+    !disabled && hasMembers && !sending && !voice.isBusy && !ownsVoiceDraft() && !mention.open &&
+      !attachmentCount && !quote && !division && !topicTitle && !savedEdit && !richText && !slowmodeCooldown.active,
+    text, mention.tracked, mention.caret, members,
+  );
+  const acceptPrompt = () => {
+    const input = textareaRef.current;
+    if (!prompt || !input || input.value !== text || mention.composingRef.current || mention.open) return false;
+    const next = text + (text && !/\s$/u.test(text) ? ' ' : '') + prompt;
+    if (next.length > BOT_GROUP_MESSAGE_MAX_CHARS || !consume()) return false;
+    mention.onChange(next, { start: text.length, end: text.length, caret: next.length });
+    input.focus();
+    return true;
+  };
+  const placeholder = prompt ? '' : thread
     ? t('bots.groupChat.server.replyPlaceholder')
     : !hasMembers
     ? t('bots.groupChat.composer.noMembers')
@@ -824,6 +843,11 @@ export function BotGroupComposer({
       return;
     }
     if (mention.onKeyDown(event)) return;
+    if (event.key === 'Tab' && !event.defaultPrevented && !event.shiftKey && !event.altKey &&
+      !event.ctrlKey && !event.metaKey && acceptPrompt()) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === 'Escape' && quote && onQuoteChange) {
       event.preventDefault();
       onDraftEditing?.();
@@ -1037,6 +1061,7 @@ export function BotGroupComposer({
               onUpdate={sending ? noop : (id, update) => { onDraftEditing?.(); attachmentState.updateFile(id, update); }}
             />
           ) : null}
+          <div className="relative">
           {richText ? <BotGroupTextEditor value={voice.displayText} initialPaste={initialPaste}
             initialListSelection={initialListSelection} inputRef={textareaRef}
             disabled={disabled} readOnly={sending || voice.isBusy} foldRestoredValue={foldRestoredValue && voice.displayText === text}
@@ -1073,6 +1098,9 @@ export function BotGroupComposer({
             onKeyDown={handleInputKeyDown}
             className={BOT_GROUP_COMPOSER_INPUT}
           />}
+          {prompt && <PromptRecommendationOverlay recommendedPrompt={prompt}
+            belowMention={!!text} onClick={acceptPrompt} />}
+          </div>
           <div className={BOT_GROUP_COMPOSER_FOOTER}>
             <div className={BOT_GROUP_COMPOSER_FOOTER_START}>
               <input

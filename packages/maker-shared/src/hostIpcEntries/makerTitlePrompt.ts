@@ -14,6 +14,12 @@ export const MAKER_TITLE_PROMPT_IPC: readonly HostIpcEntry[] = [
     message: text, agentKind: kind, sessionId: { ...id, optional: true },
   } }], result: title },
   { ...local, channel: 'maker:predict-prompt', params: [{ type: 'oneOf', variants: [
+    { type: 'object', properties: {
+      groupContext: { type: 'array', maxItems: 6, items: { type: 'object', properties: {
+        role: { ...text, enum: ['user', 'assistant'] }, content: { ...text, maxLength: 600 },
+      } } },
+      completedTask: { type: 'object', optional: true, properties: { id, revision } },
+    } },
     { type: 'object', properties: { sessionId: id, completionRevision: revision, cancel: { type: 'boolean', literal: true } } },
     { type: 'object', properties: { sessionId: id, agentKind: kind, turnGen: { type: 'number' }, completionRevision: revision,
       cacheOnly: optionalBool, cancel: { ...optionalBool, literal: false } } },

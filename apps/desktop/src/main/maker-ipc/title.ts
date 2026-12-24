@@ -18,6 +18,7 @@ import {
 import { regenerateTitleMaterial } from '../localDb/latestMessageText.js';
 import { drainPersistQueue } from '../messagePersistBroadcaster.desktop.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { buildAutoTitlePrompt } from './title-prompt.js';
 import {
@@ -184,7 +185,12 @@ export function registerMakerTitleIpc(options: RegisterMakerTitleIpcOptions = {}
       event: Electron.IpcMainInvokeEvent,
       request: unknown,
     ): Promise<{ prompt: string | null; retryable?: boolean }> => {
-      assertTitleIpcCaller(event);
+      if (request && typeof request === 'object' && 'groupContext' in request) {
+        if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Group prediction is local only');
+        assertTrustedAppRendererEvent(event);
+      } else {
+        assertTitleIpcCaller(event);
+      }
       return recommendations.predict(request, options);
     },
   );

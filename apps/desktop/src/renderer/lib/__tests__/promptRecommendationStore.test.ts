@@ -52,6 +52,7 @@ import {
   initializePromptRecommendationStore,
   beginPromptRecommendationPrediction,
   dismissPromptRecommendation,
+  observeGroupCompletion,
   resolvePromptRecommendationPrediction,
 } from '../promptRecommendationStore';
 
@@ -394,5 +395,70 @@ describe('promptRecommendationStore', () => {
     resolvePromptRecommendationPrediction('session-a', 501, request!, '不应复活');
 
     expect(__testing.getSessionSnapshot('session-a')).toBeUndefined();
+  });
+});
+
+describe('group completion deduplication after composer unmount', () => {
+  const key = JSON.stringify(['group', 'owner', 'group-a', undefined, 'buddy', 'reply', 7, 'context']);
+
+  it('keeps a ready suggestion when the last composer unmounts', async () => {
+    const stop = observeGroupCompletion(key, 7);
+    vi.advanceTimersByTime(500);
+    const request = beginPromptRecommendationPrediction(key, 7)!;
+    resolvePromptRecommendationPrediction(key, 7, request, '继续查返程');
+
+    stop();
+    await Promise.resolve();
+    expect(__testing.getSessionSnapshot(key)).toMatchObject({ phase: 'ready', prompt: '继续查返程' });
+
+    const remount = observeGroupCompletion(key, 7);
+    vi.advanceTimersByTime(500);
+    expect(__testing.getSessionSnapshot(key)).toMatchObject({ phase: 'ready', prompt: '继续查返程' });
+    remount();
+  });
+
+  it('does not republish an accepted completion after remounting', async () => {
+    const stop = observeGroupCompletion(key, 7);
+    vi.advanceTimersByTime(500);
+    const request = beginPromptRecommendationPrediction(key, 7)!;
+    resolvePromptRecommendationPrediction(key, 7, request, '继续查返程');
+    dismissPromptRecommendation(key, 7);
+    stop();
+    await Promise.resolve();
+
+    const remount = observeGroupCompletion(key, 7);
+    vi.advanceTimersByTime(500);
+    expect(__testing.getSessionSnapshot(key)).toBeUndefined();
+    remount();
+  });
+
+  it('invalidates in-flight prediction without forgetting the handled completion', async () => {
+    const stop = observeGroupCompletion(key, 7);
+    vi.advanceTimersByTime(500);
+    expect(beginPromptRecommendationPrediction(key, 7)).not.toBeNull();
+    stop();
+    await Promise.resolve();
+    expect(__testing.getSessionSnapshot(key)).toBeUndefined();
+
+    const remount = observeGroupCompletion(key, 7);
+    vi.advanceTimersByTime(500);
+    expect(__testing.getSessionSnapshot(key)).toBeUndefined();
+    remount();
+  });
+
+  it('keeps retained group completions bounded', () => {
+    const keys = Array.from({ length: 257 }, (_, index) =>
+      JSON.stringify(['group', 'owner', 'group-a', undefined, 'buddy', 'reply', index + 1]));
+    const stops = keys.map((groupKey, index) => observeGroupCompletion(groupKey, index + 1));
+    vi.advanceTimersByTime(500);
+    stops.forEach(stop => stop());
+
+    const newest = JSON.stringify(['group', 'owner', 'group-a', undefined, 'buddy', 'reply', 999]);
+    const stop = observeGroupCompletion(newest, 999);
+    vi.advanceTimersByTime(500);
+
+    expect(__testing.getSessionSnapshot(keys[0])).toBeUndefined();
+    expect(__testing.getSessionSnapshot(newest)).toMatchObject({ phase: 'candidate' });
+    stop();
   });
 });

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { AgentKind } from '@cindy/maker-core';
 import { eq } from 'drizzle-orm';
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -16,6 +17,12 @@ import { notePromptPredictionSessionCancelled, wasPromptPredictionSessionCancell
 
 const log = createLogger('maker-ipc/title');
 const SESSION_ID_MAX = 128;
+const groupRequest = z.object({
+  groupContext: z.array(z.object({
+    role: z.enum(['user', 'assistant']), content: z.string().trim().min(1).max(600),
+  }).strict()).min(1).max(6),
+  completedTask: z.object({ id: z.string().min(1).max(128), revision: z.number().int().positive() }).strict().optional(),
+}).strict();
 
 const PREDICTION_RECENT_MESSAGE_LIMIT = 6;
 
@@ -282,6 +289,26 @@ export function createPromptRecommendationCore(ports: {
   }
 
   async function predict(request: unknown, options: RegisterMakerTitleIpcOptions = {}) {
+    if (request && typeof request === 'object' && 'groupContext' in request) {
+      const result = groupRequest.safeParse(request);
+      if (!result.success) throwIpcError('INVALID_PARAMS', 'Invalid group prediction');
+      const { completedTask, groupContext } = result.data;
+      const owner = ports.ownerScope();
+      // A matching local group task turn can reuse an existing task prediction.
+      // Never generate from a task history on a cache miss.
+      if (completedTask) {
+        const cached = _promptPredictionCache.get(completedTask.id);
+        if (cached && cached.ownerScope === owner && cached.revision === completedTask.revision) {
+          const prompt = await predictPromptForCompletedRevision({
+            sessionId: completedTask.id, agentKind: cached.agentKind, turnGen: 0,
+            completionRevision: cached.revision, cacheOnly: true,
+          }, options);
+          if (prompt) return { prompt };
+        }
+      }
+      if (ports.ownerScope() !== owner) return { prompt: null };
+      return { prompt: await ports.generate({ group: true, messages: groupContext }) };
+    }
     const parsed = parsePredictPromptRequest(request);
     try {
       if (parsed.cancel) {

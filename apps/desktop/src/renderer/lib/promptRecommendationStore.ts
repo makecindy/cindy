@@ -19,6 +19,7 @@ export interface PromptRecommendationSnapshot {
 }
 
 const COMPLETION_SETTLE_MS = 500;
+const MAX_GROUP_COMPLETION_STATES = 256;
 const entries = new Map<string, PromptRecommendationSnapshot>();
 const sessionListeners = new Map<string, Set<() => void>>();
 const runningSessionIds = new Set<string>();
@@ -28,6 +29,7 @@ const consumedCompletionRevisions = new Map<string, number>();
 const runStartedAtBySession = new Map<string, number>();
 const pendingCompletionRevisions = new Map<string, number>();
 const handledCompletionRevisions = new Map<string, number>();
+const groupCompletionKeys = new Set<string>();
 const settleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let nextRequestSeq = 0;
 let initialized = false;
@@ -67,6 +69,7 @@ function clearRuntimeState(): void {
   runStartedAtBySession.clear();
   pendingCompletionRevisions.clear();
   handledCompletionRevisions.clear();
+  groupCompletionKeys.clear();
   settleTimers.clear();
   for (const sessionId of changedSessionIds) emitSession(sessionId);
 }
@@ -140,6 +143,10 @@ function settleCompletion(sessionId: string): void {
     return;
   }
 
+  publishCandidate(sessionId, revision);
+}
+
+function publishCandidate(sessionId: string, revision: number): void {
   entries.set(sessionId, {
     revision,
     phase: 'candidate',
@@ -147,6 +154,48 @@ function settleCompletion(sessionId: string): void {
     requestSeq: 0,
   });
   emitSession(sessionId);
+}
+
+function pruneGroupCompletionStates(): void {
+  for (const key of [...groupCompletionKeys]) {
+    if (groupCompletionKeys.size <= MAX_GROUP_COMPLETION_STATES) break;
+    if (sessionListeners.has(key)) continue;
+    groupCompletionKeys.delete(key);
+    entries.delete(key);
+    handledCompletionRevisions.delete(key);
+    consumedCompletionRevisions.delete(key);
+    pendingCompletionRevisions.delete(key);
+    eligibleTurnSessionIds.delete(key);
+    suppressedSessionIds.delete(key);
+    runStartedAtBySession.delete(key);
+  }
+}
+
+function rememberGroupCompletion(key: string): void {
+  groupCompletionKeys.delete(key);
+  groupCompletionKeys.add(key);
+  pruneGroupCompletionStates();
+}
+
+// Groups have no maker session. The composer provides a scoped, settled message
+// identity, while request ownership, consumption and stale-result checks stay shared.
+export function observeGroupCompletion(key: string, revision: number): () => void {
+  if (!entries.has(key) && !handledCompletionRevisions.has(key) && !settleTimers.has(key)) {
+    settleTimers.set(key, setTimeout(() => {
+      settleTimers.delete(key);
+      if (!getPromptRecommendationPreference()) return;
+      handledCompletionRevisions.set(key, revision);
+      rememberGroupCompletion(key);
+      publishCandidate(key, revision);
+    }, COMPLETION_SETTLE_MS));
+  }
+  return () => {
+    queueMicrotask(() => {
+      if (sessionListeners.has(key)) return;
+      const snapshot = entries.get(key);
+      if (snapshot?.phase === 'predicting') deleteEntry(key);
+    });
+  };
 }
 
 function applyRunningSnapshot(snapshot: ReadonlyMap<string, { isRunning: boolean }>): void {
@@ -286,7 +335,7 @@ function subscribeSession(sessionId: string | undefined, listener: () => void): 
   };
 }
 
-function getSessionSnapshot(
+export function getSessionSnapshot(
   sessionId: string | undefined,
 ): PromptRecommendationSnapshot | undefined {
   return sessionId ? entries.get(sessionId) : undefined;
@@ -360,6 +409,7 @@ export function dismissPromptRecommendation(sessionId: string, revision?: number
       handledCompletionRevisions.get(sessionId) ?? 0,
     );
     if (consumed > 0) consumedCompletionRevisions.set(sessionId, consumed);
+    if (sessionId.startsWith('["group",')) rememberGroupCompletion(sessionId);
     clearSettleTimer(sessionId);
     pendingCompletionRevisions.delete(sessionId);
     eligibleTurnSessionIds.delete(sessionId);
@@ -385,6 +435,7 @@ export function clearPromptRecommendationSession(sessionId: string): void {
   runStartedAtBySession.delete(sessionId);
   pendingCompletionRevisions.delete(sessionId);
   handledCompletionRevisions.delete(sessionId);
+  groupCompletionKeys.delete(sessionId);
   deleteEntry(sessionId);
 }
 

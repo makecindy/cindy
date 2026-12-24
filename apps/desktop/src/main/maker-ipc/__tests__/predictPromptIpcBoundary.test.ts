@@ -364,6 +364,24 @@ describe('maker:predict-prompt — sender 断言', () => {
 });
 
 describe('maker:predict-prompt — payload 运行期校验', () => {
+  // unit: only the matching local task turn can supply a cached group suggestion.
+  it('reuses a task result, falls back to bounded group text and rejects remote group material', async () => {
+    await invokePredict(VALID_REQUEST);
+    const request = { groupContext: [{ role: 'assistant', content: '余票两张' }],
+      completedTask: { id: VALID_REQUEST.sessionId, revision: VALID_REQUEST.completionRevision } };
+    await expect(invokePredict(request)).resolves.toEqual({ prompt: '下一步做什么' });
+    expect(h.predict).toHaveBeenCalledTimes(1);
+    await invokePredict({ ...request, completedTask: { ...request.completedTask, revision: 3 } });
+    expect(h.predict).toHaveBeenLastCalledWith({ group: true, messages: request.groupContext });
+    await expect(invokePredict({ groupContext: Array(7).fill(request.groupContext[0]) })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(invokePredict({ ...request, workingDir: '/private' })).rejects.toThrow(/INVALID_PARAMS/);
+    h.trusted = false;
+    await expect(runDeviceLinkInvokeContext({
+      controllerDeviceId: 'controller-a', controllerPlatform: 'win32', channel: 'maker:predict-prompt',
+    }, () => invokePredict(request))).rejects.toThrow(/PERMISSION_DENIED/);
+    expect(h.predict).toHaveBeenCalledTimes(2);
+  });
+
   it.each([undefined, 0, -1, 1.5, '2'])('取消请求拒绝无效完成轮次 %s', async (completionRevision) => {
     await expect(invokePredict({ sessionId: 'session-1', cancel: true, completionRevision })).rejects.toThrow(/INVALID_PARAMS/);
     expect(h.predict).not.toHaveBeenCalled();

@@ -2571,6 +2571,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
               </div>
             ) : <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
             groupId={group.id}
+            replyScope={!direct && verified && !separate && !effectiveThreadRootId && !topicMode
+              ? { groupId: group.id, messages: tailMessages } : undefined}
             conversationKind={direct ? 'direct' : undefined}
             topicMode={topicMode}
             canPostTopic={canPostTopic}
