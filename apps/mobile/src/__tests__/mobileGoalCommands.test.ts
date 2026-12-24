@@ -25,6 +25,12 @@ import {
 } from '@/session/hostModelGroups';
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
 import { replaceCreatedSessionRoute } from '@/session/sessionDrawerNavigation';
+import { readComposerDocumentDraftSync, saveComposerDocumentDraft, saveComposerDraft } from '@/session/composerDraftStore';
+import { readSyncedComposerDraftSync, writeSyncedComposerDraft } from '@/session/syncedComposerDraftStore';
+
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: { getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined },
+}));
 
 function callback(path: string, name: string) {
   const source = ts.createSourceFile(path, readFileSync(resolve(process.cwd(), path), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -41,6 +47,8 @@ function callback(path: string, name: string) {
 }
 const newCreate = callback('app/sessions/new.tsx', 'create');
 const goalCreate = callback('app/sessions/new.tsx', 'createGoalSession');
+const clearDraftAfterLeaving = callback('app/sessions/[sessionId].tsx', 'clearDraftAfterLeaving');
+const setGoalFromSheet = callback('app/sessions/[sessionId].tsx', 'handleSetGoal');
 const sessionSource = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let sendSource = '';
 let readRouteParamSource = '';
@@ -162,6 +170,9 @@ function existingHarness(args = 'target') {
     voiceDictionaryLearningTrackerRef: { current: null }, formatRemoteError: String,
     pendingReplyScope: 'test-reply-scope',
     getPendingCompanionReplyQuote: () => null, clearSentCompanionReplyQuote: noop,
+    readComposerDocumentDraftSync, readSyncedComposerDraftSync,
+    saveComposerDocumentDraft, saveComposerDraft, syncedComposerDraftRef: { current: { clearSyncedDraft: vi.fn() } },
+    clearDraftAfterLeaving: (document: typeof initial, submittedAt: number): void => clearDraftAfterLeaving(bindings)(document, submittedAt),
   };
   Object.assign(bindings.composerInputRef.current, {
     detachDraftForSend: vi.fn(async () => {
@@ -955,12 +966,129 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.maker.goal.set).not.toHaveBeenCalled();
     expect(h.bindings.applyComposerDocument).not.toHaveBeenCalled();
   });
-  it('ignores a late result after switching tasks', async () => {
+  it('records a late Goal under its own task without touching the task on screen', async () => {
     const h = existingHarness(); h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.bindings.outboxSessionAliveRef.current = 'other-task'; }); await h.run();
-    expect(h.bindings.remoteSessionStore.setGoalStatus).not.toHaveBeenCalled();
+    expect(h.bindings.remoteSessionStore.setGoalStatus).toHaveBeenCalledExactlyOnceWith('existing-task', { status: 'active', objective: 'target' });
+    expect(h.bindings.setGoalRestore).not.toHaveBeenCalled();
+    expect(h.bindings.router.setParams).not.toHaveBeenCalled();
+    expect(h.bindings.setGoalBusy).toHaveBeenCalledExactlyOnceWith(true);
     expect(h.bindings.applyComposerDocument).not.toHaveBeenCalled();
     expect(h.bindings.sendInFlightRef.current).toBe(false);
     expect(h.release).toHaveBeenCalledOnce();
+  });
+  describe('when the user leaves before the Goal request returns', () => {
+    const newer = textComposerDocument('written after coming back');
+    const withQuote = normalizeComposerDocument({ version: 1, nodes: [
+      { type: 'quote', quote: { text: 'quoted reply' } }, ...textComposerDocument('/goal target').nodes,
+    ] });
+    function leavingHarness(args?: string, submitted = textComposerDocument(`/goal ${args ?? 'target'}`)) {
+      const h = existingHarness(args);
+      h.bindings.composerDocumentRef.current = submitted;
+      saveComposerDocumentDraft('existing-task', submitted);
+      h.bindings.applyComposerDocument = vi.fn((doc: typeof submitted) => { saveComposerDocumentDraft('existing-task', doc); });
+      const leave = () => { h.bindings.outboxSessionAliveRef.current = 'other-task'; };
+      return { ...h, submitted, leave };
+    }
+    it('clears the submitted command so it cannot be sent twice', async () => {
+      const h = leavingHarness();
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+      try {
+        h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); now.mockReturnValue(9_000); });
+        await h.run();
+      } finally { now.mockRestore(); }
+      expect(readComposerDocumentDraftSync('existing-task')).toBeNull();
+      expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).toHaveBeenCalledExactlyOnceWith('sent', 1_000);
+    });
+    it('keeps text written after coming back', async () => {
+      const h = leavingHarness();
+      h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); saveComposerDocumentDraft('existing-task', newer); });
+      await h.run();
+      expect(readComposerDocumentDraftSync('existing-task')).toEqual(newer);
+    });
+    it('keeps the command for another try when the request fails', async () => {
+      const h = leavingHarness();
+      h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); throw new Error('[NOT_CONNECTED] offline'); });
+      await h.run();
+      expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+      expect(h.bindings.setError).toHaveBeenCalledExactlyOnceWith(null);
+    });
+    it('writes nothing after the account changes', async () => {
+      const h = leavingHarness();
+      let accountCurrent = true;
+      h.bindings.isMobileAuthOwnerCurrent = () => accountCurrent;
+      h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); accountCurrent = false; });
+      await h.run();
+      expect(h.bindings.remoteSessionStore.setGoalStatus).not.toHaveBeenCalled();
+      expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+    });
+    it('does not open the Goal panel over another task', async () => {
+      const h = leavingHarness('');
+      h.bindings.maker.goal.getStatus.mockImplementationOnce(async () => { h.leave(); return { status: 'active', objective: 'target' }; });
+      await h.run();
+      expect(h.bindings.setContextSheetOpen).not.toHaveBeenCalled();
+      expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+    });
+    describe.each(['command', 'Goal panel'] as const)('from the %s', source => {
+      const submit = async (h: ReturnType<typeof leavingHarness>) => {
+        if (source === 'command') { await h.run(); return; }
+        setGoalFromSheet({ ...h.bindings, goalStatus: null, setComposerDraft: vi.fn() })({ objective: 'target' });
+        await vi.waitFor(() => expect(h.bindings.setGoalBusy).toHaveBeenLastCalledWith(false));
+      };
+      it('leaves everything in place when a file was added after coming back', async () => {
+        const h = leavingHarness();
+        setMobileAuthOwner('goal-attachment-owner', 'global');
+        try {
+          h.bindings.maker.goal.set.mockImplementationOnce(async () => {
+            h.leave();
+            writeSyncedComposerDraft('host', 'existing-task', {
+              deviceId: 'host', sessionKey: 'existing-task', text: '/goal target', revision: 2, updatedAt: 2_000,
+              attachments: [{ id: 'file', name: 'a.txt', mimeType: 'text/plain', size: 1, ext: '.txt', category: 'text', addedAt: 2_000 }],
+            });
+          });
+          await submit(h);
+        } finally { writeSyncedComposerDraft('host', 'existing-task', null); setMobileAuthOwner(null); }
+        expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+        expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).not.toHaveBeenCalled();
+      });
+      it('leaves everything in place when the submitted draft carries a quote', async () => {
+        const h = leavingHarness('target', withQuote);
+        h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); });
+        await submit(h);
+        expect(h.bindings.maker.goal.set).toHaveBeenCalledOnce();
+        expect(readComposerDocumentDraftSync('existing-task')).toEqual(withQuote);
+        expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).not.toHaveBeenCalled();
+      });
+    });
+    it('finishes normally when the same page moves to a replacement id for its computer', async () => {
+      const h = leavingHarness();
+      h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.bindings.deviceIdRef.current = 'host-replacement'; });
+      await h.run();
+      expect(h.bindings.applyComposerDocument).toHaveBeenCalledExactlyOnceWith(emptyComposerDocument());
+      expect(h.bindings.setGoalBusy).toHaveBeenLastCalledWith(false);
+    });
+    it.each([true, false])('lets the Goal panel clear only the draft it was submitted with (rewritten: %s)', async rewritten => {
+      const h = leavingHarness();
+      const setComposerDraft = vi.fn();
+      h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); if (rewritten) saveComposerDocumentDraft('existing-task', newer); });
+      setGoalFromSheet({ ...h.bindings, goalStatus: null, setComposerDraft })({ objective: 'target' });
+      await vi.waitFor(() => expect(h.bindings.setGoalBusy).toHaveBeenLastCalledWith(false));
+      expect(readComposerDocumentDraftSync('existing-task')).toEqual(rewritten ? newer : null);
+      expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).toHaveBeenCalledTimes(rewritten ? 0 : 1);
+      expect(setComposerDraft).not.toHaveBeenCalled();
+      expect(h.bindings.router.setParams).not.toHaveBeenCalled();
+    });
+    it.each(['reading the current Goal', 'setting the Goal'])('writes nothing from the Goal panel when the account changes while %s', async stage => {
+      const h = leavingHarness();
+      let accountCurrent = true;
+      h.bindings.isMobileAuthOwnerCurrent = () => accountCurrent;
+      const switchAccount = async (): Promise<never> => { h.leave(); accountCurrent = false; return null as never; };
+      if (stage === 'setting the Goal') h.bindings.maker.goal.set.mockImplementationOnce(switchAccount);
+      else h.bindings.maker.goal.getStatus.mockImplementationOnce(switchAccount);
+      setGoalFromSheet({ ...h.bindings, goalStatus: stage === 'setting the Goal' ? null : undefined, setComposerDraft: vi.fn() })({ objective: 'target' });
+      await vi.waitFor(() => expect(h.bindings.setGoalBusy).toHaveBeenLastCalledWith(false));
+      expect(h.bindings.remoteSessionStore.setGoalStatus).not.toHaveBeenCalled();
+      expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+    });
   });
   it('keeps the send lock while Goal is in flight and rejects a duplicate submission', async () => {
     const h = existingHarness();

@@ -373,7 +373,7 @@ export interface UseSyncedComposerDraftResult {
   syncText: (text: string) => void;
   syncUploadedAttachment: (attachment: RemoteSerializedAttachment) => void;
   syncRemovedAttachment: (attachmentId: string) => void;
-  clearSyncedDraft: (reason?: ComposerDraftClearReason) => void;
+  clearSyncedDraft: (reason?: ComposerDraftClearReason, submittedAt?: number) => void;
   flushPendingText: () => void;
 }
 
@@ -396,6 +396,8 @@ export function useSyncedComposerDraft(
   const pendingTextRef = useRef<PendingDraftText | null>(null);
   const deferredRemoteTextRef = useRef<ComposerDraftRecord | null>(null);
   const applyingRemoteRef = useRef(false);
+  const mountedRef = useRef(false);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const scopeEpochRef = useRef(0);
   const clearEpochRef = useRef(0);
   const localClearRevisionRef = useRef(0);
@@ -1019,6 +1021,7 @@ export function useSyncedComposerDraft(
         authOwnerGeneration.isMobileAuthOwnerCurrent(owner) && scopeEpochRef.current === epoch
         && optionsRef.current.deviceId === targetDeviceId
         && optionsRef.current.sessionKey === targetSessionKey && !optionsRef.current.paused;
+      const presentNow = () => mountedRef.current && scopeCurrent();
       if (!scopeCurrent()) return Promise.resolve({ ok: false });
       const pending = getPendingClearFlight(targetDeviceId, targetSessionKey);
       if (!pending) return Promise.resolve({ ok: true });
@@ -1050,7 +1053,7 @@ export function useSyncedComposerDraft(
               writeSyncedComposerDraft(targetDeviceId, targetSessionKey, { ...cached, revision }, { immediate: true });
             }
           }
-          const presentHere = scopeCurrent();
+          const presentHere = presentNow();
           const currentClearedAt = revision === scope.clearRevision && (replay?.record.revision ?? 0) <= (revision ?? 0)
             ? clearedAt : undefined;
           if (presentHere && revision !== undefined) {
@@ -1083,7 +1086,7 @@ export function useSyncedComposerDraft(
             scope.outstanding -= 1;
           }
           if (!authOwnerGeneration.isMobileAuthOwnerCurrent(owner)) return { ok: false };
-          const presentHere = scopeCurrent();
+          const presentHere = presentNow();
           const currentPending = getPendingClearFlight(targetDeviceId, targetSessionKey);
           const confirmed = Boolean(res && (res.applied || (res.draft === null && res.clearedAt !== undefined)));
           if (currentPending !== pending) {
@@ -1108,7 +1111,7 @@ export function useSyncedComposerDraft(
           const currentPending = getPendingClearFlight(targetDeviceId, targetSessionKey);
           if (currentPending !== pending) return finishSuperseded(currentPending);
           pending.failedAttempt = true;
-          settleObservedClear(targetDeviceId, targetSessionKey, pending, scopeCurrent());
+          settleObservedClear(targetDeviceId, targetSessionKey, pending, presentNow());
           return { ok: !readSyncedComposerDraftSync(targetDeviceId, targetSessionKey)?.pendingClear };
         } finally {
           pending.request = undefined;
@@ -2035,7 +2038,7 @@ export function useSyncedComposerDraft(
   );
 
   const clearSyncedDraft = useCallback(
-    (reason: ComposerDraftClearReason = 'manual') => {
+    (reason: ComposerDraftClearReason = 'manual', submittedAt?: number) => {
       if (applyingRemoteRef.current) return;
       const targetDeviceId = optionsRef.current.deviceId;
       const targetSessionKey = optionsRef.current.sessionKey;
@@ -2045,8 +2048,8 @@ export function useSyncedComposerDraft(
         textTimerRef.current = null;
       }
       clearEpochRef.current += 1;
-      const baseRevision = revisionRef.current || undefined;
-      const clearedAt = Date.now();
+      const baseRevision = revisionRef.current || (submittedAt === undefined ? undefined : 0);
+      const clearedAt = submittedAt ?? Date.now();
       const supersedesPendingClear = Boolean(getPendingClearFlight(targetDeviceId, targetSessionKey))
         || (localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey))?.outstanding ?? 0) > 0;
       forgetLocalDraftTextEdit(targetDeviceId, targetSessionKey);

@@ -546,6 +546,65 @@ describe('useSyncedComposerDraft', () => {
     },
   );
 
+  it('dates a clear sent after leaving at submission so newer desktop text survives', async () => {
+    const desktop = { sessionKey: 's', text: 'typed on desktop', attachments: [], revision: 2, updatedAt: 3000 };
+    const clears: unknown[] = [];
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey: 's', draft: null, revision: 0 };
+      const mutation = args[0] as { op: string; text?: string };
+      if (mutation.op === 'clear') { clears.push(mutation); return { applied: false, draft: desktop, revision: 2 }; }
+      return { applied: true, draft: { ...desktop, text: mutation.text ?? '', revision: 1, updatedAt: 1000 }, revision: 1 };
+    });
+    let text = '';
+    const hook = mountHook({
+      deviceId: 'pc', sessionKey: 's', connected: true, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => text, getCurrentAttachments: () => [],
+      onApplyRemoteText: vi.fn(), onApplyRemoteAttachments: vi.fn(), onRemoteCleared: vi.fn(),
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    text = '/goal target';
+    act(() => hook.current.syncText(text));
+    const submittedAt = Date.now();
+    act(() => root.render(null));
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    await act(async () => { hook.current.clearSyncedDraft('sent', submittedAt); await vi.advanceTimersByTimeAsync(0); });
+    expect(clears).toEqual([{ op: 'clear', sessionKey: 's', reason: 'sent', baseRevision: 0, updatedAt: submittedAt }]);
+    expect(readSyncedComposerDraftSync('pc', 's')).toMatchObject({ text: 'typed on desktop', revision: 2 });
+  });
+
+  it('keeps the reopened page and stored draft together when a clear from the left page is rejected', async () => {
+    const desktop = { sessionKey: 's', text: 'typed on desktop', attachments: [], revision: 2, updatedAt: 3000 };
+    let rejectClear!: () => void;
+    const invoke = vi.fn((_deviceId: string, channel: string, args: unknown[]) => {
+      const mutation = args[0] as { op: string; text?: string };
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return new Promise(() => undefined);
+      if (mutation.op === 'clear') return new Promise(resolve => { rejectClear = () => resolve({ applied: false, draft: desktop, revision: 2 }); });
+      return Promise.resolve({ applied: true, draft: { ...desktop, text: mutation.text ?? '', revision: 3, updatedAt: 4000 }, revision: 3 });
+    });
+    let stored = '/goal target';
+    const pages: { text: string; draft: UseSyncedComposerDraftResult }[] = [];
+    function Page({ index }: { index: number }) {
+      const page = pages[index] ??= { text: stored } as (typeof pages)[number];
+      const apply = (next: string) => { page.text = next; stored = next; };
+      page.draft = useSyncedComposerDraft({
+        deviceId: 'pc', sessionKey: 's', connected: true, invoke: invoke as unknown as RemoteInvoke,
+        getCurrentText: () => page.text, getCurrentAttachments: () => [],
+        onApplyRemoteText: apply, onApplyRemoteAttachments: vi.fn(), onRemoteCleared: () => apply(''),
+      });
+      return null;
+    }
+    const show = (index: number) => act(async () => { root.render(<Page key={index} index={index} />); await vi.advanceTimersByTimeAsync(0); });
+    await show(0);
+    const submittedAt = Date.now();
+    await show(1);
+    await act(async () => { stored = ''; pages[0].draft.clearSyncedDraft('sent', submittedAt); await vi.advanceTimersByTimeAsync(0); });
+    expect(pages[1].text).toBe('');
+    act(() => { pages[1].text = stored = 'typed on phone'; pages[1].draft.syncText('typed on phone'); });
+    await act(async () => { rejectClear(); await vi.advanceTimersByTimeAsync(2000); });
+    expect(stored).toBe(pages[1].text);
+    expect(stored).toBe('typed on phone');
+  });
+
   it('transfers an unmounted queued edit to the surviving writer', async () => {
     const deviceId = 'mac-mini';
     const sessionKey = 'handoff-after-blocking-writer';

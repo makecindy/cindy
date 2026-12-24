@@ -130,7 +130,7 @@ import {
   useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
-import { preserveRecoveredLocalDraft, readSyncedComposerDraft } from '@/session/syncedComposerDraftStore';
+import { preserveRecoveredLocalDraft, readSyncedComposerDraft, readSyncedComposerDraftSync } from '@/session/syncedComposerDraftStore';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
@@ -3784,6 +3784,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const value = typeof next === 'function' ? next(draftRef.current) : next;
     applyComposerDraft(value, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
   }, [applyComposerDraft]);
+
+  const clearDraftAfterLeaving = useCallback((submitted: ComposerDocument, submittedAt: number) => {
+    const current = readComposerDocumentDraftSync(sessionId);
+    if (!current || !composerDocumentsEqual(current, submitted)
+      || submitted.nodes.some((node) => node.type === 'quote')
+      || readSyncedComposerDraftSync(deviceIdRef.current, sessionId)?.attachments.length) return;
+    saveComposerDocumentDraft(sessionId, emptyComposerDocument());
+    saveComposerDraft(sessionId, '');
+    syncedComposerDraftRef.current?.clearSyncedDraft('sent', submittedAt);
+  }, [sessionId]);
 
   const isCompanionSubpage = companionEntry.readOnly
     || Boolean(companionEntry.threadRootSessionId || companionEntry.threadRootClientId);
@@ -7889,14 +7899,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (goalBusy) return;
       collapseComposerAfterSend();
       const commandOwner = getMobileAuthOwner();
+      const submittedAt = Date.now();
       const commandScopeAlive = () => isMobileAuthOwnerCurrent(commandOwner)
-        && outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId;
+        && outboxSessionAliveRef.current === sessionId;
       setGoalBusy(true);
       setGoalError(null);
       try {
         const result = await executeMobileGoalCommand(earlyDesktopCommand.args, sessionId, maker.goal);
-        if (!commandScopeAlive()) return;
+        if (!isMobileAuthOwnerCurrent(commandOwner)) return;
         if (result.status !== undefined) remoteSessionStore.setGoalStatus(sessionId, result.status);
+        if (!commandScopeAlive()) {
+          if (result.command.action !== 'open-dialog') clearDraftAfterLeaving(documentAtSend, submittedAt);
+          return;
+        }
         if (result.command.action === 'set') {
           setGoalRestore(null);
           router.setParams({ goalObjective: undefined, goalLimits: undefined, goalError: undefined });
@@ -10713,11 +10728,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const handleSetGoal = useStableCallback((input: { objective: string; limits?: MobileGoalLimitsInput }) => {
     void (async () => {
       if (goalBusy) return;
+      const owner = getMobileAuthOwner();
+      const draftAtSubmit = composerDocumentRef.current;
+      const submittedAt = Date.now();
       setGoalBusy(true);
       setGoalError(null);
       try {
         if (goalStatus === undefined) {
           const current = await maker.goal.getStatus(sessionId);
+          if (!isMobileAuthOwnerCurrent(owner)) return;
           remoteSessionStore.setGoalStatus(sessionId, current ?? null);
           if (current) {
             setGoalError(t('session.screen.goalAlreadyActive'));
@@ -10726,8 +10745,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
         await maker.goal.set({ sessionId, ...input });
         const status = await maker.goal.getStatus(sessionId).catch(() => null);
+        if (!isMobileAuthOwnerCurrent(owner)) return;
         remoteSessionStore.setGoalStatus(sessionId, status ?? null);
-        setComposerDraft('');
+        if (outboxSessionAliveRef.current !== sessionId) {
+          clearDraftAfterLeaving(draftAtSubmit, submittedAt);
+          return;
+        }
+        if (composerDocumentsEqual(composerDocumentRef.current, draftAtSubmit)) setComposerDraft('');
         setContextSheetOpen(false);
         setContextSheetView('main');
         requestMessageListFollowLatest({ mode: 'send' });
