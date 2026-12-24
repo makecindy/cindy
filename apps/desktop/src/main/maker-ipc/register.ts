@@ -1531,6 +1531,7 @@ import {
 import { registerOrcaWorkerControlHandlers } from './orcaWorkerControlHandlers.js';
 import {
   clearOrcaMcpHydrated,
+  releaseOrcaWorkerRuntime,
   isOrcaMcpHydrated,
   knownNonOrcaSessionIds,
   markOrcaMcpHydratedIfNeeded,
@@ -13598,6 +13599,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (maker.getSession(sessionId) || hasPendingRemoteStart(sessionId)) throwIpcError('PRECONDITION_FAILED', 'Worker runtime changed');
     },
     writeRemoteLead: writeOrcaRemoteLead,
+    releaseLiveWorker: (sessionId, assertOwner) => releaseOrcaWorkerRuntime(maker, sessionId, () => assertOwner?.()),
     withSessionLock: withSendToSessionLock,
     now: Date.now,
   });

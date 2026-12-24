@@ -27,7 +27,7 @@ import * as sessionJsonlScan from '../session-jsonl-scan.js';
 import { providerCatalogForPi, providerModelGenerationRecord, providerPresetModelRecord, BUNDLED_CATALOG } from '@cindy/model-providers';
 import { assembleSystemPromptSections, MODEL_REQUEST_CONTROL, TASK_SYSTEM_PROMPT, TurnPermissionPolicyUnsupportedError, type AgentDeps, type AgentSessionHandle, type ModelRequestInput } from '../../base-agent.js';
 import { MODEL_REQUEST_USAGE, type ModelRequestIdentity } from '../../shared/tool-lifecycle.js';
-import type { AgentEvent } from '../../../types/events.js';
+import type { AgentEvent, InteractionRequest } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -4402,6 +4402,122 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       }
     },
   );
+
+  it('blocks the native Pi question tool and restores it after release on the same instance', { timeout: 45_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-orca-question-'));
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: 'pi-orca-question', workingDir, model: 'pi-test-model',
+        vendorOptions: { orcaRole: null, orcaRemoteWorker: true },
+      });
+      const resolver = vi.fn(async () => ({ kind: 'ask_user_question' as const, answers: { 'Which scope?': 'Build' } }));
+      handle.setInteractionResolver(resolver);
+      const question = { questions: [{ question: 'Which scope?', options: ['Build', 'Both'] }] };
+      async function ask(toolCallId: string) {
+        scriptedResponses.push(anthropicToolUseBody('ask_user_question', question, { toolCallId }), anthropicStreamBody('Done.'));
+        const done = (async () => {
+          for await (const event of handle!.events()) if (event.type === 'done') return;
+        })();
+        await handle!.send({ type: 'user', content: 'Confirm scope.' });
+        await done;
+        return JSON.parse(seenRequests.at(-1)!.body).messages.flatMap(
+          (message: { content: unknown }) => Array.isArray(message.content) ? message.content : [],
+        ).find((block: { tool_use_id?: string }) => block.tool_use_id === toolCallId);
+      }
+      expect(await ask('worker-question')).toMatchObject({ is_error: true });
+      expect(seenRequests.at(-1)!.body).toContain('ORCA_WORKER_USER_QUESTION_NOT_ALLOWED');
+      expect(resolver).not.toHaveBeenCalled();
+      await handle.setVendorOptions!({ orcaRemoteWorker: false, orcaRemoteLead: null });
+      expect(await ask('released-question')).toBeDefined();
+      expect(resolver).toHaveBeenCalledOnce();
+      expect(seenRequests.at(-1)!.body).toContain('Build');
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([false, true])('keeps the refreshed Pi helper bound to live Worker identity (release during refresh=%s)', { timeout: 45_000 }, async during => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-orca-refresh-'));
+    let contextOptions: Record<string, unknown> | undefined;
+    let refreshing = false;
+    const entered = Promise.withResolvers<void>();
+    const continueRefresh = Promise.withResolvers<void>();
+    const fixture = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const rpc = JSON.parse(Buffer.concat(chunks).toString());
+      if (rpc.id === undefined) { res.writeHead(202).end(); return; }
+      const bound = contextOptions?.orcaRemoteWorker === true;
+      const result = rpc.method === 'initialize' ? {
+        protocolVersion: rpc.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'cindy_helper', version: '1' },
+      } : rpc.method === 'tools/list' ? { tools: [{ name: 'manage_user_questions', description: 'List questions',
+        inputSchema: { type: 'object', properties: { action: { type: 'string' } } } }] } : {
+        isError: bound, content: [{ type: 'text', text: bound ? 'ORCA_WORKER_USER_QUESTION_NOT_ALLOWED' : 'HELPER_RELEASE_OK' }],
+      };
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => fixture.listen(0, '127.0.0.1', resolve));
+      const address = fixture.address();
+      if (!address || typeof address === 'string') throw new Error('missing MCP endpoint');
+      const deps = buildDeps();
+      deps.preparePiExtraSpawnConfig = async (_providers, context) => {
+        if (!context?.previewOnly) {
+          contextOptions = context?.vendorOptions;
+          if (refreshing && during) {
+            entered.resolve();
+            await continueRefresh.promise;
+          }
+        }
+        return { mcpBridge: { token: 'fixture-token', servers: [{ name: 'cindy_helper',
+          url: `http://127.0.0.1:${address.port}/${refreshing ? 'refreshed' : 'initial'}` }] } };
+      };
+      handle = await new PiAgent(deps).startSession({ sessionId: 'pi-orca-refresh', workingDir, model: 'pi-test-model',
+        vendorOptions: { orcaRole: null, orcaRemoteWorker: true }, permissionMode: 'ask' });
+      const resolver = vi.fn(async (req: InteractionRequest) => req.kind === 'permission'
+        ? { kind: 'permission' as const, behavior: 'allow' as const }
+        : { kind: 'ask_user_question' as const, answers: { 'Which scope?': 'Build' } });
+      handle.setInteractionResolver(resolver);
+      refreshing = true;
+      const sync = handle.syncMcpServers!();
+      if (during) {
+        await entered.promise;
+        expect(contextOptions?.orcaRemoteWorker).toBe(true);
+        await handle.setVendorOptions!({ orcaRemoteWorker: false, orcaRemoteLead: null });
+        continueRefresh.resolve();
+      }
+      await expect(sync).resolves.toMatchObject({ status: 'synced', updated: ['cindy_helper'] });
+      if (!during) {
+        expect(contextOptions?.orcaRemoteWorker).toBe(true);
+        await handle.setVendorOptions!({ orcaRemoteWorker: false, orcaRemoteLead: null });
+      }
+      expect(contextOptions?.orcaRemoteWorker).toBe(false);
+      scriptedResponses.push(
+        anthropicToolUseBody('cindy_mcp_list_tools', { server: 'cindy_helper', tool: 'manage_user_questions' }, { toolCallId: 'helper-schema' }),
+        anthropicToolUseBody('cindy_mcp_call_tool', { server: 'cindy_helper', tool: 'manage_user_questions', args: { action: 'list' } }, { toolCallId: 'helper-after-release' }),
+        anthropicToolUseBody('ask_user_question', { questions: [{ question: 'Which scope?', options: ['Build', 'Both'] }] }, { toolCallId: 'native-after-release' }),
+        anthropicStreamBody('Done.'),
+      );
+      const done = (async () => {
+        for await (const event of handle!.events()) if (event.type === 'done') return;
+      })();
+      await handle.send({ type: 'user', content: 'Confirm scope.' });
+      await done;
+      expect(seenRequests.at(-1)!.body).toContain('HELPER_RELEASE_OK');
+      expect(resolver.mock.calls.map(([req]) => req.kind)).toContain('ask_user_question');
+    } finally {
+      continueRefresh.resolve();
+      await handle?.close();
+      fixture.closeAllConnections();
+      await new Promise<void>(resolve => fixture.close(() => resolve()));
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
 
   async function runPermissionTurn(opts: {
     sessionId: string;

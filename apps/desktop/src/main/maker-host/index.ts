@@ -124,7 +124,7 @@ import { setAgentAppUpdateSessionHost } from '../agent-app-update/index.js';
 import { isAppUpdateOwnerTurn } from '../agent-app-update/callerAuthority.js';
 import { markKnownOrcaWorkerSession } from '../maker-ipc/orcaManualInterrupt.js';
 import { markOrcaMcpHydratedIfNeeded } from '../maker-ipc/orcaMcpHydrationCache.js';
-import { acpOrcaDiscoveryHandoff, appendOrcaDiscoveryPrompt, isLocalAcpOrcaDiscoveryStartup, preparePersistedOrcaSessionStart } from '../maker-ipc/orcaSessionStartOptions.js';
+import { acpOrcaDiscoveryHandoff, appendOrcaDiscoveryPrompt, isLocalAcpOrcaDiscoveryStartup, preparePersistedOrcaSessionStart, reconcileOrcaRemoteWorkerBeforePublish } from '../maker-ipc/orcaSessionStartOptions.js';
 import {
   hydrateBotProfileRuntime,
   markBotProfileRuntimeApplied,
@@ -2571,6 +2571,11 @@ export function getMaker(): Maker {
             });
           }
         },
+        beforeSessionPublish: async (session, opts) => {
+          const options = opts as MakerSessionCreateOpts;
+          await reconcileOrcaRemoteWorkerBeforePublish(session.id, options, session);
+          markOrcaMcpHydratedIfNeeded(session.id, options);
+        },
         onStartSucceeded: async (sessionId, opts) => {
           const pendingToken = pendingProjectSkillLinksTokens.get(opts);
           if (pendingToken) {
@@ -2578,7 +2583,7 @@ export function getMaker(): Maker {
             pendingProjectSkillLinksTokens.delete(opts);
           }
           const createOpts = opts as MakerSessionCreateOpts;
-          markOrcaMcpHydratedIfNeeded(sessionId, createOpts);
+          if (createOpts.vendorOptions?.orcaRemoteWorker !== true) markOrcaMcpHydratedIfNeeded(sessionId, createOpts);
           if (createOpts.orcaRole === 'worker' || createOpts.vendorOptions?.orcaRemoteWorker === true) {
             markKnownOrcaWorkerSession(sessionId);
           }
