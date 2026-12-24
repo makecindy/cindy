@@ -4091,6 +4091,7 @@ async function sendSubscribe(
       settleDeviceSend(deviceId, slot, 'inconclusive');
       return false;
     }
+    const superseded = Symbol('subscription superseded');
     let result: InvokeResultPayload;
     try {
       result = await client.invoke(deviceId, {
@@ -4100,8 +4101,14 @@ async function sendSubscribe(
           controllerName: mobileDeviceName(),
           capabilities: controllerCapabilitiesFor(deviceId),
         }],
-      }, SUBSCRIBE_INVOKE_TIMEOUT_MS);
+      }, SUBSCRIBE_INVOKE_TIMEOUT_MS, { preSend: () => {
+        if (shouldSend && !shouldSend()) throw superseded;
+      } });
     } catch (err) {
+      if (err === superseded) {
+        settleDeviceSend(deviceId, slot, 'inconclusive');
+        return false;
+      }
       settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err));
       throw err;
     }
@@ -4141,13 +4148,24 @@ async function sendUnsubscribe(
     settleDeviceSend(deviceId, slot, 'inconclusive');
     return;
   }
+  const superseded = Symbol('unsubscription superseded');
+  let remaining = toSend;
   let result: InvokeResultPayload;
   try {
     result = await client.invoke(deviceId, {
       channel: DL_UNSUBSCRIBE_CHANNEL,
       args: [{ topics: toSend }],
-    });
+    }, undefined, { preSend: () => {
+      if (!shouldSendTopic) return;
+      remaining = toSend.filter(shouldSendTopic);
+      if (remaining.length !== toSend.length) throw superseded;
+    } });
   } catch (err) {
+    if (err === superseded) {
+      settleDeviceSend(deviceId, slot, 'inconclusive');
+      if (remaining.length) await sendUnsubscribe(client, deviceId, remaining, shouldSendTopic);
+      return;
+    }
     settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err));
     throw err;
   }
