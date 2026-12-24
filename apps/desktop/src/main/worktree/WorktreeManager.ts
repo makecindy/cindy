@@ -117,6 +117,7 @@ function classifyAny(err: unknown, classifyCheckoutHook = false): ClassifyInput 
       stderr: err.stderr,
       exitCode: err.exitCode,
       cause: err.cause ?? err,
+      ...(err.timedOut ? { timedOut: true } : {}),
     };
   }
   if (err instanceof Error) {

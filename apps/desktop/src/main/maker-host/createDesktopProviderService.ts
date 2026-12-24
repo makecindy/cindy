@@ -1,6 +1,8 @@
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
-import { withPiGoogleAiUltra } from './pi-google-ai-ultra-catalog.js';
+import { withPiGoogleAiUltra, type PiBundledGoogleAiUltraModel } from './pi-google-ai-ultra-catalog.js';
 import { piGoogleAiUltraAuthFile } from './pi-google-ai-ultra.desktop.js';
+import { getReadyBinaryPath } from '../agent-binaries/index.js';
+import { getCachedPiGoogleAiUltraModels, readPiGoogleAiUltraModels } from './piNativeProvidersCore.js';
 import { listEvaluationModels } from '../cindy-evaluate/models.js';
 import { createXaiProviderTokenReader } from './xaiProviderToken.js';
 import { createCatalogCache } from './catalogCache.js';
@@ -500,6 +502,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
 }
 
 export async function refreshActiveCatalogFromSourceWithChange(): Promise<ActiveCatalogRefreshResult> {
+  warmPiGoogleAiUltraCatalog();
   await ensureActiveCatalogLoaded();
   const baseSourceConfig = buildSource();
   if (baseSourceConfig.disableFetch && !baseSourceConfig.localPath) {
@@ -817,6 +820,71 @@ function notifyNativeProviderClaimed(): void {
   }
 }
 
+let lastWarmedPiUltraBinaryPath: string | null = null;
+let lastWarmedPiUltraModels: readonly PiBundledGoogleAiUltraModel[] | undefined;
+
+function piGoogleAiUltraCatalog(catalog: Catalog): Catalog {
+  return withPiGoogleAiUltra(catalog, getCachedPiGoogleAiUltraModels(getReadyBinaryPath('pi')));
+}
+
+function piGoogleAiUltraCatalogSignature(
+  catalog: Catalog,
+  models?: readonly PiBundledGoogleAiUltraModel[],
+): string {
+  const provider = withPiGoogleAiUltra(catalog, models).providers.find(
+    (item) => item.id === PI_GOOGLE_AI_ULTRA_PROVIDER,
+  );
+  return JSON.stringify(
+    (provider?.models.pi ?? []).map((model) => [
+      model.id,
+      model.name,
+      model.efforts ?? null,
+      model.defaultEffort ?? null,
+      model.contextWindow,
+      model.maxOutput ?? null,
+      model.reasoning ?? false,
+      model.status ?? null,
+      model.disabled ?? false,
+    ]),
+  );
+}
+
+export async function refreshPiGoogleAiUltraModels(): Promise<boolean> {
+  const binary = getReadyBinaryPath('pi');
+  if (!binary) return false;
+  const models = await readPiGoogleAiUltraModels(binary);
+  if (!models?.length || getReadyBinaryPath('pi') !== binary) return false;
+  const catalog = getActiveCatalog();
+  const before = piGoogleAiUltraCatalogSignature(catalog, lastWarmedPiUltraModels);
+  const after = piGoogleAiUltraCatalogSignature(catalog, models);
+  lastWarmedPiUltraBinaryPath = binary;
+  lastWarmedPiUltraModels = models;
+  return after !== before;
+}
+
+function warmPiGoogleAiUltraCatalog(): void {
+  const binary = getReadyBinaryPath('pi');
+  if (!binary || !piGoogleAiUltraAuthFile() || lastWarmedPiUltraBinaryPath === binary) return;
+  lastWarmedPiUltraBinaryPath = binary;
+  void readPiGoogleAiUltraModels(binary)
+    .then((models) => {
+      if (lastWarmedPiUltraBinaryPath !== binary || getReadyBinaryPath('pi') !== binary) return;
+      if (!models?.length) {
+        lastWarmedPiUltraBinaryPath = null;
+        return;
+      }
+      const catalog = getActiveCatalog();
+      const baseline = piGoogleAiUltraCatalogSignature(catalog, lastWarmedPiUltraModels);
+      const after = piGoogleAiUltraCatalogSignature(catalog, models);
+      lastWarmedPiUltraModels = models;
+      if (after !== baseline) notifyNativeProviderClaimed();
+    })
+    .catch((err) => {
+      log.warn('warmPiGoogleAiUltraCatalog failed', { error: err });
+      if (lastWarmedPiUltraBinaryPath === binary) lastWarmedPiUltraBinaryPath = null;
+    });
+}
+
 let singleton: ProviderService | null = null;
 
 export function getDesktopSelectableCatalog(): Catalog {
@@ -824,7 +892,7 @@ export function getDesktopSelectableCatalog(): Catalog {
 }
 
 function getDesktopSelectableBaseCatalog(): Catalog {
-  return filterProviderCatalogForAccount(withPiGoogleAiUltra(getActiveCatalog()), {
+  return filterProviderCatalogForAccount(piGoogleAiUltraCatalog(getActiveCatalog()), {
     canUseCindyGateway: getAppCapabilities().canUseCindyGateway,
   });
 }
@@ -990,9 +1058,12 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
       };
     },
     getCatalog: getDesktopSelectableBaseCatalog,
-    refreshPickerPools: (providers, options) => refreshProviderPools(providers.map(provider => provider.id), options),
+    refreshPickerPools: (providers, options) => {
+      if (!options.snapshotOnly) warmPiGoogleAiUltraCatalog();
+      return refreshProviderPools(providers.map(provider => provider.id), options);
+    },
     projectCatalog: (catalog, routingCatalog, include, includeLastConfirmed) => {
-      const projected = projectSubscriptionPoolCatalog(withPiGoogleAiUltra(catalog), routingCatalog, include, includeLastConfirmed);
+      const projected = projectSubscriptionPoolCatalog(piGoogleAiUltraCatalog(catalog), routingCatalog, include, includeLastConfirmed);
       return routingCatalog ? projected : filterLegacyGptContextProfiles(projected);
     },
     connection: {

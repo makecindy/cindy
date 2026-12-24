@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   list: vi.fn(),
   pushListeners: new Set<(payload: { sessionId: string; message?: { clientId: string } }) => void>(),
   running: new Map(),
+  jump: null as unknown,
   params: new URLSearchParams(),
   snapshots: new Map<string, unknown>(),
   detached: false,
@@ -24,6 +25,7 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
 }));
 vi.mock('react-router-dom', () => ({
+  useLocation: () => ({ state: { searchJump: h.jump } }),
   useSearchParams: () => [h.params, vi.fn()],
 }));
 vi.mock('@/features/right-sidebar/lib/openTopicTab', () => ({ openDmThreadTab: h.openTab }));
@@ -45,7 +47,7 @@ vi.mock('../botReadState', () => ({
   subscribeBotReadState: () => () => {},
 }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: ({ hideRuntimeControls, messageStreamHeader }: { hideRuntimeControls?: boolean; messageStreamHeader?: ReactNode }) => <div data-thread-session="rendered">
+  CCAgentSessionView: ({ sessionIdProp, searchJumpProp, hideRuntimeControls, messageStreamHeader }: { sessionIdProp: string; searchJumpProp?: { messageClientId: string }; hideRuntimeControls?: boolean; messageStreamHeader?: ReactNode }) => <div data-thread-session={sessionIdProp} data-focus={searchJumpProp?.messageClientId}>
     {messageStreamHeader}
     {!hideRuntimeControls && <button type="button">Switch model</button>}
   </div>,
@@ -80,6 +82,7 @@ const AVAILABLE = 1200;
 let restoreGeometry: (() => void) | undefined;
 
 beforeEach(() => {
+  h.jump = null;
   h.params = new URLSearchParams();
   h.profiles = [];
   h.openTab.mockClear();
@@ -447,4 +450,21 @@ describe('private topic panel resize', () => {
     const assistantRoot = renderRoot('assistant-root');
     expect(assistantRoot.container.querySelector('[data-own-bubble]')?.getAttribute('data-own-bubble')).toBe('false');
   });
+});
+
+it.each([true, false])('retargets replies without creating a new thread (native %s)', async native => {
+  h.profiles = [{ id: 'bot', sessions: ['one', 'two'].map((id, i) => ({ id, role: 'thread', status: 'active',
+    threadRoot: { rootSessionId: 'chat', rootClientId: 'c' + (i + 1) } })) }] as unknown as typeof h.profiles;
+  const host = () => <RightSidebarHostProvider value={native ? { isCollapsed: () => true, setAvailable: vi.fn(), setSessionId: vi.fn(), setWorkdir: vi.fn() } : null}>
+    <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>chat</BotDmThreadHost>
+  </RightSidebarHostProvider>;
+  const view = render(host());
+  for (const [sessionId, messageClientId] of [['one', 'second'], ['one', 'third'], ['two', 'fourth']] as const) {
+    h.params.set('thread', sessionId);
+    h.jump = { kind: 'conversation-search', sessionId, messageClientId, messageId: messageClientId, messageIdKind: 'clientId' };
+    view.rerender(host());
+    if (native) expect(h.openTab).toHaveBeenLastCalledWith(expect.objectContaining({ threadSessionId: sessionId, focusMessageId: messageClientId }));
+    else await waitFor(() => expect(view.container.querySelector(`[data-thread-session="${sessionId}"][data-focus="${messageClientId}"]`)).toBeTruthy());
+  }
+  expect(h.ensure).not.toHaveBeenCalled();
 });

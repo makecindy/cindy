@@ -1,4 +1,4 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
@@ -352,7 +352,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     t,
   );
   const canHighlightDisplayTitle = canHighlightSessionDisplayTitle(session, t);
-  const isArchived = session.status === 'archived' || (inboxMode && isHandledImTask(session));
+  const isArchived = session.status === 'archived' || (inboxMode && isHandledCompletedTask(session));
   const inboxActionsEnabled = inboxMode && (!navigationOnly || allowInboxActions);
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =
@@ -428,6 +428,9 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     cardInfoPrRef != null,
     cardInfoWorktree != null,
   );
+  const showCardRightStatus = inPinnedSection && rightStatusKind !== 'time';
+  const hasCardInfoMeta =
+    cardInfoPieces.length > 0 || cardInfoPrRef != null || cardInfoWorktree != null;
   const { registerPrConsumer } = usePrActions();
   const wantsPrInfo = registerPrInfo && taskInfoFields.includes('pr');
   const remoteDeviceId = session.deviceLinkDeviceId;
@@ -1307,10 +1310,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             className={cn(
               'mt-1.5 flex items-center gap-1.5',
               'text-11 font-medium leading-none tabular-nums',
+              inPinnedSection && 'h-4',
               isActive ? 'text-sidebar-item-active-foreground' : 'text-[var(--text-tertiary)]',
             )}
           >
             <SessionStatusIcon
+              hasSeparateStatusIndicator={showCardRightStatus}
               hideHarness={!showHarness}
               identityIcon={cardIdentityIcon}
               identityIconKind={leftIdentityIconKind}
@@ -1320,12 +1325,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               hasAttentionNotification={rowHasAttentionNotification}
               isActive={isActive}
               size={11}
-              nameAttentionDot={inPinnedSection && !previewNamesAwaitingDot}
-              attentionToneOverride={
-                inPinnedSection && (rightStatusKind === 'error' || rightStatusKind === 'awaiting')
-                  ? rightStatusKind
-                  : undefined
-              }
+              showAttentionDot={!inPinnedSection}
             />
             {renderAutomationMeta(11)}
             {showTaskOriginMark && (
@@ -1355,10 +1355,19 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               worktree={cardInfoWorktree ?? undefined}
               isActive={isActive}
               className={cn(
-                'ml-auto shrink-0 text-11 font-medium leading-none',
+                'ml-auto text-11 font-medium leading-none',
+                inPinnedSection ? 'min-w-0' : 'shrink-0',
                 !isActive && 'text-[var(--cmd-palette-item-meta)]',
               )}
             />
+            {showCardRightStatus && (
+              <SidebarRightStatusIndicator
+                kind={rightStatusKind}
+                isActive={isActive}
+                decorative={previewNamesAwaitingDot}
+                className={cn('shrink-0', !hasCardInfoMeta && 'ml-auto')}
+              />
+            )}
           </div>
         </div>
       )}

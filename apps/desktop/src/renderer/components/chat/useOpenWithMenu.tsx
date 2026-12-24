@@ -22,6 +22,7 @@ import {
   DropdownMenuShortcut,
 } from '@/components/ui/dropdown-menu';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
+import { isBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
 import { usePrLinkAdd } from './PrLinkAddScope';
 import { activePrRefs, resolvePrHeaderPlacement } from './prHeaderPlacement';
 import { linkMenuPosition } from './linkInteraction';
@@ -50,11 +51,13 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
     owner: ReturnType<typeof getDataOwnerGeneration>;
   } | null>(null);
   const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId);
+  const prRefSessionId =
+    sessionId && !isBotGroupSidebarSessionId(sessionId) ? sessionId : undefined;
   const triggerRef = useRef<HTMLElement | null>(null);
-  const refs = usePrRefsForSession(sessionId ?? '');
+  const refs = usePrRefsForSession(prRefSessionId ?? '');
   const { invalidateRemotePrRefs, statusSource } = usePrActions();
   const pr = state ? parseSessionPrUrl(state.url) : null;
-  const { busy, begin } = usePrLinkAdd(sessionId, pr ? prStatusKey(pr) : undefined);
+  const { busy, begin } = usePrLinkAdd(prRefSessionId, pr ? prStatusKey(pr) : undefined);
   const activeRefs = activePrRefs(refs);
   const associatedIndex = pr
     ? activeRefs.findIndex((ref) => prStatusKey(ref) === prStatusKey(pr))
@@ -64,14 +67,14 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
 
   async function handleAddPr(): Promise<void> {
     if (
-      !sessionId ||
+      !prRefSessionId ||
       !pr ||
       alreadyAdded ||
-      state?.sessionId !== sessionId ||
+      state?.sessionId !== prRefSessionId ||
       !isDataOwnerGenerationCurrent(state.owner)
     )
       return;
-    const requestSessionId = sessionId;
+    const requestSessionId = prRefSessionId;
     const owner = state.owner;
     const input = { sessionId: requestSessionId, action: 'add' as const, url: pr.url };
     const request = begin(prStatusKey(pr));
@@ -236,7 +239,7 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
             {t('chat.markdownRenderer.shiftClick')}
           </DropdownMenuShortcut>
         </DropdownMenuItem>
-        {sessionId && pr ? (
+        {prRefSessionId && pr ? (
           <DropdownMenuItem onClick={handleAddPr} disabled={alreadyAdded || busy}>
             <GitPullRequest className="mr-2 h-4 w-4" />
             {t(
