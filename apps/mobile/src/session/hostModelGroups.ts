@@ -501,6 +501,7 @@ export interface HostModelGroupSkippedSource {
   agentDeviceId?: string;
   why: 'off' | 'unavailable' | 'limited' | 'belowReserve' | 'tight' | 'noVision';
   reservePercent?: number;
+  limitedUntilMs?: number;
 }
 
 const SKIPPED_WHY = new Set<HostModelGroupSkippedSource['why']>(['off', 'unavailable', 'limited', 'belowReserve', 'tight', 'noVision']);
@@ -543,12 +544,14 @@ function parseSkippedSource(item: unknown): HostModelGroupSkippedSource | null {
   const reservePercent = rawReserve !== null && Number.isInteger(rawReserve) && rawReserve >= 1 && rawReserve <= 99
     ? rawReserve
     : undefined;
+  const limitedUntilMs = why === 'limited' ? num(entry.limitedUntilMs) : null;
   return {
     modelName: str(entry.modelName, 256) || model,
     sourceName: str(entry.sourceName, 256) || providerId,
     ...(agentDeviceId ? { agentDeviceId } : {}),
     why: why as HostModelGroupSkippedSource['why'],
     ...(reservePercent !== undefined ? { reservePercent } : {}),
+    ...(limitedUntilMs !== null && limitedUntilMs > 0 ? { limitedUntilMs } : {}),
   };
 }
 
@@ -818,6 +821,7 @@ export function hostModelGroupUnavailableText(
   fallbackName: string,
   t: TFunction,
   deviceName: (agentDeviceId: string) => string,
+  locale: string,
   detailsOnly = false,
 ): string {
   const name = result?.groupName || fallbackName;
@@ -826,7 +830,9 @@ export function hostModelGroupUnavailableText(
     source: formatHostModelGroupSwitchOfferModel(entry, t, deviceName),
     reason: entry.why === 'belowReserve' && entry.reservePercent
       ? t('models.modelGroups.why.belowReservePercent', { percent: entry.reservePercent })
-      : t(`models.modelGroups.why.${entry.why}`),
+      : entry.why === 'limited' && entry.limitedUntilMs
+        ? t('models.modelGroups.why.limitedUntil', { reset: formatReset(entry.limitedUntilMs, locale) })
+        : t(`models.modelGroups.why.${entry.why}`),
   })).join(detailsOnly ? '\n' : t('models.modelGroups.why.separator'));
   if (detailsOnly) return reasons;
   return reasons

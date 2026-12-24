@@ -1886,6 +1886,7 @@ import {
 import { desktopModelGroupHandlers, registerModelGroupPendingSelection, registerModelGroupSwitchOfferApplier } from '../model-groups/ipc.js';
 import { modelGroupSessionStart, resolveDesktopModelGroupLocationName } from '../model-groups/sessionStart.desktop.js';
 import { isModelGroupRecoverySource, recoveryContext } from '../model-groups/recoveryPick.js';
+import { resolveModelGroupWithRemoteRecheck } from '../model-groups/remoteRecheckCore.js';
 import { applyModelGroupSwitchOfferCore } from '../model-groups/switchApplyCore.js';
 import { recordRouteSourceFailure } from '../model-groups/sourceCooldown.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
@@ -22439,7 +22440,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         resolveDeferredSelection: async (request, limits) => {
           await refreshAutoModelGroupRoutes({ waitRemote: true });
-          return desktopModelGroupRuntime.resolver.resolve(request, limits);
+          return resolveModelGroupWithRemoteRecheck(desktopModelGroupRuntime, request, limits);
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         readTaskAccount: readDesktopModelGroupTaskAccount,

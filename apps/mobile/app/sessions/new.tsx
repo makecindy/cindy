@@ -5736,6 +5736,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       cachedShares: getCachedProviderShareCatalogs(deviceAtCreate),
                       devices: deviceOptions,
                     }, t),
+                    i18nInstance.resolvedLanguage ?? i18nInstance.language,
                   ),
                 );
               }
@@ -6398,6 +6399,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               cachedShares: selectedDeviceId ? getCachedProviderShareCatalogs(selectedDeviceId) : undefined,
               devices: deviceOptions,
             }, t),
+            i18nInstance.resolvedLanguage ?? i18nInstance.language,
           ),
         );
         return;
@@ -6415,6 +6417,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   cachedShares: selectedDeviceId ? getCachedProviderShareCatalogs(selectedDeviceId) : undefined,
                   devices: deviceOptions,
                 }, t),
+                i18nInstance.resolvedLanguage ?? i18nInstance.language,
               )
             : t('session.new.enterModel'),
         );

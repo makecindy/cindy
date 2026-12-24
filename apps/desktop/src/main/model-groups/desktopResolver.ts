@@ -57,6 +57,7 @@ import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placem
 import { getGatewayModelPricing } from '../usage/modelPricing.js';
 import { getReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { createAutoUsageProfileStore, readLocalAutoUsageSamples } from './autoUsageProfile.js';
+import { localAccountAvailability } from './localAccountAvailabilityCore.js';
 import type { ModelGroupInnerQuota } from './pick.js';
 import {
   filterAcpQuotaWindowsForModel,
@@ -515,8 +516,17 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
     const index = list.findIndex((item) => item.id === accountId);
     if (index < 0) return null;
     const item = list[index];
+    const now = Date.now();
+    const cooling = item.admissible === true && !item.usable
+      && activePoolCooldowns(item.coolingScopes, model, now).length > 0;
     return {
-      available: item.usable,
+      ...localAccountAvailability({
+        usable: item.usable || cooling,
+        cooling,
+        coolingScopes: item.coolingScopes,
+        model,
+        now,
+      }),
       label: accountDisplayLabel(item.label, index),
       running: item.running,
     };
@@ -527,10 +537,17 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
   if (index < 0) return null;
   const item = list[index];
   const modelOk = !item.supportedModelIds || item.supportedModelIds.has(model.replace(/^chatgpt\//, ''));
+  const now = Date.now();
+  const cooling = isSubscriptionPoolAccountCooling(providerId, accountId, model);
   return {
-    available: item.usable && modelOk
-      && !isSubscriptionPoolAccountCooling(providerId, accountId, model)
-      && (!item.apiConnectionId || agent === 'acp' || !isOpenAiGroupAccountUnavailable(item.apiConnectionId, agent)),
+    ...localAccountAvailability({
+      usable: item.usable && modelOk
+        && (!item.apiConnectionId || agent === 'acp' || !isOpenAiGroupAccountUnavailable(item.apiConnectionId, agent)),
+      cooling,
+      coolingScopes: cooling ? readSubscriptionPoolAccountCoolingScopes(providerId, accountId, now) : undefined,
+      model: model.replace(/^chatgpt\//, ''),
+      now,
+    }),
     label: accountDisplayLabel(item.label, index),
     running: item.running,
     payAsYouGo: Boolean(item.apiConnectionId),

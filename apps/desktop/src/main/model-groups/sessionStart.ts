@@ -22,6 +22,7 @@ const log = createLogger('model-groups:session-start');
 
 export interface ModelGroupSessionStartPorts {
   resolve(request: ModelGroupResolveRequest, limits?: ModelGroupResolveLimits): Promise<ModelGroupResolveResult>;
+  resolveForStart?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
   discardDecision?(decisionId: string): void;
   commit(decisionId: string): void;
   bind(sessionId: string, selection: ModelGroupSelection, pickedKey: string, options?: AppliedModelGroupBinding['options']): void;
@@ -148,7 +149,7 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       const selection: ModelGroupSelection = { type: 'route', id: groupId };
       let result: ModelGroupResolveResult;
       try {
-        result = await ports.resolve({
+        result = await (ports.resolveForStart ?? ports.resolve)({
           selection,
           ...(options.context || options.scheduled ? { context: { ...options.context, ...(options.scheduled ? { scheduled: true } : {}) } } : {}),
           ...(options.localOnly ? { location: { agentDeviceId: null } } : {}),

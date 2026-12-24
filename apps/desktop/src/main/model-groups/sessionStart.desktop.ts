@@ -19,6 +19,7 @@ import { markProviderGroupReleased, readProviderGroupBinding } from '../provider
 import { readProviderGroup } from '../provider-group/store.js';
 import { bindSessionSubscriptionAccount, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
 import { localProviderView, refreshAutoModelGroupRoutes, resolveDesktopBoundScheduleModelGroup, resolver } from './desktopResolver.js';
+import { resolveModelGroupWithRemoteRecheck } from './remoteRecheckCore.js';
 import { bindModelGroupSession, isModelGroupSessionBound, readModelGroupSessionBindingRevision } from './sessionBindings.js';
 import { createModelGroupSessionStart } from './sessionStart.js';
 import { recordRouteSourceFailure } from './sourceCooldown.js';
@@ -70,6 +71,7 @@ export function resolveDesktopModelGroupLocationName(agentDeviceId: string): str
 
 export const modelGroupSessionStart = createModelGroupSessionStart({
   resolve: (request, limits) => resolver.resolve(request, limits),
+  resolveForStart: (request) => resolveModelGroupWithRemoteRecheck({ resolver, refreshAutoModelGroupRoutes }, request),
   discardDecision: id => resolver.discard(id),
   commit: (decisionId) => {
     try {
