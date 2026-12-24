@@ -9235,7 +9235,7 @@
       },
       "sections": {
         "defaults": "새 작업 기본값",
-        "defaultsHint": "메시지로 새 작업을 열 때 이 설정을 씁니다.",
+        "defaultsHint": "메시지로 새 작업을 열 때 이 설정을 씁니다. 모델을 바꾸면 기존 작업도 다음 메시지부터 함께 바뀝니다.",
         "chats": "그룹과 DM",
         "chatsHint": "행을 열면 그 채팅만의 프로젝트, 모델, 권한을 정할 수 있습니다. 정하지 않은 항목은 위의 기본값을 따릅니다.",
         "more": "추가 설정",
@@ -9249,6 +9249,35 @@
         "emptyDescription": "먼저 하나를 연결하세요. 나중에 더 추가할 수 있습니다.",
         "addTitle": "봇 추가",
         "officialBadge": "공식"
+      },
+      "existing": {
+        "notFollowing_one": "기존 작업 {{count}}개가 이 모델을 따르지 않습니다",
+        "notFollowing_other": "기존 작업 {{count}}개가 이 모델을 따르지 않습니다",
+        "follow": "이 모델로 바꾸기",
+        "followed_one": "작업 {{count}}개가 다음 메시지부터 이 모델을 씁니다",
+        "followed_other": "작업 {{count}}개가 다음 메시지부터 이 모델을 씁니다",
+        "followFailed": "기존 작업의 모델을 바꾸지 못했습니다. 다시 시도하세요."
+      },
+      "changeAll": {
+        "title": "모든 모델 바꾸기",
+        "hint": "봇, 프로젝트, 기존 작업을 한 번에 같은 모델로 바꿉니다",
+        "model": "새 모델",
+        "bots": "봇",
+        "none": "없음",
+        "projects": "프로젝트",
+        "projectsHint": "모델을 따로 설정하지 않은 프로젝트는 기본값을 따라 함께 바뀝니다",
+        "projectsValue_one": "따로 설정 {{count}}개",
+        "projectsValue_other": "따로 설정 {{count}}개",
+        "tasks": "기존 작업",
+        "tasksHint": "다음 메시지부터 새 모델을 씁니다",
+        "tasksValue_one": "{{count}}개",
+        "tasksValue_other": "{{count}}개",
+        "unchanged": "그룹이나 DM에서 따로 고른 모델과 모든 권한은 그대로입니다.",
+        "confirm": "모두 바꾸기",
+        "done_one": "모두 바꿨습니다. 기존 작업 {{count}}개가 다음 메시지부터 새 모델을 씁니다",
+        "done_other": "모두 바꿨습니다. 기존 작업 {{count}}개가 다음 메시지부터 새 모델을 씁니다",
+        "partial": "바꾸지 못했습니다: {{names}}. 기존 작업은 아직 바뀌지 않았습니다. 다시 시도하세요.",
+        "unsupported": "{{names}}: 이 모델을 지원하지 않아 그대로 두었습니다."
       }
     },
     "shortcuts": {
@@ -18156,6 +18185,7 @@
       "viewAvailableEngines": "이 모델에서 사용 가능한 엔진 보기…",
       "effortStatus": {
         "unknown": "이 연결에서는 강도 단계 정보를 제공하지 않았습니다",
+        "unknownManual": "이 모델의 고급 설정에서 강도 단계를 수동으로 선택할 수 있습니다.",
         "fixed": "고정",
         "none": "조절 가능한 단계 없음"
       },
@@ -21191,6 +21221,7 @@
     },
     "layout": {
       "new": "새로 만들기",
+      "newHint": "새로 만드는 것은 일반 작업이며 동반자에게 자동으로 배정되지 않습니다",
       "automations": "자동화",
       "markAllAsRead": "모두 읽음으로 표시",
       "markedAsRead_one": "{{count}}개 실행을 읽음으로 표시했습니다",

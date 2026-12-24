@@ -9394,7 +9394,7 @@
       },
       "sections": {
         "defaults": "Padrões de novas tarefas",
-        "defaultsHint": "Usados quando uma mensagem inicia uma nova tarefa.",
+        "defaultsHint": "Usados quando uma mensagem inicia uma nova tarefa. Se mudar o modelo, as tarefas existentes também mudam a partir da mensagem seguinte.",
         "chats": "Grupos e mensagens diretas",
         "chatsHint": "Abra uma linha para dar a ela projeto, modelo e permissões próprios. O resto segue os padrões acima.",
         "more": "Mais configurações",
@@ -9408,6 +9408,40 @@
         "emptyDescription": "Ligue um agora. Pode adicionar mais depois.",
         "addTitle": "Adicionar bot",
         "officialBadge": "Oficial"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} tarefa existente não segue este modelo",
+        "notFollowing_other": "{{count}} tarefas existentes não seguem este modelo",
+        "notFollowing_many": "{{count}} tarefas existentes não seguem este modelo",
+        "follow": "Mudar também para este modelo",
+        "followed_one": "{{count}} tarefa usará este modelo a partir da mensagem seguinte",
+        "followed_other": "{{count}} tarefas usarão este modelo a partir da mensagem seguinte",
+        "followed_many": "{{count}} tarefas usarão este modelo a partir da mensagem seguinte",
+        "followFailed": "Não foi possível mudar o modelo das tarefas existentes. Tente novamente."
+      },
+      "changeAll": {
+        "title": "Mudar todos os modelos",
+        "hint": "Passe bots, projetos e tarefas existentes para um só modelo",
+        "model": "Novo modelo",
+        "bots": "Bots",
+        "none": "Nenhum",
+        "projects": "Projetos",
+        "projectsHint": "Os projetos sem modelo próprio seguem o predefinido e também mudam",
+        "projectsValue_one": "{{count}} com modelo próprio",
+        "projectsValue_other": "{{count}} com modelo próprio",
+        "projectsValue_many": "{{count}} com modelo próprio",
+        "tasks": "Tarefas existentes",
+        "tasksHint": "Usam o novo modelo a partir da mensagem seguinte",
+        "tasksValue_one": "{{count}} tarefa",
+        "tasksValue_other": "{{count}} tarefas",
+        "tasksValue_many": "{{count}} tarefas",
+        "unchanged": "Os modelos escolhidos para um grupo ou conversa privada específica não mudam, nem as permissões.",
+        "confirm": "Mudar tudo",
+        "done_one": "Tudo mudado. {{count}} tarefa existente usará o novo modelo a partir da mensagem seguinte.",
+        "done_other": "Tudo mudado. {{count}} tarefas existentes usarão o novo modelo a partir da mensagem seguinte.",
+        "done_many": "Tudo mudado. {{count}} tarefas existentes usarão o novo modelo a partir da mensagem seguinte.",
+        "partial": "Não foi possível mudar: {{names}}. As tarefas existentes ainda não mudaram. Tente novamente.",
+        "unsupported": "{{names}} não suporta este modelo e fica como estava."
       }
     },
     "shortcuts": {
@@ -18415,6 +18449,7 @@
       "viewAvailableEngines": "Ver motores disponíveis para este modelo…",
       "effortStatus": {
         "unknown": "Esta ligação não forneceu níveis de esforço.",
+        "unknownManual": "Pode escolher manualmente o nível de esforço nas definições avançadas deste modelo.",
         "fixed": "Fixo",
         "none": "Sem níveis ajustáveis"
       },
@@ -21526,6 +21561,7 @@
     },
     "layout": {
       "new": "Novo",
+      "newHint": "As novas tarefas são tarefas normais e não são atribuídas automaticamente a um amigo",
       "automations": "Automatizações",
       "markAllAsRead": "Marcar tudo como lido",
       "markedAsRead_one": "{{count}} execução marcada como lida",

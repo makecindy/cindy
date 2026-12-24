@@ -9235,7 +9235,7 @@
       },
       "sections": {
         "defaults": "新任務之預設",
-        "defaultsHint": "收訊而開新任務時用此諸設。",
+        "defaultsHint": "收訊而開新任務時用此諸設。既易模型，舊有差事自下一訊起亦隨之而易。",
         "chats": "群議與私語",
         "chatsHint": "啟一行可別設項目、模型與權限，未別設者隨上之預設。",
         "more": "更多設定",
@@ -9249,6 +9249,35 @@
         "emptyDescription": "擇一法連之，後可更添。",
         "addTitle": "添機器人",
         "officialBadge": "官方"
+      },
+      "existing": {
+        "notFollowing_one": "舊有差事 {{count}} 件，未從此處之模型",
+        "notFollowing_other": "舊有差事 {{count}} 件，未從此處之模型",
+        "follow": "亦易為此模型",
+        "followed_one": "差事 {{count}} 件，自下一訊起用此模型",
+        "followed_other": "差事 {{count}} 件，自下一訊起用此模型",
+        "followFailed": "舊有差事之模型未能易，請再試之。"
+      },
+      "changeAll": {
+        "title": "盡易模型",
+        "hint": "機器人、項目與舊有差事，一舉易為同一模型",
+        "model": "易為",
+        "bots": "機器人",
+        "none": "無",
+        "projects": "項目",
+        "projectsHint": "未另擇模型之項目從其預設，亦同易",
+        "projectsValue_one": "另擇模型者 {{count}}",
+        "projectsValue_other": "另擇模型者 {{count}}",
+        "tasks": "舊有差事",
+        "tasksHint": "自下一訊起用新模型",
+        "tasksValue_one": "{{count}} 件",
+        "tasksValue_other": "{{count}} 件",
+        "unchanged": "群聊與私聊中另擇之模型不變，諸權柄亦不變。",
+        "confirm": "盡易之",
+        "done_one": "皆已易，舊有差事 {{count}} 件自下一訊起用新模型",
+        "done_other": "皆已易，舊有差事 {{count}} 件自下一訊起用新模型",
+        "partial": "此數者未能易：{{names}}。舊有差事尚未易，請再試之。",
+        "unsupported": "{{names}} 不容此模型，仍其舊。"
       }
     },
     "shortcuts": {
@@ -18155,6 +18184,7 @@
       "viewAvailableEngines": "觀此模可用引擎…",
       "effortStatus": {
         "unknown": "此連未載檔位之訊",
+        "unknownManual": "可於此模型之「進階之設」中手擇推理強度。",
         "fixed": "定",
         "none": "無檔可易"
       },
@@ -21191,6 +21221,7 @@
     },
     "layout": {
       "new": "新開",
+      "newHint": "新開者尋常差事，不自動派與同伴",
       "automations": "自運",
       "markAllAsRead": "盡標已讀",
       "markedAsRead_one": "已標 {{count}} 次運行為已讀",

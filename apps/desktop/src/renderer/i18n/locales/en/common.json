@@ -9297,7 +9297,7 @@
       },
       "sections": {
         "defaults": "Defaults for new sessions",
-        "defaultsHint": "Used when a message starts a new session.",
+        "defaultsHint": "Used when a message starts a new session. If you change the model, existing sessions switch from their next message.",
         "chats": "Groups and DMs",
         "chatsHint": "Open a row to give it its own project, model, and permissions. Anything not set uses the defaults above.",
         "more": "More settings",
@@ -9311,6 +9311,35 @@
         "emptyDescription": "Connect one now. You can add more later.",
         "addTitle": "Add a bot",
         "officialBadge": "Official"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} existing session doesn’t follow this model",
+        "notFollowing_other": "{{count}} existing sessions don’t follow this model",
+        "follow": "Switch to this model",
+        "followed_one": "{{count}} session will use this model from its next message",
+        "followed_other": "{{count}} sessions will use this model from their next message",
+        "followFailed": "Couldn’t switch the existing sessions. Try again."
+      },
+      "changeAll": {
+        "title": "Change all models",
+        "hint": "Switch bots, projects, and existing sessions to one model",
+        "model": "New model",
+        "bots": "Bots",
+        "none": "None",
+        "projects": "Projects",
+        "projectsHint": "Projects without their own model follow the default and switch too",
+        "projectsValue_one": "{{count}} with its own model",
+        "projectsValue_other": "{{count}} with their own model",
+        "tasks": "Existing sessions",
+        "tasksHint": "Use the new model from the next message",
+        "tasksValue_one": "{{count}} session",
+        "tasksValue_other": "{{count}} sessions",
+        "unchanged": "Models chosen for a specific group or DM stay the same, and so do all permissions.",
+        "confirm": "Change all",
+        "done_one": "All changed. {{count}} existing session will use the new model from its next message.",
+        "done_other": "All changed. {{count}} existing sessions will use the new model from their next message.",
+        "partial": "Couldn’t change: {{names}}. Existing sessions haven’t switched yet. Try again.",
+        "unsupported": "{{names}} can’t use this model and stayed the same."
       }
     },
     "shortcuts": {
@@ -18245,6 +18274,7 @@
       "viewAvailableEngines": "View available engines for this model…",
       "effortStatus": {
         "unknown": "This connection didn’t provide effort levels.",
+        "unknownManual": "You can manually choose an effort level in this model’s Advanced settings.",
         "fixed": "Fixed",
         "none": "No adjustable levels"
       },
@@ -21305,6 +21335,7 @@
     },
     "layout": {
       "new": "New",
+      "newHint": "New sessions are regular sessions and are not assigned to a buddy automatically",
       "automations": "Automations",
       "markAllAsRead": "Mark all as read",
       "markedAsRead_one": "Marked {{count}} run as read",

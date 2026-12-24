@@ -4042,6 +4042,68 @@ describe('AgentIslandService native publishing', () => {
     });
   });
 
+  it.each([
+    { name: 'the card being answered', askedAgain: false },
+    { name: 'an older withdrawn card before a new card is answered', askedAgain: true },
+  ])('does not bring back $name when the first send attempt is rolled back', async ({ askedAgain }) => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    service.setEnabled(false);
+    const meta = { sessionId: 's1', agentKind: 'claude-code' };
+    const ask = (requestId: string) => handleInteractionRequestForTest(service, meta, {
+      kind: 'ask_user_question', requestId, questions: [{ question: 'Same?' }], delivery: 'async',
+    });
+
+    service.handleUserPrompt(meta, 'start', { clientId: 'start' });
+    service.commitUserPrompt(meta.sessionId, 'start');
+    ask('first');
+    service.handleAgentEvent(meta, doneEvent());
+    expect(service.getSessionActivitySnapshot(meta.sessionId)).toMatchObject({ phase: 'needs-interaction' });
+
+    service.handleUserPrompt(meta, 'reply', { clientId: 'reply' });
+    service.handleInteractionDismissed(meta.sessionId, 'first');
+    service.rollbackUserPrompt(meta.sessionId, 'reply');
+    expect(service.getSessionActivitySnapshot(meta.sessionId)?.phase).not.toBe('needs-interaction');
+
+    service.handleUserPrompt(meta, 'reply', { clientId: 'reply' });
+    service.commitUserPrompt(meta.sessionId, 'reply');
+    if (askedAgain) {
+      ask('second');
+      service.handleInteractionDismissed(meta.sessionId, 'second');
+    }
+    service.handleAgentEvent(meta, doneEvent());
+    expect(service.getSessionActivitySnapshot(meta.sessionId)?.phase).not.toBe('needs-interaction');
+  });
+
+  it('keeps a still-pending card waiting after the first send attempt is rolled back', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    service.setEnabled(false);
+    const meta = { sessionId: 's1', agentKind: 'claude-code' };
+    for (const requestId of ['first', 'second']) {
+      handleInteractionRequestForTest(service, meta, {
+        kind: 'ask_user_question', requestId, questions: [{ question: requestId }], delivery: 'async',
+      });
+    }
+    service.handleAgentEvent(meta, doneEvent());
+
+    service.handleUserPrompt(meta, 'reply', { clientId: 'reply' });
+    service.handleInteractionDismissed(meta.sessionId, 'first');
+    service.rollbackUserPrompt(meta.sessionId, 'reply');
+    expect(service.getSessionActivitySnapshot(meta.sessionId)).toMatchObject({
+      phase: 'needs-interaction', interactionKind: 'ask_user_question',
+    });
+
+    service.handleInteractionDismissed(meta.sessionId, 'second');
+    expect(service.getSessionActivitySnapshot(meta.sessionId)?.phase).not.toBe('needs-interaction');
+  });
+
   it('removes user-stopped sessions and ignores provider completion tails without playing completion sound', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {

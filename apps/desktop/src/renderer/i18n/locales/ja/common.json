@@ -9235,7 +9235,7 @@
       },
       "sections": {
         "defaults": "新しいタスクの既定",
-        "defaultsHint": "メッセージから新しいタスクを開くときに使います。",
+        "defaultsHint": "メッセージから新しいタスクを開くときに使います。モデルを変えると、既存のタスクも次のメッセージから切り替わります。",
         "chats": "グループと DM",
         "chatsHint": "行を開くと、そのチャットだけのプロジェクト・モデル・権限を設定できます。設定していない項目は上の既定に従います。",
         "more": "その他の設定",
@@ -9249,6 +9249,35 @@
         "emptyDescription": "まず 1 つ接続しましょう。あとから追加できます。",
         "addTitle": "ボットを追加",
         "officialBadge": "公式"
+      },
+      "existing": {
+        "notFollowing_one": "既存のタスク {{count}} 件はこのモデルに連動していません",
+        "notFollowing_other": "既存のタスク {{count}} 件はこのモデルに連動していません",
+        "follow": "このモデルに切り替える",
+        "followed_one": "{{count}} 件のタスクは次のメッセージからこのモデルを使います",
+        "followed_other": "{{count}} 件のタスクは次のメッセージからこのモデルを使います",
+        "followFailed": "既存のタスクのモデルを切り替えられませんでした。もう一度お試しください。"
+      },
+      "changeAll": {
+        "title": "すべてのモデルを変更",
+        "hint": "ボット、プロジェクト、既存のタスクをまとめて同じモデルに切り替えます",
+        "model": "新しいモデル",
+        "bots": "ボット",
+        "none": "なし",
+        "projects": "プロジェクト",
+        "projectsHint": "個別に設定していないプロジェクトは既定に従い、一緒に切り替わります",
+        "projectsValue_one": "個別設定 {{count}} 件",
+        "projectsValue_other": "個別設定 {{count}} 件",
+        "tasks": "既存のタスク",
+        "tasksHint": "次のメッセージから新しいモデルを使います",
+        "tasksValue_one": "{{count}} 件",
+        "tasksValue_other": "{{count}} 件",
+        "unchanged": "グループや DM で個別に選んだモデルと、すべての権限は変わりません。",
+        "confirm": "すべて変更",
+        "done_one": "すべて変更しました。既存のタスク {{count}} 件は次のメッセージから新しいモデルを使います",
+        "done_other": "すべて変更しました。既存のタスク {{count}} 件は次のメッセージから新しいモデルを使います",
+        "partial": "変更できませんでした：{{names}}。既存のタスクはまだ切り替わっていません。もう一度お試しください。",
+        "unsupported": "{{names}} はこのモデルに対応していないため、変更していません。"
       }
     },
     "shortcuts": {
@@ -18156,6 +18185,7 @@
       "viewAvailableEngines": "このモデルで使えるエンジンを見る…",
       "effortStatus": {
         "unknown": "この接続では強度段階の情報が提供されていません",
+        "unknownManual": "このモデルの詳細設定で、強度段階を手動で選択できます。",
         "fixed": "固定",
         "none": "切替可能な段階なし"
       },
@@ -21191,6 +21221,7 @@
     },
     "layout": {
       "new": "新規",
+      "newHint": "新規作成するのは通常のタスクで、仲間に自動で割り当てられることはありません",
       "automations": "自動化",
       "markAllAsRead": "すべて既読にする",
       "markedAsRead_one": "{{count}} 件の実行を既読にしました",

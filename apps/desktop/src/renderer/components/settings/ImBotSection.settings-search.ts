@@ -42,6 +42,15 @@ export const imBotSettings = defineSettings({
     descriptionKey: 'settings.imBot.list.projectsHint',
     sectionKey: 'settings.sections.imBot',
   },
+  changeAll: {
+    id: 'imBot.changeAll',
+    tab: 'im-bot',
+    targetId: 'im-bot-change-all-models',
+    titleKey: 'settings.imBot.changeAll.title',
+    descriptionKey: 'settings.imBot.changeAll.hint',
+    sectionKey: 'settings.sections.imBot',
+    keywordKeys: ['settings.imBot.changeAll.tasks', 'settings.imBot.changeAll.tasksHint', 'settings.imBot.changeAll.projectsHint', 'settings.imBot.changeAll.unchanged', 'settings.tina.chat.title'],
+  },
   cindy: {
     id: 'imBot.cindy',
     isVisible: showCindyGroup,

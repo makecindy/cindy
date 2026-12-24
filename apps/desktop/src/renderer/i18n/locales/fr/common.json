@@ -9394,7 +9394,7 @@
       },
       "sections": {
         "defaults": "Par défaut pour les nouvelles tâches",
-        "defaultsHint": "Utilisé quand un message démarre une nouvelle tâche.",
+        "defaultsHint": "Utilisé quand un message démarre une nouvelle tâche. Si vous changez de modèle, les tâches existantes changent aussi dès leur prochain message.",
         "chats": "Groupes et messages privés",
         "chatsHint": "Ouvrez une ligne pour lui donner son propre projet, modèle et autorisations. Le reste suit les valeurs par défaut ci-dessus.",
         "more": "Plus de réglages",
@@ -9408,6 +9408,40 @@
         "emptyDescription": "Connectez-en un maintenant. Vous pourrez en ajouter d’autres plus tard.",
         "addTitle": "Ajouter un bot",
         "officialBadge": "Officiel"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} tâche existante ne suit pas ce modèle",
+        "notFollowing_other": "{{count}} tâches existantes ne suivent pas ce modèle",
+        "notFollowing_many": "{{count}} tâches existantes ne suivent pas ce modèle",
+        "follow": "Passer aussi à ce modèle",
+        "followed_one": "{{count}} tâche utilisera ce modèle dès le prochain message",
+        "followed_other": "{{count}} tâches utiliseront ce modèle dès le prochain message",
+        "followed_many": "{{count}} tâches utiliseront ce modèle dès le prochain message",
+        "followFailed": "Impossible de changer le modèle des tâches existantes. Réessayez."
+      },
+      "changeAll": {
+        "title": "Changer tous les modèles",
+        "hint": "Passer les bots, les projets et les tâches existantes à un même modèle",
+        "model": "Nouveau modèle",
+        "bots": "Bots",
+        "none": "Aucun",
+        "projects": "Projets",
+        "projectsHint": "Les projets sans modèle propre suivent le modèle par défaut et changent aussi",
+        "projectsValue_one": "{{count}} avec un modèle propre",
+        "projectsValue_other": "{{count}} avec un modèle propre",
+        "projectsValue_many": "{{count}} avec un modèle propre",
+        "tasks": "Tâches existantes",
+        "tasksHint": "Utilisent le nouveau modèle dès le prochain message",
+        "tasksValue_one": "{{count}} tâche",
+        "tasksValue_other": "{{count}} tâches",
+        "tasksValue_many": "{{count}} tâches",
+        "unchanged": "Les modèles choisis pour un groupe ou un message privé précis restent inchangés, tout comme les autorisations.",
+        "confirm": "Tout changer",
+        "done_one": "Tout est changé. {{count}} tâche existante utilisera le nouveau modèle dès le prochain message.",
+        "done_other": "Tout est changé. {{count}} tâches existantes utiliseront le nouveau modèle dès le prochain message.",
+        "done_many": "Tout est changé. {{count}} tâches existantes utiliseront le nouveau modèle dès le prochain message.",
+        "partial": "Non modifié : {{names}}. Les tâches existantes n’ont pas encore changé. Réessayez.",
+        "unsupported": "{{names}} ne prend pas en charge ce modèle et reste inchangé."
       }
     },
     "shortcuts": {
@@ -18415,6 +18449,7 @@
       "viewAvailableEngines": "Voir les moteurs disponibles pour ce modèle…",
       "effortStatus": {
         "unknown": "Cette connexion n’a pas fourni de niveaux d’effort.",
+        "unknownManual": "Vous pouvez choisir manuellement le niveau d’effort dans les paramètres avancés de ce modèle.",
         "fixed": "Fixe",
         "none": "Aucun niveau réglable"
       },
@@ -21526,6 +21561,7 @@
     },
     "layout": {
       "new": "Nouveau",
+      "newHint": "Les nouvelles tâches sont des tâches ordinaires et ne sont pas attribuées automatiquement à un ami",
       "automations": "Automatisations",
       "markAllAsRead": "Tout marquer comme lu",
       "markedAsRead_one": "{{count}} exécution marquée comme lue",

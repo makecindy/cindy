@@ -9235,7 +9235,7 @@
       },
       "sections": {
         "defaults": "新任務預設",
-        "defaultsHint": "收到訊息開新任務時用這些設定。",
+        "defaultsHint": "收到訊息開新任務時用這些設定。更換模型後，已有任務從下一則訊息起也會跟著換。",
         "chats": "群組和私訊",
         "chatsHint": "點開某一行可以單獨設定專案、模型和權限，沒單獨設定的跟隨上面的預設。",
         "more": "更多設定",
@@ -9249,6 +9249,35 @@
         "emptyDescription": "選一種方式連上，之後還可以再加。",
         "addTitle": "新增機器人",
         "officialBadge": "官方"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} 個已有任務不跟隨這裡的模型",
+        "notFollowing_other": "{{count}} 個已有任務不跟隨這裡的模型",
+        "follow": "也換成這個模型",
+        "followed_one": "{{count}} 個任務從下一則訊息起使用這裡的模型",
+        "followed_other": "{{count}} 個任務從下一則訊息起使用這裡的模型",
+        "followFailed": "無法更換已有任務的模型，請再試一次。"
+      },
+      "changeAll": {
+        "title": "更換所有模型",
+        "hint": "把機器人、專案和已有任務一次換成同一個模型",
+        "model": "換成",
+        "bots": "機器人",
+        "none": "無",
+        "projects": "專案",
+        "projectsHint": "沒單獨選模型的專案跟隨預設，也會一起換",
+        "projectsValue_one": "{{count}} 個單獨選了模型",
+        "projectsValue_other": "{{count}} 個單獨選了模型",
+        "tasks": "已有任務",
+        "tasksHint": "從下一則訊息起使用新模型",
+        "tasksValue_one": "{{count}} 個",
+        "tasksValue_other": "{{count}} 個",
+        "unchanged": "群組和私訊裡單獨選的模型不變，所有權限也不變。",
+        "confirm": "全部更換",
+        "done_one": "已全部更換，{{count}} 個已有任務從下一則訊息起使用新模型",
+        "done_other": "已全部更換，{{count}} 個已有任務從下一則訊息起使用新模型",
+        "partial": "這些沒換成：{{names}}。已有任務還沒換，請再試一次。",
+        "unsupported": "{{names}} 不支援這個模型，保持不變。"
       }
     },
     "shortcuts": {
@@ -18155,6 +18184,7 @@
       "viewAvailableEngines": "檢視此模型可用的執行引擎…",
       "effortStatus": {
         "unknown": "此連線未提供檔位資訊",
+        "unknownManual": "可在該模型的「進階設定」中手動選擇推理強度。",
         "fixed": "固定",
         "none": "沒有可切換的檔位"
       },
@@ -21191,6 +21221,7 @@
     },
     "layout": {
       "new": "新建",
+      "newHint": "新建的是一般任務，不會自動分配給夥伴",
       "automations": "自動化",
       "markAllAsRead": "全部標記為已讀",
       "markedAsRead_one": "已將 {{count}} 筆執行記錄標為已讀",
