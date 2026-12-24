@@ -314,6 +314,15 @@ const USAGE_HISTORY_DAY: HostIpcSchema = {
   },
 };
 
+const USAGE_HISTORY_CACHE_RATE_BASIS: HostIpcSchema = {
+  type: 'object',
+  optional: true,
+  properties: {
+    read: { type: 'number' },
+    prompt: { type: 'number' },
+  },
+};
+
 const USAGE_HISTORY_MODEL: HostIpcSchema = {
   type: 'object',
   properties: {
@@ -321,6 +330,8 @@ const USAGE_HISTORY_MODEL: HostIpcSchema = {
     engineName: { type: 'string', optional: true },
     modelLabel: { type: 'string', optional: true },
     acpMissingPrice: { type: 'boolean', optional: true },
+    cacheUsageUnavailable: { type: 'boolean', optional: true },
+    cacheRateBasis: USAGE_HISTORY_CACHE_RATE_BASIS,
     agentKind: USAGE_HISTORY_AGENT_KIND,
     model: { type: 'string' },
     money: REGIONAL_MONEY,
@@ -340,6 +351,8 @@ const USAGE_HISTORY_MODEL_DAY: HostIpcSchema = {
     modelLabel: { type: 'string', optional: true },
     acpHasEstimate: { type: 'boolean', optional: true },
     acpMissingPrice: { type: 'boolean', optional: true },
+    cacheUsageUnavailable: { type: 'boolean', optional: true },
+    cacheRateBasis: USAGE_HISTORY_CACHE_RATE_BASIS,
     requestCount: { type: 'number', optional: true },
     source: { type: 'string', optional: true },
     day: { type: 'string' },

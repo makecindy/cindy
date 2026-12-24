@@ -12,7 +12,10 @@ export const MAKER_AT_CONTEXT_IPC: readonly HostIpcEntry[] = [
     channel: 'maker:get-context-usage', contractVersion: 1, access: 'write', audience: ['local'],
     sender: 'trusted-app-renderer', params: [{ ...text, nonBlank: true }, { type: 'json', optional: true, nullable: true }],
     result: object({
-      textEstimate: optional(object({ method: { ...text, enum: ['text-heuristic'] }, items: array(object({ source: text, tokens: number })) })),
+      textEstimate: optional(object({
+        method: { ...text, enum: ['text-heuristic'] }, items: array(object({ source: text, tokens: number })),
+        scope: optional({ ...text, enum: ['acp-host'] }), mcpCatalogTrimmed: optional(bool),
+      })),
       categories: array(object({ name: text, tokens: number, color: text, isDeferred: optional(bool) })),
       totalTokens: number, maxTokens: number, rawMaxTokens: number, percentage: number,
       gridRows: array(array(object({ color: text, isFilled: bool, categoryName: text, tokens: number, percentage: number, squareFullness: number }))),
@@ -33,7 +36,7 @@ export const MAKER_AT_CONTEXT_IPC: readonly HostIpcEntry[] = [
         attachmentsByType: array(object({ name: text, tokens: number })),
       })),
       apiUsage: { ...object({ input_tokens: number, output_tokens: number, cache_creation_input_tokens: number,
-        cache_read_input_tokens: number }), nullable: true },
+        cache_read_input_tokens: number, cacheUsageUnavailable: optional(bool) }), nullable: true },
     }),
   },
   {
