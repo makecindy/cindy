@@ -482,6 +482,7 @@ vi.mock('../../computer-permission-guide/request', () => ({
   MAC_SCREEN_RECORDING_SETTINGS_URL: '',
 }));
 import {
+  isRemoteDesktopSessionActive,
   registerRemoteDesktopIpc,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
@@ -922,6 +923,37 @@ it('clears embedded session activity notification when returning to connected st
     syncControlledOverlay();
     expect(notifyRemoteDesktopSessionChanged).toHaveBeenLastCalledWith(null);
   } finally {
+    h.daemonBridge.mockReset();
+  }
+});
+
+it('requires a connected daemon bridge before reporting cached daemon remote desktop activity', () => {
+  const cachedSession = { lease: 'daemon-1', peer: 'phone', displayId: '1', controlling: true };
+  h.controllerState = null;
+  try {
+    h.daemonBridge.mockReturnValue(null);
+    expect(isRemoteDesktopSessionActive()).toBe(false);
+
+    h.daemonBridge.mockReturnValue({
+      isConnected: false,
+      currentRemoteDesktop: cachedSession,
+    });
+    expect(isRemoteDesktopSessionActive()).toBe(false);
+
+    h.daemonBridge.mockReturnValue({
+      isConnected: true,
+      currentRemoteDesktop: cachedSession,
+    });
+    expect(isRemoteDesktopSessionActive()).toBe(true);
+
+    h.daemonBridge.mockReturnValue({
+      isConnected: false,
+      currentRemoteDesktop: cachedSession,
+    });
+    h.controllerState = { peer: 'phone', controlling: true };
+    expect(isRemoteDesktopSessionActive()).toBe(true);
+  } finally {
+    h.controllerState = null;
     h.daemonBridge.mockReset();
   }
 });

@@ -38,7 +38,10 @@ sources:
   - "packages/device-link/src/desktopFiles.ts"
   - "apps/desktop/src/main/remote-desktop/controller.ts"
   - "apps/desktop/src/main/remote-desktop/index.ts"
+  - "apps/desktop/src/renderer/components/settings/AwayFromComputerSection.tsx"
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
+  - "apps/desktop/src/main/remote-desktop/externalRemoteDetector.ts"
+  - "apps/desktop/src/main/remote-desktop/externalRemoteAssertions.ts"
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
@@ -137,3 +140,17 @@ Open **Display & Sound** on a computer or **Controls → Display** on a phone:
 4. Describe what to verify. Try “Report the computer name and checked-out commit first. Build the extension, install it and check that the popup opens. List the results, any errors and the output path.” Open the same task on the Mac to read the reply. The path points to a file or folder on Windows.
 
 For Cindy to click or type on Windows, turn on **Computer automation** under **Settings → Automation** on that computer. Follow the driver installation prompts and keep the target window visible. You can also leave automation off, run command-line tests first and use Remote Desktop to check the interface yourself.
+
+## Cover a Mac’s screen after disconnecting another remote app
+
+If you connect with Apple Screen Sharing, Apple Remote Desktop, RustDesk, NetEase UU Remote, or Yosei, Cindy can try to cover the Mac’s screen when you disconnect. This option is off by default. Turn it on separately on each Mac you control running macOS 14 or later.
+
+1. On the Mac you control, open **Settings → General → When You're Away** and select **Use privacy screen instead of locking**. This replaces automatic display sleep and locking so AI can keep working behind the privacy screen.
+2. Follow any prompts for Accessibility access, choose an idle delay, then turn on **Show privacy screen after external remote control ends**.
+3. Connect from another device, disconnect, and check the Mac’s screen. As soon as Cindy confirms that the last remote session has ended, it tries to show the privacy screen. Using the Mac’s keyboard or mouse won’t cancel this. If the privacy screen fails to start, Cindy tries to lock the Mac.
+
+The desktop may stay visible while Cindy detects the disconnect. If Cindy can’t confirm it, the usual idle delay still applies. A privacy screen can’t replace the system lock. Before disconnecting, lock the Mac manually and check for the macOS login screen. If you only see the Cindy privacy screen, press Space once and check again.
+
+For UU Remote and Yosei, Cindy checks whether the app requests that the display stay awake for a remote session. Keeping Yosei online alone won’t trigger the privacy screen.
+
+If you see the macOS Lock Screen after disconnecting, check the automatic lock setting in UU Remote or **Lock after a session** in Yosei. When a remote app locks the Mac first, Cindy leaves it locked. It won't unlock the Mac or add a privacy screen.

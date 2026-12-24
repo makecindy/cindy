@@ -245,6 +245,8 @@ function startService(overrides: Partial<AwayGuardServiceDeps> = {}) {
     notifyFailure,
     enabled: () => enabled,
     delaySeconds: () => 30,
+    externalRemoteEnabled: () => false,
+    cindyRemoteActive: () => false,
     screenLocked: () => screenLocked,
     seedScreenLocked,
     msSinceOwnerInput: () => msSinceOwnerInput,
@@ -718,11 +720,12 @@ describe('awayGuardService macOS lock fallback and lowering', () => {
     svc.setMsSinceOwnerInput(0);
     let enabled = true;
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }),
+      read: () => ({ enabled, delaySeconds: 30, externalRemoteEnabled: false }),
       writeEnabled: (next) => {
         enabled = next;
       },
       writeDelay: vi.fn(),
+      writeExternalRemote: vi.fn(),
     });
     const preview = vi
       .mocked(ipcMain.handle)

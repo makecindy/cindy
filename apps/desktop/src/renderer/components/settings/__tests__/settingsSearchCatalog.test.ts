@@ -43,6 +43,19 @@ const searchContext = { platform: 'win32', region: 'cn', mode: 'cloud', membersh
 } as const;
 
 describe('settings discoverability regressions', () => {
+  it('finds the external remote privacy switch by Yosei and UU Remote names on supported Macs', () => {
+    for (const [platform, osRelease, visible] of [
+      ['darwin', '23.0.0', true],
+      ['darwin', '22.0.0', false],
+      ['win32', '23.0.0', false],
+    ] as const) {
+      const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform, osRelease });
+      for (const query of ['Yosei', 'yosei', 'UU远程', 'UU遠端', '网易 UU 远程', 'UU Remote', 'UURemote']) {
+        expect(searchSettings(documents, query).some(({ entry }) =>
+          entry.targetId === 'settings-search-away-guard-external-remote'), query).toBe(visible);
+      }
+    }
+  });
   it('only indexes the official WeCom card for a cloud account with a visible card', () => {
     for (const mode of ['cloud', 'local', 'signed-out'] as const) {
       for (const officialWecomVisible of [undefined, false, true]) {

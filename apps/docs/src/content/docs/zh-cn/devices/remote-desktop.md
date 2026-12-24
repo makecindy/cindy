@@ -38,7 +38,10 @@ sources:
   - "packages/device-link/src/desktopFiles.ts"
   - "apps/desktop/src/main/remote-desktop/controller.ts"
   - "apps/desktop/src/main/remote-desktop/index.ts"
+  - "apps/desktop/src/renderer/components/settings/AwayFromComputerSection.tsx"
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
+  - "apps/desktop/src/main/remote-desktop/externalRemoteDetector.ts"
+  - "apps/desktop/src/main/remote-desktop/externalRemoteAssertions.ts"
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
@@ -137,3 +140,17 @@ Windows 被控端默认关闭这项功能。如果电脑不支持在连接前遮
 4. 在任务里说明验收步骤，例如「先报告电脑名和实际提交号，再构建扩展，检查安装后能否打开弹窗。逐项写出结果、失败信息和产物路径」。在 Mac 打开这个任务就能看回复。路径指向 Windows 上的文件。
 
 如果需要 Cindy 在 Windows 上点击或输入，在那台电脑的 **设置 → 自动操作** 中开启 **自动操作电脑**，按提示完成驱动安装，让要测试的窗口保持可见。暂时不启用也能先跑命令行测试，再通过远程桌面自己检查界面。
+
+## 在 Mac 上断开其他远程工具后打开隐私屏
+
+如果你通过 Apple 屏幕共享、Apple Remote Desktop、RustDesk、网易 UU 远程或 Yosei 连接 Mac，可以让 Cindy 在断开后尝试遮住这台 Mac 的屏幕。此选项默认关闭，需在每台被控 Mac（macOS 14 或更高版本）上单独开启。
+
+1. 在被控 Mac 上打开 **设置 → 通用 → 离开电脑时**，选择 **用隐私屏代替锁屏**。此模式会取代系统的自动熄屏和锁屏，让 AI 在屏幕被遮住后继续操作。
+2. 按提示确认辅助功能权限，设置 **离开多久后打开隐私屏**，再开启 **外部远程控制断开后自动打开隐私屏**。
+3. 从另一台设备连接再断开，观察被控 Mac 的屏幕。Cindy 一旦确认最后一个远程会话结束，就立即尝试打开隐私屏。本机键盘或鼠标操作不会取消遮屏。如果隐私屏启动失败，Cindy 会尝试锁定 Mac。
+
+检测断开可能有延迟，期间桌面仍可能可见。若无法确认断开，Cindy 仍按你设置的闲置时间处理。隐私屏不能替代系统锁屏。如需确保 Mac 已锁定，请在断开前手动锁屏，确认看到 macOS 登录界面。如果只看到 Cindy 隐私屏，按一次空格键并再次确认。
+
+使用 UU 远程或 Yosei 时，Cindy 根据被控 Mac 上相应工具的显示器唤醒请求识别会话。Yosei 仅保持在线时不会触发遮屏。
+
+如果断开后看到 macOS 锁屏界面，请检查 UU 远程的「结束远程自动锁屏」或 Yosei 的「会话结束后锁定」。远程工具先锁定 Mac 时，Cindy 会保留系统锁屏，不会自动解锁或再打开隐私屏。
