@@ -1,6 +1,12 @@
-import { isSharedTaskPeer, readOrcaWorkerModelIdentity } from '@cindy/device-link';
+import { isScopedPeer, readOrcaWorkerModelIdentity } from '@cindy/device-link';
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { createLogger } from '@/lib/logger';
 import {
@@ -9,6 +15,7 @@ import {
   orcaWorkflowsForDevice,
   subscribeOrcaWorkerChanged,
 } from '@/lib/makerTransport';
+import { extractIpcError } from '@/utils/ipcError';
 import { isActiveWorkerStatus, type OrcaWorkerStatus } from '../../../../shared/orca-worker-status';
 import { isOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../../shared/orca-worker-permission-mode';
 
@@ -106,6 +113,238 @@ const DEFAULT_SNAPSHOT: WorkersSnapshot = {
 const DEFAULT_COALESCE_MS = 100;
 const ACTIVE_REVALIDATE_FRESH_MS = 1_000;
 const LOCAL_BATCH_CHUNK_SIZE = 200;
+const MAX_SETTINGS_PEER_STATES = 256;
+const MAX_SETTINGS_FAILURE_SUMMARY_CHARS = 120;
+const DETERMINISTIC_SETTINGS_DENIAL_CODES: ReadonlySet<string> = new Set([
+  'PERMISSION_DENIED',
+  'ACCESS_REVOKED',
+  'DEVICE_LINK_ACCESS_REVOKED',
+  'CHANNEL_NOT_ALLOWED',
+  'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+  'UNSUPPORTED_CAPABILITY',
+]);
+
+const deniedSettingsPeers = new Set<string>();
+const settingsPeerSeq = new Map<string, number>();
+const settingsPeerVersions = new Map<string, string>();
+const lastSettingsFailureTag = new Map<string, string>();
+let settingsResetGen = 0;
+let settingsSeqCounter = 0;
+let settingsEvictedSeqFloor = 0;
+let observedSettingsDeviceLink: unknown;
+let detachSettingsLinkWatch: (() => void) | null = null;
+
+function setBoundedPeerEntry<T>(
+  map: Map<string, T>,
+  deviceId: string,
+  value: T,
+  onEvict?: (evictedValue: T) => void,
+): void {
+  if (map.has(deviceId)) {
+    map.delete(deviceId);
+  } else if (map.size >= MAX_SETTINGS_PEER_STATES) {
+    const oldest = map.entries().next().value;
+    if (oldest !== undefined) {
+      map.delete(oldest[0]);
+      onEvict?.(oldest[1]);
+    }
+  }
+  map.set(deviceId, value);
+}
+
+function addBoundedPeer(set: Set<string>, deviceId: string): void {
+  if (set.has(deviceId)) {
+    set.delete(deviceId);
+  } else if (set.size >= MAX_SETTINGS_PEER_STATES) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(deviceId);
+}
+
+function getSettingsPeerSeq(deviceId: string): number {
+  return settingsPeerSeq.get(deviceId) ?? settingsEvictedSeqFloor;
+}
+
+function bumpSettingsPeerSeq(deviceId: string): void {
+  settingsSeqCounter += 1;
+  setBoundedPeerEntry(settingsPeerSeq, deviceId, settingsSeqCounter, (evictedSeq) => {
+    settingsEvictedSeqFloor = Math.max(settingsEvictedSeqFloor, evictedSeq);
+  });
+}
+
+function invalidateSettingsPeer(deviceId: string): void {
+  if (!deviceId) return;
+  bumpSettingsPeerSeq(deviceId);
+  deniedSettingsPeers.delete(deviceId);
+  lastSettingsFailureTag.delete(deviceId);
+}
+
+function resetAllSettingsPeers(): void {
+  settingsResetGen += 1;
+  settingsSeqCounter += 1;
+  settingsEvictedSeqFloor = settingsSeqCounter;
+  settingsPeerSeq.clear();
+  settingsPeerVersions.clear();
+  deniedSettingsPeers.clear();
+  lastSettingsFailureTag.clear();
+}
+
+function resetSettingsPeerWatch(): void {
+  detachSettingsLinkWatch?.();
+  detachSettingsLinkWatch = null;
+  observedSettingsDeviceLink = undefined;
+  resetAllSettingsPeers();
+}
+
+function syncSettingsLinkWatch(): void {
+  const api = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+  if (observedSettingsDeviceLink === api) return;
+  detachSettingsLinkWatch?.();
+  detachSettingsLinkWatch = null;
+  observedSettingsDeviceLink = api;
+  if (!api) return;
+  const offs = [
+    api.onPeerLinkReopened?.((payload) => {
+      if (observedSettingsDeviceLink !== api) return;
+      if (payload?.deviceId) invalidateSettingsPeer(payload.deviceId);
+    }),
+    api.onPeerLinkReset?.((payload) => {
+      if (observedSettingsDeviceLink !== api) return;
+      if (payload?.deviceId) invalidateSettingsPeer(payload.deviceId);
+    }),
+    api.onControlTargetChanged?.((payload) => {
+      if (observedSettingsDeviceLink !== api) return;
+      if (payload?.deviceId) invalidateSettingsPeer(payload.deviceId);
+    }),
+    api.onPresenceChanged?.((presence) => {
+      if (observedSettingsDeviceLink !== api || !presence?.deviceId) return;
+      const version = typeof presence.appVersion === 'string' ? presence.appVersion : '';
+      const previous = settingsPeerVersions.get(presence.deviceId);
+      if (version && previous && previous !== version) {
+        invalidateSettingsPeer(presence.deviceId);
+      }
+      if (version) setBoundedPeerEntry(settingsPeerVersions, presence.deviceId, version);
+    }),
+    api.onStatusChanged?.((payload) => {
+      if (observedSettingsDeviceLink !== api) return;
+      if (payload?.status !== 'online') resetAllSettingsPeers();
+    }),
+    api.onOwnershipChanged?.(() => {
+      if (observedSettingsDeviceLink !== api) return;
+      resetAllSettingsPeers();
+    }),
+  ];
+  detachSettingsLinkWatch = () => {
+    for (const off of offs) off?.();
+  };
+}
+
+subscribeDataOwnerGeneration(() => {
+  resetAllSettingsPeers();
+});
+
+function isSettingsPeerDenied(deviceId: string): boolean {
+  return deniedSettingsPeers.has(deviceId);
+}
+
+function isSettingsAttemptCurrent(
+  deviceId: string,
+  ownerGen: DataOwnerGeneration,
+  requestResetGen: number,
+  requestSeq: number,
+): boolean {
+  return (
+    isDataOwnerGenerationCurrent(ownerGen) &&
+    settingsResetGen === requestResetGen &&
+    getSettingsPeerSeq(deviceId) === requestSeq
+  );
+}
+
+function extractSettingsErrorCode(error: unknown): string | undefined {
+  const ipcCode = extractIpcError(error)?.code;
+  if (ipcCode) return ipcCode;
+  if (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string') {
+    return error.code;
+  }
+  return undefined;
+}
+
+function summarizeSettingsFailure(error: unknown): string {
+  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const compact = raw.replace(/[\r\n]+/g, ' ').trim();
+  return compact ? compact.slice(0, MAX_SETTINGS_FAILURE_SUMMARY_CHARS) : 'unknown';
+}
+
+function isDeterministicSettingsDenial(error: unknown): boolean {
+  const code = extractSettingsErrorCode(error);
+  return code !== undefined && DETERMINISTIC_SETTINGS_DENIAL_CODES.has(code);
+}
+
+function markSettingsPeerSucceeded(deviceId: string): void {
+  deniedSettingsPeers.delete(deviceId);
+  lastSettingsFailureTag.delete(deviceId);
+  bumpSettingsPeerSeq(deviceId);
+}
+
+function recordSettingsPeerDenial(
+  deviceId: string,
+  ownerGen: DataOwnerGeneration,
+  requestResetGen: number,
+  requestSeq: number,
+  code: string | undefined,
+): void {
+  if (!isSettingsAttemptCurrent(deviceId, ownerGen, requestResetGen, requestSeq)) {
+    return;
+  }
+  const alreadyDenied = deniedSettingsPeers.has(deviceId);
+  addBoundedPeer(deniedSettingsPeers, deviceId);
+  if (!alreadyDenied) {
+    log.warn('collaboration settings read deterministically denied', { deviceId, ...(code ? { code } : {}) });
+  }
+}
+
+export async function readCollaborationSettingsForDevice(
+  deviceId: string | null | undefined,
+  read: () => Promise<unknown>,
+): Promise<unknown> {
+  if (deviceId && isScopedPeer(deviceId)) return null;
+  if (deviceId) {
+    syncSettingsLinkWatch();
+    if (isSettingsPeerDenied(deviceId)) return null;
+  }
+  const ownerGen = getDataOwnerGeneration();
+  const requestResetGen = settingsResetGen;
+  const requestSeq = deviceId ? getSettingsPeerSeq(deviceId) : 0;
+  const failureKey = deviceId ?? '__local__';
+  try {
+    const result = await read();
+    if (deviceId) {
+      if (isSettingsAttemptCurrent(deviceId, ownerGen, requestResetGen, requestSeq)) {
+        markSettingsPeerSucceeded(deviceId);
+      }
+    } else if (isDataOwnerGenerationCurrent(ownerGen)) {
+      lastSettingsFailureTag.delete(failureKey);
+    }
+    return result;
+  } catch (error) {
+    const code = extractSettingsErrorCode(error);
+    if (deviceId && isDeterministicSettingsDenial(error)) {
+      recordSettingsPeerDenial(deviceId, ownerGen, requestResetGen, requestSeq, code);
+    } else {
+      const summary = code ? undefined : summarizeSettingsFailure(error);
+      const failureTag = code ?? summary ?? 'unknown';
+      if (lastSettingsFailureTag.get(failureKey) !== failureTag) {
+        setBoundedPeerEntry(lastSettingsFailureTag, failureKey, failureTag);
+        log.warn('getCollaborationSettings failed', {
+          ...(deviceId ? { deviceId } : {}),
+          ...(code ? { code } : { reason: summary }),
+        });
+      }
+    }
+    return null;
+  }
+}
 
 interface LeadEntry {
   snapshot: WorkersSnapshot;
@@ -528,7 +767,7 @@ function startRemoteLeadRequest(
   requestId: number,
 ): Promise<WorkersRefreshResult> {
   const leadDeviceId = getStickySessionDeviceId(leadSessionId);
-  if (isSharedTaskPeer(leadDeviceId)) {
+  if (isScopedPeer(leadDeviceId)) {
     const unavailable = Promise.resolve().then(() => entry.requestSeq === requestId
       ? writeWorkersSnapshot(leadSessionId, entry, requestId, 'failed', entry.snapshot.workers)
       : failedWorkersResult(leadSessionId, entry));
@@ -672,7 +911,7 @@ function startLeadRequest(
 ): Promise<WorkersRefreshResult> {
   const requestId = entry.requestSeq + 1;
   entry.requestSeq = requestId;
-  if (isRemoteSessionSticky(leadSessionId)) {
+  if (isScopedPeer(getStickySessionDeviceId(leadSessionId)) || isRemoteSessionSticky(leadSessionId)) {
     return startRemoteLeadRequest(leadSessionId, entry, requestId);
   }
   return enqueueLocalBatch(leadSessionId, entry, requestId, current);
@@ -830,6 +1069,16 @@ function requestWorkerSettings(
   minFreshMs = 0,
 ): Promise<WorkerSettingsRefreshResult> {
   const entry = getEntry(leadSessionId);
+  const leadDeviceId = getStickySessionDeviceId(leadSessionId);
+  if (isScopedPeer(leadDeviceId)) {
+    return Promise.resolve({ status: 'failed', hardLimit: null });
+  }
+  if (leadDeviceId) {
+    syncSettingsLinkWatch();
+    if (isSettingsPeerDenied(leadDeviceId)) {
+      return Promise.resolve({ status: 'failed', hardLimit: null });
+    }
+  }
   if (minFreshMs > 0 && nowMs() - entry.settingsUpdatedAt <= minFreshMs) {
     return Promise.resolve({ status: 'applied', hardLimit: entry.snapshot.hardLimit });
   }
@@ -837,9 +1086,11 @@ function requestWorkerSettings(
 
   const requestId = entry.settingsSeq + 1;
   entry.settingsSeq = requestId;
-  const request = projectionWorkflowsFor(leadSessionId, getStickySessionDeviceId(leadSessionId))
-    .getCollaborationSettings()
-    .then((settings) => {
+  const workflows = projectionWorkflowsFor(leadSessionId, leadDeviceId);
+  const request = readCollaborationSettingsForDevice(
+    leadDeviceId,
+    () => workflows.getCollaborationSettings(),
+  ).then((settings) => {
       if (entry.settingsSeq !== requestId) return { status: 'failed' as const, hardLimit: null };
       const raw = settings as Record<string, unknown> | null;
       const rawHardLimit = raw?.workerHardLimit;
@@ -867,8 +1118,7 @@ function requestWorkerSettings(
         emitEntry(entry);
       }
       return { status: 'applied' as const, hardLimit, ...(softLimit !== null ? { softLimit } : {}) };
-    })
-    .catch(() => ({ status: 'failed' as const, hardLimit: null }));
+    });
   entry.settingsInFlight = request;
   void request.finally(() => {
     if (entry.settingsInFlight === request) entry.settingsInFlight = null;
@@ -944,7 +1194,10 @@ export function clearWorkerProjectionStore(leadSessionId?: string): void {
   if (leadSessionId) {
     const entry = entries.get(leadSessionId);
     if (entry) clearEntry(leadSessionId, entry);
+    const leadDeviceId = getStickySessionDeviceId(leadSessionId);
+    if (leadDeviceId) invalidateSettingsPeer(leadDeviceId);
   } else {
+    resetSettingsPeerWatch();
     for (const [id, entry] of entries) clearEntry(id, entry);
   }
   if (localBatchQueue.size === 0 && localBatchTimer !== null) {

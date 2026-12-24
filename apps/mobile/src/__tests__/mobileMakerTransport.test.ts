@@ -843,6 +843,21 @@ describe("mobile maker transport", () => {
     ]);
   });
 
+  it("skips collaboration settings RPC for shared-task scoped peers", async () => {
+    const calls: Array<{ deviceId: string; channel: string; args?: unknown[] }> = [];
+    const invoke: RemoteInvoke = async (deviceId, channel, args) => {
+      calls.push({ deviceId, channel, args });
+      return { ok: true } as never;
+    };
+    const sharedMaker = createMobileMakerTransport({
+      deviceId: sharedTaskHostPeer("shared-task", "host-device"),
+      invoke,
+    });
+
+    await expect(sharedMaker.orca.getCollaborationSettings()).resolves.toBeNull();
+    expect(calls).toEqual([]);
+  });
+
   it("routes message reads and sends with desktop preload argument order", async () => {
     const { calls, maker } = harness();
 

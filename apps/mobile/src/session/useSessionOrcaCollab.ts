@@ -2,7 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { AgentKind } from '@cindy/model-providers/types';
-import { isOrcaWorkerPrefsWindowUnavailable, parseOrcaWorkerPermissionPreference, type OrcaExecutionDeviceView, type OrcaWorkerPermissionPreference } from '@cindy/device-link';
+import {
+  isOrcaWorkerPrefsWindowUnavailable,
+  isScopedPeer,
+  parseOrcaWorkerPermissionPreference,
+  type OrcaExecutionDeviceView,
+  type OrcaWorkerPermissionPreference,
+} from '@cindy/device-link';
+import { classifySyncErrorCode } from '@/debug/syncErrorCode';
 import type { MobileModelOption } from '@/session/agentCapabilities';
 import {
   archiveOrcaWorker,
@@ -15,6 +22,7 @@ import {
   idleOrcaWorker,
   isOrcaAmbiguousTimeout,
   isOrcaDispatchOutcomeUnconfirmed,
+  isOrcaSettingsDeterministicallyDenied,
   isOrcaUnsupportedError,
   parseOrcaExecutionDevices,
   narrowOrcaWorkerProvider,
@@ -202,18 +210,84 @@ export function useOrcaTeam(params: {
   snapshotRef.current = snapshot;
   const teamKeyRef = useRef(`${deviceId ?? ''}\n${leadSessionId ?? ''}`);
   teamKeyRef.current = `${deviceId ?? ''}\n${leadSessionId ?? ''}`;
+  const settingsScopeRef = useRef<{
+    maker: MobileMakerTransport;
+    deviceId: string | null;
+    connectionEpoch: number | undefined;
+  }>({ maker, deviceId, connectionEpoch });
+  const deniedSettingsRef = useRef<{
+    maker: MobileMakerTransport;
+    deviceId: string | null;
+    connectionEpoch: number | undefined;
+  } | null>(null);
+  const lastSettingsWarnTagRef = useRef<string | null>(null);
+  const settingsClearSeqRef = useRef(0);
+  if (
+    settingsScopeRef.current.maker !== maker
+    || settingsScopeRef.current.deviceId !== deviceId
+    || settingsScopeRef.current.connectionEpoch !== connectionEpoch
+  ) {
+    settingsScopeRef.current = { maker, deviceId, connectionEpoch };
+    deniedSettingsRef.current = null;
+    lastSettingsWarnTagRef.current = null;
+    settingsClearSeqRef.current += 1;
+  }
 
   const refresh = useCallback(async () => {
     const generation = ++generationRef.current;
-    if (!leadSessionId) {
+    const attemptMaker = settingsScopeRef.current.maker;
+    const attemptDeviceId = settingsScopeRef.current.deviceId;
+    if (!leadSessionId || isScopedPeer(attemptDeviceId)) {
       setSnapshot(EMPTY_TEAM);
       return;
     }
     setSnapshot((current) => ({ ...current, loading: true }));
+    const attemptEpoch = settingsScopeRef.current.connectionEpoch;
+    const attemptClearSeq = settingsClearSeqRef.current;
+    const isSameSettingsScope = () =>
+      settingsScopeRef.current.maker === attemptMaker
+      && settingsScopeRef.current.deviceId === attemptDeviceId
+      && settingsScopeRef.current.connectionEpoch === attemptEpoch;
+    const settingsDenied = deniedSettingsRef.current !== null
+      && deniedSettingsRef.current.maker === attemptMaker
+      && deniedSettingsRef.current.deviceId === attemptDeviceId
+      && deniedSettingsRef.current.connectionEpoch === attemptEpoch;
+    const readSettings = () => attemptMaker.orca.getCollaborationSettings()
+      .then((value) => {
+        if (isSameSettingsScope()) {
+          deniedSettingsRef.current = null;
+          lastSettingsWarnTagRef.current = null;
+          settingsClearSeqRef.current += 1;
+        }
+        return value;
+      })
+      .catch((error) => {
+        if (isSameSettingsScope()) {
+          const denied = isOrcaSettingsDeterministicallyDenied(error);
+          const code = classifySyncErrorCode(error);
+          const warnTag = `${denied ? 'denied' : 'transient'}:${code}`;
+          if (denied && settingsClearSeqRef.current === attemptClearSeq) {
+            deniedSettingsRef.current = {
+              maker: attemptMaker,
+              deviceId: attemptDeviceId,
+              connectionEpoch: attemptEpoch,
+            };
+          }
+          if (lastSettingsWarnTagRef.current !== warnTag) {
+            lastSettingsWarnTagRef.current = warnTag;
+            console.warn('[orca-collab] collaboration settings read failed', {
+              source: 'team',
+              code,
+              denied,
+            });
+          }
+        }
+        return null;
+      });
     try {
       const [workers, settings] = await Promise.all([
-        makerRef.current.orca.listWorkers(leadSessionId),
-        includeSettings ? makerRef.current.orca.getCollaborationSettings().catch(() => null) : null,
+        attemptMaker.orca.listWorkers(leadSessionId),
+        includeSettings && !settingsDenied ? readSettings() : null,
       ]);
       if (generation !== generationRef.current) return;
       setSnapshot((current) => ({
@@ -246,7 +320,7 @@ export function useOrcaTeam(params: {
   }, [connectionEpoch, refresh]);
 
   useEffect(() => {
-    if (!deviceId || !leadSessionId) return undefined;
+    if (!deviceId || !leadSessionId || isScopedPeer(deviceId)) return undefined;
     return subscribeRemoteOrcaWorkerChanged((pushDeviceId, pushLeadSessionId) => {
       if (pushDeviceId === deviceId && pushLeadSessionId === leadSessionId) void refresh();
     });
@@ -518,17 +592,84 @@ export function useOrcaWorkerForm(params: {
         : current);
     }
   }, [maker, params.executionDevicesEnabled]);
+  const executionSettingsScopeRef = useRef<{
+    maker: MobileMakerTransport;
+    deviceId: string | null | undefined;
+    connectionEpoch: number | undefined;
+  }>({ maker, deviceId: taskHostDeviceId, connectionEpoch });
+  const deniedExecutionSettingsRef = useRef<{
+    maker: MobileMakerTransport;
+    deviceId: string | null | undefined;
+    connectionEpoch: number | undefined;
+  } | null>(null);
+  const lastExecutionSettingsWarnTagRef = useRef<string | null>(null);
+  const executionSettingsClearSeqRef = useRef(0);
+  if (
+    executionSettingsScopeRef.current.maker !== maker
+    || executionSettingsScopeRef.current.deviceId !== taskHostDeviceId
+    || executionSettingsScopeRef.current.connectionEpoch !== connectionEpoch
+  ) {
+    executionSettingsScopeRef.current = { maker, deviceId: taskHostDeviceId, connectionEpoch };
+    deniedExecutionSettingsRef.current = null;
+    lastExecutionSettingsWarnTagRef.current = null;
+    executionSettingsClearSeqRef.current += 1;
+  }
   useEffect(() => {
-    if (!active || !params.executionDevicesEnabled) {
+    if (!active || !params.executionDevicesEnabled || isScopedPeer(taskHostDeviceId)) {
       setExecutionDevicesLoading(false);
       return undefined;
     }
     let cancelled = false;
     setExecutionDevicesLoading(true);
     setExecutionDevicesError(null);
+    const attemptMaker = maker;
+    const attemptDeviceId = taskHostDeviceId;
+    const attemptEpoch = connectionEpoch;
+    const attemptClearSeq = executionSettingsClearSeqRef.current;
+    const isSameExecutionSettingsScope = () =>
+      executionSettingsScopeRef.current.maker === attemptMaker
+      && executionSettingsScopeRef.current.deviceId === attemptDeviceId
+      && executionSettingsScopeRef.current.connectionEpoch === attemptEpoch;
+    const settingsDenied = deniedExecutionSettingsRef.current !== null
+      && deniedExecutionSettingsRef.current.maker === attemptMaker
+      && deniedExecutionSettingsRef.current.deviceId === attemptDeviceId
+      && deniedExecutionSettingsRef.current.connectionEpoch === attemptEpoch;
+    const readSettings = () => Promise.resolve()
+      .then(() => attemptMaker.orca.getCollaborationSettings?.())
+      .then((value) => {
+        if (isSameExecutionSettingsScope()) {
+          deniedExecutionSettingsRef.current = null;
+          lastExecutionSettingsWarnTagRef.current = null;
+          executionSettingsClearSeqRef.current += 1;
+        }
+        return value;
+      })
+      .catch((error) => {
+        if (isSameExecutionSettingsScope()) {
+          const denied = isOrcaSettingsDeterministicallyDenied(error);
+          const code = classifySyncErrorCode(error);
+          const warnTag = `${denied ? 'denied' : 'transient'}:${code}`;
+          if (denied && executionSettingsClearSeqRef.current === attemptClearSeq) {
+            deniedExecutionSettingsRef.current = {
+              maker: attemptMaker,
+              deviceId: attemptDeviceId,
+              connectionEpoch: attemptEpoch,
+            };
+          }
+          if (lastExecutionSettingsWarnTagRef.current !== warnTag) {
+            lastExecutionSettingsWarnTagRef.current = warnTag;
+            console.warn('[orca-collab] collaboration settings read failed', {
+              source: 'worker-form',
+              code,
+              denied,
+            });
+          }
+        }
+        return null;
+      });
     void Promise.all([
-      maker.orca.listExecutionDevices(),
-      Promise.resolve().then(() => maker.orca.getCollaborationSettings?.()).catch(() => null),
+      attemptMaker.orca.listExecutionDevices(),
+      settingsDenied ? Promise.resolve(null) : readSettings(),
     ])
       .then(([value, settings]) => {
         if (cancelled) return;
@@ -544,7 +685,7 @@ export function useOrcaWorkerForm(params: {
       })
       .finally(() => { if (!cancelled) setExecutionDevicesLoading(false); });
     return () => { cancelled = true; };
-  }, [active, connectionEpoch, maker, params.executionDevicesEnabled]);
+  }, [active, connectionEpoch, maker, params.executionDevicesEnabled, taskHostDeviceId]);
 
   useEffect(() => {
     formEpochRef.current += 1;

@@ -3,6 +3,8 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 
 const mocks = vi.hoisted(() => ({
   listWorkersByLead: vi.fn(),
@@ -38,6 +40,7 @@ import {
   getAllWorkerProjectionVersion,
   getWorkerProjectionSnapshot,
   listRetainedWorkerProjections,
+  refreshWorkerCreationState,
   retainWorkerProjection,
   revalidateActiveWorkerSettings,
   revalidateActiveWorkersProjection,
@@ -88,6 +91,7 @@ describe('useWorkers / worker projection store', () => {
   beforeEach(() => {
     clearWorkersCache();
     vi.clearAllMocks();
+    mocks.getCollaborationSettings.mockReset();
     vi.useRealTimers();
     __setWorkerProjectionCoalesceMsForTest(100);
     __resetWorkerAttentionStoreForTest();
@@ -742,5 +746,243 @@ describe('useWorkers / worker projection store', () => {
 
     expect(renders).toBe(baselineRenders);
     expect(hook.result.current.workers).toBe(baselineWorkers);
+  });
+
+  it('skips collaboration settings reads for shared-task host leads without hitting the host or local IPC', async () => {
+    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+    const peer = sharedTaskHostPeer('shared-settings', 'host-device');
+    remoteProjectsStore.setDeviceSessions(peer, 'Host', [leadSession('shared-settings-lead')]);
+    mocks.isRemoteSessionSticky.mockReturnValue(true);
+
+    try {
+      const first = await revalidateActiveWorkerSettings('shared-settings-lead');
+      const second = await revalidateActiveWorkerSettings('shared-settings-lead');
+      const creation = await refreshWorkerCreationState('shared-settings-lead');
+
+      expect(first).toEqual({ status: 'failed', hardLimit: null });
+      expect(second).toEqual({ status: 'failed', hardLimit: null });
+      expect(creation).toMatchObject({ status: 'failed', hardLimit: null, workers: [] });
+      expect(mocks.getCollaborationSettings).not.toHaveBeenCalled();
+    } finally {
+      remoteProjectsStore.setDeviceSessions(peer, 'Host', []);
+      __resetStickySessionOriginForTest();
+    }
+  });
+
+  it('short-circuits deterministic permission denials per remote peer until reconnect, control change, or account switch while retrying transient failures', async () => {
+    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+    const reopenListeners = new Set<(payload: { deviceId: string }) => void>();
+    const controlListeners = new Set<(payload: { deviceId: string; enabled: boolean; disabledControlDeviceIds: string[] }) => void>();
+    Object.assign((window as unknown as { electronAPI: Record<string, unknown> }).electronAPI, {
+      deviceLink: {
+        onPeerLinkReopened: (cb: (payload: { deviceId: string }) => void) => {
+          reopenListeners.add(cb);
+          return () => reopenListeners.delete(cb);
+        },
+        onControlTargetChanged: (cb: (payload: { deviceId: string; enabled: boolean; disabledControlDeviceIds: string[] }) => void) => {
+          controlListeners.add(cb);
+          return () => controlListeners.delete(cb);
+        },
+      },
+    });
+    remoteProjectsStore.setDeviceSessions('dev-denied', 'Denied Mac', [leadSession('remote-denied-lead')]);
+    remoteProjectsStore.setDeviceSessions('dev-transient', 'Flaky Mac', [leadSession('remote-flaky-lead')]);
+    mocks.isRemoteSessionSticky.mockReturnValue(true);
+
+    try {
+      mocks.getCollaborationSettings
+        .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Shared task request denied'))
+        .mockResolvedValueOnce({ workerSoftLimit: 4, workerHardLimit: 9 })
+        .mockRejectedValueOnce(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel not allowed remotely'))
+        .mockResolvedValueOnce({ workerSoftLimit: 5, workerHardLimit: 11 })
+        .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] denied'))
+        .mockResolvedValueOnce({ workerSoftLimit: 6, workerHardLimit: 12 });
+
+      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
+      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
+      expect(await refreshWorkerCreationState('remote-denied-lead')).toMatchObject({ status: 'failed', hardLimit: null });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(1);
+
+      for (const cb of reopenListeners) cb({ deviceId: 'dev-denied' });
+      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({
+        status: 'applied',
+        hardLimit: 9,
+        softLimit: 4,
+      });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(2);
+
+      clearWorkersCache('remote-denied-lead');
+      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
+      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(3);
+
+      for (const cb of controlListeners) {
+        cb({ deviceId: 'dev-denied', enabled: true, disabledControlDeviceIds: [] });
+      }
+      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({
+        status: 'applied',
+        hardLimit: 11,
+        softLimit: 5,
+      });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(4);
+
+      clearWorkersCache('remote-denied-lead');
+      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
+      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(5);
+
+      setDataOwnerGeneration('next-owner');
+      expect(await revalidateActiveWorkerSettings('remote-denied-lead')).toEqual({
+        status: 'applied',
+        hardLimit: 12,
+        softLimit: 6,
+      });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(6);
+
+      mocks.getCollaborationSettings.mockClear();
+      mocks.getCollaborationSettings
+        .mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] timed out'))
+        .mockResolvedValueOnce({ workerSoftLimit: 2, workerHardLimit: 7 });
+
+      expect(await revalidateActiveWorkerSettings('remote-flaky-lead')).toEqual({ status: 'failed', hardLimit: null });
+      expect(await revalidateActiveWorkerSettings('remote-flaky-lead')).toEqual({
+        status: 'applied',
+        hardLimit: 7,
+        softLimit: 2,
+      });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(2);
+    } finally {
+      remoteProjectsStore.setDeviceSessions('dev-denied', 'Denied Mac', []);
+      remoteProjectsStore.setDeviceSessions('dev-transient', 'Flaky Mac', []);
+      __resetStickySessionOriginForTest();
+    }
+  });
+
+  it('ignores a late permission denial after a newer settings read on the same peer succeeded', async () => {
+    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+    const reopenListeners = new Set<(payload: { deviceId: string }) => void>();
+    Object.assign((window as unknown as { electronAPI: Record<string, unknown> }).electronAPI, {
+      deviceLink: {
+        onPeerLinkReopened: (cb: (payload: { deviceId: string }) => void) => {
+          reopenListeners.add(cb);
+          return () => reopenListeners.delete(cb);
+        },
+      },
+    });
+    remoteProjectsStore.setDeviceSessions('dev-race', 'Race Mac', [
+      leadSession('race-lead-a'),
+      leadSession('race-lead-b'),
+    ]);
+    mocks.isRemoteSessionSticky.mockReturnValue(true);
+
+    try {
+      let rejectOld!: (error: Error) => void;
+      const oldRequest = new Promise<unknown>((_resolve, reject) => {
+        rejectOld = reject;
+      });
+      mocks.getCollaborationSettings
+        .mockReturnValueOnce(oldRequest)
+        .mockResolvedValueOnce({ workerSoftLimit: 3, workerHardLimit: 8 })
+        .mockResolvedValueOnce({ workerSoftLimit: 3, workerHardLimit: 8 });
+
+      const firstPromise = revalidateActiveWorkerSettings('race-lead-a');
+      const secondResult = await revalidateActiveWorkerSettings('race-lead-b');
+      expect(secondResult).toEqual({ status: 'applied', hardLimit: 8, softLimit: 3 });
+
+      rejectOld(new Error('[PERMISSION_DENIED] stale denial'));
+      await firstPromise;
+
+      const thirdResult = await revalidateActiveWorkerSettings('race-lead-a');
+      expect(thirdResult).toEqual({ status: 'applied', hardLimit: 8, softLimit: 3 });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(3);
+    } finally {
+      remoteProjectsStore.setDeviceSessions('dev-race', 'Race Mac', []);
+      __resetStickySessionOriginForTest();
+    }
+  });
+
+  it('ignores a late settings success from an older epoch and preserves unrelated denied peers across bounded eviction', async () => {
+    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+    const reopenListeners = new Set<(payload: { deviceId: string }) => void>();
+    Object.assign((window as unknown as { electronAPI: Record<string, unknown> }).electronAPI, {
+      deviceLink: {
+        onPeerLinkReopened: (cb: (payload: { deviceId: string }) => void) => {
+          reopenListeners.add(cb);
+          return () => reopenListeners.delete(cb);
+        },
+      },
+    });
+    remoteProjectsStore.setDeviceSessions('dev-stale-ok', 'Stale OK Mac', [
+      leadSession('stale-ok-lead-a'),
+      leadSession('stale-ok-lead-b'),
+    ]);
+    remoteProjectsStore.setDeviceSessions('dev-keep-denied', 'Keep Denied Mac', [
+      leadSession('keep-denied-lead'),
+    ]);
+    remoteProjectsStore.setDeviceSessions('dev-evicted-race', 'Evicted Race Mac', [
+      leadSession('evicted-race-a'),
+      leadSession('evicted-race-b'),
+    ]);
+    mocks.isRemoteSessionSticky.mockReturnValue(true);
+
+    try {
+      let resolveOldSuccess!: (value: unknown) => void;
+      const oldSuccess = new Promise<unknown>((resolve) => {
+        resolveOldSuccess = resolve;
+      });
+      mocks.getCollaborationSettings
+        .mockReturnValueOnce(oldSuccess)
+        .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] denied in new epoch'));
+
+      const oldPromise = revalidateActiveWorkerSettings('stale-ok-lead-a');
+      for (const cb of reopenListeners) cb({ deviceId: 'dev-stale-ok' });
+      expect(await revalidateActiveWorkerSettings('stale-ok-lead-b')).toEqual({ status: 'failed', hardLimit: null });
+
+      resolveOldSuccess({ workerSoftLimit: 3, workerHardLimit: 8 });
+      await oldPromise;
+
+      expect(await revalidateActiveWorkerSettings('stale-ok-lead-b')).toEqual({ status: 'failed', hardLimit: null });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(2);
+
+      mocks.getCollaborationSettings.mockReset();
+      mocks.getCollaborationSettings.mockRejectedValueOnce(new Error('[PERMISSION_DENIED] denied peer'));
+      expect(await revalidateActiveWorkerSettings('keep-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(1);
+
+      let rejectEvictedOld!: (error: Error) => void;
+      const evictedOld = new Promise<unknown>((_resolve, reject) => { rejectEvictedOld = reject; });
+      mocks.getCollaborationSettings
+        .mockReturnValueOnce(evictedOld)
+        .mockResolvedValueOnce({ workerSoftLimit: 2, workerHardLimit: 5 })
+        .mockResolvedValueOnce({ workerSoftLimit: 2, workerHardLimit: 6 });
+
+      const evictedOldPromise = revalidateActiveWorkerSettings('evicted-race-a');
+      expect(await revalidateActiveWorkerSettings('evicted-race-b')).toEqual({
+        status: 'applied',
+        hardLimit: 5,
+        softLimit: 2,
+      });
+
+      for (let i = 0; i < 270; i += 1) {
+        for (const cb of reopenListeners) cb({ deviceId: `other-peer-${i}` });
+      }
+
+      expect(await revalidateActiveWorkerSettings('keep-denied-lead')).toEqual({ status: 'failed', hardLimit: null });
+
+      rejectEvictedOld(new Error('[PERMISSION_DENIED] stale after eviction'));
+      await evictedOldPromise;
+
+      expect(await revalidateActiveWorkerSettings('evicted-race-a')).toEqual({
+        status: 'applied',
+        hardLimit: 6,
+        softLimit: 2,
+      });
+      expect(mocks.getCollaborationSettings).toHaveBeenCalledTimes(4);
+    } finally {
+      remoteProjectsStore.setDeviceSessions('dev-stale-ok', 'Stale OK Mac', []);
+      remoteProjectsStore.setDeviceSessions('dev-keep-denied', 'Keep Denied Mac', []);
+      remoteProjectsStore.setDeviceSessions('dev-evicted-race', 'Evicted Race Mac', []);
+      __resetStickySessionOriginForTest();
+    }
   });
 });
