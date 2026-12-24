@@ -817,6 +817,59 @@ describe('string-array reasoning effort declarations', () => {
     expect(model.discoveredMetadata?.efforts).toBeUndefined();
   });
 
+  it.each([
+    ['reasoning.supportedEfforts', { reasoning: { supportedEfforts: ['future'] } }, undefined],
+    ['reasoning.supported_efforts', { reasoning: { supported_efforts: ['future'] } }, undefined],
+    ['record.supported_efforts', { supported_efforts: ['future'] }, undefined],
+    ['Vercel reasoning_options', { type: 'language', reasoning_options: [{ type: 'effort', values: ['future'] }] }, vercelUrl],
+    ['OpenCode Go effort', { capabilities: { reasoning: { supported: true, effort: ['future'] } } }, 'https://opencode.ai/zen/go/v1/models'],
+    ['OpenCode Go malformed effort', { capabilities: { reasoning: { supported: true, effort: ['low', 42] } } }, 'https://opencode.ai/zen/go/v1/models'],
+    ['supported_reasoning_levels objects', { supported_reasoning_levels: [{ effort: 'future' }] }, undefined],
+    ['supported_reasoning_levels strings', { supported_reasoning_levels: ['future'] }, undefined],
+    ['supported_reasoning_levels malformed', { supported_reasoning_levels: [{ other: 'future' }] }, undefined],
+    ['reasoningEfforts objects', { reasoningEfforts: [{ value: 'future' }] }, undefined],
+    ['reasoningEfforts malformed', { reasoningEfforts: [{ label: 'High' }] }, undefined],
+  ])('does not let reasoning_levels override invalid or unknown higher-priority %s', (_name, fields, sourceUrl) => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', ...fields, reasoning_levels: ['ultra'] }] }, sourceUrl)!;
+    expect(model.discoveredMetadata?.efforts).toBeUndefined();
+  });
+
+  it.each([
+    ['supported_reasoning_levels', { supported_reasoning_levels: ['future'] }],
+    ['reasoning_levels', { reasoning_levels: ['future'] }],
+  ])('does not leak supportsReasoning from lower-priority %s when a higher field is declared', (_name, lower) => {
+    const id = 'x';
+    const [model] = parseModelsListResponse({ data: [{ id,
+      reasoning: { supportedEfforts: ['low', 42] }, ...lower }] })!;
+    expect(model.discoveredMetadata).toEqual({});
+    const saved: ProviderRuntimeModelConfig[] = [
+      { id, name: id, discoveredMetadata: { efforts: ['high'], defaultEffort: 'high' } },
+    ];
+    expect(mergeDiscoveredRuntimeModels(saved, [model])[0].discoveredMetadata)
+      .toMatchObject({ efforts: ['high'], defaultEffort: 'high' });
+  });
+
+  it('does not leak supportsReasoning from reasoning_levels when supported_reasoning_levels or Vercel effort values win', () => {
+    const [supported] = parseModelsListResponse({ data: [{ id: 'x',
+      supported_reasoning_levels: [{ effort: 'high' }], reasoning_levels: ['future'] }] })!;
+    expect(supported.discoveredMetadata).toEqual({ efforts: ['high'] });
+    const [vercel] = parseModelsListResponse({ data: [{ id: 'x', type: 'language',
+      reasoning_options: [{ type: 'effort', values: ['future'] }], reasoning_levels: ['future'] }] }, vercelUrl)!;
+    expect(vercel.discoveredMetadata).toEqual({ mode: 'chat' });
+    const [sub2api] = parseModelsListResponse({ data: [{ id: 'x',
+      reasoningEfforts: [{ value: 'future' }], reasoning_levels: ['future'] }] })!;
+    expect(sub2api.discoveredMetadata).toEqual({});
+  });
+
+  it('does not let lower-priority reasoning declarations override unknown supported_reasoning_levels or reasoningEfforts', () => {
+    const [supported] = parseModelsListResponse({ data: [{ id: 'x',
+      supported_reasoning_levels: ['future'], reasoningEfforts: [{ value: 'high' }], reasoning: false }] })!;
+    expect(supported.discoveredMetadata).toEqual({ supportsReasoning: true });
+    const [sub2api] = parseModelsListResponse({ data: [{ id: 'x',
+      reasoningEfforts: [{ value: 'future' }], reasoning: false }] })!;
+    expect(sub2api.discoveredMetadata).toEqual({});
+  });
+
   it('keeps a known defaultEffort and drops an unknown one alongside normalized levels', () => {
     const [model] = parseModelsListResponse({ data: [{ id: 'x',
       reasoning: { supportedEfforts: ['low', 'future'], defaultEffort: 'future' } }] })!;

@@ -335,7 +335,7 @@ export function parseModelsListResponse(
     const goEfforts = goReasoning?.supported === false ? []
       : goReasoning?.supported === true && Array.isArray(goReasoning.effort) &&
         goReasoning.effort.every((level: unknown) => typeof level === "string")
-        ? declaredReasoningEfforts(goReasoning.effort, "effort") ?? undefined : undefined;
+        ? declaredReasoningEfforts(goReasoning.effort, "effort") : undefined;
     const architecture = record.architecture as
       { input_modalities?: unknown; output_modalities?: unknown } | undefined;
     const reasoning = record.reasoning as
@@ -393,9 +393,11 @@ export function parseModelsListResponse(
     const openCodeGroup = openCode && typeof record.type === 'string'
       ? record.type === 'chat' ? categorize(id) : openCodeModelGroups.get(record.type)
       : undefined;
-    const supportedLevels = declaredReasoningEfforts(record.supported_reasoning_levels, "effort");
-    let declaredEfforts: ModelEffort[] | undefined;
-    if (goEfforts !== undefined) {
+    let supportedLevels: ModelEffort[] | null | undefined;
+    let fallbackLevels: ModelEffort[] | null | undefined;
+    let declaredEfforts: ModelEffort[] | null | undefined;
+    if (goEfforts !== undefined ||
+      (goReasoning?.supported === true && goReasoning.effort !== undefined && goReasoning.effort !== null)) {
       declaredEfforts = goEfforts;
     } else if (reasoning?.supportedEfforts !== undefined && reasoning.supportedEfforts !== null) {
       declaredEfforts = declaredStringEfforts(reasoning.supportedEfforts);
@@ -404,24 +406,36 @@ export function parseModelsListResponse(
     } else if (record.supported_efforts !== undefined && record.supported_efforts !== null) {
       declaredEfforts = declaredStringEfforts(record.supported_efforts);
     } else {
-      declaredEfforts = supportedLevels
-        ?? (record.supportsReasoningEffort === false
-          ? [] : declaredReasoningEfforts(record.reasoningEfforts, "value") ?? undefined);
+      supportedLevels = declaredReasoningEfforts(record.supported_reasoning_levels, "effort");
+      if (supportedLevels !== undefined) {
+        declaredEfforts = supportedLevels;
+      } else if (record.supportsReasoningEffort === false) {
+        declaredEfforts = [];
+      } else {
+        declaredEfforts = declaredReasoningEfforts(record.reasoningEfforts, "value");
+      }
+      let hasVercelEffortValues = false;
       if (declaredEfforts === undefined && isVercel && Array.isArray(record.reasoning_options)) {
         const effortOption = record.reasoning_options.find((option: unknown) =>
           option && typeof option === 'object' && (option as { type?: unknown }).type === 'effort');
         const values = (effortOption as { values?: unknown } | undefined)?.values;
         if (values !== undefined && values !== null) {
           declaredEfforts = declaredStringEfforts(values);
+          hasVercelEffortValues = true;
         } else if (record.reasoning === false || info.supports_reasoning === false) {
           declaredEfforts = [];
         }
       } else if (declaredEfforts === undefined && (record.reasoning === false || info.supports_reasoning === false)) {
         declaredEfforts = [];
       }
+      if (declaredEfforts === undefined && !hasVercelEffortValues &&
+        (record.supported_reasoning_levels === undefined || record.supported_reasoning_levels === null) &&
+        (record.reasoningEfforts === undefined || record.reasoningEfforts === null) &&
+        record.efforts === undefined && record.supportsReasoning !== false) {
+        fallbackLevels = declaredReasoningEfforts(record.reasoning_levels);
+        declaredEfforts = fallbackLevels;
+      }
     }
-    const fallbackLevels = declaredEfforts === undefined && record.efforts === undefined && record.supportsReasoning !== false
-      ? declaredReasoningEfforts(record.reasoning_levels) : undefined;
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
@@ -449,7 +463,7 @@ export function parseModelsListResponse(
       supportsReasoning: goReasoning?.supported,
       reasoningOffEffort: goReasoning?.supported === true && goEfforts !== undefined &&
         Array.isArray(goReasoning.effort) && goReasoning.effort.includes("none") ? "none" : undefined,
-      efforts: declaredEfforts ?? fallbackLevels ?? undefined,
+      efforts: declaredEfforts ?? undefined,
       supportsToolCalls: Array.isArray(record.supported_parameters)
         ? record.supported_parameters.includes("tools")
         : info.supports_function_calling ?? capabilities.trained_for_tool_use ??
