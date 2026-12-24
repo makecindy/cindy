@@ -155,6 +155,65 @@ export function focusedSidebarAnchor(list: HTMLElement): Element | null {
   return row && list.contains(row) ? row : null;
 }
 
+const COARSE_SCAN_MIN_ROWS = 48;
+const BELOW_VIEWPORT_STOP_STREAK = 4;
+const PAINT_ONLY_SIMPLE_VARIANT = /^(?:hover|focus|focus-visible|active|enabled|dark|group-hover(?:\/[\w-]+)?|data-\[[^\]]+\])$/;
+const PAINT_ONLY_CLASS_TOKEN =
+  /^!?(?:bg-|shadow(?:$|-[^\s]+)|ring(?:$|-[^\s]+)|opacity-|saturate-|fill-|stroke-|border-(?:sidebar-|foreground|muted-foreground|primary|secondary|accent|destructive|transparent|current|\[var\(--|\[color-mix\()|text-(?:foreground|muted-foreground|sidebar-|primary|secondary|accent|destructive|white|black|transparent|current|\[var\(--|\[color-mix\()|\[--(?:task-tag-ring-bg|button-face-bg):[^\]]+\]$)/;
+
+function splitVariantPrefix(token: string): string | null {
+  let cursor = 0;
+  while (cursor < token.length) {
+    let depth = 0;
+    let colon = -1;
+    for (let i = cursor; i < token.length; i += 1) {
+      const ch = token[i];
+      if (ch === '[') depth += 1;
+      else if (ch === ']' && depth > 0) depth -= 1;
+      else if (ch === ':' && depth === 0) {
+        colon = i;
+        break;
+      }
+    }
+    if (colon === -1) return token.slice(cursor);
+    const variant = token.slice(cursor, colon);
+    const allowedArbitrary = variant.startsWith('[&') && variant.endsWith(']');
+    if (!allowedArbitrary && !PAINT_ONLY_SIMPLE_VARIANT.test(variant)) return null;
+    cursor = colon + 1;
+  }
+  return null;
+}
+
+function isPaintOnlyClassToken(token: string): boolean {
+  const base = splitVariantPrefix(token);
+  return base !== null && PAINT_ONLY_CLASS_TOKEN.test(base);
+}
+
+function isPaintOnlyClassMutation(previousClass: string, nextClass: string): boolean {
+  if (previousClass === nextClass) return true;
+  const prevTokens = new Set(previousClass.trim().split(/\s+/).filter(Boolean));
+  const nextTokens = new Set(nextClass.trim().split(/\s+/).filter(Boolean));
+  for (const token of prevTokens) {
+    if (!nextTokens.has(token) && !isPaintOnlyClassToken(token)) return false;
+  }
+  for (const token of nextTokens) {
+    if (!prevTokens.has(token) && !isPaintOnlyClassToken(token)) return false;
+  }
+  return true;
+}
+
+export function hasSidebarLayoutMutation(records: readonly MutationRecord[]): boolean {
+  for (const record of records) {
+    if (record.type === 'childList' || record.type === 'characterData') return true;
+    if (record.type !== 'attributes') return true;
+    if (record.attributeName !== 'class') return true;
+    if (!(record.target instanceof Element)) return true;
+    const nextClass = record.target.getAttribute('class') ?? '';
+    if (!isPaintOnlyClassMutation(record.oldValue ?? '', nextClass)) return true;
+  }
+  return false;
+}
+
 export function captureSidebarScrollSnapshot(
   list: HTMLElement,
   input: { pointerClientY: number | null; preferredElement: Element | null },
@@ -165,19 +224,58 @@ export function captureSidebarScrollSnapshot(
   const viewportHeight = list.clientHeight;
   const visibleRows: ScrollAnchorRow[] = [];
   const elements = new Map<string, Element>();
+  const capturedElements = new Set<Element>();
   const measure = measureSidebarRow(list, listTop);
   let preferredKey: string | null = null;
-  const capture = (element: Element) => {
-    const row = measure(element);
-    if (!row || (row.clip?.bottom ?? row.bottom) <= 0 || (row.clip?.top ?? row.top) >= viewportHeight) return;
+  const recordVisible = (element: Element, row: Omit<ScrollAnchorRow, 'key'>) => {
+    if (capturedElements.has(element)) return;
+    if ((row.clip?.bottom ?? row.bottom) <= 0 || (row.clip?.top ?? row.top) >= viewportHeight) return;
     const key = String(visibleRows.length);
+    capturedElements.add(element);
     elements.set(key, element);
     visibleRows.push({ key, ...row });
     if (element === input.preferredElement) preferredKey = key;
   };
-  for (const row of keyedRows(list)) capture(row);
+  const rows = keyedRows(list);
+  let startIndex = 0;
+  if (rows.length > COARSE_SCAN_MIN_ROWS) {
+    const stride = Math.max(8, Math.floor(Math.sqrt(rows.length)));
+    for (let probe = stride - 1; probe < rows.length; probe += stride) {
+      const measured = measure(rows[probe]);
+      if (!measured) continue;
+      if ((measured.clip?.bottom ?? measured.bottom) <= 0) {
+        startIndex = probe + 1;
+      } else {
+        break;
+      }
+    }
+  }
+  let belowViewportStreak = 0;
+  for (let i = startIndex; i < rows.length; i += 1) {
+    const element = rows[i];
+    const row = measure(element);
+    if (!row) continue;
+    const visibleTop = row.clip?.top ?? row.top;
+    const visibleBottom = row.clip?.bottom ?? row.bottom;
+    if (visibleBottom <= 0) {
+      belowViewportStreak = 0;
+      continue;
+    }
+    if (visibleTop >= viewportHeight) {
+      if (row.top >= viewportHeight) {
+        belowViewportStreak += 1;
+        if (belowViewportStreak >= BELOW_VIEWPORT_STOP_STREAK) break;
+      }
+      continue;
+    }
+    belowViewportStreak = 0;
+    recordVisible(element, row);
+  }
   const preferred = input.preferredElement;
-  if (preferred && !preferred.hasAttribute(SIDEBAR_SCROLL_KEY_ATTR)) capture(preferred);
+  if (preferred && !capturedElements.has(preferred)) {
+    const row = measure(preferred);
+    if (row) recordVisible(preferred, row);
+  }
   if (visibleRows.length === 0) return null;
   return {
     visibleRows,
@@ -191,19 +289,32 @@ export function captureSidebarScrollSnapshot(
 
 export function sidebarScrollCorrection(list: HTMLElement, snapshot: SidebarScrollSnapshot): number | null {
   const listTop = list.getBoundingClientRect().top;
-  const topsAfter = new Map<string, number>();
   const measure = measureSidebarRow(list, listTop);
-  for (const [key, element] of snapshot.elements) {
-    const row = measure(element);
-    if (row) topsAfter.set(key, row.top);
+  let shift: number | null = null;
+  if (snapshot.preferredKey !== null) {
+    const preferredElement = snapshot.elements.get(snapshot.preferredKey);
+    const preferredRow = preferredElement
+      ? snapshot.visibleRows.find((row) => row.key === snapshot.preferredKey)
+      : undefined;
+    if (preferredElement && preferredRow) {
+      const measured = measure(preferredElement);
+      if (measured) shift = measured.top - preferredRow.top;
+    }
   }
-  const shift = scrollAnchorShift({
-    visibleRows: snapshot.visibleRows,
-    topsAfter,
-    viewportHeight: snapshot.viewportHeight,
-    pointerOffset: snapshot.pointerOffset,
-    preferredKey: snapshot.preferredKey,
-  });
+  if (shift === null) {
+    const topsAfter = new Map<string, number>();
+    for (const [key, element] of snapshot.elements) {
+      const row = measure(element);
+      if (row) topsAfter.set(key, row.top);
+    }
+    shift = scrollAnchorShift({
+      visibleRows: snapshot.visibleRows,
+      topsAfter,
+      viewportHeight: snapshot.viewportHeight,
+      pointerOffset: snapshot.pointerOffset,
+      preferredKey: snapshot.preferredKey,
+    });
+  }
   if (shift === null || Math.abs(shift) < 1) return null;
   const next = correctedScrollTop({
     scrollTop: list.scrollTop,
