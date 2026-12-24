@@ -140,6 +140,7 @@ const CUSTOM_MCP_LIST_ENTRY_FIELDS = {
   url: 'required',
   headers: 'required',
   available: 'optional',
+  initializeIssue: 'optional',
 } as const satisfies ResultFields<CustomMcpListEntry>;
 
 const CUSTOM_MCP_LIST_RESULT_FIELDS = {
