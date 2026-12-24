@@ -238,12 +238,41 @@ enum WidgetState: Decodable {
     return nil
   }
 
-  func arranged(pinned: [String]?, hidden: [String]?) -> (state: WidgetState, pinnedCount: Int)? {
+  func arranged(pinned: [String]?, hidden: [String]?, allSubscriptions: Bool = false) -> (state: WidgetState, pinnedCount: Int)? {
     guard case .snapshot(let receivedAtMs, let deviceName, var snapshot) = self else { return nil }
     let overview = snapshot.overviewSources
     let pinnedKeys = (pinned ?? []).map(AccountKey.init(encoded:))
     let hiddenKeys = (hidden ?? []).map(AccountKey.init(encoded:))
     let accounts = snapshot.sources
+    if allSubscriptions {
+      let flat = accounts.filter { $0.kind == "subscription" }
+      guard !flat.isEmpty else { return nil }
+      let tree = overview ?? accounts
+      func leaves(_ key: AccountKey, in sources: [WidgetSource]) -> [String] {
+        key.matches(in: sources, accounts: accounts).flatMap { match in
+          match.node.nodes(where: { ($0.children ?? []).isEmpty }).flatMap { leaf in
+            [leaf.id, leaf.sourceId].compactMap { $0 }
+          }
+        }
+      }
+      var hiddenLeaves = Set(hiddenKeys.flatMap { leaves($0, in: tree) + leaves($0, in: flat) })
+      var shown = flat.filter { !hiddenLeaves.contains($0.id) && !hiddenLeaves.contains($0.sourceId ?? $0.id) }
+      if shown.isEmpty {
+        hiddenLeaves = []
+        shown = flat
+      }
+      var pinnedIDs: [String] = []
+      for key in pinnedKeys {
+        let ids = Set(leaves(key, in: tree) + leaves(key, in: flat))
+        for source in shown where ids.contains(source.id) || ids.contains(source.sourceId ?? source.id) {
+          if !pinnedIDs.contains(source.id) { pinnedIDs.append(source.id) }
+        }
+      }
+      let first = pinnedIDs.compactMap { id in shown.first(where: { $0.id == id }) }
+      let rows = first + shown.filter { !pinnedIDs.contains($0.id) }
+      snapshot.sources = rows.count == 1 ? rows.map { snapshot.detailed($0) } : rows
+      return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), first.count)
+    }
     let sources = pinnedKeys.isEmpty && hiddenKeys.isEmpty ? [] : snapshot.groupedSources ?? accounts
     var hiddenIDs = Set(hiddenKeys.flatMap { $0.matches(in: sources, accounts: accounts).map(\.node.id) })
     var shown = sources.compactMap { $0.pruned(hiding: hiddenIDs) }
@@ -378,8 +407,9 @@ struct WidgetExpansion {
   var page = 0
   let until: Date
 
-  static func scope(computer: String, family: String, pinned: [String]?, hidden: [String]?) -> String {
+  static func scope(computer: String, family: String, pinned: [String]?, hidden: [String]?, allSubscriptions: Bool = false) -> String {
     ([computer, family] + (pinned ?? []) + ["|"] + (hidden ?? [])).joined(separator: "\n")
+      + (allSubscriptions ? "\nall" : "")
   }
 
   static func current(scope: String, now: Date) -> WidgetExpansion? {
@@ -395,16 +425,23 @@ struct WidgetExpansion {
 
   static func updated(_ stored: [String: Any], path: [String], page: Int, scope: String, now: Date) -> [String: Any] {
     var next = stored.filter { live([$0.key: $0.value], now: now)[$0.key] != nil }
-    next[scope] = path.isEmpty ? nil : ["path": path, "at": now.timeIntervalSince1970, "page": max(0, page)]
+    let normalized = max(0, page)
+    if path.isEmpty && normalized == 0 {
+      next[scope] = nil
+    } else {
+      next[scope] = ["path": path, "at": now.timeIntervalSince1970, "page": normalized]
+    }
     return next
   }
 
   static func live(_ stored: [String: Any], now: Date) -> [String: WidgetExpansion] {
     stored.compactMapValues { value in
-      guard let entry = value as? [String: Any], let path = entry["path"] as? [String], !path.isEmpty,
+      guard let entry = value as? [String: Any], let path = entry["path"] as? [String],
             let at = entry["at"] as? Double else { return nil }
+      let page = entry["page"] as? Int ?? 0
+      guard !path.isEmpty || page > 0 else { return nil }
       let until = Date(timeIntervalSince1970: at + lifetime)
-      return until > now ? WidgetExpansion(path: path, page: entry["page"] as? Int ?? 0, until: until) : nil
+      return until > now ? WidgetExpansion(path: path, page: page, until: until) : nil
     }
   }
 }
