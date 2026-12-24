@@ -69,6 +69,31 @@ async function assertReadableDraft(editor, label) {
   assert.deepEqual(problems, [], `${label}: markers must be visible beside their text`);
 }
 
+async function assertSentenceOrder(editor, sentence, rightToLeft) {
+  const misplaced = await editor.evaluate((root, { sentence, rightToLeft }) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const characters = [];
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      for (let i = 0; i < node.length; i++) characters.push({ node, i });
+    }
+    const text = characters.map(({ node, i }) => node.data[i]).join('');
+    const left = index => {
+      const { node, i } = characters[index];
+      const range = document.createRange();
+      range.setStart(node, i); range.setEnd(node, i + 1);
+      return range.getBoundingClientRect().left;
+    };
+    const wrong = [];
+    for (let start = text.indexOf(sentence); start >= 0; start = text.indexOf(sentence, start + 1)) {
+      const first = left(start), end = left(start + sentence.length - 1);
+      if (rightToLeft ? end >= first : end <= first) wrong.push({ first, end });
+    }
+    return wrong;
+  }, { sentence, rightToLeft });
+  assert.deepEqual(misplaced, [], `sentence must keep its own reading order: ${sentence}`);
+}
+
 export default {
   name: 'chat-bidi', entry: './fixture.tsx', viewport: { width: 760, height: 1200 },
   real: 'UserMessage, MarkdownRenderer, RichAnswer, streaming and ChatInput/Tiptap text layout',
@@ -473,7 +498,7 @@ export default {
     if (ui.case === 'list-monospace') {
       const editor = page.locator('.ProseMirror');
       await editor.evaluate(e => { e.style.fontFamily = 'Menlo, Consolas, "DejaVu Sans Mono", monospace'; });
-      for (const start of [1, 10, 100000]) {
+      for (const start of [100000, 10, 1]) {
         await clearDraft(editor);
         await editor.pressSequentially(`${start}. `);
         await page.keyboard.insertText(english);
@@ -517,6 +542,9 @@ export default {
         assert.equal(await editor.locator('p').first().evaluate(e => getComputedStyle(e).direction), name.slice(0, 3));
         await ui.capture(name);
         await assertReadableDraft(editor, name).catch(error => failures.push(error.message));
+        for (const sentence of [rtl, english]) {
+          await assertSentenceOrder(editor, sentence, sentence === rtl).catch(error => failures.push(`${name}: ${error.message}`));
+        }
       }
       assert.deepEqual(failures, [], failures.join('\n'));
       return;
