@@ -186,6 +186,7 @@ const STAY_CODEX_ERRORS: ReadonlyMap<string, ProviderGroupStayReason> = new Map(
 const USER_DECISION_TEXT = /\b(?:permission denied by (?:the )?user|user (?:denied|rejected|declined) (?:the )?(?:permission|request|tool))\b/i;
 const TOOL_FAILURE_TEXT = /\btool (?:execution|call) failed\b|\bworking directory is missing\b/i;
 const AUTH_TEXT = /\b(?:authentication[_ ](?:failed|error)|invalid[_ -]?(?:x-)?api[_ -]?key|unauthorized|not (?:logged in|authenticated)|login (?:has )?expired|oauth token (?:has )?expired|token (?:has been )?revoked)\b/i;
+const INVALID_AUTHENTICATION_TYPE = /(?:^\s*invalid_authentication_error\s*:|"type"\s*:\s*"invalid_authentication_error")/i;
 const LEADING_CODE = /^\s*\[([A-Z][A-Z0-9_]+)\]/;
 const REMOTE_CODE = /\[(REMOTE_AGENT_[A-Z_]+)\]/;
 const TASK_STATE_CODES = new Set([
@@ -294,6 +295,8 @@ export function decideProviderGroupFailure(
     || signals.codexErrorInfo === 'unauthorized'
     || signals.errorStatus === 401
     || AUTH_TEXT.test(message)
+    || (signals.errorStatus === undefined && (signals.sdkError === 'invalid_authentication_error'
+      || INVALID_AUTHENTICATION_TYPE.test(message)))
   ) {
     return switchTo('auth', null);
   }
