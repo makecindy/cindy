@@ -5182,6 +5182,8 @@
           "close": "Cerrar",
           "saved": "Estimación de precio API guardada",
           "invalid": "Ingrese precios de entrada y salida válidos y no negativos",
+          "invalidFields": "{{fields}}: ingrese un precio válido y no negativo",
+          "invalidSeparator": "{{fields}}: use un punto decimal en el precio, por ejemplo 0.8",
           "loadFailed": "No se pudo cargar la estimación del precio. Por favor inténtalo de nuevo.",
           "saveFailed": "No se pudo guardar la estimación del precio. Por favor inténtalo de nuevo.",
           "timeOfUse": "Tarifas por franja horaria (punta/valle)",
@@ -12871,6 +12873,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tarea {{cost}}",
     "sessionEstimateLabel": "Coste estimado de la tarea {{cost}}",
+    "sessionValueEstimateLabel": "Valor est. {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -22005,6 +22008,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Añadir carpeta como proyecto",
         "menu": "Menú del proyecto {{name}}",
         "previewFailed": "No se pudieron cargar las tareas de este proyecto. Vuelve a intentarlo.",
         "remotePreviewFailed": "No se pudieron leer las tareas del proyecto remoto. Comprueba la conexión y actualiza Cindy en el equipo remoto.",
@@ -23347,7 +23351,8 @@
         "finishSendToGroup": "Enviar al grupo de Cindy",
         "groupPickerPlaceholder": "Elegir grupo",
         "groupSenderAssistant": "@Cindy",
-        "device": "Equipo"
+        "device": "Equipo",
+        "timezone": "Zona horaria"
       },
       "runSession": {
         "label": "Tarea de ejecución",
@@ -23666,7 +23671,13 @@
       },
       "runSettings": "Ajustes de ejecución",
       "deviceOfflineWarning": "{{device}} está sin conexión. Tu borrador se conserva y podrás guardarlo al reconectarse.",
-      "remoteWorkingDirPlaceholder": "Introduce una ruta de carpeta en el equipo de destino"
+      "remoteWorkingDirPlaceholder": "Introduce una ruta de carpeta en el equipo de destino",
+      "timezone": {
+        "common": "Zonas horarias comunes",
+        "all": "Todas las zonas horarias",
+        "searchPlaceholder": "Buscar zonas horarias…",
+        "noResults": "No hay zonas horarias coincidentes"
+      }
     },
     "chips": {
       "selectProject": "Seleccionar proyecto",
@@ -29112,6 +29123,7 @@
       "retiredStrategies": "Ya no se ofrece",
       "effort": "Intensidad de razonamiento",
       "effortHint": "Valor predeterminado para fuentes que siguen la ruta; si un modelo no admite un nivel, usa el más cercano compatible.",
+      "autoEffortFollow": "Seguir el modelo",
       "weight": "Peso",
       "weightAria": "Peso de «{{name}}»",
       "invalidKey": "Clave API no válida",

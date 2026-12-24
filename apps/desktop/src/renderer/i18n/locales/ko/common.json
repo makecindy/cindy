@@ -5046,6 +5046,8 @@
           "close": "닫기",
           "saved": "API 가격 추정치를 저장했습니다",
           "invalid": "0 이상의 올바른 입력 및 출력 가격을 입력하세요",
+          "invalidFields": "{{fields}}: 0 이상의 올바른 가격을 입력하세요",
+          "invalidSeparator": "{{fields}}: 가격은 소수점(.)으로 입력하세요(예: 0.8)",
           "loadFailed": "가격 추정치를 불러오지 못했습니다. 다시 시도하세요.",
           "saveFailed": "가격 추정치를 저장하지 못했습니다. 다시 시도하세요.",
           "timeOfUse": "시간대별 요금 (피크/비피크)",
@@ -12704,6 +12706,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "작업 {{cost}}",
     "sessionEstimateLabel": "작업 예상 비용 {{cost}}",
+    "sessionValueEstimateLabel": "작업 추정치 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -21656,6 +21659,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "이 폴더를 프로젝트로 추가",
         "menu": "{{name}} 프로젝트 메뉴",
         "previewFailed": "이 프로젝트의 작업을 불러오지 못했습니다. 다시 시도하세요.",
         "remotePreviewFailed": "원격 프로젝트의 작업을 읽을 수 없습니다. 연결 상태와 원격 컴퓨터의 Cindy 버전을 확인하세요.",
@@ -22944,7 +22948,8 @@
         "finishSendToGroup": "그룹으로 전송",
         "groupPickerPlaceholder": "그룹 선택",
         "groupSenderAssistant": "@Cindy",
-        "device": "실행 기기"
+        "device": "실행 기기",
+        "timezone": "시간대"
       },
       "runSession": {
         "label": "실행 작업",
@@ -23263,7 +23268,13 @@
       },
       "runSettings": "실행 설정",
       "deviceOfflineWarning": "{{device}}가 오프라인입니다. 초안은 유지되며 다시 연결되면 저장할 수 있습니다.",
-      "remoteWorkingDirPlaceholder": "대상 컴퓨터의 폴더 경로 입력"
+      "remoteWorkingDirPlaceholder": "대상 컴퓨터의 폴더 경로 입력",
+      "timezone": {
+        "common": "자주 쓰는 시간대",
+        "all": "모든 시간대",
+        "searchPlaceholder": "시간대 검색…",
+        "noResults": "일치하는 시간대가 없습니다"
+      }
     },
     "chips": {
       "selectProject": "프로젝트 선택",
@@ -28597,6 +28608,7 @@
       "retiredStrategies": "더 이상 제공되지 않음",
       "effort": "추론 강도",
       "effortHint": "개별 설정이 없는 소스의 기본값입니다. 모델이 해당 단계를 지원하지 않으면 가장 가까운 지원 단계로 실행합니다.",
+      "autoEffortFollow": "모델 따르기",
       "weight": "가중치",
       "weightAria": "“{{name}}”의 가중치",
       "invalidKey": "유효하지 않은 API 키",

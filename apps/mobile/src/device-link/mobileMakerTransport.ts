@@ -754,7 +754,7 @@ export interface MobileMakerTransport {
       filter?: ScheduleListFilter,
       options?: { sessionBindings?: boolean; summaryOnly?: boolean },
     ): Promise<RemoteSchedule[]>;
-    get(id: string): Promise<RemoteSchedule>;
+    get(id: string, options?: { background?: boolean }): Promise<RemoteSchedule | null>;
     listTemplates(): Promise<RemoteScheduleTemplate[]>;
     createFromTemplate(
       input: RemoteScheduleCreateFromTemplateInput,
@@ -1739,7 +1739,7 @@ export function createMobileMakerTransport({
           "maker:schedule:list",
           options ? [filter ?? null, options] : filter ? [filter] : [],
         ),
-      get: (id) => call("maker:schedule:get", [id]),
+      get: (id, options) => call("maker:schedule:get", [id], undefined, options?.background),
       listTemplates: () => call("maker:schedule:list-templates"),
       createFromTemplate: (input) => {
         if (input.overrides?.preRunHook !== null) return call("maker:schedule:create-from-template", [input]);
