@@ -167,7 +167,7 @@ function createStandbyHarness(options: {
   const desktopPermissions = vi.fn(async () => options.daemonPermissions ?? { capture: true, control: true });
   const fetchStatus = vi.fn(async () => ({ activeRemoteDesktop: daemonLiveStatus }));
   const daemonCaps = options.daemonCaps ?? createDaemonCaps({ platform });
-  const requestDesktop = vi.fn(async (peer: string, req: unknown) => {
+  const requestDesktop = vi.fn(async (peer: string, req: unknown): Promise<unknown> => {
     const body = req as { op?: string; lease?: string };
     if (body.op === 'capabilities') return daemonCaps;
     if (body.op === 'start') {
@@ -956,6 +956,104 @@ describe('multi-display standby routing', () => {
     const secondLease = await queued;
     expect(firstLease.lease).toBe('daemon-lease-1');
     expect(secondLease.lease).toBe('daemon-lease-2');
+  });
+
+  it('merges sessions across embedded and standby daemon, force-stops both, and routes standalone lockScreen with embedded fallback', async () => {
+    const h = createStandbyHarness({ platform: 'darwin' });
+    await h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay');
+    await h.embedded.controller.request('viewer-embed', {
+      op: 'start',
+      displayId: 'live-screen',
+      screen: { plugin: 'sim', id: 'UDID-1' },
+    });
+
+    h.requestDesktop.mockImplementation(async (_peer: string, req: unknown) => {
+      const op = (req as { op?: string }).op;
+      if (op === 'sessions') {
+        return {
+          sessions: [
+            {
+              peerDeviceId: 'viewer-a',
+              displayIds: ['1'],
+              controlling: true,
+              kind: 'desktop' as const,
+            },
+          ],
+        };
+      }
+      if (op === 'forceStop') return { stopped: 1, locked: true };
+      if (op === 'lockScreen') throw new Error('INVALID_LEASE');
+      return { ok: true };
+    });
+
+    expect(await h.route('admin', { op: 'sessions' }, 'relay')).toEqual({
+      sessions: [
+        {
+          peerDeviceId: 'viewer-embed',
+          displayIds: ['live-screen:UDID-1'],
+          controlling: false,
+          kind: 'screen',
+        },
+        { peerDeviceId: 'viewer-a', displayIds: ['1'], controlling: true, kind: 'desktop' },
+      ],
+    });
+
+    expect(await h.route('admin', { op: 'forceStop', lockScreen: true }, 'relay')).toEqual({
+      stopped: 2,
+      locked: true,
+    });
+    expect(h.embedded.controller.activeLeases).toEqual([]);
+
+    expect(await h.route('admin', { op: 'lockScreen' }, 'relay')).toEqual({ locked: true });
+    expect(h.embedded.lockScreen).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates daemon auth/disabled errors on sessions and forceStop instead of falling back as victim peer', async () => {
+    const h = createStandbyHarness({ platform: 'darwin' });
+    await h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay');
+    const seenPeers: string[] = [];
+    h.requestDesktop.mockImplementation(async (peer: string, req: unknown) => {
+      seenPeers.push(`${peer}:${(req as { op?: string }).op}`);
+      throw new Error('DESKTOP_AUTHENTICATION_REQUIRED');
+    });
+
+    await expect(h.route('unauthed', { op: 'sessions' }, 'relay')).rejects.toThrow(
+      'DESKTOP_AUTHENTICATION_REQUIRED',
+    );
+    await expect(
+      h.route('unauthed', { op: 'forceStop', lockScreen: true }, 'relay'),
+    ).rejects.toThrow('DESKTOP_AUTHENTICATION_REQUIRED');
+    expect(seenPeers).toEqual(['unauthed:sessions', 'unauthed:forceStop']);
+  });
+
+  it('retries daemon forceStop without lockScreen on DESKTOP_LOCK_UNAVAILABLE and still marks displaced peers even if daemon clears session early', async () => {
+    const h = createStandbyHarness({ platform: 'linux' });
+    await h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay');
+    const ops: Array<{ op?: string; lockScreen?: boolean }> = [];
+    h.requestDesktop.mockImplementation(async (_peer: string, req: unknown) => {
+      const payload = req as { op?: string; lockScreen?: boolean };
+      ops.push(payload);
+      if (payload.op === 'forceStop' && payload.lockScreen === true) {
+        throw new Error('DESKTOP_LOCK_UNAVAILABLE');
+      }
+      if (payload.op === 'forceStop') {
+        h.setDaemonActive(null);
+        return { stopped: 1 };
+      }
+      return { ok: true };
+    });
+
+    expect(
+      await h.route('admin', { op: 'forceStop', peerDeviceId: 'viewer-a', lockScreen: true }, 'relay'),
+    ).toEqual({ stopped: 1, locked: true });
+    expect(ops).toEqual([
+      { op: 'forceStop', peerDeviceId: 'viewer-a', lockScreen: true },
+      { op: 'forceStop', peerDeviceId: 'viewer-a' },
+    ]);
+    expect(h.embedded.lockScreen).toHaveBeenCalledTimes(1);
+    await expect(
+      h.route('viewer-a', { op: 'start', displayId: '1', resume: true }, 'relay'),
+    ).rejects.toThrow('DESKTOP_STOPPED');
   });
 
   it('tracks all consecutive multiDisplay daemon leases in pendingDaemonSession before bridge updates for takeover and partial stop', async () => {

@@ -120,6 +120,41 @@ describe('buildHelpPrompt', () => {
     },
   );
 
+  it('explains progress card behavior consistently with the settings hint in the packaged help knowledge', () => {
+    const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'feishu-bot');
+    expect(docs).toHaveLength(1);
+    const prompt = buildHelpPrompt(history, 'en', 'claude-code', docs);
+    expect(prompt).toContain('Turn off the progress card to hide progress');
+    expect(prompt).toContain('Replies are usually sent in a new message after the work is finished');
+    expect(prompt).toContain(
+      'Before asking a question or requesting confirmation, some of the reply text may still be sent',
+    );
+    expect(prompt).toContain('You can still follow the task in Cindy');
+    expect(prompt).toContain('Questions and approval requests still arrive');
+    expect(prompt).not.toContain('receive the result in a new message when the task finishes');
+  });
+
+  it.each(['claude-code', 'codex'] as const)(
+    'packs cross-device automation preparation and manual assistance into the tools topic for %s',
+    (agentKind) => {
+      const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'tools');
+      expect(docs).toHaveLength(1);
+      const prompt = buildHelpPrompt(history, 'en', agentKind, docs);
+      expect(prompt).toContain('Remote Desktop');
+      expect(prompt).toContain('send_to_session');
+      expect(prompt).toContain('off by default');
+      expect(prompt).toContain('needs no extra system permission');
+      expect(prompt).toContain('started or restarted afterward');
+      expect(prompt).toContain('Claude Code fixes its MCP tool list at session start');
+      expect(prompt).toContain('manual sign-in or input');
+      expect(prompt).toContain('does not inherit paths from the source computer');
+      expect(prompt).toContain('results and files stay there');
+      expect(prompt).toContain('returned remote files and images');
+      expect(prompt).toContain('Git repository the target computer can reach');
+      expect(prompt).toContain('local files are not carried along with the message');
+    },
+  );
+
   it.each(['claude-code', 'codex'] as const)(
     'preserves enabled slash-command guidance in the packaged help knowledge for %s',
     (agentKind) => {
@@ -129,6 +164,9 @@ describe('buildHelpPrompt', () => {
       for (const command of ['/help', '/clear', '/cmd', '/issue', '/goal', '/workflows', '/jump-session']) {
         expect(prompt).toContain(command);
       }
+      const clear = prompt.split('\n').find((line) => line.includes('`/clear`'));
+      expect(clear).toContain('does not delete saved messages');
+      expect(clear).toContain('Queued messages that have not been sent may be discarded');
     },
   );
 });

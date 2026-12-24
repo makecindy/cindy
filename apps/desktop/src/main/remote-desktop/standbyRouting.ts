@@ -1,8 +1,13 @@
 import {
   desktopPermissionReady,
+  parseRemoteDesktopForceStopReply,
   parseRemoteDesktopRequest,
+  parseRemoteDesktopSessionsReply,
+  type RemoteDesktopActiveSession,
+  type RemoteDesktopForceStopReply,
   type RemoteDesktopLease,
   type RemoteDesktopCapabilities,
+  type RemoteDesktopSessionsReply,
 } from '@cindy/device-link';
 
 const TRACKED_LEASE_LIMIT = 64;
@@ -16,7 +21,13 @@ const ENDED_LEASE_ERRORS = new Set([
 
 export interface StandbyRemoteDesktopService {
   readonly isDesktopStandby: boolean;
-  readonly currentRemoteDesktop?: { lease: string; peer: string; leases?: string[] } | null;
+  readonly currentRemoteDesktop?: {
+    lease: string;
+    peer: string;
+    leases?: string[];
+    controlling?: boolean;
+    displayId?: string;
+  } | null;
   desktopPermissions(): Promise<{ capture: boolean; control: boolean }>;
   requestDesktop(peer: string, request: unknown): Promise<unknown>;
   fetchStatus?(): Promise<{ activeRemoteDesktop?: { lease: string; peer: string; leases?: string[] } | null }>;
@@ -74,6 +85,15 @@ function missingConfirmation(token: StartToken, result: unknown): boolean {
   const lease = result as Partial<RemoteDesktopLease> | null;
   return !readLeaseId(result) || lease?.controlling !== true || lease.privacyActive !== true ||
     lease.display?.id !== token.protectedDisplay || lease.screen !== undefined || lease.window !== undefined;
+}
+
+function isLegacyUnsupportedDaemonOpError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    message === 'INVALID_REQUEST'
+    || message === 'INVALID_LEASE'
+    || /\bCHANNEL_NOT_ALLOWED\b/.test(message)
+  );
 }
 
 export function mergeStandbyCapabilities(
@@ -490,6 +510,154 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     if (parsed.op === 'screens' || parsed.op === 'permissions') {
       return deps.requestEmbedded(peer, value, source);
     }
+    if (parsed.op === 'sessions') {
+      if (!deps.isAuthorized(peer)) throw new Error('DESKTOP_DISABLED');
+      syncEmbeddedKind();
+      const merged = new Map<string, RemoteDesktopActiveSession>();
+      const addSessions = (items: readonly RemoteDesktopActiveSession[]) => {
+        for (const item of items) {
+          const key = `${item.peerDeviceId}\0${item.kind}`;
+          const existing = merged.get(key);
+          if (existing) {
+            for (const id of item.displayIds) {
+              if (!existing.displayIds.includes(id)) existing.displayIds.push(id);
+            }
+            if (item.controlling) existing.controlling = true;
+            if (item.privacyActive) existing.privacyActive = true;
+          } else {
+            merged.set(key, { ...item, displayIds: [...item.displayIds] });
+          }
+        }
+      };
+      const embeddedReply = parseRemoteDesktopSessionsReply(
+        await deps.requestEmbedded(peer, value, source).catch((error) => {
+          if (isLegacyUnsupportedDaemonOpError(error)) return null;
+          throw error;
+        }),
+      );
+      if (embeddedReply) addSessions(embeddedReply.sessions);
+      const service = deps.getStandbyService();
+      if (service?.isDesktopStandby) {
+        let daemonSessions: RemoteDesktopActiveSession[] | null = null;
+        try {
+          const reply = parseRemoteDesktopSessionsReply(await service.requestDesktop(peer, value));
+          daemonSessions = reply ? reply.sessions : [];
+        } catch (error) {
+          if (!isLegacyUnsupportedDaemonOpError(error)) throw error;
+          const fallback = await resolveActiveDaemonSession(service).catch(() => null);
+          if (fallback) {
+            const raw =
+              service.currentRemoteDesktop?.peer === fallback.peer
+                ? service.currentRemoteDesktop
+                : null;
+            daemonSessions = [
+              {
+                peerDeviceId: fallback.peer,
+                displayIds: raw?.displayId ? [raw.displayId] : [],
+                controlling: raw?.controlling === true,
+                kind: 'desktop',
+              },
+            ];
+          }
+        }
+        if (daemonSessions) addSessions(daemonSessions);
+      }
+      return { sessions: [...merged.values()] } satisfies RemoteDesktopSessionsReply;
+    }
+    if (parsed.op === 'forceStop') {
+      if (!deps.isAuthorized(peer)) throw new Error('DESKTOP_DISABLED');
+      syncEmbeddedKind();
+      const targetPeer = parsed.peerDeviceId;
+      cancel(targetPeer);
+      const wantLock = parsed.lockScreen === true;
+      const stopPayload = {
+        op: 'forceStop' as const,
+        ...(targetPeer ? { peerDeviceId: targetPeer } : {}),
+      };
+      let totalStopped = 0;
+      let locked = false;
+      const embeddedBeforePeer = deps.embeddedPeer();
+      const embeddedReply = parseRemoteDesktopForceStopReply(
+        await deps.requestEmbedded(peer, stopPayload, source),
+      );
+      if (embeddedReply) {
+        totalStopped += embeddedReply.stopped;
+        if (embeddedReply.stopped > 0 && embeddedBeforePeer) {
+          rememberBounded(displacedPeers, embeddedBeforePeer);
+        }
+      }
+      const service = deps.getStandbyService();
+      if (service?.isDesktopStandby) {
+        const daemonBefore = activeDaemonSession(service);
+        const recordDaemonDisplaced = (
+          active: { lease: string; peer: string; leases?: string[] } | null,
+        ) => {
+          if (!active || (targetPeer && active.peer !== targetPeer)) return;
+          const leases = active.leases?.length ? active.leases : [active.lease];
+          for (const leaseId of leases) {
+            rememberBounded(displacedDaemonLeases, leaseId);
+            markDaemonLeaseInactive(leaseId);
+          }
+          removePendingDaemonLeases(service, leases);
+          rememberBounded(displacedPeers, active.peer);
+        };
+        const daemonPayload = {
+          ...stopPayload,
+          ...(wantLock ? { lockScreen: true as const } : {}),
+        };
+        try {
+          const daemonReply = parseRemoteDesktopForceStopReply(
+            await service.requestDesktop(peer, daemonPayload),
+          );
+          if (daemonReply) {
+            totalStopped += daemonReply.stopped;
+            if (daemonReply.locked === true) locked = true;
+          }
+          recordDaemonDisplaced(daemonBefore ?? activeDaemonSession(service));
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '';
+          if (wantLock && message === 'DESKTOP_LOCK_UNAVAILABLE') {
+            const retryReply = parseRemoteDesktopForceStopReply(
+              await service.requestDesktop(peer, stopPayload),
+            );
+            if (retryReply) totalStopped += retryReply.stopped;
+            recordDaemonDisplaced(daemonBefore ?? activeDaemonSession(service));
+          } else if (isLegacyUnsupportedDaemonOpError(error)) {
+            const active = await resolveActiveDaemonSession(service).catch(() => null);
+            if (active && (!targetPeer || active.peer === targetPeer)) {
+              await stopDaemonForTakeover(service, active);
+              totalStopped += active.leases?.length ?? 1;
+            }
+          } else {
+            throw error;
+          }
+        }
+      }
+      if (wantLock && !locked) {
+        await deps.requestEmbedded(peer, { op: 'lockScreen' }, source);
+        locked = true;
+      }
+      deps.onOverlaySync();
+      return {
+        stopped: totalStopped,
+        ...(wantLock ? { locked } : {}),
+      } satisfies RemoteDesktopForceStopReply;
+    }
+    if (parsed.op === 'lockScreen') {
+      if (!deps.isAuthorized(peer)) throw new Error('DESKTOP_DISABLED');
+      const service = deps.getStandbyService();
+      if (service?.isDesktopStandby) {
+        try {
+          return await service.requestDesktop(peer, value);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '';
+          if (!isLegacyUnsupportedDaemonOpError(error) && message !== 'DESKTOP_LOCK_UNAVAILABLE') {
+            throw error;
+          }
+        }
+      }
+      return deps.requestEmbedded(peer, value, source);
+    }
     if (parsed.op === 'capabilities') {
       syncEmbeddedKind();
       const service = deps.getStandbyService();
@@ -500,8 +668,14 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       if (service?.isDesktopStandby && !embeddedBlocksDaemon && (await canStartOnStandby(service, parsed.displayId))) {
         const caps = await service.requestDesktop(peer, value);
         const merged = mergeStandbyCapabilities(caps, deps.platform());
-        if (!deps.isAuthorized(peer) && merged && typeof merged === 'object')
-          delete (merged as Partial<RemoteDesktopCapabilities>).privacyScreenOnStart;
+        if (merged && typeof merged === 'object') {
+          const mergedCaps = merged as Partial<RemoteDesktopCapabilities>;
+          if (!deps.isAuthorized(peer)) {
+            delete mergedCaps.privacyScreenOnStart;
+          } else if (mergedCaps.version === 1 && mergedCaps.enabled === true) {
+            mergedCaps.sessionControl = true;
+          }
+        }
         return merged;
       }
       return deps.requestEmbedded(peer, value, source);
