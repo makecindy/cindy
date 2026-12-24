@@ -218,6 +218,7 @@ describe('listHostedPluginEngineSkills', () => {
     expect(skills).toEqual([
       {
         name: 'pr',
+        aliases: ['pr-alias'],
         description: 'Managed PR.',
         path: path.join(managedDir, 'SKILL.md'),
         scope: 'user',
@@ -225,6 +226,7 @@ describe('listHostedPluginEngineSkills', () => {
       },
       {
         name: 'project-flow',
+        aliases: ['flow-alias'],
         description: 'Repo flow.',
         path: path.join(repoDir, 'SKILL.md'),
         scope: 'repo',
