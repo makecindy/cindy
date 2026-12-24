@@ -2981,8 +2981,6 @@ describe('CreateWorkerPopover', () => {
   });
 
   it('applies SSH saved teams with draft-only fixes for incompatible members and never changes the saved template', async () => {
-    // Earlier tests leave the sheets of unmounted Radix Select <style> elements in jsdom, and every
-    // getComputedStyle re-reads them. Emptying a detached element makes jsdom drop its sheet.
     for (const sheet of [...document.styleSheets]) {
       const owner = sheet.ownerNode;
       if (owner instanceof HTMLStyleElement && !owner.isConnected) owner.textContent = '';
