@@ -342,7 +342,7 @@ test('the hard-offline memory keeps its window and clears on outbound proof exac
   assert.equal(desktop.isLocallyOffline(), false, 'with the system online only the memory decides');
 });
 
-test('a probe failure that started before a newer online confirmation does not mark the Host offline, while fresh or all-failing probes do', async () => {
+test('probe ordering drops stale failures behind newer confirmations while keeping newer failures and late successes', async () => {
   let now = 2_000_000;
   const offline = createHostHardOfflineSignals(() => now);
   const pending: Array<PromiseWithResolvers<{ status: number }>> = [];
@@ -356,34 +356,103 @@ test('a probe failure that started before a newer online confirmation does not m
   });
   const init = { method: 'HEAD', signal: new AbortController().signal, redirect: 'manual', cache: 'no-store' } as const;
 
+  const olderSuccessThen503A = probe.fetch('https://probe.invalid', init);
+  const newerFail503B = probe.fetch('https://probe.invalid', init);
+  pending.at(-2)!.resolve({ status: 204 });
+  assert.equal((await olderSuccessThen503A).status, 204);
+  assert.equal(offline.isLocallyOffline(), false);
+  now += 1;
+  pending.at(-1)!.resolve({ status: 503 });
+  assert.equal((await newerFail503B).status, 503);
+  assert.equal(offline.isLocallyOffline(), true, 'a newer 503 failure after an older probe succeeds marks offline');
+
+  now += 1;
+  offline.noteOutboundOnline();
+  assert.equal(offline.isLocallyOffline(), false);
+
+  const olderSuccessThenThrowA = probe.fetch('https://probe.invalid', init);
+  const newerFailThrowB = probe.fetch('https://probe.invalid', init);
+  pending.at(-2)!.resolve({ status: 204 });
+  assert.equal((await olderSuccessThenThrowA).status, 204);
+  assert.equal(offline.isLocallyOffline(), false);
+  now += 1;
+  pending.at(-1)!.reject(new Error('ECONNRESET'));
+  await assert.rejects(newerFailThrowB, /ECONNRESET/);
+  assert.equal(offline.isLocallyOffline(), true, 'a newer thrown failure after an older probe succeeds marks offline');
+
+  now += 1;
+  offline.noteOutboundOnline();
+  const lateSuccessA = probe.fetch('https://probe.invalid', init);
+  const earlierFailB = probe.fetch('https://probe.invalid', init);
+  now += 1;
+  pending.at(-1)!.resolve({ status: 503 });
+  assert.equal((await earlierFailB).status, 503);
+  assert.equal(offline.isLocallyOffline(), true);
+  now += 1;
+  pending.at(-2)!.resolve({ status: 204 });
+  assert.equal((await lateSuccessA).status, 204);
+  assert.equal(offline.isLocallyOffline(), false, 'a late probe success after a newer failure still clears offline memory');
+
+  now += 1;
+  const monoA = probe.fetch('https://probe.invalid', init);
+  const monoB = probe.fetch('https://probe.invalid', init);
+  const monoC = probe.fetch('https://probe.invalid', init);
+  pending.at(-1)!.resolve({ status: 204 });
+  assert.equal((await monoC).status, 204);
+  now += 1;
+  pending.at(-3)!.resolve({ status: 204 });
+  assert.equal((await monoA).status, 204);
+  now += 1;
+  pending.at(-2)!.resolve({ status: 503 });
+  assert.equal((await monoB).status, 503);
+  assert.equal(offline.isLocallyOffline(), false, 'an older success does not rewind the confirmed sequence behind a newer success');
+
+  now += 1;
   const staleThrow = probe.fetch('https://probe.invalid', init);
   const newerSuccess1 = probe.fetch('https://probe.invalid', init);
-  pending[1]!.resolve({ status: 204 });
+  pending.at(-1)!.resolve({ status: 204 });
   assert.equal((await newerSuccess1).status, 204);
   now += 1;
-  pending[0]!.reject(new Error('ETIMEDOUT'));
+  pending.at(-2)!.reject(new Error('ETIMEDOUT'));
   await assert.rejects(staleThrow, /ETIMEDOUT/);
   assert.equal(offline.isLocallyOffline(), false, 'a stale thrown probe behind a newer success does not mark offline');
 
   const stale503 = probe.fetch('https://probe.invalid', init);
   const newerSuccess2 = probe.fetch('https://probe.invalid', init);
-  pending[3]!.resolve({ status: 204 });
+  pending.at(-1)!.resolve({ status: 204 });
   assert.equal((await newerSuccess2).status, 204);
   now += 1;
-  pending[2]!.resolve({ status: 503 });
+  pending.at(-2)!.resolve({ status: 503 });
   assert.equal((await stale503).status, 503);
   assert.equal(offline.isLocallyOffline(), false, 'a stale 503 probe behind a newer success preserves status without marking offline');
 
   const staleBeforeConfirmed = probe.fetch('https://probe.invalid', init);
   offline.noteOutboundOnline();
   now += 1;
-  pending[4]!.reject(new Error('ENETUNREACH'));
+  pending.at(-1)!.reject(new Error('ENETUNREACH'));
   await assert.rejects(staleBeforeConfirmed, /ENETUNREACH/);
   assert.equal(offline.isLocallyOffline(), false, 'direct online confirmation supersedes an in-flight probe failure even when started in the same ms');
 
+  let probeTarget: string | null = 'https://probe.invalid';
+  const urlProbe = offline.observeProbe({
+    probeUrl: () => probeTarget,
+    fetch: () => {
+      const next = Promise.withResolvers<{ status: number }>();
+      pending.push(next);
+      return next.promise;
+    },
+  });
+  const staleBeforeNoUrl = urlProbe.fetch('https://probe.invalid', init);
+  probeTarget = null;
+  assert.equal(urlProbe.probeUrl(), null);
+  now += 1;
+  pending.at(-1)!.resolve({ status: 503 });
+  assert.equal((await staleBeforeNoUrl).status, 503);
+  assert.equal(offline.isLocallyOffline(), false, 'a missing probeUrl confirms online through all in-flight probes');
+
   const freshFail = probe.fetch('https://probe.invalid', init);
   now += 1;
-  pending[5]!.resolve({ status: 503 });
+  pending.at(-1)!.resolve({ status: 503 });
   assert.equal((await freshFail).status, 503);
   assert.equal(offline.isLocallyOffline(), true, 'a probe started after online confirmation still marks offline on failure');
 
@@ -393,8 +462,8 @@ test('a probe failure that started before a newer online confirmation does not m
   now += 1;
   const bothFail1 = probe.fetch('https://probe.invalid', init);
   const bothFail2 = probe.fetch('https://probe.invalid', init);
-  pending[6]!.resolve({ status: 502 });
-  pending[7]!.reject(new Error('ECONNRESET'));
+  pending.at(-2)!.resolve({ status: 502 });
+  pending.at(-1)!.reject(new Error('ECONNRESET'));
   assert.equal((await bothFail1).status, 502);
   await assert.rejects(bothFail2, /ECONNRESET/);
   assert.equal(offline.isLocallyOffline(), true, 'overlapping probes that all fail mark offline');
