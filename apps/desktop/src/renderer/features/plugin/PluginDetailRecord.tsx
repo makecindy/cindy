@@ -19,7 +19,7 @@ type DetailVisit = {
 };
 export type PluginDetailMemory = {
   visit?: DetailVisit;
-  reviews?: { key: string; owner: DataOwnerGeneration; page: PluginReviewsPage };
+  reviews?: { key: string; owner: DataOwnerGeneration; page: PluginReviewsPage; textOnly: boolean; textCount?: number };
 };
 export const PluginDetailMemoryContext = createContext<PluginDetailMemory | undefined>(undefined);
 type DetailTrail = {

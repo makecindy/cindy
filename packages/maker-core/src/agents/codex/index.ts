@@ -6128,7 +6128,10 @@ assertRouteCurrent();
                 (method, params, requestOpts) => host.request(method, params, requestOpts),
                 threadId, 'cindy', 1_000,
               );
-              return report.state === 'connected' && report.tools.some(tool => tool.name === 'ghost_call');
+              return report.state === 'connected' && (
+                report.tools.some(tool => tool.name === 'ghost_call')
+                || ['list_tools', 'call_tool'].every(name => report.tools.some(tool => tool.name === name))
+              );
             },
           });
         }
@@ -10064,6 +10067,11 @@ assertRouteCurrent();
       const toolTitle = stringFromMeta(meta, 'tool_title');
       const innerToolName = mcpInnerToolName(params);
       const toolUseId = activeMcpToolUseId(params);
+      const approvalContext = mcpToolApprovalContext(params);
+      const isCindyMultiplexedCall = approvalContext.serverName === 'cindy' && (
+        approvalContext.toolName === 'call_tool'
+        || !approvalContext.toolName
+      );
       const requestId = rpc ? serverInteractionId(rpc.requestId) : `mcp-elicitation:${params.serverName}:${params.turnId ?? params.threadId}:${++mcpElicitationSeq}`;
       if (rpc && resolvedWhileBufferedRequestIds.delete(String(rpc.requestId))) return { action: 'cancel', content: null, _meta: null };
       const decision = await awaitApprovalDecision(
@@ -10080,7 +10088,7 @@ assertRouteCurrent();
           title: `Allow Codex to use ${innerToolName ?? toolTitle ?? params.serverName}?`,
           description: params.message,
           suggestions:
-            approvalPolicy !== 'prompt-each-time' && mcpElicitationAllowsSession(params)
+            !isCindyMultiplexedCall && approvalPolicy !== 'prompt-each-time' && mcpElicitationAllowsSession(params)
               ? codexSessionApprovalSuggestions()
               : undefined,
         },
@@ -10100,7 +10108,7 @@ assertRouteCurrent();
         return { action: 'accept', content: null, _meta: null };
       }
       if (decision.decision === 'acceptForSession') {
-        return approvalPolicy === 'prompt-each-time'
+        return isCindyMultiplexedCall || approvalPolicy === 'prompt-each-time'
           ? { action: 'accept', content: null, _meta: null }
           : { action: 'accept', content: null, _meta: { persist: 'session' } };
       }

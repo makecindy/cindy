@@ -9,6 +9,7 @@ describe('plugin review wire v1', () => {
     const mine = { ...item, isMine: true };
     const items = [item, mine, { ...item, isMine: 'true' }];
     expect(parsePluginReviewsPage({ ...fixture.page, items }).items).toEqual([item, mine, item]);
+    expect(parsePluginReviewsPage({ ...fixture.page, items, textCount: 2 })).toMatchObject({ items: [item, mine, item], textCount: 2 });
   });
   it('reads absent, star-only, replacement and withdrawal snapshots', () => {
     expect(parseMyPluginReview(fixture.unrated).review).toBeNull();

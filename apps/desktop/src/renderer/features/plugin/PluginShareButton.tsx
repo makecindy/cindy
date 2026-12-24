@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { PluginQuickReview } from './PluginQuickReview';
 import { ShareDialog } from '@/features/share/ShareDialog';
 import { useAuth } from '@/contexts/AuthContext';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost';
@@ -11,10 +12,10 @@ import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { ShareOptions } from '../../../shared/share';
 
 type PluginShareButtonProps =
-  | { pluginId: string; ghost?: never; label?: string }
-  | { pluginId?: never; ghost: InstalledGhost; label?: never };
+  | { pluginId: string; ghost?: never; label?: string; allowReview?: boolean; onReviewChanged?: () => void }
+  | { pluginId?: never; ghost: InstalledGhost; label?: never; allowReview?: never; onReviewChanged?: never };
 
-export function PluginShareButton({ pluginId, ghost, label }: PluginShareButtonProps) {
+export function PluginShareButton({ pluginId, ghost, label, allowReview, onReviewChanged }: PluginShareButtonProps) {
   const { t } = useTranslation();
   const { isAuthenticated, dataOwnerGeneration, dataOwnerId } = useAuth();
   const instanceId = ghost ? installedGhostStoragePart(ghost) : null;
@@ -69,6 +70,7 @@ export function PluginShareButton({ pluginId, ghost, label }: PluginShareButtonP
         <ShareDialog
           key={sourceKey}
           load={load}
+          footer={allowReview && pluginId && isAuthenticated ? <PluginQuickReview pluginId={pluginId} scene="share" onChanged={onReviewChanged} /> : null}
           allowAttribution={isAuthenticated}
           onPreparingChange={setPreparing}
           confirmation={ghost ? {

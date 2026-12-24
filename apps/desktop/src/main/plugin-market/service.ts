@@ -2647,17 +2647,17 @@ export class PluginMarketService {
     });
   }
 
-  async reviews(target: PluginReviewTarget, cursor: string | null = null) {
-    const page = await this.reviewsV2(target, cursor);
+  async reviews(target: PluginReviewTarget, cursor: string | null = null, textOnly?: boolean) {
+    const page = await this.reviewsV3(target, cursor, textOnly);
     return { ...page, items: page.items.map(({ isMine: _isMine, ...item }) => item) };
   }
 
-  async reviewsV2(target: PluginReviewTarget, cursor: string | null = null) {
+  async reviewsV3(target: PluginReviewTarget, cursor: string | null = null, textOnly?: boolean) {
     this.checkReadScope();
     return this.runForOwner(async owner => {
       const context = this.reviewContext(owner, target);
       if (!isValidPluginResourceId(target.pluginId) || (cursor !== null && (typeof cursor !== 'string' || !cursor || cursor.length > 4096))) throwIpcError('INVALID_PARAMS', 'Invalid reviews request');
-      return this.api.reviews(target.pluginId, cursor, context);
+      return this.api.reviews(target.pluginId, cursor, context, textOnly);
     });
   }
 

@@ -211,12 +211,12 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
   return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports };
 }
 
-test('the eleven market commands read an admitted profile without ledger recovery or installation writes', async t => {
+test('the twelve market commands read an admitted profile without ledger recovery or installation writes', async t => {
   const { commands, open, target, sent, runtime } = await fixture(t);
   const { localIcons, ...market } = commands;
   assert.equal(typeof localIcons, 'function');
   const ipcKeys = Object.keys(market).filter(key => key.startsWith('plugin-market:'));
-  assert.equal(ipcKeys.length, 11);
+  assert.equal(ipcKeys.length, 12);
   assert.ok(ipcKeys.includes('plugin-market:consume-removal-notice'));
   const inventory = async () => {
     const root = runtime.root();
@@ -244,7 +244,10 @@ test('the eleven market commands read an admitted profile without ledger recover
   const legacy = await commands['plugin-market:reviews'](open().request, review);
   assert.equal(legacy.summary.count, 5);
   assert.equal('isMine' in legacy.items[0], false);
-  const page = await commands['plugin-market:reviews:v2'](open().request, review);
+  const filtered = await commands['plugin-market:reviews:v2'](open().request, review, null, true);
+  assert.equal(filtered.summary.count, 5);
+  assert.equal('isMine' in filtered.items[0], false);
+  const page = await commands['plugin-market:reviews:v3'](open().request, review, null, false);
   assert.equal(page.items[0].isMine, true);
   assert.deepEqual(page.items.slice(1), legacy.items.slice(1));
   await assert.rejects(commands['plugin-market:put-my-review'](open().request, review, draft), { code: 'PLUGIN_NOT_INSTALLED' });

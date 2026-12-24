@@ -780,12 +780,12 @@ describe('client-mode registration', () => {
     expect(host.ipc.map(call => call.body.args)).toEqual([['companion']]);
   });
 
-  it.each([false, true])('reads public reviews once with the negotiated Host contract (v2=%s)', async v2 => {
-    const legacy = findHostIpcEntry('plugin-market:reviews')!;
-    const current = findHostIpcEntry('plugin-market:reviews:v2')!;
+  it.each([false, true])('reads public reviews once with the negotiated Host contract (v3=%s)', async v3 => {
+    const legacy = findHostIpcEntry('plugin-market:reviews:v2')!;
+    const current = findHostIpcEntry('plugin-market:reviews:v3')!;
     const { host, fetch } = fakeHost();
     host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
-    if (v2) host.offered.set(current.channel, hostIpcFingerprint(current));
+    if (v3) host.offered.set(current.channel, hostIpcFingerprint(current));
     const controller = new AbortController();
     const stream = { id: 'stream', instance: host.instanceId, owner: host.auth, signal: controller.signal };
     const proxy = createHostIpcProxy({
@@ -796,10 +796,10 @@ describe('client-mode registration', () => {
     host.replies.push(() => ({ status: 200, body: { ok: true, result: 'ticket' } }),
       () => ({ status: 200, body: { ok: true, result: page } }));
     try {
-      const args = [{ pluginId: 'test-plugin', serverRoot: 'https://example.test', ownerKey: 'owner', installedVersion: null }, null];
+      const args = [{ pluginId: 'test-plugin', serverRoot: 'https://example.test', ownerKey: 'owner', installedVersion: null }, null, true];
       await expect(proxy.invoke(current, args, { id: 'window', signal: controller.signal })).resolves.toEqual(page);
       expect(host.ipc).toHaveLength(2);
-      expect(host.ipc[1].headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v2 ? current : legacy));
+      expect(host.ipc[1].headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v3 ? current : legacy));
       expect(host.ipc[1].body.args).toEqual(args);
     } finally { controller.abort(); }
   });

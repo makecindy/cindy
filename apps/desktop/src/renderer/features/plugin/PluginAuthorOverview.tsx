@@ -167,7 +167,7 @@ export function PluginAuthorOverview({ pluginId, publishedAt, version, refresh, 
     }).catch(() => { if (current) setUsage('failed'); });
     return () => { current = false; };
   }, [pluginId, refresh, retry]);
-  const reviews = usePluginReviews({ pluginId }, { includePublic: true, includeMine: false, refreshKey: refresh });
+  const reviews = usePluginReviews({ pluginId }, { includePublic: true, includeMine: false, initialTextOnly: false, refreshKey: refresh });
   const { page, summary, loadMore, loadingMore, pageError } = reviews;
   const filter = view.filter ?? 'allRatings';
   const items = (page?.items ?? []).filter(item => filter === 'currentRatings' ? item.version === version

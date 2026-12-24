@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { registerHostIpcProxies } from '../../host-ipc-proxy.js';
-import { ipcMain } from 'electron';
+import { contextBridge, ipcMain, ipcRenderer } from 'electron';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -98,6 +98,34 @@ function fakeIpcMain(): { handlers: Map<string, Handler> } {
 describe('attached Host review IPC', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('reads unfiltered pages from older Hosts only when filtered reviews are unsupported', async ({ onTestFinished }) => {
+    const expose = vi.spyOn(contextBridge, 'exposeInMainWorld');
+    const sendSync = vi.spyOn(ipcRenderer, 'sendSync').mockReturnValue({});
+    onTestFinished(() => { expose.mockRestore(); sendSync.mockRestore(); });
+    await import('../../../preload/preload');
+    const { pluginMarket } = expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+    const invoke = vi.spyOn(ipcRenderer, 'invoke');
+    onTestFinished(() => { invoke.mockRestore(); });
+    const target = { pluginId: 'demo', serverRoot: 'https://plugins.cindy.invalid', ownerKey: 'owner', installedVersion: null };
+    const v3 = 'plugin-market:reviews:v3';
+    const unsupported = new Error(`Error invoking remote method '${v3}': Error: [UNSUPPORTED_CAPABILITY] Capability ${v3} is not supported in host client mode`);
+    for (const cursor of [null, 'next']) {
+      const page = { items: [], nextCursor: cursor ? null : 'next' };
+      invoke.mockClear().mockRejectedValueOnce(unsupported).mockResolvedValueOnce(page);
+      await expect(pluginMarket.reviews(target, cursor, true)).resolves.toBe(page);
+      expect(invoke.mock.calls).toEqual([[v3, target, cursor, true], ['plugin-market:reviews', target, cursor]]);
+    }
+    const filtered = { items: [], textCount: 0, nextCursor: null };
+    invoke.mockClear().mockResolvedValueOnce(filtered);
+    await expect(pluginMarket.reviews(target, null, true)).resolves.toBe(filtered);
+    expect(invoke.mock.calls).toEqual([[v3, target, null, true]]);
+    for (const error of [new Error('[PERMISSION_DENIED] Access denied'), new Error('Host disconnected')]) {
+      invoke.mockClear().mockRejectedValueOnce(error);
+      await expect(pluginMarket.reviews(target, null, false)).rejects.toBe(error);
+      expect(invoke.mock.calls).toEqual([[v3, target, null, false]]);
+    }
   });
 
   it('refuses the review family without touching the local service', async () => {

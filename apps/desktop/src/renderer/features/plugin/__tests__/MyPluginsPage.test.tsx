@@ -2166,6 +2166,7 @@ describe('installation state and published content', () => {
     }
     expect(market.reviews).toHaveBeenCalledTimes(2);
     expect(market.myReview).not.toHaveBeenCalled();
+    expect(market.reviews).toHaveBeenLastCalledWith(expect.objectContaining({ pluginId: 'plugin-1' }), 'more', false);
   });
 
   it.each(['pending', 'rejected'] as const)('does not read or insert my %s review when the plugin is installed', async status => {

@@ -96,6 +96,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: confirmDialog }),
+  useOptionalConfirmDialog: () => ({ confirm: confirmDialog }),
 }));
 
 const detail: PluginMarketDetail = {
@@ -3094,6 +3095,29 @@ describe('plugin use details and independent author management', () => {
     expect(reviews.mock.calls.map(([, cursor]) => cursor)).toEqual([null, 'page-two', null, 'page-three']);
   });
 
+  it('keeps the selected ratings filter and text count when returning from publishing', async () => {
+    const feedback = setupAuthorReviews(false);
+    const rating = { ...feedback, id: 'only-rating', text: '' };
+    const summary = { count: 2, average: 5, distribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 2 } };
+    const reviews = vi.fn(async (_target, _cursor, textOnly: boolean) => ({
+      items: textOnly ? [feedback] : [feedback, rating], textCount: 1, summary, nextCursor: null,
+    }));
+    Object.assign(window.electronAPI.pluginMarket, { reviews });
+    render(page(`/plugins?market=${detail.pluginId}`));
+    const tab = { name: 'settings.ghosts.reviews.tab' };
+    fireEvent.click(await screen.findByRole('tab', tab));
+    const panel = await screen.findByRole('tabpanel', tab);
+    fireEvent.click(await within(panel).findByRole('checkbox'));
+    await waitFor(() => expect(within(panel).getAllByRole('article')).toHaveLength(2));
+    fireEvent.click(await screen.findByRole('button', { name: `${prefix}.publishing` }));
+    await screen.findByRole('heading', { name: 'Published snapshot name' });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
+    const restored = await screen.findByRole('tabpanel', tab);
+    expect(await within(restored).findByRole('checkbox')).toHaveProperty('checked', false);
+    expect(within(restored).getAllByRole('article')).toHaveLength(2);
+    expect(reviews.mock.calls.map(([, , textOnly]) => textOnly)).toEqual([true, false, false]);
+  });
+
   it('discards the saved public reviews if the review owner changes while publishing', async () => {
     const feedback = setupAuthorReviews(false);
     const market = window.electronAPI.pluginMarket;
@@ -3111,7 +3135,7 @@ describe('plugin use details and independent author management', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
     const restored = await screen.findByRole('tabpanel', tab);
-    await waitFor(() => expect(market.reviews).toHaveBeenCalledWith(expect.objectContaining({ ownerKey: 'another-owner' }), null));
+    await waitFor(() => expect(market.reviews).toHaveBeenCalledWith(expect.objectContaining({ ownerKey: 'another-owner' }), null, true));
     expect(within(restored).queryByText(feedback.text)).toBeNull();
   });
 
@@ -3447,7 +3471,7 @@ it('opens the exact installed plugin’s reviews directly without fetching revie
   const reviewTarget = vi.fn().mockResolvedValue({ ownerKey: 'navigation-owner', pluginId: detail.pluginId,
     installedVersion: detail.version, serverRoot: 'https://plugins.invalid', canReadOwnReview: true });
   const myReview = vi.fn().mockResolvedValue({ review: null });
-  const reviews = vi.fn().mockResolvedValue({ summary, items: [], nextCursor: null });
+  const reviews = vi.fn().mockResolvedValue({ summary, items: [], textCount: 0, nextCursor: null });
   Object.assign(window.electronAPI.pluginMarket, { reviewTarget, myReview, reviews });
   render(page('/plugins'));
   const shortcut = await screen.findByRole('button', { name: 'settings.ghosts.reviews.reviewPlugin' });
@@ -3455,17 +3479,17 @@ it('opens the exact installed plugin’s reviews directly without fetching revie
   expect(reviews).not.toHaveBeenCalled();
   expect(myReview).not.toHaveBeenCalled();
   fireEvent.click(shortcut);
-  const reviewPanel = await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' });
+  const reviewPanel = await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tabWithCount' });
   await within(reviewPanel).findByRole('radiogroup');
   expect(reviewTarget).toHaveBeenCalledExactlyOnceWith({ pluginId: detail.pluginId });
   expect(myReview).toHaveBeenCalledOnce();
   expect(reviews).toHaveBeenCalledOnce();
   const details = screen.getByRole('tab', { name: 'settings.ghosts.market.details' });
-  fireEvent.keyDown(screen.getByRole('tab', { name: 'settings.ghosts.reviews.tab' }), { key: 'ArrowLeft' });
+  fireEvent.keyDown(screen.getByRole('tab', { name: 'settings.ghosts.reviews.tabWithCount' }), { key: 'ArrowLeft' });
   await screen.findByRole('tabpanel', { name: 'settings.ghosts.market.details' });
   expect(document.activeElement).toBe(details);
   fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.score' }));
-  await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' });
+  await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tabWithCount' });
   fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.backToList' }));
   fireEvent.click(await screen.findByRole('button', { name: detail.name }));
   await screen.findByRole('tabpanel', { name: 'settings.ghosts.market.details' });

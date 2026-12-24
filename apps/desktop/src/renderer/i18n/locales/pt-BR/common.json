@@ -171,6 +171,14 @@
       "throttled": "O saldo acabou de ser atualizado. Tente novamente daqui a pouco.",
       "unknown": "O Cindy não consegue carregar o saldo do provedor. Tente novamente mais tarde."
     },
+    "vercel": {
+      "balance": "Saldo de API da equipe {{amount}}",
+      "passRemaining": "Token Pass restante {{amount}}",
+      "passUnreadable": "Não é possível ler o saldo do Token Pass no momento",
+      "passResetsAt": "Token Pass renova em {{at}}",
+      "windowUsed": "Janela de 5 horas: {{used}} / {{limit}} usados",
+      "windowResetsAt": "A janela de 5 horas renova em {{at}}"
+    },
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} créditos restantes"
     },
@@ -3092,7 +3100,7 @@
       "macRestartNote": "No macOS, reinicie o app para aplicar as alterações.",
       "awayGuard": {
         "label": "Usar tela de privacidade em vez de bloquear",
-        "hint": "O sistema deixa de desligar e bloquear a tela por conta própria. Quando você sai, uma tela de privacidade a cobre para a IA continuar trabalhando; pressionar uma tecla ou clicar bloqueia.",
+        "hint": "Impede que o computador entre em suspensão por inatividade. A tela permanece ligada enquanto tarefas deste computador estão em execução ou prestes a começar. Sem tarefas, ela ainda pode desligar ou bloquear. Quando você sai, uma tela de privacidade cobre a tela e a IA pode continuar trabalhando enquanto ela não estiver bloqueada; pressionar uma tecla ou clicar bloqueia.",
         "permission": "Permita o Cindy em Ajustes do Sistema > Privacidade e Segurança > Acessibilidade para que ele bloqueie a tela assim que alguém tocar neste Mac. Até lá, a tela apaga e é bloqueada normalmente.",
         "preview": "Testar agora",
         "previewStarting": "Abrindo a tela de privacidade. Quando a tela estiver coberta, pressione qualquer tecla para testar o bloqueio.",
@@ -3106,7 +3114,7 @@
           "hint": "Tempo sem tocar no teclado ou no mouse antes de mostrar a tela de privacidade. Por padrão, o tempo em que o sistema desliga a tela.",
           "system": "Tempo de desligar a tela"
         },
-        "hintWindows": "O sistema deixa de desligar e bloquear a tela por conta própria. Quando você sai, uma tela de privacidade a cobre para a IA continuar trabalhando; pressionar uma tecla ou clicar bloqueia.",
+        "hintWindows": "Impede que o computador entre em suspensão por inatividade. A tela permanece ligada enquanto tarefas deste computador estão em execução ou prestes a começar. Sem tarefas, ela ainda pode desligar ou bloquear. Quando você sai, uma tela de privacidade cobre a tela e a IA pode continuar trabalhando enquanto ela não estiver bloqueada; pressionar uma tecla ou clicar bloqueia.",
         "hintLinux": "O sistema deixa de desligar e bloquear a tela por conta própria. Quando você sai, uma tela de privacidade a cobre para a IA continuar trabalhando; pressionar uma tecla ou clicar bloqueia.",
         "permissionMissing": "A tela de privacidade está desativada. A Cindy precisa de permissão para bloquear o Mac quando alguém clicar ou pressionar uma tecla.",
         "checkFailed": "O Cindy não conseguiu verificar as permissões da tela de privacidade neste computador.",
@@ -4501,6 +4509,8 @@
         "modelFilterAll": "Todos os modelos",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Próximo turno → {{target}}",
+        "nextTurnDisabledSource": "Fonte desativada · Troca automática no próximo turno",
+        "nextTurnDisabledModel": "Modelo desativado · Troca automática no próximo turno",
         "count": {
           "running_many": "{{count}} em execução",
           "running_one": "{{count}} em execução",
@@ -5220,6 +5230,7 @@
           "pricing": "Preços",
           "pricingLabel": "Preços",
           "noPricing": "Sem dados de preços para esta rota",
+          "mediaPrice": "{{price}} por milhão de tokens, conforme o uso real",
           "perMtok": "/ milhão de tokens",
           "discount": "Desconto",
           "reasoningToggle": "Auto · Pensar sim/não",
@@ -5777,7 +5788,8 @@
         "fetchFailed": "O catálogo de modelos está indisponível. Você ainda pode adicionar modelos de referência.",
         "saveFailed": "Não foi possível adicionar os modelos. Reabra esta página e tente novamente.",
         "manualSource": "Manual",
-        "manualHint": "Insira o ID do modelo de fala informado pelo seu provedor."
+        "manualHint": "Insira o ID do modelo de fala informado pelo seu provedor.",
+        "openAiSpeechRetirementNotice": "A OpenAI planeja descontinuar este modelo em 2027-01-06. O substituto sugerido, gpt-realtime-2.1-mini, requer a API Realtime e não funciona com /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Insira sua chave de API para continuar.",
@@ -6855,6 +6867,15 @@
       "options": {
         "sidebar": "Navegador integrado",
         "external": "Navegador padrão do sistema"
+      },
+      "preview": {
+        "label": "Mídia e arquivos",
+        "description": "Visualização padrão para imagens, vídeos, áudio, documentos, planilhas, PDFs, diagramas e modelos 3D.",
+        "ariaLabel": "Escolher visualização padrão para mídia e arquivos",
+        "options": {
+          "modal": "Prévia pop-up",
+          "sidebar": "Barra lateral"
+        }
       }
     },
     "streamFade": {
@@ -11584,7 +11605,19 @@
         "stars_many": "{{count}} estrelas",
         "textOptional": "Texto da avaliação (opcional)",
         "howWasIt": "Como foi a experiência?",
-        "experiencePrompt": "Para que você usou o plugin? O que ajudou ou atrapalhou? (opcional)",
+        "addExperience": "Conte um pouco da sua experiência…",
+        "experiencePrompt": "Demorei um pouco pra configurar, mas agora tá fácil.",
+        "sharePrompt": "Antes eu ficava trocando de janela o tempo todo.",
+        "uninstallPrompt": "Queria fazer tudo de uma vez, mas só dá pra fazer um por um.",
+        "quick": "Avaliar",
+        "writeOne": "Escrever algo",
+        "pickStars": "Escolha uma nota",
+        "publicNote": "Texto público após análise",
+        "uninstallNote": "Enviada ao desinstalar. Comentários sobre plugins públicos passam por moderação.",
+        "submitFailed": "Não foi possível enviar sua avaliação.",
+        "sent": "Enviado",
+        "tabWithCount": "Avaliações ({{count}})",
+        "textOnly": "Apenas avaliações com texto ({{count}})",
         "submit": "Enviar avaliação",
         "update": "Atualizar avaliação",
         "cancel": "Cancelar",
@@ -12858,6 +12891,7 @@
     "monthlyLimitLabel": "Ciclo {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tarefa {{cost}}",
+    "sessionEstimateLabel": "Custo estimado da tarefa {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12945,6 +12979,7 @@
     "extraUsageEnabled": "Uso extra ativado",
     "costLine": "Custo desta mensagem: {{cost}}",
     "valueLine": "Valor dos tokens desta mensagem: {{cost}}",
+    "estimateLine": "Custo estimado desta mensagem: {{cost}}",
     "noBilledCost": "Custo indisponível para esta mensagem; exibindo apenas o uso",
     "latestMessageTitle": "Última mensagem",
     "turnCostUnavailable": "Custo indisponível para esta mensagem",
@@ -13939,6 +13974,7 @@
     "backgroundTasks": {
       "running": "Em execução",
       "completed": "Concluído",
+      "unconfirmed": "Status não confirmado",
       "empty": "Ainda não há tarefas em segundo plano nesta tarefa",
       "stop": "Parar",
       "stopping": "Parando…",
@@ -14446,6 +14482,10 @@
       "avatarFailed": "Não foi possível alterar o avatar. Escolha uma imagem PNG, JPEG ou WebP com menos de 5 MB.",
       "summary": "Apresentação pessoal",
       "summaryPlaceholder": "Por exemplo: um romancista que adora ficção em série, tem um humor seco e é fascinado pelo que motiva os personagens.",
+      "keepAnimation": "Manter animação",
+      "avatarOriginal": "A animação completa será salva sem recorte e sem os metadados EXIF e XMP.",
+      "avatarStaticCrop": "O recorte mantém só um quadro e o avatar fica sem animação.",
+      "avatarAnimationTooLarge": "A animação excede 5 MB. Só é possível recortar uma imagem estática.",
       "avatarSelectionFailed": "Não foi possível ler a imagem. Escolha uma imagem PNG, JPEG ou WebP de até 5 MB.",
       "personality": "Personalidade e conversa",
       "sourceLength": "{{length}} / {{limit}} unidades UTF-16 (sem espaços no início e no fim).",
@@ -14636,7 +14676,15 @@
       "title": "Amigos",
       "rosterNote": "A lista incluída cresce a cada versão.",
       "showReplyTarget": "Mostrar a qual mensagem uma resposta se refere",
-      "showReplyTargetHint": "Acima da resposta de um amigo, mostre a qual das suas mensagens ele está respondendo. Respostas antigas não mostram isso."
+      "showReplyTargetHint": "Acima da resposta de um amigo, mostre a qual das suas mensagens ele está respondendo. Respostas antigas não mostram isso.",
+      "pendingTaskOpenTarget": {
+        "label": "Abertura padrão de tarefas pendentes",
+        "hint": "Escolha se clicar em uma tarefa pendente abaixo de um amigo na barra lateral abre no painel direito ou direto na tela principal.",
+        "options": {
+          "split": "Painel direito",
+          "main": "Tela principal"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Aberta por {{name}}",
@@ -16223,7 +16271,7 @@
         "reactions": "Reações com emoji",
         "reactionsHint": "Reagir automaticamente às mensagens recebidas com um emoji.",
         "progressCard": "Cartão de progresso",
-        "progressCardHint": "Desative para ocultar o progresso e receber o resultado em uma nova mensagem quando a tarefa terminar.",
+        "progressCardHint": "Desative para ocultar o progresso. A resposta geralmente chega em uma nova mensagem quando a tarefa termina. Antes de fazer uma pergunta ou pedir confirmação, parte do texto da resposta ainda pode ser enviada.",
         "saveFailed": "Não foi possível salvar. Tente novamente."
       },
       "externalNote": "Após a vinculação, Telegram e Feishu/Lark só aceitam mensagens privadas do proprietário. Os grupos seguem as configurações de participação de cada plataforma e as permissões de ferramentas de {{name}}. Tarefas separadas compartilham arquivos e memória.",
@@ -16664,6 +16712,7 @@
       "canContinue": "Pode continuar",
       "prevTask": "Tarefa anterior",
       "nextTask": "Próxima tarefa",
+      "openInSplit": "Abrir no painel direito",
       "summaryNeedsYou_one": "{{count}} precisa de você",
       "summaryNeedsYou_other": "{{count}} precisam de você",
       "summaryNeedsYou_many": "{{count}} precisam de você",
@@ -17183,7 +17232,7 @@
           "autoReviewQuotaExhausted": "A cota de um modelo de revisão automática se esgotou. Confira o uso ou a cobrança, ou personalize os modelos auxiliares nas configurações do computador que executa o Agent. As ações que precisam de revisão ainda exigem sua confirmação.",
           "autoReviewNoAvailableModel": "Nenhum modelo de revisão automática está disponível. No computador que executa o Agente, ative e conecte um provedor de revisão em Provedores de modelos ou personalize os modelos auxiliares nas configurações. As ações que precisam de revisão continuam exigindo sua confirmação.",
           "autoReviewUnavailable": "A revisão automática não chegou a uma decisão, então as ações que exigem revisão agora precisam da sua confirmação. Mude esta tarefa para Acesso total se preferir não ser interrompido. Esse modo apresenta maior risco.",
-          "autoReviewUnavailableWechat": "A revisão automática não chegou a uma decisão, então as ações que exigem revisão agora precisam da sua confirmação. O WeChat pessoal não pode usar Acesso total. Confirme esta ação diretamente.",
+          "autoReviewUnavailableWechat": "A revisão automática está indisponível no momento, então as ações que exigem revisão agora precisam da sua confirmação. As tarefas do WeChat pessoal podem não ser compatíveis com Acesso total. Se houver uma solicitação pendente, decida diretamente se vai permitir esta ação.",
           "autoReviewConfirmUndelivered": "A revisão automática não terminou e a confirmação não foi entregue ou não foi respondida. Esta recusa não foi feita por você.",
           "rateLimitRetrying": "Limite de solicitações atingido. Tentando novamente de forma automática ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "O serviço do modelo está ocupado. Tentando novamente de forma automática ({{attempt}}/{{maxAttempts}})…",
@@ -18588,6 +18637,7 @@
       "waitingForDevice": "Não enviada · Será enviada quando o outro computador se reconectar",
       "stopping": "Parando",
       "queued": "Na fila",
+      "workdirMissing": "Não enviada, pasta de trabalho não encontrada",
       "editingInComposer": "Editando na caixa de entrada abaixo…",
       "moveUp": "Mover para antes",
       "moveDown": "Mover para depois",
@@ -19559,6 +19609,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "{{count}} uso de ferramenta",
       "toolUses_other": "{{count}} usos de ferramentas",
+      "requestedCount": "Solicitadas: {{count}}",
       "lastTool": "Última ferramenta: {{tool}}",
       "outputFile": "Saída: {{path}}",
       "runningFor": "Em execução há {{duration}}",
@@ -19972,11 +20023,26 @@
       "sentToChat": "Adicionado ao campo de mensagem",
       "sendToChatFailed": "Falha ao enviar para a conversa",
       "annotate": "Anotar",
-      "annotateUndo": "Desfazer último traço",
+      "annotateUndo": "Desfazer",
       "annotateDiscard": "Descartar anotações",
       "annotateSave": "Salvar anotações",
       "annotateSaveFailed": "Falha ao salvar anotações",
       "annotateRedo": "Refazer",
+      "annotateTools": "Ferramentas de anotação",
+      "annotateSelect": "Selecionar",
+      "annotatePolygon": "Polígono",
+      "annotateFill": "Preenchimento translúcido",
+      "annotateHide": "Ocultar anotações",
+      "annotateShow": "Mostrar anotações",
+      "annotateClear": "Limpar todas as anotações",
+      "annotateDelete": "Excluir anotação",
+      "annotateCrop": "Enviar só a área marcada",
+      "annotateCropHint": "Envia só a parte dentro da moldura, com detalhes mais nítidos",
+      "annotateCropEmpty": "Anote a imagem primeiro e depois envie só essa parte",
+      "annotateCropFull": "As anotações já cobrem a imagem inteira",
+      "annotatePolygonHint": "Clique no ponto inicial ou pressione Enter para concluir",
+      "annotateSelectHint": "Selecione uma anotação para mover, mudar a cor ou excluir",
+      "annotateTextPlaceholder": "Digite o texto",
       "annotateDiscardConfirmTitle": "Descartar alterações nas anotações?",
       "annotateDiscardConfirmDescription": "As anotações voltarão ao estado em que estavam quando você abriu esta imagem.",
       "annotateDiscardConfirmAction": "Descartar",
@@ -20488,6 +20554,10 @@
       "openLink": "Abrir link",
       "anchorNotFound": "Título não encontrado",
       "openInSidebarBrowser": "Abrir na barra lateral",
+      "openInPopupPreview": "Abrir em pop-up",
+      "openInSidebarBrowserTip": "Abrir na barra lateral (alterável nas Configurações)",
+      "sidebarPreviewSettingHint": "Defina a barra lateral como padrão para mídia e arquivos nas Configurações",
+      "openPreviewSettings": "Abrir Configurações",
       "openInSidebarFileBrowser": "Localizar na lista de arquivos",
       "openInSidebarFileBrowserFailed": "Falha ao abrir no explorador de arquivos da barra lateral",
       "openInSidebarFileBrowserOutsideWorkdir": "Este arquivo está fora do diretório de trabalho da tarefa atual e não pode ser localizado no explorador de arquivos da barra lateral",
@@ -20684,7 +20754,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "A cota de um modelo de revisão automática se esgotou. Confira o uso ou a cobrança, ou personalize os modelos auxiliares nas configurações do computador que executa o Agent. As ações que precisam de revisão ainda exigem sua confirmação.",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "Nenhum modelo de revisão automática está disponível. No computador que executa o Agente, ative e conecte um provedor de revisão em Provedores de modelos ou personalize os modelos auxiliares nas configurações. As ações que precisam de revisão continuam exigindo sua confirmação.",
       "AUTO_REVIEW_UNAVAILABLE": "A revisão automática não chegou a uma decisão, então as ações que exigem revisão agora precisam da sua confirmação. Mude esta tarefa para Acesso total se preferir não ser interrompido. Esse modo apresenta maior risco.",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "A revisão automática não chegou a uma decisão, então as ações que exigem revisão agora precisam da sua confirmação. O WeChat pessoal não pode usar Acesso total. Confirme esta ação diretamente.",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "A revisão automática está indisponível no momento, então as ações que exigem revisão agora precisam da sua confirmação. As tarefas do WeChat pessoal podem não ser compatíveis com Acesso total. Se houver uma solicitação pendente, decida diretamente se vai permitir esta ação.",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "A revisão automática estava indisponível, e a solicitação de confirmação não foi concluída. Isso não é uma rejeição do usuário.",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "Tarefas remotas não podem usar a rota de compatibilidade deste computador. Mude para Cindy AI ou continue em uma tarefa local.",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "As credenciais do Cindy AI ainda não estão prontas (emitidas automaticamente após o login). Tente novamente em breve; se o problema persistir, verifique o status do Cindy AI em Configurações → Provedores de modelos.",
@@ -21734,6 +21804,7 @@
       "confirmDelete": {
         "title": "Excluir tarefa",
         "description": "Excluir esta tarefa? Esta ação não pode ser desfeita.",
+        "collaborationHint": "Excluir uma tarefa de colaboração não interrompe automaticamente a colaboração. Se a colaboração ainda estiver em andamento, verifique primeiro se é necessário interrompê-la.",
         "dirtyWorktreeWarning": "O worktree desta tarefa tem alterações sem commit; elas serão salvas como um snapshot do git antes da exclusão (a branch será mantida e poderá ser recuperada pelo git).",
         "gitOperationWorktreeWarning": "O Worktree desta tarefa tem uma operação do Git em andamento ou conflitos não resolvidos; esse estado será salvo como snapshot do git antes da exclusão (o branch é mantido e pode ser recuperado via git).",
         "unknownWorktreeWarning": "Não foi possível verificar o status do Worktree desta tarefa; quaisquer alterações não confirmadas serão protegidas antes da exclusão.",
@@ -23289,7 +23360,7 @@
         "manually": "Manualmente",
         "session": "Tarefa",
         "silentRun": "Execução silenciosa",
-        "silentRunTooltip": "Quando ativada, execuções bem-sucedidas não notificam por padrão. Se o prompt da tarefa pedir aviso em condições específicas, a IA avisará quando elas forem atendidas. Falhas e erros continuam sendo notificados.",
+        "silentRunTooltip": "Em execuções silenciosas, por padrão os resultados bem-sucedidos não geram notificação nem são enviados automaticamente ao Feishu, WeCom ou grupos. Se o prompt da tarefa pedir aviso em condições específicas, a IA pode solicitar uma notificação. Falhas continuam sendo notificadas conforme as configurações de notificação; o mesmo erro pode não ser notificado novamente até ser resolvido.",
         "finishSendToFeishu": "Enviar ao FeishuBot ao concluir",
         "finishSendToWecomGroup": "Enviar resultado ao grupo do WeCom",
         "configWecomGroup": "Configurar notificações do grupo do WeCom",
@@ -25687,6 +25758,7 @@
       "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um amigo ou Worker.",
       "companionLeadDefaultTitle": "{{name}} · Colaboração",
       "companionGoalLabel": "No que vamos trabalhar juntos?",
+      "companionGoalRequired": "Informe o que vocês querem fazer juntos.",
       "carrySourceContext": "Incluir conversa recente com {{name}} ({{count}} msgs)",
       "companionGoalPlaceholderWithContext": "Descreva o objetivo ou tarefa (deixe em branco para continuar a conversa recente com {{name}})",
       "companionGoalPlaceholderNoContext": "Descreva o que deseja fazer em conjunto ou delegar…",
@@ -28531,6 +28603,7 @@
     "additional": "Custos adicionais",
     "unknownModel": "Modelo não registrado",
     "estimate": "Valor estimado",
+    "estimatedCost": "Custo estimado",
     "charged": "Custo de uso",
     "loading": "Carregando detalhes…",
     "unavailable": "Os detalhes deste registro não estão disponíveis.",
@@ -29245,8 +29318,10 @@
     "turnSwitch": {
       "alignment": "Mudou de {{from}} para {{to}} para ajustar a proporção da rota",
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",
-      "sourceDisabled": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente",
-      "sourceDisabledCredits": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente. Desta vez, foram usados créditos",
+      "sourceDisabled": "{{source}} está desativada. A fonte foi trocada automaticamente",
+      "sourceDisabledCredits": "{{source}} está desativada. A fonte foi trocada automaticamente. Desta vez, foram usados créditos",
+      "modelDisabled": "O modelo {{source}} está desativado. A fonte foi trocada automaticamente",
+      "modelDisabledCredits": "O modelo {{source}} está desativado. A fonte foi trocada automaticamente. Desta vez, foram usados créditos",
       "imageInput": "A mensagem tem imagens; trocado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reescolhida pela rota"
     },

@@ -171,6 +171,14 @@
       "throttled": "餘資方纔已重察，請稍後再試。",
       "unknown": "Cindy 不能載供方餘資，請稍後再試。"
     },
+    "vercel": {
+      "balance": "團隊 API 餘資 {{amount}}",
+      "passRemaining": "Token Pass 餘 {{amount}}",
+      "passUnreadable": "Token Pass 餘資暫不可讀",
+      "passResetsAt": "Token Pass 復期 {{at}}",
+      "windowUsed": "5 小時之限已用 {{used}} / {{limit}}",
+      "windowResetsAt": "5 小時之限復期 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "餘籌 {{remaining}} / {{total}}"
     },
@@ -3006,7 +3014,7 @@
       "macRestartNote": "macOS 上須重啟應用方生效。",
       "awayGuard": {
         "label": "以隱私畫面代鎖屏",
-        "hint": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
+        "hint": "啟之則機閒不眠。本機差事方行或將始，則屏常明。無差事時，屏猶或熄或鎖。離席則以隱私畫面覆之，屏未鎖時 AI 可續作；有人按鍵或點按則鎖屏。",
         "permission": "須於「系統設定 → 隱私權與安全性 → 輔助使用」許 Cindy，方能於有人觸機時即鎖屏。未許之前，屏照常熄而鎖。",
         "preview": "即試之",
         "previewStarting": "正啟隱私畫面。既蔽，按任意鍵，即可試鎖屏。",
@@ -3020,7 +3028,7 @@
           "hint": "鍵鼠無人觸及滿此時，乃覆隱私畫面。默與系統熄屏之時同。",
           "system": "從系統熄屏之時"
         },
-        "hintWindows": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
+        "hintWindows": "啟之則機閒不眠。本機差事方行或將始，則屏常明。無差事時，屏猶或熄或鎖。離席則以隱私畫面覆之，屏未鎖時 AI 可續作；有人按鍵或點按則鎖屏。",
         "hintLinux": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
         "permissionMissing": "隱私畫面未開啟。Cindy 需要系統授權，才能在有人按鍵或點按時鎖定 Mac。",
         "checkFailed": "目前無法確認這台電腦的隱私畫面權限。",
@@ -4393,6 +4401,8 @@
         "modelFilterAll": "諸模型",
         "modelFilterTotal": "{{shown}} / {{total}} 項",
         "nextTurnTarget": "次輪 → {{target}}",
+        "nextTurnDisabledSource": "所出已停 · 次輪自易其源",
+        "nextTurnDisabledModel": "模型已停 · 次輪自易其源",
         "count": {
           "running_other": "{{count}} 件方行",
           "awaiting_other": "{{count}} 件待君",
@@ -5084,6 +5094,7 @@
           "pricing": "價目",
           "pricingLabel": "價目",
           "noPricing": "此路由無報價資料",
+          "mediaPrice": "每百萬詞元 {{price}}，據實計費",
           "perMtok": "/ 百萬 tokens",
           "discount": "折扣",
           "reasoningToggle": "自識 · 啟閉思考",
@@ -5638,7 +5649,8 @@
         "fetchFailed": "暫不能取模型目錄，仍可擇參考型號增之。",
         "saveFailed": "增之未成，請重啟此頁後再試。",
         "manualSource": "親增",
-        "manualHint": "書供方所予之語聲模型 ID。"
+        "manualHint": "書供方所予之語聲模型 ID。",
+        "openAiSpeechRetirementNotice": "OpenAI 擬於 2027-01-06 停用此模型。所薦替代型號 gpt-realtime-2.1-mini 須用 Realtime 介面，不支援 /v1/audio/speech。"
       },
       "detection": {
         "keyRequired": "填 API 金鑰後方可續。",
@@ -6679,6 +6691,15 @@
       "options": {
         "sidebar": "內置瀏覽器",
         "external": "系統常例瀏覽器"
+      },
+      "preview": {
+        "label": "圖影與文卷",
+        "description": "畫圖、影像、音聲、文書、表冊、PDF、圖譜與三維模型之常啟方式。",
+        "ariaLabel": "擇圖影與文卷之常啟方式",
+        "options": {
+          "modal": "浮窗閱覽",
+          "sidebar": "側欄"
+        }
       }
     },
     "streamFade": {
@@ -11403,7 +11424,19 @@
         "stars_other": "{{count}} 星",
         "textOptional": "評語（可略）",
         "howWasIt": "用之如何？",
-        "experiencePrompt": "用以何事？何處順手，何處有礙？（可略）",
+        "addExperience": "補一言所感…",
+        "experiencePrompt": "初用頗費解，既設則便",
+        "sharePrompt": "昔須屢易其窗，今免矣",
+        "uninstallPrompt": "欲一舉而畢，猶須逐一為之",
+        "quick": "隨手一評",
+        "writeOne": "留一言",
+        "pickStars": "請先擇星",
+        "publicNote": "短評審畢乃公示",
+        "uninstallNote": "卸時併呈，公用法器之短評須審",
+        "submitFailed": "評價未能呈送。",
+        "sent": "已呈",
+        "tabWithCount": "評（{{count}}）",
+        "textOnly": "僅觀有文者（{{count}}）",
         "submit": "呈評",
         "update": "更評",
         "cancel": "取消",
@@ -12691,6 +12724,7 @@
     "monthlyLimitLabel": "本期 {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "此差事 {{cost}}",
+    "sessionEstimateLabel": "此差事估算費用 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12778,6 +12812,7 @@
     "extraUsageEnabled": "額外耗用已啟",
     "costLine": "本輪所耗：{{cost}}",
     "valueLine": "此輪 token 之值：{{cost}}",
+    "estimateLine": "本輪估算費用：{{cost}}",
     "noBilledCost": "本輪費用暫不可得，僅示耗用",
     "latestMessageTitle": "近一輪",
     "turnCostUnavailable": "本輪費用暫無從估算",
@@ -13755,6 +13790,7 @@
     "backgroundTasks": {
       "running": "方行",
       "completed": "已畢",
+      "unconfirmed": "其狀未明",
       "empty": "此差事後臺無役，清靜矣",
       "stop": "止",
       "stopping": "方止…",
@@ -14253,6 +14289,10 @@
       "avatarFailed": "不能易頭像，請擇小於 5 MB 之 PNG、JPEG 或 WebP 圖。",
       "summary": "自述",
       "summaryPlaceholder": "如：一嗜作小說之文士，略帶詼諧，好揣摩人物之微心。",
+      "keepAnimation": "留動圖",
+      "avatarOriginal": "動圖全存，不加裁剪，並去 EXIF、XMP 所附之訊。",
+      "avatarStaticCrop": "裁之則僅存一幀，像不復動。",
+      "avatarAnimationTooLarge": "動圖逾 5 MB，唯可裁作靜像。",
       "avatarSelectionFailed": "不能讀頭像，請擇 5 MB 以內之 PNG、JPEG 或 WebP 圖",
       "personality": "性情與言談之習",
       "sourceLength": "{{length}} / {{limit}} 個 UTF-16 單元（首尾空白不計）。",
@@ -14443,7 +14483,15 @@
       "title": "同伴",
       "rosterNote": "預置陣容隨版本而增。",
       "showReplyTarget": "顯回覆所應之訊",
-      "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。"
+      "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。",
+      "pendingTaskOpenTarget": {
+        "label": "待處理差事預設啟法",
+        "hint": "點左欄同伴所轄待處理差事時，預設展於右欄抑或徑入主堂。",
+        "options": {
+          "split": "右欄",
+          "main": "主堂"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 所開",
@@ -16006,7 +16054,7 @@
         "reactions": "表情回應",
         "reactionsHint": "收訊即以表情應之。",
         "progressCard": "工作進度卡",
-        "progressCardHint": "關之則不示進度，事畢另發新訊以告其果。",
+        "progressCardHint": "關之則不示進度。常俟事畢，另發新訊以覆。發問或請確認之前，猶或先發覆文之一部。",
         "saveFailed": "未能存之，請再試。"
       },
       "externalNote": "Telegram 與飛書/Lark 既綁定，私訊惟受已繫使用者。群訊依各平台參與之設，工具循 {{name}} 之權柄。差事雖分，資料與記憶共用。",
@@ -16445,6 +16493,7 @@
       "canContinue": "可續",
       "prevTask": "前一務",
       "nextTask": "後一務",
+      "openInSplit": "於右欄啟之",
       "summaryNeedsYou_other": "待裁 {{count}} 事",
       "summaryInProgress_other": "方行 {{count}} 事",
       "summaryTotal_other": "近務 {{count}} 事",
@@ -16936,7 +16985,7 @@
           "autoReviewQuotaExhausted": "自動審模型之額度已盡。請於運行 Agent 之電腦查用量或計費，或於設定自訂輔助模型。需審之操作，仍待君確認。",
           "autoReviewNoAvailableModel": "無可用之自動審批模型。請於執行 Agent 之電腦，在「模型供應商」啟用並連接審批供應商，或於設定自訂「輔助模型」。待審之舉仍由君確認。",
           "autoReviewUnavailable": "自動審批暫不能斷，須審批之操作已改由君確認。欲少受擾，可將差事切至「完全存取」，然風險更高。",
-          "autoReviewUnavailableWechat": "自動審批暫不能斷，須審批之操作已改由君確認。個人微信不可用「完全存取」，請徑確認此舉。",
+          "autoReviewUnavailableWechat": "今不能自動審批，須審批之操作改由君確認。個人微信之任務未必可用「完全存取」。如有待決之請，請徑確認此舉允否。",
           "autoReviewConfirmUndelivered": "自動審批未竟，確認或未送達，或無人點選。此番之拒，非君所點。",
           "rateLimitRetrying": "請求受限流，方自動再試（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "模型服務繁忙，方自動再試（{{attempt}}/{{maxAttempts}}）…",
@@ -18329,6 +18378,7 @@
       "waitingForDevice": "尚未發，俟彼機復通乃發",
       "stopping": "方止",
       "queued": "方候",
+      "workdirMissing": "工作目錄不存，未發",
       "editingInComposer": "方於下方輸入框修之…",
       "moveUp": "前移一位",
       "moveDown": "後移一位",
@@ -19299,6 +19349,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "呼叫器具 {{count}} 次",
       "toolUses_other": "呼叫器具 {{count}} 次",
+      "requestedCount": "請 {{count}} 項",
       "lastTool": "近用器具：{{tool}}",
       "outputFile": "所出：{{path}}",
       "runningFor": "已行 {{duration}}",
@@ -19694,11 +19745,26 @@
       "sentToChat": "已納入輸入框",
       "sendToChatFailed": "遣入言談未成",
       "annotate": "批註",
-      "annotateUndo": "撤前一筆",
+      "annotateUndo": "復原",
       "annotateDiscard": "棄批註",
       "annotateSave": "存批註",
       "annotateSaveFailed": "批註存之未成",
       "annotateRedo": "復為",
+      "annotateTools": "批註之具",
+      "annotateSelect": "擇取",
+      "annotatePolygon": "多角形",
+      "annotateFill": "半透填色",
+      "annotateHide": "隱批註",
+      "annotateShow": "顯批註",
+      "annotateClear": "盡去批註",
+      "annotateDelete": "去此批註",
+      "annotateCrop": "惟遣所註之處",
+      "annotateCropHint": "遣時惟留框內，纖毫益明",
+      "annotateCropEmpty": "先作批註，而後可惟遣此處",
+      "annotateCropFull": "批註已滿全圖，徑遣可也",
+      "annotatePolygonHint": "點起處或按 Enter 而成",
+      "annotateSelectHint": "點取批註，可移、可易色、可去",
+      "annotateTextPlaceholder": "書字於此",
       "annotateDiscardConfirmTitle": "棄此番批註乎？",
       "annotateDiscardConfirmDescription": "將復至開啟時之批註。",
       "annotateDiscardConfirmAction": "棄之",
@@ -20201,6 +20267,10 @@
       "openLink": "開連結",
       "anchorNotFound": "不見對應之標題",
       "openInSidebarBrowser": "於側欄開",
+      "openInPopupPreview": "於浮窗閱覽",
+      "openInSidebarBrowserTip": "啟於側欄（可於設定改常制）",
+      "sidebarPreviewSettingHint": "可於設定以側欄為媒體與文卷常啟之法",
+      "openPreviewSettings": "往設定",
       "openInSidebarFileBrowser": "於卷列中定位",
       "openInSidebarFileBrowserFailed": "於側欄卷瀏覽器中開之未成",
       "openInSidebarFileBrowserOutsideWorkdir": "此卷不在今差事之工作目錄內，不能於側欄卷瀏覽器中定位",
@@ -20397,7 +20467,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "自動審模型之額度已盡。請於運行 Agent 之電腦查用量或計費，或於設定自訂輔助模型。需審之操作，仍待君確認。",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "無可用之自動審批模型。請於執行 Agent 之電腦，在「模型供應商」啟用並連接審批供應商，或於設定自訂「輔助模型」。待審之舉仍由君確認。",
       "AUTO_REVIEW_UNAVAILABLE": "自動審批暫不能斷，須審批之操作已改由君確認。欲少受擾，可將差事切至「完全訪問」，然風險更高。",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "自動審批暫不能斷，須審批之操作已改由君確認。個人微信不可用「完全訪問」，請徑確認此舉。",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "今不能自動審批，須審批之操作改由君確認。個人微信之任務未必可用「完全訪問」。如有待決之請，請徑確認此舉允否。",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "自動審批未畢，確認亦未送達或未被點。此番拒絕非君所點。",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "遠端差事不可用此機之相容通道。請改用 Cindy AI，或於此機差事中續之。",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI 憑據尚未就緒(登門後由服務端自動下發)。請稍候再試；若屢現，請至 規制 → 模型供方 察 Cindy AI 之連線。",
@@ -21394,6 +21464,7 @@
       "confirmDelete": {
         "title": "刪除差事",
         "description": "確欲刪此差事乎？刪之則不可復原。",
+        "collaborationHint": "刪協同差事，不自止其協同。若協同猶在，請先審當止與否。",
         "dirtyWorktreeWarning": "此差事之 worktree 有未提交之改動；刪除前將自存為 git 快照（分支留存，可以 git 尋回）。",
         "gitOperationWorktreeWarning": "此差事之 worktree 有行中之 Git 事或未解之衝突；刪除前將自存為 git 快照（分支留存，可以 git 尋回）。",
         "unknownWorktreeWarning": "未能核定此差事之 worktree 狀態；刪除前將自護其中或有之未提交改動。",
@@ -22886,7 +22957,7 @@
         "manually": "手發",
         "session": "差事",
         "silentRun": "默行",
-        "silentRunTooltip": "啟之，則事成默不告。若任務所述有當告之情，AI 遇之自報；敗與異常仍告。",
+        "silentRunTooltip": "默行之時，事成默不告，亦不自遣至飛書、企業微信、群聊。任務所述有當告之情，AI 可請告。敗仍依通知之設而告；同一之誤未復，或不再告。",
         "finishSendToFeishu": "畢則遣至飛書機器人",
         "finishSendToWecomGroup": "畢則遣至企業微信群",
         "configWecomGroup": "設企微群之告",
@@ -25252,6 +25323,7 @@
       "enableBotCollabDescription": "立一由 {{name}} 統籌之獨立協同差事，擇一同伴或Worker 與事。",
       "companionLeadDefaultTitle": "{{name}} · 協同",
       "companionGoalLabel": "此番協同所謀何事",
+      "companionGoalRequired": "請填「此番協同所謀何事」。",
       "carrySourceContext": "攜與{{name}}近語脈絡（{{count}}則）",
       "companionGoalPlaceholderWithContext": "述此番所謀或所託（留白則承與{{name}}近語續之）",
       "companionGoalPlaceholderNoContext": "述欲共成之事或所託之務…",
@@ -27485,6 +27557,7 @@
     "additional": "額外之費",
     "unknownModel": "未記模型",
     "estimate": "估算之值",
+    "estimatedCost": "估算費用",
     "charged": "按量計費",
     "loading": "方讀明細…",
     "unavailable": "此錄暫無明細。",
@@ -28721,8 +28794,10 @@
     "turnSwitch": {
       "alignment": "依路由之比，自 {{from}} 易至 {{to}}",
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",
-      "sourceDisabled": "君於智慧路由閉 {{source}}，已自易他源",
-      "sourceDisabledCredits": "君於智慧路由閉 {{source}}，已自易他源，今用 credits",
+      "sourceDisabled": "{{source}} 已停，遂自易其源",
+      "sourceDisabledCredits": "{{source}} 已停，遂自易其源，今用 credits",
+      "modelDisabled": "模型 {{source}} 已停，遂自易其源",
+      "modelDisabledCredits": "模型 {{source}} 已停，遂自易其源，今用 credits",
       "imageInput": "此輪夾圖，自易善觀圖之源",
       "cacheExpired": "久置復續，依路法重擇其源"
     },
