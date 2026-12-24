@@ -109,7 +109,9 @@ describe('稳定层:能力必须写进提示词', () => {
     expect(all).not.toContain('session_task');
     expect(all).not.toContain('notify_when_done');
     expect(all).toContain('cindy_helper 的 `call_tool`');
-    expect(all).toContain('"name":"send_to_session","args":{"target_session_id":"<来源会话 ID>","message":"<结果>"}');
+    expect(all).toContain('"name":"send_to_session","args":{"target_session_id":"<来源会话 ID>","message":"<结果>","receipt_status":"done"}');
+    expect(all).toContain('complete_sessions');
+    expect(all).toContain('silent: true');
     expect(all).not.toContain('send_to_agent');
     expect(all).toContain('不启动任务');
     expect(all).toContain('优先在当前对话完成能清楚收口的工作');
