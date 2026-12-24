@@ -12510,6 +12510,11 @@ async function dispatchRemoteOptimisticSend(
       if (refusal === 'maintenanceRetry' && !record.needsDeliveryProof
           && record.composerResolvedOptimistically && record.onRemoteOptimisticFailure) return { kind: 'failed', error };
       if (refusal && !record.needsDeliveryProof) {
+        await persistRemoteDispatchState(
+          sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued',
+        );
+        if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
+        if (record.accepted) return { kind: 'accepted' };
         showRemoteQueueDelivery(sessionId, record, { state: 'failed', refusal });
         if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
         return { kind: 'deferred' };
