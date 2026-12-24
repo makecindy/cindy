@@ -4,6 +4,8 @@ description: "Scan to sign in, find the computer on your phone and continue a ta
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/settings/RelayServicePanel.tsx"
+  - "apps/desktop/src/main/device-link/selfHostedRelayRuntime.ts"
   - "apps/harmony/entry/src/main/ets/pages/SettingsPage.ets"
   - "apps/harmony/entry/src/main/ets/services/nativeEntry.js"
   - "apps/harmony/entry/src/main/ets/services/workspace.js"
@@ -115,3 +117,22 @@ If your iPhone build includes the watch app, sign in on iPhone and connect a com
 - Review the request in the notification. You can pick an ordinary single choice or tap **Allow Once** for a low-risk read. For email, payments, deletion, or any request marked for iPhone review, open the task on iPhone to check the full details first.
 - Use **Computers** to check connections or switch devices. **Wake** appears only when a wake route is available. Offline results may be cached. Check your network and open Cindy on the paired iPhone to sync again.
 - Connect headphones to hear the result from the task detail view. In **Morning Briefing**, tap **Add Health Data** and choose what to share. Task counts still work without health access. Sleep, resting heart rate, and steps stay on your watch.
+
+## Add Agent-Net to an existing Device Link relay
+
+If an external Caddy already owns ports 80 and 443, sign in with the original account on the computer that deployed the relay. In relay management, select **Export Agent-Net bootstrap file** on the target server row. Save `agent-net-bootstrap.json`. Export requires no SSH or redeployment. Share the file only with your relay administrator because it identifies the network and device.
+
+Start Agent-Net with a separate data directory and `--bootstrap agent-net-bootstrap.json`. On a private container network shared with Caddy, use `--host 0.0.0.0 --port 3348` without publishing the port. Choose any available port and match it in Caddy. Substitute your domain and service names, keeping your existing Device Link upstream and other routes. Use `handle` to preserve the full path. Caddy forwards WebSocket upgrades.
+
+```caddyfile
+relay.example.com {
+    handle /api/agent-net/* {
+        reverse_proxy agent-net:3348
+    }
+    handle {
+        reverse_proxy device-link:47820
+    }
+}
+```
+
+Check that your original devices communicate over Device Link. Connect an authorized Agent-Net client and refresh the device list. Verify that `/api/agent-net/directory` returns 200 with the expected devices and `/api/agent-net/ws` upgrades with 101. Send a task between devices, then repeat with the original Device Link client.

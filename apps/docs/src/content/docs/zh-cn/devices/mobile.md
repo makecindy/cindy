@@ -4,6 +4,8 @@ description: "扫码登录，在手机上找到电脑并继续任务。"
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/settings/RelayServicePanel.tsx"
+  - "apps/desktop/src/main/device-link/selfHostedRelayRuntime.ts"
   - "apps/harmony/entry/src/main/ets/pages/SettingsPage.ets"
   - "apps/harmony/entry/src/main/ets/services/nativeEntry.js"
   - "apps/harmony/entry/src/main/ets/services/workspace.js"
@@ -115,3 +117,22 @@ verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 - 在通知里核对请求。普通单选题可直接点选，低风险的读取请求可以 **允许一次**。发邮件、付款、删除或提示在 iPhone 上查看时，请在手机打开任务，核对完整内容后处理。
 - 打开 **电脑** 查看连接并切换目标。只有支持远程唤醒时才会显示 **唤醒**。离线时显示的可能是缓存，先检查手表网络，并在配对的 iPhone 上打开 Cindy 重新同步。
 - 连接耳机后，可在任务详情朗读结果。在 **晨间简报** 中点 **加入健康数据**，按系统提示选择授权项目。拒绝授权仍能看任务数量。睡眠、静息心率和步数只在手表上显示。
+
+## 在已有 Device Link 中转旁接入 Agent-Net
+
+如果外部 Caddy 已占用 80 和 443，在原部署电脑用原账号打开中转管理，在目标服务器行点 **导出 Agent-Net 初始化文件**。保存 `agent-net-bootstrap.json`。导出无需 SSH，不会重新部署。文件包含网络和设备标识，请只交给该中转的管理员。
+
+让 Agent-Net 服务用 `--bootstrap agent-net-bootstrap.json` 读取文件，使用独立数据目录。在与 Caddy 共享的私有容器网络中，可用 `--host 0.0.0.0 --port 3348`，无需公开此端口。端口可自选，两处须一致。将示例中的域名和服务名替换为实际值，保留原 Device Link 上游及其他路由。用 `handle` 保留完整路径，Caddy 会转发 WebSocket 升级请求。
+
+```caddyfile
+relay.example.com {
+    handle /api/agent-net/* {
+        reverse_proxy agent-net:3348
+    }
+    handle {
+        reverse_proxy device-link:47820
+    }
+}
+```
+
+先确认原设备仍能通过 Device Link 通信。用已授权的客户端连接该中转并刷新设备列表，检查 `/api/agent-net/directory` 返回 200 且设备正确，`/api/agent-net/ws` 返回 101，随后在两台设备间发送任务。再用原 Device Link 客户端确认任务仍能送达。
