@@ -101,9 +101,7 @@ export class SessionActivityRelay {
       return;
     }
     const payload = this.terminalPayload(sessionId);
-    if (isOrcaWorkerActivityPayload(payload) && (
-      !options.sessionRemoved || this.workerTerminalReplayPayloads.has(sessionId)
-    )) return;
+    if (!options.sessionRemoved && isOrcaWorkerActivityPayload(payload)) return;
     this.rememberTerminalReplayPayload(payload);
     this.emit(payload);
   }
