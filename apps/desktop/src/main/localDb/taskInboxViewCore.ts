@@ -73,6 +73,7 @@ export interface TaskInboxRow {
   workspaceKind: string | null;
   workingDir: string | null;
   projectDir: string | null;
+  worktreePath?: string | null;
   remoteHostId?: string | null;
   summary: string | null;
   scheduledPreviewRun?: string | null;
@@ -496,6 +497,7 @@ export async function queryVisibleTaskInboxRows(
       workspaceKind: sessions.workspaceKind,
       workingDir: sessions.workingDir,
       projectDir: sessions.projectDir,
+      worktreePath: sessions.worktreePath,
       remoteHostId: sessions.remoteHostId,
       summary: includeContent ? sessions.summary : sql<null>`NULL`,
       scheduledPreviewRun: includeContent ? scheduledPreviewRun(false) : sql<null>`NULL`,
@@ -687,6 +689,7 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
                 lastActivityAt: toIso(row.lastActivityAt),
                 inboxHandledAt: toIso(row.inboxHandledAt),
                 imInboxBound: isBoundInboxSession(row),
+                worktreePath: row.worktreePath ?? null,
                 lastTurnInboxPolicy: parseTurnInboxPolicy(row.lastTurnInboxPolicy),
               },
               {
