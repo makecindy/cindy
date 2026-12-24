@@ -19842,6 +19842,7 @@
       "networkReconnecting": "Connection interrupted — reconnecting ({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "The model provider is temporarily busy. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "Request rate limited — retrying automatically ({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "Request rate limited — retrying automatically ({{attempt}}/{{maxAttempts}}). Expected to be retryable after {{resetAt}}.",
       "overloadBusy": "The model provider is temporarily busy and has no available capacity. Click Retry or switch to another model.",
       "overloadBusyNoRetry": "The model provider is temporarily busy and has no available capacity. Try again later or switch to another model.",
       "streamInterrupted": "The reply stream from the model provider was interrupted mid-response. Click Retry to try again.",
@@ -28705,6 +28706,10 @@
   "crashDiagnosis": {
     "title": "Cindy exited unexpectedly",
     "description": "Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending. An unexpected exit can also result from a forced quit or power loss.",
+    "windowProcessKilled": {
+      "title": "Cindy’s window process was terminated externally",
+      "description": "The window process was forcibly ended by another program or the system, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
+    },
     "diagnose": "Diagnose problem",
     "later": "Not now",
     "logExcerpt": "Relevant logs (excerpt; may be incomplete)",
