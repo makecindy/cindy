@@ -1,4 +1,6 @@
 import { projectKeyComparisonKey, type ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
+import { normalizeWorkingDirForStorage, workingDirComparisonKey } from '../../../../shared/workingDir';
+import { groupingWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { Session } from '@/lib/ccAgent.types';
 import { withProjectSessions } from './projectGrouping';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
@@ -13,7 +15,7 @@ import {
 } from '@/features/device-link/selectedMachineStore';
 
 import { LIVE_TASK_PRIORITY, liveTaskPriorityRank } from '../../../../shared/liveTaskPriority';
-import type { FilterProjectOrder, FilterSortBy } from '../hooks/helpers/sidebarFilterCore';
+import type { FilterProjectOrder, FilterGroupBy, FilterSortBy } from '../hooks/helpers/sidebarFilterCore';
 import { normalizeManualProjectOrder } from '../hooks/helpers/sidebarFilterCore';
 import {
   getAutomationSidebarGroupInfo,
@@ -24,8 +26,20 @@ import {
 import { sessionActivityMs, sessionCreatedMs } from './dateSessionGrouping';
 import type { ProjectNode } from './projectGrouping';
 
+export interface ProjectWorktreeGroup {
+  key: string;
+  path: string;
+  name: string;
+  sessions: Session[];
+}
+
 export type MainListEntry =
-  | { kind: 'project'; project: ProjectNode }
+  | {
+      kind: 'project';
+      project: ProjectNode;
+      worktreeGroups?: ProjectWorktreeGroup[];
+      directSessions?: Session[];
+    }
   | { kind: 'dialogue-group'; sessions: Session[] }
   | { kind: 'plugin-group'; sessions: Session[] }
   | { kind: 'cindy-make-group'; sessions: Session[] }
@@ -260,7 +274,7 @@ export interface BuildMainListEntriesInput {
   projects: readonly ProjectNode[];
   dialogues: readonly Session[];
   unclassified?: readonly Session[];
-  groupBy: 'project' | 'flat';
+  groupBy: FilterGroupBy;
   groupDialogue: boolean;
   groupAutomation?: boolean;
   groupIm?: boolean;
@@ -415,6 +429,43 @@ function isHiddenEmptyTeammateProject(project: ProjectNode): boolean {
   return project.sessions.length === 0 && isTeammateProjectPath(project.workingDir);
 }
 
+function sessionWorktreeGroupPath(session: Session): string | null {
+  const explicit = session.worktreePath?.trim();
+  if (explicit) return normalizeWorkingDirForStorage(explicit) ?? explicit;
+  const workingDir = normalizeWorkingDirForStorage(session.workingDir);
+  if (workingDir && groupingWorktreeBaseRepo(workingDir)) return workingDir;
+  return null;
+}
+
+function worktreeGroupName(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
+function buildProjectWorktreeLayout(
+  projectKey: string,
+  sortedSessions: readonly Session[],
+): { directSessions: Session[]; worktreeGroups: ProjectWorktreeGroup[] } {
+  const directSessions: Session[] = [];
+  const groups = new Map<string, ProjectWorktreeGroup>();
+  for (const session of sortedSessions) {
+    const path = sessionWorktreeGroupPath(session);
+    if (!path) {
+      directSessions.push(session);
+      continue;
+    }
+    const identity = workingDirComparisonKey(path, { windows: true }) ?? path;
+    const key = `${projectKey}\u0000${identity}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, path, name: worktreeGroupName(path), sessions: [] };
+      groups.set(key, group);
+    }
+    group.sessions.push(session);
+  }
+  return { directSessions, worktreeGroups: [...groups.values()] };
+}
+
 function buildFlatSessionEntries(
   sessions: readonly Session[],
   sortBy: FilterSortBy,
@@ -500,7 +551,7 @@ export function buildMainListEntries({
   }
   if (groupIm) {
     const imPartition = partitionImSessions({
-      groupByProject: groupBy === 'project',
+      groupByProject: groupBy !== 'flat',
       projects,
       dialogues,
       unclassified,
@@ -553,10 +604,16 @@ export function buildMainListEntries({
 
   for (const project of projects) {
     if ((hideEmptyProjects && project.sessions.length === 0) || isHiddenEmptyTeammateProject(project)) continue;
-    entries.push({
-      kind: 'project',
-      project: withProjectSessions(project, sortSessionsForMainList(project.sessions, sortBy, ctx)),
-    });
+    const sortedProject = withProjectSessions(project, sortSessionsForMainList(project.sessions, sortBy, ctx));
+    if (groupBy === 'worktree') {
+      entries.push({
+        kind: 'project',
+        project: sortedProject,
+        ...buildProjectWorktreeLayout(sortedProject.projectKey, sortedProject.sessions),
+      });
+    } else {
+      entries.push({ kind: 'project', project: sortedProject });
+    }
   }
 
   if (groupDialogue) {

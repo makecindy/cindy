@@ -21366,6 +21366,7 @@
         "acp": "プラグインエンジン"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "プロジェクト",
         "flat": "フラット表示",
         "device": "デバイス",
@@ -21374,6 +21375,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "プロジェクト内で worktree ごとに表示",
         "device": "最上位",
         "dialogue": "プロジェクトのないタスク",
         "automation": "自動化の実行",
@@ -21821,6 +21823,7 @@
       },
       "railNavCount": "{{count}} 件のタスク",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "プロジェクト",
         "dialogue": "チャット",
         "automation": "自動化",

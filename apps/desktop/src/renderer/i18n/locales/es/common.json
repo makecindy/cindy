@@ -21706,6 +21706,7 @@
         "acp": "Motor de complemento"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "Proyecto",
         "flat": "Lista plana",
         "device": "Dispositivo",
@@ -21714,6 +21715,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Dentro de cada proyecto por worktree",
         "device": "Nivel exterior",
         "dialogue": "Tareas sin proyecto",
         "automation": "Ejecuciones de automatizaciones",
@@ -22170,6 +22172,7 @@
       },
       "railNavCount": "Tareas: {{count}}",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "Proyecto",
         "dialogue": "Conversación",
         "automation": "Automatización",

@@ -21459,6 +21459,7 @@
         "acp": "Mesin plugin"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "Proyek",
         "flat": "Daftar datar",
         "device": "Perangkat",
@@ -21467,6 +21468,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Di dalam setiap proyek menurut worktree",
         "device": "Paling luar",
         "dialogue": "Tugas tanpa proyek",
         "automation": "Jalan otomasi",
@@ -21914,6 +21916,7 @@
       },
       "railNavCount": "{{count}} tugas",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "Proyek",
         "dialogue": "Obrolan",
         "automation": "Otomatisasi",
