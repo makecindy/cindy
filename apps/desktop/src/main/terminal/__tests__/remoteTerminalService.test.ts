@@ -93,6 +93,28 @@ function createFakePtyHarness() {
 
 const TEST_CWD = realpathSync(tmpdir());
 
+it('returns connected PIDs on host start and restart with asynchronous assignment', async () => {
+  const harness = createFakePtyHarness();
+  const service = new HostTerminalService({ spawn: (...args) => {
+    const pty = harness.spawn(...args);
+    const pid = pty.pid;
+    Object.assign(pty, { pid: 0 });
+    queueMicrotask(() => Object.assign(pty, { pid }));
+    return pty;
+  } });
+  try {
+    const scope = {
+      key: 'delayed', revision: '1', defaultCwd: TEST_CWD, environment: {}, assertCurrent() {},
+    };
+    const job = await service.start(scope, { program: { command: process.execPath, args: [] } });
+    expect(job.pid).toBe(2000);
+    harness.spawned[0]!.__triggerExit({ exitCode: 0 });
+    expect(await service.restart(scope, job.id)).toMatchObject({ id: job.id, pid: 2001 });
+  } finally {
+    service.disposeScoped();
+  }
+});
+
 describe('RemoteTerminalHostService', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -132,6 +154,37 @@ describe('RemoteTerminalHostService', () => {
     enabled = true;
     const statusOn = (await service.handleInvoke('phone-1', { op: 'status' }, sendPush)) as RemoteTerminalStatusReply;
     expect(statusOn).toEqual({ version: 1, enabled: true, defaultCwd: TEST_CWD });
+  });
+
+  it('returns connected PIDs on open, reattach and restart', async () => {
+    vi.useRealTimers();
+    const harness = createFakePtyHarness();
+    const terminalService = new HostTerminalService({ spawn: (...args) => {
+      const pty = harness.spawn(...args);
+      const pid = pty.pid;
+      Object.assign(pty, { pid: 0 });
+      queueMicrotask(() => Object.assign(pty, { pid }));
+      return pty;
+    } });
+    const service = new RemoteTerminalHostService({
+      terminalService,
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+    });
+    const sendPush = vi.fn();
+    const opened = await service.handleInvoke('phone-a', { op: 'open' }, sendPush) as RemoteTerminalOpenReply;
+    const { sessionId } = opened;
+    try {
+      expect(harness.spawned[0]!.pid).toBe(2000);
+      await expect(service.handleInvoke('phone-a', { op: 'open', sessionId }, sendPush))
+        .resolves.toMatchObject({ pid: 2000, reattached: true });
+      expect(opened.pid).toBe(2000);
+      harness.spawned[0]!.__triggerExit({ exitCode: 0 });
+      await expect(service.handleInvoke('phone-a', { op: 'restart', sessionId }, sendPush))
+        .resolves.toMatchObject({ pid: 2001 });
+    } finally {
+      await service.handleInvoke('phone-a', { op: 'close', sessionId }, sendPush);
+    }
   });
 
   it('runs full lifecycle, isolates controllers, enforces input limits, and never logs terminal content', async () => {
