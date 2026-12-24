@@ -1061,6 +1061,203 @@ describe('installQuitHandler render-process-gone', () => {
       restore();
     }
   });
+
+  it('reloads the main renderer after crashes within the budget, logs diagnostics, and shuts down once budget is exhausted', async () => {
+    vi.useFakeTimers();
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { handler, fatal, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'crashed', exitCode: -1073741819 });
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(fatal).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('render-process-gone: reason=crashed exitCode=-1073741819'),
+      );
+
+      contents.emit('did-finish-load');
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      expect(app.exit).not.toHaveBeenCalled();
+
+      handler(undefined, contents, { reason: 'crashed', exitCode: -1073741819 });
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+      contents.emit('did-finish-load');
+
+      handler(undefined, contents, { reason: 'crashed', exitCode: -1073741819 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(fatal.mock.calls).toEqual([['render-process-gone:crashed']]);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('main renderer crash recovery budget exhausted'),
+      );
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows main renderer crash recovery again after the ten-minute budget window expires', async () => {
+    vi.useFakeTimers();
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { handler, fatal, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'crashed', exitCode: 5 });
+      contents.emit('did-finish-load');
+      handler(undefined, contents, { reason: 'crashed', exitCode: 5 });
+      contents.emit('did-finish-load');
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 1);
+      handler(undefined, contents, { reason: 'crashed', exitCode: 5 });
+      expect(contents.reload).toHaveBeenCalledTimes(3);
+      expect(fatal).not.toHaveBeenCalled();
+      expect(app.exit).not.toHaveBeenCalled();
+      contents.emit('did-finish-load');
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries main renderer crash recovery on main-frame load failure and shuts down after budget exhaustion', async () => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { handler, fatal, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'crashed', exitCode: 5 });
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      contents.emit('did-fail-load', undefined, -3, 'ERR_ABORTED', 'http://localhost', true);
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', false);
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', true);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', true);
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(fatal.mock.calls).toEqual([['render-process-gone:crashed']]);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+    } finally {
+      restore();
+    }
+  });
+
+  it('retries main renderer crash recovery after reload timeout and shuts down when budget is exhausted', async () => {
+    vi.useFakeTimers();
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { handler, fatal, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'crashed', exitCode: 5 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(fatal.mock.calls).toEqual([['render-process-gone:crashed']]);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to shutdown immediately when main renderer crash reload throws', async () => {
+    const throwingContents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(() => {
+        throw new Error('reload failed');
+      }),
+    });
+    const { handler, fatal, app, restore } = await installAndGrabHandler(throwingContents);
+    try {
+      handler(undefined, throwingContents, { reason: 'crashed', exitCode: 5 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(fatal.mock.calls).toEqual([['render-process-gone:crashed']]);
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        'failed to reload main renderer after crash',
+        expect.any(Error),
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it('does not reload a crashed main renderer when the app is already quitting', async () => {
+    const quittingContents = Object.assign(new EventEmitter(), {
+      id: 2,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { openWindow, handler, fatal, app, restore } = await installAndGrabHandler();
+    try {
+      openWindow(quittingContents, () => true);
+      handler(undefined, quittingContents, { reason: 'crashed', exitCode: 5 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(quittingContents.reload).not.toHaveBeenCalled();
+      expect(fatal.mock.calls).toEqual([['render-process-gone:crashed']]);
+    } finally {
+      restore();
+    }
+  });
+
+  it('clears a pending external-kill reload timer when crash recovery starts and stops retrying once shutdown begins', async () => {
+    vi.useFakeTimers();
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(25_000);
+      handler(undefined, contents, { reason: 'crashed', exitCode: 5 });
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+
+      const beforeQuitCall = (
+        vi.mocked(app.on).mock.calls as unknown as Array<[string, (e: { preventDefault(): void }) => void]>
+      ).find(([event]) => event === 'before-quit');
+      expect(beforeQuitCall).toBeDefined();
+      beforeQuitCall![1]({ preventDefault: vi.fn() });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(0));
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('installQuitHandler', () => {
