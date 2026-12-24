@@ -7096,6 +7096,7 @@
           "noAuthDb": "Keine Browser-Anmeldedaten zum Kopieren gefunden. Melde dich zuerst in deinem normalen Browser an oder deaktiviere „Meine Browser-Anmeldedaten verwenden“ und melde dich im Agent-Browser an.",
           "copyFailed": "Deine Browser-Anmeldedaten konnten nicht kopiert werden. Beende deinen normalen Browser vollständig und versuche es erneut oder deaktiviere „Meine Browser-Anmeldedaten verwenden“.",
           "headlessForbidden": "Deine Browser-Anmeldedaten können nicht verwendet werden, solange der Agent-Browser im Headless-Modus läuft.",
+          "statusUnavailable": "Der Browserdienst ist nicht verfügbar. Versuche es erneut.",
           "stopFailed": "Schließe den Agent-Browser vollständig und versuche es erneut.",
           "appBoundEncryptionUnsupported": "Windows schützt diese Browser-Anmeldedaten mit App-Bound Encryption, daher kann Cindy sie nicht kopieren. Deaktiviere „Meine Browser-Anmeldedaten verwenden“, öffne den Agent-Browser und melde dich dort einmal an."
         },
@@ -9254,6 +9255,10 @@
         "searchPlaceholderChannels": "Nach Kanalname suchen",
         "emptyLocal": "Noch keine Gruppe erfasst. Erwähne den Bot einmal in einer Gruppe, dann erscheint sie hier.",
         "emptyChannels": "Noch keine Kanäle freigegeben. Schalte zuerst unter Serverkanäle die Kanäle ein, in denen der Bot arbeitet.",
+        "topicVideos": {
+          "label": "In Threads zitierte Videos empfangen",
+          "hint": "Antworte in einem Thread dieser Gruppe auf ein Video und erwähne den Bot mit @, um das Video bevorzugt anzuhängen (bis 30 MB). Ein Video allein startet keine Aufgabe."
+        },
         "members": {
           "label": "Auch Mitglieder dürfen fragen",
           "hint": "Wenn aktiv, bekommen auch andere Mitglieder, die den Bot erwähnen, eine Antwort – mit Projekt und Modell dieser Gruppe. Ihre Fragen laufen höchstens mit Auto-Prüfung, Aktionen brauchen also weiter deine Bestätigung; deine eigenen Fragen nutzen die Berechtigungen der Gruppe.",
@@ -15852,7 +15857,7 @@
       "learned": {
         "group": "Gelernte Skills",
         "loadFailed": "Die gelernten Skills konnten nicht geladen werden.",
-        "empty": "Noch keine gelernten Skills. Das nächtliche Lernen macht aus wiederkehrenden Vorgehensweisen Skills, oder du bittest deinen Freund im Chat, sich eine zu merken.",
+        "empty": "Noch keine gelernten Skills. Du kannst deinen Freund im Chat bitten, sich eine Vorgehensweise als Skill zu merken.",
         "meta": "Gelernt · Aktualisiert am {{date}}",
         "metaUndated": "Gelernt",
         "missing": "Diesen Skill gibt es nicht mehr.",
@@ -18388,6 +18393,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Schreibgeschützter Snapshot",
+      "readOnlySnapshotDescription": "Der Browser kann nur freigegebene Dokumentationsseiten lesen. Desktop-Tools sind vorübergehend nicht verfügbar. Der gewählte Berechtigungsmodus gilt nach dem Auschecken einer isolierten Kopie.",
       "triggerAria": "Berechtigungsmodus auswählen: {{label}}",
       "listAria": "Berechtigungsmodi",
       "autoFallback": "Die automatische Prüfung ist vorübergehend nicht verfügbar. Auf Standardberechtigungen umgestellt; bei Bedarf wirst du gefragt.",
@@ -18778,7 +18785,20 @@
       "approve": "Plan genehmigen und mit dem Programmieren beginnen",
       "feedbackPlaceholder": "Sag dem Agent, was er stattdessen tun soll",
       "cancel": "Diesen Plan verwerfen",
-      "submitFeedbackAria": "Feedback senden"
+      "submitFeedbackAria": "Feedback senden",
+      "selectionCommentRegion": "Kommentar zur Auswahl",
+      "addComment": "Kommentar hinzufügen",
+      "dismissSelection": "Auswahl verwerfen",
+      "commentPlaceholder": "Kommentar zum ausgewählten Text schreiben",
+      "commentInputAria": "Ausgewählten Text kommentieren",
+      "saveComment": "Kommentar speichern",
+      "cancelComment": "Abbrechen",
+      "commentsLabel": "Kommentare zur Auswahl",
+      "editComment": "Kommentar bearbeiten",
+      "deleteComment": "Kommentar löschen",
+      "editCommentPlaceholder": "Kommentar bearbeiten",
+      "feedbackQuoteLabel": "Zitierter Text",
+      "feedbackCommentLabel": "Kommentar"
     },
     "pastedText": {
       "pluginContextLabel": "Angehängter Kontext",
@@ -19321,6 +19341,7 @@
     "cindyServiceUnavailable": "Der Cindy-Sprachdienst ist nicht verfügbar. Prüfe dein Netzwerk oder wechsle die Dienstquelle.",
     "asrServiceUnavailable": "Verbindung zum Spracherkennungsdienst fehlgeschlagen. Prüfe dein Netzwerk und versuche es erneut.",
     "emptyTranscript": "Sprache wurde erkannt, aber kein Text. Versuche es erneut.",
+    "noSoundDetectedCheckMicrophone": "Es wurde kein Ton erkannt. Prüfe, ob dein Mikrofon eingeschaltet und das richtige Mikrofon ausgewählt ist, und versuche es dann erneut.",
     "speakerFiltered": "Stimme einer anderen Person ignoriert",
     "connectionInterrupted": "Die Sprachverbindung wurde unterbrochen. Prüfe dein Netzwerk und versuche es erneut.",
     "recognitionStalled": "Die Spracherkennung liefert keine Ergebnisse mehr. Versuche es erneut.",
@@ -25430,6 +25451,8 @@
         "invalid": "Einige Einstellungen müssen geprüft werden.",
         "conflict": "Dieses gespeicherte Team wurde an anderer Stelle aktualisiert.",
         "writeFailed": "Die Änderungen am Team konnten nicht gespeichert werden.",
+        "clearExecutionDevice": "Über SSH ausführen",
+        "clearCompanion": "Begleiter entfernen",
         "fix": {
           "executionDevice": "Prüfe den Computer für dieses Mitglied.",
           "companion": "Prüfe den gewählten Freund.",

@@ -7081,6 +7081,7 @@
           "noAuthDb": "Tidak ada data login browser yang bisa disalin. Masuk dulu di browser harianmu, atau nonaktifkan “Gunakan login browser-mu” lalu masuk di browser khusus Agent.",
           "copyFailed": "Login browser tidak dapat disalin. Keluar sepenuhnya dari browser harianmu lalu coba lagi, atau nonaktifkan “Gunakan login browser-mu”.",
           "headlessForbidden": "Login browser tidak dapat dipakai ketika browser khusus Agent berjalan dalam mode tanpa antarmuka.",
+          "statusUnavailable": "Layanan browser tidak tersedia. Coba lagi.",
           "stopFailed": "Tutup sepenuhnya browser khusus Agent, lalu coba lagi.",
           "appBoundEncryptionUnsupported": "Windows melindungi login browser ini dengan App-Bound Encryption, sehingga Cindy tidak dapat menyalinnya. Nonaktifkan “Gunakan login browser-mu”, buka browser khusus Agent, lalu masuk sekali di sana."
         },
@@ -9238,6 +9239,10 @@
         "searchPlaceholderChannels": "Cari berdasarkan nama kanal",
         "emptyLocal": "Belum ada grup tercatat. @sebut bot sekali di grup dan grup akan muncul di sini.",
         "emptyChannels": "Belum ada kanal terbuka. Aktifkan kanal tempat bot bekerja di Kanal server dulu.",
+        "topicVideos": {
+          "label": "Terima video yang dikutip di utas",
+          "hint": "Balas video di utas grup ini dan sebut bot dengan @ agar video diutamakan sebagai lampiran (maksimal 30 MB). Mengirim video saja tidak memulai tugas."
+        },
         "members": {
           "label": "Anggota juga boleh bertanya",
           "hint": "Saat aktif, anggota lain yang @menyebut bot juga mendapat jawaban memakai proyek dan model grup ini. Pertanyaan mereka berjalan paling tinggi di Tinjauan otomatis, jadi tindakan tetap butuh persetujuanmu; pertanyaanmu sendiri memakai izin grup ini.",
@@ -15831,7 +15836,7 @@
       "learned": {
         "group": "Skill yang dipelajari",
         "loadFailed": "Skill yang dipelajari gagal dimuat.",
-        "empty": "Belum ada Skill yang dipelajari. Pembelajaran malam merangkum cara yang sering muncul menjadi Skill, atau kamu bisa memintanya mengingat satu hal di obrolan.",
+        "empty": "Belum ada Skill yang dipelajari. Kamu bisa memintanya di obrolan untuk mengingat sebuah cara sebagai Skill.",
         "meta": "Dipelajari sendiri · Diperbarui {{date}}",
         "metaUndated": "Dipelajari sendiri",
         "missing": "Skill ini sudah tidak ada.",
@@ -18365,6 +18370,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Snapshot hanya baca",
+      "readOnlySnapshotDescription": "Browser hanya dapat membaca situs dokumentasi yang diizinkan, dan alat desktop tidak tersedia. Mode izin yang dipilih berlaku setelah salinan terisolasi disiapkan.",
       "triggerAria": "Pilih mode izin: {{label}}",
       "listAria": "Mode izin",
       "autoFallback": "Peninjauan otomatis sementara tidak tersedia. Cindy beralih ke izin bawaan dan akan bertanya saat diperlukan.",
@@ -18755,7 +18762,20 @@
       "approve": "Setujui rencana dan mulai menulis kode",
       "feedbackPlaceholder": "Beri tahu Agent apa yang harus dilakukan",
       "cancel": "Batalkan rencana ini",
-      "submitFeedbackAria": "Kirim masukan"
+      "submitFeedbackAria": "Kirim masukan",
+      "selectionCommentRegion": "Komentar untuk teks terpilih",
+      "addComment": "Tambahkan komentar",
+      "dismissSelection": "Abaikan pilihan",
+      "commentPlaceholder": "Tulis komentar tentang teks yang dipilih",
+      "commentInputAria": "Komentari teks terpilih",
+      "saveComment": "Simpan komentar",
+      "cancelComment": "Batal",
+      "commentsLabel": "Komentar atas teks terpilih",
+      "editComment": "Ubah komentar",
+      "deleteComment": "Hapus komentar",
+      "editCommentPlaceholder": "Ubah komentar",
+      "feedbackQuoteLabel": "Teks yang dikutip",
+      "feedbackCommentLabel": "Komentar"
     },
     "pastedText": {
       "pluginContextLabel": "Konteks terlampir",
@@ -19298,6 +19318,7 @@
     "cindyServiceUnavailable": "Layanan suara resmi Cindy sementara tidak tersedia. Periksa jaringan atau ganti sumber layanan.",
     "asrServiceUnavailable": "Gagal menyambung ke layanan pengenalan suara. Periksa jaringan atau coba lagi nanti.",
     "emptyTranscript": "Suara terdeteksi, tetapi tidak ada teks yang dikenali. Coba lagi.",
+    "noSoundDetectedCheckMicrophone": "Tidak ada suara yang terdeteksi. Periksa apakah mikrofon menyala dan mikrofon yang benar terpilih, lalu coba lagi.",
     "speakerFiltered": "Suara orang lain diabaikan",
     "connectionInterrupted": "Koneksi suara terputus. Periksa jaringan, lalu coba lagi.",
     "recognitionStalled": "Pengenalan suara berhenti mengembalikan hasil. Coba lagi.",
@@ -25383,6 +25404,8 @@
         "invalid": "Beberapa pengaturan perlu diperiksa.",
         "conflict": "Tim tersimpan ini telah diperbarui di tempat lain.",
         "writeFailed": "Perubahan pada tim tidak dapat disimpan.",
+        "clearExecutionDevice": "Jalankan di host SSH",
+        "clearCompanion": "Hapus pendamping",
         "fix": {
           "executionDevice": "Periksa komputer yang menjalankan anggota ini.",
           "companion": "Periksa rekan yang dipilih.",
