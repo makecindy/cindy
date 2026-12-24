@@ -187,6 +187,7 @@ vi.mock('../../localDb/sessionInboxFacts.js', () => ({ readSessionInboxFacts: mo
 
 vi.mock('../../localDb/sessionFlagRegistry', () => ({
   isSessionNotificationsMutedSync: mocks.isSessionNotificationsMutedSync,
+  isPersistedOrcaWorkerSessionSync: () => false,
 }));
 
 vi.mock('../../device-link/index.js', () => ({ remoteInvoke: mocks.remoteInvoke }));
@@ -666,7 +667,7 @@ describe('AgentIslandService native publishing', () => {
     expect(await readActivity(meta.sessionId)).toMatchObject({ phase: 'running', currentTurnActive: true });
     expect(service.getTaskOverview()).toEqual([]);
     service.handleAgentEvent(meta, doneEvent());
-    expect(await readActivity(meta.sessionId)).toMatchObject({ phase: 'completed', currentTurnActive: false });
+    expect(await readActivity(meta.sessionId)).toMatchObject({ phase: 'completed', currentTurnActive: false, attention: false });
     expect(persistedRead).not.toHaveBeenCalled();
     expect(service.getTaskOverview()).toEqual([]);
     const terminal = { sessionId: meta.sessionId, phase: 'completed', compactDetail: '', attention: false };
@@ -674,6 +675,29 @@ describe('AgentIslandService native publishing', () => {
     const replay = vi.fn();
     service.replaySessionActivity(replay);
     expect(replay).toHaveBeenCalledExactlyOnceWith(terminal);
+  });
+
+  it.each([false, true])('clears remote Worker activity on archive with leaked attention = %s', async leaked => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    service.setEnabled(false);
+    const sessionId = 'archived-worker';
+    if (leaked) {
+      const meta = { sessionId };
+      service.handleAgentEvent(meta, { type: 'status', data: { isRunning: true } });
+      service.handleAgentEvent(meta, doneEvent());
+      expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith(SESSION_ACTIVITY_CHANNEL, expect.objectContaining({
+        sessionId, phase: 'completed', attention: true,
+      }));
+    }
+    markKnownOrcaWorkerSession(sessionId);
+    service.handleSessionStatusChanged(sessionId, 'archived');
+    expect(mocks.tapWindowBroadcast).toHaveBeenLastCalledWith(SESSION_ACTIVITY_CHANNEL, {
+      sessionId, phase: 'completed', compactDetail: '', attention: false,
+    });
   });
 
   it('does not report a rejected Worker preview as a running turn', async () => {

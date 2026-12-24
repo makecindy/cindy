@@ -7175,6 +7175,7 @@
           "noAuthDb": "No se encontraron datos de inicio de sesión para copiar. Inicia sesión en tu navegador habitual o desactiva «Usar los inicios de sesión de mi navegador» e inicia sesión en el navegador de los Agents.",
           "copyFailed": "No se pudieron copiar los inicios de sesión de tu navegador. Cierra por completo tu navegador habitual y vuelve a intentarlo, o desactiva «Usar los inicios de sesión de mi navegador».",
           "headlessForbidden": "Tus inicios de sesión no se pueden usar mientras el navegador de los Agents se ejecute sin interfaz gráfica.",
+          "statusUnavailable": "El servicio del navegador no está disponible. Inténtalo de nuevo.",
           "stopFailed": "Cierra por completo el navegador de los Agents y vuelve a intentarlo.",
           "appBoundEncryptionUnsupported": "Windows protege estos inicios de sesión con App-Bound Encryption, por lo que Cindy no puede copiarlos. Desactiva «Usar los inicios de sesión de mi navegador», abre el navegador de los Agents e inicia sesión allí una vez."
         },
@@ -18944,7 +18945,20 @@
       "approve": "Aprobar el plan y empezar a programar",
       "feedbackPlaceholder": "Dile al Agent qué hacer en su lugar",
       "cancel": "Descartar este plan",
-      "submitFeedbackAria": "Enviar comentarios"
+      "submitFeedbackAria": "Enviar comentarios",
+      "selectionCommentRegion": "Comentar el texto seleccionado",
+      "addComment": "Añadir comentario",
+      "dismissSelection": "Descartar selección",
+      "commentPlaceholder": "Escribe un comentario sobre el texto seleccionado",
+      "commentInputAria": "Comentar el texto seleccionado",
+      "saveComment": "Guardar comentario",
+      "cancelComment": "Cancelar",
+      "commentsLabel": "Comentarios sobre el texto seleccionado",
+      "editComment": "Editar comentario",
+      "deleteComment": "Eliminar comentario",
+      "editCommentPlaceholder": "Editar comentario",
+      "feedbackQuoteLabel": "Texto citado",
+      "feedbackCommentLabel": "Comentario"
     },
     "pastedText": {
       "pluginContextLabel": "Contexto adjunto",
@@ -19498,6 +19512,7 @@
     "cindyServiceUnavailable": "El servicio de voz de Cindy no está disponible. Revisa tu red o cambia de fuente de servicio.",
     "asrServiceUnavailable": "No se pudo conectar al servicio de reconocimiento de voz. Revisa tu red e inténtalo de nuevo.",
     "emptyTranscript": "Se detectó voz, pero no se reconoció ningún texto. Inténtalo de nuevo.",
+    "noSoundDetectedCheckMicrophone": "No se detectó sonido. Comprueba que el micrófono esté activado y que esté seleccionado el micrófono correcto, y vuelve a intentarlo.",
     "speakerFiltered": "Se ignoró la voz de otra persona",
     "connectionInterrupted": "Se interrumpió la conexión de voz. Revisa tu red y vuelve a intentarlo.",
     "recognitionStalled": "El reconocimiento de voz dejó de devolver resultados. Vuelve a intentarlo.",
@@ -25712,6 +25727,8 @@
         "invalid": "Hay ajustes que requieren atención.",
         "conflict": "Este equipo guardado se actualizó en otro lugar.",
         "writeFailed": "No se pudieron guardar los cambios del equipo.",
+        "clearExecutionDevice": "Ejecutar en el host SSH",
+        "clearCompanion": "Quitar amigo",
         "fix": {
           "executionDevice": "Revisa el equipo donde se ejecuta este miembro.",
           "companion": "Revisa el amigo seleccionado.",

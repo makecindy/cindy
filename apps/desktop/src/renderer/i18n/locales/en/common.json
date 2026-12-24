@@ -7095,6 +7095,7 @@
           "noAuthDb": "No browser login data was found to copy. Sign in to your regular browser first, or turn off “Use my browser logins” and sign in to the agent browser.",
           "copyFailed": "Couldn’t copy your browser logins. Quit your regular browser completely and try again, or turn off “Use my browser logins.”",
           "headlessForbidden": "Your browser logins can’t be used while the agent browser is running in headless mode.",
+          "statusUnavailable": "The browser service is unavailable. Try again.",
           "stopFailed": "Close the agent browser completely, then try again.",
           "appBoundEncryptionUnsupported": "Windows protects these browser logins with App-Bound Encryption, so Cindy can’t copy them. Turn off “Use my browser logins,” open the agent browser, and sign in there once."
         },
@@ -18773,7 +18774,20 @@
       "approve": "Approve the plan and start coding",
       "feedbackPlaceholder": "Tell the agent what to do instead",
       "cancel": "Dismiss this plan",
-      "submitFeedbackAria": "Send feedback"
+      "submitFeedbackAria": "Send feedback",
+      "selectionCommentRegion": "Comment on selected text",
+      "addComment": "Add comment",
+      "dismissSelection": "Dismiss selection",
+      "commentPlaceholder": "Write a comment about the selected text",
+      "commentInputAria": "Comment on selected text",
+      "saveComment": "Save comment",
+      "cancelComment": "Cancel",
+      "commentsLabel": "Comments on selected text",
+      "editComment": "Edit comment",
+      "deleteComment": "Delete comment",
+      "editCommentPlaceholder": "Edit comment",
+      "feedbackQuoteLabel": "Quoted text",
+      "feedbackCommentLabel": "Comment"
     },
     "pastedText": {
       "pluginContextLabel": "Attached context",
@@ -19316,6 +19330,7 @@
     "cindyServiceUnavailable": "The Cindy voice service is unavailable. Check your network or switch the service source.",
     "asrServiceUnavailable": "Voice recognition service failed to connect. Check your network and try again.",
     "emptyTranscript": "Speech was detected, but no text was recognized. Try again.",
+    "noSoundDetectedCheckMicrophone": "No sound was detected. Check that your microphone is on and the right one is selected, then try again.",
     "speakerFiltered": "Ignored someone else’s voice",
     "connectionInterrupted": "The voice connection was interrupted. Check your network and try again.",
     "recognitionStalled": "Voice recognition stopped returning results. Try again.",
@@ -25425,6 +25440,8 @@
         "invalid": "Some settings need attention.",
         "conflict": "This saved team was updated elsewhere.",
         "writeFailed": "Could not save the team changes.",
+        "clearExecutionDevice": "Run on the SSH host",
+        "clearCompanion": "Remove buddy",
         "fix": {
           "executionDevice": "Check the computer that runs this member.",
           "companion": "Check this member’s buddy.",
