@@ -777,7 +777,6 @@ export class RemoteTerminalHostService {
   }
 
   private async toOpenReply(session: RemoteTerminalSession, reattached: boolean): Promise<RemoteTerminalOpenReply> {
-    // ConPTY assigns the PID only after its data pipe connects.
     const { generation, sessionId, owner, ptyId } = session;
     const deadline = Date.now() + 5000;
     const currentPid = () => this.terminalService.manager.list(owner).find(item => item.id === ptyId)?.pid;
