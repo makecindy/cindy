@@ -21160,6 +21160,7 @@
     },
     "layout": {
       "new": "新建",
+      "newHint": "新建的是一般任務，不會自動分配給夥伴",
       "automations": "自動化",
       "markAllAsRead": "全部標記為已讀",
       "markedAsRead_one": "已將 {{count}} 筆執行記錄標為已讀",

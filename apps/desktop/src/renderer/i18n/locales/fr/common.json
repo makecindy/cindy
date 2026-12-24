@@ -21495,6 +21495,7 @@
     },
     "layout": {
       "new": "Nouveau",
+      "newHint": "Les nouvelles tâches sont des tâches ordinaires et ne sont pas attribuées automatiquement à un ami",
       "automations": "Automatisations",
       "markAllAsRead": "Tout marquer comme lu",
       "markedAsRead_one": "{{count}} exécution marquée comme lue",

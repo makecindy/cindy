@@ -21160,6 +21160,7 @@
     },
     "layout": {
       "new": "新規",
+      "newHint": "新規作成するのは通常のタスクで、仲間に自動で割り当てられることはありません",
       "automations": "自動化",
       "markAllAsRead": "すべて既読にする",
       "markedAsRead_one": "{{count}} 件の実行を既読にしました",

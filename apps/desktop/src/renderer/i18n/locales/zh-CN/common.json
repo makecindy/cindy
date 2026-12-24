@@ -21160,6 +21160,7 @@
     },
     "layout": {
       "new": "新建",
+      "newHint": "新建的是普通任务，不会自动分配给伙伴",
       "automations": "自动化",
       "markAllAsRead": "全部标记为已读",
       "markedAsRead_one": "已标记 {{count}} 条运行为已读",

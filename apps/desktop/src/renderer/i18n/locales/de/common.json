@@ -21276,6 +21276,7 @@
     },
     "layout": {
       "new": "Neu",
+      "newHint": "Neue Aufgaben sind normale Aufgaben und werden nicht automatisch einem Freund zugewiesen",
       "automations": "Automatisierungen",
       "markAllAsRead": "Alle als gelesen markieren",
       "markedAsRead_one": "{{count}} Ausführung als gelesen markiert",

@@ -21160,6 +21160,7 @@
     },
     "layout": {
       "new": "새로 만들기",
+      "newHint": "새로 만드는 것은 일반 작업이며 동반자에게 자동으로 배정되지 않습니다",
       "automations": "자동화",
       "markAllAsRead": "모두 읽음으로 표시",
       "markedAsRead_one": "{{count}}개 실행을 읽음으로 표시했습니다",

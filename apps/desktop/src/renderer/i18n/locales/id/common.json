@@ -21253,6 +21253,7 @@
     },
     "layout": {
       "new": "Baru",
+      "newHint": "Tugas baru adalah tugas biasa dan tidak otomatis ditugaskan ke Rekan",
       "automations": "Otomasi",
       "markAllAsRead": "Tandai semua sudah dibaca",
       "markedAsRead_one": "{{count}} run ditandai sudah dibaca",
