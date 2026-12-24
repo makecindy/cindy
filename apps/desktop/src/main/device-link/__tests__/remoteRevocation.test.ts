@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { NativePluginUiState } from '../../mcp-apps/nativeState';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import * as deviceLink from '@cindy/device-link';
@@ -66,6 +67,33 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
   const revoke = () => api.handleInboundControlFrame({ kind: 'link-close', src: 'host', payload: { reason: 'revoked' } });
   return { api, read, subscribe, revoke, revoked, open, invoke, online, settings, deps };
 }
+
+it.each(['subscribe', 'invoke'])('retires remote status when daemon %s loses the link without a close event', async operation => {
+  const h = setup(true);
+  const authority = {}, send = vi.fn();
+  const state = new NativePluginUiState({
+    owner: () => 'owner', authority: () => authority, send, demand: vi.fn(),
+    remoteAvailable: id => h.deps.daemonOutboundLinks.has(id),
+  });
+  h.deps.refreshRemoteStatus.mockImplementation(() => state.refreshRemote());
+  await h.api.openRemoteLink('host');
+  const interest = { instanceId: 'plugin', id: 'progress', sessionId: 'task', deviceId: 'host' };
+  state.subscribe('view', '1', [interest]);
+  const old = state.consumers('plugin')![0];
+  expect(state.publish('plugin', interest.id, old, () => ({ title: 'Old' }))).toBe(true);
+  await Promise.resolve();
+  expect(state.snapshot('view', interest)?.title).toBe('Old');
+  h.invoke.mockRejectedValueOnce(Object.assign(new DeviceLinkError('LINK_NOT_OPEN', 'closed'), { inFlight: true }));
+  await expect(operation === 'subscribe' ? h.subscribe() : h.api.remoteInvoke('host', 'maker:session:handoff', [{}]))
+    .rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(send).toHaveBeenLastCalledWith('view', '1', [expect.objectContaining({ state: { visible: false } })]);
+  await h.subscribe();
+  const current = state.consumers('plugin')![0];
+  expect(current.subscriptionId).not.toBe(old.subscriptionId);
+  expect(state.snapshot('view', interest)).toBeUndefined();
+  expect(state.publish('plugin', interest.id, old, () => ({ title: 'Late' }))).toBe(false);
+  expect(state.publish('plugin', interest.id, current, () => ({ title: 'New' }))).toBe(true);
+});
 
 const denied = { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } } as const;
 

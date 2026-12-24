@@ -3848,7 +3848,7 @@ async function remoteInvokeLive(
         );
       } catch (err) {
         if (err instanceof DeviceLinkError && err.code === 'LINK_NOT_OPEN') {
-          daemonOutboundLinks.delete(deviceId);
+          if (daemonOutboundLinks.delete(deviceId)) refreshRemoteStatus();
         }
         throw err;
       }
@@ -4177,7 +4177,7 @@ export async function remoteSubscribe(
       } catch (err) {
         assertCurrent();
         if (delegated && err instanceof DeviceLinkError && err.code === 'LINK_NOT_OPEN') {
-          daemonOutboundLinks.delete(deviceId);
+          if (daemonOutboundLinks.delete(deviceId)) refreshRemoteStatus();
         }
         throw err;
       }
