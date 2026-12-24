@@ -164,6 +164,7 @@ import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
 import { parseSessionStatusIds, SESSION_STATUS_PROJECTION, type PluginSessionStatus } from '../../../shared/pluginObserve.js';
 import { isScopedPeer } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
+import { readRemoteTaskPage } from './remoteTaskPage.js';
 import {
   assertTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
@@ -1092,10 +1093,17 @@ export function registerSessionIpc(
       const cap = clampLimit(limit, 20);
       const includePinned = shouldIncludePinnedSessions(options);
       const fresh = shouldBypassSessionListSingleFlight(options);
+      const taskPage = options && typeof options === 'object' && 'taskPage' in options && options.taskPage === true;
+      if (taskPage) {
+        const peer = getDeviceLinkInvokeContext();
+        if (!peer?.controllerDeviceId || peer.channel !== 'local-db:sessions:list' || peer.sharedTask || isScopedPeer(peer.controllerDeviceId)) {
+          throwIpcError('PERMISSION_DENIED', 'An account-owned link is required');
+        }
+      }
       const rawBefore = options && typeof options === 'object' ? (options as { before?: unknown }).before : undefined;
       let before: { updatedAt: number; id: string } | undefined;
       if (rawBefore !== undefined) {
-        assertTrustedAppRendererEvent(event);
+        if (!taskPage) assertTrustedAppRendererEvent(event);
         const value = requireObject(rawBefore, 'before');
         if (typeof value.updatedAt !== 'number' || !Number.isSafeInteger(value.updatedAt) || value.updatedAt < 0
           || typeof value.id !== 'string' || !value.id || value.id.length > 200 || usageHistory || includePinned) {
@@ -1120,6 +1128,20 @@ export function registerSessionIpc(
 
       const statusFilter: 'active' | 'archived' | null =
         status === 'active' || status === 'archived' ? status : null;
+      if (taskPage) {
+        return readRemoteTaskPage({
+          limit: Math.min(cap, 200), before, includePinned,
+          resolveContextWindow: opts.resolveContextWindow,
+          assertCurrent: () => assertSessionReadOwnerCurrent(ownerScope),
+          async read(size, cursor, pins) {
+            const rows = await settleSessionRead(ownerScope, selectOrdinarySessionListRows(db, {
+              cap: size, statusFilter, includePinned: pins, separatePinned: true, before: cursor, includePluginSession: true,
+            }));
+            scheduleSessionListProjectionBackfill(rows);
+            return rows;
+          },
+        });
+      }
       const loadRows = async () => {
         if (ids?.length === 0) return { rows: [], queryElapsedMs: 0, mapElapsedMs: 0 };
         const queryStartedAt = performance.now();
