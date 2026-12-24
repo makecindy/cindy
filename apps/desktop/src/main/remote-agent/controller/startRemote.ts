@@ -1,6 +1,6 @@
 import { readModelGroupReserveForDispatch } from '../../model-groups/sessionBindings.js';
 import type { ProviderGroupBinding } from '../../provider-group/bindings.js';
-import type { RemoteRunReadPosition } from './readRecovery';
+import type { RemoteRunEndedClaim, RemoteRunReadPosition } from './readRecovery';
 import type { RemoteEventProjection } from './eventProjection';
 import { claudeSubscriptionUnavailableReason, isClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
 import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE } from '../../plugin-engine-accounts/accountSelectionFailure.js';
@@ -178,7 +178,7 @@ export interface StartRemoteAgentDeps {
   remoteRunRecovery?: boolean;
   requiredNativeSessionId?: string;
   onReadInterrupted?(runId: string, position: RemoteRunReadPosition, nativeId: string, projection: RemoteEventProjection): boolean;
-  onRunEnded?(runId: string, nativeId: string): boolean;
+  onRunEnded?(runId: string, nativeId: string): RemoteRunEndedClaim;
   onReadRestored?(runId: string): void;
   recoverSharedReconnect?: boolean;
   sendDiagnosticHop?: RemoteSendHop;
@@ -1088,7 +1088,8 @@ async function prepareAndStartRemoteAgentSession(
             reason: manualReason, remoteCloseReason: reason, code: error?.code, nativeIdKnown,
           });
         }
-        const manualRecovery = endedRun && (!!manualReason || !nativeIdKnown || deps.onRunEnded?.(runId, nativeId) !== true);
+        const claim = endedRun && !manualReason && nativeIdKnown ? deps.onRunEnded?.(runId, nativeId) : undefined;
+        const nativeRecovery = claim === true;
         const restart = endedRun || reason === 'missing' || reason === 'provider-restarting' || reason === 'aborted';
         if (!restart && idleReclaimed && controller?.hasActiveTurn()) {
           linkState = 'releasing';
@@ -1123,11 +1124,11 @@ async function prepareAndStartRemoteAgentSession(
             controller.onInterrupted({
               reason,
               runId: client.runId,
-              ...(endedRun ? { endedRun: manualRecovery ? 'manual' : 'native' } : {}),
+              ...(endedRun ? { endedRun: nativeRecovery ? 'native' : claim === 'unclaimed' ? 'unclaimed' : 'manual' } : {}),
             }, () => {
               hasHistory = true;
               restartResumeRequired = true;
-              endedNativeResumeRequired = endedRun && !manualRecovery;
+              endedNativeResumeRequired = nativeRecovery;
             });
           }
           queuePluginEngineBackgroundReset();

@@ -47,6 +47,7 @@ import { buildVoiceDictationInputNote, readMessageSourceDevice } from '@cindy/ma
 import { buildClientEnvironmentNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote } from './messageSourceNote.js';
 import { isClaudeInvalidImageError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
+import { isInputItemLimitRejection } from '@cindy/maker-shared/context-overflow-error';
 import { isEmptyModelChangeMarker } from './recoveryCoordinator.js';
 import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -164,11 +165,14 @@ function isPiRequestBodyRecoveryExhausted(data: unknown): boolean {
     typeof value === 'string' && value.includes(PI_REQUEST_BODY_RECOVERY_EXHAUSTED));
 }
 
-function hasPiRequestBodyRejection(messages: OverflowSourceMessage[], freshInputClientId: string): boolean {
+function hasPiRequestBodyRejection(
+  messages: OverflowSourceMessage[], freshInputClientId: string, providerId?: string | null,
+): boolean {
   const latest = messages.findLast(message => message.role !== 'user' || message.clientId !== freshInputClientId);
   if (latest?.role !== 'error') return false;
   const error = errorContentToData(latest.content) as { sdkError?: unknown; diagnosticOnly?: unknown } | null;
   if (error?.diagnosticOnly || typeof error?.sdkError !== 'string') return false;
+  if (isInputItemLimitRejection(error.sdkError, providerId === 'xd' ? 'cindy' : providerId ?? undefined)) return true;
   const body = /^(?:HTTP\s+)?413[\s:]+(.+)$/is.exec(error.sdkError.trim())?.[1];
   if (!body) return false;
   if (/^request_too_large\b/i.test(body) ||
@@ -636,6 +640,8 @@ interface ModelWindowSwitchTarget {
   nextInputChars?: number;
   recheckTargetPressure?: boolean;
   confirmedTargetPressure?: boolean;
+  allowPersistedColdPiHandoff?: boolean;
+  forceRebuildWhenUsageUnknown?: boolean;
   onConfirmationRequired?: (contextTokens: number) => void;
   assertCanCommit?: () => void;
   beforeClose?: () => void;
@@ -994,7 +1000,11 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     if (!sessionRow || sessionRow.status === 'deleted' || !sessionRow.sdkSessionId) {
       return 'not-needed';
     }
-    if (sessionRow.agentKind === 'codex') return 'not-needed';
+    const forceMissingSourceRebuild =
+      target.forceRebuildWhenUsageUnknown === true &&
+      target.confirmedTargetPressure === true &&
+      !sessionRow.remoteHostId;
+    if (sessionRow.agentKind === 'codex' && !forceMissingSourceRebuild) return 'not-needed';
     const persistedContextTokens =
       typeof sessionRow.contextTokens === 'number' &&
       Number.isFinite(sessionRow.contextTokens) &&
@@ -1003,7 +1013,11 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         : 0;
     let live = deps.getLiveSession(sessionId);
     let rehydratedColdPi = false;
-    if (sessionRow.agentKind === 'pi' && !live) {
+    const allowPersistedColdPiHandoff =
+      target.allowPersistedColdPiHandoff === true &&
+      sessionRow.agentKind === 'pi' &&
+      !sessionRow.remoteHostId;
+    if (sessionRow.agentKind === 'pi' && !live && !allowPersistedColdPiHandoff) {
       if (sessionRow.remoteHostId) {
         if (persistedContextTokens === 0 &&
             !modelSwitchPreservesContextWindow(sessionRow.contextWindow, target.contextWindow)) {
@@ -1074,18 +1088,27 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             reportedCurrentWindow,
             verifiedCurrentWindow,
           );
-    if (contextTokens === 0 && !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow)) {
+    const forceUnknownUsageRebuild =
+      forceMissingSourceRebuild &&
+      contextTokens === 0 &&
+      !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow);
+    if (
+      contextTokens === 0 &&
+      !forceUnknownUsageRebuild &&
+      !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow)
+    ) {
       return 'unknown-context';
     }
     const targetPressureRequiresRebuild =
-      target.recheckTargetPressure === true &&
-      shouldHandoffAfterContextAssessment(
-        assessModelSwitchContext({
-          contextTokens,
-          targetContextWindow: target.contextWindow,
-          autoCompactThresholdPct: MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
-        }),
-      );
+      forceUnknownUsageRebuild ||
+      (target.recheckTargetPressure === true &&
+        shouldHandoffAfterContextAssessment(
+          assessModelSwitchContext({
+            contextTokens,
+            targetContextWindow: target.contextWindow,
+            autoCompactThresholdPct: MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
+          }),
+        ));
     if (currentContextWindow <= 0 && !targetPressureRequiresRebuild) return 'not-needed';
     if (
       !targetPressureRequiresRebuild &&
@@ -1222,7 +1245,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const compactFailed = liveUsage?.needsRollover === true;
     const piBodyRejected = sessionRow.agentKind === 'pi' && sessionRow.source === 'desktop' &&
       !sessionRow.agentDeviceId && !!freshInputClientId && !deps.hasExternalRecoveryOwner?.(sessionId) &&
-      hasPiRequestBodyRejection(source, freshInputClientId);
+      hasPiRequestBodyRejection(source, freshInputClientId, sessionRow.providerId);
     const piByteRecoveryFailed = piBodyRejected ||
       (sessionRow.agentKind === 'pi' && isPiRequestBodyRecoveryExhausted(lastError));
     const tokenViolated =

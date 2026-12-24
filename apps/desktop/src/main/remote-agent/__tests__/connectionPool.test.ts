@@ -987,6 +987,8 @@ describe('remote connection pool with a real host', () => {
     { reason: 'missing', authorization: true },
     { reason: 'controller-gone', authorization: true },
     { reason: 'missing', authorization: false },
+    { reason: 'missing', authorization: 'unclaimed' as const },
+    { reason: 'controller-gone', authorization: 'unclaimed' as const },
     { reason: 'aborted' },
     { reason: 'provider-restarting' },
     { reason: 'provider-restarting', message: 'provider is shutting down' },
@@ -1012,7 +1014,7 @@ describe('remote connection pool with a real host', () => {
         return { ...run, cursor: run.cursor + data.length, data: data.toString('base64'), done: true };
       }) };
     });
-    const onRunEnded = vi.fn(() => authorization === true);
+    const onRunEnded = vi.fn(() => authorization ?? false);
     const handle = authorization === undefined ? await start(undefined, { planMode: true })
       : await startRemoteAgentSession('claude-code', {
         sessionId: randomUUID(), workingDir: project, model: 'm1', planMode: true,
@@ -1037,15 +1039,15 @@ describe('remote connection pool with a real host', () => {
       expect(isContextOverflowErrorData(interruption.data)).toBe(false);
       expect(holdsContextRecoveryBroadcast({ remoteHostId: null }, interruption)).toBe(false);
       expect(decideProviderGroupFailure(providerGroupFailureSignals(interruption.data), 'run')).toMatchObject(
-        authorization === undefined ? { action: 'switch', connection: 'lost', cool: false } : { action: 'stay' },
+        typeof authorization === 'boolean' ? { action: 'stay' } : { action: 'switch', connection: 'lost', cool: false },
       );
       expect(interruption.data).toMatchObject({
-        reason: authorization === undefined ? 'remote_agent_restarted'
+        reason: typeof authorization !== 'boolean' ? 'remote_agent_restarted'
           : authorization ? REMOTE_RUN_ENDED_REASON : REMOTE_RUN_MANUAL_RECOVERY_REASON,
         isTerminal: true,
         remoteCloseReason: reason, remoteRunId: closedRunId,
         sdkError: `Remote agent stream closed (${reason}); runId: ${closedRunId}`,
-        message: authorization === false
+        message: authorization === false || authorization === 'unclaimed'
           ? '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.'
           : '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
       });

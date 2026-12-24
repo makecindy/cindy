@@ -368,6 +368,43 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     await expect(start({ resume: true })).rejects.toThrow('DESKTOP_STOPPED');
   });
 
+  it('stops the active session when macOS screen sharing is stopped by the user and allows starting sharing again', async () => {
+    const server = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'capture-user-stop'),
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    daemon = server;
+    await server.start();
+    const nativeOffer = vi.spyOn(NativeMediaClient.prototype, 'offer').mockResolvedValue('answer-sdp');
+
+    const start = (extra = {}) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'start', displayId: '1', ...extra },
+    ]) as Promise<{ lease: string }>;
+    const offer = (lease: string) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'offer', lease, sdp: 'v=0\r\n' },
+    ]);
+
+    const first = await start();
+    await expect(offer(first.lease)).resolves.toEqual({ sdp: 'answer-sdp' });
+    expect(server.getStatus().activeRemoteDesktop?.lease).toBe(first.lease);
+
+    mediaEvents.stopped?.(first.lease, 'capture-user-stopped');
+    expect(server.getStatus().activeRemoteDesktop).toBeNull();
+    await expect(offer(first.lease)).rejects.toThrow('DESKTOP_STOPPED');
+    await expect(start({ resume: true })).rejects.toThrow('DESKTOP_STOPPED');
+
+    const second = await start();
+    expect(second.lease).not.toBe(first.lease);
+    await expect(offer(second.lease)).resolves.toEqual({ sdp: 'answer-sdp' });
+    expect(server.getStatus().activeRemoteDesktop?.lease).toBe(second.lease);
+    expect(nativeOffer).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['disconnect', 'revoke', 'takeover', 'media-stopped'] as const)(
     'does not restart capture when an obsolete native offer returns after %s', async (event) => {
       const startVideoPump = vi.fn<NonNullable<PlatformDesktopAdapter['startVideoPump']>>();
