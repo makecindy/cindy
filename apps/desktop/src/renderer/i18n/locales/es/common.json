@@ -18354,6 +18354,9 @@
         "action": "Ver opciones de facturación"
       },
       "groupQuota": {
+        "dailyExhausted": "Límite diario alcanzado",
+        "dailyUsed": "Uso de hoy / Límite diario",
+        "dailyShared": "Los modelos del grupo comparten la cuota diaria",
         "short": "Quedan {{amount}}",
         "exhausted": "Cuota mensual agotada",
         "details": "Detalles de la cuota del grupo",

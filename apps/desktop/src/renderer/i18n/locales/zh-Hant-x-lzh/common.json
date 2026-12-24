@@ -18095,6 +18095,9 @@
         "action": "覽付費之法"
       },
       "groupQuota": {
+        "dailyExhausted": "今日已盡",
+        "dailyUsed": "今日已用 / 日限",
+        "dailyShared": "同組諸模型共此日額",
         "short": "餘 {{amount}}",
         "exhausted": "本月已盡",
         "details": "模型組配額詳情",

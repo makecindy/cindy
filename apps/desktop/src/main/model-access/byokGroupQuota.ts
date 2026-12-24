@@ -43,12 +43,15 @@ function parseGroup(value: unknown): ByokQuotaGroup | null {
 export function parseByokGroupQuota(value: unknown, organizationId: string): QuotaData | null {
   if (!record(value) || value.organizationId !== organizationId
     || (value.currency !== 'CNY' && value.currency !== 'USD') || !Array.isArray(value.groups)) return null;
-  const parsed = value.groups.map(parseGroup);
+  if (value.dailyGroups !== undefined && !Array.isArray(value.dailyGroups)) return null;
+  const daily = (value.dailyGroups ?? []).map(parseGroup).map(group => group && { ...group, daily: true });
+  const parsed = [...value.groups.map(parseGroup), ...daily];
   if (parsed.some(group => group === null)) return null;
-  const claimed = new Set<string>();
+  const claimedByPeriod = { month: new Set<string>(), day: new Set<string>() };
   const groups = parsed.filter((group): group is ByokQuotaGroup => !!group && group.modelIds.length > 0)
     .sort((a, b) => a.limit - b.limit || (a.accessGroupId < b.accessGroupId ? -1 : Number(a.accessGroupId > b.accessGroupId)))
     .flatMap(group => {
+      const claimed = group.daily ? claimedByPeriod.day : claimedByPeriod.month;
       const modelIds: string[] = [];
       const models: string[] = [];
       group.modelIds.forEach((id, index) => {

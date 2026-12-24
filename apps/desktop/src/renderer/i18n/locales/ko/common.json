@@ -18095,6 +18095,9 @@
         "action": "결제 방법 보기"
       },
       "groupQuota": {
+        "dailyExhausted": "일일 한도 소진",
+        "dailyUsed": "오늘 사용량 / 일일 한도",
+        "dailyShared": "같은 그룹의 모델이 일일 할당량을 공유합니다",
         "short": "{{amount}} 남음",
         "exhausted": "이번 달 할당량 소진",
         "details": "그룹 할당량 상세",

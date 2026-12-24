@@ -18163,6 +18163,9 @@
         "action": "Lihat opsi pembayaran"
       },
       "groupQuota": {
+        "dailyExhausted": "Batas harian tercapai",
+        "dailyUsed": "Terpakai hari ini / Batas harian",
+        "dailyShared": "Model dalam grup ini berbagi kuota harian",
         "short": "Sisa {{amount}}",
         "exhausted": "Kuota bulan ini habis",
         "details": "Rincian kuota grup",

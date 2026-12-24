@@ -18095,6 +18095,9 @@
         "action": "支払い方法を見る"
       },
       "groupQuota": {
+        "dailyExhausted": "本日の上限に到達",
+        "dailyUsed": "本日の使用量 / 1日の上限",
+        "dailyShared": "グループ内のモデルで1日の利用枠を共有します",
         "short": "残り {{amount}}",
         "exhausted": "今月のクォータを使い切りました",
         "details": "グループのクォータの詳細",

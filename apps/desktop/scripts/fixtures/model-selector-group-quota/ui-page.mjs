@@ -14,6 +14,7 @@ export default {
   },
   cases: {
     default: { about: 'Only the exact limited model in the unlocked organization catalog shows a badge' },
+    dual: { about: 'Daily exhaustion and remaining monthly balance for the same model' },
     locked: { about: 'An application-locked organization catalog shows its application banner without requesting quota' },
     states: { about: 'All four quota states including the usage link when exhausted' },
   },
@@ -39,6 +40,21 @@ export default {
       return;
     }
     if (states) await page.getByRole('button', { name: 'OpenAI-Codex', exact: true }).click();
+    if (ui.case === 'dual') {
+      await badges.filter({ hasText: '今日已用尽' }).click();
+      await detail.getByText('今日已用 / 日上限').waitFor();
+      await detail.getByText('本月已用 / 总额').waitFor();
+      assert.equal(await detail.getByRole('progressbar').count(), 2);
+      const resets = detail.getByText(/重置时间/);
+      assert.equal(await resets.count(), 2);
+      const panel = await detail.boundingBox();
+      const lastReset = await resets.last().boundingBox();
+      assert.ok(panel && lastReset && lastReset.y + lastReset.height <= panel.y + panel.height);
+      assert.equal((await calls()).requests, 1);
+      assert.deepEqual((await calls()).choices, []);
+      await ui.capture('daily-and-monthly');
+      return;
+    }
     const green = badges.filter({ hasText: '1,180' });
     await green.waitFor();
     assert.equal(await badges.count(), states ? 4 : 1);

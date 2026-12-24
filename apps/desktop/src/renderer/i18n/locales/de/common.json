@@ -18186,6 +18186,9 @@
         "action": "Abrechnungsoptionen ansehen"
       },
       "groupQuota": {
+        "dailyExhausted": "Tageslimit erreicht",
+        "dailyUsed": "Heute genutzt / Tageslimit",
+        "dailyShared": "Alle Modelle dieser Gruppe teilen sich das Tageskontingent",
         "short": "Noch {{amount}}",
         "exhausted": "Monatskontingent aufgebraucht",
         "details": "Details zum Gruppenkontingent",

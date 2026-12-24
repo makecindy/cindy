@@ -390,3 +390,12 @@ describe('BYOK group quota', () => {
     expect(await buildOrganizationConsoleUsageUrl(null, 'org', async () => auth)).toBeNull();
   });
 });
+
+it('keeps a daily and monthly allowance for the same model, but only the smallest per period', () => {
+  const body = quota();
+  const today = { ...body.groups[0]!, limit: 20, spend: 5, resetAt };
+  const snapshot = parseByokGroupQuota({ ...body, dailyGroups: [{ ...today, limit: 30 }, today] }, 'org-1');
+  expect(snapshot?.groups).toHaveLength(2);
+  expect(snapshot?.groups).toContainEqual({ ...today, daily: true });
+  expect(snapshot?.groups).toContainEqual(body.groups[0]);
+});

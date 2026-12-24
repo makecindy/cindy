@@ -29,7 +29,8 @@ const group = (name: string, modelIds: string[], spend: number) => ({ accessGrou
   limit: 1500, spend, resetAt: '2027-01-01T00:00:00.000Z' });
 const consoleUsageUrl = 'https://console.example.test/orgs/fixture-org/personal/overview';
 const quota: ByokGroupQuotaSnapshot = { organizationId: 'fixture-org', currency: 'CNY', consoleUsageUrl,
-  groups: [group('Astra', [astra, 'byok-extra/astra-preview'], 320), ...(states ? [group('Sol', [sol], 1418), group('Luna', [luna], 1485),
+  groups: [...(ctx.case === 'dual' ? [{ ...group('Daily', [astra], 20), daily: true, limit: 20 }] : []),
+    group('Astra', [astra, 'byok-extra/astra-preview'], 320), ...(states ? [group('Sol', [sol], 1418), group('Luna', [luna], 1485),
     group('Orion', ['byok-openai-codex/gpt-6.0-orion'], 1505)] : [])] };
 const calls: { requests: number; choices: string[]; external: string[] } = { requests: 0, choices: [], external: [] };
 const catalog = (items: ProviderView[]) => ({ providers: items, providerOrder: items.map(item => item.id), loading: false, error: null,

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useOptionalAuthUser, useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 import { earliestQuotaReset, unexpiredQuotaGroups } from '../../../shared/byokGroupQuotaExpiry';
-import type { ByokGroupQuotaSnapshot } from '../../../shared/modelAccess';
+import type { ByokGroupQuotaSnapshot, ByokQuotaGroup } from '../../../shared/modelAccess';
 
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
@@ -100,6 +100,19 @@ export function useByokGroupQuota(panel: RefObject<HTMLDivElement | null>, open:
   return useMemo(() => {
     if (!open || !owner || result?.owner !== owner) return null;
     const { groups, currency, consoleUsageUrl } = result.data;
-    return { currency, consoleUsageUrl, models: new Map(groups.flatMap(group => group.modelIds.map(id => [id, group] as const))) };
+    const models = new Map<string, ByokQuotaGroup>();
+    const otherPeriod = new Map<string, ByokQuotaGroup>();
+    for (const group of groups) {
+      for (const id of group.modelIds) {
+        const previous = models.get(id);
+        if (!previous || group.limit - group.spend < previous.limit - previous.spend) {
+          if (previous) otherPeriod.set(id, previous);
+          models.set(id, group);
+        } else {
+          otherPeriod.set(id, group);
+        }
+      }
+    }
+    return { currency, consoleUsageUrl, models, otherPeriod };
   }, [open, owner, result]);
 }

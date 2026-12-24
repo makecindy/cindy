@@ -18184,6 +18184,9 @@
         "action": "View Billing Options"
       },
       "groupQuota": {
+        "dailyExhausted": "Daily limit reached",
+        "dailyUsed": "Used today / Daily limit",
+        "dailyShared": "Models in this group share the daily quota",
         "short": "{{amount}} left",
         "exhausted": "This month’s quota used up",
         "details": "Group quota details",
