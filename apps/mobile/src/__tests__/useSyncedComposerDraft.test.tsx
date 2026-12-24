@@ -40,6 +40,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { hasLiveComposerAttachments, registerComposerAttachmentPresence } from '@/session/composerAttachmentPresence';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
   hasSyncedComposerDraft,
@@ -653,6 +654,113 @@ describe('useSyncedComposerDraft', () => {
     await act(async () => { rejectClear(); await vi.advanceTimersByTimeAsync(2000); });
     expect(stored).toBe(pages[1].text);
     expect(stored).toBe('typed on phone');
+  });
+
+  it('skips a clear sent after leaving while the reopened page still holds an unsynced attachment', async () => {
+    const desktop = { sessionKey: 's', text: '/goal target', attachments: [], revision: 1, updatedAt: 1000 };
+    const clears: unknown[] = [];
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey: 's', draft: null, revision: 0 };
+      const mutation = args[0] as { op: string; text?: string; updatedAt?: number };
+      if (mutation.op === 'clear') { clears.push(mutation); return { applied: true, draft: null, clearedAt: mutation.updatedAt, revision: 2 }; }
+      return { applied: true, draft: { ...desktop, text: mutation.text ?? '', revision: 1, updatedAt: 1000 }, revision: 1 };
+    });
+    const local = { id: 'local', name: 'a.txt' } as RemoteSerializedAttachment;
+    let stored = '/goal target';
+    type ReopenedPage = { text: string; attachments: RemoteSerializedAttachment[]; pending: boolean };
+    const pages: ReopenedPage[] = [];
+    const drafts: UseSyncedComposerDraftResult[] = [];
+    function Page({ index }: { index: number }) {
+      const page = pages[index] ??= { text: stored, attachments: [], pending: false };
+      const apply = (next: string) => { page.text = next; stored = next; };
+      drafts[index] = useSyncedComposerDraft({
+        deviceId: 'pc', sessionKey: 's', connected: true, invoke: invoke as unknown as RemoteInvoke,
+        getCurrentText: () => page.text, getCurrentAttachments: () => page.attachments,
+        hasLocalAttachmentInput: () => page.pending,
+        onApplyRemoteText: apply, onApplyRemoteAttachments: (next) => { page.attachments = [...next]; },
+        onRemoteCleared: () => { apply(''); page.attachments = []; },
+      });
+      return null;
+    }
+    const show = (index: number) => act(async () => { root.render(<Page key={index} index={index} />); await vi.advanceTimersByTimeAsync(0); });
+    const clearFromLeftPage = () => act(async () => {
+      drafts[0].clearSyncedDraft('sent', submittedAt);
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    await show(0);
+    const submittedAt = Date.now();
+    await show(1);
+
+    pages[1].attachments = [local];
+    await clearFromLeftPage();
+    expect(clears).toEqual([]);
+    expect(pages[1].text).toBe('/goal target');
+    expect(pages[1].attachments).toEqual([local]);
+    expect(readSyncedComposerDraftSync('pc', 's')?.pendingClear).toBeUndefined();
+
+    pages[1].attachments = [];
+    pages[1].pending = true;
+    await clearFromLeftPage();
+    expect(clears).toEqual([]);
+
+    pages[1].pending = false;
+    await clearFromLeftPage();
+    expect(clears).toHaveLength(1);
+    expect(pages[1].text).toBe('');
+    expect(pages[1].attachments).toEqual([]);
+  });
+
+  it('keeps every page of a task registered until that page itself closes', () => {
+    const first = registerComposerAttachmentPresence('pc', 's', () => true);
+    const second = registerComposerAttachmentPresence('pc', 's', () => false);
+    expect(hasLiveComposerAttachments('s')).toBe(true);
+    second();
+    expect(hasLiveComposerAttachments('s')).toBe(true);
+    first();
+    expect(hasLiveComposerAttachments('s')).toBe(false);
+  });
+
+  it('skips a clear from a second page of the task that closed while the first page still holds an attachment', async () => {
+    const desktop = { sessionKey: 's', text: '/goal target', attachments: [], revision: 1, updatedAt: 1000 };
+    const clears: unknown[] = [];
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey: 's', draft: null, revision: 0 };
+      const mutation = args[0] as { op: string; text?: string; updatedAt?: number };
+      if (mutation.op === 'clear') { clears.push(mutation); return { applied: true, draft: null, clearedAt: mutation.updatedAt, revision: 2 }; }
+      return { applied: true, draft: { ...desktop, text: mutation.text ?? '', revision: 1, updatedAt: 1000 }, revision: 1 };
+    });
+    const local = { id: 'local', name: 'a.txt' } as RemoteSerializedAttachment;
+    let stored = '/goal target';
+    type StackedPage = { text: string; attachments: RemoteSerializedAttachment[] };
+    const pages: StackedPage[] = [];
+    const drafts: UseSyncedComposerDraftResult[] = [];
+    function Page({ index }: { index: number }) {
+      const page = pages[index] ??= { text: stored, attachments: [] };
+      const apply = (next: string) => { page.text = next; stored = next; };
+      drafts[index] = useSyncedComposerDraft({
+        deviceId: 'pc', sessionKey: 's', connected: true, invoke: invoke as unknown as RemoteInvoke,
+        getCurrentText: () => page.text, getCurrentAttachments: () => page.attachments,
+        onApplyRemoteText: apply, onApplyRemoteAttachments: (next) => { page.attachments = [...next]; },
+        onRemoteCleared: () => { apply(''); page.attachments = []; },
+      });
+      return null;
+    }
+    const show = (indices: number[]) => act(async () => {
+      root.render(<>{indices.map(index => <Page key={index} index={index} />)}</>);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await show([0]);
+    pages[0].attachments = [local];
+    const submittedAt = Date.now();
+    await show([0, 1]);
+    await show([0]);
+    await act(async () => {
+      drafts[1].clearSyncedDraft('sent', submittedAt);
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(clears).toEqual([]);
+    expect(pages[0].text).toBe('/goal target');
+    expect(pages[0].attachments).toEqual([local]);
   });
 
   it('transfers an unmounted queued edit to the surviving writer', async () => {

@@ -20,6 +20,10 @@ import { subscribeRemoteComposerDraftChanged } from '@/device-link/DeviceLinkCon
 import { jsonValuesEqual } from '@/device-link/jsonValuesEqual';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
+  hasLiveComposerAttachments,
+  registerComposerAttachmentPresence,
+} from '@/session/composerAttachmentPresence';
+import {
   clearPendingRemoteDraftAttachmentRemoval,
   clearPendingRemoteDraftClear,
   readSyncedComposerDraft,
@@ -361,6 +365,8 @@ export interface UseSyncedComposerDraftOptions {
   preserveLocalDraftOnRebind?: boolean;
   getCurrentText: () => string;
   getCurrentAttachments: () => readonly RemoteSerializedAttachment[];
+  /** Attachments this page holds that are not in getCurrentAttachments yet: uploads, paste placeholders, a picker. */
+  hasLocalAttachmentInput?: () => boolean;
   onApplyRemoteText: (text: string) => void;
   onApplyRemoteAttachments: (attachments: RemoteSerializedAttachment[]) => void;
   onRemoteCleared: () => void;
@@ -399,6 +405,13 @@ export function useSyncedComposerDraft(
   const applyingRemoteRef = useRef(false);
   const mountedRef = useRef(false);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  useEffect(() => {
+    if (!deviceId || !sessionKey) return;
+    return registerComposerAttachmentPresence(deviceId, sessionKey, () => {
+      const current = optionsRef.current;
+      return current.getCurrentAttachments().length > 0 || current.hasLocalAttachmentInput?.() === true;
+    });
+  }, [deviceId, sessionKey]);
   const scopeEpochRef = useRef(0);
   const clearEpochRef = useRef(0);
   const localClearRevisionRef = useRef(0);
@@ -2047,6 +2060,9 @@ export function useSyncedComposerDraft(
       const targetDeviceId = optionsRef.current.deviceId;
       const targetSessionKey = optionsRef.current.sessionKey;
       if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
+      // This page has left, and the task may be open again on a new page that still holds attachments:
+      // then nothing is cleared, nothing is broadcast, and that page keeps what it has.
+      if (!mountedRef.current && hasLiveComposerAttachments(targetSessionKey)) return;
       if (textTimerRef.current) {
         clearTimeout(textTimerRef.current);
         textTimerRef.current = null;

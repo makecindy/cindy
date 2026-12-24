@@ -127,6 +127,7 @@ import { canDiscardUncreatedSession, captureOutboxTimelineAnchor, hasUncreatedHo
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
+import { hasLiveComposerAttachments } from '@/session/composerAttachmentPresence';
 import {
   useRemoteDraftImagePreviews,
   useSyncedComposerDraft,
@@ -1885,21 +1886,50 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
     }
   };
-  useEffect(() => () => {
+  const localAttachmentInputSeenRef = useRef({ uploads: false, placeholders: false });
+  const hasAttachmentInputRef = useRef(hasAttachmentInput);
+  hasAttachmentInputRef.current = hasAttachmentInput;
+  const hasStashedEditingAttachments = useCallback(() => (queueEditingRef.current?.stashedAttachments.length ?? 0) > 0
+    || (messageEditingRef.current?.stashedAttachments.length ?? 0) > 0, []);
+  const hasLocalComposerAttachmentInput = useCallback(
+    () => hasAttachmentInputRef.current() || hasStashedEditingAttachments(),
+    [hasStashedEditingAttachments],
+  );
+  localAttachmentInputSeenRef.current = { uploads: pendingUploads.length > 0, placeholders: pastePlaceholderCount > 0 };
+  // Remembers whether a task had attachments, synced or still only local, at the moment this page left
+  // it, so a Goal result that arrives after leaving can still tell. No record means it cannot be confirmed.
+  const draftAttachmentsAtLeaveRef = useRef(new Map<string, { deviceId: string; any: boolean }>());
+  const noteDraftAttachmentsAtLeave = useCallback((leftSessionId: string, leftDeviceId: string) => {
+    const previous = draftAttachmentsAtLeaveRef.current.get(leftSessionId);
+    draftAttachmentsAtLeaveRef.current.set(leftSessionId, {
+      deviceId: leftDeviceId,
+      any: previous?.any === true || attachmentsRef.current.length > 0
+        || localAttachmentInputSeenRef.current.uploads || localAttachmentInputSeenRef.current.placeholders
+        || hasLocalComposerAttachmentInput(),
+    });
+  }, [hasLocalComposerAttachmentInput]);
+  // Every way of leaving a task goes through this: record the attachments first, then discard them.
+  const leaveSessionComposerAttachments = useCallback((leftSessionId: string, leftDeviceId: string) => {
+    noteDraftAttachmentsAtLeave(leftSessionId, leftDeviceId);
     discardAllPendingUploadsForScopeChange();
     discardSessionComposerAttachmentStateRef.current();
-  }, [discardAllPendingUploadsForScopeChange, sessionId]);
+  }, [discardAllPendingUploadsForScopeChange, noteDraftAttachmentsAtLeave]);
+  const discardBeforeSessionSwitch = useCallback(() => {
+    cancelPendingAttachmentCreation(sessionId, deviceId);
+    leaveSessionComposerAttachments(sessionId, deviceId);
+  }, [cancelPendingAttachmentCreation, deviceId, leaveSessionComposerAttachments, sessionId]);
+  useEffect(() => {
+    const boundSessionId = sessionId;
+    const boundDeviceId = deviceId;
+    draftAttachmentsAtLeaveRef.current.delete(sessionId);
+    return () => { leaveSessionComposerAttachments(boundSessionId, boundDeviceId); };
+  }, [discardAllPendingUploadsForScopeChange, leaveSessionComposerAttachments, sessionId]);
   useLayoutEffect(() => {
-    const discard = () => {
-      cancelPendingAttachmentCreation(sessionId, deviceId);
-      discardAllPendingUploadsForScopeChange();
-      discardSessionComposerAttachmentStateRef.current();
-    };
-    beforeSessionSwitchRef.current = discard;
+    beforeSessionSwitchRef.current = discardBeforeSessionSwitch;
     return () => {
-      if (beforeSessionSwitchRef.current === discard) beforeSessionSwitchRef.current = null;
+      if (beforeSessionSwitchRef.current === discardBeforeSessionSwitch) beforeSessionSwitchRef.current = null;
     };
-  }, [beforeSessionSwitchRef, discardAllPendingUploadsForScopeChange, sessionId, deviceId]);
+  }, [beforeSessionSwitchRef, discardBeforeSessionSwitch]);
   const queueEditLockOwnerRef = useRef<QueueEditLockOwner | null>(null);
   const queueEditSaveOwnerRef = useRef<QueueEditLockOwner | null>(null);
   const [settlingState, setSettlingState] = useState<{
@@ -3648,12 +3678,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     const switchSession = () => queueDrawerNavigation(() => {
-      discardAllPendingUploadsForScopeChange();
-      discardSessionComposerAttachmentStateRef.current();
+      leaveSessionComposerAttachments(sessionId, deviceId);
       switchDrawerSessionInPlace(navigation, destination);
     });
     if (!deferSendNavigation(switchSession)) switchSession();
-  }, [closeSessionListDrawer, deferSendNavigation, navigation, queueDrawerNavigation, sessionId, t]);
+  }, [closeSessionListDrawer, deferSendNavigation, deviceId, leaveSessionComposerAttachments, navigation, queueDrawerNavigation, sessionId, t]);
   const guardedPush = useGuardedPush();
   const liveScreensFocused = useIsFocused();
   const shortcutScope = JSON.stringify([auth.accountGeneration, deviceId, sessionId]);
@@ -3820,8 +3849,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const clearDraftAfterLeaving = useCallback((submitted: ComposerDocument, submittedAt: number) => {
     const current = readComposerDocumentDraftSync(sessionId);
     if (!current || !composerDocumentsEqual(current, submitted)
-      || submitted.nodes.some((node) => node.type === 'quote')
-      || readSyncedComposerDraftSync(deviceIdRef.current, sessionId)?.attachments.length) return;
+      || submitted.nodes.some((node) => node.type === 'quote')) return;
+    // Keep the draft unless this page can still confirm the task has no attachments: no record of the
+    // moment it was left, attachments still local then, no synced draft on record, or a page that is open
+    // for the task again and still holds attachments are all reasons to leave everything in place.
+    const left = draftAttachmentsAtLeaveRef.current.get(sessionId);
+    const synced = left ? readSyncedComposerDraftSync(left.deviceId, sessionId) : undefined;
+    if (!left || left.any || !synced || synced.attachments.length > 0) return;
+    // The task may be open again on a new page that holds attachments this page cannot see: keep everything.
+    if (hasLiveComposerAttachments(sessionId)) return;
     saveComposerDocumentDraft(sessionId, emptyComposerDocument());
     saveComposerDraft(sessionId, '');
     syncedComposerDraftRef.current?.clearSyncedDraft('sent', submittedAt);
@@ -6018,6 +6054,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ),
     getCurrentText: () => draftRef.current,
     getCurrentAttachments: () => attachmentsRef.current,
+    hasLocalAttachmentInput: hasLocalComposerAttachmentInput,
     onApplyRemoteText: (text) => {
       const next = applyRemoteSyncedDraftText(composerDocumentRef.current, text);
       if (next !== composerDocumentRef.current) {
@@ -6288,8 +6325,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     const switchPeer = () => {
-      discardAllPendingUploadsForScopeChange();
-      discardSessionComposerAttachmentStateRef.current();
+      leaveSessionComposerAttachments(sessionId, deviceId);
       switchSideChatInPlace(navigation, params, {
         ...target,
         ...(row.pendingLocalCreation ? { focusComposerRequestKey: row.id } : {}),
