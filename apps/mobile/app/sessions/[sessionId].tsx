@@ -13865,6 +13865,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ) : null}
         <SessionChromeLayer
           hiddenFromAccessibility={sessionListDrawerOverlayMounted}
+          height={topChromeHeight}
           left={paneLayout.detail.x}
           viewport={detailViewport}
           width={paneLayout.detail.width}
