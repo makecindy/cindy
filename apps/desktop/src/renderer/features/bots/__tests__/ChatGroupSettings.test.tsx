@@ -1117,6 +1117,57 @@ it('renders full per-group companion controls and persists prompt, read-only pro
   }));
 });
 
+it('shows inline access hints for active personal companions with owner vs member wording while leaving assistant, paused, and human rows unchanged', () => {
+  const data: BotGroupSummary = {
+    ...group(true),
+    members: [
+      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, isOwned: true, name: 'My name', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'cindy', botId: 'cindy', actorKind: 'bot', assistant: true, isOwned: false, name: 'Cindy', role: 'member', status: 'active', guestAccess: 'none', avatar: '', avatarColor: '' },
+      { actorId: 'own-none', botId: 'own-none', actorKind: 'bot', isOwned: true, name: 'OwnNone', role: 'member', status: 'active', guestAccess: 'none', avatar: '', avatarColor: '' },
+      { actorId: 'own-chat', botId: 'own-chat', actorKind: 'bot', isOwned: true, name: 'OwnChat', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'own-tools', botId: 'own-tools', actorKind: 'bot', isOwned: true, name: 'OwnTools', role: 'member', status: 'active', guestAccess: 'tools', avatar: '', avatarColor: '' },
+      { actorId: 'other-none', botId: 'other-none', actorKind: 'bot', isOwned: false, name: 'OtherNone', role: 'member', status: 'active', guestAccess: 'none', avatar: '', avatarColor: '' },
+      { actorId: 'other-chat', botId: 'other-chat', actorKind: 'bot', isOwned: false, name: 'OtherChat', role: 'member', status: 'active', guestAccess: 'chat', avatar: '', avatarColor: '' },
+      { actorId: 'other-tools', botId: 'other-tools', actorKind: 'bot', isOwned: false, name: 'OtherTools', role: 'member', status: 'active', guestAccess: 'tools', avatar: '', avatarColor: '' },
+      { actorId: 'paused-own', botId: 'paused-own', actorKind: 'bot', isOwned: true, name: 'PausedOwn', role: 'member', status: 'paused', guestAccess: 'none', avatar: '', avatarColor: '' },
+    ],
+  };
+  renderAt(data);
+  fireEvent.click(screen.getByRole('tab', { name: /bots\.groupChat\.settings\.members/ }));
+  const membersSection = within(screen.getByTestId('chat-group-members'));
+  const rowOf = (name: string) => membersSection.getByText(name).closest('[class*="px-4"]') as HTMLElement;
+
+  expect(rowOf('Cindy').textContent).toContain(key('assistantHint'));
+  expect(rowOf('Cindy').textContent).not.toContain(key('accessNoneHint'));
+  expect(rowOf('Cindy').textContent).not.toContain(key('memberAccessNoneHint'));
+
+  expect(rowOf('OwnNone').textContent).toContain(`${key('teammateTag')} · ${key('accessNone')}`);
+  expect(rowOf('OwnNone').textContent).toContain(`${key('accessNoneHint')}:OwnNone`);
+  expect(rowOf('OwnChat').textContent).toContain(`${key('teammateTag')} · ${key('accessChat')}`);
+  expect(rowOf('OwnChat').textContent).toContain(`${key('ownedMemberAccessChatHint')}:OwnChat`);
+  expect(rowOf('OwnChat').textContent).not.toContain(key('accessChatHint'));
+  expect(rowOf('OwnTools').textContent).toContain(`${key('teammateTag')} · ${key('accessTools')}`);
+  expect(rowOf('OwnTools').textContent).toContain(`${key('ownedMemberAccessToolsHint')}:OwnTools`);
+  expect(rowOf('OwnTools').textContent).not.toContain(key('accessToolsHint'));
+
+  expect(rowOf('OtherNone').textContent).toContain(`${key('teammateTag')} · ${key('accessNone')}`);
+  expect(rowOf('OtherNone').textContent).toContain(key('memberAccessNoneHint'));
+  expect(rowOf('OtherNone').textContent).not.toContain(key('accessNoneHint'));
+  expect(rowOf('OtherChat').textContent).toContain(`${key('teammateTag')} · ${key('accessChat')}`);
+  expect(rowOf('OtherChat').textContent).toContain(key('memberAccessChatHint'));
+  expect(rowOf('OtherChat').textContent).not.toContain(key('accessChatHint'));
+  expect(rowOf('OtherTools').textContent).toContain(`${key('teammateTag')} · ${key('accessTools')}`);
+  expect(rowOf('OtherTools').textContent).toContain(key('memberAccessToolsHint'));
+  expect(rowOf('OtherTools').textContent).not.toContain(key('accessToolsHint'));
+
+  expect(rowOf('PausedOwn').textContent).toContain(`${key('teammateTag')} · ${key('paused')}`);
+  expect(rowOf('PausedOwn').textContent).not.toContain(key('accessNoneHint'));
+  expect(rowOf('PausedOwn').textContent).not.toContain(key('memberAccessNoneHint'));
+
+  expect(rowOf('My name').textContent).toContain(key('owner'));
+  expect(rowOf('My name').textContent).not.toContain('Access');
+});
+
 it('drops a guest permission confirmed after the account changed', async () => {
   const bc = (sub: string) => `bots.groupChat.server.settings.botControls.${sub}`;
   let answer!: (confirmed: boolean) => void;

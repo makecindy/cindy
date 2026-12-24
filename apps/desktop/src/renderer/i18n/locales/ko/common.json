@@ -2689,6 +2689,11 @@
         "width": "콘텐츠 너비",
         "hint": "채팅 영역의 양쪽 여백을 뺀 너비를 기준으로 합니다. 좁은 패널에서는 자동으로 조정됩니다."
       },
+      "selectionMenuPlacement": {
+        "label": "텍스트 선택 메뉴 위치",
+        "auto": "자동",
+        "below": "아래쪽 우선"
+      },
       "title": "외관",
       "modeLabel": "표시 모드",
       "appIcon": {
@@ -5120,7 +5125,6 @@
           "pricing": "가격",
           "pricingLabel": "가격",
           "noPricing": "이 경로의 가격 데이터가 없습니다",
-          "mediaPrice": "100만 토큰당 {{price}}, 실제 사용량에 따라 청구",
           "perMtok": "/ 100만 tokens",
           "discount": "할인",
           "reasoningToggle": "자동 · 생각 켜기/끄기",
@@ -6531,6 +6535,8 @@
       },
       "emptySlot": "선택 안 함",
       "customHint": "선택한 순서대로 시도하며, 내장 모델을 사용할 수 없을 때는 자동 리뷰에도 사용합니다. 선택한 제공자에게 메시지와 참조 콘텐츠, Agent의 공개 텍스트(참고용), 작업·동작의 상세 정보(차단된 동작 포함), 요청자의 신원과 권한, 파일 경로, 운영 체제를 포함한 리뷰 맥락이 전송됩니다.",
+      "autoReviewBillingHint": "앱의 자동 리뷰는 보조 모델보다 먼저 내장 리뷰 모델을 사용합니다. 먼저 유료 Cindy AI 리뷰 모델, 그다음 사용할 수 있는 내장 OpenAI 구독 리뷰 모델입니다. 따라서 보조 모델만 바꾼다고 리뷰가 Cindy AI 잔액을 사용하지 않는 것은 아닙니다. 사용자 지정 보조 체인은 이러한 내장 후보를 사용할 수 없게 된 뒤에만 시도됩니다. 엔진 자체의 네이티브 리뷰는 이 앱 자동 리뷰와 별개입니다.",
+      "autoReviewDisableCindyHint": "Cindy AI를 전혀 사용하지 않으려면 모델 제공자에서 Cindy AI 제공자를 비활성화하고 사용자 지정에서 다른 제공자의 모델을 선택하세요. 제공자 비활성화는 전역적으로 적용됩니다. 해당 제공자의 모델은 리뷰나 보조 기능뿐 아니라 어디에서도 사용할 수 없으며 자동 추천도 사용할 수 없습니다. 그래도 사용할 수 있는 OpenAI 구독 리뷰 모델이 사용자 지정 폴백보다 먼저 시도됩니다.",
       "compatibilityHint": "호환되는 텍스트 모델만 표시됩니다. 이미지 전용 소스와 Google 기본 프로토콜 등 지원되지 않는 프로토콜은 표시되지 않습니다. Gemini 텍스트 모델은 OpenAI Chat을 사용하는 Google Gemini API 연결을 추가하세요.",
       "claudeSubscriptionHint": "Claude 구독은 내장 Claude Code 엔진에서 사용할 수 있습니다. 여기서 Claude 모델을 사용하려면 API 키가 설정된 호환 제공자를 선택하세요. API 사용 요금은 구독과 별도로 청구됩니다.",
       "signInHint": "Cindy에 로그인하면 자동 추천을 사용할 수 있습니다. 로그인하지 않은 상태에서는 「사용자 지정」에서 설정된 다른 제공자의 모델을 선택하세요.",
@@ -6743,6 +6749,15 @@
       "choose": "디렉터리 선택",
       "clear": "기본값 지우기",
       "failed": "기본 작업 디렉터리를 저장하지 못했습니다. 다시 시도해 주세요."
+    },
+    "taskEditor": {
+      "title": "외부 편집기",
+      "label": "선호하는 편집기",
+      "hint": "로컬 작업의 폴더 이름 옆에 버튼을 표시해 현재 디렉터리나 worktree를 이 편집기에서 열 수 있습니다.",
+      "off": "버튼 숨기기",
+      "saveFailed": "편집기 설정을 저장할 수 없습니다",
+      "open": "{{editor}}(으)로 현재 작업 디렉터리 열기",
+      "openFailed": "{{editor}}(으)로 이 디렉터리를 열 수 없습니다. 앱이 설치되어 있고 디렉터리가 아직 있는지 확인하세요."
     },
     "linkOpen": {
       "title": "링크 열기",
@@ -13425,7 +13440,7 @@
       "filterRgUnavailable": "원격 머신에 ripgrep이 설치되어 있지 않아 파일명 필터를 사용할 수 없습니다",
       "filterIndexFailed": "파일 인덱싱에 실패했습니다",
       "filterTruncated": "결과가 너무 많아 처음 {{limit}}개만 표시합니다. 키워드를 좁혀 주세요",
-      "deviceTooOld": "상대 기기의 {{appName}} 버전이 오래되어 원격 파일 탐색을 지원하지 않습니다. 업데이트 후 다시 시도해 주세요",
+      "channelNotAllowed": "원격 기기가 원격 파일 탐색을 제공하지 않거나 허용하지 않습니다",
       "loadFailed": "파일 트리를 불러오지 못했습니다",
       "unsupportedDropFile": "이 형식의 파일은 아직 미리 볼 수 없습니다",
       "multipleDropFilesUnsupported": "파일은 한 번에 하나만 드롭할 수 있습니다"
@@ -15497,6 +15512,11 @@
           "accessChatHint": "그룹 메시지만 보고 답해요. 내 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
           "accessToolsTitle": "도구와 정보도 사용",
           "accessToolsHint": "{{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요.",
+          "ownedMemberAccessChatHint": "다른 멤버가 요청할 때는 그룹 메시지만 보고 답해요. 내 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
+          "ownedMemberAccessToolsHint": "다른 멤버가 요청할 때는 {{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요.",
+          "memberAccessNoneHint": "이 그룹에서는 소유자만 응답을 요청할 수 있어요.",
+          "memberAccessChatHint": "다른 멤버가 요청할 때는 그룹 메시지만 보고 답해요. 소유자의 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
+          "memberAccessToolsHint": "다른 멤버가 요청할 때는 기존 도구와 소유자의 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로 적용돼요.",
           "capabilitiesRow": "{{name}}의 도구와 권한",
           "accessMenu": "이 그룹 권한",
           "botControls": {
@@ -16654,6 +16674,8 @@
       "nestedCount_other": "작업 {{count}}개",
       "viewAllTasks_other": "전체 {{count}}개 보기",
       "collapseNested": "작업 접기",
+      "needsResponse_other": "{{count}}건 응답 필요",
+      "expandNested": "작업 펼치기",
       "separateWindowNotice": "실시간 진행 상황은 메인 창에서 확인해 주세요.",
       "addAutomation": "새로 만들기",
       "noAutomations": "연결된 자동화가 없습니다",
@@ -18513,6 +18535,7 @@
       "taskInactive": "이 작업은 현재 메시지를 받을 수 없습니다.",
       "inputNotSupported": "이 컴퓨터는 이 작업에 이런 유형의 메시지를 보내는 기능을 지원하지 않습니다.",
       "taskClearedBeforeSend": "작업이 비워졌거나 비워지는 중입니다. 메시지는 이 기기에 저장되어 있습니다.",
+      "pluginEngineLeadOnly": "상대 컴퓨터는 이 플러그인 엔진 작업의 메시지를 Lead의 컴퓨터에서만 받습니다.",
       "invalidInput": "내용이 올바르지 않아 컴퓨터에서 메시지를 거부했습니다.",
       "maintenanceRetry": "호스트가 유지보수를 준비하고 있습니다. 초안은 보관되었습니다. 잠시 후 다시 시도해 주세요.",
       "profileInUseByDesktop": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있습니다. 앱을 종료한 후 다시 보내세요.",
@@ -19734,6 +19757,7 @@
       "networkReconnecting": "연결이 끊어졌습니다. 다시 연결하는 중({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "모델 프로바이더가 일시적으로 혼잡합니다. 자동 재시도 중({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "요청이 속도 제한에 걸렸습니다. 자동으로 다시 시도하는 중({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "요청이 속도 제한에 걸렸습니다. 자동으로 다시 시도하는 중({{attempt}}/{{maxAttempts}}). {{resetAt}} 이후 다시 시도할 수 있을 것으로 예상됩니다.",
       "overloadBusy": "모델 프로바이더가 일시적으로 혼잡해 가용 용량이 없습니다. 「다시 시도」를 누르거나 다른 모델로 전환하세요.",
       "overloadBusyNoRetry": "모델 프로바이더가 일시적으로 혼잡해 가용 용량이 없습니다. 잠시 후 다시 시도하거나 다른 모델로 전환하세요.",
       "streamInterrupted": "모델 프로바이더의 응답 스트림이 도중에 중단되었습니다. 「다시 시도」를 누르세요.",
@@ -20467,6 +20491,7 @@
       "addPrToHeader": "상단에 추가",
       "prAlreadyInHeader": "이미 상단에 표시됨",
       "prAddedToHeader": "상단에 추가했습니다. 상태도 이 작업과 함께합니다.",
+      "prAssociated": "이 작업에 연결했습니다",
       "prAssociatedNotInHeader": "연결됨, 상단에는 표시되지 않음",
       "prSaved": "연결을 저장했습니다.",
       "prSavedNotInHeader": "연결을 저장했습니다. 상단의 세 자리가 모두 찼습니다. 작업 상단의 PR 관리에서 이 PR을 고정할 수 있습니다.",
@@ -28540,6 +28565,10 @@
   "crashDiagnosis": {
     "title": "Cindy가 예기치 않게 종료되었습니다",
     "description": "원인을 진단할까요? 종료 정보와 민감 정보를 제거한 로그를 작업 초안으로 준비합니다. 확인 후 전송할 수 있습니다. 강제 종료나 정전으로도 발생할 수 있습니다.",
+    "windowProcessKilled": {
+      "title": "Cindy의 창 프로세스가 외부에서 종료되었습니다",
+      "description": "다른 프로그램이나 시스템이 창 프로세스를 강제로 종료하여 Cindy가 닫혔습니다. 원인을 진단할까요? 종료 정보와 민감 정보를 제거한 로그를 작업 초안으로 준비합니다. 확인 후 전송할 수 있습니다."
+    },
     "diagnose": "문제 진단",
     "later": "나중에",
     "logExcerpt": "관련 로그(발췌, 일부 누락 가능)",

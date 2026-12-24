@@ -69,6 +69,21 @@ describe('normalizeRemoteMessages', () => {
     expect(rows[1].settledAt).toBe(last.createdAt);
   });
 
+  it('keeps explicit result status with the receipt for each repeated tool ID', () => {
+    const use = (id: string) => message({ id, role: 'tool_use', toolUseId: 'x', content: { toolName: 'Read' } });
+    const receipt = (id: string, content: string, toolResultIsError: boolean) => message({
+      id, role: 'tool_result', toolUseId: 'x', content, agentMeta: { toolResultIsError },
+    });
+    const rows = normalizeRemoteMessages([
+      use('a'), receipt('ra', '<tool_use_error>', false),
+      use('b'), receipt('rb', 'second result', true),
+      use('c'),
+    ], { preserveSourceOrder: true });
+    expect(rows.map(row => [row.secondaryBody, row.toolResultIsError])).toEqual([
+      ['<tool_use_error>', false], ['second result', true], [undefined, undefined],
+    ]);
+  });
+
   it('preserves adjacent merged results when the secondary ID recurs in different batches', () => {
     const call = (id: string, toolUseId: string) => message({ id, role: 'tool_use', toolUseId, content: { toolName: 'Read' } });
     const result = (id: string, toolUseId: string) => message({ id, role: 'tool_result', toolUseId, content: id });
