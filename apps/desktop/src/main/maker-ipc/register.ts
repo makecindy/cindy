@@ -6538,7 +6538,7 @@ export async function applySessionContextWindowBudgetChange(
 }
 const overflowSuppressedBroadcasts = new Map<
   string,
-  { sessionId: string; event: AgentEvent; persistId?: string; resolvedContent?: unknown }
+  { sessionId: string; event: AgentEvent; persistId?: string; resolvedContent?: unknown; toolResultIsError?: boolean }
 >();
 
 function getWiredSessionCloseReason(session: WiredSession) {
@@ -30355,6 +30355,7 @@ function broadcastSyntheticToolEvent(
     event,
     persistId: prepared.persistId,
     resolvedContent: prepared.resolvedContent,
+    ...(prepared.toolResultIsError !== undefined ? { toolResultIsError: prepared.toolResultIsError } : {}),
   });
 }
 

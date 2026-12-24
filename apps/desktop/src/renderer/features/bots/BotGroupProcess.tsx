@@ -172,6 +172,7 @@ export function BotGroupProcessEntries({ messages, id, running = false }: { mess
       : <TeammateWorkSegment pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} key={segment.key} blockId={`${id}:${segment.key}`} active={running && index === projection.segments.length - 1}
           childItems={segment.items.map(item => item.kind === 'thinking'
             ? { kind: 'thinking', key: item.key, message: { clientId: item.key, role: 'thinking', content: '' } }
-            : { kind: 'tools', key: item.key, toolCalls: (item.toolCalls ?? []).map(message => ({ ...message, role: 'tool_use' as const })), resultMap: item.resultMap ?? new Map(), settledIds: item.settledIds ?? new Set() }) as WorkGroupChild[]} />)}
+            : { kind: 'tools', key: item.key, toolCalls: (item.toolCalls ?? []).map(message => ({ ...message, role: 'tool_use' as const })), resultMap: item.resultMap ?? new Map(),
+              resultIsErrorMap: item.resultIsErrorMap ?? new Map(), settledIds: item.settledIds ?? new Set() }) as WorkGroupChild[]} />)}
   </div>;
 }
