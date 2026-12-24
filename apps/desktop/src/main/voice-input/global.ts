@@ -219,9 +219,7 @@ const linuxX11FunctionKeyShortcutListener = new LinuxX11FunctionKeyShortcutListe
   onRestartLimitReached: abandonNativeShortcutAfterRestartLimit,
 });
 
-const WAYLAND_PORTAL_MAX_HOLD_MS = 120_000;
 const waylandPortalHoldController = new ShortcutHoldPhaseController({
-  maxHoldMs: WAYLAND_PORTAL_MAX_HOLD_MS,
   onTrigger: (phase) => {
     if (phase === 'end') {
       waylandGlobalShortcutsService.clearActiveShortcuts();
