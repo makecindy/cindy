@@ -108,7 +108,7 @@ test('the fast policy ports become the pick binder unless one is given directly'
   assert.deepEqual(log, ['receive', 'notify', 'direct']);
 });
 
-test('stays dormant: no production module loads it, no handler registration, nativeOnly untouched', () => {
+test('only the dormant remote assembly loads it, no handler registration here, nativeOnly untouched', () => {
   const sources: string[] = [];
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -120,7 +120,7 @@ test('stays dormant: no production module loads it, no handler registration, nat
   walk(hostSrc);
   const loaders = sources.filter(file => /provider-group-inbound\.js|providerGroup\/inboundCore\.js/.test(fs.readFileSync(file, 'utf8'))
     && !/provider-group-inbound\.ts$|inboundCore\.ts$/.test(file));
-  assert.deepEqual(loaders.map(file => path.relative(hostSrc, file)), []);
+  assert.deepEqual(loaders.map(file => path.relative(hostSrc, file)), ['assembly/provider-group-remote.ts']);
   for (const file of ['assembly/provider-group-inbound.ts', 'agent/wave4/providerGroup/inboundCore.ts']) {
     const text = fs.readFileSync(path.join(hostSrc, file), 'utf8');
     assert.doesNotMatch(text, /setProviderGroupRemoteHandler\(|HOST_IPC_ENTRIES|nativeOnly\s*:\s*(true|false)/, file);
