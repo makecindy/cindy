@@ -18683,7 +18683,20 @@
       "approve": "批准计划并开始编码",
       "feedbackPlaceholder": "告诉 Agent 应该怎么做",
       "cancel": "取消本次计划",
-      "submitFeedbackAria": "发送反馈"
+      "submitFeedbackAria": "发送反馈",
+      "selectionCommentRegion": "为选中文字添加评论",
+      "addComment": "添加评论",
+      "dismissSelection": "取消选择",
+      "commentPlaceholder": "针对选中的文字写一条评论",
+      "commentInputAria": "对选中文字发表评论",
+      "saveComment": "保存评论",
+      "cancelComment": "取消",
+      "commentsLabel": "选中文字评论",
+      "editComment": "编辑评论",
+      "deleteComment": "删除评论",
+      "editCommentPlaceholder": "编辑评论",
+      "feedbackQuoteLabel": "引用原文",
+      "feedbackCommentLabel": "意见"
     },
     "pastedText": {
       "pluginContextLabel": "附带资料",

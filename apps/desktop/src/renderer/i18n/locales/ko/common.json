@@ -18683,7 +18683,20 @@
       "approve": "계획을 승인하고 코딩 시작",
       "feedbackPlaceholder": "Agent에게 어떻게 해야 할지 알려주세요",
       "cancel": "이번 계획 취소",
-      "submitFeedbackAria": "피드백 보내기"
+      "submitFeedbackAria": "피드백 보내기",
+      "selectionCommentRegion": "선택한 텍스트에 댓글",
+      "addComment": "댓글 추가",
+      "dismissSelection": "선택 해제",
+      "commentPlaceholder": "선택한 텍스트에 대한 댓글 작성",
+      "commentInputAria": "선택한 텍스트에 댓글 달기",
+      "saveComment": "댓글 저장",
+      "cancelComment": "취소",
+      "commentsLabel": "선택한 텍스트 댓글",
+      "editComment": "댓글 편집",
+      "deleteComment": "댓글 삭제",
+      "editCommentPlaceholder": "댓글 편집",
+      "feedbackQuoteLabel": "인용한 텍스트",
+      "feedbackCommentLabel": "댓글"
     },
     "pastedText": {
       "pluginContextLabel": "첨부 자료",

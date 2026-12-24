@@ -18772,7 +18772,20 @@
       "approve": "Approve the plan and start coding",
       "feedbackPlaceholder": "Tell the agent what to do instead",
       "cancel": "Dismiss this plan",
-      "submitFeedbackAria": "Send feedback"
+      "submitFeedbackAria": "Send feedback",
+      "selectionCommentRegion": "Comment on selected text",
+      "addComment": "Add comment",
+      "dismissSelection": "Dismiss selection",
+      "commentPlaceholder": "Write a comment about the selected text",
+      "commentInputAria": "Comment on selected text",
+      "saveComment": "Save comment",
+      "cancelComment": "Cancel",
+      "commentsLabel": "Comments on selected text",
+      "editComment": "Edit comment",
+      "deleteComment": "Delete comment",
+      "editCommentPlaceholder": "Edit comment",
+      "feedbackQuoteLabel": "Quoted text",
+      "feedbackCommentLabel": "Comment"
     },
     "pastedText": {
       "pluginContextLabel": "Attached context",
