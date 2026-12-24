@@ -19648,7 +19648,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "為此對話選擇可用模型，或到主力電腦的「設定 → 模型供應商 → 智慧路由 → 夥伴的模型」設定後重試原訊息。",
-      "companionDefaultModelHint": "{{message}}。如果剛改過夥伴的預設模型，可在「模型供應商 → 智慧路由」裡改回原模型。",
+      "companionDefaultModelHint": "{{message}}。如果剛改過夥伴的預設模型，可在「模型供應商 → 智慧路由」裡改回原模型。若仍無法切換，請到夥伴設定裡選擇「重新啟動夥伴」重建上下文（對話記錄與待發訊息會保留，失敗的待切換模型選擇會被清除），重新啟動後重新選擇可用或上下文視窗較小的模型再傳送。",
       "companionRequestTooLarge": "目前夥伴對話的歷史請求超過本機 Proxy 大小限制。可壓縮或重建目前對話以保留文字進度與待發佇列，再繼續對話。",
       "requestStillTooLarge": "壓縮或重建後請求仍超過大小限制，請精簡目前訊息或移除大附件後再試，已避免重複傳送。",
       "compactAndRecoverCompanion": "壓縮並恢復目前夥伴對話",
