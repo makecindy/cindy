@@ -2689,6 +2689,11 @@
         "width": "内容之宽",
         "hint": "以对谈两旁留白之外为准。栏狭则自调。"
       },
+      "selectionMenuPlacement": {
+        "label": "选中文字时之菜单位置",
+        "auto": "自适",
+        "below": "下方为先"
+      },
       "title": "仪容",
       "modeLabel": "显示之式",
       "appIcon": {
@@ -5120,7 +5125,6 @@
           "pricing": "价目",
           "pricingLabel": "价目",
           "noPricing": "此路由无报价数据",
-          "mediaPrice": "每百万词元 {{price}}，据实计费",
           "perMtok": "/ 百万 tokens",
           "discount": "折扣",
           "reasoningToggle": "自识 · 启闭思考",
@@ -6531,6 +6535,8 @@
       },
       "emptySlot": "未择",
       "customHint": "轻简文字依所择之序试之；内置审核不可用时，亦充自动审核之备。所择供方将收审核上下文，含讯与引用内容、Agent 之公开文字（仅作参考）、差事与操作详情及拦截之录、身分与权柄、卷之路径及操作系统。",
+      "autoReviewBillingHint": "Cindy 应用之自动复核，先用内置审核之模型，后用辅佐模型：先付费之 Cindy AI 审核模型，次可用之内置 OpenAI 订阅审核模型。故仅易辅佐模型，不能免审核耗君之 Cindy AI 余额。自拟辅佐之链，须待此等内置候选皆不可用，方一试。引擎自有之原生复核，与此应用自动复核非一事。",
+      "autoReviewDisableCindyHint": "若全不用 Cindy AI，可于模型供方停用 Cindy AI 供方，并于自拟中择他方之模型。停用供方为全局之举：其模型无处可用，不独审核与辅佐功能，自动之荐亦不可用。纵如此，可用之 OpenAI 订阅审核模型，仍先于君自拟之备而试。",
       "compatibilityHint": "此列兼容之文字模型。唯生图之来源及未支持之协议（含 Google 原生协议）不列。欲用 Gemini 文字模型，可添采用 OpenAI Chat 之 Google Gemini API 连接。",
       "claudeSubscriptionHint": "Claude 订阅供内建 Claude Code 引擎之用。欲于此用 Claude 模型，请择已设 API 金钥之相容供方。API 用量与订阅分计。",
       "signInHint": "登门 Cindy 后方可用自荐；未登门时，请于自拟中择已设之他供方模型。",
@@ -6708,6 +6714,15 @@
       "choose": "择目录",
       "clear": "清常例目录",
       "failed": "存常例工作目录未成，请重试"
+    },
+    "taskEditor": {
+      "title": "外部編器",
+      "label": "所好編器",
+      "hint": "于本机差事目录名旁置钮，以所选编器启当前目录或 worktree。",
+      "off": "隐其钮",
+      "saveFailed": "编器偏好存之不成",
+      "open": "以 {{editor}} 启当前工作目录",
+      "openFailed": "不可用 {{editor}} 启此目录，须确认该应用已安装，且目录犹存。"
     },
     "linkOpen": {
       "title": "启链接",
@@ -13425,7 +13440,7 @@
       "filterRgUnavailable": "远方之机未装 ripgrep，不能筛文件名",
       "filterIndexFailed": "卷索引未成",
       "filterTruncated": "所得过多，仅示前 {{limit}} 条；请缩其关键词",
-      "deviceTooOld": "彼设备之 {{appName}} 版本过旧，不支持远程览卷，请升级后再试",
+      "channelNotAllowed": "彼设备未提供或未许远程览卷",
       "loadFailed": "卷树加载未成",
       "unsupportedDropFile": "此格式之卷，暂不能展示",
       "multipleDropFilesUnsupported": "一次仅可拖入一卷"
@@ -15483,6 +15498,11 @@
           "accessChatHint": "仅据群中之讯作答，不读君之记忆与私人数据，亦不调用工具。",
           "accessToolsTitle": "可用工具与数据",
           "accessToolsHint": "可用 {{name}} 已有之工具与君之私人数据，结果全群可见。原有操作审批照常；撤回之后，已成之操作不可撤销。",
+          "ownedMemberAccessChatHint": "他员发问时，仅据群中之讯作答，不读君之记忆与私人数据，亦不调用工具。",
+          "ownedMemberAccessToolsHint": "他员发问时，可用 {{name}} 已有之工具与君之私人数据，结果全群可见。原有操作审批照常；撤回之后，已成之操作不可撤销。",
+          "memberAccessNoneHint": "群中唯所属成员能令其回应。",
+          "memberAccessChatHint": "他员发问时，仅据群中之讯作答，不读所属成员之记忆与私人数据，亦不调用工具。",
+          "memberAccessToolsHint": "他员发问时，可用其已有之工具与所属成员之私人数据，结果全群可见。原有操作审批照常。",
           "capabilitiesRow": "{{name}} 之工具与授权",
           "accessMenu": "于本群之权柄",
           "assistantComputer": "执行之机",
@@ -20460,6 +20480,7 @@
       "addPrToHeader": "加入顶列",
       "prAlreadyInHeader": "已在顶列",
       "prAddedToHeader": "已入顶列，状态随差事而行",
+      "prAssociated": "已关联到差事",
       "prAssociatedNotInHeader": "已关联，未入顶列",
       "prSaved": "关联已存",
       "prSavedNotInHeader": "关联已存；顶列三席已满，可于差事顶列之 PR 管理中固定之",

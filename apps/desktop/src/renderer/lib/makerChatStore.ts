@@ -556,6 +556,7 @@ export interface ChatMessage {
   toolInput?: unknown;
   payloadCompacted?: true;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  backgroundBashResult?: AgentMeta['backgroundBashResult'];
   observedThinking?: string | null;
   piToolResultUnconfirmed?: true;
   planUpdatedAtMs?: number;
@@ -12515,9 +12516,7 @@ async function dispatchRemoteOptimisticSend(
       const message = ipcError
         ? ipcError.message.startsWith(`[${ipcError.code}]`) ? ipcError.message : `[${ipcError.code}] ${ipcError.message}`
         : formatRemoteError(error).replace(/^Error invoking remote method .*?: Error: /, '');
-      const refusal = message === '[PERMISSION_DENIED] Plugin engine input requires the Worker Lead computer'
-        ? 'inputNotSupported'
-        : remoteInputRefusal(message.replace(/^\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\]/, '[CHANNEL_NOT_ALLOWED]'));
+      const refusal = remoteInputRefusal(message.replace(/^\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\]/, '[CHANNEL_NOT_ALLOWED]'));
       if (refusal === 'maintenanceRetry' && !record.needsDeliveryProof
           && record.composerResolvedOptimistically && record.onRemoteOptimisticFailure) return { kind: 'failed', error };
       if (refusal && !record.needsDeliveryProof) {
@@ -20139,6 +20138,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         acp,
         ...replyToFields,
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
+        ...(toolName === 'Bash' && agentTaskStatus && m.agentMeta?.backgroundBashResult
+          ? { backgroundBashResult: m.agentMeta.backgroundBashResult } : {}),
         ...(typeof m.agentMeta?.observedThinking === 'string'
           ? { observedThinking: m.agentMeta.observedThinking } : {}),
         ...(m.agentMeta?.piToolResultUnconfirmed === true ? { piToolResultUnconfirmed: true as const } : {}),
