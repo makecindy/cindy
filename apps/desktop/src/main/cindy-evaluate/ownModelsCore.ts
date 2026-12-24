@@ -177,8 +177,8 @@ export function createOwnDecisionModels(ports: OwnDecisionModelPorts) {
   function routeHeaders(model: OwnDecisionModel): Record<string, string> | undefined {
     const provider = ports.catalog().providers.find(item => item.id === model.provider_id);
     if (!provider) return undefined;
-    const auth = nativeAuth(provider, model.agentKind, model.id)?.auth;
-    return auth === 'api_key' || auth === 'systemone'
+    const target = nativeAuth(provider, model.agentKind, model.id);
+    return target?.auth === 'api_key' || (target?.auth === 'systemone' && target.authMode === 'api_key')
       ? provider.routing[model.agentKind]?.headerOverride : undefined;
   }
 

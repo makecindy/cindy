@@ -1,6 +1,6 @@
 import type { CatalogModel, ModelDisableOverrides, Provider } from '@cindy/model-providers';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { listOwnDecisionModels, resolveOwnDecisionModel } from '../ownModels.js';
+import { listOwnDecisionModels, readOwnDecisionRouteHeaders, resolveOwnDecisionModel } from '../ownModels.js';
 
 const mocks = vi.hoisted(() => ({
   providers: [] as Provider[],
@@ -86,6 +86,19 @@ it('lists an explicitly configured System One decision model as native and resol
   expect(resolveOwnDecisionModel('system-one-local', 'local-system-one')).toMatchObject({
     id: 'system-one-local', nativeAuth: 'systemone', nativeEndpoint: 'http://127.0.0.1:18743/v1/systemone',
   });
+});
+
+it('does not expose route headers for a no-auth System One model', () => {
+  const provider = systemOneProvider();
+  provider.auth = { method: 'none' };
+  provider.routing.codex = {
+    upstream: 'http://127.0.0.1:18743/v1', authStrategy: 'none',
+    headerOverride: { Authorization: 'Bearer stale-route-key' },
+  };
+  mocks.providers = [provider];
+  const model = resolveOwnDecisionModel('system-one-local', 'local-system-one');
+  expect(model).toMatchObject({ nativeAuth: 'systemone', nativeAuthMode: 'none', nativeEndpoint: 'http://127.0.0.1:18743/v1/systemone' });
+  expect(readOwnDecisionRouteHeaders(model!)).toBeUndefined();
 });
 
 it('does not treat unconfigured or non-decision models as System One native models', () => {

@@ -255,6 +255,20 @@ test('an approved plugin lists and selects a configured System One model through
   assert.equal(f.a.charged(), 0);
 });
 
+test('a no-auth System One model sends no stored or configured Authorization header', async t => {
+  const f = await textModelFixture(t, { systemOne: { auth: 'none', key: 'stale-configured-key', storedKey: 'stale-stored-key' } });
+  const result = await f.send({
+    kind: 'decisions', model: 'system-one-local', providerId: 'local-system-one', callId: 'call-1',
+    questions: question, state: 'Please refund order 42',
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(result.answers, { ask: { type: 'noul', noul: 0.86 } });
+  assert.deepEqual(f.gw.posts, ['/v1/systemone']);
+  assert.deepEqual(f.gw.auths, ['']);
+  assert.deepEqual(f.keyReads, []);
+  assert.equal(f.a.charged(), 0);
+});
+
 test('a plugin without decisions approval cannot list or call a System One model', async t => {
   const f = await textModelFixture(t, { approved: [], systemOne: {} });
   for (const payload of [

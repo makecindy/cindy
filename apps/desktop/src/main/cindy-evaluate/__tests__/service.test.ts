@@ -429,6 +429,26 @@ describe('decisions with a configured System One model', () => {
     expect(mocks.recordUsage).not.toHaveBeenCalled();
   });
 
+  it('does not read or send stored credentials for a no-auth System One provider', async () => {
+    const noAuth = { ...systemOne, nativeAuthMode: 'none' as const };
+    mocks.own = [noAuth];
+    mocks.useKey.mockReturnValue('stale-stored-key');
+    mocks.routeHeaders.mockReturnValue({ Authorization: 'Bearer stale-route-key', 'OpenAI-Project': 'stale-project' });
+    mocks.fetch.mockImplementation(async (url, init, beforeDispatch) => {
+      expect(url).toBe('http://127.0.0.1/v1/systemone');
+      expect(init).toMatchObject({ method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' } });
+      expect(init.headers).not.toHaveProperty('Authorization');
+      expect(init.headers).not.toHaveProperty('OpenAI-Project');
+      beforeDispatch();
+      return reply();
+    });
+    const result = await callEvaluate(request, context);
+    expect(result).toMatchObject({ ok: true, model: systemOne.id, source: 'own', answers: { ask: { noul: 0.86 } } });
+    expect(mocks.useKey).not.toHaveBeenCalled();
+    expect(mocks.routeHeaders).not.toHaveBeenCalled();
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+  });
+
   it('requires a credential for an api-key System One provider before sending', async () => {
     mocks.own = [systemOne];
     mocks.useKey.mockReturnValue(undefined);

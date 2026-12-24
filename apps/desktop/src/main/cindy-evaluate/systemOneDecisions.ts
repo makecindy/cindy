@@ -7,7 +7,7 @@ import { createSystemOneDecisions } from './systemOneDecisionsCore.js';
 export const runSystemOneNativeDecisions = createSystemOneDecisions({
   fetch: (url, init, beforeDispatch) => outboundFetch(url, init, beforeDispatch),
   resolve: (modelId, providerId) => resolveOwnDecisionModel(modelId, providerId),
-  readHeaders: (model: OwnDecisionModel) => buildApiKeyHeaders(
+  readHeaders: (model: OwnDecisionModel) => model.nativeAuthMode === 'none' ? {} : buildApiKeyHeaders(
     readOwnDecisionRouteHeaders(model), readCustomProviderKey(model.provider_id, model.agentKind),
   ),
 });

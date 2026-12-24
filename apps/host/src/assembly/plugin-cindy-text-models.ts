@@ -64,7 +64,7 @@ export function createHostPluginCindyTextModelPorts(sources: HostPluginCindyText
   const runSystemOne = createSystemOneDecisions({
     fetch: (url, init, beforeDispatch) => hostOutbound.outboundFetch(url, init, beforeDispatch),
     resolve: (modelId, providerId) => ownModels.resolve(modelId, providerId),
-    readHeaders: model => buildApiKeyHeaders(ownModels.routeHeaders(model),
+    readHeaders: model => model.nativeAuthMode === 'none' ? {} : buildApiKeyHeaders(ownModels.routeHeaders(model),
       sources.readCustomProviderKey?.(model.provider_id, model.agentKind)),
   });
   return {

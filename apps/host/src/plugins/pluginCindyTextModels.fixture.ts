@@ -58,7 +58,7 @@ export interface TextModelFixtureOptions {
   approved?: readonly string[];
   embedDeclared?: boolean;
   ownProviders?: readonly string[];
-  systemOne?: { providerId?: string; modelId?: string; key?: string };
+  systemOne?: { providerId?: string; modelId?: string; key?: string; auth?: 'apiKey' | 'none'; storedKey?: string };
 }
 
 export async function textModelFixture(context: TestContext, options: TextModelFixtureOptions = {}) {
@@ -98,7 +98,7 @@ export async function textModelFixture(context: TestContext, options: TextModelF
     req.on('data', chunk => chunks.push(chunk as Buffer));
     req.on('end', async () => {
       gw.posts.push(url.pathname);
-      gw.auths.push(String(req.headers.authorization));
+      gw.auths.push(req.headers.authorization ?? '');
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>;
       gw.bodies.push(body);
       gw.received.resolve();
@@ -144,7 +144,8 @@ export async function textModelFixture(context: TestContext, options: TextModelF
   const systemOneKey = options.systemOne?.key ?? 'fixture-system-one-key';
   if (options.systemOne) {
     const config: CustomProviderConfig = {
-      id: systemOneProviderId, name: 'Local System One', auth: { method: 'apiKey' },
+      id: systemOneProviderId, name: 'Local System One',
+      auth: options.systemOne.auth === 'none' ? { method: 'none' } : { method: 'apiKey' },
       runtimes: { codex: {
         baseUrl: `${endpoint}/v1`, wireProtocol: 'openai-responses',
         headers: { Authorization: `Bearer ${systemOneKey}` },
@@ -156,6 +157,7 @@ export async function textModelFixture(context: TestContext, options: TextModelF
   }
 
   const hold = { held: false, generation: 1 };
+  const keyReads: Array<{ providerId: string; agentKind: string }> = [];
   const state = { signedIn: true, live: true, switched: false, rejected: [] as string[] };
   const access = () => (state.signedIn ? { gateway: { credential: gatewayKey, endpoint },
     sync: { getStatus: () => ({ state: 'ok' as const, source: 'server' as const, endpoint, accountTier: null }) } } : null);
@@ -168,6 +170,11 @@ export async function textModelFixture(context: TestContext, options: TextModelF
     modelAccess: access,
     auxiliaryModels: () => ({ hasOneshotProviderCredential: provider =>
       options.ownProviders?.includes(provider.id) ?? (options.systemOne !== undefined && provider.id === systemOneProviderId) }),
+    readCustomProviderKey: (providerId, agentKind) => {
+      keyReads.push({ providerId, agentKind });
+      return options.systemOne && providerId === systemOneProviderId && agentKind === 'codex'
+        ? options.systemOne.storedKey ?? systemOneKey : null;
+    },
     pricing: async () => null,
     holdGeneration: () => hold.generation,
     assertWritable() { if (hold.held) throw Object.assign(new Error('本机资料已交给桌面端处理'), { code: 'PROFILE_HELD' }); },
@@ -215,7 +222,7 @@ export async function textModelFixture(context: TestContext, options: TextModelF
   inFlight.set('call-1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });
 
   return {
-    a, gw, hold, state, send, requests, ports, queries, client,
+    a, gw, hold, state, send, requests, ports, queries, client, keyReads,
     replyTurnCost: () => JSON.parse(String(a.db.prepare("SELECT agent_meta FROM messages WHERE id = 'message-2'").pluck().get())) as
       { turnUsageDetails?: { additionalCosts?: unknown[] } },
     holdGateway() {

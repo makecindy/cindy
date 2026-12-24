@@ -78,11 +78,12 @@ export function createSystemOneDecisions(ports: SystemOneDecisionPorts) {
     let submitted = false;
     try {
       assertCurrent();
-      const headers = ports.readHeaders(model);
+      const headers = model.nativeAuthMode === 'none' ? {} : ports.readHeaders(model);
       if (model.nativeAuthMode !== 'none' && !headers.Authorization) {
         return evaluationFailure('CONNECTION_UNAVAILABLE', '所选供应商的凭证不可用');
       }
-      const credentialStillCurrent = () => JSON.stringify(ports.readHeaders(model)) === JSON.stringify(headers);
+      const credentialStillCurrent = () => model.nativeAuthMode === 'none'
+        || JSON.stringify(ports.readHeaders(model)) === JSON.stringify(headers);
       const response = await ports.fetch(endpoint, {
         method: 'POST', redirect: 'error', signal, body,
         headers: { ...headers, 'Content-Type': 'application/json' },
