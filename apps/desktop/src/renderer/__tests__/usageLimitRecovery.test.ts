@@ -221,6 +221,21 @@ describe('usage limit recovery detection', () => {
       .toEqual({ resetAtMs: resetAt === null ? null : Date.parse(resetAt) });
   });
 
+  it.each(['', ' ', '的', '，', ',', '、', ':', '：'])(
+    'keeps date qualifiers separate from clock punctuation across "%s"',
+    (separator) => {
+      const hint = (message: string) => extractUsageLimitRecoveryHint({ errorStatus: 429, message }, NOW);
+      const yesterday = `昨天${separator}（UTC）18:58 后可重试`;
+      expect(hint(yesterday)).toEqual({ resetAtMs: null });
+      expect(hint(`下周一${separator}UTC 18:58 后可重试`)).toEqual({ resetAtMs: null });
+      expect(hint(`${yesterday}。UTC 19:30 后可重试`))
+        .toEqual({ resetAtMs: Date.parse('2026-01-24T19:30:00Z') });
+      expect(hint(`明天${separator}UTC 18：58 后可重试`))
+        .toEqual({ resetAtMs: Date.parse('2026-01-25T18:58:00Z') });
+      expect(hint(`明天${separator}18:19：30 后可重试（UTC）`)).toEqual({ resetAtMs: null });
+    },
+  );
+
   it('respects explicit Chinese dates and rejects unparsed date qualifiers', () => {
     expect(
       extractUsageLimitRecoveryHint(
