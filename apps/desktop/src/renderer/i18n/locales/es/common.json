@@ -3882,7 +3882,8 @@
             "hint": "Elige el formato de mensaje que implementa el servicio ASR.",
             "ariaLabel": "Protocolo ASR personalizado en tiempo real",
             "openai": "Transcripción OpenAI",
-            "qwen": "ASR en tiempo real de Qwen"
+            "qwen": "ASR en tiempo real de Qwen",
+            "openaiHttpBatch": "Lote HTTP compatible con OpenAI"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3893,7 +3894,8 @@
           "model": {
             "label": "Modelo ASR",
             "hint": "El modelo exacto de reconocimiento de voz aceptado por este servicio.",
-            "placeholder": "ID del modelo de reconocimiento de voz"
+            "placeholder": "ID del modelo de reconocimiento de voz",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "Clave API de ASR",
@@ -3904,7 +3906,25 @@
             "savedPlaceholder": "Clave guardada: introduce un nuevo valor para reemplazarla",
             "clear": "Quitar clave"
           },
-          "save": "Guardar servicio de voz"
+          "save": "Guardar servicio de voz",
+          "httpBatchNotice": "Llama a un endpoint compatible con OpenAI POST /v1/audio/transcriptions al detener la grabación. Puedes indicar una URL y clave propias o reutilizar un proveedor de modelos compatible.",
+          "providerSource": {
+            "label": "Origen de conexión",
+            "hint": "Introduce una URL HTTP y clave propias o reutiliza un proveedor compatible con OpenAI ya configurado.",
+            "ariaLabel": "Origen de conexión de ASR por lotes HTTP personalizado",
+            "standalone": "URL y clave API propias",
+            "standaloneHint": "Usa la URL y la clave API cifrada localmente configuradas abajo",
+            "unsupported": "Este proveedor de modelos no admite transcripción por lotes HTTP.",
+            "missingKey": "No hay una clave API guardada para este proveedor de modelos.",
+            "unavailable": "El proveedor seleccionado no está disponible o ya no está configurado.",
+            "activeEndpoint": "Reutilizando credenciales y dirección del proveedor seleccionado: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "URL base o URL del endpoint",
+            "hint": "Introduce una URL base https:// (http:// solo para bucle local) o la URL completa /v1/audio/transcriptions. No se duplica /v1.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Introduce una URL https:// válida (http:// solo para bucle local) sin credenciales, #fragmento ni parámetros de consulta no admitidos."
+          }
         },
         "credential": {
           "gatewayKey": "Requiere que tu puerta de enlace de IA admita esta ruta ASR en tiempo real",
@@ -3918,7 +3938,8 @@
           "elevenlabsMissing": "No hay ninguna clave de ElevenLabs configurada (variable de entorno); este modelo no está disponible.",
           "customAsrConfigMissing": "Completa y guarda la configuración del servicio ASR en tiempo real antes de iniciar la entrada de voz.",
           "customAsrKeyMissing": "Agrega y guarda una clave API para el servicio ASR personalizado en tiempo real.",
-          "codexRealtimeUnsupported": "El inicio de sesión de Codex no se puede usar para el reconocimiento de voz en tiempo real. Elige un servicio ASR compatible."
+          "codexRealtimeUnsupported": "El inicio de sesión de Codex no se puede usar para el reconocimiento de voz en tiempo real. Elige un servicio ASR compatible.",
+          "customAsrProviderUnavailable": "El proveedor de modelos seleccionado no está disponible o no admite transcripción por lotes HTTP."
         },
         "manageProviders": "Abrir proveedores de modelos",
         "reset": "Restablecer los valores predeterminados",

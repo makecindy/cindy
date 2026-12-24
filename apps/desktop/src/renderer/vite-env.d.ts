@@ -321,9 +321,10 @@ type VoiceInputModelSelectionResultData = {
     asrProviderChain: VoiceInputProviderKindData[];
     asrProviderChainSource: 'default' | 'configured';
     customAsr?: {
-      protocol: 'openai-realtime' | 'qwen-realtime';
+      protocol: 'openai-realtime' | 'qwen-realtime' | 'openai-http-batch';
       websocketUrl: string;
       model: string;
+      providerId?: string;
     };
     refinerProvider: VoiceInputRefinerProviderKindData;
     refinerModel?: string;
@@ -356,9 +357,21 @@ type VoiceInputModelSelectionResultData = {
     settingsTab: 'api-keys' | 'connections' | 'providers';
     error?: string;
     failureReason?:
-      'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+      | 'custom-asr-config-missing'
+      | 'custom-asr-key-missing'
+      | 'custom-asr-provider-unavailable'
+      | 'codex-realtime-unsupported';
   };
   customAsrApiKeyConfigured: boolean;
+  customAsrReusableProviders?: Array<{
+    id: string;
+    name: string;
+    baseUrl: string;
+    authMethod: 'apiKey' | 'none';
+    credentialConfigured: boolean;
+    supported: boolean;
+    unsupportedReason?: 'missing-credential' | 'invalid-url' | 'disabled';
+  }>;
 };
 type LocalThemeOpenDirResult = import('../shared/local-themes').LocalThemeOpenDirResult;
 type LocalThemesResult = import('../shared/local-themes').LocalThemesResult;
@@ -2144,7 +2157,10 @@ interface ElectronAPI {
       error?: string;
       authErrorReason?: string;
       failureReason?:
-        'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+        | 'custom-asr-config-missing'
+        | 'custom-asr-key-missing'
+        | 'custom-asr-provider-unavailable'
+        | 'codex-realtime-unsupported';
     }>;
     getReadinessCached: () => {
       ok: boolean;
@@ -2156,7 +2172,10 @@ interface ElectronAPI {
       error?: string;
       authErrorReason?: string;
       failureReason?:
-        'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+        | 'custom-asr-config-missing'
+        | 'custom-asr-key-missing'
+        | 'custom-asr-provider-unavailable'
+        | 'codex-realtime-unsupported';
     } | null;
     getModelSelection: () => Promise<VoiceInputModelSelectionResultData>;
     getOverlayStartChecks?: () => Promise<{
@@ -2169,9 +2188,10 @@ interface ElectronAPI {
       refinerProvider?: string | null;
       refinerModel?: string | null;
       customAsr?: {
-        protocol: 'openai-realtime' | 'qwen-realtime';
+        protocol: 'openai-realtime' | 'qwen-realtime' | 'openai-http-batch';
         websocketUrl: string;
         model: string;
+        providerId?: string;
       } | null;
       customAsrApiKey?: string | null;
       /** BYOK fallback tail; null clears the override (primary runs alone). */
