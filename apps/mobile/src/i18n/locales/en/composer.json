@@ -130,7 +130,9 @@
     "retry": "Could not load everything. Tap to retry.",
     "noMatches": "No matching destinations",
     "clearSearch": "Clear search",
-    "loadingDevices": "Loading computers…"
+    "loadingDevices": "Loading computers…",
+    "openFailedTitle": "Couldn’t receive this share",
+    "openFailedMessage": "Try sharing again from the original app."
   },
   "holdToTalk": {
     "releaseToSend": "Release to send",

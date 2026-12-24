@@ -130,7 +130,9 @@
     "retry": "Não foi possível carregar tudo. Toque para tentar novamente.",
     "noMatches": "Nenhum destino correspondente",
     "clearSearch": "Limpar pesquisa",
-    "loadingDevices": "Carregando computadores…"
+    "loadingDevices": "Carregando computadores…",
+    "openFailedTitle": "Não foi possível receber o compartilhamento",
+    "openFailedMessage": "Tente compartilhar novamente a partir do aplicativo de origem."
   },
   "holdToTalk": {
     "releaseToSend": "Solte para enviar",

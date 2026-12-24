@@ -13,6 +13,7 @@ const native = requireOptionalNativeModule<{
   completeDiscardSnapshotAsync?(expected: string): Promise<boolean>;
   rejectUnreadableSnapshot?(): void;
   getShareContainerUri?(): string | null;
+  consumeOpenFileFailure?(): boolean;
   addListener?(eventName: 'onIncomingShareUpdated', listener: () => void): { remove(): void };
 }>('CindyIncomingShare');
 const snapshots = new WeakMap<SharePayload[], string>();
@@ -79,6 +80,16 @@ function describeNativeError(error: unknown): string {
     if (code || name) return [name, code].filter(Boolean).join(':');
   }
   return 'unknown';
+}
+
+export function consumeOpenFileFailure(): boolean {
+  if (typeof native?.consumeOpenFileFailure !== 'function') return false;
+  try {
+    return native.consumeOpenFileFailure() === true;
+  } catch (error) {
+    mobileDebugLog('warn', 'files', `Incoming open-file failure check failed (${describeNativeError(error)})`);
+    return false;
+  }
 }
 
 function bestEffortClearRawSnapshot(snapshot: string): void {

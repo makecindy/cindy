@@ -130,7 +130,9 @@
     "retry": "Nicht alles konnte geladen werden. Tippe, um es erneut zu versuchen.",
     "noMatches": "Keine passenden Ziele",
     "clearSearch": "Suche löschen",
-    "loadingDevices": "Computer werden geladen…"
+    "loadingDevices": "Computer werden geladen…",
+    "openFailedTitle": "Geteilter Inhalt konnte nicht empfangen werden",
+    "openFailedMessage": "Teile den Inhalt erneut aus der ursprünglichen App."
   },
   "holdToTalk": {
     "releaseToSend": "Loslassen zum Senden",

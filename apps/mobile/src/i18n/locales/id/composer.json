@@ -130,7 +130,9 @@
     "retry": "Sebagian konten tidak termuat. Ketuk untuk mencoba lagi.",
     "noMatches": "Tidak ada tujuan yang cocok",
     "clearSearch": "Hapus pencarian",
-    "loadingDevices": "Memuat daftar komputer…"
+    "loadingDevices": "Memuat daftar komputer…",
+    "openFailedTitle": "Tidak bisa menerima konten yang dibagikan ini",
+    "openFailedMessage": "Coba bagikan lagi dari aplikasi aslinya."
   },
   "holdToTalk": {
     "releaseToSend": "Lepas untuk kirim",

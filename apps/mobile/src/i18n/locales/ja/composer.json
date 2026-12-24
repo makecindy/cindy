@@ -130,7 +130,9 @@
     "retry": "一部を読み込めませんでした。タップして再試行。",
     "noMatches": "一致する送信先がありません",
     "clearSearch": "検索をクリア",
-    "loadingDevices": "コンピューターを読み込み中…"
+    "loadingDevices": "コンピューターを読み込み中…",
+    "openFailedTitle": "共有内容を受け取れませんでした",
+    "openFailedMessage": "元のアプリからもう一度共有してください。"
   },
   "holdToTalk": {
     "releaseToSend": "指を離して送信",

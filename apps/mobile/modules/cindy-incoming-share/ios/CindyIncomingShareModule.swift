@@ -42,6 +42,7 @@ private final class CindyIncomingShareUpdateBridge: @unchecked Sendable {
 private final class OpenFileLifetime: @unchecked Sendable {
   private let lock = NSLock()
   private var expired = false
+  private var backgroundTimeEnded = false
   private var taskId: UIBackgroundTaskIdentifier = .invalid
   private weak var coordinator: NSFileCoordinator?
 
@@ -79,6 +80,7 @@ private final class OpenFileLifetime: @unchecked Sendable {
     let activeTaskId: UIBackgroundTaskIdentifier
     lock.lock()
     expired = true
+    backgroundTimeEnded = true
     activeCoordinator = coordinator
     coordinator = nil
     activeTaskId = taskId
@@ -105,6 +107,12 @@ private final class OpenFileLifetime: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     return expired
+  }
+
+  func didBackgroundTimeEnd() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return backgroundTimeEnded
   }
 
   func check() throws {
@@ -233,6 +241,9 @@ public final class CindyIncomingShareModule: Module {
     Function("discardSnapshot") { (expected: String) throws -> Bool in try discard(expected, false, 150) }
     AsyncFunction("completeDiscardSnapshotAsync") { (expected: String) throws -> Bool in try completeDiscard(expected) }
       .runOnQueue(ioQueue)
+    Function("consumeOpenFileFailure") { () -> Bool in
+      IncomingShareOpenFileFailureNotice.shared.consume()
+    }
     Function("getShareContainerUri") { () -> String? in
       guard let group = try? self.group,
             let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
@@ -254,6 +265,9 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
     guard let group = Bundle.main.object(forInfoDictionaryKey: "ExpoShareIntoAppGroupId") as? String,
           let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
       NSLog("[CindyShare] open file failed (missing_app_group)")
+      IncomingShareOpenFileIntake.report(.failed("missing_app_group"), to: .shared) {
+        CindyIncomingShareUpdateBridge.shared.notifyUpdated()
+      }
       return true
     }
 
@@ -287,11 +301,13 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
           try storage.replace(with: snapshot)
         }
       }
-      switch outcome {
-      case .success:
-        CindyIncomingShareUpdateBridge.shared.notifyUpdated()
-      case .failed(let reason):
+      if case .failed(let reason) = outcome {
         NSLog("[CindyShare] open file failed (%@)", reason)
+      }
+      IncomingShareOpenFileIntake.report(
+        outcome, backgroundTimeExpired: lifetime.didBackgroundTimeEnd(), to: .shared
+      ) {
+        CindyIncomingShareUpdateBridge.shared.notifyUpdated()
       }
     }
     return true

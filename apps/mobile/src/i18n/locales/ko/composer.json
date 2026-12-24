@@ -130,7 +130,9 @@
     "retry": "일부 내용을 불러오지 못했습니다. 눌러서 다시 시도하세요.",
     "noMatches": "일치하는 대상이 없습니다",
     "clearSearch": "검색 지우기",
-    "loadingDevices": "컴퓨터를 불러오는 중…"
+    "loadingDevices": "컴퓨터를 불러오는 중…",
+    "openFailedTitle": "공유 내용을 받지 못했어요",
+    "openFailedMessage": "원래 앱에서 다시 공유해 주세요."
   },
   "holdToTalk": {
     "releaseToSend": "손을 떼면 전송",

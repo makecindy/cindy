@@ -155,6 +155,23 @@ enum IncomingShareOpenFileTest {
     let afterFailCount = (try FileManager.default.contentsOfDirectory(atPath: appGroup.path)).count
     precondition(afterFailCount == beforePrivateCount, "Failed imports must roll back created share directories")
 
+    let failures = IncomingShareOpenFileFailureNotice()
+    var updates = 0
+    IncomingShareOpenFileIntake.report(inboxOutcome, to: failures) { updates += 1 }
+    precondition(updates == 1, "A successful import must still notify the app")
+    precondition(!failures.consume(), "A successful import must not raise the failure notice")
+    IncomingShareOpenFileIntake.report(inboxOutcome, backgroundTimeExpired: true, to: failures) { updates += 1 }
+    precondition(!failures.consume(), "A successful import stays silent even if background time ends afterwards")
+    IncomingShareOpenFileIntake.report(slotCancelOutcome, to: failures) { updates += 1 }
+    precondition(!failures.consume(), "An explicitly cancelled import stays silent, like Android")
+    IncomingShareOpenFileIntake.report(slotCancelOutcome, backgroundTimeExpired: true, to: failures) { updates += 1 }
+    precondition(failures.consume(), "An import stopped because iOS ended background time must be reported")
+    IncomingShareOpenFileIntake.report(privateOutcome, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(slotFailOutcome, to: failures) { updates += 1 }
+    precondition(updates == 6, "A failed import must wake the app so it can show the notice")
+    precondition(failures.consume(), "A failed import must be reported to the app")
+    precondition(!failures.consume(), "One reported failure must be shown only once")
+
     precondition(IncomingShareOpenFileIntake.sanitizeFileName("../a/b\u{0007}c.txt") == "b_c.txt")
     precondition(IncomingShareOpenFileIntake.sanitizeFileName("..").count == 36)
 
