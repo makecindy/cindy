@@ -77,6 +77,7 @@ const mobileGuardInclude = [
   'src/__tests__/mobileNativeBoundaryContracts.test.ts',
   'src/__tests__/messageNativeLifecycleContracts.test.ts',
   'src/__tests__/nativeE2eContracts.test.ts',
+  'src/__tests__/keepScreenAwakeNativeContract.test.ts',
   'src/__tests__/authWeakNetworkBootstrap.test.ts',
   'src/__tests__/mobileAuthServerLogin.test.ts',
   'src/__tests__/messageSelectionHighlight.test.ts',

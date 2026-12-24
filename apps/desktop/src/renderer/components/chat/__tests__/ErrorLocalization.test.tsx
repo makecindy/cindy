@@ -863,13 +863,30 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
   it('names an unavailable attachment without offering a blind retry', async () => {
     const i18n = createInstance();
     await i18n.init({ lng: locale, fallbackLng: 'en', resources: Object.fromEntries(Object.entries(locales).map(([lng, common]) => [lng, { translation: common }])) });
-    const failure = new Error("Error invoking remote method 'maker:input:enqueue': Error: [ATTACHMENT_SOURCE_UNAVAILABLE] sample.png");
+    for (const channel of ['maker:input:enqueue', 'maker:input:steer'] as const) {
+      cleanup();
+      const failure = new Error(`Error invoking remote method '${channel}': Error: [ATTACHMENT_SOURCE_UNAVAILABLE] sample.png`);
+      render(<I18nextProvider i18n={i18n}>
+        <ErrorBanner error={remoteErrorMessageForBanner(failure)} retryText="Original draft" onRetry={vi.fn()} />
+      </I18nextProvider>);
+      expect(screen.getByText(i18n.t('chat.errorBanner.attachmentSourceUnavailableNamed', { name: 'sample.png' }))).toBeTruthy();
+      expect(screen.getByText(i18n.t('chat.errorBanner.attachmentSourceUnavailableRecovery'))).toBeTruthy();
+      expect(screen.queryByTitle(i18n.t('chat.errorBanner.retryTitle'))).toBeNull();
+    }
+    cleanup();
+    const remoteMissing = new Error("Error invoking remote method 'maker:input:steer': Error: [DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (source_unavailable)");
     render(<I18nextProvider i18n={i18n}>
-      <ErrorBanner error={remoteErrorMessageForBanner(failure)} retryText="Original draft" onRetry={vi.fn()} />
+      <ErrorBanner error={remoteErrorMessageForBanner(remoteMissing)} retryText="Original draft" onRetry={vi.fn()} />
     </I18nextProvider>);
-    expect(screen.getByText(i18n.t('chat.errorBanner.attachmentSourceUnavailableNamed', { name: 'sample.png' }))).toBeTruthy();
+    expect(screen.getByText(i18n.t('chat.errorBanner.attachmentSourceUnavailable'))).toBeTruthy();
     expect(screen.getByText(i18n.t('chat.errorBanner.attachmentSourceUnavailableRecovery'))).toBeTruthy();
     expect(screen.queryByTitle(i18n.t('chat.errorBanner.retryTitle'))).toBeNull();
+    cleanup();
+    const transferFailed = new Error("Error invoking remote method 'maker:input:steer': Error: [DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (download_timeout)");
+    render(<I18nextProvider i18n={i18n}>
+      <ErrorBanner error={remoteErrorMessageForBanner(transferFailed)} retryText="Original draft" onRetry={vi.fn()} />
+    </I18nextProvider>);
+    expect(screen.getByText(locales[locale].chat.remoteError.DEVICE_LINK_MEDIA_TRANSFER_FAILED)).toBeTruthy();
   });
 
   it.each([

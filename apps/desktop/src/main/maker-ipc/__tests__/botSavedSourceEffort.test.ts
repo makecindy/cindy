@@ -13,10 +13,10 @@ const CUSTOM = 'custom';
 const FULL = ['low', 'medium', 'high', 'max'];
 const LIMITED = ['low', 'medium', 'high'];
 
-function setup(options: { efforts?: string[]; routeEffort?: string } = {}) {
+function setup(options: { efforts?: string[]; routeEffort?: string; defaultEffort?: string } = {}) {
   const view = (id: string, efforts: string[]) => ({
     id, name: id, source: 'user', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
-    models: { codex: [{ id: 'gpt', name: 'Demo', mode: 'chat', efforts, defaultEffort: 'medium' }] },
+    models: { codex: [{ id: 'gpt', name: 'Demo', mode: 'chat', efforts, defaultEffort: options.defaultEffort ?? 'medium' }] },
   }) as unknown as ProviderView;
   const candidates = ['a', 'b'].map((providerId) => ({ agentKind: 'codex' as const, providerId, model: 'gpt' }));
   const config: ModelGroupsConfig = { routes: [
@@ -108,7 +108,13 @@ describe('saved companion effort on provider source routes', () => {
 
   it.each(['medium', 'low', null])('does not raise a conversation already on %s', async (effort) => {
     const source = setup();
-    expect(await firstTurn(saved(SOURCE), effort, source.pick)).toMatchObject({ effort: null });
-    expect(source.contexts).toEqual([undefined]);
+    expect(await firstTurn(saved(SOURCE), effort, source.pick)).toMatchObject({ effort });
+    expect(source.contexts).toEqual([effort ? { effort } : undefined]);
+  });
+
+  it('keeps the current session effort when the model default is higher than the saved route', async () => {
+    const source = setup({ defaultEffort: 'high' });
+    expect(await firstTurn(saved(SOURCE), 'medium', source.pick)).toMatchObject({ effort: 'medium' });
+    expect(source.contexts).toEqual([{ effort: 'medium' }]);
   });
 });

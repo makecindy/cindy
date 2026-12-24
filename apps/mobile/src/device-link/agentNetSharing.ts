@@ -795,7 +795,8 @@ async function requestSharedTask(path: string, options: SharingRequestOptions, c
       const pageUnavailable = page?.unavailableSharedTaskIds;
       if (pageUnavailable !== undefined && (!Array.isArray(pageUnavailable) || pageUnavailable.length > 10_000
         || pageUnavailable.some(value => typeof value !== 'string'))) throw new Error('INVALID_AGENT_NET_SHARED_TASK_LIST');
-      for (const id of pageUnavailable ?? []) unavailable.add(id);
+      const unavailableHere = new Set<string>(pageUnavailable ?? []);
+      for (const id of unavailableHere) unavailable.add(id);
       const pageIncomplete = page?.authorityIncomplete === true;
       incomplete ||= pageIncomplete;
       const accountId = getMobileAuthOwner().accountId;
@@ -836,7 +837,8 @@ async function requestSharedTask(path: string, options: SharingRequestOptions, c
           const existing = state.book.routes.find(r => routeKey(r) === existingKey);
           if (!existing || existing.retired || requestedAdmissions.get(existingKey) !== admission(existing)) continue;
           const listed = originRows.get(existing.resourceId);
-          if (listed === undefined && pageIncomplete) {
+          if (listed === undefined && (pageIncomplete || unavailableHere.has(existing.resourceId))) {
+            incomplete = true;
             unavailable.add(existing.resourceId);
             const retained = state.listedGuestTasks.get(existing.resourceId);
             if (retained !== undefined) retainedRows.set(existing.resourceId, retained);

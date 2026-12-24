@@ -229,9 +229,9 @@ async function readCachedHomeListStateFromStorage(
   return state;
 }
 
-async function readCachedHomeListStateSafely(userId: string, scopeKey = userId): Promise<CachedHomeListState> {
+async function readCachedHomeListStateSafely(userId: string, scopeKey: string, inWriteQueue = false): Promise<CachedHomeListState> {
   try {
-    return await readCachedHomeListStateFromStorage(userId, scopeKey);
+    return await readCachedHomeListStateFromStorage(userId, scopeKey, inWriteQueue);
   } catch {
     return { devices: [], displayOrder: null };
   }
@@ -243,12 +243,9 @@ export function prefetchCachedHomeListState(userId: string, scopeKey = userId): 
   const key = JSON.stringify([trimmed, scopeKey]);
   if (prefetchedHomeList?.key === key) return;
   const epoch = writeEpoch;
-  const promise = readCachedHomeListStateSafely(trimmed, scopeKey).then((state) => {
-    if (epoch !== writeEpoch && prefetchedHomeList?.promise === promise) {
-      prefetchedHomeList = null;
-    }
-    return state;
-  });
+  const promise = pendingWrite.then(() => epoch === writeEpoch
+    ? readCachedHomeListStateSafely(trimmed, scopeKey)
+    : { devices: [], displayOrder: null });
   prefetchedHomeList = { key, promise };
 }
 
@@ -279,6 +276,9 @@ export async function findCachedHomeSession(
 }
 
 let pendingWrite = Promise.resolve();
+type HomeListOverlay = (saved: StoredHomeListCache) => boolean;
+type PendingHomeListOverlay = Promise<HomeListOverlay | void>;
+const activeHomeReads = new Set<{ key: string; restoringHome: boolean; stale: boolean; overlays: PendingHomeListOverlay[] }>();
 
 function filterHomeListStateForDeletions(
   state: CachedHomeListState,
@@ -301,16 +301,37 @@ async function readHomeListStateForLookup(
   const trimmed = userId.trim();
   const deletionsAtReadStart = getHomeDeviceDeletions(scopeKey);
   const key = JSON.stringify([trimmed, scopeKey]);
-  await pendingWrite;
-  const usePrefetch = trimmed.length > 0 && prefetchedHomeList?.key === key;
-  let read: Promise<CachedHomeListState>;
-  if (usePrefetch) {
-    read = prefetchedHomeList!.promise;
-    if (consumePrefetch) prefetchedHomeList = null;
-  } else {
-    read = readCachedHomeListStateSafely(userId, scopeKey);
+  const epoch = writeEpoch;
+  const read = { key, restoringHome: consumePrefetch, stale: false, overlays: [] as PendingHomeListOverlay[] };
+  const prefetchAtReadStart = trimmed && prefetchedHomeList?.key === key ? prefetchedHomeList : null;
+  activeHomeReads.add(read);
+  try {
+    await pendingWrite;
+    const empty: CachedHomeListState = { devices: [], displayOrder: null };
+    if (epoch !== writeEpoch) return empty;
+    let state = empty;
+    if (!read.stale) {
+      if (prefetchAtReadStart) {
+        if (consumePrefetch && prefetchedHomeList === prefetchAtReadStart) prefetchedHomeList = null;
+        state = await prefetchAtReadStart.promise;
+      } else {
+        state = await readCachedHomeListStateSafely(userId, scopeKey);
+      }
+    }
+    if (read.stale && epoch === writeEpoch) {
+      await enqueueHomeCacheWrite(async () => {
+        state = await readCachedHomeListStateSafely(userId, scopeKey, true);
+      });
+    }
+    if (!read.stale && read.overlays.length) {
+      const saved: StoredHomeListCache = { version: 2, updatedAt: 0, devices: JSON.parse(JSON.stringify(state.devices)) };
+      for (const overlay of read.overlays) (await overlay)?.(saved);
+      state = { ...state, devices: saved.devices };
+    }
+    return epoch === writeEpoch ? filterHomeListStateForDeletions(state, scopeKey, deletionsAtReadStart) : empty;
+  } finally {
+    activeHomeReads.delete(read);
   }
-  return filterHomeListStateForDeletions(await read, scopeKey, deletionsAtReadStart);
 }
 
 function enqueueHomeCacheWrite(write: () => Promise<void>, preserveAcrossRouteChange = false): Promise<void> {
@@ -324,6 +345,27 @@ function enqueueHomeCacheWrite(write: () => Promise<void>, preserveAcrossRouteCh
   return next;
 }
 
+function enqueueHomeListMutation(
+  userId: string,
+  scopeKey: string,
+  kind: 'snapshot' | 'status' | 'removeSession' | 'removeDevice',
+  write: () => Promise<HomeListOverlay | void>,
+): Promise<void> {
+  const key = JSON.stringify([userId.trim(), scopeKey]);
+  if (prefetchedHomeList?.key === key) prefetchedHomeList = null;
+  let committedOverlay: HomeListOverlay | void;
+  const result = enqueueHomeCacheWrite(async () => {
+    committedOverlay = await write();
+  }, kind === 'removeDevice');
+  for (const read of activeHomeReads) {
+    if (read.key !== key) continue;
+    if (read.restoringHome && kind === 'snapshot') continue;
+    if (read.restoringHome) read.overlays.push(pendingWrite.then(() => committedOverlay));
+    else read.stale = true;
+  }
+  return result;
+}
+
 export function cacheHomeListSnapshot(
   userId: string,
   sessions: readonly RemoteSession[],
@@ -331,7 +373,8 @@ export function cacheHomeListSnapshot(
   context: HomeListSnapshotContext = {},
 ): Promise<void> {
   const deletionsAtWriteStart = getHomeDeviceDeletions(scopeKey);
-  return enqueueHomeCacheWrite(() => writeHomeListSnapshot(userId, { ...context, sessions }, scopeKey, deletionsAtWriteStart));
+  return enqueueHomeListMutation(userId, scopeKey, 'snapshot', () =>
+    writeHomeListSnapshot(userId, { ...context, sessions }, scopeKey, deletionsAtWriteStart));
 }
 
 export function removeDeletedHomeDevice(userId: string, deviceId: string, scopeKey = userId): Promise<void> {
@@ -339,14 +382,19 @@ export function removeDeletedHomeDevice(userId: string, deviceId: string, scopeK
   const deletions = new Map(getHomeDeviceDeletions(scopeKey));
   deletions.set(deviceId, Symbol());
   publishHomeDeviceDeletions(scopeKey, deletions);
-  if (prefetchedHomeList?.key === JSON.stringify([userId, scopeKey])) prefetchedHomeList = null;
-  const discardDevice = () => updateStoredHomeList(userId, scopeKey, (saved) => {
+  const removeDevice: HomeListOverlay = (saved) => {
     const devices = saved.devices.filter(item => item?.deviceId !== deviceId);
     if (devices.length === saved.devices.length) return false;
     saved.devices = devices;
     return true;
-  });
-  return enqueueHomeCacheWrite(() => discardDevice().catch(discardDevice), true).catch(() => undefined);
+  };
+  const discardDevice = () => updateStoredHomeList(userId, scopeKey, removeDevice);
+  return enqueueHomeListMutation(
+    userId,
+    scopeKey,
+    'removeDevice',
+    () => discardDevice().catch(discardDevice),
+  ).catch(() => undefined);
 }
 
 export function removeMissingHomeSession(
@@ -357,34 +405,43 @@ export function removeMissingHomeSession(
   scopeKey = userId,
 ): Promise<void> {
   if (!userId) return Promise.resolve();
-  return enqueueHomeCacheWrite(() => updateStoredHomeList(userId, scopeKey, (saved) => {
-    if (!isCurrent()) return false;
+  const removeSession: HomeListOverlay = (saved) => {
     const device = saved.devices.find(item => item?.deviceId === deviceId);
     if (!device || !Array.isArray(device.sessions) || !device.sessions.some(row => row?.id === sessionId)) return false;
     device.sessions = device.sessions.filter(row => row?.id !== sessionId);
     if (!device.sessions.length) saved.devices = saved.devices.filter(item => item !== device);
     return true;
-  })).catch(() => undefined);
+  };
+  return enqueueHomeListMutation(
+    userId,
+    scopeKey,
+    'removeSession',
+    () => updateStoredHomeList(userId, scopeKey, removeSession, isCurrent),
+  ).catch(() => undefined);
 }
 
 async function updateStoredHomeList(
   userId: string,
   scopeKey: string,
-  update: (saved: StoredHomeListCache) => boolean,
-): Promise<void> {
+  update: HomeListOverlay,
+  isCurrent?: () => boolean,
+): Promise<HomeListOverlay | void> {
   if (scopeKey !== userId) await readCachedHomeListStateFromStorage(userId, scopeKey, true);
   const key = storageKeyForUser(userId, scopeKey);
   const raw = await AsyncStorage.getItem(key);
-  if (!raw) return;
+  if (isCurrent && !isCurrent()) return;
+  if (!raw) return update;
   const saved: StoredHomeListCache = JSON.parse(raw);
   if (scopeKey !== userId && saved.scopeOwner !== homeListScopeOwner(scopeKey)) return;
   if ((saved?.version !== 2 && !(scopeKey !== userId && saved?.version === 1))
-    || !Array.isArray(saved.devices) || !update(saved)) return;
+    || !Array.isArray(saved.devices)) return;
+  if (!update(saved)) return update;
   saved.version = 2;
   if (scopeKey !== userId) saved.scopeOwner = homeListScopeOwner(scopeKey);
   lastPersistedContentByUser.delete(JSON.stringify([userId, scopeKey]));
   if (saved.devices.length || scopeKey !== userId) await AsyncStorage.setItem(key, JSON.stringify(saved));
   else await AsyncStorage.removeItem(key);
+  return update;
 }
 
 export function cacheConfirmedHomeSessionStatus(
@@ -399,36 +456,33 @@ export function cacheConfirmedHomeSessionStatus(
   if (!userId || (status !== 'archived' && status !== 'active')) return Promise.resolve();
   if (!isCurrent()) return Promise.resolve();
   const epoch = writeEpoch;
-  const ownerKey = JSON.stringify([userId, scopeKey]);
-  return enqueueHomeCacheWrite(async () => {
-    if (epoch !== writeEpoch || !isCurrent()) return;
-    let changed = false;
-    await updateStoredHomeList(userId, scopeKey, (saved) => {
-      if (epoch !== writeEpoch || !isCurrent()) return false;
-      const device = saved.devices.find(item => item?.deviceId === deviceId);
-      const row = Array.isArray(device?.sessions) ? device.sessions.find(item => item?.id === sessionId) : undefined;
-      if (!row) return false;
-      const statusChanged = row.status !== status;
-      const nextArchivedAt = status === 'active' ? null
-        : typeof archivedAt === 'string' ? archivedAt : (statusChanged ? null : row.archivedAt);
-      const snoozeValue = (field: 'snoozedAt' | 'snoozedUntil') => {
-        const value = patch[field];
-        return typeof value === 'string' || value === null ? value : (statusChanged ? null : row[field]);
-      };
-      const snoozedAt = snoozeValue('snoozedAt');
-      const snoozedUntil = snoozeValue('snoozedUntil');
-      if (!statusChanged && (row.archivedAt ?? null) === (nextArchivedAt ?? null)
-        && (row.snoozedAt ?? null) === (snoozedAt ?? null)
-        && (row.snoozedUntil ?? null) === (snoozedUntil ?? null)) return false;
-      row.status = status;
-      row.archivedAt = nextArchivedAt;
-      row.snoozedAt = snoozedAt;
-      row.snoozedUntil = snoozedUntil;
-      if (typeof updatedAt === 'string' && updatedAt > row.updatedAt) row.updatedAt = updatedAt;
-      changed = true;
-      return true;
-    });
-    if (changed && prefetchedHomeList?.key === ownerKey) prefetchedHomeList = null;
+  const canWrite = () => epoch === writeEpoch && isCurrent();
+  const applyStatus: HomeListOverlay = (saved) => {
+    const device = saved.devices.find(item => item?.deviceId === deviceId);
+    const row = Array.isArray(device?.sessions) ? device.sessions.find(item => item?.id === sessionId) : undefined;
+    if (!row) return false;
+    const statusChanged = row.status !== status;
+    const nextArchivedAt = status === 'active' ? null
+      : typeof archivedAt === 'string' ? archivedAt : (statusChanged ? null : row.archivedAt);
+    const snoozeValue = (field: 'snoozedAt' | 'snoozedUntil') => {
+      const value = patch[field];
+      return typeof value === 'string' || value === null ? value : (statusChanged ? null : row[field]);
+    };
+    const snoozedAt = snoozeValue('snoozedAt');
+    const snoozedUntil = snoozeValue('snoozedUntil');
+    if (!statusChanged && (row.archivedAt ?? null) === (nextArchivedAt ?? null)
+      && (row.snoozedAt ?? null) === (snoozedAt ?? null)
+      && (row.snoozedUntil ?? null) === (snoozedUntil ?? null)) return false;
+    row.status = status;
+    row.archivedAt = nextArchivedAt;
+    row.snoozedAt = snoozedAt;
+    row.snoozedUntil = snoozedUntil;
+    if (typeof updatedAt === 'string' && updatedAt > row.updatedAt) row.updatedAt = updatedAt;
+    return true;
+  };
+  return enqueueHomeListMutation(userId, scopeKey, 'status', async () => {
+    if (!canWrite()) return;
+    return updateStoredHomeList(userId, scopeKey, applyStatus, canWrite);
   }).catch(() => undefined);
 }
 

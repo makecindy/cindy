@@ -555,8 +555,10 @@ async function prepareAndStartRemoteAgentSession(
   const applyDirs = () => workspace.setExtraDirs([...new Set([...extraDirs, ...writableDirs])]);
   let permissionMode = opts.permissionMode;
   let planMode = opts.planMode === true;
+  const readOnlyQuery = opts.readOnlyTools === true && !!opts.imProjectQuery
+    && !opts.imProjectQuery.snapshot && !pluginEngine;
   const credentialConsent = deps.credentialConsent;
-  const gate = new ExecutorGate(workspace, executorGateModeFor(permissionMode, planMode), Date.now, {
+  const gate = new ExecutorGate(workspace, readOnlyQuery ? 'readonly' : executorGateModeFor(permissionMode, planMode), Date.now, {
     confirmCredentials: credentialConsent ? () => credentialConsent.skip?.() !== true : false,
   });
   const grant = credentialConsent?.grant;
@@ -583,6 +585,7 @@ async function prepareAndStartRemoteAgentSession(
     workspace,
     gate,
     rgPath: deps.rgPath,
+    ...(readOnlyQuery ? { imProjectQuery: opts.imProjectQuery } : {}),
     capture: deps.capture?.({ kind, opts }),
     ...(opts.sessionId && deps.ensureWorktreeReady
       ? { beforeWorktreeAccess: (execSignal) => deps.ensureWorktreeReady!(opts.sessionId!, execSignal) }
@@ -713,6 +716,7 @@ async function prepareAndStartRemoteAgentSession(
   let fastMode = opts.fastMode;
   let thinkingEnabled = opts.thinkingEnabled;
   let contextWindowBudget = opts.contextWindowBudget;
+  let compactionPolicy = opts.compactionPolicy;
   let libraryRoot: string | null | undefined;
   let autoReviewFallback = false;
   const vendorPatches: Record<string, unknown> = {};
@@ -1330,6 +1334,7 @@ async function prepareAndStartRemoteAgentSession(
       fastMode: (typeof state.fastMode === 'boolean' || state.fastMode === 'ultrafast') ? state.fastMode : fastMode,
       thinkingEnabled,
       contextWindowBudget,
+      compactionPolicy,
       permissionMode,
       planMode: typeof state.planMode === 'boolean' ? state.planMode : planMode,
       ...openedDirs,
@@ -1337,7 +1342,7 @@ async function prepareAndStartRemoteAgentSession(
       resumeSessionId: resumeId,
       codexHistoryHasProductPrompt: historyHasProductPrompt,
     };
-    for (const key of ['resumeSessionId', 'codexHistoryHasProductPrompt', 'effort', 'fastMode', 'thinkingEnabled', 'providerId', 'contextWindowBudget'] as const) {
+    for (const key of ['resumeSessionId', 'codexHistoryHasProductPrompt', 'effort', 'fastMode', 'thinkingEnabled', 'providerId', 'contextWindowBudget', 'compactionPolicy'] as const) {
       if (next[key] === undefined) delete next[key];
     }
     return next;
@@ -1426,7 +1431,10 @@ async function prepareAndStartRemoteAgentSession(
       ...(ancestorMarkers ? { ancestorMarkers } : {}),
       ...(importFiles.length ? { importFiles } : {}),
       personal,
-      mcpServers: [...mcp.servers.keys()],
+      mcpServers: [...new Set([
+        ...mcp.servers.keys(),
+        ...(readOnlyQuery && kind !== 'claude-code' && !hostToolsOnly ? [CINDY_EXEC_MCP_SERVER] : []),
+      ])],
       ...(deps.groupAssigned ? { groupAssigned: true } : {}),
       ...(deps.groupSwitch ? { acceptsGroupSwitch: true } : {}),
       ...(!reconnect && deps.groupSwitch?.token ? { groupSwitchToken: deps.groupSwitch.token } : {}),
@@ -1787,6 +1795,7 @@ async function prepareAndStartRemoteAgentSession(
           if (modelOpts?.providerId !== undefined) providerId = modelOpts.providerId;
           if (modelOpts?.effort) effort = modelOpts.effort;
           if (modelOpts?.contextWindowBudget !== undefined) contextWindowBudget = modelOpts.contextWindowBudget ?? undefined;
+          if (modelOpts?.compactionPolicy !== undefined) compactionPolicy = modelOpts.compactionPolicy ?? undefined;
         },
         onEffort: (next) => {
           effort = next;

@@ -745,4 +745,77 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     await deliveredTwice;
     expect(received).toEqual(['first:channel', 'second:channel']);
   });
+
+  it('expires stuck upstreamUpgrading after grace window and reconciles capabilities back to disconnected', async () => {
+    const rootDir = path.join(tmpRoot, 'stuck-upgrade-grace');
+    let clock = 5_000_000;
+    const reconciled: string[][] = [];
+    const server = new RemoteDaemonServer({
+      rootDir,
+      now: () => clock,
+      upstreamUpgradeGraceMs: 180_000,
+      adapter: {
+        platform: process.platform,
+        listDisplays: async () => [],
+        canControl: async () => false,
+      },
+    });
+    server.attachEdgeManager({
+      setStandby: () => {},
+      dispose: () => {},
+      reconcileUpstreamCapabilities: (caps: string[]) => { reconciled.push([...caps]); },
+    } as never);
+    daemon = server;
+    await server.start();
+
+    desktopV1 = new RemoteDaemonBridgeClient({
+      rootDir,
+      kind: 'desktop',
+      appVersion: '1.0.0',
+      capabilities: ['cap-a'],
+      onInvoke: async () => ({ ok: true }),
+    });
+    await desktopV1.connect();
+    reconciled.length = 0;
+
+    desktopV1.prepareForAppUpgrade('1.1.0');
+    await vi.waitFor(() => expect(server.getStatus().upstream.upgrading).toBe(true));
+    desktopV1.disconnect();
+    await vi.waitFor(() => expect(server.getStatus().upstream.attached).toBe(false));
+    expect(server.getStatus().upstream.upgrading).toBe(true);
+    expect(reconciled).toEqual([]);
+    await expect(
+      server.routeInboundInvoke('viewer-mac', 'sidebar-settings:get-project-aliases', []),
+    ).rejects.toThrow('CINDY_APP_UPGRADING');
+
+    clock += 180_000;
+    await expect(
+      server.routeInboundInvoke('viewer-mac', 'sidebar-settings:get-project-aliases', []),
+    ).rejects.toThrow('CINDY_UPSTREAM_DISCONNECTED');
+    expect(server.getStatus().upstream.upgrading).toBe(false);
+    expect(reconciled).toEqual([[]]);
+
+    desktopV2 = new RemoteDaemonBridgeClient({
+      rootDir,
+      kind: 'desktop',
+      appVersion: '1.1.0',
+      capabilities: ['cap-b'],
+      onInvoke: async () => ({ ok: true }),
+    });
+    await desktopV2.connect();
+    desktopV2.prepareForAppUpgrade('1.2.0');
+    await vi.waitFor(() => expect(server.getStatus().upstream.upgrading).toBe(true));
+    expect(server.getUpstreamCapabilities()).toEqual([]);
+
+    clock += 180_000;
+    expect(server.getStatus().upstream.upgrading).toBe(false);
+    expect(server.getUpstreamCapabilities()).toEqual(['cap-b']);
+
+    desktopV2.prepareForAppUpgrade('1.3.0');
+    await vi.waitFor(() => expect(server.getStatus().upstream.upgrading).toBe(true));
+    await server.close();
+    daemon = null;
+    expect(server.getStatus().upstream.upgrading).toBe(false);
+    expect(reconciled).toEqual([[], ['cap-b']]);
+  });
 });

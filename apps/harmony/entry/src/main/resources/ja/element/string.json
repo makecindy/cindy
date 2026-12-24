@@ -458,7 +458,7 @@
     },
     {
       "name": "notification_settings",
-      "value": "セッション完了通知"
+      "value": "タスクとチャットの通知"
     },
     {
       "name": "last_input",
@@ -2350,7 +2350,15 @@
     },
     {
       "name": "feedback_push_enabled",
-      "value": "タスクの通知はオンです"
+      "value": "タスクとチャットの通知はオンです"
+    },
+    {
+      "name": "feedback_push_task_only",
+      "value": "タスクの通知のみオンです。チャットの通知は現在利用できません"
+    },
+    {
+      "name": "feedback_push_chat_only",
+      "value": "チャットの通知のみオンです。タスクの通知は現在利用できません"
     },
     {
       "name": "feedback_push_signature",

@@ -110,7 +110,10 @@ it('bounds silent helpers, deduplicates directories and retries from the forced 
   await vi.runAllTimersAsync();
   const result = await initial;
   expect(await same).toBe(result);
-  expect(result.candidates.filter(c => c.missingDir === null).map(c => c.id)).toEqual(['0', '1', '2', 'copy', 'crash', 'send']);
+  const missing = new Map(result.candidates.map(c => [c.id, c.missingDir]));
+  expect(['0', '1', '2', 'copy'].map(id => missing.get(id))).toEqual([null, null, null, null]);
+  expect(['crash', 'send'].map(id => missing.get(id))).toEqual([null, null]);
+  expect(['online', 'local'].map(id => missing.get(id))).toEqual([false, false]);
   expect(result.candidates.find(c => c.id === 'online')?.groupKey).toEqual(result.candidates.find(c => c.id === 'local')?.groupKey);
   expect(result.candidates.find(c => c.id === 'dialogue')?.dialogue).toBe(true);
   expect(result.hiddenCounts.imported).toBe(1);
@@ -118,6 +121,60 @@ it('bounds silent helpers, deduplicates directories and retries from the forced 
   expect(children.every(child => child.kill.mock.calls.length === 1)).toBe(true);
   recover = true;
   expect((await scanImportSources(true)).candidates.every(c => c.missingDir === false)).toBe(true);
+});
+
+it('retries timed-out Windows directories when a forced scan joins an in-flight scan', async () => {
+  const offline = '\\\\?\\UNC\\offline\\share\\repo';
+  fixtures.sessions = [{
+    source: 'codex', sourceSessionId: 'offline', cwd: offline, title: 'offline', createdAt: 0, updatedAt: 0,
+    archived: false, sizeBytes: 0, locator: '',
+  }];
+  const sent: string[] = [];
+  let recover = false;
+  class Child extends EventEmitter {
+    kill = vi.fn(() => true);
+    postMessage(cwd: string) {
+      sent.push(cwd);
+      if (recover) queueMicrotask(() => this.emit('message', { exists: true, worktreeRoot: null }));
+    }
+  }
+  vi.spyOn(utilityProcess, 'fork').mockImplementation(() => new Child() as unknown as Electron.UtilityProcess);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const initial = scanImportSources();
+  const forced = scanImportSources(true);
+  await vi.runAllTimersAsync();
+  expect((await initial).candidates.map(c => c.missingDir)).toEqual([null]);
+  expect((await forced).candidates.map(c => c.missingDir)).toEqual([null]);
+  expect(sent).toEqual([offline, offline]);
+  recover = true;
+  expect((await scanImportSources(true)).candidates.map(c => c.missingDir)).toEqual([false]);
+});
+
+it('keeps late Windows probes unconfirmed until a rescan verifies the directory', async () => {
+  vi.useFakeTimers();
+  const slow = 'Z:\\projects\\slow';
+  const gone = 'Z:\\projects\\gone';
+  fixtures.sessions = [slow, gone].map(cwd => ({
+    source: 'codex', sourceSessionId: cwd, cwd, title: cwd, createdAt: 0, updatedAt: 0,
+    archived: false, sizeBytes: 0, locator: '',
+  }));
+  const delays = [2500, 5500, 2500];
+  class Child extends EventEmitter {
+    kill = vi.fn(() => true);
+    postMessage(cwd: string) {
+      if (cwd === gone) this.emit('message', { exists: false, worktreeRoot: null });
+      else setTimeout(() => this.emit('message', { exists: true, worktreeRoot: null }), delays.shift());
+    }
+  }
+  vi.spyOn(utilityProcess, 'fork').mockImplementation(() => new Child() as unknown as Electron.UtilityProcess);
+  const scan = async (force: boolean) => {
+    const pending = scanImportSources(force);
+    await vi.runAllTimersAsync();
+    return (await pending).candidates.map(c => [c.id, c.missingDir]);
+  };
+  expect(await scan(false)).toEqual([[slow, null], [gone, true]]);
+  expect(await scan(true)).toEqual([[slow, null], [gone, true]]);
+  expect(await scan(true)).toEqual([[slow, false], [gone, true]]);
 });
 
 it('retains confirmed existence when Git lookup stalls and gives an unresolved forced probe a bounded second deadline', async () => {
