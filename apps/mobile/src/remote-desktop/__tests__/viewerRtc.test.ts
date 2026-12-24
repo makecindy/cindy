@@ -16,6 +16,7 @@ function viewer(
   desktop = false,
   userAgent?: string,
   bridge?: (message: Record<string, any>) => void,
+  offerSdp = "offer",
 ) {
   let api: any;
   const messages: any[] = [];
@@ -24,7 +25,7 @@ function viewer(
     connectionState = "new";
     iceGatheringState = "gathering";
     remoteDescription: any = null;
-    localDescription = { sdp: "offer" };
+    localDescription: any = { type: "offer", sdp: offerSdp };
     onconnectionstatechange = () => {};
     onicecandidate = (_event: any) => {};
     onicegatheringstatechange = () => {};
@@ -47,7 +48,9 @@ function viewer(
     async createOffer() {
       return this.localDescription;
     }
-    async setLocalDescription() {}
+    setLocalDescription = vi.fn(async (value: any) => {
+      this.localDescription = value;
+    });
     async getStats() {
       return new Map();
     }
@@ -239,6 +242,85 @@ it.each([
   await h.api.start();
   await h.answer(sdp);
   expect(h.peers[0].remoteDescription.sdp).toBe(sdp);
+  h.api.stop();
+});
+
+const opusOffer = [
+  "v=0",
+  "m=video 9 UDP/TLS/RTP/SAVPF 96",
+  "a=rtpmap:96 H264/90000",
+  "a=fmtp:96 packetization-mode=1",
+  "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 0",
+  "a=recvonly",
+  "a=rtpmap:111 opus/48000/2",
+  "a=rtcp-fb:111 transport-cc",
+  "a=fmtp:111 minptime=10;useinbandfec=1",
+  "a=rtpmap:63 red/48000/2",
+  "a=fmtp:63 111/111",
+  "a=rtpmap:0 PCMU/8000",
+  "m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+  "",
+].join("\r\n");
+const opusFmtp = "a=fmtp:111 minptime=10;useinbandfec=1";
+async function offered(sdp: string, trickle = true) {
+  const h = viewer(trickle, true, true, net, false, undefined, undefined, sdp);
+  void h.api.start();
+  await vi.advanceTimersByTimeAsync(net.legacyGatherMs);
+  return h;
+}
+
+it.each([
+  ["CRLF", opusOffer, opusOffer.replace(opusFmtp, opusFmtp + ";stereo=1")],
+  ["LF", opusOffer.replaceAll("\r\n", "\n"),
+    opusOffer.replace(opusFmtp, opusFmtp + ";stereo=1").replaceAll("\r\n", "\n")],
+  ["missing parameters", opusOffer.replace(opusFmtp + "\r\n", ""),
+    opusOffer.replace(opusFmtp + "\r\n", "")
+      .replace("opus/48000/2\r\n", "opus/48000/2\r\na=fmtp:111 stereo=1\r\n")],
+  ["sender-only declaration", opusOffer.replace(opusFmtp, opusFmtp + ";sprop-stereo=0"),
+    opusOffer.replace(opusFmtp, opusFmtp + ";sprop-stereo=0;stereo=1")],
+  ["another payload type", opusOffer.replaceAll("111", "109"),
+    opusOffer.replaceAll("111", "109").replace("useinbandfec=1", "useinbandfec=1;stereo=1")],
+  ["trailing separator", opusOffer.replace(opusFmtp, opusFmtp + "; "),
+    opusOffer.replace(opusFmtp, opusFmtp + ";stereo=1")],
+])("asks for stereo Opus and leaves other SDP lines alone (%s)", async (_name, sdp, expected) => {
+  for (const trickle of [true, false]) {
+    const h = await offered(sdp, trickle);
+    expect(h.peers[0].setLocalDescription).toHaveBeenCalledExactlyOnceWith({
+      type: "offer",
+      sdp: expected,
+    });
+    expect(h.latest("offer").sdp).toBe(expected);
+    h.api.stop();
+  }
+});
+
+it.each([
+  ["declared stereo", opusOffer.replace(opusFmtp, opusFmtp + ";stereo=1")],
+  ["declared mono", opusOffer.replace(opusFmtp, opusFmtp + "; Stereo=0")],
+  ["no audio", opusOffer.replace(/m=audio[\s\S]*?(?=m=application)/, "")],
+  ["rejected audio", opusOffer.replace("m=audio 9", "m=audio 0")],
+  ["no Opus", opusOffer.replace("opus/48000/2", "G722/8000")],
+  ["Opus name outside audio", opusOffer.replace("H264/90000", "opus/48000/2").split("m=audio")[0]],
+])("keeps the browser offer untouched with %s", async (_name, sdp) => {
+  const h = await offered(sdp);
+  expect(h.peers[0].setLocalDescription).toHaveBeenCalledExactlyOnceWith({ type: "offer", sdp });
+  expect(h.latest("offer").sdp).toBe(sdp);
+  h.api.stop();
+});
+
+it("connects with the browser offer when the stereo preference is rejected", async () => {
+  let rejected = false;
+  const h = viewer(true, false, true, net, false, undefined, undefined, opusOffer);
+  await h.api.start();
+  const configured = h.api.config({ ...h.latest("iceConfig"), iceServers: [] });
+  h.peers[0].setLocalDescription.mockImplementationOnce(async () => {
+    rejected = true;
+    throw new Error("InvalidModificationError");
+  });
+  await configured;
+  expect(rejected).toBe(true);
+  expect(h.latest("offer").sdp).toBe(opusOffer);
+  expect(h.latest("rtcFailed")).toBeUndefined();
   h.api.stop();
 });
 

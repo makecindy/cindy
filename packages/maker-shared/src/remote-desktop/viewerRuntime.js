@@ -2575,7 +2575,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     const out = [];
     for (const section of sections) {
-      if (!section[0] || !section[0].startsWith("m=audio")) {
+      if (!section[0] || !section[0].startsWith("m=audio ") || section[0].startsWith("m=audio 0 ")) {
         for (const line of section) out.push(line);
         continue;
       }
@@ -2588,21 +2588,44 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         for (const line of section) out.push(line);
         continue;
       }
+      const rewritten = [];
       const written = new Set();
       for (const line of section) {
         const match = /^a=fmtp:(\d+) (.*)$/.exec(line);
         if (!match || !opus.has(match[1])) {
-          out.push(line);
+          rewritten.push(line);
           continue;
         }
         written.add(match[1]);
-        const kept = match[2].split(";").filter((part) => part && !/^(?:sprop-)?stereo=/i.test(part.trim()));
-        out.push("a=fmtp:" + match[1] + " " + kept.concat("stereo=1").join(";"));
+        if (/[ ;]stereo\s*=/i.test(line)) {
+          rewritten.push(line);
+          continue;
+        }
+        const parameters = match[2].replace(/[;\s]+$/, "");
+        rewritten.push("a=fmtp:" + match[1] + " " + (parameters ? parameters + ";" : "") + "stereo=1");
       }
-      for (const pt of opus) if (!written.has(pt)) out.push("a=fmtp:" + pt + " stereo=1");
+      for (const pt of opus) {
+        if (written.has(pt)) continue;
+        const rtpmap = new RegExp("^a=rtpmap:" + pt + " opus\\/48000(?:\\/2)?$", "i");
+        const index = rewritten.findIndex((line) => rtpmap.test(line));
+        rewritten.splice(index + 1, 0, "a=fmtp:" + pt + " stereo=1");
+      }
+      for (const line of rewritten) out.push(line);
     }
     if (trailing !== undefined) out.push(trailing);
     return out.join(eol);
+  }
+  async function setLocalOffer(rtc) {
+    const offer = await rtc.createOffer();
+    const sdp = withOpusStereoOffer(offer.sdp);
+    if (sdp !== offer.sdp) {
+      try {
+        await rtc.setLocalDescription({ type: offer.type, sdp });
+        return;
+      } catch {
+      }
+    }
+    await rtc.setLocalDescription(offer);
   }
 
   var moveDc = null, lastChannelSequence = 0;
@@ -3269,9 +3292,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (videoPresented) post({ type: "streaming", attemptId });
         }
       };
-      const offer = await rtc.createOffer();
-      const offerSdp = withOpusStereoOffer(offer.sdp);
-      await rtc.setLocalDescription(offerSdp === offer.sdp ? offer : { type: offer.type, sdp: offerSdp });
+      await setLocalOffer(rtc);
       if (!trickleIce)
         await new Promise((resolve) => {
           if (rtc.iceGatheringState === "complete") return resolve();
