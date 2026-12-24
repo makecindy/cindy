@@ -13,7 +13,7 @@ import { parseBotGroupAttachmentLinkHref } from '@cindy/maker-shared/botGroupCha
 import { SettingsLinkSpan } from './SettingsLinkSpan';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
 import type { ViewInstance } from 'react-native';
-import { attachmentFileForShare, resolveAttachmentPreviewSource, toRemoteAttachmentUrl } from './messagePayload';
+import { attachmentFileForShare, imagePreviewPayloadForFile, resolveAttachmentPreviewSource } from './messagePayload';
 import { videoCompatForPlatform } from './videoCompat';
 import {
   PreviewHeader,
@@ -9902,9 +9902,7 @@ function ToolResultPreview({
 }
 
 function asPreviewPayload(entry: MessagePayload): MessagePayload {
-  if (entry.kind !== 'file' || !entry.sourcePath || attachmentPreviewKind(entry.title) !== 'image') return entry;
-  const url = toRemoteAttachmentUrl(entry.sourcePath);
-  return buildMediaPayload({ kind: 'image', url, previewable: isDirectPreviewableMediaUrl(url) }, entry.title);
+  return imagePreviewPayloadForFile(entry);
 }
 
 export function messageAttachmentPages(

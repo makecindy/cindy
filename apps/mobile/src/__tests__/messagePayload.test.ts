@@ -13,6 +13,8 @@ import {
   formatDiffPayloadRows,
   formatDiffPayloadView,
   formatMediaActionNotice,
+  filePayloadPreviewKind,
+  imagePreviewPayloadForFile,
   isPayloadDesktopLocalMediaUrl,
   isPayloadDirectPreviewableUrl,
   payloadMediaKindLabel,
@@ -346,5 +348,26 @@ describe('Windows attachment fetching', () => {
       await resolveAttachmentPreviewSource(buildFilePayload('report.txt', source), passthrough, signal);
       expect(passthrough).toHaveBeenLastCalledWith({ kind: 'file', url: source, previewable: false }, { front: true, signal });
     }
+  });
+});
+
+describe('image file payload preview', () => {
+  const imageUrl = 'xdt-file://open?path=D%3A%5Cproject%5Ccindy%5Cdocs%5C%E7%A1%85%E5%9F%BA%E6%97%A5%E8%AE%B0-%E8%B4%B4%E5%9B%BE%5C01-%E5%B0%81%E9%9D%A2.png';
+
+  it('detects image kind from the source path when the display title has no extension', () => {
+    expect(filePayloadPreviewKind('贴图1-封面', imageUrl)).toBe('image');
+    expect(filePayloadPreviewKind('01-封面.png', imageUrl)).toBe('image');
+    expect(filePayloadPreviewKind('贴图文案 + 发布说明', 'xdt-file://open?path=%2Fdocs%2F%E6%96%87%E6%A1%88.md')).toBe('markdown');
+    expect(filePayloadPreviewKind('附件', 'https://fixture.invalid/download')).toBe('file');
+  });
+
+  it('opens an image file payload as an image preview even without an extension in its title', () => {
+    const payload = imagePreviewPayloadForFile(buildFilePayload('贴图1-封面', imageUrl));
+    expect(payload).toMatchObject({
+      kind: 'media',
+      title: '贴图1-封面',
+      media: { kind: 'image', url: imageUrl, previewable: false },
+    });
+    expect(imagePreviewPayloadForFile(buildFilePayload('贴图文案 + 发布说明', 'xdt-file://open?path=%2Fdocs%2F%E6%96%87%E6%A1%88.md'))).toMatchObject({ kind: 'file' });
   });
 });
