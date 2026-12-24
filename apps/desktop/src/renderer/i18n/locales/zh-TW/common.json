@@ -13439,7 +13439,7 @@
       "filterRgUnavailable": "遠端機器未安裝 ripgrep，檔名篩選不可用",
       "filterIndexFailed": "檔案索引失敗",
       "filterTruncated": "結果過多，僅顯示前 {{limit}} 條；請縮小關鍵詞",
-      "deviceTooOld": "對方裝置的 {{appName}} 版本過舊，不支援遠端檔案瀏覽，請升級後重試",
+      "channelNotAllowed": "遠端裝置未提供或未允許遠端檔案瀏覽",
       "loadFailed": "檔案樹載入失敗",
       "unsupportedDropFile": "暫時不支援展示該格式的檔案",
       "multipleDropFilesUnsupported": "一次只能拖入一個檔案"

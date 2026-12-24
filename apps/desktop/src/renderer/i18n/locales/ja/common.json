@@ -13439,7 +13439,7 @@
       "filterRgUnavailable": "リモートマシンに ripgrep がインストールされていないため、ファイル名フィルタは利用できません",
       "filterIndexFailed": "ファイルのインデックス作成に失敗しました",
       "filterTruncated": "結果が多すぎます。先頭 {{limit}} 件のみ表示。キーワードを絞ってください",
-      "deviceTooOld": "相手のデバイスの {{appName}} のバージョンが古く、リモートファイルブラウズに対応していません。アップデート後にもう一度お試しください",
+      "channelNotAllowed": "リモートデバイスはリモートファイルブラウズを提供していないか、許可していません",
       "loadFailed": "ファイルツリーの読み込みに失敗しました",
       "unsupportedDropFile": "この形式のファイルはまだプレビューできません",
       "multipleDropFilesUnsupported": "一度にドラッグできるファイルは1つだけです"

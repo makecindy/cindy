@@ -13439,7 +13439,7 @@
       "filterRgUnavailable": "遠方之機未裝 ripgrep，不能篩檔名",
       "filterIndexFailed": "卷索引未成",
       "filterTruncated": "所得過多，僅示前 {{limit}} 條；請縮其關鍵詞",
-      "deviceTooOld": "彼裝置之 {{appName}} 版本過舊，不支援遠端覽卷，請升級後再試",
+      "channelNotAllowed": "彼裝置未提供或未許遠端覽卷",
       "loadFailed": "卷樹載入未成",
       "unsupportedDropFile": "此格式之卷，暫不能展示",
       "multipleDropFilesUnsupported": "一次僅可拖入一卷"
