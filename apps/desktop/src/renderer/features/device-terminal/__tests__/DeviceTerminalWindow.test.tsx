@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DeviceTerminalExit, DeviceTerminalSnapshot } from '@/../shared/deviceTerminal';
@@ -90,10 +90,11 @@ vi.mock('@/i18n', () => ({
 
 import { DeviceTerminalWindow } from '../DeviceTerminalWindow';
 
-function makeSnapshot(generation: number): DeviceTerminalSnapshot {
+function makeSnapshot(generation: number, tmuxScope?: string): DeviceTerminalSnapshot {
   return {
     generation,
     target: { deviceId: 'dev-1', name: `host-${generation}`, alias: `host-${generation}` },
+    tmuxScope,
   };
 }
 
@@ -106,6 +107,7 @@ describe('DeviceTerminalWindow frame write batching', () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
+    window.localStorage.clear();
     terminalMocks.instances.length = 0;
     onDataListener = undefined;
     onExitListener = undefined;
@@ -158,6 +160,7 @@ describe('DeviceTerminalWindow frame write batching', () => {
 
   afterEach(() => {
     cleanup();
+    window.localStorage.clear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -255,5 +258,129 @@ describe('DeviceTerminalWindow frame write batching', () => {
     pendingFrame?.cb(32);
     vi.advanceTimersByTime(XTERM_WRITE_RAF_FALLBACK_DELAY_MS * 2);
     expect(term.write).not.toHaveBeenCalled();
+  });
+
+  it('persists tmux retention per device and applies it on the next start', async () => {
+    const { unmount } = render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    const api = window.electronAPI.deviceTerminal as unknown as { start: ReturnType<typeof vi.fn> };
+    expect(api.start).toHaveBeenCalledWith(1, 80, 24, false);
+    const toggle = screen.getByRole('switch');
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    expect(window.localStorage.getItem('cindy.device-terminal.tmux.dev-1')).toBe('1');
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+    api.start.mockClear();
+    await act(async () => {
+      onExitListener?.({ generation: 1, exit: { code: 0, signal: null } });
+    });
+    const reconnect = screen.getByText('deviceTerminal.reconnect').closest('button');
+    expect(reconnect).not.toBeNull();
+    await act(async () => {
+      fireEvent.click(reconnect!);
+    });
+    expect(api.start).toHaveBeenCalledWith(1, 80, 24, true);
+
+    unmount();
+    api.start.mockClear();
+    render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    expect(api.start).toHaveBeenCalledWith(1, 80, 24, true);
+    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('restarts a running session with the new tmux setting when toggled', async () => {
+    render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    const api = window.electronAPI.deviceTerminal as unknown as { start: ReturnType<typeof vi.fn> };
+    expect(api.start).toHaveBeenCalledWith(1, 80, 24, false);
+    api.start.mockClear();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('switch'));
+    });
+    expect(api.start).toHaveBeenCalledTimes(1);
+    expect(api.start).toHaveBeenCalledWith(1, 80, 24, true);
+  });
+
+  it('disables the tmux switch while the session is starting', async () => {
+    const api = window.electronAPI.deviceTerminal as unknown as { start: ReturnType<typeof vi.fn> };
+    let release: (() => void) | undefined;
+    api.start.mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+    render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    const toggle = screen.getByRole('switch') as HTMLButtonElement;
+    expect(toggle.disabled).toBe(true);
+    fireEvent.click(toggle);
+    expect(api.start).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      release?.();
+    });
+    expect(toggle.disabled).toBe(false);
+  });
+
+  it('only persists the tmux setting when the session is not running', async () => {
+    render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    const api = window.electronAPI.deviceTerminal as unknown as { start: ReturnType<typeof vi.fn> };
+    api.start.mockClear();
+    await act(async () => {
+      onExitListener?.({ generation: 1, exit: { code: 0, signal: null } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('switch'));
+    });
+    expect(api.start).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem('cindy.device-terminal.tmux.dev-1')).toBe('1');
+  });
+
+  it('isolates tmux retention storage by tmuxScope', async () => {
+    const api = window.electronAPI.deviceTerminal as unknown as {
+      start: ReturnType<typeof vi.fn>;
+      state: ReturnType<typeof vi.fn>;
+    };
+    api.state.mockResolvedValue(makeSnapshot(1, 'scope-a'));
+    const first = render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    await act(async () => {
+      fireEvent.click(screen.getByRole('switch'));
+    });
+    expect(window.localStorage.getItem('cindy.device-terminal.tmux.scope-a.dev-1')).toBe('1');
+    expect(window.localStorage.getItem('cindy.device-terminal.tmux.dev-1')).toBeNull();
+    first.unmount();
+
+    api.state.mockResolvedValue(makeSnapshot(1, 'scope-b'));
+    api.start.mockClear();
+    render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false');
+    expect(api.start).toHaveBeenCalledWith(1, 80, 24, false);
+    expect(window.localStorage.getItem('cindy.device-terminal.tmux.scope-b.dev-1')).toBeNull();
+  });
+
+  it('detects a split tmux-missing marker, hides it from xterm, and shows feedback', async () => {
+    render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    const term = terminalMocks.instances[0]!;
+    const marker = '\u001b]777;CINDY_TMUX_MISSING\u0007';
+    await act(async () => {
+      onDataListener?.({ generation: 1, chunk: marker.slice(0, 10) });
+      onDataListener?.({ generation: 1, chunk: marker.slice(10) + 'tail' });
+    });
+    const frame = rafQueue.shift();
+    expect(frame).toBeDefined();
+    frame?.cb(16);
+    expect(term.write).toHaveBeenCalledWith('tail');
+    expect(term.write.mock.calls.some(([text]) => String(text).includes('CINDY_TMUX_MISSING'))).toBe(false);
+    expect(screen.getByText('deviceTerminal.tmuxMissing')).toBeTruthy();
+
+    await act(async () => {
+      onExitListener?.({ generation: 1, exit: { code: 127, signal: null } });
+    });
+    expect(screen.getByText('deviceTerminal.tmuxMissing')).toBeTruthy();
+    expect(screen.queryByText('deviceTerminal.disconnected')).toBeNull();
   });
 });

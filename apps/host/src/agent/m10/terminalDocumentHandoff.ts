@@ -1,7 +1,8 @@
-import type { TerminalDocument, TerminalOutput, createM10TerminalHandoff } from '../../../../desktop/src/main/host-window-adapters/m10TerminalHandoff.js';
+import type { TerminalDocument, TerminalOutput } from '../../../../desktop/src/main/host-window-adapters/m10TerminalHandoff.js';
 import type { SshDeviceHostView } from '../../../../desktop/src/shared/sshAccess.js';
 import type { PtySpawnFn } from '../../../../desktop/src/main/terminal/ptyFactory.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import { DEVICE_TERMINAL_RECOVERY_GRACE_MS } from '../../../../desktop/src/shared/deviceTerminal.js';
 import type { createHostSshPool } from '../../ssh/pool.js';
 import { captureDomainAdmission, type DomainAdmissionLease } from '../../assembly/domain-admission.js';
 
@@ -22,7 +23,8 @@ interface TerminalExecutorPorts {
 
 interface TerminalExecutor {
   open(sender: object, raw: unknown): Promise<number>;
-  start(sender: object, generation: number, cols: unknown, rows: unknown): Promise<string>;
+  start(sender: object, generation: number, cols: unknown, rows: unknown, tmuxRetain?: boolean): Promise<string>;
+  reattach(previousDocument: object, window: WindowBinding, generation: number, cols: unknown, rows: unknown): string;
   write(sender: object, generation: number, instance: string, data: unknown): void;
   resize(sender: object, generation: number, instance: string, cols: unknown, rows: unknown): void;
   dispose(): void;
@@ -40,23 +42,31 @@ export interface TerminalHandoffPorts {
   current(opener: object): TerminalSource | null;
   registration(id: string): Registration | null;
   refresh(id: string, signal: AbortSignal): Promise<void>;
-  windows: Pick<ReturnType<typeof createM10TerminalHandoff>, 'handoff'>;
+  windows: {
+    handoff(opener: TerminalDocument, deviceId: string, lifetime: AbortSignal): Promise<WindowBinding>;
+  };
   executor(ports: TerminalExecutorPorts): TerminalExecutor;
   spawn: PtySpawnFn;
+  recoveryGraceMs?: number;
 }
 
 function stale(): never {
   return throwIpcError('PRECONDITION_FAILED', 'Device terminal expired');
 }
 
+type Session = {
+  generation: number;
+  start(cols: unknown, rows: unknown, tmuxRetain?: boolean): Promise<string>;
+  reattach(document: object, generation: number, cols: unknown, rows: unknown): Promise<string>;
+  input(instance: string): { executor: TerminalExecutor; epoch: number } | undefined;
+  retire(): void;
+};
+
 export function createTerminalDocumentHandoff(ports: TerminalHandoffPorts) {
   const lifetime = new AbortController();
-  const sessions = new Map<object, {
-    generation: number;
-    start(cols: unknown, rows: unknown): Promise<string>;
-    input(instance: string): { executor: TerminalExecutor; epoch: number } | undefined;
-    retire(): void;
-  }>();
+  const graceMs = ports.recoveryGraceMs ?? DEVICE_TERMINAL_RECOVERY_GRACE_MS;
+  const sessions = new Map<object, Session>();
+  const detachedSessions = new Set<Session>();
 
   async function open(sender: object, raw: unknown) {
     const source = ports.current(sender);
@@ -68,11 +78,16 @@ export function createTerminalDocumentHandoff(ports: TerminalHandoffPorts) {
     let device: Registration | undefined;
     let window: WindowBinding | undefined;
     let epoch: number | undefined;
+    let session: Session | undefined;
+    let document: object | undefined;
+    let detached = false;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
     let starting = false;
     let instance: string | undefined;
     let committed = false;
+    let executor: TerminalExecutor | undefined;
 
-    function checkDelivery() {
+    function checkHard() {
       signal.throwIfAborted();
       const next = ports.current(sender);
       if (!next || next.document !== sender || next.owner !== owner || next.ownerGeneration !== ownerGeneration ||
@@ -83,9 +98,9 @@ export function createTerminalDocumentHandoff(ports: TerminalHandoffPorts) {
       return next;
     }
     const admission = () => {
-      if (checkDelivery().holdGeneration !== holdGeneration) stale();
+      if (checkHard().holdGeneration !== holdGeneration) stale();
     };
-    const opener = { owner, ownerGeneration, document: sender, signal, assertCurrent: () => { if (committed) checkDelivery(); else admission(); } };
+    const opener = { owner, ownerGeneration, document: sender, signal, assertCurrent: () => { if (committed) checkHard(); else admission(); } };
     function checkRegistration() {
       if (!device) stale();
       device.signal.throwIfAborted();
@@ -95,22 +110,75 @@ export function createTerminalDocumentHandoff(ports: TerminalHandoffPorts) {
       live.assertCurrent();
     }
     function checkWindow() {
-      if (!window) stale();
+      if (detached || !window) stale();
       window.signal.throwIfAborted();
       window.assertCurrent();
       checkRegistration();
     }
+    function clearGrace() {
+      if (!graceTimer) return;
+      clearTimeout(graceTimer);
+      graceTimer = null;
+    }
     function retire() {
       if (closed.signal.aborted) return;
-      if (window && sessions.get(window.document)?.retire === retire) sessions.delete(window.document);
+      clearGrace();
+      detached = false;
+      if (session) {
+        if (document && sessions.get(document) === session) sessions.delete(document);
+        detachedSessions.delete(session);
+        session = undefined;
+      } else if (document) {
+        sessions.delete(document);
+      }
+      document = undefined;
       closed.abort();
-      executor.dispose();
+      executor?.dispose();
     }
-    admission();
-    const executor = ports.executor({
+    function detachWindow() {
+      if (closed.signal.aborted || detached || !session) return;
+      detached = true;
+      detachedSessions.add(session);
+      if (document && sessions.get(document) === session) sessions.delete(document);
+      clearGrace();
+      const timer = setTimeout(() => {
+        if (session && detached) retire();
+      }, graceMs);
+      if (typeof (timer as { unref?: () => void }).unref === 'function') timer.unref();
+      graceTimer = timer;
+    }
+    function bindWindow(target: WindowBinding): WindowBinding {
+      return {
+        ...target,
+        assertCurrent() {
+          checkHard();
+          checkRegistration();
+          target.signal.throwIfAborted();
+          target.assertCurrent();
+          if (window !== target) stale();
+        },
+        deliver(event) {
+          if ('exit' in event && event.exit.signal === 'alias-changed') {
+            signal.throwIfAborted();
+            if (detached || window !== target || target.signal.aborted) stale();
+            target.assertCurrent();
+            if (epoch !== event.generation) stale();
+            target.deliver({ ...event, generation: target.generation });
+            return;
+          }
+          checkHard();
+          if (detached || window !== target) stale();
+          checkWindow();
+          if (epoch !== event.generation) stale();
+          target.deliver({ ...event, generation: target.generation });
+        },
+      };
+    }
+    const onWindowAbort = () => detachWindow();
+    executor = ports.executor({
       selfDeviceId: () => self,
       captureOpener: () => opener,
-      captureLease: () => ({ signal, assertCurrent: () => { if (committed) checkDelivery(); else admission(); } }),
+      captureLease: () => ({ signal, assertCurrent: () => { if (committed) checkHard(); else admission(); } }),
       async captureDevice(id) {
         admission();
         if (!device) {
@@ -130,18 +198,12 @@ export function createTerminalDocumentHandoff(ports: TerminalHandoffPorts) {
         admission();
         checkRegistration();
         const target = await ports.windows.handoff(opener, id, AbortSignal.any([signal, device!.signal]));
+        if (!target.document || target.document === sender || target.owner !== owner ||
+            target.ownerGeneration !== ownerGeneration || target.deviceId !== id ||
+            !Number.isSafeInteger(target.generation) || target.signal.aborted) stale();
         window = target;
         checkWindow();
-        target.signal.addEventListener('abort', retire, { once: true, signal });
-        return {
-          ...target,
-          deliver(event) {
-            checkDelivery();
-            checkWindow();
-            if (epoch !== event.generation) stale();
-            target.deliver({ ...event, generation: target.generation });
-          },
-        };
+        return bindWindow(target);
       },
       ssh,
       spawn(command, args, options) {
@@ -154,27 +216,50 @@ export function createTerminalDocumentHandoff(ports: TerminalHandoffPorts) {
         return pty;
       },
     });
-    signal.addEventListener('abort', retire, { once: true });
-    try {
-      epoch = await executor.open(sender, raw);
-      admission();
-      checkWindow();
-      if (!window) stale();
-      const { document, generation } = window;
-      sessions.get(document)?.retire();
-      sessions.set(document, {
-        generation, retire,
-        async start(cols, rows) {
+    const createSession = (generationNumber: number): Session => {
+      const entry: Session = {
+        generation: generationNumber,
+        async start(cols, rows, tmuxRetain) {
           if (starting) stale();
           admission();
           checkWindow();
           starting = true;
           committed = false;
           try {
-            instance = await executor.start(document, epoch!, cols, rows);
-            checkDelivery();
+            instance = await executor!.start(document!, epoch!, cols, rows, tmuxRetain);
+            checkHard();
             checkWindow();
             return instance;
+          } catch (error) {
+            retire();
+            throw error;
+          } finally { starting = false; }
+        },
+        async reattach(nextDocument, generation, cols, rows) {
+          if (starting || generation !== generationNumber || !detached || !window || !document) stale();
+          if (nextDocument === document) stale();
+          starting = true;
+          try {
+            admission();
+            const target = await ports.windows.handoff(opener, device!.deviceId, AbortSignal.any([signal, device!.signal]));
+            if (!target.document || target.document !== nextDocument || target.document === sender ||
+                nextDocument === document || target.owner !== owner || target.ownerGeneration !== ownerGeneration ||
+                target.deviceId !== device!.deviceId || target.generation !== generationNumber ||
+                target.signal.aborted) stale();
+            checkHard();
+            checkRegistration();
+            const previousDocument = document;
+            window = target;
+            document = nextDocument;
+            detached = false;
+            detachedSessions.delete(entry);
+            clearGrace();
+            sessions.set(nextDocument, entry);
+            target.signal.addEventListener('abort', onWindowAbort, { once: true, signal });
+            const reattached = executor!.reattach(previousDocument, bindWindow(target), epoch!, cols, rows);
+            checkWindow();
+            instance = reattached;
+            return reattached;
           } catch (error) {
             retire();
             throw error;
@@ -183,10 +268,26 @@ export function createTerminalDocumentHandoff(ports: TerminalHandoffPorts) {
         input(id) {
           if (!instance || id !== instance || starting) return;
           try { admission(); checkWindow(); } catch { retire(); return; }
-          return { executor, epoch: epoch! };
+          return { executor: executor!, epoch: epoch! };
         },
-      });
-      return generation;
+        retire,
+      };
+      return entry;
+    };
+    signal.addEventListener('abort', retire, { once: true });
+    try {
+      epoch = await executor.open(sender, raw);
+      admission();
+      checkWindow();
+      if (!window || !window.document) stale();
+      document = window.document;
+      const entry = createSession(window.generation);
+      session = entry;
+      window.signal.addEventListener('abort', onWindowAbort, { once: true, signal });
+      if (window.signal.aborted) stale();
+      sessions.get(document)?.retire();
+      sessions.set(document, entry);
+      return window.generation;
     } catch (error) {
       retire();
       throw error;
@@ -198,12 +299,24 @@ export function createTerminalDocumentHandoff(ports: TerminalHandoffPorts) {
     return session?.generation === generation ? session : undefined;
   }
 
+  function findDetached(generation: number) {
+    let match: Session | undefined;
+    for (const candidate of detachedSessions) {
+      if (candidate.generation !== generation) continue;
+      if (match) return undefined;
+      match = candidate;
+    }
+    return match;
+  }
+
   return {
     open,
-    async start(document: object, generation: number, cols: unknown, rows: unknown) {
-      const target = receive(document, generation);
+    async start(document: object, generation: number, cols: unknown, rows: unknown, tmuxRetain?: boolean) {
+      const attached = receive(document, generation);
+      if (attached) return attached.start(cols, rows, tmuxRetain);
+      const target = findDetached(generation);
       if (!target) stale();
-      return target.start(cols, rows);
+      return target.reattach(document, generation, cols, rows);
     },
     write(document: object, generation: number, instance: string, data: unknown) {
       const target = receive(document, generation)?.input(instance);

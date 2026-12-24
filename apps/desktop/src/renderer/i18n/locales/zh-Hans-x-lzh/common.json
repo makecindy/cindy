@@ -29103,6 +29103,9 @@
     "disconnected": "连接已断（退出码 {{code}}）",
     "reconnect": "重连",
     "retry": "再试",
+    "keepSession": "Keep session (tmux)",
+    "keepSessionHint": "Reconnect to the same tmux session after SSH disconnects",
+    "tmuxMissing": "tmux isn't installed on this device, so the session can't be kept",
     "errors": {
       "SSH_NOT_READY": "此设备之 SSH 尚未就绪",
       "SSH_NOT_FOUND": "本机未见 ssh 指令",

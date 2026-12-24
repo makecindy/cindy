@@ -29277,6 +29277,9 @@
     "disconnected": "Disconnected (exit code {{code}})",
     "reconnect": "Reconnect",
     "retry": "Try again",
+    "keepSession": "Keep session (tmux)",
+    "keepSessionHint": "Reconnect to the same tmux session after SSH disconnects",
+    "tmuxMissing": "tmux isn't installed on this device, so the session can't be kept",
     "errors": {
       "SSH_NOT_READY": "SSH for this device isn't ready yet",
       "SSH_NOT_FOUND": "No ssh command found on this computer",

@@ -29224,6 +29224,9 @@
     "disconnected": "Terputus (kode keluar {{code}})",
     "reconnect": "Sambungkan ulang",
     "retry": "Coba lagi",
+    "keepSession": "Keep session (tmux)",
+    "keepSessionHint": "Reconnect to the same tmux session after SSH disconnects",
+    "tmuxMissing": "tmux isn't installed on this device, so the session can't be kept",
     "errors": {
       "SSH_NOT_READY": "SSH untuk perangkat ini belum siap",
       "SSH_NOT_FOUND": "Perintah ssh tidak ditemukan di komputer ini",

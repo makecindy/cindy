@@ -13,8 +13,10 @@ import type {
   DeviceTerminalSnapshot,
   DeviceTerminalStartError,
 } from '@/../shared/deviceTerminal';
+import { DEVICE_TERMINAL_TMUX_MISSING_MARKER } from '@/../shared/deviceTerminal';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { Switch } from '@/components/ui/switch';
 import { WindowControls } from '@/components/title-bar/WindowControls';
 import { TERMINAL_CANVAS } from '@/features/right-sidebar/plugins/terminal/lib/terminalCanvasColors';
 import { createTerminalFontController } from '@/features/right-sidebar/plugins/terminal/lib/terminalFont';
@@ -32,6 +34,51 @@ type Phase =
   | { kind: 'failed'; reason: DeviceTerminalStartError };
 
 const START_ERRORS: readonly DeviceTerminalStartError[] = ['SSH_NOT_READY', 'SSH_NOT_FOUND', 'SPAWN_FAILED'];
+const TMUX_STORAGE_PREFIX = 'cindy.device-terminal.tmux.';
+
+function tmuxStorageKey(deviceId: string, tmuxScope?: string): string {
+  return tmuxScope ? TMUX_STORAGE_PREFIX + tmuxScope + '.' + deviceId : TMUX_STORAGE_PREFIX + deviceId;
+}
+
+function readTmuxRetain(deviceId: string, tmuxScope?: string): boolean {
+  try {
+    return window.localStorage.getItem(tmuxStorageKey(deviceId, tmuxScope)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeTmuxRetain(deviceId: string, tmuxScope: string | undefined, enabled: boolean): void {
+  try {
+    if (enabled) window.localStorage.setItem(tmuxStorageKey(deviceId, tmuxScope), '1');
+    else window.localStorage.removeItem(tmuxStorageKey(deviceId, tmuxScope));
+  } catch {
+  }
+}
+
+function consumeTmuxMarker(pending: string, chunk: string) {
+  const combined = pending + chunk;
+  let missing = false;
+  let text = '';
+  let index = 0;
+  for (;;) {
+    const found = combined.indexOf(DEVICE_TERMINAL_TMUX_MISSING_MARKER, index);
+    if (found === -1) break;
+    text += combined.slice(index, found);
+    missing = true;
+    index = found + DEVICE_TERMINAL_TMUX_MISSING_MARKER.length;
+  }
+  let rest = combined.slice(index);
+  let held = '';
+  for (let length = Math.min(rest.length, DEVICE_TERMINAL_TMUX_MISSING_MARKER.length - 1); length > 0; length -= 1) {
+    if (DEVICE_TERMINAL_TMUX_MISSING_MARKER.startsWith(rest.slice(rest.length - length))) {
+      held = rest.slice(rest.length - length);
+      rest = rest.slice(0, rest.length - length);
+      break;
+    }
+  }
+  return { text: text + rest, pending: held, missing };
+}
 
 function startError(error: unknown): DeviceTerminalStartError | 'STALE' {
   const message = extractIpcError(error)?.message ?? (error instanceof Error ? error.message : String(error));
@@ -53,8 +100,13 @@ export function DeviceTerminalWindow() {
   const fontRef = useRef<ReturnType<typeof createTerminalFontController> | null>(null);
   const generationRef = useRef(0);
   const boundRef = useRef(false);
+  const tmuxRetainRef = useRef(false);
+  const tmuxDeviceRef = useRef<string | null>(null);
+  const markerPendingRef = useRef('');
   const [snapshot, setSnapshot] = useState<DeviceTerminalSnapshot | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
+  const [tmuxRetain, setTmuxRetain] = useState(false);
+  const [tmuxMissing, setTmuxMissing] = useState(false);
   const [chromeRevision, setChromeRevision] = useState(0);
 
   const fit = useCallback(() => {
@@ -74,7 +126,7 @@ export function DeviceTerminalWindow() {
       fit();
       setPhase({ kind: 'starting' });
       void api
-        .start(generation, entry.terminal.cols, entry.terminal.rows)
+        .start(generation, entry.terminal.cols, entry.terminal.rows, tmuxRetainRef.current)
         .then(() => {
           if (generation !== generationRef.current) return;
           setPhase({ kind: 'running' });
@@ -92,6 +144,14 @@ export function DeviceTerminalWindow() {
   const apply = useCallback(
     (next: DeviceTerminalSnapshot) => {
       if (next.generation < generationRef.current) return;
+      const deviceId = next.target?.deviceId ?? null;
+      const tmuxKey = deviceId ? (next.tmuxScope ?? '') + '\u0000' + deviceId : null;
+      if (tmuxKey !== tmuxDeviceRef.current) {
+        tmuxDeviceRef.current = tmuxKey;
+        const stored = deviceId ? readTmuxRetain(deviceId, next.tmuxScope) : false;
+        tmuxRetainRef.current = stored;
+        setTmuxRetain(stored);
+      }
       if (next.generation === generationRef.current) {
         setSnapshot(next);
         return;
@@ -99,6 +159,8 @@ export function DeviceTerminalWindow() {
       generationRef.current = next.generation;
       boundRef.current = next.target !== null;
       setSnapshot(next);
+      markerPendingRef.current = '';
+      setTmuxMissing(false);
       terminalRef.current?.writeBatcher.clear();
       terminalRef.current?.terminal.reset();
       if (next.target) {
@@ -155,10 +217,17 @@ export function DeviceTerminalWindow() {
       if (boundRef.current) api.resize(generationRef.current, cols, rows);
     });
     const offData = api.onData(({ generation, chunk }) => {
-      if (generation === generationRef.current) writeBatcher.write(chunk);
+      if (generation !== generationRef.current) return;
+      const consumed = consumeTmuxMarker(markerPendingRef.current, chunk);
+      markerPendingRef.current = consumed.pending;
+      if (consumed.missing) setTmuxMissing(true);
+      if (consumed.text) writeBatcher.write(consumed.text);
     });
     const offExit = api.onExit(({ generation, exit }) => {
       if (generation === generationRef.current) {
+        const pending = markerPendingRef.current;
+        markerPendingRef.current = '';
+        if (pending) writeBatcher.write(pending);
         writeBatcher.flush();
         setPhase({ kind: 'exited', exit });
       }
@@ -206,8 +275,17 @@ export function DeviceTerminalWindow() {
   }, [api, apply]);
 
   const name = snapshot?.target?.name ?? '';
+  const toggleTmuxRetain = (enabled: boolean) => {
+    if (phase.kind === 'starting') return;
+    tmuxRetainRef.current = enabled;
+    setTmuxRetain(enabled);
+    if (snapshot?.target?.deviceId) writeTmuxRetain(snapshot.target.deviceId, snapshot.tmuxScope, enabled);
+    if (phase.kind === 'running') start(generationRef.current);
+  };
   const reconnect = () => {
     if (!boundRef.current) return;
+    markerPendingRef.current = '';
+    setTmuxMissing(false);
     terminalRef.current?.writeBatcher.flush();
     terminalRef.current?.terminal.write('\r\n');
     start(generationRef.current);
@@ -226,6 +304,20 @@ export function DeviceTerminalWindow() {
             {name || t('deviceTerminal.title')}
           </span>
         </div>
+        <div
+          className="flex shrink-0 items-center gap-2 pr-2"
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+        >
+          <span className="text-xs text-[var(--text-secondary)]" title={t('deviceTerminal.keepSessionHint')}>
+            {t('deviceTerminal.keepSession')}
+          </span>
+          <Switch
+            checked={tmuxRetain}
+            disabled={!snapshot?.target || phase.kind === 'starting'}
+            aria-label={t('deviceTerminal.keepSession')}
+            onCheckedChange={toggleTmuxRetain}
+          />
+        </div>
         {!isMac && (
           <div
             className="flex h-full shrink-0 items-center"
@@ -238,12 +330,15 @@ export function DeviceTerminalWindow() {
 
       <div className="relative min-h-0 flex-1" style={{ backgroundColor: TERMINAL_CANVAS.background }}>
         <div ref={slotRef} className="absolute bottom-0 left-2 right-2 top-2" />
-        {phase.kind === 'exited' && (
+        {phase.kind !== 'failed' && (phase.kind === 'exited' || tmuxMissing) && (
           <SessionNotice
+            warning={tmuxMissing}
             message={
-              phase.exit.code === 0
-                ? t('deviceTerminal.ended')
-                : t('deviceTerminal.disconnected', { code: phase.exit.code ?? '—' })
+              tmuxMissing
+                ? t('deviceTerminal.tmuxMissing')
+                : phase.kind === 'exited' && phase.exit.code === 0
+                  ? t('deviceTerminal.ended')
+                  : t('deviceTerminal.disconnected', { code: phase.kind === 'exited' ? phase.exit.code ?? '—' : '—' })
             }
             action={t('deviceTerminal.reconnect')}
             onAction={reconnect}

@@ -29101,6 +29101,9 @@
     "disconnected": "连接已断开（退出码 {{code}}）",
     "reconnect": "重新连接",
     "retry": "重试",
+    "keepSession": "断线后保留终端（tmux）",
+    "keepSessionHint": "SSH 重新连接后回到原来的 tmux 终端",
+    "tmuxMissing": "这台设备未安装 tmux，断线后无法保留终端",
     "errors": {
       "SSH_NOT_READY": "这台设备的 SSH 还没准备好",
       "SSH_NOT_FOUND": "这台电脑上没有找到 ssh 命令",

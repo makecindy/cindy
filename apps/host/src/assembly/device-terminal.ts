@@ -10,7 +10,7 @@ declare module './family-ports.js' {
   }
 }
 
-const channels = ['device-terminal:open', 'device-terminal:start', 'device-terminal:write', 'device-terminal:resize'] as const;
+const channels = ['device-terminal:open', 'device-terminal:start', 'device-terminal:stop', 'device-terminal:write', 'device-terminal:resize'] as const;
 
 export const deviceTerminalFamily = {
   family: 'device-terminal',

@@ -29629,6 +29629,9 @@
     "disconnected": "Déconnecté (code de sortie {{code}})",
     "reconnect": "Se reconnecter",
     "retry": "Réessayer",
+    "keepSession": "Garder le terminal actif (tmux)",
+    "keepSessionHint": "Retrouver le même terminal tmux après une coupure SSH",
+    "tmuxMissing": "Impossible de garder le terminal actif sans tmux sur cet appareil",
     "errors": {
       "SSH_NOT_READY": "Le SSH de cet appareil n'est pas encore prêt",
       "SSH_NOT_FOUND": "Commande ssh introuvable sur cet ordinateur",

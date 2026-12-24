@@ -29103,6 +29103,9 @@
     "disconnected": "切断されました (終了コード {{code}})",
     "reconnect": "再接続",
     "retry": "再試行",
+    "keepSession": "Keep session (tmux)",
+    "keepSessionHint": "Reconnect to the same tmux session after SSH disconnects",
+    "tmuxMissing": "tmux isn't installed on this device, so the session can't be kept",
     "errors": {
       "SSH_NOT_READY": "このデバイスの SSH はまだ準備ができていません",
       "SSH_NOT_FOUND": "このコンピューターに ssh コマンドが見つかりません",

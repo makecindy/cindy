@@ -1,6 +1,7 @@
 {
   "device-terminal:open": "d9c7e86b20138931",
   "device-terminal:resize": "8d7ef9cb1b9cfc86",
-  "device-terminal:start": "d57d367237c73d41",
+  "device-terminal:start": "eb03b9d756d6d217",
+  "device-terminal:stop": "07dca57d5acbcb08",
   "device-terminal:write": "c04b7f2c7e362b25"
 }

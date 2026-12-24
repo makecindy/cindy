@@ -2,7 +2,7 @@ import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import type { HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import type { HostIpcProxy } from '../host-ipc-proxy.js';
-import { DEVICE_TERMINAL } from '../../shared/deviceTerminal.js';
+import { DEVICE_TERMINAL, DEVICE_TERMINAL_RECOVERY_GRACE_MS } from '../../shared/deviceTerminal.js';
 import { writeDeviceTerminal, resizeDeviceTerminal } from './deviceTerminalCommandsCore.js';
 import { terminalInputEvents, type TerminalOutput } from '../host-window-adapters/m10TerminalHandoff.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -13,12 +13,31 @@ export interface TerminalHost {
   stream(): HostWallpaperStream | undefined;
 }
 
+export interface HostTerminalOptions {
+  recoveryGraceMs?: number;
+}
+
 function expired(): never {
   return throwIpcError('PRECONDITION_FAILED', 'Device terminal expired');
 }
 
-export async function openHostTerminal(host: TerminalHost, event: IpcMainInvokeEvent, raw: unknown) {
-  const origin = host.document(event.sender, event);
+export function openHostTerminal(
+  host: TerminalHost, event: IpcMainInvokeEvent, raw: unknown, options: HostTerminalOptions = {},
+) {
+  return openHostSession(host, event.sender, event, raw, options);
+}
+
+export function openHostTerminalFor(
+  host: TerminalHost, sender: WebContents, raw: unknown, options: HostTerminalOptions = {},
+) {
+  return openHostSession(host, sender, undefined, raw, options);
+}
+
+async function openHostSession(
+  host: TerminalHost, sender: WebContents, event: IpcMainInvokeEvent | undefined, raw: unknown,
+  options: HostTerminalOptions,
+) {
+  const origin = host.document(sender, event);
   const proxy = host.proxy();
   const stream = host.stream();
   if (!origin || !proxy || !stream?.terminal || stream.signal.aborted || origin.signal.aborted ||
@@ -31,73 +50,135 @@ export async function openHostTerminal(host: TerminalHost, event: IpcMainInvokeE
       stream !== host.stream() || host.proxy() !== proxy) expired();
   const lifetime = new AbortController();
   const signal = AbortSignal.any([origin.signal, stream.signal, lifetime.signal]);
+  const graceMs = options.recoveryGraceMs ?? DEVICE_TERMINAL_RECOVERY_GRACE_MS;
   let bound: ReturnType<TerminalHost['document']>;
   let inputs: ReturnType<typeof terminalInputEvents> | undefined;
   let instance: string | undefined;
+  let generation: number | undefined;
   let starting = false;
   let queued: TerminalOutput[] = [];
   let chain = Promise.resolve();
-  const close = () => lifetime.abort();
-  signal.addEventListener('abort', () => {
+  let graceTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearGrace = () => {
+    if (graceTimer) clearTimeout(graceTimer);
+    graceTimer = null;
+  };
+  const close = () => {
+    const stopTicket = ticket;
+    const stopGeneration = generation;
+    if (stopTicket && stopGeneration !== undefined) {
+      const stop = findHostIpcEntry(DEVICE_TERMINAL.STOP);
+      if (stop) {
+        try {
+          void Promise.resolve(proxy.invoke(stop, [stopTicket, stopGeneration], origin)).catch(() => undefined);
+        } catch {
+        }
+      }
+    }
+    lifetime.abort();
+  };
+  const shutdown = () => {
+    clearGrace();
+    const current = bound;
+    bound = undefined;
     inputs = undefined;
     queued = [];
-    if (bound) proxy.retireDocument?.(bound.id);
-  }, { once: true });
+    instance = undefined;
+    ticket = undefined;
+    if (current) proxy.retireDocument?.(current.id);
+  };
+  signal.addEventListener('abort', shutdown, { once: true });
+  const assertAlive = () => {
+    if (signal.aborted || origin.signal.aborted || stream.signal.aborted ||
+        host.stream() !== stream || host.proxy() !== proxy) expired();
+  };
+  const detach = (doc: NonNullable<ReturnType<TerminalHost['document']>>) => {
+    if (!bound || bound.signal !== doc.signal) return;
+    bound = undefined;
+    inputs = undefined;
+    queued = [];
+    clearGrace();
+    const timer = setTimeout(() => {
+      if (bound) return;
+      graceTimer = null;
+      instance = undefined;
+      ticket = undefined;
+      queued = [];
+      inputs = undefined;
+    }, graceMs);
+    if (typeof (timer as { unref?: () => void }).unref === 'function') (timer as { unref: () => void }).unref();
+    graceTimer = timer;
+  };
   const session = {
     target, signal, close,
     get inputs() { return inputs; },
     get bound() { return Boolean(bound); },
-    async start(sender: WebContents, generation: number, cols: unknown, rows: unknown,
-      check: () => void, deliver: (output: TerminalOutput) => void) {
+    async start(sender: WebContents, nextGeneration: number, cols: unknown, rows: unknown,
+      check: () => void, deliver: (output: TerminalOutput) => void, tmuxRetain?: boolean) {
       const doc = host.document(sender);
-      if (!doc || doc.id === origin.id || starting || (bound && bound.signal !== doc.signal)) expired();
-      const assertCurrent = () => {
-        check();
-        if (signal.aborted || doc.signal.aborted || host.document(sender)?.signal !== doc.signal ||
-            host.stream() !== stream || host.proxy() !== proxy) expired();
-      };
-      assertCurrent();
+      if (!doc || doc.id === origin.id || starting || doc.signal.aborted ||
+          (bound && bound.signal !== doc.signal)) expired();
+      assertAlive();
+      check();
+      const reattach = !bound && Boolean(instance) && graceTimer !== null && generation === nextGeneration;
       starting = true;
-      inputs = undefined;
-      instance = undefined;
+      if (!reattach) {
+        inputs = undefined;
+        instance = undefined;
+      }
+      clearGrace();
       const accept = (output: TerminalOutput) => {
-        assertCurrent();
-        if (output.generation !== generation) return;
+        if (signal.aborted) return;
+        if (output.generation !== nextGeneration) return;
         if (starting) {
           if (queued.length >= 256) return close();
           queued.push(output);
-        } else if (instance === output.instance) {
+          return;
+        }
+        if (bound && instance === output.instance) {
           if ('exit' in output) inputs = undefined;
           deliver(output);
         }
       };
+      if (!bound) {
+        bound = doc;
+        doc.signal.addEventListener('abort', () => detach(doc), { once: true, signal });
+        stream.terminal!(doc.id, AbortSignal.any([signal, doc.signal]), accept);
+      }
+      const assertCurrent = () => {
+        assertAlive();
+        check();
+        if (!bound || bound.signal !== doc.signal || doc.signal.aborted ||
+            host.document(sender)?.signal !== doc.signal) expired();
+      };
       try {
-        if (!bound) {
-          bound = doc;
-          doc.signal.addEventListener('abort', close, { once: true, signal });
-          stream.terminal!(doc.id, signal, accept);
-        }
         if (!ticket) {
           ticket = await reserve();
           assertCurrent();
           if (typeof ticket !== 'string' || !ticket) expired();
         }
-        const id = await proxy.invoke(findHostIpcEntry(DEVICE_TERMINAL.START)!, [ticket, generation, cols, rows], doc);
+        const startArgs = tmuxRetain === true
+          ? [ticket, nextGeneration, cols, rows, true]
+          : [ticket, nextGeneration, cols, rows];
+        const id = await proxy.invoke(findHostIpcEntry(DEVICE_TERMINAL.START)!, startArgs, doc);
         assertCurrent();
         if (typeof id !== 'string' || !id) expired();
+        generation = nextGeneration;
         instance = id;
         const enqueue = (channel: string, args: unknown[]) => {
           const send = proxy.captureEvent(findHostIpcEntry(channel)!, args, doc);
           chain = chain.then(async () => {
             if (instance !== id) return;
-            assertCurrent();
+            try { assertCurrent(); } catch { return; }
             await send();
-          }).catch(close);
+          }).catch(() => {
+            if (signal.aborted) close();
+          });
         };
-        const current = { ptyId: id, generation };
+        const current = { ptyId: id, generation: nextGeneration };
         inputs = terminalInputEvents({
-          document: sender, signal, assertCurrent, owner: origin.id, ownerGeneration: generation,
-        }, generation, id, {
+          document: sender, signal, assertCurrent, owner: origin.id, ownerGeneration: nextGeneration,
+        }, nextGeneration, id, {
           write: (_, epoch, key, data) => writeDeviceTerminal(current, epoch, data,
             (_, input) => enqueue(DEVICE_TERMINAL.WRITE, [epoch, key, input])),
           resize: (_, epoch, key, width, height) => resizeDeviceTerminal(current, epoch, width, height,

@@ -75,7 +75,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     state: () => ipcRenderer.invoke(DEVICE_TERMINAL.STATE),
     rendererReady: () => ipcRenderer.invoke(DEVICE_TERMINAL.READY),
     presentationReady: () => ipcRenderer.invoke(DEVICE_TERMINAL.PRESENTED),
-    start: (generation, cols, rows) => ipcRenderer.invoke(DEVICE_TERMINAL.START, generation, cols, rows),
+    start: (generation, cols, rows, tmuxRetain) => tmuxRetain === true
+      ? ipcRenderer.invoke(DEVICE_TERMINAL.START, generation, cols, rows, true)
+      : ipcRenderer.invoke(DEVICE_TERMINAL.START, generation, cols, rows),
     write: (generation, data) => ipcRenderer.send(DEVICE_TERMINAL.WRITE, generation, data),
     resize: (generation, cols, rows) => ipcRenderer.send(DEVICE_TERMINAL.RESIZE, generation, cols, rows),
     onActive: (cb) => onPayload(DEVICE_TERMINAL.ACTIVE, cb),

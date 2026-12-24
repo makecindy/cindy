@@ -29629,6 +29629,9 @@
     "disconnected": "Desconectado (código de salida {{code}})",
     "reconnect": "Volver a conectar",
     "retry": "Reintentar",
+    "keepSession": "Keep session (tmux)",
+    "keepSessionHint": "Reconnect to the same tmux session after SSH disconnects",
+    "tmuxMissing": "tmux isn't installed on this device, so the session can't be kept",
     "errors": {
       "SSH_NOT_READY": "El SSH de este dispositivo aún no está listo",
       "SSH_NOT_FOUND": "No se encontró el comando ssh en este equipo",

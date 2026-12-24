@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({
@@ -10,6 +11,7 @@ const fixture = vi.hoisted(() => ({
   canUseDeviceLink: true,
   prewarm: true,
   hostsChanged: new Set<() => void>(),
+  accountOwner: null as string | null,
 }));
 
 vi.mock('electron', () => ({
@@ -21,7 +23,14 @@ vi.mock('electron', () => ({
 vi.mock('../../logger', () => ({
   createLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }),
 }));
-vi.mock('../../appSessionState', () => ({ isAppSessionBoundaryPending: () => false }));
+vi.mock('../../appSessionState', () => ({
+  isAppSessionBoundaryPending: () => false,
+  getActiveAppSession: () => ({
+    mode: fixture.accountOwner ? 'cloud' : 'signed-out',
+    dataOwnerId: fixture.accountOwner,
+    generation: 1,
+  }),
+}));
 vi.mock('../../appCapabilities', () => ({
   getAppCapabilities: () => ({ canUseDeviceLink: fixture.canUseDeviceLink }),
 }));
@@ -86,7 +95,7 @@ vi.mock('../../resource-usage-window/window', () => ({
 }));
 
 import { DEVICE_TERMINAL } from '../../../shared/deviceTerminal';
-import { resolveSshProgram } from '../sshCommand';
+import { resolveSshProgram, tmuxSessionName } from '../sshCommand';
 import { DeviceTerminalWindows } from '../windows';
 
 function fakePty() {
@@ -140,6 +149,7 @@ const pushed = (win: any, channel: string) =>
 afterEach(() => {
   manager?.reset();
   manager = null;
+  vi.useRealTimers();
   fixture.windows = [];
   fixture.handlers.clear();
   fixture.listeners.clear();
@@ -148,6 +158,7 @@ afterEach(() => {
   fixture.canUseDeviceLink = true;
   fixture.prewarm = true;
   fixture.hostsChanged.clear();
+  fixture.accountOwner = null;
 });
 
 const hostsChanged = () => fixture.hostsChanged.forEach((listener) => listener());
@@ -254,7 +265,7 @@ it('keeps the hidden spare only while some device is reachable over ssh', async 
   await call(DEVICE_TERMINAL.START, win, call(DEVICE_TERMINAL.STATE, win).generation, 80, 24);
   await vi.waitFor(() => expect(live()).toHaveLength(2));
 
-  fixture.aliases.clear();
+  fixture.prewarm = false;
   hostsChanged();
   await vi.waitFor(() => expect(live()).toEqual([win]));
   expect(fixture.spawns[0].pty.killed).toBe(false);
@@ -312,7 +323,7 @@ it.each([
     [], null],
 ] as const)('resolves the ssh command for %s', (_name, alias, options, files, expected) => {
   const exists = (file: string) => (files as readonly string[]).includes(file);
-  expect(resolveSshProgram(alias, { ...options, exists } as any)).toEqual(expected);
+  expect(resolveSshProgram(alias, { ...options, exists, keepalive: false } as any)).toEqual(expected);
 });
 
 it('delegates both terminal events to the original Host instance without a local PTY or renderer ticket', async () => {
@@ -456,4 +467,421 @@ it('retries on demand with a fresh ticket, coalesces opens and ignores invalid a
   await expect(start()).rejects.toThrow();
   expect(opens).toBe(2);
   expect(fixture.spawns).toEqual([]);
+});
+
+it('recovers the same local PTY inside the grace window and replays bounded output', async () => {
+  setup({ enableSpareReplenish: false, recoveryGraceMs: 60_000, outputBufferBytes: 24 });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  expect(fixture.spawns).toHaveLength(1);
+  const pty = fixture.spawns[0].pty;
+
+  pty.emitData('A'.repeat(10));
+  pty.emitData('B'.repeat(10));
+  pty.emitData('C'.repeat(10));
+  win.webContents.send.mockClear();
+
+  const oldFrame = win.webContents.mainFrame;
+  win.webContents.mainFrame = {};
+  win.webContents.emit('did-start-navigation', {}, '', false, true);
+  expect(pty.killed).toBe(false);
+
+  pty.emitData('D'.repeat(10));
+  expect(pushed(win, DEVICE_TERMINAL.DATA)).toEqual([]);
+  fixture.listeners.get(DEVICE_TERMINAL.WRITE)!(
+    { sender: win.webContents, senderFrame: oldFrame }, generation, 'stale-document',
+  );
+  fixture.listeners.get(DEVICE_TERMINAL.WRITE)!(
+    { sender: win.webContents, senderFrame: win.webContents.mainFrame }, generation, 'detached-input',
+  );
+  await Promise.resolve();
+  expect(pty.written).toEqual([]);
+
+  await call(DEVICE_TERMINAL.START, win, generation, 120, 40);
+  expect(fixture.spawns).toHaveLength(1);
+  expect(pty.resized).toContainEqual([120, 40]);
+  expect(pushed(win, DEVICE_TERMINAL.DATA)).toEqual([
+    { generation, chunk: 'BBBB' + 'C'.repeat(10) + 'D'.repeat(10) },
+  ]);
+
+  pty.emitData('E');
+  expect(pushed(win, DEVICE_TERMINAL.DATA).at(-1)).toEqual({ generation, chunk: 'E' });
+  fire(DEVICE_TERMINAL.WRITE, win, generation, 'fresh');
+  await Promise.resolve();
+  expect(pty.written).toEqual(['fresh']);
+});
+
+it('ends the session when the renderer process is gone because the window is torn down', async () => {
+  setup({ enableSpareReplenish: false, recoveryGraceMs: 60_000 });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  const pty = fixture.spawns[0].pty;
+  pty.emitData('before-crash');
+  win.webContents.send.mockClear();
+  win.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+  expect(pty.killed).toBe(true);
+  pty.emitData('after-crash');
+  expect(pushed(win, DEVICE_TERMINAL.DATA)).toEqual([]);
+});
+
+it('does not restore after the grace window expires and clears the buffer', async () => {
+  setup({ enableSpareReplenish: false, recoveryGraceMs: 20, outputBufferBytes: 1024 });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  const first = fixture.spawns[0].pty;
+  first.emitData('secret');
+  win.webContents.send.mockClear();
+  win.webContents.mainFrame = {};
+  win.webContents.emit('did-start-navigation', {}, '', false, true);
+  // real-wait: grace timer is real; wait past expiry to observe session end
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect(first.killed).toBe(true);
+
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  expect(fixture.spawns).toHaveLength(2);
+  expect(pushed(win, DEVICE_TERMINAL.DATA)).toEqual([]);
+  expect(fixture.spawns[1].pty.killed).toBe(false);
+});
+
+it('ends the session and clears the buffer on window close and reset', async () => {
+  setup({ enableSpareReplenish: false, recoveryGraceMs: 60_000 });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const closedWindow = fixture.windows[0];
+  const closedGeneration = call(DEVICE_TERMINAL.STATE, closedWindow).generation;
+  await call(DEVICE_TERMINAL.START, closedWindow, closedGeneration, 80, 24);
+  const closedPty = fixture.spawns[0].pty;
+  closedPty.emitData('closed-secret');
+  closedWindow.emit('close', { preventDefault: () => {} });
+  expect(closedPty.killed).toBe(true);
+  closedPty.emitData('after-close');
+  expect(pushed(closedWindow, DEVICE_TERMINAL.DATA)).toHaveLength(1);
+
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const resetWindow = fixture.windows.at(-1);
+  const resetGeneration = call(DEVICE_TERMINAL.STATE, resetWindow).generation;
+  await call(DEVICE_TERMINAL.START, resetWindow, resetGeneration, 80, 24);
+  const resetPty = fixture.spawns.at(-1).pty;
+  resetPty.emitData('reset-secret');
+  resetWindow.webContents.mainFrame = {};
+  resetWindow.webContents.emit('did-start-navigation', {}, '', false, true);
+  manager!.reset();
+  expect(resetPty.killed).toBe(true);
+  expect(() => call(DEVICE_TERMINAL.STATE, resetWindow)).toThrow('PERMISSION_DENIED');
+  resetPty.emitData('after-reset');
+  expect(pushed(resetWindow, DEVICE_TERMINAL.DATA).at(-1)).toEqual({ generation: resetGeneration, chunk: 'reset-secret' });
+});
+
+it('never replays output across devices or window entries', async () => {
+  setup({ enableSpareReplenish: false, recoveryGraceMs: 60_000 });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  fixture.aliases.set('mac', 'cindy-mac');
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  await manager!.open(mainSender, { deviceId: 'mac', name: 'Mac' });
+  const [cloudWin, macWin] = fixture.windows;
+  const cloud = call(DEVICE_TERMINAL.STATE, cloudWin);
+  const mac = call(DEVICE_TERMINAL.STATE, macWin);
+  await call(DEVICE_TERMINAL.START, cloudWin, cloud.generation, 80, 24);
+  await call(DEVICE_TERMINAL.START, macWin, mac.generation, 80, 24);
+  fixture.spawns[0].pty.emitData('cloud-secret');
+  expect(pushed(macWin, DEVICE_TERMINAL.DATA)).toEqual([]);
+
+  cloudWin.webContents.send.mockClear();
+  macWin.webContents.send.mockClear();
+  cloudWin.webContents.mainFrame = {};
+  cloudWin.webContents.emit('did-start-navigation', {}, '', false, true);
+  await call(DEVICE_TERMINAL.START, cloudWin, cloud.generation, 80, 24);
+  expect(pushed(cloudWin, DEVICE_TERMINAL.DATA)).toEqual([{ generation: cloud.generation, chunk: 'cloud-secret' }]);
+  expect(pushed(macWin, DEVICE_TERMINAL.DATA)).toEqual([]);
+});
+
+it('passes the tmux retention option through to ssh program construction', async () => {
+  const programCalls: Array<[string, string | null | undefined]> = [];
+  setup({
+    enableSpareReplenish: false,
+    program: (alias, session) => {
+      programCalls.push([alias, session]);
+      return { command: '/usr/bin/ssh', args: session ? [alias, 'tmux=' + session] : [alias] };
+    },
+  });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  expect(programCalls).toEqual([['cindy-singapore', null]]);
+  expect(fixture.spawns[0].args).toEqual(['cindy-singapore']);
+
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24, true);
+  const session = tmuxSessionName('cloud');
+  expect(programCalls[1]).toEqual(['cindy-singapore', session]);
+  expect(session).toMatch(/^cindy-[0-9a-f]{16}$/);
+  expect(session).not.toContain('cloud');
+  expect(fixture.spawns[1].args).toEqual(['cindy-singapore', 'tmux=' + session]);
+  expect(fixture.spawns[0].pty.killed).toBe(true);
+});
+
+it('scopes tmux retention and session names by the active account', async () => {
+  const programCalls: Array<[string, string | null | undefined]> = [];
+  setup({
+    enableSpareReplenish: false,
+    program: (alias, session) => {
+      programCalls.push([alias, session]);
+      return { command: '/usr/bin/ssh', args: [alias] };
+    },
+  });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  fixture.accountOwner = 'account-secret-a';
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const snapshot = call(DEVICE_TERMINAL.STATE, win);
+  const expectedScope = createHash('sha256').update('account-secret-a').digest('hex').slice(0, 16);
+  expect(snapshot.tmuxScope).toBe(expectedScope);
+  expect(snapshot.tmuxScope).not.toContain('secret');
+  await call(DEVICE_TERMINAL.START, win, snapshot.generation, 80, 24, true);
+  expect(programCalls).toEqual([['cindy-singapore', tmuxSessionName('cloud', 'account-secret-a')]]);
+
+  fixture.accountOwner = null;
+  expect(call(DEVICE_TERMINAL.STATE, win).tmuxScope)
+    .toBe(createHash('sha256').update('signed-out').digest('hex').slice(0, 16));
+});
+
+it('ends a local session and notifies the renderer when its ssh alias changes', async () => {
+  setup({ enableSpareReplenish: false, recoveryGraceMs: 60_000 });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  const pty = fixture.spawns[0].pty;
+  win.webContents.send.mockClear();
+
+  fixture.aliases.set('cloud', 'cindy-rotated');
+  hostsChanged();
+  await vi.waitFor(() => expect(pty.killed).toBe(true));
+  expect(call(DEVICE_TERMINAL.STATE, win).target?.alias).toBe('cindy-rotated');
+  expect(pushed(win, DEVICE_TERMINAL.EXIT)).toEqual([
+    { generation, exit: { code: null, signal: 'alias-changed' } },
+  ]);
+});
+
+it('keeps the previous target alias when the ssh alias becomes unavailable', async () => {
+  setup({ enableSpareReplenish: false, recoveryGraceMs: 60_000 });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  const pty = fixture.spawns[0].pty;
+  win.webContents.send.mockClear();
+
+  fixture.aliases.delete('cloud');
+  hostsChanged();
+  await vi.waitFor(() => expect(pty.killed).toBe(true));
+  expect(call(DEVICE_TERMINAL.STATE, win).target?.alias).toBe('cindy-singapore');
+  expect(pushed(win, DEVICE_TERMINAL.EXIT)).toEqual([
+    { generation, exit: { code: null, signal: 'alias-changed' } },
+  ]);
+});
+
+it('leaves a local session running when ssh hosts change without an alias change', async () => {
+  setup({ enableSpareReplenish: false, recoveryGraceMs: 60_000 });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  const pty = fixture.spawns[0].pty;
+  win.webContents.send.mockClear();
+
+  hostsChanged();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(pty.killed).toBe(false);
+  expect(pushed(win, DEVICE_TERMINAL.EXIT)).toEqual([]);
+});
+
+it('ignores ssh alias changes for Host mode entries', async () => {
+  const opener = new AbortController();
+  const terminal = new AbortController();
+  const retireDocument = vi.fn();
+  const proxy = {
+    retireDocument,
+    captureEvent: () => async () => {},
+    async invoke(entry: { channel: string }) {
+      return entry.channel === DEVICE_TERMINAL.OPEN ? 'ticket' : 'instance';
+    },
+  };
+  const stream = { streamId: 'stream', signal: new AbortController().signal, subscribe: () => () => {}, terminal: vi.fn() };
+  setup({ enableSpareReplenish: false, host: {
+    stream: () => stream, proxy: () => proxy,
+    document: (sender: any) => sender === mainSender
+      ? { id: 'source', signal: opener.signal }
+      : { id: 'terminal', signal: terminal.signal },
+  } });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await call(DEVICE_TERMINAL.OPEN, { webContents: mainSender }, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  win.webContents.send.mockClear();
+
+  fixture.aliases.set('cloud', 'cindy-rotated');
+  hostsChanged();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(pushed(win, DEVICE_TERMINAL.EXIT)).toEqual([]);
+  expect(retireDocument).not.toHaveBeenCalled();
+  expect(call(DEVICE_TERMINAL.STATE, win).target?.alias).toBe('');
+});
+
+it('recovers a Host terminal inside the grace window with the same ticket and replays output', async () => {
+  const opener = new AbortController();
+  let terminalDoc = { id: 'terminal-1', controller: new AbortController() };
+  let generation = 0;
+  let opens = 0;
+  let replay: string | null = null;
+  const starts: unknown[][] = [];
+  const subscriptions: Array<{ id: string; accept: (output: any) => void }> = [];
+  const sends: unknown[] = [];
+  const proxy = {
+    retireDocument: vi.fn(),
+    captureEvent: (entry: { channel: string }, args: readonly unknown[]) => async () => { sends.push([entry.channel, args]); },
+    async invoke(entry: { channel: string }, args: readonly unknown[]) {
+      if (entry.channel === DEVICE_TERMINAL.OPEN) return 'ticket-' + ++opens;
+      starts.push([...args]);
+      if (replay !== null) subscriptions.at(-1)!.accept({ generation, instance: 'instance-1', chunk: replay });
+      return 'instance-1';
+    },
+  };
+  const stream = {
+    streamId: 'stream', signal: new AbortController().signal, subscribe: () => () => {},
+    terminal: vi.fn((id: string, _signal: AbortSignal, accept: (output: any) => void) => {
+      subscriptions.push({ id, accept });
+    }),
+  };
+  setup({ enableSpareReplenish: false, recoveryGraceMs: 60_000, host: {
+    stream: () => stream, proxy: () => proxy,
+    document: (sender: any) => sender === mainSender
+      ? { id: 'source', signal: opener.signal }
+      : { id: terminalDoc.id, signal: terminalDoc.controller.signal },
+  } });
+  await call(DEVICE_TERMINAL.OPEN, { webContents: mainSender }, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  generation = call(DEVICE_TERMINAL.STATE, win).generation;
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  expect(starts).toEqual([['ticket-1', generation, 80, 24]]);
+  expect(subscriptions.map((item) => item.id)).toEqual(['terminal-1']);
+
+  win.webContents.send.mockClear();
+  const oldFrame = win.webContents.mainFrame;
+  const previous = terminalDoc;
+  terminalDoc = { id: 'terminal-2', controller: new AbortController() };
+  previous.controller.abort();
+  win.webContents.mainFrame = {};
+  win.webContents.emit('did-start-navigation', {}, '', false, true);
+  expect(proxy.retireDocument).not.toHaveBeenCalledWith('terminal-1');
+
+  fixture.listeners.get(DEVICE_TERMINAL.WRITE)!(
+    { sender: win.webContents, senderFrame: oldFrame }, generation, 'old-document',
+  );
+  fixture.listeners.get(DEVICE_TERMINAL.WRITE)!(
+    { sender: win.webContents, senderFrame: win.webContents.mainFrame }, generation, 'detached',
+  );
+  await Promise.resolve();
+  expect(sends).toEqual([]);
+
+  replay = 'replayed-from-host';
+  await call(DEVICE_TERMINAL.START, win, generation, 100, 30);
+  expect(opens).toBe(1);
+  expect(starts).toEqual([
+    ['ticket-1', generation, 80, 24],
+    ['ticket-1', generation, 100, 30],
+  ]);
+  expect(subscriptions.map((item) => item.id)).toEqual(['terminal-1', 'terminal-2']);
+  expect(pushed(win, DEVICE_TERMINAL.DATA)).toEqual([{ generation, chunk: 'replayed-from-host' }]);
+
+  fire(DEVICE_TERMINAL.WRITE, win, generation, 'fresh');
+  await vi.waitFor(() => expect(sends).toEqual([[DEVICE_TERMINAL.WRITE, [generation, 'instance-1', 'fresh']]]));
+});
+
+it('does not recover a Host terminal after the grace window expires', async () => {
+  const opener = new AbortController();
+  let terminalDoc = { id: 'terminal-1', controller: new AbortController() };
+  let opens = 0;
+  const starts: unknown[][] = [];
+  const proxy = {
+    retireDocument: vi.fn(),
+    captureEvent: () => async () => {},
+    async invoke(entry: { channel: string }, args: readonly unknown[]) {
+      if (entry.channel === DEVICE_TERMINAL.OPEN) return 'ticket-' + ++opens;
+      starts.push([...args]);
+      return 'instance-' + starts.length;
+    },
+  };
+  const stream = {
+    streamId: 'stream', signal: new AbortController().signal, subscribe: () => () => {},
+    terminal: vi.fn(),
+  };
+  setup({ enableSpareReplenish: false, recoveryGraceMs: 20, host: {
+    stream: () => stream, proxy: () => proxy,
+    document: (sender: any) => sender === mainSender
+      ? { id: 'source', signal: opener.signal }
+      : { id: terminalDoc.id, signal: terminalDoc.controller.signal },
+  } });
+  await call(DEVICE_TERMINAL.OPEN, { webContents: mainSender }, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const generation = call(DEVICE_TERMINAL.STATE, win).generation;
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  win.webContents.send.mockClear();
+  const previous = terminalDoc;
+  terminalDoc = { id: 'terminal-2', controller: new AbortController() };
+  previous.controller.abort();
+  win.webContents.mainFrame = {};
+  win.webContents.emit('did-start-navigation', {}, '', false, true);
+  // real-wait: grace timer is real; wait past expiry to observe session end
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  expect(opens).toBe(2);
+  expect(starts.map((args) => args[0])).toEqual(['ticket-1', 'ticket-2']);
+  expect(pushed(win, DEVICE_TERMINAL.DATA)).toEqual([]);
+});
+
+it('forwards the tmux retention flag to Host start and keeps it optional when disabled', async () => {
+  const opener = new AbortController();
+  const terminal = new AbortController();
+  const invoked: unknown[][] = [];
+  const proxy = {
+    retireDocument: vi.fn(),
+    captureEvent: () => async () => {},
+    async invoke(entry: { channel: string }, args: readonly unknown[]) {
+      invoked.push([entry.channel, ...args]);
+      return entry.channel === DEVICE_TERMINAL.OPEN ? 'ticket' : 'instance';
+    },
+  };
+  const stream = { streamId: 'stream', signal: new AbortController().signal, subscribe: () => () => {}, terminal: vi.fn() };
+  setup({ enableSpareReplenish: false, host: {
+    stream: () => stream, proxy: () => proxy,
+    document: (sender: any) => sender === mainSender
+      ? { id: 'source', signal: opener.signal }
+      : { id: 'terminal', signal: terminal.signal },
+  } });
+  await call(DEVICE_TERMINAL.OPEN, { webContents: mainSender }, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24);
+  await call(DEVICE_TERMINAL.START, win, generation, 80, 24, true);
+  expect(invoked).toEqual([
+    [DEVICE_TERMINAL.OPEN, { deviceId: 'cloud', name: 'Cloud' }],
+    [DEVICE_TERMINAL.START, 'ticket', generation, 80, 24],
+    [DEVICE_TERMINAL.START, 'ticket', generation, 80, 24, true],
+  ]);
 });
