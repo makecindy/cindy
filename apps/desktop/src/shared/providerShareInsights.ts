@@ -7,9 +7,14 @@ import type { ProviderUsageDayView } from './providerShare';
 
 export const PROVIDER_SHARE_INSIGHTS_CHANNEL = 'provider-share:insights:v1';
 export const MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS = 512;
+export const PROVIDER_SHARE_CAPACITY_TIER = /^[a-z0-9-]{1,32}$/;
 
 export function isOpenAiQuotaShare(providerId: string): boolean {
   return providerId === 'openai' || /^openai-(?:sub-|[0-9a-f]{8}$)/.test(providerId);
+}
+
+export function isClaudeQuotaShare(providerId: string): boolean {
+  return /^anthropic(?:-(?:sub-)?[0-9a-f]{8})?$/.test(providerId);
 }
 
 export interface ProviderShareVisibility {
@@ -20,6 +25,7 @@ export interface ProviderShareVisibility {
 export interface ProviderShareQuotaAccount {
   state: 'ready' | 'unsupported' | 'unavailable' | 'offline' | 'needs-update' | 'unlimited';
   updatedAt: number | null;
+  capacityTier?: string;
   routing?: { models: string[]; coolingScopes: Record<string, number> };
   windows: Array<{
     kind: 'session' | 'week' | 'scoped';
@@ -82,6 +88,7 @@ const money = z.object({ amount: number, currency: z.enum(['USD', 'CNY']) });
 const quotaAccount = z.object({
   state: z.enum(['ready', 'unsupported', 'unavailable', 'offline', 'needs-update', 'unlimited']),
   updatedAt: timestamp.nullable(),
+  capacityTier: z.string().regex(PROVIDER_SHARE_CAPACITY_TIER).optional().catch(undefined),
   routing: z.object({
     models: z.array(z.string().min(1).max(256)).max(200),
     coolingScopes: z.record(z.string().max(262), timestamp)
