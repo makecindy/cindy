@@ -878,6 +878,7 @@
     "inputNotSupported": "Este computador não oferece suporte ao envio deste tipo de mensagem para a tarefa.",
     "invalidInput": "O computador recusou a mensagem porque o conteúdo é inválido.",
     "taskClearedBeforeSend": "A tarefa foi limpa ou está sendo limpa. A mensagem continua salva neste dispositivo.",
+    "pluginEngineLeadOnly": "O outro computador só aceita mensagens para esta tarefa com motor de plugin vindas do computador do Lead.",
     "taskCleared": "Esta tarefa foi limpa após você enviar a mensagem. A mensagem salva foi mantida para sua revisão.",
     "restoreFailed": "Não foi possível restaurar as mensagens salvas. Elas não foram excluídas. Reinicie o aplicativo e tente novamente.",
     "recoveryTarget": "Mantenha o computador original durante a recuperação desta tarefa. As mensagens posteriores dela continuam salvas.",

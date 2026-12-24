@@ -3454,13 +3454,14 @@ function BotGroupTimelineItem({
           {footer ? <View style={styles.topicCardReactions}>{footer}</View> : null}
           {onOpenTopicCard && replyCount > 0 ? <Pressable
             accessibilityRole="button"
-            accessibilityLabel={t('groupChat.thread.open', { count: replyCount })}
-            accessibilityHint={[replyCountLabel, ...latestReplies.map(reply => reply.author ? `${reply.author}: ${reply.summary}` : reply.summary)].join(' · ')}
+            accessibilityLabel={t('groupChat.thread.open')}
+            accessibilityValue={{ text: replyCountLabel }}
+            accessibilityHint={latestReplies.length > 0 ? latestReplies.map(reply => reply.author ? `${reply.author}: ${reply.summary}` : reply.summary).join(' · ') : undefined}
             onPress={onOpenTopicCard}
             style={({ pressed }) => [styles.topicCardReplyBlock, !footer && styles.topicCardReplyBlockAlone, pressed && styles.topicCardReplyBlockPressed]}
             testID="botGroup.topicCard.replyBar"
           >
-            <View style={styles.topicCardReplyHeader}>
+            <View style={styles.topicCardReplyHeader} testID="botGroup.topicCard.replyHeader">
               <View style={styles.topicCardFooterLeft}>
                 {message.locked
                   ? <Lock size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
@@ -3478,7 +3479,7 @@ function BotGroupTimelineItem({
                   </View>
                 ) : null}
               </View>
-              <ChevronRight size={iconSize.xs} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
+              <ChevronRight style={styles.topicCardReplyChevron} size={iconSize.xs} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
             </View>
             {latestReplies.map(reply => <View key={reply.id} style={styles.topicCardLatestReply} testID="botGroup.topicCard.latestReply">
               <View style={styles.topicCardLatestReplyAvatar} testID="botGroup.topicCard.latestReply.avatar">
@@ -3710,18 +3711,19 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   topicCardFooterPressed: { backgroundColor: colors.surfaceChip },
   topicCardReplyBar: { paddingHorizontal: spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   topicCardReplyRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 },
-  topicCardReplyBlock: { marginHorizontal: spacing.md, marginBottom: spacing.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, gap: spacing.xs + 2, borderRadius: radius.control, backgroundColor: colors.surfaceChip },
+  topicCardReplyBlock: { marginHorizontal: spacing.md, marginBottom: spacing.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, minHeight: 44, gap: spacing.xs + 2, borderRadius: radius.control, backgroundColor: colors.surfaceChip },
   topicCardReplyBlockAlone: { marginTop: spacing.xs },
   topicCardReplyBlockPressed: { opacity: 0.72 },
-  topicCardReplyHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, minHeight: lineHeight.bodySmall },
+  topicCardReplyHeader: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: spacing.sm, rowGap: spacing.xs, minHeight: lineHeight.bodySmall },
+  topicCardReplyChevron: { marginStart: 'auto' },
   topicCardLatestReply: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs + 2, minWidth: 0 },
   topicCardLatestReplyAvatar: { flexShrink: 0 },
   topicCardLatestReplyAuthor: { flexShrink: 1, maxWidth: '40%', fontSize: typeScale.footnote, lineHeight: lineHeight.caption, color: colors.textPrimary, fontWeight: fontWeight.semibold },
   topicCardLatestReplyText: { flex: 1, minWidth: 0, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   topicCardLatestReplyTime: { flexShrink: 0, maxWidth: '30%', color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontVariant: ['tabular-nums'] },
   topicCardFooterLeft: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs, flexShrink: 1 },
-  topicCardFooterCount: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold, fontVariant: ['tabular-nums'] },
-  topicCardFooterLabel: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+  topicCardFooterCount: { flexShrink: 1, color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold, fontVariant: ['tabular-nums'] },
+  topicCardFooterLabel: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   lockedBadge: { flexDirection: 'row', alignItems: 'center', gap: 3, borderRadius: radius.pill, paddingHorizontal: spacing.xs + 2, paddingVertical: 1, backgroundColor: colors.surfaceChip },
   lockedBadgeText: { color: colors.textSecondary, fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium },
   lockedBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, backgroundColor: colors.surfaceElevated },
