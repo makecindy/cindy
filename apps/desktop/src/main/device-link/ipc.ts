@@ -2833,7 +2833,8 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     getSelfDeviceId: () => getSelfDeviceId(),
     listAccountDevices: async () => readWolDirectorySnapshotForListResult(await handleListDevices(deps)),
     invokePeerWol: async (deviceId, request) => {
-      const result = await deps.invoke(deviceId, WOL_WAKE_CHANNEL, [request], { background: true });
+      const background = request.op === 'profile' || request.op === 'probe';
+      const result = await deps.invoke(deviceId, WOL_WAKE_CHANNEL, [request], { background });
       if (result.ok) return result.result;
       throw Object.assign(new Error(result.error.message || result.error.code), {
         code: result.error.code,
