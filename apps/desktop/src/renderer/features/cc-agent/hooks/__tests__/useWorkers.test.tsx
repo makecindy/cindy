@@ -960,6 +960,20 @@ describe('useWorkers / worker projection store', () => {
     expect(activeProbe).toHaveBeenCalledTimes(1);
   });
 
+  it('still returns an older overlapping settings success when only a newer success settled first', async () => {
+    let resolveOlder!: (value: unknown) => void;
+    const olderRead = readCollaborationSettingsForDevice(
+      'dev-overlap-success',
+      () => new Promise<unknown>((resolve) => { resolveOlder = resolve; }),
+    );
+    expect(
+      await readCollaborationSettingsForDevice('dev-overlap-success', async () => ({ workerHardLimit: 9 })),
+    ).toEqual({ workerHardLimit: 9 });
+
+    resolveOlder({ workerHardLimit: 8 });
+    expect(await olderRead).toEqual({ workerHardLimit: 8 });
+  });
+
   it('ignores a late settings success from an older epoch and preserves unrelated denied peers across bounded eviction', async () => {
     const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
     const reopenListeners = new Set<(payload: { deviceId: string }) => void>();

@@ -210,12 +210,14 @@ function useOrcaSettingsReadGate(params: OrcaSettingsReadScope & { source: 'team
   const lastWarnTagRef = useRef<string | null>(null);
   const readSeqRef = useRef(0);
   const settledSeqRef = useRef(0);
+  const barrierSeqRef = useRef(0);
   const currentScope: OrcaSettingsReadScope = { maker, deviceId, connectionEpoch };
   if (!sameOrcaSettingsScope(scopeRef.current, currentScope)) {
     scopeRef.current = currentScope;
     deniedRef.current = null;
     lastWarnTagRef.current = null;
     settledSeqRef.current = readSeqRef.current;
+    barrierSeqRef.current = readSeqRef.current;
   }
 
   const read = useCallback((options: { force: boolean }): Promise<unknown> => {
@@ -230,10 +232,12 @@ function useOrcaSettingsReadGate(params: OrcaSettingsReadScope & { source: 'team
     return Promise.resolve()
       .then(() => attempt.maker.orca.getCollaborationSettings?.())
       .then((value) => {
-        if (!sameOrcaSettingsScope(scopeRef.current, attempt) || ticket <= settledSeqRef.current) return null;
-        settledSeqRef.current = ticket;
-        deniedRef.current = null;
-        lastWarnTagRef.current = null;
+        if (!sameOrcaSettingsScope(scopeRef.current, attempt) || ticket <= barrierSeqRef.current) return null;
+        if (ticket > settledSeqRef.current) {
+          settledSeqRef.current = ticket;
+          deniedRef.current = null;
+          lastWarnTagRef.current = null;
+        }
         return value;
       })
       .catch((error) => {
@@ -243,6 +247,7 @@ function useOrcaSettingsReadGate(params: OrcaSettingsReadScope & { source: 'team
           const warnTag = `${denied ? 'denied' : 'transient'}:${code}`;
           if (denied && ticket > settledSeqRef.current) {
             settledSeqRef.current = ticket;
+            barrierSeqRef.current = ticket;
             deniedRef.current = { ...attempt, until: Date.now() + ORCA_SETTINGS_DENIAL_COOLDOWN_MS };
           }
           if (lastWarnTagRef.current !== warnTag) {

@@ -126,10 +126,15 @@ const DETERMINISTIC_SETTINGS_DENIAL_CODES: ReadonlySet<string> = new Set([
 ]);
 
 const deniedSettingsUntil = new Map<string, number>();
-const settledSettingsTicket = new Map<string, number>();
+interface SettingsSettlement {
+  ticket: number;
+  barrier: number;
+}
+
+const settledSettingsTicket = new Map<string, SettingsSettlement>();
 const lastSettingsFailureTag = new Map<string, string>();
 let settingsTicketCounter = 0;
-let settledSettingsTicketFloor = 0;
+let settledSettingsFloor: SettingsSettlement = { ticket: 0, barrier: 0 };
 let observedSettingsDeviceLink: unknown;
 let detachSettingsLinkWatch: (() => void) | null = null;
 
@@ -151,27 +156,35 @@ function setBoundedPeerEntry<T>(
   map.set(deviceId, value);
 }
 
-function getSettledSettingsTicket(deviceId: string): number {
-  return settledSettingsTicket.get(deviceId) ?? settledSettingsTicketFloor;
+function getSettingsSettlement(deviceId: string): SettingsSettlement {
+  return settledSettingsTicket.get(deviceId) ?? settledSettingsFloor;
 }
 
-function settleSettingsPeer(deviceId: string, ticket: number): void {
-  setBoundedPeerEntry(settledSettingsTicket, deviceId, ticket, (evictedTicket) => {
-    settledSettingsTicketFloor = Math.max(settledSettingsTicketFloor, evictedTicket);
+function settleSettingsPeer(deviceId: string, ticket: number, blocksOlderSuccess: boolean): void {
+  const current = getSettingsSettlement(deviceId);
+  const next: SettingsSettlement = {
+    ticket: Math.max(current.ticket, ticket),
+    barrier: blocksOlderSuccess ? Math.max(current.barrier, ticket) : current.barrier,
+  };
+  setBoundedPeerEntry(settledSettingsTicket, deviceId, next, (evicted) => {
+    settledSettingsFloor = {
+      ticket: Math.max(settledSettingsFloor.ticket, evicted.ticket),
+      barrier: Math.max(settledSettingsFloor.barrier, evicted.barrier),
+    };
   });
 }
 
 function invalidateSettingsPeer(deviceId: string): void {
   if (!deviceId) return;
   settingsTicketCounter += 1;
-  settleSettingsPeer(deviceId, settingsTicketCounter);
+  settleSettingsPeer(deviceId, settingsTicketCounter, true);
   deniedSettingsUntil.delete(deviceId);
   lastSettingsFailureTag.delete(deviceId);
 }
 
 function resetAllSettingsPeers(): void {
   settingsTicketCounter += 1;
-  settledSettingsTicketFloor = settingsTicketCounter;
+  settledSettingsFloor = { ticket: settingsTicketCounter, barrier: settingsTicketCounter };
   settledSettingsTicket.clear();
   deniedSettingsUntil.clear();
   lastSettingsFailureTag.clear();
@@ -232,12 +245,20 @@ function isSettingsPeerCoolingDown(deviceId: string): boolean {
   return true;
 }
 
-function isSettingsAttemptCurrent(
+function isSettingsSuccessCurrent(
   deviceId: string,
   ownerGen: DataOwnerGeneration,
   ticket: number,
 ): boolean {
-  return isDataOwnerGenerationCurrent(ownerGen) && ticket > getSettledSettingsTicket(deviceId);
+  return isDataOwnerGenerationCurrent(ownerGen) && ticket > getSettingsSettlement(deviceId).barrier;
+}
+
+function isSettingsDenialCurrent(
+  deviceId: string,
+  ownerGen: DataOwnerGeneration,
+  ticket: number,
+): boolean {
+  return isDataOwnerGenerationCurrent(ownerGen) && ticket > getSettingsSettlement(deviceId).ticket;
 }
 
 function classifySettingsError(error: unknown): { code: string; denied: boolean } {
@@ -254,9 +275,11 @@ function classifySettingsError(error: unknown): { code: string; denied: boolean 
 }
 
 function markSettingsPeerSucceeded(deviceId: string, ticket: number): void {
-  deniedSettingsUntil.delete(deviceId);
-  lastSettingsFailureTag.delete(deviceId);
-  settleSettingsPeer(deviceId, ticket);
+  if (ticket > getSettingsSettlement(deviceId).ticket) {
+    deniedSettingsUntil.delete(deviceId);
+    lastSettingsFailureTag.delete(deviceId);
+  }
+  settleSettingsPeer(deviceId, ticket, false);
 }
 
 export async function readCollaborationSettingsForDevice(
@@ -275,7 +298,7 @@ export async function readCollaborationSettingsForDevice(
   try {
     const result = await read();
     if (deviceId) {
-      if (!isSettingsAttemptCurrent(deviceId, ownerGen, ticket)) return null;
+      if (!isSettingsSuccessCurrent(deviceId, ownerGen, ticket)) return null;
       markSettingsPeerSucceeded(deviceId, ticket);
       return result;
     }
@@ -286,10 +309,10 @@ export async function readCollaborationSettingsForDevice(
     const { code, denied } = classifySettingsError(error);
     const shouldRecord = !deviceId
       ? isDataOwnerGenerationCurrent(ownerGen)
-      : isSettingsAttemptCurrent(deviceId, ownerGen, ticket);
+      : isSettingsDenialCurrent(deviceId, ownerGen, ticket);
     if (shouldRecord) {
       if (deviceId && denied) {
-        settleSettingsPeer(deviceId, ticket);
+        settleSettingsPeer(deviceId, ticket, true);
         setBoundedPeerEntry(deniedSettingsUntil, deviceId, nowMs() + SETTINGS_DENIAL_COOLDOWN_MS);
       }
       const failureTag = `${denied ? 'denied' : 'transient'}:${code}`;
