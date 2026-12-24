@@ -15,8 +15,8 @@ import {
 } from "./mobileDebugFiles";
 import { getMobileMarkdownRenderMetrics } from "../session/mobileMarkdownRenderMetrics";
 import { getMobileMessageWebViewMetrics } from "../session/mobileMessageWebViewMetrics";
-import { recordLoopLag, recordUiThreadLag, setJankMetricsEnabled, setRuntimeHealthSource, takeJankMetrics, takeSyncWorkMetrics } from "./jankMetrics";
-import { readRuntimeHealthMetrics } from "./runtimeHealth";
+import { recordLoopLag, recordUiThreadLag, setJankMetricsEnabled, setRuntimeHealthSource, takeJankMetrics, takeLoopWork, takeSyncWorkMetrics } from "./jankMetrics";
+import { readGcTotals, readRuntimeHealthMetrics } from "./runtimeHealth";
 import { createUiThreadProbe, createWorkletUiPing, UI_THREAD_STALL_MS } from "./uiThreadProbe";
 import {
   MAX_DIAGNOSTIC_EVENTS,
@@ -25,12 +25,14 @@ import {
   type DiagnosticEvent,
 } from "./diagnosticEvents";
 import {
+  type LaunchJsCrashRecord,
   type NativeCrashRecord,
   clearStoredCrashDiagnostics,
   readStoredCrashDiagnostics,
 } from "./nativeCrashDiagnostics";
 
 const LOOP_LAG_SAMPLE_MS = 250;
+const LOOP_STALL_MS = 500;
 const KEY = "cindy.mobile.localDiagnostics.v1";
 const DEFAULT_ENABLED = process.env.EXPO_PUBLIC_CINDY_DIAGNOSTICS === "1";
 let enabled = false;
@@ -176,6 +178,23 @@ function projectNativeCrash(crash: NativeCrashRecord): DiagnosticEvent | null {
   }], crash.timestampMs);
 }
 
+function launchJsCrashFields(crash: LaunchJsCrashRecord): Record<string, number | string> {
+  return {
+    kind: crash.kind,
+    name: crash.name,
+    stage: crash.stage === "runtime" ? "runtime" : "launch",
+    ...(crash.component ? { component: crash.component } : {}),
+    ...(crash.reason ? { reason: crash.reason } : {}),
+    ...(crash.source ? { source: crash.source } : {}),
+    ...(crash.line1 !== undefined ? { line1: crash.line1 } : {}),
+    ...(crash.column1 !== undefined ? { column1: crash.column1 } : {}),
+    ...(crash.line2 !== undefined ? { line2: crash.line2 } : {}),
+    ...(crash.column2 !== undefined ? { column2: crash.column2 } : {}),
+    ...(crash.line3 !== undefined ? { line3: crash.line3 } : {}),
+    ...(crash.column3 !== undefined ? { column3: crash.column3 } : {}),
+  };
+}
+
 async function storedCrashDiagnosticEvents(): Promise<DiagnosticEvent[]> {
   try {
     const stored = await readStoredCrashDiagnostics();
@@ -185,23 +204,7 @@ async function storedCrashDiagnosticEvents(): Promise<DiagnosticEvent[]> {
       if (event) projected.push(event);
     }
     for (const crash of stored.launchJsCrashes) {
-      const event = projectDiagnostic(
-        [
-          "js error",
-          {
-            kind: crash.kind,
-            name: crash.name,
-            stage: "launch",
-            ...(crash.line1 !== undefined ? { line1: crash.line1 } : {}),
-            ...(crash.column1 !== undefined ? { column1: crash.column1 } : {}),
-            ...(crash.line2 !== undefined ? { line2: crash.line2 } : {}),
-            ...(crash.column2 !== undefined ? { column2: crash.column2 } : {}),
-            ...(crash.line3 !== undefined ? { line3: crash.line3 } : {}),
-            ...(crash.column3 !== undefined ? { column3: crash.column3 } : {}),
-          },
-        ],
-        crash.timestampMs,
-      );
+      const event = projectDiagnostic(["js error", launchJsCrashFields(crash)], crash.timestampMs);
       if (event) projected.push(event);
     }
     return projected;
@@ -403,20 +406,7 @@ export async function exportDiagnostics(): Promise<void> {
         const line = serializeMobileDebugRecord(
           "error",
           "lifecycle",
-          [
-            "js error",
-            {
-              kind: crash.kind,
-              name: crash.name,
-              stage: "launch",
-              ...(crash.line1 !== undefined ? { line1: crash.line1 } : {}),
-              ...(crash.column1 !== undefined ? { column1: crash.column1 } : {}),
-              ...(crash.line2 !== undefined ? { line2: crash.line2 } : {}),
-              ...(crash.column2 !== undefined ? { column2: crash.column2 } : {}),
-              ...(crash.line3 !== undefined ? { line3: crash.line3 } : {}),
-              ...(crash.column3 !== undefined ? { column3: crash.column3 } : {}),
-            },
-          ],
+          ["js error", launchJsCrashFields(crash)],
           crash.timestampMs,
         );
         file.writeSync(line, { append: true });
@@ -523,7 +513,12 @@ export function startLocalDiagnostics(): () => void {
     if (loopTimer !== undefined) return;
     loopTimer = setInterval(() => {
       const sampledAt = performance.now();
-      recordLoopLag(Math.max(0, sampledAt - lastLoopSample - LOOP_LAG_SAMPLE_MS));
+      const lagMs = Math.max(0, sampledAt - lastLoopSample - LOOP_LAG_SAMPLE_MS);
+      recordLoopLag(lagMs);
+      const work = takeLoopWork(readGcTotals(), getMobileMarkdownRenderMetrics().renderItemRebuildCount);
+      if (lagMs >= LOOP_STALL_MS) {
+        mobileDebugLog("warn", "performance", "loop stall", { lagMs: Math.round(lagMs), ...work });
+      }
       lastLoopSample = sampledAt;
     }, LOOP_LAG_SAMPLE_MS);
   };

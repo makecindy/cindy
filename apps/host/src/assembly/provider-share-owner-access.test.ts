@@ -179,6 +179,7 @@ test('real share lifecycle opens only its own active roster and stops authorizin
 test('a replacement member with the same ids cannot receive the earlier response', async t => {
   const f = setup(t);
   await f.lifecycle.start();
+  await f.visibility.set(provider, { quota: false }, () => {});
   const previous = await f.port.insights(peer, request);
   const pending = Promise.withResolvers<void>();
   await f.visibility.set(provider, { quota: true }, () => {});

@@ -41,7 +41,10 @@ vi.mock('electron', async (importOriginal) => {
   } };
 });
 
-vi.mock('../../secrets/providerSecretStore.js', () => ({ readCustomMcpToken: () => null }));
+vi.mock('../../secrets/providerSecretStore.js', () => ({
+  readCustomMcpToken: () => null,
+  customMcpOAuthStorage: () => ({ read: () => '', write: vi.fn() }),
+}));
 
 const CREATE_SQL = `
   CREATE TABLE custom_mcp_servers (
@@ -102,6 +105,21 @@ afterEach(() => {
 });
 
 describe('mcp:custom:* CRUD handlers', () => {
+  it('only authorizes from a trusted local renderer and refreshes tools on success', async () => {
+    const harness = new IpcHarness();
+    const authorizeMcp = vi.fn(async () => {});
+    const deps = makeDeps({ authorizeMcp });
+    registerMcpHandlers(harness, deps);
+    const { id, url, transport } = validConfig;
+    const input = { id, url, transport };
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('PERMISSION_DENIED'); });
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_AUTHORIZE, input)).rejects.toThrow('PERMISSION_DENIED');
+    expect(authorizeMcp).not.toHaveBeenCalled();
+    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_AUTHORIZE, input)).toBe(true);
+    expect(authorizeMcp).toHaveBeenCalledOnce();
+    expect(deps.refreshProviders).toHaveBeenCalledOnce();
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+  });
   it('rejects untrusted duplicate reads and writes before accessing preferences', async () => {
     const harness = new IpcHarness();
     const deps = makeDeps({ listDuplicates: vi.fn(), chooseDuplicate: vi.fn() });

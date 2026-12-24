@@ -13,16 +13,33 @@ import {
 
 import type { AgentCapabilities, ModelDescriptor } from '@/hooks/useAgentCapabilities';
 import { isSubscriptionDirectModel } from '../../shared/subscriptionModels';
+import { findContextWindowModels, resolveConfiguredContextWindowValue } from '../../shared/sessionContextWindow';
 
 export function resolveProviderModelContextWindow(params: {
   providers: ProviderView[];
   providerId: string;
   modelId: string;
   agentKind: AgentKind;
+  sessionBudget?: number | null;
+  modelLimit?: number | null;
+  effectiveWindow?: boolean;
 }): number | undefined {
-  const { providers, providerId, modelId, agentKind } = params;
+  const { providers, providerId, modelId, agentKind, sessionBudget, modelLimit, effectiveWindow } = params;
   const provider = providersForAgent(providers, agentKind).find((entry) => entry.id === providerId);
-  return findCatalogModel(provider, modelId, agentKind)?.contextWindow;
+  const model = findCatalogModel(provider, modelId, agentKind);
+  if (effectiveWindow === false || agentKind === 'pi') return model?.contextWindow;
+  const rows = providers
+    .filter((entry) => entry.id === providerId && entry.routing?.[agentKind]?.disabled !== true)
+    .flatMap((entry) => findContextWindowModels(entry, agentKind, modelId));
+  const resolvedModelLimit = modelLimit !== undefined ? modelLimit : rows[0]?.contextWindowOverride;
+  return resolveConfiguredContextWindowValue({
+    catalog: { providers },
+    agent: agentKind,
+    sourceProviderId: providerId,
+    modelId,
+    sessionBudget,
+    modelLimit: resolvedModelLimit,
+  }) ?? undefined;
 }
 
 export function resolveProviderModelEfforts(params: {
