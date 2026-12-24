@@ -7036,6 +7036,7 @@
           "noAuthDb": "没有找到可复制的浏览器登录数据。请先在日常浏览器中登录，或关闭「使用我的浏览器登录态」后在 Agent 专用浏览器中登录。",
           "copyFailed": "无法复制浏览器登录态。请彻底退出日常浏览器后重试，或关闭「使用我的浏览器登录态」。",
           "headlessForbidden": "Agent 专用浏览器处于无界面模式时无法使用你的浏览器登录态。",
+          "statusUnavailable": "浏览器服务异常，请重试。",
           "stopFailed": "请彻底关闭 Agent 专用浏览器，然后重试。",
           "appBoundEncryptionUnsupported": "Windows 已使用应用绑定加密保护这些浏览器登录态，Cindy 无法复制。请关闭「使用我的浏览器登录态」，打开 Agent 专用浏览器并在其中登录一次。"
         },
@@ -19216,6 +19217,7 @@
     "cindyServiceUnavailable": "Cindy 官方语音服务暂不可用，请检查网络或切换服务来源。",
     "asrServiceUnavailable": "语音识别服务连接失败，请检查网络或稍后重试。",
     "emptyTranscript": "检测到了语音，但没有识别出文字，请重试。",
+    "noSoundDetectedCheckMicrophone": "没有检测到声音，请检查麦克风是否已开启并选对设备，然后重试。",
     "speakerFiltered": "已忽略其他人的声音",
     "connectionInterrupted": "语音连接中断了，请检查网络后重试。",
     "recognitionStalled": "语音识别没有继续返回结果，请重试。",
@@ -25283,6 +25285,8 @@
         "invalid": "有设置需要修正。",
         "conflict": "这个常用团队已在别处更新。",
         "writeFailed": "无法保存常用团队。",
+        "clearExecutionDevice": "改由 SSH 主机运行",
+        "clearCompanion": "移除伙伴",
         "fix": {
           "executionDevice": "请检查这个成员的运行电脑。",
           "companion": "请检查选中的伙伴。",

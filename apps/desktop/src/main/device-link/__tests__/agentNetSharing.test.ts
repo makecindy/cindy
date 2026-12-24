@@ -82,6 +82,8 @@ import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAg
   waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing,
   agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
+import { forgetSharedTaskList, sharedTaskApi } from '../sharedTaskApi.js';
+import { executeSharedTaskAccountCommand } from '../sharedTaskAccountCore.js';
 import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 import { exportProviderShareRoster } from '../providerShareRosterExport.js';
 import { onProviderShareAuthorityObservation } from '../providerShareListContinuity.js';
@@ -2630,6 +2632,43 @@ it('identifies only the current guest host before the origin has ever listed the
   await expect(list()).resolves.toMatchObject({ sharedTasks: [], pendingGuestPeers: new Set([peer]) });
   retireAgentNetSharingGuest('shared-task', receipt.resourceId);
   await expect(list()).resolves.not.toHaveProperty('pendingGuestPeers');
+});
+
+it('keeps only the guest flagged unavailable by its own origin across refresh and restart', async () => {
+  const row = { sharedTaskId: 'pending-task', sessionId: 'remote-session', hostDeviceId: 'remote-host',
+    ownerAccountId: 'remote-owner', title: 'Pending', revision: 1 };
+  const peer = sharedTaskHostPeer(row.sharedTaskId, row.hostDeviceId);
+  const missing = { sharedTasks: [], unavailableSharedTaskIds: [row.sharedTaskId] };
+  let page: Record<string, unknown> = missing;
+  const joins = [row.sharedTaskId, 'removed-task'];
+  state.http.mockImplementation(async (url: string) => {
+    if (url.endsWith('/join')) return Response.json({ sharedTaskId: joins.shift(), memberId: 'member', status: 'joined', created: true });
+    if (url.endsWith('/leave')) return Response.json({ memberId: 'member', status: 'left' });
+    return Response.json(isFriendSharingOrigin(url) ? page : { sharedTasks: [], unavailableSharedTaskIds: ['removed-task'] });
+  });
+  for (const resourceId of [...joins]) {
+    const invitation = buildAgentNetSharingInvitation({ v: 3, kind: 'shared-task', resourceId, invitation: randomBytes(32).toString('base64url'),
+      networkId: 'private:remote', rootPublicKey: state.api.rootPublicKey, hostDeviceId: row.hostDeviceId, region: 'global' }, FRIEND_SHARING_ORIGIN);
+    await sharedTaskApi.join(invitation, 'Guest');
+  }
+  const list = () => {
+    forgetSharedTaskList();
+    return executeSharedTaskAccountCommand({ action: 'list', includePendingGuests: true }, sharedTaskApi, 'account-owner-a');
+  };
+  const pending = await list();
+  expect(agentNetSharingRoute('shared-task', 'removed-task')?.retired).toBe(true);
+  expect(agentNetSharingRoute('shared-task', row.sharedTaskId)?.retired).toBe(false);
+  expect(pending).toEqual({ sharedTasks: [], pendingGuestPeers: [peer] });
+  page = { sharedTasks: [row] };
+  await expect(list()).resolves.toEqual({ sharedTasks: [row], pendingGuestPeers: [] });
+  page = missing;
+  await expect(list()).resolves.toEqual({ sharedTasks: [row], pendingGuestPeers: [] });
+  stopAgentNetSharing();
+  await expect(list()).resolves.toEqual({ sharedTasks: [], pendingGuestPeers: [peer] });
+  await sharedTaskApi.leave(row.sharedTaskId);
+  await expect(list()).resolves.toEqual({ sharedTasks: [], pendingGuestPeers: [] });
+  expect(agentNetSharingRoute('shared-task', row.sharedTaskId)?.retired).toBe(true);
+  expect(state.http.mock.calls.filter(([url]) => url.endsWith('/join'))).toHaveLength(2);
 });
 
 it('keeps a joined guest task listed as unavailable while its origin returns an incomplete list, and retires it once a complete list omits it', async () => {

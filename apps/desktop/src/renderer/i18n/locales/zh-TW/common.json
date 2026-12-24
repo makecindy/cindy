@@ -7036,6 +7036,7 @@
           "noAuthDb": "找不到可複製的瀏覽器登入資料。請先在日常瀏覽器中登入，或關閉「使用我的瀏覽器登入狀態」後在 Agent 專用瀏覽器中登入。",
           "copyFailed": "無法複製瀏覽器登入狀態。請完全結束日常瀏覽器後再試，或關閉「使用我的瀏覽器登入狀態」。",
           "headlessForbidden": "Agent 專用瀏覽器以無介面模式執行時，無法使用你的瀏覽器登入狀態。",
+          "statusUnavailable": "瀏覽器服務異常，請再試一次。",
           "stopFailed": "請完全關閉 Agent 專用瀏覽器，然後再試。",
           "appBoundEncryptionUnsupported": "Windows 已使用應用程式繫結加密保護這些瀏覽器登入狀態，Cindy 無法複製。請關閉「使用我的瀏覽器登入狀態」，開啟 Agent 專用瀏覽器並在其中登入一次。"
         },
@@ -19216,6 +19217,7 @@
     "cindyServiceUnavailable": "Cindy 官方語音服務暫不可用，請檢查網路或切換服務來源。",
     "asrServiceUnavailable": "語音辨識服務連線失敗，請檢查網路或稍後重試。",
     "emptyTranscript": "偵測到語音，但沒有辨識出文字，請重試。",
+    "noSoundDetectedCheckMicrophone": "沒有偵測到聲音，請檢查麥克風是否已開啟並選對裝置，然後重試。",
     "speakerFiltered": "已忽略其他人的聲音",
     "connectionInterrupted": "語音連線中斷了，請檢查網路後重試。",
     "recognitionStalled": "語音辨識沒有繼續傳回結果，請重試。",
@@ -25280,6 +25282,8 @@
         "invalid": "有設定需要修正。",
         "conflict": "這組常用團隊已在別處更新。",
         "writeFailed": "無法儲存團隊變更。",
+        "clearExecutionDevice": "改由 SSH 主機執行",
+        "clearCompanion": "移除夥伴",
         "fix": {
           "executionDevice": "請檢查這個成員的執行裝置。",
           "companion": "請檢查選中的夥伴。",

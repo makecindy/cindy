@@ -7177,6 +7177,7 @@
           "noAuthDb": "Nenhum dado de login do navegador foi encontrado para copiar. Entre primeiro no seu navegador habitual ou desative “Usar meus logins do navegador” e entre no navegador do Agent.",
           "copyFailed": "Não foi possível copiar seus logins do navegador. Feche completamente seu navegador habitual e tente novamente ou desative “Usar meus logins do navegador”.",
           "headlessForbidden": "Seus logins do navegador não podem ser usados enquanto o navegador do Agent estiver em modo headless.",
+          "statusUnavailable": "O serviço do navegador está indisponível. Tente novamente.",
           "stopFailed": "Feche completamente o navegador do Agent e tente novamente.",
           "appBoundEncryptionUnsupported": "O Windows protege esses logins do navegador com App-Bound Encryption, então Cindy não pode copiá-los. Desative “Usar meus logins do navegador”, abra o navegador do Agent e entre uma vez."
         },
@@ -19498,6 +19499,7 @@
     "cindyServiceUnavailable": "O serviço de voz do Cindy está indisponível. Verifique sua rede ou altere a fonte do serviço.",
     "asrServiceUnavailable": "O serviço de reconhecimento de voz não conseguiu conectar. Verifique sua rede e tente novamente.",
     "emptyTranscript": "Foi detectada fala, mas nenhum texto foi reconhecido. Tente novamente.",
+    "noSoundDetectedCheckMicrophone": "Nenhum som foi detectado. Verifique se o microfone está ligado e se o microfone certo está selecionado e tente novamente.",
     "speakerFiltered": "Voz de outra pessoa ignorada",
     "connectionInterrupted": "A conexão de voz foi interrompida. Verifique sua rede e tente novamente.",
     "recognitionStalled": "O reconhecimento de voz parou de retornar resultados. Tente novamente.",
@@ -25712,6 +25714,8 @@
         "invalid": "Algumas configurações precisam de atenção.",
         "conflict": "Esta equipe salva foi atualizada em outro lugar.",
         "writeFailed": "Não foi possível salvar as alterações na equipe.",
+        "clearExecutionDevice": "Executar no host SSH",
+        "clearCompanion": "Remover amigo",
         "fix": {
           "executionDevice": "Verifique o computador em que este membro é executado.",
           "companion": "Verifique o amigo selecionado.",
