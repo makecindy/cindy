@@ -25,24 +25,31 @@ export function configuredEngineRoot(): string {
   }
 }
 
+function checkOwnership(root: string): boolean {
+  const ownership = path.join(root, marker);
+  const owned = fs.lstatSync(ownership, { throwIfNoEntry: false })?.isFile();
+  for (const name of reserved) {
+    const entry = fs.lstatSync(path.join(root, name), { throwIfNoEntry: false });
+    if (entry && (!owned || !entry.isDirectory())) throw new Error('Directory conflict');
+  }
+  return !!owned;
+}
+
 let active: string | undefined;
 export function engineRoot(kind?: string): string {
   if (kind === 'pi') return app.getPath('userData');
   active ??= configuredEngineRoot();
-  return active || app.getPath('userData');
+  if (!active) return app.getPath('userData');
+  // A removable drive can be replaced while the configured path stays the same.
+  if (!checkOwnership(active)) throw new Error('Managed engine directory marker missing');
+  return active;
 }
 
 export function saveEngineRoot(directory: string): void {
   const root = normalize(directory);
   if (root) {
     fs.accessSync(root, fs.constants.W_OK | fs.constants.X_OK);
-    const ownership = path.join(root, marker);
-    const owned = fs.lstatSync(ownership, { throwIfNoEntry: false })?.isFile();
-    for (const name of reserved) {
-      const entry = fs.lstatSync(path.join(root, name), { throwIfNoEntry: false });
-      if (entry && (!owned || !entry.isDirectory())) throw new Error('Directory conflict');
-    }
-    if (!owned) fs.writeFileSync(ownership, '', { flag: 'wx' });
+    if (!checkOwnership(root)) fs.writeFileSync(path.join(root, marker), '', { flag: 'wx' });
   }
   const file = settingsFile();
   const temp = file + '.' + randomUUID();

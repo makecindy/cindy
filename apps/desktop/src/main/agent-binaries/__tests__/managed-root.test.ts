@@ -110,3 +110,29 @@ it('chooses before first install and rejects a conflicting folder without replac
   expect(() => settings.saveEngineRoot(state.userData)).toThrow();
   expect(settings.configuredEngineRoot()).toBe(root);
 });
+
+it.each(['claude-code', 'codex'] as const)('protects unrelated files when the %s root is replaced', async kind => {
+  state.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-swap-'));
+  const root = path.join(state.userData, '引擎 目录');
+  fs.mkdirSync(root);
+  (await import('../managed-root.js')).selectInitialEngineRoot(root);
+  fs.renameSync(root, root + '-original');
+  const { installSubdir, binaryName } = (await import('../binaryStatus.js')).AGENT_BINARY_LAYOUT[kind];
+  const photos = path.join(root, installSubdir, 'photos');
+  fs.mkdirSync(photos, { recursive: true });
+  // reset-modules: 模拟换盘后重启，配置仍指向同名目录。
+  vi.resetModules();
+  const binaries = await import('../index.js');
+  const binary = path.join(root, installSubdir, '2.0.0', binaryName);
+  const cleanup = await binaries.cleanupObsoleteVersions(kind, binary).catch(error => error);
+  expect(fs.existsSync(photos)).toBe(true);
+  expect(cleanup).toBeInstanceOf(Error);
+  const settings = await import('../managed-root.js');
+  expect(() => settings.engineRoot(kind)).toThrow();
+  fs.renameSync(root, root + '-replacement');
+  fs.renameSync(root + '-original', root);
+  expect(settings.engineRoot(kind)).toBe(root);
+  fs.renameSync(root, root + '-original');
+  expect(() => settings.engineRoot(kind)).toThrow();
+  settings.selectInitialEngineRoot('');
+});
