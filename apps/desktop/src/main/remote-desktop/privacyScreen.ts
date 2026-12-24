@@ -205,7 +205,7 @@ export class PrivacyScreen {
           if (!window.isDestroyed()) {
             window.setIgnoreMouseEvents(true);
             window.setFocusable(false);
-            configureMacPrivacyMask(window, false);
+            configureMacPrivacyMask(window, this.lowered);
           }
           await resumeInput?.();
           resumeInput = undefined;

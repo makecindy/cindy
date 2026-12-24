@@ -318,6 +318,8 @@ function RemoteAttachmentBody({
           value.mimeType ?? "application/octet-stream",
           name,
           abort.signal,
+          undefined,
+          { preview: true },
         );
         if (!owned) throw new Error("PREVIEW_DOWNLOAD_FAILED");
         if (abort.signal.aborted) {

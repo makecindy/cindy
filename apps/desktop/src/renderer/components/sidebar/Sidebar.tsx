@@ -1,6 +1,6 @@
-import { useHeaderProjectMenu, useProjectSettings } from '@/state/headerProjectMenu';
+import { invalidateProjectFolderPick, useHeaderProjectMenu, useProjectFolderRegistration, useProjectSettings } from '@/state/headerProjectMenu';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -77,8 +77,11 @@ export function Sidebar({
   const isPeek = peekState != null;
   const headerProjectMenu = useHeaderProjectMenu();
   const projectSettings = useProjectSettings();
+  const projectFolderRegistration = useProjectFolderRegistration();
+  useLayoutEffect(() => invalidateProjectFolderPick, []);
   const shouldMountFeatureContent =
-    forceMountFeatureContent || !!headerProjectMenu || !!projectSettings || !isSecondaryWindow() || !isCollapsed || isPeek;
+    forceMountFeatureContent || !!headerProjectMenu || !!projectSettings || !!projectFolderRegistration ||
+    !isSecondaryWindow() || !isCollapsed || isPeek;
 
   const prevIsPeekRef = useRef(isPeek);
   const justLeftPeek = prevIsPeekRef.current && !isPeek;

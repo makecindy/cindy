@@ -3,6 +3,7 @@ import { normalizeDbAgentKind } from '../../shared/agentKindConversion';
 import type { ContextWindowSession } from '../../shared/sessionContextWindow';
 import type { SessionReference } from '../../shared/sessionReference.js';
 import type { DbClient } from './client/DbClient';
+import { withSyncReadBatch } from '../readBatchScope.js';
 import { sessions } from './schema';
 import { projectSessionReadResult, selectImAttachedSessionIds, selectSessionsByIds } from './sessionQueries';
 
@@ -14,14 +15,24 @@ export function projectSessionBatch(
   [rows, attachedIds]: Awaited<ReturnType<typeof readSessionBatch>>,
   resolveContextWindow?: (session: ContextWindowSession) => number | null,
 ) {
-  return rows.map((row) => {
-    const projected = projectSessionReadResult(row, resolveContextWindow);
-    return {
-      ...projected,
-      ...(row.clearedAt != null && !projected.runtimeLastRouteChange ? { runtimeLastRouteChange: null } : {}),
-      imAttached: attachedIds.has(row.id),
-    };
-  });
+  return withSyncReadBatch(() =>
+    rows.map((row) => {
+      const projected = projectSessionReadResult(row, resolveContextWindow);
+      return {
+        ...projected,
+        ...(row.clearedAt != null && !projected.runtimeLastRouteChange ? { runtimeLastRouteChange: null } : {}),
+        imAttached: attachedIds.has(row.id),
+      };
+    }),
+  );
+}
+
+export async function readProjectedSession(
+  db: DbClient['drizzle'],
+  id: string,
+  resolveContextWindow?: (session: ContextWindowSession) => number | null,
+) {
+  return projectSessionBatch(await readSessionBatch(db, [id]), resolveContextWindow)[0] ?? null;
 }
 
 export async function resolveSessionReferences(

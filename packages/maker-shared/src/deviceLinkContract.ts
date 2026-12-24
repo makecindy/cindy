@@ -89,7 +89,16 @@ export interface MobileUsageWidgetDay {
   modelTokens?: number[];
 }
 
+export interface MobileUsageWidgetProviderBalance {
+  providerId: string;
+  name: string;
+  fetchedAtMs: number;
+  currency: string;
+  totalBalance: string;
+}
+
 export interface MobileUsageWidgetSnapshot {
+  providerBalances?: MobileUsageWidgetProviderBalance[];
   version: 1;
   generatedAtMs: number;
   updatedAtMs: number | null;
@@ -97,6 +106,7 @@ export interface MobileUsageWidgetSnapshot {
   moneySymbol: string;
   sources: MobileUsageWidgetSource[];
   routing?: MobileUsageWidgetRouting;
+  localTokens7d?: number | null;
   usage: {
     scope: 'local' | 'all';
     days: string[];

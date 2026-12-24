@@ -2,6 +2,8 @@ import { startForegroundInterval } from '@/platform/startForegroundInterval';
 import { useRemoteProjectAliases } from './remoteProjectAliases';
 import { ProjectSettingsSheet } from "./ProjectSettingsSheet";
 import { resolveProjectNotificationsMuted } from "@cindy/maker-shared/project-alias-sync";
+import { parseSessionPluginEngineDisplay, parseSessionRemoteModelDisplay } from "@cindy/maker-shared";
+import { GOOGLE_GEMINI_PROVIDER_NAME, isAntigravityProviderId } from "@cindy/maker-shared/branding";
 import { sessionProjectDirectory } from "@cindy/maker-shared/worktree-paths";
 import {
   sessionAllowsProjectMove,
@@ -243,8 +245,23 @@ export function SessionMenuSheet({
     session.agentKind === 'acp' ? session.providerId : null,
     session.agentKind === 'acp' ? session.agentDeviceId : null,
   );
-  const effectiveProviderName = providerName?.trim() || pluginEngine?.name;
-  const effectiveModelLabel = modelLabel ?? pluginEngineModelName(pluginEngine, session.model) ?? null;
+  const sharedPluginDisplay = !pluginEngine && session.agentKind === 'acp'
+    ? parseSessionPluginEngineDisplay(session.pluginEngineDisplay)
+    : null;
+  const effectiveProviderName = providerName?.trim()
+    || pluginEngine?.name
+    || sharedPluginDisplay?.engineName
+    || (!pluginEngine && session.agentKind === 'acp' && isAntigravityProviderId(session.providerId)
+      ? GOOGLE_GEMINI_PROVIDER_NAME
+      : undefined);
+  const sharedRemoteModelDisplay = session.agentKind !== 'acp'
+    ? parseSessionRemoteModelDisplay(session.remoteModelDisplay)
+    : null;
+  const effectiveModelLabel = modelLabel
+    ?? pluginEngineModelName(pluginEngine, session.model)
+    ?? sharedPluginDisplay?.modelName
+    ?? sharedRemoteModelDisplay?.modelName
+    ?? null;
   const menuUsage = useSessionMenuUsage(
     session,
     usageReader,

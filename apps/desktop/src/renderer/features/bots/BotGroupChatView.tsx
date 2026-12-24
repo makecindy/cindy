@@ -67,7 +67,7 @@ import type {
 } from '../../../shared/botGroupChat';
 import { botGroupQuoteFromMessage, isBotGroupMessageEditable, isBotGroupMessageQuotable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
 import { useBotGroupMessageEdit } from './useBotGroupMessageEdit';
-import { canMentionAllInBotGroup } from './botGroupPresentation';
+import { canMentionAllInBotGroup, type BotGroupMentionContextInput } from './botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
 import { BotChatContentActions } from './BotChatContentActions';
 import { useRegisterContentHeader } from '../feature-context';
@@ -118,7 +118,7 @@ import {
   type BotGroupFollowUpAction,
   type BotGroupPlanCardAction,
 } from './BotGroupPlan';
-import { canMentionBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
+import { botGroupRichAnswerMentions, canMentionBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupMemberContextMenu, type BotGroupMemberContextMenuState } from './BotGroupMemberContextMenu';
 import { useBotProfiles } from './botStore';
 import { BotGroupChatModeDivider, BotGroupDateDivider, BotGroupTimelineItem, BotGroupUnreadDivider } from './BotGroupTimelineItem';
@@ -1130,12 +1130,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const retired = new Set(pendingShares.filter(item => !active.has(item)));
     if (retired.size) setPendingShares(previous => previous.filter(item => !retired.has(item)));
   }, [pendingShareEntries, pendingShares]);
-  const activePendingShares = useMemo(
-    () => accessRefused ? [] : pendingShareEntries,
-    [accessRefused, pendingShareEntries],
-  );
+  const showLocalRows = !separate && !accessRefused;
   const rows = useStableRows(useMemo<BotGroupTimelineMessage[]>(
-    () => [...interleaveBotGroupOutbox(realMessages, separate ? [] : pending).map((row) => {
+    () => [...interleaveBotGroupOutbox(realMessages, showLocalRows ? pending : []).map((row) => {
       if (row.entry) {
         const entry = row.entry;
         return { ...pendingBotGroupMessage({
@@ -1148,8 +1145,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       return local && row.message.isSelf !== false && !row.message.deleted
         ? { ...row.message, attachments: mergeBotGroupLocalAttachments(row.message.attachments, local) }
         : row.message;
-    }), ...(separate ? [] : activePendingShares.map(item => item.row))],
-    [realMessages, pending, blockedIds, localAttachments, activePendingShares, separate],
+    }), ...(showLocalRows ? pendingShareEntries.map(item => item.row) : [])],
+    [realMessages, pending, blockedIds, localAttachments, pendingShareEntries, showLocalRows],
   ));
   const unreadReceipts = pending.flatMap((entry) => entry.status === 'sent' && entry.messageId ? [entry.messageId] : []).join(',');
   useEffect(() => { if (unreadReceipts) loadRef.current(); }, [unreadReceipts]);
@@ -2057,12 +2054,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (start !== null) reading.showLatest();
     resumeBottomFollow();
   };
-  const sendRichAnswer = useCallback(async (text: string) => {
+  const sendRichAnswer = useCallback(async (text: string, sourceMessage?: Pick<BotGroupMessageView, 'authorKind' | 'authorBotId'>) => {
     const current = stateRef.current;
     if (current.kind !== 'ready' || current.group.archived || current.group.dissolvedAt
       || !isDataOwnerGenerationCurrent(readOwner.current)) return false;
     const input = { groupId: current.group.id, ...(direct ? { conversationKind: 'direct' as const } : {}),
-      text, clientId: crypto.randomUUID(), mentions: { all: false, botIds: [] } };
+      text, clientId: crypto.randomUUID(),
+      mentions: botGroupRichAnswerMentions({ direct, authorKind: sourceMessage?.authorKind, authorBotId: sourceMessage?.authorBotId, members: current.group.members }) };
     await enqueueBotGroupSend({ input, signature: botGroupSendSignature(input, ''), draft: text,
       tracked: [], quote: null, files: [], attachmentScope: botGroupAttachmentScope(current.group.id) });
     resumeBottomFollow();
@@ -2151,7 +2149,18 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           executor: runsOn ? { deviceName, ...(runsOn.here ? { here: true } : {}), ...(runsOn.model ? { model: runsOn.model } : {}) } : undefined }] : [];
       })
     : []), [group, memberById, workTargets, remoteDevices]);
-  const speakers = allSpeakers.filter(speaker => speaker.threadRootId === null || (!speaker.sourceMessageId && !speaker.threadRootId));
+  const speakers = useMemo(
+    () => allSpeakers.filter(speaker => speaker.threadRootId === null || (!speaker.sourceMessageId && !speaker.threadRootId)),
+    [allSpeakers],
+  );
+  const mentionContext = useMemo<BotGroupMentionContextInput>(() => ({
+    mode: 'group',
+    messages: group?.messages ?? [],
+    quoteMessageId: quoteDraft?.messageId ?? null,
+    quoteAuthorName: quoteDraft?.authorName ?? null,
+    activeSpeakerIds: speakers.map(speaker => speaker.member.botId),
+    topicText: [group?.name, group?.topic].filter(Boolean).join(' '),
+  }), [group?.messages, group?.name, group?.topic, quoteDraft?.authorName, quoteDraft?.messageId, speakers]);
   const liveEntries = interleaveBotGroupWork(displayRows.map(row => row.outbox?.messageId
     ? { ...row, serverMessageId: row.outbox.messageId } : row), !separate && !accessRefused && !sharing && !group?.archived && !group?.dissolvedAt ? speakers : []);
   const viewportEntries = liveEntries.map(entry => {
@@ -2473,6 +2482,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   selfActorId={group.selfActorId}
                   locale={locale}
                   shareScope={shareScope}
+                  sidebarSessionId={rightSidebarHost && !direct && group.serverBacked ? botGroupSidebarSessionId(group.id) : undefined}
                   sharing={sharing}
                   reactionGroupId={group.serverBacked && !direct ? group.id : undefined}
                   attachmentGroupId={group.serverBacked ? group.id : undefined}
@@ -2480,7 +2490,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   reactionReads={reactionReads}
                   reactionRevision={messageReactionRevision(group, message.id)}
                   readOnly={Boolean(group.archived || group.dissolvedAt)}
-                  onRichSend={sendRichAnswer}
+                  onRichSend={text => sendRichAnswer(text, message)}
                   quoteDisplay={quoteDisplays.get(message.id)?.display}
                   onLocateQuote={onLocateQuote}
                   onQuote={quotable ? onQuote : undefined}
@@ -2572,6 +2582,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                 />
               </div>
             ) : <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
+            mentionContext={mentionContext}
             groupId={group.id}
             conversationKind={direct ? 'direct' : undefined}
             topicMode={topicMode}

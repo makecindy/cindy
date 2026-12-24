@@ -526,6 +526,17 @@ expect(settings).toContain("t('settings.version.googlePlayUpdateManaged')");
 });
 
 describe('persistent native history ownership', () => {
+  const hostParent = (node: ts.Node, source: ts.SourceFile): ts.Node | undefined => {
+    let parent: ts.Node | undefined = node.parent;
+    while (
+      parent
+      && ts.isJsxElement(parent)
+      && parent.openingElement.tagName.getText(source) === 'RenderDiagnosticBoundary'
+    ) {
+      parent = parent.parent;
+    }
+    return parent;
+  };
   it('hosts transient route notices above the resident message surface', () => {
     const source = ts.createSourceFile('session.tsx', readFileSync(
       resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
@@ -537,9 +548,9 @@ describe('persistent native history ownership', () => {
     };
     visit(source);
     expect(notices).toHaveLength(1);
-    const parent = notices[0]!.parent;
-    expect(ts.isJsxElement(parent)).toBe(true);
-    if (!ts.isJsxElement(parent)) return;
+    const parent = hostParent(notices[0]!, source);
+    expect(parent && ts.isJsxElement(parent)).toBe(true);
+    if (!parent || !ts.isJsxElement(parent)) return;
     expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
     expect(parent.openingElement.attributes.properties).toHaveLength(0);
   });
@@ -553,9 +564,9 @@ describe('persistent native history ownership', () => {
     };
     visit(source);
     expect(overlays).toHaveLength(1);
-    const parent = overlays[0]!.parent;
-    expect(ts.isJsxElement(parent)).toBe(true);
-    if (!ts.isJsxElement(parent)) return;
+    const parent = hostParent(overlays[0]!, source);
+    expect(parent && ts.isJsxElement(parent)).toBe(true);
+    if (!parent || !ts.isJsxElement(parent)) return;
     expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
     expect(parent.openingElement.attributes.properties).toHaveLength(0);
     expect(overlays[0]!.getStart(source)).toBeGreaterThan(raw.indexOf('testID="session.mainLayer"'));
@@ -721,8 +732,38 @@ describe('iOS Live Activity lock screen banner colors', () => {
 
     const island = between('} dynamicIsland: { context in', '.keylineTint(state.tint)');
     expect(island).toContain('AgentActivityCounts(state: state, size: 20, showLabels: true)');
-    expect(island).toContain('AgentActivityCounts(state: state, size: 13)');
+    expect(island.match(/AgentActivityCompactCounts\(state: state\)/g)).toHaveLength(2);
+    expect(island).toContain('AgentActivityCompactCounts(state: state, limitedWidth: limited)');
     expect(island).not.toContain('tints:');
     expect(between('struct AgentActivityGlance: View', '\n}\n')).not.toContain('.banner');
+  });
+
+  it('marks pending work with a dot on compact and minimal islands and keeps narrow islands readable', () => {
+    const mascot = between('private struct AgentActivityMascot', 'private struct AgentActivityCounts');
+    expect(mascot).toContain('let pending = state.status != "stale" && (state.attentionCount > 0 || state.status == "attention")');
+    expect(mascot).toContain('return pending ? AgentActivityTints.standard.attention : nil');
+    expect(mascot).toContain('return showBadge || showsCompanion ? state.tint : nil');
+    expect(mascot).toContain('.accessibilityLabel(accessibilityText ?? Text(state.detail))');
+
+    const compact = between('private struct AgentActivityCompactCounts', 'private struct AgentActivityAttentionBreakdown');
+    expect(compact).toContain('private let tints = AgentActivityTints.standard');
+    expect(compact).toContain('number(state.noticeCount).foregroundStyle(state.attentionCount > 0 ? tints.attention : tints.completed)');
+    expect(compact).toContain('&& (state.noticeCount > 9 || state.runningCount > 9) {');
+    expect(compact).toContain('.font(.system(size: 12, weight: .semibold, design: .rounded))');
+    expect(compact).toContain('limitedWidth && value > 99 ? Text(verbatim: "99+")');
+    expect(compact).toContain('@Environment(\\.isDynamicIslandLimitedInWidth)');
+    expect(compact).toContain('.accessibilityLabel(agentActivityCountLabel(state))');
+    expect(compact).toContain('activity.pendingCount');
+    expect(compact).toContain('activity.unreadCount');
+
+    const leading = between('} compactLeading: {', '} compactTrailing: {');
+    expect(leading.match(/pendingDot: true/g)).toHaveLength(3);
+    expect(leading).toContain('.padding(.trailing, limited ? 3 : 0)');
+    const minimal = between('} minimal: {', '.keylineTint(state.tint)');
+    expect(minimal).toContain('showBadge: true, pendingDot: true, dotInset: 3,');
+    expect(mascot).toContain('.offset(x: -dotInset, y: -dotInset)');
+    expect(minimal).toContain('agentActivityCountLabel(state)');
+    expect(minimal).not.toContain('.accessibilityLabel(');
+    expect(activity.match(/pendingDot: true/g)).toHaveLength(4);
   });
 });

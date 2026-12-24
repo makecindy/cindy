@@ -196,7 +196,7 @@ it.each(['partner-list', 'session-link'])('opens a migrated canonical chat from 
   await screen.findByText('remote-conversation');
   expect(h.readHome).toHaveBeenCalledTimes(2);
   expect(h.invoke).toHaveBeenCalledWith('home', 'local-db:sessions:get', ['new-canonical']);
-  expect(h.rebind).toHaveBeenCalledExactlyOnceWith('home', 'Home', { id: 'new-canonical', source: 'bot', status: 'active' }, { merge: true });
+  expect(h.rebind).toHaveBeenCalledExactlyOnceWith('home', 'Home', { id: 'new-canonical', source: 'bot', status: 'active' }, { merge: true, companionId: 'writer' });
   expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ sessionIdProp: 'new-canonical', readOnly: false }));
 });
 
@@ -394,6 +394,7 @@ it('resolves the latest canonical task and passes its verified identity to writa
   expect(h.noteFocus).toHaveBeenLastCalledWith(null);
   await screen.findByText('remote-conversation');
   await waitFor(() => expect(h.noteFocus).toHaveBeenLastCalledWith('new-canonical'));
+  expect(h.markCompanion).toHaveBeenCalledWith('home', 'new-canonical', 'writer');
   expect(h.merge).toHaveBeenCalledWith('home', 'Home', [
     expect.objectContaining({ id: 'new-canonical' }),
   ]);
@@ -810,7 +811,7 @@ it.each(['remote', 'local'])('rebinds a migrated companion from a %s origin afte
     'home',
     'Home',
     expect.objectContaining({ id: 'old-canonical', source: 'bot', status: 'active' }),
-    { merge: true },
+    { merge: true, companionId: 'writer' },
   );
   expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({
     sessionIdProp: 'old-canonical',

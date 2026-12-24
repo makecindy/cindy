@@ -11,15 +11,28 @@ type Access = 'checking' | 'allowed' | 'hidden';
 const CloudInstanceAccessContext = createContext<Access>('hidden');
 const CloudInstanceAccessUnverifiedContext = createContext(false);
 const READ_RETRY_DELAYS_MS = [250, 1_000, 3_000] as const;
-const UNAVAILABLE_BACKOFF_BASE_MS = 60_000;
-const UNAVAILABLE_BACKOFF_MAX_MS = 5 * 60_000;
+const BACKOFF_BASE_MS = 60_000;
+const BACKOFF_MAX_MS = 5 * 60_000;
 
 export function CloudInstanceAccessProvider({ children }: { children: ReactNode }) {
-  const { mode, isAuthenticated, isInitializing, canEnterApp, dataOwnerId, dataOwnerGeneration } =
-    useAuth();
+  const {
+    mode,
+    isAuthenticated,
+    isInitializing,
+    canEnterApp,
+    ownerBoundaryPending,
+    dataOwnerId,
+    dataOwnerGeneration,
+  } = useAuth();
   const available = window.electronAPI?.cloudSettings !== undefined;
   const scope =
-    available && mode === 'cloud' && isAuthenticated && !isInitializing && canEnterApp && dataOwnerId
+    available &&
+    mode === 'cloud' &&
+    isAuthenticated &&
+    !isInitializing &&
+    canEnterApp &&
+    !ownerBoundaryPending &&
+    dataOwnerId
       ? JSON.stringify([dataOwnerId, dataOwnerGeneration])
       : null;
   const [result, setResult] = useState<{ scope: string; access: Access; unverified?: boolean } | null>(null);
@@ -38,8 +51,18 @@ export function CloudInstanceAccessProvider({ children }: { children: ReactNode 
     let retryIndex = 0;
     let retryTimer: number | undefined;
     let notBefore = 0;
-    let unavailableFailures = 0;
-    let unavailableNotBefore = 0;
+    let backoffFailures = 0;
+    let backoffNotBefore = 0;
+    const scheduleBackoff = () => {
+      backoffFailures += 1;
+      if (backoffFailures >= 2) {
+        const delay = Math.min(
+          BACKOFF_MAX_MS,
+          BACKOFF_BASE_MS * 2 ** (backoffFailures - 2),
+        );
+        backoffNotBefore = Date.now() + delay;
+      }
+    };
     const current = () => live && isDataOwnerGenerationCurrent(owner);
     const refresh = async () => {
       const now = Date.now();
@@ -48,7 +71,7 @@ export function CloudInstanceAccessProvider({ children }: { children: ReactNode 
         !current() ||
         now - lastDecisionAt < 5_000 ||
         now < notBefore ||
-        now < unavailableNotBefore
+        now < backoffNotBefore
       ) {
         return;
       }
@@ -59,8 +82,8 @@ export function CloudInstanceAccessProvider({ children }: { children: ReactNode 
         const decision = await bridge.instanceAccess({});
         if (current()) {
           retryIndex = 0;
-          unavailableFailures = 0;
-          unavailableNotBefore = 0;
+          backoffFailures = 0;
+          backoffNotBefore = 0;
           lastDecisionAt = Date.now();
           setResult({ scope, access: decision.allowed ? 'allowed' : 'hidden' });
         }
@@ -78,27 +101,27 @@ export function CloudInstanceAccessProvider({ children }: { children: ReactNode 
             return;
           }
           if (throttled) {
-            unavailableFailures = 0;
-            unavailableNotBefore = 0;
+            backoffFailures = 0;
+            backoffNotBefore = 0;
             notBefore = Date.now() + (cloudBusyRetryAfterMs(message) ?? 60_000);
             return;
           }
           if (unavailable) {
-            unavailableFailures += 1;
-            if (unavailableFailures >= 2) {
-              const delay = Math.min(
-                UNAVAILABLE_BACKOFF_MAX_MS,
-                UNAVAILABLE_BACKOFF_BASE_MS * 2 ** (unavailableFailures - 2),
-              );
-              unavailableNotBefore = Date.now() + delay;
-            }
+            scheduleBackoff();
             return;
           }
-          unavailableFailures = 0;
-          unavailableNotBefore = 0;
-          if (!message.includes('CLOUD_SETTINGS_SCOPE_CHANGED')) return;
-          const delay = READ_RETRY_DELAYS_MS[retryIndex++];
-          if (delay !== undefined) retryTimer = window.setTimeout(() => void refresh(), delay);
+          if (message.includes('CLOUD_SETTINGS_SCOPE_CHANGED')) {
+            const delay = READ_RETRY_DELAYS_MS[retryIndex++];
+            if (delay !== undefined) {
+              retryTimer = window.setTimeout(() => void refresh(), delay);
+              return;
+            }
+            if (backoffFailures === 0) backoffFailures = 1;
+            scheduleBackoff();
+            return;
+          }
+          backoffFailures = 0;
+          backoffNotBefore = 0;
         }
       } finally {
         inFlight = false;
@@ -108,8 +131,8 @@ export function CloudInstanceAccessProvider({ children }: { children: ReactNode 
       if (isForeground()) void refresh();
     };
     const onOnline = () => {
-      unavailableFailures = 0;
-      unavailableNotBefore = 0;
+      backoffFailures = 0;
+      backoffNotBefore = 0;
       visible();
     };
     const timer = window.setInterval(visible, 60_000);
