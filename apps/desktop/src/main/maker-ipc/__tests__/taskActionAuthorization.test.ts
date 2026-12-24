@@ -109,12 +109,14 @@ describe('Host task action authorization', () => {
       expect(effects).toHaveBeenCalledTimes(1);
     }
   });
-  it('keeps Guide reads/validation read-only and admits saves through the task gate', async () => {
+  it('keeps Guide reads/validation read-only and admits saves and clears through the task gate', async () => {
     const h = fixture();
     for (const action of ['get', 'validate']) expect(await withToolCallAuthority(h.authorize,
       { ...call('manage_media_guide'), args: { change: { action } } }, async () => 'read')).toBe('read');
     const write = vi.fn();
-    expect(await withToolCallAuthority(h.authorize, { ...call('manage_media_guide'), args: { change: { action: 'save' } } }, write)).toMatchObject({ isError: true });
+    for (const action of ['save', 'clear']) {
+      expect(await withToolCallAuthority(h.authorize, { ...call('manage_media_guide'), args: { change: { action } } }, write)).toMatchObject({ isError: true });
+    }
     expect(write).not.toHaveBeenCalled();
   });
   it('keeps provider settings reads free and admits their writes through the task gate', async () => {

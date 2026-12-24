@@ -9,6 +9,7 @@ import {
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { providerShareGuestPeer } from '@cindy/device-link';
 import type { AgentNetSharingRoute } from '../../../desktop/src/main/device-link/agentNetSharing.js';
+import { createVaultRouteReader } from '../agent/wave4/providerShareVaultRoutesCore.js';
 import { createHostAgentNetShareRoutes } from '../agent/wave4/agentNetShareRoutesCore.js';
 import { createHostProviderShareExecutor, type HostExecutorScope } from './provider-share-executor.js';
 
@@ -548,4 +549,29 @@ test('a refused submission after reservation keeps the cleanup bound to the orig
   await assert.rejects(a.port.grant(input), /HOLD/);
   assert.equal(a.pending.size, 1);
   assert.equal(state.signed, 0);
+});
+
+test('the bound executor uses only its scoped read port and refuses another device', async t => {
+  const { a, b, state } = ready(t);
+  const { source, ...session } = a.scope;
+  let store = source;
+  let opens = 0;
+  const scope = {
+    ...session,
+    access: {
+      open(check: () => void) {
+        opens++;
+        return createVaultRouteReader({ ...store, check, codec: {
+          decrypt: store.codec.decrypt, encrypt: () => assert.fail('executor must never save a seed'),
+        } });
+      },
+    },
+  };
+  const executor = createHostProviderShareExecutor(() => scope);
+  assert.ok(await executor.grant(input));
+  assert.ok(opens > 0);
+  assert.equal(state.signed, 1);
+  store = b.scope.source;
+  await assert.rejects(executor.grant(input), denied);
+  assert.equal(state.signed, 1);
 });

@@ -1640,6 +1640,13 @@ describe('Chat Server result delivery and refresh', () => {
       expect(posts()[0]![2].mentions).toEqual([botId]);
     });
 
+    it('does not infer the thread root author when a thread reply comes from a rich answer without an active source', async () => {
+      fixture.handle.mockImplementation(quoteResponse(quoted(), 'mentioned'));
+      expect(await service.chatServer!.reply({ groupId: roomId, rootId: quotedId, text: 'Pick A', clientId: 'thread-rich-answer',
+        mentions: { all: false, botIds: [] }, skipRootAuthorInference: true })).toMatchObject({ ok: true });
+      expect(posts()[0]![2].mentions).toEqual([]);
+    });
+
     it.each(['standard', 'topic'])('replies to a specific message in the same %s thread with only final mentions', async mode => {
       const rootId = '70000000-0000-4000-8000-000000000002';
       const original = quoted({ threadRootId: rootId });
@@ -3661,6 +3668,10 @@ describe('Chat Server result delivery and refresh', () => {
     });
 
     it('delivers your request into the group task and answers with that turn', async () => {
+      const deliveredAssistantSessions: string[] = [];
+      deps.onGroupAssistantReplyDelivered = vi.fn((sessionId: string) => {
+        deliveredAssistantSessions.push(sessionId);
+      });
       history.push(message(2, peerId, 'The build is red\nagain'));
       await ask(5, '@Cindy please fix it');
       expect(fixture.requests.some(r => r.url.endsWith('/v1/executions/claim') && r.actor === cindyId)).toBe(true);
@@ -3676,9 +3687,11 @@ describe('Chat Server result delivery and refresh', () => {
       expect(buildMessageSourceNote(messageSourceSenderFromMeta({ origin: input!.origin })))
         .toContain(`由「Chris」(member_id: ${selfId})在群聊「Room」(group_id: ${roomId})里交给群里的 Cindy，发言人就是本机用户`);
       expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: 'typed-here', resultText: 'Mine' })).toBe(false);
+      expect(deliveredAssistantSessions).toEqual([]);
       expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: input!.clientId, resultText: 'Fixed in #12' })).toBe(true);
       expect(deliveries()).toHaveLength(1);
       expect(deliveries()[0][2].content[0]).toEqual({ type: 'text', text: 'Fixed in #12' });
+      expect(deliveredAssistantSessions).toEqual(['group-task-1']);
       expect(fixture.requests.filter(r => r.url.includes('/executions/') && r.url.endsWith(request(5).id)).every(r => r.actor === cindyId)).toBe(true);
       expect(deps.abortLane).not.toHaveBeenCalled();
     });

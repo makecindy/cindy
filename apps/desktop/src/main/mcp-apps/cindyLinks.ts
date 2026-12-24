@@ -1,7 +1,7 @@
 import { buildSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
-import { matchDeepLinkPrefix } from '../../shared/deepLinkSchemes.js';
+import { buildDeepLink, matchDeepLinkPrefix } from '../../shared/deepLinkSchemes.js';
 import {
-  buildSessionDeepLink, buildSessionMessageDeepLink, openMainWindowSession,
+  buildSessionDeepLink, buildSessionMessageDeepLink, openMainWindowSession, openMainWindowChatMessage,
   openMainWindowSettingsNavigation, parseDeepLink,
 } from '../deepLink.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
@@ -11,9 +11,10 @@ export function parseMcpAppCindyLink(url: string) {
   const prefix = matchDeepLinkPrefix(url);
   if (prefix === null) return null;
   const rest = url.slice(prefix.length);
-  if (!/^(?:settings-link\/|session\/[^/?#]+(?:\?[^#]+)?$)/.test(rest)) return null;
+  if (!/^(?:group-thread\/|settings-link\/|session\/[^/?#]+(?:\?[^#]+)?$)/.test(rest)) return null;
   const target = parseDeepLink(url);
   if (target?.type === 'settings-navigation') return { target, url: buildSettingsNavigationUrl(target.target) };
+  if (target?.type === 'chat-message' && target.threadRootId) return { target, url: buildDeepLink(rest) };
   if (target?.type !== 'session' || /[\x00-\x1f]/.test(target.id)) return null;
   try {
     const device = { deviceId: target.deviceId };
@@ -29,5 +30,6 @@ export function parseMcpAppCindyLink(url: string) {
 export function openMcpAppCindyLink(link: NonNullable<ReturnType<typeof parseMcpAppCindyLink>>, executionDeviceId?: string): void {
   const { target } = link;
   if (target.type === 'settings-navigation') openMainWindowSettingsNavigation(target.target, captureDataOwnerBroadcastScope());
+  else if (target.type === 'chat-message') openMainWindowChatMessage(target.groupId, target.messageId, target.threadRootId);
   else openMainWindowSession(target.id, { deviceId: target.deviceId ?? executionDeviceId, messageClientId: target.messageClientId });
 }

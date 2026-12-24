@@ -87,7 +87,7 @@ export function MinimizedVoiceToolbar({ recording, draft }: { recording: Minimiz
   const pulse = useRef(new Animated.Value(1)).current;
   const [elapsed, setElapsed] = useState(() => Math.floor((Date.now() - recording.startedAtMs) / 1000));
   const disabled = !(draft.trim() || (recording.settled + recording.pending).trim());
-  const seconds = Math.min(Math.ceil(recording.limitSeconds), Math.max(0, elapsed));
+  const seconds = Math.max(0, elapsed);
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
   useEffect(() => {
