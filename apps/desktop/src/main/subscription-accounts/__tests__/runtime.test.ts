@@ -442,7 +442,7 @@ import {
   refreshCodexSubscriptionAccountAfterReset,
   hasRestoredPooledCodexQuota,
 } from '../runtime.js';
-import { AccountServiceUnreachableError, runCodexAccountReadRetry } from '../accountServiceError.js';
+import { AccountServiceUnreachableError, CodexAccountReadClosedError, runCodexAccountReadRetry } from '../accountServiceError.js';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity.js';
 import { createCodexRateLimitResetService } from '../../usage/codexRateLimitReset.js';
 import { CodexResetAutoUse, DEFAULT_CODEX_RESET_AUTO_USE } from '../../usage/codexResetAutoUse.js';
@@ -11849,6 +11849,18 @@ describe('unreachable account service', () => {
     expect(h.login).toHaveBeenCalledWith('openai', 'openai/second', expect.any(AbortSignal));
     expect((await readSubscriptionPool('openai')).accounts.find((entry) => entry.id === 'second')?.status).toBe('unavailable');
   });
+
+  it.each(['codex_cli_exited', 'codex_config_invalid'])(
+    'runs login for a known Codex account when the preliminary account read closes with %s',
+    async (reason) => {
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('second')] };
+      h.read.mockRejectedValue(new CodexAccountReadClosedError(reason));
+      await expect(runSubscriptionAccountCommand({
+        action: 'login', providerId: 'openai', accountId: 'second', loginKey: 'closed',
+      })).rejects.toThrow(reason);
+      expect(h.login).toHaveBeenCalledExactlyOnceWith('openai', 'openai/second', expect.any(AbortSignal));
+    },
+  );
 
   it('keeps the last identity while unreadable and announces the change both ways', async () => {
     h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };

@@ -39,7 +39,7 @@ import {
 import { broadcast } from '../device-link/index.js';
 import { setRemoteSubscriptionPoolQuotaReader } from '../device-link/dispatch.desktop.js';
 import { readLegacySubscriptionQuota } from './legacyQuota.js';
-import { isAccountServiceUnreachable, PluginAccountLoginError } from './accountServiceError.js';
+import { CodexAccountReadClosedError, isAccountServiceUnreachable, PluginAccountLoginError } from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 
 const log = desktopMakerLogger.child('subscription-accounts');
@@ -189,7 +189,7 @@ export function registerSubscriptionAccountsIpc(): void {
       return await executeSubscriptionAccountCommand(command);
     } catch (error) {
       const reason = error instanceof Error ? error.message : '';
-      const unreachable = isAccountServiceUnreachable(error);
+      const unreachable = isAccountServiceUnreachable(error) && !(error instanceof CodexAccountReadClosedError);
       if (reason !== 'login_cancelled')
         log.warn('subscription account command failed', {
           action: command.action,

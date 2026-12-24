@@ -48,7 +48,7 @@ import {
   readLegacyCodexProviderAccount,
   loginLegacyCodexProviderAccount,
 } from '../nativeCli.js';
-import { isAccountServiceUnreachable } from '../accountServiceError.js';
+import { CodexAccountReadClosedError, isAccountServiceUnreachable } from '../accountServiceError.js';
 import { readClaudeCliPlanUsage, refreshClaudeCliLoginStatus, runClaudeCliLogin } from '../../maker-host/claude-native-cli.desktop.js';
 import { desktopMakerLogger } from '../../maker-host/logger-adapter.js';
 import { getUserDataDir } from '../../userDataPath.js';
@@ -603,7 +603,9 @@ describe('official Codex profiles', () => {
     await vi.advanceTimersByTimeAsync(150);
     expect(h.spawn).toHaveBeenCalledTimes(2);
     expect(children.every((child) => child.kill.mock.calls.length === 1)).toBe(true);
-    expect(await pending).toMatchObject({ message: reason });
+    const error = await pending;
+    expect(error).toBeInstanceOf(CodexAccountReadClosedError);
+    expect(error).toMatchObject({ message: reason });
   });
 
   it('rejects with connection closed after both read-only attempts close unexpectedly', async () => {

@@ -21,7 +21,7 @@ import type { ClaudeLongLivedTokenSource } from '@cindy/maker-core/claude-cli-lo
 import { parseClaudeOAuthUsageResponse } from '../../shared/claudeSubscriptionUsage.js';
 import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
-import { AccountServiceUnreachableError, isAccountServiceUnreachable } from './accountServiceError.js';
+import { AccountServiceUnreachableError, CodexAccountReadClosedError, isAccountServiceUnreachable } from './accountServiceError.js';
 
 export async function readLegacyCodexAccount(): Promise<AuthState> {
   const { desktopCodexAuthAdapter } = await import('../maker-host/auth-adapters.js');
@@ -70,11 +70,10 @@ function logCodexFailure(reason: string): void {
   desktopMakerLogger.warn('Codex subscription account operation failed', { reason });
 }
 
-function codexFailure(reason: string): Error {
+function codexFailure(reason: string, connectionClosed = false): Error {
   logCodexFailure(reason);
-  return reason === 'codex_unreachable'
-    ? new AccountServiceUnreachableError('Codex account request failed')
-    : new Error(reason);
+  if (reason === 'codex_unreachable') return new AccountServiceUnreachableError('Codex account request failed');
+  return connectionClosed ? new CodexAccountConnectionClosedError(reason) : new Error(reason);
 }
 
 function classifyCodexDiagnostic(message: string): string | undefined {
@@ -166,9 +165,14 @@ export async function readNativeAccount(
         : {}),
     };
   }
-  const state = parseNativeCodexAccount(await codexAccountRpc(directory, 'account/read', { refreshToken: false }, options?.codexCanDispatch));
-  if (state.errorReason === 'codex_auth_mode_apikey') logCodexFailure(state.errorReason);
-  return state;
+  try {
+    const state = parseNativeCodexAccount(await codexAccountRpc(directory, 'account/read', { refreshToken: false }, options?.codexCanDispatch));
+    if (state.errorReason === 'codex_auth_mode_apikey') logCodexFailure(state.errorReason);
+    return state;
+  } catch (error) {
+    if (error instanceof CodexAccountConnectionClosedError) throw new CodexAccountReadClosedError(error.reason);
+    throw error;
+  }
 }
 
 export async function readExistingLogin(provider: SubscriptionProvider, directory: string) {
@@ -490,7 +494,7 @@ async function runCodexAccountRpcOnce(
         logCodexFailure(reason);
         finish(new CodexAccountConnectionClosedError(reason));
       } else {
-        finish(codexFailure(reason));
+        finish(codexFailure(reason, true));
       }
     };
     child.stdin.on('error', (error: NodeJS.ErrnoException) => {
@@ -597,7 +601,8 @@ function runCodexAccountRpc(
       return await runCodexAccountRpcOnce(retryBinary, directory, requests, options, 2, false);
     } catch (retryError) {
       if (retryError instanceof Error && retryError.message === 'codex_cli_exited'
-        && error.reason !== 'codex_cli_exited') throw codexFailure(error.reason);
+        && error.reason !== 'codex_cli_exited')
+        throw codexFailure(error.reason, retryError instanceof CodexAccountConnectionClosedError);
       throw retryError;
     }
   });

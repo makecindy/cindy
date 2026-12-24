@@ -126,7 +126,7 @@ import {
 } from './nativeCli.js';
 import { claudeQuotaWindowResets, compareClaudeQuotaWindows, type ClaudeQuotaWindowResets } from './claudeTokenAccountCheck.js';
 import {
-  CodexAccountReadDeferred, AccountServiceUnreachableError, isAccountServiceUnreachable,
+  CodexAccountReadDeferred, AccountServiceUnreachableError, CodexAccountReadClosedError, isAccountServiceUnreachable,
   codexAccountReadRetryAttempt, codexAccountReadRetryIdentityChanged, type CodexAccountReadRetryIdentity,
 } from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -208,7 +208,7 @@ type Usage = {
   codexPlan?: string;
 };
 function codexAccountErrorReason(error: unknown): string | undefined {
-  if (isAccountServiceUnreachable(error)) return 'codex_unreachable';
+  if (isAccountServiceUnreachable(error) && !(error instanceof CodexAccountReadClosedError)) return 'codex_unreachable';
   if (!(error instanceof Error)) return undefined;
   if (error.message === 'Codex CLI unavailable') return 'codex_binary_missing';
   return codexAccountErrorKeys.has(error.message) ? error.message : undefined;
@@ -4707,7 +4707,7 @@ export async function runSubscriptionAccountCommand(
       assertOwner(state);
       if (abort.signal.aborted) throw new Error('login_cancelled');
       if (verified.unavailable)
-        throw verified.unreachable
+        throw verified.unreachable && (!verified.codexErrorReason || verified.codexErrorReason === 'codex_unreachable')
           ? new AccountServiceUnreachableError('Sign-in could not be confirmed')
           : new Error(verified.codexErrorReason ?? '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
       if (verified.auth.errorReason === 'account_mismatch' || verified.auth.errorReason === 'codex_auth_mode_apikey')
