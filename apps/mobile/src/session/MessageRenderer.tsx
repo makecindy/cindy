@@ -533,6 +533,7 @@ import {
   type MobileReadingRows,
   type MobileHistoryAnchorResolveState,
 } from '@/session/messageHistoryAnchor';
+import { useHeldReadingWindow } from '@/session/useHeldReadingWindow';
 import {
   mobileMessageHistoryAnchorIdentity,
   mobileMessageHistoryOnlyExpandedFirstWorkGroup,
@@ -812,7 +813,75 @@ function sameMapEntries<V>(
 
 const readingTailCheck = (fresh: boolean | (() => boolean)) => typeof fresh === 'function' ? fresh : () => fresh;
 
-export function MessageRenderer({
+export function MessageRenderer(incomingProps: {
+  modelProviders?: readonly TurnModelProvider[];
+  modelCatalogDeviceId?: string | null;
+  boundByokLoginEngine?: MobilePluginEngine | null;
+  sessionId?: string;
+  parentIsPi?: boolean;
+  companion?: boolean;
+  companionQuote?: CompanionQuoteOptions;
+  companionThreads?: CompanionThreads;
+  conversationHeader?: ReactNode;
+  onOpenCompanionSettings?: (page: 'memory' | 'capabilities') => void;
+  onOpenMemoryEntry?: (entry: { key: string; title: string; scope?: 'user' | 'project' }) => void;
+  companionWorkingLabel?: string | null;
+  companionAttentionLabel?: string;
+  companionAvatar?: ReactNode;
+  companionPluginInvocations?: ReadonlyMap<string, PluginInvocation[]>;
+  isReadingPositionActive?: () => boolean;
+  bottomOverlayHeight?: number;
+  renderScrollComponent?: (props: ScrollViewProps) => ReactElement<ScrollViewProps>;
+  contentBottomInset?: number;
+  topOverlayHeight?: number;
+  focusedItemKey?: string | null;
+  focusedRequestKey?: number | string | null;
+  followLatestRequestKey?: number | string | null;
+  detachedReading?: boolean;
+  detachedReadingPosition?: {
+    read(): MessageReadingPosition | undefined;
+    write(position: MessageReadingPosition): void;
+    isHydrating(): boolean;
+  };
+  onExitDetachedReading?: () => void;
+  items: readonly MobileMessageRenderItem[];
+  pendingSendGroupKeys?: ReadonlySet<string>;
+  itemsStructureKey?: unknown;
+  readingTail?: HistoryReadingTail;
+  historyReceipt?: object;
+  readingTailFresh?: boolean | (() => boolean);
+  loadEarlierProgressKey?: string | null;
+  emptyTestID?: string;
+  emptyMessage?: string;
+  queueFooter?: ReactNode;
+  hasPendingInteraction?: boolean;
+  onUserScrollBegin?: () => void;
+  scrollResetKey?: string;
+  sidebarCollapsed?: boolean;
+  syncingWhileEmpty?: boolean;
+  testID?: string;
+  devRecycleItems?: boolean;
+  onShareImage?: (
+    media: Extract<MessagePayload, { kind: 'media' }>['media'],
+    displayUri: string,
+    mimeType?: string,
+    sizeBytes?: number,
+  ) => void | Promise<void>;
+  imageAnnotation?: ImageLightboxAnnotationConfig;
+  onEnterShareSelection?: (clientId: string) => void;
+  shareSelectionActive?: boolean;
+  shareSelectionBusy?: boolean;
+  devExposeList?: (api: {
+    scrollTo: (y: number) => void;
+    getMetrics: () => { contentHeight: number; offsetY: number; viewportHeight: number;
+    };
+    getWebViewMetrics: typeof getMobileMessageWebViewMetrics;
+    getMarkdownMetrics: typeof getMobileMarkdownRenderMetrics;
+  }) => void;
+} & MessageActions) {
+  const scrollActivityRef = useRef<() => boolean>(() => false);
+  const isScrollActive = useCallback(() => scrollActivityRef.current(), []);
+  const {
   boundByokLoginEngine,
   modelProviders,
   modelCatalogDeviceId,
@@ -907,72 +976,7 @@ export function MessageRenderer({
   testID,
   devExposeList,
   devRecycleItems = false,
-}: {
-  modelProviders?: readonly TurnModelProvider[];
-  modelCatalogDeviceId?: string | null;
-  boundByokLoginEngine?: MobilePluginEngine | null;
-  sessionId?: string;
-  parentIsPi?: boolean;
-  companion?: boolean;
-  companionQuote?: CompanionQuoteOptions;
-  companionThreads?: CompanionThreads;
-  conversationHeader?: ReactNode;
-  onOpenCompanionSettings?: (page: 'memory' | 'capabilities') => void;
-  onOpenMemoryEntry?: (entry: { key: string; title: string; scope?: 'user' | 'project' }) => void;
-  companionWorkingLabel?: string | null;
-  companionAttentionLabel?: string;
-  companionAvatar?: ReactNode;
-  companionPluginInvocations?: ReadonlyMap<string, PluginInvocation[]>;
-  isReadingPositionActive?: () => boolean;
-  bottomOverlayHeight?: number;
-  renderScrollComponent?: (props: ScrollViewProps) => ReactElement<ScrollViewProps>;
-  contentBottomInset?: number;
-  topOverlayHeight?: number;
-  focusedItemKey?: string | null;
-  focusedRequestKey?: number | string | null;
-  followLatestRequestKey?: number | string | null;
-  detachedReading?: boolean;
-  detachedReadingPosition?: {
-    read(): MessageReadingPosition | undefined;
-    write(position: MessageReadingPosition): void;
-    isHydrating(): boolean;
-  };
-  onExitDetachedReading?: () => void;
-  items: readonly MobileMessageRenderItem[];
-  pendingSendGroupKeys?: ReadonlySet<string>;
-  itemsStructureKey?: unknown;
-  readingTail?: HistoryReadingTail;
-  historyReceipt?: object;
-  readingTailFresh?: boolean | (() => boolean);
-  loadEarlierProgressKey?: string | null;
-  emptyTestID?: string;
-  emptyMessage?: string;
-  queueFooter?: ReactNode;
-  hasPendingInteraction?: boolean;
-  onUserScrollBegin?: () => void;
-  scrollResetKey?: string;
-  sidebarCollapsed?: boolean;
-  syncingWhileEmpty?: boolean;
-  testID?: string;
-  devRecycleItems?: boolean;
-  onShareImage?: (
-    media: Extract<MessagePayload, { kind: 'media' }>['media'],
-    displayUri: string,
-    mimeType?: string,
-    sizeBytes?: number,
-  ) => void | Promise<void>;
-  imageAnnotation?: ImageLightboxAnnotationConfig;
-  onEnterShareSelection?: (clientId: string) => void;
-  shareSelectionActive?: boolean;
-  shareSelectionBusy?: boolean;
-  devExposeList?: (api: {
-    scrollTo: (y: number) => void;
-    getMetrics: () => { contentHeight: number; offsetY: number; viewportHeight: number;
-    };
-    getWebViewMetrics: typeof getMobileMessageWebViewMetrics;
-    getMarkdownMetrics: typeof getMobileMarkdownRenderMetrics;
-  }) => void;
-} & MessageActions) {
+  } = useHeldReadingWindow<typeof incomingProps>(incomingProps, isScrollActive, MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR);
   const modelDirectory = useMemo(() => ({ providers: modelProviders, deviceId: modelCatalogDeviceId }), [modelProviders, modelCatalogDeviceId]);
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -1194,7 +1198,7 @@ export function MessageRenderer({
   const companionEntryReleasedRef = useRef(false);
   const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top' | 'focus';
     settle?: MobileFocusSettleSample;
-    hold?: 'settle' | 'once';
+    held?: boolean;
   } | null>(null);
   const reopeningFrameRef = useRef<number | null>(null);
   const initialRevealGenerationRef = useRef(0);
@@ -1571,6 +1575,7 @@ export function MessageRenderer({
       historyTouchStartYRef.current !== null
     || isDraggingRef.current
     || isMomentumScrollingRef.current, []);
+  scrollActivityRef.current = isUserControllingScroll;
 
   const revealPositionedHistory = useCallback(() => {
     const animation = initialRevealAnimationRef.current;
@@ -1759,9 +1764,7 @@ export function MessageRenderer({
       let target = typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
         ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
         : resolvedTarget;
-      if (pending.hold === 'once') {
-        reopeningAnchorRef.current = null;
-      } else if (focusing) {
+      if (focusing) {
         const metrics = scrollMetricsRef.current;
         const settle = stepMobileFocusSettle(pending.settle, {
           anchorOffset: resolvedTarget,
@@ -1771,8 +1774,8 @@ export function MessageRenderer({
           targetMeasured: measured,
           tolerance: MOBILE_ANCHOR_VERIFY_TOLERANCE,
         });
-        const waiting = !pending.hold && loadingNewerRef.current?.owner === focusOwnershipKeyRef.current;
-        if (!pending.hold && settle.sample.target < resolvedTarget - MOBILE_ANCHOR_VERIFY_TOLERANCE) requestLoadNewer();
+        const waiting = !pending.held && loadingNewerRef.current?.owner === focusOwnershipKeyRef.current;
+        if (!pending.held && settle.sample.target < resolvedTarget - MOBILE_ANCHOR_VERIFY_TOLERANCE) requestLoadNewer();
         pending.settle = waiting ? undefined : settle.sample;
         if (!waiting && settle.settled) {
           reopeningAnchorRef.current = null;
@@ -1796,15 +1799,13 @@ export function MessageRenderer({
     if (!anchor) return;
     heldReadingRowRef.current = null;
     const active = reopeningAnchorRef.current;
-    if (active?.source === 'focus' && !active.hold) return;
-    const touching = historyTouchStartYRef.current !== null
-      || isDraggingRef.current || isMomentumScrollingRef.current;
+    if (active?.source === 'focus' && !active.held) return;
     reopeningAnchorRef.current = {
       anchor,
       expires: Date.now() + MOBILE_FOCUS_SETTLE_MAX_MS,
       corrections: 0,
       source: 'focus',
-      hold: touching ? 'once' : 'settle',
+      held: true,
     };
     reconcileReopeningAnchor();
   });

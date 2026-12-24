@@ -202,15 +202,15 @@ describe('reading position after real row measurements', () => {
     r.run(); r.flush();
     expect(r.scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 700, animated: false });
   });
-  const holding = (r: ReturnType<typeof setup>, hold: 'settle' | 'once') => {
+  const holding = (r: ReturnType<typeof setup>) => {
     r.reopeningAnchorRef.current = {
-      anchor: { key: 'saved', viewportOffset: 40 }, expires: Date.now() + 10_000, corrections: 0, source: 'focus', hold,
-    } as { anchor: object; expires: number; corrections: number; source: string; hold: string };
+      anchor: { key: 'saved', viewportOffset: 40 }, expires: Date.now() + 10_000, corrections: 0, source: 'focus', held: true,
+    } as { anchor: object; expires: number; corrections: number; source: string; held: boolean };
     r.list.sizeAtIndex.mockReturnValue(100);
   };
   it('puts the row being read back when the native view fell behind the list', () => {
     const r = setup();
-    holding(r, 'settle');
+    holding(r);
     r.scrollMetricsRef.current.offsetY = 2455;
     r.scrollMetricsRef.current.contentHeight = 2494;
     r.list.scroll = 3491;
@@ -221,14 +221,6 @@ describe('reading position after real row measurements', () => {
     r.scrollMetricsRef.current.contentHeight = 5985;
     r.flush();
     expect(r.scrollToOffset).toHaveBeenLastCalledWith({ offset: 3491, animated: false });
-  });
-  it('corrects only once while a finger or momentum still owns the view', () => {
-    const r = setup();
-    holding(r, 'once');
-    r.resolveMobileMessageHistoryAnchorOffset.mockReturnValue(700);
-    r.run(); r.flush(); r.flush(); r.flush();
-    expect(r.scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 700, animated: false });
-    expect(r.reopeningAnchorRef.current).toBeNull();
   });
   it('gives up a focus target as soon as the user takes over', () => {
     const r = setup();
@@ -283,16 +275,13 @@ describe('top padding during bookmark restoration', () => {
 });
 
 describe('holding the row being read across a history change', () => {
-  function commit(options: { active?: { source: string; hold?: string } | null; touching?: boolean } = {}) {
+  function commit(options: { active?: { source: string; held?: boolean } | null } = {}) {
     const anchor = { key: 'reading', viewportOffset: 12 };
     const bindings = {
       readingRows: { detached: false },
       committedReadingRowsRef: { current: { detached: true } },
       heldReadingRowRef: { current: anchor as typeof anchor | null },
       reopeningAnchorRef: { current: (options.active ?? null) as Record<string, unknown> | null },
-      historyTouchStartYRef: { current: options.touching ? 300 : null },
-      isDraggingRef: { current: false },
-      isMomentumScrollingRef: { current: false },
       MOBILE_FOCUS_SETTLE_MAX_MS: 10_000,
       reconcileReopeningAnchor: vi.fn(),
     };
@@ -305,17 +294,16 @@ describe('holding the row being read across a history change', () => {
   }
   it('keeps the captured row in place after the new rows are committed', () => {
     const h = commit();
-    expect(h.reopeningAnchorRef.current).toMatchObject({ anchor: h.anchor, source: 'focus', hold: 'settle' });
+    expect(h.reopeningAnchorRef.current).toMatchObject({ anchor: h.anchor, source: 'focus', held: true });
     expect(h.reconcileReopeningAnchor).toHaveBeenCalledOnce();
     expect(h.heldReadingRowRef.current).toBeNull();
     expect(h.committedReadingRowsRef.current).toBe(h.readingRows);
-    expect(commit({ touching: true }).reopeningAnchorRef.current).toMatchObject({ hold: 'once' });
   });
   it('lets a jump that is still aligning finish on its target', () => {
     const jumping = { source: 'focus' };
     const h = commit({ active: jumping });
     expect(h.reopeningAnchorRef.current).toBe(jumping);
     expect(h.reconcileReopeningAnchor).not.toHaveBeenCalled();
-    expect(commit({ active: { source: 'focus', hold: 'settle' } }).reconcileReopeningAnchor).toHaveBeenCalledOnce();
+    expect(commit({ active: { source: 'focus', held: true } }).reconcileReopeningAnchor).toHaveBeenCalledOnce();
   });
 });

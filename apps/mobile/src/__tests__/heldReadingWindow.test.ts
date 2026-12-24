@@ -1,0 +1,80 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useHeldReadingWindow, type MobileReadingWindowProps } from '../session/useHeldReadingWindow';
+
+const window = (keys: string[], patch: Partial<MobileReadingWindowProps> = {}): MobileReadingWindowProps => ({
+  items: keys.map(key => ({ key })), detachedReading: true, focusedRequestKey: 'jump:1',
+  followLatestRequestKey: 0, scrollResetKey: 'session', ...patch,
+});
+
+describe('reading window while the user is scrolling', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  async function mount(first: MobileReadingWindowProps, usesAppOwnedAnchor = false) {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const root = createRoot(document.createElement('div'));
+    const scrolling = { value: false };
+    const isScrolling = () => scrolling.value;
+    let shown!: MobileReadingWindowProps;
+    function Screen({ incoming }: { incoming: MobileReadingWindowProps }) {
+      shown = useHeldReadingWindow(incoming, isScrolling, usesAppOwnedAnchor);
+      return null;
+    }
+    const render = (incoming: MobileReadingWindowProps) =>
+      act(async () => root.render(createElement(Screen, { incoming })));
+    await render(first);
+    return {
+      scrolling, render, shown: () => shown.items.map(item => item.key),
+      detached: () => shown.detachedReading,
+      tick: () => act(async () => { vi.advanceTimersByTime(100); }),
+      dispose: () => act(async () => root.unmount()),
+    };
+  }
+
+  const reading = window(['q16', 'q17']);
+  const older = window(['q11', 'q16', 'q17']);
+  const joined = window(['q7', 'q11', 'q16', 'q17', 'q90'], { detachedReading: false });
+
+  it.each([['older messages', older], ['the latest messages', joined]] as const)(
+    'keeps the rows on screen until scrolling stops before showing %s', async (_name, next) => {
+      const h = await mount(reading);
+      h.scrolling.value = true;
+      await h.render(next);
+      await h.tick();
+      expect(h.shown()).toEqual(['q16', 'q17']);
+      expect(h.detached()).toBe(true);
+      h.scrolling.value = false;
+      await h.tick();
+      expect(h.shown()).toEqual(next.items.map(item => item.key));
+      expect(h.detached()).toBe(next.detachedReading);
+      await h.dispose();
+    });
+
+  it('shows changes immediately when nobody is scrolling', async () => {
+    const h = await mount(reading);
+    await h.render(older);
+    expect(h.shown()).toEqual(['q11', 'q16', 'q17']);
+    await h.dispose();
+  });
+
+  it('does not delay appended rows or a request to move somewhere else', async () => {
+    const h = await mount(reading);
+    h.scrolling.value = true;
+    await h.render(window(['q16', 'q17', 'q18']));
+    expect(h.shown()).toEqual(['q16', 'q17', 'q18']);
+    await h.render({ ...joined, followLatestRequestKey: 1 });
+    expect(h.shown()).toEqual(joined.items.map(item => item.key));
+    await h.dispose();
+  });
+
+  it('leaves older pages to the Android anchor transaction', async () => {
+    const h = await mount(reading, true);
+    h.scrolling.value = true;
+    await h.render(older);
+    expect(h.shown()).toEqual(['q11', 'q16', 'q17']);
+    await h.dispose();
+  });
+});
