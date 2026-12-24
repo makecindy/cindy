@@ -505,6 +505,35 @@ describe('history read ahead after a list refresh', () => {
     }
   });
 
+  it('keeps reading healthy siblings when one session fails a non-terminal gap fill', async () => {
+    setMobileAuthOwner('user-1');
+    try {
+      const rows: RemoteMessage[] = Array.from({ length: 6 }, (_, index) => ({
+        ...row(String(index + 1), index + 1),
+        role: 'user',
+      }));
+      await writeHistoryDisk(historyDiskAuthority(DEVICE, 'gap-flaky'), snapshotOf(rows.slice(0, 2)));
+      remoteSessionStore.setDeviceSessions(DEVICE, 'Mac', [
+        session('gap-flaky', rows[5].createdAt),
+        session('sibling-after-gap', '2026-10-11T00:00:05.000Z'),
+      ]);
+      const reader = {
+        readHistoryView: vi.fn(async (sessionId: string, before?: string) => {
+          if (sessionId === 'gap-flaky') {
+            if (!before) return { ...page(rows.slice(4)), hasMore: true, nextCursor: '5' };
+            throw new Error('[INVOKE_TIMEOUT] gap page timeout');
+          }
+          return page([row('ok-1', 5, 'sibling reply')]);
+        }),
+      };
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      expect(reader.readHistoryView.mock.calls.map(([id]) => id)).toEqual(['gap-flaky', 'gap-flaky', 'sibling-after-gap']);
+      expect((await readHistoryDisk(historyDiskAuthority(DEVICE, 'sibling-after-gap')))?.items).toHaveLength(1);
+    } finally {
+      clearRemoteHistoryPrefetchNegativeCache();
+    }
+  });
+
   it('does not let a stale foreground read from a previous auth owner clear the active owner negative cache', async () => {
     setMobileAuthOwner('user-1');
     const pendingOldOwner = Promise.withResolvers<HistoryViewPage<RemoteMessage>>();

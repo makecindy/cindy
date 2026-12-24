@@ -123,7 +123,7 @@ export async function prefetchRemoteHistories(
           const negativeFence = negativeCache.begin();
           const hostRef = deviceId.slice(0, 8);
           const sessionRef = session.id.slice(0, 8);
-          const handleFailure = (error: unknown): 'continue' | 'return' => {
+          const handleFailure = (error: unknown, scope: 'read' | 'gap' = 'read'): 'continue' | 'return' => {
             if (!isCurrent()) return 'return';
             if (error instanceof PrefetchSuperseded || !canRead()) return 'continue';
             const failure = classifyHistoryPrefetchError(error);
@@ -156,14 +156,15 @@ export async function prefetchRemoteHistories(
               });
               return 'continue';
             }
-            if (negativeCache.noteTransientFailure(deviceId, `abort:${failure.code}`, negativeFence)) {
-              mobileDebugLog('warn', 'recovery', 'history prefetch aborted', {
+            const gapScope = scope === 'gap';
+            if (negativeCache.noteTransientFailure(deviceId, `${gapScope ? 'gap' : 'abort'}:${failure.code}`, negativeFence)) {
+              mobileDebugLog('warn', 'recovery', gapScope ? 'history prefetch gap fill failed' : 'history prefetch aborted', {
                 hostRef,
                 sessionRef,
                 code: failure.code,
               });
             }
-            return 'return';
+            return gapScope ? 'continue' : 'return';
           };
           let page;
           let gapFailed = false;
@@ -195,7 +196,7 @@ export async function prefetchRemoteHistories(
             continue;
           }
           if (gapFailed) {
-            if (gapError !== undefined && handleFailure(gapError) === 'return') return;
+            if (gapError !== undefined && handleFailure(gapError, 'gap') === 'return') return;
             continue;
           }
           if (!page || !canRead()) continue;
