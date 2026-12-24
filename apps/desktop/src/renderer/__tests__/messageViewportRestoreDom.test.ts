@@ -754,6 +754,75 @@ describe('MessageStream follow-latest lifecycle', () => {
     }
   });
 
+  it('keeps the reader where they scrolled when following messages are appended to a reading section', async () => {
+    const rows = Array.from({ length: 16 }, (_, index): HistoryChatMessage => ({
+      id: `row-${index}`, clientId: `section-${index}`, role: 'user', content: `Question ${index}`,
+      createdAt: new Date(index + 1).toISOString(),
+    }));
+    const tail = new HistoryViewController<HistoryChatMessage>({
+      page: async before => ({
+        version: 1, nextCursor: null, hasMore: false,
+        items: projectHistoryView(before === 'first' ? rows.slice(0, 8) : before === 'next' ? rows.slice(6) : [], false, true),
+      }),
+      details: vi.fn(), expanded: vi.fn(),
+    });
+    await tail.refresh();
+    const section = await tail.openReadingWindow('first', row => row.id === 'row-2', () => true);
+    if (!section) throw new Error('Missing projected section');
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    let finishFocus: (() => void) | undefined;
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockImplementation(options => {
+      finishFocus = options.onFinish;
+      return () => {};
+    });
+    let viewport: HTMLElement | undefined;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const rowTop = (element: HTMLElement) => {
+      const owner = element.closest<HTMLElement>('[data-message-client-id]');
+      const index = Number(owner?.dataset.messageClientId?.split('-')[1]);
+      return Number.isFinite(index) ? index * 200 : undefined;
+    };
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      const top = rowTop(this);
+      return top === undefined ? originalRect.call(this) : new DOMRect(0, top - (viewport?.scrollTop ?? 0), 600, 200);
+    };
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      const top = rowTop(this);
+      if (viewport && top !== undefined) viewport.scrollTop = top;
+    };
+    const mounted = mountStream('reading-append-position', 'section-2', 'outline', [], {
+      readingLocation: { tail, section }, onResumeTimeline: vi.fn(async () => {}),
+    });
+    viewport = mounted.viewport;
+    const frames = async () => {
+      for (let index = 0; index < 12; index++) {
+        await act(async () => { await new Promise(resolve => requestAnimationFrame(() => resolve(undefined))); });
+      }
+    };
+    try {
+      await act(async () => { finishFocus?.(); });
+      await frames();
+      expect(mounted.viewport.scrollTop).toBe(300);
+      await act(async () => {
+        mounted.viewport.scrollTop = 1000;
+        fireEvent.wheel(mounted.viewport, { deltaY: 600 });
+        fireEvent.scroll(mounted.viewport);
+      });
+      await act(async () => { expect(await section.appendFollowingPage('next', () => true)).toBe(true); });
+      mounted.notifyResize();
+      await frames();
+      expect(mounted.viewport.querySelector('[data-message-client-id="section-15"]')).not.toBeNull();
+      expect(mounted.viewport.scrollTop).toBe(1000);
+    } finally {
+      mounted.dispose();
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      history.mockRestore();
+      focus.mockRestore();
+    }
+  });
+
   it('switches from a historical section to the same session’s sidebar hit before focusing it', async () => {
     const sessionId = 'sidebar-hit-while-reading';
     const target = { ...older, id: 'stored-old', createdAt: new Date(1).toISOString() };

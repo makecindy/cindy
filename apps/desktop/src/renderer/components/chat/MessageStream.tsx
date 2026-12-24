@@ -4793,7 +4793,10 @@ export function MessageStream({
   const saveScrollSnapshot = useCallback(
     (includeHeights = false) => {
       if (restoringRef.current && restoreLoadRef.current !== 'settled') return;
-      if (!scrollKey) return;
+      if (!scrollKey) {
+        refreshViewportAnchor(true);
+        return;
+      }
       const items = itemsRef.current;
       const container = scrollRef.current;
       const withinBottomToleranceOnLeave =
@@ -6448,7 +6451,7 @@ export function MessageStream({
         bookmarkInvalidatedRef.current = false;
       }
       restoringRef.current = false;
-      if (isLoadingMore || prevScrollHeightRef.current > 0) {
+      if (sectionRef.current || isLoadingMore || prevScrollHeightRef.current > 0) {
         if (saveRafRef.current !== null) cancelAnimationFrame(saveRafRef.current);
         saveRafRef.current = null;
         saveScrollSnapshot();
