@@ -3124,6 +3124,38 @@ describe('Bot canonical Session lifecycle', () => {
     })).resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
   });
 
+  it.each([
+    ['acp', { harness: 'acp', model: 'default', providerId: 'acp-plugin:gemini:gemini' }],
+    ['remote', { harness: 'codex', model: 'gpt-5-primary', providerId: 'openai', agentDeviceId: 'device-2' }],
+  ])('refuses an existing local read-only guest lane when the buddy default switches to %s without a per-group override', async (_label, nextCapabilities) => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ harness: 'pi', model: 'glm-5', providerId: 'xd' }));
+    const input = {
+      botId: 'bot-1', groupId: 'room', title: 'Group RO', projectDir: '/development',
+      chatAccess: { mode: 'tools' as const, revision: 2, guestPolicy: 'ro' as const },
+    };
+    const roLane = await ensureBotGroupLaneSession(input);
+    if (!roLane.ok) throw new Error(roLane.message);
+    expect(roLane.created).toBe(true);
+
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify(nextCapabilities));
+
+    await expect(ensureBotGroupLaneSession(input)).resolves.toMatchObject({
+      ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED',
+    });
+    expect(h.sqlite!.prepare('SELECT status, agent_kind, agent_device_id FROM sessions WHERE id = ?').get(roLane.sessionId))
+      .toMatchObject({ status: 'active', agent_kind: 'pi', agent_device_id: null });
+
+    await expect(ensureBotGroupLaneSession({ ...input, modelRoute: null })).resolves.toMatchObject({
+      ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED',
+    });
+    await expect(ensureBotGroupLaneSession({
+      ...input, modelRoute: { agentKind: 'pi', model: 'glm-5', providerId: 'xd' },
+    })).resolves.toMatchObject({ ok: true, created: false, sessionId: roLane.sessionId, permissionSynced: true });
+  });
+
   it('resolves Bot history ids in main and never accepts a renderer-owned search scope', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1',

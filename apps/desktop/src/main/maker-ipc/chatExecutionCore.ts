@@ -23,7 +23,11 @@ import { DIRECT_ROOM_COMPLETION, deliverDirectRoomMessage, directRoomClientId, t
 import type { CompanionCloudRuntime } from '../companion-cloud/runtime.js';
 import type { BotGroupChatServiceDeps, BotGroupLaneTerminal, BotGroupStepSettledEvent } from './botGroupChatService.js';
 import { buildPlanStepBrief } from './botGroupDivision.js';
-import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
+import {
+  botGroupRuntimeFailureCode,
+  buildBotGroupLocalFailureDiagnostic,
+  isReadOnlyEngineUnsupportedError,
+} from './botGroupRuntimeFailure.js';
 import type { GroupTaskCreated, GroupToolDenial, GroupToolAuthority } from './botGroupToolAuthorizationCore.js';
 import { createChatExecutionLifecycle } from './chatExecutionLifecycle.js';
 import { contextPrefix } from './contextTextCore.js';
@@ -206,6 +210,7 @@ export interface ChatExecutionRun {
   mentionable?: { members: BotGroupMentionMember[]; teammateIds: ReadonlySet<string> };
   assistant?: true;
   unsupportedStartEffort?: 'assistant' | { roomId: string; botId: string; sourceMessageId: string; groupOverride: boolean };
+  threadRootId?: string;
   releaseToolAuthority?: () => void;
   capabilityNotices?: Map<BotGroupCapabilityNoticeCode, Promise<void>>;
   lifecycle: ReturnType<typeof createChatExecutionLifecycle<BotGroupLaneTerminal>>;
@@ -1090,6 +1095,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           }
         }
         const threadRootId = run.plan || digest ? undefined : effectiveThreadRootId(s.room, execution, source) ?? undefined;
+        run.threadRootId = threadRootId;
         const member = s.members.find(candidate => candidate.id === execution.bot_id);
         const participant = member?.name || bot.displayName;
         const purpose = digest ? t('bots.groupChat.mask.digestLabel')
@@ -1537,8 +1543,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
       changed(s.room.id);
     } catch (error) {
-      if (error instanceof ReadOnlyEngineUnsupportedError) {
-        await postCapabilityNotice(run, 'READ_ONLY_ENGINE_UNSUPPORTED', error.threadRootId);
+      if (error instanceof ReadOnlyEngineUnsupportedError || isReadOnlyEngineUnsupportedError(error)) {
+        await postCapabilityNotice(
+          run,
+          'READ_ONLY_ENGINE_UNSUPPORTED',
+          error instanceof ReadOnlyEngineUnsupportedError ? error.threadRootId : run.threadRootId,
+        );
         if (!run.plan) {
           await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
           return;
@@ -1819,6 +1829,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       .catch(error => deps.log?.warn('Group task card turn could not be noted', chatErrorDiagnostic(error)));
     if (!run) return fallback?.(terminal) ?? false;
     if (!terminal.activeInputClientId && !run.accepted) return false;
+    if (!run.settlement && terminal.outcome === 'error' && terminal.readOnlyEngineUnsupported) {
+      await postCapabilityNotice(run, 'READ_ONLY_ENGINE_UNSUPPORTED', run.threadRootId);
+      if (!run.plan) {
+        await settleExecution(run, { ...terminal, outcome: 'done', resultText: 'NO_REPLY' }, terminal.undispatched);
+        return true;
+      }
+    }
     await settleExecution(run, terminal, terminal.undispatched);
     return true;
   }

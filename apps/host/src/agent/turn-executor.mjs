@@ -77,7 +77,11 @@ import { isForegroundRunningStatus, noteAutoResumeProgress, noteForegroundTurnSt
 import { applySessionRuntimeOverrideForStart } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 import { isSuccessfulAssistantReplyDoneData } from '../../../desktop/src/main/cindy-brain/assistantReplyHook.ts';
 import { HostTurnErrorReceipts, nextHostProjectionVersion } from './turn-error-receipts.ts';
-import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.ts';
+import {
+  botGroupRuntimeFailureCode,
+  buildBotGroupLocalFailureDiagnostic,
+  isReadOnlyEngineUnsupportedError,
+} from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.ts';
 
 const makerKind = kind => kind === 'cc' ? 'claude-code' : kind;
 const dbKind = kind => kind === 'claude-code' ? 'cc' : kind;
@@ -448,7 +452,8 @@ export function createTurnExecutor(deps) {
           resultText: typeof event?.data?.result === 'string' ? event.data.result : '',
           resultMessageClientId: consumed,
           ...(error ? { failureCode: botGroupRuntimeFailureCode(failure),
-            failureDiagnostic: buildBotGroupLocalFailureDiagnostic(failure, 'runtime', sessionId) } : {}),
+            failureDiagnostic: buildBotGroupLocalFailureDiagnostic(failure, 'runtime', sessionId),
+            readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(failure) } : {}),
         } : undefined;
         if (turn.session?.instanceId && typeof turn.generation === 'number' && deps.isCurrent()
           && !recoveryOwnsError && !turn.interruptedByShutdown && (event || turn.abortRequested)) {
@@ -829,7 +834,8 @@ export function createTurnExecutor(deps) {
                 if (history.hasFailedWrites() || !deps.isCurrent()) return;
                 deps.onGroupRecoveryFailed?.({ sessionId, activeInputClientId: turn.groupInputId, outcome: 'error', resultText: '',
                   failureCode: botGroupRuntimeFailureCode(event.data),
-                  failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', sessionId) });
+                  failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', sessionId),
+                  readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(event.data) });
               });
             }
           } }

@@ -130,6 +130,27 @@ describe('group runtime failure diagnostics', () => {
     expect(service.settleLaneTurn).toHaveBeenLastCalledWith(expect.objectContaining({ workdirUnavailable: false }));
   });
 
+  it.each([
+    'LAZY_CREATE_FAILED: Read-only project access is not supported by plugin engines',
+    'LAZY_CREATE_FAILED: Read-only project access requires a supported local engine',
+    'LAZY_CREATE_FAILED: Read-only project access requires a local Codex runtime',
+    '[UNSUPPORTED_CAPABILITY] READ_ONLY_ENGINE_UNSUPPORTED: Read-only project access requires a supported local engine',
+  ])('flags readOnlyEngineUnsupported for undispatched failure: %s', async (error) => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'ro-input', 'failed', error);
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ readOnlyEngineUnsupported: true }),
+    );
+  });
+
+  it('keeps readOnlyEngineUnsupported false for ordinary undispatched failures', async () => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'other-input', 'failed', 'LAZY_CREATE_FAILED: network error');
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ readOnlyEngineUnsupported: false }),
+    );
+  });
+
   it('uses the same Pi prompt timeout signal for an undispatched input and redacts local diagnostics', async () => {
     const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
     await settleUndispatchedBotGroupTurn(

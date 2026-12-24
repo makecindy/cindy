@@ -3,7 +3,8 @@ import { and, eq, isNull } from 'drizzle-orm';
 import {
   botGroupLaneRouteKey, botGroupPlanRouteKey, chatGroupLaneRouteKey, chatGroupTalkRouteKey,
   chatGroupThreadRouteKey, effectiveBotLanePermissionMode, groupLaneOfRouteKey, groupLaneUsesChatWorkspace,
-  isReadOnlyProjectGroupLane, type ChatLaneAccess,
+  isReadOnlyLaneEngineUnsupported, isReadOnlyProjectGroupLane, READ_ONLY_ENGINE_UNSUPPORTED_MESSAGE,
+  type ChatLaneAccess,
 } from '../../../shared/botGroupChat.js';
 import { groupBotModelRoute, type GroupBotModelRouteOverride } from '../../../shared/groupBotSettings.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
@@ -24,12 +25,8 @@ export type EnsureBotGroupLaneResult =
   | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL' | 'READ_ONLY_ENGINE_UNSUPPORTED' | 'EFFORT_UNSUPPORTED'; message: string };
 
 const READ_ONLY_ENGINE_UNSUPPORTED = {
-  ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED', message: 'Read-only project access requires a supported local engine',
+  ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED', message: READ_ONLY_ENGINE_UNSUPPORTED_MESSAGE,
 } as const;
-
-function readOnlyLaneEngineUnsupported(routeKey: string, route: { agentKind: string | null; agentDeviceId?: string | null }): boolean {
-  return isReadOnlyProjectGroupLane(routeKey) && (route.agentKind === 'acp' || !!route.agentDeviceId);
-}
 
 export interface BotGroupLaneInput {
   botId: string;
@@ -173,23 +170,26 @@ export async function ensureBotGroupLane(
       );
     }
   }
-  if (existing && !overrideRoute && !modelChanged && readOnlyLaneEngineUnsupported(routeKey, existing)) {
+  const readOnlyLane = isReadOnlyProjectGroupLane(routeKey);
+  if (existing && !overrideRoute && !modelChanged && isReadOnlyLaneEngineUnsupported(routeKey, existing)) {
     const loaded = await loadProfileRoute(true);
     owner.assertCurrent();
     if (loaded.ok && loaded.primaryRoute.modelGroup) {
       const expected = botSessionRouteFields(loaded.config, loaded.primaryRoute);
-      modelChanged = !readOnlyLaneEngineUnsupported(routeKey, expected);
+      modelChanged = !isReadOnlyLaneEngineUnsupported(routeKey, expected);
     }
   }
   const moves = !!existing && (chatDir
     ? existing.workingDir !== chatDir || priorProject !== wantedProject || modelChanged
     : (!input.plan && (priorProject !== wantedProject || legacyHome)) || modelChanged);
   if (existing && !moves) {
-    if (readOnlyLaneEngineUnsupported(routeKey, existing)) {
+    if (readOnlyLane) {
       const loaded = await loadProfileRoute(true);
       owner.assertCurrent();
       if (!loaded.ok) return loaded;
-      if (readOnlyLaneEngineUnsupported(routeKey, botSessionRouteFields(loaded.config, loaded.primaryRoute))) return READ_ONLY_ENGINE_UNSUPPORTED;
+      if (isReadOnlyLaneEngineUnsupported(routeKey, botSessionRouteFields(loaded.config, loaded.primaryRoute))) {
+        return READ_ONLY_ENGINE_UNSUPPORTED;
+      }
     }
     await ports.syncLanePermission(existing.sessionId);
     owner.assertCurrent();
@@ -199,7 +199,7 @@ export async function ensureBotGroupLane(
   owner.assertCurrent();
   if (!loaded.ok) return loaded;
   const routeFields = botSessionRouteFields(loaded.config, loaded.primaryRoute);
-  if (readOnlyLaneEngineUnsupported(routeKey, routeFields)) return READ_ONLY_ENGINE_UNSUPPORTED;
+  if (isReadOnlyLaneEngineUnsupported(routeKey, routeFields)) return READ_ONLY_ENGINE_UNSUPPORTED;
   routeFields.permissionMode = effectiveBotLanePermissionMode(routeFields.permissionMode, 'group', routeKey);
   const workspaceKind = wantedProject && !conversationOnly ? ('project' as const) : ('dialogue' as const);
   const now = Date.now();
