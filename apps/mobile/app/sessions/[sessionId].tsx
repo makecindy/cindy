@@ -16801,7 +16801,7 @@ function SessionComposerInput({
     || composerResize.mode === 'manual'
     || (visibleDraft.length > 0
       && (draft.includes('\n') || composerEffectiveContentHeight > COMPOSER_INPUT_MULTILINE_CONTENT_THRESHOLD));
-  const collapsedDraftPreview = draftMovedToBubble && draft.length > 0 ? composerPlaceholder : split && usesNativeComposer && !composerCardActive && composerInputIsMultiline
+  const collapsedDraftPreview = draftMovedToBubble && (draft.length > 0 || composerDocumentHasContent(composerDocument)) ? composerPlaceholder : split && usesNativeComposer && !composerCardActive && composerInputIsMultiline
     && canUseComposer && !composerLayout.input.disabled && composerDocument.nodes.every(node => node.type === 'text')
     ? draft.trimStart().replace(/[\r\n]+/g, ' ') : undefined;
   const composerInputVisibleHeight = composerResize.visibleContentHeight;

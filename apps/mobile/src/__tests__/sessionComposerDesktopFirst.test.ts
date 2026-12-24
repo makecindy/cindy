@@ -782,6 +782,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(composerInputSource).toContain('onChangeText={setComposerDraft}');
     expect(source).toContain('const draftMovedToBubble = voiceBubbleShown;');
     expect(source).toContain('&& !sending && !voiceBubbleShown,');
+    expect(source).toContain('draftMovedToBubble && (draft.length > 0 || composerDocumentHasContent(composerDocument))');
     expect(source.split('composerLayout.attachment.disabled || voiceSendBubble.item !== null').length - 1).toBe(2);
     expect(source).toContain('composerLayout.attachment.remove.disabled || voiceSendBubble.item !== null');
     expect(source).toContain("<View pointerEvents={voiceBubbleShown ? 'none' : 'auto'} style={split ? styles.composerSplitRow");
