@@ -29,11 +29,17 @@ import type { PickedDirectory } from './pickGrantsStore.js';
 
 export interface FsSessionSnapshot {
   workingDir: string | null;
+  pluginResultRoot?: () => Promise<string>;
   permissionMode: string;
   planModeEnabled: boolean;
   remoteHostId: string | null;
   reviewAction?: (action: ReviewableAction) => Promise<AutoReviewDecision>;
   isCurrent?: () => boolean;
+}
+
+async function sessionWorkdir(session: FsSessionSnapshot): Promise<string> {
+  if (!session.workingDir || session.isCurrent?.() === false) throw new Error('Task workspace unavailable');
+  return session.pluginResultRoot ? session.pluginResultRoot() : fs.promises.realpath(session.workingDir);
 }
 
 export interface FsSlotDeps {
@@ -335,7 +341,7 @@ export class GhostFsSlot {
       const op = req.op as GhostFsOp;
       if (!current() || !GHOST_FS_OPS.includes(op)) return fail('当前任务或文件操作已失效');
       return await this.handleDirectoryOperation(`task:${sessionId}`, op, req, { key: `task:${sessionId}:${instanceId ?? ''}`,
-        sessionId, session, root: await fs.promises.realpath(session.workingDir), current, signal, mutationApproved: true,
+        sessionId, session, root: await sessionWorkdir(session), current, signal, mutationApproved: true,
         verify: async () => { if (!current()) throw new Error('TASK_AUTHORIZATION_EXPIRED'); },
       });
     } finally {
@@ -460,7 +466,7 @@ export class GhostFsSlot {
     };
     if (!current()) return fail('调用或安装授权已失效');
     return this.handleDirectoryOperation(ghostId, op, req, { key: `workdir:${callId}`, sessionId: info.sessionId,
-      session, root: await fs.promises.realpath(session.workingDir), current,
+      session, root: await sessionWorkdir(session), current,
       signal: this.deps.getCallSignal?.(ghostId, callId) ?? undefined,
       verify: async () => { if (!current()) throw new Error('CALL_EXPIRED'); },
     });
@@ -789,6 +795,9 @@ export class GhostFsSlot {
       if (!session.workingDir || !path.isAbsolute(session.workingDir)) {
         return fail('当前会话没有本地工作目录');
       }
+      if (session.pluginResultRoot && workdirWriteVerdict(session.permissionMode, session.planModeEnabled) === 'deny') {
+        return fail('当前会话处于计划/只读模式,不允许写工作目录');
+      }
       workingDir = session.workingDir;
     } else {
       const inFlight = this.deps.inFlightCallInfo(callId);
@@ -817,7 +826,7 @@ export class GhostFsSlot {
 
     let realWorkdir: string;
     try {
-      realWorkdir = await fs.promises.realpath(workingDir);
+      realWorkdir = session ? await sessionWorkdir(session) : await fs.promises.realpath(workingDir);
     } catch {
       return fail(workdirSource === 'script' ? '脚本工作目录不存在' : '工作目录不存在');
     }
@@ -902,13 +911,23 @@ export class GhostFsSlot {
     if (!stillHasLiveAgentWorkdirAuthorization()) {
       return fail('调用已交卷或已过期,工作目录写盘授权已失效');
     }
-    verify();
-    await fs.promises.mkdir(path.dirname(target), { recursive: true });
-    if (!stillHasLiveAgentWorkdirAuthorization()) {
-      return fail('调用已交卷或已过期,工作目录写盘授权已失效');
+    if (session.pluginResultRoot) {
+      if ((automaticReview || verdict === 'confirm') && await sessionWorkdir(session) !== realWorkdir) {
+        return fail('任务工作目录已变化');
+      }
+      await writeFileBytes(realWorkdir, relPath, decoded.bytes, async () => {
+        if (!stillHasLiveAgentWorkdirAuthorization() || await fs.promises.realpath(realWorkdir) !== realWorkdir
+          || !stillHasLiveAgentWorkdirAuthorization()) throw new Error('Plugin result authorization expired');
+      });
+    } else {
+      verify();
+      await fs.promises.mkdir(path.dirname(target), { recursive: true });
+      if (!stillHasLiveAgentWorkdirAuthorization()) {
+        return fail('调用已交卷或已过期,工作目录写盘授权已失效');
+      }
+      verify();
+      await fs.promises.writeFile(target, decoded.bytes);
     }
-    verify();
-    await fs.promises.writeFile(target, decoded.bytes);
     if (confirmedMemoryKey) this.workdirGrants.add(confirmedMemoryKey);
     this.deps.log?.info('ghost fs write (workdir)', {
       ghostId,

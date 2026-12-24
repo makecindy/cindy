@@ -741,6 +741,25 @@ describe('GhostFsSlot', () => {
     expect(confirmCalls).toHaveLength(2);
   });
 
+  it('does not transfer a pending plugin write approval to the activated checkout', async () => {
+    const staging = await fs.promises.mkdtemp(path.join(tmpRoot, 'staging-'));
+    const snapshot = { activated: false, pluginResultRoot: async () => staging };
+    const session = {
+      instanceId: 'instance-1', workDir: workdir, remoteHostId: null, imProjectQuery: { snapshot },
+      stablePermissionModeState: { mode: 'ask', generation: 1 }, stablePlanModeState: { enabled: false, generation: 1 },
+    } as unknown as Session;
+    const { slot, confirmCalls } = makeHarness(dataRoot, {
+      confirm: async () => { snapshot.activated = true; return { confirmed: true }; },
+    });
+    slot.setSessionSnapshotResolver(async (id, instance) => resolveGhostFsSessionSnapshot(() => session, id, instance));
+    const request = { root: 'workdir', op: 'write', path: 'result.json', callId: 'call-1', content: '{}' };
+    expect(await slot.handleFsRequest(GHOST_ID, request)).toMatchObject({ ok: false });
+    expect(await fs.promises.readdir(staging)).toEqual([]);
+    expect(await fs.promises.readdir(workdir)).toEqual([]);
+    expect(await slot.handleFsRequest(GHOST_ID, request)).toMatchObject({ ok: true });
+    expect(confirmCalls).toHaveLength(2);
+  });
+
   it('workdir:plan / planModeEnabled 拒', async () => {
     for (const session of [
       { workingDir: workdir, permissionMode: 'plan', planModeEnabled: false, remoteHostId: null },

@@ -29,6 +29,9 @@ import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import { checkReservation } from '../checkoutReservationCore';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
+import { GhostFsSlot } from '../../cindy-brain/fsSlot';
+import { resolveGhostFsSessionSnapshot } from '../../maker-ipc/ghostFsSessionSnapshot';
+import type { Session } from '@cindy/maker-core';
 import { prepareProjectCheckout } from '../projectCheckoutCore';
 import { createWorktree, discardPrecreatedWorktree, ensureBackgroundCheckoutReady, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
 import { GitExecError } from '../gitExec';
@@ -152,6 +155,62 @@ it('withdraws access to the owner permission mode during a guest turn', async ()
     expect(snapshot.isOwnerTurn?.()).toBe(false);
   } finally { release(); }
   expect(snapshot.isOwnerTurn?.()).toBe(true);
+}, 30_000);
+
+it('keeps plugin results readable outside a pending reservation and resumes workdir writes after checkout', async () => {
+  const { id, meta, head, snapshot } = await reserve();
+  const session = {
+    instanceId: 'instance', workDir: meta.path, remoteHostId: null, imProjectQuery: { snapshot, requested: false },
+    stablePermissionModeState: { mode: 'bypassPermissions', generation: 1 },
+    stablePlanModeState: { enabled: false, generation: 1 },
+  } as unknown as Session;
+  const resolve = () => resolveGhostFsSessionSnapshot(() => session, id, session.instanceId);
+  const call = { ghostId: 'feishu', sessionId: id, sessionInstanceId: session.instanceId, channel: 'session' as const,
+    scriptWorkdir: null, scriptWritePath: null };
+  const slot = new GhostFsSlot({
+    getGhost: () => ({
+      manifest: { schemaVersion: 2, id: call.ghostId, name: 'Fixture', version: '1.0.6', kind: 'chip', entry: 'main.js' },
+      dir: root, enabled: true, approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+    }),
+    dataRootDir: () => root, callInfo: () => call, inFlightCallInfo: () => call,
+    getSessionSnapshot: async () => resolve(), requestWriteConfirm: vi.fn(), writeSaveDeposit: vi.fn(),
+  });
+  const file = 'feishu-result-12345678.json';
+  const request = { root: 'workdir', callId: 'call', path: file };
+  const content = JSON.stringify({ text: '测试'.repeat(12000) });
+  const pending = resolve();
+  const written = await slot.handleFsRequest(call.ghostId, { ...request, op: 'write', content });
+  expect(written).toMatchObject({ ok: true, path: file });
+  expect(await fs.readdir(meta.path)).toEqual(['.git']);
+  expect(getForRead(id)?.pendingCommit).toBe(head);
+  expect(await slot.handleFsRequest(call.ghostId, { ...request, op: 'read' })).toMatchObject({ ok: true, content });
+  expect(await slot.handleFsRequest(call.ghostId, { ...request, op: 'list', path: '' }))
+    .toMatchObject({ ok: true, entries: [{ path: file }] });
+  await expect(snapshot.read('snapshot_read', { path: file })).rejects.toThrow();
+  await expect(snapshot.read('snapshot_read', { source: 'plugin', path: '../project.txt' })).rejects.toThrow();
+  const query = (offset: number) => snapshot.read('snapshot_read', { source: 'plugin', path: file, offset });
+  const release = markSharedGuestSteer({ id, instanceId: 'guest-turn' });
+  try {
+    await expect(query(0)).rejects.toThrow('task owner');
+  } finally { release(); }
+  const other = await reserve();
+  await expect(other.snapshot.read('snapshot_read', { source: 'plugin', path: file })).rejects.toThrow();
+  let text = '';
+  for (let offset: number | null = 0; offset !== null;) {
+    const page = JSON.parse(await query(offset));
+    text += page.text;
+    expect(page.nextOffset === null || page.nextOffset > offset).toBe(true);
+    offset = page.nextOffset;
+  }
+  expect(text).toBe(content);
+  await snapshot.activate(new AbortController().signal);
+  snapshot.activated = true;
+  expect(pending?.isCurrent?.()).toBe(false);
+  expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
+  expect(await fs.readdir(meta.path)).not.toContain(file);
+  expect(await slot.handleFsRequest(call.ghostId, { ...request, op: 'write', content: 'checked out' }))
+    .toMatchObject({ ok: true, path: file });
+  expect(await fs.readFile(path.join(meta.path, file), 'utf8')).toBe('checked out');
 }, 30_000);
 
 it('reads the pinned project without a Git checkout until activation, even when the source moved', async () => {

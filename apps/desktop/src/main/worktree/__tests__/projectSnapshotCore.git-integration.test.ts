@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { readProjectSnapshot } from '../projectSnapshotCore';
+import { readPluginResult, readProjectSnapshot } from '../projectSnapshotCore';
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -49,6 +49,22 @@ describe('fixed project snapshot', () => {
     expect(file.items).toEqual([{ path: page.items[0].path, line: 2, text: 'needle.* match' }]);
     expect(file.nextOffset).toBe(2);
     expect(await fs.readFile(path.join(repo, 'src', 'one [a].ts'), 'utf8')).toBe('uncommitted\n');
+  });
+
+  it('requires room for one UTF-8 code point and resumes plugin reads at byte boundaries', async () => {
+    const root = await fs.realpath(repo);
+    const file = 'plugin-result.txt';
+    await fs.writeFile(path.join(root, file), 'abc😀尾');
+    const readPage = (limit: number, offset = 0) =>
+      readPluginResult(root, { source: 'plugin', path: file, limit, offset });
+    for (const limit of [1, 2, 3]) {
+      await expect(readPage(limit)).rejects.toThrow('Invalid snapshot page');
+    }
+    const first = JSON.parse(await readPage(4));
+    expect(first).toMatchObject({ text: 'abc', nextOffset: 3 });
+    const second = JSON.parse(await readPage(4, first.nextOffset));
+    expect(second).toMatchObject({ text: '😀', nextOffset: 7 });
+    expect(JSON.parse(await readPage(4, second.nextOffset))).toMatchObject({ text: '尾', nextOffset: null });
   });
 
   it('searches literal text with line numbers and omits restricted hits before paging', async () => {

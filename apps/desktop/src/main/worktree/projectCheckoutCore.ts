@@ -1,12 +1,12 @@
 import { ReservationConflictError, WORKTREE_RESERVATION_CONFLICT_MESSAGE } from '@cindy/maker-shared/worktree-paths';
-import { writeProjectDocument } from './projectDocumentCore.js';
+import { projectPluginResultRoot, writeProjectDocument } from './projectDocumentCore.js';
 import path from 'node:path';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { invokeProjectQuery } from '../hook-control/projectQueryToolsCore.js';
 import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
-import { readProjectSnapshot } from './projectSnapshotCore.js';
+import { readPluginResult, readProjectSnapshot } from './projectSnapshotCore.js';
 import { getForRead, captureOwnerStamp } from './worktreeStore.js';
 import { checkReservation } from './checkoutReservationCore.js';
 import { createWorktree, restoreReservation } from './WorktreeManager.js';
@@ -72,11 +72,25 @@ export async function prepareProjectCheckout(
     await activate(new AbortController().signal);
     return;
   }
+  const guardPluginResults = () => {
+    guard();
+    if (isSharedGuestTurnActive(id)) throw new Error('Plugin results require the task owner');
+  };
+  const pluginResultRoot = async () => {
+    guardPluginResults();
+    await checkReservation(meta);
+    const current = getForRead(id);
+    if (!current || current.generation !== meta.generation || current.pendingCommit !== commit ||
+        current.path !== meta.path || current.ownerStamp?.dataOwnerId !== meta.ownerStamp?.dataOwnerId) {
+      throw new Error('Project snapshot changed');
+    }
+    return projectPluginResultRoot(meta, guardPluginResults);
+  };
   opts.readOnlyTools = true;
   opts.imProjectQuery = {
     requested: false, invoke: invokeProjectQuery,
     snapshot: {
-      commit, activate,
+      commit, activate, pluginResultRoot,
       isOwnerTurn() {
         guard();
         return !isSharedGuestTurnActive(id);
@@ -90,6 +104,11 @@ export async function prepareProjectCheckout(
         });
       },
       async read(operation, args) {
+        if (operation === 'snapshot_read' && args.source === 'plugin') {
+          const result = await readPluginResult(await pluginResultRoot(), args);
+          guardPluginResults();
+          return result;
+        }
         guard();
         await checkReservation(meta);
         const result = await readProjectSnapshot(meta.baseRepo, commit, operation, args);
