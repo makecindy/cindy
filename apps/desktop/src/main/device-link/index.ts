@@ -4267,6 +4267,7 @@ export async function remoteUnsubscribe(
 ): Promise<InvokeResultPayload> {
   topics = sharedTaskTopics(deviceId, topics);
   assertNotStandby();
+  if (!isScopedPeer(deviceId) && revokedByRemote.has(deviceId)) return { ok: true, result: null };
   if (isDelegatedToLiveDaemon()) {
     return invokeOutboundViaRemoteDaemon(deviceId, {
       channel: DL_UNSUBSCRIBE_CHANNEL,

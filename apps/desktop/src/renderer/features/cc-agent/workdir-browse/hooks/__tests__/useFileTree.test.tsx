@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { onTestFinished, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type FileTreeEvent = { workdir: string; relPath: string; type?: string };
 type Deferred<T> = {
@@ -61,6 +61,7 @@ vi.mock('../../lib/expandedStore', () => ({
   saveExpandedSet: mocks.saveExpandedSet,
 }));
 
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { fileTreeEventPaths, hasFileTreeWatcher, useFileTree, type DirEntry } from '../useFileTree';
 import { useFileContent } from '../useFileContent';
 
@@ -78,6 +79,72 @@ describe('useFileTree refresh scheduling', () => {
     mocks.eventCallbacks.length = 0;
     mocks.fileBrowserApiFor.mockReturnValue({ listDir: mocks.listDir, readFile: mocks.readFile });
     mocks.loadExpandedSet.mockImplementation(() => new Set<string>());
+  });
+
+  it('retries a failed first watch after access returns without needing a remount', async () => {
+    vi.useFakeTimers();
+    const workdir = '/watch-after-timeout';
+    const deviceId = 'timeout-peer';
+    mocks.listDir.mockResolvedValue([]);
+    mocks.startWatchFor.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timeout'));
+    revokedDevicesStore.markRevoked(deviceId);
+    const view = renderHook(() => useFileTree({ workdir, deviceId }));
+    onTestFinished(() => {
+      view.unmount();
+      revokedDevicesStore.clearAll();
+      vi.useRealTimers();
+    });
+    await act(async () => {
+      revokedDevicesStore.clearRevoked(deviceId);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(hasFileTreeWatcher(workdir, null, deviceId)).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(2);
+    expect(hasFileTreeWatcher(workdir, null, deviceId)).toBe(true);
+  });
+
+  it('keeps the watch pending through a failed restoration and fences an older ACK', async () => {
+    vi.useFakeTimers();
+    const workdir = '/watch-recovery';
+    const deviceId = 'peer';
+    const ready = () => hasFileTreeWatcher(workdir, null, deviceId);
+    const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const old = deferred<undefined>();
+    mocks.listDir.mockResolvedValue([]);
+    mocks.startWatchFor.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timeout'))
+      .mockReturnValueOnce(old.promise).mockResolvedValue(undefined);
+    revokedDevicesStore.markRevoked(deviceId);
+    const view = renderHook(() => useFileTree({ workdir, deviceId }));
+    onTestFinished(() => {
+      view.unmount();
+      revokedDevicesStore.clearAll();
+      vi.useRealTimers();
+    });
+    await tick(0);
+    expect(mocks.startWatchFor).not.toHaveBeenCalled();
+    expect(mocks.listDir).not.toHaveBeenCalled();
+    act(() => revokedDevicesStore.clearRevoked(deviceId));
+    await tick(0);
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(1);
+    expect(ready()).toBe(false);
+    await tick(20_000);
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(2);
+    act(() => revokedDevicesStore.markRevoked(deviceId));
+    old.resolve(undefined);
+    await tick(0);
+    expect(ready()).toBe(false);
+    act(() => revokedDevicesStore.clearRevoked(deviceId));
+    await tick(0);
+    expect(ready()).toBe(true);
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(3);
+    mocks.listDir.mockClear();
+    act(() => mocks.eventCallbacks.forEach(cb => cb({ workdir, relPath: 'changed.txt' })));
+    await tick(1000);
+    expect(mocks.listDir).toHaveBeenCalledTimes(1);
+    view.unmount();
+    await tick(60_000);
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(3);
   });
 
   it('collapses the shared tree while retaining only directories used by open panes', async () => {
