@@ -123,6 +123,40 @@ export async function fetchGitlabMr(
   };
 }
 
+function parseGitlabRateLimit(
+  headers: Headers,
+  status: number,
+  now = Date.now(),
+): { rateLimited: boolean; retryAfterMs?: number } {
+  const retryAfter = headers.get('retry-after')?.trim();
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return { rateLimited: true, retryAfterMs: Math.ceil(seconds * 1000) };
+    }
+    const dateMs = Date.parse(retryAfter);
+    if (Number.isFinite(dateMs) && dateMs > now) {
+      return { rateLimited: true, retryAfterMs: dateMs - now };
+    }
+    return { rateLimited: true };
+  }
+  const remainingExhausted = headers.get('ratelimit-remaining')?.trim() === '0';
+  if (status !== 429 && !remainingExhausted) return { rateLimited: false };
+  const resetSec = Number(headers.get('ratelimit-reset')?.trim());
+  if (Number.isFinite(resetSec) && resetSec > 0) {
+    const delta = resetSec * 1000 - now;
+    if (delta > 0) return { rateLimited: true, retryAfterMs: delta };
+  }
+  const resetTime = headers.get('ratelimit-resettime')?.trim();
+  if (resetTime) {
+    const dateMs = Date.parse(resetTime);
+    if (Number.isFinite(dateMs) && dateMs > now) {
+      return { rateLimited: true, retryAfterMs: dateMs - now };
+    }
+  }
+  return { rateLimited: true };
+}
+
 async function gitlabRequest(
   origin: string,
   path: string,
@@ -151,8 +185,17 @@ async function gitlabRequest(
       return fetchImpl(input, init);
     },
   );
-  if (!response.ok)
-    throw Object.assign(new Error('GITLAB_QUERY_FAILED'), { status: response.status });
+  if (!response.ok) {
+    const rateLimit =
+      response.status === 429 || response.status === 403
+        ? parseGitlabRateLimit(response.headers, response.status)
+        : { rateLimited: false };
+    throw Object.assign(new Error('GITLAB_QUERY_FAILED'), {
+      status: response.status,
+      ...(rateLimit.rateLimited ? { rateLimited: true } : {}),
+      ...(rateLimit.retryAfterMs !== undefined ? { retryAfterMs: rateLimit.retryAfterMs } : {}),
+    });
+  }
   return response;
 }
 

@@ -2752,3 +2752,521 @@ describe('PR follow watch', () => {
     }
   });
 });
+
+describe('PR/MR 403/429 bounded exponential backoff and recovery', () => {
+  const gitlabMr = {
+    provider: 'gitlab' as const,
+    host: 'git.example.com',
+    owner: 'group/sub',
+    repo: 'project',
+    prNumber: 17,
+  };
+
+  it('applies bounded exponential backoff to GitLab 403, isolates focus without auth error, and recovers immediately on manual refresh or auth change', async () => {
+    let now = 1_000_000;
+    let mode: '403' | '401' | 'ok' = '403';
+    const invalidateGitlabTokenFailures = vi.fn();
+    const fetchGitlab = vi.fn(async () => {
+      if (mode === '403') throw Object.assign(new Error('GITLAB_QUERY_FAILED'), { status: 403 });
+      if (mode === '401') throw Object.assign(new Error('GITLAB_QUERY_FAILED'), { status: 401 });
+      return remote({ title: 'Recovered MR' });
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr: vi.fn(),
+      readGitlabToken: async () => ({ ok: true, token: 'glpat_fixture' }),
+      fetchGitlab,
+      invalidateGitlabTokenFailures,
+      now: () => now,
+    });
+
+    expect((await svc.getStatuses([gitlabMr]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(fetchGitlab).toHaveBeenCalledTimes(1);
+
+    now += 45_000;
+    svc.invalidateGitlabAuthFailures();
+    expect((await svc.getStatuses([gitlabMr]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    const [warmed] = await svc.getCachedOrWarmStatuses([gitlabMr]);
+    expect(warmed?.warmed).toBeUndefined();
+    expect(warmed?.status).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(fetchGitlab).toHaveBeenCalledTimes(1);
+
+    const expectedDelays = [60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000];
+    let expectedCalls = 1;
+    for (const delay of expectedDelays) {
+      now = 1_000_000 + expectedDelays.slice(0, expectedCalls).reduce((a, b) => a + b, 0) - 1;
+      await svc.getStatuses([gitlabMr]);
+      expect(fetchGitlab).toHaveBeenCalledTimes(expectedCalls);
+
+      now += 1;
+      await svc.getStatuses([gitlabMr]);
+      expectedCalls += 1;
+      expect(fetchGitlab).toHaveBeenCalledTimes(expectedCalls);
+    }
+
+    const callsBeforeSteadyHour = fetchGitlab.mock.calls.length;
+    for (let step = 0; step < 80; step += 1) {
+      now += 45_000;
+      await svc.getStatuses([gitlabMr]);
+    }
+    expect(fetchGitlab.mock.calls.length - callsBeforeSteadyHour).toBeLessThanOrEqual(2);
+
+    mode = 'ok';
+    expect((await svc.getStatuses([gitlabMr], { refresh: true, waitForFresh: true }))[0]).toMatchObject({
+      ok: true,
+      title: 'Recovered MR',
+    });
+
+    now += 120_000;
+    mode = '403';
+    expect((await svc.getStatuses([gitlabMr], { waitForFresh: true }))[0]).toMatchObject({
+      ok: false,
+      reason: 'fetch-failed',
+    });
+    const callsAfterSecond403 = fetchGitlab.mock.calls.length;
+    now += 10_000;
+    mode = 'ok';
+    svc.invalidate();
+    expect((await svc.getStatuses([gitlabMr]))[0]).toMatchObject({ ok: true, title: 'Recovered MR' });
+    expect(fetchGitlab).toHaveBeenCalledTimes(callsAfterSecond403 + 1);
+
+    now += 120_000;
+    mode = '403';
+    await svc.getStatuses([gitlabMr], { waitForFresh: true });
+    mode = '401';
+    const otherMr = { ...gitlabMr, prNumber: 18 };
+    expect((await svc.getStatuses([otherMr]))[0]).toMatchObject({
+      ok: false,
+      reason: 'glab-not-logged-in',
+      authExpired: true,
+    });
+    mode = 'ok';
+    svc.invalidateGitlabAuthFailures();
+    expect((await svc.getStatuses([gitlabMr]))[0]).toMatchObject({ ok: true, title: 'Recovered MR' });
+  });
+
+  it('distinguishes GitHub permission 403 from rate-limit 403/429 and honors server Retry-After without clearing permission backoff on focus', async () => {
+    let now = 2_000_000;
+    const invalidateGithubTokenCache = vi.fn();
+    const fetchPr = vi.fn(async (_token: string, query: { prNumber: number }) => {
+      if (query.prNumber === 101) {
+        throw Object.assign(new Error('GITHUB_HTTP_403'), { status: 403 });
+      }
+      if (query.prNumber === 102) {
+        throw Object.assign(new Error('GITHUB_HTTP_429'), {
+          status: 429,
+          rateLimited: true,
+          retryAfterMs: 120_000,
+        });
+      }
+      return remote({ title: 'OK' });
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      invalidateGithubTokenCache,
+      fetchPr,
+      now: () => now,
+    });
+    const permPr = { owner: 'makecindy', repo: 'cindy', prNumber: 101 };
+    const ratePr = { owner: 'makecindy', repo: 'cindy', prNumber: 102 };
+
+    await svc.getStatuses([permPr]);
+    expect(fetchPr).toHaveBeenCalledTimes(1);
+    now += 20_000;
+    svc.invalidateGithubAuthFailures();
+    expect(invalidateGithubTokenCache).not.toHaveBeenCalled();
+    await svc.getStatuses([permPr]);
+    expect(fetchPr).toHaveBeenCalledTimes(1);
+
+    await svc.getStatuses([ratePr]);
+    expect(fetchPr).toHaveBeenCalledTimes(2);
+    now += 119_000;
+    await svc.getStatuses([ratePr]);
+    await svc.getStatuses([ratePr], { refresh: true, waitForFresh: true });
+    expect(fetchPr).toHaveBeenCalledTimes(2);
+    now += 1_000;
+    await svc.getStatuses([ratePr]);
+    expect(fetchPr).toHaveBeenCalledTimes(3);
+  });
+
+  it('propagates rateLimited and retryAfterMs from GitHub transport and GitLab fetch helpers', async () => {
+    let now = 5_000_000;
+    const transport = new GithubReadTransport(
+      async () =>
+        new Response('{"message":"secondary rate limit"}', {
+          status: 403,
+          headers: { 'retry-after': '90' },
+        }),
+      () => now,
+    );
+    await expect(transport.read('acct', 'tok', '/repos/o/r/pulls/1')).rejects.toMatchObject({
+      message: 'GITHUB_HTTP_403',
+      status: 403,
+      rateLimited: true,
+      retryAfterMs: 90_000,
+    });
+    await expect(transport.read('acct', 'tok', '/repos/o/r/pulls/2')).rejects.toMatchObject({
+      code: 'GITHUB_RATE_LIMITED',
+      retryAfterMs: 90_000,
+    });
+
+    await expect(
+      fetchGitlabMrStatus(
+        'glpat_fixture',
+        gitlabMr,
+        async () => new Response('Too Many Requests', { status: 429, headers: { 'retry-after': '75' } }),
+      ),
+    ).rejects.toMatchObject({
+      status: 429,
+      rateLimited: true,
+      retryAfterMs: 75_000,
+    });
+
+    let captured403: unknown;
+    try {
+      await fetchGitlabMrStatus(
+        'glpat_fixture',
+        gitlabMr,
+        async () =>
+          new Response('Forbidden', {
+            status: 403,
+            headers: {
+              'ratelimit-limit': '2000',
+              'ratelimit-remaining': '1999',
+              'ratelimit-reset': String(Math.floor(Date.now() / 1000) + 60),
+            },
+          }),
+      );
+    } catch (err) {
+      captured403 = err;
+    }
+    expect(captured403).toMatchObject({ status: 403 });
+    expect((captured403 as { rateLimited?: unknown }).rateLimited).toBeUndefined();
+    expect((captured403 as { retryAfterMs?: unknown }).retryAfterMs).toBeUndefined();
+  });
+
+  it('keeps GitLab 403 with healthy RateLimit-* headers on permission backoff and escalates rate-limit 429 up to 5m cap', async () => {
+    let now = 7_000_000;
+    const futureReset = String(Math.floor(Date.now() / 1000) + 60);
+    let allow403Mr = false;
+    const fetchGitlab = vi.fn(async (_token: string, query: { prNumber: number }) => {
+      if (query.prNumber === 17 && !allow403Mr) {
+        return fetchGitlabMrStatus(
+          'glpat_fixture',
+          gitlabMr,
+          async () =>
+            new Response('Forbidden', {
+              status: 403,
+              headers: {
+                'ratelimit-limit': '2000',
+                'ratelimit-remaining': '1999',
+                'ratelimit-reset': futureReset,
+              },
+            }),
+        );
+      }
+      if (query.prNumber === 429) {
+        throw Object.assign(new Error('GITLAB_QUERY_FAILED'), { status: 429, rateLimited: true });
+      }
+      return remote({ title: 'Permitted MR' });
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr: vi.fn(),
+      readGitlabToken: async () => ({ ok: true, token: 'glpat_fixture' }),
+      fetchGitlab,
+      now: () => now,
+    });
+
+    expect((await svc.getStatuses([gitlabMr]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    now += 45_000;
+    await svc.getStatuses([gitlabMr]);
+    expect(fetchGitlab).toHaveBeenCalledTimes(1);
+    allow403Mr = true;
+    expect((await svc.getStatuses([gitlabMr], { refresh: true, waitForFresh: true }))[0]).toMatchObject({
+      ok: true,
+      title: 'Permitted MR',
+    });
+
+    const rateMr = { ...gitlabMr, prNumber: 429 };
+    const startRateNow = now;
+    const callsBeforeRate = fetchGitlab.mock.calls.length;
+    await svc.getStatuses([rateMr]);
+    expect(fetchGitlab).toHaveBeenCalledTimes(callsBeforeRate + 1);
+    const rateDelays = [30_000, 60_000, 120_000, 240_000, 300_000, 300_000];
+    let elapsed = 0;
+    let rateCalls = 1;
+    for (const delay of rateDelays) {
+      elapsed += delay;
+      now = startRateNow + elapsed - 1;
+      await svc.getStatuses([rateMr]);
+      expect(fetchGitlab).toHaveBeenCalledTimes(callsBeforeRate + rateCalls);
+      now = startRateNow + elapsed;
+      await svc.getStatuses([rateMr]);
+      rateCalls += 1;
+      expect(fetchGitlab).toHaveBeenCalledTimes(callsBeforeRate + rateCalls);
+    }
+  });
+
+  it('prevents late-arriving 401 and SAML SSO responses from poisoning tokens or flags after invalidate or auth reset', async () => {
+    let now = 8_000_000;
+    let rejectGitlab401!: (err: unknown) => void;
+    let rejectGithubSso!: (err: unknown) => void;
+    const rejectGitlabToken = vi.fn();
+    const invalidateGithubTokenCache = vi.fn();
+    let gitlabCalls = 0;
+    let githubCalls = 0;
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      invalidateGithubTokenCache,
+      readGitlabToken: async () => ({ ok: true, token: 'glpat_new' }),
+      rejectGitlabToken,
+      fetchGitlab: async () => {
+        gitlabCalls += 1;
+        if (gitlabCalls === 1) {
+          return new Promise<PrRemoteState>((_resolve, reject) => {
+            rejectGitlab401 = reject;
+          });
+        }
+        return remote({ title: 'New GitLab token works' });
+      },
+      fetchPr: async (_token, q) => {
+        githubCalls += 1;
+        if (githubCalls === 1 && q.prNumber === 301) {
+          return new Promise<PrRemoteState>((_resolve, reject) => {
+            rejectGithubSso = reject;
+          });
+        }
+        throw Object.assign(new Error('GITHUB_HTTP_403'), { status: 403 });
+      },
+      now: () => now,
+    });
+
+    const staleGitlab = svc.getStatuses([gitlabMr]);
+    const pr301 = { owner: 'makecindy', repo: 'cindy', prNumber: 301 };
+    const staleGithub = svc.getStatuses([pr301]);
+    await vi.waitFor(() => {
+      expect(gitlabCalls).toBe(1);
+      expect(githubCalls).toBe(1);
+    });
+
+    svc.invalidate();
+
+    rejectGitlab401(Object.assign(new Error('GITLAB_QUERY_FAILED'), { status: 401 }));
+    rejectGithubSso(
+      Object.assign(new Error('GITHUB_SAML_SSO_REQUIRED'), {
+        status: 403,
+        code: 'GITHUB_SAML_SSO_REQUIRED',
+      }),
+    );
+    await Promise.all([staleGitlab, staleGithub]);
+
+    expect(rejectGitlabToken).not.toHaveBeenCalled();
+    expect(invalidateGithubTokenCache).not.toHaveBeenCalled();
+
+    const pr302 = { owner: 'makecindy', repo: 'cindy', prNumber: 302 };
+    await svc.getStatuses([pr302]);
+    const callsAfterPerm403 = githubCalls;
+    svc.invalidateGithubAuthFailures();
+    expect(invalidateGithubTokenCache).not.toHaveBeenCalled();
+    now += 10_000;
+    await svc.getStatuses([pr302]);
+    expect(githubCalls).toBe(callsAfterPerm403);
+    expect((await svc.getStatuses([gitlabMr]))[0]).toMatchObject({
+      ok: true,
+      title: 'New GitLab token works',
+    });
+  });
+
+  it('respects active backoff on background refreshes while still allowing explicit manual refresh and bypassing fresh cache when healthy', async () => {
+    let now = 3_000_000;
+    let fail403 = false;
+    let version = 1;
+    const fetchPr = vi.fn(async () => {
+      if (fail403) throw Object.assign(new Error('GITHUB_HTTP_403'), { status: 403 });
+      return remote({ title: `v${version}` });
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr,
+      cacheTtlMs: 60_000,
+      staleTtlMs: 600_000,
+      now: () => now,
+    });
+
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, title: 'v1' });
+    version = 2;
+    expect(
+      (await svc.getStatuses([Q], { waitForFresh: true, refresh: true, respectBackoff: true }))[0],
+    ).toMatchObject({ ok: true, title: 'v2' });
+    expect(fetchPr).toHaveBeenCalledTimes(2);
+
+    now += 70_000;
+    fail403 = true;
+    expect((await svc.getStatuses([Q], { waitForFresh: true }))[0]).toMatchObject({
+      ok: false,
+      reason: 'fetch-failed',
+    });
+    expect(fetchPr).toHaveBeenCalledTimes(3);
+
+    now += 10_000;
+    expect(
+      (await svc.getStatuses([Q], { waitForFresh: true, refresh: true, respectBackoff: true }))[0],
+    ).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(fetchPr).toHaveBeenCalledTimes(3);
+
+    const url = 'https://github.com/makecindy/cindy/pull/85';
+    await expect(
+      refreshGithubPrEvents(
+        svc,
+        { notify: vi.fn(), observedSignature: () => undefined },
+        [url],
+        () => true,
+        { reason: 'overflow', notify: [url] },
+      ),
+    ).rejects.toThrow('PR_VERIFICATION_FAILED');
+    expect(fetchPr).toHaveBeenCalledTimes(3);
+
+    fail403 = false;
+    version = 3;
+    expect((await svc.getStatuses([Q], { waitForFresh: true, refresh: true }))[0]).toMatchObject({
+      ok: true,
+      title: 'v3',
+    });
+    expect(fetchPr).toHaveBeenCalledTimes(4);
+  });
+
+  it('prevents a late-arriving 403 from re-lighting backoff after an auth reset and newer success', async () => {
+    let now = 4_000_000;
+    let rejectSlow!: (err: unknown) => void;
+    let loggedIn = false;
+    let call = 0;
+    const fetchGitlab = vi.fn(async () => {
+      call += 1;
+      if (call === 1) {
+        return new Promise<PrRemoteState>((_resolve, reject) => {
+          rejectSlow = reject;
+        });
+      }
+      return remote({ title: 'Fresh after auth reset' });
+    });
+    const otherMr = { ...gitlabMr, prNumber: 19 };
+    const authFailSvc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr: vi.fn(),
+      readGitlabToken: async () =>
+        loggedIn
+          ? { ok: true, token: 'glpat_fixture' }
+          : { ok: false, reason: 'glab-not-logged-in', authExpired: true },
+      fetchGitlab,
+      now: () => now,
+    });
+    expect((await authFailSvc.getStatuses([otherMr]))[0]).toMatchObject({
+      ok: false,
+      reason: 'glab-not-logged-in',
+    });
+
+    loggedIn = true;
+    const slowPromise = authFailSvc.getStatuses([gitlabMr]);
+    await vi.waitFor(() => expect(fetchGitlab).toHaveBeenCalledTimes(1));
+
+    authFailSvc.invalidateGitlabAuthFailures();
+    const freshResult = await authFailSvc.getStatuses([gitlabMr]);
+    expect(freshResult[0]).toMatchObject({ ok: true, title: 'Fresh after auth reset' });
+    expect(fetchGitlab).toHaveBeenCalledTimes(2);
+
+    rejectSlow(Object.assign(new Error('GITLAB_QUERY_FAILED'), { status: 403 }));
+    expect((await slowPromise)[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+
+    now += 120_000;
+    const afterExpiry = await authFailSvc.getStatuses([gitlabMr], { waitForFresh: true });
+    expect(afterExpiry[0]).toMatchObject({ ok: true, title: 'Fresh after auth reset' });
+    expect(fetchGitlab).toHaveBeenCalledTimes(3);
+  });
+
+  it('applies exponential 403 backoff and late-rejection fencing on the batched GitHub path', async () => {
+    let now = 6_000_000;
+    const prA = { owner: 'makecindy', repo: 'cindy', prNumber: 201 };
+    const prB = { owner: 'makecindy', repo: 'cindy', prNumber: 202 };
+    let rejectSlowBatch!: (err: unknown) => void;
+    let batchCall = 0;
+    const fetchPrBatch = vi.fn(async (_token: string, queries: readonly { prNumber: number }[]) => {
+      batchCall += 1;
+      if (batchCall <= 2) {
+        return queries.map((q) =>
+          q.prNumber === 201
+            ? { ok: false as const, error: Object.assign(new Error('GITHUB_HTTP_403'), { status: 403 }) }
+            : { ok: true as const, remote: remote({ title: `PR ${q.prNumber}` }) },
+        );
+      }
+      if (batchCall === 3) {
+        return new Promise<
+          ReadonlyArray<{ ok: true; remote: PrRemoteState } | { ok: false; error: unknown }>
+        >((_resolve, reject) => {
+          rejectSlowBatch = reject;
+        });
+      }
+      return queries.map((q) => ({ ok: true as const, remote: remote({ title: `Fresh ${q.prNumber}` }) }));
+    });
+    const fetchPr = vi.fn(async (_token: string, q: { prNumber: number }) =>
+      q.prNumber === 201
+        ? (() => {
+            throw Object.assign(new Error('GITHUB_HTTP_403'), { status: 403 });
+          })()
+        : remote({ title: `Single ${q.prNumber}` }),
+    );
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr,
+      fetchPrBatch,
+      cacheTtlMs: 30_000,
+      staleTtlMs: 0,
+      now: () => now,
+    });
+
+    const first = await svc.getStatuses([prA, prB]);
+    expect(first[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(first[1]).toMatchObject({ ok: true, title: 'PR 202' });
+    expect(fetchPrBatch).toHaveBeenCalledTimes(1);
+
+    now += 40_000;
+    const duringFirstBackoff = await svc.getStatuses([prA, prB]);
+    expect(duringFirstBackoff[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(duringFirstBackoff[1]).toMatchObject({ ok: true, title: 'Single 202' });
+    expect(fetchPrBatch).toHaveBeenCalledTimes(1);
+    expect(fetchPr).toHaveBeenCalledTimes(1);
+
+    now += 30_000;
+    const secondProbe = await svc.getStatuses([prA, prB]);
+    expect(secondProbe[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(fetchPrBatch).toHaveBeenCalledTimes(2);
+
+    now += 119_000;
+    await svc.getStatuses([prA]);
+    expect(fetchPr).toHaveBeenCalledTimes(1);
+
+    now += 1_000;
+    const ssoPr = { owner: 'makecindy', repo: 'cindy', prNumber: 203 };
+    fetchPr.mockRejectedValueOnce(
+      Object.assign(new Error('GITHUB_SAML_SSO_REQUIRED'), { status: 403, code: 'GITHUB_SAML_SSO_REQUIRED' }),
+    );
+    expect((await svc.getStatuses([ssoPr]))[0]).toMatchObject({ ok: false, reason: 'gh-sso-required' });
+
+    const slowBatch = svc.getStatuses([prA, prB]);
+    await vi.waitFor(() => expect(fetchPrBatch).toHaveBeenCalledTimes(3));
+    svc.invalidateGithubAuthFailures();
+
+    const freshBatch = await svc.getStatuses([prA, prB]);
+    expect(freshBatch[0]).toMatchObject({ ok: true, title: 'Fresh 201' });
+    expect(freshBatch[1]).toMatchObject({ ok: true, title: 'Fresh 202' });
+    expect(fetchPrBatch).toHaveBeenCalledTimes(4);
+
+    rejectSlowBatch(Object.assign(new Error('GITHUB_HTTP_403'), { status: 403 }));
+    await slowBatch;
+
+    now += 40_000;
+    const afterExpiry = await svc.getStatuses([prA, prB]);
+    expect(afterExpiry[0]).toMatchObject({ ok: true, title: 'Fresh 201' });
+    expect(fetchPrBatch).toHaveBeenCalledTimes(5);
+  });
+});

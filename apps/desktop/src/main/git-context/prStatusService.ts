@@ -137,6 +137,9 @@ export interface PrStatusServiceDeps {
   closedCacheTtlMs?: number;
   maxCacheEntries?: number;
   forbiddenCacheTtlMs?: number;
+  forbiddenMaxBackoffTtlMs?: number;
+  rateLimitBackoffTtlMs?: number;
+  rateLimitMaxBackoffTtlMs?: number;
   eventCacheTtlMs?: (query: PrStatusQuery) => number | undefined;
   adaptiveCacheTtlMs?: (query: PrStatusQuery, scope: string) => number | undefined;
   staleTtlMs?: number;
@@ -160,12 +163,48 @@ interface CacheEntry {
   staleUntil: number;
 }
 
+type ForbiddenBackoffKind = 'permission' | 'rate-limit' | 'sso';
+
+interface ForbiddenBackoffEntry {
+  until: number;
+  serverUntil: number;
+  reason: 'fetch-failed' | 'gh-sso-required';
+  kind: ForbiddenBackoffKind;
+  attempts: number;
+  status?: number;
+}
+
+interface BackoffSignal {
+  kind: ForbiddenBackoffKind;
+  reason: 'fetch-failed' | 'gh-sso-required';
+  status?: number;
+  code?: string;
+  credentialSource?: string;
+  retryAfterMs?: number;
+}
+
+interface FetchErrorOutcome {
+  result: PrStatusResult;
+  backoff?: BackoffSignal;
+  authSideEffect?: 'github-auth' | 'gitlab-401';
+  warnLog?: {
+    status?: number;
+    code?: string;
+    credentialSource?: string;
+  };
+}
+
 const DEFAULT_TTL_MS = 60_000;
 export const DEFAULT_MERGED_TTL_MS = 24 * 60 * 60_000;
 export const DEFAULT_CLOSED_TTL_MS = 30 * 60_000;
 const DEFAULT_STALE_TTL_MS = 10 * 60_000;
 const DEFAULT_MAX_CACHE_ENTRIES = 500;
-const DEFAULT_FORBIDDEN_BACKOFF_TTL_MS = 30_000;
+const DEFAULT_FORBIDDEN_BACKOFF_TTL_MS = 60_000;
+export const DEFAULT_FORBIDDEN_MAX_BACKOFF_TTL_MS = 30 * 60_000;
+const DEFAULT_RATE_LIMIT_BACKOFF_TTL_MS = 30_000;
+export const DEFAULT_RATE_LIMIT_MAX_BACKOFF_TTL_MS = 5 * 60_000;
+const MAX_SERVER_RETRY_AFTER_MS = 60 * 60_000;
+const MAX_FORBIDDEN_BACKOFF_ENTRIES = 200;
 const MAX_BATCH = 10;
 
 export class PrStatusService {
@@ -177,38 +216,57 @@ export class PrStatusService {
   private readonly staleTtlMs: number;
   private readonly maxCacheEntries: number;
   private readonly forbiddenBackoffTtlMs: number;
+  private readonly forbiddenMaxBackoffTtlMs: number;
+  private readonly rateLimitBackoffTtlMs: number;
+  private readonly rateLimitMaxBackoffTtlMs: number;
   private readonly now: () => number;
   private readonly cache = new Map<string, CacheEntry>();
-  private readonly forbiddenBackoffUntil = new Map<
-    string,
-    { until: number; reason: 'fetch-failed' | 'gh-sso-required' }
-  >();
+  private readonly forbiddenBackoff = new Map<string, ForbiddenBackoffEntry>();
+  private readonly lastSuccessSeq = new Map<string, number>();
   private readonly inFlight = new Map<string, { shared: SharedRead; task: Promise<PrStatusResult> }>();
   private hasGithubAuthFailure = false;
+  private hasGitlabAuthFailure = false;
   private generation = 0;
+  private mutationSeq = 0;
+  private githubAuthResetSeq = 0;
+  private gitlabAuthResetSeq = 0;
   private scope = '';
 
   invalidate(): void {
     this.generation += 1;
+    this.mutationSeq += 1;
+    this.githubAuthResetSeq = 0;
+    this.gitlabAuthResetSeq = 0;
     this.deps.onInvalidated?.();
     this.cache.clear();
-    this.forbiddenBackoffUntil.clear();
+    this.forbiddenBackoff.clear();
+    this.lastSuccessSeq.clear();
     this.inFlight.clear();
     this.hasGithubAuthFailure = false;
+    this.hasGitlabAuthFailure = false;
   }
 
   invalidateGithubAuthFailures(): void {
-    const hasGithubBackoff = [...this.forbiddenBackoffUntil.keys()].some((k) => k.startsWith('github:'));
-    if (!this.hasGithubAuthFailure && !hasGithubBackoff) return;
+    const hasGithubSsoBackoff = [...this.forbiddenBackoff.entries()].some(
+      ([key, entry]) => key.startsWith('github:') && entry.kind === 'sso',
+    );
+    if (!this.hasGithubAuthFailure && !hasGithubSsoBackoff) return;
     this.hasGithubAuthFailure = false;
-    for (const key of [...this.forbiddenBackoffUntil.keys()]) {
-      if (key.startsWith('github:')) this.forbiddenBackoffUntil.delete(key);
+    this.githubAuthResetSeq = ++this.mutationSeq;
+    for (const [key, entry] of [...this.forbiddenBackoff.entries()]) {
+      if (key.startsWith('github:') && entry.kind !== 'rate-limit') {
+        this.forbiddenBackoff.delete(key);
+      }
+    }
+    for (const key of [...this.inFlight.keys()]) {
+      if (key.startsWith('github:')) this.inFlight.delete(key);
     }
     this.deps.invalidateGithubTokenCache?.();
   }
 
   invalidateGitlabAuthFailures(): void {
     this.deps.invalidateGitlabTokenFailures?.();
+    let clearedAuthCache = false;
     for (const [key, { result }] of this.cache) {
       if (
         result.provider === 'gitlab' &&
@@ -218,6 +276,19 @@ export class PrStatusService {
           result.reason === 'glab-not-logged-in')
       ) {
         this.cache.delete(key);
+        clearedAuthCache = true;
+      }
+    }
+    if (this.hasGitlabAuthFailure || clearedAuthCache) {
+      this.hasGitlabAuthFailure = false;
+      this.gitlabAuthResetSeq = ++this.mutationSeq;
+      for (const [key, entry] of [...this.forbiddenBackoff.entries()]) {
+        if (key.startsWith('gitlab:') && entry.kind !== 'rate-limit') {
+          this.forbiddenBackoff.delete(key);
+        }
+      }
+      for (const key of [...this.inFlight.keys()]) {
+        if (key.startsWith('gitlab:')) this.inFlight.delete(key);
       }
     }
   }
@@ -236,6 +307,26 @@ export class PrStatusService {
       0,
       deps.forbiddenCacheTtlMs ?? DEFAULT_FORBIDDEN_BACKOFF_TTL_MS,
     );
+    this.forbiddenMaxBackoffTtlMs =
+      this.forbiddenBackoffTtlMs <= 0
+        ? 0
+        : Math.max(
+            this.forbiddenBackoffTtlMs,
+            deps.forbiddenMaxBackoffTtlMs ?? DEFAULT_FORBIDDEN_MAX_BACKOFF_TTL_MS,
+          );
+    this.rateLimitBackoffTtlMs =
+      deps.rateLimitBackoffTtlMs !== undefined
+        ? Math.max(0, deps.rateLimitBackoffTtlMs)
+        : this.forbiddenBackoffTtlMs <= 0
+          ? 0
+          : Math.min(this.forbiddenBackoffTtlMs, DEFAULT_RATE_LIMIT_BACKOFF_TTL_MS);
+    this.rateLimitMaxBackoffTtlMs =
+      this.rateLimitBackoffTtlMs <= 0
+        ? 0
+        : Math.max(
+            this.rateLimitBackoffTtlMs,
+            deps.rateLimitMaxBackoffTtlMs ?? DEFAULT_RATE_LIMIT_MAX_BACKOFF_TTL_MS,
+          );
     this.now = deps.now ?? Date.now;
   }
 
@@ -259,32 +350,104 @@ export class PrStatusService {
     return this.ttlMs;
   }
 
+  private recordSuccessSeq(key: string): void {
+    this.lastSuccessSeq.delete(key);
+    while (this.lastSuccessSeq.size >= this.maxCacheEntries) {
+      this.lastSuccessSeq.delete(this.lastSuccessSeq.keys().next().value!);
+    }
+    this.lastSuccessSeq.set(key, ++this.mutationSeq);
+  }
+
+  private isStaleWrite(
+    key: string,
+    q: PrStatusQuery,
+    startedSeq: number,
+    kind?: ForbiddenBackoffKind,
+  ): boolean {
+    if (startedSeq < (this.lastSuccessSeq.get(key) ?? 0)) return true;
+    if (kind === 'rate-limit') return false;
+    if (q.provider === 'gitlab') return startedSeq < this.gitlabAuthResetSeq;
+    return startedSeq < this.githubAuthResetSeq;
+  }
+
   private activeForbiddenBackoffReason(
     key: string,
     now: number,
+    bypassManualBackoff = false,
   ): 'fetch-failed' | 'gh-sso-required' | null {
-    const entry = this.forbiddenBackoffUntil.get(key);
-    if (entry === undefined) return null;
-    if (entry.until > now) return entry.reason;
-    this.forbiddenBackoffUntil.delete(key);
-    return null;
+    const entry = this.forbiddenBackoff.get(key);
+    if (entry === undefined || entry.until <= now) return null;
+    if (bypassManualBackoff) return entry.serverUntil > now ? entry.reason : null;
+    return entry.reason;
   }
 
   private recordForbiddenBackoff(
     key: string,
+    q: PrStatusQuery,
     now: number,
-    reason: 'fetch-failed' | 'gh-sso-required' = 'fetch-failed',
+    info: BackoffSignal,
+    startedSeq: number,
   ): void {
-    if (this.forbiddenBackoffTtlMs <= 0) return;
-    if (this.forbiddenBackoffUntil.size >= 200 && !this.forbiddenBackoffUntil.has(key)) {
-      this.forbiddenBackoffUntil.delete(this.forbiddenBackoffUntil.keys().next().value!);
+    if (this.isStaleWrite(key, q, startedSeq, info.kind)) return;
+    const prev = this.forbiddenBackoff.get(key);
+    const sameStreak = prev !== undefined && prev.kind === info.kind;
+    const attempts = sameStreak ? prev.attempts + 1 : 1;
+    const baseMs =
+      info.kind === 'rate-limit' ? this.rateLimitBackoffTtlMs : this.forbiddenBackoffTtlMs;
+    const maxMs =
+      info.kind === 'rate-limit' ? this.rateLimitMaxBackoffTtlMs : this.forbiddenMaxBackoffTtlMs;
+    const expMs = baseMs > 0 ? Math.min(maxMs, baseMs * 2 ** Math.min(attempts - 1, 10)) : 0;
+    const serverDelayMs =
+      info.retryAfterMs !== undefined && Number.isFinite(info.retryAfterMs) && info.retryAfterMs > 0
+        ? Math.min(MAX_SERVER_RETRY_AFTER_MS, info.retryAfterMs)
+        : 0;
+    const delayMs = Math.max(expMs, serverDelayMs);
+    if (delayMs > 0) {
+      this.forbiddenBackoff.delete(key);
+      while (this.forbiddenBackoff.size >= MAX_FORBIDDEN_BACKOFF_ENTRIES) {
+        this.forbiddenBackoff.delete(this.forbiddenBackoff.keys().next().value!);
+      }
+      this.forbiddenBackoff.set(key, {
+        until: now + delayMs,
+        serverUntil: serverDelayMs > 0 ? now + serverDelayMs : 0,
+        reason: info.reason,
+        kind: info.kind,
+        attempts,
+        status: info.status,
+      });
     }
-    this.forbiddenBackoffUntil.set(key, { until: now + this.forbiddenBackoffTtlMs, reason });
+    if (info.kind === 'sso') return;
+    const repeatedSameFailure = sameStreak && prev.status === info.status;
+    if (!repeatedSameFailure) {
+      log.warn('fetch pr status failed', {
+        key: `${q.owner}/${q.repo}#${q.prNumber}`,
+        status: info.status,
+        ...(info.code ? { code: info.code } : {}),
+        ...(info.credentialSource ? { credentialSource: info.credentialSource } : {}),
+        backoffKind: info.kind,
+        backoffMs: delayMs,
+      });
+    } else {
+      log.debug('fetch pr status backoff extended', {
+        key: `${q.owner}/${q.repo}#${q.prNumber}`,
+        status: info.status,
+        ...(info.code ? { code: info.code } : {}),
+        backoffKind: info.kind,
+        attempt: attempts,
+        backoffMs: delayMs,
+      });
+    }
   }
 
   async getStatuses(
     queries: PrStatusQuery[],
-    opts: { remote?: boolean; waitForFresh?: boolean; refresh?: boolean; signal?: AbortSignal } = {},
+    opts: {
+      remote?: boolean;
+      waitForFresh?: boolean;
+      refresh?: boolean;
+      respectBackoff?: boolean;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<PrStatusResult[]> {
     const scope = (await this.deps.scope?.()) ?? '';
     opts.signal?.throwIfAborted();
@@ -297,6 +460,7 @@ export class PrStatusService {
     const now = this.now();
     const waitForFresh = opts.waitForFresh ?? false;
     const refresh = opts.refresh ?? false;
+    const bypassBackoff = refresh && !(opts.respectBackoff ?? false);
 
     const planned: Array<
       | { kind: 'hit'; result: PrStatusResult }
@@ -315,9 +479,9 @@ export class PrStatusService {
         planned.push({ kind: 'hit', result: cached.result });
         continue;
       }
-      const backoffReason = !refresh ? this.activeForbiddenBackoffReason(key, now) : null;
+      const backoffReason = this.activeForbiddenBackoffReason(key, now, bypassBackoff);
       if (backoffReason) {
-        if (cached && cached.staleUntil > now) {
+        if (!refresh && cached && cached.staleUntil > now) {
           this.touchCache(key, cached);
           planned.push({ kind: 'hit', result: cached.result });
         } else {
@@ -516,16 +680,11 @@ export class PrStatusService {
     q: PrStatusQuery,
     err: unknown,
     credentialSource?: string,
-  ): { result: PrStatusResult; forbiddenBackoff?: boolean } {
+  ): FetchErrorOutcome {
     const base = prStatusQuery(q);
     const gitlab = q.provider === 'gitlab';
     const status = (err as { status?: unknown })?.status;
     if (status === 401) {
-      if (gitlab) this.deps.rejectGitlabToken?.(q.host!);
-      else {
-        this.hasGithubAuthFailure = true;
-        this.deps.invalidateGithubTokenCache?.();
-      }
       return {
         result: {
           ok: false,
@@ -533,32 +692,123 @@ export class PrStatusService {
           reason: gitlab ? 'glab-not-logged-in' : 'gh-not-logged-in',
           ...(gitlab ? { authExpired: true } : {}),
         },
+        authSideEffect: gitlab ? 'gitlab-401' : 'github-auth',
       };
     }
     if (status === 404) return { result: { ok: false, ...base, reason: 'not-found' } };
     const code = (err as { code?: unknown })?.code;
+    const rateLimited = (err as { rateLimited?: unknown })?.rateLimited === true;
+    const rawRetryAfterMs = (err as { retryAfterMs?: unknown })?.retryAfterMs;
+    const retryAfterMs =
+      typeof rawRetryAfterMs === 'number' && Number.isFinite(rawRetryAfterMs) && rawRetryAfterMs > 0
+        ? rawRetryAfterMs
+        : undefined;
     if (!gitlab && code === 'GITHUB_SAML_SSO_REQUIRED') {
-      this.hasGithubAuthFailure = true;
-      this.deps.invalidateGithubTokenCache?.();
       return {
         result: { ok: false, ...base, reason: 'gh-sso-required' },
-        forbiddenBackoff: true,
+        authSideEffect: 'github-auth',
+        backoff: {
+          kind: 'sso',
+          reason: 'gh-sso-required',
+          status: 403,
+          code: 'GITHUB_SAML_SSO_REQUIRED',
+          credentialSource,
+        },
       };
     }
-    if (!gitlab && status === 403) this.hasGithubAuthFailure = true;
-    log.warn('fetch pr status failed', {
-      key: `${q.owner}/${q.repo}#${q.prNumber}`,
-      status: typeof status === 'number' ? status : undefined,
-      ...(typeof code === 'string' ? { code } : {}),
-      ...(credentialSource ? { credentialSource } : {}),
-    });
+    if (
+      status === 429 ||
+      code === 'GITHUB_RATE_LIMITED' ||
+      (status === 403 && (rateLimited || retryAfterMs !== undefined))
+    ) {
+      return {
+        result: { ok: false, ...base, reason: 'fetch-failed' },
+        backoff: {
+          kind: 'rate-limit',
+          reason: 'fetch-failed',
+          status: typeof status === 'number' ? status : undefined,
+          code: typeof code === 'string' ? code : undefined,
+          credentialSource,
+          retryAfterMs,
+        },
+      };
+    }
+    if (status === 403) {
+      return {
+        result: { ok: false, ...base, reason: 'fetch-failed' },
+        backoff: {
+          kind: 'permission',
+          reason: 'fetch-failed',
+          status: 403,
+          code: typeof code === 'string' ? code : undefined,
+          credentialSource,
+        },
+      };
+    }
     return {
       result: { ok: false, ...base, reason: 'fetch-failed' },
-      forbiddenBackoff: status === 403 || code === 'GITHUB_RATE_LIMITED',
+      warnLog: {
+        status: typeof status === 'number' ? status : undefined,
+        ...(typeof code === 'string' ? { code } : {}),
+        ...(credentialSource ? { credentialSource } : {}),
+      },
     };
   }
 
-  private commitCachedResult(key: string, q: PrStatusQuery, result: PrStatusResult): void {
+  private applyAuthSideEffect(
+    key: string,
+    q: PrStatusQuery,
+    authSideEffect: FetchErrorOutcome['authSideEffect'],
+    startedSeq: number,
+  ): void {
+    if (!authSideEffect || this.isStaleWrite(key, q, startedSeq)) return;
+    if (authSideEffect === 'github-auth') {
+      this.hasGithubAuthFailure = true;
+      this.deps.invalidateGithubTokenCache?.();
+    } else if (authSideEffect === 'gitlab-401') {
+      this.hasGitlabAuthFailure = true;
+      this.deps.rejectGitlabToken?.(q.host!);
+    }
+  }
+
+  private emitWarnLog(
+    key: string,
+    q: PrStatusQuery,
+    warnLog: FetchErrorOutcome['warnLog'],
+    startedSeq: number,
+  ): void {
+    if (!warnLog || this.isStaleWrite(key, q, startedSeq)) return;
+    log.warn('fetch pr status failed', {
+      key: `${q.owner}/${q.repo}#${q.prNumber}`,
+      status: warnLog.status,
+      ...(warnLog.code ? { code: warnLog.code } : {}),
+      ...(warnLog.credentialSource ? { credentialSource: warnLog.credentialSource } : {}),
+    });
+  }
+
+  private commitCachedResult(
+    key: string,
+    q: PrStatusQuery,
+    result: PrStatusResult,
+    startedSeq: number,
+  ): void {
+    if (this.isStaleWrite(key, q, startedSeq)) return;
+    if (result.ok) {
+      this.recordSuccessSeq(key);
+      const priorBackoff = this.forbiddenBackoff.get(key);
+      if (priorBackoff) {
+        this.forbiddenBackoff.delete(key);
+        if (priorBackoff.kind !== 'sso') {
+          log.info('fetch pr status recovered', {
+            key: `${q.owner}/${q.repo}#${q.prNumber}`,
+            previousKind: priorBackoff.kind,
+            attempts: priorBackoff.attempts,
+          });
+        }
+      }
+    } else {
+      this.forbiddenBackoff.delete(key);
+    }
     const fetchedAt = this.now();
     const baseTtl = this.baseTtlForResult(result);
     this.putCache(key, {
@@ -582,6 +832,7 @@ export class PrStatusService {
     if (!fetchPrBatch || items.length === 0) return;
 
     const generation = this.generation;
+    const startedSeq = this.mutationSeq;
     const expectedScope = this.scope;
     const shared = new SharedRead();
     const signal = shared.signal;
@@ -624,7 +875,11 @@ export class PrStatusService {
         }
         signal.throwIfAborted();
         if (!read.ok) {
-          if (read.reason === 'gh-missing' || read.reason === 'gh-not-logged-in') {
+          if (
+            generation === this.generation &&
+            startedSeq >= this.githubAuthResetSeq &&
+            (read.reason === 'gh-missing' || read.reason === 'gh-not-logged-in')
+          ) {
             this.hasGithubAuthFailure = true;
           }
           const reason =
@@ -635,7 +890,7 @@ export class PrStatusService {
           return;
         }
 
-        let mapped: Array<{ result: PrStatusResult; forbiddenBackoff?: boolean }>;
+        let mapped: FetchErrorOutcome[];
         try {
           const batchResults = await fetchPrBatch(
             read.token,
@@ -656,12 +911,15 @@ export class PrStatusService {
           mapped = items.map(({ q }) => this.mapFetchError(q, err, read.source));
         }
 
-        const hasCacheable = mapped.some(
-          ({ result, forbiddenBackoff }) =>
-            result.ok || result.reason === 'not-found' || forbiddenBackoff,
+        const hasStatefulOutcome = mapped.some(
+          ({ result, backoff, authSideEffect }) =>
+            result.ok ||
+            result.reason === 'not-found' ||
+            backoff !== undefined ||
+            authSideEffect !== undefined,
         );
-        if (!signal.aborted && generation === this.generation && hasCacheable) {
-          if (this.deps.scope) {
+        if (!signal.aborted && generation === this.generation) {
+          if (hasStatefulOutcome && this.deps.scope) {
             let currentScope: string | null = null;
             try {
               currentScope = await this.deps.scope();
@@ -679,24 +937,29 @@ export class PrStatusService {
           signal.throwIfAborted();
           const fetchedAt = this.now();
           for (let i = 0; i < items.length; i += 1) {
-            const { result, forbiddenBackoff } = mapped[i]!;
-            if (forbiddenBackoff) {
-              this.recordForbiddenBackoff(
-                items[i]!.key,
-                fetchedAt,
-                !result.ok && result.reason === 'gh-sso-required' ? 'gh-sso-required' : 'fetch-failed',
-              );
+            const outcome = mapped[i]!;
+            const { result, backoff, authSideEffect, warnLog } = outcome;
+            this.applyAuthSideEffect(items[i]!.key, items[i]!.q, authSideEffect, startedSeq);
+            if (backoff) {
+              this.recordForbiddenBackoff(items[i]!.key, items[i]!.q, fetchedAt, backoff, startedSeq);
             } else if (result.ok || result.reason === 'not-found') {
-              this.forbiddenBackoffUntil.delete(items[i]!.key);
-              this.commitCachedResult(items[i]!.key, items[i]!.q, result);
+              this.commitCachedResult(items[i]!.key, items[i]!.q, result, startedSeq);
+            } else if (warnLog) {
+              this.emitWarnLog(items[i]!.key, items[i]!.q, warnLog, startedSeq);
             }
           }
         }
         resolveAll(mapped.map((m) => m.result));
       } catch (err) {
-        resolveAll(items.map(({ q }) => signal.aborted
-          ? { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' }
-          : this.mapFetchError(q, err).result));
+        resolveAll(items.map(({ key, q }) => {
+          if (signal.aborted) return { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' };
+          const outcome = this.mapFetchError(q, err);
+          if (generation === this.generation) {
+            this.applyAuthSideEffect(key, q, outcome.authSideEffect, startedSeq);
+            this.emitWarnLog(key, q, outcome.warnLog, startedSeq);
+          }
+          return outcome.result;
+        }));
       }
     })();
   }
@@ -711,17 +974,21 @@ export class PrStatusService {
     if (inflight) return inflight.shared.wait(inflight.task, callerSignal);
 
     const generation = this.generation;
+    const startedSeq = this.mutationSeq;
     const expectedScope = this.scope;
     const shared = new SharedRead();
     const signal = shared.signal;
-    const task = this.fetchOne(q, signal)
-      .then(async ({ result, forbiddenBackoff }) => {
+    const task = this.fetchOne(q, signal, generation, startedSeq)
+      .then(async ({ result, backoff, authSideEffect, warnLog }) => {
         const gitlabAuthFailure = q.provider === 'gitlab' && !result.ok && result.authExpired === true;
-        if (
-          !signal.aborted && generation === this.generation &&
-          (result.ok || result.reason === 'not-found' || forbiddenBackoff || gitlabAuthFailure)
-        ) {
-          if (this.deps.scope) {
+        const hasStatefulOutcome =
+          result.ok ||
+          result.reason === 'not-found' ||
+          backoff !== undefined ||
+          gitlabAuthFailure ||
+          authSideEffect !== undefined;
+        if (!signal.aborted && generation === this.generation) {
+          if (hasStatefulOutcome && this.deps.scope) {
             let currentScope: string | null = null;
             try {
               currentScope = await this.deps.scope();
@@ -738,20 +1005,21 @@ export class PrStatusService {
             }
           }
           signal.throwIfAborted();
-          if (forbiddenBackoff) {
-            this.recordForbiddenBackoff(
-              key,
-              this.now(),
-              !result.ok && result.reason === 'gh-sso-required' ? 'gh-sso-required' : 'fetch-failed',
-            );
+          this.applyAuthSideEffect(key, q, authSideEffect, startedSeq);
+          if (backoff) {
+            this.recordForbiddenBackoff(key, q, this.now(), backoff, startedSeq);
             return result;
           }
-          this.forbiddenBackoffUntil.delete(key);
           if (gitlabAuthFailure) {
-            this.cache.delete(key);
-            this.notifyObserved(q, result);
-          } else {
-            this.commitCachedResult(key, q, result);
+            if (!this.isStaleWrite(key, q, startedSeq)) {
+              this.forbiddenBackoff.delete(key);
+              this.cache.delete(key);
+              this.notifyObserved(q, result);
+            }
+          } else if (result.ok || result.reason === 'not-found') {
+            this.commitCachedResult(key, q, result, startedSeq);
+          } else if (warnLog) {
+            this.emitWarnLog(key, q, warnLog, startedSeq);
           }
         }
         return result;
@@ -766,7 +1034,9 @@ export class PrStatusService {
   private async fetchOne(
     q: PrStatusQuery,
     signal: AbortSignal,
-  ): Promise<{ result: PrStatusResult; forbiddenBackoff?: boolean }> {
+    generation: number,
+    startedSeq: number,
+  ): Promise<FetchErrorOutcome> {
     const base = prStatusQuery(q);
     const gitlab = q.provider === 'gitlab';
     let read:
@@ -781,8 +1051,23 @@ export class PrStatusService {
     }
     signal.throwIfAborted();
     if (!read.ok) {
-      if (!gitlab && (read.reason === 'gh-missing' || read.reason === 'gh-not-logged-in')) {
+      if (
+        !gitlab &&
+        generation === this.generation &&
+        startedSeq >= this.githubAuthResetSeq &&
+        (read.reason === 'gh-missing' || read.reason === 'gh-not-logged-in')
+      ) {
         this.hasGithubAuthFailure = true;
+      }
+      if (
+        gitlab &&
+        generation === this.generation &&
+        startedSeq >= this.gitlabAuthResetSeq &&
+        (read.reason === 'glab-missing' ||
+          read.reason === 'glab-not-logged-in' ||
+          ('authExpired' in read && read.authExpired === true))
+      ) {
+        this.hasGitlabAuthFailure = true;
       }
       return {
         result: {

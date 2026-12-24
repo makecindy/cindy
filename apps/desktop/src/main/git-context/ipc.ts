@@ -230,7 +230,7 @@ const prFollowWatch = new PrFollowWatch({
     for (let offset = 0; offset < queries.length; offset += PR_STATUS_BATCH) {
       if (scope !== await githubReadScope() || prStatusService !== service || !prWatchAutoRunAllowed()) return;
       await service.getStatuses(queries.slice(offset, offset + PR_STATUS_BATCH), {
-        waitForFresh: true, refresh: true,
+        waitForFresh: true, refresh: true, respectBackoff: true,
       });
     }
   },
@@ -314,7 +314,7 @@ export async function refreshSchedulePr(url: string, schedule?: Schedule): Promi
   const before = prFollowWatch.observedSignature(ref);
   const { url: link, ...query } = ref;
   void link;
-  const [result] = await prStatusService.getStatuses([query], { waitForFresh: true, refresh: true });
+  const [result] = await prStatusService.getStatuses([query], { waitForFresh: true, refresh: true, respectBackoff: true });
   if (!result?.ok) {
     const reason = (result as { reason?: unknown } | undefined)?.reason;
     const host = query.host ?? 'this GitLab instance';
@@ -458,7 +458,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   const namespacedId = pluginInstallStoragePart(pluginNewInstallRelId(createPluginLogicalIdentity(null, gitlabId)));
   for (const id of new Set([gitlabId, namespacedId])) {
     gitlabSetupSubscriptions.push(getGhostSetupChangeBus().subscribe(id, event => {
-      if (event.source !== 'connection' && event.source !== 'manifest') return;
+      if (event.source !== 'connection' && event.source !== 'manifest' && event.source !== 'secret' && event.source !== 'oauth') return;
       gitlabTokens.invalidateNegativeCache();
       prStatusService?.invalidate();
     }));

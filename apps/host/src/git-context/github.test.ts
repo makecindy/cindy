@@ -1524,6 +1524,70 @@ test('GitLab 401 backs off unchanged plugin token and recovers immediately on ro
   assert.equal(refreshedSameToken.result[0].title, 'Recovered MR');
 });
 
+test('GitLab 403 backs off unchanged token and recovers on token rotation or explicit refresh', deadline, async t => {
+  let activeToken = 'fixture-gitlab-restricted';
+  let allowRestricted = false;
+  let upstreamCalls = 0;
+  const host = await fixture(t, {
+    github: {
+      readGitlabToken: hostName => (hostName === 'git.fixture.invalid' ? activeToken : null),
+      outbound: {
+        ...emptyInstallations,
+        async outboundFetch(url, init, gate) {
+          gate?.();
+          upstreamCalls++;
+          const auth = new Headers(init?.headers).get('PRIVATE-TOKEN');
+          if (auth === 'fixture-gitlab-restricted' && !allowRestricted) {
+            return new Response('Forbidden', {
+              status: 403,
+              headers: {
+                'ratelimit-limit': '2000',
+                'ratelimit-remaining': '1999',
+                'ratelimit-reset': String(Math.floor(Date.now() / 1000) + 60),
+              },
+            });
+          }
+          const pathname = new URL(String(url)).pathname;
+          return Response.json(pathname === '/api/graphql' ? { data: {} }
+            : { iid: 17, title: 'Allowed MR', state: 'opened', source_branch: 'fix/access' });
+        },
+      },
+    },
+  });
+  const query = { provider: 'gitlab', host: 'git.fixture.invalid', owner: 'group/sub', repo: 'project', prNumber: 17 };
+
+  const first = await host.invoke('git-context:mr-status', [[query]]);
+  assert.equal(first.status, 200);
+  assert.equal(first.result[0].ok, false);
+  assert.equal(first.result[0].reason, 'fetch-failed');
+  const callsAfterFirst403 = upstreamCalls;
+  assert.ok(callsAfterFirst403 >= 1);
+
+  const backedOff = await host.invoke('git-context:mr-status', [[query]]);
+  assert.equal(backedOff.status, 200);
+  assert.equal(backedOff.result[0].ok, false);
+  assert.equal(backedOff.result[0].reason, 'fetch-failed');
+  assert.equal(upstreamCalls, callsAfterFirst403);
+
+  allowRestricted = true;
+  const refreshed = await host.invoke('git-context:mr-status', [[query], { refresh: true }]);
+  assert.equal(refreshed.status, 200);
+  assert.equal(refreshed.result[0].ok, true);
+  assert.equal(refreshed.result[0].title, 'Allowed MR');
+
+  allowRestricted = false;
+  const deniedAgain = await host.invoke('git-context:mr-status', [[query], { refresh: true }]);
+  assert.equal(deniedAgain.status, 200);
+  assert.equal(deniedAgain.result[0].ok, false);
+  assert.equal(deniedAgain.result[0].reason, 'fetch-failed');
+
+  activeToken = 'fixture-gitlab-privileged';
+  const rotated = await host.invoke('git-context:mr-status', [[query]]);
+  assert.equal(rotated.status, 200);
+  assert.equal(rotated.result[0].ok, true);
+  assert.equal(rotated.result[0].title, 'Allowed MR');
+});
+
 test('GitLab 401 rejection is scoped per owner and does not poison another owner', deadline, async t => {
   let rejectNext = true;
   const host = await fixture(t, {

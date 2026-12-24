@@ -70,8 +70,12 @@ function parseRetryAfterMs(raw: string | null, now: number): number | null {
   return null;
 }
 
-function rateLimitedError(): Error {
-  return Object.assign(new Error('GITHUB_RATE_LIMITED'), { code: 'GITHUB_RATE_LIMITED' });
+function rateLimitedError(retryAfterMs?: number): Error {
+  return Object.assign(new Error('GITHUB_RATE_LIMITED'), {
+    code: 'GITHUB_RATE_LIMITED',
+    rateLimited: true,
+    ...(retryAfterMs !== undefined && retryAfterMs > 0 ? { retryAfterMs } : {}),
+  });
 }
 
 function samlSsoRequiredError(organization?: string): Error {
@@ -268,13 +272,19 @@ export class GithubReadTransport {
     return PRESSURE_RANK[gql] >= PRESSURE_RANK[rest] ? gql : rest;
   }
 
-  private isRateLimited(scope: string, bucket: GithubRateLimitBucket): boolean {
+  private rateLimitRemainingMs(scope: string, bucket: GithubRateLimitBucket): number {
     const now = this.now();
-    if ((this.retryAt.get(scope) ?? 0) > now || (this.retryAt.get(`${scope}:${bucket}`) ?? 0) > now) {
-      return true;
-    }
     const shared = this.getSharedBucket(bucket, now);
-    return Boolean(shared && shared.until > now);
+    const until = Math.max(
+      this.retryAt.get(scope) ?? 0,
+      this.retryAt.get(`${scope}:${bucket}`) ?? 0,
+      shared && shared.until > now ? shared.until : 0,
+    );
+    return Math.max(0, until - now);
+  }
+
+  private isRateLimited(scope: string, bucket: GithubRateLimitBucket): boolean {
+    return this.rateLimitRemainingMs(scope, bucket) > 0;
   }
 
   private recordRateLimit(
@@ -283,7 +293,7 @@ export class GithubReadTransport {
     headers: Headers,
     primaryExhausted: boolean,
     quotaEntry?: QuotaEntry,
-  ): void {
+  ): number {
     const now = this.now();
     const retryAfterMs = parseRetryAfterMs(headers.get('retry-after'), now);
     let effectiveUntil: number;
@@ -315,6 +325,7 @@ export class GithubReadTransport {
         now,
       })
       .catch(() => undefined);
+    return effectiveUntil;
   }
 
   private waitForSlot(signal: AbortSignal): Promise<boolean> {
@@ -367,7 +378,8 @@ export class GithubReadTransport {
         if (generation !== this.generation) throw new Error('GITHUB_AUTH_CHANGED');
       }
       signal.throwIfAborted();
-      if (this.isRateLimited(scope, bucket)) throw rateLimitedError();
+      const initialRateLimitMs = this.rateLimitRemainingMs(scope, bucket);
+      if (initialRateLimitMs > 0) throw rateLimitedError(initialRateLimitMs);
       if (this.activeRequests < this.maxConcurrent) {
         this.activeRequests += 1;
       } else {
@@ -380,7 +392,8 @@ export class GithubReadTransport {
       try {
         signal.throwIfAborted();
         if (generation !== this.generation) throw new Error('GITHUB_AUTH_CHANGED');
-        if (this.isRateLimited(scope, bucket)) throw rateLimitedError();
+        const queuedRateLimitMs = this.rateLimitRemainingMs(scope, bucket);
+        if (queuedRateLimitMs > 0) throw rateLimitedError(queuedRateLimitMs);
         const response = await this.fetchImpl(`https://api.github.com${path}`, {
           method: options.body ? 'POST' : 'GET',
           redirect: 'error',
@@ -404,8 +417,9 @@ export class GithubReadTransport {
           (response.status !== 304 && primaryExhausted) ||
           response.status === 429 ||
           (response.status === 403 && hasRetryAfter);
+        let rateLimitUntil: number | undefined;
         if (httpRateLimited) {
-          this.recordRateLimit(scope, effectiveBucket, response.headers, primaryExhausted, quotaUpdate?.entry);
+          rateLimitUntil = this.recordRateLimit(scope, effectiveBucket, response.headers, primaryExhausted, quotaUpdate?.entry);
         } else if (quotaUpdate && response.status !== 304) {
           void this.sharedRateLimit
             ?.record({
@@ -433,8 +447,18 @@ export class GithubReadTransport {
               throw samlSsoRequiredError(sso.organization);
             }
           }
+          const retryAfterMs =
+            httpRateLimited && rateLimitUntil !== undefined
+              ? Math.max(0, rateLimitUntil - this.now())
+              : undefined;
           throw Object.assign(new Error(`GITHUB_HTTP_${response.status}`), {
             status: response.status,
+            ...(httpRateLimited
+              ? {
+                  rateLimited: true,
+                  ...(retryAfterMs !== undefined && retryAfterMs > 0 ? { retryAfterMs } : {}),
+                }
+              : {}),
           });
         }
         const data: unknown = await response.json();
@@ -442,10 +466,12 @@ export class GithubReadTransport {
         if (generation !== this.generation) throw new Error('GITHUB_AUTH_CHANGED');
         if (bucket === 'graphql' && isGraphqlRateLimitedPayload(data)) {
           if (!httpRateLimited) {
-            this.recordRateLimit(scope, effectiveBucket, response.headers, primaryExhausted, quotaUpdate?.entry);
+            rateLimitUntil = this.recordRateLimit(scope, effectiveBucket, response.headers, primaryExhausted, quotaUpdate?.entry);
           }
           this.cache.delete(key);
-          throw rateLimitedError();
+          throw rateLimitedError(
+            rateLimitUntil !== undefined ? Math.max(0, rateLimitUntil - this.now()) : undefined,
+          );
         }
         if (bucket === 'graphql') {
           const samlOrg = extractGraphqlSamlSsoOrganization(data);

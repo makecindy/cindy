@@ -120,6 +120,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
   let pending: { close(): void } | undefined;
   const setup = deps.setup ?? createGithubSetup(() => {
     getSharedGhCliTokenSource().invalidate();
+    pulls.invalidateStatuses();
     if (setupOwner) deps.changed(setupOwner);
   }, async (signal, update, beforeDispatch) => {
     const artifact = ghArtifact(process.platform, process.arch);

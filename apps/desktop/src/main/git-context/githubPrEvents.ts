@@ -39,7 +39,7 @@ export async function refreshGithubPrEvents(
     let results;
     try {
       results = await Promise.race([
-        service.getStatuses(chunk.map(({ pr }) => pr), { waitForFresh: true, refresh: true }),
+        service.getStatuses(chunk.map(({ pr }) => pr), { waitForFresh: true, refresh: true, respectBackoff: true }),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => reject(new Error('PR_VERIFICATION_TIMEOUT')), 30_000);
           timer.unref?.();
