@@ -177,13 +177,10 @@ async function build(t: TestContext) {
         const failure = nextFailure.get(sessionId);
         if (failure) {
           nextFailure.delete(sessionId);
-          return {
-            kind: 'session-dispatch', source: 'test', dispatched: false,
-            ...(failure.reason || failure.code ? { reason: failure.reason ?? failure.code } : {}),
-            message: failure.code && !(failure.message ?? '').includes(`[${failure.code}]`)
-              ? `[${failure.code}] ${failure.message ?? failure.code}`
-              : (failure.message ?? 'turn failed'),
-          };
+          const message = failure.code && !(failure.message ?? '').includes(`[${failure.code}]`)
+            ? `[${failure.code}] ${failure.message ?? failure.code}`
+            : (failure.message ?? 'turn failed');
+          throw new Error(message);
         }
         const persist = sendOpts.persistUserMessage as { onPersisting?: () => void; onPersisted?: () => unknown } | undefined;
         persist?.onPersisting?.();
@@ -241,9 +238,21 @@ async function build(t: TestContext) {
     },
     async failTurn(sessionId: string, failure: NetworkRecoveryErrorSignals) {
       const clientId = `input-${sessionId}-${++state.seq}`;
+      const queued = item(clientId);
       const coordinator = current();
+      if (failure.reason && !failure.code) {
+        coordinator.enqueue(sessionId, queued, { manualUiSend: true });
+        await settle();
+        continued.pop();
+        coordinator.onTurnEvent(sessionId, 'error', failure.message ?? 'turn failed', failure);
+        running.delete(sessionId);
+        coordinator.onTurnEvent(sessionId, 'done');
+        coordinator.resumeModelGroupNetworkWait(sessionId, queued, failure);
+        await settle();
+        return coordinator.hasNetworkRecoveryWait(sessionId);
+      }
       nextFailure.set(sessionId, failure);
-      coordinator.enqueue(sessionId, item(clientId), { manualUiSend: true });
+      coordinator.enqueue(sessionId, queued, { manualUiSend: true });
       await settle();
       return coordinator.hasNetworkRecoveryWait(sessionId);
     },
@@ -331,6 +340,88 @@ test('the hard-offline memory keeps its window and clears on outbound proof exac
   assert.equal(desktop.isLocallyOffline(), true, 'Desktop passes the system network state, and system offline wins');
   system.online = true;
   assert.equal(desktop.isLocallyOffline(), false, 'with the system online only the memory decides');
+});
+
+test('a probe failure that started before a newer online confirmation does not mark the Host offline, while fresh or all-failing probes do', async () => {
+  let now = 2_000_000;
+  const offline = createHostHardOfflineSignals(() => now);
+  const pending: Array<PromiseWithResolvers<{ status: number }>> = [];
+  const probe = offline.observeProbe({
+    probeUrl: () => 'https://probe.invalid',
+    fetch: () => {
+      const next = Promise.withResolvers<{ status: number }>();
+      pending.push(next);
+      return next.promise;
+    },
+  });
+  const init = { method: 'HEAD', signal: new AbortController().signal, redirect: 'manual', cache: 'no-store' } as const;
+
+  const staleThrow = probe.fetch('https://probe.invalid', init);
+  const newerSuccess1 = probe.fetch('https://probe.invalid', init);
+  pending[1]!.resolve({ status: 204 });
+  assert.equal((await newerSuccess1).status, 204);
+  now += 1;
+  pending[0]!.reject(new Error('ETIMEDOUT'));
+  await assert.rejects(staleThrow, /ETIMEDOUT/);
+  assert.equal(offline.isLocallyOffline(), false, 'a stale thrown probe behind a newer success does not mark offline');
+
+  const stale503 = probe.fetch('https://probe.invalid', init);
+  const newerSuccess2 = probe.fetch('https://probe.invalid', init);
+  pending[3]!.resolve({ status: 204 });
+  assert.equal((await newerSuccess2).status, 204);
+  now += 1;
+  pending[2]!.resolve({ status: 503 });
+  assert.equal((await stale503).status, 503);
+  assert.equal(offline.isLocallyOffline(), false, 'a stale 503 probe behind a newer success preserves status without marking offline');
+
+  const staleBeforeConfirmed = probe.fetch('https://probe.invalid', init);
+  offline.noteOutboundOnline();
+  now += 1;
+  pending[4]!.reject(new Error('ENETUNREACH'));
+  await assert.rejects(staleBeforeConfirmed, /ENETUNREACH/);
+  assert.equal(offline.isLocallyOffline(), false, 'direct online confirmation supersedes an in-flight probe failure even when started in the same ms');
+
+  const freshFail = probe.fetch('https://probe.invalid', init);
+  now += 1;
+  pending[5]!.resolve({ status: 503 });
+  assert.equal((await freshFail).status, 503);
+  assert.equal(offline.isLocallyOffline(), true, 'a probe started after online confirmation still marks offline on failure');
+
+  now += 1;
+  offline.noteOutboundOnline();
+  assert.equal(offline.isLocallyOffline(), false);
+  now += 1;
+  const bothFail1 = probe.fetch('https://probe.invalid', init);
+  const bothFail2 = probe.fetch('https://probe.invalid', init);
+  pending[6]!.resolve({ status: 502 });
+  pending[7]!.reject(new Error('ECONNRESET'));
+  assert.equal((await bothFail1).status, 502);
+  await assert.rejects(bothFail2, /ECONNRESET/);
+  assert.equal(offline.isLocallyOffline(), true, 'overlapping probes that all fail mark offline');
+
+  const signals = createHostNetworkSignalsAssembly({
+    probeUrl: () => 'https://probe.invalid',
+    fetch: () => {
+      const next = Promise.withResolvers<{ status: number }>();
+      pending.push(next);
+      return next.promise;
+    },
+    presence: () => null,
+    ownerScope: () => 'owner-signals',
+    isBoundaryPending: () => false,
+    profileHeld: () => false,
+    onProfileHold: () => () => {},
+    onSessionInvalidated: () => () => {},
+    onSessionStable: () => () => {},
+    now: () => now,
+  });
+  const inFlight = signals.network.fetch('https://probe.invalid', init);
+  signals.connectivityConfirmed();
+  now += 1;
+  pending.at(-1)!.resolve({ status: 504 });
+  assert.equal((await inFlight).status, 504);
+  assert.equal(signals.network.isLocallyOffline(), false, 'connectivityConfirmed supersedes an in-flight assembly probe failure');
+  signals.close();
 });
 
 test('the device-online relay subscribes once per link and owner, drops a late event from an old binding and closes for good', async () => {
