@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Share / Save All",
+    "showAll": "Show All Files",
     "titleFallback": "Remote Files",
     "workdirSuffix": " · Working directory",
     "footerOnline": "Connected · Live sync",

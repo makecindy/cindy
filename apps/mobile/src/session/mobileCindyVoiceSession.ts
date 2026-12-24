@@ -21,6 +21,7 @@ import {
   type StoredMobileVoiceCredential,
 } from '@/session/mobileVoiceCredentialStore';
 import { resolveMobileVoiceAsrLanguage } from '@/session/mobileVoiceLanguage';
+import { resolveMobileVoiceInteractionSound } from '@/session/mobileVoiceInteractionSoundStore';
 
 const VOICE_SESSION_REQUEST_TIMEOUT_MS = 10_000;
 const VOICE_REFINE_WARMUP_TIMEOUT_MS = 10_000;
@@ -252,7 +253,7 @@ export function createMobileCindyVoiceCredential(
     settings: {
       language: region === 'cn' ? 'zh-CN' : 'auto',
       refinementEnabled: true,
-      playInteractionSound: true,
+      playInteractionSound: resolveMobileVoiceInteractionSound(normalizedHostDeviceId),
     },
     hostDeviceId: normalizedHostDeviceId,
     storageVersion: MANAGED_CREDENTIAL_STORAGE_VERSION,

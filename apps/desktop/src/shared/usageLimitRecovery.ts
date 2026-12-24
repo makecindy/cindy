@@ -127,6 +127,25 @@ function parseStructuredResetAt(records: readonly UnknownRecord[], nowMs: number
   return null;
 }
 
+export function readProviderInsufficientQuotaResetAt(
+  message: string | undefined,
+  errorStatus: number | undefined,
+  nowMs: number,
+): number | null {
+  const prefixedBody = /^\s*(?:HTTP\s+)?429:\s*(\{[\s\S]*\})\s*$/i.exec(message ?? '')?.[1];
+  const body = prefixedBody ?? (errorStatus === 429 ? message : undefined);
+  if (!body) return null;
+  let response: unknown;
+  try {
+    response = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const root = asRecord(response);
+  if (!root || readProviderAccountLimitCode(429, body) !== 'insufficient_quota') return null;
+  return parseStructuredResetAt(collectRecords(root), nowMs);
+}
+
 function normalizePlanType(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const normalized = value.trim().toLowerCase();
@@ -323,17 +342,40 @@ export function isGrokBillingRejection(data: unknown): boolean {
     parseStructuredResetAt(records, now) === null && parseTextResetAt(text, now) === null;
 }
 
+function readTurnAccountLimitCode(root: UnknownRecord, status: number | undefined, message: string) {
+  const error = asRecord(root.error);
+  return readProviderAccountLimitCode(status, error ? JSON.stringify({ error: {
+    type: typeof error.type === 'string' ? error.type : undefined,
+    code: typeof error.code === 'string' ? error.code : undefined,
+  } }) : message);
+}
+
+function hasGatewayBudgetReceipt(root: UnknownRecord, status: number | undefined, message: string): boolean {
+  return status === 429 && (root.reason === REQUEST_BUDGET_EXCEEDED_REASON
+    || /(?:^| · )Quota exceeded: this request exceeds the available budget\.$/.test(message));
+}
+
+export function isGatewayBudgetRejection(data: unknown): boolean {
+  const root = asRecord(data);
+  if (!root) return false;
+  const message = typeof root.message === 'string' ? root.message : '';
+  const leadingStatus = /^\s*(?:HTTP\s*)?([45]\d{2})\s*:/i.exec(message)?.[1];
+  const status = finiteNumber(root.errorStatus ?? root.status) ?? (leadingStatus ? Number(leadingStatus) : undefined);
+  if (status !== undefined && status !== 429) return false;
+  const code = readTurnAccountLimitCode(root, status, message);
+  return code === 'budget_exceeded' || (status === 429 && code === 'insufficient_balance_error')
+    || hasGatewayBudgetReceipt(root, status, message);
+}
+
 export function isBillingDepletionError(data: unknown): boolean {
   const root = asRecord(data);
   if (!root) return false;
   const text = collectText(collectRecords(root));
   const status = finiteNumber(root.errorStatus ?? root.status) ?? undefined;
-  const fields = asRecord(root.error);
-  const code = readProviderAccountLimitCode(status, fields ? JSON.stringify({ error: {
-    code: typeof fields.code === 'string' ? fields.code : undefined,
-    type: typeof fields.type === 'string' ? fields.type : undefined,
-  } }) : typeof root.message === 'string' ? root.message : text);
+  const message = typeof root.message === 'string' ? root.message : text;
+  const code = readTurnAccountLimitCode(root, status, message);
   if (code) return code !== 'rate_limit_exceeded';
+  if (hasGatewayBudgetReceipt(root, status, message)) return true;
   if (root.sdkError === 'billing_error') return true;
   if (hasExplicitPaymentRequiredText(text)) return true;
   if ((status === undefined || status === 403 || status === 429) && GROK_BILLING_DEPLETION_PATTERN.test(text)) return true;

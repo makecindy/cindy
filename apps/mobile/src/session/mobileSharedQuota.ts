@@ -12,7 +12,8 @@ import {
 } from '@cindy/maker-shared/quota-pool-math';
 import { isProviderShareAgentDeviceId } from './providerShareAgentDevice';
 
-export type SharedQuotaAccounts = ReadonlyMap<string, readonly QuotaPoolWindow[][]>;
+export interface SharedQuotaAccount { windows: QuotaPoolWindow[]; plan?: string }
+export type SharedQuotaAccounts = ReadonlyMap<string, readonly SharedQuotaAccount[]>;
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -36,15 +37,19 @@ function parseWindow(raw: unknown): QuotaPoolWindow[] {
   }];
 }
 
-export function collectSharedQuotaAccounts(raw: unknown, into = new Map<string, QuotaPoolWindow[][]>()) {
+export function collectSharedQuotaAccounts(raw: unknown, into = new Map<string, SharedQuotaAccount[]>()) {
   const sources = record(record(raw)?.sharedQuotaAccounts);
   if (!sources) return into;
   for (const [deviceId, accounts] of Object.entries(sources)) {
     if (!isProviderShareAgentDeviceId(deviceId) || !Array.isArray(accounts) || accounts.length > 512) continue;
-    const rows = accounts.map((rawAccount) => {
+    const rows = accounts.map((rawAccount): SharedQuotaAccount => {
       const account = record(rawAccount);
-      return account?.state === 'ready' && Array.isArray(account.windows)
-        ? account.windows.slice(0, 32).flatMap(parseWindow) : [];
+      const tier = account?.capacityTier;
+      return {
+        windows: account?.state === 'ready' && Array.isArray(account.windows)
+          ? account.windows.slice(0, 32).flatMap(parseWindow) : [],
+        ...(typeof tier === 'string' && /^[a-z0-9-]{1,32}$/.test(tier) ? { plan: tier } : {}),
+      };
     });
     into.set(deviceId, rows);
   }
@@ -52,26 +57,27 @@ export function collectSharedQuotaAccounts(raw: unknown, into = new Map<string, 
 }
 
 export function sharedQuotaMembers(
-  accounts: readonly QuotaPoolWindow[][], deviceId: string, providerId: string, name: string,
+  accounts: readonly SharedQuotaAccount[], deviceId: string, providerId: string, name: string,
   model: PluginQuotaModelRef | null, nowMs: number, onRefreshAt?: (atMs: number) => void,
 ): QuotaPoolMemberInput[] {
-  return accounts.flatMap((all, index): QuotaPoolMemberInput[] => {
+  return accounts.flatMap(({ windows: all, plan }, index): QuotaPoolMemberInput[] => {
     const resolved = hasResolvedPluginWindowModels(all);
+    const hasAccountLimit = all.some((window) => window.kind !== 'scoped' && !window.models);
     const windows = all.filter((window) => {
       if (window.resetsAtMs !== null && window.resetsAtMs <= nowMs) return false;
       if (window.models) {
         return model ? pluginWindowScopeAppliesToModel(window, model, resolved)
           : window.models.length > 0 || (!resolved && labelHasModelScope(window.label));
       }
-      return !model || (window.kind !== 'scoped' && !labelHasModelScope(window.label))
-        || scopedLabelAppliesToModel(window.label, model);
+      if (!model) return window.kind !== 'scoped' || !hasAccountLimit;
+      return (window.kind !== 'scoped' && !labelHasModelScope(window.label)) || scopedLabelAppliesToModel(window.label, model);
     });
     if (windows.length === 0) return [];
     for (const window of windows) if (window.resetsAtMs !== null) onRefreshAt?.(window.resetsAtMs);
     const groups = [...new Set(windows.map(quotaWindowGroupKey).filter(Boolean))].sort();
     const key = JSON.stringify([deviceId, providerId, index, groups]);
     return [{
-      id: key, dedupeKey: key, family: providerId, name,
+      id: key, dedupeKey: key, family: providerId, plan: plan ?? null, name,
       windows: model ? windows.map((window) => ({ ...window, groupKey: '' })) : windows,
       multiPoolAggregation: model ? 'tightest' : 'highest',
     }];

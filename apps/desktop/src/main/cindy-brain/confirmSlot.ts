@@ -7,6 +7,7 @@ import {
   type InstalledGhost,
 } from '../../shared/ghost.js';
 import { sanitizeGhostNoticeText } from './notifySlot.js';
+import { uiText } from '../uiText.js';
 
 export interface GhostConfirmShowParams {
   ghostId: string;
@@ -22,6 +23,7 @@ export interface GhostConfirmShowParams {
 export interface ConfirmSlotDeps {
   beginOperation?(id: string): PluginOperation;
   getGhost(id: string): InstalledGhost | null;
+  isRemoteCallActive?(id: string, callId?: string): boolean;
   showConfirm(params: GhostConfirmShowParams): Promise<boolean>;
   now?(): number;
   log?: {
@@ -76,6 +78,10 @@ export class GhostConfirmSlot {
     const request = payload as Record<string, unknown>;
     if (request.mobilePageId !== undefined && (typeof request.mobilePageId !== 'string' || !/^[a-f0-9-]{36}$/.test(request.mobilePageId))) {
       return fail('INVALID_REQUEST', 'mobilePageId 无效');
+    }
+    const reqCallId = typeof request.callId === 'string' && request.callId ? request.callId : undefined;
+    if (request.mobilePageId === undefined && this.deps.isRemoteCallActive?.(ghostId, reqCallId)) {
+      return fail('UNAVAILABLE', uiText('remotePluginCall.confirmUiUnsupported', '远程插件调用暂不支持在本机弹出确认框，请到插件安装设备操作'));
     }
 
     if (typeof request.body !== 'string') {

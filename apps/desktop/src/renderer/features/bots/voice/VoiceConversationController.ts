@@ -1211,7 +1211,16 @@ export class VoiceConversationController {
         this.updateMessages(this.latestMessages);
       }
       return true;
-    } catch {
+    } catch (error) {
+      if (
+        this.deps.botId &&
+        this.selection &&
+        !this.realtime &&
+        extractIpcError(error)?.code === 'VOICE_MODEL_UNAVAILABLE'
+      ) {
+        if (current()) toast.warning(i18n.t('bots.voiceMode.errors.companionSpeechUnsupported'));
+        return true;
+      }
       if (canEnqueue()) this.fail('send', text);
       else if (this.enabled) {
         this.patch({ unsent: [text, this.state.unsent].filter(Boolean).join(' ') });

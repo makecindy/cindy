@@ -152,8 +152,8 @@ export const useSessionTaskInputs = () => (__inputs ??= {
       data: { view: 'detail', calls, item: detailItem(updates.unit), outputs },
     },
     'detail-failed': {
-      about: 'A failed command keeps its exit code and final output',
-      data: { view: 'detail', calls, item: detailItem(failedE2e), endedAgoMs: 650_000, outputs: { e2e: ok(E2E_OUTPUT, 650_000, 217_088, true) } },
+      about: 'A failed command excludes approval time and keeps its exit code and final output',
+      data: { view: 'detail', calls, item: detailItem(failedE2e), launchedAgoMs: 688_000, endedAgoMs: 650_000, outputs: { e2e: ok(E2E_OUTPUT, 650_000, 217_088, true) } },
     },
     'detail-service': {
       about: 'A running service shows the address found in its output',
@@ -174,6 +174,7 @@ export const useSessionTaskInputs = () => (__inputs ??= {
       await detail.waitFor();
       if (ui.case === 'detail-failed') {
         await detail.getByText(await ui.t('rightSidebar.backgroundTasks.exitCode', { code: 1 })).waitFor();
+        await detail.getByText(await ui.t('rightSidebar.backgroundTasks.duration', { duration: '38s' })).waitFor();
         await detail.getByText('1 failed', { exact: false }).waitFor();
         assert.equal(
           await detail.getByRole('button', { name: await ui.t('rightSidebar.backgroundTasks.stop') }).count(),

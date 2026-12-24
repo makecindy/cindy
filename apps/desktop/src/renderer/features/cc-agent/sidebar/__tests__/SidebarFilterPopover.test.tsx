@@ -4,9 +4,15 @@ import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@te
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SidebarFilterPopover } from '../SidebarFilterPopover';
 import type { UseSidebarFilterReturn } from '../../hooks/useSidebarFilter';
+import { controllerManualOrderForDevice, useRemoteHostProjectOrders } from '../../hooks/useRemoteHostProjectOrders';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import type { ProjectNode } from '../../lib/projectGrouping';
+import type { MachineSelection } from '@/features/device-link/selectedMachineStore';
+import {
+  SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL,
+  SIDEBAR_GET_PROJECT_ORDER_CHANNEL,
+} from '@cindy/maker-shared/project-order-sync';
 import translations from '@/i18n/locales/zh-CN/common.json';
 
 vi.mock('react-i18next', () => ({
@@ -42,19 +48,10 @@ vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthDeviceId: () => 'self'
 vi.mock('@/features/provider-share/providerShareStore', () => ({
   useProviderShareReceived: () => ({ received: [], loaded: true }),
 }));
+const machine = vi.hoisted(() => ({ selection: 'all' as MachineSelection }));
 vi.mock('@/features/device-link/useMachineSwitcher', () => ({
-  useEffectiveSelectedMachineId: () => 'all',
+  useEffectiveSelectedMachineId: () => machine.selection,
   useMachineSwitcher: () => ({ devices: [], select: vi.fn() }),
-}));
-vi.mock('../../hooks/useRemoteHostProjectOrders', () => ({
-  useLocalHostProjectOrder: () => ({ snapshot: undefined }),
-  useRemoteHostProjectOrders: () => ({ orders: new Map() }),
-  projectOrderWriteScopeForSelection: () => ({ kind: 'viewer' }),
-  controllerManualOrderForDevice: () => [],
-}));
-vi.mock('@cindy/maker-shared/project-order-sync', () => ({
-  resolveDisplayedProjectOrder: (_scope: unknown, _snapshot: unknown, viewer: unknown) => viewer,
-  projectOrderWriteLedger: () => 'viewer',
 }));
 
 function makeFilter(overrides: Partial<UseSidebarFilterReturn> = {}): UseSidebarFilterReturn {
@@ -113,6 +110,7 @@ async function openSubmenu(name: RegExp) {
 const rowLabels = (rows: HTMLElement[]) =>
   rows.map((row) => row.getAttribute('aria-label')?.split(' ')[0] ?? row.querySelector('span')?.textContent);
 beforeEach(() => {
+  machine.selection = 'all';
   identityCalls.calls.length = 0;
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
@@ -127,6 +125,74 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('sidebar display settings menu', () => {
+  it.each([
+    {
+      name: 'restores hidden and unloaded host projects',
+      saved: ['local:C:/Repo/B', 'local:/hidden', 'local:/unloaded', 'local:/A'],
+      displayed: ['device:host:c:/repo/b', 'device:host:/hidden', 'device:host:/unloaded', 'device:host:/A'],
+    },
+    {
+      name: 'seeds only the selected host when it has no history',
+      saved: [],
+      displayed: ['device:host:/A', 'device:host:c:/repo/b'],
+    },
+  ])('$name when switching project sorting back to manual', async ({ saved, displayed }) => {
+    machine.selection = ['host'];
+    const ownerStamp = { dataOwnerId: 'owner', ownerGeneration: 7 };
+    let order = { projectOrder: 'custom', manualProjectOrder: saved };
+    const invoke = vi.fn(async (_deviceId: string, channel: string, [request]: typeof order[]) => {
+      if (channel === SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL) order = request;
+      return { ...order, authoritative: true, available: true, ownerStamp };
+    });
+    const connect = () => Object.assign(window.electronAPI, { deviceLink: { invoke, onRemotePush: () => vi.fn() } });
+    connect();
+    const projects: ProjectNode[] = [
+      'device:host:/A', 'device:other:/elsewhere', 'local:/here', 'device:host:c:/repo/b',
+    ].map((projectKey) => ({
+      projectKey, workingDir: projectKey, displayName: projectKey, segments: 1, sessions: [],
+      scope: projectKey.startsWith('local:') ? 'local' : 'remote', remoteHostId: null,
+      deviceLinkDeviceId: projectKey.startsWith('device:') ? projectKey.split(':')[1] : null,
+      deviceLinkDeviceName: null, deviceLinkConnectionStatus: null, latestActivityAt: '2026-10-01',
+    }));
+    const filter = makeFilter();
+    const menu = render(<SidebarFilterPopover filter={filter} allKnownProjects={projects} open />);
+    const submenu = await openSubmenu(/^排序/);
+    expect(invoke).toHaveBeenNthCalledWith(1, 'host', SIDEBAR_GET_PROJECT_ORDER_CHANNEL, []);
+    const choose = async (name: RegExp) => {
+      const item = within(submenu).getByRole('menuitem', { name });
+      await act(async () => { fireEvent.click(item); });
+    };
+    for (const call of [2, 3]) {
+      await choose(/^跟随任务/);
+      expect(invoke).toHaveBeenNthCalledWith(call, 'host', SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL, [{
+        ...ownerStamp, projectOrder: 'activity', manualProjectOrder: saved,
+      }]);
+    }
+    await choose(/^手动/);
+    expect(invoke).toHaveBeenNthCalledWith(4, 'host', SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL, [{
+      ...ownerStamp, projectOrder: 'custom', manualProjectOrder: saved.length ? saved : ['local:/A', 'local:c:/repo/b'],
+    }]);
+    expect(filter.setProjectOrder).not.toHaveBeenCalled();
+    menu.unmount();
+    connect();
+    const reread = renderHook(() => useRemoteHostProjectOrders(['host']));
+    await act(async () => {});
+    expect(invoke).toHaveBeenNthCalledWith(5, 'host', SIDEBAR_GET_PROJECT_ORDER_CHANNEL, []);
+    expect(controllerManualOrderForDevice('host', reread.result.current.orders.get('host'))).toEqual(displayed);
+  });
+
+  it('does not overwrite either order before the selected host supplies its owner stamp', async () => {
+    machine.selection = ['host'];
+    const invoke = vi.fn().mockResolvedValue({ available: true, authoritative: false });
+    Object.assign(window.electronAPI, { deviceLink: { invoke, onRemotePush: () => vi.fn() } });
+    const filter = makeFilter();
+    render(<Preview filter={filter} />);
+    const submenu = await openSubmenu(/^排序/);
+    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^手动/ }));
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('host', SIDEBAR_GET_PROJECT_ORDER_CHANNEL, []);
+    expect(filter.setProjectOrder).not.toHaveBeenCalled();
+  });
+
   it('does not enumerate project menu rows while closed, and uses fresh props on open', async () => {
     const projects = [] as NonNullable<
       React.ComponentProps<typeof SidebarFilterPopover>['allKnownProjects']

@@ -6,15 +6,14 @@
     "loading": "Wird geladen…",
     "conflict": "Die Sichtbarkeit der Gruppe hat sich geändert. Versuche es erneut."
   },
-  "assistant": {
-    "actingFor": "{{name}} · für {{person}}"
-  },
   "progress": {
     "stop": "Stoppen",
     "stopMine": "Meine stoppen",
     "stopAll": "Alle stoppen",
     "stopAllHint": "Schließt Anfragen anderer Personen ein",
-    "step": "Schritt {{step}}/{{total}}"
+    "step": "Schritt {{step}}/{{total}}",
+    "replyTo": "Antwort an {{person}}",
+    "replyingTo": "Antwortet {{person}}"
   },
   "newMessagesBoundary": "NEU",
   "title": "Gruppenchats",
@@ -682,6 +681,9 @@
     "edit": "Bearbeiten",
     "add": "Hinzufügen",
     "aboutEmpty": "Füge ein Thema und eine Beschreibung hinzu, damit neue Mitglieder wissen, wofür diese Gruppe gedacht ist.",
+    "info": "Gruppeninfos",
+    "infoEmpty": "Du kannst den Gruppennamen, das Thema und die Beschreibung bearbeiten.",
+    "infoTopicHint": "Wird im Abschnitt „Gruppeninfos“ zuerst angezeigt",
     "me": "Du in dieser Gruppe",
     "myProfile": "Mein Profil in dieser Gruppe",
     "maskHint": "Dein Freund antwortet, wenn dich jemand mit @ erwähnt",

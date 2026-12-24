@@ -24,6 +24,7 @@ export function byokProviderPresentation(provider: ByokConnection['provider'], p
   return {
     id: provider.id,
     name: provider.name,
+    ...(provider.mediaModels?.length ? { byokMediaModels: provider.mediaModels } : {}),
     ...(displayBinding ? {
       byokPluginEngine: displayBinding,
       ...(invalid || installState === 'identity-mismatch' ? { byokPluginBindingInvalid: true as const } : {}),

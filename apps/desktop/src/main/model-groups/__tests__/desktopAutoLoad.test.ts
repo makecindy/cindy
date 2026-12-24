@@ -14,8 +14,10 @@ import type { ProviderGroupRouter } from '../../provider-group/router.js';
 import type { LocalSubscriptionAccountSource } from '../../subscription-accounts/runtime.js';
 import { clearSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
 import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, readModelGroupRecoveryOffer, resolver } from '../desktopResolver.js';
+import type { AutoUsageSample } from '../autoUsageProfile.js';
 import type { ModelGroupSessionBinding } from '../sessionBindings.js';
 import { createModelGroupSessionStart } from '../sessionStart.js';
+import { clearRouteSourceFailure, recordRouteSourceFailure, routeSourceCooldownUntil } from '../sourceCooldown.js';
 import type { ModelGroupSwitchOfferSessionRow } from '../switchOffer.js';
 
 const sources = ['first-source', 'second-source'] as const;
@@ -29,6 +31,7 @@ const route: ModelGroupRoute = {
 const host = vi.hoisted(() => ({
   activities: vi.fn<() => { sessionId: string; phase: string }[]>().mockReturnValue([]),
   route: null as ModelGroupRoute | null,
+  usageSamples: [] as AutoUsageSample[],
   extraLocalProviders: [] as ProviderView[],
   accounts: [] as LocalSubscriptionAccountSource[],
   coolingAccounts: new Set<string>(),
@@ -40,6 +43,7 @@ const host = vi.hoisted(() => ({
   providerGroupPick: vi.fn<ProviderGroupRouter['pick']>(),
   openAiGroup: null as ProviderGroupConfig | null,
   engines: [] as PluginEngineView[],
+  refreshModels: vi.fn<(id: string) => Promise<void> | undefined>(),
   quotaSources: [] as MenubarSubscriptionInput[],
   quotaRouting: null as QuotaRoutingSnapshot | null,
   quotaLatest: null as { builtAtMs: number; stale: boolean; input: { sources: MenubarSubscriptionInput[] }; routing?: QuotaRoutingSnapshot } | null,
@@ -101,6 +105,7 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
 vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({
   listPluginEngineViews: () => host.engines.map(({ reportedModelDetails: _details, ...rest }) => rest),
   listPluginEngineViewsWithDetails: () => host.engines,
+  refreshPluginEngineModelsForAdmission: host.refreshModels,
   onPluginEnginesChanged: () => {},
 }));
 vi.mock('../../maker-ipc/workerAgentLocations.js', () => ({
@@ -192,12 +197,12 @@ vi.mock('../../remote-agent/controller/deviceCatalog.js', () => ({
   }),
 }));
 vi.mock('../../remote-agent/controller/deviceCatalog.desktop.js', () => ({
-  readRemotePluginEngines: async (deviceId: string) => host.remotePluginEngines.get(deviceId) ?? [],
+  readRemotePluginEngines: vi.fn(async (deviceId: string) => host.remotePluginEngines.get(deviceId) ?? []),
 }));
 vi.mock('../../usage/ledgerCurrency.js', () => ({}));
 vi.mock('../autoUsageProfile.js', async importOriginal => ({
   ...await importOriginal<typeof import('../autoUsageProfile.js')>(),
-  readLocalAutoUsageSamples: async () => [],
+  readLocalAutoUsageSamples: async () => host.usageSamples,
 }));
 vi.mock('../sessionBindings.js', () => ({
   readModelGroupSessionBinding: () => host.binding,
@@ -220,6 +225,7 @@ vi.mock('../../cindy-brain/ghostModelPicker.js', async importOriginal => ({
 afterEach(() => {
   clearSessionProvider('busy-task');
   host.route = null;
+  host.usageSamples = [];
   host.extraLocalProviders = [];
   host.accounts = [];
   host.coolingAccounts.clear();
@@ -232,6 +238,7 @@ afterEach(() => {
   host.engines = [];
   host.pluginPoolSources.clear();
   host.pluginPoolReads = 0;
+  host.refreshModels.mockReset();
   host.quotaSources = [];
   host.quotaRouting = null;
   host.quotaLatest = null;
@@ -876,6 +883,36 @@ it('routes to a provider computer group with a healthy remote member even when t
     .toMatchObject({ outcome: 'routed', route: { providerId: 'openai' } });
 });
 
+it('prepares a new child on the backup after the source cooldown expires while the matching account is limited', async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  const scope = 'load-test-owner';
+  const primary = { agentKind: 'codex', providerId: 'openai', model: 'gpt-6' } as const;
+  const backup = { ...primary, providerId: 'second-source' };
+  const reserve = { ...primary, providerId: 'first-source' };
+  const primaryAccount = { ...primary, accountId: 'default' };
+  host.route = { ...route, id: 'child-account-cooling', strategy: 'order', candidates: [primary, backup, reserve] };
+  host.accounts = [{ id: 'default', label: 'Primary', paused: false, usable: true, running: 0 }];
+  const start = createModelGroupSessionStart({
+    resolve: resolver.resolve, commit: resolver.commit, bind: vi.fn(), writeNote: vi.fn(),
+    t: key => key, locale: () => 'en', locationName: id => id, now: Date.now, createToken: () => 'child',
+  });
+  const prepare = () => start.prepare('child-account-cooling', { keptModelName: 'gpt-6', throwOnResolveError: true });
+
+  try {
+    expect((await prepare())?.route).toMatchObject(primary);
+    recordRouteSourceFailure(scope, primaryAccount, 'connection', { now });
+    host.coolingAccounts.add('openai:default');
+    host.coolingAccountScopes.set('openai:default', { 'model:gpt-6': now + 60 * 60_000 });
+    clock.mockReturnValue(now + 120_000);
+    expect(routeSourceCooldownUntil(scope, primaryAccount, Date.now())).toBeNull();
+    expect((await prepare())?.route).toMatchObject(backup);
+  } finally {
+    clock.mockRestore();
+    clearRouteSourceFailure(scope, primaryAccount);
+  }
+});
+
 it('skips single-account local pools when cooling, live-cached exhausted, empty, or plugin pool limited/unavailable', async () => {
   const now = Date.now();
   const resetsAtSec = Math.floor((now + 86_400_000) / 1000);
@@ -1034,6 +1071,45 @@ it('skips unflattened local plugin engines whose account pool has no usable acco
     outcome: 'routed',
     route: { agentKind: 'acp', providerId: pooledEngine.providerId, model: 'gemini-4-neon' },
   });
+});
+
+it('rechecks a partial ACP catalog before evaluating model group candidates and ignores a slow fallback', async () => {
+  const providerId = 'acp-plugin:dynamic:acp';
+  const engine: PluginEngineView = {
+    key: 'dynamic:acp', providerId, ghostId: 'dynamic', harnessId: 'acp', name: 'Dynamic',
+    availability: { state: 'available' }, models: [{ id: 'other', displayName: 'Other' }],
+    accounts: { methods: [{ id: 'oauth', label: 'OAuth', kind: 'browser' }] },
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  const target = { agentKind: 'acp', providerId, model: 'extra' } as const;
+  const fallback = route.candidates[0];
+  const selection = { type: 'route', id: route.id } as const;
+  const extra = { id: 'extra', displayName: 'Extra' };
+  host.engines = [engine];
+  host.route = { ...route, strategy: 'order', candidates: [target, fallback] };
+  host.refreshModels.mockImplementationOnce(async () => {
+    host.engines = [{ ...engine, models: [...engine.models, extra] }];
+  });
+  expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: target });
+  host.refreshModels.mockImplementationOnce(async () => {
+    host.engines = [{ ...engine, defaultModelAllowed: false, disabledModels: [extra] }];
+  });
+  expect((await resolver.candidateFacts(host.route))[0].available).toBe(false);
+  host.route = { ...host.route, candidates: [fallback, target] };
+  host.refreshModels.mockReturnValueOnce(new Promise<void>(() => {}));
+  vi.useFakeTimers();
+  try {
+    expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: fallback });
+  } finally {
+    vi.useRealTimers();
+  }
+  const { readRemotePluginEngines } = await import('../../remote-agent/controller/deviceCatalog.desktop.js');
+  const agentDeviceId = 'remote-engine';
+  host.locations = [{ agentDeviceId }];
+  host.remotePluginEngines.set(agentDeviceId, [{ ...engine, models: [extra], remoteUse: { supported: true, enabled: true } }]);
+  host.route = { ...host.route, candidates: [{ ...target, agentDeviceId }] };
+  expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: { ...target, agentDeviceId } });
+  expect(readRemotePluginEngines).toHaveBeenCalledWith(agentDeviceId, { catalog: true, forAdmission: true });
 });
 
 it('does not let a slow tail cold ACP candidate block a ready primary, while still waiting when only slow cold ACP candidates can serve the route', async () => {
@@ -1779,5 +1855,71 @@ it.each([false, true])('routes a shared Antigravity pool by the requested model 
     reader.refresh();
     await reader.settled();
     await select(gemini, true, null);
+  } finally { reader.setOpen(false); }
+});
+
+it.each([
+  { agentKind: 'cc', agent: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-6', count: 10 },
+  { agentKind: 'codex', agent: 'codex', providerId: 'openai', model: 'gpt-6', count: 5 },
+] as const)('routes a shared $providerId pool by its $count accounts instead of a single representative', async ({ agentKind, agent, providerId, model, count }) => {
+  const now = Date.now();
+  const hour = 3_600_000;
+  const day = 24 * hour;
+  const agentDeviceId = 'share:seats';
+  const share: ProviderShareReceived = {
+    shareId: 'seats', memberId: 'member', providerId, providerLabel: 'Shared seats', deviceName: 'Host', hostDeviceId: 'not-disclosed',
+    owner: { displayName: 'Friend', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true,
+  };
+  const accounts: ProviderShareQuotaAccount[] = Array.from({ length: count }, (_, index) => ({
+    state: 'ready', updatedAt: now, balance: null, windows: [
+      { kind: 'week', label: null, remainingPercent: index === 0 ? 94 : 96, resetsAt: now + (index === 0 ? 2 : 4) * day, windowMinutes: 10_080 },
+      { kind: 'session', label: null, remainingPercent: 100, resetsAt: now + 4 * hour, windowMinutes: 300 },
+    ],
+  }));
+  const insights: ProviderShareInsights = { version: 1, capabilities: { quota: true, usage: false },
+    status: { quota: 'ready', usage: 'disabled' }, usage: null, quota: { group: true, partial: false, accounts } };
+  const local: MenubarSubscriptionInput = {
+    kind: 'subscription', id: sources[0], providerId: sources[0], family: 'codex', brand: 'Local', logoSvg: '', account: null, plan: null,
+    windows: [{ kind: 'week', label: null, usedPercent: 50, resetsAtMs: now + 3.5 * day, windowMinutes: 10_080 }],
+    credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+  };
+  host.locations = [{ agentDeviceId }];
+  host.remoteViews.set(agentDeviceId, [{
+    id: providerId, name: 'Shared seats', source: 'builtin', connected: true, agents: [agent],
+    routing: { [agent]: { enabled: true } }, models: { [agent]: [{ id: model, name: model }] },
+  } as unknown as ProviderView]);
+  const shared = { agentKind, providerId, model, agentDeviceId };
+  host.route = { ...route, candidates: [route.candidates[0]!, shared] };
+  const taskIds = Array.from({ length: count }, (_, index) => `shared-task-${index}`);
+  host.usageSamples = taskIds.map(sessionId => ({ sessionId, providerId, agentDeviceId, model, atMs: now, origin: 'background' }));
+  const reader = new SharedQuotaReader({ scope: () => 'seats', shares: () => [share], accessEpoch: () => 0, read: async () => insights,
+    subscribe: () => () => {}, publish: (subscriptions, pools) => { host.quotaRouting = { subscriptions: [local, ...subscriptions], pools }; },
+    pollMs: () => 60_000 });
+  const pick = async (running = 0) => {
+    host.activities.mockReturnValue(taskIds.slice(0, running).map(sessionId => ({ sessionId, phase: 'running' })));
+    reader.refresh();
+    await reader.settled();
+    return resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
+  };
+  const limit = (account: ProviderShareQuotaAccount) => { account.windows[1]!.remainingPercent = 0; };
+  try {
+    reader.setOpen(true);
+    const idle = await pick();
+    expect(idle).toMatchObject({ outcome: 'routed', route: shared });
+    expect(idle.trace[1]).toMatchObject({ quota: { usedPercent: 6, resetAtMs: now + 2 * day } });
+    expect(await pick(1)).toMatchObject({ outcome: 'routed', route: shared });
+    expect(await pick(count - 1)).toMatchObject({ outcome: 'routed', route: shared });
+    expect(await pick(count)).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] }, why: 'lessBusy' });
+
+    limit(accounts[0]!);
+    const fallback = await pick();
+    expect(fallback).toMatchObject({ outcome: 'routed', route: shared });
+    expect(fallback.trace[1]).toMatchObject({ quota: { usedPercent: 4, resetAtMs: now + 4 * day } });
+    expect(await pick(count - 1)).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] }, why: 'lessBusy' });
+
+    accounts.forEach(limit);
+    const exhausted = await pick();
+    expect(exhausted).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
+    expect(exhausted.trace[1]).toMatchObject({ state: 'skipped', why: 'limited' });
   } finally { reader.setOpen(false); }
 });

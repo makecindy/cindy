@@ -10,6 +10,7 @@ import {
   BOT_GROUP_ASSISTANT_NAME,
   botGroupFollowedRootIds,
   botGroupMessageHeadline,
+  botGroupOwnWords,
   type botGroupThreadMentionReads,
   isBotGroupPlanOpen,
   isBotGroupCapabilityNoticeCode,
@@ -18,10 +19,12 @@ import {
   readBotGroupRuntimeFailureReason,
   readBotGroupThreadShareCard,
   readImportedBotGroupRuntimeFailureCode,
+  type BotGroupAuthorKind,
   type BotGroupDetail,
   type BotGroupErrorCode,
   type BotGroupExecutionFailureView,
   type BotGroupInvitePermission,
+  type BotGroupMention,
   type BotGroupMemberView,
   canMemberUseBotGroupInvitePermission,
   type BotGroupMessageView,
@@ -157,6 +160,18 @@ export function canMentionBotGroupMember(
   if (member.isSelf === true) return false;
   if (member.assistant === true && !options.assistantEnabled) return false;
   return isActiveBotGroupMember(member) && Boolean(member.botId && member.name.trim());
+}
+
+export function botGroupRichAnswerMentions(input: {
+  direct?: boolean;
+  authorKind?: BotGroupAuthorKind;
+  authorBotId?: string | null;
+  members: readonly BotGroupMemberView[];
+}): BotGroupMention {
+  const empty: BotGroupMention = { all: false, botIds: [] };
+  if (input.direct || input.authorKind !== 'bot' || !input.authorBotId) return empty;
+  const member = input.members.find(candidate => candidate.botId === input.authorBotId);
+  return member && isActiveBotGroupMember(member) ? { all: false, botIds: [input.authorBotId] } : empty;
 }
 
 export function botGroupMentionMemberRoleBadge(
@@ -1112,7 +1127,7 @@ export function includeRunningThreadRoots(
   for (const root of messages) {
     if (!missing.has(root.id) || !isBotGroupVisibleTimelineMessage(root)
       || root.kind !== 'message' || (root.replyCount ?? 0) > 0) continue;
-    const title = botGroupMessageHeadline(root).trim();
+    const title = botGroupOwnWords(botGroupMessageHeadline(root)).trim();
     const file = root.attachments?.[0];
     pending.push({
       rootId: root.id, rootAuthorName: root.authorName, rootAuthorBotId: root.authorBotId,

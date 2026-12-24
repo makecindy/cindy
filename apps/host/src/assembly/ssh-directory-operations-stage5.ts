@@ -26,17 +26,17 @@ interface DirectoryOperationPorts extends SshSettingsPorts {
 
 export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, lease: DomainAdmissionLease & { assertDeliveryCurrent?(): void }) {
   const { directory, pool } = ports;
-  return function capture(document: SshLocalDocument, signal: AbortSignal) {
+  return function capture(document: SshLocalDocument, signal: AbortSignal, peer?: () => void) {
     assertSshDocument(document);
     const admitted = captureDomainAdmission(directory.profileDir, lease);
     const owner = directory.captureWriteAdmission();
     const selectionScope = () => { assertSshDocument(document); admitted(); owner(); };
-    const check = () => { signal.throwIfAborted(); selectionScope(); };
+    const check = () => { signal.throwIfAborted(); selectionScope(); peer?.(); };
     const ready = <T>(id: string, work: (host: RemoteHost, assertCurrent: () => void) => Promise<T>) =>
       withReadySshHost(id, check, pool.get, async host => (await captureSshActionTarget(pool, host)).assertTarget, work);
     const mutate = createSshSettingsMutator(ports, {
       check,
-      storage() { admitted(); owner(); },
+      storage() { admitted(); owner(); peer?.(); },
       delivery() {
         signal.throwIfAborted();
         assertSshDocument(document);

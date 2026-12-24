@@ -99,9 +99,9 @@ import {
 } from '@/session/fileBrowserPrefs';
 import {
   buildFileBrowserGalleryImages,
-  createFileBrowserMediaResolver,
   remoteFileMediaUrl,
 } from '@/session/fileBrowserGallery';
+import { useFileBrowserMedia } from '@/session/useFileBrowserMedia';
 import { useFileThumbnail } from '@/session/fileThumbnails';
 import {
   ImageLightbox,
@@ -224,6 +224,7 @@ function RemoteFileBrowserContent() {
 
   const loadSeqRef = useRef(0);
   const lastLoadStartedAtRef = useRef(0);
+  const hasLoadedRef = useRef(false);
   const rawEntriesRef = useRef<ReturnType<typeof normalizeRemoteOpDirEntries>>([]);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sortModeRef = useRef(sortMode);
@@ -294,9 +295,9 @@ function RemoteFileBrowserContent() {
     if (!deviceId || !workdir) return;
     const seq = ++loadSeqRef.current;
     lastLoadStartedAtRef.current = Date.now();
-    const hasCached = rawEntriesRef.current.length > 0;
+    const loadedBefore = hasLoadedRef.current || rawEntriesRef.current.length > 0;
     if (opts?.refreshing) setRefreshing(true);
-    else if (!hasCached) setLoading(true);
+    else if (!loadedBefore) setLoading(true);
     setError(null);
     try {
       const raw = await withTransientRemoteRetry(async () => {
@@ -304,6 +305,7 @@ function RemoteFileBrowserContent() {
         return maker.fileBrowser.listDir(workdir, relPath);
       });
       if (seq !== loadSeqRef.current) return;
+      hasLoadedRef.current = true;
       rawEntriesRef.current = normalizeRemoteOpDirEntries(raw);
       storeCachedListing(maker.fileBrowser.cacheScope, workdir, relPath, rawEntriesRef.current);
       setItems(buildFileBrowserGridItems(rawEntriesRef.current, sortModeRef.current, Date.now()));
@@ -333,6 +335,7 @@ function RemoteFileBrowserContent() {
 
   useEffect(() => {
     if (!workdir) return undefined;
+    hasLoadedRef.current = false;
     let cancelled = false;
     const memoryCached = getCachedListingSync(maker.fileBrowser.cacheScope, workdir, relPath);
     if (memoryCached) {
@@ -388,10 +391,18 @@ function RemoteFileBrowserContent() {
     });
   }, [auth]);
 
-  const resolveFileMedia = useMemo(
-    () => createFileBrowserMediaResolver({ fetchRemoteMedia: maker.fetchRemoteMedia, presignGet }),
-    [maker, presignGet],
-  );
+  const deleteOssObject = useCallback((ossKey: string) => {
+    void auth.apiFetch('/api/device-link/media', {
+      baseUrl: deviceLinkMediaApiBaseUrl(ossKey), method: 'DELETE', body: { key: ossKey },
+    }).catch(() => undefined);
+  }, [auth]);
+
+  const resolveFileMedia = useFileBrowserMedia({
+    fetchRemoteMedia: maker.fetchRemoteMedia,
+    presignGet,
+    deleteOssObject,
+    openLink: () => openLink(deviceId),
+  }, maker.fileBrowser.cacheScope);
 
   const galleryImages = useMemo(
     () => buildFileBrowserGalleryImages(items, absolutePathOf),
@@ -408,15 +419,13 @@ function RemoteFileBrowserContent() {
   }, [absolutePathOf, galleryImages]);
 
   const shareLightboxImage = useCallback(async (
-    _media: unknown,
+    media: MobileMessageGalleryImage['payload']['media'],
     displayUri: string,
     mimeType?: string,
   ) => {
     try {
       const mime = mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
-      const localUri = displayUri.startsWith('file://')
-        ? displayUri
-        : await downloadRemoteMediaShareTemp(displayUri, mime);
+      const localUri = await downloadRemoteMediaShareTemp(displayUri, mime, media.title);
       if (!localUri) throw new Error('failed to obtain local image file');
       const sharing = await import('expo-sharing');
       await sharing.shareAsync(localUri, { mimeType: mime });
@@ -544,7 +553,7 @@ function RemoteFileBrowserContent() {
               url: remoteFileMediaUrl(absolutePathOf(item.relPath), item.mtimeMs),
               previewable: false,
             },
-            { signal: run.abort.signal },
+            { signal: run.abort.signal, latest: true },
           );
           url = resolved.url;
           mime = resolved.mimeType;
@@ -555,11 +564,8 @@ function RemoteFileBrowserContent() {
               deviceId,
               openLink,
               presignGet,
-              deleteOssObject: (key) => {
-                void auth.apiFetch('/api/device-link/media', {
-                  baseUrl: deviceLinkMediaApiBaseUrl(key), method: 'DELETE', body: { key },
-                }).catch(() => undefined);
-              },
+              deleteOssObject,
+              latest: true,
               isCancelled: () => unmountedRef.current || run.cancelled,
             },
             workdir,
@@ -583,7 +589,7 @@ function RemoteFileBrowserContent() {
         }
       }
     })();
-  }, [absolutePathOf, auth, deviceId, maker, openLink, presignGet, resolveFileMedia, showNotice, stopExportRun, t, workdir]);
+  }, [absolutePathOf, deleteOssObject, deviceId, maker, openLink, presignGet, resolveFileMedia, showNotice, stopExportRun, t, workdir]);
 
   const lightboxActions = useMemo((): readonly ImageLightboxAction[] => [
     {
@@ -621,9 +627,15 @@ function RemoteFileBrowserContent() {
 
   const lightboxAnnotation = useMemo((): ImageLightboxAnnotationConfig => ({
     submitLabel: t('files.browser.sendToSession'),
-    onSubmit: (_image, displayUri, strokes, context) => {
+    onSubmit: async (image, displayUri, strokes, context) => {
+      const mime = context.mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
+      const copy = await downloadRemoteMediaShareTemp(displayUri, mime, image.title);
+      if (!copy) {
+        showNotice(t('files.browser.downloadFailed'));
+        throw new Error('ANNOTATION_SOURCE_UNAVAILABLE');
+      }
       queueComposerAnnotationSubmission(sessionId, {
-        displayUri,
+        displayUri: copy,
         strokes,
         mimeType: context.mimeType,
         ...(context.naturalWidth && context.naturalHeight
@@ -640,7 +652,7 @@ function RemoteFileBrowserContent() {
         },
       });
     },
-  }), [deviceId, router, sessionId, t]);
+  }), [deviceId, router, sessionId, showNotice, t]);
 
   const copyCurrentDirPath = useCallback(() => {
     setTitleMenuOpen(false);
@@ -742,7 +754,7 @@ function RemoteFileBrowserContent() {
       const topics = [fsWatchTopic(workdir), `session:${sessionId}`];
       void subscribe(owner, deviceId, topics).catch(() => undefined);
       if (
-        rawEntriesRef.current.length > 0
+        (hasLoadedRef.current || rawEntriesRef.current.length > 0)
         && Date.now() - lastLoadStartedAtRef.current > REVALIDATE_MIN_INTERVAL_MS
       ) {
         void loadDirectory();

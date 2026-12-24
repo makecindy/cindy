@@ -21,7 +21,7 @@ vi.mock('../../utility-model/resolveAuxiliaryModelChain.js', () => ({ getEffecti
 vi.mock('../../input-devices/registry.js', () => ({ resumeInputDeviceTaskSlots: state.forbidden }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: state.forbidden }));
 vi.mock('../../windowFocusClassifier.js', () => ({ isAppContentWindow: state.forbidden }));
-vi.mock('../../usage/accountReferencePrice.js', () => ({ accountReferencePriceQuote: state.forbidden }));
+vi.mock('../../usage/accountReferencePrice.js', () => ({ accountReferencePriceQuote: state.forbidden, isOfficialDeepSeekDirectTarget: state.forbidden }));
 vi.mock('../../maker-host/model-visibility-owner-claim.js', () => ({ claimLegacyModelVisibilityOwner: state.forbidden }));
 vi.mock('../personalization.js', () => ({ currentSettingsOwner: state.forbidden }));
 

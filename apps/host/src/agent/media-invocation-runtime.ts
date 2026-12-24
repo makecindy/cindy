@@ -4,6 +4,7 @@ import { getActiveAppSession, isAppSessionBoundaryPending } from '../../../deskt
 import {
   callCindyMedia,
   configureMediaInvocationRuntime,
+  type MediaInvocationRuntime,
 } from '../../../desktop/src/main/cindy-media/invocationServiceCore.js';
 import { downloadMediaResultWith, MediaDownloadError } from '../../../desktop/src/main/cindy-media/mediaDownloadCore.js';
 import { createVideoTaskContent } from '../../../desktop/src/main/cindy-media/videoTaskContentCore.js';
@@ -20,14 +21,20 @@ import {
   MediaModelCatalogError,
 } from '../../../desktop/src/main/model-access/mediaModelsCore.js';
 import { ServerApiError, type ApiFetchOptions } from '../../../desktop/src/main/serverApiClient.js';
-import { prepareGatewayMediaBillingWith } from '../../../desktop/src/main/usage/gatewayMediaBillingCore.js';
+import {
+  prepareGatewayMediaBillingWith,
+  type GatewayMediaBillingInput,
+  type GatewayMediaBillingRecorder,
+} from '../../../desktop/src/main/usage/gatewayMediaBillingCore.js';
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../desktop/src/main/usage/mediaTurnCost.js';
 import { broadcastSessionSpend } from '../../../desktop/src/main/sessionSpendBroadcasterCore.js';
 import { broadcastTurnCostPayload } from '../../../desktop/src/main/turnCostBroadcasterCore.js';
+import { rebroadcastTodaySpend } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { MoneyCurrency } from '../../../desktop/src/shared/regionalMoney.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
+import { notifyHostScheduleChanged } from './schedule-changed.js';
 import { createHostImageMediaGate, type HostImageMediaGate } from './wave4/hostImageMediaCore.js';
 
 export interface HostMediaInvocationPorts {
@@ -60,7 +67,45 @@ function unsupported(message: string): never {
   throw Object.assign(new Error(message), { code: 'UNSUPPORTED_CAPABILITY' });
 }
 
+const HOST_BYOK_MEDIA_VALUE_UNPRICED: MediaInvocationRuntime['byokMediaValue'] = {
+  captureTurn: async () => null,
+  record: async () => {},
+};
+
+type HostMediaBilling = (input: GatewayMediaBillingInput, assertWritable?: () => void) => Promise<GatewayMediaBillingRecorder>;
+
+let installedBilling: HostMediaBilling | null = null;
+
+export function prepareHostGatewayMediaBilling(
+  input: GatewayMediaBillingInput,
+  assertWritable: () => void,
+): Promise<GatewayMediaBillingRecorder> {
+  if (!installedBilling) return Promise.reject(new Error('Host media billing is not installed'));
+  return installedBilling(input, assertWritable);
+}
+
+function createHostMediaBilling(ports: HostMediaInvocationPorts): HostMediaBilling {
+  return (input, assertWritable) => prepareGatewayMediaBillingWith({
+    getGatewayMediaBillingCurrency: () => ports.billingCurrency(),
+    enqueueDurableWrite: async (_label, write) => {
+      ports.assertProfileWritable();
+      assertWritable?.();
+      return write();
+    },
+    rebroadcastTodaySpend: scope => rebroadcastTodaySpend(scope),
+    sessionTurn: {
+      captureMediaUserTurn: (db, sessionId) => captureMediaUserTurn(db, sessionId),
+      refreshMediaUserTurnCost: (db, sessionId, clientId, preSend) => refreshMediaUserTurnCost(db, sessionId, clientId, preSend),
+      broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
+      broadcastSchedulerChanged: scheduleId => notifyHostScheduleChanged(scheduleId),
+      broadcastSessionSpend: (payload, scope) => broadcastSessionSpend(payload, scope),
+    },
+  }, input);
+}
+
 export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPorts): HostImageMediaGate {
+  const billing = createHostMediaBilling(ports);
+  installedBilling = billing;
   configureMediaModelServerAccess({
     serverApiFetch: (path, options) => ports.serverApi(path, options),
     ServerApiError,
@@ -105,21 +150,8 @@ export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPort
     ingestMedia: (...args) => hostMediaIngest.ingestMedia(...args),
     downloadMediaResult: input => downloadMediaResultWith(hostOutbound.guardedOutboundFetch, input),
     videoTaskContent: createVideoTaskContent((url, init) => hostOutbound.outboundFetch(url, init)),
-    prepareGatewayMediaBilling: input => prepareGatewayMediaBillingWith({
-      getGatewayMediaBillingCurrency: () => ports.billingCurrency(),
-      enqueueDurableWrite: async (_label, write) => {
-        ports.assertProfileWritable();
-        return write();
-      },
-      rebroadcastTodaySpend: () => {},
-      sessionTurn: {
-        captureMediaUserTurn: (db, sessionId) => captureMediaUserTurn(db, sessionId),
-        refreshMediaUserTurnCost: (db, sessionId, clientId, preSend) => refreshMediaUserTurnCost(db, sessionId, clientId, preSend),
-        broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
-        broadcastSchedulerChanged: () => {},
-        broadcastSessionSpend: (payload, scope) => broadcastSessionSpend(payload, scope),
-      },
-    }, input),
+    prepareGatewayMediaBilling: input => billing(input),
+    byokMediaValue: HOST_BYOK_MEDIA_VALUE_UNPRICED,
   });
   return createHostImageMediaGate({
     invoke: (request: CindyMediaToolRequest, context) => callCindyMedia(request, context),

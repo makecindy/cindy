@@ -1369,6 +1369,20 @@ describe('beforeSend when the next computer cannot be reached from here', () => 
     }
   });
 
+  it('switches at once from a shared computer shown offline when the live check finds the share gone', async () => {
+    const h = harness({ members: [STUDIO, LOCAL], offline: [STUDIO.key],
+      row: { sdkSessionId: 'native', agentDeviceId: STUDIO.agentDeviceId, providerId: STUDIO.providerId } });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: STUDIO.key, at: 1 });
+    h.probe.mockResolvedValue('unavailable');
+    const progress = vi.fn();
+    await h.service.beforeSend('s1', { progress });
+    expect(h.probe).toHaveBeenCalledTimes(1);
+    expect(h.deps.sleep).not.toHaveBeenCalled();
+    expect(progress.mock.calls.map(([state]) => state)).not.toContain('waiting');
+    expect(h.bindings.get('s1')?.memberKey).toBe(LOCAL.key);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+  });
+
   it('tries the next computer instead of sending to the one that is cooling down', async () => {
     const h = coolingLocal([LOCAL, MINI, STUDIO]);
     h.deps.switchAgentLocation.mockRejectedValueOnce(new Error(UNREACHABLE_TARGET));
@@ -1922,6 +1936,17 @@ describe('switching accounts between messages to balance quota', () => {
 });
 
 describe('onTurnError — one decision for every failure (failurePolicy)', () => {
+  it('keeps the current route and surfaces a gateway budget rejection', async () => {
+    const h = harness();
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    const signals = { errorStatus: 429, message: '{"error":{"type":"budget_exceeded","code":"429","budget":{"scope":"user"}}}' };
+    expect(h.service.mayHandleTurnError('s1', signals)).toBe(false);
+    await h.service.onTurnError('s1', signals, 7);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.fallback).toHaveBeenCalledTimes(1);
+  });
+
   it('returns an explicit shared-provider scope refusal without relocating or continuing', async () => {
     const h = harness();
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });

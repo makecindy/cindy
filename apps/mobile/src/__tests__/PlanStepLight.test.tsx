@@ -3,6 +3,7 @@ import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+type Driven = number | (() => number);
 const h = vi.hoisted(() => ({
   reduceMotion: false as boolean | null,
   loopStart: vi.fn(),
@@ -28,9 +29,10 @@ vi.mock('react-native', () => ({
         };
       }
     },
-    View: ({ style, testID }: { style: ({ opacity?: () => number; transform?: { scale: () => number }[] } | null)[]; testID: string }) => {
-      const pose = style.find(entry => entry?.opacity);
-      if (pose) h.readDot = () => ({ opacity: pose.opacity!(), scale: pose.transform![0].scale() });
+    View: ({ style, testID }: { style: ({ opacity?: Driven; transform?: { scale: Driven }[] } | false | null | undefined)[]; testID: string }) => {
+      const read = (value: Driven) => typeof value === 'function' ? value() : value;
+      const pose = style.find(entry => entry && entry.opacity !== undefined);
+      if (pose) h.readDot = () => ({ opacity: read(pose.opacity!), scale: read(pose.transform![0].scale) });
       return el('i', { 'data-testid': testID });
     },
     timing: (_value: unknown, config: unknown) => {

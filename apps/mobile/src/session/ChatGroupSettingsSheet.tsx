@@ -457,15 +457,15 @@ function About({ k, group, canEdit, canFill, onEdit }: { k: Translate; group: Bo
   const topic = group.topic?.trim() ?? '';
   const description = group.description?.trim() ?? '';
   if (!topic && !description && !(canEdit && canFill)) return null;
-  const action = canEdit ? <Pressable accessibilityRole="button" accessibilityLabel={k(topic || description ? 'edit' : 'add')} onPress={onEdit}
-    hitSlop={12} testID="botGroup.settings.editAbout"><Text style={styles.groupAction}>{k(topic || description ? 'edit' : 'add')}</Text></Pressable> : undefined;
+  const action = canEdit ? <Pressable accessibilityRole="button" accessibilityLabel={k('edit')} onPress={onEdit}
+    hitSlop={12} testID="botGroup.settings.editAbout"><Text style={styles.groupAction}>{k('edit')}</Text></Pressable> : undefined;
   return <View style={styles.section} testID="botGroup.settings.about">
-    <View style={styles.sectionHead}><Text accessibilityRole="header" style={styles.sectionTitle}>{k('about')}</Text>{action}</View>
+    <View style={styles.sectionHead}><Text accessibilityRole="header" style={styles.sectionTitle}>{k(canFill ? 'info' : 'about')}</Text>{action}</View>
     <View style={styles.card}>
       {topic || description ? <>
         {topic ? <Text selectable style={styles.aboutTopic}>{topic}</Text> : null}
         {description ? <Text selectable style={styles.aboutText}>{description}</Text> : null}
-      </> : <Text style={styles.aboutText}>{k('aboutEmpty')}</Text>}
+      </> : <Text style={styles.aboutText}>{k('infoEmpty')}</Text>}
     </View>
   </View>;
 }
@@ -520,7 +520,7 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
           {index < shown.length - 1 ? <View style={styles.memberDivider} /> : null}
         </Pressable>;
         if (!options.length || group.dissolvedAt) return <View key={member.botId}>{row(false)}</View>;
-        return <BotGroupMenu key={member.botId} title={displayName} disabled={busy} accessibilityLabel={displayName}
+        return <BotGroupMenu key={member.botId} title={displayName} disabled={busy} accessibilityLabel={[displayName, member.external ? t('groupChat.externalBadge') : ''].filter(Boolean).join(', ')}
           testID={`botGroup.settings.memberMenu.${member.botId}`} sections={[{ id: 'member', options }]}
           onSelect={id => { if (id === 'access') access(member.actorId!); else if (id === 'role') role(member); else if (id === 'transfer') transfer(member); else remove(member); }}>
           {open => row(true, open)}
@@ -898,7 +898,7 @@ function EditPage({ k, draft, full, editable, onChange }: {
     {field(k('name'), <TextInput accessibilityLabel={k('name')} value={draft.name} maxLength={BOT_GROUP_NAME_MAX_CHARS} editable={editable}
       onChangeText={name => onChange({ name })} placeholderTextColor={colors.textPlaceholder} style={styles.input} testID="botGroup.settings.name" />)}
     {full ? field(k('topic'), <TextInput accessibilityLabel={k('topic')} value={draft.topic} maxLength={250} editable={editable}
-      onChangeText={value => onChange({ topic: value })} placeholderTextColor={colors.textPlaceholder} style={styles.input} testID="botGroup.settings.topic" />, k('topicHint')) : null}
+      onChangeText={value => onChange({ topic: value })} placeholderTextColor={colors.textPlaceholder} style={styles.input} testID="botGroup.settings.topic" />, k('infoTopicHint')) : null}
     {full ? field(k('description'), <TextInput accessibilityLabel={k('description')} value={draft.description} maxLength={2000} multiline editable={editable}
       onChangeText={description => onChange({ description })} style={[styles.input, styles.multiline]} testID="botGroup.settings.description" />, k('descriptionHint')) : null}
   </>;
