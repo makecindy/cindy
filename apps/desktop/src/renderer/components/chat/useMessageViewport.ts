@@ -17,6 +17,7 @@ type Options = {
   ownerPositionsEntry?: boolean;
   minimumEntries?: number;
   initialHeights?: Record<string, number>;
+  heightCacheKey?: string;
   onProgrammaticScroll?: () => void;
   runProgrammaticScroll?: (write: () => void) => void;
   disabled: boolean;
@@ -26,6 +27,41 @@ const ESTIMATE = 240;
 const OVERSCAN = 600;
 const UNMOUNT_HYSTERESIS = 64;
 const MAX_SYNC_RECONCILE_PASSES = 8;
+const MAX_CACHED_HEIGHT_SESSIONS = 12;
+
+const sessionHeightCache = new Map<string, Map<string, number>>();
+
+function getSessionHeightCache(cacheKey: string | undefined, initialHeights: Record<string, number> | undefined): Map<string, number> {
+  let map: Map<string, number>;
+  if (cacheKey) {
+    const existing = sessionHeightCache.get(cacheKey);
+    if (existing) {
+      sessionHeightCache.delete(cacheKey);
+      sessionHeightCache.set(cacheKey, existing);
+      map = existing;
+    } else {
+      map = new Map<string, number>();
+      sessionHeightCache.set(cacheKey, map);
+      if (sessionHeightCache.size > MAX_CACHED_HEIGHT_SESSIONS) {
+        const oldest = sessionHeightCache.keys().next().value;
+        if (oldest !== undefined) sessionHeightCache.delete(oldest);
+      }
+    }
+  } else {
+    map = new Map<string, number>();
+  }
+  if (initialHeights) {
+    for (const [key, height] of Object.entries(initialHeights)) {
+      if (Number.isFinite(height) && height > 0) map.set(key, height);
+    }
+  }
+  return map;
+}
+
+export function clearMessageViewportHeightCache(cacheKey?: string): void {
+  if (cacheKey) sessionHeightCache.delete(cacheKey);
+  else sessionHeightCache.clear();
+}
 
 const hasSameEntryKeys = (keys: readonly string[], entries: readonly Entry[]) =>
   keys.length === entries.length && keys.every((key, index) => key === entries[index].key);
@@ -34,9 +70,9 @@ export function useMessageViewport(options: Options) {
   const small = options.entries.length < (options.minimumEntries ?? 0);
   const latest = useRef(options);
   latest.current = options;
-  const [heightCache] = useState(() => new Map(Object.entries(options.initialHeights ?? {})
-    .filter(([, height]) => Number.isFinite(height) && height > 0)));
+  const [heightCache] = useState(() => getSessionHeightCache(options.heightCacheKey, options.initialHeights));
   const heights = useRef(heightCache);
+  const connectedNodes = useRef<{ root: HTMLElement; items: HTMLElement } | null>(null);
   const retained = useRef(new Set<string>());
   const selectedRows = useRef(new Set<string>());
   const [accessibilitySupport, setAccessibilitySupport] = useState(
@@ -392,6 +428,7 @@ export function useMessageViewport(options: Options) {
     const root = options.scrollRef.current;
     const items = options.itemsRef.current;
     if (small || !root || !items) return;
+    connectedNodes.current = { root, items };
     const stopObservingWrites = observeProgrammaticScroll(root, () => {
       latest.current.onProgrammaticScroll?.();
       reconcileRef.current(true, true);
@@ -532,6 +569,8 @@ export function useMessageViewport(options: Options) {
     document.addEventListener('focusout', settleKeyboardRows);
     document.addEventListener('selectionchange', onSelectionChange);
     return () => {
+      connectedNodes.current = null;
+      geometry.markStructurePending();
       stopObservingWrites();
       selectedRows.current.clear();
       clearTimeout(keyboardRowsTimer);
@@ -555,7 +594,14 @@ export function useMessageViewport(options: Options) {
     };
   }, [options.scrollRef, options.itemsRef, options.connection, small, preserveTextAccessAnchor, scheduleViewportReconcile, geometry]);
 
+  const isConnectedTo = useCallback(
+    (root: HTMLElement, items: HTMLElement) =>
+      connectedNodes.current?.root === root && connectedNodes.current?.items === items,
+    [],
+  );
+
   return {
+    isConnectedTo,
     getViewportTopRow,
     connectViewport,
     reconcileViewport,

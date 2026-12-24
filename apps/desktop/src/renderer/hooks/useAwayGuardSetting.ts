@@ -2,7 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
-import type { AwayGuardDelaySeconds, AwayGuardPreviewResult, AwayGuardState } from '../../shared/awayGuard';
+import type {
+  AwayGuardAppearance,
+  AwayGuardDelaySeconds,
+  AwayGuardPreviewResult,
+  AwayGuardState,
+} from '../../shared/awayGuard';
 
 type PreviewState = 'idle' | 'starting' | Extract<AwayGuardPreviewResult, { ok: false }>['reason'];
 
@@ -85,6 +90,11 @@ export function useAwayGuardSetting() {
     (seconds: AwayGuardDelaySeconds | null) => save(() => window.electronAPI.windowBehavior.setAwayGuardDelay(seconds)),
     [save],
   );
+  const setAppearance = useCallback(
+    (appearance: AwayGuardAppearance) =>
+      save(() => window.electronAPI.windowBehavior.setAwayGuardAppearance(appearance)),
+    [save],
+  );
 
   const startPreview = useCallback(async () => {
     setPreview('starting');
@@ -104,6 +114,7 @@ export function useAwayGuardSetting() {
     busy,
     setEnabled,
     setDelay,
+    setAppearance,
     preview,
     startPreview,
     refresh,

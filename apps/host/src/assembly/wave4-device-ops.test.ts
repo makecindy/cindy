@@ -1983,7 +1983,7 @@ async function hostExecution(t: TestContext,
     beforeContinue: async () => {}, continued: 0, prepared: 0, fetched: [] as string[], downloads: 0,
     endSession: () => {}, beforeDownload: async () => {}, desktopInstalls: 0, desktopSettings: 0,
     sshKeys: 0, sshHosts: [] as string[], consents: 0, consentAnswer: true, desktopPlugins: 0, desktopKeys: [] as string[],
-    desktopScans: 0, claudeRoot: '', beforeScan: async () => {}, legacyPreview: false, targetSkills: undefined as unknown,
+    desktopScans: 0, claudeRoot: '', beforeScan: async () => {}, legacyPreview: false as boolean | 'v1', targetSkills: undefined as unknown,
     staleView: undefined as (() => Record<string, unknown>) | undefined, staleSkills: false,
     checklistDone: (_item: import('../../../desktop/src/shared/setupMigration.js').SetupMigrationChecklistItem): boolean | null => null };
   const listCustomizations = async () => {
@@ -2113,9 +2113,11 @@ async function hostExecution(t: TestContext,
       if (request.method === 'identity') return { pid: process.pid, id: 'setup-window', protocol: 1 };
       if (request.method === 'ready') return true;
       assert.equal(request.method, 'setup.window');
-      if (request.action === 'plan') effects.targetSkills = request.targetSkillsV1;
+      if (request.action === 'plan') effects.targetSkills = request.targetSkillsV2 !== undefined ? request.targetSkillsV2 : request.targetSkillsV1;
       const answer = await answerSetupWindow(request, signal);
-      if (request.action === 'open' && effects.legacyPreview) return { legacyMigrated: false };
+      if (request.action === 'open' && effects.legacyPreview) {
+        return effects.legacyPreview === 'v1' ? { legacyMigrated: false, targetSkillsVersion: 1 } : { legacyMigrated: false };
+      }
       await effects.onAnswer(String(request.action));
       return answer;
     },
@@ -2797,13 +2799,18 @@ const marketNotes = { name: 'notes', version: '1.0.0', enabled: true, catalogSco
 test('setup preview reads only matching Host switches and refreshes after a toggle without reinstalling', async t => {
   const f = await hostExecution(t, 'host', { market: true });
   await f.userSkill('notes', 'Keep this copy');
+  const installedPath = path.join(f.skillsRoot, 'notes');
+  await registryService.addInstall('notes', installedPath, {
+    version: '1.0.0', origin: 'installed', catalogScope: 'market', installedAt: 1, updatedAt: 1,
+  } as never);
+  t.after(() => registryService.removeInstall('notes', installedPath));
   f.session.value = snapshot({ skills: [{ ...marketNotes, enabled: false }, { ...marketNotes, name: 'missing' }] });
   const plan = await f.a.plan();
   assert.deepEqual(f.effects.targetSkills, [true, null]);
   assert.deepEqual(states(plan), [['skill:notes', 'ready'], ['skill:missing', 'ready']]);
   const result = await f.a.apply({ planId: plan.planId, keys: ['skill:notes'], approvedPluginKeys: [] });
   assert.deepEqual(result.results, [{ key: 'skill:notes', outcome: 'done' }]);
-  assert.equal(isCindySkillEnabled(path.join(f.skillsRoot, 'notes')), false);
+  assert.equal(isCindySkillEnabled(installedPath), false);
   assert.match(f.body('notes'), /Keep this copy/);
   f.restart();
   assert.deepEqual(states(await (await f.window(2)).plan()), [['skill:notes', 'present'], ['skill:missing', 'ready']]);
@@ -2831,13 +2838,16 @@ test('setup preview recognizes an installed catalog Skill behind the user\'s own
         f.session.value = snapshot({ skills: [{ ...marketNotes, catalogScope: scope, ...skill }], settings, transfer: 2 });
       };
       source({});
-      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'ready']]);
+      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'kept']]);
+      assert.deepEqual(f.effects.targetSkills, ['conflict']);
       await f.installElsewhere('notes', scope);
       assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'present']]);
+      assert.deepEqual(f.effects.targetSkills, [true]);
       source({ version: '2.0.0' });
       assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'present']]);
       source({ catalogScope: scope === 'market' ? 'team' : 'market' });
-      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'ready']]);
+      assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'kept']]);
+      assert.deepEqual(f.effects.targetSkills, ['conflict']);
       source({ catalogScope: null, version: null, origin: null });
       assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'ready']]);
       source({}, [{ id: 'providerOrder', values: { providerOrder: ['synthetic-b', 'synthetic-a'] } }]);
@@ -2849,6 +2859,59 @@ test('setup preview recognizes an installed catalog Skill behind the user\'s own
       assert.match(await fs.readFile(path.join(mine, 'SKILL.md'), 'utf8'), /Mine/);
     });
   }
+});
+
+test('setup preview never hides a disabled catalog Skill or a different-source same-name Skill behind an enabled copy', async t => {
+  await t.test('only different-source same-name Skill exists and is enabled', async t => {
+    const f = await hostExecution(t, 'host', { market: true });
+    await f.installElsewhere('notes', 'team');
+    f.session.value = snapshot({
+      skills: [marketNotes],
+      settings: [{ id: 'providerOrder', values: hostOrder }],
+      transfer: 2,
+    });
+    const plan = await f.a.plan();
+    assert.deepEqual(f.effects.targetSkills, ['conflict']);
+    assert.deepEqual([...plan.skills, ...plan.settings].map(item => [item.key, item.state]), [
+      ['skill:notes', 'kept'],
+      ['settings:providerOrder', 'ready'],
+    ]);
+    const answer = await f.a.apply({ planId: plan.planId, keys: ['settings:providerOrder'], approvedPluginKeys: [] });
+    assert.deepEqual(answer.results, [{ key: 'settings:providerOrder', outcome: 'done' }]);
+    assert.deepEqual(providerOrderPortableSettings.readCustomized(), hostOrder);
+    assert.equal(isCindySkillEnabled(path.join(f.skillsRoot, 'notes')), true);
+    f.effects.legacyPreview = 'v1';
+    const v1Plan = await f.a.plan();
+    assert.deepEqual(f.effects.targetSkills, [false]);
+    assert.deepEqual(states(v1Plan), [['skill:notes', 'ready']]);
+  });
+
+  await t.test('enabled personal copy precedes disabled matching catalog Skill', async t => {
+    const f = await hostExecution(t, 'host', { market: true });
+    const mine = await claudeCopy(t, f, 'notes');
+    const installed = await f.installElsewhere('notes', 'market');
+    await setCindySkillEnabled(installed.absolutePath, false);
+    t.after(() => setCindySkillEnabled(installed.absolutePath, true));
+    f.session.value = snapshot({
+      skills: [marketNotes],
+      settings: [{ id: 'providerOrder', values: hostOrder }],
+      transfer: 2,
+    });
+    const disabledPlan = await f.a.plan();
+    assert.deepEqual(f.effects.targetSkills, [false]);
+    assert.deepEqual([...disabledPlan.skills, ...disabledPlan.settings].map(item => [item.key, item.state]), [
+      ['skill:notes', 'ready'],
+      ['settings:providerOrder', 'ready'],
+    ]);
+    f.session.value = snapshot({ skills: [{ ...marketNotes, enabled: false }], transfer: 2 });
+    assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'present']]);
+    await setCindySkillEnabled(installed.absolutePath, true);
+    assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'ready']]);
+    assert.deepEqual(f.effects.targetSkills, [true]);
+    f.session.value = snapshot({ skills: [marketNotes], transfer: 2 });
+    assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'present']]);
+    assert.equal(isCindySkillEnabled(mine), true);
+  });
 });
 
 test('setup preview checks all copies of a Skill from the same catalog', async t => {
