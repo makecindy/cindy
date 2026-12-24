@@ -19799,6 +19799,12 @@
     "errorBanner": {
       "companionModelRequired": "Choisissez un modèle disponible pour cette conversation ou configurez celui de votre ami dans Réglages → Fournisseurs de modèles → Routage intelligent sur son ordinateur principal, puis réessayez le message initial.",
       "companionDefaultModelHint": "{{message}} Si vous venez de changer le modèle par défaut des amis, vous pouvez rétablir le précédent dans Fournisseurs → Routage intelligent.",
+      "companionRequestTooLarge": "Cette conversation avec votre ami a dépassé la limite de taille du proxy local. Compactez-la ou reconstruisez-la pour conserver la progression texte et la file d’attente.",
+      "requestStillTooLarge": "La requête dépasse encore la limite de taille après compactage ou reconstruction. Rien n’a été renvoyé ; raccourcissez le message ou retirez les pièces jointes volumineuses.",
+      "compactAndRecoverCompanion": "Compacter et reprendre",
+      "compactAndRecoverCompanionTitle": "Compacter ou reconstruire cette conversation via un relais texte en conservant l’identité et la file d’attente",
+      "compactAndRecoverSuccess": "Conversation de l’ami compactée et reprise",
+      "compactAndRecoverFailed": "Impossible de compacter ou reprendre cette conversation. Réessayez plus tard ou réduisez le contenu.",
       "codexHelperUnavailable": "cindy_helper est activé, mais indisponible pour cette tâche. Le résultat de la tâche risque de ne pas pouvoir être transmis.",
       "codexHelperUnverified": "Impossible de vérifier si cindy_helper est disponible pour cette tâche. Le résultat de la tâche risque de ne pas pouvoir être transmis.",
       "requestFormatError": "L'application a envoyé une requête non valide : cette réponse n'a donc pas pu aboutir.",

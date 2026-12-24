@@ -19621,6 +19621,12 @@
     "errorBanner": {
       "companionModelRequired": "Pilih model yang tersedia untuk obrolan ini, atau atur model rekan di Pengaturan → Penyedia model → Perutean cerdas pada komputer utamanya, lalu coba lagi pesan awal.",
       "companionDefaultModelHint": "{{message}} Jika Anda baru saja mengubah model default para rekan, Anda bisa mengembalikannya di Penyedia model → Grup model.",
+      "companionRequestTooLarge": "Percakapan rekan ini melebihi batas ukuran permintaan Proxy lokal. Kompres atau bangun ulang percakapan untuk mempertahankan progres teks dan antrean pesan.",
+      "requestStillTooLarge": "Permintaan masih melebihi batas ukuran setelah dikompres atau dibangun ulang. Tidak ada yang dikirim ulang; persingkat pesan atau hapus lampiran besar lalu coba lagi.",
+      "compactAndRecoverCompanion": "Kompres dan lanjutkan rekan",
+      "compactAndRecoverCompanionTitle": "Kompres atau bangun ulang percakapan rekan dengan serah terima teks sambil menjaga identitas dan antrean",
+      "compactAndRecoverSuccess": "Percakapan rekan dikompres dan dilanjutkan",
+      "compactAndRecoverFailed": "Tidak dapat mengompres atau melanjutkan percakapan rekan. Coba lagi nanti atau persingkat konten.",
       "codexHelperUnavailable": "cindy_helper diaktifkan untuk tugas ini tetapi tidak tersedia; hasil tugas mungkin tidak dapat dikirim balik.",
       "codexHelperUnverified": "Tidak dapat memverifikasi ketersediaan cindy_helper untuk tugas ini; hasil tugas mungkin tidak dapat dikirim balik.",
       "requestFormatError": "Aplikasi mengirim format permintaan yang salah, sehingga balasan ini tidak bisa diselesaikan.",

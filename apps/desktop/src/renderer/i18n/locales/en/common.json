@@ -19642,6 +19642,12 @@
     "errorBanner": {
       "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
       "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing.",
+      "companionRequestTooLarge": "This buddy conversation exceeded the local proxy request size limit. Compact or rebuild this conversation to keep text progress and queued messages, then continue.",
+      "requestStillTooLarge": "The request still exceeds the size limit after compaction or rebuild. Shorten the message or remove large attachments before trying again; nothing was resent.",
+      "compactAndRecoverCompanion": "Compact and resume buddy",
+      "compactAndRecoverCompanionTitle": "Compact or rebuild this buddy conversation with a text handoff while keeping its identity and pending queue",
+      "compactAndRecoverSuccess": "Buddy conversation compacted and resumed",
+      "compactAndRecoverFailed": "Could not compact or resume this buddy conversation. Try again later or shorten the content.",
       "codexHelperUnavailable": "cindy_helper is enabled but unavailable in this session. Session result reporting may be unavailable.",
       "codexHelperUnverified": "Could not verify cindy_helper for this session. Session result reporting may be unavailable.",
       "requestFormatError": "The app sent an invalid request, so this reply could not be completed.",

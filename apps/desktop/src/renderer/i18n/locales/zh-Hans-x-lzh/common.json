@@ -19528,6 +19528,12 @@
     "errorBanner": {
       "companionModelRequired": "请为此言谈择可用模型，或于主力电脑「规制 → 模型供方 → 智能路由 → 同伴之模型」设定后，重试原消息。",
       "companionDefaultModelHint": "{{message}}。若方易同伴之默认模型，可于「模型供方 → 智能路由」复其原模型。",
+      "companionRequestTooLarge": "此同伴之往来已逾本机 Proxy 所限。可压缩或重建当前对话，以留文字进度与待发队列而续之。",
+      "requestStillTooLarge": "压缩或重建之后仍逾其限，请删繁就简或去大附件再试，已免徒然重发。",
+      "compactAndRecoverCompanion": "压缩并复原当前同伴对话",
+      "compactAndRecoverCompanionTitle": "压缩或以文字交接重建当前同伴对话，存其身份与待发队列",
+      "compactAndRecoverSuccess": "已压缩并复原当前同伴对话",
+      "compactAndRecoverFailed": "未能压缩或复原当前同伴对话，请稍后再试或减其篇幅。",
       "codexHelperUnavailable": "此差事已启用 cindy_helper，然今不可用；差事结果或无法回传。",
       "codexHelperUnverified": "未能核实此差事之 cindy_helper 是否可用；差事结果或无法回传。",
       "requestFormatError": "应用程序所发请求格式有谬，此答未能竟。",
