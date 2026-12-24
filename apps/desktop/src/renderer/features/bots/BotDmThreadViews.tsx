@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { isDesktopOwnUserBubble } from '@/appearance/userBubblePreference';
@@ -69,7 +69,7 @@ export type BotDmThreadPanelState =
   | { kind: 'ready'; sessionId: string }
   | { kind: 'failed'; message: string };
 
-export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize, embedded = false, visible = true }: {
+export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize, embedded = false, visible = true }: {
   bot: BotChatIdentity;
   rootSessionId: string;
   sidebarSessionId?: string;
@@ -82,6 +82,8 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
   onClose: () => void;
   resize?: ThreadPanelResize;
   embedded?: boolean;
+  focusMessageId?: string;
+  focusNonce?: number;
   visible?: boolean;
 }) {
   const { t, i18n } = useTranslation();
@@ -90,6 +92,12 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
   const { root, status: rootStatus, retry: retryRoot } = useRootMessage(rootSessionId, rootClientId, visible);
   const panelRef = useRef<HTMLElement>(null);
   const threadSessionId = state.kind === 'ready' ? state.sessionId : null;
+  const jump = useMemo(() => threadSessionId && focusMessageId ? {
+    kind: 'conversation-search' as const, sessionId: threadSessionId,
+    messageId: focusMessageId, messageIdKind: 'clientId' as const, messageClientId: focusMessageId,
+  } : null, [threadSessionId, focusMessageId, focusNonce]);
+  const [consumed, setConsumed] = useState<typeof jump>(null);
+  const consumeJump = useCallback(() => setConsumed(jump), [jump]);
 
   useEffect(() => {
     if (!threadSessionId || !visible) return;
@@ -176,6 +184,8 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
           <CCAgentSessionView
             key={state.sessionId}
             sessionIdProp={state.sessionId}
+            searchJumpProp={visible && jump !== consumed ? jump : null}
+            onSearchJumpConsumed={consumeJump}
             messageStreamHeader={threadRoot}
             compact
             compactToolbar

@@ -165,6 +165,7 @@
   "recovery": {
     "partial": "Some options couldn’t load",
     "listFailed": "Couldn’t load the list",
+    "projectFolderRequired": "You can’t search this folder on mobile. Open a session in an existing project folder and type @.",
     "checking": "Checking retry status…",
     "followingPaused": "Later messages are paused",
     "retained": "Not sent · Message kept",
@@ -807,8 +808,8 @@
     "reconnectAutoResumeDisabled": "Automatic continuation is turned off.",
     "reconnectAutoResumeExhausted": "Automatic continuation reached its retry limit.",
     "silentStopExhausted": "An empty response was detected. Automatic continuation is paused.",
-    "outputLimit": "The model reached its output limit, so this response may be incomplete. Send a new message to continue; if this repeats, lower the reasoning effort or compact the conversation history first.",
-    "outputLimitReasoning": "Reasoning consumed most of this request’s output budget, so the response may be incomplete. Lower the reasoning effort or compact the conversation history before continuing.",
+    "outputLimit": "The model reached its output limit, so the reply may be incomplete. Send “Continue” or ask for the answer in parts.",
+    "outputLimitReasoning": "Reasoning used most of the output budget, so the reply may be incomplete. Ask the model to start with just the first step.",
     "outputLimitUsage": "This model request used {{outputTokens}} output tokens, including {{reasoningTokens}} reasoning tokens.",
     "outputLimitOutputUsage": "This model request used {{outputTokens}} output tokens.",
     "toolUseLoopDetected": "The model repeated a tool call too many times, so Cindy stopped this turn to prevent an infinite loop. Send a new message to continue.",

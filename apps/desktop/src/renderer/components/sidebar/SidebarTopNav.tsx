@@ -3,6 +3,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -508,6 +509,8 @@ export function SidebarTopNav({
   const showPinned = section !== 'scrollable' && section !== 'rail';
   const showScrollable = section !== 'pinned' && section !== 'rail';
   const newTaskShortcut = useAppShortcutDisplay('new-maker');
+  const newTaskHintId = useId();
+  const newTaskHint = t('ccAgent.layout.newHint');
 
   useEffect(() => {
     if (!showScrollable) return;
@@ -656,31 +659,41 @@ export function SidebarTopNav({
     >
       {showPinned && (
         <>
-          <button
-            type="button"
-            onClick={handleNew}
-            onContextMenu={newTaskMenu.onContextMenu}
-            onKeyDown={newTaskMenu.onKeyDown}
-            aria-haspopup="menu"
-            className={cn('group', ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
-            {...themeDecorRowProps(false)}
-            aria-label={t('ccAgent.layout.new')}
+          <Tip text={newTaskHint} side="right">
+            <button
+              type="button"
+              onClick={handleNew}
+              onContextMenu={newTaskMenu.onContextMenu}
+              onKeyDown={newTaskMenu.onKeyDown}
+              aria-haspopup="menu"
+              aria-describedby={newTaskHintId}
+              aria-description={newTaskHint}
+              className={cn('group', ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
+              {...themeDecorRowProps(false)}
+              aria-label={t('ccAgent.layout.new')}
+            >
+              <CirclePlus
+                size={15}
+                strokeWidth={1.8}
+                className="shrink-0 text-[var(--sidebar-nav-text)]"
+              />
+              <span className="leading-none">{t('ccAgent.layout.new')}</span>
+              {newTaskShortcut ? (
+                <span
+                  aria-hidden="true"
+                  className="ml-auto text-12 font-normal tracking-widest text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                >
+                  {newTaskShortcut}
+                </span>
+              ) : null}
+            </button>
+          </Tip>
+          <p
+            id={newTaskHintId}
+            className="px-3 text-12 leading-[1.35] text-[var(--text-secondary)]"
           >
-            <CirclePlus
-              size={15}
-              strokeWidth={1.8}
-              className="shrink-0 text-[var(--sidebar-nav-text)]"
-            />
-            <span className="leading-none">{t('ccAgent.layout.new')}</span>
-            {newTaskShortcut ? (
-              <span
-                aria-hidden="true"
-                className="ml-auto text-12 font-normal tracking-widest text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
-              >
-                {newTaskShortcut}
-              </span>
-            ) : null}
-          </button>
+            {newTaskHint}
+          </p>
           {newTaskMenu.contextMenu}
         </>
       )}
