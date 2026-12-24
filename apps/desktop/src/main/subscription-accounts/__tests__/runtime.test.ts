@@ -6506,7 +6506,7 @@ describe('native account assignment on the executing computer', () => {
     try {
       await readSubscriptionPool('openai');
       expect((await prepare())?.route).toMatchObject(primary);
-      handle = await pi.startSession({ ...primary, sessionId: 'pi-parent' } as StartSessionOptions);
+      handle = await pi.startSession({ providerId: primary.providerId, model, workingDir: '/fixture', sessionId: 'pi-parent' });
       await handle.send(message);
       for await (const event of handle.events()) {
         expect(event).toMatchObject({ type: 'error', data: { errorStatus: 429 } });
@@ -6519,11 +6519,14 @@ describe('native account assignment on the executing computer', () => {
       });
       expect(replacement).toMatchObject(backup);
       expect(routeSourceCooldownUntil(h.owner, primary, Date.now())).toBe(now + 120_000);
-      handle = await pi.startSession({ ...replacement, sessionId: 'pi-parent' } as StartSessionOptions);
+      if (!replacement) throw new Error('Expected the parent to have a replacement source');
+      handle = await pi.startSession({
+        providerId: replacement.providerId, model: replacement.model, workingDir: '/fixture', sessionId: 'pi-parent',
+      });
       await handle.send(message);
       clock.mockReturnValue(now + 120_000);
       expect(routeSourceCooldownUntil(h.owner, primary, Date.now())).toBeNull();
-      expect(readSubscriptionPoolAccountCoolingScopes(primary.providerId, primary.accountId, Date.now())).toMatchObject({
+      expect(readSubscriptionPoolAccountCoolingScopes(primary.providerId, primary.accountId, Date.now())).toEqual({
         'model:gpt-6.1-sol': resetAtMs,
       });
       expect(isSubscriptionPoolAccountCooling(primary.providerId, primary.accountId, model)).toBe(true);
