@@ -14,6 +14,11 @@ import {
   buildAgentCapabilitiesCacheKey,
   isAgentCapabilitiesFresh,
 } from '@/session/agentCapabilitiesCache';
+import {
+  MODEL_SELECTION_RETRY_DELAY_MS,
+  MODEL_SELECTION_WAIT_MS,
+  ModelComputerUnresponsiveError,
+} from '@/session/modelSelectionCapabilities';
 import { useModelPickerCapabilities } from '@/session/useModelPickerCapabilities';
 
 afterEach(() => {
@@ -66,23 +71,66 @@ it('keeps host, worker and other agent capabilities separate during a refresh', 
   await loading;
 });
 
-it('lets a retry reuse a slow remote read without applying the timed-out selection', async () => {
+it('waits out a slow first read instead of failing the selection', async () => {
   vi.useFakeTimers();
   const read = vi.fn(async () => {
     await new Promise(resolve => setTimeout(resolve, REMOTE_CATALOG_REFRESH_WAIT_MS + 500));
     return { hasFastMode: true };
   });
   const { result } = renderHook(() => useModelPickerCapabilities(true, 'host', read));
-  const apply = vi.fn();
-  const select = () => result.current('codex', 'other').then(apply);
-  const failed = expect(select()).rejects.toThrow('timed out');
-  await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_REFRESH_WAIT_MS + 1000);
-  await failed;
-  expect(apply).not.toHaveBeenCalled();
-  const retry = select();
+  const selection = result.current('codex', 'other');
+  await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_REFRESH_WAIT_MS + 500);
+  expect(await selection).toMatchObject({ hasFastMode: true });
   expect(read).toHaveBeenCalledExactlyOnceWith('codex', 'other');
-  await retry;
-  expect(apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ hasFastMode: true }));
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('uses the last known capabilities when the computer is slow and keeps the late answer for next time', async () => {
+  vi.useFakeTimers();
+  seed('other', { hasFastMode: true });
+  markAgentCapabilitiesStaleForDevice('other');
+  const late = deferred();
+  const read = vi.fn(() => late.promise);
+  const { result } = renderHook(() => useModelPickerCapabilities(true, 'host', read));
+  const selection = result.current('codex', 'other');
+  await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_REFRESH_WAIT_MS);
+  expect(await selection).toMatchObject({ hasFastMode: true });
+  late.resolve({ hasFastMode: false });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await result.current('codex', 'other')).toMatchObject({ hasFastMode: false });
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it('names the silent computer after the full wait and never applies the late answer to that selection', async () => {
+  vi.useFakeTimers();
+  const late = deferred();
+  const read = vi.fn(() => late.promise);
+  const { result } = renderHook(() => useModelPickerCapabilities(true, 'host', read));
+  const apply = vi.fn();
+  const failed = result.current('codex', 'other').then(apply).catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(MODEL_SELECTION_WAIT_MS);
+  const error = await failed;
+  expect(error).toBeInstanceOf(ModelComputerUnresponsiveError);
+  expect(error).toMatchObject({ deviceId: 'other' });
+  late.resolve({ hasFastMode: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(apply).not.toHaveBeenCalled();
+  expect(await result.current('codex', 'other')).toMatchObject({ hasFastMode: true });
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['recovers', async () => ({ hasFastMode: true })],
+  ['stays offline', async () => { throw new Error('DEVICE_OFFLINE'); }],
+])('retries a dropped read once when the computer %s', async (outcome, second) => {
+  vi.useFakeTimers();
+  const read = vi.fn<() => Promise<unknown>>(second).mockRejectedValueOnce(new Error('NOT_CONNECTED'));
+  const { result } = renderHook(() => useModelPickerCapabilities(true, 'host', read));
+  const selection = result.current('codex', 'share:one').catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(MODEL_SELECTION_RETRY_DELAY_MS);
+  if (outcome === 'recovers') expect(await selection).toMatchObject({ hasFastMode: true });
+  else expect(await selection).toMatchObject({ constructor: ModelComputerUnresponsiveError, deviceId: 'host' });
+  expect(read).toHaveBeenCalledTimes(2);
 });
 
 it.each(['close', 'invalidate'])('discards a slow remote response after %s', async action => {
@@ -90,15 +138,15 @@ it.each(['close', 'invalidate'])('discards a slow remote response after %s', asy
   const late = deferred();
   const read = vi.fn(async (): Promise<unknown> => ({ hasFastMode: false })).mockReturnValueOnce(late.promise);
   const { result, rerender } = renderHook(visible => useModelPickerCapabilities(visible, 'host', read), { initialProps: true });
-  const failed = expect(result.current('codex', 'other')).rejects.toThrow('timed out');
-  await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_REFRESH_WAIT_MS);
+  const failed = expect(result.current('codex', 'other')).rejects.toBeInstanceOf(ModelComputerUnresponsiveError);
+  await vi.advanceTimersByTimeAsync(MODEL_SELECTION_WAIT_MS);
   await failed;
   if (action === 'close') {
     rerender(false);
     rerender(true);
   } else markAgentCapabilitiesStaleForDevice('other');
   late.resolve({ hasFastMode: true });
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(MODEL_SELECTION_RETRY_DELAY_MS);
   expect(await result.current('codex', 'other')).toMatchObject({ hasFastMode: false });
   expect(read).toHaveBeenCalledTimes(2);
 });
@@ -117,12 +165,12 @@ it('invalidates the matching prefetch on access denial without discarding unrela
 });
 
 it.each([{ stale: true, remainingMs: 5000 }, { stale: false, remainingMs: 0 }])(
-  'rejects an unusable cold response with stamp %j and allows a fresh retry', async providerContinuity => {
+  'replaces an unusable cold response with stamp %j by reading again', async providerContinuity => {
     const read = vi.fn(async (): Promise<unknown> => ({ hasFastMode: true }))
       .mockResolvedValueOnce({ hasFastMode: false, providerContinuity });
     const { result } = renderHook(() => useModelPickerCapabilities(true, 'host', read));
-    await expect(result.current('codex', 'other')).rejects.toThrow();
     expect(await result.current('codex', 'other')).toMatchObject({ hasFastMode: true });
+    expect(read).toHaveBeenCalledTimes(2);
   },
 );
 
@@ -134,7 +182,7 @@ it('counts transport time against the lifetime of a cold response', async () => 
   });
   const { result } = renderHook(() => useModelPickerCapabilities(true, 'host', read));
   const failed = expect(result.current('pi', 'other')).rejects.toThrow();
-  await vi.advanceTimersByTimeAsync(200);
+  await vi.advanceTimersByTimeAsync(400 + MODEL_SELECTION_RETRY_DELAY_MS);
   await failed;
 });
 
@@ -159,10 +207,10 @@ it.each(['close', 'switch', 'unmount'])('releases the pending read on %s and ign
 it('drops untrusted and expired data, including after the device generation changes', async () => {
   vi.useFakeTimers();
   seed('host', { hasFastMode: true, providerContinuity: { stale: true, remainingMs: 5000 } });
+  expect(isAgentCapabilitiesFresh(buildAgentCapabilitiesCacheKey('host', 'codex'))).toBe(false);
   const read = vi.fn(async (): Promise<unknown> => ({ hasFastMode: false }));
   const { result } = renderHook(() => useModelPickerCapabilities(true, 'host', read));
   expect(await result.current('codex', null)).toMatchObject({ hasFastMode: false });
-  expect(isAgentCapabilitiesFresh(buildAgentCapabilitiesCacheKey('host', 'codex'))).toBe(false);
   markAgentCapabilitiesStaleForDevice('host');
   read.mockResolvedValueOnce({ hasFastMode: true, providerContinuity: { stale: false, remainingMs: 100 } });
   expect(await result.current('codex', null)).toMatchObject({ hasFastMode: true });
@@ -177,5 +225,6 @@ it('drops untrusted and expired data, including after the device generation chan
   const pending = result.current('codex', null);
   evictAgentCapabilitiesForDevice('host');
   delayed.resolve({ hasFastMode: true });
-  await expect(pending).resolves.toBeNull();
+  await vi.advanceTimersByTimeAsync(MODEL_SELECTION_RETRY_DELAY_MS);
+  expect(await pending).toMatchObject({ hasFastMode: false });
 });

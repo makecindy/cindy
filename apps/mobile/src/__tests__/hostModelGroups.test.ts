@@ -10,6 +10,7 @@ import { __testing as authOwnerTesting, setMobileAuthOwner, getMobileAuthOwner, 
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { MODEL_SELECTION_RETRY_DELAY_MS, modelSelectionCapabilityReader } from '@/session/modelSelectionCapabilities';
 import { createLatestWriteGuard, createPendingWriteTracker } from '@/session/swipeRowRegistry';
 import {
   applyHostModelGroupResult,
@@ -1327,7 +1328,7 @@ function existingTaskPicker(scenario: {
     pluginEngineTask: scenario.runningKind === 'acp', currentPluginEngineIsRemote: !!scenario.runningDevice && scenario.runningDevice !== 'desk',
     canUseRemoteSessionControls: true, controlBusy: false, sessionHostModelGroups: [], deviceId: 'desk',
     maker, nextAgentDeviceId: null, agentLocationMovable: true, selectComposerPluginEngine,
-    selectUnifiedComposerModel: vi.fn(), sessionId: 'task', showTransientNotice: vi.fn(), t: (key: string) => key,
+    selectUnifiedComposerModel: vi.fn(), modelSelectionCapabilityReader, loadComposerAgentCapabilities: vi.fn(), sessionId: 'task', showTransientNotice: vi.fn(), t: (key: string) => key,
     deviceIdRef: { current: 'desk' }, resolveHostModelGroup: async () => result, isPluginEngineEffort: () => false,
     stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [], knownDevices: [], remotePluginEngines: { engines: [] },
     resolveHostModelGroupLocationName, getCachedProviderShareCatalogs: () => undefined,
@@ -1490,6 +1491,27 @@ it.each([
     expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, route: result.route }));
   } else {
     expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, deferSelection: {} }));
+  }
+});
+
+it('switches an existing task on an older computer even when its first capability read is dropped', async () => {
+  vi.useFakeTimers();
+  try {
+    const { pick, bind, deps, result } = existingTaskPicker({
+      runningKind: 'codex', runningProvider: 'openai', runningDevice: null,
+      targetKind: 'codex', targetProvider: 'openai', targetDevice: 'studio',
+    });
+    result.supportsDeferredSessionSelection = false;
+    deps.loadComposerAgentCapabilities.mockRejectedValueOnce(new Error('NOT_CONNECTED')).mockResolvedValue({ hasFastMode: true });
+    deps.selectUnifiedComposerModel.mockImplementation(async (config, source, read) =>
+      !!(read ? await read(config.agent, source.deviceId) : await deps.loadComposerAgentCapabilities(config.agent, source.deviceId)));
+    const switching = pick('r').catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(MODEL_SELECTION_RETRY_DELAY_MS);
+    expect(await switching).toBe(true);
+    expect(deps.loadComposerAgentCapabilities).toHaveBeenCalledTimes(2);
+    expect(bind).toHaveBeenCalledWith(expect.objectContaining({ route: result.route }));
+  } finally {
+    vi.useRealTimers();
   }
 });
 
@@ -1671,6 +1693,7 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
     agentLocationMovable: true,
     selectComposerPluginEngine: vi.fn(),
     selectUnifiedComposerModel: vi.fn(),
+    modelSelectionCapabilityReader, loadComposerAgentCapabilities: vi.fn(),
     sessionId: 'task',
     showTransientNotice: vi.fn(),
     t: (key: string) => key,

@@ -837,7 +837,8 @@ import {
   subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
 import { loadMobileAgentCapabilities } from '@/session/loadMobileAgentCapabilities';
-import { useModelPickerCapabilities, type ModelSelectionCapabilities } from '@/session/useModelPickerCapabilities';
+import { modelSelectionCapabilityReader, type ModelSelectionCapabilities } from '@/session/modelSelectionCapabilities';
+import { useModelPickerCapabilities } from '@/session/useModelPickerCapabilities';
 import {
   getCachedHostCapabilitiesForDevice,
   loadHostCapabilitiesWithFallback,
@@ -11424,6 +11425,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               fast: route.fastMode ?? overrides?.fast ?? false,
             },
             { deviceId: route.agentDeviceId ?? null, preserveModelGroupBinding: true },
+            modelSelectionCapabilityReader(deviceAtStart, loadComposerAgentCapabilities),
           );
       if (!applied || !isCurrent()) return false;
       const bindOptions = overrides?.taskEffort && overrides.effort
@@ -11447,7 +11449,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSafetySwitchSettledSeq((n) => n + 1);
     }
   }, [currentSession, canUseRemoteSessionControls, controlBusy, sessionHostModelGroups, deviceId, maker, refreshSessionGroupBinding, nextAgentDeviceId,
-    agentLocationMovable, currentPluginEngineIsRemote, noteSafetyRefusalModelSwitched, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t,
+    agentLocationMovable, currentPluginEngineIsRemote, loadComposerAgentCapabilities, noteSafetyRefusalModelSwitched, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t,
     remoteAgentCatalogs, knownDevices, remotePluginEngines.engines]);
   const detachSessionModelGroup = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !deviceId || !canUseRemoteSessionControls || controlBusy) return false;
