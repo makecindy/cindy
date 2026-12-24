@@ -45,7 +45,7 @@ import { CompanionPortraitPicker, randomCompanionPortrait } from './CompanionPor
 import { CompanionProfileNativeView } from './CompanionProfileNativeView';
 import { CompanionChannelTasks } from './CompanionChannelTasks';
 import { CompanionProfileArtifacts } from './CompanionProfileArtifacts';
-import { companionEditorSections, loadCompanionProfile, profileFormDirty, type CompanionProfileData, type ProfilePanel, type ProfileValues } from './companionProfileData';
+import { applySavedProfile, companionEditorSections, loadCompanionProfile, profileFormDirty, withoutProfileEntry, type CompanionProfileData, type ProfilePanel, type ProfileValues } from './companionProfileData';
 import { CompanionMemoryPage } from './CompanionMemoryPage';
 import { useCompanionMemory } from './useCompanionMemory';
 import { useCompanionAutomations } from './useCompanionAutomations';
@@ -54,6 +54,19 @@ import { MobileVoiceSettingsSheet } from '@/voice-call/MobileVoiceSettingsSheet'
 
 const AVATAR_SIZE = 48;
 const fieldMaxLength = (id: string) => id === 'name' || id === 'confirmName' ? 200 : id === 'body' ? 55000 : 12000;
+const savedModelKey = (value: unknown) => JSON.stringify(readCompanionModelChain(value).map(route => route.modelGroup ?? serializeModelRoutes([route])));
+
+function savedDraftConflicts(saved: ProfilePanel | undefined, next: ProfilePanel | undefined, fields: readonly string[]): boolean {
+  if (!saved || !fields.length) return false;
+  if (!next?.action || next.action.disabled) return true;
+  return fields.some(id => {
+    const before = saved.values[id] ?? '';
+    const after = next.values[id] ?? '';
+    if (id === 'modelChain') return saved.values.followsDefault !== true && savedModelKey(before) !== savedModelKey(after);
+    return typeof before === 'string' && typeof after === 'string' ? before.trim() !== after.trim() : before !== after;
+  });
+}
+
 const normalizeTeammateName = (name: string) => name.normalize('NFKC').trim().toLowerCase();
 
 const MAX_COMPANION_PROFILE_CACHE = 48;
@@ -260,6 +273,8 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const draftBase = useRef<ProfileValues>({});
   const inFlight = useRef(false);
   const generation = useRef(0);
+  const profileRefresh = useRef(0);
+  const editorRead = useRef(0);
   const current = useRef('');
   const resourceBinding = `${accountGeneration}:${deviceId}:${collectionId}:${resource?.ref.kind}:${resource?.ref.id}:${i18n.language}`;
   const lastResourceBindingRef = useRef(resourceBinding);
@@ -273,8 +288,18 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     && (values.followsDefault === true) === (draftBase.current.followsDefault === true)
     && (values.followsDefault === true || serializeModelRoutes(readCompanionModelChain(values.modelChain))
       === serializeModelRoutes(readCompanionModelChain(draftBase.current.modelChain)));
-  const draftScope = useRef({ dirty, page, base: page === 'editor' ? editor : data });
-  draftScope.current = { dirty, page, base: page === 'editor' ? editor : data };
+  const draft = {
+    dirty, page, panel, base: page === 'editor' ? editor : data,
+    fields: editing ? (panel?.action?.fields ?? []).map(field => field.id).filter(id =>
+      (modelSelection && ['modelChain', 'followsDefault'].includes(id)) || (values[id] ?? '') !== (draftBase.current[id] ?? '')) : [],
+  };
+  const draftScope = useRef(draft);
+  draftScope.current = draft;
+  const draftConflicts = (next: CompanionProfileData) => {
+    const { dirty, base, panel, fields } = draftScope.current;
+    return dirty && next.resource.revision !== base?.resource.revision
+      && (!base?.stale || savedDraftConflicts(panel, next.panels.find(item => item.id === panel?.id), fields));
+  };
   const label = (value: RemoteText) => resolveRemoteText(value, i18n.language);
   const name = label(data?.resource.display.title ?? resource?.display.title ?? '');
   const memoryList = data?.panels.find(item => item.id === 'memories')?.entries?.[0]?.resourceId;
@@ -287,23 +312,24 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     await openLink(deviceId);
     return loadCompanionProfile(invoke, deviceId, { ...resource.ref, collectionId }, i18n.language);
   }, [online, resource?.ref.id, resource?.ref.kind, collectionId, deviceId, invoke, openLink, i18n.language]);
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (quiet = false) => {
     const started = binding;
     const sequence = ++generation.current;
+    profileRefresh.current = sequence;
     const cacheScope = captureProfileCacheScope();
-    setError(false);
-    setNameTakenOnSave(false);
+    if (!quiet && draftScope.current.page !== 'editor') { setError(false); setNameTakenOnSave(false); }
     try {
       const next = await read();
       if (current.current === started && generation.current === sequence) {
         putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource?.ref.kind, resource?.ref.id, i18n.language, next);
-        const draft = draftScope.current;
-        if (next && draft.dirty && draft.page !== 'editor' && next.resource.revision !== draft.base?.resource.revision) {
-          setConflict({ page: draft.page, next });
-        } else setData(next);
+        const { page: draftPage } = draftScope.current;
+        if (next && draftPage !== 'editor' && draftConflicts(next)) setConflict({ page: draftPage, next });
+        else setData(next);
       }
     } catch {
-      if (current.current === started && generation.current === sequence) setError(true);
+      if (!quiet && current.current === started && generation.current === sequence && draftScope.current.page !== 'editor') setError(true);
+    } finally {
+      if (profileRefresh.current === sequence) profileRefresh.current = 0;
     }
   }, [accountGeneration, binding, collectionId, deviceId, i18n.language, read, resource?.ref.id, resource?.ref.kind]);
   useEffect(() => {
@@ -330,13 +356,19 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     setNameTakenOnSave(false);
     setEditing(false);
     setBusy(false);
-    return () => { generation.current++; };
+    return () => { generation.current++; editorRead.current++; };
   }, [accountGeneration, binding, collectionId, deviceId, i18n.language, props.initialPage, resource?.ref.id, resource?.ref.kind, resourceBinding]);
   useEffect(() => { if (visible && online) void refresh(); }, [visible, online, refresh]);
+  useEffect(() => {
+    if (!visible || !online || page === 'editor' || !data?.stale) return;
+    if (profileRefresh.current && profileRefresh.current === generation.current) return;
+    setEditorLoading(false);
+    void refresh(true);
+  }, [page]);
 
   const openEditor = async (resourceId: string) => {
     if (inFlight.current || !online || !resource) return;
-    const started = binding; const sequence = ++generation.current;
+    const started = binding; const sequence = ++editorRead.current;
     const cacheScope = captureProfileCacheScope();
     const cachedEditor = getCachedCompanionProfile(accountGeneration, deviceId, collectionId, resource.ref.kind, resourceId, i18n.language);
     setConflict(null); setEditorResourceId(resourceId); setPage('editor');
@@ -355,14 +387,14 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     try {
       await openLink(deviceId);
       const next = await loadCompanionProfile(invoke, deviceId, { ...resource.ref, collectionId, id: resourceId }, i18n.language);
-      if (current.current !== started || sequence !== generation.current) return;
+      if (current.current !== started || sequence !== editorRead.current) return;
       putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resourceId, i18n.language, next);
       setEditor(next);
       if ((next.panels.length === 1 || next.panels.length === 2 && next.panels[1]?.id === 'remove') && next.panels[0]?.action) {
         setEditorPanel(next.panels[0].id); setValues(next.panels[0].values);
       }
-    } catch { if (current.current === started) setError(true); }
-    finally { if (current.current === started && sequence === generation.current) setEditorLoading(false); }
+    } catch { if (current.current === started && sequence === editorRead.current) setError(true); }
+    finally { if (current.current === started && sequence === editorRead.current) setEditorLoading(false); }
   };
   const open = (next: string) => {
     if (inFlight.current) return;
@@ -376,20 +408,39 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       void settleDraft(() => openEditor(`settings:${resource?.ref.id}/${next === 'personalSkills' ? 'skills' : next}`));
       return;
     }
+    editorRead.current++; setEditorLoading(false);
     setConflict(null); setEditor(null); setEditorPanel(null); setPage(next); setReceipt(null); setError(false); setNameTakenOnSave(false); setConfirmation(null); setEditing(false);
     setValues(data?.panels.find(item => item.id === next)?.values ?? {});
+  };
+  const refreshSavedEditor = async (ref: RemoteResourceRef, shown: boolean) => {
+    const started = binding; const sequence = ++editorRead.current;
+    const isLive = () => current.current === started && editorRead.current === sequence;
+    const cacheScope = captureProfileCacheScope();
+    try {
+      await openLink(deviceId);
+      const next = await loadCompanionProfile(invoke, deviceId, ref, i18n.language);
+      if (!isLive()) return;
+      putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, ref.kind, ref.id, i18n.language, next);
+      const { page: draftPage, base } = draftScope.current;
+      if (draftPage === 'editor' && (!base || base.resource.ref.id === ref.id)) {
+        if (draftConflicts(next)) setConflict({ page: 'editor', next }); else setEditor(next);
+      }
+    } catch { if (!shown && isLive()) setError(true); }
+    if (!isLive()) return;
+    setEditorLoading(false);
+    await refresh(true);
   };
   const submit = async (target: ProfilePanel, confirmed = false): Promise<boolean> => {
     if (target.id === 'models' && unsupportedModelSelection) return false;
     if (!target.action || target.action.disabled || inFlight.current || !online || !resource || conflict?.page === page) return false;
     if (target.action.confirmation && !confirmed) { setConfirmation(target); return false; }
-    inFlight.current = true; generation.current++; setBusy(true); setError(false); setNameTakenOnSave(false); setReceipt(null);
+    inFlight.current = true; generation.current++; editorRead.current++; setBusy(true); setError(false); setNameTakenOnSave(false); setReceipt(null);
     const started = binding;
     let rereadAfterConflict = false;
     let deletionAccepted = false;
     const releaseDeletion = target.id === 'delete' ? props.beginDeletion?.() : undefined;
     try {
-      const deleteInput = target.id === 'delete'
+      const input = target.id === 'delete'
         ? target.action.fields?.some(field => field.id === 'keepLocalProject')
           ? { keepLocalProject: values.keepLocalProject === true }
           : target.action.fields?.some(field => field.id === 'confirmName')
@@ -400,9 +451,30 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
             (target.id === 'models' && modelSelection && ['modelChain', 'followsDefault'].includes(field.id)) ||
             (values[field.id] ?? '') !== (draftBase.current[field.id] ?? ''))
           .map(field => [field.id, (editing ? values[field.id] : target.values[field.id]) ?? '']));
+      let source = page === 'editor' ? editor : data;
+      let action = source?.panels.find(item => item.id === target.id)?.action ?? target.action;
+      if (source?.stale) {
+        const cacheScope = captureProfileCacheScope();
+        const ref = source.resource.ref;
+        await openLink(deviceId);
+        const next = await loadCompanionProfile(invoke, deviceId, { ...ref, collectionId }, i18n.language);
+        if (current.current !== started) return false;
+        putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, ref.kind, ref.id, i18n.language, next);
+        const nextPanel = next.panels.find(item => item.id === target.id);
+        const changed = target.id === 'remove'
+          ? source.panels.some(item => item.id !== 'remove' && savedDraftConflicts(item, next.panels.find(other => other.id === item.id), (item.action?.fields ?? []).map(field => field.id)))
+          : target.id !== 'delete' && savedDraftConflicts(target, nextPanel, Object.keys(input));
+        if (changed) {
+          setConfirmation(null); setConflict({ page, next });
+          return false;
+        }
+        if (page === 'editor') setEditor(next); else setData(next);
+        if (!nextPanel?.action || nextPanel.action.disabled) { setConfirmation(null); return false; }
+        source = next; action = nextPanel.action;
+      }
       const response = await invokeRemoteResourceAction(invoke, { deviceId, deviceName }, {
-        collectionId, resourceRef: page === 'editor' ? editor!.resource.ref : resource.ref, actionId: target.action.id,
-        input: deleteInput,
+        collectionId, resourceRef: page === 'editor' ? editor!.resource.ref : resource.ref, actionId: action.id,
+        input,
       }, i18n.language);
       if (current.current !== started) return false;
       const toast = response.effects.find(effect => effect.kind === 'toast');
@@ -419,29 +491,33 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       }
       const cacheScope = captureProfileCacheScope();
       if (page === 'editor' && editor) {
-        let ref = editor.resource.ref;
-        if (target.id === 'remove' || ref.id.endsWith('/skills/new')) ref = { ...ref, id: ref.id.slice(0, ref.id.lastIndexOf('/')) };
-        try {
-          await openLink(deviceId);
-          const next = await loadCompanionProfile(invoke, deviceId, ref, i18n.language);
-          if (current.current !== started) return false;
-          putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, ref.kind, ref.id, i18n.language, next);
-          setEditorResourceId(ref.id); setEditor(next); const nextPanel = next.panels.find(item => item.id === target.id && item.action);
-          setEditorPanel(nextPanel?.id ?? null); setValues(nextPanel?.values ?? {});
-          const root = await read();
-          if (current.current === started) {
-            putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resource.ref.id, i18n.language, root);
-            setData(root);
-          }
-        } catch { if (current.current === started) setError(true); }
+        const ref = editor.resource.ref;
+        generation.current++;
+        setData(previous => previous && { ...previous, stale: true });
+        const cachedHome = getCachedCompanionProfile(accountGeneration, deviceId, collectionId, resource.ref.kind, resource.ref.id, i18n.language);
+        putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resource.ref.id, i18n.language, cachedHome && { ...cachedHome, stale: true });
+        if (target.id === 'remove' || ref.id.endsWith('/skills/new')) {
+          const parentId = ref.id.slice(0, ref.id.lastIndexOf('/'));
+          const cached = target.id === 'remove'
+            ? getCachedCompanionProfile(accountGeneration, deviceId, collectionId, ref.kind, parentId, i18n.language) : null;
+          const parent = cached && withoutProfileEntry(cached, ref.id);
+          putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, ref.kind, parentId, i18n.language, parent);
+          setEditorResourceId(parentId); setEditor(parent); setEditorPanel(null); setValues({}); setEditorLoading(!parent);
+          void refreshSavedEditor({ ...ref, id: parentId }, !!parent);
+          return true;
+        }
+        const saved = applySavedProfile(source ?? editor, target.id, input);
+        putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, ref.kind, ref.id, i18n.language, saved);
+        setEditor(saved); setValues(saved.panels.find(item => item.id === target.id)?.values ?? {});
+        void refreshSavedEditor(ref, true);
         return true;
       }
-      try {
-        const next = await read();
-        if (current.current !== started) return false;
-        putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resource.ref.id, i18n.language, next);
-        setData(next); setValues(next?.panels.find(item => item.id === target.id)?.values ?? {});
-      } catch { setError(true); }
+      if (source) {
+        const saved = applySavedProfile(source, target.id, input);
+        putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resource.ref.id, i18n.language, saved);
+        setData(saved); setValues(saved.panels.find(item => item.id === target.id)?.values ?? {});
+      }
+      void refresh(true);
       return true;
     } catch (cause) {
       if (current.current === started) {
@@ -491,17 +567,17 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     if (!resource || inFlight.current) return;
     if (!editor) { await openEditor(editorResourceId); return; }
     const started = binding;
-    const sequence = ++generation.current;
+    const sequence = ++editorRead.current;
     const cacheScope = captureProfileCacheScope();
     try {
       await openLink(deviceId);
       const next = await loadCompanionProfile(invoke, deviceId, editor.resource.ref, i18n.language);
-      if (current.current !== started || generation.current !== sequence) return;
+      if (current.current !== started || editorRead.current !== sequence) return;
       putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, editor.resource.ref.kind, editor.resource.ref.id, i18n.language, next);
-      if (dirty && next.resource.revision !== editor.resource.revision) {
+      if (draftConflicts(next)) {
         setConflict({ page: 'editor', next }); setError(false);
       } else { setEditor(next); setError(false); }
-    } catch { if (current.current === started && generation.current === sequence) setError(true); }
+    } catch { if (current.current === started && editorRead.current === sequence) setError(true); }
   };
   const settleDraft = async (proceed: () => void | Promise<void>) => {
     if (!dirty || !panel) { await proceed(); return; }
