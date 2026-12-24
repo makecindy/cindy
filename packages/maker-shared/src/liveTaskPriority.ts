@@ -60,7 +60,6 @@ export function isHandledImTask(task: TaskInboxState): boolean {
 export function isHandledWorktreeTask(task: TaskInboxState): boolean {
   return (
     task.status === 'active' &&
-    !task.pinnedAt &&
     Boolean(task.worktreePath?.trim()) &&
     parseTurnInboxPolicy(task.lastTurnInboxPolicy) === 'silent' &&
     !!task.inboxHandledAt &&

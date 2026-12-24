@@ -5409,14 +5409,16 @@ function applyInputProjection(
     const sameProjectedError = sameAcpQuotaReceipt || (projection.error === s.error
       && projectionErrorReason === s.errorReason
       && (!tracksHostErrorReceipt || !projection.errorInstanceId || sameErrorInstance));
-    const usageLimitRecovery = !projection.error
-      ? null
-      : sameProjectedError
+    const usageLimitRecovery = projection.error
+      ? sameProjectedError
         ? s.usageLimitRecovery
         : extractUsageLimitRecoveryHint({
             message: projection.error,
             ...(projectionErrorReason ? { reason: projectionErrorReason } : {}),
-          });
+          })
+      : recoverableError
+        ? s.usageLimitRecovery
+        : null;
     const projectionToolLoop = parseToolLoopErrorDetails(projection.toolLoop) ?? null;
     const projectionOutputLimit = parseOutputLimitDetails(projection.outputLimit) ?? null;
     return {
@@ -7893,6 +7895,7 @@ function applyBackgroundStatus(
 function handleStatusUpdate(
   state: SessionChatState,
   update: CCAgentStatusUpdate,
+  opts?: { forceTurnStart?: boolean },
 ): SessionChatState {
   if (isTurnContinuationBoundaryEvent(update) && update.isRunning === false) {
     return state;
@@ -7927,7 +7930,7 @@ function handleStatusUpdate(
   }
 
   const isTurnComplete = !update.isRunning && update.status === 'Done';
-  const isTurnStart = update.isRunning && !state.agentStatus.isRunning;
+  const isTurnStart = update.isRunning && (!state.agentStatus.isRunning || opts?.forceTurnStart === true);
 
   const tu = isTurnStart
     ? 0
@@ -7999,7 +8002,7 @@ function handleStatusUpdate(
     outputLimit: isTurnStart ? null : state.outputLimit,
     errorRetryText: isTurnStart || (isTurnComplete && !state.error) ? null : state.errorRetryText,
     errorPersistId: isTurnStart ? null : state.errorPersistId,
-    recoverableError: isTurnComplete ? null : state.recoverableError,
+    recoverableError: isTurnStart || isTurnComplete ? null : state.recoverableError,
     isStreaming: update.isRunning
       ? true
       : !update.isRunning && state.isStreaming
@@ -8895,7 +8898,15 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         sessionId,
         (s) => {
           if (isOlderHostTurn(s.lastHostTurn, event.hostTurn)) return s;
-          const next = recordHostTurn(handleStatusUpdate(s, update), event.hostTurn);
+          const advancedHostTurn = Boolean(
+            event.hostTurn && s.lastHostTurn
+              && event.hostTurn.runtime === s.lastHostTurn.runtime
+              && event.hostTurn.seq > s.lastHostTurn.seq,
+          );
+          const next = recordHostTurn(
+            handleStatusUpdate(s, update, { forceTurnStart: advancedHostTurn }),
+            event.hostTurn,
+          );
           if (isTurnContinuationBoundaryEvent(event) || update.skipTurnReset || update.isRunning) return next;
           return event.turnOrigin
             ? { ...next, lastStopWasIm: event.turnOrigin.surface === 'im' }
@@ -12510,6 +12521,11 @@ async function dispatchRemoteOptimisticSend(
       if (refusal === 'maintenanceRetry' && !record.needsDeliveryProof
           && record.composerResolvedOptimistically && record.onRemoteOptimisticFailure) return { kind: 'failed', error };
       if (refusal && !record.needsDeliveryProof) {
+        await persistRemoteDispatchState(
+          sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued',
+        );
+        if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
+        if (record.accepted) return { kind: 'accepted' };
         showRemoteQueueDelivery(sessionId, record, { state: 'failed', refusal });
         if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
         return { kind: 'deferred' };
