@@ -214,6 +214,28 @@ function readAssignedValue(command: string, from: number, limit: number): Assign
   return undefined;
 }
 
+function literalUnsetNames(command: string): string[] | undefined {
+  if (!/^unset[ \t]/.test(command)) return undefined;
+  const word = /[ \t]+((?:[A-Za-z0-9_-]|'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*"|\\[A-Za-z0-9_-])+)/y;
+  word.lastIndex = 'unset'.length;
+  const names: string[] = [];
+  let options = true;
+  while (word.lastIndex < command.length) {
+    const match = word.exec(command);
+    if (!match) return undefined;
+    const name = match[1].replace(/['"\\]/g, '');
+    if (options && name === '-v') continue;
+    if (options && name === '--') {
+      options = false;
+      continue;
+    }
+    options = false;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return undefined;
+    names.push(name);
+  }
+  return names.length ? names : undefined;
+}
+
 function assignedVariableValue(
   command: string,
   start: number,
@@ -270,19 +292,19 @@ function assignedVariableValue(
       const synchronous = operator !== '&' && operator !== '|' && scope.connector !== '|';
       const simple = segment.trim();
       const exportName = /^export\s+([A-Za-z_][A-Za-z0-9_]*)$/.exec(simple);
-      const unsetName = /^unset\s+(?:-v\s+)?([A-Za-z_][A-Za-z0-9_]*)$/.exec(simple);
+      const unsetNames = literalUnsetNames(simple);
       if (executes && synchronous) {
         if (standalone && prefix?.[2] === name) {
           scope.value = assigned.value;
           if (prefix[1]) scope.exported = true;
         }
         if (exportName?.[1] === name) scope.exported = true;
-        if (unsetName?.[1] === name) {
+        if (unsetNames?.includes(name)) {
           scope.value = '';
           scope.exported = false;
         }
       }
-      scope.status = executes && synchronous && (standalone || exportName || unsetName || /^(?:true|:|false)$/.test(simple))
+      scope.status = executes && synchronous && (standalone || exportName || unsetNames || /^(?:true|:|false)$/.test(simple))
         ? simple !== 'false'
         : undefined;
     }
