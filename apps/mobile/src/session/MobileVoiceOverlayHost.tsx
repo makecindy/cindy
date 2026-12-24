@@ -369,11 +369,17 @@ function Backdrop({ collapsible, onPress, children }: {
   children: ReactNode;
 }) {
   const styles = useThemedStyles(makeStyles);
-  return collapsible ? (
-    <Pressable accessible={false} onPress={onPress} style={styles.backdrop} testID="mobileVoiceOverlay.minimizeBackdrop">
+  return (
+    <Pressable
+      accessible={false}
+      disabled={!collapsible}
+      onPress={onPress}
+      style={styles.backdrop}
+      testID={collapsible ? 'mobileVoiceOverlay.minimizeBackdrop' : undefined}
+    >
       {children}
     </Pressable>
-  ) : <View style={styles.backdrop}>{children}</View>;
+  );
 }
 
 function makeStyles(colors: ThemeColors) {

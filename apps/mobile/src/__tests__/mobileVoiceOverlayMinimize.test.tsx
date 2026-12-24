@@ -205,6 +205,19 @@ describe('MobileVoiceOverlayHost', () => {
     expect(onAction.mock.calls).toEqual(collapses ? [['minimize']] : []);
   });
 
+  it('keeps the transcript mounted when collapsing becomes unavailable while sending', () => {
+    const ui = mount(<MobileVoiceOverlayHost />);
+    act(() => {
+      presentMobileVoiceOverlay({ sessionId: 'tap', tapMode: true, minimizeSupported: true, strings, onAction: vi.fn() });
+      updateMobileVoiceOverlay('tap', { settled: '你好', pending: '', level: 0, phase: 'listening' });
+    });
+    const before = ui.find('mobileVoiceOverlay.bubble');
+    ui.click('mobileVoiceOverlay.send');
+    expect(ui.find('mobileVoiceOverlay.minimizeBackdrop')).toBeNull();
+    expect(before).not.toBeNull();
+    expect(ui.find('mobileVoiceOverlay.bubble')).toBe(before);
+  });
+
   it.each([[false, true], [true, false]])('hides collapse when tapMode=%s and capability=%s', (tapMode, minimizeSupported) => {
     const onAction = vi.fn();
     const ui = mount(<MobileVoiceOverlayHost />);
