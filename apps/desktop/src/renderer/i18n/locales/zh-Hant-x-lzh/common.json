@@ -16674,6 +16674,8 @@
       "nestedCount_other": "{{count}} 事",
       "viewAllTasks_other": "覽全數 {{count}} 事",
       "collapseNested": "斂同伴之務",
+      "needsResponse_other": "候覆 {{count}} 事",
+      "expandNested": "展同伴之務",
       "separateWindowNotice": "請於主堂觀即時進退。",
       "addAutomation": "新設",
       "noAutomations": "尚無所繫之常行",

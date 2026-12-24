@@ -16674,6 +16674,8 @@
       "nestedCount_other": "{{count}} 個任務",
       "viewAllTasks_other": "查看全部 {{count}} 個",
       "collapseNested": "收合夥伴任務",
+      "needsResponse_other": "{{count}} 項需回應",
+      "expandNested": "展開夥伴任務",
       "separateWindowNotice": "請在主視窗中查看即時任務進度。",
       "addAutomation": "新增",
       "noAutomations": "目前沒有關聯的自動化任務",
