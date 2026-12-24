@@ -120,6 +120,20 @@ describe('buildHelpPrompt', () => {
     },
   );
 
+  it('explains progress card behavior consistently with the settings hint in the packaged help knowledge', () => {
+    const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'feishu-bot');
+    expect(docs).toHaveLength(1);
+    const prompt = buildHelpPrompt(history, 'en', 'claude-code', docs);
+    expect(prompt).toContain('Turn off the progress card to hide progress');
+    expect(prompt).toContain('Replies are usually sent in a new message after the work is finished');
+    expect(prompt).toContain(
+      'Before asking a question or requesting confirmation, some of the reply text may still be sent',
+    );
+    expect(prompt).toContain('You can still follow the task in Cindy');
+    expect(prompt).toContain('Questions and approval requests still arrive');
+    expect(prompt).not.toContain('receive the result in a new message when the task finishes');
+  });
+
   it.each(['claude-code', 'codex'] as const)(
     'packs cross-device automation preparation and manual assistance into the tools topic for %s',
     (agentKind) => {
