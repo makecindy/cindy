@@ -627,12 +627,13 @@ export function useCCAgentChat(
     return makerChatStore.loadOlderMessages(sessionId, automatic);
   }, [sessionId]);
 
+  const permissionRequestId = lightState.pendingPermission?.requestId;
   const respondToPermission = useCallback(
     (result: CCAgentPermissionResult) => {
-      if (!sessionId) return;
-      makerChatStore.respondToPermission(sessionId, result);
+      if (!sessionId || !permissionRequestId) return;
+      makerChatStore.respondToPermission(sessionId, result, { requestId: permissionRequestId });
     },
-    [sessionId],
+    [sessionId, permissionRequestId],
   );
 
   const respondToIssueConfirm = useCallback(
