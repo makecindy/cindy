@@ -3796,7 +3796,8 @@
             "hint": "请选择 ASR 服务实际实现的消息格式。",
             "ariaLabel": "自定义实时 ASR 协议",
             "openai": "OpenAI 转写协议",
-            "qwen": "Qwen 实时 ASR"
+            "qwen": "Qwen 实时 ASR",
+            "openaiHttpBatch": "OpenAI 兼容 HTTP 批量转写"
           },
           "websocketUrl": {
             "label": "WebSocket 地址",
@@ -3807,7 +3808,8 @@
           "model": {
             "label": "ASR 模型",
             "hint": "填写该服务实际接受的语音识别模型 ID。",
-            "placeholder": "语音识别模型 ID"
+            "placeholder": "语音识别模型 ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API Key",
@@ -3818,7 +3820,25 @@
             "savedPlaceholder": "Key 已保存；输入新值可替换",
             "clear": "移除 Key"
           },
-          "save": "保存语音服务"
+          "save": "保存语音服务",
+          "httpBatchNotice": "录音结束后调用 OpenAI 兼容的 POST /v1/audio/transcriptions 接口转写。可填写独立地址和 Key，或复用已配置的 OpenAI 兼容模型供应商。",
+          "providerSource": {
+            "label": "连接来源",
+            "hint": "可填写独立 HTTP 地址和 Key，或复用已配置的 OpenAI 兼容模型供应商。",
+            "ariaLabel": "自定义 HTTP 批量 ASR 连接来源",
+            "standalone": "独立地址和 API Key",
+            "standaloneHint": "使用下方填写的地址和本地加密保存的 API Key",
+            "unsupported": "该模型供应商不支持 HTTP 批量转写。",
+            "missingKey": "该模型供应商尚未保存可用的 API Key。",
+            "unavailable": "所选模型供应商已失效或未配置。",
+            "activeEndpoint": "将复用所选模型供应商的凭证与地址：{{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "Base URL 或完整接口地址",
+            "hint": "填写 https:// 基础地址（本机回环可用 http://）或完整 /v1/audio/transcriptions 地址，会自动规范化且不重复拼接 /v1。",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "请输入有效的 https:// 地址（仅本机回环允许 http://），不能包含内嵌凭据、#片段或不支持的查询参数。"
+          }
         },
         "credential": {
           "gatewayKey": "需要 AI 网关支持所选实时 ASR 路由",
@@ -3832,7 +3852,8 @@
           "elevenlabsMissing": "未配置 ElevenLabs Key（环境变量），当前模型无法使用。",
           "customAsrConfigMissing": "请先完整填写并保存实时 ASR 服务配置，再开始语音输入。",
           "customAsrKeyMissing": "请为自定义实时 ASR 服务填写并保存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。"
+          "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。",
+          "customAsrProviderUnavailable": "所选模型供应商不可用或不支持 HTTP 批量转写，请重新选择或改用独立配置。"
         },
         "manageProviders": "前往模型供应商",
         "reset": "恢复默认",

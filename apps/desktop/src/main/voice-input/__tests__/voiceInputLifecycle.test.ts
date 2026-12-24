@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { VoiceInputCustomAsrConfig } from '../../../shared/voiceInputCustomAsr.js';
 import type { AsrEvent } from '@cindy/voice-input-core';
 import { DictationRefiner } from '@cindy/voice-input-core';
 
@@ -32,6 +33,7 @@ const m = vi.hoisted(() => {
     cancelOfflineDownload: vi.fn(), releaseOfflineEngine: vi.fn(),
     settingsUpdated: null as null | ((before: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }, after: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }) => void),
     supportedContextFields: [] as string[],
+    customAsr: undefined as VoiceInputCustomAsrConfig | undefined,
     isOverlaySender: false,
     isTrustedTopLevelSender: false,
     overlayTarget: null as { processName: string; bundleId?: string } | null,
@@ -85,7 +87,7 @@ vi.mock('../CindyVoiceSessionClient.js', () => ({ CINDY_MANAGED_REFINER_PROVIDER
     supportsRefinementContextField(field: string) { return m.supportedContextFields.includes(field); }
   }, isCindyVoiceServiceReady: () => m.serviceReady }));
 vi.mock('../VoiceInputModelSelection.js', () => ({
-  getVoiceInputModelSelection: () => ({ asrProvider: 'litellm-volcengine-sauc-asr', refinerProvider: 'codex-gpt-5.4-mini', serviceMode: 'cindy' }),
+  getVoiceInputModelSelection: () => ({ asrProvider: 'litellm-volcengine-sauc-asr', refinerProvider: 'codex-gpt-5.4-mini', serviceMode: 'cindy', customAsr: m.customAsr }),
   voiceInputModelSelectionSignature: () => 'fixed', effectiveVoiceInputServiceMode: () => m.cloud ? 'cindy' : 'byok',
   voiceInputAsrChainForServiceMode: () => ['litellm-volcengine-sauc-asr'],
   getVoiceInputModelSelectionConfigPath: () => 'in-memory', reloadVoiceInputModelSelection: vi.fn(),
@@ -174,6 +176,7 @@ beforeEach(() => {
   m.cancelOfflineDownload.mockClear();
   m.releaseOfflineEngine.mockClear();
   m.supportedContextFields = [];
+  m.customAsr = undefined;
   m.isOverlaySender = false;
   m.isTrustedTopLevelSender = false;
   m.overlayTarget = null;
@@ -200,6 +203,17 @@ afterEach(async () => {
 });
 
 describe('registered main dictation lifecycle (#6656)', () => {
+  it('rejects a standalone key update while using a model provider', async () => {
+    m.customAsr = {
+      protocol: 'openai-http-batch',
+      websocketUrl: '',
+      model: 'whisper-1',
+      providerId: 'configured-relay',
+    };
+    await expect(invoke('model-selection:set', windowEvent(), { customAsrApiKey: 'test-key' }))
+      .rejects.toThrow('customAsrApiKey must not be saved when reusing a configured model provider');
+  });
+
   it('serves live start checks only to the trusted top-level voice overlay and current owner', async () => {
     const event = windowEvent();
     m.isTrustedTopLevelSender = true;

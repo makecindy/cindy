@@ -46,7 +46,16 @@ import {
 import { getMaker } from '../maker-host/index.js';
 import { getEffectiveAuxiliaryModelChainSnapshot } from '../utility-model/resolveAuxiliaryModelChain.js';
 import { getAppCapabilities } from '../appCapabilities.js';
-import { getProviderSecretStore } from '../secrets/providerSecretStore.js';
+import { getProviderSecretStore, readCustomProviderKey } from '../secrets/providerSecretStore.js';
+import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import {
+  OpenAiCompatibleTranscriptionProvider,
+} from './OpenAiCompatibleTranscriptionProvider.js';
+import {
+  listReusableCustomAsrProviders,
+  resolveCustomAsrHttpConnection,
+  type CustomAsrReusableProviderSummary,
+} from './customAsrProviderReuse.js';
 import {
   assertTrustedAppRendererEvent,
   isTrustedTopLevelCindyRendererEvent,
@@ -169,6 +178,7 @@ import {
 } from '../../shared/voiceInputRefinerProfiles.js';
 import {
   canReuseVoiceInputCustomAsrCredential,
+  isCustomHttpBatchAsrProtocol,
   MAX_CUSTOM_ASR_API_KEY_CHARS,
   resolveVoiceInputCustomAsrWebsocketUrl,
 } from '../../shared/voiceInputCustomAsr.js';
@@ -252,7 +262,11 @@ type VoiceInputReadiness = {
   settingsTab: 'api-keys' | 'connections' | 'providers';
   error?: string;
   authErrorReason?: string;
-  failureReason?: 'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+  failureReason?:
+    | 'custom-asr-config-missing'
+    | 'custom-asr-key-missing'
+    | 'custom-asr-provider-unavailable'
+    | 'codex-realtime-unsupported';
 };
 
 type VoiceInputRefinerReadiness = {
@@ -291,6 +305,7 @@ type VoiceInputModelSelectionIpcResult = {
   }>;
   readiness: VoiceInputReadiness;
   customAsrApiKeyConfigured: boolean;
+  customAsrReusableProviders?: CustomAsrReusableProviderSummary[];
 };
 
 type VoiceInputSystemPermissions = {
@@ -830,15 +845,45 @@ function resolveVoiceInputProviderModel(provider: VoiceInputProviderKind): strin
     : getVoiceInputAsrProfile(provider).model;
 }
 
+function isActiveCustomHttpBatchAsr(selection?: VoiceInputModelSelection): boolean {
+  const active = selection ?? readActiveVoiceInputModelSelection('check-custom-http-batch');
+  return active.asrProvider === 'custom-realtime-asr'
+    && isCustomHttpBatchAsrProtocol(active.customAsr?.protocol);
+}
+
+function readCustomAsrReusableProviders(): CustomAsrReusableProviderSummary[] {
+  try {
+    return listReusableCustomAsrProviders(getActiveCatalog(), readCustomProviderKey);
+  } catch (error) {
+    log.warn('failed to list reusable custom ASR providers', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return [];
+  }
+}
+
+function resolveActiveCustomHttpBatchConnection(customAsr: VoiceInputCustomAsrConfig | undefined) {
+  return resolveCustomAsrHttpConnection(
+    customAsr,
+    getActiveCatalog(),
+    readCustomProviderKey,
+    () => getProviderSecretStore().get('voice-asr'),
+  );
+}
+
 function voiceInputConnectionTestConfigurationKey(
   selection: VoiceInputModelSelection,
 ): string {
+  const customHttpConnection = isActiveCustomHttpBatchAsr(selection)
+    ? resolveActiveCustomHttpBatchConnection(selection.customAsr)
+    : null;
   return JSON.stringify({
     ownerIdentity: getActiveAppSession().dataOwnerId ?? 'local',
     serviceMode: selection.serviceMode,
     asrProvider: selection.asrProvider,
     asrProviderChain: selection.asrProviderChain,
     customAsr: selection.customAsr ?? null,
+    customHttpEndpoint: customHttpConnection?.ok ? customHttpConnection.endpointUrl : null,
     customAsrCredentialRevision,
   });
 }
@@ -1565,13 +1610,15 @@ export async function prewarmVoiceInputProvider(options?: {
         const recognitionHints = readCurrentAsrRecognitionHints();
         if (provider === 'custom-realtime-asr') {
           const customAsr = readActiveVoiceInputModelSelection('custom-asr-prewarm').customAsr;
-          const customAsrKey = getProviderSecretStore().get('voice-asr');
-          if (customAsr && customAsrKey) {
-            await prewarmRealtimeAsrWebSocketSession(buildCustomRealtimeAsrProviderOptions(
-              customAsr,
-              asrLanguageHint,
-              recognitionHints,
-            ));
+          if (customAsr && !isCustomHttpBatchAsrProtocol(customAsr.protocol)) {
+            const customAsrKey = getProviderSecretStore().get('voice-asr');
+            if (customAsrKey) {
+              await prewarmRealtimeAsrWebSocketSession(buildCustomRealtimeAsrProviderOptions(
+                customAsr,
+                asrLanguageHint,
+                recognitionHints,
+              ));
+            }
           }
         } else if (profile.auth === 'codex') {
           const token = await desktopCodexAuthAdapter.getAccessToken();
@@ -1647,6 +1694,25 @@ async function getAsrProfileCredentialReadiness(profile: VoiceInputAsrProfile): 
         error: profile.missingCredentialMessage,
         failureReason: 'custom-asr-config-missing',
       };
+    }
+    if (isCustomHttpBatchAsrProtocol(customAsr.protocol)) {
+      let resolved: ReturnType<typeof resolveActiveCustomHttpBatchConnection>;
+      try {
+        resolved = resolveActiveCustomHttpBatchConnection(customAsr);
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : profile.missingCredentialMessage,
+          failureReason: 'custom-asr-provider-unavailable',
+        };
+      }
+      return resolved.ok
+        ? { ok: true }
+        : {
+            ok: false,
+            error: resolved.error,
+            failureReason: resolved.failureReason,
+          };
     }
     const hasCustomAsrKey = getProviderSecretStore().has('voice-asr');
     return {
@@ -1987,13 +2053,24 @@ function assertCustomAsrCredentialScope(
   patch: VoiceInputModelSelectionPatch,
   secretUpdate: CustomAsrSecretUpdate,
 ): void {
-  if (!Object.prototype.hasOwnProperty.call(patch, 'customAsr')) return;
-  if (!patch.customAsr || secretUpdate.action !== 'none') return;
+  const hasCustomAsrPatch = Object.prototype.hasOwnProperty.call(patch, 'customAsr');
+  const nextCustomAsr = hasCustomAsrPatch ? patch.customAsr : currentSelection.customAsr;
+  if (!nextCustomAsr) return;
+  if (nextCustomAsr.providerId) {
+    if (secretUpdate.action === 'set') {
+      throwIpcError(
+        'INVALID_PARAMS',
+        'customAsrApiKey must not be saved when reusing a configured model provider',
+      );
+    }
+    return;
+  }
+  if (!hasCustomAsrPatch || secretUpdate.action !== 'none') return;
   if (!getProviderSecretStore().has('voice-asr')) return;
 
   if (!canReuseVoiceInputCustomAsrCredential(
-    currentSelection.customAsr?.websocketUrl,
-    patch.customAsr.websocketUrl,
+    currentSelection.customAsr?.providerId ? undefined : currentSelection.customAsr?.websocketUrl,
+    nextCustomAsr.websocketUrl,
   )) {
     throwIpcError(
       'INVALID_PARAMS',
@@ -2089,6 +2166,7 @@ async function buildVoiceInputModelSelectionIpcResult(
     })),
     readiness,
     customAsrApiKeyConfigured: getProviderSecretStore().has('voice-asr'),
+    customAsrReusableProviders: readCustomAsrReusableProviders(),
   };
 }
 
@@ -2116,11 +2194,27 @@ async function createVoiceInputProvider(
     }
     const customAsr = readActiveVoiceInputModelSelection('custom-asr-create').customAsr;
     if (!customAsr) throw new Error(profile.missingCredentialMessage);
+    const recognitionHints = readCurrentAsrRecognitionHints();
+    if (isCustomHttpBatchAsrProtocol(customAsr.protocol)) {
+      const resolved = resolveActiveCustomHttpBatchConnection(customAsr);
+      if (!resolved.ok) throw new Error(resolved.error);
+      return new OpenAiCompatibleTranscriptionProvider({
+        endpointUrl: resolved.endpointUrl,
+        apiKey: resolved.apiKey,
+        allowUnauthenticated: resolved.allowUnauthenticated,
+        model: customAsr.model,
+        sourceLanguage,
+        recognitionHints,
+        missingCredentialMessage: resolved.source === 'provider'
+          ? 'API key is required for the selected model provider.'
+          : 'API key is required for custom HTTP batch ASR.',
+      });
+    }
     if (!getProviderSecretStore().has('voice-asr')) throw new Error(profile.missingCredentialMessage);
     return new RealtimeAsrWebSocketProvider(buildCustomRealtimeAsrProviderOptions(
       customAsr,
       sourceLanguage,
-      readCurrentAsrRecognitionHints(),
+      recognitionHints,
     ));
   }
   const recognitionHints = readCurrentAsrRecognitionHints();
@@ -2300,7 +2394,10 @@ export function registerVoiceInputIpc(): void {
       const language = resolveAsrLanguageHint(voiceInputDataStore.getSettings().language);
       const managed = !isVoiceInputByokMode();
       const chain = (await resolveStartableAsrChain()).filter(
-        (kind) => getVoiceInputAsrProfile(kind).mode !== 'batch-http',
+        (kind) => (
+          getVoiceInputAsrProfile(kind).mode !== 'batch-http'
+          && !(kind === 'custom-realtime-asr' && isActiveCustomHttpBatchAsr())
+        ),
       );
       assertVoiceInputOwnerScopeCurrent(owner, snapshot);
       if (!chain.length || (managed && !isCindyVoiceServiceReady())) throw new Error('ASR unavailable');
@@ -2483,6 +2580,13 @@ export function registerVoiceInputIpc(): void {
           invalidatePrewarmedRealtimeAsrWebSocketSession();
           return createVoiceInputProvider(provider, undefined);
         },
+        probe: isActiveCustomHttpBatchAsr(selection)
+          ? async (asrProvider) => {
+            if (asrProvider instanceof OpenAiCompatibleTranscriptionProvider) {
+              await asrProvider.probeConnection();
+            }
+          }
+          : undefined,
         onError: (error) => {
           log.warn('voice input connection test failed', {
             provider,

@@ -3831,7 +3831,8 @@
             "hint": "Pilih format pesan yang benar-benar diterapkan layanan ASR.",
             "ariaLabel": "Protokol ASR real-time kustom",
             "openai": "Protokol transkripsi OpenAI",
-            "qwen": "ASR real-time Qwen"
+            "qwen": "ASR real-time Qwen",
+            "openaiHttpBatch": "Batch HTTP kompatibel OpenAI"
           },
           "websocketUrl": {
             "label": "Alamat WebSocket",
@@ -3842,7 +3843,8 @@
           "model": {
             "label": "Model ASR",
             "hint": "Isi ID model pengenalan suara yang benar-benar diterima layanan ini.",
-            "placeholder": "ID model pengenalan suara"
+            "placeholder": "ID model pengenalan suara",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API key",
@@ -3853,7 +3855,25 @@
             "savedPlaceholder": "Key tersimpan — isi nilai baru untuk menggantinya",
             "clear": "Hapus key"
           },
-          "save": "Simpan layanan suara"
+          "save": "Simpan layanan suara",
+          "httpBatchNotice": "Memanggil endpoint POST /v1/audio/transcriptions yang kompatibel dengan OpenAI setelah rekaman berhenti. Masukkan URL dan kunci khusus atau gunakan kembali penyedia model yang sudah dikonfigurasi.",
+          "providerSource": {
+            "label": "Sumber koneksi",
+            "hint": "Masukkan URL HTTP dan kunci khusus atau gunakan kembali penyedia model kompatibel OpenAI.",
+            "ariaLabel": "Sumber koneksi ASR batch HTTP kustom",
+            "standalone": "URL dan kunci API kustom",
+            "standaloneHint": "Menggunakan URL dan kunci API terenkripsi lokal di bawah",
+            "unsupported": "Penyedia model ini tidak mendukung transkripsi batch HTTP.",
+            "missingKey": "Belum ada kunci API yang tersimpan untuk penyedia model ini.",
+            "unavailable": "Penyedia model yang dipilih tidak tersedia atau sudah tidak dikonfigurasi.",
+            "activeEndpoint": "Menggunakan kembali kredensial dan alamat dari penyedia model: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "URL dasar atau URL endpoint",
+            "hint": "Masukkan URL dasar https:// (http:// hanya untuk loopback lokal) atau URL /v1/audio/transcriptions lengkap. /v1 tidak akan diduplikasi.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Masukkan URL https:// yang valid (http:// hanya untuk loopback lokal) tanpa kredensial, #fragmen, atau parameter kueri yang tidak didukung."
+          }
         },
         "credential": {
           "gatewayKey": "Perlu gateway AI yang mendukung rute ASR real-time yang dipilih",
@@ -3867,7 +3887,8 @@
           "elevenlabsMissing": "ElevenLabs key (variabel lingkungan) belum dikonfigurasi; model ini tidak bisa dipakai.",
           "customAsrConfigMissing": "Lengkapi dan simpan pengaturan layanan ASR real-time dulu, baru mulai input suara.",
           "customAsrKeyMissing": "Isi dan simpan API key untuk layanan ASR real-time kustom.",
-          "codexRealtimeUnsupported": "Login Codex tidak bisa dipakai untuk pengenalan suara real-time. Pilih layanan ASR yang didukung."
+          "codexRealtimeUnsupported": "Login Codex tidak bisa dipakai untuk pengenalan suara real-time. Pilih layanan ASR yang didukung.",
+          "customAsrProviderUnavailable": "Penyedia model yang dipilih tidak tersedia atau tidak mendukung transkripsi batch HTTP."
         },
         "manageProviders": "Buka penyedia model",
         "reset": "Pulihkan default",
