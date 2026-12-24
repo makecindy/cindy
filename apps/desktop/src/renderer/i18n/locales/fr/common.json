@@ -3120,6 +3120,12 @@
           "hint": "Durée sans toucher le clavier ni la souris avant d'afficher l'écran de confidentialité. Par défaut, le délai d'extinction de l'écran du système.",
           "system": "Délai d’extinction"
         },
+        "appearance": {
+          "label": "Apparence de l'écran de confidentialité",
+          "hint": "Par défaut, l’illustration, le logo et l’état s’affichent. Noir uni n’affiche qu’un écran noir.",
+          "default": "Par défaut",
+          "black": "Noir uni"
+        },
         "hintWindows": "Empêche la mise en veille de l’ordinateur pour inactivité. L’écran reste allumé quand des tâches de cet ordinateur sont en cours ou sur le point de démarrer. Sans tâche, il peut encore s’éteindre ou se verrouiller. En votre absence, un écran de confidentialité masque l’écran et l’IA peut continuer de travailler tant qu’il n’est pas verrouillé ; une touche ou un clic le verrouille.",
         "hintLinux": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
         "permissionMissing": "L’écran de confidentialité est inactif. Cindy a besoin de votre autorisation pour verrouiller le Mac en cas de clic ou de pression sur une touche.",

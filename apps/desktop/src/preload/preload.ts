@@ -177,8 +177,10 @@ import {
 import {
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
+  AWAY_GUARD_SET_APPEARANCE_CHANNEL,
   AWAY_GUARD_SET_DELAY_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
+  type AwayGuardAppearance,
   type AwayGuardDelaySeconds,
   type AwayGuardPreviewResult,
   type AwayGuardState,
@@ -2048,6 +2050,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(AWAY_GUARD_SET_ENABLED_CHANNEL, enabled),
     setAwayGuardDelay: (delaySeconds: AwayGuardDelaySeconds | null): Promise<AwayGuardState> =>
       ipcRenderer.invoke(AWAY_GUARD_SET_DELAY_CHANNEL, delaySeconds),
+    setAwayGuardAppearance: (appearance: AwayGuardAppearance): Promise<AwayGuardState> =>
+      ipcRenderer.invoke(AWAY_GUARD_SET_APPEARANCE_CHANNEL, appearance),
     previewAwayGuard: (): Promise<AwayGuardPreviewResult> => ipcRenderer.invoke(AWAY_GUARD_PREVIEW_CHANNEL),
     setSwallowActivationClick: (enabled: boolean): Promise<{ ok: true }> =>
       ipcRenderer.invoke(WINDOW_BEHAVIOR_SET_SWALLOW_ACTIVATION_CLICK_CHANNEL, enabled),

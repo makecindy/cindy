@@ -385,7 +385,7 @@ describe('KeyboardShortcutsSection redesign', () => {
   });
 
   describe('privacy screen shortcut', () => {
-    const awayGuardState = { available: true, enabled: false, delaySeconds: null, permission: 'granted' };
+    const awayGuardState = { available: true, enabled: false, delaySeconds: null, appearance: 'default', permission: 'granted' };
 
     function installAwayGuard(state: Partial<typeof awayGuardState>) {
       Object.assign(window.electronAPI, {
