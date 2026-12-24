@@ -176,6 +176,18 @@ export function answerSetupWindow(op: Request, signal: AbortSignal) {
   return (requests.get(op.ticket) ?? expired())(op, signal);
 }
 
+function readTargetSkills(skills: readonly { name: string }[], states: unknown) {
+  const result = new Map<string, { enabled: boolean }>();
+  if (!Array.isArray(states) || states.length !== skills.length) return null;
+  for (const [index, skill] of skills.entries()) {
+    const enabled = states[index];
+    if (enabled === null) continue;
+    if (typeof enabled !== 'boolean') return null;
+    result.set(skill.name, { enabled });
+  }
+  return result;
+}
+
 export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { id: string; signal: AbortSignal },
   channel: string, args: readonly unknown[], call: (intent: unknown) => Promise<unknown>) {
   const native = windowServices ?? expired();
@@ -241,7 +253,7 @@ export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { i
     if (op.document !== document.id || op.channel !== channel || op.deviceId !== (guide ? undefined : deviceId)) expired();
     if (op.action === 'open' && !opened) {
       opened = true;
-      return { legacyMigrated: guide && native.service.legacyMigrated() };
+      return guide ? { legacyMigrated: native.service.legacyMigrated() } : { legacyMigrated: false, targetSkillsVersion: 1 };
     }
     if (!opened || used) expired();
     used = true;
@@ -252,8 +264,9 @@ export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { i
       return { looksNew };
     }
     if (guide || op.action !== 'plan' || typeof deviceId !== 'string' || typeof op.name !== 'string') expired();
-    plan = await native.service.buildPreview({ deviceId, name: op.name }, parseSetupSnapshot(op.snapshot),
-      owner, sender.id, scope, authorize);
+    const snapshot = parseSetupSnapshot(op.snapshot);
+    plan = await native.service.buildPreview({ deviceId, name: op.name }, snapshot,
+      owner, sender.id, scope, authorize, readTargetSkills(snapshot.skills, op.targetSkillsV1));
     signal.throwIfAborted();
     scope.assertCurrent();
     return { planId: plan.planId, proof };

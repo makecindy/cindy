@@ -251,6 +251,38 @@ describe('switching an existing task onto a plugin engine', () => {
     expect(admitPluginEngineSwitchTarget(target({ model: 'default' }), [oneModelOff]).model).toBe('default');
   });
 
+  it('only treats an unlisted local bound model as unconfirmed without any catalog evidence', () => {
+    const key = '_ns__local__dsh-acp:dsh~ab12cd34';
+    const empty = {
+      ...view({ state: 'available' }), key, providerId: `acp-plugin:${key}`, models: [], defaultModelAllowed: false,
+    };
+    const selected = target({ providerId: empty.providerId });
+    const admit = (engine: PluginEngineView, model = selected.model) => admitPluginEngineSwitchTarget(
+      { ...selected, model }, [engine], undefined, provider => ({
+        disabledModels: provider.key === key ? ['no-levels'] : ['deepseek-v4'],
+      }),
+    );
+    expect(() => admit(empty)).toThrow('[MODEL_CATALOG_UNCONFIRMED]');
+    expect(() => admit(empty, 'no-levels')).toThrow('已在「设置 → 模型供应商」中关闭');
+    expect(() => admit(empty, 'default')).toThrow('没有开放');
+    expect(() => admit({ ...empty, models: [{ id: 'different', displayName: 'Different' }] })).toThrow('没有开放');
+    expect(() => admit({ ...empty, disabledModels: [models[1]!] })).toThrow('没有开放');
+    expect(() => admit({ ...empty, disabledModels: models })).toThrow('已在「设置 → 模型供应商」中关闭');
+    expect(() => admitPluginEngineSwitchTarget(selected, [empty])).toThrow('没有开放');
+    expect(() => admitPluginEngineSwitchTarget(selected, [empty], undefined, () => ({}))).toThrow('没有开放');
+  });
+
+  it('does not interpret a restricted remote offer as a missing local catalog', async () => {
+    const remote = { ...offered, models: [], defaultModelAllowed: false };
+    await expect(admitRemotePluginEngineSwitchTarget({
+      listEngines: async () => ({ ok: true, result: [remote] }), unreachableCode: 'PRECONDITION_FAILED',
+    }, 'remote-device', target())).rejects.toThrow('没有开放');
+    await expect(admitRemotePluginEngineSwitchTarget({
+      listEngines: async () => ({ ok: true, result: [{ ...remote, remoteUse: { supported: true, enabled: false } }] }),
+      unreachableCode: 'PRECONDITION_FAILED',
+    }, 'remote-device', target())).rejects.toThrow('插件已停用或卸载');
+  });
+
   it('admits host-routed plugin harness switch and dispatch targets only with concrete models', () => {
     const routedEngine: PluginEngineView = {
       ...view({ state: 'available' }),

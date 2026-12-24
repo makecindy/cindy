@@ -24,6 +24,8 @@ export interface HostProviderShareOwnerWriteDeps {
   link?: ProviderShareOwnerWriteLocalSources['link'];
   approvalWindows?: ProviderShareOwnerWriteLocalSources['approvalWindows'];
   memberNotes?: ProviderShareOwnerWriteLocalSources['memberNotes'];
+  listSource?: ProviderShareOwnerWriteLocalSources['listSource'];
+  captureOwner?(): () => void;
   assertCurrent(): void;
 }
 
@@ -43,7 +45,8 @@ export function createHostProviderShareOwnerWrite(deps: HostProviderShareOwnerWr
     },
     api, agentNet, link: deps.link, approvalWindows: deps.approvalWindows,
     memberNotes: deps.memberNotes ?? providerShareMemberNotes,
-    captureOwner: () => captureProviderManagementScope(),
+    ...(deps.listSource ? { listSource: deps.listSource } : {}),
+    captureOwner: () => deps.captureOwner?.() ?? captureProviderManagementScope(),
     assertCurrent: () => deps.assertCurrent(),
   });
 }

@@ -55,6 +55,10 @@ internal object Api30ExitReasonReader {
         }
         else -> CrashDiagnosticsLogic.extractExitTraceSummary(null, description, info.reason)
       }
+      val resource = if (info.reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE) {
+        val process = try { info.processName } catch (_: RuntimeException) { null }
+        CrashDiagnosticsLogic.summarizeExcessiveResource(description, process, context.packageName)
+      } else null
       val scene = try {
         CrashScene.decode(info.processStateSummary?.let { String(it, Charsets.US_ASCII) }, info.timestamp)
       } catch (_: RuntimeException) {
@@ -74,6 +78,7 @@ internal object Api30ExitReasonReader {
           origin = scene?.origin,
           work = scene?.work,
           anr = anr?.summary,
+          resource = resource,
         ),
       )
     }

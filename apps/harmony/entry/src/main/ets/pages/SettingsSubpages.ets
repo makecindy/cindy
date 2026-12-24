@@ -556,6 +556,7 @@ export struct ProviderSharesSheet {
     if (!this.service) return;
     this.pickDeviceId = group.deviceId;
     this.pickDeviceName = group.deviceName;
+    this.providers = [];
     this.createdLink = '';
     this.subpage = 'pick';
     this.busy = true;
@@ -682,7 +683,7 @@ export struct ProviderSharesSheet {
               Text($r('app.string.provider_shares_none')).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).padding(8)
             } else {
               ForEach(this.providers, (p: ShareableProvider) => {
-                OptionRow({ label: p.name, value: p.kind, control: 'pshare-pick-' + p.id,
+                OptionRow({ label: p.name, value: '', control: 'pshare-pick-' + p.id,
                   action: () => { this.createLink(p.id); } })
               }, (p: ShareableProvider) => p.id)
             }

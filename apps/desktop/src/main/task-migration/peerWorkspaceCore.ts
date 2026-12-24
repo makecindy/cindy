@@ -9,24 +9,32 @@ import * as tar from 'tar';
 import { pinTransferEntry } from '../device-link/remoteAttachmentCore.js';
 import { inventoryWorktree, sameWorktreeFiles } from '../worktree/recoveryArchiveIO.js';
 import { selectPortableEntries } from './portableEntries.js';
+import { readTaskMoveBindings, type TaskMoveBindingsBundle } from './moveBindingsBundle.js';
 import { assertMemoryCapacity } from './resources.js';
 import { checkGitDescription, reservedTaskPath } from './taskGitCore.js';
 import type { PortableWorkspace } from './workspace.js';
 
 function invalid(): never { throw new Error('MIGRATION_INVALID_MANIFEST'); }
 
-function readMove(move: unknown, allowMove: boolean) {
+function readMove(move: unknown, allowMove: boolean, sourceSessionId?: string) {
   if (move === undefined) return;
   if (!allowMove || !move || typeof move !== 'object' || Array.isArray(move) ||
       typeof (move as { autoContinue?: unknown }).autoContinue !== 'boolean') invalid();
-  const { autoContinue, ...unknown } = move as { autoContinue: boolean };
+  const { autoContinue, bindings, sourceWorkingDir, ...unknown } = move as Record<string, unknown> & { autoContinue: boolean };
   if (Object.keys(unknown).length) throw new Error('MIGRATION_UNSUPPORTED');
-  return { autoContinue };
+  if (bindings === undefined && sourceWorkingDir === undefined) return { autoContinue };
+  if (!sourceSessionId) throw new Error('MIGRATION_UNSUPPORTED');
+  if (typeof sourceWorkingDir !== 'string' || sourceWorkingDir.length > 4096 || sourceWorkingDir.includes('\0') ||
+      !(path.posix.isAbsolute(sourceWorkingDir) || path.win32.isAbsolute(sourceWorkingDir))) invalid();
+  const moved = readTaskMoveBindings(bindings, new Set([sourceSessionId]));
+  if (!moved || (!moved.schedules.length && !moved.goals.length)) invalid();
+  return { autoContinue, bindings: moved, sourceWorkingDir };
 }
 
-export function readPeerWorkspace(bytes: Buffer, allowMove = false, handoff?: string) {
+export function readPeerWorkspace(bytes: Buffer, allowMove = false, handoff?: string, sourceSessionId?: string) {
   const workspace = JSON.parse(bytes.toString('utf8')) as PortableWorkspace & {
-    move?: { autoContinue: boolean }; workers?: unknown; additionalWorkspaces?: unknown; transcripts?: unknown[];
+    move?: { autoContinue: boolean; bindings?: TaskMoveBindingsBundle; sourceWorkingDir?: string };
+    workers?: unknown; additionalWorkspaces?: unknown; transcripts?: unknown[];
   };
   const archive = workspace?.archive;
   if (workspace?.git !== undefined) {
@@ -34,7 +42,7 @@ export function readPeerWorkspace(bytes: Buffer, allowMove = false, handoff?: st
     checkGitDescription(workspace.git, handoff);
   }
   if (workspace?.version !== 1) invalid();
-  const move = readMove(workspace.move, allowMove);
+  const move = readMove(workspace.move, allowMove, sourceSessionId);
   if (workspace.gitMove || workspace.workers || workspace.additionalWorkspaces || workspace.transcripts?.length ||
       typeof archive?.file !== 'string' || !/^[a-f0-9-]{1,128}\.tar\.gz\.enc$/.test(archive.file) ||
       typeof workspace.key !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(workspace.key) ||

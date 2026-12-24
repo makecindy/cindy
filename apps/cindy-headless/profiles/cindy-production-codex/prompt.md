@@ -24,3 +24,5 @@ Do not leave files that you plan to hand off to the user—or scripts, reports, 
 ## Waiting for replies and delayed checks
 
 When waiting for a reply from another task or the user, finish your turn instead of keeping it open with `sleep`, timers, or polling loops: queued messages cannot be delivered until the current turn ends, and replies wake this task automatically. Use `cindy_scheduler` for delayed or recurring checks; reserve `sleep` only for short local build or process waits within the current step.
+
+When system instructions, Skills, the <ghost-roster>, or tool descriptions mention cindy tools such as ghost_info, ghost_call, ghost_manual, ghost_list, ghost_market_*, ghost_forge_*, ghost_contribution_*, connect_account, deliver_files, or media, use cindy list_tools to inspect the available tools and parameters as needed, then call cindy call_tool({name, args}). When calling ghost_call, preserve the plugin tool args object as args without flattening it.

@@ -20,6 +20,7 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { getDefaultVoiceInputSettings } from '../../shared/voiceInputData';
 import type { AgentInputProjection } from '../../shared/agentInputQueue';
+import type { ModelGroupSwitchOffer } from '../../shared/modelGroups';
 import type { Session } from '@/lib/ccAgent.types';
 import i18n from '@/i18n';
 
@@ -274,6 +275,65 @@ it.each(['archived', 'active'] as const)('locks execution-device Worker history 
   patch({ status: 'archived', orcaRemoteLead: null });
   await waitFor(() => expect(editor.getAttribute('contenteditable')).toBe('true'));
   expect(editor.textContent).toBe(draft);
+});
+
+it('requests a model group switch only after automatic retries end', async () => {
+  const message = 'Individual quota reached.';
+  const row: Session = { ...session('Limited task'), id: 'limited-task', source: 'desktop', workspaceKind: 'dialogue', workingDir: null };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row),
+    message: { id: 'stored', sessionId: row.id, clientId: 'hit', role: 'user', content: 'Stored message', createdAt: row.createdAt } });
+  const events = new Set<(payload: unknown) => void>();
+  const unsubscribe = () => () => {};
+  const projections = new Set<(projection: AgentInputProjection) => void>();
+  const switchOffer = vi.fn(async (): Promise<ModelGroupSwitchOffer> => ({ groupName: 'Backup', selection: { type: 'route', id: 'backup' },
+    agentKind: 'codex', providerId: 'backup', model: 'backup-model', modelName: 'Backup model', sourceName: 'Backup source', crossEngine: false }));
+  Object.assign(window.electronAPI.modelGroups, { switchOffer });
+  Object.assign(window.electronAPI.maker, {
+    onEvent: (listener: (payload: unknown) => void) => {
+      events.add(listener);
+      return () => events.delete(listener);
+    },
+    onInputProjection: (listener: (projection: AgentInputProjection) => void) => {
+      projections.add(listener);
+      return () => projections.delete(listener);
+    },
+    onStatusChanged: unsubscribe, persistTurnErrorDeferred: vi.fn(async () => undefined),
+  });
+  Object.assign(window.electronAPI.localDb, { onMessagesDeleted: unsubscribe, onSessionErrorPersisted: unsubscribe });
+  const fail = (data: Record<string, unknown>) => act(async () => {
+    for (const notify of events) notify({ sessionId: row.id, event: { type: 'error', source: 'acp',
+      hostTurn: { runtime: 'fixture-runtime', seq: 1 },
+      data: { message, reason: 'acp-usage-limit', usageLimit: true, errorStatus: 429, usageResetAt: Date.UTC(2099, 5, 15), ...data } } });
+  });
+  makerChatStore.__teardownGlobalListeners();
+  makerChatStore.initGlobalListeners();
+  try {
+    await i18n.changeLanguage('zh-CN');
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+        <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    await view.findByText('Stored message');
+    const offered = { name: /Backup model/ };
+    for (const retryAttempt of [1, 2, 3]) {
+      await fail({ isTerminal: false, willRetry: true, retryAttempt, maxRetries: 3 });
+      expect(makerChatStore.getSnapshot(row.id).recoverableError).toContain(message);
+      expect(view.queryByRole('button', offered)).toBeNull();
+    }
+    expect(switchOffer).not.toHaveBeenCalled();
+    await fail({ isTerminal: true, willRetry: false });
+    const failed: AgentInputProjection = { ...await window.electronAPI.maker.input.getProjection(row.id),
+      error: `${message} (HTTP 429)`, errorReason: 'acp-usage-limit', errorRetryText: 'Stored message' };
+    act(() => { for (const notify of projections) notify(failed); });
+    expect(await view.findByRole('button', offered)).toBeTruthy();
+    expect(view.getByText(/2099/)).toBeTruthy();
+    expect(switchOffer).toHaveBeenCalledExactlyOnceWith({ sessionId: row.id });
+  } finally {
+    cleanup();
+    makerChatStore.purgeSession(row.id);
+    makerChatStore.__teardownGlobalListeners();
+  }
 });
 
 it.each([

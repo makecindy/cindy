@@ -10,7 +10,7 @@ vi.mock('@/i18n', async () => {
   return { default: instance };
 });
 import i18n from '@/i18n';
-import { getDraft, saveDraft, clearDraft, discardDraft, setComposerDraftOwner } from '@/lib/composerDraftStore';
+import { getDraft, saveDraft, clearDraft, discardDraft, plainTextToTiptapDoc, setComposerDraftOwner } from '@/lib/composerDraftStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 const drafts = {
   get current() { return getDraft(NEW_MAKER_DRAFT_KEY); },
@@ -149,6 +149,14 @@ describe('screenshot draft restoration', () => {
     expect(JSON.stringify(drafts.current)).toContain('my original draft');
     expect(drafts.current?.attachments.map((file) => file.url)).toEqual(['image:d', 'image:e']);
     expect(takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)).toBeNull();
+  });
+  it('keeps the creator skill intent and pending plugin when a screenshot is added for a question', () => {
+    const intent = { name: 'cindy-theme-creator', commandName: 'cindy:cindy-theme-creator' };
+    const text = plainTextToTiptapDoc('/cindy:cindy-theme-creator make it warmer');
+    drafts.current = { text, attachments: [], builtInSkillIntent: intent, pendingGhostId: 'plugin-1' };
+    applyScreenshotComposeRequest(request('ask-intent', 'ask'), vi.fn(), '/');
+    expect(drafts.current).toMatchObject({ text, builtInSkillIntent: intent, pendingGhostId: 'plugin-1', focusAtEnd: true });
+    expect(drafts.current?.attachments.map((file) => file.url)).toEqual(['image:ask-intent']);
   });
   it.each(['generation', 'account', 'discard'] as const)('preserves recovery boundaries after %s', async (change) => {
     drafts.current = original;

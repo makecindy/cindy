@@ -32,6 +32,7 @@
   "usageOther": "Outros",
   "usageTitle": "Resumo de utilização",
   "usageAutomatic": "Automático",
+  "usageAutomaticAway": "De momento, não é possível aceder a {{name}}",
   "usageAllComputers": "Todos os computadores",
   "usageAllWaitingNotice": "A aguardar dados: {{names}}",
   "usageAllOutdatedNotice": "Atualize o Cindy em: {{names}}",
@@ -789,7 +790,9 @@
         "automations": "Tarefas automatizadas",
         "taskCreated": "Tarefas criadas por outras tarefas",
         "teammates": "Tarefas de amigos",
-        "im": "Tarefas de IM"
+        "im": "Tarefas de IM",
+        "taskSuggestions": "Sugestões de tarefas",
+        "inboxClearedHint": "Aviso de caixa de entrada vazia"
       },
       "taskInfoSection": {
         "identity": "Identificadores da tarefa",
@@ -862,6 +865,7 @@
     },
     "viewAllConversations": "Ver as {{count}} tarefas",
     "viewAllRuns": "Ver as {{count}} execuções",
+    "viewAllRunsEntry": "Ver todas as execuções",
     "preview": {
       "needAttention": "{{count}} precisam de atenção",
       "waiting": "{{count}} em espera",
@@ -1160,6 +1164,7 @@
     "artifacts": "Artefactos",
     "direct": "Mensagens de amigos",
     "settings": "Modelos e permissões",
+    "confirmToggleOff": "Desativar",
     "search": "Pesquisar mensagens",
     "models": "Cadeia de modelos",
     "permissions": "Permissões de operação",

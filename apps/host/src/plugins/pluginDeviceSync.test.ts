@@ -44,13 +44,30 @@ async function until(condition: () => boolean) {
   throw new Error('Condition was not reached');
 }
 
+async function awaitHostHello(hello: Promise<void>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    // real-wait: a deadline, not a wait; it fires only when the Host never says hello and is cleared otherwise.
+    timer = setTimeout(() => reject(new Error('Host hello was not received within 20 s')), 20_000);
+  });
+  try {
+    await Promise.race([hello, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function setup(t: TestContext) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-plugin-sync-')));
   const profile = path.join(base, 'host');
   fs.mkdirSync(profile);
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, ownerId: 'sync-owner' });
-  const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop', 'phone'] } as never);
+  const hostHello = Promise.withResolvers<void>();
+  const relay = await startClassicDeviceLinkRelay({
+    devices: ['host', 'desktop', 'phone'],
+    onHello: (id: string) => { if (id === 'host') hostHello.resolve(); },
+  } as never);
   const state = { held: null as string | null, received: 0 };
   const host = createHostDeviceLink({
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
@@ -139,6 +156,7 @@ async function setup(t: TestContext) {
     fs.rmSync(base, { recursive: true, force: true });
   });
   await host.setEnabled(true);
+  await awaitHostHello(hostHello.promise);
   await until(() => host.state().status === 'online' && desktop.getStatus() === 'online' && phone.getStatus() === 'online');
   const status = () => sync.handle('notes', { op: 'status' }) as Promise<{ online: boolean; peers: Array<{ deviceId: string }> }>;
   const request = (data: unknown) => sync.handle('notes', { op: 'request', peer: 'desktop', data });

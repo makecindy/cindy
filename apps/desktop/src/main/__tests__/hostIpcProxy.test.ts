@@ -780,6 +780,28 @@ describe('client-mode registration', () => {
     expect(host.ipc.map(call => call.body.args)).toEqual([['companion']]);
   });
 
+  it('forwards market installations on the existing Host contract', async () => {
+    const { proxy } = fakeHost();
+    const entry = findHostIpcEntry('plugin-market:install')!;
+    const invoke = vi.fn(async (_event: unknown, receivedEntry: HostIpcEntry, args: readonly unknown[]) => {
+      expect(receivedEntry).toBe(entry);
+      expect(checkHostIpcArgs(entry, args)).toBeNull();
+    });
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), entries: [entry], invoke, admit: {
+      'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent,
+      'trusted-main-window-main-frame': assertTrustedAppRendererEvent,
+    } });
+    const handler = handlers.get(entry.channel)!;
+    const options = { expectedReleaseId: 'fixture-release', allowSourceReplacement: false };
+    const detailOptions = { ...options, installSource: 'market_detail' };
+    await handler(event('trusted'), 'fixture-plugin', options);
+    await handler(event('trusted'), 'fixture-plugin', detailOptions);
+    expect(invoke.mock.calls.map(call => call[2])).toEqual([
+      ['fixture-plugin', options],
+      ['fixture-plugin', detailOptions],
+    ]);
+  });
+
   it('rejects Feishu confirmation locally and strips an omitted preload token from status requests', async () => {
     const { host, proxy, fetch, logs } = fakeHost();
     const entry = findHostIpcEntry('maker:schedule:feishu-delivery')!;

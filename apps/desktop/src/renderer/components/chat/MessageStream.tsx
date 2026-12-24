@@ -139,6 +139,7 @@ import {
 import { editableTargetConsumesKey } from '@/lib/editableKeyboardTarget';
 import { createLogger } from '@/lib/logger';
 import { subscribeWorkLouderCodexAction } from '@/lib/workLouderCodexActions';
+import { cancelPendingHistorySearch } from '@/features/cc-agent/hooks/useSessionMessageNavigation';
 import { joystickScrollDelta } from '../../../shared/workLouderCodexScroll';
 import { stopAllMedia } from '@/lib/mediaPlaybackBus';
 import { basename, cn } from '@/lib/utils';
@@ -1911,6 +1912,7 @@ export function buildRenderItems(
       }
     }
     const workingDir = opts?.workingDir ?? '';
+    const explicit = new Map<string, GeneratedFileRef>();
     if (workingDir) {
       const start = Date.parse(messages[lo]?.createdAt ?? '');
       const end = Date.parse(messages[hi]?.createdAt ?? '');
@@ -1936,6 +1938,10 @@ export function buildRenderItems(
       }
       for (const file of collectCachedGeneratedFiles(slice, workingDir)) {
         const normalized = pathKey(file.path);
+        if (file.delivered) {
+          explicit.set(normalized, file);
+          continue;
+        }
         if (exactPaths.has(normalized) && changeSets.length > 0) continue;
         generatedByPath.set(normalized, file);
       }
@@ -1947,7 +1953,8 @@ export function buildRenderItems(
         }
       }
     }
-    const generatedFiles = [...generatedByPath.values()];
+    for (const key of explicit.keys()) generatedByPath.delete(key);
+    const generatedFiles = [...explicit.values(), ...generatedByPath.values()];
     if (generatedFiles.length === 0) return;
     let turnStartMs: number | null = null;
     for (const message of slice) {
@@ -2422,6 +2429,14 @@ export function buildMessageStreamRenderProjection({
   if (historyView && historySnapshot?.ready) {
     const buildHistory = (): RenderProjection => {
       const results = new Map<string, string>();
+      const sourceIds = (item: RenderItem): readonly string[] =>
+        item.type === 'message'
+          ? [item.message.clientId]
+          : item.type === 'tool_segment'
+            ? item.toolCalls.map((tool) => tool.clientId)
+            : item.type === 'agent_task' && item.toolCall
+              ? [item.toolCall.clientId]
+              : [];
       let orderedOverlayTail: HistoryChatMessage | undefined;
       const liveAnsweredAskByClientId = new Map<string, HistoryChatMessage>();
       const liveAnsweredAskByRequestId = new Map<string, HistoryChatMessage>();
@@ -2450,7 +2465,7 @@ export function buildMessageStreamRenderProjection({
           (row.isPendingPersist === true ||
             !!row.blockedByGhost ||
             !!row.localSendPrecedingClientIds),
-        build: (rows, _streaming, historyArtifacts) => {
+        build: (rows, _streaming, historyArtifacts, partialWorkBySourceId) => {
           const overlaidRows = liveAnsweredAskByClientId.size > 0
             ? rows.map((row) => {
                 if (row.role !== 'ask_user' || row.askUserStatus !== 'expired') return row;
@@ -2476,7 +2491,19 @@ export function buildMessageStreamRenderProjection({
             historyArtifacts,
           });
           for (const [key, value] of chunk.singleResultMap) results.set(key, value);
-          return groupWorkRuns(chunk.items, isSessionStreaming);
+          if (!partialWorkBySourceId.size) return groupWorkRuns(chunk.items, isSessionStreaming);
+          const rangeEnds = new Map<RenderItem, number>();
+          const seenRanges = new Set<string>();
+          for (let index = chunk.items.length - 1; index >= 0; index--) {
+            const item = chunk.items[index];
+            for (const id of sourceIds(item)) {
+              const range = partialWorkBySourceId.get(id);
+              if (!range || seenRanges.has(range.key)) continue;
+              seenRanges.add(range.key);
+              rangeEnds.set(item, Math.max(rangeEnds.get(item) ?? range.endedAtMs, range.endedAtMs));
+            }
+          }
+          return groupWorkRuns(chunk.items, isSessionStreaming, rangeEnds);
         },
         structure: {
           placeholder: (summary) => ({
@@ -2490,14 +2517,7 @@ export function buildMessageStreamRenderProjection({
             isStreaming: summary.isStreaming,
           }),
           children: (item) => (item.type === 'work_group' ? item.children : undefined),
-          sourceIds: (item) =>
-            item.type === 'message'
-              ? [item.message.clientId]
-              : item.type === 'tool_segment'
-                ? item.toolCalls.map((tool) => tool.clientId)
-                : item.type === 'agent_task' && item.toolCall
-                  ? [item.toolCall.clientId]
-                  : [],
+          sourceIds,
           rebuild: (item, children, deferred) => {
             if (item.type !== 'work_group') return item;
             const nextChildren = children as WorkGroupChildItem[];
@@ -2748,7 +2768,7 @@ export function ToolMediaList({ items, sessionId }: { items: ToolMediaItem[]; se
   );
 }
 
-function ShareableToolMedia({
+const ShareableToolMedia = memo(function ShareableToolMedia({
   shareId,
   renderItemKey,
   items,
@@ -2780,7 +2800,7 @@ function ShareableToolMedia({
       )) : <ToolMediaList items={items} sessionId={sessionId} />}
     </div>
   );
-}
+});
 
 function renderWorkGroupChild(
   item: Exclude<WorkChildItem, ToolSegmentRenderItem>,
@@ -3023,6 +3043,7 @@ function sameGalleryImage(
     a.scope === b.scope &&
     a.target === b.target &&
     a.name === b.name &&
+    a.caption === b.caption &&
     a.occurrence?.section === b.occurrence?.section &&
     a.occurrence?.index === b.occurrence?.index &&
     (a.workspace === b.workspace ||
@@ -5686,6 +5707,11 @@ export function MessageStream({
 
   useEffect(() => {
     if (!ownsHardwareScrollActions) stopJoystickScroll();
+    const canScrollInDirection = (el: HTMLElement, direction: 'up' | 'down'): boolean => (
+      direction === 'up'
+        ? el.scrollTop > 0
+        : el.scrollHeight - el.clientHeight - el.scrollTop > 0
+    );
     return subscribeWorkLouderCodexAction((action) => {
       if (action.type === 'scroll-stop') {
         stopJoystickScroll();
@@ -5693,7 +5719,7 @@ export function MessageStream({
       }
       if (!ownsHardwareScrollActions) return false;
       if (action.type === 'scroll') {
-        if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
+        clearChipJumpSuppression();
         joystickScrollRef.current = { direction: action.direction, intensity: action.intensity };
         if (joystickScrollFrameRef.current !== null) return true;
         let lastAt = performance.now();
@@ -5704,11 +5730,16 @@ export function MessageStream({
           if (!active || !el) return;
           const delta = joystickScrollDelta(active.intensity, now - lastAt);
           lastAt = now;
+          const prevTop = el.scrollTop;
+          const canMove = delta > 0 && canScrollInDirection(el, active.direction);
           if (active.direction === 'up') {
             unpinAutoFollowForUserUpIntent();
             el.scrollTop -= delta;
           } else {
             el.scrollTop += delta;
+          }
+          if (canMove && el.scrollTop !== prevTop && sessionId) {
+            cancelPendingHistorySearch(sessionId);
           }
           syncMessageViewport();
           joystickScrollFrameRef.current = requestAnimationFrame(step);
@@ -5718,6 +5749,10 @@ export function MessageStream({
       }
       if (action.type !== 'command') return false;
       if (action.commandId === 'conversation.scrollBottom') {
+        const el = scrollRef.current;
+        if (el && canScrollInDirection(el, 'down') && sessionId) {
+          cancelPendingHistorySearch(sessionId);
+        }
         scrollToBottomSmooth();
         return true;
       }
@@ -5730,8 +5765,11 @@ export function MessageStream({
       const el = scrollRef.current;
       if (!el) return false;
       const direction = action.commandId === 'conversation.scrollUp' ? -1 : 1;
-      if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
+      clearChipJumpSuppression();
       if (direction < 0) unpinAutoFollowForUserUpIntent();
+      if (canScrollInDirection(el, direction < 0 ? 'up' : 'down') && sessionId) {
+        cancelPendingHistorySearch(sessionId);
+      }
       el.scrollBy({
         top: direction * Math.max(160, el.clientHeight * 0.7),
         behavior: 'smooth',
@@ -5739,8 +5777,10 @@ export function MessageStream({
       return true;
     });
   }, [
+    clearChipJumpSuppression,
     ownsHardwareScrollActions,
     scrollToBottomSmooth,
+    sessionId,
     stopJoystickScroll,
     unpinAutoFollowForUserUpIntent,
     syncMessageViewport,

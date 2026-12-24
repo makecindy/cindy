@@ -79,7 +79,7 @@ import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import { BotGroupListRow } from '@/session/BotGroupList';
 import { CompanionListRow } from '@/session/CompanionListRow';
 import {
-  HomeActiveSelectionContext,
+  HomeActiveSelectionProvider,
   isBotGroupRowActive,
   isNestedTaskActive,
   isSessionRowActive,
@@ -159,7 +159,7 @@ function makeGroupRow(groupId: string, deviceId: string): HostedRemoteCollection
   };
 }
 
-describe('HomeActiveSelectionContext matching rules', () => {
+describe('home selection matching rules', () => {
   it('keeps phone and floating-drawer selection rules without sidebar opt-in', () => {
     expect(isTeammateRowActive({ botId: 'cindy', deviceId: 'mac-1' },
       { botId: 'cindy', deviceId: 'mac-1' })).toBe(false);
@@ -245,7 +245,7 @@ describe('iPad sidebar active highlight rendering', () => {
   it('keeps nested task spacing, weight and accessibility unchanged outside iPad sidebar', async () => {
     const summary = makeSummary([makeSession('t1')]);
     await act(async () => root.render(
-      el(HomeActiveSelectionContext.Provider, { value: { sessionId: 't1', deviceId: 'mac-1' } },
+      el(HomeActiveSelectionProvider, { value: { sessionId: 't1', deviceId: 'mac-1' } },
         el(HomeTeammateNestedTasks, {
           teammateKey: 'mac-1:cindy', summary, expanded: true, lastPartner: false, onOpenTask: vi.fn(),
         }),
@@ -288,7 +288,7 @@ describe('iPad sidebar active highlight rendering', () => {
 
       await act(async () => root.render(
         el(wallpaperSelection.Provider, { value: selectedWallpaper },
-          el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, sessionId: 't1', deviceId: 'mac-1' } },
+          el(HomeActiveSelectionProvider, { value: { highlightSidebarSelection: true, sessionId: 't1', deviceId: 'mac-1' } },
             el('div', null,
               el(HomeTeammateNestedTasks, {
                 teammateKey: 'mac-1:cindy',

@@ -6,6 +6,7 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import { isProviderSharePeer } from '@cindy/device-link';
+import { adaptProviderShareToExecutionSubject } from '@cindy/maker-shared/execution-policy';
 import { registerGuestProviderRoute, guestProviderModelAllowed, guestProviderRouteForToken } from '../../maker-host/guest-provider-route-store.js';
 import { providerWeeklyQuotaSource } from '../../../shared/providerQuotaSource.js';
 import type { GuestRequestUsage } from '../../maker-host/guest-provider-route-store.js';
@@ -43,7 +44,11 @@ export function createGuestProviderRouteBinder(deps: {
   return async ({ kind, hostSessionId, providerId, controller, sessionId, isCurrent, relayModelAccess }) => {
     const views = await deps.readProviders();
     if (!isCurrent()) return null;
-    const sharedPeer = isProviderSharePeer(controller);
+    const providerSubject = adaptProviderShareToExecutionSubject({
+      isGuest: isProviderSharePeer(controller),
+      sessionId,
+    });
+    const sharedPeer = providerSubject.zone === 'external';
     const memberId = sharedPeer ? deps.guestAccess(controller, sessionId)?.memberId : undefined;
     const providerAllowed = (): boolean => {
       const access = sharedPeer ? deps.guestAccess(controller, sessionId) : null;
@@ -71,6 +76,7 @@ export function createGuestProviderRouteBinder(deps: {
           code: 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
           message: '[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] This model has reached your shared-provider model limit.',
         });
+        else throw error;
         return false;
       }
     };

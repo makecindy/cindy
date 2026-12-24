@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 
 import type { TFunction } from 'i18next';
+import type { ComposerDraft } from '@/lib/composerDraftStore';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ getDraft: vi.fn(), saveDraft: vi.fn(), success: vi.fn(), error: vi.fn() }));
@@ -74,6 +75,28 @@ describe('Ghost media handover', () => {
     await attachGhostMediaToSession(source!, 'session', translate);
     expect(resolvePanelMedia).toHaveBeenCalledExactlyOnceWith(uri, 'attach', undefined, '');
     expect(mocks.saveDraft).not.toHaveBeenCalled();
+  });
+
+  it.each(['replaced', 'cancelled'])('uses the latest draft when a quote is %s during video resolution', async action => {
+    const original = { messageId: 'first', sequence: 1, authorKind: 'bot' as const, authorName: 'Aster',
+      excerpt: 'First', attachmentCount: 0, attachmentName: null };
+    const latest = action === 'replaced' ? { ...original, messageId: 'second' } : undefined;
+    let draft: ComposerDraft = { text: null, attachments: [], botGroupQuote: original, botGroupTopicTitle: 'First' };
+    mocks.getDraft.mockImplementationOnce(() => draft);
+    const resolvePanelMedia = vi.fn().mockResolvedValue({
+      kind: 'video', absPath: '/blobs/clip.mp4', name: 'clip.mp4', ext: '.mp4', size: 42, mimeType: 'video/mp4',
+    });
+    vi.stubGlobal('electronAPI', { ghosts: { resolvePanelMedia } });
+
+    const pending = attachGhostMediaToSession({ uri, sourceToken: 'tok' }, 'thread-a', translate);
+    draft = { ...draft, botGroupQuote: latest, botGroupTopicTitle: 'Updated' };
+    await pending;
+
+    expect(mocks.getDraft).toHaveBeenCalledExactlyOnceWith('thread-a');
+    expect(mocks.saveDraft).toHaveBeenCalledExactlyOnceWith('thread-a', expect.objectContaining({
+      text: null, botGroupTopicTitle: 'Updated', attachments: [expect.objectContaining({ name: 'clip.mp4' })],
+    }), { preserveRemoteOptimisticRecovery: true });
+    expect(mocks.saveDraft.mock.calls[0]![1].botGroupQuote).toBe(latest);
   });
 
   it('discards late resolved video without modifying draft or showing toast when target became stale', async () => {

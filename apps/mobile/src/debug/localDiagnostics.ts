@@ -15,8 +15,8 @@ import {
 } from "./mobileDebugFiles";
 import { getMobileMarkdownRenderMetrics } from "../session/mobileMarkdownRenderMetrics";
 import { getMobileMessageWebViewMetrics } from "../session/mobileMessageWebViewMetrics";
-import { recordLoopLag, recordUiThreadLag, setJankMetricsEnabled, setRuntimeHealthSource, takeJankMetrics, takeSyncWorkMetrics } from "./jankMetrics";
-import { readRuntimeHealthMetrics } from "./runtimeHealth";
+import { recordLoopLag, recordUiThreadLag, setJankMetricsEnabled, setRuntimeHealthSource, takeJankMetrics, takeLoopWork, takeSyncWorkMetrics } from "./jankMetrics";
+import { readGcTotals, readRuntimeHealthMetrics } from "./runtimeHealth";
 import { createUiThreadProbe, createWorkletUiPing, UI_THREAD_STALL_MS } from "./uiThreadProbe";
 import {
   MAX_DIAGNOSTIC_EVENTS,
@@ -31,6 +31,7 @@ import {
 } from "./nativeCrashDiagnostics";
 
 const LOOP_LAG_SAMPLE_MS = 250;
+const LOOP_STALL_MS = 500;
 const KEY = "cindy.mobile.localDiagnostics.v1";
 const DEFAULT_ENABLED = process.env.EXPO_PUBLIC_CINDY_DIAGNOSTICS === "1";
 let enabled = false;
@@ -171,6 +172,7 @@ function projectNativeCrash(crash: NativeCrashRecord): DiagnosticEvent | null {
     origin: crash.origin,
     work: crash.work,
     anr: crash.anr,
+    resource: crash.resource,
     summaryMs: crash.summaryMs,
   }], crash.timestampMs);
 }
@@ -522,7 +524,12 @@ export function startLocalDiagnostics(): () => void {
     if (loopTimer !== undefined) return;
     loopTimer = setInterval(() => {
       const sampledAt = performance.now();
-      recordLoopLag(Math.max(0, sampledAt - lastLoopSample - LOOP_LAG_SAMPLE_MS));
+      const lagMs = Math.max(0, sampledAt - lastLoopSample - LOOP_LAG_SAMPLE_MS);
+      recordLoopLag(lagMs);
+      const work = takeLoopWork(readGcTotals(), getMobileMarkdownRenderMetrics().renderItemRebuildCount);
+      if (lagMs >= LOOP_STALL_MS) {
+        mobileDebugLog("warn", "performance", "loop stall", { lagMs: Math.round(lagMs), ...work });
+      }
       lastLoopSample = sampledAt;
     }, LOOP_LAG_SAMPLE_MS);
   };
