@@ -1,0 +1,13 @@
+appId: ${APP_ID}
+---
+- extendedWaitUntil:
+    visible:
+      id: '^pendingSend\.(queueMenu|queueStatus)\.${QUEUE_CLIENT_ID}$'
+    timeout: 10000
+- tapOn:
+    id: '^pendingSend\.(queueMenu|queueStatus)\.${QUEUE_CLIENT_ID}$'
+- extendedWaitUntil:
+    visible: "^(Edit|编辑)$"
+    timeout: 5000
+- assertVisible: "^(Interject|插话)$"
+- assertVisible: "^(Cancel send|取消发送)$"

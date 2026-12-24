@@ -28,13 +28,16 @@ import {
   discardGuestOwnerFileCopies,
   forgetGuestOwnerFileCopies,
 } from './guestAdoptionFiles.js';
+import { getCurrentDbClientUserId } from './localDb/client/current.js';
 import {
   isGuestAdoptionTargetDbEmpty,
   readGuestAdoptionDbSummary,
 } from './localDb/guestAdoptionSnapshot.js';
+import { readModelVisibilityAdoption } from './localDb/modelVisibilityAdoption.js';
 import {
   adoptLocalProfileDatabase,
   createProductionLocalProfileDataMigrationDeps,
+  hasPendingLocalProfileDatabasePublication,
   localProfileDatabasePath,
   readLocalProfileDataOwner,
   recoverLocalProfileDatabasePublication,
@@ -76,7 +79,11 @@ export function createProductionGuestAdoptionDeps(
     readGuestDataOwner: () => readLocalProfileDataOwner(migrationDeps),
     readDbSummary: readGuestAdoptionDbSummary,
     isDbEmpty: isGuestAdoptionTargetDbEmpty,
-    isOwnerDbOpen: (ownerId) => ownerDbProbe(ownerId),
+    isDatabaseAdopted: (ownerId) =>
+      readModelVisibilityAdoption(localProfileDatabasePath(migrationDeps, ownerId)) === 'adopted',
+    hasPendingDatabasePublication: (ownerId) =>
+      hasPendingLocalProfileDatabasePublication(ownerId, migrationDeps),
+    isOwnerDbOpen: (ownerId) => ownerDbProbe(ownerId) || getCurrentDbClientUserId() === ownerId,
     countMemoryFiles: (ownerId) => countOwnerMemoryFiles(userDataDir, ownerId),
     copyOwnerFiles: (fromOwnerId, toOwnerId, selection) =>
       copyGuestOwnerFiles(userDataDir, fromOwnerId, toOwnerId, selection),
@@ -143,13 +150,44 @@ export async function resolveGuestAdoptionBeforeEnsure(
       },
     };
   }
+  if (resolution.kind === 'publication-recovery-failed') {
+    createLogger('guestAdoption').error('unfinished target database publication could not be recovered', {
+      step: 'database',
+      code: resolution.code,
+    });
+    return {
+      kind: 'blocked',
+      result: {
+        ready: false,
+        error: {
+          code: 'DB_INIT_FAILED',
+          message: 'unfinished local database publication could not be recovered',
+        },
+      },
+    };
+  }
+  if (resolution.kind === 'skipped') {
+    return { kind: 'handled' };
+  }
+  if (resolution.kind === 'adopted' && resolution.databaseCheckErrorCode) {
+    createLogger('guestAdoption').warn('guest adoption post-check skipped after user opt-out', {
+      step: 'database',
+      code: resolution.databaseCheckErrorCode,
+    });
+  }
   return resolution.kind === 'not-applicable' ? { kind: 'legacy' } : { kind: 'handled' };
 }
 
 export function shouldDeferLocalNativeProviderTransfer(ownerId: string): boolean {
+  const normalized = ownerId.trim();
+  if (!normalized || normalized !== ownerId || normalized === LOCAL_PROFILE_DATA_OWNER_ID) return false;
   try {
     return guestAdoptionDefersNativeTransfer(createProductionGuestAdoptionDeps(), ownerId);
-  } catch {
-    return false;
+  } catch (error) {
+    createLogger('guestAdoption').warn('guest adoption native transfer check failed; deferring transfer', {
+      step: 'inspect',
+      code: guestAdoptionFailureCode(error),
+    });
+    return true;
   }
 }

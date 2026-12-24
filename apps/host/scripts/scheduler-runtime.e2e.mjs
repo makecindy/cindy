@@ -590,12 +590,31 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     useWorktree: false, notify: { desktop: false, feishu: false },
   };
   const hostBroker = createHostSchedulerScriptBroker({ plugins: () => null,
-    listProviders: async () => providers, restoreArchivedSessionForSend: async () => {} });
-  const advertised = await hostBroker.call({ method: 'host.capabilities', params: {} },
-    new Set(['sessions.dispatch', 'settings.read', 'usage.read']), { schedule: input });
-  for (const method of ['sessions.dispatch', 'settings.list_provider_share_members', 'usage.get_subscription_usage']) {
-    assert.equal(advertised.methods.find(entry => entry.method === method)?.available, false);
+    listProviders: async () => providers, restoreArchivedSessionForSend: async () => {},
+    usage: { deviceLink: () => null, held: () => false, holdGeneration: () => 0, selfDeviceId: () => null } });
+  const availability = async granted => {
+    const advertised = await hostBroker.call({ method: 'host.capabilities', params: {} },
+      new Set(granted), { schedule: input });
+    return new Map(advertised.methods.map(entry => [entry.method, entry.available]));
+  };
+  const withUsage = await availability(['sessions.dispatch', 'settings.read', 'usage.read']);
+  assert.equal(withUsage.get('usage.get_subscription_usage'), true);
+  for (const method of ['sessions.dispatch', 'settings.list_provider_share_members',
+    'usage.get_provider_usage_history', 'usage.get_provider_group']) {
+    assert.equal(withUsage.get(method), false, method);
   }
+  const withoutUsage = await availability(['sessions.dispatch', 'settings.read']);
+  for (const method of ['usage.get_subscription_usage', 'usage.get_provider_usage_history', 'usage.get_provider_group']) {
+    assert.equal(withoutUsage.get(method), false, method);
+  }
+  await assert.rejects(
+    hostBroker.call({ method: 'usage.get_provider_usage_history', params: { providerId: 'p' } },
+      new Set(['usage.read']), { schedule: input }),
+    error => error.code === 'UNSUPPORTED_CAPABILITY');
+  await assert.rejects(
+    hostBroker.call({ method: 'usage.get_subscription_usage', params: {} },
+      new Set(['settings.read']), { schedule: input }),
+    error => error.code === 'CAPABILITY_DENIED');
   const hookFile = path.join(profile, 'schedule-hook.mjs');
   await fs.writeFile(hookFile, `console.log(JSON.stringify({ hostToken: process.env.CINDY_HOST_OWNER_TOKEN ?? null,
     keyring: process.env.GNOME_KEYRING_CONTROL ?? null, path: process.env.PATH ? 'present' : 'missing',
