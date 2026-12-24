@@ -995,6 +995,8 @@ describe('message file export', () => {
       io.contents.set(uri, new Uint8Array([1, 2, 3, 4]));
       return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
     });
+    let bytes: Uint8Array | undefined;
+    share.mockImplementationOnce(async file => { bytes = io.contents.get(file); });
     await click();
     expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange], [newUrl, secondRange]]);
     expect(fetchRemoteMedia.mock.lastCall?.[1]).toMatchObject({ skipCache: true });
@@ -1002,9 +1004,8 @@ describe('message file export', () => {
     expect(sign).toHaveBeenLastCalledWith('/api/device-link/media/presign-get',
       expect.objectContaining({ body: { key: 'oss/refreshed-archive' } }));
     expect(share).toHaveBeenCalledOnce();
-    const [file, mime] = share.mock.calls[0]!;
+    const [, mime] = share.mock.calls[0]!;
     expect(mime).toBe(metadata.mimeType);
-    const bytes = io.contents.get(file);
     expect(bytes?.length).toBe(size);
     expect(bytes?.subarray(0, checkpoint).every(byte => byte === 42)).toBe(true);
     expect(bytes?.subarray(checkpoint)).toEqual(new Uint8Array([1, 2, 3, 4]));
