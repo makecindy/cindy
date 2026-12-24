@@ -2340,6 +2340,8 @@ interface ElectronAPI {
     setAwayGuardAppearance: (
       appearance: import('../shared/awayGuard').AwayGuardAppearance,
     ) => Promise<import('../shared/awayGuard').AwayGuardState>;
+    chooseAwayGuardCustomImage: () => Promise<import('../shared/awayGuard').AwayGuardState>;
+    clearAwayGuardCustomImage: () => Promise<import('../shared/awayGuard').AwayGuardState>;
     previewAwayGuard: () => Promise<import('../shared/awayGuard').AwayGuardPreviewResult>;
     setSwallowActivationClick: (enabled: boolean) => Promise<{ ok: true }>;
     getWindowsCloseBehavior: () => Promise<'quit' | 'tray' | null>;

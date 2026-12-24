@@ -3063,9 +3063,15 @@
         },
         "appearance": {
           "label": "Privacy screen appearance",
-          "hint": "Default shows the illustration, logo, and status. Solid black shows only a black screen.",
+          "hint": "Default shows the illustration, logo, and status. Solid black shows only a black screen. Custom image shows the picture you choose full screen on every display.",
           "default": "Default",
-          "black": "Solid black"
+          "black": "Solid black",
+          "custom": "Custom image",
+          "customHint": "Shown full screen on every display while the privacy screen is showing.",
+          "customPreview": "Custom privacy screen image",
+          "change": "Change image",
+          "clear": "Clear image",
+          "customImageInvalid": "That image couldn't be used. Choose a PNG, JPEG, or WebP image up to 20 MB and 40 megapixels."
         },
         "hintWindows": "Keeps the computer from sleeping when idle. The screen stays on while tasks on this computer are running or about to start. Without tasks, it may still turn off or lock. A privacy screen covers the screen while you’re away, and AI can keep working while it’s unlocked; a key press or click locks it.",
         "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",

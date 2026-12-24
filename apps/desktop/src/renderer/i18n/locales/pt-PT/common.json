@@ -3111,9 +3111,15 @@
         },
         "appearance": {
           "label": "Aspeto do ecrã de privacidade",
-          "hint": "A predefinição mostra a ilustração, o logótipo e o estado. Preto total mostra apenas um ecrã preto.",
+          "hint": "A predefinição mostra a ilustração, o logótipo e o estado. Preto total mostra apenas um ecrã preto. Imagem personalizada mostra a imagem escolhida em ecrã inteiro em todos os ecrãs.",
           "default": "Predefinição",
-          "black": "Preto total"
+          "black": "Preto total",
+          "custom": "Imagem personalizada",
+          "customHint": "É apresentada em ecrã inteiro em todos os ecrãs enquanto o ecrã de privacidade está ativo.",
+          "customPreview": "Imagem personalizada do ecrã de privacidade",
+          "change": "Alterar imagem",
+          "clear": "Limpar imagem",
+          "customImageInvalid": "Não foi possível usar essa imagem. Escolha uma imagem PNG, JPEG ou WebP até 20 MB e 40 000 000 de píxeis."
         },
         "hintWindows": "Impede que o computador entre em suspensão por inatividade. O ecrã permanece ligado enquanto há tarefas deste computador em execução ou prestes a começar. Sem tarefas, ainda pode desligar-se ou bloquear. Na sua ausência, um ecrã de privacidade tapa o ecrã e a IA pode continuar a trabalhar enquanto este não estiver bloqueado; premir uma tecla ou clicar bloqueia.",
         "hintLinux": "O sistema deixa de desligar e bloquear o ecrã por si. Na sua ausência, um ecrã de privacidade tapa-o para a IA continuar a trabalhar; premir uma tecla ou clicar bloqueia.",

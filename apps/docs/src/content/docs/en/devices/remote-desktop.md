@@ -108,7 +108,7 @@ On the computer you want to access, open **Settings → General → When You're 
 
 When the away privacy screen is enabled, it keeps the computer awake on either power source. Your sleep settings apply again when you turn the away privacy screen off.
 
-On a Mac, after turning on the privacy screen you can also choose **Privacy screen appearance**: **Default** shows the illustration, logo, and status, and **Solid black** shows only a black screen.
+On a Mac, after turning on the privacy screen you can also choose **Privacy screen appearance**: **Default** shows the illustration, logo, and status, **Solid black** shows only a black screen, and **Custom image** shows the local picture you choose full screen on every display. You can preview, change, or clear the custom image; clearing restores the default screen, and a missing or damaged image also falls back to it.
 
 ## When a Windows PC cannot confirm the privacy screen
 

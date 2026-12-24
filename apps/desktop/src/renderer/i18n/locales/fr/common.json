@@ -3111,9 +3111,15 @@
         },
         "appearance": {
           "label": "Apparence de l'écran de confidentialité",
-          "hint": "Par défaut, l’illustration, le logo et l’état s’affichent. Noir uni n’affiche qu’un écran noir.",
+          "hint": "Par défaut, l’illustration, le logo et l’état s’affichent. Noir uni n’affiche qu’un écran noir. Image personnalisée affiche l’image choisie en plein écran sur tous les écrans.",
           "default": "Par défaut",
-          "black": "Noir uni"
+          "black": "Noir uni",
+          "custom": "Image personnalisée",
+          "customHint": "S’affiche en plein écran sur tous les écrans pendant l’écran de confidentialité.",
+          "customPreview": "Image personnalisée de l’écran de confidentialité",
+          "change": "Changer l’image",
+          "clear": "Effacer l’image",
+          "customImageInvalid": "Cette image n’a pas pu être utilisée. Choisissez une image PNG, JPEG ou WebP de 20 Mo maximum et de 40 000 000 pixels maximum."
         },
         "hintWindows": "Empêche la mise en veille de l’ordinateur pour inactivité. L’écran reste allumé quand des tâches de cet ordinateur sont en cours ou sur le point de démarrer. Sans tâche, il peut encore s’éteindre ou se verrouiller. En votre absence, un écran de confidentialité masque l’écran et l’IA peut continuer de travailler tant qu’il n’est pas verrouillé ; une touche ou un clic le verrouille.",
         "hintLinux": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",

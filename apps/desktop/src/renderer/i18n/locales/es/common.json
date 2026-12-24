@@ -3111,9 +3111,15 @@
         },
         "appearance": {
           "label": "Apariencia de la pantalla de privacidad",
-          "hint": "De forma predeterminada se muestran la ilustración, el logotipo y el estado. Negro sólido solo muestra una pantalla negra.",
+          "hint": "De forma predeterminada se muestran la ilustración, el logotipo y el estado. Negro sólido solo muestra una pantalla negra. Imagen personalizada muestra la imagen elegida a pantalla completa en todas las pantallas.",
           "default": "Predeterminada",
-          "black": "Negro sólido"
+          "black": "Negro sólido",
+          "custom": "Imagen personalizada",
+          "customHint": "Se muestra a pantalla completa en todas las pantallas mientras la pantalla de privacidad está activa.",
+          "customPreview": "Imagen personalizada de la pantalla de privacidad",
+          "change": "Cambiar imagen",
+          "clear": "Quitar imagen",
+          "customImageInvalid": "No se pudo usar esa imagen. Elige una imagen PNG, JPEG o WebP de hasta 20 MB y 40.000.000 píxeles."
         },
         "hintWindows": "Evita que el equipo entre en suspensión por inactividad. La pantalla se mantiene encendida mientras hay tareas de este equipo en ejecución o a punto de empezar. Sin tareas, aún puede apagarse o bloquearse. Cuando no estás, una pantalla de privacidad cubre la pantalla y la IA puede seguir trabajando mientras no esté bloqueada; al pulsar una tecla o hacer clic se bloquea.",
         "hintLinux": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
