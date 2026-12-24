@@ -81,7 +81,7 @@ import {
 import { isBotCandidateUnavailable } from '../botCandidateRecovery.js';
 import { computeModelGroupSwitchOffer } from '../../model-groups/switchOffer.js';
 import { createSessionRuntimeFallback } from '../sessionRuntimeFallback.js';
-import { applyPendingAgentSwitchIfIdle, capturePendingAgentSwitchForClear, clearPendingAgentSwitchIfUnchanged, createPendingAgentSwitchRegistry, performSessionAgentSwitch, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler.js';
+import { applyPendingAgentSwitchIfIdle, capturePendingAgentSwitchForClear, clearPendingAgentSwitchIfUnchanged, createPendingAgentSwitchRegistry, performSessionAgentSwitch, withdrawFailedAgentSwitch, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler.js';
 import * as delegationHistory from '../botDelegationHistory.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
@@ -296,6 +296,64 @@ it('retains a companion queue head when its explicit cross-engine target becomes
   await flush();
   expect(dispatched).toHaveBeenCalledExactlyOnceWith('codex');
   expect(pending.get(sid)).toBeUndefined();
+  expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
+});
+
+it.each([
+  { targetAgentKind: 'pi', configStaged: false },
+  { targetAgentKind: 'codex', configStaged: false },
+  { targetAgentKind: 'codex', configStaged: true },
+] as const)('retains input when withdrawing a failed switch from Pi to $targetAgentKind (automatic: $configStaged)', async ({ targetAgentKind, configStaged }) => {
+  const h = createHarness(), sid = 'withdraw-context-blocked-switch';
+  h.setAgentKind('pi');
+  const pending = createPendingAgentSwitchRegistry();
+  const row: AgentSwitchSessionRow = { id: sid, status: 'active',
+    agentKind: 'pi', model: 'old', providerId: 'old-provider', sdkSessionId: 'old-native',
+    remoteHostId: null, orcaRole: null };
+  const onPendingSwitchChanged = vi.fn();
+  const failure = Object.assign(new Error('cannot verify context usage'), { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+  const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+    enableFailedSwitchWithdrawal: true, pendingSwitches: pending, getSessionRow: async () => row,
+    getLiveSession: () => ({ isTurnRunning: () => false }),
+    assertModelRouteUsable: async () => { throw failure; },
+    selectSameAgentModel: async () => { throw failure; },
+    onPendingSwitchChanged,
+    closeSession: vi.fn(async () => {}), listMessagesForHandoff: async () => [],
+    applyAgentSwitchToDb: vi.fn(), setSessionProvider: vi.fn(), insertBoundaryMessage: vi.fn(),
+    applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(),
+    bootstrapSwitchedSession: vi.fn(), withCloseSuppressed: (_id, run) => run(),
+    log: { info: vi.fn(), warn: vi.fn() },
+  };
+  pending.set(sid, {
+    targetAgentKind, model: 'chosen', providerId: 'chosen-provider', configStaged,
+    ...(targetAgentKind === 'pi' ? { sameAgentSelection: true } : {}),
+  });
+  const acceptedSend = h.sendToAgent.getMockImplementation()!;
+  const dispatched = vi.fn();
+  h.sendToAgent.mockImplementation(async (...args) => {
+    await applyPendingAgentSwitchIfIdle(switchDeps, sid);
+    dispatched(row.model);
+    return acceptedSend(...args);
+  });
+
+  await h.coordinator.ensureQueueRestored(sid);
+  h.coordinator.enqueue(sid, makeItem('original-client', 'original input'));
+  await vi.waitFor(() => expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'queue-head' }));
+  const publish = vi.fn();
+  const token = onPendingSwitchChanged.mock.lastCall?.[1]?.withdrawalToken;
+  expect(await withdrawFailedAgentSwitch(pending, sid, token, publish)).toBe(true);
+  await flush();
+  expect(pending.get(sid)).toBeUndefined();
+  expect(publish).toHaveBeenCalledOnce();
+  expect(h.coordinator.getProjection(sid).pendingQueue).toMatchObject([{ clientId: 'original-client' }]);
+  expect(dispatched).not.toHaveBeenCalled();
+  expect(h.onUserMessagePersisted).not.toHaveBeenCalled();
+  expect(switchDeps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+
+  await h.coordinator.retryLastError(sid, 'original-client');
+  await vi.waitFor(() => expect(dispatched).toHaveBeenCalledExactlyOnceWith('old'));
+  await flush();
   expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
 });

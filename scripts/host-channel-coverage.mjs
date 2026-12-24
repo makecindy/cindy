@@ -36,6 +36,11 @@ export const OWNERSHIP_RULES = [
   ...invokeOwnership,
   ...deviceInvokeRules,
   {
+    owner: 'B', reason: '可信桌面窗口撤销本机失败的待切换意图，不改生效路由或输入队列',
+    kind: 'invoke', onlyModule: 'maker-ipc/register.ts',
+    channel: /^maker:withdraw-failed-agent-switch$/,
+  },
+  {
     owner: 'B', reason: '桌面窗口创建成员前按当前账号请求名称建议，不读取任务正文或写入会话',
     kind: 'invoke', onlyModule: 'maker-ipc/orcaWorkerLabelIpc.desktop.ts',
     channel: /^orca:suggest-worker-labels$/,

@@ -1619,6 +1619,7 @@ import {
   projectPendingModelGroupTarget,
   registerMakerSessionAgentSwitchHandler,
   relocateForFreshStart,
+  withdrawFailedAgentSwitch,
   settleSystemRouteSwitchIntent,
   type MakerSessionAgentSwitchHandlerDeps,
 } from './sessionAgentSwitchHandler.js';
@@ -14302,6 +14303,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = {
+    enableFailedSwitchWithdrawal: true,
     cancelPendingRemoteStart,
     readOwnerGeneration: () => getActiveAppSession().generation,
     resolveHandoffWindow: ({ sessionId, agent, model, providerId, agentDeviceId }) =>
@@ -14476,6 +14478,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
     agentInputCoordinatorHolder?.cancelLiveQuotaRecovery(sessionId);
     providerGroupService?.noteUserAction(sessionId);
+  });
+
+  ipcMain.handle(MAKER_INVOKE.WITHDRAW_FAILED_AGENT_SWITCH, async (event, sessionId: unknown, token: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (typeof sessionId !== 'string' || !sessionId || typeof token !== 'string' || token.length !== 36) {
+      throwIpcError('INVALID_PARAMS', 'A session ID and failed switch token are required');
+    }
+    const owner = captureDataOwnerBroadcastScope();
+    return withSendToSessionLock(sessionId, async () => {
+      if (!isDataOwnerBroadcastScopeCurrent(owner)) return false;
+      return withdrawFailedAgentSwitch(agentSwitchPending, sessionId, token, publishCanceledAgentSwitch);
+    });
   });
 
   async function waitForProviderGroupTurnIdle(sessionId: string): Promise<void> {

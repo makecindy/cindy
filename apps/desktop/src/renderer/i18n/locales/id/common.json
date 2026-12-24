@@ -18720,6 +18720,7 @@
         "overflowDescriptionRemote": "Konteks tugas jarak jauh ini sudah memakai {{used}} / {{total}} (sekitar {{pct}}%), jadi tidak bisa dialihkan dengan aman ke model berjendela kecil ini. Pertahankan model saat ini, atau mulai tugas baru sebelum memilih model ini."
       },
       "agentSwitch": {
+        "keepCurrentModel": "Pertahankan model saat ini",
         "engineNotReady": "Engine sudah dialihkan, tetapi engine baru gagal dimulai; akan dicoba ulang saat kamu mengirim pesan",
         "waitingForCompaction": "Menunggu pemadatan konteks sebelum mengganti model…",
         "failed": "Pengalihan engine gagal; tidak diterapkan",
