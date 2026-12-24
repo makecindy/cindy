@@ -75,6 +75,19 @@ describe('BlueBubbles local ingress', () => {
     ].join('\n'));
   });
 
+  it('preserves every fenced line after a multiline link', async () => {
+    const f = await fixture();
+    await f.im.sendMarkdownText(f.chat.guid, '[详情](\nhttps://example.org\n)\n```js\nfirst\nlast\n```\nend');
+    expect(f.send.mock.calls[0]![1]).toBe('详情 https://example.org\nfirst\nlast\nend');
+  });
+
+  it('keeps literal pipes and backslashes in inline code inside and outside tables', async () => {
+    const f = await fixture();
+    const text = '`a\\|b`\n\n| code | value |\n| --- | --- |\n| `a\\|b` | A\\|B |';
+    await f.im.commitFinal({ userId: f.chat.guid, terminal: 'done', text });
+    expect(f.send.mock.calls[0]![1]).toBe('a\\|b\n\ncode · value\na\\|b · A|B');
+  });
+
   it('formats final replies while leaving plain and direct deliveries intact', async () => {
     const f = await fixture();
     const raw = '# **Status** `a*b*`';

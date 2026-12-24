@@ -11,6 +11,7 @@ export function markdownToBlueBubblesText(markdown: string): string {
   const parts: string[] = [];
   const omittedLines = new Set<number>();
   const code = new Set<number>();
+  let collapsedLines = 0;
   let resourceEnd = 0;
   let cursor = 0;
   for (const [kind, token] of events) {
@@ -29,11 +30,11 @@ export function markdownToBlueBubblesText(markdown: string): string {
     switch (token.type) {
       case 'codeFencedFence':
       case 'setextHeadingLine':
-        omittedLines.add(token.start.line - 1);
+        omittedLines.add(token.start.line - 1 - collapsedLines);
         replace();
         break;
       case 'codeFlowValue':
-        code.add(token.start.line - 1);
+        code.add(token.start.line - 1 - collapsedLines);
         break;
       case 'atxHeadingSequence':
         replace();
@@ -48,6 +49,10 @@ export function markdownToBlueBubblesText(markdown: string): string {
       case 'autolinkMarker':
         replace();
         break;
+      case 'codeTextData':
+        // 表格拆列后会去掉一层竖线转义，先保护代码中的原始竖线。
+        replace(source.slice(start, end).replaceAll('|', '\\|'));
+        break;
       case 'escapeMarker':
         if (source[end] !== '|') replace();
         break;
@@ -55,6 +60,7 @@ export function markdownToBlueBubblesText(markdown: string): string {
         if (/[-+*]/.test(source[start]!)) replace('•');
         break;
       case 'resource':
+        collapsedLines += token.end.line - token.start.line;
         resourceEnd = end;
         replace(' ');
         break;
