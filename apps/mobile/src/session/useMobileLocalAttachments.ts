@@ -6,9 +6,9 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { retainComposerAttachmentFile } from './durableOutboxFiles';
 import * as ImagePicker from 'expo-image-picker';
-import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
+import { isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
-import { attachmentFailureDiagnostic, attachmentUploadFailureKey } from '@/session/attachmentUploadFailure';
+import { attachmentFailureDiagnostic, attachmentFailureMessage } from '@/session/attachmentUploadFailure';
 import { pickDeferredLibraryPhotos } from '@/session/deferredPhotoLibrary';
 import {
   MOBILE_MAX_ATTACHMENTS,
@@ -272,9 +272,8 @@ export function useMobileLocalAttachments(
           stage: 'composer',
         });
       }
-      const failureKey = attachmentUploadFailureKey(err);
       optionsRef.current.onError(
-        failureKey ? i18n.t(failureKey) : formatRemoteError(err),
+        attachmentFailureMessage(err, (key) => i18n.t(key)),
         { uploadLocalId: localId },
       );
     },
@@ -466,7 +465,7 @@ export function useMobileLocalAttachments(
       unclaimedPickerUris = unclaimedPickerUris.slice(limit);
       optionsRef.current.onPicked?.();
     } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
+      if (isAttachmentScopeActive()) optionsRef.current.onError(attachmentFailureMessage(err, (key) => t(key)));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'ImagePicker');
       endPick();
@@ -523,7 +522,7 @@ export function useMobileLocalAttachments(
       unclaimedPickerUris = unclaimedPickerUris.slice(1);
       optionsRef.current.onPicked?.();
     } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
+      if (isAttachmentScopeActive()) optionsRef.current.onError(attachmentFailureMessage(err, (key) => t(key)));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'DocumentPicker');
       endPick();
@@ -569,7 +568,7 @@ export function useMobileLocalAttachments(
         };
       }), { token: optionsRef.current.getAccessToken() }, replacesPastePlaceholder);
     } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
+      if (isAttachmentScopeActive()) optionsRef.current.onError(attachmentFailureMessage(err, (key) => t(key)));
     }
   };
 

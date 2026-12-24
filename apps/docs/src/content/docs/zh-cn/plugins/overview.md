@@ -6,11 +6,14 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/components/sidebar/SidebarNavigationCustomize.tsx"
   - "apps/desktop/src/renderer/components/sidebar/SidebarTopNav.tsx"
+  - "apps/desktop/src/renderer/features/plugin/audience/PluginAudiencePicker.tsx"
+  - "apps/desktop/src/renderer/features/plugin/audience/ImportAudienceEmails.tsx"
+  - "apps/desktop/src/renderer/features/plugin/audience/audienceEmailImport.ts"
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "docs/native-plugins-troubleshooting.md"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+verified: 2026-12-24
+verifiedRevision: 6d42a675787c9ddb1896aa755f147a135e2a057c
 ---
 
 1. 在侧边栏打开 **插件**，进入 **插件市场**。你可以按用途（如「创作设计」）筛选，再选「官方」或「社区」，也可以搜索服务名称。打开详情查看所需权限，然后安装。
@@ -27,6 +30,12 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 3. 要让插件回到原来的位置，在 **自定义** 中再次点它旁边的图钉，再点 **完成**。点 **取消** 保留已保存的布局。点 **恢复默认** 后再点 **完成**，可清除所有固定项并恢复默认侧栏布局。
 
 暂时不可用的插件会保留固定设置；新增固定项需要腾出位置时，才会移除它的固定设置。
+
+## 给企业插件批量添加可见成员
+
+在桌面端发布企业插件时，或在已发布的插件详情里修改**可见范围**时，选择**指定部门和成员**。已有选择时，先点**添加**。点**批量导入邮箱**，粘贴邮箱列表或选择不超过 1 MB 的 CSV、XLSX 文件。Excel 只读取第一个工作表。表格有多列时，把目标列命名为「邮箱」或「Email」。
+
+核对预览里的新增地址和跳过的项目。邮箱总数不能超过 500 个。点**添加**后，原有部门和成员仍会保留。确认选择，再保存或确认发布。以后用这些邮箱加入组织的成员也能看到插件。
 
 ## 让 Cindy 卸载插件
 

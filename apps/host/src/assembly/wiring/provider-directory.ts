@@ -1,3 +1,6 @@
+import { readDeviceProviderCatalog } from '../../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
+import { isProviderShareAgentDeviceId } from '../../../../desktop/src/shared/providerShare.js';
+import type { createHostDeviceLink } from '../../device-link.js';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
@@ -29,4 +32,28 @@ export function wireProviderDirectory(services: ProviderDirectoryServices) {
       return directory.read(input, { ...scope, registerReplyCheck: caller.registerReplyCheck });
     },
   };
+}
+
+export function readHostRemoteContextWindowCatalog(
+  services: ProviderDirectoryServices,
+  link: Pick<ReturnType<typeof createHostDeviceLink>, 'invokeRemoteWorker'>,
+  deviceId: string,
+) {
+  return readDeviceProviderCatalog(
+    async (peer, channel, args) => {
+      if (!isProviderShareAgentDeviceId(peer)) return link.invokeRemoteWorker(peer, channel, args);
+      const directory = directories.get(services);
+      if (!directory) throw new Error('SHARE_CATALOG_UNAVAILABLE');
+      const result = await directory.read(catalogOptions(args), {
+        signal: AbortSignal.timeout(15_000),
+        assertCurrent() {
+          if (directories.get(services) !== directory) throw new Error('SHARE_CATALOG_UNAVAILABLE');
+        },
+      }, peer);
+      const share = result.ready ? result.shares.find(row => row.agentDeviceId === peer) : undefined;
+      if (share?.status !== 'active' || !share.catalog) throw new Error('SHARE_CATALOG_UNAVAILABLE');
+      return { ok: true, result: share.catalog };
+    },
+    deviceId,
+  );
 }

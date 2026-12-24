@@ -7,6 +7,7 @@ import {
   type DeviceLinkClientOptions, type InvokeResultPayload, type ProviderShareReceived, type RoutedDeviceLinkClient,
 } from '@cindy/device-link';
 import { AgentNetSharingClient, AgentNetSharingError, AgentNetSharingTransport,
+  isAgentNetDelegationExpired, isAgentNetGuestAuthRejection,
   type AgentNetAppSocket, type SharingExecutorInput } from '@cindy/agent-net';
 import { identityFromSeed, signature, verifyCertificate, verifyDelegation, type Identity } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
@@ -57,6 +58,8 @@ const UNSUPPORTED_COOLDOWN_MS = LINKED_JOIN_LIMITS.unsupportedCooldownMs;
 const TRANSIENT_BACKOFF_LADDER_MS = LINKED_JOIN_LIMITS.transientBackoffLadderMs;
 const HOST_RECONNECT_WAKE_FLOOR_MS = LINKED_JOIN_LIMITS.hostReconnectWakeFloorMs;
 const CONFIRMED_NOT_FOUND_LIMIT = 2;
+const AUTH_REJECT_LIMIT = 2;
+const STABLE_LINKED_CONNECTION_MS = 60_000;
 const RELINK_ON_HOST_UNAVAILABLE_STREAK = LINKED_JOIN_LIMITS.relinkOnHostUnavailableStreak;
 const RELINK_MIN_INTERVAL_MS = LINKED_JOIN_LIMITS.relinkMinIntervalMs;
 const LINK_NEXT_SHARE_PACING_MS = LINKED_JOIN_LIMITS.linkNextSharePacingMs;
@@ -111,6 +114,7 @@ interface State {
   vault: VaultFile;
   guard(): void;
   live: Map<string, Live>;
+  authRejectFailures: Map<string, number>;
   business: Map<string, AgentNetSharingClient>;
   cooldown: Map<string, CooldownEntry>;
   attemptAt: Map<string, number>;
@@ -209,7 +213,7 @@ function retire(s: State): void {
   clearRetryTimer(s);
   for (const live of s.live.values()) stopLive(live);
   for (const client of s.business.values()) client.close();
-  s.live.clear(); s.business.clear();
+  s.live.clear(); s.authRejectFailures.clear(); s.business.clear();
   hostDelegationCache.clear();
 }
 function owner(): State {
@@ -222,7 +226,7 @@ function owner(): State {
       || isAppSessionBoundaryPending() || getClientEndpoint('authApiBaseUrl') !== auth) throw new Error('AGENT_NET_OWNER_CHANGED');
   };
   const file = relayDataPath('agent-net', 'linked-shares-v1.enc');
-  state = { key, file, vault: readVault(file), guard, live: new Map(), business: new Map(),
+  state = { key, file, vault: readVault(file), guard, live: new Map(), authRejectFailures: new Map(), business: new Map(),
     cooldown: new Map(), attemptAt: new Map(), hostDevices: new Map(), hostOnline: new Map(),
     notedExecutors: new Map(), guestPersistedAt: new Map(), lastTouchSaveAt: 0, lastPoll: null, linking: null, retryTimer: null };
   return state;
@@ -945,9 +949,37 @@ function guestEligible(): boolean {
     && !!officialAgentNetBase() && !agentNetRequiresEncryption() && secureStorageAvailable();
 }
 
+function linkedAuthRejectKey(link: Pick<JoinedLink, 'shareId' | 'memberId' | 'seed'>): string {
+  return JSON.stringify([link.shareId, link.memberId, link.seed]);
+}
+function clearLinkedAuthRejectsForShare(s: State, shareId: string): void {
+  const prefix = JSON.stringify([shareId]).slice(0, -1) + ',';
+  for (const key of [...s.authRejectFailures.keys()]) {
+    if (key.startsWith(prefix)) s.authRejectFailures.delete(key);
+  }
+}
+function recordLinkedAuthReject(s: State, live: Live): boolean {
+  if (s.live.get(live.link.shareId) !== live) return false;
+  const key = linkedAuthRejectKey(live.link);
+  const next = (s.authRejectFailures.get(key) ?? 0) + 1;
+  s.authRejectFailures.delete(key);
+  while (s.authRejectFailures.size >= MAX_LINKS * 2) {
+    const oldest = s.authRejectFailures.keys().next().value;
+    if (oldest === undefined) break;
+    s.authRejectFailures.delete(oldest);
+  }
+  s.authRejectFailures.set(key, next);
+  if (next >= AUTH_REJECT_LIMIT) {
+    noteLeaseFailure(s, live, new AgentNetSharingError(403, 'GRANT_INVALID'));
+    return true;
+  }
+  live.transientFailures += 1;
+  return false;
+}
 function forgetJoined(s: State, shareId: string, cooldownMs?: number): void {
   const live = s.live.get(shareId);
   if (live) { stopLive(live); s.live.delete(shareId); }
+  clearLinkedAuthRejectsForShare(s, shareId);
   if (cooldownMs) {
     const now = Date.now();
     s.attemptAt.set(shareId, now);
@@ -1100,18 +1132,41 @@ function install(s: State, link: JoinedLink): void {
       }
       let api: AgentNetClient;
       let socket: AgentNetAppSocket;
+      let handshakeInFlight = true;
+      let replacing = false;
+      let relayAuthRejected = false;
+      let connectedAt = 0;
       try {
         guard();
         live.transientFailures = 0; live.notFoundFailures = 0; live.hostUnavailableStreak = 0; live.serverRetryUntil = 0;
         api = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, { fetch: outboundFetch,
           createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options),
           mediaRoute: desktopAgentNetMediaRoute(route.server) });
-        socket = await openScopedAgentNetAppSocket(api, guard); guard();
+        socket = await openScopedAgentNetAppSocket(api, guard, (closeCode, _serverReason, _localReason, grant) => {
+          if ([4401, 4403, 4408, 4410].includes(closeCode)) {
+            const grantCurrent = lease.invalidate(grant);
+            if (grantCurrent && !handshakeInFlight && !replacing && !relayAuthRejected && [4401, 4403, 4410].includes(closeCode)) {
+              if (connectedAt > 0 && Date.now() - connectedAt >= STABLE_LINKED_CONNECTION_MS) {
+                s.authRejectFailures.delete(linkedAuthRejectKey(link));
+              }
+              relayAuthRejected = true;
+              recordLinkedAuthReject(s, live);
+            }
+          }
+        }); guard();
       } catch (error) {
+        handshakeInFlight = false;
         live.connecting = false;
         resolveSocketWaiters(live, null);
+        if (!ownerChanged(error) && (isAgentNetGuestAuthRejection(error) || isAgentNetDelegationExpired(error))) {
+          lease.invalidate(delegation);
+          if (isAgentNetGuestAuthRejection(error)) recordLinkedAuthReject(s, live);
+          else if (s.live.get(link.shareId) === live) live.transientFailures += 1;
+        }
         throw error;
       }
+      handshakeInFlight = false;
+      connectedAt = Date.now();
       live.connecting = false;
       live.api = api; live.socket = socket;
       resolveSocketWaiters(live, socket);
@@ -1128,15 +1183,34 @@ function install(s: State, link: JoinedLink): void {
         renewal.unref();
       };
       const renew = async () => {
+        let attemptedDelegation: Delegation | undefined;
         try {
           guard(); if (ended || live.socket !== socket) return;
           const next = await lease.acquire(); guard(); if (ended || live.socket !== socket) return;
+          attemptedDelegation = next;
           const nextClient = new AgentNetClient(route.server, identity, next.issuerCertificate, route.rootPublicKey, next, api.transport);
-          await socket.replaceClient(nextClient); guard();
+          replacing = true;
+          await socket.replaceClient(nextClient);
+          replacing = false;
+          guard();
           live.api = nextClient; live.transientFailures = 0; live.notFoundFailures = 0; live.hostUnavailableStreak = 0; live.serverRetryUntil = 0;
+          s.authRejectFailures.delete(linkedAuthRejectKey(link));
           schedule(false);
         } catch (error) {
-          if (ended || live.socket !== socket || ownerChanged(error)) return;
+          replacing = false;
+          if (ownerChanged(error)) return;
+          if (isAgentNetGuestAuthRejection(error) || isAgentNetDelegationExpired(error)) {
+            lease.invalidate(attemptedDelegation ?? live.api?.delegation);
+            if (s.live.get(link.shareId) !== live) return;
+            if (isAgentNetGuestAuthRejection(error)) {
+              if (recordLinkedAuthReject(s, live)) return;
+            } else {
+              live.transientFailures += 1;
+            }
+            if (!ended && live.socket === socket) schedule(true);
+            return;
+          }
+          if (ended || live.socket !== socket) return;
           const outcome = noteLeaseFailure(s, live, error);
           if (outcome === 'transient' && s.live.get(link.shareId) === live) schedule(true);
         }
@@ -1151,6 +1225,9 @@ function install(s: State, link: JoinedLink): void {
       schedule(false);
       socket.once('close', () => {
         ended = true; if (renewal) clearTimeout(renewal);
+        if (!relayAuthRejected && connectedAt > 0 && Date.now() - connectedAt >= STABLE_LINKED_CONNECTION_MS) {
+          s.authRejectFailures.delete(linkedAuthRejectKey(link));
+        }
         live.wakeRenew = undefined;
         if (live.socket === socket) {
           live.socket = undefined; live.api = undefined;
@@ -1362,6 +1439,7 @@ async function linkOne(s: State, share: ProviderShareReceived, invoke: ShareInvo
     throw error;
   }
   s.cooldown.delete(share.shareId);
+  clearLinkedAuthRejectsForShare(s, share.shareId);
   log.info(`share ${short(share.shareId)} moves to Agent-Net`);
   install(s, link);
 }

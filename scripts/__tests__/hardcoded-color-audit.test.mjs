@@ -10,7 +10,7 @@ import { findBareColors, matchBareColors } from '../shared/hardcoded-color-match
 import { addedLines, inspectFile, readExemptions, validateExemptions, objectPathAt, audit } from '../hardcoded-color-audit.mjs';
 import { classifyDesignLayer, reportDesignLayers } from '../shared/design-layer-report.mjs';
 import { resolvePosixShell } from '../lib/posix-shell.mjs';
-import { HOST_SHARD_COUNTS, hostMatrix } from '../ci-changes.mjs';
+import { HOST_SHARD_COUNTS, hostMatrix, hostTargetedMatrix } from '../ci-changes.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const exemptions = readExemptions(root);
 const renderer = 'apps/desktop/src/renderer/';
@@ -366,8 +366,9 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
     $LINUX_MOBILE_UNIT_RESULT: 'success',
     $PACKAGES_UNIT_REQUIRED: 'true',
     $LINUX_PACKAGES_UNIT_RESULT: 'success',
-    $HOST_REQUIRED: 'true',
+    $HOST_MODE: 'full',
     $HOST_REGRESSIONS_RESULT: 'success',
+    $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
   };
   const renderVerify = (overrides) =>
     Object.entries({ ...verifyDefaults, ...overrides }).reduce((acc, [k, v]) => acc.replaceAll(k, v), summary.run);
@@ -390,12 +391,21 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
       assert.equal(aggregate.status === 0, result === 'success', `${target}=${result}`);
     }
   }
-  for (const required of ['true', 'false', '']) {
-    for (const hosts of ['success', 'failure', 'cancelled', 'skipped']) {
-      const aggregate = runBash(renderVerify({ $HOST_REQUIRED: required, $HOST_REGRESSIONS_RESULT: hosts }));
-      if (!aggregate) return t.skip('Git Bash is unavailable on this host');
-      const hostOk = (required === 'true' && hosts === 'success') || (required === 'false' && hosts === 'skipped');
-      assert.equal(aggregate.status === 0, hostOk, `host required=${required} result=${hosts}`);
+  for (const mode of ['full', 'targeted', 'none', '']) {
+    for (const fullRes of ['success', 'failure', 'cancelled', 'skipped']) {
+      for (const targetedRes of ['success', 'failure', 'skipped']) {
+        const aggregate = runBash(renderVerify({
+          $HOST_MODE: mode,
+          $HOST_REGRESSIONS_RESULT: fullRes,
+          $HOST_REGRESSIONS_TARGETED_RESULT: targetedRes,
+        }));
+        if (!aggregate) return t.skip('Git Bash is unavailable on this host');
+        const hostOk =
+          (mode === 'full' && fullRes === 'success' && targetedRes === 'skipped') ||
+          (mode === 'targeted' && fullRes === 'skipped' && targetedRes === 'success') ||
+          (mode === 'none' && fullRes === 'skipped' && targetedRes === 'skipped');
+        assert.equal(aggregate.status === 0, hostOk, `host mode=${mode} full=${fullRes} targeted=${targetedRes}`);
+      }
     }
   }
   const docsOnly = {
@@ -416,8 +426,9 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
     $LINUX_MOBILE_UNIT_RESULT: 'skipped',
     $PACKAGES_UNIT_REQUIRED: 'false',
     $LINUX_PACKAGES_UNIT_RESULT: 'skipped',
-    $HOST_REQUIRED: 'false',
+    $HOST_MODE: 'none',
     $HOST_REGRESSIONS_RESULT: 'skipped',
+    $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
   };
   const docsPass = runBash(renderVerify(docsOnly));
   if (!docsPass) return t.skip('Git Bash is unavailable on this host');
@@ -548,14 +559,30 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     'linux-mobile-unit',
     'linux-packages-unit',
     'host-regressions',
+    'host-regressions-targeted',
   ]);
   const host = workflow.jobs['host-regressions'];
   assert.equal(host.needs, 'changes');
-  assert.equal(host.if, "needs.changes.outputs.host == 'true'");
+  assert.equal(host.if, "needs.changes.outputs.host_mode == 'full'");
   assert.equal(host['continue-on-error'], undefined);
   assert.equal(host.strategy['fail-fast'], false);
   assert.equal(host.strategy.matrix, '${{ fromJSON(needs.changes.outputs.host_matrix) }}');
+  assert.equal(workflow.jobs.changes.outputs.host_mode, '${{ steps.changes.outputs.host_mode }}');
+  assert.equal(workflow.jobs.changes.outputs.host_files_json, '${{ steps.changes.outputs.host_files_json }}');
   assert.equal(workflow.jobs.changes.outputs.host_matrix, '${{ steps.changes.outputs.host_matrix }}');
+  assert.equal(workflow.jobs.changes.outputs.host_targeted_matrix, '${{ steps.changes.outputs.host_targeted_matrix }}');
+  const hostTargeted = workflow.jobs['host-regressions-targeted'];
+  assert.equal(hostTargeted.needs, 'changes');
+  assert.equal(hostTargeted.if, "needs.changes.outputs.host_mode == 'targeted'");
+  assert.equal(hostTargeted['continue-on-error'], undefined);
+  assert.equal(hostTargeted.strategy['fail-fast'], false);
+  assert.equal(hostTargeted.strategy.matrix, '${{ fromJSON(needs.changes.outputs.host_targeted_matrix) }}');
+  assert.equal(hostTargeted.env.XDT_CI_HOST_FILES_JSON, '${{ needs.changes.outputs.host_files_json }}');
+  assert.deepEqual(JSON.parse(hostTargetedMatrix({ macos: false })).os, ['ubuntu-latest', 'windows-latest']);
+  assert.deepEqual(JSON.parse(hostTargetedMatrix({ macos: true })).os, ['ubuntu-latest', 'windows-latest', 'macos-latest']);
+  assert.equal(hostTargeted.steps.find(s => s.name === 'Run targeted Host regressions')?.run, 'pnpm --filter @cindy/host test:files');
+  assert.equal(hostTargeted.steps.find(s => s.name === 'Typecheck Host')?.if, "matrix.os == 'ubuntu-latest'");
+  assert.equal(hostTargeted.steps.find(s => s.name === 'Typecheck Host')?.run, 'pnpm --filter @cindy/host typecheck');
   assert.deepEqual(Object.keys(HOST_SHARD_COUNTS), ['ubuntu-latest', 'windows-latest', 'macos-latest']);
   for (const macos of [true, false]) {
     const hostLegs = JSON.parse(hostMatrix({ macos })).include;
@@ -676,8 +703,9 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     $LINUX_MOBILE_UNIT_RESULT: 'skipped',
     $PACKAGES_UNIT_REQUIRED: 'false',
     $LINUX_PACKAGES_UNIT_RESULT: 'skipped',
-    $HOST_REQUIRED: 'false',
+    $HOST_MODE: 'none',
     $HOST_REGRESSIONS_RESULT: 'skipped',
+    $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
   };
   assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {})).status, 0);
   assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, { $VERIFY_GUARDS_RESULT: 'failure' })).status, 0);
@@ -691,6 +719,26 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     $DESKTOP_UNIT_MODE: 'unknown',
     $LINUX_UNIT_SHARDS_RESULT: 'skipped',
     $LINUX_DESKTOP_TARGETED_RESULT: 'skipped',
+  })).status, 0);
+  assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+    $HOST_MODE: 'full',
+    $HOST_REGRESSIONS_RESULT: 'success',
+    $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
+  })).status, 0);
+  assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+    $HOST_MODE: 'targeted',
+    $HOST_REGRESSIONS_RESULT: 'skipped',
+    $HOST_REGRESSIONS_TARGETED_RESULT: 'success',
+  })).status, 0);
+  assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+    $HOST_MODE: 'targeted',
+    $HOST_REGRESSIONS_RESULT: 'skipped',
+    $HOST_REGRESSIONS_TARGETED_RESULT: 'failure',
+  })).status, 0);
+  assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+    $HOST_MODE: 'unknown',
+    $HOST_REGRESSIONS_RESULT: 'skipped',
+    $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
   })).status, 0);
 });
 

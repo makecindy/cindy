@@ -104,7 +104,7 @@ import {
 import { useMainListEntries } from '../../hooks/useMainListEntries';
 import { useProjectOrderHold } from '../../hooks/useProjectOrderHold';
 import { applyProjectOrderHold } from '../../lib/projectOrderHold';
-import { sidebarPriorityContext, useSidebarRunningActivity } from '../../lib/sidebarPriorityContext';
+import { sidebarPriorityContext, useRemoteActiveWorkerLinks, useSidebarRunningActivity } from '../../lib/sidebarPriorityContext';
 import { useViewedPriorityHold } from '../../hooks/useViewedPriorityHold';
 import { projectKeyComparisonKey } from '../../lib/projectGrouping';
 import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
@@ -484,6 +484,7 @@ export function ProjectsSection({
   const urgentSet = useSessionAttentionUrgencySet();
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
+  const remoteWorkerLinks = useRemoteActiveWorkerLinks();
   const collapsedAttentionToneFor = useCallback(
     (sessions: readonly Session[]) =>
       resolveCollapsedProjectAttentionTone({
@@ -542,6 +543,7 @@ export function ProjectsSection({
     dialogues,
     unclassified,
     remoteActivityRevision,
+    remoteWorkerLinks,
   ]);
   const hold = useViewedPriorityHold(
     viewedPriorityHold,

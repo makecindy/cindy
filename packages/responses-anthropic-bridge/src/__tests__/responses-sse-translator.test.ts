@@ -318,6 +318,33 @@ describe('Anthropic SSE → Responses translation', () => {
     }));
   });
 
+  it('fails unrelated JSON envelopes without promoting their payload to message output', () => {
+    for (const value of [
+      {}, { type: 'list', data: [] },
+      { type: 'message_start', message: { type: 'message', content: [] } },
+      { type: 'message_batch', processing_status: 'in_progress', content: [{ type: 'text', text: 'not a reply' }] },
+      { type: 'message', content: null },
+    ]) {
+      const events = translator().pushJson(value);
+      expect(events.map((event) => (event as { type: string }).type)).toEqual([
+        'response.created', 'response.in_progress', 'response.failed',
+      ]);
+    }
+  });
+
+  it('keeps content arrays from untyped gateways and valid empty Messages distinct from errors', () => {
+    for (const message of [
+      { id: 'msg_legacy', content: [{ type: 'text', text: 'legacy' }], stop_reason: 'end_turn' },
+      { id: 'msg_empty', type: 'message', content: [], stop_reason: 'end_turn' },
+    ]) {
+      expect(translator().pushJson(message).at(-1)).toMatchObject({ type: 'response.completed' });
+    }
+    expect(translator().pushJson({ type: 'message', content: [], stop_reason: 'refusal' }).at(-1))
+      .toMatchObject({ type: 'response.incomplete', response: { incomplete_details: { reason: 'content_filter' } } });
+    expect(translator().pushJson({ type: 'error', error: { message: 'provider detail' } }).at(-1))
+      .toMatchObject({ type: 'response.failed', response: { error: { message: 'provider detail' } } });
+  });
+
   it('starts the Responses lifecycle before reporting an upstream error frame', () => {
     const events = new AnthropicSseTranslator('claude', {
       byWireName: new Map(),
