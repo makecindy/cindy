@@ -163,6 +163,7 @@ vi.mock('../../../maker-ipc/botDefaultProvisioning.js', () => ({
   },
 }));
 vi.mock('electron', () => ({
+  safeStorage: { isEncryptionAvailable: () => false },
   app: {
     getPath: vi.fn(() => h.userDataDir),
     getAppPath: () => resolve(__dirname, '../../../../..'),
@@ -3075,6 +3076,33 @@ describe('Bot canonical Session lifecycle', () => {
       if (!moved.ok) throw new Error(moved.message);
       expect(moved.sessionId).not.toBe(lane.sessionId);
       expect(effort(moved.sessionId)).toBe('max');
+    } finally {
+      modelSettings.setBotModelGroupPreview(null);
+    }
+  });
+
+  it.each([
+    { name: 'the chosen effort is used', supported: true, first: 'max', changed: 'low', second: 'low' },
+    { name: 'the source does not offer the chosen effort', supported: false, first: 'high', changed: 'low', second: 'high' },
+  ])('keeps one group lane across messages when $name on a source route', async ({ supported, first, changed, second }) => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    modelSettings.setBotModelGroupPreview(async (_groupId, pick) => (
+      { harness: 'codex', model: 'gpt', providerId: 'openai', effort: supported ? pick?.savedEffort ?? '' : '', fastMode: false }));
+    const effort = (id: string) => (h.sqlite!.prepare('SELECT effort FROM sessions WHERE id = ?').get(id) as { effort: string | null }).effort;
+    const ensure = (chosen: string) => ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 },
+      modelRoute: { agentKind: 'codex', model: 'gpt', providerId: 'openai', effort: chosen, modelGroup: 'src:openai' },
+    });
+    try {
+      const lane = await ensure('max');
+      if (!lane.ok) throw new Error(lane.message);
+      expect(effort(lane.sessionId)).toBe(first);
+      expect(await ensure('max')).toMatchObject({ ok: true, sessionId: lane.sessionId, created: false });
+      expect(await ensure('max')).toMatchObject({ ok: true, sessionId: lane.sessionId, created: false });
+      const next = await ensure(changed);
+      if (!next.ok) throw new Error(next.message);
+      expect(next.created).toBe(supported);
+      expect(effort(next.sessionId)).toBe(second);
     } finally {
       modelSettings.setBotModelGroupPreview(null);
     }

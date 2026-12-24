@@ -2229,6 +2229,8 @@
       "tasks": "Tâches",
       "tokenUnit": "jetons",
       "noTasksToday": "Aucune tâche aujourd'hui",
+      "pinPanel": "Épingler la carte",
+      "unpinPanel": "Désépingler la carte",
       "tabUnread": "Non lues",
       "tabOngoing": "En cours",
       "tabUsage": "Consommation du jour",
@@ -2775,19 +2777,6 @@
       },
       "title": "Apparence",
       "modeLabel": "Mode d'apparence",
-      "limitedAppearance": {
-        "label": "Effets d’interface",
-        "mascot": "Chat festif",
-        "options": {
-          "off": "Aucun",
-          "christmas": "Noël blanc"
-        },
-        "menu": {
-          "hideMascot": "Masquer le chat",
-          "closeAll": "Tout désactiver",
-          "openSettings": "Ouvrir les réglages d’apparence"
-        }
-      },
       "appIcon": {
         "label": "Icône du Dock",
         "description": "Choisissez l’icône utilisée par l’app dans le Dock",
@@ -3119,6 +3108,12 @@
           "label": "Afficher l'écran de confidentialité après",
           "hint": "Durée sans toucher le clavier ni la souris avant d'afficher l'écran de confidentialité. Par défaut, le délai d'extinction de l'écran du système.",
           "system": "Délai d’extinction"
+        },
+        "appearance": {
+          "label": "Apparence de l'écran de confidentialité",
+          "hint": "Par défaut, l’illustration, le logo et l’état s’affichent. Noir uni n’affiche qu’un écran noir.",
+          "default": "Par défaut",
+          "black": "Noir uni"
         },
         "hintWindows": "Empêche la mise en veille de l’ordinateur pour inactivité. L’écran reste allumé quand des tâches de cet ordinateur sont en cours ou sur le point de démarrer. Sans tâche, il peut encore s’éteindre ou se verrouiller. En votre absence, un écran de confidentialité masque l’écran et l’IA peut continuer de travailler tant qu’il n’est pas verrouillé ; une touche ou un clic le verrouille.",
         "hintLinux": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
@@ -3884,7 +3879,8 @@
             "hint": "Choisissez le format de message implémenté par le service ASR.",
             "ariaLabel": "Protocole de l'ASR en temps réel personnalisé",
             "openai": "Transcription OpenAI",
-            "qwen": "ASR en temps réel Qwen"
+            "qwen": "ASR en temps réel Qwen",
+            "openaiHttpBatch": "Lot HTTP compatible OpenAI"
           },
           "websocketUrl": {
             "label": "URL WebSocket",
@@ -3895,7 +3891,8 @@
           "model": {
             "label": "Modèle ASR",
             "hint": "Le modèle de reconnaissance vocale exact accepté par ce service.",
-            "placeholder": "ID du modèle de reconnaissance vocale"
+            "placeholder": "ID du modèle de reconnaissance vocale",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "Clé API ASR",
@@ -3906,7 +3903,25 @@
             "savedPlaceholder": "Clé enregistrée : saisissez une nouvelle valeur pour la remplacer",
             "clear": "Supprimer la clé"
           },
-          "save": "Enregistrer le service vocal"
+          "save": "Enregistrer le service vocal",
+          "httpBatchNotice": "Appelle un endpoint compatible OpenAI POST /v1/audio/transcriptions à la fin de l’enregistrement. Vous pouvez saisir une URL et une clé dédiées ou réutiliser un fournisseur compatible déjà configuré.",
+          "providerSource": {
+            "label": "Source de connexion",
+            "hint": "Saisissez une URL HTTP et une clé dédiées ou réutilisez un fournisseur compatible OpenAI configuré.",
+            "ariaLabel": "Source de connexion ASR HTTP par lots personnalisée",
+            "standalone": "URL et clé API dédiées",
+            "standaloneHint": "Utilise l’URL et la clé API chiffrée localement configurées ci-dessous",
+            "unsupported": "Ce fournisseur de modèles ne prend pas en charge la transcription HTTP par lots.",
+            "missingKey": "Aucune clé API n’est enregistrée pour ce fournisseur de modèles.",
+            "unavailable": "Le fournisseur sélectionné est indisponible ou n’est plus configuré.",
+            "activeEndpoint": "Réutilisation des identifiants et de l’adresse du fournisseur sélectionné : {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "URL de base ou URL de l’endpoint",
+            "hint": "Saisissez une URL de base https:// (http:// uniquement en boucle locale) ou l’URL complète /v1/audio/transcriptions. /v1 n’est pas dupliqué.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Saisissez une URL https:// valide (http:// uniquement en boucle locale) sans identifiants, #fragment ni paramètres de requête non pris en charge."
+          }
         },
         "credential": {
           "gatewayKey": "Nécessite que votre passerelle IA prenne en charge cette route ASR en temps réel",
@@ -3920,7 +3935,8 @@
           "elevenlabsMissing": "Aucune clé ElevenLabs configurée (variable d'environnement) ; ce modèle est indisponible.",
           "customAsrConfigMissing": "Complétez et enregistrez les paramètres du service ASR en temps réel avant de lancer la saisie vocale.",
           "customAsrKeyMissing": "Ajoutez et enregistrez une clé API pour le service ASR en temps réel personnalisé.",
-          "codexRealtimeUnsupported": "La connexion Codex ne peut pas être utilisée pour la reconnaissance vocale en temps réel. Choisissez un service ASR pris en charge."
+          "codexRealtimeUnsupported": "La connexion Codex ne peut pas être utilisée pour la reconnaissance vocale en temps réel. Choisissez un service ASR pris en charge.",
+          "customAsrProviderUnavailable": "Le fournisseur de modèles sélectionné est indisponible ou ne prend pas en charge la transcription HTTP par lots."
         },
         "manageProviders": "Ouvrir les fournisseurs de modèles",
         "reset": "Réinitialiser",
@@ -5262,6 +5278,7 @@
             "defaultBadge": "Par défaut",
             "sliderAria": "Ajuster le seuil de compactage automatique",
             "restoreAria": "Rétablir le ratio de compactage automatique par défaut",
+            "codexCeiling": "Codex limite le seuil de compression automatique à {{max}} % de la fenêtre de contexte totale.",
             "nativeValue": "Natif du moteur"
           },
           "antigravityHydrogenDescription": "Conçu pour le développement au quotidien et l’exécution rapide.",
@@ -5771,7 +5788,13 @@
         "manualAdd": "Ajouter un modèle manuellement",
         "manualId": "ID du modèle",
         "saveProvider": "Enregistrer le fournisseur",
-        "removeModel": "Retirer le modèle"
+        "removeModel": "Retirer le modèle",
+        "manualContextWindow": "Limite de contexte (facultatif)",
+        "manualContextWindowHint": "Saisissez le nombre de tokens ou utilisez K ou M selon la capacité réelle du modèle. Laissez vide si inconnue.",
+        "manualContextWindowUnverified": "Fenêtre de contexte non vérifiée",
+        "manualContextWindowUnverifiedHint": "La fenêtre de contexte n’est pas vérifiée. Vous pouvez la renseigner ici ou plus tard dans « Paramètres avancés » du modèle.",
+        "editContextWindow": "Définir la limite",
+        "manualContextWindowValue": "Limite de contexte : {{tokens}} tokens"
       },
       "byok": {
         "managed": "Géré par votre organisation",
@@ -7175,6 +7198,7 @@
           "noAuthDb": "Aucune donnée de connexion du navigateur à copier n'a été trouvée. Connectez-vous d'abord dans votre navigateur habituel, ou désactivez « Utiliser mes connexions du navigateur » et connectez-vous dans le navigateur de l'Agent.",
           "copyFailed": "Impossible de copier vos connexions du navigateur. Quittez complètement votre navigateur habituel et réessayez, ou désactivez « Utiliser mes connexions du navigateur ».",
           "headlessForbidden": "Vos connexions du navigateur ne peuvent pas être utilisées lorsque le navigateur de l'Agent s'exécute en mode headless.",
+          "statusUnavailable": "Le service du navigateur est indisponible. Réessayez.",
           "stopFailed": "Fermez complètement le navigateur de l'Agent, puis réessayez.",
           "appBoundEncryptionUnsupported": "Windows protège ces connexions du navigateur par le chiffrement App-Bound Encryption : Cindy ne peut donc pas les copier. Désactivez « Utiliser mes connexions du navigateur », ouvrez le navigateur de l'Agent et connectez-vous-y une fois."
         },
@@ -8917,9 +8941,40 @@
         "disconnected": "Toutes les connexions à distance ont été coupées",
         "disconnectFailed": "Échec de la déconnexion à distance",
         "remoteSessionEnded": "L'appareil distant a mis fin à cette session",
-        "remotePowerControlToggleFailed": "Impossible de mettre à jour le réglage de mise en veille et redémarrage à distance"
+        "remotePowerControlOn": "Mise en veille, redémarrage et arrêt à distance activés.",
+        "remotePowerControlOff": "Mise en veille, redémarrage et arrêt à distance désactivés.",
+        "remotePowerControlToggleFailed": "Impossible de mettre à jour le réglage de veille, redémarrage et arrêt à distance"
       },
-      "control": "Contrôler",
+      "control": {
+        "showRemoteWindow": "Afficher la fenêtre distante",
+        "localConnectedShort": "Connecté ici",
+        "beingControlledShort": "Contrôlé",
+        "controlledCount": "{{count}} actives",
+        "runningTasksShort": "{{count}} en cours",
+        "runningTasksBanner": "Agent exécute {{count}} tâches",
+        "controlledByThisDevice": "Contrôlé depuis cet appareil",
+        "controlledByPeer": "Contrôlé par « {{name}} »",
+        "viewedByPeer": "Consulté par « {{name}} »",
+        "controlledByMultiple": "Connecté depuis {{count}} appareils",
+        "disconnectOne": "Déconnecter",
+        "disconnectAll": "Déconnecter",
+        "disconnectAllShort": "Tout déconnecter",
+        "disconnectAllConfirmTitle": "Déconnecter le bureau à distance sur « {{name}} » ?",
+        "disconnectPeerConfirmTitle": "Déconnecter « {{peer}} » de « {{name}} » ?",
+        "disconnectAllConfirmDescription": "Les connexions de bureau à distance actives s’arrêteront immédiatement. Les tâches en cours continueront.",
+        "disconnectAndLockConfirmDescription": "Les connexions actives s’arrêteront immédiatement et l’écran de « {{name}} » sera verrouillé.",
+        "disconnectAllConfirmAction": "Déconnecter",
+        "disconnectAndLockConfirmAction": "Déconnecter et verrouiller",
+        "lockAfterDisconnectOption": "Verrouiller aussi l’écran distant",
+        "disconnected": "Bureau à distance déconnecté sur « {{name}} ».",
+        "disconnectedAndLocked": "Bureau à distance déconnecté et « {{name}} » verrouillé.",
+        "disconnectFailed": "Impossible de déconnecter le bureau à distance sur « {{name}} ».",
+        "lockButton": "Verrouiller l’écran",
+        "locked": "Écran de « {{name}} » verrouillé.",
+        "lockUnsupported": "Le verrouillage à distance n’est pas encore pris en charge sur « {{name}} ». Mettez à jour {{appName}} sur cet appareil.",
+        "lockFailed": "Impossible de verrouiller l’écran de « {{name}} ».",
+        "upgradeRequired": "Mettez à jour {{appName}} sur « {{name}} » pour gérer les connexions distantes."
+      },
       "standbyHint": "Une autre instance de Cindy sur cet ordinateur utilise la connexion à distance. Fermez-la et cette instance prendra automatiquement le relais.",
       "identityConflict": {
         "notice": "Cet ordinateur et « {{name}} » sont reconnus comme le même ordinateur : ils s’évincent mutuellement de la connexion à distance et peuvent être déconnectés. Donner une nouvelle identité à l’un des deux règle le problème.",
@@ -8949,9 +9004,12 @@
       },
       "actions": {
         "settings": "Paramètres distants",
+        "settingsShort": "Paramètres",
         "settingsAria": "Ouvrir les paramètres distants de {{name}}",
         "update": "Mises à jour",
         "updateAria": "Vérifier et gérer les mises à jour de {{name}}",
+        "power": "Alimentation",
+        "powerAria": "Actions de verrouillage et d’alimentation pour {{name}}",
         "offlineReason": "Appareil hors ligne",
         "controlOffReason": "Le contrôle distant est désactivé pour cet appareil",
         "notReadyReason": "Indisponible dans l'état actuel",
@@ -9027,14 +9085,15 @@
           "toastFailed": "Impossible de demander la mise à jour. Réessayez plus tard."
         }
       },
-      "remotePowerControl": "Autoriser la mise en veille et le redémarrage à distance",
-      "remotePowerControlHint": "Les autres appareils de votre compte peuvent mettre cet ordinateur en veille ou le redémarrer après confirmation. Wake-on-LAN n’en a pas besoin.",
+      "remotePowerControl": "Autoriser la mise en veille, le redémarrage et l’arrêt à distance",
+      "remotePowerControlHint": "Les autres appareils de votre compte peuvent mettre cet ordinateur en veille, le redémarrer ou l’éteindre après confirmation. Wake-on-LAN n’en a pas besoin.",
       "wol": {
         "wakeButton": "Réveiller",
         "wakeAria": "Réveiller {{name}} sur le réseau local",
         "waking": "Réveil…",
         "waitingOnline": "En attente…",
         "sent": "Paquet Wake-on-LAN envoyé à « {{name}} ». En attente de sa mise en ligne…",
+        "timeout": "Délai d’attente dépassé : « {{name}} » n’est pas revenu en ligne. L’appareil est peut-être éteint, Wake-on-LAN désactivé ou {{appName}} ne démarre pas automatiquement.",
         "alreadyOnline": "« {{name}} » est déjà en ligne.",
         "proxyUpdateRequired": "Mettez à jour Cindy sur un ordinateur en ligne du même réseau local pour utiliser Wake-on-LAN.",
         "rateLimited": "Trop de demandes de réveil. Veuillez patienter avant de réessayer.",
@@ -9050,7 +9109,25 @@
         "sleepFailed": "Impossible de mettre « {{name}} » en veille.",
         "trustedProxy": "Relais de réveil",
         "trustedProxyAria": "Autoriser {{name}} à conserver le profil réseau Wake-on-LAN de cet ordinateur",
-        "trustedProxyFailed": "Impossible de mettre à jour l’autorisation du relais de réveil."
+        "trustedProxyFailed": "Impossible de mettre à jour l’autorisation du relais de réveil.",
+        "powerDisabled": "Le contrôle d’alimentation à distance est désactivé sur « {{name}} ».",
+        "powerUpdateRequired": "Mettez à jour {{appName}} sur « {{name}} » pour utiliser la veille, le redémarrage et l’arrêt à distance.",
+        "powerOffMenuTitle": "Contrôle d’alimentation distant désactivé",
+        "powerOffMenuHint": "Activez-le dans Cet appareil sur cet ordinateur",
+        "powerUpdateMenuTitle": "Contrôle d’alimentation distant indisponible",
+        "powerUpdateMenuHint": "Mettez à jour {{appName}} sur cet ordinateur",
+        "restartButton": "Redémarrer",
+        "restartConfirmTitle": "Redémarrer « {{name}} » ?",
+        "restartConfirmDescription": "« {{name}} » va redémarrer immédiatement. Les connexions distantes et tâches en cours seront interrompues.",
+        "restartConfirmAction": "Redémarrer",
+        "restartSent": "Commande de redémarrage envoyée à « {{name}} ».",
+        "restartFailed": "Impossible de redémarrer « {{name}} ».",
+        "shutdownButton": "Éteindre",
+        "shutdownConfirmTitle": "Éteindre « {{name}} » ?",
+        "shutdownConfirmDescription": "« {{name}} » va s’éteindre immédiatement et le travail non enregistré peut être perdu. Après un arrêt complet (S5), Wake-on-LAN risque de ne pas le réveiller si l’option n’est pas activée dans le firmware.",
+        "shutdownConfirmAction": "Éteindre",
+        "shutdownSent": "Commande d’arrêt envoyée à « {{name}} ».",
+        "shutdownFailed": "Impossible d’éteindre « {{name}} »."
       }
     },
     "imBot": {
@@ -9295,6 +9372,10 @@
         "searchPlaceholderChannels": "Rechercher par nom de canal",
         "emptyLocal": "Aucun groupe enregistré pour l’instant. Mentionnez le bot une fois dans un groupe pour qu’il apparaisse ici.",
         "emptyChannels": "Aucun canal ouvert pour l’instant. Activez d’abord dans Canaux du serveur ceux où travaille le bot.",
+        "topicVideos": {
+          "label": "Recevoir les vidéos citées dans les fils",
+          "hint": "Dans un fil de ce groupe, répondez à une vidéo et mentionnez le bot avec @ pour joindre cette vidéo en priorité (30 Mo maximum). Une vidéo seule ne lance aucune tâche."
+        },
         "members": {
           "label": "Les membres peuvent aussi poser des questions",
           "hint": "Si activé, les autres membres qui mentionnent le bot reçoivent aussi une réponse, avec le projet et le modèle de ce groupe. Leurs questions s’exécutent au plus en révision automatique : les actions demandent toujours votre accord ; vos propres questions utilisent les autorisations du groupe.",
@@ -9335,7 +9416,7 @@
       },
       "sections": {
         "defaults": "Par défaut pour les nouvelles tâches",
-        "defaultsHint": "Utilisé quand un message démarre une nouvelle tâche.",
+        "defaultsHint": "Utilisé quand un message démarre une nouvelle tâche. Si vous changez de modèle, les tâches existantes changent aussi dès leur prochain message.",
         "chats": "Groupes et messages privés",
         "chatsHint": "Ouvrez une ligne pour lui donner son propre projet, modèle et autorisations. Le reste suit les valeurs par défaut ci-dessus.",
         "more": "Plus de réglages",
@@ -9349,6 +9430,40 @@
         "emptyDescription": "Connectez-en un maintenant. Vous pourrez en ajouter d’autres plus tard.",
         "addTitle": "Ajouter un bot",
         "officialBadge": "Officiel"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} tâche existante ne suit pas ce modèle",
+        "notFollowing_other": "{{count}} tâches existantes ne suivent pas ce modèle",
+        "notFollowing_many": "{{count}} tâches existantes ne suivent pas ce modèle",
+        "follow": "Passer aussi à ce modèle",
+        "followed_one": "{{count}} tâche utilisera ce modèle dès le prochain message",
+        "followed_other": "{{count}} tâches utiliseront ce modèle dès le prochain message",
+        "followed_many": "{{count}} tâches utiliseront ce modèle dès le prochain message",
+        "followFailed": "Impossible de changer le modèle des tâches existantes. Réessayez."
+      },
+      "changeAll": {
+        "title": "Changer tous les modèles",
+        "hint": "Passer les bots, les projets et les tâches existantes à un même modèle",
+        "model": "Nouveau modèle",
+        "bots": "Bots",
+        "none": "Aucun",
+        "projects": "Projets",
+        "projectsHint": "Les projets sans modèle propre suivent le modèle par défaut et changent aussi",
+        "projectsValue_one": "{{count}} avec un modèle propre",
+        "projectsValue_other": "{{count}} avec un modèle propre",
+        "projectsValue_many": "{{count}} avec un modèle propre",
+        "tasks": "Tâches existantes",
+        "tasksHint": "Utilisent le nouveau modèle dès le prochain message",
+        "tasksValue_one": "{{count}} tâche",
+        "tasksValue_other": "{{count}} tâches",
+        "tasksValue_many": "{{count}} tâches",
+        "unchanged": "Les modèles choisis pour un groupe ou un message privé précis restent inchangés, tout comme les autorisations.",
+        "confirm": "Tout changer",
+        "done_one": "Tout est changé. {{count}} tâche existante utilisera le nouveau modèle dès le prochain message.",
+        "done_other": "Tout est changé. {{count}} tâches existantes utiliseront le nouveau modèle dès le prochain message.",
+        "done_many": "Tout est changé. {{count}} tâches existantes utiliseront le nouveau modèle dès le prochain message.",
+        "partial": "Non modifié : {{names}}. Les tâches existantes n’ont pas encore changé. Réessayez.",
+        "unsupported": "{{names}} ne prend pas en charge ce modèle et reste inchangé."
       }
     },
     "shortcuts": {
@@ -9764,6 +9879,10 @@
         "globalOccupied": "Déjà utilisée par une autre application. Choisissez une autre combinaison."
       },
       "items": {
+        "show-main-window": {
+          "label": "Afficher la fenêtre principale",
+          "description": "Ramenez {{appName}} au premier plan depuis n’importe quelle application"
+        },
         "away-guard": {
           "label": "Ouvrir l’écran de confidentialité",
           "description": "Masque immédiatement tous les écrans pendant que l’IA continue de travailler ; une touche ou un clic verrouille le Mac"
@@ -10296,6 +10415,7 @@
         "rerecord": "Réenregistrer"
       },
       "yielded": {
+        "savedVoice": "La saisie vocale de ce compte utilise cette combinaison de touches. Votre raccourci fonctionnera de nouveau dès qu’elle sera libre.",
         "shortcut": "Le raccourci par défaut a cédé devant « {{name}} ». Cliquez pour en définir un autre.",
         "voice": "Le raccourci par défaut a cédé devant la saisie vocale. Cliquez pour en définir un autre."
       },
@@ -11973,6 +12093,16 @@
           "loadFailed": "Échec du chargement",
           "noMembers": "Aucun membre correspondant",
           "addEmail": "Ajouter par e-mail {{email}}",
+          "importEmails": "Importer des adresses e-mail",
+          "importHint": "Les membres qui rejoindront l’organisation avec ces adresses verront aussi le plugin.",
+          "pasteEmails": "Collez les adresses, une par ligne ou séparées par des virgules",
+          "chooseFile": "Choisir un fichier",
+          "fileHint": "CSV ou XLSX (première feuille), 1 Mo maximum. S’il y a plusieurs colonnes, nommez la colonne à importer Email.",
+          "importError": "Importation impossible. Vérifiez le format, la taille et la colonne des adresses.",
+          "importSummary": "À ajouter {{count}} · Doublons ignorés {{duplicates}}",
+          "invalidEmails": "Adresses non valides ignorées ({{count}})",
+          "emailLimit": "Le total serait de {{total}} adresses. Réduisez la liste à {{max}} adresses maximum.",
+          "addEmails": "Ajouter les adresses ({{count}})",
           "selected": "{{count}} sélectionné(s)",
           "clear": "Effacer",
           "noneSelected": "Rien de sélectionné",
@@ -11995,6 +12125,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Enregistrer et se connecter avec OAuth",
+      "oauthSignIn": "Connexion OAuth",
+      "oauthConnected": "OAuth connecté",
+      "oauthFailed": "Enregistré. Échec de la connexion OAuth. Vérifiez l’adresse et réessayez.",
+      "oauthRemote": "Pour OAuth, connectez-vous sur cet ordinateur dans Paramètres → Outils externes.",
       "title": "Outils externes",
       "subtitle": "Connectez vos propres serveurs MCP distants. Les serveurs HTTP/Streamable HTTP fonctionnent avec Claude et Codex ; SSE est réservé à Claude.",
       "cancel": "Annuler",
@@ -14617,6 +14752,7 @@
       "working": "Mise à jour…",
       "actionFailed": "L'action n'a pas abouti. Réessayez dans un instant.",
       "deleteFailed": "L’ami n'a pas été supprimé.",
+      "localCopyDeleted": "Seule la copie de l’ami sur cet ordinateur a été supprimée.",
       "restart": "Redémarrer l’ami",
       "restartDescription": "Arrête l'exécution en cours et prépare un nouveau départ. L'historique des conversations, les mémoires et les fichiers sont conservés.",
       "restarting": "Redémarrage…",
@@ -14938,7 +15074,10 @@
         "allBotsHint": "Amis uniquement",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Ouvrir la discussion privée",
-        "copyName": "Copier le nom"
+        "copyName": "Copier le nom",
+        "myBuddyTag": "Mon ami",
+        "inThreadHint": "Ce fil",
+        "recentHint": "Récent"
       },
       "composer": {
         "label": "Message de la conversation de groupe",
@@ -15492,10 +15631,9 @@
           "noTeammates": "Vous n’avez pas encore d’ami",
           "createTeammate": "Créer un ami",
           "back": "Retour aux paramètres du groupe",
-          "about": "À propos",
+          "about": "Informations du groupe",
           "edit": "Modifier",
-          "add": "Ajouter",
-          "aboutEmpty": "Ajoutez un sujet et une description pour que les nouveaux membres comprennent l’objectif de ce groupe.",
+          "aboutEmpty": "Vous pouvez modifier le nom, le sujet et la description du groupe.",
           "showMore": "Afficher plus",
           "showLess": "Afficher moins",
           "you": "Vous",
@@ -15549,7 +15687,7 @@
           "unarchiveRowHint": "Reprendre les messages et le travail des amis",
           "dissolveRowHint": "Cette action est irréversible ; plus personne ne peut envoyer de messages",
           "editTitle": "Modifier les informations du groupe",
-          "topicHint": "Affiché en premier dans la section À propos",
+          "topicHint": "Affiché en premier dans la section Informations du groupe",
           "descriptionHint": "Les amis lisent la description la plus récente à chaque réponse.",
           "companionTitle": "{{name}} dans ce groupe",
           "yourTeammate": "Votre ami",
@@ -15925,7 +16063,7 @@
       "learned": {
         "group": "Skills appris",
         "loadFailed": "Impossible de charger les skills appris.",
-        "empty": "Aucun skill appris pour l’instant. L’apprentissage nocturne transforme les façons de faire récurrentes en skills, ou demandez-lui d’en retenir une dans la conversation.",
+        "empty": "Aucun skill appris pour l’instant. Vous pouvez lui demander dans la conversation de retenir une méthode en tant que skill.",
         "meta": "Appris · Mis à jour le {{date}}",
         "metaUndated": "Appris",
         "missing": "Ce skill n’existe plus.",
@@ -18336,6 +18474,7 @@
       "viewAvailableEngines": "Voir les moteurs disponibles pour ce modèle…",
       "effortStatus": {
         "unknown": "Cette connexion n’a pas fourni de niveaux d’effort.",
+        "unknownManual": "Vous pouvez choisir manuellement le niveau d’effort dans les paramètres avancés de ce modèle.",
         "fixed": "Fixe",
         "none": "Aucun niveau réglable"
       },
@@ -18488,6 +18627,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Instantané en lecture seule",
+      "readOnlySnapshotDescription": "Le navigateur peut uniquement lire les sites de documentation autorisés. Les outils de bureau sont indisponibles. Le mode d’autorisation choisi s’applique après l’extraction d’une copie isolée.",
       "triggerAria": "Sélectionner le mode d'autorisation : {{label}}",
       "listAria": "Modes d'autorisation",
       "autoFallback": "La revue automatique est temporairement indisponible. Passage aux autorisations par défaut ; une confirmation sera demandée si nécessaire.",
@@ -18636,6 +18777,7 @@
       "taskInactive": "Cette tâche ne peut pas recevoir de messages pour le moment.",
       "inputNotSupported": "Cet ordinateur ne prend pas en charge l’envoi de ce type de message à cette tâche.",
       "taskClearedBeforeSend": "La tâche a été vidée ou est en cours de nettoyage. Le message reste enregistré sur cet appareil.",
+      "pluginEngineLeadOnly": "L’autre ordinateur n’accepte les messages pour cette tâche avec moteur de plugin que depuis l’ordinateur du Lead.",
       "invalidInput": "L’ordinateur a refusé le message, car son contenu est invalide.",
       "maintenanceRetry": "La machine prépare une maintenance. Votre brouillon est conservé. Réessayez plus tard.",
       "profileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
@@ -18879,7 +19021,20 @@
       "approve": "Approuver le plan et commencer à coder",
       "feedbackPlaceholder": "Dites à l'Agent quoi faire à la place",
       "cancel": "Ignorer ce plan",
-      "submitFeedbackAria": "Envoyer le retour"
+      "submitFeedbackAria": "Envoyer le retour",
+      "selectionCommentRegion": "Commenter le texte sélectionné",
+      "addComment": "Ajouter un commentaire",
+      "dismissSelection": "Ignorer la sélection",
+      "commentPlaceholder": "Écrivez un commentaire sur le texte sélectionné",
+      "commentInputAria": "Commenter le texte sélectionné",
+      "saveComment": "Enregistrer le commentaire",
+      "cancelComment": "Annuler",
+      "commentsLabel": "Commentaires sur le texte sélectionné",
+      "editComment": "Modifier le commentaire",
+      "deleteComment": "Supprimer le commentaire",
+      "editCommentPlaceholder": "Modifier le commentaire",
+      "feedbackQuoteLabel": "Texte cité",
+      "feedbackCommentLabel": "Commentaire"
     },
     "pastedText": {
       "pluginContextLabel": "Contexte joint",
@@ -19433,6 +19588,7 @@
     "cindyServiceUnavailable": "Le service vocal Cindy est indisponible. Vérifiez votre réseau ou changez de source de service.",
     "asrServiceUnavailable": "Impossible de se connecter au service de reconnaissance vocale. Vérifiez votre réseau et réessayez.",
     "emptyTranscript": "Une voix a été détectée, mais aucun texte n'a été reconnu. Veuillez réessayer.",
+    "noSoundDetectedCheckMicrophone": "Aucun son n'a été détecté. Vérifiez que votre microphone est activé et que le bon microphone est sélectionné, puis réessayez.",
     "speakerFiltered": "Voix d'une autre personne ignorée",
     "connectionInterrupted": "La connexion vocale a été interrompue. Vérifiez votre réseau et réessayez.",
     "recognitionStalled": "La reconnaissance vocale ne renvoie plus de résultats. Réessayez.",
@@ -19746,6 +19902,12 @@
     "errorBanner": {
       "companionModelRequired": "Choisissez un modèle disponible pour cette conversation ou configurez celui de votre ami dans Réglages → Fournisseurs de modèles → Routage intelligent sur son ordinateur principal, puis réessayez le message initial.",
       "companionDefaultModelHint": "{{message}} Si vous venez de changer le modèle par défaut des amis, vous pouvez rétablir le précédent dans Fournisseurs → Routage intelligent.",
+      "companionRequestTooLarge": "Cette conversation avec votre ami a dépassé la limite de taille du proxy local. Compactez-la ou reconstruisez-la pour conserver la progression texte et la file d’attente.",
+      "requestStillTooLarge": "La requête dépasse encore la limite de taille après compactage ou reconstruction. Rien n’a été renvoyé ; raccourcissez le message ou retirez les pièces jointes volumineuses.",
+      "compactAndRecoverCompanion": "Compacter et reprendre",
+      "compactAndRecoverCompanionTitle": "Compacter ou reconstruire cette conversation via un relais texte en conservant l’identité et la file d’attente",
+      "compactAndRecoverSuccess": "Conversation de l’ami compactée et reprise",
+      "compactAndRecoverFailed": "Impossible de compacter ou reprendre cette conversation. Réessayez plus tard ou réduisez le contenu.",
       "codexHelperUnavailable": "cindy_helper est activé, mais indisponible pour cette tâche. Le résultat de la tâche risque de ne pas pouvoir être transmis.",
       "codexHelperUnverified": "Impossible de vérifier si cindy_helper est disponible pour cette tâche. Le résultat de la tâche risque de ne pas pouvoir être transmis.",
       "requestFormatError": "L'application a envoyé une requête non valide : cette réponse n'a donc pas pu aboutir.",
@@ -19761,6 +19923,8 @@
       "sharedTurnBusy": "Message non envoyé. L'ordinateur qui exécute l'Agent traite encore le message précédent. Réessayez dans un instant.",
       "sharedTurnStopped": "Message non envoyé. L'ordinateur qui exécute l'Agent l'a arrêté avant l'envoi.",
       "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
+      "acpInlineMediaLimit": "Le volume des images et autres médias de cette conversation dépasse la limite du moteur.",
+      "continueWithText": "Continuer avec le texte seul",
       "acpExecutorStepInterrupted": "Le moteur du plugin a rencontré une erreur interne d’état d’exécution, interrompant cette réponse. Réessayez ou continuez dans cette tâche pour démarrer un nouveau processus du moteur.",
       "byokModelRelayRevoked": "L’autorisation d’utiliser les modèles BYOK de l’entreprise n’est plus valide. Vérifiez que vous y avez toujours accès, puis réessayez.",
       "byokPluginBindingRemoved": "Votre administrateur a désactivé ce moteur de plugin pour ce modèle. Choisissez un autre modèle pour continuer.",
@@ -19838,9 +20002,11 @@
       "networkReconnecting": "Connexion interrompue : reconnexion ({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "Le fournisseur de modèles est temporairement saturé. Nouvelle tentative automatique ({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "Débit de requêtes limité : nouvelle tentative automatique ({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "Débit de requêtes limité : nouvelle tentative automatique ({{attempt}}/{{maxAttempts}})… Nouvelle tentative possible à partir de {{resetAt}}.",
       "overloadBusy": "Le fournisseur de modèles est temporairement saturé et sans capacité disponible. Cliquez sur « Réessayer » ou changez de modèle.",
       "overloadBusyNoRetry": "Le fournisseur de modèles est temporairement saturé et sans capacité disponible. Réessayez plus tard ou changez de modèle.",
       "streamInterrupted": "Le flux de réponse du fournisseur de modèles a été interrompu en cours de route. Cliquez sur « Réessayer ».",
+      "streamInterruptedSavedReply": "La réponse a été interrompue. Le texte reçu a été enregistré.",
       "streamInterruptedNoRetry": "Le flux de réponse du fournisseur de modèles a été interrompu en cours de route. Réessayez plus tard.",
       "networkShowRaw": "Détails de l'erreur",
       "networkHideRaw": "Masquer les détails",
@@ -21424,6 +21590,7 @@
     },
     "layout": {
       "new": "Nouveau",
+      "newHint": "Les nouvelles tâches sont des tâches ordinaires et ne sont pas attribuées automatiquement à un ami",
       "automations": "Automatisations",
       "markAllAsRead": "Tout marquer comme lu",
       "markedAsRead_one": "{{count}} exécution marquée comme lue",
@@ -21635,6 +21802,7 @@
         "acp": "Moteur de plugin"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "Projet",
         "flat": "Liste simple",
         "device": "Appareil",
@@ -21643,6 +21811,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Dans chaque projet par worktree",
         "device": "Niveau extérieur",
         "dialogue": "Tâches sans projet",
         "automation": "Exécutions d’automatisations",
@@ -21802,6 +21971,7 @@
       },
       "renameFailed": "Échec du renommage",
       "pinFailed": "Échec de l'opération",
+      "projectPinSaveFailed": "Impossible d’enregistrer l’état d’épinglage du projet. Si le problème se répète, envoyez les journaux depuis Paramètres → À propos.",
       "muteNotificationsFailed": "Échec de la mise à jour des paramètres de notification",
       "deleteFailed": "Échec de la suppression, veuillez réessayer",
       "deleteUnconfirmed": "La suppression n’a pas encore été confirmée. Actualisez la liste des tâches un peu plus tard pour vérifier.",
@@ -22099,6 +22269,7 @@
       },
       "railNavCount": "{{count}} tâches",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "Projet",
         "dialogue": "Conversation",
         "automation": "Automatisation",
@@ -25641,6 +25812,8 @@
         "invalid": "Certains paramètres sont à vérifier.",
         "conflict": "Cette équipe enregistrée a été mise à jour ailleurs.",
         "writeFailed": "Impossible d’enregistrer les modifications de l’équipe.",
+        "clearExecutionDevice": "Exécuter sur l’hôte SSH",
+        "clearCompanion": "Retirer l’ami",
         "fix": {
           "executionDevice": "Vérifiez l’ordinateur utilisé pour ce membre.",
           "companion": "Vérifiez l’ami sélectionné.",
@@ -26011,6 +26184,7 @@
       "cleared": "Objectif effacé"
     },
     "wake": "Réveiller l'objectif",
+    "wakeByMessage": "Envoyez un message pour continuer.",
     "networkResumeNotice": "Réseau rétabli — reprise de l’objectif"
   },
   "review": {
@@ -28017,6 +28191,8 @@
     "reading": "Lecture des réglages de « {{name}} »…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "La version de Cindy sur « {{name}} » est trop ancienne pour le transfert. Mettez Cindy à jour sur cet ordinateur-là, puis réessayez",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Impossible de lire les réglages. Vérifiez la connexion de cet ordinateur et réessayez.",
+      "SETUP_READ_FAILED": "Impossible de lire les réglages de « {{name}} ». Réessayez.",
       "SETUP_SOURCE_UNAVAILABLE": "Impossible de lire les réglages de « {{name}} ». Cet ordinateur-là doit être en ligne avec « Autoriser les appareils du même compte à contrôler cette machine » activé",
       "SETUP_SNAPSHOT_INVALID": "Les réglages de « {{name}} » n'ont pas pu être lus. Cela arrive lorsque les deux ordinateurs utilisent des versions différentes de Cindy ; mettez-les à jour vers la même version, puis réessayez",
       "SETUP_PLAN_EXPIRED": "Cette liste a expiré. Relisez les réglages de « {{name}} »",
@@ -28802,6 +28978,10 @@
     "loginSignedInElsewhere": "La ligne de commande est toujours connectée à un autre compte : se reconnecter ne le changera pas. Déconnectez-vous d’abord dans la ligne de commande, puis choisissez Se reconnecter. Pour un compte ajouté séparément, retirez-le puis ajoutez-le à nouveau.",
     "unassigned": "Compte non attribué",
     "boundUnavailable": "Compte indisponible",
+    "codexAuthModeApiKey": "Codex utilise une clé API. Connectez-vous à Codex avec ChatGPT ou utilisez un autre compte pour avoir une configuration distincte.",
+    "codexConfigInvalid": "Codex n’a pas pu charger sa configuration. Corrigez-la ou connectez-vous avec un autre compte, puis réessayez.",
+    "codexCliExited": "Le processus Codex s’est arrêté avant de lire votre compte. Redémarrez Cindy, puis réessayez.",
+    "codexRpcError": "Codex a rejeté la demande liée au compte. Vérifiez la configuration de Codex et votre connexion à ChatGPT, puis réessayez.",
     "codexLoginUnconfirmed": "Impossible de confirmer la connexion à ChatGPT dans Codex. Vérifiez que vous utilisez un compte ChatGPT pour vous connecter à Codex, puis réessayez.",
     "providerManagedAuth": "Le fournisseur actuel de Codex ne permet pas de consulter le compte ChatGPT. Lors de l’ajout du fournisseur, choisissez « $t(subscriptionAccounts.signIn.anotherAccount) » pour utiliser un dossier séparé.",
     "providerManagedAuthRow": "Le fournisseur actuel de Codex ne permet pas de consulter le compte ChatGPT. Une fois revenu à une configuration qui se connecte avec ChatGPT, vous pourrez vous reconnecter.",
@@ -28861,6 +29041,10 @@
   "crashDiagnosis": {
     "title": "Cindy s’est fermée de manière inattendue",
     "description": "Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi. Un arrêt forcé ou une coupure de courant peut aussi en être la cause.",
+    "windowProcessKilled": {
+      "title": "Le processus de fenêtre de Cindy a été arrêté de l’extérieur",
+      "description": "Le processus de fenêtre a été arrêté de force par un autre programme ou par le système, ce qui a fermé Cindy. Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi."
+    },
     "diagnose": "Diagnostiquer le problème",
     "later": "Pas maintenant",
     "logExcerpt": "Journaux pertinents (extrait potentiellement incomplet)",
