@@ -55,6 +55,12 @@ import {
   subscribeProvisionalDraftTaskId,
 } from './lib/provisionalDraftTaskId';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import { parseSessionPluginEngineDisplay, parseSessionRemoteModelDisplay } from '@cindy/maker-shared';
+import {
+  GOOGLE_GEMINI_MARK_DATA_URL,
+  GOOGLE_GEMINI_PROVIDER_NAME,
+  isAntigravityProviderId,
+} from '@cindy/maker-shared/branding';
 import { CindyMakeSessionGate } from './CindyMakeSessionGate';
 import { PluginSessionContent } from './PluginSessionContent';
 import { SessionRouteOriginGate } from './SessionRouteOriginGate';
@@ -2353,7 +2359,7 @@ function CCAgentSessionContent({
     nameFor: providerShareDeviceName,
     isReceived: isReceivedProviderShare,
   } = useProviderShareAgentDevices([session?.agentDeviceId, pendingAgentDeviceId], remoteDeviceId);
-  const pluginEngineAgentDeviceId = pluginEngineTask && session?.agentDeviceId
+  const pluginEngineAgentDeviceId = pluginEngineTask && !isSharedTaskPeer(pluginEngineDeviceId) && session?.agentDeviceId
     ? session.agentDeviceId : undefined;
   const controlledModelRoute = useModelRouteDevices({
     controlledDeviceId: remoteDeviceId,
@@ -4221,31 +4227,56 @@ function CCAgentSessionContent({
   );
   const byokBindingRemoved = (errorReason ?? errorTailMsg?.errorReason ?? dismissedErrorTailMsg?.errorReason)
     === ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON;
+  const sharedPluginEngineDisplay = useMemo(
+    () => (!pluginEngine && pluginEngineTask && isSharedTaskPeer(pluginEngineDeviceId)
+      ? parseSessionPluginEngineDisplay(session?.pluginEngineDisplay)
+      : null),
+    [pluginEngine, pluginEngineTask, pluginEngineDeviceId, session?.pluginEngineDisplay],
+  );
+  const sharedRemoteModelDisplay = useMemo(
+    () => (!pluginEngineTask && isSharedTaskPeer(pluginEngineDeviceId)
+      ? parseSessionRemoteModelDisplay(session?.remoteModelDisplay)
+      : null),
+    [pluginEngineTask, pluginEngineDeviceId, session?.remoteModelDisplay],
+  );
   const pluginEngineSessionPicker = useMemo<PluginEngineSessionPickerProps | undefined>(
-    () =>
-      pluginEngineTask && session
-        ? {
-            providerId: session.providerId ?? '',
-            agentDeviceId: session.agentDeviceId ?? null,
-            engine: pluginEngine,
-            engineName: pluginEngine ? pluginEngineChoiceLabel(pluginEngine) : t('newChat.pluginEngines.genericName'),
-            modelId: session.model || PLUGIN_ENGINE_DEFAULT_MODEL,
-            effort: session.effort,
-            bindingRemoved: byokBindingRemoved,
-            onSelectModel: handlePluginEngineModelSelect,
-            onSelectEffort: handlePluginEngineEffortSelect,
-            readCatalogue: pluginEngineAgentDeviceId
-              ? (pluginEngineAgentIsThisComputer ? undefined : refreshAgentPluginCatalogue)
-              : refreshPluginEngineCatalogue,
-            catalogueUnknown: pluginEngineAgentDeviceId
-              ? agentDevicePluginEngines === null
-              : !!pluginEngineDeviceId && remotePluginCatalogue.engines === null,
-          }
-        : undefined,
+    () => {
+      if (!pluginEngineTask || !session) return undefined;
+      const sharedGuestSession = isSharedTaskPeer(pluginEngineDeviceId);
+      const isSharedAntigravity = !pluginEngine && sharedGuestSession
+        && (sharedPluginEngineDisplay?.harnessBrand === 'antigravity' || isAntigravityProviderId(session.providerId));
+      const fallbackEngineName = sharedPluginEngineDisplay?.engineName
+        ?? (isSharedAntigravity ? GOOGLE_GEMINI_PROVIDER_NAME : null);
+      const fallbackIconDataUrl = isSharedAntigravity
+        ? GOOGLE_GEMINI_MARK_DATA_URL
+        : (sharedPluginEngineDisplay?.iconDataUrl ?? null);
+      return {
+        providerId: session.providerId ?? '',
+        agentDeviceId: sharedGuestSession ? null : (session.agentDeviceId ?? null),
+        engine: pluginEngine,
+        engineName: pluginEngine
+          ? pluginEngineChoiceLabel(pluginEngine)
+          : (fallbackEngineName ?? t('newChat.pluginEngines.genericName')),
+        modelId: session.model || PLUGIN_ENGINE_DEFAULT_MODEL,
+        ...(sharedPluginEngineDisplay?.modelName ? { modelName: sharedPluginEngineDisplay.modelName } : {}),
+        ...(fallbackIconDataUrl ? { iconDataUrl: fallbackIconDataUrl } : {}),
+        ...(sharedPluginEngineDisplay?.effort ? { resolvedEffort: sharedPluginEngineDisplay.effort } : {}),
+        effort: session.effort,
+        bindingRemoved: byokBindingRemoved,
+        onSelectModel: handlePluginEngineModelSelect,
+        onSelectEffort: handlePluginEngineEffortSelect,
+        readCatalogue: pluginEngineAgentDeviceId
+          ? (pluginEngineAgentIsThisComputer ? undefined : refreshAgentPluginCatalogue)
+          : refreshPluginEngineCatalogue,
+        catalogueUnknown: pluginEngineAgentDeviceId
+          ? agentDevicePluginEngines === null
+          : !!pluginEngineDeviceId && remotePluginCatalogue.engines === null,
+      };
+    },
     [pluginEngineTask, session, pluginEngine, pluginEngineChoiceLabel, handlePluginEngineModelSelect, byokBindingRemoved,
       handlePluginEngineEffortSelect, refreshPluginEngineCatalogue,
       pluginEngineDeviceId, remotePluginCatalogue.engines, pluginEngineAgentDeviceId, pluginEngineAgentIsThisComputer,
-      refreshAgentPluginCatalogue, agentDevicePluginEngines, t],
+      refreshAgentPluginCatalogue, agentDevicePluginEngines, sharedPluginEngineDisplay, t],
   );
 
   const runningSessionPluginEngineChoice = useMemo<PluginEnginesPickerProps['active']>(() => {
@@ -7844,6 +7875,7 @@ function CCAgentSessionContent({
                   ownsHardwareComposerActions={ownsHardwareTaskActions}
                   runtimeAgentKind={session && !pluginEngineTask ? dbToMakerAgentKind(session.agentKind) : null}
                   {...(pluginEngineSessionPicker ? { pluginEngineSession: pluginEngineSessionPicker } : {})}
+                  {...(sharedRemoteModelDisplay ? { sharedRemoteModelDisplay } : {})}
                   {...(pluginEngineSwitchPicker ? { pluginEngines: pluginEngineSwitchPicker } : {})}
                   runtimeEffective={session?.runtimeEffective}
                   allowManagedSourceSwitch={allowManagedSourceSwitch}
