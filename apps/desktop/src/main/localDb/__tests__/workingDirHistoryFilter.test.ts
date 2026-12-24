@@ -449,6 +449,22 @@ describe('Windows drive-letter case-insensitive history matching', () => {
     expect(await resolveStoredWorkingDirCandidates('d:/dialogues/K')).toEqual(['d:/dialogues/K']);
   });
 
+  it('does not treat a project under a lowercase collision as a managed dialogue', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    vi.spyOn(dialogueWorkspaceSettings, 'dialogueWorkspaceRoots').mockReturnValue(['D:/K']);
+    const db = useDb();
+    insertSession(db, 'managed', 'D:/K/Repo', 1_000);
+    insertSession(db, 'old', 'd:/\u212A/repo', 2_000);
+    insertSession(db, 'new', 'D:/\u212A/Repo', 3_000);
+
+    const groups = await listWorkdirsForHistory({ limit: 10, cursor: null, order: 'desc' });
+    expect(groups.items).toMatchObject([{ workingDir: 'D:/\u212A/Repo', sessionCount: 2 }]);
+    expect((await resolveStoredWorkingDirCandidates('D:/\u212A/Repo')).sort()).toEqual([
+      'D:/\u212A/Repo', 'd:/\u212A/repo',
+    ]);
+    expect(await resolveStoredWorkingDirCandidates('D:/K/Repo')).toEqual(['D:/K/Repo']);
+  });
+
   it('finds every spelling when the project is the dialogue root itself on win32', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     vi.spyOn(dialogueWorkspaceSettings, 'dialogueWorkspaceRoots').mockReturnValue(['D:\\Work']);

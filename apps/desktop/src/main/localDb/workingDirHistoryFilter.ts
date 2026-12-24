@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { DbClient } from './client/DbClient.js';
 import { getDbClient } from './client/current.js';
 import { dialogueWorkspaceRoots } from './dialogueWorkspace.js';
-import { normalizeWorkingDirForStorage, workingDirComparisonKey } from '../../shared/workingDir.js';
+import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 
 const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:\//;
 
@@ -13,7 +13,7 @@ const isWindowsDrivePath = (dir: string): boolean =>
 export function historyWorkingDirKey(raw: string | null | undefined): string | null {
   const normalized = normalizeWorkingDirForStorage(raw);
   return normalized && isWindowsDrivePath(normalized)
-    ? `${normalized.toLowerCase()}\0${normalized.toUpperCase()}`
+    ? normalized.replace(/[^/]+/g, (segment) => `${segment.toLowerCase()}\0${segment.toUpperCase()}`)
     : normalized;
 }
 
@@ -38,11 +38,10 @@ function managedRootLikePatterns(rawRoot: string): string[] {
 }
 
 function isUnderManagedDialogueRoot(normalizedDir: string): boolean {
-  const options = { windows: isWindowsDrivePath(normalizedDir) };
-  const targetKey = workingDirComparisonKey(normalizedDir, options);
+  const targetKey = historyWorkingDirKey(normalizedDir);
   if (!targetKey) return false;
   return dialogueWorkspaceRoots().some((root) => {
-    const rootKey = workingDirComparisonKey(root, options);
+    const rootKey = historyWorkingDirKey(root);
     return !!rootKey && targetKey.startsWith(`${rootKey}/`);
   });
 }
