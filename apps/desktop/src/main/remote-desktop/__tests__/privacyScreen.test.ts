@@ -67,6 +67,7 @@ vi.mock('../privacyInput', () => ({
 vi.mock('electron', () => ({
   app: {
     focus: vi.fn(),
+    getPath: () => '/tmp/cindy-privacy-screen-test',
     setActivationPolicy: vi.fn(),
     dock: { isVisible: vi.fn(() => false), show: vi.fn(async () => {}) },
   },
@@ -144,6 +145,7 @@ vi.mock('electron', () => ({
     fromPartition: () => ({
       setPermissionCheckHandler() {},
       setPermissionRequestHandler() {},
+      protocol: { handle: vi.fn() },
       webRequest: { onBeforeRequest() {} },
     }),
   },
@@ -1032,9 +1034,17 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
       msSinceOwnerInput: () => Infinity,
     });
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }),
+      read: () => ({
+        enabled,
+        delaySeconds: 30,
+        privacyScreenImage: 'default',
+        privacyScreenImageUrl: '',
+        privacyScreenCustomImageUrl: '',
+      }),
       writeEnabled: (next) => { enabled = next; },
       writeDelay: vi.fn(),
+      setImage: vi.fn(async () => {}),
+      importImage: vi.fn(async () => {}),
     });
     const preview = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_PREVIEW_CHANNEL)![1];
     const setEnabled = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_SET_ENABLED_CHANNEL)![1];
@@ -1262,11 +1272,19 @@ it('logs and keeps the Linux cover up without unhandled rejections when disablin
     vi.mocked(ipcMain.handle).mockClear();
     logWarn.mockClear();
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }),
+      read: () => ({
+        enabled,
+        delaySeconds: 30,
+        privacyScreenImage: 'default',
+        privacyScreenImageUrl: '',
+        privacyScreenCustomImageUrl: '',
+      }),
       writeEnabled: (next) => {
         enabled = next;
       },
       writeDelay: vi.fn(),
+      setImage: vi.fn(async () => {}),
+      importImage: vi.fn(async () => {}),
     });
     const setEnabled = vi
       .mocked(ipcMain.handle)
@@ -1474,7 +1492,7 @@ it('does not abort a settled confirmation dialog when disconnect tears down the 
 
 it('renders privacy screen HTML without infinite CSS animations while preserving zero-script CSP and reduced motion', () => {
   const html = privacyScreenHtml('Locked', 'Move pointer');
-  expect(html).toContain(`content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"`);
+  expect(html).toContain(`content="default-src 'none'; img-src data: cindy-media:; style-src 'unsafe-inline'"`);
   expect(html).not.toContain('infinite');
   expect(html).toContain('.dim{animation:dim 1500ms ease-in-out 10s forwards}');
   expect(html).toContain('@media(prefers-reduced-motion:reduce){.drift{transition:none}}');

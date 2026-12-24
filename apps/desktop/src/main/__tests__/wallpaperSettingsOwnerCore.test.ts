@@ -34,7 +34,7 @@ function setup() {
   const blobs = createBlobStore({ getUserDataDir: () => dir });
   const owner = createWallpaperSettingsOwner(dir, {
     read: store.readStrict, updateAtomic: store.updateAtomic, referencedWallpapers: () => [url('4')],
-  }, blobs.blobUrl);
+  }, blobs.blobUrl, undefined, () => []);
   return { owner, store, blobs };
 }
 
@@ -77,7 +77,7 @@ it('persists none on remove even when appearance.read normalizes missing custom 
     },
     updateAtomic: store.updateAtomic,
     referencedWallpapers: () => [],
-  }, blobs.blobUrl);
+  }, blobs.blobUrl, undefined, () => []);
   const next = await owner.remove(check, check);
   expect(next.wallpaperId).toBe('none');
   expect(next.uiSize).toBe(15);

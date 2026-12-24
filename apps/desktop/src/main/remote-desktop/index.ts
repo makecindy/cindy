@@ -134,6 +134,9 @@ import {
 import { LinuxDesktopMute, supportsLinuxMute } from './linuxMute';
 import { readLinuxX11PrivacyInputSupport } from './privacyInput';
 import { PrivacyScreen } from './privacyScreen';
+import { privacyScreenBackgroundUrl } from './privacyScreenBackground';
+import { privacyScreenHtml } from './privacyScreenHtml';
+import { t } from '../i18n.desktop';
 import { setLocalPrivacyScreenActive } from './privacyScreenPresence';
 import {
   WindowsSessionPrivacy,
@@ -615,6 +618,8 @@ const privacyScreen = new PrivacyScreen(
       remoteDesktop
         .privacyFailed(process.platform === 'win32')
         .catch((error) => console.error('[remote-desktop] privacy failure protection failed', error)),
+    html: () =>
+      privacyScreenHtml(t('privacyExit.status'), t('privacyExit.hint'), privacyScreenBackgroundUrl()),
   },
 );
 const windowsPrivacy = new WindowsSessionPrivacy(() => resolveDesktopInputBinary());

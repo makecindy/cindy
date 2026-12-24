@@ -13,6 +13,7 @@ import { loadWindowsTaskbarNative } from '../windowsTaskbarNative';
 import { scheduleMainAppPresenceRestore } from '../appPresence';
 import { configureMacPrivacyMask } from '../macosDesktopBlur';
 import { setAwayCoverActive, setLocalPrivacyScreenActive } from './privacyScreenPresence';
+import { handleCindyMediaRequest } from '../cindy-media/cindyMediaProtocol';
 
 const AWAY_MASK_OPACITY = 0.99;
 
@@ -44,6 +45,7 @@ const DRIFT_CSS_FAILURE_CODES = {
   insertion: 'DRIFT_CSS_INSERT_FAILED',
   removal: 'DRIFT_CSS_REMOVE_FAILED',
 } as const;
+const configuredPartitions = new WeakSet<Electron.Session>();
 
 export class PrivacyScreen {
   private windows: BrowserWindow[] = [];
@@ -57,7 +59,6 @@ export class PrivacyScreen {
   private driftGeneration = 0;
   private driftStep = 0;
   private driftTimer: ReturnType<typeof setTimeout> | null = null;
-  private partitionConfigured = false;
   private confirming = false;
   private disconnecting = false;
   private holdingInput = false;
@@ -315,15 +316,18 @@ export class PrivacyScreen {
   }
   private sessionPartition(): Electron.Session {
     const partition = session.fromPartition('cindy-desktop-privacy', { cache: false });
-    if (!this.partitionConfigured) {
+    if (!configuredPartitions.has(partition)) {
       partition.setPermissionCheckHandler(() => false);
       partition.setPermissionRequestHandler((_webContents, _permission, callback) =>
         callback(false),
       );
+      partition.protocol.handle('cindy-media', handleCindyMediaRequest);
       partition.webRequest.onBeforeRequest((details, callback) =>
-        callback({ cancel: !details.url.startsWith('data:') }),
+        callback({
+          cancel: !details.url.startsWith('data:') && !details.url.startsWith('cindy-media:'),
+        }),
       );
-      this.partitionConfigured = true;
+      configuredPartitions.add(partition);
     }
     return partition;
   }
@@ -692,7 +696,9 @@ export class PrivacyScreen {
     }
     let nextKey: string;
     try {
-      nextKey = await window.webContents.insertCSS(privacyScreenDriftCss(step));
+      nextKey = await window.webContents.insertCSS(
+        privacyScreenDriftCss(step, this.page.includes('body class="photo"')),
+      );
     } catch (error) {
       if (driftGeneration === this.driftGeneration) {
         this.logDriftCssResult(window, state, 'insertion', { error });

@@ -12,9 +12,17 @@ import {
   type LinuxCloseBehavior,
   type WindowsCloseBehavior,
 } from '../shared/windowBehavior.js';
-import { isAwayGuardDelaySeconds, type AwayGuardDelaySeconds } from '../shared/awayGuard.js';
+import {
+  formatPrivacyScreenImage,
+  isAwayGuardDelaySeconds,
+  isPrivacyScreenWallpaper,
+  normalizePrivacyScreenImageUrl,
+  type AwayGuardDelaySeconds,
+  type PrivacyScreenImage,
+} from '../shared/awayGuard.js';
 
 import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields } from './maker-host/settings-inspection.js';
+import { readPrivacyScreenImageReferences as readPrivacyReferences } from './privacyScreenImageReferencesCore.js';
 
 const log = desktopMakerLogger.child('window-behavior-settings-store');
 
@@ -26,6 +34,9 @@ export function inspectWindowBehaviorSettings() {
       linuxCloseBehavior: (value) => value === null || isLinuxCloseBehavior(value),
       awayGuard: isSettingBoolean,
       awayGuardDelaySeconds: (value) => value === null || isAwayGuardDelaySeconds(value),
+      privacyScreenImage: isPrivacyScreenImageSetting,
+      privacyScreenImageUrl: (value) => normalizePrivacyScreenImageUrl(value) === value,
+      privacyScreenCustomImageUrl: (value) => normalizePrivacyScreenImageUrl(value) === value,
     }),
   });
 }
@@ -36,6 +47,9 @@ export interface WindowBehaviorSettings {
   linuxCloseBehavior: LinuxCloseBehavior | null;
   awayGuard: boolean;
   awayGuardDelaySeconds: AwayGuardDelaySeconds | null;
+  privacyScreenImage: string;
+  privacyScreenImageUrl: string;
+  privacyScreenCustomImageUrl: string;
 }
 
 const DEFAULTS: WindowBehaviorSettings = {
@@ -44,6 +58,9 @@ const DEFAULTS: WindowBehaviorSettings = {
   linuxCloseBehavior: null,
   awayGuard: false,
   awayGuardDelaySeconds: null,
+  privacyScreenImage: 'default',
+  privacyScreenImageUrl: '',
+  privacyScreenCustomImageUrl: '',
 };
 
 function settingsFilePath(): string {
@@ -68,7 +85,21 @@ function normalize(raw: unknown): WindowBehaviorSettings {
     awayGuardDelaySeconds: isAwayGuardDelaySeconds(r.awayGuardDelaySeconds)
       ? r.awayGuardDelaySeconds
       : DEFAULTS.awayGuardDelaySeconds,
+    privacyScreenImage: isPrivacyScreenImageSetting(r.privacyScreenImage)
+      ? r.privacyScreenImage
+      : DEFAULTS.privacyScreenImage,
+    privacyScreenImageUrl: normalizePrivacyScreenImageUrl(r.privacyScreenImageUrl),
+    privacyScreenCustomImageUrl: normalizePrivacyScreenImageUrl(r.privacyScreenCustomImageUrl),
   };
+}
+
+function isPrivacyScreenImageSetting(value: unknown): value is string {
+  if (value === 'default' || value === 'custom') return true;
+  return (
+    typeof value === 'string' &&
+    value.startsWith('wallpaper:') &&
+    isPrivacyScreenWallpaper(value.slice('wallpaper:'.length))
+  );
 }
 
 const store = createOverrideSettingsFile<WindowBehaviorSettings>({
@@ -78,40 +109,79 @@ const store = createOverrideSettingsFile<WindowBehaviorSettings>({
   normalize,
   log,
   label: 'window-behavior',
+  preserveUnreadableFile: true,
 });
 
 export function readWindowBehaviorSettings(): WindowBehaviorSettings {
   return store.read();
 }
 
-export function writeSwallowActivationClick(swallowActivationClick: boolean): void {
-  store.writePatch({ swallowActivationClick });
+export function readWindowBehaviorSettingsStrict(): WindowBehaviorSettings {
+  return store.readStrict();
+}
+
+export async function writeSwallowActivationClick(swallowActivationClick: boolean): Promise<void> {
+  await store.writePatchAtomic({ swallowActivationClick });
   log.info('window-behavior setting written', { swallowActivationClick });
 }
 
-export function writeWindowsCloseBehavior(windowsCloseBehavior: WindowsCloseBehavior): void {
-  store.writePatch({ windowsCloseBehavior });
+export async function writeWindowsCloseBehavior(
+  windowsCloseBehavior: WindowsCloseBehavior,
+): Promise<void> {
+  await store.writePatchAtomic({ windowsCloseBehavior });
   log.info('Windows close behavior written', { windowsCloseBehavior });
 }
 
-export function writeLinuxCloseBehavior(linuxCloseBehavior: LinuxCloseBehavior): void {
-  store.writePatch({ linuxCloseBehavior });
+export async function writeLinuxCloseBehavior(
+  linuxCloseBehavior: LinuxCloseBehavior,
+): Promise<void> {
+  await store.writePatchAtomic({ linuxCloseBehavior });
   log.info('Linux close behavior written', { linuxCloseBehavior });
 }
 
-export function writeAwayGuard(awayGuard: boolean): void {
-  store.writePatch({ awayGuard });
+export async function writeAwayGuard(awayGuard: boolean): Promise<void> {
+  await store.writePatchAtomic({ awayGuard });
   log.info('away guard setting written', { awayGuard });
 }
 
-export function writeAwayGuardDelay(awayGuardDelaySeconds: AwayGuardDelaySeconds | null): void {
-  store.writePatch({ awayGuardDelaySeconds });
+export async function writeAwayGuardDelay(
+  awayGuardDelaySeconds: AwayGuardDelaySeconds | null,
+): Promise<void> {
+  await store.writePatchAtomic({ awayGuardDelaySeconds });
   log.info('away guard delay written', { awayGuardDelaySeconds });
+}
+
+export async function writePrivacyScreenImage(image: PrivacyScreenImage, url: string): Promise<void> {
+  await store.writePatchAtomic({
+    privacyScreenImage: formatPrivacyScreenImage(image),
+    privacyScreenImageUrl: normalizePrivacyScreenImageUrl(url),
+  });
+  log.info('privacy screen image written', { image: formatPrivacyScreenImage(image) });
+}
+
+export async function writePrivacyScreenCustomImage(url: string): Promise<void> {
+  const normalized = normalizePrivacyScreenImageUrl(url);
+  await store.writePatchAtomic({
+    privacyScreenImage: 'custom',
+    privacyScreenImageUrl: normalized,
+    privacyScreenCustomImageUrl: normalized,
+  });
+  log.info('privacy screen custom image written');
+}
+
+export function readPrivacyScreenImageReferences(): string[] {
+  return readPrivacyReferences(app.getPath('userData'));
 }
 
 export const __testing = { normalize };
 
 export const windowBehaviorPortableSettings = portableOverrideSettings(store, {
-  omitKeys: ['awayGuard', 'awayGuardDelaySeconds'],
+  omitKeys: [
+    'awayGuard',
+    'awayGuardDelaySeconds',
+    'privacyScreenImage',
+    'privacyScreenImageUrl',
+    'privacyScreenCustomImageUrl',
+  ],
 });
 export function getWindowBehaviorSettingsStore() { return store; }

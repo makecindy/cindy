@@ -25,6 +25,7 @@ import type { AppearanceSettings } from '../shared/appearanceSettings.js';
 import type { WallpaperAssetPorts } from './wallpaperAssetCore.js';
 
 type Check = () => void;
+const recycleLog = createLogger('wallpaper-recycle');
 type Profile = () => string;
 type Lock = <T>(action: () => Promise<T>, check?: Check) => Promise<T>;
 type BlobUrl = (hash: string, ext: string, scope: 'client-wallpaper') => string;
@@ -236,6 +237,7 @@ export function createWallpaperPlaylistStore(profile: Profile, options?: { asser
 export function createCustomWallpaperStore(
   profile: Profile, blobUrl: BlobUrl, referencedPlaylistMedia: () => string[],
   readReferencedCompanionWallpaperUrls: () => string[],
+  readReferencedPrivacyScreenMedia: () => string[],
   options?: { assertWritable?: () => void },
 ) {
   const filePath = () => path.join(profile(), 'custom-wallpaper.json');
@@ -296,6 +298,7 @@ export function createCustomWallpaperStore(
       fallbackUrl,
       ...referencedPlaylistMedia(),
       ...readReferencedCompanionWallpaperUrls(),
+      ...readReferencedPrivacyScreenMedia(),
       ...appearanceWallpaperReferences(),
       ...Object.values(manifest)
         .filter((item) => item.delivery === 'cdn')
@@ -334,6 +337,7 @@ export function createWallpaperPublisher(
   recycle?: (ext: '.webp' | '.mp4', check?: Check) => Promise<unknown>,
   deliver?: Check,
 ): WallpaperAssetPorts['publish'] {
+  let lastCleanupWarningAt = 0;
   return (buffer, kind, ext, check) => lock(async () => {
     check?.();
     const media = await ingest({ buffer, mimeType: kind === 'image' ? 'image/webp' : 'video/mp4',
@@ -343,7 +347,15 @@ export function createWallpaperPublisher(
       if (recycle) await recycleAfterCommit(async guard => { await recycle(ext, guard); }, check, deliver);
     } else {
       check?.();
-      await recycle?.(ext, check).catch(() => undefined);
+      try {
+        await recycle?.(ext, check);
+      } catch {
+        const now = Date.now();
+        if (now - lastCleanupWarningAt >= 60_000) {
+          lastCleanupWarningAt = now;
+          recycleLog.warn('Client wallpaper cleanup deferred', { stage: 'recycle' });
+        }
+      }
     }
     return media.url;
   }, check);
@@ -363,13 +375,16 @@ export interface WallpaperMediaStorage {
 }
 
 export function createWallpaperSettingsOwner(
-  profile: string, appearance: WallpaperAppearance, blobUrl: BlobUrl, media?: WallpaperMediaStorage,
+  profile: string, appearance: WallpaperAppearance, blobUrl: BlobUrl,
+  media: WallpaperMediaStorage | undefined,
+  readReferencedPrivacyScreenMedia: () => string[],
 ) {
   const lock: Lock = (work, check) => withProfileWallpaperLock(profile, work, check);
   const buddy = createCompanionWallpaperStore(() => profile, lock);
   const playlist = createWallpaperPlaylistStore(() => profile);
   const custom = createCustomWallpaperStore(() => profile, blobUrl,
-    playlist.referencedPlaylistMedia, buddy.readReferencedCompanionWallpaperUrls);
+    playlist.referencedPlaylistMedia, buddy.readReferencedCompanionWallpaperUrls,
+    readReferencedPrivacyScreenMedia);
   const stagingThemeUrls = new Set<string>();
   custom.configureAppearanceWallpaperReferences(() => [...appearance.referencedWallpapers(), ...stagingThemeUrls]);
   const recycleMedia: Recycle | undefined = media
