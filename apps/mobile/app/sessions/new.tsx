@@ -609,6 +609,8 @@ import { fontWeight, iconSize, iconStroke, lineHeight, navigationChrome, radius,
 const COMPOSER_INPUT_MULTILINE_CONTENT_THRESHOLD = 34;
 const COMPOSER_RESIZE_CHROME_HEIGHT = 34;
 const COMPOSER_CARD_CHROME_HEIGHT = 78;
+const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;
+const COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT = lineHeight.caption * COMPOSER_ATTACHMENT_ERROR_MAX_LINES + 6;
 const NEW_SESSION_SCREEN_TOP_PADDING = Platform.OS === 'android' ? 0 : spacing.xl;
 const cachedAvailableAgentKindsByDevice = new Map<string, ReadonlySet<NewSessionAgentKind>>();
 subscribeMobileAuthOwner(() => {
@@ -7555,7 +7557,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 selectAtResource={selectAtResource}
               />
               {attachmentError ? (
-                <Text style={styles.errorText} testID="newSession.attachmentStatus">
+                <Text numberOfLines={COMPOSER_ATTACHMENT_ERROR_MAX_LINES} style={styles.errorText} testID="newSession.attachmentStatus">
                   {attachmentError}
                 </Text>
               ) : null}
@@ -7572,6 +7574,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 worktreeControlCaptionKey={worktreeControlCaptionKey}
                 mainCheckoutBusy={mainCheckoutBusy}
                 attachmentsCount={attachments.length}
+                hasAttachmentError={attachmentError !== null}
                 pendingUploadsCount={pendingUploads.length}
                 voiceStartPending={voiceStartPending}
                 voiceState={voiceState}
@@ -8408,6 +8411,7 @@ interface NewSessionComposerInputProps {
   worktreeControlCaptionKey: string | null;
   mainCheckoutBusy: boolean;
   attachmentsCount: number;
+  hasAttachmentError: boolean;
   pendingUploadsCount: number;
   voiceStartPending: boolean;
   voiceState: MobileVoiceState;
@@ -8476,6 +8480,7 @@ function NewSessionComposerInput({
   worktreeControlCaptionKey,
   mainCheckoutBusy,
   attachmentsCount,
+  hasAttachmentError,
   pendingUploadsCount,
   voiceStartPending,
   voiceState,
@@ -8628,7 +8633,8 @@ function NewSessionComposerInput({
     firstMessageInputRef.current?.blur();
   }, [collapseComposerImages, firstMessageInputRef, holdToTalk.closeCard, setComposerVoiceHoldArmed]);
   const composerChromeHeight = (composerCardActive ? COMPOSER_CARD_CHROME_HEIGHT : COMPOSER_RESIZE_CHROME_HEIGHT)
-    + composerAttachmentTrayHeight;
+    + composerAttachmentTrayHeight
+    + (hasAttachmentError ? COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT : 0);
   const composerResize = useComposerResize({
     bodyDragEnabled: holdToTalk.minimized === null && !creating && (!composerCardActive || composerAttachmentTrayHeight === 0),
     onDragOpenChange: handleComposerDragOpenChange,
