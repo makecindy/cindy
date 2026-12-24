@@ -528,6 +528,7 @@ function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandof
 }
 
 export interface ChatMessage {
+  persistedAgentKind?: Message['agentKind'];
   acp?: AcpToolPresentation;
   unsentInputReceivedAt?: number;
   cacheReceipt?: HistoryCacheReceipt;
@@ -2415,6 +2416,7 @@ export interface SessionChatState {
   hostErrorTailRecoveryId?: string;
   errorInstanceId?: string;
   errorPersistId: string | null;
+  liveErrorPersistedRow: ChatMessage | null;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   usageLimitWait: { resumeAt: number } | null;
@@ -2506,6 +2508,7 @@ export type SessionChatLightState = Pick<
   | 'errorCanContinue'
   | 'errorInstanceId'
   | 'errorPersistId'
+  | 'liveErrorPersistedRow'
   | 'disposedErrorPersistId'
   | 'credentialSwitchWait'
   | 'usageLimitWait'
@@ -2634,6 +2637,7 @@ function createInitialState(): SessionChatState {
     activeTurnRetryText: null,
     errorRetryText: null,
     errorPersistId: null,
+    liveErrorPersistedRow: null,
     disposedErrorPersistId: null,
     credentialSwitchWait: null,
     usageLimitWait: null,
@@ -2727,6 +2731,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   activeTurnRetryText: null,
   errorRetryText: null,
   errorPersistId: null,
+  liveErrorPersistedRow: null,
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
@@ -2928,6 +2933,7 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.errorCanContinue !== next.errorCanContinue ||
     prev.errorInstanceId !== next.errorInstanceId ||
     prev.errorPersistId !== next.errorPersistId ||
+    prev.liveErrorPersistedRow !== next.liveErrorPersistedRow ||
     prev.disposedErrorPersistId !== next.disposedErrorPersistId ||
     prev.credentialSwitchWait !== next.credentialSwitchWait ||
     prev.usageLimitWait !== next.usageLimitWait ||
@@ -4351,6 +4357,36 @@ function applyErrorPersistedDirtySignal(sessionId: string, persistId?: string, i
   }));
 }
 
+function loadActivePiPersistedErrorRow(sessionId: string, persistId: string): void {
+  const state = sessions.get(sessionId);
+  if (!state || !_activeViewSessions.has(sessionId) || state.agentKind !== 'pi'
+    || state.remoteHostId || getStickySessionDeviceId(sessionId) || !state.error) return;
+  if (state.errorPersistId !== persistId) {
+    const pending = _deferredTurnErrorPersist.get(sessionId);
+    if (pending && !state.errorPersistId) {
+      void pending.promise.then(id => {
+        if (id === persistId) loadActivePiPersistedErrorRow(sessionId, persistId);
+      });
+    }
+    return;
+  }
+  if (state.liveErrorPersistedRow?.clientId === persistId) return;
+  const owner = getDataOwnerGeneration();
+  const incarnation = sessionIncarnations.get(sessionId);
+  const epoch = _liveErrorEpoch.get(sessionId) ?? 0;
+  void messageService.aroundClientId(sessionId, persistId, { radius: 0 }).then(rows => {
+    const current = sessions.get(sessionId);
+    if (!isDataOwnerGenerationCurrent(owner) || sessionIncarnations.get(sessionId) !== incarnation
+      || (_liveErrorEpoch.get(sessionId) ?? 0) !== epoch || !_activeViewSessions.has(sessionId)
+      || current?.agentKind !== 'pi' || current.remoteHostId || getStickySessionDeviceId(sessionId)
+      || !current.error || current.errorPersistId !== persistId) return;
+    const row = rows.find(item => item.sessionId === sessionId && item.clientId === persistId && item.role === 'error');
+    const mapped = row ? mapServerMessages([row])[0] : undefined;
+    if (!mapped || mapped.role !== 'error') return;
+    setState(sessionId, s => ({ ...s, liveErrorPersistedRow: mapped }));
+  }).catch((err: unknown) => log.warn('read active persisted error row failed:', err));
+}
+
 function leaveView(sessionId: string): void {
   const count = _activeViewSessions.get(sessionId);
   if (!count) return;
@@ -4688,6 +4724,11 @@ function setState(
     _liveErrorEpoch.set(sessionId, (_liveErrorEpoch.get(sessionId) ?? 0) + 1);
   }
   let disposedTailOnHistoryLoad: string | null = null;
+  if ((prev.error !== next.error || prev.errorPersistId !== next.errorPersistId
+    || prev.errorInstanceId !== next.errorInstanceId)
+    && next.liveErrorPersistedRow) {
+    next = { ...next, liveErrorPersistedRow: null };
+  }
   if (_disposedLiveErrorIntents.size > 0) {
     invalidateDisposedLiveErrorIntentOnTransition(sessionId, prev, next);
     if (!prev.historyLoaded && next.historyLoaded && !next.error) {
@@ -10271,6 +10312,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         p.sessionId,
         typeof p.persistId === 'string' ? p.persistId : undefined, p.errorInstanceId,
       );
+      if (typeof p.persistId === 'string' && p.persistId
+        && (!hostErrorReceiptRequired(p.sessionId) || (p.errorInstanceId
+          && p.errorInstanceId === sessions.get(p.sessionId)?.errorInstanceId))) {
+        loadActivePiPersistedErrorRow(p.sessionId, p.persistId);
+      }
     },
     'local-db-session-error-persisted',
   );
@@ -10742,6 +10788,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     errorCanContinue: state.errorCanContinue,
     errorInstanceId: state.errorInstanceId,
     errorPersistId: state.errorPersistId,
+    liveErrorPersistedRow: state.liveErrorPersistedRow,
     disposedErrorPersistId: state.disposedErrorPersistId,
     credentialSwitchWait: state.credentialSwitchWait,
     usageLimitWait: state.usageLimitWait,
@@ -10815,6 +10862,7 @@ function lightStateEqualsExceptAgentStatus(
     a.errorCanContinue === b.errorCanContinue &&
     a.errorInstanceId === b.errorInstanceId &&
     a.errorPersistId === b.errorPersistId &&
+    a.liveErrorPersistedRow === b.liveErrorPersistedRow &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
     a.credentialSwitchWait === b.credentialSwitchWait &&
     a.usageLimitWait === b.usageLimitWait &&
@@ -19995,8 +20043,7 @@ function historyToolName(m: Message): string | undefined {
 
 export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
   const createdAtById = new Map(serverMsgs.map((m) => [m.clientId, m.createdAt]));
-  const serverIdByClientId = new Map(serverMsgs.map((m) => [m.clientId, m.id]));
-  const rowidById = new Map(serverMsgs.map((m) => [m.clientId, m.rowid]));
+  const rowByClientId = new Map(serverMsgs.map((m) => [m.clientId, m]));
   const receiptById = new Map(serverMsgs.map((m) => [m.clientId, m.cacheReceipt]));
   const remoteContentTruncatedById = new Map(
     serverMsgs.map((m) => [m.clientId, m.agentMeta?.remoteContentTruncated === true]),
@@ -20657,8 +20704,9 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
   return mapped.map((cm): ChatMessage => {
     const ts = createdAtById.get(cm.clientId);
     const iso = mapServerCreatedAt(cm, ts);
-    const serverId = serverIdByClientId.get(cm.clientId);
-    const rowid = rowidById.get(cm.clientId);
+    const row = rowByClientId.get(cm.clientId);
+    const serverId = row?.id;
+    const rowid = row?.rowid;
     const cacheReceipt = receiptById.get(cm.clientId);
     const remoteContentTruncated = remoteContentTruncatedById.get(cm.clientId) === true;
     const remoteRowsTrimmed = remoteRowsTrimmedById.get(cm.clientId) === true;
@@ -20672,6 +20720,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       !remoteRowsTrimmed &&
       !legacyUserTurnCost &&
       !serverId &&
+      !row?.agentKind &&
       !hiddenBefore &&
       !hiddenAfter
     ) {
@@ -20685,6 +20734,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       ...(iso ? { createdAt: iso } : {}),
       ...(typeof serverId === 'string' && serverId.length > 0 ? { id: serverId } : {}),
       ...(rowid !== undefined ? { rowid } : {}),
+      ...(row?.agentKind ? { persistedAgentKind: row.agentKind } : {}),
       ...(cacheReceipt !== undefined ? { cacheReceipt } : {}),
       ...(remoteContentTruncated ? { remoteContentTruncated: true } : {}),
       ...(remoteRowsTrimmed ? { remoteRowsTrimmed: true } : {}),
