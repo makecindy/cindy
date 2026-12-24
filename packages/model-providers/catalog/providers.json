@@ -1805,11 +1805,6 @@
         },
         {
           "id": "gemini-helium",
-          "engineOverrides": {
-            "codex": {
-              "supportsImageInput": false
-            }
-          },
           "name": "Gemini Helium",
           "contextWindow": 1048576,
           "api": "google-generative-ai"
@@ -2606,6 +2601,11 @@
         },
         {
           "id": "gemini-helium",
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
           "contextWindow": 1048576,
           "maxOutputTokens": 65536,
           "supportsImageInput": true,
