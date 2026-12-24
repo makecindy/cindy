@@ -1132,6 +1132,8 @@ const COMPOSER_STATUS_ROW_RESERVED_HEIGHT = 28;
 const COMPOSER_STACK_GAP_HEIGHT = 4;
 const COMPOSER_INPUT_ROW_CHROME_HEIGHT = composerRowChrome.collapsed;
 const COMPOSER_CARD_ROW_CHROME_HEIGHT = composerRowChrome.expanded;
+const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;
+const COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT = lineHeight.caption * COMPOSER_ATTACHMENT_ERROR_MAX_LINES + spacing.xs;
 const REOPEN_MESSAGE_WINDOW_LIMITS = [20, 10, 5, 1] as const;
 const TAIL_RETRY_HIDE_TIMEOUT_MS = 15_000;
 const nativeConversationShareAvailable = Platform.OS === 'ios';
@@ -16675,10 +16677,11 @@ function SessionComposerInput({
     const rowChrome = composerCardActive
       ? COMPOSER_CARD_ROW_CHROME_HEIGHT
       : COMPOSER_INPUT_ROW_CHROME_HEIGHT;
+    const attachmentErrorReserve = attachmentError ? COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT : 0;
     return (
-      COMPOSER_VERTICAL_PADDING_HEIGHT + headerHeight + statusReserve + rowChrome + composerAttachmentTrayHeight
+      COMPOSER_VERTICAL_PADDING_HEIGHT + headerHeight + statusReserve + attachmentErrorReserve + rowChrome + composerAttachmentTrayHeight
     );
-  }, [composerAttachmentTrayHeight, composerCardActive, headerHeight, voiceStatusVisible]);
+  }, [attachmentError, composerAttachmentTrayHeight, composerCardActive, headerHeight, voiceStatusVisible]);
   const composerInputMaxContentHeight = useMemo(() => {
     const availableHeight = nativeShellLayout.composerMaxHeight - composerChromeHeight;
     return Math.min(
@@ -16906,7 +16909,7 @@ function SessionComposerInput({
                   </View>
                 ) : null}
                 {attachmentError ? (
-                  <Text style={styles.attachmentErrorText} testID="session.attachmentStatus">
+                  <Text numberOfLines={COMPOSER_ATTACHMENT_ERROR_MAX_LINES} style={styles.attachmentErrorText} testID="session.attachmentStatus">
                     {attachmentError}
                   </Text>
                 ) : null}
