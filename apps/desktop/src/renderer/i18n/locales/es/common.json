@@ -12220,6 +12220,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (con alimentación de CA)",
+      "keepAwakeOnBattery": "Mantener el equipo activo con batería",
+      "batteryHint": "Desactiva esta opción para usar la configuración de suspensión del sistema cuando el equipo funcione con batería.",
+      "batteryPrivacyHint": "La pantalla de privacidad mantiene el equipo activo también con batería.",
       "title": "Cuando no estás",
       "mode": {
         "system": {
@@ -19839,6 +19843,9 @@
       "attachmentSourceUnavailableNamed": "El archivo adjunto «{{name}}» ya no está disponible",
       "attachmentSourceUnavailable": "Hay un archivo adjunto que ya no está disponible",
       "attachmentSourceUnavailableRecovery": "Quita el archivo adjunto o vuelve a añadirlo antes de enviar el mensaje.",
+      "workdirMissing": "El directorio de trabajo de esta tarea ya no existe, así que tu mensaje no se envió.",
+      "workdirMissingQueuedRecovery": "Tu mensaje sigue guardado. Restaura el directorio y selecciona «Reintentar» para enviarlo tal cual, o inicia una nueva tarea para continuar.",
+      "workdirMissingRecovery": "Restaura el directorio antes de reintentar o inicia una nueva tarea para continuar.",
       "attachmentAccessDeniedRecovery": "Guarda una copia en Descargas o en otra carpeta accesible, quita el archivo adjunto original y agrega la copia con el botón de adjuntar antes de volver a enviar.",
       "providerSafetyRefusalWithProvider": "La política de seguridad de {{provider}} bloqueó esta respuesta. Ajusta tu solicitud o cambia de modelo y vuelve a intentarlo.",
       "overloadRetryingWithProvider": "{{provider}} está ocupado temporalmente. Reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",

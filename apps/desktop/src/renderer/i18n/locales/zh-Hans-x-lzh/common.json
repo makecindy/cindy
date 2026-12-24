@@ -12053,6 +12053,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}}（接外电时）",
+      "keepAwakeOnBattery": "用电池时常醒",
+      "batteryHint": "关闭则用电池时从系统休眠之设。",
+      "batteryPrivacyHint": "蔽屏开启，用电池时亦常醒。",
       "title": "离座之时",
       "mode": {
         "system": {
@@ -19568,6 +19572,9 @@
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
       "attachmentSourceUnavailableRecovery": "移除此件或重加，而后遣讯。",
+      "workdirMissing": "此差事之工作目录已亡，此信未发。",
+      "workdirMissingQueuedRecovery": "原讯尚存。复原目录后点「再试」可依原样遣发，亦可另开新差事以续之。",
+      "workdirMissingRecovery": "复原目录后再试，或另开新差事以续之。",
       "attachmentAccessDeniedRecovery": "请将卷另存至「下载」或他可访问之卷匣，移除原附件，再以附件钮加入副本后遣之。",
       "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。可修所请，或易他模型复试",
       "overloadRetryingWithProvider": "{{provider}} 暂繁，方自重试（{{attempt}}/{{maxAttempts}}）…",

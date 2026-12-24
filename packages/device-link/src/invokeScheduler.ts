@@ -53,6 +53,7 @@ interface PeerQueue {
   jobs: Job[];
   running: Set<Job>;
   detailPromoted?: boolean;
+  sessionListPromoted?: boolean;
 }
 
 type AdmissionReason = 'full' | 'expired' | 'slow';
@@ -309,7 +310,16 @@ export class InvokeScheduler {
             && state.background < (this.isPressured(job.peerId) ? 1 : MAX_BACKGROUND_ACTIVE);
           index = state.jobs.findIndex(job => !job.backgroundBulk && canRunBackground(job));
           if (index < 0) index = state.jobs.findIndex(canRunBackground);
-          if (index < 0 && state.background === MAX_BACKGROUND_ACTIVE && ![...state.running].some(job => job.sessionList)) {
+          if (index >= 0) {
+            if (this.isPressured(state.jobs[index].peerId)) {
+              const sessionIndex = !state.sessionListPromoted && !state.jobs[index].sessionList
+                ? state.jobs.findIndex(job => job.sessionList) : -1;
+              state.sessionListPromoted = sessionIndex >= 0 && ![...state.running].some(job => job.sessionList);
+              if (state.sessionListPromoted) index = sessionIndex;
+            } else {
+              state.sessionListPromoted = false;
+            }
+          } else if (state.background === MAX_BACKGROUND_ACTIVE && ![...state.running].some(job => job.sessionList)) {
             index = state.jobs.findIndex(job => job.sessionList && !this.isPressured(job.peerId));
           }
         }

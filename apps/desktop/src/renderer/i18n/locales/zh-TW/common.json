@@ -12053,6 +12053,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}}（接上電源時）",
+      "keepAwakeOnBattery": "使用電池時保持喚醒",
+      "batteryHint": "關閉後，使用電池時會遵循系統的睡眠設定。",
+      "batteryPrivacyHint": "隱私螢幕開啟時，使用電池也會保持喚醒。",
       "title": "離開電腦時",
       "mode": {
         "system": {
@@ -19576,6 +19580,9 @@
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已無法使用",
       "attachmentSourceUnavailable": "有附件已無法使用",
       "attachmentSourceUnavailableRecovery": "請移除或重新加入該附件後再傳送。",
+      "workdirMissing": "該任務的工作目錄已不存在，這則訊息未送出。",
+      "workdirMissingQueuedRecovery": "原訊息已保留。恢復原目錄後點選「重試」可原樣傳送，也可以新建任務繼續。",
+      "workdirMissingRecovery": "恢復原目錄後再重試，或新建任務繼續。",
       "attachmentAccessDeniedRecovery": "請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全政策攔截了本次回覆。請調整請求內容，或換其他模型重試",
       "overloadRetryingWithProvider": "{{provider}} 暫時繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
