@@ -172,7 +172,9 @@ function groupActivityRuns<TItem, TChild extends TItem>(
     const group = adapter.createGroup(
       run,
       next,
-      active && runLastIndex > lastCompletedBoundary,
+      active && (lastCompletedBoundary >= 0
+        ? runLastIndex > lastCompletedBoundary
+        : next === undefined),
       previousBoundary,
       active,
     );
