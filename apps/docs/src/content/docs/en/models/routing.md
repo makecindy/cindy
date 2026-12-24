@@ -52,6 +52,8 @@ If a computer disconnects while running a task you sent from a chat app and that
 
 Open the sidebar and tap **Usage overview**. Cindy automatically selects the computer you used most over the last 7 days. If that computer can't be reached, Cindy shows data from another one until it is back. If the **Smart routing** tab appears, tap it to see each group's remaining quota. Tap a group with an arrow to explore its models and accounts. A label such as **×6** means the reading combines six accounts.
 
+If you connect the official DeepSeek API on a computer and allow remote access to that provider, the overview shows the total balance for each currency when the query succeeds. **All computers** labels each balance with the computer name.
+
 If you have multiple computers, tap the computer name at the top to switch computers, view **All computers**, or return to **Automatic**. This choice leaves your widget's automatic selection unchanged. **All devices** on the token chart describes the usage data the selected computer reports.
 
 Widgets normally follow the quota tab selected in the computer's menu bar or system tray, and several accounts from the same provider share one column. When you edit a phone widget, **Accounts first** and **Hidden accounts** list these combined entries, with the accounts each one includes shown underneath; desktop widgets on a computer still list individual accounts. On an iPhone Home Screen, tap a combined column to see each account, then tap the back button in the top-left corner to return.
