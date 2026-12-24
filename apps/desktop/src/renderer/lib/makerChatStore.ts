@@ -10,6 +10,7 @@ import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-for
 import { isExecutionPausedLocks, isHiddenPendingQueueClientId, isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
+import { hasPendingPluginSetupInteraction } from '@/features/cc-agent/lib/planTurnActivity';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
 import { isMemberTokenLimitPaused } from '../../shared/providerShareBudget';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
@@ -763,20 +764,6 @@ export interface PendingPluginSetup {
     errorCode?: GhostSetupErrorCode;
     errorMessage?: string;
   }>;
-}
-
-function isPluginSetupInteractionPending(setup: PendingPluginSetup | null): boolean {
-  return setup !== null && setup.terminal !== true;
-}
-
-export function hasPendingPluginSetupInteraction(
-  current: PendingPluginSetup | null,
-  queue: readonly PendingPluginSetup[],
-): boolean {
-  return (
-    isPluginSetupInteractionPending(current) ||
-    queue.some((setup) => isPluginSetupInteractionPending(setup))
-  );
 }
 
 export type PluginSetupViewerState = 'expanded' | 'minimized';

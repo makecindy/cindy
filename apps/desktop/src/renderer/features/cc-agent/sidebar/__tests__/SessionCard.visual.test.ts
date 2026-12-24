@@ -42,6 +42,7 @@ import { SPLIT_GROUP_SESSION_MIME } from '../../splitGroupDnd';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import { Tooltip } from '@/components/ui/tooltip';
+import { importTabSnapshot, invalidateSessionCaches } from '@/features/right-sidebar/store';
 
 function render(element: ReactElement) {
   return renderDom(element, { wrapper: Tooltip.Provider });
@@ -310,6 +311,29 @@ describe('SessionCard visual cases', () => {
       Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView);
     } else {
       delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
+  });
+
+  it.each(['text', 'list', 'card'] as const)('marks a running side chat separately from the parent in %s mode', (variant) => {
+    const parent = { ...sessionCardVisualCases.find(({ id }) => id === 'short-idle-cc')!.session, deviceLinkDeviceId: 'studio' };
+    const childId = 'side-chat-child';
+    const label = 'chat.sideChat.title · ccAgent.sidebar.status.running';
+    renderCase('short-idle-cc', { variant, session: parent });
+    try {
+      act(() => importTabSnapshot({
+        sessionId: parent.id,
+        tabs: [{ id: 'side-chat-tab', kind: 'side-chat', state: { sessionId: childId, deviceId: 'studio' } }],
+        activeTabId: null,
+        persistable: false,
+      }));
+      expect(within(sessionRowEl()).queryByRole('img', { name: label })).toBeNull();
+      act(() => applyRemoteSessionActivity('studio', { sessionId: childId, phase: 'running' }));
+      expect(within(sessionRowEl()).getByRole('img', { name: label })).toBeTruthy();
+      expect(sessionRowEl().querySelector('[data-sidebar-right-status="running"]')).toBeNull();
+      act(() => applyRemoteSessionActivity('studio', { sessionId: childId, phase: 'needs-interaction' }));
+      expect(within(sessionRowEl()).queryByRole('img', { name: label })).toBeNull();
+    } finally {
+      act(() => invalidateSessionCaches());
     }
   });
 

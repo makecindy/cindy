@@ -24,8 +24,7 @@ export function SidebarRightStatusIndicator({
         size={12}
         strokeWidth={2}
         className={cn(
-          'size-4',
-          isActive ? 'text-sidebar-item-active-foreground' : 'text-sidebar-action-icon',
+          'size-4 text-[var(--status-bar-accent)]',
           className,
         )}
         aria-label={t('ccAgent.sidebar.status.running', 'Running')}

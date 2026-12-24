@@ -49,6 +49,12 @@ afterEach(() => {
   sidebarState.hasPausedQueue = false;
 });
 
+it.each([false, true])('shows the running accent in task rows (selected: %s)', (isActive) => {
+  const { getByRole } = render(createElement(SidebarRightStatusIndicator, { kind: 'running', isActive }));
+  const indicator = getByRole('img', { name: 'ccAgent.sidebar.status.running' });
+  expect(indicator.classList.contains('text-[var(--status-bar-accent)]')).toBe(true);
+});
+
 const session = {
   id: 'session-1',
   agentKind: 'cc',

@@ -5,6 +5,7 @@ import { hasTabCloseInterceptor, setActiveTab } from '../../store';
 import type { TabKindPlugin } from '../../types';
 import { cancelPendingSideChat, getPendingSideChat } from './pendingSideChat';
 import { hydrateSideChatState, type SideChatState } from './state';
+import { SideChatTabIcon } from './SideChatRunningIndicator';
 
 const SideChatTabBody = lazy(() =>
   import('./SideChatTabBody').then((module) => ({ default: module.SideChatTabBody })),
@@ -21,7 +22,7 @@ const plugin: TabKindPlugin<SideChatState> = {
     enabled: true,
   },
   TabPillTitle: ({ t }) => <>{t('chat.sideChat.title')}</>,
-  TabPillIcon: () => <MessagesSquare size={13} />,
+  TabPillIcon: SideChatTabIcon,
   TabBody: SideChatTabBody,
   defaultState: () => ({ sessionId: null, deviceId: null }),
   hydrateState: hydrateSideChatState,

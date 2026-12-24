@@ -68,6 +68,7 @@ import { SessionProjectMoveSubmenu } from './SessionProjectMoveSubmenu';
 import { SessionShareExportDialog } from './SessionShareExportDialog';
 import { SessionRenameInput } from '../SessionRenameInput';
 import { isNestedSessionRowAction, SidebarTitleMarquee, type SessionItemProps } from './SessionItem';
+import { ParentSideChatRunningIndicator } from '@/features/right-sidebar/plugins/side-chat/SideChatRunningIndicator';
 import { SessionTooltip, type SessionTooltipMeta } from './SessionTooltip';
 import { RemoteProjectIcon } from './RemoteProjectIcon';
 import { resolveSidebarRowIdentity } from './sidebarRowIdentity';
@@ -1012,6 +1013,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                         })
                       : displayTitle}
                   </SidebarTitleMarquee>
+                  <ParentSideChatRunningIndicator sessionId={session.id} deviceId={session.deviceLinkDeviceId} />
                   <TaskTagDots tags={session.tags} />
                   {visibleFollowers.length > 0 && <BotFollowMark followers={visibleFollowers} />}
                   {showTaskOriginMark && (
@@ -1248,6 +1250,9 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 </SidebarTitleMarquee>
               )}
             </div>
+            {!isEditing && (
+              <ParentSideChatRunningIndicator sessionId={session.id} deviceId={session.deviceLinkDeviceId} />
+            )}
             {!isEditing && hasTitleMarks ? (
               <span className="flex h-[1.22em] shrink-0 items-center gap-1.5 text-12">
                 <TaskTagDots tags={session.tags} />

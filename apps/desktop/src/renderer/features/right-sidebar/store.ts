@@ -4,6 +4,7 @@ import { normalizePersistableFavicon } from '../../../shared/faviconPersistence'
 import { createIpcError } from '../../../shared/ipc-errors';
 import { MAX_STATE_JSON_BYTES } from '../../../shared/rightSidebarTabState';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getTabKind } from './registry';
 import { clearAllBrowserTabNavigations, clearBrowserTabNavigation } from './lib/browserTabNavigation';
 import { browserWebviewPool } from './lib/browserWebviewPool';
@@ -13,6 +14,7 @@ import { isTabHostedHere } from './lib/tabHosting';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { clearTabGroup, setTabGroup, type TabGroupId } from './tabGroups';
+import { hydrateSideChatState, type SideChatState } from './plugins/side-chat/state';
 import type { TabKindId, TabState } from './types';
 import type { RsbWindowTabSnapshot } from '../../../shared/rightSidebarWindow';
 import type { SidebarTabReturnSnapshot } from '../../../shared/sidebarTabWindow';
@@ -30,6 +32,9 @@ export type TabCloseInterceptor = () => Promise<boolean | void> | boolean | void
 
 const MAX_TABS_PER_SESSION = 20;
 const cache = new Map<string, TabBucket>();
+let tabCacheOwner = getDataOwnerGeneration();
+const sideChatLinks = new Map<string, { chats: readonly SideChatState[]; refreshRevision: number }>();
+const EMPTY_SIDE_CHAT_LINKS: readonly SideChatState[] = [];
 const inflight = new Map<string, Promise<void>>();
 const singletonInflight = new Map<string, Promise<TabState>>();
 const listeners = new Set<Listener>();
@@ -39,6 +44,7 @@ const closeInterceptors = new Map<string, TabCloseInterceptor>();
 const patchRevisions = new Map<string, number>();
 const closingTabIds = new Set<string>();
 const refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const refreshAfterOwnerRollback = new Set<string>();
 const REFRESH_DEBOUNCE_MS = 120;
 let tabsChangeSubscribed = false;
 const pendingTabCreates = new Map<string, Promise<boolean>>();
@@ -107,6 +113,38 @@ const EMPTY_BUCKET: TabBucket = { hydrated: false, tabs: [], activeTabId: null }
 function notify(sessionId: string): void {
   for (const l of listeners) l(sessionId);
 }
+
+subscribeDataOwnerGeneration(() => {
+  const owner = getDataOwnerGeneration();
+  inflight.clear();
+  if (!owner.boundaryPending && (owner.dataOwnerId !== tabCacheOwner.dataOwnerId
+    || owner.generation !== tabCacheOwner.generation)) {
+    tabCacheOwner = owner;
+    const sessionIds = new Set(sideChatLinks.keys());
+    sideChatLinks.clear();
+    refreshAfterOwnerRollback.clear();
+    for (const buckets of [cache, pendingHandoffBuckets]) {
+      for (const [sessionId, bucket] of buckets) {
+        if (!bucket.tabs.some((tab) => tab.kind === 'side-chat')) continue;
+        const tabs = bucket.tabs.filter((tab) => tab.kind !== 'side-chat');
+        if (tabs.length === 0) buckets.delete(sessionId);
+        else buckets.set(sessionId, {
+          hydrated: buckets === pendingHandoffBuckets,
+          tabs,
+          activeTabId: tabs.some((tab) => tab.id === bucket.activeTabId) ? bucket.activeTabId : (tabs[0]?.id ?? null),
+        });
+        sessionIds.add(sessionId);
+      }
+    }
+    for (const sessionId of sessionIds) notify(sessionId);
+    return;
+  }
+  for (const sessionId of sideChatLinks.keys()) notify(sessionId);
+  if (!owner.boundaryPending) {
+    for (const sessionId of refreshAfterOwnerRollback) scheduleRefreshFromDb(sessionId);
+    refreshAfterOwnerRollback.clear();
+  }
+});
 
 function ipcApi() {
   return typeof window !== 'undefined' ? window.electronAPI?.localDb?.rightSidebarTabs : undefined;
@@ -295,11 +333,26 @@ export async function settleTabStateWrites(sessionId?: string, tabId?: string): 
   }
 }
 
+function updateSideChatLinks(sessionId: string, tabs: readonly { kind: string; state: unknown }[]): boolean {
+  const entry = sideChatLinks.get(sessionId);
+  const chats = tabs.filter((tab) => tab.kind === 'side-chat')
+    .map((tab) => hydrateSideChatState(tab.state))
+    .filter((chat) => chat.sessionId !== null);
+  const previous = entry?.chats ?? EMPTY_SIDE_CHAT_LINKS;
+  if (chats.length === previous.length && chats.every((chat, index) =>
+    chat.sessionId === previous[index].sessionId && chat.deviceId === previous[index].deviceId)) return false;
+  sideChatLinks.set(sessionId, { chats: chats.length ? chats : EMPTY_SIDE_CHAT_LINKS, refreshRevision: 0 });
+  return true;
+}
+
 function setBucket(sessionId: string, next: Partial<TabBucket>): TabBucket {
   const current = cache.get(sessionId);
   const base: TabBucket = current ?? { hydrated: true, tabs: [], activeTabId: null };
   const merged: TabBucket = { ...base, ...next };
   cache.set(sessionId, merged);
+  if (next.tabs && next.tabs !== current?.tabs && !getDataOwnerGeneration().boundaryPending) {
+    updateSideChatLinks(sessionId, next.tabs);
+  }
   notify(sessionId);
   return merged;
 }
@@ -350,6 +403,11 @@ function sanitizeHydratedTabState(kind: string, raw: unknown): unknown {
 export function getBucket(sessionId: string | null | undefined): TabBucket {
   if (!sessionId) return EMPTY_BUCKET;
   return cache.get(sessionId) ?? EMPTY_BUCKET;
+}
+
+export function getSideChatLinks(sessionId: string): readonly SideChatState[] {
+  if (getDataOwnerGeneration().boundaryPending) return EMPTY_SIDE_CHAT_LINKS;
+  return sideChatLinks.get(sessionId)?.chats ?? EMPTY_SIDE_CHAT_LINKS;
 }
 
 export function getTabSnapshot(sessionId: string | null | undefined): RsbWindowTabSnapshot | null {
@@ -466,19 +524,40 @@ export async function refreshSessionFromDb(
   opts: { forceTabIds?: readonly string[] | (() => readonly string[]) } = {},
 ): Promise<void> {
   const ipc = ipcApi();
+  const owner = getDataOwnerGeneration();
   if (!ipc || !shouldPersist(sessionId)) return;
-  const before = cache.get(sessionId);
-  if (!before?.hydrated) return;
+  const hydrated = cache.get(sessionId)?.hydrated;
+  const links = sideChatLinks.get(sessionId);
+  if (!hydrated && !links) return;
+  if (owner.boundaryPending) {
+    refreshAfterOwnerRollback.add(sessionId);
+    return;
+  }
+  const refreshRevision = links ? ++links.refreshRevision : 0;
   const generation = cacheGeneration;
   let result: RightSidebarTabsListResult;
   try {
     result = (await ipc.list({ sessionId })) as RightSidebarTabsListResult;
   } catch (err) {
-    log.warn('refreshSessionFromDb list failed', { sessionId, err });
+    if (owner === getDataOwnerGeneration()) log.warn('refreshSessionFromDb list failed', { sessionId, err });
     return;
   }
   if (generation !== cacheGeneration) return;
+  const currentOwner = getDataOwnerGeneration();
+  if (owner !== currentOwner) {
+    if (owner.dataOwnerId === tabCacheOwner.dataOwnerId && owner.generation === tabCacheOwner.generation) {
+      if (currentOwner.boundaryPending) refreshAfterOwnerRollback.add(sessionId);
+      else scheduleRefreshFromDb(sessionId);
+    }
+    return;
+  }
   const current = cache.get(sessionId);
+  if (links && (sideChatLinks.get(sessionId) !== links || links.refreshRevision !== refreshRevision)) return;
+  if (!hydrated) {
+    if (current?.hydrated || result.persistable === false) return;
+    if (updateSideChatLinks(sessionId, result.tabs)) notify(sessionId);
+    return;
+  }
   if (!current?.hydrated) return;
   if (result.persistable === false) {
     markMemoryOnlySession(sessionId);
@@ -563,7 +642,7 @@ function ensureTabsChangeSubscription(): void {
 }
 
 export function resetCachesForHostTransition(): void {
-  invalidateSessionCaches();
+  invalidateTabCaches(true);
   for (const [sessionId, bucket] of pendingHandoffBuckets) {
     pendingHandoffBuckets.delete(sessionId);
     setBucket(sessionId, bucket);
@@ -607,7 +686,8 @@ export async function readSessionTabs(sessionId: string): Promise<TabState[] | n
 }
 
 export async function ensureHydrated(sessionId: string): Promise<void> {
-  if (!sessionId) return;
+  const owner = getDataOwnerGeneration();
+  if (!sessionId || owner.boundaryPending) return;
   ensureTabsChangeSubscription();
   const current = cache.get(sessionId);
   if (current?.hydrated) return;
@@ -620,14 +700,14 @@ export async function ensureHydrated(sessionId: string): Promise<void> {
   if (existing) return existing;
   const ipc = ipcApi();
   if (!ipc || !shouldPersist(sessionId)) {
-    setBucket(sessionId, { hydrated: true, tabs: [], activeTabId: null });
+    setBucket(sessionId, { hydrated: true, tabs: current?.tabs ?? [], activeTabId: current?.activeTabId ?? null });
     return;
   }
   const generation = cacheGeneration;
   const promise = (async () => {
     try {
       const result = (await ipc.list({ sessionId })) as RightSidebarTabsListResult;
-      if (generation !== cacheGeneration || pendingHandoffBuckets.has(sessionId)) return;
+      if (generation !== cacheGeneration || owner !== getDataOwnerGeneration() || pendingHandoffBuckets.has(sessionId)) return;
       if (result.persistable === false) {
         markMemoryOnlySession(sessionId);
       } else {
@@ -640,7 +720,7 @@ export async function ensureHydrated(sessionId: string): Promise<void> {
       }));
       setBucket(sessionId, { hydrated: true, tabs, activeTabId: result.activeTabId });
     } finally {
-      inflight.delete(sessionId);
+      if (generation === cacheGeneration && owner === getDataOwnerGeneration()) inflight.delete(sessionId);
     }
   })();
   inflight.set(sessionId, promise);
@@ -1052,14 +1132,23 @@ export async function reorderTabs(sessionId: string, orderedIds: string[]): Prom
   }
 }
 
-export function invalidateSessionCaches(): void {
+function invalidateTabCaches(keepSideChatLinks: boolean): void {
   clearAllBrowserTabNavigations();
-  const sessionIds = [...cache.keys()];
+  const sessionIds = new Set(cache.keys());
+  if (!keepSideChatLinks) {
+    for (const sessionId of sideChatLinks.keys()) sessionIds.add(sessionId);
+    sideChatLinks.clear();
+    refreshAfterOwnerRollback.clear();
+  }
   cacheGeneration += 1;
   cache.clear();
   inflight.clear();
   singletonInflight.clear();
   for (const sessionId of sessionIds) notify(sessionId);
+}
+
+export function invalidateSessionCaches(): void {
+  invalidateTabCaches(false);
 }
 
 export function subscribe(listener: Listener): () => void {

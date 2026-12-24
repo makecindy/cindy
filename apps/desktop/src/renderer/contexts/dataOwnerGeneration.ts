@@ -6,6 +6,7 @@ import {
 export interface DataOwnerGeneration {
   readonly dataOwnerId: string | null;
   readonly generation: number;
+  readonly boundaryPending?: true;
 }
 
 let current: DataOwnerGeneration = {
@@ -19,15 +20,17 @@ export function subscribeDataOwnerGeneration(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
-export function setDataOwnerGeneration(dataOwnerId: string | null, generation?: number): void {
+export function setDataOwnerGeneration(dataOwnerId: string | null, generation?: number, boundaryPending = false): void {
   const nextGeneration =
     typeof generation === 'number' && Number.isInteger(generation) && generation >= 0
       ? generation
       : current.generation + 1;
-  if (current.dataOwnerId === dataOwnerId && current.generation === nextGeneration) return;
+  if (current.dataOwnerId === dataOwnerId && current.generation === nextGeneration
+    && (current.boundaryPending === true) === boundaryPending) return;
   current = {
     dataOwnerId,
     generation: nextGeneration,
+    ...(boundaryPending ? { boundaryPending: true } : {}),
   };
   for (const listener of listeners) listener();
 }

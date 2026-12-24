@@ -33,6 +33,7 @@ import type { SessionPrRef } from '@/lib/gitContext.types';
 import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { SessionStatusIcon } from './SessionStatusIcon';
+import { ParentSideChatRunningIndicator } from '@/features/right-sidebar/plugins/side-chat/SideChatRunningIndicator';
 import { SessionRenameInput } from '../SessionRenameInput';
 import { usePrActions, usePrRefsForSession } from '@/contexts/PrRefsContext';
 import { SessionTooltip, type SessionTooltipMeta } from './SessionTooltip';
@@ -1171,6 +1172,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           >
             {titleContent}
           </SidebarTitleMarquee>
+          <ParentSideChatRunningIndicator sessionId={session.id} deviceId={session.deviceLinkDeviceId} />
           <TaskTagDots tags={session.tags} />
           {visibleFollowers.length > 0 && <BotFollowMark followers={visibleFollowers} />}
           {showTaskOriginMark && (

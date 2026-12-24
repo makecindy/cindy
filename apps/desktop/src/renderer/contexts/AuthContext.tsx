@@ -160,7 +160,7 @@ function sameRestoredNoticeSession(
 function publishDataOwnerGeneration(
   dataOwnerId: string | null,
   ownerGeneration?: number,
-  options?: { finalizeSessions?: boolean },
+  options?: { finalizeSessions?: boolean; boundaryPending?: boolean },
 ): void {
   const previousOwnerId = getDataOwnerGeneration().dataOwnerId;
   const ownerChanged = previousOwnerId !== dataOwnerId;
@@ -176,7 +176,7 @@ function publishDataOwnerGeneration(
     if (options) cancelRemoteOptimisticSendsForDataOwnerBoundary(options);
     else cancelRemoteOptimisticSendsForDataOwnerBoundary();
   }
-  setDataOwnerGeneration(dataOwnerId, ownerGeneration);
+  setDataOwnerGeneration(dataOwnerId, ownerGeneration, options?.boundaryPending);
   recentWorkdirsStore.setDataOwner(getDataOwnerGeneration());
   setSelectedMachineOwner(dataOwnerId);
   if (previousOwnerId !== dataOwnerId) invalidateProvidersSnapshot();
@@ -243,7 +243,7 @@ export function AuthProvider({
   }, [invalidateRestoredNotice]);
 
   const runDataOwnerBoundary = useCallback(async <T,>(operation: () => Promise<T>): Promise<T> => {
-    publishDataOwnerGeneration(null, undefined, { finalizeSessions: false });
+    publishDataOwnerGeneration(null, undefined, { finalizeSessions: false, boundaryPending: true });
     invalidateRestoredNotice();
     try {
       const result = await operation();
@@ -339,7 +339,10 @@ export function AuthProvider({
       publishDataOwnerGeneration(
         state.dataOwnerId,
         state.ownerGeneration,
-        { finalizeSessions: ownerBoundaryCommitted && !initialOwnerHydration },
+        {
+          finalizeSessions: ownerBoundaryCommitted && !initialOwnerHydration,
+          boundaryPending: state.ownerBoundaryPending === true || pendingSignedOutProjection,
+        },
       );
       if (ownerBoundaryCommitted) {
         pendingOwnerProjectionRef.current = false;
