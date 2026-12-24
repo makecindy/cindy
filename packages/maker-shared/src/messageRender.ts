@@ -58,6 +58,7 @@ export interface MessageRenderNormalizedMessage<
   label: string;
   body: string;
   secondaryBody?: string;
+  toolResultIsError?: boolean;
   createdAt: string;
   isStreaming?: boolean;
   toolSettled?: boolean;

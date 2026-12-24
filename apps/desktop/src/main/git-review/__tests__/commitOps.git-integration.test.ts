@@ -4,9 +4,14 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.setConfig({ testTimeout: process.platform === 'win32' ? 60_000 : 30_000 });
 
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ info() {}, warn() {}, debug() {}, error() {} }),
+}));
 import { TestDirectoryTemplate } from '../../../test/vitest/testDirectoryTemplate';
 import { commitStagedChanges, GitReviewCommitError } from '../commitOps';
+import { readDiffs } from '../diffReader';
 import { runGit } from '../gitRunner';
+import { createReviewWriteCommands } from '../reviewWriteCommandsCore';
 import { readStatus } from '../statusReader';
 import type { ReviewScope } from '../types';
 
@@ -52,6 +57,22 @@ afterEach(async () => {
 afterAll(async () => {
   await repoTemplate.dispose();
 });
+
+async function installBackgroundHook(name: 'post-commit' | 'pre-push') {
+  const release = path.join(repoPath, '.git', `${name}-release`);
+  const finished = path.join(repoPath, '.git', `${name}-finished`);
+  await fs.writeFile(path.join(repoPath, '.git', 'hooks', name), `#!/bin/sh
+(i=0; while [ ! -f .git/${name}-release ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done
+echo background; touch .git/${name}-finished) &
+`, { mode: 0o755 });
+  return {
+    async expectStillRunning() {
+      await expect(fs.access(finished)).rejects.toMatchObject({ code: 'ENOENT' });
+      await fs.writeFile(release, '');
+      await vi.waitFor(() => fs.access(finished), { timeout: 5_000 });
+    },
+  };
+}
 
 describe('git-review commitOps', () => {
   it('commits staged changes with stdin message', async () => {
@@ -140,5 +161,34 @@ describe('git-review commitOps', () => {
     await commitStagedChanges(scope(), await readStatus(scope()), 'hook commit');
 
     await expect(fs.readFile(marker, 'utf8')).resolves.toContain('ran');
+  });
+
+  it('returns once git exits while a post-commit background process keeps running', async () => {
+    const hook = await installBackgroundHook('post-commit');
+    await fs.writeFile(path.join(repoPath, 'file.txt'), 'background\n');
+    await runGit(['add', 'file.txt'], { cwd: repoPath });
+
+    const result = await commitStagedChanges(scope(), await readStatus(scope()), 'background hook');
+
+    await hook.expectStillRunning();
+    expect((await runGit(['rev-parse', 'HEAD'], { cwd: repoPath })).stdout.trim()).toBe(result.commitOid);
+  });
+
+  it('commits then pushes while hook background processes keep running', async () => {
+    await runGit(['branch', '-M', 'main'], { cwd: repoPath });
+    const remote = path.join(repoPath, '.git', 'test-remote.git');
+    await runGit(['init', '--bare', remote], { cwd: repoPath });
+    await runGit(['remote', 'add', 'origin', remote], { cwd: repoPath });
+    const postCommit = await installBackgroundHook('post-commit');
+    const prePush = await installBackgroundHook('pre-push');
+    await fs.writeFile(path.join(repoPath, 'file.txt'), 'commit and push\n');
+    await runGit(['add', 'file.txt'], { cwd: repoPath });
+    const commands = createReviewWriteCommands({ resolveScope: async () => scope(), readStatus, readDiffs });
+
+    const { commitOid } = await commands.runReviewCommit('s1', 'commit and push');
+    await postCommit.expectStillRunning();
+    await expect(commands.runReviewPush('s1')).resolves.toMatchObject({ kind: 'pushed' });
+    await prePush.expectStillRunning();
+    expect((await runGit(['rev-parse', 'refs/heads/main'], { cwd: remote })).stdout.trim()).toBe(commitOid);
   });
 });
