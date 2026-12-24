@@ -19735,6 +19735,38 @@ describe('Bot subscription startup admission', () => {
       setAvailable: () => { backup = true; } };
   }
 
+  it('automatically replays a model-group Pi startup rejected for gateway quota', async () => {
+    vi.useFakeTimers();
+    try {
+      const failure = new AgentStartupStoppedError(new Error(
+        `HTTP 429: {"error":{"code":"insufficient_quota","resetAtMs":${Date.now() + 60 * 60_000}}}`,
+      ));
+      const h = startupHarness(false, false, false, false, { failure, fallbackEngine: 'pi' });
+      h.setAgentKind('pi');
+      h.item.createOpts.agentKind = 'pi';
+      h.item.createOpts.model = 'chatgpt/gpt-6.1-sol';
+      const retry = vi.spyOn(h.coordinator, 'autoRetryLastError');
+      h.coordinator.enqueue(h.sid, h.item);
+      await flush();
+      await h.sendToAgent.mock.results[0].value;
+      await vi.advanceTimersByTimeAsync(120_000);
+      await flush();
+      await Promise.all(h.sendToAgent.mock.results.map(result => result.value));
+      expect(h.fallback).toHaveBeenCalledExactlyOnceWith(
+        h.sid, 1, expect.any(Number), true, expect.any(Function),
+        expect.objectContaining({ accountUnavailable: true }), 'usage-limit',
+      );
+      const token = h.fallback.mock.calls[0]![2];
+      expect(h.attemptCurrent).toHaveBeenCalledWith(h.sid, token);
+      expect(retry).toHaveBeenCalledExactlyOnceWith(h.sid, token);
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+        .toEqual(['original', 'original']);
+      expect(h.session.send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ content: h.item.text }), expect.anything(),
+      );
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['same-engine', 'cross-engine', 'backup-refused', 'structured', 'text', 'json-404', 'plain-404', 'plain-json-404', 'explicit', 'pending'] as const)(
     'queued Codex startup model rejection: %s', async mode => {
       vi.useFakeTimers();
