@@ -83,6 +83,9 @@ export function stripMessageSources(root: HTMLElement): void {
   root.querySelectorAll(`[${SHARE_SOURCE_ATTR}]`).forEach((el) => el.remove());
 }
 
+const SAFE_DEFERRED_DATA_IMAGE_RE =
+  /^data:image\/(?:(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|svg\+xml)(?:;charset=utf-?8)?;base64,|svg\+xml(?:;(?:charset=)?utf-?8)?,)/i;
+
 function isSafeDeferredImageSrc(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
@@ -102,7 +105,7 @@ function isSafeDeferredImageSrc(value: string): boolean {
       return true;
     }
     if (protocol === 'data:') {
-      return /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon);base64,/i.test(trimmed);
+      return SAFE_DEFERRED_DATA_IMAGE_RE.test(trimmed);
     }
     return false;
   } catch {

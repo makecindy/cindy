@@ -74,6 +74,22 @@ describe('ChatImageView', () => {
     await waitFor(() => expect(screen.getByAltText('sample').getAttribute('src')).toBe('data:image/png;base64,inline'));
   });
 
+  it.each([
+    'data:image/svg+xml;base64,PHN2Zy8+',
+    'data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E',
+  ])('keeps deferred %s out of live src until near viewport while restoring it for share export', (src) => {
+    vi.stubGlobal('IntersectionObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    const { container } = render(React.createElement(ChatLoadingImage, { src, alt: 'inline-svg' }));
+    expect(screen.getByAltText('inline-svg').hasAttribute('src')).toBe(false);
+    const clone = prepareShareMessageClone(container);
+    const clonedImg = clone?.querySelector('img');
+    expect(clonedImg?.getAttribute('src')).toBe(src);
+    expect(clonedImg?.style.display).toBe('');
+  });
+
   it('omits the interactive long-image hint from the static share clone', () => {
     const { container } = render(React.createElement(ChatImageView, {
       src: 'data:image/png;base64,test', filename: 'long.png', variant: 'user-attached',
