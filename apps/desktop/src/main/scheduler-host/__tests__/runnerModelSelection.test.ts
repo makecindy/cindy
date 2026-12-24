@@ -1266,17 +1266,20 @@ describe('MakerScheduleRunner model selection', () => {
       ['written', new DeviceLinkError('INVOKE_TIMEOUT', 'no invoke-result within 30000ms after first socket write'), false],
       ['unrelated busy', new DeviceLinkError('BACKPRESSURE', 'request limit'), false],
       ['same text', new Error('remote invoke expired before dispatch'), false],
-      ['uninstalled gate', new DeviceLinkError('BACKPRESSURE', 'remote invoke expired before dispatch'), false],
+      ['any script with marker', new DeviceLinkError('BACKPRESSURE', 'remote invoke expired before dispatch'), true],
+      ['installed gate without marker', new DeviceLinkError('BACKPRESSURE', 'remote invoke expired before dispatch'), false],
     ] as const)('only offers a quiet notification before dispatch for %s', async (scenario, error, eligible) => {
       const h = createSessionHarness();
       const fixture = await mkdtemp(path.join(tmpdir(), 'cindy-pr-dispatch-'));
       try {
         const skillsRoot = path.join(fixture, 'owners', 'test-owner', 'ghost-install-state', 'agent-skills', 'skills');
-        const scripts = scenario === 'uninstalled gate' ? fixture
+        const scripts = scenario === 'any script with marker' ? fixture
           : path.join(skillsRoot, '_root__cindy-github--pr', 'scripts');
         await mkdir(scripts, { recursive: true });
-        const script = path.join(scripts, 'pr-heartbeat-gate.mjs');
-        await writeFile(script, "console.log('CINDY_PRECHECK_OK');");
+        const script = path.join(scripts, scenario === 'any script with marker' ? 'check.mjs' : 'pr-heartbeat-gate.mjs');
+        await writeFile(script, scenario === 'installed gate without marker'
+          ? "console.log('CINDY_PRECHECK_OK');"
+          : "import { readFileSync } from 'node:fs'; const input = JSON.parse(readFileSync(0, 'utf8')); console.log('CINDY_RECHECK_PENDING=' + input.runId);");
         mocks.getSessionRowSnapshot.mockResolvedValue({
           status: 'active', source: 'desktop', agentKind: 'acp',
           providerId: ENGINE, userSendAt: null, agentDeviceId: 'remote-test-device', remoteHostId: null,
@@ -1302,8 +1305,8 @@ describe('MakerScheduleRunner model selection', () => {
         });
         const fire = harness.runner.fire(baseSchedule({
           targetSessionId: h.session.id, modelGroup: 'route-group', workingDir: fixture,
-          preRunHook: { command: `node "${script}" https://github.com/o/r/pull/1` },
-        }), { ...createFireContext(), tryQuietPrGateDispatchFailure: quiet });
+          preRunHook: { command: `node "${script}"${scenario === 'any script with marker' ? '' : ' https://github.com/o/r/pull/1'}` },
+        }), { ...createFireContext(), tryQuietRecheckDispatchFailure: quiet });
         await expect(fire).rejects.toThrow(`schedule route unavailable: ${error.message}`);
         expect(quiet).toHaveBeenCalledTimes(eligible ? 1 : 0);
         expect(harness.notifier.notify).toHaveBeenCalledTimes(eligible ? 0 : 1);
@@ -1311,6 +1314,21 @@ describe('MakerScheduleRunner model selection', () => {
       } finally {
         await rm(fixture, { recursive: true, force: true });
       }
+    });
+
+    it('passes the check report to the model without the recheck declaration', async () => {
+      const h = createSessionHarness();
+      mocks.resolveWorkingDir.mockResolvedValue({ ok: true, path: tmpdir() });
+      const admitPluginEngine = vi.fn((route: { model: string }) => ({ model: route.model, effort: '' }));
+      const harness = createRunnerHarness(h, null, { admitPluginEngine });
+      await fireToCompletion(harness, h, {
+        ...pluginSchedule(),
+        workingDir: tmpdir(),
+        preRunHook: { command: `node -e "const input=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log('check report'); console.log('CINDY_RECHECK_PENDING='+input.runId)"` },
+      });
+      const message = h.send.mock.calls[0]?.[0];
+      expect(message).toMatchObject({ type: 'user', content: expect.stringContaining('check report') });
+      expect(message).toMatchObject({ content: expect.not.stringContaining('CINDY_RECHECK_PENDING') });
     });
 
     it('recovers a bound offline ACP task via schedule.modelGroup onto a built-in engine, and fails closed when recovery declines', async () => {

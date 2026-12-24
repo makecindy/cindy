@@ -107,6 +107,8 @@ describe('pi session tree adapter', () => {
   it.each([
     { spelling: 'the BadRequest.TooLarge error type', errorMessage: '400 {"error":{"message":"Bad Request","type":"BadRequest.TooLarge"}}', requestTooLarge: true },
     { spelling: 'the max-bytes request-body wording', errorMessage: '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216"}}', requestTooLarge: true },
+    { spelling: 'the decoded body exceeds bytes wording', errorMessage: '400 {"error":{"message":"[invalid_request_error] decoded body exceeds 50331648 bytes"}}', requestTooLarge: true },
+    { spelling: 'a 502 mentioning decoded body bytes', errorMessage: '502 {"error":{"message":"decoded body exceeds 50331648 bytes"}}', requestTooLarge: false },
     { spelling: 'an unrelated transport failure', errorMessage: 'upstream returned 502 Bad Gateway', requestTooLarge: false },
   ])('scores $spelling as requestTooLarge=$requestTooLarge', ({ errorMessage, requestTooLarge }) => {
     expect(piRetryBranch(retryTree([{
@@ -176,6 +178,19 @@ describe('pi session tree adapter', () => {
       { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider, errorMessage } },
       ...(after ?? []),
     ]), '0')).toEqual({ parentId: null, requestTooLarge });
+  });
+
+  it('marks requestTooLarge when both an input item limit and a 400 body limit appear on the failed branch', () => {
+    const bodyLimit400 = '400 {"error":{"message":"[invalid_request_error] decoded body exceeds 50331648 bytes"}}';
+    expect(piRetryBranch(retryTree([
+      { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'cindy', errorMessage: cindyLimit } },
+      { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'cindy', errorMessage: bodyLimit400 } },
+    ]), '0')).toEqual({ parentId: null, requestTooLarge: true });
+    expect(piRetryBranch(retryTree([
+      { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'cindy', errorMessage: cindyLimit } },
+      switched('gw'),
+      { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider: 'gw', errorMessage: bodyLimit400 } },
+    ]), '0')).toEqual({ parentId: null, requestTooLarge: true });
   });
 
   it.each([

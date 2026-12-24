@@ -332,6 +332,7 @@ export interface PluginAutomationHostCheck {
 export interface PreRunHookRunResult {
   automationHost?: PluginAutomationHostCheck;
   checkSucceeded?: true;
+  recheckPending?: true;
   checkSource?: 'plugin' | 'pr-status';
   nextCheckAt?: number;
   persistentBackoffUntil?: number;

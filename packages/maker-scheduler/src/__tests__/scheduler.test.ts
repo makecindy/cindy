@@ -10279,7 +10279,7 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     aborted: false,
   };
 
-  it('only silences the first automatic PR dispatch failure across a skip and restart, then resets on success', async () => {
+  it('only silences the first automatic dispatch failure with a recheck declaration across a skip and restart, then resets on success', async () => {
     const storage = new InMemoryStorage();
     storage.hasFailureSinceSuccess = async (scheduleId, firedAt) => {
       const rows = await storage.listRuns(scheduleId);
@@ -10292,7 +10292,7 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     const sessionId = 'pr-task';
     const notify = vi.fn();
     const failed = vi.fn();
-    const hook = { ...baseHook, decision: 'run' as const, status: 'passed' as const, exitCode: 0, checkSucceeded: true as const };
+    const hook = { ...baseHook, decision: 'run' as const, status: 'passed' as const, exitCode: 0, checkSucceeded: true as const, recheckPending: true as const };
     let mode: 'fail' | 'skip' | 'success' = 'fail';
     const runnerImpl = async (_schedule: Schedule, ctx: FireContext) => {
       if (mode === 'skip') {
@@ -10301,7 +10301,7 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
       }
       await ctx.onPreRunHookCompleted?.(hook);
       if (mode === 'success') return { sessionId };
-      const quiet = await ctx.tryQuietPrGateDispatchFailure?.(sessionId, error);
+      const quiet = await ctx.tryQuietRecheckDispatchFailure?.(sessionId, error);
       if (quiet) {
         expect(storage.runs.get(ctx.runId)).toMatchObject({
           status: 'failed', errorMsg: error, readAt: clock.now(), sessionId,
@@ -10314,7 +10314,6 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     clock.setTo(Date.UTC(2026, 11, 21, 3));
     const schedule = await h.scheduler.create({
       ...baseInput, intervalMs: 300_000, targetSessionId: sessionId,
-      prTrigger: { url: 'https://github.com/o/r/pull/1', change: 'any' },
       preRunHook: { command: 'gate' },
     });
     const due = async () => {
@@ -10354,7 +10353,7 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
   });
 
   it.each(['immediate', 'one-shot', 'low-frequency', 'expiry', 'history-error', 'save-error'] as const)(
-    'keeps the first PR dispatch failure audible for %s', async mode => {
+    'keeps the first recheck dispatch failure audible for %s', async mode => {
       const storage = new InMemoryStorage();
       storage.hasFailureSinceSuccess = async () => {
         if (mode === 'history-error') throw new Error('history unavailable');
@@ -10369,8 +10368,8 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
       const h = makeHarness({
         storage,
         runnerImpl: async (_schedule, ctx) => {
-          await ctx.onPreRunHookCompleted?.({ ...baseHook, decision: 'run', status: 'passed', exitCode: 0, checkSucceeded: true });
-          if (!await ctx.tryQuietPrGateDispatchFailure?.('pr-task', 'route timeout')) notify(ctx.runId);
+          await ctx.onPreRunHookCompleted?.({ ...baseHook, decision: 'run', status: 'passed', exitCode: 0, checkSucceeded: true, recheckPending: true });
+          if (!await ctx.tryQuietRecheckDispatchFailure?.('pr-task', 'route timeout')) notify(ctx.runId);
           throw new Error('route timeout');
         },
       });
