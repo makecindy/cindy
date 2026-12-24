@@ -521,7 +521,7 @@ export function codexLocalAuthHostIdentity(key: string, policy?: 'isolated' | 'l
 }
 
 function codexContextProviderId(providerId: string | null | undefined, account?: NativeSubscriptionAccount) {
-  return providerId === 'openai' ? account?.sharedProviderId ?? providerId : providerId;
+  return providerId === 'openai' ? account?.sharedProviderId ?? account?.contextProviderId ?? providerId : providerId;
 }
 
 function localSessionHostIdentity(input: {
@@ -10730,14 +10730,16 @@ assertRouteCurrent();
         if (!readIsActive() || params.namespace) return reviewReadDenied();
         if (projectQuery && imQuery) {
           const policy = activeTurnPermissionPolicy;
-          const text = await runProjectQuery(params.arguments, {
+          const result = await runProjectQuery(params.arguments, {
             query: imQuery, deps: this.deps, policy, resolve: dispatchInteraction,
             isCurrent: () => readIsActive() && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
             context: { agentKind: 'codex', workingDir: opts.workingDir, vendorOptions: vo,
               sessionId: sid, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
             memoryEnabled: makerMemoryEnabled,
           });
-          return text ? { success: true, contentItems: [{ type: 'inputText', text }] } : reviewReadDenied();
+          if (!result) return reviewReadDenied();
+          const success = typeof result === 'string';
+          return { success, contentItems: [{ type: 'inputText', text: success ? result : result.error }] };
         }
         if (requestWorktree && imQuery) {
           if (activeToolsDisabled || !params.arguments || typeof params.arguments !== 'object'

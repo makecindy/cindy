@@ -72,7 +72,10 @@
     "avatarHint": "タップでメンバーのメニューを開き、長押しでメンションします。",
     "allBots": "すべての仲間",
     "groupBuddyTag": "グループの仲間",
-    "allBotsHint": "仲間のみ"
+    "allBotsHint": "仲間のみ",
+    "myBuddyTag": "自分の仲間",
+    "inThreadHint": "このスレッド",
+    "recentHint": "最近"
   },
   "composer": {
     "label": "グループチャットのメッセージ",
@@ -681,6 +684,9 @@
     "edit": "編集",
     "add": "追加",
     "aboutEmpty": "トピックと説明を追加すると、新しいメンバーがこのグループの目的をすぐに分かります。",
+    "info": "グループ情報",
+    "infoEmpty": "グループ名、トピック、説明を編集できます。",
+    "infoTopicHint": "「グループ情報」の最初に表示されます",
     "me": "このグループでの自分",
     "myProfile": "このグループでのプロフィール",
     "maskHint": "@ されたとき、仲間が代わりに返信します",
