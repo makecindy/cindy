@@ -1220,6 +1220,7 @@
     "hint": "Click to select a window or element, or drag to select an area · Scroll to change scope · Space: select whole window · C: copy color · Esc: exit",
     "hintWithLast": "Click to select a window or element, or drag to select an area · Scroll to change scope · Space: select whole window · R: last area · C: copy color · Esc: exit",
     "copy": "Copy",
+    "composerHideWindow": "Hide this window and take a screenshot…",
     "composerEntry": "Take a screenshot…",
     "cancel": "Exit Screenshot",
     "captureFailed": "Could not capture the screen",

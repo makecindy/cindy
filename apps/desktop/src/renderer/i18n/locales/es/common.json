@@ -1238,6 +1238,7 @@
     "hint": "Haz clic para seleccionar una ventana o un elemento, o arrastra para seleccionar un área · Desplázate para cambiar el alcance · Espacio: seleccionar toda la ventana · C: copiar color · Esc: salir",
     "hintWithLast": "Haz clic para seleccionar una ventana o un elemento, o arrastra para seleccionar un área · Desplázate para cambiar el alcance · Espacio: seleccionar toda la ventana · R: última área · C: copiar color · Esc: salir",
     "copy": "Copiar",
+    "composerHideWindow": "Ocultar esta ventana y hacer una captura…",
     "composerEntry": "Hacer una captura de pantalla…",
     "cancel": "Salir de la captura de pantalla",
     "captureFailed": "No se pudo capturar la pantalla",

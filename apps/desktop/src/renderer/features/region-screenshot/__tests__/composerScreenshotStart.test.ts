@@ -40,6 +40,13 @@ describe('composer screenshot start', () => {
     expect(start).toHaveBeenCalledWith({ draftKey: 'draft-a' });
   });
 
+  it('requests window hiding for the alternate menu action', async () => {
+    const started = startComposerScreenshot('draft-a', true);
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(started).resolves.toBe(true);
+    expect(start).toHaveBeenCalledWith({ draftKey: 'draft-a', hideCurrentWindow: true });
+  });
+
   it('does not hang on the trailing frames once the panel is gone', async () => {
     const started = startComposerScreenshot('draft-a');
     panelOpen = false;

@@ -1238,6 +1238,7 @@
     "hint": "Clique para selecionar uma janela ou elemento, ou arraste para selecionar uma área · Role para alterar o escopo · Espaço: selecionar a janela inteira · C: copiar cor · Esc: sair",
     "hintWithLast": "Clique para selecionar uma janela ou elemento, ou arraste para selecionar uma área · Role para alterar o escopo · Espaço: selecionar a janela inteira · R: última área · C: copiar cor · Esc: sair",
     "copy": "Copiar",
+    "composerHideWindow": "Ocultar esta janela e fazer uma captura de tela…",
     "composerEntry": "Fazer captura de tela…",
     "cancel": "Sair da captura de tela",
     "captureFailed": "Não foi possível capturar a tela",

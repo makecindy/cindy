@@ -1208,6 +1208,7 @@
     "hint": "按一下選取視窗或元素，拖曳框選 · 滾輪切換範圍 · 空白鍵選取整個視窗 · C 複製顏色 · Esc 結束",
     "hintWithLast": "按一下選取視窗或元素，拖曳框選 · 滾輪切換範圍 · 空白鍵選取整個視窗 · R 上次區域 · C 複製顏色 · Esc 結束",
     "copy": "複製",
+    "composerHideWindow": "隱藏目前視窗後截圖…",
     "composerEntry": "截圖…",
     "cancel": "結束截圖",
     "captureFailed": "無法擷取螢幕",

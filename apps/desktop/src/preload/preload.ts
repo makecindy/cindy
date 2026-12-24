@@ -406,7 +406,7 @@ import { BILLING_INVOKE, type BillingRendererApi } from '../shared/billing';
 import {
   REGION_SCREENSHOT_COMPOSE_CHANNEL,
   type RegionScreenshotComposeRequest,
-  type RegionScreenshotComposeTarget,
+  type RegionScreenshotComposeStart,
 } from '../shared/regionScreenshot';
 import {
   REMOTE_PRECREATED_WORKTREE_LEDGER_CHANNELS,
@@ -4398,7 +4398,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     take: (): Promise<RegionScreenshotComposeRequest | null> =>
       ipcRenderer.invoke(REGION_SCREENSHOT_COMPOSE_CHANNEL.TAKE),
-    start: (target: RegionScreenshotComposeTarget): Promise<boolean> =>
+    start: (target: RegionScreenshotComposeStart): Promise<boolean> =>
       ipcRenderer.invoke(REGION_SCREENSHOT_COMPOSE_CHANNEL.START, target),
   },
 

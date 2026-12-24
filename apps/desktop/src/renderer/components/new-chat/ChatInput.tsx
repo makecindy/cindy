@@ -4565,6 +4565,11 @@ export function ChatInput({
           label: t('regionScreenshot.composerEntry'),
           disabled: composerMutationLocked,
           run: () => void startComposerScreenshot(storageKey),
+        }, {
+          id: 'capture-screenshot-hide-window',
+          label: t('regionScreenshot.composerHideWindow'),
+          disabled: composerMutationLocked,
+          run: () => void startComposerScreenshot(storageKey, true),
         });
       }
     }

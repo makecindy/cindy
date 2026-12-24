@@ -3755,7 +3755,7 @@ interface ElectronAPI {
     onWake: (callback: () => void) => () => void;
     take: () => Promise<import('../shared/regionScreenshot').RegionScreenshotComposeRequest | null>;
     /** 从输入框发起截图, 完成后添加到该输入框; 已在截图中或平台不支持时为 false。 */
-    start: (target: import('../shared/regionScreenshot').RegionScreenshotComposeTarget) => Promise<boolean>;
+    start: (target: import('../shared/regionScreenshot').RegionScreenshotComposeStart) => Promise<boolean>;
   };
 
   // ── TextLightbox (text-lightbox F4/F5) ──

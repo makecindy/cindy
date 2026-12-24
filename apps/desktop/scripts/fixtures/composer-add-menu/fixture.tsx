@@ -109,6 +109,7 @@ function Fixture() {
     const actions: ComposerSuggestionAction[] = [
       { id: 'attach-files', label: t('extraDirs.addFiles'), run: () => {} },
       { id: 'capture-screenshot', label: t('regionScreenshot.composerEntry'), run: () => {} },
+      { id: 'capture-screenshot-hide-window', label: t('regionScreenshot.composerHideWindow'), run: () => {} },
       { id: 'new-goal', label: t('goal.newGoalMenuItem'), run: () => {} },
       { id: 'plan-mode', label: t('planMode.menuItem'), run: () => {} },
       { id: 'collaboration', label: t('newChat.collaboration.modeLabel'), run: () => {} },
@@ -130,6 +131,7 @@ function Fixture() {
       entries.unshift(
         { kind: 'action', action: { id: 'attach-files', label: t('extraDirs.addFiles'), run: () => {} } },
         { kind: 'action', action: { id: 'capture-screenshot', label: t('regionScreenshot.composerEntry'), run: () => {} } },
+        { kind: 'action', action: { id: 'capture-screenshot-hide-window', label: t('regionScreenshot.composerHideWindow'), run: () => {} } },
       );
     }
     if (ctx.case === 'new-task' && !query) {

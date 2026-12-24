@@ -57,6 +57,10 @@ export interface RegionScreenshotComposeTarget {
   draftKey: string;
 }
 
+export interface RegionScreenshotComposeStart extends RegionScreenshotComposeTarget {
+  hideCurrentWindow?: boolean;
+}
+
 const COMPOSE_TARGET_MAX_LENGTH = 256;
 
 export function parseRegionScreenshotComposeTarget(value: unknown): RegionScreenshotComposeTarget | null {
