@@ -2148,6 +2148,9 @@ let conversationSearchDeviceModels: readonly {
 }[] = [];
 
 const HOME_LIST_BACKGROUND_WINDOW_MS = 200;
+const HOME_LIST_RESUME_WINDOW_MS = 800;
+const HOME_LIST_RESUME_SETTLE_MS = 4_000;
+let homeListSettlesAt = 0;
 const homeListSubs = new Set<() => void>();
 let homeListUpdates: (() => void)[] = [];
 let homeListPublishTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2169,7 +2172,8 @@ function publishHomeList(): void {
 }
 
 function publishHomeListSoon(): void {
-  homeListPublishTimer ??= setTimeout(publishHomeList, HOME_LIST_BACKGROUND_WINDOW_MS);
+  homeListPublishTimer ??= setTimeout(publishHomeList,
+    Date.now() < homeListSettlesAt ? HOME_LIST_RESUME_WINDOW_MS : HOME_LIST_BACKGROUND_WINDOW_MS);
 }
 
 function updateInBackground<T>(work: () => T): T {
@@ -4257,6 +4261,10 @@ export const remoteSessionStore = {
   updateWithHomeList(update: () => void): void {
     homeListUpdates.push(update);
     publishHomeListSoon();
+  },
+
+  settleHomeListAfterResume(): void {
+    homeListSettlesAt = Date.now() + HOME_LIST_RESUME_SETTLE_MS;
   },
 
   flushHomeList(): void {
@@ -7256,6 +7264,7 @@ export const remoteSessionStore = {
     deviceList = null;
     deviceDirectory = null;
     pinnedLegacyHistorySessions.clear();
+    homeListSettlesAt = 0;
     lastSessionPatchEmitAt = Number.NEGATIVE_INFINITY;
     bumpMessageVersion();
     emit();
