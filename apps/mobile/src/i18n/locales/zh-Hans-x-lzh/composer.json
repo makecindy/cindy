@@ -75,7 +75,8 @@
     "simulatorNoCamera": "模拟器无相机。请由「照片与视频」择取。",
     "cameraPermission": "相机权限未开，请于系统设置中允许 {{appName}} 使用相机。",
     "photoPermission": "照片权限未开，请于系统设置中允许 {{appName}} 访问照片。",
-    "noFileRead": "未读得可上传之卷。"
+    "noFileRead": "未读得可上传之卷。",
+    "copyFailed": "附件复制未成，请重选文件后再试。"
   },
   "voice": {
     "cancelled": "声之输入已罢。",
@@ -135,12 +136,10 @@
     "releaseToSend": "释指 则发",
     "releaseToCancel": "释指 则弃",
     "releaseToEdit": "释指 则修",
-    "secondsLeft": "尚可言 {{seconds}} 秒",
     "tapToSend": "言毕，点「发」",
     "minimize": "收",
     "expand": "展",
     "listeningInComposer": "听录中…",
-    "tapLimitReached": "已满 {{seconds}} 秒，点「发」",
     "cancel": "弃",
     "edit": "修",
     "send": "发",

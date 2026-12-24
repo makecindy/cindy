@@ -356,18 +356,38 @@ describe('createWorktree naming authority', () => {
     ]);
   });
 
-  it('bounds checkout commands so a stalled background fetch cannot hold queue capacity forever', async () => {
+  it('allows a slow background full checkout to finish after 120s and still bounds real timeouts', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { GitExecError } = await import('../worktree/gitExec');
     const previousGit = gitExecMock.getMockImplementation()!;
-    const timeouts: number[] = [];
-    const failures: Array<() => void> = [];
+    const checkoutTimeouts = new Map<string, { selective?: number; full?: number }>();
+    const probeTimeouts: Array<number | undefined> = [];
+    const timeoutError = (args: string[]) => new GitExecError({
+      args,
+      exitCode: null,
+      stdout: '',
+      stderr: 'checkout timed out after process cleanup',
+      timedOut: true,
+    });
     gitExecMock.mockImplementation((args: string[], cwd?: string, opts?: { timeoutMs?: number }) => {
+      if (args[0] === 'ls-tree' || (args[0] === 'config' && args.includes('core.sparseCheckout'))) {
+        probeTimeouts.push(opts?.timeoutMs);
+      }
       if (args[0] === 'ls-tree') return { stdout: 'AGENTS.md\n', stderr: '' };
       if (args[0] === 'checkout') {
-        expect(opts?.timeoutMs).toBe(120_000);
-        if (args.includes(':(exclude).sivi') && failures.length < 2) {
-          return new Promise((_resolve, reject) => {
-            failures.push(() => reject(new Error('checkout timed out after process cleanup')));
-            timeouts.push(opts!.timeoutMs!);
+        const name = path.basename(cwd ?? '');
+        const phase = args.includes('AGENTS.md') ? 'selective' : 'full';
+        const recorded = checkoutTimeouts.get(name) ?? {};
+        recorded[phase] = opts?.timeoutMs;
+        checkoutTimeouts.set(name, recorded);
+        if (phase === 'full' && name !== 'after-timeout') {
+          const durationMs = name === 'slow-success' ? 180_000 : Number.POSITIVE_INFINITY;
+          const limitMs = opts?.timeoutMs ?? 0;
+          return new Promise((resolve, reject) => {
+            setTimeout(() => {
+              if (durationMs > limitMs) reject(timeoutError(args));
+              else resolve({ stdout: '', stderr: '' });
+            }, Math.min(durationMs, limitMs));
           });
         }
       }
@@ -375,18 +395,47 @@ describe('createWorktree naming authority', () => {
     });
 
     try {
+      await expect(create('slow-success', 'slow-success')).resolves.toMatchObject({
+        ok: true,
+        meta: { backgroundCheckoutPending: true },
+      });
+      let slowOutcome: 'ready' | 'failed' | undefined;
+      const slowReady = manager.ensureBackgroundCheckoutReady('slow-success').then(
+        () => { slowOutcome = 'ready'; },
+        () => { slowOutcome = 'failed'; },
+      );
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(slowOutcome).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await slowReady;
+      expect(slowOutcome).toBe('ready');
+      expect(storeMap.get('slow-success')?.backgroundCheckoutPending).toBeUndefined();
+
       await expect(create('stalled-one', 'stalled-one')).resolves.toMatchObject({ ok: true });
       await expect(create('stalled-two', 'stalled-two')).resolves.toMatchObject({ ok: true });
-      expect(timeouts).toEqual([120_000, 120_000]);
       const next = create('after-timeout', 'after-timeout');
-      failures.forEach(fail => fail());
+      await vi.advanceTimersByTimeAsync(300_000);
       await expect(next).resolves.toMatchObject({ ok: true });
-      await manager.ensureBackgroundCheckoutReady('after-timeout');
-      await expect(manager.ensureBackgroundCheckoutReady('stalled-one')).rejects.toThrow('checkout timed out');
-      await expect(manager.ensureBackgroundCheckoutReady('stalled-two')).rejects.toThrow('checkout timed out');
-      expect(checkoutLease.release).toHaveBeenCalledTimes(3);
+      await expect(manager.ensureBackgroundCheckoutReady('after-timeout')).resolves.toBeUndefined();
+      await expect(manager.ensureBackgroundCheckoutReady('stalled-one')).rejects.toMatchObject({
+        message: expect.stringContaining('checkout timed out'),
+        timedOut: true,
+      });
+      await expect(manager.ensureBackgroundCheckoutReady('stalled-two')).rejects.toMatchObject({
+        message: expect.stringContaining('checkout timed out'),
+        timedOut: true,
+      });
+
+      expect(checkoutTimeouts.get('slow-success')).toEqual({ selective: 120_000, full: 300_000 });
+      expect(checkoutTimeouts.get('stalled-one')).toEqual({ selective: 120_000, full: 300_000 });
+      expect(checkoutTimeouts.get('stalled-two')).toEqual({ selective: 120_000, full: 300_000 });
+      expect(checkoutTimeouts.get('after-timeout')).toEqual({ selective: 120_000, full: 300_000 });
+      expect(probeTimeouts.length).toBeGreaterThan(0);
+      expect(probeTimeouts.every((timeout) => timeout === 120_000)).toBe(true);
+      expect(checkoutLease.release).toHaveBeenCalledTimes(4);
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
-      failures.forEach(fail => fail());
+      vi.useRealTimers();
     }
   });
 
@@ -448,6 +497,7 @@ describe('createWorktree naming authority', () => {
       if (args[0] === 'worktree' && args[1] === 'move') fs.renameSync(args[2]!, args[3]!);
       if (args[0] === 'worktree' && args[1] === 'remove') fs.rmdirSync(args.at(-1)!);
       if (args[0] === 'rev-parse' && args[1] === '--verify') return { stdout: 'abc123\n', stderr: '' };
+      if (args[0] === 'for-each-ref') return { stdout: `${args[2]}\0abc123\0\0\n`, stderr: '' };
       if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
       return previousGit(args, ...rest);
     });
@@ -1309,6 +1359,9 @@ describe('createWorktree naming authority', () => {
           fs.rmSync(wtPath, { recursive: true, force: true });
           return { stdout: '', stderr: '' };
         }
+        if (args[0] === 'for-each-ref' && args[2] === 'refs/heads/cindy/mb-aborted') {
+          return { stdout: branchTip ? `${args[2]}\0${branchTip}\0\0${registered ? wtPath : ''}\n` : '', stderr: '' };
+        }
         if (args[0] === 'update-ref' && args[1] === '-d' && args[2] === 'refs/heads/cindy/mb-aborted') {
           if (args[3] === branchTip) branchTip = null;
           return { stdout: '', stderr: '' };
@@ -1477,6 +1530,9 @@ describe('createWorktree naming authority', () => {
       }
       if (args[0] === 'rev-parse' && args[1] === '--verify') {
         return Promise.resolve({ stdout: 'abc123\n', stderr: '' });
+      }
+      if (args[0] === 'for-each-ref') {
+        return Promise.resolve({ stdout: `${args[2]}\0abc123\0\0\n`, stderr: '' });
       }
       if (args[0] === 'rev-list') {
         return Promise.resolve({ stdout: '0\n', stderr: '' });
@@ -1748,5 +1804,62 @@ describe('createWorktree naming authority', () => {
     finishCheckout(true);
     await expect(replay).resolves.toMatchObject({ ok: false });
     expect(storeMap.has('idem-checkout')).toBe(true);
+  });
+
+  describe('branch existence before creation', () => {
+    const sha = 'a'.repeat(40);
+    function setup(exists: boolean, failFirstRead: boolean, claimed = false) {
+      fs.writeFileSync(path.join(baseRepo, '.multibox.toml'), '[carry]\n');
+      const previous = gitExecMock.getMockImplementation()!;
+      const state = { exists, reads: 0, adds: 0, deletes: 0 };
+      gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+        const { GitExecError } = await import('../worktree/gitExec');
+        const fail = (exitCode: number, stderr: string) => new GitExecError({ args, exitCode, stderr, stdout: '' });
+        if (args[0] === 'multibox' && args[1] === '--version') return { stdout: 'git-multibox 0.1.3\n', stderr: '' };
+        if (args.includes('multibox') && args.includes('add')) {
+          state.adds++;
+          const had = state.exists;
+          state.exists = true;
+          throw fail(128, had ? 'fatal: a branch already exists' : 'fatal: synthetic partial add');
+        }
+        if (args[0] === 'for-each-ref' && args[1] === '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)') {
+          return { stdout: state.exists ? [args[2], sha, '', claimed ? 'other' : ''].join('\0') + '\n' : '', stderr: '' };
+        }
+        if (args[0] === 'update-ref' && args[1] === '-d') { state.deletes++; state.exists = false; return { stdout: '', stderr: '' }; }
+        if (args[0] === 'rev-parse' && args.includes('--verify')) {
+          if (args.some(a => a.startsWith('refs/heads/cindy/'))) {
+            if (++state.reads === 1 && failFirstRead) throw fail(128, 'fatal: synthetic read failure');
+            if (!state.exists) throw fail(1, '');
+          }
+          return { stdout: sha + '\n', stderr: '' };
+        }
+        return previous(args, ...rest);
+      });
+      return state;
+    }
+
+    it('keeps an existing branch when its first read fails', async () => {
+      const state = setup(true, true);
+      await expect(create('mb')).resolves.toMatchObject({ ok: false });
+      expect({ exists: state.exists, deletes: state.deletes, adds: state.adds }).toEqual({ exists: true, deletes: 0, adds: 0 });
+    });
+
+    it('keeps a branch confirmed to exist', async () => {
+      const state = setup(true, false);
+      await expect(create('mb')).resolves.toMatchObject({ ok: false });
+      expect({ exists: state.exists, deletes: state.deletes }).toEqual({ exists: true, deletes: 0 });
+    });
+
+    it('preserves a branch claimed by another checkout while add fails', async () => {
+      const state = setup(false, false, true);
+      await expect(create('mb')).resolves.toMatchObject({ ok: false });
+      expect({ exists: state.exists, deletes: state.deletes, adds: state.adds }).toEqual({ exists: true, deletes: 0, adds: 1 });
+    });
+
+    it('still removes a branch left by a failed add when it was confirmed absent', async () => {
+      const state = setup(false, false);
+      await expect(create('mb')).resolves.toMatchObject({ ok: false });
+      expect({ exists: state.exists, deletes: state.deletes, adds: state.adds }).toEqual({ exists: false, deletes: 1, adds: 1 });
+    });
   });
 });

@@ -66,4 +66,28 @@ test('createHostProductTurn classifies unsuccessful done events as error Worker 
   assert.equal(settled[1]?.status, 'done');
   assert.equal(settled[1]?.finalText, 'all good');
   assert.equal(settled[1]?.diagnostic, undefined);
+
+  const autoBlockedEvent: AgentEvent = {
+    type: 'done',
+    data: {
+      type: 'acp/prompt_end',
+      status: 'completed',
+      stopReason: 'end_turn',
+      is_error: true,
+      reason: 'MCP_APPROVAL_AUTO_BLOCKED',
+      result: 'Cindy Auto-review blocked a tool call. No user rejection was received. Open the failed tool call in Cindy for the reason; the agent did not receive the reason.',
+    },
+  };
+  const autoBlockedOwner = productTurn.capture(session, autoBlockedEvent);
+  assert.deepEqual(productTurn.peekWorkerTerminal(autoBlockedOwner), {
+    status: 'error',
+    finalText: 'Cindy Auto-review blocked a tool call. No user rejection was received. Open the failed tool call in Cindy for the reason; the agent did not receive the reason.',
+    diagnostic: 'MCP_APPROVAL_AUTO_BLOCKED',
+    capture: { owner: 'turn-1' },
+  });
+  productTurn.finish(autoBlockedOwner);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled.length, 3);
+  assert.equal(settled[2]?.status, 'error');
+  assert.equal(settled[2]?.diagnostic, 'MCP_APPROVAL_AUTO_BLOCKED');
 });

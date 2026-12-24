@@ -6,7 +6,9 @@ import {
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../desktop/src/main/usage/mediaTurnCost.js';
 import { broadcastSessionSpend } from '../../../desktop/src/main/sessionSpendBroadcasterCore.js';
 import { broadcastTurnCostPayload } from '../../../desktop/src/main/turnCostBroadcasterCore.js';
+import { rebroadcastTodaySpend } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import type { MoneyCurrency } from '../../../desktop/src/shared/regionalMoney.js';
+import { notifyHostScheduleChanged } from './schedule-changed.js';
 
 export interface HostGatewayMediaBillingPorts {
   billingCurrency(): Promise<MoneyCurrency | null>;
@@ -24,12 +26,12 @@ export function hostGatewayMediaBilling(
         ports.assertProfileWritable();
         return write();
       },
-      rebroadcastTodaySpend: () => {},
+      rebroadcastTodaySpend: scope => rebroadcastTodaySpend(scope),
       sessionTurn: {
         captureMediaUserTurn: (db, sessionId) => captureMediaUserTurn(db, sessionId),
         refreshMediaUserTurnCost: (db, sessionId, clientId, guard) => refreshMediaUserTurnCost(db, sessionId, clientId, guard),
         broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
-        broadcastSchedulerChanged: () => {},
+        broadcastSchedulerChanged: scheduleId => notifyHostScheduleChanged(scheduleId),
         broadcastSessionSpend: (payload, scope) => broadcastSessionSpend(payload, scope),
       },
     }, {

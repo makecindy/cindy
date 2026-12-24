@@ -1,9 +1,8 @@
 import type { DbClient } from '../../desktop/src/main/localDb/client/DbClient.js';
 import {
-  flattenSessionReadRow,
   isSessionImAttachedInDb,
   projectSessionDetail,
-  projectSessionReadResult,
+  projectSessionListRows,
   selectOrdinarySessionListRows,
   selectOrdinarySessionWithCount,
   selectSessionWithCount,
@@ -19,7 +18,7 @@ export async function readHostSessionList(db: DbClient['drizzle'], body?: Record
   const includePinned = !!(options && typeof options === 'object'
     && (options as { includePinned?: unknown }).includePinned === true);
   const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, includePluginSession: true });
-  return rows.map(row => projectSessionReadResult(flattenSessionReadRow(row)));
+  return projectSessionListRows(rows);
 }
 
 export async function readHostSession(db: DbClient['drizzle'], sessionId: string, ordinaryOnly = false) {

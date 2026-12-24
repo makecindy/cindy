@@ -112,6 +112,43 @@ describe('materializeAnnotatedAttachmentsForSend', () => {
     expect(result.path).toBe('/Users/sam/shot.png');
   });
 
+  it('sends only the cropped pixels while keeping the full source editable', async () => {
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(2000);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(1000);
+    const translate = vi.fn();
+    const drawImage = vi.fn();
+    let canvas: HTMLCanvasElement | undefined;
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(function getContext(
+      this: HTMLCanvasElement,
+    ) {
+      canvas = this;
+      return { drawImage, translate, stroke: vi.fn(), fill: vi.fn() } as never;
+    } as never);
+    vi.stubGlobal('Path2D', class {});
+    const marks = [
+      { kind: 'rect' as const, points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+      { kind: 'crop' as const, points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+    ];
+    try {
+      const [result] = (await materializeAnnotatedAttachmentsForSend(
+        [imageFile({ annotationStrokes: marks })],
+        's1',
+      ))!;
+      expect([canvas!.width, canvas!.height]).toEqual([800, 600]);
+      expect(translate).toHaveBeenCalledWith(-600, -200);
+      expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 2000, 1000);
+      expect(result).toMatchObject({
+        annotated: true,
+        annotationSourceUrl: 'cindy-media://blobs/source.png',
+        annotationStrokes: marks,
+        annotationCrop: { x0: 0.3, y0: 0.2, x1: 0.7, y1: 0.8 },
+        annotationRegions: [{ x0: 0.25, y0: 0.33, x1: 0.5, y1: 0.67 }],
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('burns new strokes onto a base-annotated image without describing regions', async () => {
     const [result] =
       (await materializeAnnotatedAttachmentsForSend(

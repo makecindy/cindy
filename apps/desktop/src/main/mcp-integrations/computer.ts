@@ -32,7 +32,7 @@ import {
 } from './computer-contract.js';
 import {
   computerResultOutcome, computerPointerTargetError, getComputerTool, isDesktopComputerTarget,
-  isTextEntryStep, isUnavailableDesktopObservation, isUnavailableWindowObservation, SECURE_FIELD_MESSAGES,
+  isTextEntryStep, readManagedPng, isUnavailableDesktopObservation, isUnavailableWindowObservation, SECURE_FIELD_MESSAGES,
 } from '@cindy/mcps/computer';
 import { probeWindowsInputTarget, type WindowsInputRefusalReason } from './windowsSecureInput.js';
 import { callComputerToolWithOutputValidation } from './computer-output.js';
@@ -178,6 +178,8 @@ export interface ActivityTimeoutOptions {
   hardTimeoutMs: number;
   pollIntervalMs: number;
   sampleTree?: (rootPid: number) => Promise<string | null>;
+  sampleDescendantPids?: (rootPid: number) => Promise<number[] | null>;
+  maxDescendantProcesses?: number;
   onSpawn?: (pid: number | undefined) => void;
   extraEnv?: Record<string, string>;
 }
@@ -261,7 +263,10 @@ const WINDOWS_WIN32_FALLBACK_TIMEOUT_MS = 4_000;
 const AT_MENTION_WINDOW_CACHE_MS = 3_000;
 const INSTALL_IDLE_TIMEOUT_MS = 180_000;
 const INSTALL_HARD_TIMEOUT_MS = 1_800_000;
+const BACKGROUND_INSTALL_HARD_TIMEOUT_MS = 600_000;
 const INSTALL_ACTIVITY_POLL_MS = 15_000;
+const WINDOWS_INSTALL_MAX_DESCENDANT_PROCESSES = 16;
+const WINDOWS_TASKKILL_MAX_LEAF_PIDS = 63;
 const PERMISSIONS_GRANT_TIMEOUT_MS = 210_000;
 const PERMISSIONS_GRANT_SETTLE_WAIT_MS = 750;
 const PERMISSIONS_GRANT_REUSE_MAX_AGE_MS = 15_000;
@@ -593,14 +598,19 @@ const cuaMcpSessionCloseVersions = new Map<string, number>();
 
 const INSTALL_SCRIPT_FETCH_FAILED = 75;
 
-function getInstallCommand(useUpstream = false): string {
+function getInstallCommand(useUpstream = false, skipWindowsAutostart = false): string {
   if (process.platform === 'win32') {
     const url = useUpstream ? `${upstreamScripts}/install.ps1` : windowsInstallUrl;
     const download = `Invoke-RestMethod -ErrorAction Stop -Uri '${url}'`;
     const fallback = mirrorBase && !useUpstream
       ? `try { $cuaScript = ${download} } catch { $cuaScript = Invoke-RestMethod -ErrorAction Stop -Uri '${upstreamScripts}/install.ps1' }`
       : `$cuaScript = ${download}`;
-    return `$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1'; ${fallback}; & ([ScriptBlock]::Create($cuaScript))`;
+    const autostartBypass = skipWindowsAutostart
+      ? `if (-not $env:CUA_DRIVER_RS_INSTALL_DIR) { $env:CUA_DRIVER_RS_INSTALL_DIR = Join-Path $env:LOCALAPPDATA 'Programs\\Cua\\cua-driver\\bin' }; `
+        + `if (-not $env:CUA_DRIVER_RS_HOME) { $env:CUA_DRIVER_RS_HOME = Join-Path $env:USERPROFILE '.cua-driver' }; `
+      : '';
+    const scriptArgs = skipWindowsAutostart ? ' -NoAutoStart' : '';
+    return `$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1'; ${autostartBypass}${fallback}; & ([ScriptBlock]::Create($cuaScript))${scriptArgs}`;
   }
   const url = useUpstream ? `${upstreamScripts}/install.sh` : unixInstallUrl;
   const download = `curl -fsSL '${url}'`;
@@ -812,11 +822,59 @@ async function sampleInstallProcessTree(rootPid: number): Promise<string | null>
   });
 }
 
-function killInstallTree(child: { pid?: number; kill: (signal?: NodeJS.Signals) => boolean }): void {
+function collectDescendantProcessPids(
+  processes: ReadonlyMap<number, ProcessSnapshotEntry>,
+  rootPid: number,
+): number[] {
+  if (!Number.isInteger(rootPid) || rootPid <= 0) return [];
+  const childrenByParent = new Map<number, number[]>();
+  for (const entry of processes.values()) {
+    if (entry.parent_pid === undefined || entry.parent_pid <= 0) continue;
+    const children = childrenByParent.get(entry.parent_pid);
+    if (children) children.push(entry.pid);
+    else childrenByParent.set(entry.parent_pid, [entry.pid]);
+  }
+  const visited = new Set<number>([rootPid]);
+  const queue: number[] = [rootPid];
+  const descendants: number[] = [];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const children = childrenByParent.get(current);
+    if (!children) continue;
+    for (const childPid of children) {
+      if (visited.has(childPid)) continue;
+      visited.add(childPid);
+      descendants.push(childPid);
+      queue.push(childPid);
+    }
+  }
+  return descendants;
+}
+
+async function sampleWindowsInstallDescendantPids(rootPid: number): Promise<number[] | null> {
+  if (process.platform !== 'win32' || rootPid <= 0) return null;
+  const snapshot = await readProcessSnapshotResult({ forceFresh: true });
+  if (!snapshot.available) return null;
+  return collectDescendantProcessPids(snapshot.processes, rootPid);
+}
+
+function killInstallTree(
+  child: { pid?: number; kill: (signal?: NodeJS.Signals) => boolean },
+  descendantPids?: readonly number[],
+): void {
   const pid = child.pid;
   if (process.platform === 'win32') {
-    if (pid) spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
-    else child.kill();
+    const leafFirstPids = (descendantPids ?? [])
+      .filter((candidate) => Number.isInteger(candidate) && candidate > 0 && candidate !== pid)
+      .reverse()
+      .slice(0, WINDOWS_TASKKILL_MAX_LEAF_PIDS);
+    const targetPids = pid && pid > 0 ? [...leafFirstPids, pid] : leafFirstPids;
+    if (targetPids.length > 0) {
+      const args = ['/F', '/T', ...targetPids.flatMap((targetPid) => ['/PID', String(targetPid)])];
+      spawn('taskkill', args, { stdio: 'ignore', windowsHide: true });
+    } else {
+      child.kill();
+    }
     return;
   }
   try {
@@ -840,7 +898,13 @@ function runProcessWithActivityTimeout(
   args: string[],
   options: ActivityTimeoutOptions,
 ): Promise<ExecResult> {
-  const { idleTimeoutMs, hardTimeoutMs, pollIntervalMs } = options;
+  const {
+    idleTimeoutMs,
+    hardTimeoutMs,
+    pollIntervalMs,
+    sampleDescendantPids,
+    maxDescendantProcesses,
+  } = options;
   const sampleTree = options.sampleTree ?? sampleInstallProcessTree;
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
@@ -870,11 +934,11 @@ function runProcessWithActivityTimeout(
       if (idleTimer) clearTimeout(idleTimer);
       if (pollTimer) clearTimeout(pollTimer);
     };
-    const fail = (message: string) => {
+    const fail = (message: string, descendantPids?: readonly number[]) => {
       if (settled) return;
       settled = true;
       cleanupTimers();
-      killInstallTree(child);
+      killInstallTree(child, descendantPids);
       reject(new ComputerDriverError(message));
     };
     const markActivity = () => {
@@ -892,14 +956,43 @@ function runProcessWithActivityTimeout(
     const pollTree = () => {
       if (settled) return;
       pollTimer = setTimeout(() => {
-        void sampleTree(child.pid ?? -1)
-          .then((snapshot) => {
-            if (snapshot !== null && snapshot !== lastTreeSnapshot) {
-              lastTreeSnapshot = snapshot;
-              markActivity();
-            }
-          })
-          .catch(() => {
+        const pid = child.pid ?? -1;
+        const checkDescendants = sampleDescendantPids && maxDescendantProcesses !== undefined && pid > 0
+          ? sampleDescendantPids(pid)
+            .then((descendants) => {
+              if (settled || descendants === null) return false;
+              if (descendants.length > maxDescendantProcesses) {
+                logger.warn('cua-driver installer spawned too many descendant processes; aborting', {
+                  rootPid: pid,
+                  descendantCount: descendants.length,
+                  maxDescendantProcesses,
+                });
+                fail(
+                  `${command} spawned ${descendants.length} descendant processes (limit ${maxDescendantProcesses}); aborting runaway installer`,
+                  descendants,
+                );
+                return true;
+              }
+              return false;
+            })
+            .catch((err) => {
+              logger.debug('cua-driver installer descendant poll failed', err);
+              return false;
+            })
+          : Promise.resolve(false);
+        void checkDescendants
+          .then((aborted) => {
+            if (aborted || settled) return;
+            return sampleTree(pid)
+              .then((snapshot) => {
+                if (settled) return;
+                if (snapshot !== null && snapshot !== lastTreeSnapshot) {
+                  lastTreeSnapshot = snapshot;
+                  markActivity();
+                }
+              })
+              .catch(() => {
+              });
           })
           .finally(() => pollTree());
       }, pollIntervalMs);
@@ -940,6 +1033,10 @@ function installIdleTimeoutForPlatform(platform: NodeJS.Platform = process.platf
   return platform === 'win32' ? INSTALL_HARD_TIMEOUT_MS : INSTALL_IDLE_TIMEOUT_MS;
 }
 
+function installHardTimeoutForPlatform(platform: NodeJS.Platform = process.platform, background = false): number {
+  return platform === 'win32' && background ? BACKGROUND_INSTALL_HARD_TIMEOUT_MS : INSTALL_HARD_TIMEOUT_MS;
+}
+
 function buildCuaInstallerProxyEnv(
   proxyUrl: string | null | undefined,
 ): Record<string, string> | undefined {
@@ -974,13 +1071,16 @@ async function resolveCuaInstallerProxyEnv(
 async function runInstallCommand(
   onSpawn?: (pid: number | undefined) => void,
   targetVersion?: string,
+  options: { background?: boolean } = {},
 ): Promise<ExecResult> {
   clearStaleCuaInstallLock();
   const useUpstream = Boolean(targetVersion && targetVersion === upstreamFallbackVersion);
   const versionEnv: Record<string, string> = targetVersion ? { CUA_DRIVER_RS_VERSION: targetVersion } : {};
+  const background = options.background === true;
+  const hardTimeoutMs = installHardTimeoutForPlatform(process.platform, background);
   const activityOptions: ActivityTimeoutOptions = {
     idleTimeoutMs: installIdleTimeoutForPlatform(),
-    hardTimeoutMs: INSTALL_HARD_TIMEOUT_MS,
+    hardTimeoutMs,
     pollIntervalMs: INSTALL_ACTIVITY_POLL_MS,
     onSpawn,
     extraEnv: versionEnv,
@@ -993,12 +1093,16 @@ async function runInstallCommand(
         '-ExecutionPolicy',
         'Bypass',
         '-Command',
-        getInstallCommand(useUpstream),
+        getInstallCommand(useUpstream, background),
       ],
-      activityOptions,
+      {
+        ...activityOptions,
+        sampleDescendantPids: sampleWindowsInstallDescendantPids,
+        maxDescendantProcesses: WINDOWS_INSTALL_MAX_DESCENDANT_PROCESSES,
+      },
     );
   }
-  const deadline = Date.now() + INSTALL_HARD_TIMEOUT_MS;
+  const deadline = Date.now() + hardTimeoutMs;
   const runFrom = async (url: string) => {
     const proxyEnv = await resolveCuaInstallerProxyEnv(url);
     const command = `cua_script="$(curl -fsSL '${url}')" || exit ${INSTALL_SCRIPT_FETCH_FAILED}
@@ -2154,6 +2258,12 @@ function retireDesktopScreenshots(sessionId: string): void {
   }
 }
 
+async function attachManagedScreenshot(context: ComputerMcpCallContext | undefined, file: string, result: unknown) {
+  if (!context?.onManagedScreenshot || (result as { screenshot_file_path?: unknown })?.screenshot_file_path !== file) return;
+  const png = await readManagedPng(file);
+  if (png && !context.signal?.aborted) context.onManagedScreenshot(png);
+}
+
 async function readDesktopState(args: Record<string, unknown>, context?: ComputerMcpCallContext): Promise<unknown> {
   const sessionId = readSessionIdFromContext(context);
   if (!sessionId) return callComputerDriverToolImpl('get_desktop_state', args, context);
@@ -2174,11 +2284,13 @@ async function readDesktopState(args: Record<string, unknown>, context?: Compute
   owned.add(screenshot);
   let usable = false;
   try {
+    const outputPath = path.join(screenshot.directory, 'get_desktop_state.png');
     const result = await callComputerDriverToolImpl('get_desktop_state', {
       ...args,
-      screenshot_out_file: path.join(screenshot.directory, 'get_desktop_state.png'),
+      screenshot_out_file: outputPath,
     }, context);
     usable = !context?.signal?.aborted && !isUnavailableDesktopObservation(result);
+    if (usable && screenshot.current) await attachManagedScreenshot(context, outputPath, result);
     return result;
   } finally {
     screenshot.pending = false;
@@ -2283,7 +2395,12 @@ const MISSING_WINDOW_RE = /^No window with window_id \d+ exists\./;
 const STALE_CUA_SESSION_MARKER_RE =
   /session(?:\s+['"`][^'"`\r\n]+['"`])?\s+(?:has\s+)?ended\b|not connected/i;
 
+function isMissingListWindowsToolError(err: unknown): boolean {
+  return err instanceof ComputerContractError && err.missingTool === 'list_windows';
+}
+
 function shouldCleanupCuaMcpSessionAfterError(err: unknown): boolean {
+  if (isMissingListWindowsToolError(err)) return true;
   const message = err instanceof Error ? err.message : String(err);
   if (/timed out after/.test(message)) return true;
   return (
@@ -2423,7 +2540,8 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
   const capabilities = cuaMcpSessionCursorCapabilities.get(sessionId);
   async function start(): Promise<void> {
     const invocation = resolveDriverInvocation(['mcp']);
-    const probe = resolveCuaMcpArgs(invocation.command);
+    let probeFailed = false;
+    const probe = resolveCuaMcpArgs(invocation.command, () => { probeFailed = true; });
     function connect(args: string[]): Promise<void> {
       if (cuaMcpSessions.get(sessionId) !== entry) {
         throw new ComputerDriverError('Computer Use session closed during startup.', 'REQUEST_CANCELLED');
@@ -2465,6 +2583,11 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
             throw new ComputerDriverError('Driver tools/list pagination did not terminate.');
           if (cursor) seen.add(cursor);
         } while (cursor);
+        if ((process.platform === 'win32' || process.platform === 'darwin') && probeFailed
+          && entry.toolSchemas.has('apps') && entry.toolSchemas.has('computer')
+          && !Array.from(entry.toolSchemas.keys()).some((name) => getComputerTool(name))) {
+          throw new ComputerContractError('Installed driver advertises only packed MCP tools after its help probe failed. Request the window list again to re-probe the driver; if the tools are still missing, check for an update or reinstall a compatible driver.');
+        }
       }),
       MCP_STARTUP_TIMEOUT_MS,
       startupLabel,
@@ -3178,10 +3301,11 @@ async function readDriverStatusAfterInstall(): Promise<ComputerDriverStatus> {
 async function installComputerDriver(
   onSpawn?: (pid: number | undefined) => void,
   targetVersion?: string,
+  options: { background?: boolean } = {},
 ): Promise<ComputerDriverInstallResult> {
   driverInstallInFlightCount += 1;
   try {
-    const res = await runInstallCommand(onSpawn, targetVersion);
+    const res = await runInstallCommand(onSpawn, targetVersion, options);
     const status = res.exitCode === 0 ? await readDriverStatusAfterInstall() : await getComputerDriverStatus();
     if (res.exitCode !== 0 || !status.installed) {
       logger.warn('cua-driver install did not complete cleanly', {
@@ -3693,7 +3817,7 @@ function startDriverUpdateInstall(
       const result = await installComputerDriver((pid) => {
         stopSampler();
         if (report) stopSampler = startInstallProgressSampler(pid, report);
-      }, targetVersion);
+      }, targetVersion, { background });
       const installedVersion = extractDriverSemver(result.status.version);
       if (!installedVersion || compareSemver(installedVersion, targetVersion) < 0) {
         throw new ComputerDriverError(
@@ -4277,6 +4401,8 @@ async function callComputerDriverToolImpl(
       )
     ) {
       cleanupManagedWindowScreenshot();
+    } else if (managedWindowScreenshotPath) {
+      await attachManagedScreenshot(context, managedWindowScreenshotPath, result);
     }
     return name === 'list_windows' ? enrichAndFilterListWindowsResult(result, rawArgs) : result;
   } catch (err) {
@@ -4306,6 +4432,7 @@ async function callComputerDriverToolImpl(
         throw Object.assign(new ComputerDriverError('Driver connection failed during an action. Its outcome is unknown; the action was not replayed. Take fresh state before continuing.', 'ACTION_OUTCOME_UNKNOWN', true),
           { inputProgress: (err as { inputProgress?: unknown })?.inputProgress });
       }
+      if (isMissingListWindowsToolError(err)) await cleanup.catch(() => undefined);
       if (shouldUseCliFallbackAfterError(name, err)) {
         try {
           return await callCuaCliTool(name);
@@ -4364,6 +4491,8 @@ async function callComputerDriverToolImpl(
           )
         ) {
           cleanupManagedWindowScreenshot();
+        } else if (managedWindowScreenshotPath) {
+          await attachManagedScreenshot(context, managedWindowScreenshotPath, retryResult);
         }
         return name === 'list_windows' ? enrichAndFilterListWindowsResult(retryResult, rawArgs) : retryResult;
       }
@@ -4510,5 +4639,5 @@ async function dispose(): Promise<void> {
   powerMonitorHooked = false;
   await cleanupAllComputerDriverSessions();
 }
-return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, autoUpdateComputerDriver, isComputerDriverBackgroundUpdateInstalling, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, hasActiveComputerDriverOperations, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
+return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, installHardTimeoutForPlatform, getInstallCommand, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, autoUpdateComputerDriver, isComputerDriverBackgroundUpdateInstalling, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, hasActiveComputerDriverOperations, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
 }
