@@ -281,7 +281,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
   }
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    // Activate the guide before the first tap so its layout frame is already available.
     if VoiceKeyboardTrace.enabled { _ = window?.keyboardLayoutGuide }
   }
 

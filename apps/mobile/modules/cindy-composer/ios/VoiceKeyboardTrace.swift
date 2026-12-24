@@ -32,7 +32,6 @@ final class VoiceKeyboardTrace {
       guard active == id else { return }
     }
     guard let active, now < expires else { return }
-    // Bound observation of subsequent keyboard notifications without scheduling any work.
     if stage == .dismissRequest { expires = now + 60 }
     emit("ms=\(Int(now * 1000)) round=\(active) \(stage.rawValue) key=\(key) focused=\(focused) visible=\(visible)")
     if stage == .writeFailed || stage == .refocusSkipped || stage == .focusEnd {
