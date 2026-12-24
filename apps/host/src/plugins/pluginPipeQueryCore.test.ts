@@ -1321,6 +1321,7 @@ test('targets-request queues and steers into a local task once, withdraws on can
     [{ target: { kind: 'project', id: f.profile } }, 'UNSUPPORTED_CAPABILITY'],
     [{ invocationId: 'invocation-1' }, 'UNSUPPORTED_CAPABILITY'], [{ delegation: { task: 'scope' } }, 'UNSUPPORTED_CAPABILITY'],
     [{ route: f.route }, 'INVALID_PARAMS'], [{ permissionMode: 'ask' }, 'INVALID_PARAMS'], [{ autoTitle: true }, 'INVALID_PARAMS'],
+    [{ useWorktree: true }, 'INVALID_PARAMS'], [{ baseRef: 'main' }, 'INVALID_PARAMS'],
   ] as const) {
     const refused = await send('refused', 'Nope', extra);
     assert.equal(refused.error?.code, code, JSON.stringify(extra));
@@ -2193,6 +2194,10 @@ test('targets-request opens a project task on its route and permission, delivers
     [{ autoTitle: true, title: 'Both' }, 'INVALID_PARAMS'],
     [{ permissionMode: 'auto' }, 'PERMISSION_DENIED'],
     [{ target: { kind: 'project', id: path.join(f.profile, 'unlisted') } }, 'TARGET_UNAVAILABLE'],
+    [{ useWorktree: true }, 'UNSUPPORTED_CAPABILITY'],
+    [{ useWorktree: true, baseRef: 'main' }, 'UNSUPPORTED_CAPABILITY'],
+    [{ baseRef: 'main' }, 'INVALID_PARAMS'],
+    [{ useWorktree: 'yes' }, 'INVALID_PARAMS'],
   ] as const) {
     assert.equal((await send('refused', 'Nope', extra)).error?.code, code, JSON.stringify(extra));
   }

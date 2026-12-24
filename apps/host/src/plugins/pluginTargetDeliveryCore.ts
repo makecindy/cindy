@@ -193,6 +193,7 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
     if (request.kind !== 'send') return false;
     if ((request.invocationId !== undefined && !invocations) || (request.delegation !== undefined && !ports.delegation)) return true;
     if (request.target?.kind !== 'project') return false;
+    if (request.useWorktree === true) return true;
     const route = request.route as Partial<PluginTargetRoute> | undefined;
     return !ports.projects || route === undefined || (typeof route === 'object' && route !== null
       && (route.modelGroup !== undefined || route.agentDeviceId !== undefined || route.agentKind === 'acp'));
