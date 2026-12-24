@@ -19116,6 +19116,7 @@
     "cindyServiceUnavailable": "Cindy 음성 서비스를 사용할 수 없습니다. 네트워크를 확인하거나 서비스 소스를 전환하세요.",
     "asrServiceUnavailable": "음성 인식 서비스에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도하세요.",
     "emptyTranscript": "음성이 감지되었지만 텍스트를 인식하지 못했습니다. 다시 시도하세요.",
+    "noSoundDetectedCheckMicrophone": "소리가 감지되지 않았습니다. 마이크가 켜져 있고 올바른 마이크가 선택되었는지 확인한 후 다시 시도하세요.",
     "speakerFiltered": "다른 사람의 목소리를 제외했습니다",
     "connectionInterrupted": "음성 연결이 중단되었습니다. 네트워크를 확인한 뒤 다시 시도하세요.",
     "recognitionStalled": "음성 인식 결과가 더 이상 오지 않습니다. 다시 시도하세요.",

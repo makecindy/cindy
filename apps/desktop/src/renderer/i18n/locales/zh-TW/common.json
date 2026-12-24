@@ -19116,6 +19116,7 @@
     "cindyServiceUnavailable": "Cindy 官方語音服務暫不可用，請檢查網路或切換服務來源。",
     "asrServiceUnavailable": "語音辨識服務連線失敗，請檢查網路或稍後重試。",
     "emptyTranscript": "偵測到語音，但沒有辨識出文字，請重試。",
+    "noSoundDetectedCheckMicrophone": "沒有偵測到聲音，請檢查麥克風是否已開啟並選對裝置，然後重試。",
     "speakerFiltered": "已忽略其他人的聲音",
     "connectionInterrupted": "語音連線中斷了，請檢查網路後重試。",
     "recognitionStalled": "語音辨識沒有繼續傳回結果，請重試。",

@@ -19398,6 +19398,7 @@
     "cindyServiceUnavailable": "O serviço de voz do Cindy está indisponível. Verifique a rede ou altere a origem do serviço.",
     "asrServiceUnavailable": "O serviço de reconhecimento de voz não conseguiu estabelecer ligação. Verifique a rede e tente novamente.",
     "emptyTranscript": "Foi detetada fala, mas não foi reconhecido texto. Tente novamente.",
+    "noSoundDetectedCheckMicrophone": "Não foi detetado som. Verifique se o microfone está ativado e se o microfone correto está selecionado e tente novamente.",
     "speakerFiltered": "Voz de outra pessoa ignorada",
     "connectionInterrupted": "A ligação de voz foi interrompida. Verifique a rede e tente novamente.",
     "recognitionStalled": "O reconhecimento de voz deixou de devolver resultados. Tente novamente.",
