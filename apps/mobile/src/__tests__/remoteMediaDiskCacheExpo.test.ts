@@ -7,11 +7,10 @@ import {
   createExpoRemoteMediaDiskCacheIO,
 } from '@/session/remoteMediaDiskCacheExpo';
 import { createCachedRemoteMediaQueue } from '@/session/cachedRemoteMediaQueue';
-import { peerFileDownloadResumeKey } from '@/session/remoteMedia';
 import { exportMessageFile } from '@/session/exportMessageFile';
 import { createPeerFileCache } from '@/device-link/peerFileCache';
 import { createRemoteMediaDiskCache } from '@/session/remoteMediaDiskCache';
-import { clearPeerMedia, recordPeerMedia, canStagePeerMedia } from '@/device-link/peerFileRegistry';
+import { clearPeerMedia, recordPeerMedia, canStagePeerMedia, peerFileDownloadResumeKey } from '@/device-link/peerFileRegistry';
 import {
   invalidateMobileAuthOwnerForSwitch,
   setMobileAuthOwner,

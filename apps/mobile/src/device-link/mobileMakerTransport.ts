@@ -10,6 +10,7 @@ import {
   peerMediaPlayback,
   recordPeerMediaPlayback,
   releasePeerMedia,
+  peerFileDownloadResumeKey,
 } from "./peerFileRegistry";
 import { videoPreviewForRoute } from './peerVideoQuality';
 import { exportAbsoluteMediaFile } from './absoluteMediaExport';
@@ -113,10 +114,9 @@ import type { RewindPreviewPayload } from "@/session/rewindPreview";
 import { mobileProviderPickerListArgs } from "./deviceProvidersCache";
 import { normalizePluginEngines, pluginUsageReader, type MobilePluginEngine } from "@/session/pluginEngines";
 import type { RemoteMediaSshContext } from "@/session/fileBrowserGallery";
-import {
-  peerFileDownloadResumeKey,
-  type MobileRemoteMediaFetchOptions,
-  type MobileRemoteMediaFetchResult,
+import type {
+  MobileRemoteMediaFetchOptions,
+  MobileRemoteMediaFetchResult,
 } from "@/session/remoteMedia";
 import type {
   RemoteSchedule,

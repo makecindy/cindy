@@ -47,12 +47,6 @@ export interface MobileRemoteMediaFetchResult {
   preview?: boolean;
 }
 
-export function peerFileDownloadResumeKey(owner: string, device: string, url: string, metadata: Pick<MobileRemoteMediaFetchResult, "version" | "size">) {
-  return validFileVersion(metadata.version)
-    ? JSON.stringify([owner, device, url, metadata.version, metadata.size])
-    : undefined;
-}
-
 export interface MobileRemoteMediaPresignResult {
   getUrl: string;
   expiresAt: string;

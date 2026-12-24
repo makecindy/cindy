@@ -14,12 +14,12 @@ import {
   type DeviceFileResult,
   type NormalizedFilePeerPreview,
 } from "@cindy/device-link";
-import { peerFileDownloadResumeKey } from "@/session/remoteMedia";
 import { createRemoteMediaDiskCache } from "@/session/remoteMediaDiskCache";
 import { createExpoRemoteMediaDiskCacheIO, downloadRemoteMediaShareTemp, withDownloadedRemoteMediaFile } from "@/session/remoteMediaDiskCacheExpo";
 import {
   PEER_FILE_DISK_RESERVE_BYTES,
   recordPeerMedia,
+  peerFileDownloadResumeKey,
   peerMediaUri,
   releasePeerMedia,
   type LocalPeerMedia,

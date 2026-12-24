@@ -291,7 +291,7 @@ export function createRemoteMediaResolveQueue(
           }
         })
         .catch((err) => {
-          if (issuedOssKey) trackObject(issuedOssKey);
+          if (issuedOssKey && keyOf(entry.media) === key) trackObject(issuedOssKey);
           if (entry.forcedFollowUp?.length) {
             entry.waiters.push(...entry.forcedFollowUp);
             entry.forcedFollowUp = undefined;
