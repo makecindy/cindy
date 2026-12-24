@@ -14780,6 +14780,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               {showMessageHistory || showSyncingShell ? (
                 <RecentMessageHistories
                   key={auth.accountGeneration}
+                  syncPaneWidth={paneLayout.canCollapseSidebar}
                   activeKey={JSON.stringify([deviceId, sessionId])}
                   ready={topOverlayHeight > 0 && (historyView.snapshot.ready || (!historyView.cacheRestoring && (messageListItems.length > 0 || (!loading && !syncingWhileEmpty))))}
                   topInset={Platform.OS === 'android' ? 0 : messageListTopOverlayHeight}
@@ -14997,6 +14998,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                       </>
                           }
                     scrollResetKey={sessionId}
+                    sidebarCollapsed={paneLayout.canCollapseSidebar ? paneLayout.sidebarCollapsed : undefined}
                     isReadingPositionActive={isReadingPositionActive}
                     syncingWhileEmpty={syncingWhileEmpty || chasingHiddenHistory}
                     testID="session.messageList"
