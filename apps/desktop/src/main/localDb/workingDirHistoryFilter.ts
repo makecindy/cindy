@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { DbClient } from './client/DbClient.js';
 import { getDbClient } from './client/current.js';
 import { dialogueWorkspaceRoots } from './dialogueWorkspace.js';
-import { normalizeWorkingDirForStorage, workingDirComparisonKey, workingDirEquals } from '../../shared/workingDir.js';
+import { normalizeWorkingDirForStorage, workingDirComparisonKey } from '../../shared/workingDir.js';
 
 const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:\//;
 
@@ -13,7 +13,7 @@ const isWindowsDrivePath = (dir: string): boolean =>
 export function historyWorkingDirKey(raw: string | null | undefined): string | null {
   const normalized = normalizeWorkingDirForStorage(raw);
   return normalized && isWindowsDrivePath(normalized)
-    ? workingDirComparisonKey(normalized, { windows: true })
+    ? `${normalized.toLowerCase()}\0${normalized.toUpperCase()}`
     : normalized;
 }
 
@@ -38,10 +38,11 @@ function managedRootLikePatterns(rawRoot: string): string[] {
 }
 
 function isUnderManagedDialogueRoot(normalizedDir: string): boolean {
-  const targetKey = historyWorkingDirKey(normalizedDir);
+  const options = { windows: isWindowsDrivePath(normalizedDir) };
+  const targetKey = workingDirComparisonKey(normalizedDir, options);
   if (!targetKey) return false;
   return dialogueWorkspaceRoots().some((root) => {
-    const rootKey = historyWorkingDirKey(root);
+    const rootKey = workingDirComparisonKey(root, options);
     return !!rootKey && targetKey.startsWith(`${rootKey}/`);
   });
 }
@@ -73,15 +74,11 @@ export async function resolveStoredWorkingDirCandidates(
         ${exclusions.map(() => "AND working_dir NOT LIKE ? ESCAPE '!'").join('\n        ')}`,
     exclusions,
   );
-  const driveTarget = isWindowsDrivePath(target);
+  const targetKey = historyWorkingDirKey(target);
   const out = new Set<string>();
   for (const row of rows) {
     const stored = row.workingDir;
-    if (typeof stored !== 'string') continue;
-    const normalized = normalizeWorkingDirForStorage(stored);
-    if (normalized && (driveTarget
-      ? WINDOWS_DRIVE_PATH_RE.test(normalized) && workingDirEquals(normalized, target, { windows: true })
-      : normalized === target)) {
+    if (typeof stored === 'string' && historyWorkingDirKey(stored) === targetKey) {
       out.add(stored);
     }
   }
