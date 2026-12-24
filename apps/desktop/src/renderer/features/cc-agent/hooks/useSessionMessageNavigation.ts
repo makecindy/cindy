@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { historyViewLeaves } from '@cindy/maker-shared/message-window';
 import type { ConversationSearchJump } from '../../../../shared/conversationSearchJump';
 import { hasChatTaskFocusTarget, subscribeChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import { createLogger } from '@/lib/logger';
-import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
+import { makerChatStore } from '@/lib/makerChatStore';
+import type { FollowingMessagesRequest, FollowingMessagesResult } from '@/components/chat/useFollowingMessages';
 import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
 import { toast } from '@/lib/toast';
 import {
   extendSessionHistoryLocation,
+  joinSessionHistoryTail,
   locateSessionHistoryHit,
   locateSessionNavTarget,
   type SessionHistoryLocation,
@@ -100,23 +103,44 @@ export function useSessionMessageNavigation(
     },
     [sessionId, searchBoundary, changeReadingLocation, t],
   );
-  const resumeTimeline = useCallback(async (anchor?: ChatMessage) => {
+  const resumeTimeline = useCallback(async () => {
     const reading = readingRef.current;
     if (!reading) return;
-    const generation = ++searchGeneration.current;
-    const current = () => generation === searchGeneration.current && reading === readingRef.current;
-    if (anchor?.createdAt) {
-      const outcome = await extendSessionHistoryLocation(reading, anchor, current);
-      if (!current() || outcome === 'extended') return;
-      if (!outcome) throw new Error('History sections no longer overlap');
-      requestFocusMessage(anchor.clientId);
-    } else {
-      const latest = makerChatStore.getSnapshot(reading.sessionId).messages.at(-1);
-      if (latest) requestFocusMessage(latest.clientId);
-      else setFocusedMessageTarget(null);
-    }
+    searchGeneration.current++;
+    const latest = makerChatStore.getSnapshot(reading.sessionId).messages.at(-1);
+    if (latest) requestFocusMessage(latest.clientId);
+    else setFocusedMessageTarget(null);
     changeReadingLocation(null);
   }, [changeReadingLocation, requestFocusMessage]);
+  const loadFollowingMessages = useCallback(async (
+    { isCurrent, beforeExit }: FollowingMessagesRequest,
+  ): Promise<FollowingMessagesResult> => {
+    const reading = readingRef.current;
+    if (!reading) return 'stale';
+    const generation = searchGeneration.current;
+    const current = () => generation === searchGeneration.current
+      && reading === readingRef.current && isCurrent();
+    const rows = historyViewLeaves(reading.section.getSnapshot().items)
+      .flatMap(item => item.type === 'messages' ? item.messages : []);
+    const head = rows[0];
+    const anchor = rows.at(-1);
+    if (!head || !anchor) return 'failed';
+    try {
+      const outcome = await extendSessionHistoryLocation(reading, anchor, current);
+      if (!current()) return 'stale';
+      if (outcome !== 'connected') return outcome ?? 'failed';
+      const joined = await joinSessionHistoryTail(reading, head, current);
+      if (!current()) return 'stale';
+      if (!joined) return 'failed';
+      beforeExit();
+      changeReadingLocation(null);
+      return 'connected';
+    } catch (error) {
+      if (!current()) return 'stale';
+      log.warn('Failed to load following messages:', error);
+      return 'failed';
+    }
+  }, [changeReadingLocation]);
   useEffect(() => {
     if (!sessionId) return;
     let cancelled = false;
@@ -264,6 +288,7 @@ export function useSessionMessageNavigation(
     requestFocusMessage,
     readingLocation,
     resumeTimeline,
+    loadFollowingMessages,
     exitReadingLocation,
     locateNavRailTarget,
     jumpToSearchHit,

@@ -306,7 +306,7 @@ describe('MessageStream follow-latest lifecycle', () => {
 
   function mountStream(sessionId: string, focusMessageClientId?: string,
     initialReadSource?: makerChatModule.HistoryReadSource, initialMessages = [recent],
-    searchProps: Pick<React.ComponentProps<typeof MessageStream>, 'readingLocation' | 'onResumeTimeline' | 'onExitReadingLocation' | 'historyVisibleAfter'> = {}) {
+    searchProps: Pick<React.ComponentProps<typeof MessageStream>, 'readingLocation' | 'onResumeTimeline' | 'onLoadFollowingMessages' | 'onExitReadingLocation' | 'historyVisibleAfter'> = {}) {
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
     const renderStream = (messages: ChatMessage[], historyReadSource = initialReadSource,
@@ -723,9 +723,11 @@ describe('MessageStream follow-latest lifecycle', () => {
     if (!section) throw new Error('Missing projected section');
     const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
     const resume = vi.fn(async () => {});
+    const loadFollowing = vi.fn(async () => 'failed' as const);
     const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
     const mounted = mountStream('search-reading-window', target.clientId, 'outline', [latest], {
       readingLocation: { tail, section }, onResumeTimeline: resume, historyVisibleAfter: 34,
+      onLoadFollowingMessages: loadFollowing,
     });
     try {
       const exact = mounted.viewport.querySelector('[data-message-client-id="18454-client-0034"]');
@@ -733,10 +735,18 @@ describe('MessageStream follow-latest lifecycle', () => {
       expect(focus.mock.calls.at(-1)?.[0].getTarget()).toBe(exact);
       expect(mounted.viewport.querySelector('[data-message-client-id="before-promotion"]')).toBeNull();
       expect(mounted.viewport.querySelector('[data-message-client-id="recent"]')).toBeNull();
-      const gap = mounted.viewport.querySelector('[data-history-gap] button');
-      expect(gap).not.toBeNull();
-      await act(async () => { fireEvent.click(gap!); });
-      expect(resume).toHaveBeenCalledWith(target);
+      const gapButtons = () => [...mounted.viewport.querySelectorAll('[data-history-gap] button')];
+      expect(gapButtons()).toHaveLength(1);
+      expect(loadFollowing).not.toHaveBeenCalled();
+      mounted.viewport.scrollTop = mounted.viewport.scrollHeight;
+      await act(async () => { fireEvent.wheel(mounted.viewport, { deltaY: 100 }); });
+      expect(loadFollowing).toHaveBeenCalledOnce();
+      expect(gapButtons()).toHaveLength(2);
+      await act(async () => { fireEvent.click(gapButtons()[0]); });
+      expect(loadFollowing).toHaveBeenCalledTimes(2);
+      expect(resume).not.toHaveBeenCalled();
+      await act(async () => { fireEvent.click(gapButtons()[1]); });
+      expect(resume).toHaveBeenCalledOnce();
     } finally {
       mounted.dispose();
       history.mockRestore();

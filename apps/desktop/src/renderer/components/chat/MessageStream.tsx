@@ -179,6 +179,7 @@ const perfLog = createLogger('perf/session-switch');
 
 const TOUCH_HISTORY_INTENT_THRESHOLD_PX = 8;
 const HISTORY_NAVIGATION_KEYS: ReadonlySet<string> = new Set(['PageUp', 'ArrowUp', 'Home']);
+const FOLLOWING_NAVIGATION_KEYS: ReadonlySet<string> = new Set(['PageDown', 'ArrowDown']);
 
 type ProgrammaticScrollEndDecision =
   'stale' | 'finished' | 'replay-deferred-delete' | 'consume-deferred-delete';
@@ -188,6 +189,7 @@ type ChipJumpTarget = {
   clientId: string;
   selector: 'message' | 'user-message';
   topOffset: number;
+  alignAfterSettle?: boolean;
 };
 
 export function resolveProgrammaticScrollEndDecision({
@@ -440,6 +442,11 @@ export function isScrollNavigationKey(key: string): boolean {
 }
 import { suppressScrollbarActivation } from '@/lib/scrollbarAutoHide';
 import { useAutomaticHistoryLoadBudget } from './useAutomaticHistoryLoadBudget';
+import {
+  useFollowingMessages,
+  type FollowingMessagesRequest,
+  type FollowingMessagesResult,
+} from './useFollowingMessages';
 import { collectAssistantTurnUsageDetails } from '@/lib/userTurnUsage';
 import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
 import { hasReviewableTurnChanges, type TurnChangeSetSummary } from '../../../shared/turnChangeSet';
@@ -450,7 +457,8 @@ type MessageStreamProps = {
   header?: ReactNode;
   footer?: ReactNode;
   readingLocation?: { section: HistoryViewController<HistoryChatMessage>; tail: HistoryViewController<HistoryChatMessage> } | null;
-  onResumeTimeline?: (anchor?: ChatMessage) => Promise<void>;
+  onResumeTimeline?: () => Promise<void>;
+  onLoadFollowingMessages?: (request: FollowingMessagesRequest) => Promise<FollowingMessagesResult>;
   onExitReadingLocation?: () => void;
   onLocateNavTarget?: (clientId: string, isCurrent?: () => boolean) => Promise<boolean>;
   historyVisibleAfter?: number;
@@ -3086,6 +3094,7 @@ export function MessageStream({
   historyVisibleAfter,
   readingLocation,
   onResumeTimeline,
+  onLoadFollowingMessages,
   onExitReadingLocation,
   onLocateNavTarget,
   sessionId,
@@ -3155,7 +3164,9 @@ export function MessageStream({
   const historyView = section ?? tailView;
   const isSessionStreaming = !section && tailStreaming;
   const isPlanTurnWorking = !section && tailPlanWorking;
-  const [connecting, setConnecting] = useState(false);
+  const sectionRef = useRef(section);
+  sectionRef.current = section;
+  const followingRef = useRef<ReturnType<typeof useFollowingMessages> | null>(null);
   const pendingMessages = section ? undefined : tailPendingMessages;
   const fullHistorySnapshot = useSyncExternalStore(
     historyView?.subscribe ?? NOOP_HISTORY_VIEW_SUBSCRIBE,
@@ -4159,7 +4170,10 @@ export function MessageStream({
       }
       focusJumpRef.current = null;
       const replayingDelete = finishProgrammaticScroll(jump.scrollGeneration);
-      if (!snapshotPinned && replayingDelete === false) refreshViewportAnchor();
+      if (!snapshotPinned && replayingDelete === false) {
+        refreshViewportAnchor();
+        followingRef.current?.alignJump({ clientId: jump.clientId, place: 'center' });
+      }
     };
     requestAnimationFrame(finishAfterLayout);
   }, [finishProgrammaticScroll, refreshViewportAnchor, restoreViewportSnapshotOrRebuildWindow, syncMessageViewport]);
@@ -4235,6 +4249,7 @@ export function MessageStream({
       return;
     }
     lastMissingFocusRef.current = null;
+    followingRef.current?.cancelJump();
     bookmarkInvalidatedRef.current = false;
     restoringRef.current = false;
     isNearBottomRef.current = false;
@@ -4589,7 +4604,7 @@ export function MessageStream({
       return;
     }
     if (
-      !restoringRef.current && !programmaticScrollRef.current &&
+      !sectionRef.current && !restoringRef.current && !programmaticScrollRef.current &&
       !wasCovering && windowCoversEnd && firstVisibleItemKey !== null
     ) {
       const el = scrollRef.current;
@@ -5016,6 +5031,7 @@ export function MessageStream({
   const pinAutoFollowForUserDownIntent = useCallback(() => {
     restoringRef.current = false;
     if (!windowCoversEndRef.current) return;
+    if (sectionRef.current) return;
     if (contentRef.current?.style.minHeight) {
       contentRef.current.style.minHeight = '';
       if (scrollRef.current) prevScrollTopRef.current = scrollRef.current.scrollTop;
@@ -5077,6 +5093,7 @@ export function MessageStream({
   );
   const clearChipJumpSuppression = useCallback(() => {
     if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
+    followingRef.current?.cancelAlignment();
     restoringRef.current = false;
     suppressHeightCompensationUntilRef.current = 0;
     disclosureAnchorRef.current = null;
@@ -5132,6 +5149,9 @@ export function MessageStream({
           if (Math.abs(correctedScrollTop - root.scrollTop) >= 1)
             root.scrollTop = correctedScrollTop;
           targetResolved = true;
+          if (target.alignAfterSettle) {
+            followingRef.current?.alignJump({ clientId: target.clientId, place: 'top', offset: target.topOffset });
+          }
         }
       }
       if (targetResolved) deferredDeleteCompensationRef.current = false;
@@ -5171,6 +5191,7 @@ export function MessageStream({
       if (!element || !clientId || !root.contains(element)) return;
       event.preventDefault();
       cancelFocusJump({ consumeDeferredDelete: true });
+      followingRef.current?.cancelJump();
       unpinAutoFollowForUserUpIntent();
       scrollRangeIntoView(range, root);
       const topOffset = Math.min(80, root.clientHeight / 3)
@@ -5297,6 +5318,7 @@ export function MessageStream({
         ) {
           pinAutoFollowForUserDownIntent();
         }
+        followingRef.current?.loadOnScrollDown();
       }
     };
     const onTouchStart = (event: TouchEvent) => {
@@ -5330,6 +5352,7 @@ export function MessageStream({
         if (shouldRepinOnDownIntent({ distanceFromBottom })) {
           pinAutoFollowForUserDownIntent();
         }
+        followingRef.current?.loadOnScrollDown();
       }
     };
     const onTouchEnd = () => {
@@ -5422,6 +5445,11 @@ export function MessageStream({
         }
         return;
       }
+      if (FOLLOWING_NAVIGATION_KEYS.has(event.key)) {
+        if (editableTargetConsumesKey(event.target, event.key)) return;
+        followingRef.current?.loadOnScrollDown();
+        return;
+      }
       if (!HISTORY_NAVIGATION_KEYS.has(event.key)) return;
       if (editableTargetConsumesKey(event.target, event.key)) return;
       bookmarkInvalidatedRef.current = false;
@@ -5461,6 +5489,43 @@ export function MessageStream({
       }
     });
   }, [beginProgrammaticScroll, finishProgrammaticScroll, refreshViewportAnchor]);
+
+  const holdRenderWindow = useCallback(() => {
+    const items = visibleRenderItemsRef.current;
+    const first = items[0]?.key;
+    if (!first) return;
+    setFirstVisibleItemKey(first);
+    setAnchoredForwardItems(items.length + RENDER_WINDOW_GROWTH_ITEMS);
+  }, []);
+  const following = useFollowingMessages({
+    section,
+    scrollRef,
+    renderedItems: visibleRenderItems,
+    windowCoversEnd:
+      firstVisibleItemKey === null ||
+      allRenderItems.length === 0 ||
+      visibleStartIdx + visibleRenderItems.length >= allRenderItems.length,
+    load: onLoadFollowingMessages,
+    findTarget: queryFocusElement,
+    syncViewport: syncMessageViewport,
+    writeScrollTop: (root, top) => {
+      suppressScrollbarActivation(root);
+      runViewportProgrammaticScroll(() => {
+        root.scrollTop = top;
+        syncMessageViewport();
+      });
+    },
+    growWindow: () => setAnchoredForwardItems((count) => count + RENDER_WINDOW_GROWTH_ITEMS),
+    holdWindow: holdRenderWindow,
+    beforeExit: () => {
+      holdRenderWindow();
+      const snapshot = refreshViewportAnchor();
+      pendingReanchorScrollRef.current = snapshot;
+      isNearBottomRef.current = false;
+      setIsNearBottom(false);
+    },
+  });
+  followingRef.current = following;
 
   const pinToBottom = useCallback((fromLayout = false) => {
     const el = scrollRef.current;
@@ -5626,6 +5691,7 @@ export function MessageStream({
   useLayoutEffect(() => {
     if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
     prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
+    followingRef.current?.cancelJump();
     if (section) void onResumeTimeline?.();
     explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
     if (typeof turnTopAnchoredKeyRef !== 'undefined') {
@@ -5680,6 +5746,7 @@ export function MessageStream({
     restoringRef.current = false;
     cancelFocusJump({ consumeDeferredDelete: true });
     if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
+    followingRef.current?.cancelJump();
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
       finishChipJump(chipJumpGeneration, { consumeDeferredDelete: true });
@@ -5796,13 +5863,16 @@ export function MessageStream({
   ]);
 
   const initialUnreadSeededRef = useRef(false);
+  const unreadBaselineFromSectionRef = useRef(false);
 
   useEffect(() => {
     const prev = prevMessageIdsRef.current;
     const currentIds = new Set<string>();
     for (const m of rawMetadataMessages) currentIds.add(m.clientId);
 
-    if (!initialUnreadSeededRef.current) {
+    const fromSection = unreadBaselineFromSectionRef.current;
+    unreadBaselineFromSectionRef.current = Boolean(section);
+    if (!initialUnreadSeededRef.current || section || fromSection) {
       initialUnreadSeededRef.current = true;
       prevMessageIdsRef.current = currentIds;
       return;
@@ -5823,7 +5893,7 @@ export function MessageStream({
       });
     }
     prevMessageIdsRef.current = currentIds;
-  }, [rawMetadataMessages, isLocalUserSend]);
+  }, [rawMetadataMessages, isLocalUserSend, section]);
 
   const lastKnownUserRenderMetaRef = useRef<RenderItem[] | null>(null);
   useLayoutEffect(() => {
@@ -6406,7 +6476,7 @@ export function MessageStream({
         thresholdPx: threshold,
         directionDeadZonePx: SCROLL_DIRECTION_DEAD_ZONE_PX,
       });
-      const effectiveNearBottom = resolveEffectiveNearBottom({
+      const effectiveNearBottom = !sectionRef.current && resolveEffectiveNearBottom({
         windowCoversEnd,
         nowNearBottom,
         wasNearBottom: isNearBottomRef.current,
@@ -6457,6 +6527,7 @@ export function MessageStream({
         }
       }
       updateJumpDown(delta, effectiveNearBottom);
+      if (delta > SCROLL_DIRECTION_DEAD_ZONE_PX) followingRef.current?.loadOnScrollDown();
 
       if (
         !windowCoversEnd &&
@@ -6538,6 +6609,7 @@ export function MessageStream({
     if (!el) return;
     cancelFocusJump({ consumeDeferredDelete: true });
     if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
+    followingRef.current?.cancelJump();
     beginChipJump({
       clientId,
       selector: 'user-message',
@@ -6893,6 +6965,7 @@ export function MessageStream({
   const handleNavRailJump = useCallback(
     (clientId: string) => {
       cancelFocusJump();
+      followingRef.current?.cancelJump();
       restoringRef.current = false;
       isNearBottomRef.current = false;
       setIsNearBottom(false);
@@ -7047,13 +7120,17 @@ export function MessageStream({
       clientId: railJumpRequest.id,
       selector: 'message',
       topOffset: NAV_RAIL_JUMP_TOP_OFFSET_PX,
+      alignAfterSettle: true,
     });
     const targetTop =
       root.scrollTop +
       (el.getBoundingClientRect().top - root.getBoundingClientRect().top) -
       NAV_RAIL_JUMP_TOP_OFFSET_PX;
+    const reachableTop = Math.max(0, Math.min(targetTop, root.scrollHeight - root.clientHeight));
+    const cannotMove = Math.abs(reachableTop - root.scrollTop) < 1;
     root.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
-  }, [railJumpRequest, section, allRenderItems, visibleRenderItems, beginChipJump]);
+    if (cannotMove) settleChipJump();
+  }, [railJumpRequest, section, allRenderItems, visibleRenderItems, beginChipJump, settleChipJump]);
 
   const firstUserMessageClientId = useMemo(
     () => findFirstUserMessageClientId(metadataMessages, Boolean(hasMoreMessages)),
@@ -7642,18 +7719,11 @@ export function MessageStream({
                 </GeneratedImagesShownOutsideContext.Provider>
                 {section && onResumeTimeline && (
                   <div className="flex items-center justify-center gap-2 border-t border-border py-2" data-history-gap>
-                    <Button variant="secondary" tone="quiet" size="sm" loading={connecting} onClick={async () => {
-                      const anchor = messages.at(-1);
-                      if (!anchor) return;
-                      setConnecting(true);
-                      try {
-                        await onResumeTimeline(anchor);
-                      } catch {
-                        toast.error(t('ccAgent.search.jumpFailed'));
-                      } finally {
-                        setConnecting(false);
-                      }
-                    }}>{t('chat.loadFollowingMessages')}</Button>
+                    {following.needsManualLoad && (
+                      <Button variant="secondary" tone="quiet" size="sm" loading={following.loading} onClick={async () => {
+                        if (await following.loadFollowing() === 'failed') toast.error(t('ccAgent.search.jumpFailed'));
+                      }}>{t('chat.loadFollowingMessages')}</Button>
+                    )}
                     <Button variant="secondary" tone="quiet" size="sm" onClick={() => void onResumeTimeline()}>
                       {t('chat.jumpToBottom')}
                     </Button>
