@@ -368,10 +368,10 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   };
   setCustomProviderKeyReader(readKey);
   setCustomProviderHeaderReader(readHeaders);
-  setOAuthTokenReader(id => {
+  setOAuthTokenReader((id, captureTiming) => {
     check();
     const provider = getActiveCatalog().providers.find(p => p.id === id);
-    return oauth.readGenericOAuthAccessToken(provider?.source === 'user' ? storedCustomProviderId(id) : id, provider?.auth.oauth);
+    return oauth.readGenericOAuthAccessToken(provider?.source === 'user' ? storedCustomProviderId(id) : id, provider?.auth.oauth, captureTiming);
   });
   const readXaiToken = createXaiProviderTokenReader(grok);
   setProviderOAuthTokenReader(async (id, _agent, request) => {
