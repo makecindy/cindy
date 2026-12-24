@@ -1823,10 +1823,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   pluginMarket: {
+    authorUsage: (pluginId: string): Promise<import('@cindy/plugin-protocol').PluginAuthorUsage | null> =>
+      ipcRenderer.invoke('plugin-market:author-installations', pluginId),
     reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest): Promise<import('../shared/pluginMarket').PluginReviewTarget> =>
       ipcRenderer.invoke('plugin-market:review-target', request),
     reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor: string | null = null, textOnly = false): Promise<import('@cindy/plugin-protocol').PluginReviewsPage> =>
-      ipcRenderer.invoke('plugin-market:reviews:v2', target, cursor, textOnly).catch((error: unknown) => {
+      ipcRenderer.invoke('plugin-market:reviews:v3', target, cursor, textOnly).catch((error: unknown) => {
         if (extractIpcError(error)?.code !== 'UNSUPPORTED_CAPABILITY') throw error;
         return ipcRenderer.invoke('plugin-market:reviews', target, cursor);
       }),
@@ -8505,7 +8507,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     autoTitle: (request: {
       sessionId: string;
       text: string;
-      agentKind: 'claude-code' | 'codex' | 'pi';
+      agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
       isUserText?: boolean;
     }): Promise<{ applied: boolean; done: boolean }> =>
       ipcRenderer.invoke('maker:auto-title', request),

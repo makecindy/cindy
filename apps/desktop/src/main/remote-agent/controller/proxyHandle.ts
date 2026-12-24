@@ -22,6 +22,7 @@ import type {
   InteractionDecision,
   InteractionRequest,
   InteractionResolver,
+  ModelCompactionPolicy,
   SendOptions,
   UsageSnapshot,
   UserMessage,
@@ -276,7 +277,7 @@ export interface RemoteHandleDeps {
   onExtraDirs?: (dirs: string[], libraryRoot?: string | null) => void;
   onWritableDirs?: (dirs: string[]) => void;
   onVendorOptions?: (patch: Record<string, unknown>) => void;
-  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null }) => void;
+  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null }) => void;
   onEffort?: (effort: Effort) => void;
   onFastMode?: (enabled: boolean | 'ultrafast') => void;
   onThinkingEnabled?: (enabled: boolean) => void;

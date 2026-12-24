@@ -136,6 +136,7 @@ import {
   collectMobileGroupAssistantSessions,
   createMobileTeammateKeyResolver,
   collectMobileOrcaLeadFollowingKeys,
+  groupAssistantSessionKeysOf,
   groupHomeTeammateTasks,
   mobileSessionIdentityKey,
   useStableTeammateTaskGrouping,
@@ -3319,7 +3320,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     ],
   );
   const teammateTaskGrouping = useStableTeammateTaskGrouping(teammateTaskGroupingRaw);
-  const groupAssistantSessionKeys = useStableValue(teammateTaskGrouping.groupAssistantSessionKeys,
+  const groupAssistantSessionKeysRaw = useMemo(() => groupAssistantSessionKeysOf({
+    sessions: homeSessions,
+    teammates: visibleTeammateRows,
+    groups: visibleGroupRows,
+    cloudIds: cloudTeammateIds,
+    cindyIds: cindyTeammateIds,
+  }), [homeSessions, visibleTeammateRows, visibleGroupRows, cloudTeammateIds, cindyTeammateIds]);
+  const groupAssistantSessionKeys = useStableValue(groupAssistantSessionKeysRaw,
     (before, after) => before.size === after.size && [...before].every(key => after.has(key)));
   const isHomeGroupAssistant = useCallback((session: RemoteSession) =>
     groupAssistantSessionKeys.has(mobileSessionIdentityKey(session)), [groupAssistantSessionKeys]);

@@ -791,6 +791,51 @@ it.each(['pending', 'slow', 'idle'] as const)('keeps an unsent prompt separate f
   expect(screen.queryByPlaceholderText('Details')).toBeNull();
 });
 
+it.each(['pending', 'slow'] as const)('clears a stopped plugin’s %s action while the other window keeps its unsent prompt input', async phase => {
+  const { host, info, callId, pending, dispatcher, dispatchCardAction, sendToGhost, button, error } = renderSharedCard(false, true);
+  const draft = '  details to keep  ';
+  const input = () => screen.getByPlaceholderText<HTMLTextAreaElement>('Details');
+  const submit = () => screen.getByRole<HTMLButtonElement>('button', { name: 'chat.mivoAction.promptSend' });
+  fireEvent.click(button('other'));
+  fireEvent.change(input(), { target: { value: draft } });
+  expect(await dispatcher.dispatch(callId, 'save')).toEqual({ ok: true });
+  await act(async () => { fireEvent.click(button('save')); });
+  expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+  expect(sendToGhost).toHaveBeenCalledTimes(1);
+  expect(error).not.toHaveBeenCalled();
+  expect(pending.view(callId)).toMatchObject({ clickId: 'sharedclick1', phase: 'pending' });
+  expect(button('save').textContent).toBe('Saving…');
+  expect(button('other').getAttribute('aria-disabled')).toBe('true');
+  host.publish = true;
+  if (phase === 'slow') act(() => { vi.advanceTimersByTime(4_000); });
+  expect(pending.view(callId)).toMatchObject({ clickId: 'sharedclick1', phase });
+  if (phase === 'slow') expect(screen.getByRole('status').textContent).toBe('chat.ghostCall.actionSlow');
+
+  host.enabled = false;
+  act(() => { pending.cancelGhost(info.ghostId); });
+  expect(pending.view(callId)).toBeNull();
+  expect(button('save').textContent).toBe('Save');
+  expect(button('save').hasAttribute('aria-busy')).toBe(false);
+  expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+  expect(button('other').getAttribute('aria-disabled')).toBeNull();
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(input().value).toBe(draft);
+
+  await act(async () => { fireEvent.click(submit()); });
+  expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+  expect(dispatchCardAction).toHaveBeenCalledTimes(2);
+  expect(sendToGhost).toHaveBeenCalledTimes(1);
+  expect(input().value).toBe(draft);
+
+  host.enabled = true;
+  await act(async () => { fireEvent.click(button('save')); });
+  expect(dispatchCardAction).toHaveBeenCalledTimes(3);
+  expect(sendToGhost).toHaveBeenCalledTimes(2);
+  expect(sendToGhost).toHaveBeenLastCalledWith(info.ghostId, expect.objectContaining({ actionId: 'save' }));
+  expect(button('save').textContent).toBe('Saving…');
+  expect(input().value).toBe(draft);
+});
+
 it('reports refusal immediately but waits for a missed lock snapshot before allowing a prompt retry', async () => {
   const { host, callId, info, pending, dispatcher, dispatchCardAction, getCardPendingSnapshot, button, error, sendToGhost } = renderSharedCard(false, true);
   fireEvent.click(button('other'));
