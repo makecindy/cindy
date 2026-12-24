@@ -122,9 +122,7 @@ function stableJson(value: unknown): string {
 }
 
 function recheckQuietConfig(schedule: Schedule): string {
-  const { lastFiredAt: _lastFiredAt, lastFinishedAt: _lastFinishedAt, nextFireAt: _nextFireAt,
-    scheduleRevision: _scheduleRevision, ...config } = schedule;
-  return stableJson(config);
+  return stableJson({ ...schedule, lastFiredAt: undefined, lastFinishedAt: undefined, nextFireAt: undefined, scheduleRevision: undefined });
 }
 
 function assertScheduleMutationGuard(expected: ScheduleMutationGuard | undefined, current: Schedule): void {
