@@ -43,14 +43,29 @@ enum IncomingShareOpenFileIntake {
     return candidatePath.hasPrefix(prefix)
   }
 
+  static func systemTempInboxDir(temporaryDirectory: URL, bundleIdentifier: String?) -> URL? {
+    guard let bundleIdentifier, !bundleIdentifier.isEmpty,
+          !bundleIdentifier.contains("/"), bundleIdentifier != ".", bundleIdentifier != ".." else { return nil }
+    return temporaryDirectory.appendingPathComponent(bundleIdentifier + "-Inbox", isDirectory: true)
+  }
+
+  static func isInsideSystemInbox(_ url: URL, allowedInboxDir: URL?, tempInboxDir: URL?) -> Bool {
+    let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+    return [allowedInboxDir, tempInboxDir].contains { inbox in
+      guard let inbox else { return false }
+      return isInsideDirectory(resolved, directory: inbox)
+    }
+  }
+
   static func isAllowedSourceURL(
     _ url: URL,
     privateRoots: [URL],
-    allowedInboxDir: URL?
+    allowedInboxDir: URL?,
+    tempInboxDir: URL? = nil
   ) -> Bool {
     guard url.isFileURL else { return false }
     let resolved = url.resolvingSymlinksInPath().standardizedFileURL
-    if let allowedInboxDir, isInsideDirectory(resolved, directory: allowedInboxDir) {
+    if isInsideSystemInbox(resolved, allowedInboxDir: allowedInboxDir, tempInboxDir: tempInboxDir) {
       return true
     }
     for root in privateRoots {
@@ -165,6 +180,7 @@ enum IncomingShareOpenFileIntake {
     containerDir: URL,
     privateRoots: [URL],
     allowedInboxDir: URL?,
+    tempInboxDir: URL? = nil,
     maxCopyBytes: Int64 = maxCopyBytes,
     availableBytes: (() -> Int64?)? = nil,
     isCancelled: () -> Bool = { false },
@@ -209,11 +225,13 @@ enum IncomingShareOpenFileIntake {
 
     func copyAttempt(_ sourceURL: URL) -> Bool {
       let resolved = sourceURL.resolvingSymlinksInPath().standardizedFileURL
-      guard isAllowedSourceURL(resolved, privateRoots: privateRoots, allowedInboxDir: allowedInboxDir) else {
+      guard isAllowedSourceURL(
+        resolved, privateRoots: privateRoots, allowedInboxDir: allowedInboxDir, tempInboxDir: tempInboxDir
+      ) else {
         copyFailureReason = "disallowed_uri"
         return false
       }
-      if let allowedInboxDir, isInsideDirectory(resolved, directory: allowedInboxDir) {
+      if isInsideSystemInbox(resolved, allowedInboxDir: allowedInboxDir, tempInboxDir: tempInboxDir) {
         sourceWasInbox = true
       }
       let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])

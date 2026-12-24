@@ -159,5 +159,79 @@ enum IncomingShareOpenFileTest {
     precondition(IncomingShareOpenFileIntake.sanitizeFileName("..").count == 36)
 
     print("PASS: iOS open-file intake copies Inbox and external files, enforces sandbox/budget boundaries, and rolls back on failure")
+
+    let tmp = sandbox.appendingPathComponent("tmp", isDirectory: true)
+    let tmpInbox = IncomingShareOpenFileIntake.systemTempInboxDir(temporaryDirectory: tmp, bundleIdentifier: "app.cindy")!
+    precondition(tmpInbox.lastPathComponent == "app.cindy-Inbox")
+    precondition(tmpInbox.deletingLastPathComponent().standardizedFileURL == tmp.standardizedFileURL)
+    for invalid in [nil, "", ".", "..", "../Library"] as [String?] {
+      precondition(IncomingShareOpenFileIntake.systemTempInboxDir(temporaryDirectory: tmp, bundleIdentifier: invalid) == nil)
+    }
+    let tmpOther = tmp.appendingPathComponent("other-cache", isDirectory: true)
+    let tmpSibling = tmp.appendingPathComponent("app.cindy-Inbox-other", isDirectory: true)
+    for dir in [tmpInbox, tmpOther, tmpSibling] {
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+    let tmpPrivateRoots = [sandbox, tmp, appGroup]
+    func importFromTmp(
+      _ url: URL,
+      write: (Data) throws -> Void = { _ in fatalError("Private file must not write snapshot") }
+    ) -> IncomingShareOpenFileIntake.Outcome {
+      IncomingShareOpenFileIntake.importFile(
+        from: url,
+        containerDir: appGroup,
+        privateRoots: tmpPrivateRoots,
+        allowedInboxDir: inbox,
+        tempInboxDir: tmpInbox,
+        writeSnapshot: write
+      )
+    }
+
+    let tmpInboxPdf = tmpInbox.appendingPathComponent("airdrop report.pdf")
+    try Data("%PDF-1.7 tmp inbox".utf8).write(to: tmpInboxPdf)
+    var tmpSnapshot: Data?
+    let tmpInboxOutcome = importFromTmp(tmpInboxPdf) { encoded in
+      tmpSnapshot = try IncomingShareSlot.makeSnapshot(encoded)
+    }
+    guard case .success(let copiedTmpPdf) = tmpInboxOutcome else {
+      fatalError("Expected tmp/<bundle>-Inbox PDF import to succeed, got \(tmpInboxOutcome)")
+    }
+    let copiedTmpBytes = try Data(contentsOf: copiedTmpPdf)
+    precondition(copiedTmpBytes == Data("%PDF-1.7 tmp inbox".utf8))
+    precondition(!FileManager.default.fileExists(atPath: tmpInboxPdf.path), "tmp Inbox copy must be cleaned after import")
+    let tmpPayloads = (try JSONSerialization.jsonObject(with: tmpSnapshot!) as! [String: Any])["payloads"] as! [[String: Any]]
+    precondition(tmpPayloads.count == 1)
+    precondition(tmpPayloads[0]["mimeType"] as? String == "application/pdf")
+    precondition(tmpPayloads[0]["value"] as? String == copiedTmpPdf.absoluteString)
+
+    let tmpSlotFail = tmpInbox.appendingPathComponent("keep-on-slot-fail.pdf")
+    try Data("%PDF keep".utf8).write(to: tmpSlotFail)
+    precondition(importFromTmp(tmpSlotFail) { _ in throw POSIXError(.EIO) } == .failed("slot_write_failed"))
+    precondition(FileManager.default.fileExists(atPath: tmpSlotFail.path), "tmp Inbox copy must remain if slot write fails")
+
+    let tmpLoose = tmp.appendingPathComponent("loose.pdf")
+    let tmpOtherFile = tmpOther.appendingPathComponent("cached.pdf")
+    let tmpSiblingFile = tmpSibling.appendingPathComponent("lookalike.pdf")
+    for file in [tmpLoose, tmpOtherFile, tmpSiblingFile] {
+      try Data("%PDF private".utf8).write(to: file)
+    }
+    let traversal = URL(fileURLWithPath: tmpInbox.path + "/../loose.pdf")
+    let tmpInboxEscape = tmpInbox.appendingPathComponent("escape.plist")
+    try FileManager.default.createSymbolicLink(at: tmpInboxEscape, withDestinationURL: secretFile)
+    for privateURL in [tmpLoose, tmpOtherFile, tmpSiblingFile, traversal, tmpInboxEscape, secretFile] {
+      precondition(importFromTmp(privateURL) == .failed("disallowed_uri"), "Must reject \(privateURL.path)")
+    }
+    for kept in [tmpLoose, tmpOtherFile, tmpSiblingFile, secretFile] {
+      precondition(FileManager.default.fileExists(atPath: kept.path), "Rejected private file must never be deleted")
+    }
+
+    let externalOriginal = external.appendingPathComponent("in-place.pdf")
+    try Data("%PDF in place".utf8).write(to: externalOriginal)
+    guard case .success = importFromTmp(externalOriginal, write: { _ in }) else {
+      fatalError("Expected in-place external import to succeed")
+    }
+    precondition(FileManager.default.fileExists(atPath: externalOriginal.path), "In-place original must never be deleted")
+
+    print("PASS: iOS open-file intake accepts the system tmp/<bundle>-Inbox copy and still rejects other tmp, Library and traversal paths")
   }
 }
