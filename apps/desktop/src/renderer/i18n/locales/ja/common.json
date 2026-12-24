@@ -7034,6 +7034,7 @@
           "noAuthDb": "コピーできるブラウザのログインデータが見つかりません。通常のブラウザで先にログインするか、「ブラウザのログイン状態を使う」をオフにして Agent 専用ブラウザでログインしてください。",
           "copyFailed": "ブラウザのログイン状態をコピーできませんでした。通常のブラウザを完全に終了して再試行するか、「ブラウザのログイン状態を使う」をオフにしてください。",
           "headlessForbidden": "Agent 専用ブラウザがヘッドレスモードで動作している間は、ブラウザのログイン状態を使用できません。",
+          "statusUnavailable": "ブラウザーサービスを利用できません。もう一度お試しください。",
           "stopFailed": "Agent 専用ブラウザを完全に終了してから、もう一度お試しください。",
           "appBoundEncryptionUnsupported": "Windows のアプリバウンド暗号化で保護されているため、Cindy はこのブラウザのログイン状態をコピーできません。「ブラウザのログイン状態を使う」をオフにし、Agent 専用ブラウザを開いて一度ログインしてください。"
         },
@@ -18682,7 +18683,20 @@
       "approve": "計画を承認してコーディングを開始",
       "feedbackPlaceholder": "Agent にどうすべきかを伝える",
       "cancel": "今回の計画をキャンセル",
-      "submitFeedbackAria": "フィードバックを送信"
+      "submitFeedbackAria": "フィードバックを送信",
+      "selectionCommentRegion": "選択したテキストにコメント",
+      "addComment": "コメントを追加",
+      "dismissSelection": "選択を解除",
+      "commentPlaceholder": "選択したテキストについてコメントを書く",
+      "commentInputAria": "選択したテキストにコメント",
+      "saveComment": "コメントを保存",
+      "cancelComment": "キャンセル",
+      "commentsLabel": "選択したテキストへのコメント",
+      "editComment": "コメントを編集",
+      "deleteComment": "コメントを削除",
+      "editCommentPlaceholder": "コメントを編集",
+      "feedbackQuoteLabel": "引用したテキスト",
+      "feedbackCommentLabel": "コメント"
     },
     "pastedText": {
       "pluginContextLabel": "補足資料",
@@ -19214,6 +19228,7 @@
     "cindyServiceUnavailable": "Cindy 音声サービスを利用できません。ネットワークを確認するか、サービス提供元を切り替えてください。",
     "asrServiceUnavailable": "音声認識サービスに接続できません。ネットワークを確認してから再試行してください。",
     "emptyTranscript": "音声は検出されましたが、テキストを認識できませんでした。もう一度お試しください。",
+    "noSoundDetectedCheckMicrophone": "音声が検出されませんでした。マイクがオンになっているか、正しいマイクが選択されているか確認して、もう一度お試しください。",
     "speakerFiltered": "他の人の声を除外しました",
     "connectionInterrupted": "音声接続が中断されました。ネットワークを確認してからやり直してください。",
     "recognitionStalled": "音声認識の結果が返ってこなくなりました。もう一度お試しください。",
@@ -25278,6 +25293,8 @@
         "invalid": "確認が必要な設定があります。",
         "conflict": "この保存済みチームは別の場所で更新されました。",
         "writeFailed": "チームの変更を保存できませんでした。",
+        "clearExecutionDevice": "SSH ホストで実行する",
+        "clearCompanion": "仲間を外す",
         "fix": {
           "executionDevice": "このメンバーを実行するコンピューターを確認してください。",
           "companion": "選択した仲間を確認してください。",

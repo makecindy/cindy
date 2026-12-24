@@ -7081,6 +7081,7 @@
           "noAuthDb": "Tidak ada data login browser yang bisa disalin. Masuk dulu di browser harianmu, atau nonaktifkan “Gunakan login browser-mu” lalu masuk di browser khusus Agent.",
           "copyFailed": "Login browser tidak dapat disalin. Keluar sepenuhnya dari browser harianmu lalu coba lagi, atau nonaktifkan “Gunakan login browser-mu”.",
           "headlessForbidden": "Login browser tidak dapat dipakai ketika browser khusus Agent berjalan dalam mode tanpa antarmuka.",
+          "statusUnavailable": "Layanan browser tidak tersedia. Coba lagi.",
           "stopFailed": "Tutup sepenuhnya browser khusus Agent, lalu coba lagi.",
           "appBoundEncryptionUnsupported": "Windows melindungi login browser ini dengan App-Bound Encryption, sehingga Cindy tidak dapat menyalinnya. Nonaktifkan “Gunakan login browser-mu”, buka browser khusus Agent, lalu masuk sekali di sana."
         },
@@ -18750,7 +18751,20 @@
       "approve": "Setujui rencana dan mulai menulis kode",
       "feedbackPlaceholder": "Beri tahu Agent apa yang harus dilakukan",
       "cancel": "Batalkan rencana ini",
-      "submitFeedbackAria": "Kirim masukan"
+      "submitFeedbackAria": "Kirim masukan",
+      "selectionCommentRegion": "Komentar untuk teks terpilih",
+      "addComment": "Tambahkan komentar",
+      "dismissSelection": "Abaikan pilihan",
+      "commentPlaceholder": "Tulis komentar tentang teks yang dipilih",
+      "commentInputAria": "Komentari teks terpilih",
+      "saveComment": "Simpan komentar",
+      "cancelComment": "Batal",
+      "commentsLabel": "Komentar atas teks terpilih",
+      "editComment": "Ubah komentar",
+      "deleteComment": "Hapus komentar",
+      "editCommentPlaceholder": "Ubah komentar",
+      "feedbackQuoteLabel": "Teks yang dikutip",
+      "feedbackCommentLabel": "Komentar"
     },
     "pastedText": {
       "pluginContextLabel": "Konteks terlampir",
@@ -19293,6 +19307,7 @@
     "cindyServiceUnavailable": "Layanan suara resmi Cindy sementara tidak tersedia. Periksa jaringan atau ganti sumber layanan.",
     "asrServiceUnavailable": "Gagal menyambung ke layanan pengenalan suara. Periksa jaringan atau coba lagi nanti.",
     "emptyTranscript": "Suara terdeteksi, tetapi tidak ada teks yang dikenali. Coba lagi.",
+    "noSoundDetectedCheckMicrophone": "Tidak ada suara yang terdeteksi. Periksa apakah mikrofon menyala dan mikrofon yang benar terpilih, lalu coba lagi.",
     "speakerFiltered": "Suara orang lain diabaikan",
     "connectionInterrupted": "Koneksi suara terputus. Periksa jaringan, lalu coba lagi.",
     "recognitionStalled": "Pengenalan suara berhenti mengembalikan hasil. Coba lagi.",
@@ -25378,6 +25393,8 @@
         "invalid": "Beberapa pengaturan perlu diperiksa.",
         "conflict": "Tim tersimpan ini telah diperbarui di tempat lain.",
         "writeFailed": "Perubahan pada tim tidak dapat disimpan.",
+        "clearExecutionDevice": "Jalankan di host SSH",
+        "clearCompanion": "Hapus pendamping",
         "fix": {
           "executionDevice": "Periksa komputer yang menjalankan anggota ini.",
           "companion": "Periksa rekan yang dipilih.",

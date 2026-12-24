@@ -7034,6 +7034,7 @@
           "noAuthDb": "未得可拷贝之浏览器登录数据。请先于日常浏览器登录，或关闭「用我之浏览器登录态」后于 Agent 专用浏览器中登录。",
           "copyFailed": "无法拷贝浏览器登录态。请完全结束日常浏览器后再试，或关闭「用我之浏览器登录态」。",
           "headlessForbidden": "Agent 专用浏览器以无界面模式运行时，不能用君之浏览器登录状态。",
+          "statusUnavailable": "浏览之服务有故，请再试。",
           "stopFailed": "请尽阖 Agent 专用之浏览器，而后再试。",
           "appBoundEncryptionUnsupported": "Windows 已以应用程序绑定加密护此等浏览器登录状态，Cindy 无法拷贝。请关闭「用我之浏览器登录态」，开 Agent 专用浏览器并于其中登录一次。"
         },
@@ -18682,7 +18683,20 @@
       "approve": "准此谋而始编码",
       "feedbackPlaceholder": "告 Agent 当如何为之",
       "cancel": "罢此谋",
-      "submitFeedbackAria": "遣回馈"
+      "submitFeedbackAria": "遣回馈",
+      "selectionCommentRegion": "为选文加评",
+      "addComment": "加评",
+      "dismissSelection": "罢选",
+      "commentPlaceholder": "就选文作评",
+      "commentInputAria": "评选文",
+      "saveComment": "存评",
+      "cancelComment": "罢",
+      "commentsLabel": "选文之评",
+      "editComment": "修评",
+      "deleteComment": "删评",
+      "editCommentPlaceholder": "修评",
+      "feedbackQuoteLabel": "所引原文",
+      "feedbackCommentLabel": "己见"
     },
     "pastedText": {
       "pluginContextLabel": "所附资料",
@@ -19214,6 +19228,7 @@
     "cindyServiceUnavailable": "Cindy 官方声服暂不可用，请察网络，或易其服源。",
     "asrServiceUnavailable": "识声之服连接未成，请察网络，或稍后再试。",
     "emptyTranscript": "已闻其声，而未识一字，请再试。",
+    "noSoundDetectedCheckMicrophone": "未闻其声，请检查麦克风是否已开启并选对设备，然后再试。",
     "speakerFiltered": "他人之声已略",
     "connectionInterrupted": "声之连接中断，请察网络后再试。",
     "recognitionStalled": "识声不复有所回，请再试。",
@@ -25278,6 +25293,8 @@
         "invalid": "有规制须正。",
         "conflict": "此常用团队已于他处更新。",
         "writeFailed": "未能存团队之改。",
+        "clearExecutionDevice": "改由 SSH 主机运行",
+        "clearCompanion": "移除同伴",
         "fix": {
           "executionDevice": "请察此成员所用之机。",
           "companion": "请察所选同伴。",

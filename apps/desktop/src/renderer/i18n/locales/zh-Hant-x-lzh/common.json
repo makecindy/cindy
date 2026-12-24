@@ -7034,6 +7034,7 @@
           "noAuthDb": "未得可複製之瀏覽器登入資料。請先於日常瀏覽器登入，或關閉「用我之瀏覽器登入態」後於 Agent 專用瀏覽器中登入。",
           "copyFailed": "無法複製瀏覽器登入態。請完全結束日常瀏覽器後再試，或關閉「用我之瀏覽器登入態」。",
           "headlessForbidden": "Agent 專用瀏覽器以無介面模式執行時，不能用君之瀏覽器登入狀態。",
+          "statusUnavailable": "瀏覽之服務有故，請再試。",
           "stopFailed": "請盡闔 Agent 專用之瀏覽器，而後再試。",
           "appBoundEncryptionUnsupported": "Windows 已以應用程式繫結加密護此等瀏覽器登入狀態，Cindy 無法複製。請關閉「用我之瀏覽器登入態」，開 Agent 專用瀏覽器並於其中登入一次。"
         },
@@ -18682,7 +18683,20 @@
       "approve": "准此謀而始編碼",
       "feedbackPlaceholder": "告 Agent 當如何為之",
       "cancel": "罷此謀",
-      "submitFeedbackAria": "遣回饋"
+      "submitFeedbackAria": "遣回饋",
+      "selectionCommentRegion": "為選文加評",
+      "addComment": "加評",
+      "dismissSelection": "罷選",
+      "commentPlaceholder": "就選文作評",
+      "commentInputAria": "評選文",
+      "saveComment": "存評",
+      "cancelComment": "罷",
+      "commentsLabel": "選文之評",
+      "editComment": "修評",
+      "deleteComment": "刪評",
+      "editCommentPlaceholder": "修評",
+      "feedbackQuoteLabel": "所引原文",
+      "feedbackCommentLabel": "己見"
     },
     "pastedText": {
       "pluginContextLabel": "所附資料",
@@ -19214,6 +19228,7 @@
     "cindyServiceUnavailable": "Cindy 官方聲服暫不可用，請察網路，或易其服源。",
     "asrServiceUnavailable": "識聲之服連線未成，請察網路，或稍後再試。",
     "emptyTranscript": "已聞其聲，而未識一字，請再試。",
+    "noSoundDetectedCheckMicrophone": "未聞其聲，請檢查麥克風是否已開啟並選對裝置，然後再試。",
     "speakerFiltered": "他人之聲已略",
     "connectionInterrupted": "聲之連線中斷，請察網路後再試。",
     "recognitionStalled": "識聲不復有所回，請再試。",
@@ -25278,6 +25293,8 @@
         "invalid": "有規制須正。",
         "conflict": "此常用團隊已於他處更新。",
         "writeFailed": "未能存團隊之改。",
+        "clearExecutionDevice": "改由 SSH 主機運行",
+        "clearCompanion": "移除同伴",
         "fix": {
           "executionDevice": "請察此成員所用之機。",
           "companion": "請察所選同伴。",
