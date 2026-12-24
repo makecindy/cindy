@@ -35,7 +35,7 @@ type OpenCreate = (mode?: OpenMode, isActive?: () => boolean, restoreTeamId?: st
 const leadDialogs = new Map<string, { deviceId: string | null; owner: DataOwnerGeneration; open: OpenCreate }>();
 
 export function canOpenOrcaAppendDialog(deviceId: string | null | undefined, sshRemote?: boolean): boolean {
-  return deviceId !== undefined && !sshRemote && !isSharedTaskPeer(deviceId ?? '')
+  return deviceId !== undefined && !(sshRemote && deviceId !== null) && !isSharedTaskPeer(deviceId ?? '')
     && !window.electronAPI?.hostClientMode && isOrcaTeamModeEnabled();
 }
 
@@ -490,7 +490,9 @@ export function useOrcaWorkerCreationDialog({
     appendMemberEdit: appendTeam && !viewing && canEditWorker ? updateExistingMember : undefined,
     appendMemberArchive: appendTeam && !viewing ? { pending: archiving, request: archiveExistingMember } : undefined,
     teamProgress: progress,
-    favoritesContext: activeAppendTeam ? { leadSessionId, leadIsOnCurrentComputer: deviceId === null, capabilities: null } : undefined,
+    favoritesContext: activeAppendTeam ? {
+      leadSessionId, leadIsOnCurrentComputer: deviceId === null, sshRemote: sshRemote === true, capabilities: null,
+    } : undefined,
     onSingleSubmit: singleCardAllowed && appendTeam ? (member, draft) => submit([member], draft) : undefined,
     teamEnable: appendTeam && currentEntry ? { leadName: leadTitle, onSubmit: submit } : undefined,
   } satisfies Omit<CreateWorkerPopoverProps, 'onCreate'>;
