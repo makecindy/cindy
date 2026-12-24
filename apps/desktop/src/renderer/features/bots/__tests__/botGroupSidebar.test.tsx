@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { readPinnedBotGroups, readTeammatesViewMode, writePinnedBotGroups, writeTeammatesViewMode } from '../teammatesSectionPrefs';
+import { readLocallyHiddenBotGroupIds, readPinnedBotGroups, readTeammatesViewMode, writeLocallyHiddenBotGroupIds, writePinnedBotGroups, writeTeammatesViewMode } from '../teammatesSectionPrefs';
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,7 +19,7 @@ vi.mock('@/components/onboarding/ConnectProviderCard', () => ({
   ConnectProviderCard: () => null,
 }));
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ dataOwnerId: 'owner' }),
+  useAuth: () => ({ dataOwnerId: mocks.ownerId }),
 }));
 
 const translate = (key: string, opts?: Record<string, unknown>) =>
@@ -29,6 +29,7 @@ vi.mock('react-i18next', () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
+  ownerId: 'owner',
   navigate: vi.fn(),
   openWindow: vi.fn(async () => undefined),
   profiles: [] as unknown[],
@@ -177,6 +178,7 @@ async function renderSidebar() {
 }
 
 beforeEach(() => {
+  mocks.ownerId = 'owner';
   mocks.navigate.mockReset();
   mocks.openWindow.mockClear();
   mocks.confirm.mockReset().mockResolvedValue(true);
@@ -471,7 +473,7 @@ describe('TeammatesSection group chats', () => {
     mocks.params = { groupId: 'g1' };
     await renderSidebar();
     fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.lifecycle.hide' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.lifecycle.hideOnAllDevices' }));
     await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'g1', action: { type: 'hide' } }));
     expect(mocks.navigate).toHaveBeenCalledWith('/bots');
   });
@@ -1133,6 +1135,166 @@ describe('server group own-agent working status', () => {
     } finally {
       (window as unknown as { electronAPI: unknown }).electronAPI = prevApi;
     }
+  });
+});
+
+describe('locally hidden groups', () => {
+  const hideLocallyKey = 'bots.groupChat.lifecycle.hideLocally';
+  const hideOnAllDevicesKey = 'bots.groupChat.lifecycle.hideOnAllDevices';
+  const locallyHiddenGroupsKey = 'bots.groupChat.lifecycle.locallyHiddenGroups';
+  beforeEach(() => window.localStorage.clear());
+  afterEach(() => {
+    window.localStorage.clear();
+    mocks.ownerId = 'owner';
+    writeTeammatesViewMode('owner', 'list');
+  });
+
+  async function hideGroupLocally(name: string) {
+    fireEvent.contextMenu(screen.getByRole('button', { name }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: hideLocallyKey }));
+  }
+
+  async function openLocallyHiddenDialog() {
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: locallyHiddenGroupsKey }));
+  }
+
+  it('hides only on this device, survives remount, keeps the pin preference, and can be entered and restored from the hidden section', async () => {
+    writePinnedBotGroups('owner', { g1: 321 });
+    mocks.groups = [group(), group({ id: 'g2', name: '读书会' })];
+    const view = await renderSidebar();
+    expect(screen.getByText('周末出游')).toBeTruthy();
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
+    expect(screen.queryByRole('menuitem', { name: hideOnAllDevicesKey })).toBeNull();
+    fireEvent.click(await screen.findByRole('menuitem', { name: hideLocallyKey }));
+
+    await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
+    expect(screen.getByText('读书会')).toBeTruthy();
+    expect(mocks.manage).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.refreshGroups).not.toHaveBeenCalled();
+    expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
+    expect(readLocallyHiddenBotGroupIds('other-owner')).toEqual([]);
+    expect(readPinnedBotGroups('owner')).toEqual({ g1: 321 });
+
+    view.unmount();
+    const remounted = await renderSidebar();
+    expect(screen.queryByText('周末出游')).toBeNull();
+    expect(screen.getByText('读书会')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.list.showHidden' }));
+    fireEvent.click(await screen.findByRole('button', { name: '周末出游' }));
+    expect(mocks.navigate).toHaveBeenLastCalledWith('/bots/groups/g1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.list.unhideNamed:{"name":"周末出游"}' }));
+    await waitFor(() => expect(remounted.container.querySelector('[data-bot-group-id="g1"] [aria-label="bots.list.pinned"]')).not.toBeNull());
+    expect(readLocallyHiddenBotGroupIds('owner')).toEqual([]);
+    expect(readPinnedBotGroups('owner')).toEqual({ g1: 321 });
+    expect(mocks.manage).not.toHaveBeenCalled();
+  });
+
+  it('keeps a recovery entry reachable after every group is hidden locally', async () => {
+    mocks.profiles = [];
+    mocks.groups = [group(), group({ id: 'g2', name: '读书会' })];
+    const view = await renderSidebar();
+    await hideGroupLocally('周末出游');
+    await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
+    await hideGroupLocally('读书会');
+    await waitFor(() => expect(view.container.querySelector('[data-bot-group-id="g2"]')).toBeNull());
+    expect(view.container.querySelector('[data-bot-group-id="g1"]')).toBeNull();
+    expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1', 'g2']);
+    expect(mocks.manage).not.toHaveBeenCalled();
+
+    await openLocallyHiddenDialog();
+    expect(await screen.findByText('周末出游')).toBeTruthy();
+    expect(screen.getByText('读书会')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.list.unhideNamed:{"name":"读书会"}' }));
+    await waitFor(() => expect(view.container.querySelector('[data-bot-group-id="g2"]')).not.toBeNull());
+    expect(screen.queryByRole('button', { name: 'bots.list.unhideNamed:{"name":"读书会"}' })).toBeNull();
+    expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'commonUi.confirmDialog.cancel' }));
+    expect(view.container.querySelector('[data-bot-group-id="g2"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-bot-group-id="g1"]')).toBeNull();
+    expect(mocks.manage).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+  });
+
+  it('isolates locally hidden groups by account', async () => {
+    mocks.groups = [group()];
+    writeLocallyHiddenBotGroupIds('other-owner', ['g1']);
+    const view = await renderSidebar();
+    await hideGroupLocally('周末出游');
+    await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
+    expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
+    expect(readLocallyHiddenBotGroupIds('other-owner')).toEqual(['g1']);
+
+    mocks.ownerId = 'other-owner';
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
+    expect(readLocallyHiddenBotGroupIds('other-owner')).toEqual(['g1']);
+
+    act(() => {
+      writeLocallyHiddenBotGroupIds('other-owner', []);
+      window.dispatchEvent(new StorageEvent('storage', { key: 'sidebar.locallyHiddenBotGroups.v1.owner.other-owner' }));
+    });
+    await waitFor(() => expect(screen.getByText('周末出游')).toBeTruthy());
+    expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
+
+    mocks.ownerId = 'owner';
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
+  });
+
+  it('keeps a locally hidden group put when the preference write fails and lets the user retry', async () => {
+    mocks.groups = [group()];
+    await renderSidebar();
+    const error = vi.spyOn(toast, 'error').mockReturnValue('toast');
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Storage full', 'QuotaExceededError');
+    });
+    await hideGroupLocally('周末出游');
+    expect(error).toHaveBeenCalledWith('bots.list.hideFailed');
+    expect(screen.getByText('周末出游')).toBeTruthy();
+    expect(readLocallyHiddenBotGroupIds('owner')).toEqual([]);
+
+    await hideGroupLocally('周末出游');
+    await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
+    expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
+    expect(mocks.manage).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes this-device hiding from the all-devices removal and keeps its confirmation and capability check', async () => {
+    mocks.groups = [group({ serverBacked: true, supportsListRemoval: true, revision: 3 })];
+    mocks.pathname = '/bots/groups/g1';
+    mocks.params = { groupId: 'g1' };
+    await renderSidebar();
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
+    expect(await screen.findByRole('menuitem', { name: hideLocallyKey })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: hideOnAllDevicesKey })).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: hideLocallyKey }));
+    await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
+    expect(mocks.manage).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
+
+    await openLocallyHiddenDialog();
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.list.unhideNamed:{"name":"周末出游"}' }));
+    fireEvent.click(screen.getByRole('button', { name: 'commonUi.confirmDialog.cancel' }));
+    expect(await screen.findByRole('button', { name: '周末出游' })).toBeTruthy();
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: hideOnAllDevicesKey }));
+    await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'g1', action: { type: 'hide' } }));
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      title: hideOnAllDevicesKey,
+      confirmText: hideOnAllDevicesKey,
+      description: 'bots.groupChat.lifecycle.hideNote',
+    }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots');
+    expect(readLocallyHiddenBotGroupIds('owner')).toEqual([]);
   });
 });
 
