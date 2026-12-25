@@ -65,6 +65,8 @@ function fixture() {
       } };
     },
     quotaGeneration: () => state.epoch,
+    prepareLogins: async () => {},
+    liveUsage: () => undefined,
     standaloneLogin: id => id === 'xd' ? 'not-applicable' : { usageFingerprint: 'current', generation: 1 },
     accountKind: () => state.owner,
     deviceLinkApiBaseUrl: () => state.link,
@@ -234,6 +236,7 @@ test('late revocation prevents a fresh retry from the next account', async () =>
 
 test('plugin quota respects suspension both before and after the account read', async () => {
   const f = fixture();
+  f.inputs.prepareLogins = async () => assert.fail('plugin engines have no subscription login');
   assert.equal((await f.quota.result(engine)).windows[0]?.remainingPercent, 77);
   f.state.suspended = true;
   assert.equal((await f.quota.result(engine)).state, 'unavailable');
@@ -375,6 +378,8 @@ test('an imported subscription uses the actual owner pool and stored usage until
   let authenticated = true, fingerprint = 'test-profile';
   const quota = createHostShareQuotaInputs({
     ...f.inputs,
+    prepareLogin: async () => {},
+    subscriptionUsage: () => undefined,
     subscriptionLogin: (kind, accountId) => authenticated && kind === 'openai' && id === accountId
       ? { usageFingerprint: fingerprint, generation: 1 } : null,
   });

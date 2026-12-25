@@ -235,6 +235,7 @@
     "statusCompleted": "完了",
     "statusFailed": "失敗",
     "statusStopped": "停止",
+    "statusBackgroundTaskFailed": "バックグラウンドタスクが失敗しました",
     "toolUseCount": "ツール呼び出し {{n}} 回",
     "subagentTaskTitle": "サブエージェントタスク",
     "subagentRequestedCount_one": "依頼 {{count}} 件",
@@ -751,6 +752,8 @@
     "redo": "やり直す",
     "wrap": "行の折り返し",
     "lineNumbers": "行番号",
+    "copyCurrentPage": "現在のページをコピー",
+    "copyCurrentPageDone": "現在のページをコピーしました（{{page}} / {{count}} ページ）",
     "rendered": "文書を表示"
   },
   "modelMismatch": {

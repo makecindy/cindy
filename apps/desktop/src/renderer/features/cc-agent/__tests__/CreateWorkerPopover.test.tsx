@@ -89,6 +89,7 @@ import { NEW_MAKER_DRAFT_KEY } from '../newMakerDraftKeys';
 import { useStopOrcaCollabWithoutNavigation } from '../hooks/useStopOrcaCollab';
 import { clearWorkerProjectionStore, refreshWorkerCreationState, revalidateWorkersProjection, type WorkerInfo } from '../hooks/workerProjectionStore';
 import type { WorkerTeamCanvas, WorkerTeamDraft } from '../workerTeamDraft';
+import { OPENAI_MARK_PATH } from '../../../../shared/brandMarkPaths';
 
 const mocks = vi.hoisted(() => ({
   region: 'global',
@@ -168,6 +169,7 @@ const mocks = vi.hoisted(() => ({
   localExecutionSourceReads: vi.fn(),
   confirm: vi.fn<(_options: { content?: ReactNode }) => Promise<boolean>>(async () => true),
   directoryPath: '/Users/demo/Interviews',
+  realDirectoryDialog: false,
   deviceProvidersFor: undefined as string | undefined,
   deviceProviderReads: [] as Array<string | undefined>,
   capabilityReads: [] as Array<{ agent: string; deviceId?: string }>,
@@ -212,6 +214,7 @@ vi.mock('@/features/model-groups/modelGroupsClient', () => ({
 }));
 
 vi.mock('@/hooks/useControllableDevices', () => ({
+  useControllableDevices: () => mocks.controllerDevices,
   useSelectableDevices: () => ({ devices: mocks.controllerDevices, loaded: true }),
 }));
 
@@ -265,17 +268,20 @@ vi.mock('@/hooks/usePluginEngines', () => ({
   requestPluginEnginesRefresh: () => {},
 }));
 
-vi.mock('@/components/new-chat/AddRemoteProjectDialog', () => ({
-  AddRemoteProjectDialog: (props: {
-    open: boolean; fixedDeviceId: string; existingOnly?: boolean; initialMode?: string;
-    existingDeviceProjects?: { rows: readonly { path: string }[] }; onOpenChange(open: boolean): void;
-    onProjectAdded(target: { kind: 'device-link'; deviceId: string; deviceName: string; path: string }): void;
-  }) => props.open ? <button data-testid="choose-worker-folder" data-device={props.fixedDeviceId} data-existing-only={String(props.existingOnly === true)} data-initial-mode={props.initialMode} data-existing-projects={props.existingDeviceProjects?.rows.map(row => row.path).join(",")}
+vi.mock('@/hooks/useCCSessions', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/hooks/useCCSessions')>(),
+  useCCSessions: () => ({ sessions: [] }),
+}));
+
+vi.mock('@/components/new-chat/AddRemoteProjectDialog', async (importOriginal) => {
+  const { AddRemoteProjectDialog: RealDialog } = await importOriginal<typeof import('@/components/new-chat/AddRemoteProjectDialog')>();
+  return { AddRemoteProjectDialog: (props: Parameters<typeof RealDialog>[0] & { fixedDeviceId: string }) =>
+    mocks.realDirectoryDialog ? <RealDialog {...props} /> : props.open ? <button data-testid="choose-worker-folder" data-device={props.fixedDeviceId} data-existing-only={String(props.existingOnly === true)} data-initial-mode={props.initialMode} data-existing-projects={props.existingDeviceProjects?.rows.map(row => row.path).join(",")}
     onClick={() => {
       props.onProjectAdded({ kind: 'device-link', deviceId: props.fixedDeviceId, deviceName: 'Mac mini', path: mocks.directoryPath });
       props.onOpenChange(false);
-    }}>Choose worker folder</button> : null,
-}));
+    }}>Choose worker folder</button> : null };
+});
 
 function model(id: string, efforts = ['high'], defaultEffort = 'high') {
   return { id, efforts, defaultEffort, supportsFastMode: true };
@@ -756,7 +762,7 @@ describe('CreateWorkerPopover', () => {
       viewId="team-add-keyboard"
       leadSessionId="lead"
       leadName="Task"
-      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5', providerId: 'openai' }}
       eligible
       open
       onClose={onClose}
@@ -773,6 +779,7 @@ describe('CreateWorkerPopover', () => {
     expect(screen.getByText('codex/gpt-5.5 · orca.createWorker.thisComputer')).toBeTruthy();
     expect(screen.queryByText('Codex · codex/gpt-5.5 · orca.createWorker.thisComputer')).toBeNull();
     expect(screen.getByRole('img', { name: 'Codex' }).getAttribute('title')).toBe('Codex');
+    expect(screen.getByRole('img', { name: 'Codex' }).querySelector('path')?.getAttribute('d')).toBe(OPENAI_MARK_PATH);
     expect((screen.getByRole('button', { name: 'orca.createWorker.enableCollabSubmit' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'orca.teamView.start' })).toBeNull();
     const picker = await screen.findByRole('dialog', { name: 'orca.teamView.addMember' });
@@ -4271,7 +4278,7 @@ describe('CreateWorkerPopover', () => {
     'dialogue', 'project', 'failed enable', 'lost first receipt', 'lost roster',
     'revoked before write', 'account changed', 'origin changed', 'background', 'limit unavailable', 'old host', 'single',
     'limit changed', 'append capability changed',
-    'same id', 'mixed permissions', 'missing permissions',
+    'same id', 'mixed permissions', 'missing permissions', 'unsupported permission mode',
   ] as const)('routes an existing remote Lead team from the real editor through Device Link (%s)', async scenario => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     onTestFinished(() => { vi.unstubAllGlobals(); });
@@ -4284,7 +4291,7 @@ describe('CreateWorkerPopover', () => {
     setDataOwnerGeneration(owner);
     remoteProjectsStore.pinSessionOrigin(host, lead);
     const caps = {
-      availableModels: [model(modelId)], supportsOrcaWorkerPermissionMode: true,
+      availableModels: [model(modelId)], supportsOrcaWorkerPermissionMode: scenario !== 'unsupported permission mode',
       supportsOrcaWorkerProject: scenario === 'project',
     };
     mocks.capabilitiesByAgent.codex = caps;
@@ -4399,6 +4406,7 @@ describe('CreateWorkerPopover', () => {
       return <OrcaTeamEnableDialog viewId="remote-first-team"
         eligible={!switchedTask} leadSessionId={switchedTask ? 'other-lead' : lead} leadName="Remote Lead"
         deviceId={switchedTask ? 'other-device' : host} remoteTeamDeviceId={switchedTask ? undefined : remoteTeamDeviceId}
+        requireWorkerPermissionModeSupport={scenario === 'unsupported permission mode'}
         forceInitialTeamMode={scenario !== 'single'} open={open} onClose={() => setOpen(false)} onCreate={onCreateSingle}
         projectSelectionEnabled={scenario === 'project'}
         leadModel={{ agent: 'codex', model: modelId }} enableFirst={enableFirst}
@@ -4429,6 +4437,11 @@ describe('CreateWorkerPopover', () => {
     await waitFor(() => expect(template.disabled).toBe(false));
     await user.click(template);
     const submit = await screen.findByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start' });
+    if (scenario === 'unsupported permission mode') {
+      expect(submit.disabled).toBe(true);
+      expect(screen.queryAllByText('orca.teamView.favorites.fix.model')).toHaveLength(0);
+      return;
+    }
     const focusMember = async (role: 'developer' | 'reviewer') => {
       await user.click(screen.getByRole('button', { name: 'orca.createWorker.templates.' + role + '.name' }));
     };
@@ -8811,6 +8824,36 @@ describe('CreateWorkerPopover execution device', () => {
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'mac-mini', workingDir: '/selected-old-host' });
     expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list')).toEqual([['mac-mini', 'local-db:recent-workdirs:list', []]]);
+  });
+
+  it('says the project list could not be read instead of empty, then retries it from the folder dialog', async () => {
+    mocks.realDirectoryDialog = true;
+    onTestFinished(() => { mocks.realDirectoryDialog = false; });
+    mocks.controllerDevices = [{ deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', online: true }];
+    let failing = true;
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel !== 'local-db:recent-workdirs:list') return undefined;
+      if (failing) throw new Error('[DEVICE_LINK_TIMEOUT] timed out');
+      return [{ path: '/projects/alpha', lastUsedAt: '2026-12-07', exists: true }];
+    });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    render(<CreateWorkerPopover open executionDevicesEnabled onClose={vi.fn()} onCreate={vi.fn()} />);
+    await openMoreSettings();
+    fireEvent.keyDown(await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' }), { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('newChat.folderPicker.remoteProjectsLoadFailed');
+    expect(screen.queryByText('newChat.addRemoteProject.existingEmpty')).toBeNull();
+    const reads = () => invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list');
+    expect(reads()).toHaveLength(1);
+
+    failing = false;
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.retryRemoteProjects' }));
+    expect(await screen.findByTitle('/projects/alpha')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(reads()).toHaveLength(2);
   });
 
   it('drops a late list for the previous execution computer and resets the new target to dialogue', async () => {

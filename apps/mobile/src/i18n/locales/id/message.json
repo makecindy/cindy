@@ -235,6 +235,7 @@
     "statusCompleted": "Selesai",
     "statusFailed": "Gagal",
     "statusStopped": "Dihentikan",
+    "statusBackgroundTaskFailed": "Tugas latar belakang gagal",
     "toolUseCount": "{{n}} pemanggilan alat",
     "subagentTaskTitle": "Tugas Subagent",
     "subagentRequestedCount_one": "{{count}} item diminta",
@@ -751,6 +752,8 @@
     "redo": "Ulangi",
     "wrap": "Bungkus baris otomatis",
     "lineNumbers": "Nomor baris",
+    "copyCurrentPage": "Salin halaman saat ini",
+    "copyCurrentPageDone": "Halaman saat ini disalin ({{page}} dari {{count}})",
     "rendered": "Lihat dokumen"
   },
   "modelMismatch": {

@@ -967,6 +967,28 @@ describe('send_to_session → 另一台电脑上的任务', () => {
     }
   });
 
+  it('缺少跨电脑依赖时说明是当前宿主限制且重连无效, 本机发送不受影响', async () => {
+    const s = remoteSetup({ remote: false });
+    s.sendToSession.mockResolvedValue({
+      ok: true, targetSessionId: 'local-1', agentKind: 'codex', wakeKind: 'resumed',
+      targetTitle: 'local task', targetLastUserSendAt: null,
+    });
+    const rejected = parse(await s.registry.call('send_to_session', { target_session_id: remoteId, message: 'hi' }));
+    expect(rejected).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(rejected.data.hint).toContain('当前宿主尚不支持');
+    expect(rejected.data.hint).toContain('重连');
+    expect(rejected.data.hint).toContain('无效');
+    expect(rejected.data.hint).not.toContain('需要对方升级');
+    expect(s.sendToSession).not.toHaveBeenCalled();
+    const tool = s.registry.list('handoff')[0]!;
+    expect(tool.description).toContain('当前宿主尚不支持');
+    expect(tool.description).toContain('重连或升级目标电脑均无效');
+    expect(tool.description).not.toContain('需要对方升级');
+    const local = parse(await s.registry.call('send_to_session', { target_session_id: 'local-1', message: 'hi' }));
+    expect(local).toMatchObject({ ok: true, target_session_id: 'local-1' });
+    expect(s.sendToSession).toHaveBeenCalledOnce();
+  });
+
   it('clarifies the lookup for an authorized plugin call with no source task', async () => {
     const registry = new XdtHelperToolRegistry();
     const sendToSession = vi.fn<SendToSessionCallback>(async () => ({ ok: false, errorCode: 'NOT_FOUND', message: 'missing' }));
@@ -1006,6 +1028,7 @@ describe('send_to_session → 另一台电脑上的任务', () => {
     const tool = s.registry.list('handoff')[0]!;
     expect(tool.description).toContain('deviceId::sessionId');
     expect(tool.description).toContain('DELIVERY_UNKNOWN');
+    expect(tool.description).toContain('需要对方升级');
     expect(tool.description).toContain('subagent');
     expect(tool.description).toContain('侧边栏可见');
     const rejected = await s.registry.call('send_to_session', { message: 'hi', hidden: true });

@@ -235,6 +235,7 @@
     "statusCompleted": "Terminé",
     "statusFailed": "Échec",
     "statusStopped": "Arrêté",
+    "statusBackgroundTaskFailed": "Échec de la tâche en arrière-plan",
     "toolUseCount": "{{n}} appels d'outils",
     "subagentTaskTitle": "Tâche de sous-Agent",
     "subagentRequestedCount_one": "{{count}} élément demandé",
@@ -754,6 +755,8 @@
     "redo": "Rétablir",
     "wrap": "Retour à la ligne",
     "lineNumbers": "Numéros de ligne",
+    "copyCurrentPage": "Copier la page actuelle",
+    "copyCurrentPageDone": "Page actuelle copiée ({{page}} sur {{count}})",
     "rendered": "Afficher le document"
   },
   "modelMismatch": {

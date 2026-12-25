@@ -592,4 +592,33 @@ describe('plugin engine turn tracking', () => {
     await endpoints.connect('agy-plugin:agy', { remoteWorkspace: true, hostToolsOnly: true, workingDir: '/local/project' });
     expect(spawnHarness).toHaveBeenLastCalledWith('agy-plugin:agy', { remoteWorkspace: true, hostToolsOnly: true });
   });
+
+  it('applies the 16 MiB image prompt guard to every Antigravity plugin and harness alias', () => {
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+    });
+    const limit = capturedDeps[0]!.endpoints.imagePromptByteLimit;
+    expect(limit).toBeTypeOf('function');
+    for (const key of [
+      '_root__cindy-antigravity-acp:agy',
+      'agy-acp:agy',
+      '_root__agy-acp:agy',
+      '_root__cindy-antigravity-plugin:agy',
+      '_ns__local__agy-acp:agy',
+      '_root__antigravity:antigravity',
+    ]) {
+      expect(limit!(key), key).toBe(16 * 1024 * 1024);
+    }
+    for (const key of [
+      '_root__agy-plugin-preview:agy',
+      '_root__cindy-antigravity-acp:other',
+      '_root__other-plugin:agy',
+      'agy-acp',
+    ]) {
+      expect(limit!(key), key).toBeUndefined();
+    }
+  });
 });

@@ -235,6 +235,7 @@
     "statusCompleted": "已完成",
     "statusFailed": "失败",
     "statusStopped": "已停止",
+    "statusBackgroundTaskFailed": "后台任务失败",
     "toolUseCount": "{{n}} 次工具调用",
     "subagentTaskTitle": "Subagent 任务",
     "subagentRequestedCount_one": "请求 {{count}} 项",
@@ -751,6 +752,8 @@
     "redo": "重做",
     "wrap": "自动换行",
     "lineNumbers": "行号",
+    "copyCurrentPage": "复制当前页",
+    "copyCurrentPageDone": "已复制当前页（第 {{page}} / {{count}} 页）",
     "rendered": "查看文稿"
   },
   "modelMismatch": {
