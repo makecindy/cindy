@@ -6,7 +6,9 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn() }),
 }));
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { useTeammateFolders } from '../teammateFolders';
+import { taskCreatorFilterKey } from '../cindyDeviceRoster';
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/makerChatStore', () => ({
@@ -223,6 +225,24 @@ beforeEach(() => {
       logToMain: mocks.logToMain,
     },
   });
+});
+
+it('超过五个伙伴时，已编组的末尾成员不占未编组预览名额，折叠后仍可展开', async () => {
+  mocks.profiles = Array.from({ length: 8 }, (_, index) =>
+    bot({ id: 'mate-' + index, name: '伙伴' + index, lastMessageAt: 100 - index }));
+  const { result } = renderHook(() => useTeammateFolders('fixture-owner'));
+  act(() => {
+    result.current.save({ type: 'create', name: '研发', member: taskCreatorFilterKey({ id: 'mate-7' }) });
+  });
+  await renderSidebar();
+  const heading = screen.getByTitle('研发');
+  expect(screen.getAllByText('伙伴7')).toHaveLength(1);
+  expect(screen.getByText('伙伴4')).toBeTruthy();
+  expect(screen.queryByText('伙伴5')).toBeNull();
+  fireEvent.click(heading);
+  expect(screen.queryByText('伙伴7')).toBeNull();
+  fireEvent.click(heading);
+  expect(screen.getAllByText('伙伴7')).toHaveLength(1);
 });
 
 it('starts a task-style window drag from the companion name', async () => {

@@ -14941,6 +14941,19 @@
       "threadClosed": "Cette conversation entre amis est terminée · lecture seule",
       "exchangeCountShort_many": "{{count}} messages"
     },
+    "folders": {
+      "label": "Déplacer vers un dossier",
+      "create": "Nouveau dossier",
+      "createAndMove": "Créer et déplacer",
+      "none": "Sans dossier",
+      "name": "Nom du dossier",
+      "rename": "Renommer le dossier",
+      "remove": "Supprimer le dossier",
+      "removeHint": "Si vous supprimez « {{name}} », les membres reviennent dans « Sans dossier ». Toutes les conversations sont conservées.",
+      "manage": "Gérer « {{name}} »",
+      "duplicate": "Ce nom de dossier est déjà utilisé",
+      "failed": "Impossible d’enregistrer les dossiers. Réessayez."
+    },
     "groupChat": {
       "mask": {
         "toolAccess": "Accès aux outils",

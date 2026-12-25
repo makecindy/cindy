@@ -14810,6 +14810,19 @@
       "fullThread": "Full conversation",
       "threadClosed": "This buddy conversation has ended · view only"
     },
+    "folders": {
+      "label": "Move to folder",
+      "create": "New folder",
+      "createAndMove": "Create and move",
+      "none": "No folder",
+      "name": "Folder name",
+      "rename": "Rename folder",
+      "remove": "Remove folder",
+      "removeHint": "Removing “{{name}}” moves its members back to No folder. All conversations are kept.",
+      "manage": "Manage folder “{{name}}”",
+      "duplicate": "That folder name is already in use",
+      "failed": "Couldn’t save folders. Try again."
+    },
     "groupChat": {
       "mask": {
         "toolAccess": "Tool access",

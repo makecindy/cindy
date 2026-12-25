@@ -14941,6 +14941,19 @@
       "threadClosed": "Esta conversa entre amigos terminou · somente visualização",
       "exchangeCountShort_many": "{{count}} mensagens"
     },
+    "folders": {
+      "label": "Mover para pasta",
+      "create": "Nova pasta",
+      "createAndMove": "Criar e mover",
+      "none": "Sem pasta",
+      "name": "Nome da pasta",
+      "rename": "Renomear pasta",
+      "remove": "Excluir pasta",
+      "removeHint": "Ao excluir “{{name}}”, os membros voltam para “Sem pasta”. Todas as conversas são mantidas.",
+      "manage": "Gerenciar pasta “{{name}}”",
+      "duplicate": "Este nome de pasta já está em uso",
+      "failed": "Não foi possível salvar as pastas. Tente novamente."
+    },
     "groupChat": {
       "mask": {
         "toolAccess": "Acesso a ferramentas",

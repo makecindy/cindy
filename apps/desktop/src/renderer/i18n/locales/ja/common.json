@@ -14740,6 +14740,19 @@
       "fullThread": "会話全体",
       "threadClosed": "今回の仲間同士の会話は終了しました · 閲覧のみ"
     },
+    "folders": {
+      "label": "フォルダーに移動",
+      "create": "新規フォルダー",
+      "createAndMove": "作成して移動",
+      "none": "未分類",
+      "name": "フォルダー名",
+      "rename": "フォルダー名を変更",
+      "remove": "フォルダーを削除",
+      "removeHint": "「{{name}}」を削除すると、メンバーは未分類に戻ります。会話はすべて保持されます。",
+      "manage": "「{{name}}」を管理",
+      "duplicate": "このフォルダー名は使用中です",
+      "failed": "フォルダーを保存できませんでした。もう一度お試しください。"
+    },
     "groupChat": {
       "mask": {
         "toolAccess": "ツールの権限",

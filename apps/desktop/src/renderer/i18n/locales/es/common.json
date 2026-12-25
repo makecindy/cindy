@@ -14941,6 +14941,19 @@
       "threadClosed": "Esta conversación entre amigos terminó · solo lectura",
       "exchangeCountShort_many": "Mensajes {{count}}"
     },
+    "folders": {
+      "label": "Mover a carpeta",
+      "create": "Nueva carpeta",
+      "createAndMove": "Crear y mover",
+      "none": "Sin carpeta",
+      "name": "Nombre de la carpeta",
+      "rename": "Renombrar carpeta",
+      "remove": "Eliminar carpeta",
+      "removeHint": "Al eliminar «{{name}}», los miembros vuelven a «Sin carpeta». Se conservan todas las conversaciones.",
+      "manage": "Gestionar «{{name}}»",
+      "duplicate": "Ese nombre de carpeta ya está en uso",
+      "failed": "No se pudieron guardar las carpetas. Inténtalo de nuevo."
+    },
     "groupChat": {
       "mask": {
         "toolAccess": "Acceso a herramientas",

@@ -35,6 +35,8 @@ import {
   useStableIconStripEntries,
 } from './BotSidebarNestedTasks';
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
+import { TeammateFolderHeader, TeammateFolderMenu, useTeammateFolderMenu } from './TeammateFolderMenu';
+import { partitionTeammates } from './teammateFolders';
 import type { SidebarPartnerDescriptor } from './useBotWorkspaceData';
 import { useCompanionNestedTasks } from './useCompanionNestedTasks';
 import { acknowledgePartnerTaskDone, usePartnerTaskDoneAckMap } from './partnerTaskDoneAckStore';
@@ -336,6 +338,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { dataOwnerId } = useAuth();
+  const folderMenu = useTeammateFolderMenu(dataOwnerId);
   const [hiddenGroupsOwner, setHiddenGroupsOwner] = useState<string>();
   const [locallyHiddenGroupsOwner, setLocallyHiddenGroupsOwner] = useState<string>();
   const canRecoverGroups = !!dataOwnerId && !!window.electronAPI?.maker?.chatServer?.hiddenGroups;
@@ -747,10 +750,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     ? entry.group.id === selectedGroupId
     : entry.kind === 'cindy' ? Boolean(routeCindy)
       : entry.bot.id === botId && ('deviceId' in entry.bot ? entry.bot.deviceId === deviceId : !deviceId));
-  const previewChats = visibleChats.slice(0, CHAT_PREVIEW_LIMIT);
-  if (selectedChat && !previewChats.includes(selectedChat)) {
-    previewChats[CHAT_PREVIEW_LIMIT - 1] = selectedChat;
-  }
   const nestedPartners = useMemo<SidebarPartnerDescriptor[]>(() => {
     const list: SidebarPartnerDescriptor[] = [];
     for (const entry of visibleChats) {
@@ -786,13 +785,13 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const { nestedTasksByGroup, nestedTasksByPartner } = useCompanionNestedTasks(nestedPartners, groups, inboxNow);
   const cindyIds = useRemoteCindyIds();
   const taskDoneAckByKey = usePartnerTaskDoneAckMap(dataOwnerId);
-  const ackKeyForBot = (bot: { id: string; deviceId?: string; templateId?: string } | undefined) => {
+  const partnerKeyForBot = (bot: { id: string; deviceId?: string; templateId?: string } | undefined) => {
     if (!bot) return null;
     const normalized = cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot;
     return taskCreatorFilterKey(normalized, cloud);
   };
   const taskDoneAckForBot = (bot: { id: string; deviceId?: string; templateId?: string } | undefined) => {
-    const key = ackKeyForBot(bot);
+    const key = partnerKeyForBot(bot);
     return key ? { partnerKey: key, acknowledgements: taskDoneAckByKey } : undefined;
   };
   const nestedKeyForBot = (bot: { id: string; deviceId?: string; templateId?: string }) =>
@@ -808,7 +807,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     if (!bot) return false;
     const summary = nestedTasksByPartner.get(nestedKey ?? nestedKeyForBot(bot));
     if (!summary) return false;
-    const ackKey = ackKeyForBot(bot);
+    const ackKey = partnerKeyForBot(bot);
     if (!ackKey) return false;
     acknowledgePartnerTaskDone(
       dataOwnerId,
@@ -825,7 +824,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     nestedKey?: string,
   ) => {
     const owner = getDataOwnerGeneration();
-    const ackKey = ackKeyForBot(bot);
+    const ackKey = partnerKeyForBot(bot);
     const summary = bot ? nestedTasksByPartner.get(nestedKey ?? nestedKeyForBot(bot)) : undefined;
     const completions = summary?.unreadDoneKeys;
     const target = summary?.initialSnapshotReady === true ? partnerTaskDoneVisitRoute(route, dataOwnerId) : route;
@@ -860,7 +859,25 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   }, [selectedNeedsAttention]);
   const attentionChats = visibleChats.filter(entry =>
     (keepSelectedChat && entry === selectedChat) || needsAttention(entry));
-  const displayedChats = collapsed ? attentionChats : showAllChats ? visibleChats : previewChats;
+  const { sections, ungrouped } = partitionTeammates(visibleChats, folderMenu.folders, entry =>
+    entry.kind === 'group' ? null : partnerKeyForBot(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot));
+  const previewChats = ungrouped.slice(0, CHAT_PREVIEW_LIMIT);
+  if (selectedChat && ungrouped.includes(selectedChat) && !previewChats.includes(selectedChat)) {
+    previewChats[CHAT_PREVIEW_LIMIT - 1] = selectedChat;
+  }
+  type Chat = (typeof visibleChats)[number];
+  type Heading = { kind: 'folder'; section: (typeof sections)[number] } | { kind: 'ungrouped' };
+  const displayedChats: (Chat | Heading)[] = [];
+  if (collapsed) {
+    displayedChats.push(...attentionChats);
+  } else {
+    for (const section of sections) {
+      displayedChats.push({ kind: 'folder', section });
+      if (!section.folder.collapsed) displayedChats.push(...section.entries);
+    }
+    if (sections.length && ungrouped.length) displayedChats.push({ kind: 'ungrouped' });
+    displayedChats.push(...(showAllChats ? ungrouped : previewChats));
+  }
   const collapsedAvatars = viewMode === 'list' && collapsed && showCollapsedAvatars;
   const showIconStrip = viewMode === 'icons' || collapsedAvatars;
   const iconChats = collapsed && !collapsedAvatars ? attentionChats : visibleChats;
@@ -1114,6 +1131,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
           {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}
           <DropdownMenuShortcut aria-hidden>{newWindowShortcut}</DropdownMenuShortcut>
         </DropdownMenuItem>
+        <TeammateFolderMenu menu={folderMenu} member={partnerKeyForBot(bot)!} />
         <DropdownMenuItem
           onSelect={() => {
             rosterAction(setBotHidden(bot.id, true).then(() => {
@@ -1592,6 +1610,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   return (
     <div ref={sidebarRef} className="flex w-full flex-col gap-0.5" data-sidebar-section="teammates">
       <SidebarScrollAnchorProbe tracker={scrollAnchor} />
+      {folderMenu.dialog}
       {renderContextMenu('remote', menuRemoteBot ? remoteBotKey(menuRemoteBot) : '', menuRemoteBot && (() => {
         const route = `/bots/remote/${encodeURIComponent(menuRemoteBot.deviceId)}/${encodeURIComponent(menuRemoteBot.id)}`;
         const selected = menuRemoteBot.id === botId && menuRemoteBot.deviceId === deviceId;
@@ -1615,6 +1634,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}
               <DropdownMenuShortcut aria-hidden>{newWindowShortcut}</DropdownMenuShortcut>
             </DropdownMenuItem>
+            <TeammateFolderMenu menu={folderMenu} member={partnerKeyForBot(menuRemoteBot)!} />
             <DropdownMenuItem onSelect={() => setRemoteBotHidden(menuRemoteBot, true, selected)}>
               <EyeOff size={14} className="mr-2" />
               {t('bots.list.hide')}
@@ -1961,6 +1981,17 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         ) : (
           <div className="flex flex-col gap-0.5">
             {displayedChats.map(entry => {
+              if (entry.kind === 'folder') {
+                const { folder, entries } = entry.section;
+                return <TeammateFolderHeader key={`folder:${folder.id}`} folder={folder} menu={folderMenu}
+                  count={entries.length} attention={entries.some(needsAttention)}
+                  selected={!!selectedChat && entries.includes(selectedChat)} />;
+              }
+              if (entry.kind === 'ungrouped') {
+                return <div key="ungrouped" className="px-2.5 pt-2 pb-1 text-13 text-[var(--sidebar-list-muted)]">
+                  {t('bots.folders.none')}
+                </div>;
+              }
               if (entry.kind === 'group') return renderGroupRow(entry.group);
               if (entry.kind === 'cindy') {
                 if (!currentCindy) return null;
@@ -2337,7 +2368,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               </div>
               );
             })}
-            {!collapsed && visibleChats.length > CHAT_PREVIEW_LIMIT ? (
+            {!collapsed && ungrouped.length > CHAT_PREVIEW_LIMIT ? (
               <button
                 type="button"
                 aria-expanded={showAllChats}
@@ -2348,7 +2379,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   'focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]',
                 )}
               >
-                {showAllChats ? t('bots.list.showLess') : t('ccAgent.sidebar.showAllSessions', { count: visibleChats.length })}
+                {showAllChats ? t('bots.list.showLess') : t('ccAgent.sidebar.showAllSessions', { count: ungrouped.length })}
               </button>
             ) : null}
             {!collapsed && !showIconStrip && showHiddenSection ? renderHiddenSection() : null}

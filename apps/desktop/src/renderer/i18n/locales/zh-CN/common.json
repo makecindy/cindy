@@ -14740,6 +14740,19 @@
       "fullThread": "完整对话",
       "threadClosed": "本轮伙伴对话已结束 · 只供查看"
     },
+    "folders": {
+      "label": "编组",
+      "create": "新建编组",
+      "createAndMove": "新建并移入",
+      "none": "未编组",
+      "name": "组名",
+      "rename": "重命名编组",
+      "remove": "解散编组",
+      "removeHint": "解散“{{name}}”后，组内伙伴将移回未编组，所有对话都会保留。",
+      "manage": "管理编组“{{name}}”",
+      "duplicate": "此组名已存在",
+      "failed": "编组保存失败，请重试"
+    },
     "groupChat": {
       "mask": {
         "toolAccess": "工具权限",
