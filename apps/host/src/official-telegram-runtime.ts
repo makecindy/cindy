@@ -150,20 +150,25 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
     },
     listAgentModels: listHookAgentModels,
     assemble: store => {
-      const currentStore = () => {
+      const activeStore = () => {
         if (runtimeClosed || projectSyncPaused) return null;
         try {
           assertCurrent();
-          const config = store.get();
-          return config.telegramEnabled || config.feishuEnabled || config.discordEnabled || config.wecomEnabled ||
-            config.dingtalkEnabled ? store : null;
+          return store;
         } catch { return null; }
       };
+      const currentStore = () => {
+        const active = activeStore();
+        if (!active) return null;
+        const config = active.get();
+        return config.telegramEnabled || config.feishuEnabled || config.discordEnabled || config.wecomEnabled ||
+          config.dingtalkEnabled ? active : null;
+      };
       const workspaceSync = createProjectWorkspaceSync({
-        getStore: currentStore,
+        getStore: activeStore,
         loadCatalog: () => trackProjectSync(readImProjectCatalog(ports.readHiddenProjects)),
         async registerDirectory() {},
-        onSynced: result => connection.projectsChanged(result),
+        onSynced: result => { if (currentStore()) connection.projectsChanged(result); },
         log,
       });
       projectSync = workspaceSync;
