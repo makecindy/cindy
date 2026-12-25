@@ -524,3 +524,47 @@ it('does not call selected capabilities missing while a remote catalog request i
   expect(missing()).toHaveLength(3);
   expect(onChange).not.toHaveBeenCalled();
 });
+
+it('does not call selected capabilities missing while the local catalog request is pending', async () => {
+  h.session.mockResolvedValue({ agentKind: 'pi' });
+  const pending = Promise.withResolvers<{ agentKind: string; servers: never[] }>();
+  const list = vi.fn(() => pending.promise);
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [] } },
+    maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: list,
+      listAgentSkills: async () => ({ success: true, skills: [] }), plugins: { list: async () => [] } },
+  } });
+  const view = render(<BotCapabilitySettings expanded
+    bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
+    capabilities={{ modelChain: [], modelChainOverride: null, mcpMode: 'allowlist', toolsetMode: 'allowlist',
+      mcpServers: ['saved-mcp'], toolsets: ['saved-tool'] } as unknown as BotProfile['capabilities']}
+    skills={['saved-skill']} onChange={vi.fn()} />);
+  expect(view.getByText('bots.capabilities.loading')).toBeTruthy();
+  expect(view.queryAllByText('bots.capabilities.notOnThisComputer')).toHaveLength(0);
+  await act(async () => pending.resolve({ agentKind: 'pi', servers: [] }));
+  await waitFor(() => expect(view.getAllByText('bots.capabilities.notOnThisComputer')).toHaveLength(3));
+});
+
+it('does not call selected skills missing while the local shared skill catalog is unknown', async () => {
+  h.session.mockResolvedValue({ agentKind: 'pi' });
+  const listAgentSkills = vi.fn()
+    .mockRejectedValueOnce(new Error('Skill catalog unavailable'))
+    .mockResolvedValue({ success: true, skills: [] });
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [
+      { slug: 'weekly', name: 'Weekly notes', enabled: true },
+    ] } },
+    maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: async () => ({ agentKind: 'pi', servers: [] }),
+      listAgentSkills, plugins: { list: async () => [] } },
+  } });
+  const view = render(<BotCapabilitySettings expanded
+    bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
+    capabilities={{ modelChain: [], modelChainOverride: null, mcpMode: 'allowlist', toolsetMode: 'allowlist',
+      mcpServers: [], toolsets: [] } as unknown as BotProfile['capabilities']}
+    skills={['saved-skill']} onChange={vi.fn()} />);
+  expect(await view.findByRole('switch', { name: 'Weekly notes' })).toBeTruthy();
+  expect(view.queryAllByText('bots.capabilities.notOnThisComputer')).toHaveLength(0);
+  await act(async () => { fireEvent.click(view.getByRole('button', { name: 'bots.retry' })); });
+  await waitFor(() => expect(view.getAllByText('bots.capabilities.notOnThisComputer')).toHaveLength(1));
+  expect(listAgentSkills).toHaveBeenCalledTimes(2);
+});

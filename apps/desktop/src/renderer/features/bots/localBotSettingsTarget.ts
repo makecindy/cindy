@@ -51,9 +51,11 @@ async function loadCatalog(
     loadSharedCatalog(bot.id, bot.canonicalSessionId, session, modelChain, isCurrent),
   ]);
   if (!isCurrent()) return {};
-  const next: BotCapabilityCatalog = sharedResult.status === 'fulfilled' ? sharedResult.value : {};
+  const next: BotCapabilityCatalog = sharedResult.status === 'fulfilled' ? { ...sharedResult.value } : {};
+  const sharedSkillsUnknown = next.skill === undefined;
   if (personalResult.status === 'fulfilled') next.skill = [...personalResult.value, ...(next.skill ?? [])];
   else next.personalFailed = true;
+  if (sharedSkillsUnknown) next.unconfirmed = { skill: true };
   return next;
 }
 
