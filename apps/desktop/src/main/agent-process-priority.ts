@@ -4,8 +4,19 @@ import { promisify } from 'node:util';
 
 import { app } from 'electron';
 
-import { classifyAgentCommandLine, registerUserDataMarkers } from './process-monitor/agent-scan.js';
-export { classifyAgentCommandLine, registerUserDataMarkers, buildCodexPathMarkers, buildLinuxPathMarkers } from './process-monitor/agent-scan.js';
+import { engineRoot } from './agent-binaries/managed-root.js';
+import {
+  classifyAgentCommandLine,
+  registerEngineRootMarkers,
+  registerUserDataMarkers,
+} from './process-monitor/agent-scan.js';
+export {
+  classifyAgentCommandLine,
+  registerEngineRootMarkers,
+  registerUserDataMarkers,
+  buildCodexPathMarkers,
+  buildLinuxPathMarkers,
+} from './process-monitor/agent-scan.js';
 import { createLogger } from './logger';
 import {
   readAgentResourceSettings,
@@ -445,6 +456,11 @@ export function startAgentProcessPriorityWatcher(
   const log = createLogger('agent-process-priority');
   try {
     registerUserDataMarkers(app.getPath('userData'));
+    try {
+      registerEngineRootMarkers(engineRoot());
+    } catch {
+      registerEngineRootMarkers('');
+    }
   } catch (err) {
     log.warn('userData marker registration failed; static brand markers only', {
       error: err instanceof Error ? err.message : String(err),
