@@ -1360,8 +1360,16 @@ function ExpandedView({
       void markScheduleRunsReadAndSync(successUnreadRunIds, deviceId || undefined);
     },
   );
+  const { mode: taskListMode } = useTaskListMode();
+  const runningStateSessions = useMemo(
+    () => taskListMode === 'inbox'
+      ? allSessionsForAttention.filter((session) =>
+          session.status === 'active' || (session.status === 'archived' && session.pinnedAt != null))
+      : sessions,
+    [taskListMode, allSessionsForAttention, sessions],
+  );
   const { displayRunningSessionIds } = useSessionDisplayRunningState(
-    sessions,
+    runningStateSessions,
     runningSessionIds,
   );
   const collapsedAttentionToneFor = (targetSessions: readonly Session[]) =>
@@ -1596,7 +1604,6 @@ function ExpandedView({
       : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
   }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const deviceView = useSidebarDeviceView();
-  const { mode: taskListMode } = useTaskListMode();
   const deviceLampSessions = useMemo(() => {
     if (deviceView !== 'devices' || taskListMode === 'inbox') return EMPTY_DEVICE_LAMP_SESSIONS;
     if (selectedMachineId === MACHINE_ALL) return activityFilteredSessions;
@@ -1701,10 +1708,17 @@ function ExpandedView({
     includeEmptyLocalProjects,
   );
   const inboxProjectSessions = useMemo(
-    () => hideEmptyProjectRows && taskListMode === 'inbox' ? pinnedProjectDisplaySessions(inboxSourceSessions, 'inbox') : null,
+    () =>
+      hideEmptyProjectRows && taskListMode === 'inbox'
+        ? inboxSourceSessions.filter(
+            (session) =>
+              isTaskListSession(session) &&
+              (session.pinnedAt != null || session.status === 'active'),
+          )
+        : null,
     [hideEmptyProjectRows, inboxSourceSessions, taskListMode],
   );
-  const reusableProjectGroups = hideEmptyProjectRows ? groups : canReuseAllGroups ? allProjectGroups : undefined;
+  const reusableProjectGroups = canReuseAllGroups ? allProjectGroups : undefined;
   const groupsWithPinnedProjects = useProjectGroups(
     inboxProjectSessions ?? activityFilteredSessions,
     projectAliases.aliases,
@@ -1842,25 +1856,6 @@ function ExpandedView({
     taskListMode,
     hideEmptyProjectRows,
   ]);
-
-  const focusableProjects = useMemo(
-    () =>
-      mergeSidebarFocusProjects(
-        groupsWithPinnedProjects.projects,
-        visiblePinnedProjects.map(({ project }) => project),
-        projectKeyScope,
-      ),
-    [groupsWithPinnedProjects.projects, visiblePinnedProjects, projectKeyScope],
-  );
-  useSidebarProjectFocus({
-    projects: focusableProjects,
-    projectKeyScope,
-    expand: collapse.expand,
-    sidebarScrollRef,
-    selectedMachineId,
-    isLoadingSessions: sessionsHook.isLoading,
-    isLoadingSidebarSessions,
-  });
 
   const visiblePinnedEntries = useMemo<PinnedSidebarEntry[]>(() => {
     const entries: PinnedSidebarEntry[] = [
@@ -2102,6 +2097,25 @@ function ExpandedView({
     hostProjectSort,
     projectPriorityContext,
   ]);
+
+  const focusableProjects = useMemo(
+    () =>
+      mergeSidebarFocusProjects(
+        visibleProjectsWithVendor,
+        visiblePinnedProjects.map(({ project }) => project),
+        projectKeyScope,
+      ),
+    [visibleProjectsWithVendor, visiblePinnedProjects, projectKeyScope],
+  );
+  useSidebarProjectFocus({
+    projects: focusableProjects,
+    projectKeyScope,
+    expand: collapse.expand,
+    sidebarScrollRef,
+    selectedMachineId,
+    isLoadingSessions: sessionsHook.isLoading,
+    isLoadingSidebarSessions,
+  });
 
   const inboxProjectComparisonKeys = useMemo(
     () => inboxFilter.projectsAsSet === null ? null : buildProjectKeyComparisonSet(
