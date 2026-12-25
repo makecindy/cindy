@@ -995,6 +995,11 @@ describe('in-group thread index filtering and quiet unread projection', () => {
     const indexed = [thread({ rootId: 'first' })];
     expect(includeRunningThreadRoots(indexed, ids, [root])).toBe(indexed);
     expect(includeRunningThreadRoots([], new Set(), [root])).toEqual([]);
+    const attached: BotGroupMessageView = {
+      ...root, id: 'attached', title: null,
+      content: '已生成 [验收报告](cindy-attachment://60000000-0000-4000-8000-000000000001)',
+    };
+    expect(includeRunningThreadRoots([], new Set(['attached']), [attached])[0]?.rootText).toBe('已生成 验收报告');
   });
 
   it('retains a topic until its final running speaker finishes, excluding main, unknown and inactive work', () => {
