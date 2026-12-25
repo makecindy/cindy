@@ -103,6 +103,7 @@ import {
   createReceivedCatalogOutboundInvoker,
   type ReceivedCatalogInboundCallback,
   type ReceivedCatalogOutboundOptions,
+  type ReceivedShareReadKind,
 } from './device-link/receivedCatalogTransportCore.ts';
 import { assembleCompanionLiveReader, type CompanionLiveMount } from './assembly/companion-live.js';
 import { catalogSendGuard } from './device-link/receivedCatalogDeliveryCore.js';
@@ -4091,7 +4092,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       });
     },
     invokeGuardedDeviceRead: (read: GuardedDeviceRead) => invokeGuardedDeviceRead(read),
-    createReceivedCatalogInvoke: (options?: ReceivedCatalogOutboundOptions): CatalogInvoke =>
+    createReceivedCatalogInvoke: (options?: ReceivedCatalogOutboundOptions, kind?: ReceivedShareReadKind): CatalogInvoke =>
       createReceivedCatalogOutboundInvoker({
         current,
         canRegister: () => deps.canRegister(),
@@ -4130,7 +4131,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           receivedCatalogStops.add(abort);
           return () => { receivedCatalogStops.delete(abort); };
         },
-      }, options),
+      }, options, kind),
     adaptReceivedPeerCatalog: (peer: PeerCatalog | null, options?: ReceivedCatalogOutboundOptions): PeerCatalog | null =>
       adaptReceivedPeerCatalog(peer, {
         current,

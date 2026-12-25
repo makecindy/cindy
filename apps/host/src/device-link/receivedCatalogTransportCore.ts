@@ -22,6 +22,7 @@ import {
 import type { RemoteControlAccessScope } from '../../../desktop/src/main/device-link/remoteControlAccessCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import { PROVIDER_SHARE_INSIGHTS_CHANNEL } from '../../../desktop/src/shared/providerShareInsights.js';
 import type { GuardedDeviceRead } from './guarded-read.js';
 
 export const RECEIVED_CATALOG_SHARE_CHANNEL = 'maker:provider:list';
@@ -244,6 +245,30 @@ export function isValidReceivedCatalogReply(result: InvokeResultPayload): boolea
   return Boolean(value && typeof value === 'object' && !Array.isArray(value) && Array.isArray(value.providers));
 }
 
+function parseReceivedInsightsReadArgs(args: unknown): unknown[] {
+  const request = Array.isArray(args) && args.length === 1 ? args[0] as { version?: unknown; includeUsage?: unknown } | null : null;
+  if (!request || typeof request !== 'object' || Object.keys(request).length !== 2
+    || request.version !== 1 || typeof request.includeUsage !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'Invalid received share insights query');
+  }
+  return [{ version: 1, includeUsage: request.includeUsage }];
+}
+
+export type ReceivedShareReadKind = 'catalog' | 'insights';
+
+const RECEIVED_SHARE_READS: Readonly<Record<ReceivedShareReadKind, {
+  readonly channel: string;
+  parseArgs(args: unknown): unknown[];
+  validReply(result: InvokeResultPayload): boolean;
+}>> = {
+  catalog: { channel: RECEIVED_CATALOG_SHARE_CHANNEL, parseArgs: parseReceivedCatalogReadArgs, validReply: isValidReceivedCatalogReply },
+  insights: {
+    channel: PROVIDER_SHARE_INSIGHTS_CHANNEL,
+    parseArgs: parseReceivedInsightsReadArgs,
+    validReply: result => result?.ok === true || isValidReceivedCatalogReply(result),
+  },
+};
+
 function raceWithSignal<T>(work: Promise<T>, signal: AbortSignal, fallbackMessage: string): Promise<T> {
   if (signal.aborted) {
     void work.catch(() => undefined);
@@ -386,17 +411,19 @@ export function createReceivedCatalogInboundHandler(
 export function createReceivedCatalogOutboundInvoker(
   ports: ReceivedCatalogOutboundPorts,
   options?: ReceivedCatalogOutboundOptions,
+  kind: ReceivedShareReadKind = 'catalog',
 ): CatalogInvoke {
+  const read = RECEIVED_SHARE_READS[kind];
   const schedule = ports.scheduleTimeout ?? defaultScheduleTimeout;
   return async (peer, channel, args, callOptions): Promise<InvokeResultPayload> => {
-    if (channel !== RECEIVED_CATALOG_SHARE_CHANNEL) {
-      throwIpcError('PERMISSION_DENIED', 'Only received share provider catalog reads are permitted');
+    if (channel !== read.channel) {
+      throwIpcError('PERMISSION_DENIED', 'Only the approved received share read is permitted');
     }
     const shareId = parseProviderShareAgentDeviceId(peer);
     if (!shareId) {
       throwIpcError('PERMISSION_DENIED', 'Approved received share peer is required');
     }
-    const safeArgs = parseReceivedCatalogReadArgs(args);
+    const safeArgs = read.parseArgs(args);
     if (options?.signal?.aborted) {
       throw toAbortError(options.signal.reason, 'Received catalog request aborted');
     }
@@ -520,7 +547,7 @@ export function createReceivedCatalogOutboundInvoker(
       const result = await raceWithSignal(
         ports.invokeGuardedDeviceRead({
           peer: wirePeer,
-          channel: RECEIVED_CATALOG_SHARE_CHANNEL,
+          channel: read.channel,
           args: safeArgs,
           flightKey: JSON.stringify([shareId, hostDeviceId, initialShareEpoch ?? 0, initialRegionScope]),
           revocationStamp: revocation.stamp,
@@ -541,8 +568,8 @@ export function createReceivedCatalogOutboundInvoker(
             ports.profileHoldGeneration() !== initialHold || options.accessEpoch?.(shareId) !== initialShareEpoch)
           throwIpcError('PERMISSION_DENIED', 'Received share delivery changed');
       });
-      if (!isValidReceivedCatalogReply(result)) {
-        throwIpcError('INTERNAL', 'Unexpected received share catalog reply');
+      if (!read.validReply(result)) {
+        throwIpcError('INTERNAL', 'Unexpected received share reply');
       }
       return result;
     } catch (error) {
