@@ -1,5 +1,6 @@
 import { mountPage, AppFrame } from '../../ui-page/harness';
 import { CCAgentSidebarUpper } from '../../../src/renderer/features/cc-agent/CCAgentSidebarUpper';
+import { SessionNotificationProvider } from '../../../src/renderer/features/cc-agent/SessionNotificationProvider';
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { ConversationSearchProvider } from '../../../src/renderer/features/cc-agent/sidebar/conversationSearchContext';
@@ -33,7 +34,7 @@ void mountPage({
       sidebarSettings: { loadSnapshot: () => snapshot, claimLegacyRendererOwner: () => ({ ...snapshot, claimed: true, canInitialize: true, pinnedLegacyConsumed: true }), onPinnedOrderChanged: sub, onHiddenProjectKeysChanged: sub, onHiddenMainViewGhostIdsChanged: sub },
       localDb: { sessions: { list: async (_limit: unknown, status: string) => rows.filter(x => status === 'all' || !status || x.status === status), get: async (id: string) => rows.find(x => x.id === id) }, recentWorkdirs: { list: async () => [{ path: rows[0].projectDir, workingDir: rows[0].projectDir, lastUsedAt: Date.now() }] }, projectAliases: { list: empty, onChanged: sub }, messages: { onChanged: sub }, sessionsPush: { onChanged: sub, onCreated: sub, onPatched: sub, onDeleted: sub }, bots: { list: empty, onChanged: sub } },
       maker: { onBotWorkbenchChanged: sub, onSessionEvent: sub, listBots: empty, getRunningSessionIds: empty },
-      deviceLink: { getState: async () => ({ enabled: false, devices: [], connected: false }), listDevices: empty, onStateChanged: sub },
+      deviceLink: { getState: async () => ({ enabled: false, devices: [], connected: false }), listDevices: async () => ({ devices: [] }), onStateChanged: sub, onPresenceChanged: sub },
       binding: { onChanged: sub, getState: async () => ({}) },
       worktreeListAll: empty, onWorktreeChanged: sub, worktreeListProvisioning: empty, onWorktreeProvisioningChanged: sub, onWorktreeCreateProgress: sub,
       agentIsland: { onChanged: sub, getState: async () => ({ activities: [] }) },
@@ -43,9 +44,11 @@ void mountPage({
   render: () => (
     <WorktreeProvider>
       <ConversationSearchProvider>
-        <AppFrame sidebar={<CCAgentSidebarUpper />} sidebarWidth={400}>
-          <div>Sidebar section collapse synthetic fixture</div>
-        </AppFrame>
+        <SessionNotificationProvider>
+          <AppFrame sidebar={<CCAgentSidebarUpper />} sidebarWidth={400}>
+            <div>Sidebar section collapse synthetic fixture</div>
+          </AppFrame>
+        </SessionNotificationProvider>
       </ConversationSearchProvider>
     </WorktreeProvider>
   ),

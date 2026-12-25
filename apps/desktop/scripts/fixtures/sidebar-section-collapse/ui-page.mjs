@@ -7,7 +7,7 @@ export default {
   real: 'Full CCAgentSidebarUpper, MainListScopeHeader section toggle, persisted main list section collapse, session rows and project grouping',
   notCovered: 'Authentication, host SQLite, model execution, remote devices use synthetic host boundaries; the deep-link navigation host is simulated by firing requestProjectFocus directly',
   stubs: {
-    'src/renderer/contexts/AuthContext': 'export const useAuth = () => ({ user: { id: "sectioncollapse-fixture" }, dataOwnerGeneration: 1, deviceId: "fixture-local" }); export const useOptionalAuthUser = () => ({id:"sectioncollapse-fixture"}); export const useOptionalAuthDeviceId = () => "fixture-local"; export const useOptionalDataOwnerGeneration = () => 1;',
+    'src/renderer/contexts/AuthContext': 'export const useAuth = () => ({ user: { id: "sectioncollapse-fixture" }, dataOwnerId: "sectioncollapse-fixture", dataOwnerGeneration: 1, deviceId: "fixture-local" }); export const useOptionalAuthUser = () => ({id:"sectioncollapse-fixture"}); export const useOptionalAuthDeviceId = () => "fixture-local"; export const useOptionalDataOwnerGeneration = () => 1;',
   },
   cases: {
     'default': { about: 'Expanded by default: the section toggle sits in the scope header and the task rows render' },
