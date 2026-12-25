@@ -108,6 +108,8 @@
     "videoControls": "재생 컨트롤 표시 또는 숨기기",
     "videoBuffering": "버퍼링 중…",
     "videoBufferingPercent": "버퍼링 중 {{percent}}%",
+    "videoBufferingEstimate": "버퍼링 중 {{percent}}% · 약 {{seconds}}초 후 재생",
+    "videoSwitchingToSmooth": "더 부드러운 화질로 전환 중…",
     "fetchAvFailed": "가져오기에 실패했습니다: {{detail}}",
     "fetchPdfFailed": "PDF 가져오기에 실패했습니다: {{detail}}",
     "fetchingPdf": "컴퓨터에서 PDF를 가져오는 중…",

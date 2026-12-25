@@ -1,6 +1,11 @@
 import { imRouteColumns, isBoundInboxSession } from '../hook-control/inboxBinding.js';
 import { eq, sql } from 'drizzle-orm';
-import { isTeammateOwnInboxTask, type AutoRunTiming, type TaskInboxState } from '@cindy/maker-shared/live-task-priority';
+import {
+  isTeammateOwnInboxTask,
+  parseTurnInboxPolicy,
+  type AutoRunTiming,
+  type TaskInboxState,
+} from '@cindy/maker-shared/live-task-priority';
 import { sessions } from './schema.js';
 import { queryAutoRunTimings } from './autoRunTimings.js';
 import { getDbClient } from './client/current.js';
@@ -28,6 +33,7 @@ export async function readSessionInboxFacts(sessionId: string): Promise<SessionI
       ...imRouteColumns(sessions),
       projectDir: sessions.projectDir,
       workingDir: sessions.workingDir,
+      worktreePath: sessions.worktreePath,
       companionRole: sql<string | null>`(SELECT l.role FROM bot_session_links l WHERE l.session_id = ${sessions.id} LIMIT 1)`,
     })
     .from(sessions)
@@ -51,6 +57,8 @@ export async function readSessionInboxFacts(sessionId: string): Promise<SessionI
     inboxHandledAt: iso(row.inboxHandledAt),
     ...(autoRuns ? { autoRuns } : {}),
     imInboxBound: isBoundInboxSession({ ...row, id: sessionId }),
+    worktreePath: row.worktreePath,
+    lastTurnInboxPolicy: parseTurnInboxPolicy(row.lastTurnInboxPolicy),
     kind: canonical ? 'canonical' : isTeammateOwnInboxTask({
       source: row.source,
       companion: row.companionRole ? { role: row.companionRole } : null,

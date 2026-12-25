@@ -27,6 +27,14 @@ vi.mock('@/session/mobileRealtimeAudio', () => ({
   startMobileRealtimeAudio: vi.fn(),
 }));
 
+const keepAwakeNative = vi.hoisted(() => ({
+  activate: vi.fn<(tag: string) => Promise<void>>(async () => undefined),
+  deactivate: vi.fn<(tag: string) => Promise<void>>(async () => undefined),
+}));
+vi.mock('expo-modules-core', () => ({
+  requireOptionalNativeModule: (name: string) => (name === 'ExpoKeepAwake' ? keepAwakeNative : null),
+}));
+
 class FakeAsrProvider implements AsrProvider {
   private callback: (event: AsrEvent) => void = () => {};
   stopCalls = 0;
@@ -193,6 +201,74 @@ describe('mobileVoiceController', () => {
     expect(requests).toEqual(expected);
     expect(result).toBe('refined raw final');
   });
+
+  it.each(['stop', 'cancel', 'capture failure', 'failed start'] as const)(
+    'keeps the screen awake while capturing and lets it sleep after %s',
+    async (ending) => {
+      const active = new Set<string>();
+      keepAwakeNative.activate.mockImplementation(async (tag) => { active.add(tag); });
+      keepAwakeNative.deactivate.mockClear().mockImplementation(async (tag) => { active.delete(tag); });
+      let failCapture!: (error: Error) => void;
+      const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+      vi.mocked(startMobileRealtimeAudio).mockImplementationOnce(async ({ onError }) => {
+        if (ending === 'failed start') throw new Error('microphone busy');
+        failCapture = (error) => onError?.(error);
+        return async () => undefined;
+      });
+      const session = createMobileVoiceControllerSession({
+        credential: credential(), asr: new FinalOnlyAsrProvider(), refiner: null,
+        initialDraft: '', onDraftChanged: vi.fn(),
+      });
+      const starting = session.start();
+      if (ending === 'failed start') {
+        await expect(starting).rejects.toThrow('microphone busy');
+      } else {
+        await starting;
+        await vi.waitFor(() => expect(active.size).toBe(1));
+        if (ending === 'capture failure') failCapture(new Error('route lost'));
+        else await session[ending]();
+      }
+      await vi.waitFor(() => expect(keepAwakeNative.deactivate).toHaveBeenCalledOnce());
+      expect(active.size).toBe(0);
+    },
+  );
+
+  it.each(['resolves', 'rejects'] as const)(
+    'releases the cancelled recording keep-awake tag before native startup %s',
+    async (outcome) => {
+      const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+      const opening = Promise.withResolvers<() => Promise<void>>();
+      const stopLateCapture = vi.fn(async () => undefined);
+      vi.mocked(startMobileRealtimeAudio).mockReturnValueOnce(opening.promise);
+      keepAwakeNative.activate.mockClear();
+      keepAwakeNative.deactivate.mockClear();
+      const createSession = () => createMobileVoiceControllerSession({
+        credential: credential(), asr: new FinalOnlyAsrProvider(), refiner: null,
+        initialDraft: 'existing draft', onDraftChanged: vi.fn(),
+      });
+      const first = createSession();
+      const starting = first.start();
+      await vi.waitFor(() => expect(keepAwakeNative.activate).toHaveBeenCalledOnce());
+      const firstTag = keepAwakeNative.activate.mock.calls[0][0];
+      await first.cancel();
+      expect(first.currentDraft()).toBe('existing draft');
+      await vi.waitFor(() => expect(keepAwakeNative.deactivate.mock.calls).toEqual([[firstTag]]));
+
+      vi.mocked(startMobileRealtimeAudio).mockResolvedValueOnce(async () => undefined);
+      const next = createSession();
+      await next.start();
+      await vi.waitFor(() => expect(keepAwakeNative.activate).toHaveBeenCalledTimes(2));
+      const nextTag = keepAwakeNative.activate.mock.calls[1][0];
+      expect(nextTag).not.toBe(firstTag);
+      if (outcome === 'resolves') opening.resolve(stopLateCapture);
+      else opening.reject(new Error('microphone busy'));
+      await starting;
+      expect(stopLateCapture).toHaveBeenCalledTimes(outcome === 'resolves' ? 1 : 0);
+      expect(keepAwakeNative.deactivate.mock.calls).toEqual([[firstTag]]);
+      await next.stop();
+      await vi.waitFor(() => expect(keepAwakeNative.deactivate.mock.calls).toEqual([[firstTag], [nextTag]]));
+    },
+  );
 
   it('cleans the speaker filter and ASR when cancelling after native drain fails', async () => {
     const asr = new FinalOnlyAsrProvider();
@@ -1766,6 +1842,171 @@ describe('mobileVoiceController', () => {
       expect(sink.mock.calls[0]?.[0].meta.durationMs).toBeGreaterThanOrEqual(1_200);
       expect(JSON.stringify(sink.mock.calls)).not.toMatch(/private words|sk-mobile-voice|host-a/);
     }
+
+    it.each([false, true])('recovers five spaced-out disconnects and reports their total in one recording (hybrid=%s)', async hybrid => {
+      vi.useFakeTimers();
+      const cloud = Object.assign(new FakeAsrProvider(), { recover: vi.fn(async () => undefined) });
+      const onStateChanged = vi.fn();
+      const onHybridStatusChanged = vi.fn();
+      let failCapture: Parameters<StartAudio>[0]['onError'];
+      const session = createMobileVoiceControllerSession({
+        credential: credential(), initialDraft: '', asr: cloud, onDeviceAsr: hybrid ? new FakeAsrProvider() : null,
+        refiner: null, onDraftChanged: vi.fn(), onStateChanged, onHybridStatusChanged,
+        startAudio: input => {
+          failCapture = input.onError;
+          return speech(input);
+        },
+      });
+      try {
+        await session.start();
+        for (let drop = 1; drop <= 5; drop++) {
+          await vi.advanceTimersByTimeAsync(180_000);
+          cloud.emit({ type: 'disconnected', at: Date.now() });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(onStateChanged, `drop ${drop}`).toHaveBeenLastCalledWith('listening');
+          if (hybrid) {
+            expect(onHybridStatusChanged, `drop ${drop}`).toHaveBeenLastCalledWith(
+              expect.objectContaining({ cloudReady: true, cloudFailed: false }),
+            );
+          }
+          expect(cloud.recover).toHaveBeenCalledTimes(drop);
+        }
+        expect(sink).not.toHaveBeenCalled();
+        failCapture?.(new Error('microphone interrupted'));
+        expect(sink).toHaveBeenCalledOnce();
+        expect(sink.mock.calls[0][0].meta.retryCount).toBe(5);
+      } finally {
+        await session.cancel();
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps a longer stable local result at the interruption deadline while cloud flush hangs', async () => {
+      vi.useFakeTimers();
+      try {
+        const cloud = new EmptyTranscriptAsrProvider();
+        const local = new EmptyTranscriptAsrProvider();
+        cloud.flushAudio = () => new Promise<void>(() => undefined);
+        local.flushAudio = async () => local.emit({ type: 'stable', text: '今天下午开会', at: 2 });
+        const session = createMobileVoiceControllerSession({
+          credential: credential(), initialDraft: '', asr: cloud, onDeviceAsr: local,
+          refiner: null, startAudio: speech, onDraftChanged: vi.fn(),
+        });
+        await session.start();
+        cloud.emit({ type: 'partial', text: '今天', at: 1 });
+        const result = vi.fn();
+        const stop = session.stop({ interrupted: true, cloudFlushBudgetMs: 250 }).then(result);
+        await vi.advanceTimersByTimeAsync(250);
+        expect(result).toHaveBeenCalledWith('今天下午开会');
+        await stop;
+        expect(sink).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['drain', 'flush', 'empty'] as const)('bounds interruption including %s and never replays', async phase => {
+      vi.useFakeTimers();
+      const recover = vi.fn(async () => undefined);
+      const asr = Object.assign(new EmptyTranscriptAsrProvider(), { recover });
+      const retained = vi.fn();
+      const error = vi.fn();
+      const pending = () => new Promise<void>(() => undefined);
+      if (phase === 'flush') asr.flushAudio = pending;
+      const session = createMobileVoiceControllerSession({
+        credential: credential(), initialDraft: '', asr, refiner: null, onDraftChanged: vi.fn(),
+        onRetainedFailedAudio: retained, onError: error,
+        startAudio: async input => {
+          const stop = await speech(input);
+          return phase === 'drain' ? pending : stop;
+        },
+      });
+      try {
+        await session.start();
+        if (phase !== 'empty') asr.emit({ type: 'partial', text: 'keep', at: 1 });
+        const result = vi.fn();
+        const stop = session.stop({ interrupted: true, cloudFlushBudgetMs: 250, stableWaitMs: 50 }).then(result, result);
+        await vi.advanceTimersByTimeAsync(250);
+        expect(result).toHaveBeenCalledWith(phase === 'empty' ? '' : 'keep');
+        await stop;
+        expect(asr.stopCalls).toBe(1);
+        expect(recover).not.toHaveBeenCalled();
+        expect(error).not.toHaveBeenCalled();
+        expect(retained).not.toHaveBeenCalled();
+        expect(sink).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([true, false])('cancels an unfinished handshake before native drain (hybrid=%s)', async hybrid => {
+      vi.useFakeTimers();
+      let aborted = false;
+      const asr = Object.assign(new EmptyTranscriptAsrProvider(), {
+        start: ({ signal }: { signal?: AbortSignal } = {}) => new Promise<void>((_, reject) => {
+          signal?.addEventListener('abort', () => {
+            aborted = true;
+            reject(new Error('stopped'));
+          });
+        }),
+      });
+      const error = vi.fn();
+      const session = createMobileVoiceControllerSession({
+        credential: credential(), initialDraft: '', asr, onDeviceAsr: hybrid ? new FakeAsrProvider() : null,
+        refiner: null, startAudio: speech, onDraftChanged: vi.fn(), onError: error,
+      });
+      try {
+        const start = session.start();
+        await vi.advanceTimersByTimeAsync(0);
+        const stop = session.stop({ interrupted: true, cloudFlushBudgetMs: 250 });
+        expect(aborted).toBe(true);
+        await vi.advanceTimersByTimeAsync(250);
+        await start;
+        expect(await stop).toBe(hybrid ? 'raw final' : '');
+        expect(error).not.toHaveBeenCalled();
+        expect(sink).not.toHaveBeenCalled();
+      } finally {
+        await session.cancel();
+        vi.useRealTimers();
+      }
+    });
+
+    it('counts a shared recovery once and respects the mobile cap through finalization', async () => {
+      vi.useFakeTimers();
+      const cloud = Object.assign(new EmptyTranscriptAsrProvider(), { recover: vi.fn(async () => undefined) });
+      const session = record(cloud, speech);
+      try {
+        await session.start();
+        for (let i = 0; i < 3; i++) {
+          cloud.emit({ type: 'disconnected', at: i });
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        const stop = expect(session.stop({ stableWaitMs: 0 })).rejects.toThrow(mobileVoiceEmptyTranscriptError());
+        await vi.advanceTimersByTimeAsync(600);
+        await stop;
+        expect(cloud.recover).toHaveBeenCalledTimes(3);
+        expect(sink.mock.calls[0][0].meta.retryCount).toBe(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the actual cloud engine and failed recovery count on local fallback', async () => {
+      const cloud = Object.assign(new EmptyTranscriptAsrProvider(), {
+        activeProviderKind: 'litellm-qwen3-asr-flash-realtime',
+        recover: vi.fn(async () => { throw new Error('offline'); }),
+      });
+      const session = createMobileVoiceControllerSession({
+        credential: credential(), initialDraft: '', asr: cloud, onDeviceAsr: new EmptyTranscriptAsrProvider(), requestedAt: Date.now() - 1_200,
+        refiner: null, startAudio: speech, onDraftChanged: vi.fn(),
+      });
+      await session.start();
+      cloud.emit({ type: 'disconnected', at: 1 });
+      await expect(session.stop({ stableWaitMs: 0 })).rejects.toThrow(mobileVoiceEmptyTranscriptError());
+      expect(cloud.recover).toHaveBeenCalledOnce();
+      expectOnly('MOBILE_VOICE_RESULT_LOST', 'empty_transcript', 'recognition');
+      expect(sink.mock.calls[0][0].meta).toMatchObject({ retryCount: 1, engine: 'qwen', capturedAudioMs: 250 });
+    });
 
     it('reports one recognition start failure by its error code', async () => {
       const asr = new GatedStartAsrProvider();

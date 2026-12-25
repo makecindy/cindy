@@ -14,6 +14,7 @@ import {
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   isAcpTransientExecutorStepErrorMessage,
+  isAcpUnreadableMediaRejectionMessage,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
@@ -26,6 +27,7 @@ export interface InterruptedTurnErrorSignals {
   sdkError?: string;
   reason?: string;
   errorStatus?: number;
+  unreadableMedia?: boolean;
   pendingToolCount?: number;
   recordReconnectHandoff?: (reason: ReconnectHandoff) => void;
   toolLoop?: AgentInputToolLoopDetails;
@@ -263,6 +265,16 @@ function isAcpTransientRuntimeError(signals: InterruptedTurnErrorSignals): boole
     || isAcpTransientExecutorStepError(signals);
 }
 
+const ACP_SESSION_PROMPT_ERROR_PREFIX_RE = /^ACP session\/prompt failed \(-?\d+\): /;
+
+export function isAcpUnreadableMediaError(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.reason !== undefined && signals.reason !== '' && signals.reason !== 'acp-request-failed') return false;
+  if (signals.errorStatus != null && signals.errorStatus !== 400) return false;
+  if (signals.unreadableMedia === true) return true;
+  if (typeof signals.message !== 'string' || signals.message.length === 0) return false;
+  return isAcpUnreadableMediaRejectionMessage(signals.message.replace(ACP_SESSION_PROMPT_ERROR_PREFIX_RE, ''));
+}
+
 export function autoResumeReasonForSignals(signals: InterruptedTurnErrorSignals): string | undefined {
   if (isAcpTransientEntityNotFoundError(signals)) return ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
   if (isAcpTransientInvalidArgumentError(signals)) return ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
@@ -314,6 +326,7 @@ export function shouldPreserveWaitingRuntimeRebuildAutoResume(input: {
 
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {
   if (signals.reason === ACP_ACTION_REQUIRED_REASON) return false;
+  if (isAcpUnreadableMediaError(signals)) return false;
   if (isOAuthAccountPoolUnavailableError(signals) || isGatewayBudgetRejection(signals)) return false;
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
   if (

@@ -1,7 +1,7 @@
 import { DownloadImageMenuItem } from '@/components/chat/DownloadImageMenuItem';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, FolderOpen } from 'lucide-react';
 import type { ContextMenuEvent, WebviewTag } from 'electron';
@@ -169,6 +169,7 @@ export function GhostWebviewBody({
   html,
   query,
   wallpaperCanvas = false,
+  active = true,
   allowMultiple = false,
   onHostNode,
 }: {
@@ -176,6 +177,7 @@ export function GhostWebviewBody({
   html: string | undefined;
   query?: string;
   wallpaperCanvas?: boolean;
+  active?: boolean;
   allowMultiple?: boolean;
   onHostNode?: (node: HTMLDivElement | null) => void;
 }): ReactNode {
@@ -186,6 +188,16 @@ export function GhostWebviewBody({
   const partitionClaim = installedGhostWebviewPartitionClaim(ghost);
   const [generation, setGeneration] = useState(0);
   const [mediaMenu, setMediaMenu] = useState<GhostPanelMediaMenuState | null>(null);
+
+  const menuSession = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    if (!active) {
+      setMediaMenu(null);
+      return;
+    }
+    menuSession.current = Symbol();
+    return () => { menuSession.current = null; };
+  }, [active]);
 
   const [librarySwapping, setLibrarySwapping] = useState(false);
   useEffect(() => window.electronAPI?.ghosts?.onLibraryReplaced?.((payload) => {
@@ -252,14 +264,16 @@ export function GhostWebviewBody({
         setCrashed(true);
       };
       const onContextMenu = (e: ContextMenuEvent) => {
+        const session = menuSession.current;
+        if (!session) return;
         const uri = pickGhostPanelMediaUri(e.params, manifest.id);
         if (!uri) return;
         const pos = { x: e.params.x, y: e.params.y };
         void window.electronAPI.ghosts.resolvePanelMedia(uri, 'menu', instanceId).then(
           ({ url, kind }) => {
-            if (disposed) return;
-            const active = document.activeElement;
-            if (active instanceof HTMLElement) active.blur();
+            if (disposed || menuSession.current !== session) return;
+            const focused = document.activeElement;
+            if (focused instanceof HTMLElement) focused.blur();
             setMediaMenu({ ...pos, url, kind: kind ?? 'image' });
           },
           () => {
@@ -365,7 +379,7 @@ export function GhostWebviewBody({
   return (
     <>
       <div ref={setHostNode} data-ghost-webview className="flex min-h-0 flex-1" />
-      {mediaMenu ? (
+      {active && mediaMenu ? (
         <GhostPanelMediaMenu menu={mediaMenu} onClose={() => setMediaMenu(null)} />
       ) : null}
     </>

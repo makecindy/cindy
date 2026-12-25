@@ -109,6 +109,7 @@ const GROUP = {
     slowmodeSeconds: optionalNumber,
     topicPostSlowmodeSeconds: optionalNumber,
     supportsTopicLock: optionalFlag,
+    supportsTopicRename: optionalFlag,
     supportsJoinControl: optionalFlag,
     joinScope: { ...optionalText, enum: ['any', 'org_only'] },
     joinVerification: { ...optionalText, enum: ['open', 'external_approval', 'approval_required', 'closed'] },

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   AppServerClient,
@@ -1204,5 +1204,112 @@ describe('AppServerClient stderr classification', () => {
     expect(stderrLines(debug)).toEqual([benignViaClient, benignJsonViaClient]);
     expect(stderrLines(warn)).toEqual([]);
     expect(stderrLines(error)).toEqual([missingViaClient, attachedErrViaClient]);
+  });
+});
+
+describe('AppServerClient timed-out request tombstones', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('records timed-out requests as tombstones, logs late responses at debug, and still triggers auth invalidation', async () => {
+    vi.useFakeTimers();
+    const transport = new FakeTransport();
+    const debug = vi.fn();
+    const warn = vi.fn();
+    const onAuthInvalidated = vi.fn();
+    const recording = { ...logger, debug, warn, child: () => recording };
+    const client = new AppServerClient({
+      createTransport: () => transport,
+      logger: recording,
+      onAuthInvalidated,
+      captureCredentialGeneration: () => 'gen-42',
+    });
+    client.start();
+
+    const first = client.request('mcpServerStatus/list', {}, { timeoutMs: 50 });
+    const firstExpect = expect(first).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(50);
+    await firstExpect;
+
+    const firstSent = JSON.parse(transport.lines[0]!) as { id: number };
+    transport.emitLine({ id: firstSent.id, result: { data: [] } });
+
+    expect(warn).not.toHaveBeenCalledWith('response for unknown id', expect.anything());
+    expect(debug).toHaveBeenCalledWith('late response for timed-out request', {
+      id: firstSent.id,
+      method: 'mcpServerStatus/list',
+      hasError: false,
+    });
+
+    transport.emitLine({ id: firstSent.id, result: { data: [] } });
+    expect(warn).toHaveBeenCalledWith('response for unknown id', { id: firstSent.id });
+
+    warn.mockClear();
+    debug.mockClear();
+
+    const second = client.request('account/read', {}, { timeoutMs: 50 });
+    const secondExpect = expect(second).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(50);
+    await secondExpect;
+
+    const secondSent = JSON.parse(transport.lines[1]!) as { id: number };
+    transport.emitLine({
+      id: secondSent.id,
+      error: {
+        code: -32000,
+        message: 'Your authentication token has been invalidated. (token_invalidated)',
+        data: { reason: 'cloudRequirements', errorCode: 'Auth' },
+      },
+    });
+
+    expect(warn).not.toHaveBeenCalledWith('response for unknown id', expect.anything());
+    expect(debug).toHaveBeenCalledWith('late response for timed-out request', {
+      id: secondSent.id,
+      method: 'account/read',
+      hasError: true,
+    });
+    expect(onAuthInvalidated).toHaveBeenCalledWith('token_invalidated', {
+      credentialGeneration: 'gen-42',
+    });
+
+    transport.emitLine({ id: 999_999, result: {} });
+    expect(warn).toHaveBeenCalledWith('response for unknown id', { id: 999_999 });
+
+    await client.close();
+  });
+
+  it('bounds timed-out request tombstones to avoid unbounded memory growth', async () => {
+    vi.useFakeTimers();
+    const transport = new FakeTransport();
+    const debug = vi.fn();
+    const warn = vi.fn();
+    const recording = { ...logger, debug, warn, child: () => recording };
+    const client = new AppServerClient({ createTransport: () => transport, logger: recording });
+    client.start();
+
+    const expectations: Array<Promise<void>> = [];
+    for (let i = 0; i < 130; i += 1) {
+      expectations.push(expect(client.request('mcpServerStatus/list', {}, { timeoutMs: 50 })).rejects.toThrow(/timed out/i));
+    }
+    await vi.advanceTimersByTimeAsync(50);
+    await Promise.all(expectations);
+
+    const oldest = JSON.parse(transport.lines[0]!) as { id: number };
+    const newest = JSON.parse(transport.lines[129]!) as { id: number };
+
+    transport.emitLine({ id: oldest.id, result: {} });
+    expect(warn).toHaveBeenCalledWith('response for unknown id', { id: oldest.id });
+
+    warn.mockClear();
+    transport.emitLine({ id: newest.id, result: {} });
+    expect(warn).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith('late response for timed-out request', {
+      id: newest.id,
+      method: 'mcpServerStatus/list',
+      hasError: false,
+    });
+
+    await client.close();
   });
 });

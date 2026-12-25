@@ -38,6 +38,11 @@
   "usageAllOutdatedNotice": "Update Cindy on: {{names}}",
   "usageOnlyDevice": "{{name}} only",
   "usagePlans": "Plan allowances",
+  "usageSummary": "Summary",
+  "usageAllSubscriptions": "All subscriptions",
+  "usagePageNext": "Next page",
+  "usagePageFirst": "Back to first page",
+  "usagePageProgress": "Page {{page}} of {{count}}",
   "usageBudget": "Remaining period budget",
   "usageWaiting": "Plan allowances and today’s usage appear once your computer connects",
   "usageUpdateDesktop": "Update Cindy on your computer to see usage",
@@ -208,8 +213,36 @@
         "proxyUpdateRequired": "Update Cindy on an online computer in the same LAN to enable Wake-on-LAN.",
         "rateLimited": "Too many wake requests. Wait a moment and try again.",
         "noLanProxy": "No online Cindy computer in the same LAN can wake this device right now.",
-        "failed": "Could not wake “{{name}}”."
-      }
+        "failed": "Could not wake “{{name}}”.",
+        "sent": "Sent Wake-on-LAN packet to “{{name}}”. Waiting for it to come online…",
+        "timeout": "Timed out waiting for “{{name}}” to come online. It may be powered off, Wake-on-LAN may be disabled, or {{appName}} may not start automatically.",
+        "powerDisabled": "Remote power controls are disabled on “{{name}}”.",
+        "powerUpdateRequired": "Update {{appName}} on “{{name}}” to use remote sleep, restart, and shut down.",
+        "sleepSent": "Sent sleep command to “{{name}}”.",
+        "sleepFailed": "Could not put “{{name}}” to sleep.",
+        "restartSent": "Sent restart command to “{{name}}”.",
+        "restartFailed": "Could not restart “{{name}}”.",
+        "shutdownSent": "Sent shutdown command to “{{name}}”.",
+        "shutdownFailed": "Could not shut down “{{name}}”."
+      },
+      "powerSectionTitle": "Power & lock",
+      "sleepButton": "Sleep",
+      "sleepConfirmTitle": "Put “{{name}}” to sleep?",
+      "sleepConfirmDescription": "“{{name}}” will enter sleep mode and pause current remote connections. Running sessions may be interrupted.",
+      "sleepConfirmAction": "Put to sleep",
+      "restartButton": "Restart",
+      "restartConfirmTitle": "Restart “{{name}}”?",
+      "restartConfirmDescription": "“{{name}}” will restart immediately. Active remote connections and running sessions will be interrupted.",
+      "restartConfirmAction": "Restart",
+      "shutdownButton": "Shut down",
+      "shutdownConfirmTitle": "Shut down “{{name}}”?",
+      "shutdownConfirmDescription": "“{{name}}” will power off immediately and unsaved work may be lost. After a full shutdown (S5), Wake-on-LAN might not wake it unless power-off wake is enabled in firmware.",
+      "shutdownConfirmAction": "Shut down",
+      "powerDisabledHint": "Sleep, restart, and shut down are turned off. Enable them in This device settings on that computer.",
+      "powerUpdateHint": "Update {{appName}} on this device to use sleep, restart, and shut down.",
+      "sleepShort": "Sleep",
+      "restartShort": "Restart",
+      "shutdownShort": "Shut down"
     },
     "iconEditor": {
       "title": "Edit device icon",
@@ -278,6 +311,28 @@
       "openedOnComputer": "Opened Remote Connection settings on {{name}}.",
       "openFailed": "Could not open settings on this computer. Open Settings → Remote Connection on the computer.",
       "dismiss": "Dismiss"
+    },
+    "control": {
+      "beingControlledShort": "In control",
+      "controlledCount": "{{count}} active",
+      "controlledByPeer": "Controlled by “{{name}}”",
+      "viewedByPeer": "Viewed by “{{name}}”",
+      "controlledByMultiple": "Connected from {{count}} devices",
+      "disconnectAll": "Disconnect",
+      "disconnectAndLockConfirmAction": "Disconnect & lock",
+      "disconnected": "Disconnected remote desktop on “{{name}}”.",
+      "disconnectedAndLocked": "Disconnected remote desktop and locked “{{name}}”.",
+      "disconnectFailed": "Could not disconnect remote desktop on “{{name}}”.",
+      "upgradeRequired": "Update {{appName}} on “{{name}}” to manage remote desktop connections.",
+      "lockButton": "Lock screen",
+      "locked": "Locked “{{name}}”.",
+      "lockUnsupported": "Remote screen lock isn’t supported on “{{name}}” yet. Update {{appName}} on that device.",
+      "lockFailed": "Could not lock “{{name}}”.",
+      "disconnectShort": "Disconnect",
+      "disconnectActionSheetTitle": "Disconnect remote control on {{name}}?",
+      "disconnectActionSheetDescription": "This immediately ends active remote desktop control. You can also lock the screen at the same time.",
+      "disconnectOnlyAction": "Disconnect only",
+      "lockShort": "Lock"
     }
   },
   "common": {
@@ -994,6 +1049,13 @@
     },
     "child": {
       "openA11y": "Open automation session {{title}}"
+    },
+    "earlierTasks": {
+      "load": "Load earlier sessions",
+      "loading": "Loading earlier sessions…",
+      "retry": "Couldn't load sessions. Tap to retry",
+      "update": "If you need to load earlier sessions, update Cindy on your computer.",
+      "moreOnDevice": "There are earlier sessions on this computer."
     },
     "viewAllRuns": "View all {{count}} runs"
   },
