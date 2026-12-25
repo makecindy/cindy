@@ -319,7 +319,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const [threadPagePass, setThreadPagePass] = useState(0);
   const autoPaging = useRef(false);
   const userScrolled = useRef(false);
-  const pagingAnchor = useRef<{ id: string; y: number; offset: number; ids: Set<string>; sequence: string } | null>(null);
+  const pagingAnchor = useRef<{ id: string; y: number; offset: number; owner: string; ids: Set<string>; sequence: string } | null>(null);
   const mainUnread = useRef<{
     owner: string;
     throughSequence?: bigint;
@@ -674,6 +674,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     jumpingToBottom.current = false;
     stickToBottom.current = !messageId && !threadRootId;
     messagePositions.current.clear(); messageHeights.current.clear(); returnAnchor.current = null;
+    pagingAnchor.current = null;
   } else if (viewport.current.group !== group) {
     if (!viewport.current.group || !group) {
       viewport.current.contentHeight = 0;
@@ -947,6 +948,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }, [confirmedHostOffline, offlineKey, t]);
   const locateMessage = useCallback((id: string) => {
     viewportIntent.current++;
+    pagingAnchor.current = null;
     mainUnread.current.entrySettled = true;
     mainUnread.current.awaitingEntryLayout = false;
     mainUnread.current.threadEntryHeld = false;
@@ -1213,11 +1215,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const visible = group.messages.filter(message => message.threadRootId === threadRootId)
       .filter(message => (messagePositions.current.get(message.id) ?? -1) + (messageHeights.current.get(message.id) ?? 0) >= viewport.current.offsetY)
       .sort((a, b) => (messagePositions.current.get(a.id) ?? 0) - (messagePositions.current.get(b.id) ?? 0))[0];
-    pagingAnchor.current = visible ? { id: visible.id, y: messagePositions.current.get(visible.id) ?? 0,
-      offset: viewport.current.offsetY, ids: new Set(group.messages.map(message => message.id)), sequence: visible.serverSequence ?? String(visible.sequence) } : null;
+    const anchorY = visible ? messagePositions.current.get(visible.id) ?? 0 : 0;
+    pagingAnchor.current = visible ? { id: visible.id, y: anchorY, offset: viewport.current.offsetY, owner: viewportOwner,
+      ids: new Set(group.messages.map(message => message.id)), sequence: visible.serverSequence ?? String(visible.sequence) } : null;
     void chat.loadOlder().catch(() => { pagingAnchor.current = null; setOlderError(true); })
       .finally(() => { autoPaging.current = false; });
-  }, [chat.loadOlder, chat.loadingOlder, group, threadRootId]);
+  }, [chat.loadOlder, chat.loadingOlder, group, threadRootId, viewportOwner]);
   useEffect(() => {
     if (!focused || !returnAnchor.current || threadRootId) return;
     const anchor = returnAnchor.current;
@@ -1342,14 +1345,17 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     previewVisibility.setLayout(id, { y, height: contentHeight });
     messagePositions.current.set(id, y); messageHeights.current.set(id, height);
     const anchor = pagingAnchor.current;
-    if (anchor?.id === id && group?.messages.some(message => message.threadRootId === threadRootId && !anchor.ids.has(message.id)
+    if (anchor && (anchor.owner !== viewportOwner || jumpingToBottom.current || stickToBottom.current)) pagingAnchor.current = null;
+    else if (anchor && anchor.id === id && y !== anchor.y && group?.messages.some(message => message.threadRootId === threadRootId && !anchor.ids.has(message.id)
       && BigInt(message.serverSequence ?? String(message.sequence)) < BigInt(anchor.sequence))) {
       pagingAnchor.current = null;
-      activeScroll()?.scrollToOffset({ offset: Math.max(0, anchor.offset + y - anchor.y), animated: false });
+      if (viewport.current.offsetY === anchor.offset || !processUserScrolling.current) {
+        activeScroll()?.scrollToOffset({ offset: Math.max(0, viewport.current.offsetY + y - anchor.y), animated: false });
+      }
     }
     if (jumpTarget === id && personalLocate.current !== id) positionAtMessage(id, y);
     void confirmThreadTailRef.current();
-  }, [previewVisibility, group?.messages, threadRootId, jumpTarget, positionAtMessage]);
+  }, [previewVisibility, group?.messages, threadRootId, viewportOwner, jumpTarget, positionAtMessage]);
   const messageUnmount = useCallback((id: string) => {
     messagePositions.current.delete(id); messageHeights.current.delete(id);
     previewVisibility.setLayout(id, { y: 0, height: 0 });
@@ -2100,6 +2106,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
           testID={newMessageCount > 0 ? 'botGroup.newMessages' : 'botGroup.jumpToLatest'}
           dotTestID="botGroup.newMessageDot"
           onPress={() => {
+            viewportIntent.current++;
             setJumpTarget('');
             personalLocate.current = null; locatingMention.current = false; mentionPositionLocked.current = false;
             restoreOffset.current = null;
