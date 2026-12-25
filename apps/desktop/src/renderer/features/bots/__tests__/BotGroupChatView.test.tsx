@@ -12200,3 +12200,46 @@ it.each(['standard', 'topic'] as const)('explains a group message held behind a 
   expect(faded(screen.getByText('bots.groupChat.outbox.sending'))).toBe(faded(body()));
   expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
 });
+
+it('keeps unsent draft and pending outbox when direct chat notifications arrive on the same DM page or from another route', async () => {
+  const dmId = '11111111-1111-4111-8111-111111111111';
+  const dmScope = botGroupAttachmentScope(dmId);
+  onTestFinished(() => clearDraft(dmScope));
+  const dmDetail = detail({
+    id: dmId, conversationKind: 'direct', serverBacked: true,
+    messages: [msg({ id: 'dm-msg-1', sequence: 1, content: 'first dm message' }), msg({ id: 'dm-msg-2', sequence: 2, content: 'second dm message' })],
+  });
+  mocks.groupId = dmId;
+  mocks.sendBotGroupMessage.mockReturnValue(new Promise(() => {}));
+  mocks.getBotGroup.mockImplementation(async (groupId: string, options?: { conversationKind?: 'direct' }) =>
+    groupId === dmId && options?.conversationKind === 'direct' ? { ok: true, group: dmDetail } : { ok: false, errorCode: 'NOT_FOUND' },
+  );
+  saveDraft(dmScope, { text: botGroupDraftDoc('unsent dm draft'), attachments: [] });
+  const pendingInput = { groupId: dmId, conversationKind: 'direct' as const, clientId: 'dm-pending-1', text: 'pending dm reply', mentions: { all: false, botIds: [] } };
+  await enqueueBotGroupSend({ input: pendingInput, signature: botGroupSendSignature(pendingInput, '[]'), draft: pendingInput.text, tracked: [], files: [], attachmentScope: dmScope });
+
+  mocks.locationSearch = '?conversationKind=direct';
+  mocks.locationKey = 'dm-open';
+  const view = renderView();
+  await screen.findByText('first dm message');
+  await waitFor(() => expect(view.container.textContent).toContain('unsent dm draft'));
+
+  mocks.locationSearch = '?messageId=dm-msg-2&conversationKind=direct';
+  mocks.locationKey = 'dm-notif-same-page';
+  view.rerender(groupView());
+  await screen.findByText('second dm message');
+  expect(screen.queryByText('bots.groupChat.unavailableTitle')).toBeNull();
+  expect(getDraft(dmScope)).toBeDefined();
+  expect(getBotGroupOutbox(dmId)).toHaveLength(1);
+
+  view.unmount();
+  clearBotGroupDetails();
+  mocks.getBotGroup.mockClear();
+  mocks.locationKey = 'dm-notif-from-other-route';
+  renderView();
+  await screen.findByText('second dm message');
+  expect(mocks.getBotGroup).toHaveBeenCalledWith(dmId, { conversationKind: 'direct' });
+  expect(screen.queryByText('bots.groupChat.unavailableTitle')).toBeNull();
+  expect(getDraft(dmScope)).toBeDefined();
+  expect(getBotGroupOutbox(dmId)).toHaveLength(1);
+});

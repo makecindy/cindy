@@ -4201,7 +4201,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     callback: (
       payload:
         | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string }
-        | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string }
+        | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
         | { type: 'project'; workingDir: string }
         | { type: 'new-session'; workingDir: string }
         | { type: 'share-import'; filePath: string }
@@ -4211,7 +4211,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'installed-plugin'; ghostId?: string }
         | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
-        | { type: 'shared-task-join'; invitation: string; server: string }
+        | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
         | { type: 'provider-share-join'; link: string }
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
@@ -4219,7 +4219,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
-        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; focusDeviceId?: string; connect?: string; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
+        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
     ) => void,
   ): (() => void) =>
     fanOutDeepLinkNavigate((payload) => {
@@ -4248,6 +4248,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         tab?: unknown;
         focusDeviceId?: unknown;
         connect?: unknown;
+        intent?: unknown;
         imGroup?: unknown;
         imApp?: unknown;
         messageClientId?: unknown;
@@ -4256,6 +4257,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         groupId?: unknown;
         messageId?: unknown;
         threadRootId?: unknown;
+        conversationKind?: unknown;
       };
       if (p.type === 'session' && typeof p.id === 'string' && p.id.length > 0) {
         callback({
@@ -4293,10 +4295,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
             ...(typeof p.prompt === 'string' ? { prompt: p.prompt } : {}),
           });
         }
-      } else if (p.type === 'chat-message' && typeof p.groupId === 'string' && typeof p.messageId === 'string'
-        && [p.groupId, p.messageId, ...(p.threadRootId === undefined ? [] : [p.threadRootId])].every(value => typeof value === 'string' && /^[0-9a-f-]{36}$/i.test(value))) {
-        callback({ type: 'chat-message', groupId: p.groupId, messageId: p.messageId,
-          ...(typeof p.threadRootId === 'string' ? { threadRootId: p.threadRootId } : {}) });
+      } else if (
+        p.type === 'chat-message' &&
+        typeof p.groupId === 'string' &&
+        typeof p.messageId === 'string' &&
+        [p.groupId, p.messageId, ...(p.threadRootId === undefined ? [] : [p.threadRootId])].every(
+          (value) => typeof value === 'string' && /^[0-9a-f-]{36}$/i.test(value),
+        ) &&
+        (p.conversationKind === undefined || p.conversationKind === 'direct')
+      ) {
+        callback({
+          type: 'chat-message',
+          groupId: p.groupId,
+          messageId: p.messageId,
+          ...(typeof p.threadRootId === 'string' ? { threadRootId: p.threadRootId } : {}),
+          ...(p.conversationKind === 'direct' ? { conversationKind: 'direct' } : {}),
+        });
       } else if (p.type === 'settings-navigation') {
         const target = parseSettingsNavigationTarget(p.target);
         if (target) {
@@ -4314,7 +4328,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
         callback({ type: 'plugin-engine-settings', engineKey: p.engineKey });
       } else if (p.type === 'device-management') {
         callback({ type: 'device-management' });
-      } else if (p.type === 'settings' && (p.tab === 'voice-input' || p.tab === 'providers' || p.tab === 'remote-control' || p.tab === 'builtin-tools' || p.tab === 'im-bot')) {
+      } else if (
+        p.type === 'settings' &&
+        (p.tab === 'voice-input' ||
+          p.tab === 'providers' ||
+          p.tab === 'billing' ||
+          p.tab === 'remote-control' ||
+          p.tab === 'builtin-tools' ||
+          p.tab === 'im-bot')
+      ) {
         if (
           p.connect !== undefined &&
           (p.tab !== 'providers' || !isDeepLinkProviderConnectId(p.connect))
@@ -4322,6 +4344,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
           return;
         if (p.focusDeviceId !== undefined && (p.tab !== 'remote-control'
           || typeof p.focusDeviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(p.focusDeviceId))) return;
+        if (p.intent !== undefined && (p.tab !== 'billing' || p.intent !== 'topup')) return;
         if (p.imGroup !== undefined && (p.tab !== 'im-bot' || (p.imGroup !== 'cindy' && p.imGroup !== 'personal'))) return;
         const validImApp = typeof p.imApp === 'string' && /^(?:wechat|feishu|telegram|slack|discord|wecom|dingtalk|x)$/.test(p.imApp);
         if (p.imApp !== undefined && (p.tab !== 'im-bot' || !validImApp)) return;
@@ -4330,6 +4353,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
           tab: p.tab,
           ...(typeof p.focusDeviceId === 'string' ? { focusDeviceId: p.focusDeviceId } : {}),
           ...(p.tab === 'providers' && p.connect !== undefined ? { connect: p.connect } : {}),
+          ...(p.tab === 'billing' && p.intent === 'topup' ? { intent: 'topup' } : {}),
           ...(p.tab === 'im-bot' && (p.imGroup === 'cindy' || p.imGroup === 'personal') ? { imGroup: p.imGroup } : {}),
           ...(p.tab === 'im-bot' && validImApp ? { imApp: p.imApp as 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' } : {}),
         });
@@ -4339,8 +4363,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
         callback({ type: 'chat-invite-malformed' });
       } else if (p.type === 'public-group' && typeof p.address === 'string' && /^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/.test(p.address)) {
         callback({ type: 'public-group', address: p.address });
-      } else if (p.type === 'shared-task-join' && typeof p.invitation === 'string' && /^[A-Za-z0-9_-]{43}$/.test(p.invitation) && typeof p.server === 'string' && p.server.length <= 2048) {
-        callback({ type: 'shared-task-join', invitation: p.invitation, server: p.server });
+      } else if (
+        p.type === 'shared-task-join' &&
+        typeof p.invitation === 'string' &&
+        /^[A-Za-z0-9_-]{43}$/.test(p.invitation) &&
+        typeof p.server === 'string' &&
+        p.server.length <= 2048 &&
+        (p.link === undefined || (typeof p.link === 'string' && p.link.length > 0 && p.link.length <= 4096))
+      ) {
+        callback({
+          type: 'shared-task-join',
+          invitation: p.invitation,
+          server: p.server,
+          ...(typeof p.link === 'string' ? { link: p.link } : {}),
+        });
       } else if (
         p.type === 'provider-share-join' &&
         typeof p.link === 'string' &&
@@ -4377,7 +4413,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   takePendingDeepLink: (): Promise<
     | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string }
-        | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string }
+    | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
     | { type: 'project'; workingDir: string }
     | { type: 'new-session'; workingDir: string }
     | { type: 'share-import'; filePath: string }
@@ -4387,7 +4423,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'installed-plugin'; ghostId?: string }
     | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
     | { type: 'gift-card'; code: string }
-    | { type: 'shared-task-join'; invitation: string; server: string }
+    | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
     | { type: 'provider-share-join'; link: string }
     | { type: 'chat-invite'; token: string }
     | { type: 'chat-invite-malformed' }
@@ -4395,7 +4431,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
     | { type: 'plugin-engine-settings'; engineKey: string }
     | { type: 'device-management' }
-    | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; focusDeviceId?: string; connect?: string; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' }
+    | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' }
     | null
   > => ipcRenderer.invoke('deep-link:take-pending'),
 
