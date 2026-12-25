@@ -1433,6 +1433,7 @@
     "disconnectRevokeHint": "撤回すると本機に接続できなくなります。「設定 → リモート接続」で復元できます。",
     "back": "戻る",
     "connect": "接続",
+    "reconnect": "再接続",
     "connecting": "接続中…",
     "disconnected": "切断済み",
     "compatibility": "互換モード · 低フレームレート",
@@ -8743,6 +8744,11 @@
         "modelLabel": "モデル",
         "effortLabel": "推論強度",
         "permissionLabel": "権限モード",
+        "worktreeModeLabel": "Git worktree モード",
+        "worktreeModeOnDemand": "オンデマンド worktree",
+        "worktreeModeOnDemandHint": "読み取り専用で開始し、編集やローカルコマンドが必要なときだけ独立した Git worktree を作成します。",
+        "worktreeModeDirect": "プロジェクトで直接実行",
+        "worktreeModeDirectHint": "読み取り専用モードと worktree 分離をスキップし、IM タスクをプロジェクトディレクトリで直接実行します。",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -9132,6 +9138,7 @@
         },
         "officialHint": "アプリ作成は不要で、Cindy アカウントに直接連携できます。",
         "added": "追加済み",
+        "wechatOnlyOne": "このパソコンに同時に接続できる個人用の WeChat アカウントは 1 つだけです。接続後、前の画面に戻って「{{bot}}」を開き、「{{target}}」で返信する仲間を 1 人選んでください。",
         "personalOnlyOne": "今のところ、自分のボットは各アプリに 1 つまでです。さらに追加するときは、仲間の「メッセージプラットフォーム」で仲間に追加してください。"
       },
       "rows": {
@@ -13761,6 +13768,22 @@
         "disabledWriteGate": "現在の状態ではコミットまたはプッシュできません。",
         "disabledWriteGateWithReasons": "現在コミットまたはプッシュできません: {{reasons}}。"
       },
+      "localMerge": {
+        "target": "ローカルブランチにマージ",
+        "preview": "プレビュー",
+        "confirm": "早送りを確定",
+        "summary": "コミット {{commits}} 件 · ファイル {{files}} 件",
+        "excluded": "未コミットの変更は含まれません。",
+        "merged": "ローカルでマージしました。プッシュせず、作業ツリーを保持しました。",
+        "stale": "状態が変わりました。再度プレビューしてください。",
+        "blocked": "ブランチと権限を確認して再度プレビューしてください。",
+        "dirty": "対象の作業ツリーをクリーンにして再度プレビューしてください。",
+        "operation": "Git 操作を終えて再度プレビューしてください。",
+        "diverged": "競合なしで分岐しています。手動でリベースまたはマージしてください。",
+        "conflict": "以下の競合を手動で解決して再試行してください。",
+        "current": "新しいコミットはありません。",
+        "running": "タスクの終了をお待ちください。"
+      },
       "push": {
         "submit": "プッシュ",
         "ready_one": "ローカルコミット {{count}} 件をプッシュします。",
@@ -15019,6 +15042,13 @@
         "lockTopic": "トピックをロック",
         "unlockTopic": "ロックを解除",
         "lockTopicFailed": "トピックのロック状態を変更できませんでした。",
+        "topicMoreActions": "トピックの操作",
+        "renameTopic": "トピック名を変更",
+        "renameTopicTitle": "トピック名を変更",
+        "renameTopicHint": "表示名のみ更新されます。元のメッセージ、返信、履歴はそのまま残ります。",
+        "renameTopicPlaceholder": "トピック名を入力",
+        "renameTopicEmpty": "トピック名を入力してください。",
+        "renameTopicFailed": "トピック名を変更できませんでした。",
         "chatModeSwitchedToTopic": "ここからトピックモードです",
         "chatModeSwitchedToStandard": "ここから通常チャットに戻ります",
         "chatModeSwitchedToTopicBy": "{{name}}がトピックモードを有効にしました · これ以降の投稿はトピックになります",
@@ -15164,7 +15194,9 @@
         "messageDeleteForbidden": "このメッセージを削除する権限がありません。",
         "slowmodeLimited": "低速モードが有効です。待機時間後に再送信できます。",
         "topicLocked": "このトピックはロックされているため返信できません。",
-        "topicLockForbidden": "トピックのロック・解除はグループ管理者のみ可能です。"
+        "topicLockForbidden": "トピックのロック・解除はグループ管理者のみ可能です。",
+        "topicRenameForbidden": "トピック名の変更は作成者、グループオーナー、または管理者のみ行えます。",
+        "topicTitleRequired": "トピック名は空にできません。"
       },
       "organizer": "まとめ役",
       "plan": {
@@ -15538,7 +15570,7 @@
           "manageHintOwner": "返信のしかた、まとめ役、役割分担、アーカイブと解散",
           "manageHintAdmin": "返信のしかた、まとめ役、役割分担、アーカイブ",
           "manageCaption": "このページはオーナーと管理者にだけ表示されます。",
-          "hideHint": "退出せず、リストから非表示にします",
+          "hideHint": "グループには残りますが、すべてのデバイスのリストから削除します",
           "leaveRowHint": "自分の仲間も一緒に退出します",
           "leaveRowHintAlone": "新しいメッセージを受け取れず、履歴も見られなくなります",
           "leaveBlocked": "退出する前にオーナーを譲渡してください",
@@ -17377,7 +17409,10 @@
           "dirUnmapped": "このタスクのディレクトリはどのプロジェクトにも属さなくなったため、このメッセージは実行されませんでした。サイドバーでそのディレクトリをプロジェクトとして追加してから、もう一度送信してください。",
           "worktreeRetry": "独立した作業環境を準備できませんでした。プロジェクトに変更はありません。再試行するにはリクエストを再送してください。",
           "preparingWorktree": "worktree を準備中…",
-          "preparingWorktreeProgress": "worktree を準備中（{{percent}}%）…"
+          "preparingWorktreeProgress": "worktree を準備中（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} のモデルが現在利用できないため、このメッセージは処理されませんでした。{{appName}} の「設定 → プロバイダー → スマートルーティング」で別のモデルを選んでから、もう一度送信してください。",
+          "companionNoModel": "{{name}} にはまだ利用できるモデルがないため、このメッセージは処理されませんでした。{{appName}} の「設定 → プロバイダー → スマートルーティング」でモデルを選んでから、もう一度送信してください。",
+          "companionUnavailable": "返信を担当する仲間が現在利用できないため、このメッセージは処理されませんでした。{{appName}} の「設定 → IM ボット」で「メッセージを受け取ったら」を選び直してから、もう一度送信してください。"
         }
       },
       "wecom": {
@@ -22388,6 +22423,9 @@
           "reviewRequired": "レビューが必要"
         },
         "checksTotal": "全 {{count}} 件",
+        "cancelled": "キャンセル済み",
+        "timedOut": "タイムアウト",
+        "notPassed": "未通過",
         "failed": "失敗",
         "passed": "成功",
         "pending": "進行中",
@@ -22545,6 +22583,7 @@
         "menuInsertTable": "表を挿入",
         "externalChangeBlocked": "ファイルが外部で変更されました。自動保存を停止しました。手動保存で上書きできます。",
         "targetChanged": "ファイルの参照先が変わりました。下書きはエディターに残っています。下書きをコピーしてから、ファイルを開き直してください。",
+        "notUtf8": "ファイルが UTF-8 ではないため、内容の破損を防ぐために保存しませんでした。追加した内容だけをコピーし、元の文字コードに対応したエディターで編集してください",
         "tableMenu": {
           "addRowAbove": "上に行を追加",
           "addRowBelow": "下に行を追加",
@@ -26203,8 +26242,9 @@
         "description": "請求書の発行を申請するには、以下の情報を {{email}} までメールでお送りください。",
         "requiredInfo": "メールには以下の情報を記載してください：",
         "emailSubject": "注文 {{orderId}} の請求書発行申請",
-        "personalInvoicePolicy": "Cindy個人版へのチャージでは、原則として<strong>個人宛ての請求書</strong>を発行します。宛名には氏名または「個人」を記載できます。会社の経費精算のために企業名義の請求書が必要な場合は、<strong>会社の公印を押印した経費精算説明書</strong>をご提出いただき、説明書に請求書の宛名を明記してください。",
-        "invoiceTitleHint": "記入方法：個人宛ての場合は、氏名または「個人」を記載してください。会社の経費精算のために企業名義で発行する場合は、会社の公印を押印し、請求書の宛名を明記した経費精算説明書をメールに添付してください。",
+        "personalApplication": "Cindy 個人版",
+        "invoiceTitleHint": "個人宛ての場合は氏名または「個人」、法人宛ての場合は法人名と納税者番号を入力してください。",
+        "overseasTitleHint": "個人宛ての場合は氏名または「個人」、法人宛ての場合は法人名、登記住所、納税者番号（お持ちの場合）を入力してください。",
         "emailBody": "こんにちは。\n\n以下の注文について請求書の発行を申請します。\n\n────────────────────\n注文 ID：{{orderId}}\n決済取引ID：{{providerTransactionId}}\nアプリケーション：{{application}}\n支払い方法：{{paymentMethod}}\n請求金額：{{amount}}\n請求書宛名：\n{{invoiceTitleHint}}\n\n担当者名：\n電話番号：\nメールアドレス：\n────────────────────\n\nよろしくお願いいたします。",
         "sendAction": "請求書の申請を送信",
         "emailCopied": "サポートメールアドレスをコピーしました",
@@ -26220,6 +26260,8 @@
           "application": "アプリケーション",
           "paymentMethod": "支払い方法",
           "amount": "請求金額",
+          "companyAddress": "登記住所",
+          "taxId": "納税者番号",
           "invoiceTitle": "請求書宛名",
           "contact": "担当者名",
           "phone": "電話番号",
@@ -26239,7 +26281,9 @@
           "phoneOptional": "電話番号（任意）",
           "phonePlaceholder": "電話番号",
           "holdHint": "決済から 7 日後に経理へ自動連携され、発行後に上記メールへ送付されます。",
-          "companyMailHint": "公印押印済みの経費精算説明書と注文情報を以下へお送りください：",
+          "companyName": "法人名",
+          "taxIdOptional": "納税者番号（任意）",
+          "domesticInvoiceOnly": "発行できるのは普通増値税発票のみです。",
           "submitAction": "申請を送信",
           "submitting": "送信中…",
           "detailTitle": "請求書の状況",
@@ -26260,7 +26304,7 @@
           },
           "statusHints": {
             "REQUESTED": "決済から 7 日後に経理へ送付されます。それまでは取り下げ可能です。",
-            "SENT": "経理へ発行を依頼済みです。発行され次第メールで届きます。",
+            "SENT": "経理部門に提出済みです。通常は3営業日以内に発行し、受取先メールアドレスへ送信します。",
             "ISSUED": "請求書を発行し、送付先メールへ送信しました。",
             "VOID_REQUESTED": "経理による取消処理の完了を待っています。",
             "VOIDED": "この請求書は取り消されました。",
@@ -26274,6 +26318,7 @@
             "numberCopyFailed": "請求書番号のコピーに失敗しました"
           },
           "errors": {
+            "taxIdInvalid": "15〜20文字の英数字で納税者番号を入力してください。",
             "titleRequired": "請求書の宛名を入力してください",
             "emailInvalid": "有効な送付先メールアドレスを入力してください",
             "invalidParams": "宛名とメールアドレスを確認して再試行してください",

@@ -3,6 +3,7 @@ import { currentCopilotUsage, isCopilotUsageProvider } from '../../../shared/cop
 import { isKimiCodingProviderView, kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { limitingBailianCodingWindow } from '../../../shared/bailianCodingUsage';
 import { isSourceRouteProviderId } from '../../../shared/modelGroups';
+import { isVercelGatewayProvider } from '../../../shared/vercelGatewayUsage';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { isOpenCodeGoProviderView, opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
@@ -147,6 +148,8 @@ import {
   buildBailianPersonalUsageCard,
   buildQianfanPersonalUsageCard,
   buildBailianCodingUsageCard,
+  buildVercelGatewayUsageCard,
+  formatDeepSeekBalanceAmount,
   type UsageCardAccount,
 } from './usageCardModel';
 import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
@@ -666,6 +669,17 @@ function formatDeepSeekBalanceSegment(
   return t('providerAccountUsage.deepSeek.chipBalance', { balance });
 }
 
+function formatVercelBalanceSegment(
+  snapshot: ProviderAccountUsageSnapshot | null,
+  t: TFunction,
+  locale?: string,
+): string | null {
+  if (!snapshot || snapshot.kind !== 'vercel-gateway-credits') return null;
+  return t('providerAccountUsage.vercel.balance', {
+    amount: formatDeepSeekBalanceAmount(snapshot.balance, 'USD', locale),
+  });
+}
+
 function renderSegmentedLabel(segments: React.ReactNode[], wrap = false): React.ReactNode {
   if (wrap) return (
     <span className="flex min-w-0 max-w-full overflow-x-clip">
@@ -850,6 +864,7 @@ export function TodaySpendChip({
     !isChatgptBridge &&
     !isXaiBridge;
   const usesCodexQuotaForm = isCodexOauth || isChatgptBridge;
+  const wrapCodexQuota = usesCodexQuotaForm && !mixed;
   const usesXaiQuotaForm = isCodexXaiProvider || isXaiBridge;
   const codexFamilyQuotaForm = usesCodexQuotaForm || isCodexXaiProvider;
   const isAnyRemoteSession = Boolean(remoteHostId) || isDeviceLinkRemote;
@@ -873,11 +888,13 @@ export function TodaySpendChip({
   const usesBailianPersonalForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesBailianCodingForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianCodingProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesMimoTokenPlanForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && Boolean(isMimoTokenPlanProviderView(selectedQuotaProvider, providerAccountAgent));
+  const usesVercelGatewayForm = !isAnyRemoteSession && !remoteHostId && !!providerAccountAgent
+    && isVercelGatewayProvider(selectedQuotaProvider, providerAccountAgent);
   const canReadMiniMaxPlan = !isAnyRemoteSession && !!providerAccountAgent
     && isMiniMaxPlanProvider(selectedQuotaProvider, providerAccountAgent);
   const usesQianfanPersonalForm = !isAnyRemoteSession && !!providerAccountAgent && isQianfanPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesCopilotUsageForm = !isAnyRemoteSession && !!providerAccountAgent && isCopilotUsageProvider(selectedQuotaProvider, providerAccountAgent);
-  const usesExistingProviderAccountForm = usesQianfanPersonalForm || usesCopilotUsageForm || usesStepFunPlanForm || usesBailianPersonalForm || usesBailianCodingForm || usesMimoTokenPlanForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
+  const usesExistingProviderAccountForm = usesQianfanPersonalForm || usesCopilotUsageForm || usesStepFunPlanForm || usesBailianPersonalForm || usesBailianCodingForm || usesMimoTokenPlanForm || usesVercelGatewayForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
   const usesOtherProviderAccountForm = usesExistingProviderAccountForm || usesCommandCodeForm;
   const providerAccountUsage = useProviderAccountUsage(
     (usesOtherProviderAccountForm || canReadMiniMaxPlan) && providerAccountAgent ? selectedQuotaProvider : undefined,
@@ -1727,9 +1744,13 @@ export function TodaySpendChip({
     const deepSeekBalanceSegment = usesDeepSeekAccountForm
       ? formatDeepSeekBalanceSegment(providerAccountSnapshot, t, formatterLocale)
       : null;
+    const vercelBalanceSegment = usesVercelGatewayForm
+      ? formatVercelBalanceSegment(providerAccountSnapshot, t, formatterLocale)
+      : null;
     const chipSegments = [
       ...(apiKeyLabel ? [apiKeyLabel] : []),
       ...(usesDeepSeekAccountForm && deepSeekBalanceSegment ? [deepSeekBalanceSegment] : []),
+      ...(usesVercelGatewayForm && vercelBalanceSegment ? [vercelBalanceSegment] : []),
       ...windowSegments,
     ];
     if (isClaudeSubscription && isClaudeSessionRejected(claudeSubscriptionUsage, modelId)) {
@@ -1762,7 +1783,7 @@ export function TodaySpendChip({
         : null;
     labelNode =
       chipSegments.length > 0 ? (
-        renderSegmentedLabel(chipSegments, isClaudeSubscription)
+        renderSegmentedLabel(chipSegments, wrapCodexQuota || isClaudeSubscription)
       ) : codexQuotaEmptyState ? (
         <span className="tabular-nums opacity-60">
           {t(
@@ -1800,6 +1821,13 @@ export function TodaySpendChip({
         ? buildStepFunPlanUsageCard(providerAccountSnapshot?.kind === 'stepfun-plan-quota' ? providerAccountSnapshot : null, t, formatterLocale, windowLabelNowMs)
         : usesOpenCodeGoForm
         ? buildOpenCodeGoUsageCard(providerAccountSnapshot?.kind === 'opencode-go-quota' ? providerAccountSnapshot : null, t)
+        : usesVercelGatewayForm
+        ? buildVercelGatewayUsageCard(
+            providerAccountSnapshot?.kind === 'vercel-gateway-credits' ? providerAccountSnapshot : null,
+            t,
+            windowLabelNowMs,
+            formatterLocale,
+          )
         : usesCodexQuotaForm
         ? buildCodexUsageCard(
             accountUsage && taskCreditsSnapshot ? { ...accountUsage, credits: taskCreditsSnapshot } : accountUsage,
@@ -1824,7 +1852,7 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesCopilotUsageForm || usesBailianCodingForm || usesBailianPersonalForm || usesMiniMaxPlanForm || usesMimoTokenPlanForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if ((usesCopilotUsageForm || usesBailianCodingForm || usesBailianPersonalForm || usesMiniMaxPlanForm || usesMimoTokenPlanForm || usesVercelGatewayForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
         const error = providerAccountUsage.result.error;
         account.emptyText = usesQianfanPersonalForm && (error === 'auth' || error === 'no-credentials' || error === 'updating')
@@ -2008,10 +2036,14 @@ export function TodaySpendChip({
     && !chipWindows.some((window) => window.level !== 'normal')
     && isXaiSubscriptionAlerting(xaiSubscriptionUsage);
 
-  const buttonClass = cn(
+  const chipLayout = cn(
+    wrapCodexQuota ||
     isClaudeSubscription
       ? 'inline-flex min-h-5 min-w-0 max-w-full items-center justify-end'
       : 'inline-flex h-5 shrink-0 items-center',
+  );
+  const buttonClass = cn(
+    chipLayout,
     'text-12 font-medium leading-none tabular-nums',
     chipAlertingFallback
       ? 'text-[var(--error-fg)] hover:text-[var(--error-fg-strong)]'
@@ -2024,7 +2056,7 @@ export function TodaySpendChip({
   return (
     <div
       ref={chipRef}
-      className={cn('inline-flex items-center gap-3', isClaudeSubscription ? 'min-h-5 min-w-0 max-w-full' : 'h-5 shrink-0')}
+      className={cn(chipLayout, 'gap-3')}
       onMouseEnter={refreshCodexRateLimits}
       onFocusCapture={(event) => {
         if (event.target === quotaPopoverTriggerRef.current) refreshCodexRateLimits();

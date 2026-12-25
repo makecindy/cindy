@@ -340,6 +340,7 @@ it('only sends bounded mobile health measurements through the existing structure
   }, 1);
   recordMobileHealth({
     code: 'MOBILE_RECOVERY_SLOW', action: 'subscribe', durationMs: 10000, connectMs: 2500.4, subscribeMs: 7500, contentMs: 0,
+    phase: 'write_reported', retryCount: 2,
   }, 2);
   recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs: 12000 }, 3);
   const events = sink.mock.calls.map(([event]) => queued(event));
@@ -353,7 +354,10 @@ it('only sends bounded mobile health measurements through the existing structure
   });
   expect(events[2]).toMatchObject({
     category: 'sync-error',
-    meta: { appState: 'active', action: 'subscribe', durationMs: 10000, connectMs: 2500, subscribeMs: 7500, contentMs: 0 },
+    meta: {
+      appState: 'active', action: 'subscribe', durationMs: 10000, connectMs: 2500, subscribeMs: 7500, contentMs: 0,
+      phase: 'write_reported', retryCount: 2,
+    },
   });
   expect(JSON.stringify(events)).not.toContain('private');
 });

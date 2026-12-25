@@ -4262,6 +4262,7 @@ function CollapsedView({
     [switcherDevices],
   );
   const { t } = useTranslation();
+  const newTaskHint = t('ccAgent.layout.newHint');
   const { runningSessionIds } = useSessionRunningStatus(attentionSessionId, {
     viewedSessionSource,
     viewedSessionDeviceId,
@@ -4302,6 +4303,8 @@ function CollapsedView({
         <SidebarIconButton
           icon={CirclePlus}
           label={t('ccAgent.layout.new')}
+          title={newTaskHint}
+          aria-description={newTaskHint}
           onClick={handleNewCCS}
           onContextMenu={newTaskMenu.onContextMenu}
           onKeyDown={newTaskMenu.onKeyDown}

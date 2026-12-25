@@ -37,6 +37,7 @@ const lifecycle = vi.hoisted(() => ({
   settings: vi.fn(),
   connectionRoute: vi.fn(),
   preference: vi.fn(),
+  retry: vi.fn(),
   openShortcutPermission: vi.fn(async () => true),
   clipboard: vi.fn(async (_action: 'copy' | 'paste') => {}),
   update: null as ((state: ViewerSnapshot) => void) | null,
@@ -76,6 +77,7 @@ vi.mock('../viewerController', async (importOriginal) => ({
     settings = lifecycle.settings;
     connectionRoute = lifecycle.connectionRoute;
     preference = lifecycle.preference;
+    retry = lifecycle.retry;
     openShortcutPermission = lifecycle.openShortcutPermission;
     clipboard = lifecycle.clipboard;
     close = () => this._api.close(1);
@@ -284,17 +286,56 @@ it('confirms toolbar and native exits, keeps cancellation connected, and discard
     expect(screen.queryByRole('alertdialog')).toBeNull();
     close.mockClear();
   }
-  for (const error of ['disconnected', 'connectionTimeout']) {
+  for (const error of ['idleDisconnected', 'disconnected', 'connectionTimeout']) {
     act(() => lifecycle.update?.({ ...connected, status: 'stopped', ready: false, controlling: false, error }));
     const panel = document.querySelector('.remote-viewer-connection')!;
     expect(panel.textContent).toContain(i18n.t('remoteDesktop.disconnected'));
     expect(panel.textContent).toContain(i18n.t(error === 'disconnected'
       ? 'settings.devices.toast.remoteSessionEnded'
-      : 'remoteDesktop.connectionTimeout'));
-    expect(panel.querySelector('button')).toBeNull();
+      : `remoteDesktop.${error}`));
+    const reconnectButton = within(panel as HTMLElement).getByRole('button', {
+      name: i18n.t('remoteDesktop.reconnect'),
+    });
+    fireEvent.click(reconnectButton);
+    expect(lifecycle.retry).toHaveBeenCalledOnce();
+    lifecycle.retry.mockClear();
     expect(document.querySelector('.remote-viewer-panels')).toBeNull();
     expect(document.querySelector('.remote-viewer-status')?.textContent).toBe(i18n.t('remoteDesktop.disconnected'));
   }
+  act(() =>
+    lifecycle.update?.({
+      ...connected,
+      status: 'stopped',
+      ready: false,
+      controlling: false,
+      error: 'connectionBusy',
+      caps: {
+        version: 1,
+        enabled: true,
+        canControl: true,
+        platform: 'darwin',
+        displays: [],
+        connectionTakeover: true,
+      },
+    }),
+  );
+  fireEvent.click(
+    within(document.querySelector('.remote-viewer-connection') as HTMLElement).getByRole('button', {
+      name: i18n.t('remoteDesktop.takeoverConnection'),
+    }),
+  );
+  expect(lifecycle.retry).toHaveBeenCalledOnce();
+  lifecycle.retry.mockClear();
+  act(() =>
+    lifecycle.update?.({
+      ...connected,
+      status: 'stopped',
+      ready: false,
+      controlling: false,
+      error: 'handoffEnded',
+    }),
+  );
+  expect(document.querySelector('.remote-viewer-connection')?.querySelector('button')).toBeNull();
   act(() => lifecycle.update?.(connected));
   expect(screen.queryByRole('button', { name: i18n.t('remoteDesktop.takeControl') })).toBeNull();
   expect(screen.queryByRole('button', { name: i18n.t('remoteDesktop.releaseControl') })).toBeNull();

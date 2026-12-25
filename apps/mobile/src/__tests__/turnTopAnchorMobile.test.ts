@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as scrollModel from '@/session/messageScroll';
+import { MOBILE_FOCUS_SETTLE_MAX_MS, stepMobileFocusSettle } from '@/session/messageHistoryAnchor';
 import { createMobileTailFollower } from '@/session/messageTailFollower';
 import {
   DEFAULT_TURN_TOP_PADDING_PX,
@@ -736,6 +737,7 @@ function productionHarness(options: {
   const listBottomPadding = options.listBottomPadding ?? bottomOverlayHeight;
 
   const listDataRef = ref<MobileMessageRenderItem[]>([]);
+  const detachedReadingRef = ref(false);
   const previousItemKeysRef = ref<readonly string[]>([]);
   const scrollMetricsRef = ref({
     viewportHeight,
@@ -752,6 +754,7 @@ function productionHarness(options: {
   const anchoredTurnTopKeyRef = ref<string | null>(null);
   const anchoredTurnTopTargetIndexRef = ref<number | null>(null);
   const disclosureResizePendingRef = ref(new Map<string, boolean>());
+  const disclosureUnmeasuredRef = ref(new Set<string>());
   const disclosureFollowSuspendedRef = ref(false);
   const disclosureViewportRef = ref<scrollModel.MessageScrollMetrics | null>(null);
   const focusedItemKeyRef = ref<string | null>(null);
@@ -839,6 +842,9 @@ function productionHarness(options: {
   const flushFrames = () => {
     while (scheduledFrames.length > 0) scheduledFrames.shift()!();
   };
+  const flushFrame = () => {
+    for (const run of scheduledFrames.splice(0)) run();
+  };
 
   const environment: Record<string, any> = {
     ...scrollModel,
@@ -860,6 +866,7 @@ function productionHarness(options: {
     anchoredTurnTopKeyRef,
     anchoredTurnTopTargetIndexRef,
     disclosureResizePendingRef,
+    disclosureUnmeasuredRef,
     disclosureFollowSuspendedRef,
     disclosureViewportRef,
     followingDisclosureKeyRef: ref<string | null>(null),
@@ -898,6 +905,9 @@ function productionHarness(options: {
     acknowledgeCompanionReadRef,
     reopeningAnchorRef,
     reopeningFrameRef: ref<number | null>(null),
+    loadNewerNearEnd: vi.fn(), requestLoadNewer: vi.fn(), loadingNewerRef: { current: null }, focusOwnershipKeyRef: { current: 'jump' }, lastLoadNewerKeyRef: { current: null }, detachedReadingRef, detachedReading: false, previousWindowDetachedRef: { current: false },
+    stepMobileFocusSettle,
+    MOBILE_FOCUS_SETTLE_MAX_MS,
     itemsForStructureRef,
     readingPositionActiveRef,
     remoteDeviceId: 'remote-device',
@@ -978,6 +988,8 @@ function productionHarness(options: {
       evaluateMessageWindowUpdate: scrollModel.evaluateMessageWindowUpdate,
       releaseDisclosureForNewTail: callbacks.releaseDisclosureForNewTail,
       previousItemKeysRef,
+      detachedReading: false,
+      previousWindowDetachedRef: { current: false },
       nearBottomRef,
       userScrollForOlderRef,
       setIsAwayFromBottom,
@@ -1007,6 +1019,7 @@ function productionHarness(options: {
     bottomOverlayHeightRef,
     listBottomPaddingRef,
     listDataRef,
+    detachedReadingRef,
     previousItemKeysRef,
     scrollMetricsRef,
     nearBottomRef,
@@ -1033,6 +1046,7 @@ function productionHarness(options: {
     checkTurnTopAnchorRef,
     scrollEvent,
     flushFrames,
+    flushFrame,
   };
 }
 
@@ -1969,6 +1983,29 @@ function productionHarness(options: {
       h.callbacks.getTailFollower().reset();
     });
 
+    it('keeps a reading window detached when a card opened in the latest view is collapsed', () => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [
+        makeMessageItem('user-1', 'user', 'First question'),
+        makeWorkGroupItem('work'),
+        makeMessageItem('assistant-1', 'assistant', 'First reply'),
+      ];
+      h.previousItemKeysRef.current = h.listDataRef.current.map(item => item.key);
+      h.checkTurnTopAnchorRef.current = () => null;
+      h.scrollMetricsRef.current = { contentHeight: 1200, viewportHeight: 800, offsetY: 400 };
+
+      h.callbacks.releaseTurnTopAnchor(true, 'work');
+      h.callbacks.handleContentSize(400, 1600);
+      h.detachedReadingRef.current = true;
+      h.callbacks.releaseTurnTopAnchor(false, 'work');
+      h.callbacks.handleContentSize(400, 1200);
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+      h.callbacks.getTailFollower().reset();
+    });
+
     it.each(['immediate', 'staged'])('restores a pinned long conversation after %s collapse and follows a remote reply', (resize) => {
       vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
       vi.stubGlobal('cancelAnimationFrame', vi.fn());
@@ -2034,6 +2071,30 @@ function productionHarness(options: {
       expect(h.setIsAwayFromBottom).not.toHaveBeenCalledWith(true);
       expect(h.setHasNewMessages).not.toHaveBeenCalledWith(true);
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 100 });
+      h.callbacks.getTailFollower().reset();
+    });
+
+    it.each(['keys-first', 'content-first'])('preserves an expanded long disclosure when a remote reply arrives before its resize is measured with %s delivery', (delivery) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [
+        makeMessageItem('user-1', 'user', 'First question'),
+        makeWorkGroupItem('work'),
+        makeMessageItem('assistant-1', 'assistant', 'First reply'),
+      ];
+      h.previousItemKeysRef.current = h.listDataRef.current.map(item => item.key);
+      h.checkTurnTopAnchorRef.current = () => null;
+      h.scrollMetricsRef.current = { contentHeight: 1200, viewportHeight: 800, offsetY: 400 };
+
+      h.callbacks.releaseTurnTopAnchor(true, 'work');
+      h.listDataRef.current.push(makeMessageItem('remote-reply', 'assistant', 'Remote reply'));
+      if (delivery === 'keys-first') h.runMessageWindowUpdateEffect();
+      h.callbacks.handleContentSize(400, 1900);
+      if (delivery === 'content-first') h.runMessageWindowUpdateEffect();
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.userScrollForOlderRef.current).toBe(true);
+      expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
       h.callbacks.getTailFollower().reset();
     });
 
@@ -2984,7 +3045,7 @@ function productionHarness(options: {
 
       resolvedOffset = 2400;
       h.callbacks.handleItemSizeChanged({ itemKey: 'a1' });
-      h.flushFrames();
+      h.flushFrame();
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({
         offset: 2400,
         animated: false,
@@ -2994,7 +3055,7 @@ function productionHarness(options: {
       targetMeasured = true;
       resolvedOffset = 3100;
       h.callbacks.handleItemSizeChanged({ itemKey: 'u2' });
-      h.flushFrames();
+      h.flushFrame();
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({
         offset: 3100,
         animated: false,
@@ -3003,8 +3064,11 @@ function productionHarness(options: {
       const callCount = h.mockListRef.current.scrollToOffset.mock.calls.length;
       h.scrollMetricsRef.current.offsetY = 3100;
       h.callbacks.handleItemSizeChanged({ itemKey: 'a2' });
+      h.flushFrame();
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(callCount);
       h.flushFrames();
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(callCount);
+      expect(h.reopeningAnchorRef.current).toBeNull();
     });
 
     it.each(['touch', 'drag', 'disclosure', 'jump-to-bottom'] as const)(

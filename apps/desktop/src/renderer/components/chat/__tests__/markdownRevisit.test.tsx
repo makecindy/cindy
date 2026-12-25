@@ -3,7 +3,7 @@ import { cleanup, render } from '@testing-library/react';
 import type { Root } from 'mdast';
 import type { Parser, Plugin } from 'unified';
 import { afterEach, expect, it, vi } from 'vitest';
-import { MarkdownRenderer, REMARK_PLUGINS, REMARK_PLUGINS_PRIVILEGED } from '../MarkdownRenderer';
+import { MarkdownRenderer, readMessageBlocks, REMARK_PLUGINS, REMARK_PLUGINS_PRIVILEGED } from '../MarkdownRenderer';
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
 
@@ -43,6 +43,28 @@ it('reuses only the original syntax of an unchanged reply across remounts', () =
     expect(edited.container.textContent).toContain('已修改');
     expect(parsed).toHaveBeenCalledTimes(3);
   } finally {
+    REMARK_PLUGINS_PRIVILEGED.pop();
+  }
+});
+
+it('reads a rendered table without parsing it again or sharing syntax across revisions and link modes', () => {
+  const snapshot = {};
+  const content = '| Task | Owner |\n| --- | --- |\n' + '| **Review** | [Worker](https://example.org) |\n'.repeat(32);
+  REMARK_PLUGINS_PRIVILEGED.push(countParses);
+  REMARK_PLUGINS.push(countParses);
+  try {
+    render(<MarkdownRenderer workingDir="" content={content} messageSnapshot={snapshot} />);
+    expect(parsed).toHaveBeenCalledOnce();
+    const blocks = readMessageBlocks(content, true, snapshot);
+    expect(blocks).toHaveLength(66);
+    expect(blocks.at(-1)).toMatchObject({ text: 'Worker', row: 32, column: 1, spans: [{ kind: 'link', start: 0, end: 6 }] });
+    expect(parsed).toHaveBeenCalledOnce();
+    expect(readMessageBlocks(content, false, snapshot)).toEqual(blocks);
+    expect(parsed).toHaveBeenCalledTimes(2);
+    expect(readMessageBlocks(content + '\nDone', false, snapshot).at(-1)?.text).toBe('Done');
+    expect(parsed).toHaveBeenCalledTimes(3);
+  } finally {
+    REMARK_PLUGINS.pop();
     REMARK_PLUGINS_PRIVILEGED.pop();
   }
 });
