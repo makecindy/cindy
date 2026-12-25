@@ -13,6 +13,7 @@ const captured = vi.hoisted(() => ({
     lines?: readonly string[];
     lineNumbers?: readonly (number | null)[];
     page: { number: number; count: number };
+    initialLine?: number | null;
     find: {
       open: boolean;
       query: string;
@@ -38,6 +39,7 @@ vi.mock('@/session/TextDocumentPreview', () => ({
       {
         'data-testid': 'pagedPreview',
         'data-page': props.page.number,
+        'data-initial-line': props.initialLine == null ? '' : String(props.initialLine),
         'data-line-numbers': (props.lineNumbers ?? []).map(value => (value === null ? '-' : String(value))).join(','),
         'data-find': `${props.find.current}/${props.find.total}`,
         'data-active-row': props.find.activeRow === null ? '' : String(props.find.activeRow),
@@ -53,8 +55,14 @@ vi.mock('@/session/PreviewChrome', () => ({
   PreviewIconButton: ({ label, onPress, disabled }: { label?: string; onPress?: () => void; disabled?: boolean }) =>
     createElement('button', { 'aria-label': label, disabled, onClick: onPress }),
 }));
+const markdownProps = vi.hoisted(() => ({ current: null as { markdown: string; targetLine?: number } | null }));
 vi.mock('@/session/HtmlFileReader', () => ({ HtmlFileReader: () => null }));
-vi.mock('@/session/MarkdownFileReader', () => ({ MarkdownFileReader: () => null }));
+vi.mock('@/session/MarkdownFileReader', () => ({
+  MarkdownFileReader: (props: { markdown: string; targetLine?: number }) => {
+    markdownProps.current = props;
+    return createElement('div', { 'data-testid': 'pagedMarkdown', 'data-target-line': props.targetLine == null ? '' : String(props.targetLine) }, props.markdown);
+  },
+}));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));
 vi.mock('@/session/staticHtmlPreview', () => ({ startStaticHtmlPreview: vi.fn() }));
 vi.mock('react-native', () => ({
@@ -93,6 +101,7 @@ let host: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   captured.props = null;
+  markdownProps.current = null;
   host = document.createElement('div');
   root = createRoot(host);
   vi.useFakeTimers();
@@ -104,11 +113,13 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function renderDocument(pages: TextPreviewPages) {
+function renderDocument(pages: TextPreviewPages, initialLine?: number, rendered?: 'markdown') {
   return act(async () => {
     root.render(createElement(PagedTextDocument, {
       pages,
-      name: 'big.txt',
+      name: rendered === 'markdown' ? 'big.md' : 'big.txt',
+      rendered,
+      initialLine,
       onFailure: vi.fn(),
       showSource: vi.fn(),
     }));
@@ -148,6 +159,27 @@ describe('PagedTextDocument paging context', () => {
     await renderDocument(pages);
     expect(captured.props?.lines).toEqual(['A'.repeat(4096), 'A'.repeat(904), 'second', '']);
     expect(captured.props?.lineNumbers).toEqual([1, null, 2, null]);
+  });
+
+  it('opens a paged document at the page and row of the requested file line', async () => {
+    const lines = blockLines(70);
+    await renderDocument(await openTextPages(fixture(lines.join('\n') + '\n')), 50);
+    expect(captured.props?.page.number).toBe(2);
+    const row = captured.props!.initialLine! - 1;
+    expect(captured.props?.lineNumbers?.[row]).toBe(50);
+    expect(captured.props?.lines?.[row]).toMatch(/^L0050 /);
+    expect(captured.props?.text).toContain('L0050 ');
+    expect(captured.props?.text).not.toContain('L0001 ');
+  });
+
+  it('passes the local source line to a rendered markdown page', async () => {
+    const lines = blockLines(70);
+    const pages = await openTextPages(fixture(lines.join('\n') + '\n'));
+    const firstPageLines = pages.first.split('\n').length - 1;
+    await renderDocument(pages, 50, 'markdown');
+    await flush();
+    expect(markdownProps.current?.markdown).toContain('L0050 ');
+    expect(markdownProps.current?.targetLine).toBe(50 - firstPageLines);
   });
 
   it('searches the whole document and jumps to the matching page and row', async () => {

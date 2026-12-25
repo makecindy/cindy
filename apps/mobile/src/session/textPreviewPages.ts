@@ -97,6 +97,45 @@ export type TextPageLineStarts = {
   firstLine(index: number): Promise<number>;
 };
 
+export type TextPageLinePosition = {
+  page: number;
+  line: number;
+  row: number;
+};
+
+export async function locateTextPageLine(
+  pages: TextPreviewPages,
+  targetLine: number,
+  signal?: AbortSignal,
+): Promise<TextPageLinePosition | null> {
+  if (!Number.isSafeInteger(targetLine) || targetLine <= 0) return null;
+  let firstLine = 1;
+  for (let page = 0; page < pages.count; page++) {
+    if (signal?.aborted) return null;
+    const text = page === 0 ? pages.first : await readTextPage(pages.file, page);
+    if (signal?.aborted) return null;
+    const rows = textPageRows(text);
+    let line = firstLine;
+    for (let row = 0; row < rows.length; row++) {
+      const current = rows[row]!;
+      const phantomTail = row === rows.length - 1 && current.text === '' && text.endsWith('\n');
+      if (current.continued) continue;
+      if (phantomTail) {
+        if (page === pages.count - 1 && line === targetLine) {
+          return { page, line: targetLine - firstLine + 1, row };
+        }
+        continue;
+      }
+      if (line === targetLine) return { page, line: targetLine - firstLine + 1, row };
+      line += 1;
+    }
+    let newlineCount = 0;
+    for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) newlineCount += 1;
+    firstLine += newlineCount;
+  }
+  return null;
+}
+
 export function createTextPageLineStarts(pages: TextPreviewPages): TextPageLineStarts {
   const newlineCounts: number[] = [];
   let queued: Promise<void> = Promise.resolve();
