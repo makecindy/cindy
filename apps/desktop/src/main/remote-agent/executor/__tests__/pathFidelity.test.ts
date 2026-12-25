@@ -578,6 +578,10 @@ describe('remote provider file paths', () => {
         .toBe(`bash -c 'basename \`echo "${localRoot}"\`'`);
       expect(workspace.mapCommand(`echo "\`basename '${SHADOW}'\`"`))
         .toBe(`echo "\`basename '${localRoot}'\`"`);
+      expect(workspace.mapCommand(`bash -c 'echo "\`basename "${SHADOW}"\`"'`))
+        .toBe(`bash -c 'echo "\`basename "${localRoot}"\`"'`);
+      expect(workspace.mapCommand(`bash -c "echo \\"\`basename '${SHADOW}'\`\\""`))
+        .toBe(`bash -c "echo \\"\`basename '${localRoot}'\`\\""`);
       expect(workspace.mapCommand(`bash -c 'collect "${SHADOW}"\`tailpart\`'`))
         .toBe(`bash -c 'collect "${localSibling}"\`tailpart\`'`);
       expect(workspace.mapCommand(`echo "\`basename '${SHADOW}'\`tailpart"`))

@@ -1201,6 +1201,7 @@ export class ExecutorWorkspace {
       pos: number;
       quote: QuoteState;
       innerQuote: InnerQuoteState;
+      outerInnerQuote: InnerQuoteState;
       segmentStart: number;
       wordStart: number;
       commentStart?: number;
@@ -1282,6 +1283,17 @@ export class ExecutorWorkspace {
       return false;
     };
 
+    const toggleNestedBacktick = (state: ScannerState): void => {
+      state.nestedBacktick = !state.nestedBacktick;
+      if (state.nestedBacktick) {
+        state.outerInnerQuote = state.innerQuote;
+        state.innerQuote = 'none';
+      } else {
+        state.innerQuote = state.outerInnerQuote;
+        state.outerInnerQuote = 'none';
+      }
+    };
+
     const advanceState = (state: ScannerState, end: number): void => {
       for (let i = state.pos; i < end; i += 1) {
         const char = command[i];
@@ -1329,6 +1341,7 @@ export class ExecutorWorkspace {
         if (dialect === 'bash' && state.quote === 'none' && char === "'") {
           state.quote = 'single';
           state.innerQuote = 'none';
+          state.outerInnerQuote = 'none';
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
           state.payloadStart = state.shellPayload ? i + 1 : 0;
           state.payloadScript = state.shellPayload;
@@ -1338,6 +1351,7 @@ export class ExecutorWorkspace {
         } else if (state.quote === 'none' && char === '"') {
           state.quote = 'double';
           state.innerQuote = 'none';
+          state.outerInnerQuote = 'none';
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
           state.payloadStart = state.shellPayload ? i + 1 : 0;
           state.payloadScript = state.shellPayload;
@@ -1347,6 +1361,7 @@ export class ExecutorWorkspace {
         } else if (state.quote === 'single' && char === "'") {
           state.quote = 'none';
           state.innerQuote = 'none';
+          state.outerInnerQuote = 'none';
           state.shellPayload = false;
           state.payloadScript = false;
           state.nestedBacktick = false;
@@ -1354,13 +1369,14 @@ export class ExecutorWorkspace {
         } else if (state.quote === 'double' && char === '"') {
           state.quote = 'none';
           state.innerQuote = 'none';
+          state.outerInnerQuote = 'none';
           state.shellPayload = false;
           state.payloadScript = false;
           state.nestedBacktick = false;
           state.opaqueNested = false;
         } else if (state.quote === 'single') {
           if (char === '\\' || char === '\x60') {
-            if (dialect === 'bash' && char === '\x60' && state.payloadScript) state.nestedBacktick = !state.nestedBacktick;
+            if (dialect === 'bash' && char === '\x60' && state.payloadScript) toggleNestedBacktick(state);
             state.shellPayload = false;
             if ((char === '\\' && (command[i + 1] === '\\' || command[i + 1] === '"'))
               || (char === '\x60' && (command[i + 1] === '\x60' || command[i + 1] === '"'))) {
@@ -1382,7 +1398,7 @@ export class ExecutorWorkspace {
             || (dialect === 'cmd' && (char === '%' || char === '!'))) {
             state.shellPayload = false;
             state.opaqueNested = true;
-            if (dialect === 'bash' && char === '\x60') state.nestedBacktick = !state.nestedBacktick;
+            if (dialect === 'bash' && char === '\x60') toggleNestedBacktick(state);
           } else if (char === "'") {
             state.innerQuote = state.innerQuote === 'single' ? 'none' : 'single';
           }
@@ -1395,6 +1411,7 @@ export class ExecutorWorkspace {
       pos: 0,
       quote: 'none',
       innerQuote: 'none',
+      outerInnerQuote: 'none',
       segmentStart: 0,
       wordStart: 0,
       atWordStart: true,
@@ -1421,6 +1438,7 @@ export class ExecutorWorkspace {
         pos: 0,
         quote: 'none',
         innerQuote: 'none',
+        outerInnerQuote: 'none',
         segmentStart: 0,
         wordStart: 0,
         atWordStart: true,
@@ -1526,12 +1544,16 @@ export class ExecutorWorkspace {
       const isOuterBoundary = (nextIndex: number): boolean => {
         let pos = nextIndex;
         let inOuter = true;
-        let inner: InnerQuoteState = 'none';
+        let inner: InnerQuoteState = stateAtStart.nestedBacktick ? stateAtStart.outerInnerQuote : 'none';
         const limit = Math.min(text.length, nextIndex + 64);
         while (pos < limit) {
           const ch = text[pos];
           if (inOuter) {
             if (inner === 'none') {
+              if (stateAtStart.quote === 'double' && ch === '\\' && text[pos + 1] === outerClose) {
+                pos += 2;
+                continue;
+              }
               if (QUOTED_WORD_END.test(ch) || (ch === '\\' && /[$\x60]/.test(text[pos + 1] ?? ''))) return true;
               if (ch === outerClose) {
                 inOuter = false;
