@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
 import { Button } from '@/components/ui/button';
+import { toast } from '@/lib/toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { isDataOwnerPushCurrent, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { useLocalPrAuthAlerts } from '@/contexts/PrRefsContext';
@@ -25,12 +26,15 @@ import type { WorktreeRecycleStatus } from '../../../../shared/worktreeRecycle';
 import {
   GITHUB_PLUGIN_SETTINGS_PATH,
   buildEnvironmentHealthAlerts,
+  engineMcpAuthAlert,
   filterDismissedEnvironmentHealthAlerts,
   shouldDismissEnvironmentHealthAlertOnAction,
   type EnvironmentHealthAction,
   type EnvironmentHealthAlert,
   type EnvironmentHealthSessionInput,
 } from './environmentHealth';
+
+import { useEngineMcpAuthNotices } from './useEngineMcpAuthNotices';
 
 const EMPTY_SESSION_IDS: ReadonlySet<string> = new Set();
 
@@ -73,6 +77,7 @@ export function useEnvironmentHealthAlerts({
   }, [enabled, localSessions]);
 
   const prAuth = useLocalPrAuthAlerts(localSessionIds);
+  const { notices: engineMcpAuth, run: runEngineMcpAuth } = useEngineMcpAuthNotices(enabled, scheduleSessions ?? localSessions);
   const [auxiliaryHealth, setAuxiliaryHealth] = useState<AuxiliaryModelHealth | null>(null);
   const [auxiliaryRoutes, setAuxiliaryRoutes] = useState<AuxiliaryModelHealthEvent[]>([]);
   const [scheduleRuns, setScheduleRuns] = useState<ScheduleSidebarIndexRun[]>([]);
@@ -289,6 +294,7 @@ export function useEnvironmentHealthAlerts({
       scheduleSessions: scheduleSessionInputs,
       scheduleFocusPath,
       worktreeRecycles,
+      engineMcpAuth,
       locale,
     });
   }, [
@@ -300,6 +306,7 @@ export function useEnvironmentHealthAlerts({
     scheduleRuns,
     scheduleSessionInputs,
     worktreeRecycles,
+    engineMcpAuth,
     locale,
   ]);
 
@@ -327,18 +334,25 @@ export function useEnvironmentHealthAlerts({
   );
 
   const onDismiss = useCallback((fingerprint: string) => {
+    const source = engineMcpAuth.find(item => engineMcpAuthAlert(item).fingerprint === fingerprint);
+    if (source) void runEngineMcpAuth('dismiss', source.deviceId, source.notice.id).catch(() => {});
     setDismissedFingerprints((previous) => {
       if (previous.has(fingerprint)) return previous;
       const next = new Set(previous);
       next.add(fingerprint);
       return next;
     });
-  }, []);
+  }, [engineMcpAuth, runEngineMcpAuth]);
 
   const onAction = useCallback(
     (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => {
       if (action.type === 'open-github-connect') {
         setGithubConnectOpen(true);
+        return;
+      }
+      if (action.type === 'engine-mcp-login') {
+        void runEngineMcpAuth('login', action.deviceId, action.noticeId)
+          .catch(() => toast.error(t('ccAgent.sidebar.inbox.health.engineMcpAuth.requestFailed')));
         return;
       }
       if (action.type === 'resolve-automations-with-ai') {
@@ -358,7 +372,7 @@ export function useEnvironmentHealthAlerts({
       }
       navigate(action.path);
     },
-    [locale, navigate, onDismiss, t],
+    [locale, navigate, onDismiss, runEngineMcpAuth, t],
   );
 
   const githubSetupDialog = githubConnectOpen ? (

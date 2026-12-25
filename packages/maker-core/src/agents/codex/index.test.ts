@@ -1,3 +1,4 @@
+import type { McpAuthRuntimeContext } from '../shared/mcp-auth.js';
 import { AppServerResponseError } from './app-server/client.js';
 import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import { createHash } from 'node:crypto';
@@ -2350,6 +2351,56 @@ async function nextEvent(iterator: AsyncIterator<AgentEvent>): Promise<AgentEven
   if (result.done) throw new Error('event stream ended');
   return result.value;
 }
+
+describe('CodexAgent MCP authorization', () => {
+  const status = (threadId: string, name: string, state: 'ready' | 'failed') => ({
+    threadId, name, status: state, failureReason: state === 'failed' ? 'reauthenticationRequired' : null,
+  });
+
+  it('reports only user-connected servers of its own thread and starts login on that thread', async () => {
+    const report = vi.fn();
+    const close = vi.fn();
+    const openMcpAuthRuntime = vi.fn((_context: McpAuthRuntimeContext) => ({ report, close }));
+    const agent = new CodexAgent({ ...createDeps(), openMcpAuthRuntime });
+    const host = installFakeHost(agent, method => method === Method.ConfigRead
+      ? { config: { mcp_servers: { docs: { url: 'https://docs.example/mcp' } } } } : undefined, {
+      buildSessionMcpConfig: () => ({ 'mcp_servers.cindy_helper.url': 'http://127.0.0.1/mcp' }),
+    });
+    const startMcpLogin = vi.fn(async () => ({ authorizationUrl: 'https://login.example', completed: Promise.resolve(true) }));
+    Object.assign(host, { startMcpLogin });
+    const handle = await agent.startSession({ sessionId: 'task', model: 'gpt-5.5', workingDir: '/repo' });
+    const notify = host.getThreadHandlers()!.mcpServerStartupStatus!;
+    notify(status('start-thread-id', 'cindy_helper', 'failed'));
+    notify(status('start-thread-id', 'codex_apps', 'failed'));
+    notify(status('another-thread', 'docs', 'failed'));
+    expect(openMcpAuthRuntime).not.toHaveBeenCalled();
+    notify(status('start-thread-id', 'docs', 'failed'));
+    notify(status('start-thread-id', 'docs', 'ready'));
+    expect(report.mock.calls).toEqual([['docs', 'expired'], ['docs', 'ready']]);
+    expect(openMcpAuthRuntime).toHaveBeenCalledOnce();
+    const context = openMcpAuthRuntime.mock.calls[0]![0];
+    expect(context).toMatchObject({ sessionId: 'task', engine: 'codex', workingDir: '/repo', processKey: host });
+    await expect(context.resolveConnection('docs')).resolves.toMatchObject({ url: 'https://docs.example/mcp', isolated: false });
+    const { signal } = new AbortController();
+    await context.startLogin!('docs', signal);
+    expect(startMcpLogin).toHaveBeenCalledWith('start-thread-id', 'docs', expect.any(Number), signal);
+    await handle.close();
+    expect(close).toHaveBeenCalled();
+    notify(status('start-thread-id', 'docs', 'failed'));
+    expect(report).toHaveBeenCalledTimes(2);
+  });
+
+  it('cannot start login for a task on an SSH computer', async () => {
+    const openMcpAuthRuntime = vi.fn((_context: McpAuthRuntimeContext) => ({ report: vi.fn(), close: vi.fn() }));
+    const agent = new CodexAgent({ ...createDeps(), openMcpAuthRuntime });
+    const host = installFakeHost(agent);
+    const handle = await agent.startSession({ sessionId: 'task', model: 'gpt-5.5', workingDir: '/repo', remoteHostId: 'box' });
+    host.getThreadHandlers()!.mcpServerStartupStatus!(status('start-thread-id', 'docs', 'failed'));
+    expect(openMcpAuthRuntime.mock.calls[0]![0]).toMatchObject({ remoteHostId: 'box' });
+    expect(openMcpAuthRuntime.mock.calls[0]![0].startLogin).toBeUndefined();
+    await handle.close();
+  });
+});
 
 describe('CodexAgent permissions', () => {
   it('graceful stop sends only turn/interrupt for the current turn', async () => {

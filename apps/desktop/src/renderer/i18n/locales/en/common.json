@@ -22187,7 +22187,8 @@
             "connectGithub": "Connect GitHub",
             "openGithubPlugin": "Open GitHub plugin",
             "openWorktreeCleanup": "Manage cleanup",
-            "resolveWithAi": "Resolve with AI"
+            "resolveWithAi": "Resolve with AI",
+            "engineMcpLogin": "Sign in"
           },
           "automationSubscriptionLimitedUntilDesc": "Subscription usage limit reached. Expected reset: {{resetAt}}.",
           "automationSubscriptionLimitedDesc": "Subscription usage limit reached. Switch model sources or wait for reset.",
@@ -22239,6 +22240,24 @@
             "authExpired_other": "{{count}} expired authorizations",
             "execution_one": "{{count}} run failure",
             "execution_other": "{{count}} run failures"
+          },
+          "engineMcpAuth": {
+            "expiredTitle": "{{service}} needs you to sign in again",
+            "requiredTitle": "{{service}} needs you to sign in",
+            "reopenTitle": "{{service}} is signed in",
+            "login": "{{engine}} can't use this service until you sign in from your browser.",
+            "loginOn": "The sign-in page opens on “{{computer}}”. Finish signing in on that computer.",
+            "loginFailed": "The last sign-in wasn't completed. You can try again.",
+            "loginFailedOn": "The last sign-in wasn't completed. Try again, then finish on “{{computer}}”.",
+            "waiting": "Finish signing in from your browser. This notice goes away when you're done.",
+            "waitingOn": "Finish signing in from the browser on “{{computer}}”. This notice goes away when you're done.",
+            "reopen": "Sessions that were already open still can't reach this service. Start a new session to use it.",
+            "reopenOn": "Sessions already open on “{{computer}}” still can't reach this service. Start a new session to use it.",
+            "startTask": "You can sign in only while a session is running. Send a message in a session that uses this service first.",
+            "startTaskOn": "You can sign in only while a session is running. Send a message to the session on “{{computer}}” first.",
+            "otherComputer": "Sign in to this service for {{engine}} on the computer that runs the session, then start a new session.",
+            "otherComputerOn": "Sign in to this service for {{engine}} on “{{computer}}”, then start a new session.",
+            "requestFailed": "Couldn't start sign-in. Try again later."
           }
         }
       },

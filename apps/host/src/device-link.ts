@@ -42,6 +42,7 @@ import {
   REMOTE_PLUGIN_CALL_INVOKE_CHANNEL, REMOTE_PLUGIN_CATALOG_CHANNEL, REMOTE_PLUGIN_RECEIPT_CHANNEL,
   RECENT_WORKDIRS_CHANGED_CHANNEL,
   PR_REFS_CHANGED_CHANNEL,
+  ENGINE_MCP_AUTH_CHANGED_CHANNEL,
   PR_STATUS_CHANGED_CHANNEL,
   DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1, PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, parseProviderSharePeer,
   type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkConnectionIssue, type DeviceLinkPeerRouteStateChanged, type DeviceView, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkClosePayload, type LinkOpenPayload, type MachineStatus, type PresenceSnapshot,
@@ -414,6 +415,8 @@ export interface HostDeviceLinkPorts {
   sessionInTurn(sessionId: string, options?: { excludeSettling?: boolean }): boolean;
   hasPendingInteraction(sessionId: string): boolean;
   onProjectTaskStatus(sessionId: string, status: 'active' | 'archived'): void;
+  engineMcpAuth?: Pick<import('../../desktop/src/main/engine-mcp-auth/engineMcpAuthService.js').EngineMcpAuthService,
+    'handleList' | 'handleLogin' | 'handleDismiss'>;
   preparePiSkillRuntime(id: string, workingDir: string, route?: { model: string; nextInputChars?: number }): Promise<void>;
   createRuntimeSession(input: unknown, assertCurrent: () => void): Promise<unknown>;
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
@@ -1063,6 +1066,30 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return result;
   });
   const worktrees = deps.worktree;
+  if (deps.engineMcpAuth) {
+    const engineMcpAuth = deps.engineMcpAuth;
+    const requireSameAccount = () => {
+      assertCurrent();
+      const source = getDeviceLinkInvokeContext();
+      if (!source || source.sharedTask || isScopedPeer(source.controllerDeviceId)) {
+        throwIpcError('PERMISSION_DENIED', 'Same-account device required');
+      }
+    };
+    registry.register('engine-mcp-auth:list', () => {
+      requireSameAccount();
+      return engineMcpAuth.handleList();
+    });
+    registry.register('engine-mcp-auth:login', async ([input]) => {
+      requireSameAccount();
+      refuseWhileHeld();
+      return engineMcpAuth.handleLogin(input);
+    });
+    registry.register('engine-mcp-auth:dismiss', async ([input]) => {
+      requireSameAccount();
+      refuseWhileHeld();
+      return engineMcpAuth.handleDismiss(input);
+    });
+  }
   registry.register('worktree:detect-cwd', async ([raw]) => {
     assertCurrent();
     const body = requireObject(raw);
@@ -3300,7 +3327,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
           emit(PROJECT_IMPORTS_CHANGED_CHANNEL, event.payload);
         }
-        if ((event.channel === PR_STATUS_CHANGED_CHANNEL || event.channel === PR_REFS_CHANGED_CHANNEL) && scope.ownerStamp
+        if ((event.channel === PR_STATUS_CHANGED_CHANNEL || event.channel === PR_REFS_CHANGED_CHANNEL
+          || event.channel === ENGINE_MCP_AUTH_CHANGED_CHANNEL) && scope.ownerStamp
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
           emit(event.channel, event.payload);
         }

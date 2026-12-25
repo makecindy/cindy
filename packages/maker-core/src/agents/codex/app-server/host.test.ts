@@ -708,6 +708,76 @@ describe('AppServerHost assistant text delta routing', () => {
   });
 });
 
+describe('AppServerHost MCP authorization', () => {
+  const start = async (transport: NotificationTransport) => {
+    const host = new AppServerHost({
+      createTransport: () => transport, logger, clientInfo: { name: 'cindy-test', version: '0.0.0' },
+    });
+    await host.ensureStarted();
+    return host;
+  };
+
+  it('forwards only a recovery or an explicit authorization failure to the owning thread', async () => {
+    const transport = new NotificationTransport();
+    const host = await start(transport);
+    const initialize = transport.lines.map(line => JSON.parse(line)).find(message => message.method === 'initialize');
+    expect(initialize.params.capabilities.optOutNotificationMethods).not.toContain('mcpServer/startupStatus/updated');
+    const mine = vi.fn();
+    const other = vi.fn();
+    host.subscribeThread('mine', { mcpServerStartupStatus: mine });
+    host.subscribeThread('other', { mcpServerStartupStatus: other });
+    const status = (threadId: string | null, state: string, failureReason: string | null = null) =>
+      transport.emit({ method: 'mcpServer/startupStatus/updated', params: { threadId, name: 'docs', status: state, failureReason } });
+    status('mine', 'starting');
+    status('mine', 'failed');
+    status('mine', 'failed', 'future');
+    status('mine', 'cancelled');
+    status(null, 'failed', 'reauthenticationRequired');
+    expect(mine).not.toHaveBeenCalled();
+    status('mine', 'failed', 'reauthenticationRequired');
+    status('mine', 'ready');
+    host.registerDescendantLineage('child', 'mine');
+    status('child', 'failed', 'reauthenticationRequired');
+    expect(mine.mock.calls.map(([params]) => params.status)).toEqual(['failed', 'ready']);
+    expect(other).not.toHaveBeenCalled();
+    await host.shutdown();
+  });
+
+  it('settles each login by its own id, including one that finished before the reply', async () => {
+    let next = 0;
+    const transport = new NotificationTransport(method => method === 'mcpServer/oauth/login'
+      ? { authorizationUrl: 'https://login.example/authorize', loginId: `login-${++next}` } : undefined);
+    const host = await start(transport);
+    const complete = (loginId: string, success: boolean) =>
+      transport.emit({ method: 'mcpServer/oauthLogin/completed', params: { name: 'docs', threadId: 'mine', loginId, success } });
+    const signal = new AbortController().signal;
+    const first = await host.startMcpLogin('mine', 'docs', 60_000, signal);
+    const second = await host.startMcpLogin('mine', 'docs', 60_000, signal);
+    complete('login-3', true);
+    complete('login-2', false);
+    complete('login-1', true);
+    await expect(Promise.all([first.completed, second.completed])).resolves.toEqual([true, false]);
+    await expect((await host.startMcpLogin('mine', 'docs', 60_000, signal)).completed).resolves.toBe(true);
+    const request = transport.lines.map(line => JSON.parse(line)).find(message => message.method === 'mcpServer/oauth/login');
+    expect(request.params).toEqual({ name: 'docs', threadId: 'mine', timeoutSecs: 60 });
+    await host.shutdown();
+  });
+
+  it('ends a pending login when it is cancelled or the process stops', async () => {
+    let next = 0;
+    const transport = new NotificationTransport(method => method === 'mcpServer/oauth/login'
+      ? { authorizationUrl: 'https://login.example/authorize', loginId: `login-${++next}` } : undefined);
+    const host = await start(transport);
+    const controller = new AbortController();
+    const cancelled = await host.startMcpLogin('mine', 'docs', 60_000, controller.signal);
+    controller.abort();
+    await expect(cancelled.completed).resolves.toBe(false);
+    const stopped = await host.startMcpLogin('mine', 'docs', 60_000, new AbortController().signal);
+    await host.shutdown();
+    await expect(stopped.completed).resolves.toBe(false);
+  });
+});
+
 describe('AppServerHost account rate limit fan-out', () => {
   it('drops only consecutive duplicate snapshots (keeping bucket order) and still replays the latest to late subscribers', async () => {
     const transport = new NotificationTransport();

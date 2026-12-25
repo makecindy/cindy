@@ -225,6 +225,8 @@ let mockCheckoutDirtyFiles = [
 ];
 let mockCheckoutStashes: Array<{ id: string; branch: string }> = [];
 let mockLastReceipt: { id: string; from: string; to: string; strategy: 'carry' | 'stash'; hadChanges: boolean } | null = null;
+let mockEngineMcpAuthWaiting = false;
+let mockEngineMcpAuthDismissed = false;
 const mockRestoredWorktreeSessions = new Set<string>();
 let mockRecentWorkdirs: Array<{ path: string; lastUsedAt: string; exists: boolean }> = [
   { path: '/Users/demo/Projects/orbit-garden-zh', lastUsedAt: ISO_NOW, exists: true },
@@ -1867,6 +1869,24 @@ async function visualMockInvoke<T = unknown>(
       }
       return { status: buildStatus() } as T;
     }
+    case 'engine-mcp-auth:list':
+      return { notices: mockEngineMcpAuthDismissed ? [] : [{
+        id: '0123456789abcdef0123456789abcdef',
+        service: 'design-docs',
+        engine: 'codex',
+        reason: 'expired',
+        state: mockEngineMcpAuthWaiting ? 'waiting' : 'needs-login',
+        action: mockEngineMcpAuthWaiting ? 'none' : 'login',
+        computer: null,
+        loginFailed: false,
+        sessionIds: ['ui-mock-showcase-review-zh', 'ui-mock-showcase-review-en'],
+      }] } as T;
+    case 'engine-mcp-auth:login':
+      mockEngineMcpAuthWaiting = true;
+      return { status: 'opened' } as T;
+    case 'engine-mcp-auth:dismiss':
+      mockEngineMcpAuthDismissed = true;
+      return { dismissed: true } as T;
     case 'worktree:restore-status': {
       const sid = String(args[0] ?? '');
       if (sid === 'ui-mock-showcase-review-zh' && !mockRestoredWorktreeSessions.has(sid)) {

@@ -22066,7 +22066,8 @@
             "connectGithub": "连接 GitHub",
             "openGithubPlugin": "打开 GitHub 插件",
             "openWorktreeCleanup": "前往处理",
-            "resolveWithAi": "让 AI 处理"
+            "resolveWithAi": "让 AI 处理",
+            "engineMcpLogin": "登录"
           },
           "automationSubscriptionLimitedUntilDesc": "订阅用量已达上限，预计 {{resetAt}} 重置。",
           "automationSubscriptionLimitedDesc": "订阅用量已达上限，可切换模型来源或等待重置。",
@@ -22099,6 +22100,24 @@
             "pluginEngine_other": "{{count}} 项插件引擎限制",
             "authExpired_other": "授权已失效 {{count}} 项",
             "execution_other": "运行失败 {{count}} 项"
+          },
+          "engineMcpAuth": {
+            "expiredTitle": "{{service}} 需要重新登录",
+            "requiredTitle": "{{service}} 需要登录",
+            "reopenTitle": "{{service}} 已登录",
+            "login": "{{engine}} 暂时用不了这个服务，在浏览器里登录后就能恢复。",
+            "loginOn": "登录页会在「{{computer}}」上打开，请到那台电脑完成登录。",
+            "loginFailed": "上次登录没有完成，可以再试一次。",
+            "loginFailedOn": "上次登录没有完成。可以再试一次，然后到「{{computer}}」上完成登录。",
+            "waiting": "请在浏览器里完成登录，完成后这条提示会自动消失。",
+            "waitingOn": "请到「{{computer}}」的浏览器里完成登录，完成后这条提示会自动消失。",
+            "reopen": "之前打开的任务还连不上这个服务，新开一个任务就能用。",
+            "reopenOn": "「{{computer}}」上之前打开的任务还连不上这个服务，新开一个任务就能用。",
+            "startTask": "任务运行时才能登录。请先在用到它的任务里发一条消息。",
+            "startTaskOn": "任务运行时才能登录。请先给「{{computer}}」上的任务发一条消息。",
+            "otherComputer": "请在运行任务的电脑上为 {{engine}} 登录这个服务，然后新开任务。",
+            "otherComputerOn": "请在「{{computer}}」上为 {{engine}} 登录这个服务，然后新开任务。",
+            "requestFailed": "没能开始登录，请稍后再试。"
           }
         }
       },

@@ -82,6 +82,7 @@ import {
   PLUGIN_COLLECTION,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   PR_REFS_CHANGED_CHANNEL,
+  ENGINE_MCP_AUTH_CHANGED_CHANNEL,
   PR_STATUS_CHANGED_CHANNEL,
   PROVIDER_GROUP_CHANGED_CHANNEL,
   PROTOCOL_VERSION,
@@ -571,6 +572,13 @@ export function subscribeRemoteComposerDraftChanged(
   remoteComposerDraftChangedListeners.add(listener);
   return () => { remoteComposerDraftChangedListeners.delete(listener); };
 }
+const remoteEngineMcpAuthChangedListeners = new Set<(deviceId: string) => void>();
+
+export function subscribeRemoteEngineMcpAuthChanged(listener: (deviceId: string) => void): () => void {
+  remoteEngineMcpAuthChangedListeners.add(listener);
+  return () => { remoteEngineMcpAuthChangedListeners.delete(listener); };
+}
+
 const remoteOrcaWorkerChangedListeners = new Set<(deviceId: string, leadSessionId: string) => void>();
 export function subscribeRemoteOrcaWorkerChanged(
   listener: (deviceId: string, leadSessionId: string) => void,
@@ -3673,6 +3681,12 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
       if (parsed) {
         notifyHomeSessionPrInvalidation(String(handlers.accountGeneration), env.src, parsed.sessionId);
       }
+    }
+    return;
+  }
+  if (push.channel === ENGINE_MCP_AUTH_CHANGED_CHANNEL) {
+    if (!isScopedPeer(env.src)) {
+      for (const listener of remoteEngineMcpAuthChangedListeners) listener(env.src);
     }
     return;
   }

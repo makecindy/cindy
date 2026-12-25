@@ -146,6 +146,7 @@ export interface HostAgentGraphOptions {
   onWorktreeChanged?: (sessionId: string) => void;
   isSessionInTurn?: (id: string) => boolean;
   resolveLocalMcpDuplicateChoices?: AgentDeps['resolveLocalMcpDuplicateChoices'];
+  openMcpAuthRuntime?: AgentDeps['openMcpAuthRuntime'];
   wakeSession?: (id: string, reason: string) => void;
   ensureProviderCatalog?: () => Promise<unknown>;
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
@@ -717,6 +718,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     ...PORTS_ONLY_CODEX_READS,
     ...PORTS_ONLY_PI_READS,
     resolveLocalMcpDuplicateChoices: options.resolveLocalMcpDuplicateChoices,
+    openMcpAuthRuntime: options.openMcpAuthRuntime,
     claudeHooks: undefined,
     claudeCommandGate,
     auth: withClaudeSkillPreparation(
@@ -783,6 +785,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         ...codexRuntimePorts,
         isCurrentCodexImport: input => isCurrentCodexImport(path.join(options.userDataDir, 'codex-home'), input),
         registerCodexDescendantMcpProbe: undefined,
+        openMcpAuthRuntime: options.openMcpAuthRuntime,
         createCodexAuthTokenReader: createHostCodexAuthTokenReader({
           codexAuthAdapter: codexAuth,
           readOneShotCreds: providerId => options.codexRuntime?.native.readOneShotCreds(providerId) ?? null,

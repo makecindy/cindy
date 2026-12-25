@@ -653,6 +653,7 @@ const fanOutRsbBrowserBridgeResourceEvent = createIpcFanOut('rsb-browser-bridge:
 const fanOutProcessMonitorSample = createIpcFanOut(PROCESS_MONITOR_SAMPLE_CHANNEL);
 const fanOutRsbBrowserBridgeTabOpRequest = createIpcFanOut('rsb-browser-bridge:tab-op-request');
 const fanOutGitContextChanged = createIpcFanOut('git-context:changed');
+const fanOutEngineMcpAuthChanged = createIpcFanOut('engine-mcp-auth:changed');
 const fanOutGitContextPrRefsChanged = createIpcFanOut('git-context:pr-refs-changed');
 const fanOutGitContextPrStatusChanged = createIpcFanOut('git-context:pr-status-changed');
 const fanOutGithubConnected = createIpcFanOut('git-context:github-connected');
@@ -4854,6 +4855,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cleanupCachedImages: (urls: string[]): Promise<void> =>
     ipcRenderer.invoke('image-cache:cleanup-files', urls),
 
+  engineMcpAuth: {
+    list: (): Promise<{ notices: import('@cindy/maker-shared/engine-mcp-auth').EngineMcpAuthNotice[] }> =>
+      ipcRenderer.invoke('engine-mcp-auth:list'),
+    login: (input: { id: string }): Promise<{ status: import('@cindy/maker-shared/engine-mcp-auth').EngineMcpAuthLoginStatus }> =>
+      ipcRenderer.invoke('engine-mcp-auth:login', input),
+    dismiss: (input: { id: string }): Promise<{ dismissed: boolean }> =>
+      ipcRenderer.invoke('engine-mcp-auth:dismiss', input),
+    onChanged: fanOutEngineMcpAuthChanged,
+  },
   worktreeRecycle: {
     list: (): Promise<WorktreeRecycleStatus[]> => ipcRenderer.invoke('worktree-recycle:list'),
     control: (input: WorktreeRecycleAction): Promise<void> =>

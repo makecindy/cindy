@@ -22435,7 +22435,8 @@
             "connectGithub": "Ligar GitHub",
             "openGithubPlugin": "Abrir plugin GitHub",
             "openWorktreeCleanup": "Gerir limpeza",
-            "resolveWithAi": "Resolver com IA"
+            "resolveWithAi": "Resolver com IA",
+            "engineMcpLogin": "Iniciar sessão"
           },
           "automationSubscriptionLimitedUntilDesc": "Limite de utilização da subscrição atingido. Reposição prevista: {{resetAt}}.",
           "automationSubscriptionLimitedDesc": "Limite de utilização da subscrição atingido. Troque a fonte de modelo ou aguarde a reposição.",
@@ -22506,6 +22507,24 @@
             "execution_many": "{{count}} falhas de execução",
             "execution_one": "{{count}} falha de execução",
             "execution_other": "{{count}} falhas de execução"
+          },
+          "engineMcpAuth": {
+            "expiredTitle": "{{service}}: inicie sessão novamente",
+            "requiredTitle": "{{service}}: é necessário iniciar sessão",
+            "reopenTitle": "{{service}}: sessão iniciada",
+            "login": "O {{engine}} não pode utilizar este serviço até iniciar sessão no navegador.",
+            "loginOn": "A página de início de sessão abre em “{{computer}}”. Conclua o início de sessão nesse computador.",
+            "loginFailed": "O último início de sessão não foi concluído. Pode tentar novamente.",
+            "loginFailedOn": "O último início de sessão não foi concluído. Tente novamente e conclua em “{{computer}}”.",
+            "waiting": "Conclua o início de sessão no navegador. Depois, este aviso desaparece.",
+            "waitingOn": "Conclua o início de sessão no navegador de “{{computer}}”. Depois, este aviso desaparece.",
+            "reopen": "As tarefas que já estavam abertas ainda não acedem a este serviço. Funciona numa nova tarefa.",
+            "reopenOn": "As tarefas que já estavam abertas em “{{computer}}” ainda não acedem a este serviço. Funciona numa nova tarefa.",
+            "startTask": "Só pode entrar no serviço enquanto uma tarefa está em execução. Envie primeiro uma mensagem numa tarefa que utilize este serviço.",
+            "startTaskOn": "Só pode entrar no serviço enquanto uma tarefa está em execução. Envie primeiro uma mensagem à tarefa em “{{computer}}”.",
+            "otherComputer": "Entre neste serviço para o {{engine}} no computador que executa a tarefa e crie uma nova tarefa.",
+            "otherComputerOn": "Entre neste serviço para o {{engine}} em “{{computer}}” e crie uma nova tarefa.",
+            "requestFailed": "Não foi possível começar o início de sessão. Tente mais tarde."
           }
         }
       },

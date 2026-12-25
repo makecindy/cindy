@@ -766,6 +766,7 @@ import { SessionTailBanner } from '@/session/SessionTailBanner';
 import { SessionPrStrip, useSessionPrStrip } from '@/session/SessionPrStrip';
 import { ComposerPrButton } from '@/session/ComposerPrButton';
 import { prCapsuleKind, prCapsuleSummary } from '@/session/sessionPrStripModel';
+import { EngineMcpAuthNotice } from '@/session/EngineMcpAuthNotice';
 import { WorktreeRestoreBanner } from '@/session/WorktreeRestoreBanner';
 import { sessionWorktreeInfo } from '@/session/sessionWorktree';
 import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
@@ -14970,6 +14971,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                             online={canUseRemoteSessionControls}
                             hasWorktree={Boolean(currentSession?.worktreePath || (currentSession ? sessionWorktreeInfo(currentSession) : null))}
                             recheckKey={worktreeRestoreRecheckKey(inputProjection.error, inputProjection.recovery)}
+                          />
+                        ) : null}
+                        {deviceId && sessionId && !isSharedTaskPeer(deviceId) ? (
+                          <EngineMcpAuthNotice
+                            deviceId={deviceId}
+                            deviceName={deviceName}
+                            sessionId={sessionId}
+                            online={canUseRemoteSessionControls}
                           />
                         ) : null}
                         {tailBannerState ? (

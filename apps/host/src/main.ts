@@ -411,6 +411,9 @@ import type { createHostToolService } from './agent/host-tools.js';
 import type { createHostConfirmations } from './host-confirmations.js';
 import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { createHostMcpDuplicateChoices } from './agent/mcp-duplicate-choices.js';
+import { AdmissionError } from '@cindy/maker-core/handover-gate';
+import { createEngineMcpAuthService } from '../../desktop/src/main/engine-mcp-auth/engineMcpAuthService.js';
+import { ENGINE_MCP_AUTH_CHANGED_CHANNEL } from '@cindy/device-link';
 import { toolAutoReviewAction } from '@cindy/maker-core';
 import { GhostGrantConfirmBridge } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import { getGhostCard, listGhostCardsBySession } from '../../desktop/src/main/cindy-brain/cardStoreDb.js';
@@ -1444,6 +1447,18 @@ let ownerMcpDuplicates: ReturnType<typeof createHostMcpDuplicateChoices> | null 
 let readBotModelSelectionForMcp: ((
   config: Record<string, unknown>,
 ) => Promise<{ chain: import('../../desktop/src/shared/botModelChain.js').BotModelRoute[]; followsCindyDefault: boolean }>) | null = null;
+const engineMcpAuth = createEngineMcpAuthService({
+  canOpenBrowser: () => process.platform !== 'linux' || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY),
+  openExternal: url => openSystemBrowser(url),
+  sshHostName: () => null,
+  assertWritable: () => { if (inputQueue.isHeldForDesktop()) throw new AdmissionError('WRITER_STILL_RUNNING'); },
+  holdGeneration: () => inputQueue.profileHoldGeneration(),
+  publish: () => {
+    if (isAppSessionBoundaryPending()) return;
+    eventHub.publish({ type: 'plugin_push', channel: ENGINE_MCP_AUTH_CHANGED_CHANNEL, payload: {},
+      ownerStamp: getActiveDataOwnerPushStamp() });
+  },
+});
 let pluginManager: ReturnType<typeof createHostGhostManager> | null = null;
 let hostTools: ReturnType<typeof createHostToolService> | null = null;
 let hostConfirmations: ReturnType<typeof createHostConfirmations> | null = null;
@@ -2414,6 +2429,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       getGhostRosterPrompt: pluginGateway.rosterPrompt,
       readInstalledPlugins: pluginGateway.installedPlugins,
       resolveLocalMcpDuplicateChoices: ownerMcpDuplicates.resolveLocalMcpDuplicateChoices,
+      openMcpAuthRuntime: engineMcpAuth.openRuntime,
       getManagedSkills: pluginGateway.managedSkills,
       resolveProviderRoute: createProviderRouteResolver({
         catalog: () => listProviders({ gateway, ownerId }),
@@ -4173,6 +4189,7 @@ const refreshMcpHarnesses = createHostMcpHarnessRefresher({
   },
 });
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
+  engineMcpAuth,
   ...liveRuntime.ports,
   broadcastMcpChanged, refreshMcpHarnesses, setupPluginLifecycle: wave4.setupMarketLifecycle,
   hostMemorySettings: hostMemorySettings.memorySettings,
@@ -6759,6 +6776,7 @@ function startDeviceLink(): void {
     onProjectTaskStatus: (sessionId, status) => {
       eventHub.publish({ type: 'session_changed', sessionId, status, patch: { status } });
     },
+    engineMcpAuth,
     preparePiSkillRuntime: (id, workingDir, route) => {
       const assertPreparationCurrent = inputQueue.capturePiSkillPreparation(id);
       return inputQueue.preparePiSkillRuntime(id, workingDir, {
@@ -6951,6 +6969,7 @@ const runStop = (owner: HostStopOwner) => {
   authClosed = true;
   loginFlow.dispose();
   hostAssemblyContext.accountRestoredNotice.dispose();
+  engineMcpAuth.dispose();
   endAuthRefreshes();
   let releaseOwnerBoundary = () => {};
   const shutdown = () => finishHostShutdown(ownerBoundary, server, {

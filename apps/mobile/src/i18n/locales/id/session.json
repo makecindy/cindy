@@ -1313,5 +1313,20 @@
     "switchBranchTitle": "Beralih branch",
     "confirmSwitch": "Beralih branch",
     "useWorktreeDescription": "Mulai di {{branch}} dalam worktree terpisah tanpa menyentuh perubahan saat ini"
+  },
+  "engineMcpAuth": {
+    "expiredTitle": "{{service}} perlu login ulang",
+    "requiredTitle": "{{service}} perlu login",
+    "reopenTitle": "{{service}} sudah login",
+    "loginOn": "Halaman login terbuka di “{{computer}}”. Selesaikan login di komputer tersebut.",
+    "loginFailedOn": "Login terakhir belum selesai. Coba lagi, lalu selesaikan di “{{computer}}”.",
+    "waitingOn": "Selesaikan login di browser pada “{{computer}}”. Setelah itu pemberitahuan ini akan hilang.",
+    "reopenOn": "Tugas yang sudah terbuka di “{{computer}}” belum bisa mengakses layanan ini. Buat tugas baru untuk memakainya.",
+    "startTaskOn": "Login hanya bisa dilakukan saat tugas berjalan. Kirim pesan dulu ke tugas di “{{computer}}”.",
+    "otherComputerOn": "Login ke layanan ini untuk {{engine}} di “{{computer}}”, lalu buat tugas baru.",
+    "requestFailed": "Login tidak bisa dimulai. Coba lagi nanti.",
+    "button": "Login",
+    "dismiss": "Tutup pemberitahuan login",
+    "more": "Layanan lain yang perlu ditangani: {{count}}"
   }
 }

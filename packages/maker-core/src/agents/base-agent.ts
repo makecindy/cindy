@@ -864,6 +864,7 @@ export interface AgentDeps {
 
   toolLoopReviewer?: import('./shared/tool-loop-review.js').ToolLoopReviewer;
 
+  openMcpAuthRuntime?: import('./shared/mcp-auth.js').OpenMcpAuthRuntime;
   withCodexMcpDiscoveryContext?: <T>(
     args: Pick<CodexMcpThreadContextArgs, 'sessionId' | 'sessionInstanceId' | 'workingDir' | 'vendorOptions' | 'remoteHostId'>,
     run: () => Promise<T>,

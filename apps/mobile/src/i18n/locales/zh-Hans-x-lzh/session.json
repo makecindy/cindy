@@ -1313,5 +1313,20 @@
     "switchBranchTitle": "易分支",
     "confirmSwitch": "易分支",
     "useWorktreeDescription": "于独立 worktree 依 {{branch}} 启之，不扰今之未呈改动"
+  },
+  "engineMcpAuth": {
+    "expiredTitle": "{{service}} 须重登",
+    "requiredTitle": "{{service}} 须登入",
+    "reopenTitle": "{{service}} 已登入",
+    "loginOn": "登入之页将启于「{{computer}}」，请就彼机毕之。",
+    "loginFailedOn": "前次登入未成。可再试，而后就「{{computer}}」毕之。",
+    "waitingOn": "请就「{{computer}}」之浏览器毕其登入，既毕，此告自隐。",
+    "reopenOn": "「{{computer}}」上先启之差事犹未能连此服务，新启一差事即可用。",
+    "startTaskOn": "差事行时方可登入。请先向「{{computer}}」之差事发一言。",
+    "otherComputerOn": "请于「{{computer}}」为 {{engine}} 登入此服务，而后新启差事。",
+    "requestFailed": "登入未能始，请稍后再试。",
+    "button": "登入",
+    "dismiss": "阖登入之告",
+    "more": "另有 {{count}} 服务亦待处置。"
   }
 }

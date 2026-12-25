@@ -22066,7 +22066,8 @@
             "connectGithub": "连接 GitHub",
             "openGithubPlugin": "启 GitHub 法器",
             "openWorktreeCleanup": "前往处治",
-            "resolveWithAi": "交 AI 处治"
+            "resolveWithAi": "交 AI 处治",
+            "engineMcpLogin": "登入"
           },
           "automationSubscriptionLimitedUntilDesc": "订阅用量已罄，约于 {{resetAt}} 复原。",
           "automationSubscriptionLimitedDesc": "订阅用量已罄，可易模型之源，或候其复原。",
@@ -22099,6 +22100,24 @@
             "pluginEngine_other": "法器引擎受限 {{count}} 桩",
             "authExpired_other": "授权已失 {{count}} 桩",
             "execution_other": "行而未成 {{count}} 桩"
+          },
+          "engineMcpAuth": {
+            "expiredTitle": "{{service}} 须重登",
+            "requiredTitle": "{{service}} 须登入",
+            "reopenTitle": "{{service}} 已登入",
+            "login": "{{engine}} 暂不能用此服务，于浏览器登入即复。",
+            "loginOn": "登入之页将启于「{{computer}}」，请就彼机毕之。",
+            "loginFailed": "前次登入未成，可再试。",
+            "loginFailedOn": "前次登入未成。可再试，而后就「{{computer}}」毕之。",
+            "waiting": "请于浏览器毕其登入，既毕，此告自隐。",
+            "waitingOn": "请就「{{computer}}」之浏览器毕其登入，既毕，此告自隐。",
+            "reopen": "先启之差事犹未能连此服务，新启一差事即可用。",
+            "reopenOn": "「{{computer}}」上先启之差事犹未能连此服务，新启一差事即可用。",
+            "startTask": "差事行时方可登入。请先于所用之差事发一言。",
+            "startTaskOn": "差事行时方可登入。请先向「{{computer}}」之差事发一言。",
+            "otherComputer": "请于行差事之机为 {{engine}} 登入此服务，而后新启差事。",
+            "otherComputerOn": "请于「{{computer}}」为 {{engine}} 登入此服务，而后新启差事。",
+            "requestFailed": "登入未能始，请稍后再试。"
           }
         }
       },

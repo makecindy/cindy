@@ -22166,7 +22166,8 @@
             "connectGithub": "Hubungkan GitHub",
             "openGithubPlugin": "Buka plugin GitHub",
             "openWorktreeCleanup": "Kelola pembersihan",
-            "resolveWithAi": "Atasi dengan AI"
+            "resolveWithAi": "Atasi dengan AI",
+            "engineMcpLogin": "Login"
           },
           "automationSubscriptionLimitedUntilDesc": "Batas pemakaian langganan tercapai. Perkiraan waktu kuota direset: {{resetAt}}.",
           "automationSubscriptionLimitedDesc": "Batas pemakaian langganan tercapai. Ganti sumber model atau tunggu kuota direset.",
@@ -22199,6 +22200,24 @@
             "pluginEngine_other": "{{count}} batasan mesin plugin",
             "authExpired_other": "{{count}} dengan otorisasi kedaluwarsa",
             "execution_other": "{{count}} gagal berjalan"
+          },
+          "engineMcpAuth": {
+            "expiredTitle": "{{service}} perlu login ulang",
+            "requiredTitle": "{{service}} perlu login",
+            "reopenTitle": "{{service}} sudah login",
+            "login": "{{engine}} belum bisa memakai layanan ini sampai Anda login di browser.",
+            "loginOn": "Halaman login terbuka di “{{computer}}”. Selesaikan login di komputer tersebut.",
+            "loginFailed": "Login terakhir belum selesai. Anda bisa mencoba lagi.",
+            "loginFailedOn": "Login terakhir belum selesai. Coba lagi, lalu selesaikan di “{{computer}}”.",
+            "waiting": "Selesaikan login di browser. Setelah itu pemberitahuan ini akan hilang.",
+            "waitingOn": "Selesaikan login di browser pada “{{computer}}”. Setelah itu pemberitahuan ini akan hilang.",
+            "reopen": "Tugas yang sudah terbuka belum bisa mengakses layanan ini. Buat tugas baru untuk memakainya.",
+            "reopenOn": "Tugas yang sudah terbuka di “{{computer}}” belum bisa mengakses layanan ini. Buat tugas baru untuk memakainya.",
+            "startTask": "Login hanya bisa dilakukan saat tugas berjalan. Kirim pesan dulu di tugas yang memakai layanan ini.",
+            "startTaskOn": "Login hanya bisa dilakukan saat tugas berjalan. Kirim pesan dulu ke tugas di “{{computer}}”.",
+            "otherComputer": "Login ke layanan ini untuk {{engine}} di komputer yang menjalankan tugas, lalu buat tugas baru.",
+            "otherComputerOn": "Login ke layanan ini untuk {{engine}} di “{{computer}}”, lalu buat tugas baru.",
+            "requestFailed": "Login tidak bisa dimulai. Coba lagi nanti."
           }
         }
       },

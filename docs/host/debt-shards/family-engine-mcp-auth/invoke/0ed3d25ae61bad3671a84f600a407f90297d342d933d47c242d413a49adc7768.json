@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "engine-mcp-auth:dismiss",
+  "row": "| `engine-mcp-auth:dismiss` | invoke | contract | — | 0 | `engine-mcp-auth/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

@@ -1,5 +1,6 @@
 import {
   PR_REFS_CHANGED_CHANNEL,
+  ENGINE_MCP_AUTH_CHANGED_CHANNEL,
   PR_STATUS_CHANGED_CHANNEL,
   type PushOwnerStamp,
 } from '@cindy/device-link';
@@ -47,6 +48,8 @@ export function latestStatePushKey(channel: string, payload: unknown): string | 
       const key = prStatusPushKey(payload);
       return key ? `${channel}#${key}` : null;
     }
+    case ENGINE_MCP_AUTH_CHANGED_CHANNEL:
+      return channel;
     case PR_REFS_CHANGED_CHANNEL:
     case 'usage:session-tokens-changed':
     case 'usage:session-spend-changed': {

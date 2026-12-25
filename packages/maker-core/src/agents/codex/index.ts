@@ -23,6 +23,7 @@ import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
 import { hasLinkedCodexSessions } from './linked-sessions.js';
+import { MCP_AUTH_LOGIN_TIMEOUT_MS, describeMcpAuthConnection, type McpAuthRuntime, type McpAuthServerState } from '../shared/mcp-auth.js';
 import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
 import {
   canonicalMcpFingerprint,
@@ -12384,7 +12385,37 @@ assertRouteCurrent();
       }
     };
 
+    let mcpAuthRuntime: McpAuthRuntime | undefined;
+    const observesMcpAuth = !!opts.sessionId && !hardReadOnly && !hosted && !opts[LOCAL_AGENT_CLIENT]
+      && !isolatedBotProfile(opts.botRuntimeProfile);
+    const reportMcpAuth = (serverName: string, state: McpAuthServerState): void => {
+      if (!observesMcpAuth || closed || serverName === CODEX_APPS_MCP_SERVER_NAME
+        || Object.keys(readSessionMcpConfig()).some(key => key.startsWith(`mcp_servers.${serverName}.`))) return;
+      mcpAuthRuntime ??= this.deps.openMcpAuthRuntime?.({
+        sessionId: opts.sessionId!,
+        engine: 'codex',
+        workingDir: opts.workingDir,
+        ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
+        processKey: host,
+        resolveConnection: async name => {
+          const response = await host.request<{ config?: Record<string, unknown> }>(
+            Method.ConfigRead, { cwd: opts.workingDir, includeLayers: false },
+            { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
+          );
+          return describeMcpAuthConnection(asRecord(asRecord(response.config).mcp_servers)[name], sessionCodexHome);
+        },
+        ...(opts.remoteHostId ? {} : {
+          startLogin: (name: string, signal: AbortSignal) =>
+            host.startMcpLogin(threadId, name, MCP_AUTH_LOGIN_TIMEOUT_MS, signal),
+        }),
+      });
+      mcpAuthRuntime?.report(serverName, state);
+    };
+
     const handlers: ThreadEventHandlers = {
+      mcpServerStartupStatus: (params) => {
+        if (params.threadId === threadId) reportMcpAuth(params.name, params.status === 'ready' ? 'ready' : 'expired');
+      },
       hostForcedRetire: ({ reason }) => {
         sessionHostForceRetired = true;
         subscriptionInvalidatedByTransport = false;
@@ -14531,6 +14562,7 @@ assertRouteCurrent();
       },
 
       async close() {
+        mcpAuthRuntime?.close();
         await closeSessionHandle();
         await retireSingleSessionHost();
       },

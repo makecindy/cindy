@@ -1329,5 +1329,20 @@
     "switchBranchTitle": "Mudar de ramo",
     "confirmSwitch": "Mudar de ramo",
     "useWorktreeDescription": "Iniciar em {{branch}} num worktree isolado sem tocar nas alterações atuais"
+  },
+  "engineMcpAuth": {
+    "expiredTitle": "{{service}}: inicie sessão novamente",
+    "requiredTitle": "{{service}}: é necessário iniciar sessão",
+    "reopenTitle": "{{service}}: sessão iniciada",
+    "loginOn": "A página de início de sessão abre em “{{computer}}”. Conclua o início de sessão nesse computador.",
+    "loginFailedOn": "O último início de sessão não foi concluído. Tente novamente e conclua em “{{computer}}”.",
+    "waitingOn": "Conclua o início de sessão no navegador de “{{computer}}”. Depois, este aviso desaparece.",
+    "reopenOn": "As tarefas que já estavam abertas em “{{computer}}” ainda não acedem a este serviço. Funciona numa nova tarefa.",
+    "startTaskOn": "Só pode entrar no serviço enquanto uma tarefa está em execução. Envie primeiro uma mensagem à tarefa em “{{computer}}”.",
+    "otherComputerOn": "Entre neste serviço para o {{engine}} em “{{computer}}” e crie uma nova tarefa.",
+    "requestFailed": "Não foi possível começar o início de sessão. Tente mais tarde.",
+    "button": "Iniciar sessão",
+    "dismiss": "Fechar aviso de início de sessão",
+    "more": "Outros serviços que precisam de atenção: {{count}}"
   }
 }

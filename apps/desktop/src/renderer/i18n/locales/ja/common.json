@@ -22066,7 +22066,8 @@
             "connectGithub": "GitHub を接続",
             "openGithubPlugin": "GitHub プラグインを開く",
             "openWorktreeCleanup": "クリーンアップを管理",
-            "resolveWithAi": "AI で解決"
+            "resolveWithAi": "AI で解決",
+            "engineMcpLogin": "ログイン"
           },
           "automationSubscriptionLimitedUntilDesc": "サブスクリプションの利用上限に達しました。リセット予定: {{resetAt}}。",
           "automationSubscriptionLimitedDesc": "サブスクリプションの利用上限に達しました。モデルソースを切り替えるかリセットをお待ちください。",
@@ -22099,6 +22100,24 @@
             "pluginEngine_other": "{{count}} 件のプラグインエンジン制限",
             "authExpired_other": "承認期限切れ {{count}} 件",
             "execution_other": "実行失敗 {{count}} 件"
+          },
+          "engineMcpAuth": {
+            "expiredTitle": "{{service}} への再ログインが必要です",
+            "requiredTitle": "{{service}} へのログインが必要です",
+            "reopenTitle": "{{service}} にログインしました",
+            "login": "ブラウザでログインするまで、{{engine}} はこのサービスを使えません。",
+            "loginOn": "ログインページは「{{computer}}」で開きます。そのパソコンでログインを完了してください。",
+            "loginFailed": "前回のログインは完了していません。もう一度お試しください。",
+            "loginFailedOn": "前回のログインは完了していません。もう一度試して、「{{computer}}」で完了してください。",
+            "waiting": "ブラウザでログインを完了してください。完了するとこの通知は消えます。",
+            "waitingOn": "「{{computer}}」のブラウザでログインを完了してください。完了するとこの通知は消えます。",
+            "reopen": "すでに開いているタスクはまだこのサービスに接続できません。新しいタスクで使えます。",
+            "reopenOn": "「{{computer}}」ですでに開いているタスクはまだこのサービスに接続できません。新しいタスクで使えます。",
+            "startTask": "ログインできるのはタスクの実行中だけです。先にこのサービスを使うタスクでメッセージを送信してください。",
+            "startTaskOn": "ログインできるのはタスクの実行中だけです。先に「{{computer}}」のタスクにメッセージを送信してください。",
+            "otherComputer": "タスクを実行しているパソコンで {{engine}} からこのサービスにログインし、新しいタスクを開始してください。",
+            "otherComputerOn": "「{{computer}}」で {{engine}} からこのサービスにログインし、新しいタスクを開始してください。",
+            "requestFailed": "ログインを開始できませんでした。しばらくしてからお試しください。"
           }
         }
       },

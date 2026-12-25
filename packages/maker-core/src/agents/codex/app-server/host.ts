@@ -1,3 +1,4 @@
+import type { McpAuthLogin } from '../../shared/mcp-auth.js';
 import { randomUUID } from 'node:crypto';
 
 import type { Logger } from '../../../interfaces/logger.js';
@@ -50,7 +51,13 @@ import {
   type ItemGuardianApprovalReviewCompletedNotification,
   type GuardianWarningNotification,
   type WarningNotification,
+  type McpServerStartupStatusNotification,
+  type McpServerOauthLoginResponse,
+  type McpServerOauthLoginCompletedNotification,
 } from './protocol.js';
+
+const MCP_STARTUP_STATUS_METHOD = 'mcpServer/startupStatus/updated';
+const MCP_LOGIN_COMPLETED_METHOD = 'mcpServer/oauthLogin/completed';
 
 const SUBSCRIBED_METHODS = [
   'thread/started',
@@ -67,6 +74,7 @@ const SUBSCRIBED_METHODS = [
   'item/reasoning/summaryPartAdded',
   'item/reasoning/textDelta',
   'account/rateLimits/updated',
+  MCP_STARTUP_STATUS_METHOD,
   'thread/status/changed',
   'thread/settings/updated',
   'serverRequest/resolved',
@@ -82,7 +90,6 @@ const NOTIFICATIONS_TO_OPT_OUT = [
   'item/plan/delta',
   'item/commandExecution/outputDelta',
   'item/fileChange/outputDelta',
-  'mcpServer/startupStatus/updated',
   'remoteControl/status/changed',
   'item/commandExecution/terminalInteraction',
 ];
@@ -123,6 +130,7 @@ export interface ThreadEventHandlers {
   turnDiffUpdated?: (params: TurnDiffUpdatedNotification['params']) => void;
   tokenUsageUpdated?: (params: ThreadTokenUsageUpdatedNotification['params']) => void;
   itemStarted?: (params: ItemStartedNotification['params']) => void;
+  mcpServerStartupStatus?: (params: McpServerStartupStatusNotification['params']) => void;
   itemUpdated?: (params: ItemUpdatedNotification['params']) => void;
   itemCompleted?: (params: ItemCompletedNotification['params']) => void;
   itemOmitted?: (params: ItemOmittedParams) => void;
@@ -259,6 +267,8 @@ interface ThreadResumeClaim {
 type ThreadResumeOwnership = (() => boolean) & { owner?: object };
 
 export class AppServerHost {
+  private readonly mcpLoginWaiters = new Map<string, (success: boolean) => void>();
+  private readonly completedMcpLogins = new Map<string, boolean>();
   private readonly externalAuth: CodexExternalAuthSession | undefined;
   private readonly connectionId = randomUUID();
   private readonly logger: Logger;
@@ -602,6 +612,10 @@ export class AppServerHost {
         this.routeNotification(method, params);
       });
     }
+
+    client.onNotification(MCP_LOGIN_COMPLETED_METHOD, (params) => {
+      if (this.client === client) this.settleMcpLogin(params as McpServerOauthLoginCompletedNotification['params']);
+    });
 
     client.setRequestHandler(Method.CommandExecutionRequestApproval, async (rawParams, meta) => {
       const params = rawParams as CommandExecutionRequestApprovalParams;
@@ -1119,6 +1133,7 @@ export class AppServerHost {
       this.shutdownPromise = shutdownPromise;
       this.startPromise = null;
       this.mcpToolAvailability.clear();
+      this.cancelMcpLogins();
       this.subscribers.clear();
       for (const current of this.threadResumeOwners.values()) {
         for (let claim: ThreadResumeClaim | undefined = current; claim; claim = claim.previous) {
@@ -1292,7 +1307,54 @@ export class AppServerHost {
     };
   }
 
+  async startMcpLogin(threadId: string, name: string, timeoutMs: number, signal: AbortSignal): Promise<McpAuthLogin> {
+    signal.throwIfAborted();
+    const client = this.client;
+    const response = await this.request<McpServerOauthLoginResponse>(Method.McpServerOauthLogin, {
+      name, threadId, timeoutSecs: Math.ceil(timeoutMs / 1000),
+    });
+    signal.throwIfAborted();
+    if (this.client !== client || !response.loginId) throw new Error('Codex MCP login is no longer current');
+    const early = this.completedMcpLogins.get(response.loginId);
+    this.completedMcpLogins.delete(response.loginId);
+    const completed = early !== undefined ? Promise.resolve(early) : new Promise<boolean>(resolve => {
+      const finish = (success: boolean) => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', cancel);
+        this.mcpLoginWaiters.delete(response.loginId);
+        resolve(success);
+      };
+      const cancel = () => finish(false);
+      const timer = setTimeout(cancel, timeoutMs + 5_000);
+      timer.unref?.();
+      signal.addEventListener('abort', cancel, { once: true });
+      this.mcpLoginWaiters.set(response.loginId, finish);
+    });
+    return { authorizationUrl: response.authorizationUrl, completed };
+  }
+
+  private settleMcpLogin(params: McpServerOauthLoginCompletedNotification['params']): void {
+    if (typeof params?.loginId !== 'string') return;
+    const finish = this.mcpLoginWaiters.get(params.loginId);
+    if (finish) finish(params.success === true);
+    else {
+      this.completedMcpLogins.set(params.loginId, params.success === true);
+      const oldest = this.completedMcpLogins.keys().next().value;
+      if (this.completedMcpLogins.size > 8 && oldest !== undefined) this.completedMcpLogins.delete(oldest);
+    }
+  }
+
+  private cancelMcpLogins(): void {
+    for (const finish of [...this.mcpLoginWaiters.values()]) finish(false);
+    this.completedMcpLogins.clear();
+  }
+
   private routeNotification(method: string, params: unknown): void {
+    if (method === MCP_STARTUP_STATUS_METHOD) {
+      const { threadId, status, failureReason } = params as McpServerStartupStatusNotification['params'];
+      const conclusive = status === 'ready' || (status === 'failed' && failureReason === 'reauthenticationRequired');
+      if (!threadId || !conclusive || (this.lineageRoots.get(threadId) ?? threadId) !== threadId) return;
+    }
     if (method === 'account/rateLimits/updated') {
       const p = params as AccountRateLimitsUpdatedNotification['params'];
       const limitKey = p.rateLimits?.limitId;
@@ -1619,6 +1681,7 @@ export class AppServerHost {
     let fn: ((p: never) => void) | undefined;
     switch (method) {
       case 'thread/started': fn = handlers.threadStarted as (p: never) => void; break;
+      case MCP_STARTUP_STATUS_METHOD: fn = handlers.mcpServerStartupStatus as (p: never) => void; break;
       case 'turn/started': fn = handlers.turnStarted as (p: never) => void; break;
       case 'turn/completed': fn = handlers.turnCompleted as (p: never) => void; break;
       case 'turn/diff/updated': fn = handlers.turnDiffUpdated as (p: never) => void; break;

@@ -1432,6 +1432,8 @@ describe('[6] 帧数削减度量', () => {
     __testing.forwardPush('usage:session-tokens-changed', { sessionId: 's1', totalTokens: 250 });
     __testing.forwardPush('usage:session-spend-changed', { sessionId: 's1', totalCostUsd: 1.5 });
     __testing.forwardPush('git-context:pr-refs-changed', { sessionId: 's1' }, stamp);
+    __testing.forwardPush('engine-mcp-auth:changed', {}, stamp);
+    __testing.forwardPush('engine-mcp-auth:changed', {}, stamp);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(h.sent).toEqual([]);
 
@@ -1450,6 +1452,7 @@ describe('[6] 帧数削减度量', () => {
     expect(h.sent.filter((p) => p.channel === 'git-context:pr-refs-changed').map((p) => p.payload)).toEqual([
       { sessionId: 's1' },
     ]);
+    expect(h.sent.filter((p) => p.channel === 'engine-mcp-auth:changed').map((p) => p.payload)).toEqual([{}]);
     __testing.forwardPush('git-context:pr-status-changed', { invalid: true }, stamp);
     expect(h.sent.filter((p) => p.channel === 'git-context:pr-status-changed').map((p) => p.payload)).toEqual([
       { owner: 'makecindy', repo: 'cindy', prNumber: 42, state: 'merged', title: 'new' },

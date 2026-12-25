@@ -101,7 +101,8 @@ type HostWiringServices =
   & Wave4SessionToolsServices
   & Wave4SshServices
   & Wave4WorkerLifecycleServices
-  & WorkspaceMaintenanceServices;
+  & WorkspaceMaintenanceServices
+  & Pick<HostAssemblySources, 'engineMcpAuth'>;
 
 export function hostAssemblySources(ports: HostWiringServices): HostAssemblySources {
   return {
@@ -115,6 +116,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireProfileModels(ports),
     ...wireCore(ports),
     ...wireAccountRestoredNotice(ports),
+    engineMcpAuth: ports.engineMcpAuth,
     ...wireAccountsCompanions(ports),
     ...wireAnalytics(ports),
     ...wireCatalogsCredentials(ports),

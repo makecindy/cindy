@@ -6,6 +6,7 @@ export { families as databaseMaintenance } from './database-maintenance.js';
 export { families as deviceLinkReads } from './device-link-reads.js';
 export { families as deviceLinkSettingsObservation } from './device-link-settings-observation.js';
 export { families as devicesOrca } from './devices-orca.js';
+export { families as engineMcpAuth } from './engine-mcp-auth.js';
 export { families as imConnections } from './im-connections.js';
 export { families as imHookReads } from './im-hook-reads.js';
 export { families as im } from './im.js';

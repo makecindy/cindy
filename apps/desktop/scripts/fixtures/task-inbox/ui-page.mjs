@@ -62,6 +62,9 @@ export default {
     'health-worktree-locked': {
       about: 'Paused worktree cleanup blocked by a Git lock file names the cause and recovery guidance',
     },
+    'health-service-login': {
+      about: 'Services that need login: one-click login, reopen a task, and login on another computer without a button',
+    },
     'health-automation-quota': {
       about: 'Blocked automations surface shared subscription quota cause, earliest reset time, and one-click Resolve with AI action',
     },
@@ -142,6 +145,17 @@ export default {
         await page.locator('[data-inbox-scroller]').getAttribute('data-last-health-action'),
         'github:connect',
       );
+      return;
+    }
+    if (ui.case === 'health-service-login') {
+      const strip = page.getByTestId('inbox-environment-health');
+      await strip.waitFor();
+      await ui.capture('collapsed');
+      await strip.getByRole('button').first().click();
+      const login = strip.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.health.actions.engineMcpLogin'), exact: true });
+      await login.waitFor();
+      assert.equal(await login.count(), 1);
+      await ui.capture('health-service-login');
       return;
     }
     if (ui.case === 'health-worktree-missing') {

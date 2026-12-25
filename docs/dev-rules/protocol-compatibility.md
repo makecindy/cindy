@@ -438,6 +438,13 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - Desktop 嵌入模式与 Node Host（含客户端模式本地窗口转发）同步接入两通道推送，由 `createPrStatusBroadcastGate` 按内容摘要去重，profile hold 期间不外发；Desktop 远控 `PrRefsContext` 与 Mobile `DeviceLinkContext` / `homeSessionPrStore` 收到后按账号与 `observedAt` 防倒退立即同步本地 PR 缓存、会话底部 PR 条与消息内 PR 插件卡。
 - 旧被控端不发送这两条推送时，新控制端继续沿用既有轮询与同屏插件卡联动同步；旧控制端不认识这两条推送通道时安全忽略，行为不变。自建中转按原通道透传，不新增 invoke 通道、relay 帧或数据库迁移。
 
+## 引擎 MCP 服务登录提示（`engine-mcp-auth:list` / `login` / `dismiss` / `changed`）
+
+- 同账号 Device Link 新增三个调用通道和一个推送通道，追加进白名单。`list` 无参数，返回 `{ notices }`；`login` 收 `{ id, sessionId? }`，返回 `{ status }`；`dismiss` 收 `{ id }`，返回 `{ dismissed }`。`changed` 载荷为 `{}`，归属 `sessions` 主题，收到后重新读取 `list`。共享任务访客与跨账号 scoped peer 一律拒绝，Host 数据目录被桌面占用时拒绝 `login` 与 `dismiss`。
+- 状态只在运行任务的电脑上保存，桌面与手机都读同一份 `list`。`id` 是不可逆摘要，回包不含服务地址、配置路径、工作目录、登录地址或令牌。登录页只在运行任务的电脑上打开，登录地址不发给控制端。
+- 新控制端连接旧被控端时，`list` 返回 `CHANNEL_NOT_ALLOWED`，控制端不显示提示。旧控制端不调用新通道，并忽略未知推送。控制端用 `parseEngineMcpAuthNotices` 逐条校验，遇到不认识的状态、动作或引擎时跳过该条，不显示空提示。
+- 不改 relay 帧、服务端或数据库。
+
 ## 普通任务的跨电脑模型目录快照
 
 工具发现沿用 `maker:orca:remote-worker:caps` 和 `maker:orca:remote-worker:models`。执行端声明 `modelCatalogSnapshot: true` 后，发起端可传 `snapshotOnly: true` 避免主动发现供应商及刷新路由，可传 `omitLocations: true` 跳过供应商位置枚举。两个字段省略时沿用完整目录语义。旧执行端和未实现快照的 Host 不声明能力，工具发现省略该电脑的候选，普通任务创建和显式完整目录查询仍可用。每次显式跨电脑发现最多一次能力查询和一次目录查询，沿用原有同账号控制权限与通道。

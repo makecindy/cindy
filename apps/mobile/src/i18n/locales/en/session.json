@@ -1313,5 +1313,20 @@
     "switchBranchTitle": "Switch branch",
     "confirmSwitch": "Switch branch",
     "useWorktreeDescription": "Start on {{branch}} in an isolated worktree without touching current changes"
+  },
+  "engineMcpAuth": {
+    "expiredTitle": "{{service}} needs you to sign in again",
+    "requiredTitle": "{{service}} needs you to sign in",
+    "reopenTitle": "{{service}} is signed in",
+    "loginOn": "The sign-in page opens on “{{computer}}”. Finish signing in on that computer.",
+    "loginFailedOn": "The last sign-in wasn't completed. Try again, then finish on “{{computer}}”.",
+    "waitingOn": "Finish signing in from the browser on “{{computer}}”. This notice goes away when you're done.",
+    "reopenOn": "Sessions already open on “{{computer}}” still can't reach this service. Start a new session to use it.",
+    "startTaskOn": "You can sign in only while a session is running. Send a message to the session on “{{computer}}” first.",
+    "otherComputerOn": "Sign in to this service for {{engine}} on “{{computer}}”, then start a new session.",
+    "requestFailed": "Couldn't start sign-in. Try again later.",
+    "button": "Sign in",
+    "dismiss": "Dismiss sign-in notice",
+    "more": "More services that need attention: {{count}}"
   }
 }

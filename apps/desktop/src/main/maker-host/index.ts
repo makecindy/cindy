@@ -27,6 +27,7 @@ import { registerCodexTextOnlyPolicy } from './codex-text-only-policy.js';
 import { ensureCodexCliLauncher } from '../agent-binaries/codex-cli-launcher.js';
 import { readDisabledSkillPaths } from '../skillhub/activationPreferences';
 import { resolveLocalMcpDuplicateChoices } from './mcp-duplicate-preferences.js';
+import { getEngineMcpAuth } from '../engine-mcp-auth/ipc.js';
 import { cindyMakeManager } from '../cindy-make/manager.js';
 import { makeSourceRoot } from '../cindy-make/sourcePaths.js';
 import { captureHostPersonalization } from '../host-settings/startup.js';
@@ -1424,6 +1425,7 @@ export function getMaker(): Maker {
       readDisabledSkillPaths: readRuntimeDisabledSkillPaths,
     });
     const claudeAgent = new ClaudeCodeAgent({
+      openMcpAuthRuntime: context => getEngineMcpAuth().openRuntime(context),
       resolveLocalMcpDuplicateChoices,
       toolLifecycleControl: ghostToolLifecycleControl,
       nativeRecoveryObserver: ghostNativeRecoveryObserver,
@@ -1640,6 +1642,7 @@ export function getMaker(): Maker {
       getDisabledRuntimePluginIds: (workingDir) => getPluginRegistry().getDisabledRuntimePluginIds(workingDir),
     });
     const codexAgent = new CodexAgent({
+      openMcpAuthRuntime: context => getEngineMcpAuth().openRuntime(context),
       codexReconnectSleepGate: createOpts => isLocalSleepExecution({ createOpts }, getSelfDeviceId())
         ? createSleepTimeoutGate('codex-reconnect-watchdog') : undefined,
       nativeRecoveryObserver: ghostNativeRecoveryObserver,

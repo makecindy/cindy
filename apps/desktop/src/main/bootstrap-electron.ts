@@ -1,4 +1,5 @@
 import { runHostChatAttachmentsClear } from './cindy-media/chatAttachmentClearProxyCore.js';
+import { registerEngineMcpAuthIpc } from './engine-mcp-auth/ipc.js';
 import { createFileCallerCapture } from './cindy-files/localFileActionsCore.js';
 import {
   collectVerifiedLibraryManagedRoots,
@@ -3375,7 +3376,8 @@ function installHostClientMode(): boolean {
         return;
       }
       if (channel === 'maker:remote-ssh:status-changed' || channel === 'maker:remote-ssh:cc-mgr-upgrade-available'
-        || channel === 'git-context:github-connected' || channel === 'git-context:changed' || channel === 'git-context:pr-refs-changed') {
+        || channel === 'git-context:github-connected' || channel === 'git-context:changed' || channel === 'git-context:pr-refs-changed'
+        || channel === 'engine-mcp-auth:changed') {
         const current = projectWindowOwnerStamp();
         if (current.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, current)
           && !isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending) {
@@ -11978,6 +11980,7 @@ async function initializeReadyDesktop(): Promise<void> {
     );
   });
   registerGitContextIpc({ readGitlabPluginToken });
+  registerEngineMcpAuthIpc();
   const openReviewLocalPath = async (target: string): Promise<string> => {
     const { generation } = getActiveAppSession();
     const requestIsCurrent = () =>

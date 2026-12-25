@@ -52,6 +52,7 @@ import {
   RECENT_WORKDIRS_CHANGED_CHANNEL,
   PR_STATUS_CHANGED_CHANNEL,
   PR_REFS_CHANGED_CHANNEL,
+  ENGINE_MCP_AUTH_CHANGED_CHANNEL,
 } from './topics.js';
 import { REMOTE_DESKTOP_INVOKE_MS } from './remoteDesktopIce.js';
 import {
@@ -409,6 +410,9 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   'worktree:removal-preview',
   'worktree:restore-status',
   'worktree:restore-for-session',
+  'engine-mcp-auth:list',
+  'engine-mcp-auth:login',
+  'engine-mcp-auth:dismiss',
   DL_TELEGRAM_STATUS_CHANNEL,
   DL_TELEGRAM_SET_ONLINE_CHANNEL,
 ];
@@ -500,6 +504,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   RECENT_WORKDIRS_CHANGED_CHANNEL,
   PR_STATUS_CHANGED_CHANNEL,
   PR_REFS_CHANGED_CHANNEL,
+  ENGINE_MCP_AUTH_CHANGED_CHANNEL,
   'maker:new-maker-draft:changed',
   COMPOSER_DRAFT_CHANGED_CHANNEL,
   'maker:model-favorites:changed',

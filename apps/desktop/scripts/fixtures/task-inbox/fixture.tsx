@@ -11,6 +11,7 @@ import { filterSidebarTasks } from '../../../src/renderer/features/cc-agent/lib/
 import { groupSessions } from '../../../src/renderer/features/cc-agent/lib/projectGrouping';
 import { pinnedProjectRow } from '../../../src/renderer/features/cc-agent/lib/pinnedSidebarOrder';
 import { TaskInbox } from '../../../src/renderer/features/cc-agent/sidebar/TaskInbox';
+import type { EngineMcpAuthNotice } from '@cindy/maker-shared/engine-mcp-auth';
 import { useEnvironmentHealthAlerts } from '../../../src/renderer/features/cc-agent/sidebar/useEnvironmentHealthAlerts';
 import { useTaskListMode } from '../../../src/renderer/hooks/useTaskListMode';
 import {
@@ -384,7 +385,11 @@ function PinnedInboxSpecimen() {
     </div>
   );
 }
-function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'worktree-missing' | 'worktree-locked' | 'automation-quota' }) {
+const serviceNotice = (id: string, patch: Partial<EngineMcpAuthNotice>): EngineMcpAuthNotice => ({
+  id: id.repeat(32), service: '', engine: 'codex', reason: 'expired', state: 'needs-login', action: 'login',
+  computer: null, loginFailed: false, sessionIds: [], ...patch,
+});
+function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'worktree-missing' | 'worktree-locked' | 'automation-quota' | 'service-login' }) {
   const { i18n } = useTranslation();
   const fixtureNow = 1_796_165_000_000;
   const initialAlerts: EnvironmentHealthAlert[] = mode === 'automation-quota'
@@ -422,6 +427,14 @@ function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'wor
             errorMsg: '[SUBSCRIPTION_POOL_MODEL_LIMITED] limit\nresetAtMs=1796320800000',
             firedAt: fixtureNow - 2_000,
           },
+        ],
+      })
+    : mode === 'service-login'
+    ? buildEnvironmentHealthAlerts({
+        engineMcpAuth: [
+          { deviceId: null, deviceName: null, notice: serviceNotice('a', { service: 'design-docs' }) },
+          { deviceId: 'studio', deviceName: 'Mac Studio', notice: serviceNotice('b', { service: 'issue-tracker', state: 'reopen-task', action: 'none' }) },
+          { deviceId: null, deviceName: null, notice: serviceNotice('c', { service: 'wiki', engine: 'claude-code', reason: 'required', action: 'other-computer', computer: 'build-server' }) },
         ],
       })
     : mode === 'worktree' || mode === 'worktree-missing' || mode === 'worktree-locked'
@@ -648,7 +661,9 @@ void mountPage({
                         ? <HealthSpecimen mode="worktree-locked" />
                         : ctx.case === 'health-automation-quota'
                           ? <HealthSpecimen mode="automation-quota" />
-                          : <Specimen />}
+                          : ctx.case === 'health-service-login'
+                            ? <HealthSpecimen mode="service-login" />
+                            : <Specimen />}
     </WorktreeProvider>
   ),
 });

@@ -150,6 +150,7 @@
     "./remote-turn-cost": "./src/remoteTurnCost.ts",
     "./usage-cost-details": "./src/usageCostDetails.ts",
     "./work-activity-projection": "./src/workActivityProjection.ts",
+    "./engine-mcp-auth": "./src/engineMcpAuth.ts",
     "./worktree-paths": "./src/worktreePaths.ts",
     "./codex-usage-buckets": "./src/codexUsageBuckets.ts",
     "./subscription-usage": "./src/subscriptionUsage.ts",

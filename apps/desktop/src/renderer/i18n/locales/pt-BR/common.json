@@ -22435,7 +22435,8 @@
             "connectGithub": "Conectar GitHub",
             "openGithubPlugin": "Abrir plugin GitHub",
             "openWorktreeCleanup": "Gerenciar limpeza",
-            "resolveWithAi": "Resolver com IA"
+            "resolveWithAi": "Resolver com IA",
+            "engineMcpLogin": "Entrar"
           },
           "automationSubscriptionLimitedUntilDesc": "Limite de uso da assinatura atingido. Redefinição prevista: {{resetAt}}.",
           "automationSubscriptionLimitedDesc": "Limite de uso da assinatura atingido. Troque a fonte de modelo ou aguarde a redefinição.",
@@ -22506,6 +22507,24 @@
             "execution_many": "{{count}} falhas de execução",
             "execution_one": "{{count}} falha de execução",
             "execution_other": "{{count}} falhas de execução"
+          },
+          "engineMcpAuth": {
+            "expiredTitle": "{{service}}: entre novamente",
+            "requiredTitle": "{{service}}: é preciso entrar",
+            "reopenTitle": "{{service}}: conectado",
+            "login": "O {{engine}} não pode usar este serviço até você entrar pelo navegador.",
+            "loginOn": "A página de login abre em “{{computer}}”. Conclua o login nesse computador.",
+            "loginFailed": "O último login não foi concluído. Você pode tentar de novo.",
+            "loginFailedOn": "O último login não foi concluído. Tente de novo e conclua em “{{computer}}”.",
+            "waiting": "Conclua o login no navegador. Depois disso, este aviso desaparece.",
+            "waitingOn": "Conclua o login no navegador de “{{computer}}”. Depois disso, este aviso desaparece.",
+            "reopen": "As tarefas que já estavam abertas ainda não acessam este serviço. Ele funciona em uma nova tarefa.",
+            "reopenOn": "As tarefas que já estavam abertas em “{{computer}}” ainda não acessam este serviço. Ele funciona em uma nova tarefa.",
+            "startTask": "Só é possível entrar enquanto uma tarefa está em execução. Antes, envie uma mensagem em uma tarefa que use este serviço.",
+            "startTaskOn": "Só é possível entrar enquanto uma tarefa está em execução. Antes, envie uma mensagem para a tarefa em “{{computer}}”.",
+            "otherComputer": "Entre neste serviço para o {{engine}} no computador que executa a tarefa e depois crie uma nova tarefa.",
+            "otherComputerOn": "Entre neste serviço para o {{engine}} em “{{computer}}” e depois crie uma nova tarefa.",
+            "requestFailed": "Não foi possível iniciar o login. Tente mais tarde."
           }
         }
       },

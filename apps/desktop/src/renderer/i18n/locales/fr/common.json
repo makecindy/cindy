@@ -22435,7 +22435,8 @@
             "connectGithub": "Connecter GitHub",
             "openGithubPlugin": "Ouvrir le plugin GitHub",
             "openWorktreeCleanup": "Gérer le nettoyage",
-            "resolveWithAi": "Résoudre avec l’IA"
+            "resolveWithAi": "Résoudre avec l’IA",
+            "engineMcpLogin": "Se connecter"
           },
           "automationSubscriptionLimitedUntilDesc": "Limite d’utilisation de l’abonnement atteinte. Réinitialisation prévue : {{resetAt}}.",
           "automationSubscriptionLimitedDesc": "Limite d’utilisation de l’abonnement atteinte. Changez de source de modèle ou attendez la réinitialisation.",
@@ -22506,6 +22507,24 @@
             "execution_many": "{{count}} échecs d’exécution",
             "execution_one": "{{count}} échec d’exécution",
             "execution_other": "{{count}} échecs d’exécution"
+          },
+          "engineMcpAuth": {
+            "expiredTitle": "{{service}} : reconnexion nécessaire",
+            "requiredTitle": "{{service}} : connexion nécessaire",
+            "reopenTitle": "{{service}} : connecté",
+            "login": "{{engine}} ne peut pas utiliser ce service tant que vous ne vous connectez pas dans le navigateur.",
+            "loginOn": "La page de connexion s'ouvre sur « {{computer}} ». Terminez la connexion sur cet ordinateur.",
+            "loginFailed": "La dernière connexion n'a pas abouti. Vous pouvez réessayer.",
+            "loginFailedOn": "La dernière connexion n'a pas abouti. Réessayez, puis terminez sur « {{computer}} ».",
+            "waiting": "Terminez la connexion dans le navigateur. Cet avis disparaîtra ensuite.",
+            "waitingOn": "Terminez la connexion dans le navigateur de « {{computer}} ». Cet avis disparaîtra ensuite.",
+            "reopen": "Les tâches déjà ouvertes n'accèdent pas encore à ce service. Il fonctionne dans une nouvelle tâche.",
+            "reopenOn": "Les tâches déjà ouvertes sur « {{computer}} » n'accèdent pas encore à ce service. Il fonctionne dans une nouvelle tâche.",
+            "startTask": "La connexion n'est possible que pendant l'exécution d'une tâche. Envoyez d'abord un message dans une tâche qui utilise ce service.",
+            "startTaskOn": "La connexion n'est possible que pendant l'exécution d'une tâche. Envoyez d'abord un message à la tâche sur « {{computer}} ».",
+            "otherComputer": "Connectez-vous à ce service pour {{engine}} sur l'ordinateur qui exécute la tâche, puis créez une nouvelle tâche.",
+            "otherComputerOn": "Connectez-vous à ce service pour {{engine}} sur « {{computer}} », puis créez une nouvelle tâche.",
+            "requestFailed": "Impossible de lancer la connexion. Réessayez plus tard."
           }
         }
       },

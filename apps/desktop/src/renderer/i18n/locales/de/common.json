@@ -22189,7 +22189,8 @@
             "connectGithub": "GitHub verbinden",
             "openGithubPlugin": "GitHub-Plugin öffnen",
             "openWorktreeCleanup": "Bereinigung verwalten",
-            "resolveWithAi": "Mit AI lösen"
+            "resolveWithAi": "Mit AI lösen",
+            "engineMcpLogin": "Anmelden"
           },
           "automationSubscriptionLimitedUntilDesc": "Abo-Nutzungslimit erreicht. Voraussichtliche Zurücksetzung: {{resetAt}}.",
           "automationSubscriptionLimitedDesc": "Abo-Nutzungslimit erreicht. Modellquelle wechseln oder Zurücksetzung abwarten.",
@@ -22241,6 +22242,24 @@
             "authExpired_other": "{{count}} abgelaufene Freigaben",
             "execution_one": "{{count}} Ausführungsfehler",
             "execution_other": "{{count}} Ausführungsfehler"
+          },
+          "engineMcpAuth": {
+            "expiredTitle": "{{service}}: erneute Anmeldung nötig",
+            "requiredTitle": "{{service}}: Anmeldung nötig",
+            "reopenTitle": "{{service}}: angemeldet",
+            "login": "{{engine}} kann diesen Dienst erst nutzen, wenn du dich im Browser anmeldest.",
+            "loginOn": "Die Anmeldeseite wird auf „{{computer}}“ geöffnet. Schließe die Anmeldung auf diesem Computer ab.",
+            "loginFailed": "Die letzte Anmeldung wurde nicht abgeschlossen. Du kannst es erneut versuchen.",
+            "loginFailedOn": "Die letzte Anmeldung wurde nicht abgeschlossen. Versuche es erneut und schließe sie auf „{{computer}}“ ab.",
+            "waiting": "Schließe die Anmeldung im Browser ab. Danach verschwindet dieser Hinweis.",
+            "waitingOn": "Schließe die Anmeldung im Browser auf „{{computer}}“ ab. Danach verschwindet dieser Hinweis.",
+            "reopen": "Bereits geöffnete Aufgaben erreichen diesen Dienst noch nicht. In einer neuen Aufgabe funktioniert er.",
+            "reopenOn": "Bereits geöffnete Aufgaben auf „{{computer}}“ erreichen diesen Dienst noch nicht. In einer neuen Aufgabe funktioniert er.",
+            "startTask": "Die Anmeldung ist nur möglich, während eine Aufgabe läuft. Sende zuerst eine Nachricht in einer Aufgabe, die diesen Dienst nutzt.",
+            "startTaskOn": "Die Anmeldung ist nur möglich, während eine Aufgabe läuft. Sende zuerst eine Nachricht an die Aufgabe auf „{{computer}}“.",
+            "otherComputer": "Melde dich auf dem Computer, der die Aufgabe ausführt, für {{engine}} bei diesem Dienst an und starte dann eine neue Aufgabe.",
+            "otherComputerOn": "Melde dich auf „{{computer}}“ für {{engine}} bei diesem Dienst an und starte dann eine neue Aufgabe.",
+            "requestFailed": "Die Anmeldung konnte nicht gestartet werden. Versuche es später erneut."
           }
         }
       },

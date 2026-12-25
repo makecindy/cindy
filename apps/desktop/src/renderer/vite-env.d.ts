@@ -4599,6 +4599,12 @@ interface ElectronAPI {
   /** Delete the files referenced by the given xdt-image:// URLs. */
   cleanupCachedImages: (urls: string[]) => Promise<void>;
 
+  engineMcpAuth?: {
+    list(): Promise<{ notices: import('@cindy/maker-shared/engine-mcp-auth').EngineMcpAuthNotice[] }>;
+    login(input: { id: string }): Promise<{ status: import('@cindy/maker-shared/engine-mcp-auth').EngineMcpAuthLoginStatus }>;
+    dismiss(input: { id: string }): Promise<{ dismissed: boolean }>;
+    onChanged(callback: (payload: unknown, ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void): () => void;
+  };
   worktreeRecycle: {
     list(): Promise<import('../shared/worktreeRecycle').WorktreeRecycleStatus[]>;
     control(input: import('../shared/worktreeRecycle').WorktreeRecycleAction): Promise<void>;

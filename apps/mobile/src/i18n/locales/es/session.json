@@ -1329,5 +1329,20 @@
     "switchBranchTitle": "Cambiar rama",
     "confirmSwitch": "Cambiar rama",
     "useWorktreeDescription": "Iniciar en {{branch}} en un worktree aislado sin tocar los cambios actuales"
+  },
+  "engineMcpAuth": {
+    "expiredTitle": "{{service}}: vuelve a iniciar sesión",
+    "requiredTitle": "{{service}}: inicia sesión",
+    "reopenTitle": "{{service}}: sesión iniciada",
+    "loginOn": "La página de inicio de sesión se abre en «{{computer}}». Termina de iniciar sesión en ese ordenador.",
+    "loginFailedOn": "El último inicio de sesión no se completó. Inténtalo de nuevo y termina en «{{computer}}».",
+    "waitingOn": "Termina de iniciar sesión en el navegador de «{{computer}}». Después, este aviso desaparecerá.",
+    "reopenOn": "Las tareas que ya estaban abiertas en «{{computer}}» aún no pueden acceder a este servicio. Funciona en una tarea nueva.",
+    "startTaskOn": "Solo puedes acceder al servicio mientras se ejecuta una tarea. Envía antes un mensaje a la tarea de «{{computer}}».",
+    "otherComputerOn": "Accede a este servicio para {{engine}} en «{{computer}}» y crea una tarea nueva.",
+    "requestFailed": "No se pudo comenzar el inicio de sesión. Inténtalo más tarde.",
+    "button": "Iniciar sesión",
+    "dismiss": "Cerrar aviso de inicio de sesión",
+    "more": "Otros servicios que requieren atención: {{count}}"
   }
 }

@@ -108,5 +108,6 @@ export const PORTS_ONLY_CLAUDE_AND_PI_READ = {
 
 export const PORTS_ONLY_CLAUDE_AND_CODEX_READ = {
   capabilityRouting: undefined,
+  openMcpAuthRuntime: undefined,
   resolveVerifiedContextWindow: undefined,
 } as const satisfies UnreadPorts;

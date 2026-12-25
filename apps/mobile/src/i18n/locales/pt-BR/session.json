@@ -1329,5 +1329,20 @@
     "switchBranchTitle": "Trocar branch",
     "confirmSwitch": "Trocar branch",
     "useWorktreeDescription": "Iniciar em {{branch}} em um worktree isolado sem alterar as mudanças atuais"
+  },
+  "engineMcpAuth": {
+    "expiredTitle": "{{service}}: entre novamente",
+    "requiredTitle": "{{service}}: é preciso entrar",
+    "reopenTitle": "{{service}}: conectado",
+    "loginOn": "A página de login abre em “{{computer}}”. Conclua o login nesse computador.",
+    "loginFailedOn": "O último login não foi concluído. Tente de novo e conclua em “{{computer}}”.",
+    "waitingOn": "Conclua o login no navegador de “{{computer}}”. Depois disso, este aviso desaparece.",
+    "reopenOn": "As tarefas que já estavam abertas em “{{computer}}” ainda não acessam este serviço. Ele funciona em uma nova tarefa.",
+    "startTaskOn": "Só é possível entrar enquanto uma tarefa está em execução. Antes, envie uma mensagem para a tarefa em “{{computer}}”.",
+    "otherComputerOn": "Entre neste serviço para o {{engine}} em “{{computer}}” e depois crie uma nova tarefa.",
+    "requestFailed": "Não foi possível iniciar o login. Tente mais tarde.",
+    "button": "Entrar",
+    "dismiss": "Fechar aviso de login",
+    "more": "Outros serviços que precisam de atenção: {{count}}"
   }
 }

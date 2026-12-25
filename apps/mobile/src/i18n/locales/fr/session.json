@@ -1329,5 +1329,20 @@
     "switchBranchTitle": "Changer de branche",
     "confirmSwitch": "Changer de branche",
     "useWorktreeDescription": "Démarrer sur {{branch}} dans un worktree isolé sans toucher aux modifications actuelles"
+  },
+  "engineMcpAuth": {
+    "expiredTitle": "{{service}} : reconnexion nécessaire",
+    "requiredTitle": "{{service}} : connexion nécessaire",
+    "reopenTitle": "{{service}} : connecté",
+    "loginOn": "La page de connexion s'ouvre sur « {{computer}} ». Terminez la connexion sur cet ordinateur.",
+    "loginFailedOn": "La dernière connexion n'a pas abouti. Réessayez, puis terminez sur « {{computer}} ».",
+    "waitingOn": "Terminez la connexion dans le navigateur de « {{computer}} ». Cet avis disparaîtra ensuite.",
+    "reopenOn": "Les tâches déjà ouvertes sur « {{computer}} » n'accèdent pas encore à ce service. Il fonctionne dans une nouvelle tâche.",
+    "startTaskOn": "La connexion n'est possible que pendant l'exécution d'une tâche. Envoyez d'abord un message à la tâche sur « {{computer}} ».",
+    "otherComputerOn": "Connectez-vous à ce service pour {{engine}} sur « {{computer}} », puis créez une nouvelle tâche.",
+    "requestFailed": "Impossible de lancer la connexion. Réessayez plus tard.",
+    "button": "Se connecter",
+    "dismiss": "Fermer l'avis de connexion",
+    "more": "Autres services à vérifier : {{count}}"
   }
 }

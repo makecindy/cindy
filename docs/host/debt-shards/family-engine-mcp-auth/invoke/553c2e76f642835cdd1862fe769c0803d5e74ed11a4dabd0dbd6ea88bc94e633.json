@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "engine-mcp-auth:list",
+  "row": "| `engine-mcp-auth:list` | invoke | contract | — | 0 | `engine-mcp-auth/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

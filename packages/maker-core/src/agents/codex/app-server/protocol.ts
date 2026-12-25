@@ -106,6 +106,26 @@ export interface CodexMcpServerStatus {
   [k: string]: unknown;
 }
 
+export interface McpServerStartupStatusNotification {
+  method: 'mcpServer/startupStatus/updated';
+  params: {
+    threadId: string | null;
+    name: string;
+    status: 'starting' | 'ready' | 'failed' | 'cancelled';
+    failureReason?: 'reauthenticationRequired' | (string & {}) | null;
+  };
+}
+
+export interface McpServerOauthLoginResponse {
+  authorizationUrl: string;
+  loginId: string;
+}
+
+export interface McpServerOauthLoginCompletedNotification {
+  method: 'mcpServer/oauthLogin/completed';
+  params: { name: string; threadId?: string | null; loginId?: string | null; success: boolean };
+}
+
 export interface CodexMcpServerStatusListResponse {
   data: CodexMcpServerStatus[];
   nextCursor: string | null;
@@ -848,6 +868,7 @@ export const Method = {
   Initialize: 'initialize',
   ModelList: 'model/list',
   McpServerStatusList: 'mcpServerStatus/list',
+  McpServerOauthLogin: 'mcpServer/oauth/login',
   SkillsList: 'skills/list',
   ThreadStart: 'thread/start',
   ThreadResume: 'thread/resume',

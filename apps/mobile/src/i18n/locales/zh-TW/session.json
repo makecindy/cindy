@@ -1313,5 +1313,20 @@
     "switchBranchTitle": "切換分支",
     "confirmSwitch": "切換分支",
     "useWorktreeDescription": "在獨立 worktree 中基於 {{branch}} 開始，不動目前未提交改動"
+  },
+  "engineMcpAuth": {
+    "expiredTitle": "{{service}} 需要重新登入",
+    "requiredTitle": "{{service}} 需要登入",
+    "reopenTitle": "{{service}} 已登入",
+    "loginOn": "登入頁會在「{{computer}}」上開啟，請到那台電腦完成登入。",
+    "loginFailedOn": "上次登入沒有完成。可以再試一次，然後到「{{computer}}」上完成登入。",
+    "waitingOn": "請到「{{computer}}」的瀏覽器中完成登入，完成後這則提示會自動消失。",
+    "reopenOn": "「{{computer}}」上先前開啟的任務還連不上這個服務，新開一個任務就能使用。",
+    "startTaskOn": "任務執行時才能登入。請先傳送一則訊息給「{{computer}}」上的任務。",
+    "otherComputerOn": "請在「{{computer}}」上為 {{engine}} 登入這個服務，然後新開任務。",
+    "requestFailed": "無法開始登入，請稍後再試。",
+    "button": "登入",
+    "dismiss": "關閉登入提示",
+    "more": "另有 {{count}} 個服務也需要處理。"
   }
 }

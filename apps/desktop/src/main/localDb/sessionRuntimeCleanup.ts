@@ -11,6 +11,13 @@ export function setSessionRuntimeCleanup(cleanup: SessionRuntimeCleanup | null, 
   onTerminalStatusAdmitted = beforeTerminalStatus;
 }
 
+const terminatedListeners = new Set<SessionRuntimeCleanup>();
+
+export function onSessionRuntimeTerminated(listener: SessionRuntimeCleanup): () => void {
+  terminatedListeners.add(listener);
+  return () => { terminatedListeners.delete(listener); };
+}
+
 export function notifySessionTerminalStatusAdmitted(sessionId: string): void {
   onTerminalStatusAdmitted?.(sessionId);
 }
@@ -18,6 +25,7 @@ export function notifySessionTerminalStatusAdmitted(sessionId: string): void {
 export function cleanupSessionRuntimeForTerminalStatus(sessionId: string, status: unknown): void {
   if (status !== 'deleted' && status !== 'archived') return;
   sessionRuntimeCleanup?.(sessionId);
+  for (const listener of terminatedListeners) listener(sessionId);
   requestSessionArchiveSync();
 }
 

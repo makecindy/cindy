@@ -15,6 +15,8 @@ import {
   auxiliaryModelHealthFingerprint,
   type AuxiliaryModelHealth,
 } from '../../../../shared/auxiliaryModelHealth';
+import { engineMcpAuthTextKey } from '@cindy/maker-shared/engine-mcp-auth';
+import type { EngineMcpAuthSourceNotice } from './useEngineMcpAuthNotices';
 import type { WorktreeRecycleStatus } from '../../../../shared/worktreeRecycle';
 
 export type EnvironmentHealthAlertKind =
@@ -23,13 +25,15 @@ export type EnvironmentHealthAlertKind =
   | 'gitlab-auth'
   | 'auxiliary-model'
   | 'automation-stalled'
-  | 'worktree-recycle';
+  | 'worktree-recycle'
+  | 'engine-mcp-auth';
 
 export type EnvironmentHealthSeverity = 'error' | 'warning';
 
 export type EnvironmentHealthAction =
   | { type: 'open-github-connect' }
   | { type: 'navigate'; path: string }
+  | { type: 'engine-mcp-login'; deviceId: string | null; noticeId: string }
   | { type: 'resolve-automations-with-ai'; failures: readonly AutomationFailureContext[] };
 
 export interface EnvironmentHealthReasonSegment {
@@ -47,8 +51,8 @@ export interface EnvironmentHealthAlert {
   descriptionKey: string;
   descriptionParams?: Record<string, string | number>;
   reasonSegments?: readonly EnvironmentHealthReasonSegment[];
-  actionLabelKey: string;
-  action: EnvironmentHealthAction;
+  actionLabelKey?: string;
+  action?: EnvironmentHealthAction;
   secondaryActionLabelKey?: string;
   secondaryAction?: EnvironmentHealthAction;
 }
@@ -98,6 +102,7 @@ export interface EnvironmentHealthInputs {
   scheduleSessions?: readonly EnvironmentHealthSessionInput[];
   scheduleFocusPath?: (scheduleId: string) => string;
   worktreeRecycles?: readonly WorktreeRecycleStatus[];
+  engineMcpAuth?: readonly EngineMcpAuthSourceNotice[];
   locale?: string;
   now?: number;
 }
@@ -205,6 +210,30 @@ function singleAutomationDescription(
     default:
       return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationFailedDesc' };
   }
+}
+
+const ENGINE_NAMES = { codex: 'Codex', 'claude-code': 'Claude Code' } as const;
+
+export function engineMcpAuthAlert({ deviceId, deviceName, notice }: EngineMcpAuthSourceNotice): EnvironmentHealthAlert {
+  const computer = notice.computer ?? deviceName;
+  const text = engineMcpAuthTextKey(notice);
+  const fingerprint = `engine-mcp-auth:${deviceId ?? 'local'}:${notice.id}`;
+  const base = 'ccAgent.sidebar.inbox.health.engineMcpAuth';
+  return {
+    id: fingerprint,
+    kind: 'engine-mcp-auth',
+    severity: 'warning',
+    fingerprint,
+    titleKey: notice.state === 'reopen-task' ? `${base}.reopenTitle`
+      : notice.reason === 'expired' ? `${base}.expiredTitle` : `${base}.requiredTitle`,
+    titleParams: { service: notice.service },
+    descriptionKey: computer ? `${base}.${text}On` : `${base}.${text}`,
+    descriptionParams: { engine: ENGINE_NAMES[notice.engine], ...(computer ? { computer } : {}) },
+    ...(notice.action === 'login' ? {
+      actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.engineMcpLogin',
+      action: { type: 'engine-mcp-login', deviceId, noticeId: notice.id },
+    } : {}),
+  };
 }
 
 export function buildEnvironmentHealthAlerts(
@@ -520,6 +549,8 @@ export function buildEnvironmentHealthAlerts(
       action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
     });
   }
+
+  alerts.push(...(inputs.engineMcpAuth ?? []).map(engineMcpAuthAlert));
 
   return alerts.sort((a, b) => {
     if (a.severity !== b.severity) return a.severity === 'error' ? -1 : 1;

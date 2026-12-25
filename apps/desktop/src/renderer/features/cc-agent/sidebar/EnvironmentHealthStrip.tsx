@@ -35,7 +35,9 @@ function AlertActionButtons({
   onAction: (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => void;
 }) {
   const { t } = useTranslation();
-  const isAiAction = alert.action.type === 'resolve-automations-with-ai';
+  const { action, actionLabelKey } = alert;
+  if (!action || !actionLabelKey) return null;
+  const isAiAction = action.type === 'resolve-automations-with-ai';
   return (
     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
       <Button
@@ -43,10 +45,10 @@ function AlertActionButtons({
         variant="secondary"
         compact
         size="sm"
-        onClick={() => onAction(alert.action, alert)}
+        onClick={() => onAction(action, alert)}
       >
         {isAiAction && <Sparkles size={12} aria-hidden />}
-        {t(alert.actionLabelKey)}
+        {t(actionLabelKey)}
       </Button>
       {alert.secondaryAction && alert.secondaryActionLabelKey && (
         <Button

@@ -1,3 +1,4 @@
+import { MCP_AUTH_LOGIN_TIMEOUT_MS, describeMcpAuthConnection, type McpAuthConnection, type McpAuthLogin, type McpAuthRuntime } from '../shared/mcp-auth.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
 import { claudeProfileSessionStore } from './profile-session-store.js';
@@ -749,6 +750,8 @@ function userMessageTextForCapabilityRouting(content: UserMessage['content']): s
     .flatMap((block) => (block.type === 'text' ? [block.text] : []))
     .join('\n');
 }
+
+const MCP_AUTH_LOGIN_POLL_MS = 2_000;
 
 function isUserSettingsMcpScope(scope: unknown): boolean {
   return scope === 'user' || scope === 'project' || scope === 'local';
@@ -1773,6 +1776,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         .map((server) => {
           if (!server || typeof server !== 'object') return undefined;
           const serverRecord = server as Record<string, unknown>;
+          if (opts.remoteHostId) reportRemoteMcpAuth(serverRecord);
           if (serverRecord.status !== 'connected') return undefined;
           const name = serverRecord.name;
           return typeof name === 'string' && name.length > 0 ? name : undefined;
@@ -1780,6 +1784,72 @@ export class ClaudeCodeAgent extends BaseAgent {
         .filter((name): name is string => name !== undefined);
       registeredMcpServerNames = new Set(finalNames);
       return true;
+    };
+    let mcpAuthRuntime: McpAuthRuntime | undefined;
+    let mcpAuthUnsettled = false;
+    let mcpAuthReading = false;
+    const mcpAuthConnections = new Map<string, McpAuthConnection>();
+    const observesMcpAuth = !!opts.sessionId && !hardReadOnly && !hosted && !opts[LOCAL_AGENT_CLIENT]
+      && !isolatedBotProfile(opts.botRuntimeProfile);
+    const reportMcpAuth = (name: string, state: 'ready' | 'required'): void => {
+      if (!observesMcpAuth || closed) return;
+      mcpAuthRuntime ??= this.deps.openMcpAuthRuntime?.({
+        sessionId: opts.sessionId!,
+        engine: 'claude-code',
+        workingDir: opts.workingDir,
+        ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
+        processKey: {},
+        resolveConnection: async serverName => mcpAuthConnections.get(serverName) ?? null,
+        ...(opts.remoteHostId ? {} : { startLogin: startMcpLogin }),
+      });
+      mcpAuthRuntime?.report(name, state);
+    };
+    const reportRemoteMcpAuth = (server: Record<string, unknown>): void => {
+      const { name, status } = server;
+      if (typeof name !== 'string' || !name || hostMcpServerNames.has(name)
+        || name.startsWith('claude.ai ') || name.startsWith('plugin:')) return;
+      if (status === 'connected') reportMcpAuth(name, 'ready');
+      else if (status === 'needs-auth') reportMcpAuth(name, 'required');
+    };
+    const observeMcpAuth = (statuses: readonly { name: string; status: string; scope?: string; config?: unknown }[]): void => {
+      mcpAuthUnsettled = false;
+      for (const server of statuses) {
+        if (hostMcpServerNames.has(server.name) || !isUserSettingsMcpScope(server.scope)) continue;
+        if (server.status === 'pending' || server.status === 'needs-auth') mcpAuthUnsettled = true;
+        if (server.status !== 'connected' && server.status !== 'needs-auth') continue;
+        mcpAuthConnections.set(server.name, describeMcpAuthConnection(server.config, env.CLAUDE_CONFIG_DIR ?? null));
+        reportMcpAuth(server.name, server.status === 'connected' ? 'ready' : 'required');
+      }
+    };
+    const recheckMcpAuth = async (currentQ: Query): Promise<void> => {
+      if (!mcpAuthUnsettled || mcpAuthReading || closed || currentQ !== q) return;
+      mcpAuthReading = true;
+      try {
+        const statuses = await currentQ.mcpServerStatus();
+        if (currentQ === q && !closed) observeMcpAuth(statuses);
+      } catch {
+        log.debug('MCP authorization recheck failed');
+      } finally {
+        mcpAuthReading = false;
+      }
+    };
+    const startMcpLogin = async (name: string, signal: AbortSignal): Promise<McpAuthLogin> => {
+      const currentQ = q as Query & { mcpAuthenticate?: (serverName: string) => Promise<{ authUrl?: string }> };
+      if (typeof currentQ.mcpAuthenticate !== 'function') throw new Error('Claude Code MCP login is unavailable');
+      const { authUrl } = await currentQ.mcpAuthenticate(name);
+      signal.throwIfAborted();
+      if (!authUrl || currentQ !== q || closed) throw new Error('Claude Code MCP login is no longer current');
+      const waitForConnection = async (): Promise<boolean> => {
+        const deadline = Date.now() + MCP_AUTH_LOGIN_TIMEOUT_MS;
+        while (Date.now() < deadline) {
+          await new Promise<void>(resolve => { setTimeout(resolve, MCP_AUTH_LOGIN_POLL_MS).unref?.(); });
+          if (signal.aborted || closed || currentQ !== q) return false;
+          const server = (await currentQ.mcpServerStatus()).find(item => item.name === name);
+          if (server?.status === 'connected') return currentQ === q && !closed;
+        }
+        return false;
+      };
+      return { authorizationUrl: authUrl, completed: waitForConnection().catch(() => false) };
     };
     const refreshSdkMcpProvenance = async (currentQ: Query): Promise<void> => {
       const fallbackNames = new Set(hostMcpServerNames);
@@ -1810,7 +1880,10 @@ export class ClaudeCodeAgent extends BaseAgent {
             connectedNonHarnessNames.add(server.name);
           }
         }
-        if (currentQ === q) nonHarnessMcpServerNames = connectedNonHarnessNames;
+        if (currentQ === q) {
+          nonHarnessMcpServerNames = connectedNonHarnessNames;
+          observeMcpAuth(statuses);
+        }
         return;
       } catch (error) {
         log.warn('failed to read scoped MCP status for capability routing', {
@@ -5543,6 +5616,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               };
             }
             if (isTopLevelProviderActivity && rawType === 'result') requestingSteers = null;
+            if (rawType === 'result') void recheckMcpAuth(currentQ);
             if (
               isTopLevelProviderActivity &&
               (rawType === 'assistant' || rawType === 'stream_event')
@@ -7163,6 +7237,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
       async close() {
         if (closed) return waitForLocalCheckoutProcesses();
+        mcpAuthRuntime?.close();
         runtimeState.settledProxyUsage = undefined;
         resetClaudeGenerationTiming(runtimeState.generation);
         discardActiveContinuation('session_closed');

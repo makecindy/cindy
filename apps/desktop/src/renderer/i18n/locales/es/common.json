@@ -22435,7 +22435,8 @@
             "connectGithub": "Conectar GitHub",
             "openGithubPlugin": "Abrir complemento de GitHub",
             "openWorktreeCleanup": "Gestionar limpieza",
-            "resolveWithAi": "Resolver con IA"
+            "resolveWithAi": "Resolver con IA",
+            "engineMcpLogin": "Iniciar sesión"
           },
           "automationSubscriptionLimitedUntilDesc": "Se alcanzó el límite de uso de la suscripción. Restablecimiento previsto: {{resetAt}}.",
           "automationSubscriptionLimitedDesc": "Se alcanzó el límite de uso de la suscripción. Cambia de fuente de modelo o espera el restablecimiento.",
@@ -22506,6 +22507,24 @@
             "execution_many": "{{count}} fallos de ejecución",
             "execution_one": "{{count}} fallo de ejecución",
             "execution_other": "{{count}} fallos de ejecución"
+          },
+          "engineMcpAuth": {
+            "expiredTitle": "{{service}}: vuelve a iniciar sesión",
+            "requiredTitle": "{{service}}: inicia sesión",
+            "reopenTitle": "{{service}}: sesión iniciada",
+            "login": "{{engine}} no puede usar este servicio hasta que inicies sesión en el navegador.",
+            "loginOn": "La página de inicio de sesión se abre en «{{computer}}». Termina de iniciar sesión en ese ordenador.",
+            "loginFailed": "El último inicio de sesión no se completó. Puedes intentarlo de nuevo.",
+            "loginFailedOn": "El último inicio de sesión no se completó. Inténtalo de nuevo y termina en «{{computer}}».",
+            "waiting": "Termina de iniciar sesión en el navegador. Después, este aviso desaparecerá.",
+            "waitingOn": "Termina de iniciar sesión en el navegador de «{{computer}}». Después, este aviso desaparecerá.",
+            "reopen": "Las tareas que ya estaban abiertas aún no pueden acceder a este servicio. Funciona en una tarea nueva.",
+            "reopenOn": "Las tareas que ya estaban abiertas en «{{computer}}» aún no pueden acceder a este servicio. Funciona en una tarea nueva.",
+            "startTask": "Solo puedes acceder al servicio mientras se ejecuta una tarea. Envía antes un mensaje en una tarea que use este servicio.",
+            "startTaskOn": "Solo puedes acceder al servicio mientras se ejecuta una tarea. Envía antes un mensaje a la tarea de «{{computer}}».",
+            "otherComputer": "Accede a este servicio para {{engine}} en el ordenador que ejecuta la tarea y crea una tarea nueva.",
+            "otherComputerOn": "Accede a este servicio para {{engine}} en «{{computer}}» y crea una tarea nueva.",
+            "requestFailed": "No se pudo comenzar el inicio de sesión. Inténtalo más tarde."
           }
         }
       },

@@ -1313,5 +1313,20 @@
     "switchBranchTitle": "Branch wechseln",
     "confirmSwitch": "Branch wechseln",
     "useWorktreeDescription": "In einem isolierten worktree auf {{branch}} starten, ohne aktuelle Änderungen zu berühren"
+  },
+  "engineMcpAuth": {
+    "expiredTitle": "{{service}}: erneute Anmeldung nötig",
+    "requiredTitle": "{{service}}: Anmeldung nötig",
+    "reopenTitle": "{{service}}: angemeldet",
+    "loginOn": "Die Anmeldeseite wird auf „{{computer}}“ geöffnet. Schließe die Anmeldung auf diesem Computer ab.",
+    "loginFailedOn": "Die letzte Anmeldung wurde nicht abgeschlossen. Versuche es erneut und schließe sie auf „{{computer}}“ ab.",
+    "waitingOn": "Schließe die Anmeldung im Browser auf „{{computer}}“ ab. Danach verschwindet dieser Hinweis.",
+    "reopenOn": "Bereits geöffnete Aufgaben auf „{{computer}}“ erreichen diesen Dienst noch nicht. In einer neuen Aufgabe funktioniert er.",
+    "startTaskOn": "Die Anmeldung ist nur möglich, während eine Aufgabe läuft. Sende zuerst eine Nachricht an die Aufgabe auf „{{computer}}“.",
+    "otherComputerOn": "Melde dich auf „{{computer}}“ für {{engine}} bei diesem Dienst an und starte dann eine neue Aufgabe.",
+    "requestFailed": "Die Anmeldung konnte nicht gestartet werden. Versuche es später erneut.",
+    "button": "Anmelden",
+    "dismiss": "Anmeldehinweis schließen",
+    "more": "Weitere Dienste, die Aufmerksamkeit brauchen: {{count}}"
   }
 }

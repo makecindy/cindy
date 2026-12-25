@@ -1313,5 +1313,20 @@
     "switchBranchTitle": "ブランチを切り替え",
     "confirmSwitch": "ブランチを切り替え",
     "useWorktreeDescription": "現在の変更に触れず、独立した worktree で {{branch}} から開始します"
+  },
+  "engineMcpAuth": {
+    "expiredTitle": "{{service}} への再ログインが必要です",
+    "requiredTitle": "{{service}} へのログインが必要です",
+    "reopenTitle": "{{service}} にログインしました",
+    "loginOn": "ログインページは「{{computer}}」で開きます。そのパソコンでログインを完了してください。",
+    "loginFailedOn": "前回のログインは完了していません。もう一度試して、「{{computer}}」で完了してください。",
+    "waitingOn": "「{{computer}}」のブラウザでログインを完了してください。完了するとこの通知は消えます。",
+    "reopenOn": "「{{computer}}」ですでに開いているタスクはまだこのサービスに接続できません。新しいタスクで使えます。",
+    "startTaskOn": "ログインできるのはタスクの実行中だけです。先に「{{computer}}」のタスクにメッセージを送信してください。",
+    "otherComputerOn": "「{{computer}}」で {{engine}} からこのサービスにログインし、新しいタスクを開始してください。",
+    "requestFailed": "ログインを開始できませんでした。しばらくしてからお試しください。",
+    "button": "ログイン",
+    "dismiss": "ログイン通知を閉じる",
+    "more": "ほかに対応が必要なサービス：{{count}} 件"
   }
 }
