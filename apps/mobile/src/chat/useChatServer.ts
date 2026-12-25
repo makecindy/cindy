@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { AppState } from 'react-native';
 import { useFocusEffect, useIsFocused } from 'expo-router';
 import type { RemoteActionInvokeResponse } from '@cindy/device-link';
-import type { BotGroupAttachment, BotGroupRemoteActionId } from '@cindy/maker-shared/botGroupChat';
+import { resolveBotGroupSlowmodeScope, type BotGroupAttachment, type BotGroupRemoteActionId } from '@cindy/maker-shared/botGroupChat';
 import { useAuth } from '@/auth/AuthContext';
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -1538,6 +1538,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (!valid() || owner.accountId !== api.userId || mobileDurableOutbox.getAccountId() !== owner.accountKey) throw new Error('OWNER_CHANGED');
     const mentions = input.mentions as import('@cindy/maker-shared/botGroupChat').BotGroupMention;
     const topicMode = latest.page.snapshot.room.chat_mode === 'topic';
+    const slowmodeScope = resolveBotGroupSlowmodeScope({ chatMode: latest.page.snapshot.room.chat_mode, threadRootId });
     const inferAuthor = !input.quote && input.skipRootAuthorInference !== true && !topicMode && threadRootId && !mentions.all && !mentions.allBots && !mentions.botIds.length;
     const root = inferAuthor ? latest.page.messages.find(message => message.id === threadRootId) : undefined;
     const recipients = [...mentions.botIds];
@@ -1611,6 +1612,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
               };
             }),
           },
+          slowmodeScope,
         );
       } catch (error) {
         if (uploads.length > 0) {
@@ -1627,6 +1629,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         latest.page.messages.length,
         input.quote as import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView | undefined,
         afterSeq,
+        undefined,
+        slowmodeScope,
       );
     }
     if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OWNER_CHANGED');

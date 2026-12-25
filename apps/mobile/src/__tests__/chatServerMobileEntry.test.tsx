@@ -76,6 +76,7 @@ import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, peekCha
 import { runMemoryPressureReleasers } from '@/session/memoryPressureRegistry';
 import { isRemoteResourceUnread, clearRemoteResourceCache, markRemoteResourceRead, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
+import { clearMobileBotGroupSlowmodeCooldown, useMobileBotGroupSlowmodeCooldown } from '@/session/botGroupSlowmode';
 import { configureNativeBackgroundUploadRuntime, type NativeBackgroundUploadOutcome } from '@/session/nativeBackgroundUpload';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { clearAdoptedInFlightUploadsForTests, registerAdoptedInFlightUpload } from '@/session/inFlightUploadAdoption';
@@ -2265,6 +2266,74 @@ it.each([false, true])('recovers an off-window share after restart without resen
   setMobileAuthOwner(null); peekChatMessages(id); setMobileAuthOwner('owner');
   const saved = (await readChatMessages(id, self))!.page;
   expect(alreadyShared ? saved.messages : saved.snapshot.messages).toContainEqual(alreadyShared ? reply : shared);
+});
+
+describe('mobile slowmode sent scope', () => {
+  const postedId = '00000000-0000-4000-8000-000000000030';
+  const topicRoom = { ...room, chat_mode: 'topic', slowmode_seconds: 60, topic_post_slowmode_seconds: 30 };
+  const members = [{ id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null }];
+
+  function topicApi(overrides: (path: string, options: any) => unknown) {
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      const custom = overrides(path, options);
+      if (custom !== undefined) return custom;
+      if (path.startsWith('/v1/conversations?')) return [topicRoom];
+      if (path.endsWith('/snapshot')) return { room: topicRoom, members, messages: [], cursor: '1' };
+      return original(path, options);
+    });
+  }
+
+  async function sendUntitledTopic(clientId: string, overrides: (path: string, options: any) => unknown) {
+    topicApi(overrides);
+    clearMobileBotGroupSlowmodeCooldown(id);
+    let messageCooldown: ReturnType<typeof useMobileBotGroupSlowmodeCooldown> | undefined;
+    let topicCooldown: ReturnType<typeof useMobileBotGroupSlowmodeCooldown> | undefined;
+    function SlowmodeProbe() {
+      roster = useBotGroupRoster(h.targets, !showChat);
+      chat = useBotGroupChat(host, showChat ? id : '', threadRootId);
+      useEffect(() => { timelineChanges(); }, [chat.state]);
+      messageCooldown = useMobileBotGroupSlowmodeCooldown({ groupId: id, scope: 'message', intervalSeconds: 60 });
+      topicCooldown = useMobileBotGroupSlowmodeCooldown({ groupId: id, scope: 'topic_post', intervalSeconds: 30 });
+      return null;
+    }
+    showChat = true;
+    await render(SlowmodeProbe);
+    expect(chat.state.kind).toBe('ready');
+    await act(async () => { await send({ text: '无标题的话题', clientId, mentions: { all: false, botIds: [] } }); });
+    return {
+      message: () => messageCooldown,
+      topic: () => topicCooldown,
+    };
+  }
+
+  it('records an untitled topic post in the topic_post bucket so topic replies are not cooled down', async () => {
+    try {
+      const cooldown = await sendUntitledTopic('untitled-topic', (path, options) =>
+        path.endsWith('/messages') && options?.method === 'POST' ? { id: postedId, seq: '1' } : undefined);
+      expect(cooldown.message()).toMatchObject({ active: false, remainingMs: 0 });
+      expect(cooldown.topic()?.active).toBe(true);
+    } finally {
+      await act(async () => { clearMobileBotGroupSlowmodeCooldown(id); });
+    }
+  });
+
+  it('records a scope-less slowmode rejection for an untitled topic post in the topic_post bucket', async () => {
+    const retryAt = Date.now() + 45_000;
+    try {
+      const cooldown = await sendUntitledTopic('untitled-topic-limited', (path, options) => {
+        if (path.endsWith('/messages') && options?.method === 'POST') {
+          throw Object.assign(new Error('SLOWMODE_LIMITED'), { status: 429, retryAt, details: {} });
+        }
+        return undefined;
+      });
+      expect(cooldown.message()).toMatchObject({ active: false, remainingMs: 0 });
+      expect(cooldown.topic()?.active).toBe(true);
+      expect(cooldown.topic()?.remainingMs).toBeGreaterThan(40_000);
+    } finally {
+      await act(async () => { clearMobileBotGroupSlowmodeCooldown(id); });
+    }
+  });
 });
 
 describe('two-stage topic delivery boundaries', () => {
