@@ -19934,7 +19934,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Configurações → Provedores de modelos → Roteamento inteligente no computador principal. Depois, tente enviar a mensagem original novamente.",
-      "companionDefaultModelHint": "{{message}} Se você acabou de alterar o modelo padrão dos amigos, pode voltar ao anterior em Provedores → Roteamento inteligente.",
+      "companionDefaultModelHint": "{{message}} Se você acabou de alterar o modelo padrão dos amigos, pode voltar ao anterior em Provedores → Roteamento inteligente. Se a troca continuar falhando, abra as configurações dos amigos e escolha «Reiniciar amigo» para reconstruir o contexto (o histórico da conversa e as mensagens pendentes são mantidos, e a seleção de modelo pendente que falhou é limpa); depois escolha um modelo disponível ou com uma janela de contexto menor e envie novamente.",
       "companionRequestTooLarge": "Esta conversa com seu amigo excedeu o limite de tamanho do proxy local. Compacte ou reconstrua a conversa para manter o progresso em texto e a fila pendente.",
       "requestStillTooLarge": "A solicitação ainda excede o limite de tamanho após compactação ou reconstrução. Nada foi reenviado; reduza a mensagem ou remova anexos grandes antes de tentar novamente.",
       "compactAndRecoverCompanion": "Compactar e retomar amigo",
