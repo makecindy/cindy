@@ -1,4 +1,4 @@
-import { chatGroupQualifiedMemberName } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupHumanDisplayName, chatGroupQualifiedMemberName } from '@cindy/maker-shared/botGroupPresentation';
 import { randomUUID } from 'node:crypto';
 import { z, ZodError } from 'zod';
 import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
@@ -460,7 +460,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         name: ports.projection.memberName(m, s.members),
         displayName: m.displayName,
         nickname: m.nickname,
-        ...(m.kind === 'bot' ? { aliases: [chatGroupQualifiedMemberName(m, s.members)] } : {}),
+        aliases: [m.kind === 'bot' ? chatGroupQualifiedMemberName(m, s.members) : chatGroupHumanDisplayName(m)],
       }));
     return members.length ? resolveBotGroupMentions(text, { members, allLabels: [], requireCompleteQualifiedLabel: true }).botIds.filter(id => id !== excludeActorId) : [];
   }

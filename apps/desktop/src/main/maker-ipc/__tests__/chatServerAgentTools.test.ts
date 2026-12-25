@@ -1661,4 +1661,36 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     });
     expect(h.requests.at(-1)?.body).toMatchObject({ mentions });
   });
+
+  it.each(['Pine', 'Ann · Studio'])('preserves organization-qualified human aliases against companion %s', async name => {
+    const annId = '10000000-0000-4000-8000-000000000098';
+    const h = createHarness({
+      extraMembers: [
+        {
+          ...MEMBERS.find(member => member.id === PEER_HUMAN_ID)!,
+          id: annId,
+          name: 'Ann',
+          displayName: 'Ann',
+          ownerActorId: annId,
+          ownerName: 'Ann',
+          orgName: 'Studio',
+          showOrgName: true,
+        },
+        {
+          ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!,
+          id: '10000000-0000-4000-8000-000000000099',
+          name,
+          displayName: 'Ann · Studio',
+        },
+      ],
+    });
+    await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA,
+      threadRootId: MSG_MAIN_USER,
+      actorId: ASSISTANT_ID,
+      text: '@Ann · Studio follow up',
+      operationId: 'sched-run-org-human',
+    });
+    expect(h.requests.at(-1)?.body).toMatchObject({ mentions: [annId] });
+  });
 });
