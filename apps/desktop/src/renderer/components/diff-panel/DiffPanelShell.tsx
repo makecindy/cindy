@@ -195,6 +195,7 @@ export function DiffPanelShell({
         style={{ width: `${panelWidth}px`, maxWidth: isFloating ? 'calc(100% - 24px)' : '90vw' }}
         onTransitionEnd={onShadowTransitionEnd}
         aria-hidden={!open}
+        inert={!open}
         role={isFloating ? undefined : 'complementary'}
         aria-label={ariaLabel}
       >

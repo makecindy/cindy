@@ -1740,7 +1740,7 @@
     "INVALID_PARAMS": "Entrada inválida. Verifique e tente novamente.",
     "PRECONDITION_FAILED": "Esta ação está indisponível no estado atual. Tente novamente.",
     "PROVIDER_GROUP_CHANGED": "O grupo de computadores foi alterado noutro local, pelo que esta ação não foi aplicada. Reveja as definições mais recentes e tente novamente.",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar quanto contexto esta tarefa utiliza. Mantenha o modelo atual ou inicie uma nova tarefa.",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modelo não alterado. A Cindy não consegue medir o contexto utilizado e, por isso, não pode confirmar se cabe no modelo de destino. Mantenha o modelo atual ou inicie uma nova tarefa.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo atual. Verifique a definição da janela para um modelo personalizado. Se não puder ser alterada, mantenha o modelo atual ou inicie uma nova tarefa.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo de destino. Se for um modelo personalizado, no computador onde a ligação está configurada, aceda a “Definições → Fornecedores”, selecione a ligação, abra “Definições avançadas” do modelo e introduza a janela real em “Limite de contexto”. Depois, selecione novamente o modelo. Se não puder ser alterada, escolha outro modelo ou inicie uma nova tarefa.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modelo não alterado: esta tarefa remota não consegue preparar o contexto com segurança para a janela mais pequena. Mantenha o modelo atual ou escolha o modelo de destino numa nova tarefa.",
@@ -2845,7 +2845,18 @@
         "importWriteError": "Não foi possível guardar o tema. Verifique o espaço em disco e as permissões.",
         "importInternalError": "Não foi possível ler ou processar o ficheiro. Tente selecioná-lo novamente.",
         "openDirFailed": "Falha ao abrir a pasta: {{error}}",
-        "refreshed": "Temas locais atualizados"
+        "refreshed": "Temas locais atualizados",
+        "installed": "Temas importados",
+        "installedNote": "Remova os temas um de cada vez. Os outros temas do mesmo pacote continuam disponíveis; os ficheiros do pacote só são eliminados depois de o último tema desse pacote ser removido.",
+        "remove": "Remover {{name}} ({{type}})",
+        "removeConfirm": "Remover {{name}} ({{type}})?",
+        "removeDetail": "Apenas este tema é removido. Os outros temas do mesmo pacote continuam disponíveis; os ficheiros do pacote são eliminados quando não resta nenhum tema desse pacote.",
+        "removeConfirmAction": "Remover tema",
+        "removeSuccess": "{{name}} ({{type}}) removido",
+        "removeFailed": "Não foi possível remover {{name}} ({{type}}). Verifique as permissões da pasta de temas e tente novamente.",
+        "removeNotFound": "{{name}} ({{type}}) já não está instalado. A lista foi atualizada.",
+        "removeBusy": "Está em curso outra alteração de tema. Tente novamente dentro de momentos.",
+        "removeInvalid": "Este tema não pode ser removido daqui."
       },
       "font": {
         "reset": "Repor predefinição",
@@ -6112,6 +6123,10 @@
         "reset": "Repor predefinição",
         "unavailable": "O diretório selecionado está indisponível. As novas conversas utilizam temporariamente um diretório gerido pela Cindy."
       },
+      "syncDesktopReplies": {
+        "title": "Sincronizar respostas do computador para o WeChat",
+        "hint": "Quando ativado, as respostas finais dos turnos iniciados no computador numa conversa pessoal do WeChat associada também são enviadas ao contacto do WeChat correspondente. O progresso, as chamadas de ferramentas e os erros não são sincronizados."
+      },
       "unbind": {
         "title": "Desassociar WeChat pessoal?",
         "description": "A desassociação interrompe as mensagens, remove as credenciais locais do WeChat e limpa as tarefas por concluir. As tarefas existentes da Cindy, o histórico e os anexos guardados são mantidos.",
@@ -6125,7 +6140,8 @@
         "unbindFailed": "Falha na desassociação. Tente novamente mais tarde.",
         "workingDirSaved": "Diretório de trabalho para novas conversas do WeChat atualizado",
         "workingDirReset": "As novas conversas do WeChat utilizam agora o diretório predefinido",
-        "workingDirFailed": "Não foi possível atualizar o diretório de trabalho. Selecione-o novamente."
+        "workingDirFailed": "Não foi possível atualizar o diretório de trabalho. Selecione-o novamente.",
+        "syncDesktopRepliesFailed": "Não foi possível atualizar a sincronização de respostas do computador. Tente novamente."
       },
       "companion": {
         "assigned": "As respostas são enviadas pelo amigo associado",
@@ -6661,6 +6677,27 @@
           "idle": "Nada precisava de organização",
           "skipped": "Nenhum amigo elegível para organização",
           "failed": "Falha ao organizar a memória"
+        },
+        "history": {
+          "title": "Execuções recentes",
+          "empty": "Ainda não há execuções",
+          "period": "Início: {{start}}; fim: {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Agendada"
+          },
+          "outcomes": {
+            "idle": "Sem alterações necessárias",
+            "updated": "Atualizado",
+            "error": "Falhou"
+          },
+          "reasons": {
+            "usageLimited": "O limite de utilização do modelo foi atingido. Tente mais tarde ou escolha outro modelo.",
+            "timeout": "A execução demorou demasiado e foi interrompida. Tente mais tarde.",
+            "notReady": "A Cindy ainda não estava pronta. Tente novamente dentro de momentos.",
+            "noModel": "Não havia nenhum modelo disponível. Verifique as definições dos modelos e tente novamente.",
+            "failed": "A organização não foi concluída. Tente mais tarde."
+          }
         }
       }
     },
@@ -10832,7 +10869,6 @@
         "debugTitle": "Confirmar identidade de depuração Cindy",
         "debugDescription": "Após a instalação, esta cópia de desenvolvimento anexará um token de depuração emitido com a sua identidade pessoal atual aos pedidos que enviar para os domínios abaixo. Confirme que este é o plugin que acabou de criar. Se não confirmar, o plugin é instalado na mesma, mas sem identidade de depuração.",
         "debugHostsLabel": "Domínios que recebem o token de depuração",
-        "typedIdLabel": "Introduza o identificador do plugin <strong>{{id}}</strong> para confirmar",
         "confirm": "Instalar e permitir testes",
         "cancel": "Cancelar",
         "debugConfirm": "Instalar e utilizar identidade de depuração",
@@ -14583,6 +14619,7 @@
       "doneCount_one": "{{count}} concluído",
       "doneCount_other": "{{count}} concluídos",
       "recentTasks": "Tarefas recentes",
+      "silentTasks": "Tarefas silenciosas",
       "activeTasksHint": "Ver o resultado não conclui a tarefa.",
       "unread": "Resultado não lido",
       "outputs": "Resultados",
@@ -20013,6 +20050,8 @@
       "subtitle_many": "{{count}} mensagens selecionadas"
     },
     "errorBanner": {
+      "currentModelLabel": "Modelo atual: {{model}}",
+      "targetModelLabel": "Modelo de destino: {{model}}",
       "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Definições → Fornecedores de modelos → Encaminhamento inteligente no computador principal. Depois, tente enviar novamente a mensagem original.",
       "companionDefaultModelHint": "{{message}} Se acabou de alterar o modelo predefinido dos amigos, pode voltar ao anterior em Fornecedores → Roteamento inteligente. Se a mudança continuar a falhar, abra as definições dos amigos e escolha «Reiniciar amigo» para reconstruir o contexto (o histórico de conversas e as mensagens pendentes são mantidos e a seleção de modelo pendente que falhou é limpa); depois escolha um modelo disponível ou com uma janela de contexto menor e volte a enviar.",
       "companionRequestTooLarge": "Esta conversa com o seu amigo excedeu o limite de tamanho do proxy local. Compacte ou reconstrua a conversa para manter o progresso em texto e a fila pendente.",
@@ -20877,6 +20916,11 @@
       "openInCurrentWindow": "Abrir na janela atual",
       "locateProject": "Localizar projeto",
       "shiftClick": "Shift+clique"
+    },
+    "draftFrame": {
+      "defaultTitle": "Rascunho",
+      "copy": "Copiar",
+      "copied": "Copiado"
     },
     "ghostSummon": {
       "directiveLabel": "Diretiva acrescentada para o modelo",

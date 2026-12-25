@@ -467,7 +467,7 @@ test('host-request routes control-points, org-im-status and resource-usage and f
   assertSlowFsObserved(t);
 });
 
-test('observe-request serves project-tasks and local session-status while enforcing history approval and fail-closed actions', async t => {
+test('observe-request serves project-tasks and local session-status while enforcing history approval and failing closed on remote devices and opens without a window', async t => {
   const f = await createQueryRuntimeFixture(t, {
     plugins: [
       {
@@ -576,7 +576,7 @@ test('observe-request serves project-tasks and local session-status while enforc
     taskId: 'task-lead',
   }) as { ok: boolean; error: { code: string } };
   assert.equal(openTaskRes.ok, false);
-  assert.equal(openTaskRes.error.code, 'UNSUPPORTED_CAPABILITY');
+  assert.equal(openTaskRes.error.code, 'HOST_NOT_READY');
 
   const openSessionNoHistory = await limitedPage.send('send', {
     type: 'observe-request',
@@ -597,7 +597,7 @@ test('observe-request serves project-tasks and local session-status while enforc
   assertSlowFsObserved(t);
 });
 
-test('companions-request serves local directory, avatar, reply, history, watch/unwatch and fails closed on open and unknown answers', async t => {
+test('companions-request serves local directory, avatar, reply, history, watch/unwatch and fails closed on open without a window and unknown answers', async t => {
   const f = await createQueryRuntimeFixture(t, {
     plugins: [
       {
@@ -785,7 +785,7 @@ test('companions-request serves local directory, avatar, reply, history, watch/u
     ok: boolean; error: { code: string };
   };
   assert.equal(openRes.ok, false);
-  assert.equal(openRes.error.code, 'UNSUPPORTED_CAPABILITY');
+  assert.equal(openRes.error.code, 'HOST_NOT_READY');
   assertSlowFsObserved(t);
 });
 

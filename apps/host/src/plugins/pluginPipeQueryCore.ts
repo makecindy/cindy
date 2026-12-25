@@ -82,6 +82,9 @@ export interface HostPluginPipeObservePorts {
   selfDeviceId?(): string | null;
   projectTasks(project: string, assertAuthorized: () => void): Promise<PluginObserveTask[]>;
   sessionStatus(ids: string[], assertAuthorized: () => void): Promise<PluginSessionStatus[]>;
+  remoteSessionStatus?(ids: string[], deviceId: string, guard: () => void): Promise<PluginSessionStatus[]>;
+  openTask?(taskId: string, guard: () => void): Promise<void>;
+  openSession?(sessionId: string, guard: () => void): Promise<void>;
 }
 
 export interface HostPluginPipeCompanionsPorts {
@@ -91,6 +94,7 @@ export interface HostPluginPipeCompanionsPorts {
   history(companionId: string, limit: number, assertAuthorized: () => void): Promise<PluginCompanionHistory | null>;
   projects: PluginCompanionAdapter['projects'];
   interaction?(companionId: string, ref: string, assertAuthorized: () => void): Promise<PluginCompanionInteractionDetail>;
+  open?(companionId: string, ref: string | undefined, assertAuthorized: () => void): Promise<void>;
   answer?(
     ghostId: string,
     companionId: string,
@@ -186,6 +190,7 @@ export interface HostPluginPipeQueries {
   handleCompanionsRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleTargetsRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleTasksRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<PluginTaskResult>;
+  mediaWaitSignal(id: string): AbortSignal;
   cancelMediaPreferences(id: string): void;
   revalidate(): void;
   invalidateCompanions(): void;
@@ -245,6 +250,14 @@ function structuredFailure(code: string, message = code, retryable = false) {
 export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): HostPluginPipeQueries {
   let disposed = false;
   const mediaPreferences = new Map<string, AbortController>();
+  const mediaWaitSignal = (id: string) => {
+    let lifecycle = mediaPreferences.get(id);
+    if (!lifecycle) {
+      lifecycle = new AbortController();
+      mediaPreferences.set(id, lifecycle);
+    }
+    return lifecycle.signal;
+  };
 
   const taskRevisionOf = (id: string): string | null => {
     const ghost = ports.getGhost(id);
@@ -328,13 +341,8 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     }
     const live = () => !disposed && !ctx.isBoundaryPending() && ctx.isLive() && ctx.isDbOwnerCurrent();
     if (kind === 'cindy-preference') {
-      let lifecycle = mediaPreferences.get(id);
-      if (!lifecycle) {
-        lifecycle = new AbortController();
-        mediaPreferences.set(id, lifecycle);
-      }
       return ports.hostRequests.cindyPreference(
-        () => ports.getGhost(id), request?.capability, live, AbortSignal.any([signal, lifecycle.signal]),
+        () => ports.getGhost(id), request?.capability, live, AbortSignal.any([signal, mediaWaitSignal(id)]),
       );
     }
     if (kind === 'resource-usage') return ports.hostRequests.resourceUsage(() => ports.getGhost(id), live);
@@ -360,23 +368,25 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         throw codedError('PERMISSION_DENIED');
       }
     };
+    const isLocalDevice = (deviceId: string | undefined) =>
+      deviceId === undefined || deviceId === 'local' || deviceId === (ports.observe.selfDeviceId?.() ?? null);
     const adapter: PluginObserveAdapter = {
       projectTasks: project => ports.observe.projectTasks(project, assertAuthorized),
-      openTask: async (_taskId, guard) => {
+      openTask: async (taskId, guard) => {
         guard();
-        throw codedError('UNSUPPORTED_CAPABILITY');
+        if (!ports.observe.openTask) throw codedError('UNSUPPORTED_CAPABILITY');
+        await ports.observe.openTask(taskId, guard);
       },
-      openSession: async (_sessionId, _deviceId, guard) => {
+      openSession: async (sessionId, deviceId, guard) => {
         guard();
-        throw codedError('UNSUPPORTED_CAPABILITY');
+        if (!isLocalDevice(deviceId) || !ports.observe.openSession) throw codedError('UNSUPPORTED_CAPABILITY');
+        await ports.observe.openSession(sessionId, guard);
       },
       sessionStatus: async (ids, deviceId, guard) => {
         guard();
-        const selfId = ports.observe.selfDeviceId?.() ?? null;
-        if (deviceId !== undefined && deviceId !== 'local' && deviceId !== selfId) {
-          throw codedError('UNSUPPORTED_CAPABILITY');
-        }
-        return await ports.observe.sessionStatus(ids, guard);
+        if (isLocalDevice(deviceId)) return await ports.observe.sessionStatus(ids, guard);
+        if (!ports.observe.remoteSessionStatus) throw codedError('UNSUPPORTED_CAPABILITY');
+        return await ports.observe.remoteSessionStatus(ids, deviceId!, guard);
       },
     };
     return await handlePluginObserveRequest(
@@ -404,7 +414,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (needsTargets && ports.getGhost(id)?.manifest.agent?.targets !== true) {
       return structuredFailure('PERMISSION_DENIED');
     }
-    const unsupported = request?.kind === 'open' || (answering && !ports.companions.answer);
+    const unsupported = (request?.kind === 'open' && !ports.companions.open) || (answering && !ports.companions.answer);
     if (!unsupported && !await consented(id, ctx, needsTargets ? ['companions', 'tasks', 'targets'] : ['companions'])) {
       return structuredFailure('PERMISSION_DENIED');
     }
@@ -435,9 +445,10 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       reply: (companionId, guard) => ports.companions.reply(companionId, guard),
       history: (companionId, limit, guard) => ports.companions.history(companionId, limit, guard),
       projects: (companionId, guard) => ports.companions.projects(companionId, guard),
-      open: async (_companionId, _ref, guard) => {
+      open: async (companionId, ref, guard) => {
         guard();
-        throw codedError('UNSUPPORTED_CAPABILITY');
+        if (!ports.companions.open) throw codedError('TARGET_UNAVAILABLE');
+        await ports.companions.open(companionId, ref, guard);
       },
       interaction: async (companionId, ref, guard) => {
         guard();
@@ -782,6 +793,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     handleCompanionsRequest,
     handleTargetsRequest,
     handleTasksRequest,
+    mediaWaitSignal,
     cancelMediaPreferences(id) {
       const lifecycle = mediaPreferences.get(id);
       mediaPreferences.delete(id);
