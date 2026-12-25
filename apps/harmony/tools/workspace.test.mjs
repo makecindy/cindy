@@ -4724,6 +4724,28 @@ test('keep a silently completed home task out of Pending from its persisted poli
   assert.deepEqual(pending.sort(), ['corrupt', 'older-host', 'ordinary']);
 });
 
+test('keep a home result in Pending at the same place while an automatic follow-up runs', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTask, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#background-run');
+  const now = Date.UTC(2026, 11, 24, 12);
+  const ago = minutes => new Date(now - minutes * 60_000).toISOString();
+  const row = (id, patch, signal, schedule) => homeTask({ id, title: id, status: 'active', workingDir: '/repo',
+    createdAt: ago(600), userSendAt: ago(500), updatedAt: ago(0), ...patch }, signal, schedule);
+  const sections = (signal, schedule, patch) => Object.fromEntries(inboxGroups([
+    row('silent', { createdAt: ago(300), userSendAt: null, lastActivityAt: null }),
+    row('second', { lastActivityAt: ago(60), ...patch }, signal, schedule),
+    row('first', { lastActivityAt: ago(30) }),
+  ], now).map(section => [section.key, section.rows.map(item => item.id)]));
+  const running = { isTurnRunning: true, activityPhase: 'running' };
+  const settled = ['first', 'second', 'silent'];
+  assert.deepEqual(sections()['inbox-inbox'], settled);
+  assert.deepEqual(sections({ ...running, autoRunStartedAtMs: now })['inbox-inbox'], settled);
+  assert.deepEqual(sections(undefined, { running: true, latestRunAt: now })['inbox-inbox'], settled);
+  assert.deepEqual(sections(running)['inbox-working'], ['second']);
+  assert.deepEqual(sections({ ...running, autoRunStartedAtMs: now }, undefined, { orcaRole: 'lead' })['inbox-working'], ['second']);
+});
+
 test('read the voice dictionary from its Host and reject a late reply after switching accounts', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -6693,6 +6715,8 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
   });
 
   app.home.push(host, 'local-db:sessions:activity', { sessionId: 'silent-turn', phase: 'completed', attention: false, turnInboxPolicy: 'silent' });
+  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'bound-unhandled', phase: 'running', attention: false,
+    autoRunStartedAtMs: Date.parse('2026-12-06T10:00:00.000Z') });
 
   const byId = id => app.state.homeIndex.find(r => r.id === id);
   assert.equal(byId('orca-worker-follow'), undefined);

@@ -12918,10 +12918,10 @@
       "sessionValueLabel": "このタスクの価値 {{cost}}",
       "planCreditsLine": "{{plan}} · 残り {{credits}} credits",
       "planLine": "プラン {{plan}}",
-      "creditsLine": "残り {{credits}} credits",
-      "balanceAvailable": "残高あり",
-      "balanceDepleted": "残高なし",
-      "balanceUnlimited": "残高無制限",
+      "creditsLine": "追加クレジット残高 {{credits}}",
+      "balanceAvailable": "追加クレジットあり",
+      "balanceDepleted": "利用可能な追加クレジットなし",
+      "balanceUnlimited": "追加クレジット無制限",
       "resetCreditsAvailableLine": "利用可能なリセット: {{count}}回",
       "resetCreditEarliestExpiryLine": "最も早い有効期限: {{at}}",
       "windowLine": "{{label}} 残り {{remaining}} (使用済み {{used}})",
@@ -21947,6 +21947,7 @@
         "openInFinder": "Finder で開く",
         "openInExplorer": "エクスプローラーで開く",
         "openInFileManager": "ファイルマネージャーで開く",
+        "showHiddenProject": "このプロジェクトをサイドバーに再表示しますか？",
         "newInDirectory": "このディレクトリで新規タスク",
         "copyDeepLink": "プロジェクトリンクをコピー",
         "search": "タスクを検索"
@@ -29273,7 +29274,8 @@
     "saveFailed": "設定を保存できませんでした。もう一度操作してください。",
     "archivedNotice": "未使用のタスクを自動アーカイブしました：{{count}}",
     "undo": "取り消す",
-    "undoFailed": "取り消せませんでした。アーカイブ済みのタスクから復元してください。"
+    "undoFailed": "取り消せませんでした。アーカイブ済みのタスクから復元してください。",
+    "undoPartial": "{{total}}件中{{restored}}件のタスクを復元しました。残りはアーカイブ済みのタスクで確認してください。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

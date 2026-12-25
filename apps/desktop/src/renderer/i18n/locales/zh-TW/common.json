@@ -12918,10 +12918,10 @@
       "sessionValueLabel": "本任務價值 {{cost}}",
       "planCreditsLine": "{{plan}} · 剩餘 {{credits}} credits",
       "planLine": "方案 {{plan}}",
-      "creditsLine": "剩餘 {{credits}} credits",
-      "balanceAvailable": "餘額可用",
-      "balanceDepleted": "餘額已耗盡",
-      "balanceUnlimited": "餘額不限",
+      "creditsLine": "額外 credits 剩餘 {{credits}}",
+      "balanceAvailable": "有可用的額外 credits",
+      "balanceDepleted": "沒有可用的額外 credits",
+      "balanceUnlimited": "額外 credits 無上限",
       "resetCreditsAvailableLine": "可用重置：{{count}} 次",
       "resetCreditEarliestExpiryLine": "最早過期：{{at}}",
       "windowLine": "{{label}} 剩餘 {{remaining}}（已用 {{used}}）",
@@ -21947,6 +21947,7 @@
         "openInFinder": "在 Finder 中開啟",
         "openInExplorer": "在檔案總管中開啟",
         "openInFileManager": "在檔案管理員中開啟",
+        "showHiddenProject": "要在側邊欄重新顯示此專案嗎？",
         "newInDirectory": "在此目錄新建任務",
         "copyDeepLink": "複製專案連結",
         "search": "搜尋任務"
@@ -29268,7 +29269,8 @@
     "saveFailed": "設定未儲存，請重新操作。",
     "archivedNotice": "已自動歸檔 {{count}} 個閒置任務",
     "undo": "復原",
-    "undoFailed": "無法復原，請在已歸檔任務中恢復。"
+    "undoFailed": "無法復原，請在已歸檔任務中恢復。",
+    "undoPartial": "已恢復 {{restored}} / {{total}} 個任務，其餘請在已歸檔任務中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

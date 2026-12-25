@@ -12982,10 +12982,10 @@
       "sessionValueLabel": "Aufgabenwert {{cost}}",
       "planCreditsLine": "{{plan}} · {{credits}} Credits verbleibend",
       "planLine": "Tarif {{plan}}",
-      "creditsLine": "{{credits}} Credits verbleibend",
-      "balanceAvailable": "Guthaben verfügbar",
-      "balanceDepleted": "Guthaben aufgebraucht",
-      "balanceUnlimited": "Unbegrenztes Guthaben",
+      "creditsLine": "Noch {{credits}} zusätzliche Credits",
+      "balanceAvailable": "Zusätzliche Credits verfügbar",
+      "balanceDepleted": "Keine zusätzlichen Credits verfügbar",
+      "balanceUnlimited": "Unbegrenzt zusätzliche Credits",
       "resetCreditsAvailableLine": "Verfügbare Zurücksetzungen: {{count}}",
       "resetCreditEarliestExpiryLine": "Frühester Ablauf: {{at}}",
       "windowLine": "{{label}} noch {{remaining}} ({{used}} genutzt)",
@@ -22064,6 +22064,7 @@
         "openInFinder": "Im Finder öffnen",
         "openInExplorer": "Im Datei-Explorer öffnen",
         "openInFileManager": "Im Dateimanager öffnen",
+        "showHiddenProject": "Dieses Projekt wieder in der Seitenleiste anzeigen?",
         "newInDirectory": "Neue Aufgabe in diesem Verzeichnis",
         "copyDeepLink": "Projektlink kopieren",
         "search": "Aufgaben durchsuchen"
@@ -29450,7 +29451,8 @@
     "saveFailed": "Einstellungen nicht gespeichert. Versuche es erneut.",
     "archivedNotice": "Automatisch archivierte inaktive Aufgaben: {{count}}",
     "undo": "Rückgängig",
-    "undoFailed": "Rücknahme fehlgeschlagen. Stelle die Aufgaben im Archiv wieder her."
+    "undoFailed": "Rücknahme fehlgeschlagen. Stelle die Aufgaben im Archiv wieder her.",
+    "undoPartial": "{{restored}} von {{total}} Aufgaben wiederhergestellt. Prüfe das Archiv für die übrigen."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
