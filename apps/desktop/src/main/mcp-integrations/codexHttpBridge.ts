@@ -573,7 +573,7 @@ async function startCodexHttpBridge(
         log.warn('rejected scoped remote token for non-collab server', { serverName });
         return;
       }
-      const boundContext = appServer || serverName === 'cindy'
+      const boundContext = appServer || serverName === 'cindy' || serverName === 'cindy_orca'
         ? sessionTokenCtx ?? (instanceQuery === null ? undefined
           : threadContextStore.getContextForSessionInstanceId(instanceQuery) ?? discoveryContexts.get(instanceQuery))
         : undefined;
@@ -617,7 +617,7 @@ async function startCodexHttpBridge(
         await dispatchToTransport({
           req,
           res,
-          createMcpServer: () => createMcpServer(serverName === 'cindy' ? boundContext : undefined),
+          createMcpServer: () => createMcpServer(serverName === 'cindy' || serverName === 'cindy_orca' ? boundContext : undefined),
           transports,
           serverName,
           serverNames,
@@ -657,7 +657,7 @@ async function startCodexHttpBridge(
             const targetSessionId = sessionQuery ?? alsCtx?.sessionId;
             const targetInstanceId = ownerSessionInstanceId ?? alsCtx?.sessionInstanceId;
             if (!targetSessionId) return;
-            const unwrapped = unwrapCindyCallTool(receipt.serverName, receipt.toolName, receipt.input);
+            const unwrapped = unwrapProgressiveCallTool(receipt.serverName, receipt.toolName, receipt.input);
             const normalizedReceipt = unwrapped
               ? { ...receipt, toolName: unwrapped.name, input: unwrapped.args }
               : receipt;
@@ -1316,12 +1316,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
-function unwrapCindyCallTool(server: unknown, tool: unknown, value: unknown): { name: string; args: Record<string, unknown> } | null {
-  if (server !== 'cindy' || tool !== 'call_tool' || !isPlainObject(value)) return null;
+function unwrapProgressiveCallTool(server: unknown, tool: unknown, value: unknown): { name: string; args: Record<string, unknown> } | null {
+  if ((server !== 'cindy' && server !== 'cindy_orca') || tool !== 'call_tool' || !isPlainObject(value)) return null;
   if (Object.keys(value).some(key => key !== 'name' && key !== 'args')) return null;
   const name = value.name;
   const args = value.args;
-  if (typeof name !== 'string' || name.length === 0 || name.trim() !== name || name === 'call_tool' || name === 'list_tools' || name.startsWith('ghost_start_')) return null;
+  if (typeof name !== 'string' || name.length === 0 || name.trim() !== name || name === 'call_tool' || name === 'list_tools' || (server === 'cindy' && name.startsWith('ghost_start_'))) return null;
   if (args !== undefined && !isPlainObject(args)) return null;
   return { name, args: args ?? {} };
 }

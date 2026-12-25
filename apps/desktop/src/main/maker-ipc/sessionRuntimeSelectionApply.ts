@@ -873,7 +873,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             : currentAgentDeviceId;
         const localProviderId = selectedProviderId
           ?? effectiveSourceIdForModel(runtimeProviders, null, model, currentAgentKind);
-        const rememberLocalSelection = !!localProviderId && agentSwitchPending.canRememberRemoteSelection?.()
+        const rememberLocalSelection = !!localProviderId && agentSwitchPending.canRememberLocalModel?.(runtimeStatus)
           && !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId
           && !internalOptions.configStaged && !internalOptions.runtimeSource
           && !internalOptions.preserveModelGroupBinding && !internalOptions.modelGroupPickedKey

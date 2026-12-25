@@ -2528,6 +2528,33 @@ describe('computer mcp integration', () => {
       });
       expect(sent()).toHaveLength(0);
     });
+
+    it('closes a cached driver connection that lacks list_windows and reprobes on the next text input', async () => {
+      mcpListToolsMock.mockResolvedValueOnce({ tools: [
+        { name: 'type_text', inputSchema: { type: 'object', additionalProperties: true } },
+        { name: 'end_session', inputSchema: { type: 'object', additionalProperties: true } },
+      ] });
+      mcpCallToolMock.mockImplementation(({ name, arguments: args }) => ({
+        structuredContent: name === 'list_windows'
+          ? { windows: [target] }
+          : { ok: true, effect: 'confirmed', received: args },
+      }));
+      const args = { pid: target.pid, text: 'fixture' };
+
+      await expect(callComputerDriverTool('type_text', args, context))
+        .rejects.toMatchObject({
+          code: 'COMPUTER_DRIVER_INCOMPATIBLE',
+          message: expect.stringMatching(/does not advertise list_windows[\s\S]*request the window list again to re-probe/i),
+        });
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name !== 'end_session')).toHaveLength(0);
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+
+      await expect(callComputerDriverTool('type_text', args, context)).resolves.toMatchObject({ ok: true });
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
+      expect(mcpConnectMock).toHaveBeenCalledTimes(2);
+      expect(mcpCallToolMock.mock.calls.map(([call]) => call.name).filter((name) => name !== 'end_session'))
+        .toEqual(['list_windows', 'type_text']);
+    });
   });
 
   it('chunks long type_text calls before sending them to cua-driver', async () => {

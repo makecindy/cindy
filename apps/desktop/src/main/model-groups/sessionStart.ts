@@ -146,7 +146,7 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
   };
 
   return {
-    async prepare(groupId: string, options: { keptModelName: string; context?: ModelGroupResolveRequest['context']; scheduled?: boolean; localOnly?: boolean; sshHostId?: string; throwOnResolveError?: boolean }): Promise<ModelGroupStartPrepared | null> {
+    async prepare(groupId: string, options: { keptModelName: string; context?: ModelGroupResolveRequest['context']; scheduled?: boolean; localOnly?: boolean; sshHostId?: string; throwOnResolveError?: boolean; onResolveError?: () => void }): Promise<ModelGroupStartPrepared | null> {
       const selection: ModelGroupSelection = { type: 'route', id: groupId };
       let result: ModelGroupResolveResult;
       try {
@@ -159,6 +159,7 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       } catch (error) {
         if (options.throwOnResolveError) throw error;
         log.warn('model group prepare failed; creating the task on its saved model', { error: error instanceof Error ? error.message : String(error) });
+        options.onResolveError?.();
         return null;
       }
       if (result.outcome === 'missing') return null;

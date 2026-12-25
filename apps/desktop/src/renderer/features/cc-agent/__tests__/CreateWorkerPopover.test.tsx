@@ -90,6 +90,8 @@ import { useStopOrcaCollabWithoutNavigation } from '../hooks/useStopOrcaCollab';
 import { clearWorkerProjectionStore, refreshWorkerCreationState, revalidateWorkersProjection, type WorkerInfo } from '../hooks/workerProjectionStore';
 import type { WorkerTeamCanvas, WorkerTeamDraft } from '../workerTeamDraft';
 import { OPENAI_MARK_PATH } from '../../../../shared/brandMarkPaths';
+import type { ModelGroupsConfig } from '../../../../shared/modelGroups';
+import { resolveModelSelectorRoutingMode } from '@/components/new-chat/modelSelectorSmartRouting';
 
 const mocks = vi.hoisted(() => ({
   region: 'global',
@@ -365,6 +367,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
     modelGroups?: {
       taskEffort?: { onChange(value: string | null): void };
       active: { type: 'route'; id: string } | null;
+      memberPinned?: boolean;
       onSelect(selection: { type: 'route'; id: string }): void;
       onAttach?: (selection: { type: 'route'; id: string }) => void;
       onAttachSourceModel?: (selection: { type: 'route'; id: string }, model: {
@@ -380,6 +383,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       data-plugin-engine-active={props.pluginEngines?.active?.providerId ?? ''}
       data-plugin-engine-model={props.pluginEngines?.active?.modelId ?? ''}
       data-model-group={props.modelGroups?.active?.id ?? ''}
+      data-member-pinned={String(props.modelGroups?.memberPinned ?? '')}
       data-catalog-device={props.deviceId ?? ''}
       data-remote-selected={props.remoteAgent ? String(props.remoteAgent.selectedDeviceId) : 'none'}
       data-remote-home={props.remoteAgent?.homeDeviceId ?? ''}
@@ -406,6 +410,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
           providerId: 'sroute:auto:openai', modelId: 'gpt-5.4', effort: 'high',
         });
       }} />
+      <button aria-label="pick-openai-source" onClick={() => props.onUnifiedSelect?.({ engine: 'codex', modelId: 'gpt-5.4', providerId: 'openai', effort: 'high', fast: false, favoriteUid: null })} />
       <button data-testid="pick-merged-luna-with-remote-source" onClick={() => {
         props.onUnifiedSelect?.({ engine: 'codex', modelId: 'gpt-5.4', providerId: 'openai', effort: 'high', fast: false,
           favoriteUid: null, agentDevice: { deviceId: 'route-source-pc', name: 'Route source' } });
@@ -11093,6 +11098,52 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     }));
   });
 
+  it('shows the merged route on the worker model field only while the member carries that route', async () => {
+    mocks.modelGroupsConfig.routes.push({
+      id: 'src:luna', name: 'Luna', strategy: 'priority', parent: { id: 'auto:openai', name: 'OpenAI' },
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' }],
+    });
+    const routing: ModelGroupsConfig = { routes: [{ id: 'src:luna', name: 'Luna', strategy: 'order', parent: { id: 'auto:openai', name: 'OpenAI' },
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' }] }] };
+    const field = () => screen.getByTestId('model-selector');
+    const shownRoute = () => {
+      const { modelGroup, memberPinned, currentProvider, agentDevice } = field().dataset;
+      return resolveModelSelectorRoutingMode({
+        modelGroups: {
+          config: routing,
+          active: modelGroup ? { type: 'route', id: modelGroup } : null,
+          memberPinned: memberPinned === 'true', onSelect: vi.fn(), onAttach: vi.fn(),
+        },
+        hasUnifiedSelect: true, providersOverride: false, sshCatalog: false,
+        currentProviderId: currentProvider, modelId: field().textContent ?? '', remoteAgentDeviceId: agentDevice || null,
+      }).effectiveActive?.id ?? null;
+    };
+    const user = userEvent.setup();
+    const first = render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()} />);
+    await user.click(screen.getByTestId('pick-merged-luna'));
+    expect(field().dataset).toMatchObject({ modelGroup: 'src:luna', memberPinned: 'false' });
+    expect(shownRoute()).toBe('src:luna');
+    await user.click(screen.getByRole('button', { name: 'pick-openai-source' }));
+    expect(field().dataset).toMatchObject({ modelGroup: '', memberPinned: 'true', currentProvider: 'openai' });
+    expect(field().textContent).toBe('gpt-5.4');
+    expect(shownRoute()).toBeNull();
+    await user.click(screen.getByTestId('pick-merged-luna-with-remote-source'));
+    expect(field().dataset).toMatchObject({ modelGroup: 'src:luna', memberPinned: 'false' });
+    expect(shownRoute()).toBe('src:luna');
+    await user.click(screen.getByTestId('pick-shared-codex'));
+    expect(field().dataset).toMatchObject({ modelGroup: '', memberPinned: 'true' });
+    expect(shownRoute()).toBeNull();
+    await user.click(screen.getByTestId('pick-codex-config'));
+    expect(field().dataset).toMatchObject({ modelGroup: '', memberPinned: 'true' });
+    expect(shownRoute()).toBeNull();
+    first.unmount();
+
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
+      leadModel={{ agent: 'codex', model: 'gpt-5.4', providerId: 'openai', modelGroup: 'src:luna' }} />);
+    await waitFor(() => expect(field().dataset).toMatchObject({ modelGroup: 'src:luna', memberPinned: 'false' }));
+    expect(shownRoute()).toBe('src:luna');
+  });
+
   it('submits an explicit effort from a merged route row without a remembered effort', async () => {
     mocks.modelGroupsConfig.routes.push({
       id: 'src:luna', name: 'Luna', strategy: 'priority', parent: { id: 'auto:openai', name: 'OpenAI' },
@@ -11132,6 +11183,24 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     }));
   });
 
+  it.each([
+    { host: 'this computer', sshRemote: false, modelGroup: 'src:merged-anthropic' },
+    { host: 'an SSH host', sshRemote: true, modelGroup: undefined },
+  ])('creates a member that follows the Lead through its merged source route on $host', async ({ sshRemote, modelGroup }) => {
+    mocks.modelGroupsConfig.routes.push({
+      id: 'src:merged-anthropic', name: 'Anthropic', strategy: 'priority', parent: { id: 'merged-anthropic', name: 'Anthropic' },
+      candidates: [{ agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5' }],
+    });
+    const onCreate = vi.fn();
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover open sshRemote={sshRemote} onClose={vi.fn()} onCreate={onCreate}
+      leadModel={{ agent: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic', modelGroup: 'src:merged-anthropic' }} />);
+    await waitFor(() => expect(screen.getByTestId('model-selector').dataset.modelGroup).toBe(modelGroup ?? ''));
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.lastCall?.[0]).toMatchObject({ agent: 'claude-code', model: 'claude-opus-5-5' });
+    expect(onCreate.mock.lastCall?.[0]?.modelGroup).toBe(modelGroup);
+  });
   it('keeps an explicit route effort through long-term memory and clears it when selecting a direct model', async () => {
     const onCreate = vi.fn();
     const user = userEvent.setup();

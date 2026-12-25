@@ -717,6 +717,14 @@ export class WorktreeRecycleMaintenance {
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         }
+        try {
+          const baseRepoStat = await fs.stat(meta.baseRepo);
+          if (!baseRepoStat.isDirectory()) return false;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+          throw error;
+        }
       }
       await writeRecycleRecord({ ...record, phase: 'removed', reason: undefined }, undefined, check);
       return true;
