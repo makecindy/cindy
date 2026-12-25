@@ -7,6 +7,7 @@ import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress }
 import { providerQuotaRoute } from '../../../../desktop/src/main/host-window-adapters/providerQuotaWindowCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../../../desktop/src/shared/bailianCodingUsage.js';
+import { isKimiCodingProvider } from '../../../../desktop/src/shared/kimiCodingUsage.js';
 import { PROVIDER_ACCOUNT_USAGE_AGENTS, type ProviderAccountUsageRequest } from '../../../../desktop/src/shared/providerAccountUsage.js';
 import { requireHostWindowBinding } from '../../ipc/document-lifetime.js';
 import { hostOutbound } from '../../outbound.mjs';
@@ -72,6 +73,18 @@ export function createQuotaGrantCore(ports: Wave4ModelProvidersServices, life: A
       copilotCredentialReader: p => p.auth.oauth ? config.oauth.readCopilotUsageCredential(id, p.auth.oauth) : null,
       oauthReader: () => config.oauth.readCachedGenericOAuthAccessToken(id, current.auth.oauth),
     };
+    const oauth = current.auth.method === 'oauth' ? current.auth.oauth : undefined;
+    if (route === 'credential' && oauth && isKimiCodingProvider(current, agent)) {
+      scope.assertCurrent();
+      try {
+        await config.oauth.refreshGenericOAuthIfNeeded(id, oauth);
+      } catch {
+        scope.assertCurrent();
+        return { kind: 'usage', value: { status: 'unavailable', error: 'auth' } };
+      }
+      scope.assertCurrent();
+      if (provider() !== current || isProviderRouteMutationInProgress(providerId)) denied();
+    }
     const revision = () => {
       if (provider() !== current || isProviderRouteMutationInProgress(providerId)) denied();
       const keys = plan === 'coding' ? routes.map(a => config.readKey(providerId, a))
