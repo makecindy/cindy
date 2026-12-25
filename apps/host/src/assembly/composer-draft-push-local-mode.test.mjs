@@ -27,6 +27,7 @@ async function until(read, label, timeoutMs = 60_000) {
     try { value = await read(); } catch { value = null; }
     if (value) return value;
     if (Date.now() > deadline) assert.fail(`Timed out waiting for ${label}`);
+    // real-wait: poll the real Host child process state until it reports ready.
     await new Promise(resolve => setTimeout(resolve, 50));
   }
 }
@@ -100,6 +101,7 @@ test('the real local-mode Host entry pushes a draft edit to every open window', 
   assert.equal(reply.body.result?.applied, true);
   await Promise.race([
     Promise.all(observers.map(observer => observer.firstDraft)),
+    // real-wait: bound the wait for the real Host child to deliver the draft push event.
     new Promise((_, reject) => setTimeout(() => reject(new Error('Draft push did not arrive: ' + host.getLogs())), 10_000)),
   ]);
   for (const observer of observers) {
