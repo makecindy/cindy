@@ -6988,7 +6988,9 @@
         "lowest": "Terendah"
       },
       "capThreads": "Batasi paralelisme toolchain",
-      "capThreadsHint": "Menyuntikkan variabel lingkungan seperti VITEST_MAX_FORKS dan MAKEFLAGS agar satu perintah pengujian atau build tidak menghabiskan semua inti CPU; hanya berlaku untuk Agent yang baru dimulai, dan variabel dengan nama sama yang kamu setel sendiri tidak akan ditimpa."
+      "capThreadsHint": "Menyuntikkan variabel lingkungan seperti VITEST_MAX_FORKS dan MAKEFLAGS agar satu perintah pengujian atau build tidak menghabiskan semua inti CPU; hanya berlaku untuk Agent yang baru dimulai, dan variabel dengan nama sama yang kamu setel sendiri tidak akan ditimpa.",
+      "delegationDepth": "Batas kedalaman delegasi",
+      "delegationDepthHint": "Jumlah maksimum delegasi tugas bertingkat sepanjang rantai sumber. Bawaan 4; 0 menonaktifkan pemeriksaan kedalaman (batas konkurensi dan frekuensi tetap berlaku). Perubahan langsung berlaku."
     },
     "piPackages": {
       "title": "Ekstensi Pi",

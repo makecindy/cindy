@@ -7003,7 +7003,9 @@
         "lowest": "Niedrigste"
       },
       "capThreads": "Toolchain-Parallelität begrenzen",
-      "capThreadsHint": "Setzt Umgebungsvariablen wie VITEST_MAX_FORKS und MAKEFLAGS, damit ein einzelner Test- oder Build-Befehl nicht alle CPU-Kerne belegen kann. Gilt nur für neu gestartete Agents. Variablen, die du selbst gesetzt hast, werden nie überschrieben."
+      "capThreadsHint": "Setzt Umgebungsvariablen wie VITEST_MAX_FORKS und MAKEFLAGS, damit ein einzelner Test- oder Build-Befehl nicht alle CPU-Kerne belegen kann. Gilt nur für neu gestartete Agents. Variablen, die du selbst gesetzt hast, werden nie überschrieben.",
+      "delegationDepth": "Begrenzung der Delegationstiefe",
+      "delegationDepthHint": "Maximale Anzahl verschachtelter Aufgaben-Delegationen entlang der Quellkette. Standard 4; 0 deaktiviert die Tiefenprüfung (Parallelitäts- und Ratenlimits gelten weiterhin). Änderungen wirken sofort."
     },
     "piPackages": {
       "title": "Pi-Erweiterungen",

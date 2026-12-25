@@ -170,7 +170,7 @@ const core = {
   ...group('appearance', { uiFontSize: integer(12, 24), codeFontSize: integer(10, 24), zoomFactor: number(0.5, 3),
     uiFontCustomized: bool, codeFontCustomized: bool }, 'appearance', 'AppearanceSection', 'shared/appearanceSettings.ts#APPEARANCE_LIMITS', 'cloudDesktop'),
   ...group('collaboration', { workerSoftLimit: number(1, 20), workerHardLimit: number(1, 20), workerIdleReleaseMinutes: number(0, 120) }, 'general', 'CollaborationSection', 'main/maker-host/collaboration-settings-store.ts'),
-  ...group('agentResource', { maxConcurrentCommands: integer(0, 64), processPriority: z.enum(['normal', 'low', 'lowest']), capToolchainThreads: bool }, 'general', 'AgentResourceSection', 'main/maker-host/agent-resource-settings-store.ts', 'profile', 'nextAgentStart'),
+  ...group('agentResource', { maxConcurrentCommands: integer(0, 64), processPriority: z.enum(['normal', 'low', 'lowest']), capToolchainThreads: bool, maxDelegationDepth: integer(0, 16) }, 'general', 'AgentResourceSection', 'main/maker-host/agent-resource-settings-store.ts', 'profile', 'nextAgentStart'),
   ...group('gitSafety', { mode: z.enum(['off', 'existing-git', 'all-projects']), autoSnapshotEnabled: bool, autoInitProjectGit: bool }, 'general', 'GitSafetySection', 'main/maker-host/git-safety-settings-store.ts', 'profile', 'nextTask'),
   ...group('memory', { maker: bool, claudeCode: bool, codex: bool, pi: bool }, 'personalization', 'MemorySection', 'main/maker-host/memory-settings-store.ts', 'owner', 'nextAgentStart'),
   ...group('compaction', { claudeCodeAutoCompactPct: integer(50, 95), piAutoCompactPct: integer(50, 95) }, 'personalization', 'CompactionSection', 'main/maker-host/compaction-settings-store.ts', 'owner', 'nextAgentStart'),
