@@ -11,7 +11,8 @@ export function withProviderAppAttribution(
   try { origin = new URL(upstream).origin; } catch { return result; }
   const openRouter = origin === 'https://openrouter.ai';
   if (!openRouter && origin !== 'https://ai-gateway.vercel.sh' &&
-      origin !== 'https://router.requesty.ai' && origin !== 'https://router.eu.requesty.ai') {
+      origin !== 'https://router.requesty.ai' && origin !== 'https://router.eu.requesty.ai' &&
+      origin !== 'https://api.trustedrouter.com') {
     return result;
   }
   const explicit = new Set(Object.keys(headers).map(name => name.toLowerCase()));
