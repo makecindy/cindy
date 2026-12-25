@@ -7,6 +7,7 @@ import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, nextHistoryCacheReceipt, projectHistoryView, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { invokeWithHistoryViewCapability } from '@/device-link/historyViewCapability';
 import { clearHistoryDisk, fitHistorySnapshotForDisk, flushParkedHistoryDiskWrites, hasHistoryDisk, historyDiskAuthority,
   parkHistoryDiskWrite, readHistoryDisk, readHistoryViewCache, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
@@ -288,6 +289,25 @@ describe('persistent history integration', () => {
     const offline = getRemoteHistoryView('other', 's', transient);
     mount(offline, transient); await offline.view.refresh();
     expect(await readHistoryDisk(auth)).not.toBeNull();
+  });
+  it('keeps a stored task on screen and on disk when it is opened while the app is closed and its background service answers', async () => {
+    setMobileAuthOwner('a');
+    const { items } = snapshot('stored answer');
+    await writeHistoryDisk(historyDiskAuthority('d', 's'), snapshot('stored answer'));
+    const source = transport();
+    source.readHistoryView.mockImplementation(() => invokeWithHistoryViewCapability('local-db:messages:view',
+      async () => ({ appVersion: 'test', allowlistHash: 'test', capabilities: [] }),
+      async () => { throw new Error('CINDY_UPSTREAM_DISCONNECTED'); }));
+    const entry = getRemoteHistoryView('d', 's', source);
+    const restored = Promise.withResolvers<void>();
+    const leave = mount(entry, source, restored.resolve);
+    await restored.promise;
+    await entry.view.refresh();
+    expect(source.readHistoryView).toHaveBeenCalled();
+    expect(entry.view.getSnapshot()).toMatchObject({ ready: true, items });
+    leave();
+    await flushParkedHistoryDiskWrites();
+    expect(await readHistoryDisk(historyDiskAuthority('d', 's'))).toMatchObject({ items });
   });
   it('does not let an old owner downgrade delete the new owner cache', async () => {
     setMobileAuthOwner('old');

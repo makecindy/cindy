@@ -222,6 +222,9 @@ describe('diagnosticSink', () => {
 
   it.each([
     [new Error('MEDIA_SOURCE_CHANGED'), 'MEDIA_SOURCE_CHANGED'],
+    [new Error('AGENT_NET_ENCRYPTED_MEDIA_TARGET_REQUIRED'), 'AGENT_NET_ENCRYPTED_MEDIA_TARGET_REQUIRED'],
+    [new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE'), 'AGENT_NET_MEDIA_PEER_UNAVAILABLE'],
+    [Object.assign(new Error('target device offline: alice'), { code: 'DEVICE_OFFLINE' }), 'DEVICE_OFFLINE'],
     [Object.assign(new Error('Cannot read the source attachment.'), { code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' }), 'DEVICE_LINK_MEDIA_ACCESS_DENIED'],
     [Object.assign(new Error('OSS upload failed (UND_ERR_SOCKET)'), { name: 'OssPutNetworkUnavailableError' }), 'OSS_NETWORK_UNAVAILABLE'],
     [new DOMException('aborted', 'AbortError'), 'ABORTED'],

@@ -9,6 +9,8 @@ import type { ScheduleReplyOriginPersistence } from './replyOrigin';
 import { type SQL, asc, eq, gte, lt, desc, and, isNull, isNotNull, inArray, notInArray, or, sql, getTableColumns } from 'drizzle-orm';
 import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
+import { SCHEDULE_INDEX_WRITES_TABLE } from '../localDb/scheduleIndexWrites.js';
+import { drizzleConnectionKey } from '../localDb/client/drizzleProxy.js';
 import { DB_TRANSPORT_NOT_SENT } from '../localDb/client/DbTransport.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { broadcastSessionPatched as BroadcastSessionPatched } from '../localDb/ipc/sessions.js';
@@ -471,6 +473,21 @@ function publicScheduleRunWhere() {
   return sql`${scheduleRuns.scheduleId} NOT IN (SELECT id FROM schedules WHERE NOT (${publicSchedule}))`;
 }
 
+function unresolvedFailures(activeOnly: boolean) {
+  const session = sql.raw('latest.session_id');
+  return sql`(WITH latest AS MATERIALIZED (
+      SELECT latest.session_id, ${latestUnresolvedFailureId(session)} AS run_id
+      FROM schedule_session_latest_runs AS latest
+      ${activeOnly ? sql`WHERE latest.session_id IN (SELECT id FROM sessions WHERE status = 'active')` : sql``}
+    )
+    SELECT 0 AS position, latest.session_id, latest.run_id FROM latest WHERE latest.run_id IS NOT NULL
+    UNION ALL
+    SELECT 1, latest.session_id, ${latestUnresolvedFailureId(session, 'failed')}
+    FROM latest CROSS JOIN schedule_runs AS newest ON newest.id = latest.run_id
+    WHERE newest.status = 'interrupted'
+  ) AS failure`;
+}
+
 function canSwitchRunPluginEngine() {
   return sql<boolean>`(
     ${scheduleRuns.sessionId} IS NOT NULL
@@ -482,6 +499,12 @@ function canSwitchRunPluginEngine() {
         AND (bound.persistent_session = 1 OR COALESCE(bound.source, 'user') = 'bot')
     )
   )`.mapWith(Boolean);
+}
+
+interface SidebarIndexView {
+  cached?: { revision: string; runs: ScheduleSidebarIndexRun[] };
+  running?: Promise<ScheduleSidebarIndexRun[]>;
+  queued?: Promise<ScheduleSidebarIndexRun[]>;
 }
 
 type CommittedScheduleRead = (read: (db: SchedulerDrizzleDb) => Promise<Schedule | null>) => Promise<Schedule | null>;
@@ -524,31 +547,22 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     }
   }
 
-  private sidebarIndexGeneration = 0;
-  private sidebarIndexCaches: Partial<Record<'full' | 'compact', {
-    generation: number;
-    revision: string;
-    runs: ScheduleSidebarIndexRun[];
-  }>> = {};
-  private sidebarIndexInFlights: Partial<Record<'full' | 'compact', {
-    generation: number;
-    promise: Promise<ScheduleSidebarIndexRun[]>;
-  }>> = {};
+  private readonly sidebarIndexes = new WeakMap<object, { full: SidebarIndexView; compact: SidebarIndexView }>();
 
-  private bumpSidebarIndexCache(): void {
-    this.sidebarIndexGeneration += 1;
-    this.sidebarIndexCaches = {};
-    this.sidebarIndexInFlights = {};
-  }
-
-  private async readSidebarIndexRevision(): Promise<string> {
-    const [revision] = await this.getDb()
+  private static async readSidebarIndexRevision(db: SchedulerDrizzleDb): Promise<string> {
+    const [current] = await db
       .select({
         dataVersion: sql<number>`data_version`.mapWith(Number),
         totalChanges: sql<number>`total_changes()`.mapWith(Number),
+        counted: sql<number>`(SELECT count(*) FROM temp.sqlite_master
+          WHERE type = 'table' AND name = ${SCHEDULE_INDEX_WRITES_TABLE})`.mapWith(Number),
       })
       .from(sql`pragma_data_version`);
-    return `${revision?.dataVersion ?? 0}:${revision?.totalChanges ?? 0}`;
+    if (!current.counted) return `${current.dataVersion}:${current.totalChanges}`;
+    const [writes] = await db
+      .select({ epoch: sql<string>`epoch`, version: sql<number>`version`.mapWith(Number) })
+      .from(sql.raw(`temp.${SCHEDULE_INDEX_WRITES_TABLE}`));
+    return `${current.dataVersion}:${writes.epoch}:${writes.version}`;
   }
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
@@ -625,7 +639,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     if (!inserted) {
       throw new Error(`DrizzleScheduleStorage: insert verify failed for id=${s.id}`);
     }
-    this.bumpSidebarIndexCache();
     return inserted;
   }
 
@@ -691,7 +704,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         )
       : await db.update(schedules).set(setObj).where(where).returning();
     if (!updated) return null;
-    this.bumpSidebarIndexCache();
     await commitReplyOrigin?.();
     return scheduleToCamel(updated);
   }
@@ -713,7 +725,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const db = this.getDb();
     this.admitWrite();
     await db.delete(schedules).where(eq(schedules.id, id));
-    this.bumpSidebarIndexCache();
   }
 
   async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
@@ -736,7 +747,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       throw new Error('claimDueFire: sqlite driver did not report changes count');
     }
     if (changes === 0) return null;
-    this.bumpSidebarIndexCache();
     return this.get(id);
   }
 
@@ -756,7 +766,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     if (!row) {
       throw new Error(`DrizzleScheduleStorage: insertRun verify failed for id=${run.id}`);
     }
-    this.bumpSidebarIndexCache();
     return scheduleRunToCamel(row);
   }
 
@@ -800,19 +809,17 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         updatedAt: new Date(finishedAt).toISOString(),
       });
     }
-    if (row) this.bumpSidebarIndexCache();
     return row ? scheduleRunToCamel(row) : null;
   }
 
   async settleInterruptedRemoteRun(runId: string, sessionId: string, finishedAt: number, error?: string): Promise<void> {
     this.admitWrite();
-    const [settled] = await this.getDb().update(scheduleRuns).set({
+    await this.getDb().update(scheduleRuns).set({
       status: error ? 'failed' : 'success', finishedAt, errorMsg: error ?? null,
     }).where(and(
       eq(scheduleRuns.id, runId), eq(scheduleRuns.sessionId, sessionId),
       eq(scheduleRuns.status, 'interrupted'), eq(scheduleRuns.errorMsg, 'app restarted'),
-    )).returning({ id: scheduleRuns.id });
-    if (settled) this.bumpSidebarIndexCache();
+    ));
   }
 
   async claimInterruptedRun(sessionId: string, heartbeatAt: number, expectedRunId?: string): Promise<InterruptedRunClaim | null> {
@@ -849,7 +856,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       )`,
     });
     if (!row) return null;
-    this.bumpSidebarIndexCache();
     return { ...scheduleRunToCamel(row), ...(row.standaloneSessionId ? { standaloneSessionId: row.standaloneSessionId } : {}) };
   }
 
@@ -1125,24 +1131,32 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async listSidebarIndexRuns(options?: ScheduleSidebarIndexRunsOptions): Promise<ScheduleSidebarIndexRun[]> {
     const compact = options?.compact === true;
-    const mode = compact ? 'compact' : 'full';
-    const inFlight = this.sidebarIndexInFlights[mode];
-    if (inFlight && inFlight.generation === this.sidebarIndexGeneration) {
-      return inFlight.promise;
-    }
-    const generation = this.sidebarIndexGeneration;
-    const promise = runAsBackgroundDbRpc(async () => {
     const db = this.getDb();
-    const compactLegacySessions = compact ? await selectLegacySidebarSessions(db, true) : undefined;
-    const revision = JSON.stringify([await this.readSidebarIndexRevision(), compactLegacySessions]);
-    const cached = this.sidebarIndexCaches[mode];
-    if (
-      generation === this.sidebarIndexGeneration &&
-      cached &&
-      cached.revision === revision
-    ) {
-      return cached.runs;
-    }
+    const connection = drizzleConnectionKey(db);
+    const views = this.sidebarIndexes.get(connection) ?? { full: {}, compact: {} };
+    this.sidebarIndexes.set(connection, views);
+    const view = compact ? views.compact : views.full;
+    const start = (): Promise<ScheduleSidebarIndexRun[]> => {
+      view.queued = undefined;
+      const running = runAsBackgroundDbRpc(async () => {
+        const revision = await DrizzleScheduleStorage.readSidebarIndexRevision(db);
+        if (view.cached?.revision === revision) return view.cached.runs;
+        const runs = await DrizzleScheduleStorage.buildSidebarIndexRuns(db, compact);
+        view.cached = { revision, runs };
+        return runs;
+      }).finally(() => {
+        if (view.running === running) view.running = undefined;
+      });
+      view.running = running;
+      return running;
+    };
+    if (view.queued) return view.queued;
+    if (!view.running) return start();
+    view.queued = view.running.then(start, start);
+    return view.queued;
+  }
+
+  private static async buildSidebarIndexRuns(db: SchedulerDrizzleDb, compact: boolean): Promise<ScheduleSidebarIndexRun[]> {
     let indexedRuns: ScheduleSidebarIndexRun[];
     if (compact) {
       const compactProjection = {
@@ -1221,28 +1235,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
         .where(and(eq(scheduleRuns.status, 'running'), publicScheduleRunWhere()))
         .orderBy(asc(scheduleRuns.id));
-      const latestFailedRows = await db
+      const failureRows = await db
         .select(compactProjection)
-        .from(scheduleSessionLatestRuns)
-        .innerJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id))
-        .innerJoin(
-          scheduleRuns,
-          eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId)),
-        )
+        .from(unresolvedFailures(compact))
+        .crossJoin(scheduleRuns)
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-        .where(and(eq(sessions.status, 'active'), publicScheduleRunWhere()))
-        .orderBy(asc(scheduleSessionLatestRuns.sessionId));
-      const latestRealFailedRows = await db
-        .select(compactProjection)
-        .from(scheduleSessionLatestRuns)
-        .innerJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id))
-        .innerJoin(
-          scheduleRuns,
-          eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId, 'failed')),
-        )
-        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-        .where(and(eq(sessions.status, 'active'), publicScheduleRunWhere()))
-        .orderBy(asc(scheduleSessionLatestRuns.sessionId));
+        .where(and(sql`${scheduleRuns.id} = failure.run_id`, publicScheduleRunWhere()))
+        .orderBy(sql`failure.position`, sql`failure.session_id`);
 
       const latestRunIds = new Set([
         ...activeLatestRows.map((row) => row.runId),
@@ -1251,7 +1250,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       const unreadOldestFirst = unreadRows.slice().reverse();
       const unreadRunIds = new Set(unreadOldestFirst.map((row) => row.runId));
       const retainedRunIds = new Set([...latestRunIds, ...unreadRunIds]);
-      const retainedFailureRows = [...latestFailedRows, ...latestRealFailedRows].filter((row) => {
+      const retainedFailureRows = failureRows.filter((row) => {
         if (retainedRunIds.has(row.runId)) return false;
         retainedRunIds.add(row.runId);
         return true;
@@ -1364,29 +1363,18 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         .from(scheduleRuns)
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
         .where(and(eq(scheduleRuns.status, 'running'), publicScheduleRunWhere()));
-      const latestFailedRows = await db
+      const failureRows = await db
         .select(projection)
-        .from(scheduleSessionLatestRuns)
-        .innerJoin(
-          scheduleRuns,
-          eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId)),
-        )
+        .from(unresolvedFailures(compact))
+        .crossJoin(scheduleRuns)
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-        .where(publicScheduleRunWhere());
-      const latestRealFailedRows = await db
-        .select(projection)
-        .from(scheduleSessionLatestRuns)
-        .innerJoin(
-          scheduleRuns,
-          eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId, 'failed')),
-        )
-        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-        .where(publicScheduleRunWhere());
+        .where(and(sql`${scheduleRuns.id} = failure.run_id`, publicScheduleRunWhere()))
+        .orderBy(sql`failure.position`, sql`failure.session_id`);
       const latestRunIds = new Set(latestSessionRows.map((row) => row.runId));
       const unreadOldestFirst = unreadRows.slice().reverse();
       const unreadRunIds = new Set(unreadOldestFirst.map((row) => row.runId));
       const retainedRunIds = new Set([...latestRunIds, ...unreadRunIds]);
-      const retainedFailureRows = [...latestFailedRows, ...latestRealFailedRows].filter((row) => {
+      const retainedFailureRows = failureRows.filter((row) => {
         if (retainedRunIds.has(row.runId)) return false;
         retainedRunIds.add(row.runId);
         return true;
@@ -1436,7 +1424,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const legacySessions =
       scheduleByLegacyKey.size === 0
         ? []
-        : compactLegacySessions ?? await selectLegacySidebarSessions(db, false);
+        : await selectLegacySidebarSessions(db, compact);
     const legacyRuns: ScheduleSidebarIndexRun[] = [];
 
     for (const session of legacySessions) {
@@ -1477,18 +1465,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       });
     }
 
-    const runs = [...indexedRuns, ...legacyRuns].filter((run) => run.scheduleSource !== 'bot');
-    if (generation === this.sidebarIndexGeneration) {
-      this.sidebarIndexCaches[mode] = { generation, revision, runs };
-    }
-    return runs;
-    }).finally(() => {
-      if (this.sidebarIndexInFlights[mode]?.promise === promise) {
-        delete this.sidebarIndexInFlights[mode];
-      }
-    });
-    this.sidebarIndexInFlights[mode] = { generation, promise };
-    return promise;
+    return [...indexedRuns, ...legacyRuns].filter((run) => run.scheduleSource !== 'bot');
   }
 
   async canSwitchCompletedAutomationSession(sessionId: string): Promise<boolean> {
@@ -1785,7 +1762,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     if (!row) return null;
     this.admitWrite();
     await db.delete(scheduleRuns).where(condition);
-    this.bumpSidebarIndexCache();
     return scheduleRunToCamel(row);
   }
 
@@ -1804,7 +1780,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const db = this.getDb();
     this.admitWrite();
     const ids = await deleteExpiredScheduleBatch(db, cutoff, limit, excludeIds);
-    if (ids.length) this.bumpSidebarIndexCache();
     return ids;
   }
 
@@ -1860,7 +1835,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
             )`).run();
             if (result.changes) {
               removed += result.changes;
-              this.bumpSidebarIndexCache();
             }
           }
           retained = (await db.select({ id: scheduleRuns.id }).from(scheduleRuns)
@@ -1994,7 +1968,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         ),
       )
       .run();
-    this.bumpSidebarIndexCache();
     return [...new Set(staleRows.map((r) => r.scheduleId))];
   }
 
@@ -2041,7 +2014,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     }
     this.admitWrite();
     await db.update(scheduleRuns).set({ readAt: Date.now() }).where(eq(scheduleRuns.id, runId));
-    this.bumpSidebarIndexCache();
     return row.scheduleId;
   }
 
@@ -2055,7 +2027,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .run();
     const changes = (result as unknown as { changes?: number }).changes;
     const updated = typeof changes === 'number' ? changes : 0;
-    if (updated > 0) this.bumpSidebarIndexCache();
     return updated;
   }
 
@@ -2069,7 +2040,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .run();
     const changes = (result as unknown as { changes?: number }).changes;
     const updated = typeof changes === 'number' ? changes : 0;
-    if (updated > 0) this.bumpSidebarIndexCache();
     return updated;
   }
 

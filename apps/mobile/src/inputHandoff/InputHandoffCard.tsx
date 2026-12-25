@@ -30,7 +30,7 @@ import {
 import { InputHandoffDeviceCode } from "./InputHandoffDeviceCode";
 import { InputHandoffQrCode } from "./InputHandoffQrCode";
 import { InputHandoffSheet } from "./InputHandoffSheet";
-import { inputHandoffWarnings, type InputHandoffQrSheet } from "./inputHandoffSheetModel";
+import { INPUT_HANDOFF_COMPACT_HEIGHT, inputHandoffWarnings, type InputHandoffQrSheet } from "./inputHandoffSheetModel";
 import {
   copyInputHandoffQr,
   openInputHandoffQrLink,
@@ -153,7 +153,8 @@ export function InputHandoffCard({
   });
   useEffect(() => setQrNotice(null), [snapshot.revision]);
   const { width, height } = useWindowDimensions();
-  const qrSideLimit = Platform.OS === "ios" && Platform.isPad ? Math.min(260, Math.floor(height * 0.4)) : 260;
+  const compactQr = Platform.OS === "ios" && (Platform.isPad || height < INPUT_HANDOFF_COMPACT_HEIGHT);
+  const qrSideLimit = compactQr ? Math.min(260, Math.floor(height * 0.4)) : 260;
   const qrSide = Math.max(0, Math.min(qrSideLimit, width - 96));
   const qrSheet: InputHandoffQrSheet | null = qrScan
     ? {
