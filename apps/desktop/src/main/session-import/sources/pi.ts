@@ -144,7 +144,10 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
     const ownEdition = root === ownRoot;
     if (!ownEdition && cindyHome && root.startsWith(cindyHome)) continue;
     const peerEdition = peerRoots.has(root);
-    for (const f of await walkFiles(root, (name) => name.endsWith('.jsonl'), { maxDepth: 2 })) {
+    for (const f of await walkFiles(root, (name) => name.endsWith('.jsonl'), {
+      maxDepth: 2,
+      skipDir: peerEdition ? (name) => name === 'imported' : undefined,
+    })) {
       if (f.size === 0) continue;
       const header = parseJsonLine((await readFirstLine(f.file)) ?? '');
       if (!header || header.type !== 'session' || !str(header.id)) { unreadableCount += 1; continue; }
