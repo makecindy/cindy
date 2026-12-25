@@ -6325,7 +6325,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       hasAttachmentInput: hasAttachmentInput(),
       hasAttachments: attachmentsRef.current.length > 0,
       hasQueueEdit: !!queueEditingRef.current,
-      hasMessageEdit: !!messageEditingRef.current,
+      hasMessageEdit: !!messageEditingRef.current || messageEditSubmittingRef.current,
       hasStackedTarget: findStackedSessionRoute(navigation.getState(), target),
     });
     if (!switchesPeer) {

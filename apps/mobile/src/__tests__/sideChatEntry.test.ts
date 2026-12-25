@@ -1,7 +1,12 @@
+import { readFileSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
+import ts from 'typescript';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { findStackedSessionRoute } from '@/session/collabSessionNavigation';
+import { switchSideChatInPlace } from '@/session/sessionDrawerNavigation';
 import { canSwitchSideChatInPlace, loadSideChatRows, pickLatestSideChat, resolveSideChatEntry } from '@/session/sideChatEntry';
 import {
   captureSideChatsCacheScope,
@@ -158,6 +163,147 @@ describe('switching between side chats in place', () => {
     expect(canSwitchSideChatInPlace({ ...switching, hasAttachmentInput: true })).toBe(false);
     expect(canSwitchSideChatInPlace({ ...switching, hasStackedTarget: true })).toBe(false);
     expect(canSwitchSideChatInPlace({ ...switching, insideSideChat: false })).toBe(false);
+  });
+
+  it('only replaces the page for a different side-chat target', () => {
+    expect(canSwitchSideChatInPlace({ ...switching, currentSessionId: switching.row.id })).toBe(false);
+    expect(canSwitchSideChatInPlace({ ...switching, row: parent })).toBe(false);
+  });
+});
+
+function loadOpenSideChat(deps: Record<string, unknown>) {
+  const file = resolvePath(process.cwd(), 'app/sessions/[sessionId].tsx');
+  const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let initializer: string | undefined;
+  function visit(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'openSideChat') {
+      initializer = node.initializer?.getText(source);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  if (!initializer) throw new Error('openSideChat was not found in the session screen');
+  const code = ts.transpileModule(
+    `const { ${Object.keys(deps).join(', ')} } = deps; return (${initializer});`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  return new Function('deps', code)(deps) as (row: RemoteSession) => void;
+}
+
+function openSideChatHarness(options: {
+  insideSideChat?: boolean;
+  attachments?: readonly unknown[];
+  queueEditing?: unknown;
+  messageEditing?: unknown;
+  messageEditSubmitting?: boolean;
+  hasAttachmentInput?: boolean;
+  stackedTarget?: boolean;
+  deferSwitch?: boolean;
+} = {}) {
+  const replaceParams = vi.fn();
+  const openCollabSession = vi.fn();
+  let deferredLeave: (() => void) | undefined;
+  const deferSendNavigation = vi.fn((leave: () => void) => {
+    if (!options.deferSwitch) return false;
+    deferredLeave = leave;
+    return true;
+  });
+  const navigation = {
+    getState: () => ({
+      index: 1,
+      routes: [
+        { key: 'current', name: 'sessions/[sessionId]', params: { sessionId: 'current', deviceId: 'computer' } },
+        ...(options.stackedTarget ? [{ key: 'stacked', name: 'sessions/[sessionId]', params: { sessionId: 'next', deviceId: 'computer' } }] : []),
+      ],
+    }),
+    replaceParams,
+  };
+  const refs = {
+    messageScreenFocusedRef: { current: true },
+    attachmentsRef: { current: [...(options.attachments ?? [])] },
+    queueEditingRef: { current: options.queueEditing ?? null },
+    messageEditingRef: { current: options.messageEditing ?? null },
+    messageEditSubmittingRef: { current: options.messageEditSubmitting ?? false },
+    discardSessionComposerAttachmentStateRef: { current: vi.fn() },
+  };
+  const open = loadOpenSideChat({
+    useStableCallback: (callback: (row: RemoteSession) => void) => callback,
+    messageScreenFocusedRef: refs.messageScreenFocusedRef,
+    isMobileAuthOwnerCurrent: () => true,
+    outboxOwner: 'owner',
+    remoteSessionStore: { getSessions: () => [], upsertDeviceSession: vi.fn() },
+    deviceId: 'computer',
+    deviceName: 'Mac',
+    Keyboard: { dismiss: vi.fn() },
+    canSwitchSideChatInPlace,
+    insideSideChat: options.insideSideChat ?? true,
+    sessionId: 'current',
+    hasAttachmentInput: () => options.hasAttachmentInput ?? false,
+    attachmentsRef: refs.attachmentsRef,
+    queueEditingRef: refs.queueEditingRef,
+    messageEditingRef: refs.messageEditingRef,
+    findStackedSessionRoute,
+    navigation,
+    openCollabSession,
+    discardAllPendingUploadsForScopeChange: vi.fn(),
+    discardSessionComposerAttachmentStateRef: refs.discardSessionComposerAttachmentStateRef,
+    switchSideChatInPlace,
+    params: { sessionId: 'current', deviceId: 'computer', deviceName: 'Mac', sessionEntry: 'taskList' },
+    deferSendNavigation,
+    messageEditSubmittingRef: refs.messageEditSubmittingRef,
+  });
+  return { open, replaceParams, openCollabSession, deferSendNavigation, deferredLeave: () => deferredLeave };
+}
+
+describe('opening a side chat from the session screen', () => {
+  it('replaces the current page for an ordinary side-chat peer', () => {
+    const h = openSideChatHarness();
+    h.open(chat('next', 3));
+    expect(h.openCollabSession).not.toHaveBeenCalled();
+    expect(h.replaceParams).toHaveBeenCalledTimes(1);
+    expect(h.replaceParams).toHaveBeenCalledWith({
+      deviceId: 'computer', deviceName: 'Mac', sessionId: 'next', sessionEntry: 'taskList',
+    });
+  });
+
+  it.each([
+    ['editing a queued message', { queueEditing: { clientId: 'queued' } }],
+    ['editing a sent message', { messageEditing: { clientId: 'sent' } }],
+    ['submitting a sent message edit before its stash is restored', { messageEditSubmitting: true }],
+    ['holding an unsent attachment', { attachments: [{ id: 'attachment' }] }],
+    ['holding attachment input', { hasAttachmentInput: true }],
+    ['targeting an already stacked side chat', { stackedTarget: true }],
+  ] as const)('opens another page when %s', (_case, options) => {
+    const h = openSideChatHarness(options);
+    h.open(chat('next', 3));
+    expect(h.openCollabSession).toHaveBeenCalledTimes(1);
+    expect(h.openCollabSession).toHaveBeenCalledWith('next', undefined, undefined);
+    expect(h.replaceParams).not.toHaveBeenCalled();
+  });
+
+  it('does not replace the page for the same session, a non-side-chat target, or from outside a side chat', () => {
+    const h = openSideChatHarness();
+    h.open(chat('current', 3));
+    expect(h.openCollabSession).toHaveBeenLastCalledWith('current', undefined, undefined);
+    h.open(parent);
+    expect(h.openCollabSession).toHaveBeenLastCalledWith('main', undefined, undefined);
+    expect(h.replaceParams).not.toHaveBeenCalled();
+    const outside = openSideChatHarness({ insideSideChat: false });
+    outside.open(chat('next', 3));
+    expect(outside.openCollabSession).toHaveBeenCalledWith('next', undefined, undefined);
+    expect(outside.replaceParams).not.toHaveBeenCalled();
+  });
+
+  it('waits for a pending send handoff before replacing the page', () => {
+    const h = openSideChatHarness({ deferSwitch: true });
+    h.open(chat('next', 3));
+    expect(h.replaceParams).not.toHaveBeenCalled();
+    expect(h.deferSendNavigation).toHaveBeenCalledTimes(1);
+    h.deferredLeave()!();
+    expect(h.replaceParams).toHaveBeenCalledTimes(1);
+    expect(h.replaceParams).toHaveBeenCalledWith({
+      deviceId: 'computer', deviceName: 'Mac', sessionId: 'next', sessionEntry: 'taskList',
+    });
   });
 });
 
