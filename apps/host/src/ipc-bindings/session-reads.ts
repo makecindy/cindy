@@ -90,6 +90,7 @@ export const SESSION_READS_RESULT_FIELDS = {
       responderName: 'optional',
       preview: 'required',
       attachmentsOnly: 'optional',
+      attachmentKind: 'optional',
       answerExcerpt: 'optional',
     } satisfies ResultFields<NavRailEntry>,
     'result.nextCursor': {

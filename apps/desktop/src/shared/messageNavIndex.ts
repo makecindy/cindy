@@ -58,6 +58,7 @@ export interface NavRailEntry {
   responderName?: string;
   preview: string;
   attachmentsOnly?: number;
+  attachmentKind?: 'image' | 'file';
   answerExcerpt?: string;
 }
 
@@ -297,6 +298,7 @@ interface ParsedUserRowContent {
   text: string;
   attachmentNames: string[];
   attachmentCount: number;
+  attachmentKind?: 'image' | 'file';
   pastedTextRanges?: Array<{ start: number; end: number }>;
 }
 
@@ -318,6 +320,8 @@ function parseStoredUserContent(parsed: unknown): ParsedUserRowContent {
     const textParts: string[] = [];
     const attachmentNames: string[] = [];
     let attachmentCount = 0;
+    let imageCount = 0;
+    let fileCount = 0;
     for (const block of parsed) {
       const b = asRecord(block);
       if (!b) continue;
@@ -325,6 +329,7 @@ function parseStoredUserContent(parsed: unknown): ParsedUserRowContent {
         textParts.push(b.text);
       } else if (b.type === 'image') {
         attachmentCount += 1;
+        imageCount += 1;
         const name =
           typeof b.originalName === 'string' && b.originalName
             ? b.originalName
@@ -334,6 +339,7 @@ function parseStoredUserContent(parsed: unknown): ParsedUserRowContent {
         if (name) attachmentNames.push(name);
       } else if (b.type === 'file' && typeof b.path === 'string') {
         attachmentCount += 1;
+        fileCount += 1;
         const name =
           typeof b.name === 'string' && b.name
             ? b.name
@@ -343,7 +349,14 @@ function parseStoredUserContent(parsed: unknown): ParsedUserRowContent {
         if (name) attachmentNames.push(name);
       }
     }
-    return { text: textParts.join(''), attachmentNames, attachmentCount };
+    return {
+      text: textParts.join(''),
+      attachmentNames,
+      attachmentCount,
+      ...(attachmentCount > 0
+        ? { attachmentKind: imageCount > 0 && fileCount === 0 ? 'image' as const : 'file' as const }
+        : {}),
+    };
   }
   const obj = asRecord(parsed);
   if (obj && typeof obj.text === 'string') {
@@ -352,10 +365,13 @@ function parseStoredUserContent(parsed: unknown): ParsedUserRowContent {
     const files = Array.isArray(obj.files) ? obj.files : [];
     const attachmentNames: string[] = [];
     let attachmentCount = 0;
+    let imageCount = 0;
+    let fileCount = 0;
     for (const img of images) {
       const rec = asRecord(img);
       if (!rec) continue;
       attachmentCount += 1;
+      imageCount += 1;
       if (typeof rec.originalName === 'string' && rec.originalName) {
         attachmentNames.push(rec.originalName);
       }
@@ -364,6 +380,7 @@ function parseStoredUserContent(parsed: unknown): ParsedUserRowContent {
       const rec = asRecord(file);
       if (!rec || typeof rec.name !== 'string' || typeof rec.path !== 'string') continue;
       attachmentCount += 1;
+      fileCount += 1;
       if (rec.name) attachmentNames.push(rec.name);
     }
     const rawRanges = Array.isArray(obj.pastedTextRanges) ? obj.pastedTextRanges : undefined;
@@ -382,6 +399,9 @@ function parseStoredUserContent(parsed: unknown): ParsedUserRowContent {
       text,
       attachmentNames,
       attachmentCount,
+      ...(attachmentCount > 0
+        ? { attachmentKind: imageCount > 0 && fileCount === 0 ? 'image' as const : 'file' as const }
+        : {}),
       ...(pastedTextRanges && pastedTextRanges.length > 0 ? { pastedTextRanges } : {}),
     };
   }
@@ -652,6 +672,7 @@ export function projectNavIndexDbRow(row: NavIndexDbRow): NavFoldEvent | null {
       resolveUserDisplayText({ content: userText, hookSource, automationOrigin }, orca),
       isOwn,
     );
+    const attachmentKind = preview ? undefined : parsed.attachmentKind;
     if (!preview && parsed.attachmentNames.length > 0) {
       preview = parsed.attachmentNames.join(' · ');
     }
@@ -674,6 +695,7 @@ export function projectNavIndexDbRow(row: NavIndexDbRow): NavFoldEvent | null {
             ? { isAnswer: true, answerRequestId: queuedRequestId }
             : {}),
           preview,
+          ...(attachmentKind ? { attachmentKind } : {}),
           ...(!preview && parsed.attachmentCount > 0
             ? { attachmentsOnly: parsed.attachmentCount }
             : {}),

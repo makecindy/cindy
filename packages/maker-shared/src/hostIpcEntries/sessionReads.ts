@@ -60,6 +60,7 @@ export const SESSION_READS_IPC: readonly HostIpcEntry[] = [
               responderName: { ...string, optional: true },
               preview: string,
               attachmentsOnly: optionalNumber,
+              attachmentKind: { type: 'string', enum: ['image', 'file'], optional: true },
               answerExcerpt: { ...string, optional: true },
             },
           },

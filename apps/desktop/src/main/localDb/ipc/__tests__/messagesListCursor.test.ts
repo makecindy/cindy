@@ -4392,6 +4392,7 @@ describe('local-db:messages:nav-index', () => {
         id: 'u-img',
         preview: '',
         attachmentsOnly: 1,
+        attachmentKind: 'image',
         sender: { createdAt: new Date(2800).toISOString() },
         isOwn: true,
       },
