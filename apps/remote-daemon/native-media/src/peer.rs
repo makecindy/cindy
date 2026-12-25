@@ -923,6 +923,28 @@ impl ActiveSession {
     }
 }
 
+fn turn_tls_client_config() -> Result<rustls::ClientConfig> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::CertificateDer;
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(path) = std::env::var_os("CINDY_REMOTE_MEDIA_TURN_TLS_CA_PEM") {
+        let certs = CertificateDer::pem_file_iter(path).context("open TURN TLS CA file")?;
+        for cert in certs {
+            roots
+                .add(cert.context("parse TURN TLS CA certificate")?)
+                .context("trust TURN TLS CA certificate")?;
+        }
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .context("configure TURN TLS versions")?
+        .with_root_certificates(roots)
+        .with_no_client_auth())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IceMode {
     Normal,
@@ -945,8 +967,14 @@ impl IceMode {
             engine.set_network_types(vec![NetworkType::Udp4]);
             engine.set_include_loopback_candidate(true);
             engine.set_ip_filter(Box::new(|ip| ip == std::net::Ipv4Addr::LOCALHOST));
-        } else if std::env::var("CINDY_REMOTE_MEDIA_ALLOW_LOOPBACK_ICE").as_deref() == Ok("1") {
-            engine.set_include_loopback_candidate(true);
+        } else {
+            if std::env::var("CINDY_REMOTE_MEDIA_ALLOW_LOOPBACK_ICE").as_deref() == Ok("1") {
+                engine.set_include_loopback_candidate(true);
+            }
+            match turn_tls_client_config() {
+                Ok(config) => engine.set_turn_tls_config(Some(Arc::new(config))),
+                Err(err) => eprintln!("TURN TLS configuration unavailable: {err:#}"),
+            }
         }
         engine
     }

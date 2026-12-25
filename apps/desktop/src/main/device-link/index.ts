@@ -25,14 +25,15 @@ import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalServi
 import os from 'node:os';
 import { isCindyApp } from '@cindy/maker-shared/device-list';
 import type { AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
-import { createTaskActivityPublisher, projectHostTaskActivity } from './taskActivity.js';
+import { createStartupInterruptedActivityReader, createTaskActivityPublisher, projectHostTaskActivity, type StartupInterruptedActivity } from './taskActivity.js';
+import { createStartupInterruptedNotice } from './startupInterruptedNotice.js';
 import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop.js';
 import { tryPeerInvoke, stopFilePeers, stopFilePeerStreams, setFilePeerStreamTransport } from './filePeer';
 import { filePeerSessionStream } from './filePeerSessionRoute.js';
 import { bindSharedTaskCommands } from './sharedTaskIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { desktopDirectRuntime, retireDesktopDirectRuntime } from './directLink';
-import { assertBackgroundLinkAccepted, linkOpenCapabilities } from './backgroundLink';
+import { assertBackgroundLinkAccepted, DeviceLinkReadinessError, linkOpenCapabilities } from './backgroundLink';
 import { deviceName, initializeDeviceName, localDeviceNameCandidates } from './deviceName';
 import { buildDeviceInfo, warmDeviceModelLabel } from './deviceInfoCore';
 import {
@@ -46,7 +47,7 @@ import { desktopInvokeTransferMetrics } from './invokeTransferMetrics';
 import { nudgeNetworkWatch, watchNetworkChanges } from './networkChanges';
 import path from 'node:path';
 import { app, dialog, session } from 'electron';
-import { t } from '../i18n.desktop.js';
+import { t, tCount } from '../i18n.desktop.js';
 import type WebSocket from 'ws';
 import {
   DeviceLinkClient,
@@ -142,7 +143,7 @@ import { createLogger } from '../logger';
 import { markStartupMilestone } from '../startupTimeline';
 import { onQuit } from '../lifecycle';
 import { captureMemberPolicy, pendingMemberConfirmation, settlePublishedMemberPolicy } from './memberWriteFence.js';
-import { getCurrentDbClientUserId } from '../localDb/client/current';
+import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, onCurrentDbClientInstalled } from '../localDb/client/current';
 import { isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
 import { currentLinkTraffic, flushLinkTraffic } from './linkTraffic.desktop';
 import { openLinkWebSocket } from './linkWebSocket.desktop';
@@ -270,7 +271,7 @@ import { resetAll as resetSubscriptionRefs, snapshotSubscriptions } from './subs
 import { getControllersForTopic } from './subscriptions';
 import { getKnownControllerIds } from './subscriptions';
 import { createDesktopSharedTaskWiring, startSharedTaskRuntime, stopSharedTaskRuntime, authorizeSharedTaskTransportRequest, requestSharedTaskAuthoritySync } from './sharedTaskRuntime.js';
-import { startProviderShareRuntime, stopProviderShareRuntime } from './providerShareRuntime.js';
+import { isLegacyProviderShareActive, startProviderShareRuntime, stopProviderShareRuntime } from './providerShareRuntime.js';
 import { refreshProviderShareHost, ownedProviderShareGuestAccess } from './providerShareHost.js';
 import { normalizeAgentNetReportedName, providerShareGuestPeer, providerShareHostPeer, shortDeviceRef } from '@cindy/device-link';
 import { tapRemoteModelCatalogChange } from './broadcast-tap.js';
@@ -1260,7 +1261,10 @@ export interface DeviceLinkServiceOptions {
     getLocalTaskOverview(): AgentIslandSessionSnapshot[];
     getNotificationRequestIds?(sessionId: string): string[];
     subscribeTaskOverview(listener: () => void): () => void;
+    setStartupInterruptedTasks?(tasks: StartupInterruptedActivity['tasks']): void;
   };
+  readStartupInterruptedActivity?: () => Promise<StartupInterruptedActivity>;
+  isDesktopFocused?: () => boolean;
   onUpdateRelaunchBusyChanged?: (busy: boolean) => void;
   onOnline?: () => void;
   onControlledStateChanged?: () => void;
@@ -1268,6 +1272,10 @@ export interface DeviceLinkServiceOptions {
 
 let stopNetworkWatch: (() => void) | null = null;
 let taskActivityShareChanged: (() => void) | null = null;
+
+export function refreshDeviceLinkTaskActivity(): void {
+  taskActivityShareChanged?.();
+}
 let delegatedToDaemon = false;
 let daemonEdgeState: RemoteDaemonEdgeState | null = null;
 let onOnlineCallback: (() => void) | undefined;
@@ -1682,6 +1690,50 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   let activityEndpointUnsupportedScope: string | null = null;
   let activityRejectedAuthToken: string | null = null;
   let lastActivityUpload: { key: string; at: number } | undefined;
+  const noticeAccount = () => {
+    const user = authManager.getCurrentUserId();
+    return user ? JSON.stringify([authManager.getActiveAuthRealm(), user]) : null;
+  };
+  const canNotifyStartupTask = (task: StartupInterruptedActivity['tasks'][number]) => readDeviceLinkSettings().remoteControlEnabled
+    && options.isDesktopFocused?.() !== true && !isSessionNotificationsMutedSync(task.sessionId)
+    && getControllersForTopic(`session:${task.sessionId}`).length === 0;
+  let startupNotice: ReturnType<typeof createStartupInterruptedNotice> | undefined;
+  const startupReader: ReturnType<typeof createStartupInterruptedActivityReader> | undefined =
+    options.readStartupInterruptedActivity && createStartupInterruptedActivityReader(
+      () => {
+        const db = getCurrentDbClientSnapshot();
+        return db && !isAppSessionBoundaryPending() ? JSON.stringify([activeOwnerScopeKey(), db.clientEpoch]) : null;
+      },
+      options.readStartupInterruptedActivity,
+      activity => {
+        const account = noticeAccount();
+        if (!account || client?.getStatus() !== 'online') return;
+        const enabled = readDeviceLinkSettings().remoteControlEnabled;
+        if (activity.unresolved !== null) options.taskActivity?.setStartupInterruptedTasks?.(enabled ? activity.tasks : []);
+        try {
+          startupNotice?.update(activity, canNotifyStartupTask, account);
+        } catch {
+          log.warn('Startup interruption notification could not be processed');
+        }
+      },
+    );
+  if (startupReader) startupNotice = createStartupInterruptedNotice((id, tasks) => {
+    const target = tasks[0];
+    const deviceId = getSelfDeviceId();
+    const recipientId = authManager.getCurrentUserId();
+    if (!target || !deviceId || !recipientId) return;
+    const payload = buildSessionNotifyPayload({
+      sessionId: target.sessionId, selfDeviceId: deviceId, kind: 'needs-reply',
+      title: tasks.length === 1 && target.title.trim() ? target.title : t('chat.interruptedResumeDialog.title'),
+      fallbackBody: tCount('chat.interruptedResumeDialog.continueFailed', tasks.length),
+    });
+    if (client) sendNotifyToPhones(client, { ...payload, notificationId: id, collapseId: id, recipientId });
+  }, async (account, finish) => {
+    if (account !== noticeAccount() || client?.getStatus() !== 'online') return;
+    const db = getCurrentDbClientSnapshot();
+    const activity = await startupReader.refresh(true);
+    if (activity && db === getCurrentDbClientSnapshot() && account === noticeAccount() && client?.getStatus() === 'online') finish(activity, canNotifyStartupTask);
+  });
   const taskActivityPublisher = createTaskActivityPublisher(async signal => {
     if (activeSelfHostedRelay() || isAppSessionBoundaryPending()) return;
     const island = options.taskActivity;
@@ -1690,9 +1742,13 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (!island || !token || !userId) return;
     const baseUrl = officialDeviceLinkApiBase();
     const scope = `${baseUrl}:${userId}:${authManager.getDeviceId() ?? ''}`;
-    if (activityEndpointUnsupportedScope === scope) return;
-    if (activityRejectedAuthToken === token) return;
-    const body = projectHostTaskActivity(readDeviceLinkSettings().remoteControlEnabled ? island.getLocalTaskOverview() : []);
+    startupNotice?.online(noticeAccount());
+    void startupReader?.refresh().catch(() => undefined);
+    if (signal.aborted || userId !== authManager.getCurrentUserId() || isAppSessionBoundaryPending()
+      || activityEndpointUnsupportedScope === scope || activityRejectedAuthToken === token) return;
+    const remoteControlEnabled = readDeviceLinkSettings().remoteControlEnabled;
+    const interrupted = remoteControlEnabled ? startupReader?.cached()?.tasks : undefined;
+    const body = projectHostTaskActivity(remoteControlEnabled ? island.getLocalTaskOverview() : [], { interrupted });
     const key = JSON.stringify([baseUrl, userId, body]);
     if (lastActivityUpload?.key === key && Date.now() - lastActivityUpload.at < 55_000) return;
     try {
@@ -1712,10 +1768,14 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   }, () => lastActivityUpload?.at);
   const unsubscribeTaskActivity = options.taskActivity?.subscribeTaskOverview(taskActivityPublisher.changed);
   taskActivityShareChanged = taskActivityPublisher.changed;
+  const stopDbActivity = startupReader && onCurrentDbClientInstalled(taskActivityPublisher.changed);
   onQuit('task-activity-push', () => {
     taskActivityShareChanged = null;
+    startupReader?.invalidate();
+    stopDbActivity?.();
     unsubscribeTaskActivity?.();
     taskActivityPublisher.dispose();
+    startupNotice?.dispose();
   });
   remoteCredentialHost.currentIdentity = () => {
     const membership = authManager.getCurrentUserId();
@@ -1968,7 +2028,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   routedClient.onReplaced((_event, onOfficialCrossAccount) => {
     if (!onOfficialCrossAccount || !activeSelfHostedRelay()) identityConflictMonitor?.noteReplaced();
   });
+  compatibilityConnection = () => routedClient.legacyConnection();
   client = routeSessionPeers(routedClient, sessionLinks, log, {
+    legacyForHandoff: compatibilityConnection,
     isHandoffBlocked: (peer) => pendingShareSwitches.has(peer),
     onSessionHandoff: (peer) => {
       linkedShareUpgrade?.noteUpgraded(peer);
@@ -1977,7 +2039,6 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       }
     },
   });
-  compatibilityConnection = () => routedClient.legacyConnection();
   readPeerBusinessReceivedAgoMs = (deviceId: string): number | null => {
     const candidates = [
       sessionLinks.getPeerLinkSnapshots().find((row) => row.deviceId === deviceId)?.receivedAgoMs ?? null,
@@ -2142,6 +2203,8 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   client.onStatusChange((status) => {
     lastActivityUpload = undefined;
     taskActivityPublisher.setOnline(status === 'online');
+    if (status === 'online') startupNotice?.online(noticeAccount());
+    else startupReader?.invalidate();
     if (status !== 'online') {
       remoteControlConsent.reset();
       stopFilePeers();
@@ -2567,6 +2630,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       stopSharingPolicy?.();
       stopSharingPolicy = installAgentNetSharingPolicy(async request => {
         if (!arbiter?.isOwner() || linkTornDown) return false;
+        if (request.kind === 'provider-share' && !isLegacyProviderShareActive()) return false;
         const linked = linkedProviderShareAdmission(request);
         if (linked === false) return false;
         if (linked === null && !agentNetSharingRoute(request.kind, request.resourceId)) return false;
@@ -2577,7 +2641,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         return authorizeSharedTaskTransportRequest(request);
       }, () => {
         if (client !== primaryFacade || !arbiter?.isOwner()) return;
-        const refreshShares = takePendingAgentNetProviderShareDiscovery();
+        const refreshShares = isLegacyProviderShareActive() && takePendingAgentNetProviderShareDiscovery();
         bindAgentNetSharing(routedClient, connectionOptions);
         requestSharedTaskAuthoritySync();
         if (refreshShares) void refreshReceivedSharesAfterCurrent('agent-net-ready');
@@ -3415,15 +3479,28 @@ function assertRemoteControlTargetEnabled(deviceId: string, allowRevoked = false
 
 const CONNECT_READY_TIMEOUT_MS = 1_500;
 
+function embeddedClientNotInitialized(): DeviceLinkReadinessError {
+  return new DeviceLinkReadinessError(
+    new DeviceLinkError('NOT_CONNECTED', '[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized'),
+  );
+}
+
 async function ensureOnlineForRequest(deviceId?: string): Promise<void> {
-  if (isDelegatedToLiveDaemon()) {
-    await waitForDaemonEdgeOnline(CONNECT_READY_TIMEOUT_MS);
-    return;
+  try {
+    if (isDelegatedToLiveDaemon()) {
+      await waitForDaemonEdgeOnline(CONNECT_READY_TIMEOUT_MS);
+      return;
+    }
+    const connection = deviceId ? client?.connectionFor(deviceId) : client;
+    if (!connection || connection.getStatus() === 'online'
+      || (deviceId && client?.hasOfflineDirectPath(deviceId))) return;
+    await connection.waitUntilOnline(CONNECT_READY_TIMEOUT_MS);
+  } catch (error) {
+    if (error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED') {
+      throw new DeviceLinkReadinessError(error);
+    }
+    throw error;
   }
-  const connection = deviceId ? client?.connectionFor(deviceId) : client;
-  if (!connection || connection.getStatus() === 'online'
-    || (deviceId && client?.hasOfflineDirectPath(deviceId))) return;
-  await connection.waitUntilOnline(CONNECT_READY_TIMEOUT_MS);
 }
 
 const openLinkCloseEpochs = new Map<string, number>();
@@ -3519,7 +3596,7 @@ export async function openRemoteLink(
   assertRemoteControlTargetEnabled(deviceId, opts?.explicit);
   opts?.preSend?.();
   if (!isDelegatedToLiveDaemon() && !client) {
-    throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    throw embeddedClientNotInitialized();
   }
   const joinEntry = async (entry: OpenLinkInFlightEntry): Promise<LinkAcceptPayload> => {
     const waiter: OpenLinkWaiter = { guard: opts?.preSend };
@@ -3551,7 +3628,7 @@ export async function openRemoteLink(
       throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
     }
     if (!isDelegatedToLiveDaemon() && !client) {
-      throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+      throw embeddedClientNotInitialized();
     }
     const existingAfterProbe = openLinkInFlight.get(deviceId);
     if (existingAfterProbe) return joinEntry(existingAfterProbe);
@@ -3630,7 +3707,7 @@ export async function openRemoteLink(
       }
       return accepted;
     }
-    if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    if (!client) throw embeddedClientNotInitialized();
     const accepted = await client.openLink(
       deviceId,
       openPayload,
@@ -3818,7 +3895,7 @@ async function remoteInvokeLive(
         throw err;
       }
     }
-    if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    if (!client) throw embeddedClientNotInitialized();
     if (channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL) {
       const linkClient = client;
       await ensureInvokeLinkReady(
@@ -4192,6 +4269,7 @@ export async function remoteUnsubscribe(
 ): Promise<InvokeResultPayload> {
   topics = sharedTaskTopics(deviceId, topics);
   assertNotStandby();
+  if (!isScopedPeer(deviceId) && revokedByRemote.has(deviceId)) return { ok: true, result: null };
   if (isDelegatedToLiveDaemon()) {
     return invokeOutboundViaRemoteDaemon(deviceId, {
       channel: DL_UNSUBSCRIBE_CHANNEL,

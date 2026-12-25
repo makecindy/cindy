@@ -488,7 +488,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       disconnectPet = petSurface.connect(event => {
         if (!disposed && visibleRef.current) shell?.send({ type: mcpAppSandboxCommand.composerPet, version: 1, event });
       });
-      pageReady.current?.(true);
     };
     const invalidatePausedResume = () => {
       pausedResumeEpoch++;
@@ -609,7 +608,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         if (disposed) return;
         if (message.method === mcpAppSandboxNotice.handshakeStarted) {
           if (composerActionId && handshakeStarted) { fail(new Error('MCP_APP_VIEW_UNAVAILABLE')); return; }
-          if (petSurface) { disconnectPet?.(); disconnectPet = undefined; initialized = false; pageReady.current?.(false); }
+          if (petSurface) { disconnectPet?.(); disconnectPet = undefined; initialized = false; }
           handshakeStarted = true;
           if (isPageSession) initialized = false;
         }

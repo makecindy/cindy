@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useSyncExternalStore } from 'react';
+import { Activity, useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { GhostCardPreview, GhostToolCard, MailCardEditor } from '../GhostToolCard';
@@ -26,6 +26,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => ({ t: labels.t, i18n: { language: 'zh-CN' } }),
 }));
 vi.mock('@/cindy-brain/useGhostCardThemeVars', () => ({ useGhostCardThemeVars: () => themeVarsState.value }));
+vi.mock('@/lib/mediaPlaybackBus', () => ({ registerMedia: () => () => undefined }));
+vi.mock('@/components/ui/media-scrubber', () => ({ MediaScrubber: () => null }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   useInstalledGhosts: () => [{
     instanceKey: 'xd-sites',
@@ -1620,4 +1622,88 @@ it.each(['next', 'first'] as const)('counts another form\'s failed edit only for
   await settle(() => {});
   expect(card.actions.slice(1)).toEqual([[card.editAction, 'Mine'], ...(account === 'next' ? [[card.submitAction, 'Mine']] : [])]);
   expect(card.error.mock.calls.flat()).toEqual(account === 'next' ? [] : ['chat.ghostCall.actionNotSent']);
+});
+
+it('rebinds iframe audio after a retained GhostToolCard returns from a non-retained session', async () => {
+  const url = 'cindy-media://fixture/retained-audio.wav';
+  const created: Array<{ src: string; play: ReturnType<typeof vi.fn> }> = [];
+  class FakeAudio extends EventTarget {
+    src = '';
+    paused = true;
+    currentTime = 0;
+    duration = 0;
+    preload = '';
+    play = vi.fn(() => {
+      this.paused = false;
+      this.dispatchEvent(new Event('play'));
+      return Promise.resolve();
+    });
+    pause = vi.fn(() => {
+      this.paused = true;
+      this.dispatchEvent(new Event('pause'));
+    });
+    load = vi.fn();
+    removeAttribute = vi.fn((name: string) => {
+      if (name === 'src') this.src = '';
+    });
+
+    constructor() {
+      super();
+      created.push(this);
+    }
+  }
+  vi.stubGlobal('Audio', FakeAudio);
+
+  const props = {
+    callId: 'retained-audio-card',
+    sessionId: 'session-a',
+    ghostId: 'xd-sites',
+    toolName: 'demo',
+    toolInput: {},
+    height: 80,
+    running: false,
+    html: `<div data-ghost-audio="${url}"></div><div data-ghost-audio="${url}"></div>`,
+  };
+  const view = render(
+    <>
+      <Activity mode="visible"><GhostToolCard {...props} /></Activity>
+      <Activity mode="hidden"><div data-testid="remote-session" /></Activity>
+    </>,
+  );
+  const frame = view.container.querySelector('iframe')!;
+  const doc = frame.contentDocument!;
+  await measureCard(frame, () => 80);
+  await act(async () => { fireEvent.load(frame); });
+  expect(created).toHaveLength(1);
+  expect(created[0].src).toBe(url);
+
+  await act(async () => {
+    view.rerender(
+      <>
+        <Activity mode="hidden"><GhostToolCard {...props} /></Activity>
+        <Activity mode="visible"><div data-testid="remote-session" /></Activity>
+      </>,
+    );
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+  expect(frame.isConnected).toBe(true);
+  expect(created[0].src).toBe('');
+  expect([...doc.querySelectorAll<HTMLElement>('[data-ghost-audio]')]
+    .map((slot) => slot.dataset.xdtAudioBridged)).toEqual([undefined, undefined]);
+
+  view.rerender(
+    <>
+      <Activity mode="visible"><GhostToolCard {...props} /></Activity>
+      <Activity mode="hidden"><div data-testid="remote-session" /></Activity>
+    </>,
+  );
+  expect(view.container.querySelector('iframe')).toBe(frame);
+  expect(frame.contentDocument).toBe(doc);
+  expect(created).toHaveLength(2);
+  expect(created[1].src).toBe(url);
+  const play = doc.querySelector<HTMLButtonElement>('[data-x-play]');
+  expect(play).not.toBeNull();
+  await act(async () => { play!.click(); });
+  expect(created).toHaveLength(2);
+  expect(created[1].play).toHaveBeenCalledTimes(1);
 });

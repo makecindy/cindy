@@ -112,6 +112,24 @@ describe('ProviderShareModelSettingsDialog', () => {
     expect(setLimit).toHaveBeenCalledWith(1_000_000);
   });
 
+  it.each([true, false])('scopes the ceiling to shared models with a Codex route: %s', (withCodex) => {
+    mockUseModelContextLimit.mockReturnValue({
+      limit: null, isCustomized: false, loading: false, error: false,
+      compaction: { pct: 95, isCustomized: true }, setCompaction,
+    });
+    const provider = withCodex ? {
+      ...SHARED_PROVIDER,
+      models: { ...SHARED_PROVIDER.models, codex: SHARED_PROVIDER.models.pi },
+    } : SHARED_PROVIDER;
+    render(
+      <ProviderShareModelSettingsDialog open onOpenChange={() => {}} provider={provider}
+        providerLabel="Shared" agentDeviceId="share:team-1" modelId="claude-opus-4-7"
+        modelName="Claude Opus 4.7" />,
+    );
+    expect(screen.getByRole('slider').getAttribute('aria-valuenow')).toBe('95');
+    expect(Boolean(screen.queryByText(/compaction.codexCeiling/))).toBe(withCodex);
+  });
+
   it('saves custom token input on Enter and resets custom limit', () => {
     mockUseModelContextLimit.mockReturnValue({
       limit: 700_000,

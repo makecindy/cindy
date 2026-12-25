@@ -5,7 +5,7 @@ import {
   type WorkspaceClutterSummary,
 } from '../../shared/worktreeWorkspaceClutter';
 import { getDbClient } from '../localDb/client/current';
-import { resolveExistingDirectory } from './existingDirectory';
+import { isExistingDirectory, resolveExistingDirectory } from './existingDirectory';
 import { gitExec } from './gitExec';
 import { estimateDirectoryDiskBytes, readLastWorktreeSizeEstimate } from './idleWorktreeCleanup';
 import { listRecycleRecords } from './recycleJournal';
@@ -247,11 +247,11 @@ export async function readWorkspaceClutterSummary(
   };
 }
 
-export function readRegisteredWorkspaceClutter(
+export async function readRegisteredWorkspaceClutter(
   baseRepo: string,
   registry: readonly { sessionId: string; path: string; baseRepo: string; ephemeral?: boolean }[],
   refs: readonly { id: string; status?: string | null; projectDir?: string | null; worktreePath?: string | null }[],
-): WorkspaceClutterSummary {
+): Promise<WorkspaceClutterSummary> {
   const owned = new Map(refs.map(ref => [ref.id, ref.status]));
   const root = normalizePathKey(baseRepo);
   const byPath = new Map<string, { directory: string; active: boolean }>();
@@ -269,6 +269,9 @@ export function readRegisteredWorkspaceClutter(
     const status = owned.get(entry.sessionId);
     record(entry.path, status !== 'archived' && status !== 'deleted');
   }
+  await mapBounded([...byPath], REALPATH_CONCURRENCY, async ([key, entry]) => {
+    if (!entry.active && !await isExistingDirectory(entry.directory)) byPath.delete(key);
+  });
   const protectedWorktreePaths = [...byPath.values()].filter(entry => entry.active).map(entry => entry.directory);
   const counts = {
     localBranchCount: 0, cindyBranchCount: 0, worktreeCount: byPath.size,

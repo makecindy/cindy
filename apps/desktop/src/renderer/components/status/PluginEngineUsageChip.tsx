@@ -22,6 +22,7 @@ import { useSessionTokens } from '@/hooks/useSessionTokens';
 import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
 import { formatCompactTokens, formatTurnCostMoney } from '@/lib/usageFormat';
 import { handOffTabFromCard } from '@/lib/focusTraversal';
+import { isClassicalLocale, modernLocaleOf } from '../../../shared/locale';
 import type { RegionalMoney } from '../../../shared/regionalMoney';
 import { pluginEngineProviderId } from '../../../shared/pluginEngines';
 import { isSessionSubscriptionEstimate } from '../../../shared/turnEstimateAmounts';
@@ -150,13 +151,19 @@ export function PluginEngineUsageChip({
   } : undefined;
   const ownerForPeek = getDataOwnerGeneration();
   const targetKey = `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${deviceId ?? ''}:${engineKey}:${sessionId ?? ''}:${hosted ? '1' : '0'}:${hostedForDeviceId ?? ''}`;
-  const [usageState, setUsageState] = useState<{ targetKey: string; usage: GhostHarnessUsage | null }>(() => ({
+  const [usageState, setUsageState] = useState<{
+    targetKey: string;
+    usage: GhostHarnessUsage | null;
+    lastReadFailed: boolean;
+  }>(() => ({
     targetKey,
     usage: peekPluginEngineUsage(ownerForPeek, deviceId, engineKey, peekTask),
+    lastReadFailed: false,
   }));
   const usage = usageState.targetKey === targetKey
     ? usageState.usage
     : peekPluginEngineUsage(ownerForPeek, deviceId, engineKey, peekTask);
+  const lastReadFailed = usageState.targetKey === targetKey && usageState.lastReadFailed;
   const [now, setNow] = useState(Date.now);
   const refresh = useRef<() => void>(() => {});
   const pollsWhileRunning = !deviceId && !hosted && !hostedForDeviceId
@@ -198,7 +205,7 @@ export function PluginEngineUsageChip({
       pending = false;
       if (!active || !isDataOwnerGenerationCurrent(owner)) return;
       setNow(Date.now());
-      setUsageState({ targetKey, usage: snapshot });
+      setUsageState({ targetKey, usage: snapshot, lastReadFailed: read.lastReadFailed === true });
       if (deviceId && !snapshot && !retriedMissingUsage) {
         retriedMissingUsage = true;
         timer = setTimeout(check, Math.max(0, nextRead - Date.now()) + 1);
@@ -536,6 +543,23 @@ export function PluginEngineUsageChip({
 
   if (!usage) return null;
 
+  let staleUpdatedAtLabel: string | null = null;
+  if (
+    !mixed
+    && lastReadFailed
+    && typeof usage.updatedAt === 'number'
+    && Number.isFinite(usage.updatedAt)
+    && usage.updatedAt > 0
+  ) {
+    const locale = i18n.resolvedLanguage ?? i18n.language;
+    staleUpdatedAtLabel = t('providerShare.insights.updated', {
+      time: new Intl.DateTimeFormat(
+        isClassicalLocale(locale) ? modernLocaleOf(locale) : locale,
+        { dateStyle: 'medium', timeStyle: 'short' },
+      ).format(usage.updatedAt),
+    });
+  }
+
   const balances = pluginEngineUsageBalances(usage, i18n.language, t);
   const windowSegments: React.ReactNode[] = chipWindows.map((window, index) => {
     if (window.resetPending) {
@@ -589,13 +613,16 @@ export function PluginEngineUsageChip({
       : [];
   if (!mixed && !hasSelectedWindows && balanceSegments.length === 0) return null;
 
-  const chipSegments = mixed
-    ? mixedBalanceSegments(mixed, t, now)
-    : windowSegments.length > 0
-      ? windowSegments
-      : balanceSegments.length > 0
-        ? balanceSegments
-        : [t('quotaCard.resetPending')];
+  const chipSegments = [
+    ...(mixed
+      ? mixedBalanceSegments(mixed, t, now)
+      : windowSegments.length > 0
+        ? windowSegments
+        : balanceSegments.length > 0
+          ? balanceSegments
+          : [t('quotaCard.resetPending')]),
+    ...(staleUpdatedAtLabel ? [staleUpdatedAtLabel] : []),
+  ];
 
   const title = name || t('quotaCard.usageTitle');
   const baseAccount = pluginEngineUsageAccount(usage, {
@@ -743,6 +770,7 @@ export function PluginEngineUsageChip({
         >
           <QuotaHoverCard
             account={account}
+            updatedAtLabel={staleUpdatedAtLabel ?? undefined}
             pool={singleAccountPool}
             nowMs={now}
             routingInfo={routingInfo}
