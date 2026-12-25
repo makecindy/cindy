@@ -8,7 +8,7 @@ import type { ProviderShareApprovalWindows } from '../../../../desktop/src/main/
 import type { ProviderShareWatchedSnapshot } from '../../../../desktop/src/main/device-link/providerShareHost.ts';
 import type { ProviderShareHostPush } from '../../../../desktop/src/main/host-window-adapters/providerShareWindowPushCore.ts';
 import { createShareEvents } from './providerShareEventsCore.ts';
-import { createProviderShareWatch } from './providerShareWatchCore.ts';
+import { createProviderShareWatch, type ShareWatchPeerReaderPorts } from './providerShareWatchCore.ts';
 
 const BASE_NOW = Date.parse('2026-12-25T10:00:00.000Z');
 const LINK_1 = 'a'.repeat(64);
@@ -32,10 +32,12 @@ function snap(shareId: string, providerId: string, requests: ProviderShareReques
   return { shareId, providerId, providerLabel: `Label ${providerId}`, requests };
 }
 
-function harness(options: {
-  readWatchedShares?: (hostDeviceId: string) => Promise<readonly ProviderShareWatchedSnapshot[]>;
-  capturePeerAccess?: (hostDeviceId: string) => (() => void) | null;
-} = {}) {
+type HarnessOptions = ShareWatchPeerReaderPorts & {
+  onRefresh?: (listener: () => void) => () => void;
+  autoStart?: boolean;
+};
+
+function harness(options: HarnessOptions = {}) {
   const state = {
     now: BASE_NOW,
     generation: 'share-runtime:1' as string | null,
@@ -67,6 +69,15 @@ function harness(options: {
   });
   events.start();
 
+  const peerReaderPorts: ShareWatchPeerReaderPorts = options.readWatchedShares
+    ? {
+        readWatchedShares: options.readWatchedShares,
+        capturePeerAccess: options.capturePeerAccess,
+      }
+    : {
+        capturePeerAccess: options.capturePeerAccess,
+      };
+
   const watch = createProviderShareWatch({
     events,
     generation: () => state.generation,
@@ -75,10 +86,10 @@ function harness(options: {
     holdGeneration: () => state.holdGen,
     online: () => state.online,
     windows: () => state.windows,
-    capturePeerAccess: options.capturePeerAccess,
-    readWatchedShares: options.readWatchedShares,
+    ...peerReaderPorts,
     markActive: ms => markedActive.push(ms),
     onRefresh(listener) {
+      if (options.onRefresh) return options.onRefresh(listener);
       refreshListeners.add(listener);
       return () => { refreshListeners.delete(listener); };
     },
@@ -91,7 +102,7 @@ function harness(options: {
       warnings.push({ message, details });
     },
   });
-  watch.start();
+  if (options.autoStart !== false) watch.start();
 
   return {
     state,
@@ -223,6 +234,7 @@ test('expired watches stop reading once no pending watched request remains, whil
 test('unwatch drops matching watched requests, discards in-flight reads, stops polling and does not resurrect on reconnect', async () => {
   let fallbackReads = 0;
   const h = harness({
+    capturePeerAccess: () => () => {},
     readWatchedShares: async () => {
       fallbackReads++;
       return [snap('s-1', 'anthropic', [reqItem('w-resurrect', LINK_1)])];
@@ -352,6 +364,7 @@ test('cold-start hydrates active persisted watches from approval windows without
   let hydratedReads = 0;
   const until = BASE_NOW + 120_000;
   const h = harness({
+    capturePeerAccess: () => () => {},
     readWatchedShares: async hostDeviceId => {
       hydratedReads++;
       assert.equal(hostDeviceId, 'desk-persisted');
@@ -379,6 +392,7 @@ test('cold-start hydrates active persisted watches from approval windows without
 test('disconnect and reconnect drops late pre-disconnect results and resumes active watches via readWatchedShares', async () => {
   let reconnectReads = 0;
   const h = harness({
+    capturePeerAccess: () => () => {},
     readWatchedShares: async hostDeviceId => {
       reconnectReads++;
       assert.equal(hostDeviceId, 'desk-1');
@@ -617,4 +631,116 @@ test('rejects malformed remote snapshot payloads without corrupting other device
   assert.deepEqual(h.takeRequestIds(), []);
   assert.deepEqual(h.events.watchedRequests(), []);
   assert.ok(h.warnings.some(entry => entry.message === 'provider share watched snapshot invalid'));
+});
+
+test('missing capturePeerAccess disables cold-start hydration and post-reconnect fallback while keeping registered readShares in original generation', async () => {
+  let fallbackReads = 0;
+  let registeredReads = 0;
+  const until = BASE_NOW + 120_000;
+  const h = harness({
+    autoStart: false,
+    readWatchedShares: async () => {
+      fallbackReads++;
+      return [snap('s-fallback', 'anthropic', [reqItem('w-fallback', LINK_1)])];
+    },
+  } as unknown as HarnessOptions);
+  h.state.windows = {
+    quietUntil: {},
+    watches: [
+      { hostDeviceId: 'desk-persisted', providerId: 'anthropic', linkId: LINK_1, until },
+      { hostDeviceId: 'desk-reg', providerId: 'openai', linkId: LINK_2, until },
+    ],
+  };
+
+  h.watch.start();
+  assert.equal(h.watch.watchingCount(), 0, 'cold-start does not hydrate persisted watches without capturePeerAccess');
+  assert.deepEqual(h.watch.activeHosts(), []);
+  await h.watch.refresh('cold-start-missing-peer-auth');
+  assert.equal(fallbackReads, 0);
+  assert.deepEqual(h.takeRequestIds(), []);
+  assert.deepEqual(h.events.watchedRequests(), []);
+  assert.equal(
+    h.warnings.filter(entry => entry.message === 'provider share watched fallback disabled without peer access check').length,
+    1,
+    'warns once when readWatchedShares is wired without capturePeerAccess',
+  );
+
+  assert.equal(h.watch.register({
+    hostDeviceId: 'desk-reg',
+    providerId: 'openai',
+    linkId: LINK_2,
+    until,
+    readShares: async () => {
+      registeredReads++;
+      return [snap('s-reg', 'openai', [reqItem('w-reg', LINK_2)])];
+    },
+  }), true);
+  await h.watch.refresh('registered-in-original-generation');
+  assert.equal(registeredReads, 1, 'registered create-link readShares still works in original generation');
+  assert.equal(fallbackReads, 0);
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-reg', hostDeviceId: 'desk-reg', owner: OWNER_A, noticeKind: 'watched-request' },
+  ]);
+
+  h.state.online = false;
+  h.state.generation = null;
+  h.fireScope();
+  h.state.online = true;
+  h.state.generation = 'share-runtime:2';
+  h.fireScope();
+  assert.equal(h.watch.watchingCount(), 1, 'reconnect still does not hydrate persisted watches without capturePeerAccess');
+  await h.watch.refresh('after-reconnect-missing-peer-auth');
+  assert.equal(fallbackReads, 0, 'post-reconnect never runs readWatchedShares without capturePeerAccess');
+  assert.equal(registeredReads, 1, 'post-reconnect does not reuse stale generation readShares');
+  assert.deepEqual(h.takeRequestIds(), []);
+  assert.equal(
+    h.warnings.filter(entry => entry.message === 'provider share watched fallback disabled without peer access check').length,
+    1,
+    'missing peer auth warning is emitted only once across cold-start and reconnect',
+  );
+});
+
+test('start rolls back earlier subscriptions and restores stopped state when a later subscription throws', () => {
+  let failOnRefresh = true;
+  const until = BASE_NOW + 120_000;
+  const h = harness({
+    autoStart: false,
+    capturePeerAccess: () => () => {},
+    readWatchedShares: async () => [],
+    onRefresh(listener) {
+      if (failOnRefresh) throw new Error('refresh subscribe boom');
+      h.refreshListeners.add(listener);
+      return () => { h.refreshListeners.delete(listener); };
+    },
+  });
+  h.state.windows = {
+    quietUntil: {},
+    watches: [{ hostDeviceId: 'desk-1', providerId: 'anthropic', linkId: LINK_1, until }],
+  };
+
+  assert.throws(() => h.watch.start(), /refresh subscribe boom/);
+  assert.equal(h.scopeListeners.size, 0, 'earlier onScopeChanged subscription is detached on start failure');
+  assert.equal(h.refreshListeners.size, 0);
+  assert.equal(h.watch.watchingCount(), 0);
+  assert.deepEqual(h.watch.activeHosts(), []);
+  assert.equal(h.watch.register({
+    hostDeviceId: 'desk-1',
+    providerId: 'anthropic',
+    linkId: LINK_1,
+    until,
+    readShares: async () => [],
+  }), false, 'watch returns to stopped state after failed start');
+
+  failOnRefresh = false;
+  h.watch.start();
+  assert.equal(h.scopeListeners.size, 1);
+  assert.equal(h.refreshListeners.size, 1);
+  assert.equal(h.watch.watchingCount(), 1);
+  assert.equal(h.watch.register({
+    hostDeviceId: 'desk-2',
+    providerId: 'openai',
+    linkId: LINK_2,
+    until,
+    readShares: async () => [],
+  }), true);
 });

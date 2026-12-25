@@ -42,7 +42,17 @@ export interface ShareWatchEventsPort {
   watchedRequests(): ProviderShareWatchedRequest[];
 }
 
-export interface ShareWatchSources {
+export type ShareWatchPeerReaderPorts =
+  | {
+      readWatchedShares?: undefined;
+      capturePeerAccess?: (hostDeviceId: string) => (() => void) | null;
+    }
+  | {
+      readWatchedShares: (hostDeviceId: string) => Promise<readonly ProviderShareWatchedSnapshot[]>;
+      capturePeerAccess: (hostDeviceId: string) => (() => void) | null;
+    };
+
+export interface ShareWatchBaseSources {
   events: ShareWatchEventsPort;
   generation(): string | null;
   ownerStamp(): DataOwnerPushStamp | null;
@@ -50,14 +60,14 @@ export interface ShareWatchSources {
   holdGeneration(): number;
   online(): boolean;
   windows?(): ProviderShareApprovalWindows | null;
-  capturePeerAccess?(hostDeviceId: string): (() => void) | null;
-  readWatchedShares?(hostDeviceId: string): Promise<readonly ProviderShareWatchedSnapshot[]>;
   markActive?(durationMs: number): void;
   onRefresh?(listener: () => void): Unsubscribe;
   onScopeChanged?(listener: () => void): Unsubscribe;
   now?(): number;
   warn?(message: string, details?: Record<string, unknown>): void;
 }
+
+export type ShareWatchSources = ShareWatchBaseSources & ShareWatchPeerReaderPorts;
 
 interface WatchEntry {
   hostDeviceId: string;
@@ -69,6 +79,7 @@ interface WatchEntry {
 interface HostReader {
   generation: string;
   readShares: ShareWatchReader;
+  requiresPeerAccess: boolean;
 }
 
 interface InFlightRead {
@@ -125,6 +136,7 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
   let activeHeld = false;
   let activeOnline = false;
   let hydratedGeneration: string | null = null;
+  let missingPeerAuthWarned = false;
   const watches = new Map<string, WatchEntry>();
   const hostReaders = new Map<string, HostReader>();
   const hostVersions = new Map<string, number>();
@@ -183,8 +195,18 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
     && (target.providerId === undefined || entry.providerId === target.providerId)
     && (target.linkId === undefined || entry.linkId === target.linkId);
 
+  function authorizedFallbackReader(): ((hostDeviceId: string) => Promise<readonly ProviderShareWatchedSnapshot[]>) | null {
+    if (typeof sources.readWatchedShares !== 'function') return null;
+    if (typeof sources.capturePeerAccess === 'function') return sources.readWatchedShares;
+    if (!missingPeerAuthWarned) {
+      missingPeerAuthWarned = true;
+      warn('provider share watched fallback disabled without peer access check');
+    }
+    return null;
+  }
+
   function hydratePersisted(generation: string): void {
-    const readWatched = sources.readWatchedShares;
+    const readWatched = authorizedFallbackReader();
     if (!readWatched) return;
     const nowMs = now();
     const saved = safeWindows();
@@ -208,6 +230,7 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
           hostReaders.set(item.hostDeviceId, {
             generation,
             readShares: () => readWatched(item.hostDeviceId),
+            requiresPeerAccess: true,
           });
         }
         maxRemaining = Math.max(maxRemaining, until - nowMs);
@@ -218,6 +241,7 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
         hostReaders.set(hostDeviceId, {
           generation,
           readShares: () => readWatched(hostDeviceId),
+          requiresPeerAccess: true,
         });
       }
     }
@@ -290,14 +314,16 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
     return safeWatchedRequests().some(item => item.hostDeviceId === hostDeviceId);
   }
 
-  function readerFor(hostDeviceId: string, generation: string): ShareWatchReader | null {
+  function readerFor(hostDeviceId: string, generation: string): HostReader | null {
     const registered = hostReaders.get(hostDeviceId);
-    if (registered && registered.generation === generation) return registered.readShares;
-    if (sources.readWatchedShares) {
-      const fallback = sources.readWatchedShares;
-      return () => fallback(hostDeviceId);
-    }
-    return registered?.readShares ?? null;
+    if (registered && registered.generation === generation) return registered;
+    const fallback = authorizedFallbackReader();
+    if (!fallback) return null;
+    return {
+      generation,
+      readShares: () => fallback(hostDeviceId),
+      requiresPeerAccess: true,
+    };
   }
 
   function register(watch: ShareWatchRegistration): boolean {
@@ -321,6 +347,7 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
     hostReaders.set(watch.hostDeviceId, {
       generation: activeGeneration!,
       readShares: watch.readShares,
+      requiresPeerAccess: false,
     });
     safeMarkActive(until - nowMs);
     return true;
@@ -429,7 +456,7 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
       if (!reader) continue;
 
       let assertPeer: (() => void) | null = null;
-      if (sources.capturePeerAccess) {
+      if (typeof sources.capturePeerAccess === 'function') {
         try {
           assertPeer = sources.capturePeerAccess(hostDeviceId);
         } catch {
@@ -446,6 +473,8 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
           warn('provider share watched snapshot peer access expired', { reason, hostDeviceId });
           continue;
         }
+      } else if (reader.requiresPeerAccess) {
+        continue;
       }
 
       const observe = sources.events.watchedObserver();
@@ -466,7 +495,7 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
         try {
           if (!stillCurrent()) return;
           assertPeer?.();
-          const raw = await reader();
+          const raw = await reader.readShares();
           if (!stillCurrent()) return;
           assertPeer?.();
           const snapshots = normalizeSnapshots(raw);
@@ -498,20 +527,7 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
     return Promise.all(tasks).then(() => undefined);
   }
 
-  function start(): void {
-    if (!stopped) return;
-    stopped = false;
-    syncScope();
-    if (sources.onScopeChanged) {
-      detach.push(sources.onScopeChanged(() => { syncScope(); }));
-    }
-    if (sources.onRefresh) {
-      detach.push(sources.onRefresh(() => { void refresh('lifecycle'); }));
-    }
-  }
-
-  function stop(): void {
-    if (stopped) return;
+  function resetStoppedState(): void {
     stopped = true;
     epoch++;
     for (const off of detach.splice(0)) {
@@ -520,8 +536,31 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
     clearAll();
     activeOwner = null;
     activeGeneration = null;
+    activeHoldGen = 0;
     activeHeld = false;
     activeOnline = false;
+  }
+
+  function start(): void {
+    if (!stopped) return;
+    stopped = false;
+    try {
+      syncScope();
+      if (sources.onScopeChanged) {
+        detach.push(sources.onScopeChanged(() => { syncScope(); }));
+      }
+      if (sources.onRefresh) {
+        detach.push(sources.onRefresh(() => { void refresh('lifecycle'); }));
+      }
+    } catch (error) {
+      resetStoppedState();
+      throw error;
+    }
+  }
+
+  function stop(): void {
+    if (stopped) return;
+    resetStoppedState();
   }
 
   return {

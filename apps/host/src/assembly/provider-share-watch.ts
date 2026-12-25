@@ -3,6 +3,7 @@ import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPu
 import {
   createProviderShareWatch,
   type ShareWatchEventsPort,
+  type ShareWatchPeerReaderPorts,
   type ShareWatchRegistration,
   type ShareWatchSources,
   type ShareWatchTarget,
@@ -22,7 +23,7 @@ export interface HostShareWatchLifecyclePort {
   markActive?(durationMs: number): void;
 }
 
-export interface HostProviderShareWatchDeps {
+export interface HostProviderShareWatchBaseDeps {
   events: ShareWatchEventsPort;
   lifecycle: HostShareWatchLifecyclePort;
   ownerStamp(): DataOwnerPushStamp | null;
@@ -32,13 +33,21 @@ export interface HostProviderShareWatchDeps {
   onBoundary?(listener: () => void): Unsubscribe;
   onOnlineChanged?(listener: () => void): Unsubscribe;
   windows?: ShareWatchSources['windows'];
-  capturePeerAccess?: ShareWatchSources['capturePeerAccess'];
-  readWatchedShares?: ShareWatchSources['readWatchedShares'];
   now?: ShareWatchSources['now'];
   warn?: ShareWatchSources['warn'];
 }
 
+export type HostProviderShareWatchDeps = HostProviderShareWatchBaseDeps & ShareWatchPeerReaderPorts;
+
 export function createHostProviderShareWatch(deps: HostProviderShareWatchDeps) {
+  const peerReaderPorts: ShareWatchPeerReaderPorts = deps.readWatchedShares
+    ? {
+        readWatchedShares: deps.readWatchedShares,
+        capturePeerAccess: deps.capturePeerAccess,
+      }
+    : {
+        capturePeerAccess: deps.capturePeerAccess,
+      };
   const watch = createProviderShareWatch({
     events: deps.events,
     generation: () => deps.lifecycle.runtimeKey(),
@@ -47,16 +56,21 @@ export function createHostProviderShareWatch(deps: HostProviderShareWatchDeps) {
     holdGeneration: deps.holdGeneration,
     online: deps.online,
     windows: deps.windows ?? readProviderShareApprovalWindows,
-    capturePeerAccess: deps.capturePeerAccess,
-    readWatchedShares: deps.readWatchedShares,
+    ...peerReaderPorts,
     markActive: durationMs => deps.lifecycle.markActive?.(durationMs),
     onRefresh: listener => deps.lifecycle.onOwnedChanged(listener),
     onScopeChanged(listener) {
-      const offs = [
-        deps.lifecycle.onRuntimeChanged(listener),
-        ...(deps.onBoundary ? [deps.onBoundary(listener)] : []),
-        ...(deps.onOnlineChanged ? [deps.onOnlineChanged(listener)] : []),
-      ];
+      const offs: Unsubscribe[] = [];
+      try {
+        offs.push(deps.lifecycle.onRuntimeChanged(listener));
+        if (deps.onBoundary) offs.push(deps.onBoundary(listener));
+        if (deps.onOnlineChanged) offs.push(deps.onOnlineChanged(listener));
+      } catch (error) {
+        for (const off of offs.splice(0)) {
+          try { off(); } catch {}
+        }
+        throw error;
+      }
       return () => {
         for (const off of offs.splice(0)) {
           try { off(); } catch {}
