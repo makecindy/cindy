@@ -972,7 +972,7 @@ const PluginBodyHost = memo(function PluginBodyHost({
   return (
     <div
       className={active ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}
-      inert={tab.kind === 'plugin-task' && (!active || !shellVisible)}
+      inert={(tab.kind === 'plugin-task' || tab.kind === 'plugin-view') && (!active || !shellVisible)}
       aria-hidden={!active || undefined}
     >
       {plugin ? (

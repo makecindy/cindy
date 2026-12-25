@@ -253,7 +253,7 @@ const TEE_COMMAND_PREFIX_RE = /(?:^|[|;&]\s*)tee(?:\.exe)?\b[^|;&\r\n]*['"]?$/i;
 function extractTransferPlainFilenameDestinations(command: string): CommandPathToken[] {
   const out: CommandPathToken[] = [];
   const commandRe =
-    /\b(Copy-Item|Move-Item|copy|move|cp|mv)\b([^|;\r\n]*?)(?=\|{1,2}|;|\r?$|\n)/gim;
+    /\b(Copy-Item|Move-Item|copy|move|cp|mv)\b([^|;\r\n]*?)(?=\|{1,2}|&&|;|\r?$|\n)/gim;
   for (const commandMatch of command.matchAll(commandRe)) {
     const commandName = (commandMatch[1] ?? '').toLowerCase();
     const argsText = commandMatch[2] ?? '';
