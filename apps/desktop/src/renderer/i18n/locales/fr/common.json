@@ -2845,7 +2845,18 @@
         "importWriteError": "Impossible d'enregistrer le thème. Vérifiez l'espace disque et les autorisations.",
         "importInternalError": "Impossible de lire ou de traiter le fichier. Essayez de le sélectionner à nouveau.",
         "openDirFailed": "Impossible d'ouvrir le dossier : {{error}}",
-        "refreshed": "Thèmes locaux actualisés"
+        "refreshed": "Thèmes locaux actualisés",
+        "installed": "Thèmes importés",
+        "installedNote": "Supprimez les thèmes un par un. Les autres thèmes du même paquet restent disponibles ; les fichiers du paquet ne sont supprimés qu’après le dernier thème de ce paquet.",
+        "remove": "Supprimer {{name}} ({{type}})",
+        "removeConfirm": "Supprimer {{name}} ({{type}}) ?",
+        "removeDetail": "Seul ce thème est supprimé. Les autres thèmes du même paquet restent disponibles ; les fichiers du paquet sont supprimés lorsqu’il n’en reste aucun.",
+        "removeConfirmAction": "Supprimer le thème",
+        "removeSuccess": "{{name}} ({{type}}) supprimé",
+        "removeFailed": "Impossible de supprimer {{name}} ({{type}}). Vérifiez les autorisations du dossier des thèmes puis réessayez.",
+        "removeNotFound": "{{name}} ({{type}}) n’est plus installé. La liste a été actualisée.",
+        "removeBusy": "Une autre modification de thème est en cours. Réessayez dans un instant.",
+        "removeInvalid": "Ce thème ne peut pas être supprimé ici."
       },
       "font": {
         "reset": "Réinitialiser",
@@ -10855,7 +10866,6 @@
         "debugTitle": "Confirmer l'identité de débogage Cindy",
         "debugDescription": "Après l'installation, cette copie de développement joindra un jeton de débogage émis avec votre identité personnelle actuelle aux requêtes qu'elle envoie aux domaines ci-dessous. Confirmez qu'il s'agit bien du plugin que vous venez de créer. Sans confirmation, le plugin est tout de même installé, mais sans identité de débogage.",
         "debugHostsLabel": "Domaines qui reçoivent le jeton de débogage",
-        "typedIdLabel": "Saisissez l'ID du plugin <strong>{{id}}</strong> pour confirmer",
         "confirm": "Installer et autoriser le test",
         "cancel": "Annuler",
         "debugConfirm": "Installer et utiliser l'identité de débogage",
