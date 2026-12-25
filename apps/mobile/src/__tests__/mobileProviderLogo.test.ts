@@ -97,4 +97,17 @@ describe('MobileProviderMark', () => {
     expect(session).toContain('routing={composerPillSourceProvider?.routing}');
     expect(session).toContain('logoKind={composerPillSourceProvider?.logoKind}');
   });
+
+  it('renders the projected remote model icon in the shared task composer pill', () => {
+    const session = readSource('app/sessions/[sessionId].tsx');
+    const leadingStart = session.indexOf('leading={customManagedRoute ?');
+    const leadingEnd = session.indexOf('testID="session.composerModelButton"', leadingStart);
+    const leading = session.slice(leadingStart, leadingEnd);
+
+    expect(leadingStart).toBeGreaterThan(-1);
+    expect(leadingEnd).toBeGreaterThan(leadingStart);
+    expect(leading).toContain('sharedRemoteModelDisplay');
+    expect(leading).toContain('icon={sharedRemoteModelDisplay.modelIcon}');
+    expect(leading).toContain('logoKind={sharedRemoteModelDisplay.providerLogoKind}');
+  });
 });

@@ -9143,6 +9143,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 remote={Boolean(nextAgentDeviceId)}
                 routed={Boolean(activeSessionModelGroupBinding)}
               />
+            ) : sharedRemoteModelDisplay ? (
+              <MobileModelIconMark
+                icon={sharedRemoteModelDisplay.modelIcon}
+                name={composerDisplaySession?.providerId ?? sharedRemoteModelDisplay.modelName ?? ''}
+                providerId={composerDisplaySession?.providerId ?? undefined}
+                logoKind={sharedRemoteModelDisplay.providerLogoKind}
+                remote={Boolean(nextAgentDeviceId)}
+              />
             ) : null}
             onPress={toggleComposerModelPicker}
             testID="session.composerModelButton"
