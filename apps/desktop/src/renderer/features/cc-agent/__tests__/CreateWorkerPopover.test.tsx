@@ -11132,6 +11132,24 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     }));
   });
 
+  it.each([
+    { host: 'this computer', sshRemote: false, modelGroup: 'src:merged-anthropic' },
+    { host: 'an SSH host', sshRemote: true, modelGroup: undefined },
+  ])('creates a member that follows the Lead through its merged source route on $host', async ({ sshRemote, modelGroup }) => {
+    mocks.modelGroupsConfig.routes.push({
+      id: 'src:merged-anthropic', name: 'Anthropic', strategy: 'priority', parent: { id: 'merged-anthropic', name: 'Anthropic' },
+      candidates: [{ agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5' }],
+    });
+    const onCreate = vi.fn();
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover open sshRemote={sshRemote} onClose={vi.fn()} onCreate={onCreate}
+      leadModel={{ agent: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic', modelGroup: 'src:merged-anthropic' }} />);
+    await waitFor(() => expect(screen.getByTestId('model-selector').dataset.modelGroup).toBe(modelGroup ?? ''));
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.lastCall?.[0]).toMatchObject({ agent: 'claude-code', model: 'claude-opus-5-5' });
+    expect(onCreate.mock.lastCall?.[0]?.modelGroup).toBe(modelGroup);
+  });
   it('keeps an explicit route effort through long-term memory and clears it when selecting a direct model', async () => {
     const onCreate = vi.fn();
     const user = userEvent.setup();

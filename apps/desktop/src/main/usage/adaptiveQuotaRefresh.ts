@@ -26,7 +26,7 @@ export const ADAPTIVE_QUOTA_TIERS = {
     idleThrottleMs: 30 * 60_000,
     resetMinIntervalMs: 3 * 60_000,
     failureBackoffInitialMs: 5 * 60_000,
-    failureBackoffMaxMs: 30 * 60_000,
+    failureBackoffMaxMs: 60 * 60_000,
   },
   pluginHarness: {
     activeThrottleMs: 3 * 60_000,

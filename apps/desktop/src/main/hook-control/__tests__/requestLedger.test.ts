@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createHookRequestLedger, HOOK_TERMINAL_DELIVERY_TTL_MS, type HookTerminalRecord } from '../requestLedger';
+import { companionUnavailableSessionId } from '../companionDispatchFailure';
 
 const warnings: string[] = [];
 const log = { warn: (message: string) => warnings.push(message) };
@@ -34,6 +35,15 @@ function record(requestId: string, connectionId = 'conn-1'): HookTerminalRecord 
     },
     delivery: 'sent',
     completedAt: Date.now(),
+  };
+}
+
+function companionUnavailableRecord(requestId: string): HookTerminalRecord {
+  const base = record(requestId);
+  return {
+    ...base,
+    ack: { ...base.ack, sessionId: companionUnavailableSessionId(requestId) },
+    turnEnd: { ...base.turnEnd!, sessionId: null, status: 'error', finalText: '', errorMessage: 'companion model unavailable' },
   };
 }
 
@@ -240,6 +250,29 @@ describe('hook request ledger', () => {
     expect(ledger.set(record('req-new'))).toBe(false);
     expect(warnings).toContain('write hook request ledger skipped (pending-outbox-limit)');
     expect(ledger.get('conn-1', 'live')).not.toBeNull();
+  });
+
+  it('伙伴不能接活的终态跨实例读回: ack 带合成会话、turn.end 无会话并以说明收尾', () => {
+    const saved = companionUnavailableRecord('req-companion');
+    expect(createHookRequestLedger({ filePath: filePath(), log }).set(saved)).toBe(true);
+    expect(createHookRequestLedger({ filePath: filePath(), log }).get('conn-1', 'req-companion')).toEqual(saved);
+    expect(warnings).toEqual([]);
+  });
+
+  it.each([
+    { label: 'turn.end 带了别的会话', patch: { turnEnd: { sessionId: 'session-other' } } },
+    { label: '合成会话属于别的请求', patch: { ack: { sessionId: companionUnavailableSessionId('req-other') } } },
+    { label: '无会话却不是失败终态', patch: { turnEnd: { status: 'ok', errorMessage: null } } },
+    { label: '普通会话配无会话终态', patch: { ack: { sessionId: 'session-req-companion' } } },
+  ] as const)('会话不一致的其他组合仍拒存: $label', ({ patch }) => {
+    const base = companionUnavailableRecord('req-companion');
+    const invalid = {
+      ...base,
+      ack: { ...base.ack, ...('ack' in patch ? patch.ack : {}) },
+      turnEnd: { ...base.turnEnd!, ...('turnEnd' in patch ? patch.turnEnd : {}) },
+    } as HookTerminalRecord;
+    expect(createHookRequestLedger({ filePath: filePath(), log }).set(invalid)).toBe(false);
+    expect(createHookRequestLedger({ filePath: filePath(), log }).get('conn-1', 'req-companion')).toBeNull();
   });
 
   it('写入失败时返回 false, 不把磁盘错误升级成任务错误', () => {
