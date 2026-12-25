@@ -802,6 +802,7 @@
     "dismissNotice": "關閉提示",
     "ignore": "忽略",
     "executionResultUnavailable": "未能取得執行結果，已停止自動接續。可以請助手檢查既有的執行結果。",
+    "codexUnrecoverableToolCall": "模型傳回了無法恢復的工具呼叫。繼續前請核對已有結果，不要重複執行先前已交付的工具呼叫。",
     "worktreeReservationConflict": "額外檔案或資料夾阻止了簽出，內容已全部保留。僅當本任務的預留工作區仍未簽出時，請在執行電腦上檢查隱藏項目，保留 .git，只移出確認多餘的項目後重試。",
     "unexecutedToolMarkup": "模型把工具呼叫寫成了文字，無法確認執行結果，本輪未完成。",
     "codexReconnectStalled": "模型連線在 2 分鐘內未能恢復。",
