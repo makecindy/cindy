@@ -5904,7 +5904,7 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
       expect(gapLogs).toEqual([{
         level,
         message,
-        meta: expect.objectContaining({ cause, suspendGapMs: 49 * 60_000 }),
+        meta: { stage: 'queued-dispatch-wait', reason: cause },
       }]);
       expect(queue.removeCalls).toEqual([]);
 
