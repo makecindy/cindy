@@ -1104,6 +1104,23 @@ describe('translateErrorNotification', () => {
     expect(notFound.message).not.toMatch(/access denied|cannot access/i);
   });
 
+  it.each([
+    { message: 'Error running remote compact task', additionalDetails: '{"error":{"type":"user_model_access_denied"}}' },
+    { message: '{"code":"user_model_access_denied"}' },
+    { message: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 400 } } },
+  ])('shows access denied for an explicit model denial without a 403 status: %j', async error => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(
+      { threadId: 't1', turnId: 'turn-a', willRetry: false, error },
+      q, makeCtx(newCodexRuntimeState()),
+    );
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({ type: 'error', data: expect.objectContaining({
+      reason: 'model_unavailable', isTerminal: true, willRetry: false,
+      message: expect.stringMatching(/access denied|cannot access/i),
+    }) })]);
+  });
+
   it('classifies only the nested account-denial envelope and preserves its safe explanation', () => {
     const body = JSON.stringify({ error: { code: '407', message: 'NovaException - ' + JSON.stringify({ error: {
       code: 'ACCOUNT_SHARING_ACCESS_DENIED', message: 'Apply: https://example.invalid/apply',
