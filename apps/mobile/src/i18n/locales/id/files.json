@@ -108,6 +108,8 @@
     "videoControls": "Tampilkan atau sembunyikan kontrol pemutaran",
     "videoBuffering": "Memuat buffer…",
     "videoBufferingPercent": "Memuat buffer {{percent}}%",
+    "videoBufferingEstimate": "Memuat buffer {{percent}}% · mulai sekitar {{seconds}} dtk lagi",
+    "videoSwitchingToSmooth": "Beralih ke versi yang lebih lancar…",
     "fetchAvFailed": "Gagal mengambil: {{detail}}",
     "fetchPdfFailed": "Gagal mengambil PDF: {{detail}}",
     "fetchingPdf": "Mengambil PDF dari komputermu…",

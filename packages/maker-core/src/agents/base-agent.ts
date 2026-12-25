@@ -1083,8 +1083,9 @@ export class OneShotError extends Error {
   constructor(
     public readonly reason: OneShotErrorReason,
     msg?: string,
+    options?: ErrorOptions,
   ) {
-    super(msg ?? `oneshot-failed:${reason}`);
+    super(msg ?? `oneshot-failed:${reason}`, options);
     this.name = 'OneShotError';
   }
 }

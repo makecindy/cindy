@@ -2,8 +2,9 @@
 
 import { fireEvent, render } from '@testing-library/react';
 import { createElement } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { moveTabToGroup } from '../moveTab';
 import {
   computeChatEdgeZones,
   isPointerOutsideWindow,
@@ -11,6 +12,11 @@ import {
   TabDragController,
 } from '../TabDragController';
 import { getTabGroup, setTabGroup } from '../tabGroups';
+
+vi.mock('../moveTab', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../moveTab')>();
+  return { ...actual, moveTabToGroup: vi.fn(actual.moveTabToGroup) };
+});
 
 describe('computeChatEdgeZones / pickTabDropZone', () => {
   const chat = { left: 100, top: 50, width: 1000, height: 800 };
@@ -75,8 +81,8 @@ it('右侧还有页签时，可将左侧对话拖回右侧栏正文', () => {
       clientX: 100,
       clientY: 20,
     });
-    fireEvent.pointerMove(document, { clientX: 480, clientY: 300 });
-    fireEvent.pointerMove(document, { clientX: 860, clientY: 300 });
+    fireEvent.pointerMove(document, { clientX: 480, clientY: 300, buttons: 1 });
+    fireEvent.pointerMove(document, { clientX: 860, clientY: 300, buttons: 1 });
     const highlighted = queryByTestId('tab-drop-zone') !== null;
     fireEvent.pointerUp(document, { clientX: 860, clientY: 300 });
     expect(getTabGroup('side-a')).toBe('right');
@@ -88,4 +94,189 @@ it('右侧还有页签时，可将左侧对话拖回右侧栏正文', () => {
     vi.useRealTimers();
     setTabGroup('side-a', 'right');
   }
+});
+
+function dragSurfaceState() {
+  return {
+    pointerEvents: document.body.style.pointerEvents,
+    cursor: document.documentElement.style.cursor,
+    resizingPane: document.body.classList.contains('resizing-pane'),
+  };
+}
+
+const IDLE_SURFACE = { pointerEvents: '', cursor: '', resizingPane: false };
+
+function renderTabDrag() {
+  const view = render(createElement(TabDragController, { enabled: true, sessionId: null }));
+  view.container.innerHTML = `
+    <div data-tab-group-strip="left"><button data-tab-pill="tear-a">对话 A</button></div>
+    <main data-panel-drag-root="chat-main"></main>
+    <aside data-panel-drag-root="right-tabs">
+      <div data-tab-group-strip="right"><button data-tab-pill="tear-b">对话 B</button></div>
+    </aside>
+  `;
+  const measure = (selector: string, x: number, y: number, width: number, height: number) => {
+    vi.spyOn(view.container.querySelector(selector)!, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(x, y, width, height),
+    );
+  };
+  measure('[data-tab-group-strip="left"]', 0, 0, 240, 40);
+  measure('[data-panel-drag-root="chat-main"]', 240, 0, 480, 600);
+  measure('[data-panel-drag-root="right-tabs"]', 720, 0, 280, 600);
+  measure('[data-tab-group-strip="right"]', 720, 0, 280, 40);
+  setTabGroup('tear-a', 'left');
+  return { ...view, query: (selector: string) => view.container.querySelector(selector)! };
+}
+
+afterEach(() => {
+  document.body.removeAttribute('style');
+  document.body.classList.remove('resizing-pane');
+  document.documentElement.removeAttribute('style');
+  setTabGroup('tear-a', 'right');
+});
+
+describe('页签拖拽的收尾不再依赖 pointerup', () => {
+  const dragged = () => vi.mocked(moveTabToGroup);
+
+  it('拖到一半窗口失焦也收尾,不卡抓手也不搬页签', () => {
+    const view = renderTabDrag();
+    try {
+      dragged().mockClear();
+      fireEvent.pointerDown(view.query('[data-tab-pill="tear-a"]'), {
+        button: 0,
+        clientX: 100,
+        clientY: 20,
+      });
+      fireEvent.pointerMove(document, { clientX: 480, clientY: 300, buttons: 1 });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      fireEvent(window, new Event('blur'));
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(dragged()).not.toHaveBeenCalled();
+      expect(getTabGroup('tear-a')).toBe('left');
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('页面被切到后台(visibilitychange hidden)也收尾', () => {
+    const view = renderTabDrag();
+    try {
+      dragged().mockClear();
+      fireEvent.pointerDown(view.query('[data-tab-pill="tear-a"]'), {
+        button: 0,
+        clientX: 100,
+        clientY: 20,
+      });
+      fireEvent.pointerMove(document, { clientX: 480, clientY: 300, buttons: 1 });
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      try {
+        fireEvent(document, new Event('visibilitychange'));
+      } finally {
+        Object.defineProperty(document, 'visibilityState', {
+          value: 'visible',
+          configurable: true,
+        });
+      }
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(dragged()).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('移动时按钮已经松开(buttons 0)就按取消收尾,不提交搬页签', () => {
+    const view = renderTabDrag();
+    try {
+      dragged().mockClear();
+      fireEvent.pointerDown(view.query('[data-tab-pill="tear-a"]'), {
+        button: 0,
+        clientX: 100,
+        clientY: 20,
+      });
+      fireEvent.pointerMove(document, { clientX: 480, clientY: 300, buttons: 1 });
+      fireEvent.pointerMove(document, { clientX: 860, clientY: 300, buttons: 0 });
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(dragged()).not.toHaveBeenCalled();
+      expect(getTabGroup('tear-a')).toBe('left');
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('收尾只执行一次:松手之后再来 blur / pointercancel 不重复搬页签', () => {
+    const view = renderTabDrag();
+    try {
+      dragged().mockClear();
+      fireEvent.pointerDown(view.query('[data-tab-pill="tear-a"]'), {
+        button: 0,
+        clientX: 100,
+        clientY: 20,
+      });
+      fireEvent.pointerMove(document, { clientX: 480, clientY: 300, buttons: 1 });
+      fireEvent.pointerMove(document, { clientX: 860, clientY: 300, buttons: 1 });
+      fireEvent.pointerUp(document, { clientX: 860, clientY: 300 });
+      expect(getTabGroup('tear-a')).toBe('right');
+      expect(dragged()).toHaveBeenCalledTimes(1);
+      fireEvent(window, new Event('blur'));
+      fireEvent(document, new Event('pointercancel'));
+      fireEvent.pointerUp(document, { clientX: 860, clientY: 300 });
+      expect(dragged()).toHaveBeenCalledTimes(1);
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('页签拖拽期间其他 pointerId 的按下不会取消当前拖拽', () => {
+    const view = renderTabDrag();
+    try {
+      dragged().mockClear();
+      fireEvent.pointerDown(view.query('[data-tab-pill="tear-a"]'), {
+        button: 0,
+        pointerId: 9,
+        clientX: 100,
+        clientY: 20,
+      });
+      fireEvent.pointerMove(document, { pointerId: 9, clientX: 480, clientY: 300, buttons: 1 });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      fireEvent.pointerDown(view.query('[data-tab-pill="tear-b"]'), {
+        button: 0,
+        pointerId: 1,
+        clientX: 760,
+        clientY: 20,
+      });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      fireEvent.pointerMove(document, { pointerId: 9, clientX: 860, clientY: 300, buttons: 1 });
+      fireEvent.pointerUp(document, { pointerId: 9, clientX: 860, clientY: 300 });
+      expect(getTabGroup('tear-a')).toBe('right');
+      expect(dragged()).toHaveBeenCalledTimes(1);
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('页签拖拽期间其他 pointerId 的悬停移动(buttons 0)不会误取消拖拽', () => {
+    const view = renderTabDrag();
+    try {
+      dragged().mockClear();
+      fireEvent.pointerDown(view.query('[data-tab-pill="tear-a"]'), {
+        button: 0,
+        pointerId: 9,
+        clientX: 100,
+        clientY: 20,
+      });
+      fireEvent.pointerMove(document, { pointerId: 9, clientX: 480, clientY: 300, buttons: 1 });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      fireEvent.pointerMove(document, { pointerId: 1, clientX: 500, clientY: 300, buttons: 0 });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      fireEvent.pointerMove(document, { pointerId: 9, clientX: 860, clientY: 300, buttons: 1 });
+      fireEvent.pointerUp(document, { pointerId: 9, clientX: 860, clientY: 300 });
+      expect(getTabGroup('tear-a')).toBe('right');
+      expect(dragged()).toHaveBeenCalledTimes(1);
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+    } finally {
+      view.unmount();
+    }
+  });
 });

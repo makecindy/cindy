@@ -320,7 +320,7 @@ export function handleIncomingDeepLink(url: string, source: string): void {
     return;
   }
   log.info('received deep link', { source, payload: safeDeepLinkLog(payload) });
-  dispatchDeepLink(payload, true, payload.type === 'chat-message' ? captureDataOwnerBroadcastScope() : undefined);
+  dispatchDeepLink(payload);
 }
 
 export function handleIncomingOpenFolder(workingDir: string, source: string): void {

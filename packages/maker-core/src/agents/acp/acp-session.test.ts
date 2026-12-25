@@ -2728,6 +2728,43 @@ describe('AcpSession stop and failure', () => {
     await session.close();
   });
 
+  it('reports the measured overflow input and limit instead of the last plugin reading', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'read the PDFs' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'usage_update', used: 910_000, size: 1_048_576 });
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(inputOverflow), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      reason: 'context-overflow',
+      contextSnapshot: { contextTokens: 1_110_505, contextWindow: 1_048_576 },
+    });
+    await expect(session.getContextUsage()).resolves.toMatchObject({
+      totalTokens: 1_110_505, maxTokens: 1_048_576,
+    });
+    await session.close();
+  });
+
+  it.each([
+    [inputOverflow, { contextTokens: 1_110_505, contextWindow: 1_048_576 }],
+    ['The input token count exceeds the maximum number of tokens allowed (1048576).', { contextTokens: 1_048_576, contextWindow: 1_048_576 }],
+  ])('records the overflow context reading on the terminal error: %s', async (message, contextSnapshot) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      isTerminal: true, reason: 'context-overflow', contextSnapshot,
+    });
+    await expect(session.getContextUsage()).resolves.toMatchObject({
+      totalTokens: contextSnapshot.contextTokens, maxTokens: contextSnapshot.contextWindow,
+    });
+    await session.close();
+  });
+
   const unreadableMedia = 'INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
 
   it.each([
@@ -7110,6 +7147,28 @@ describe('AcpSession turnChangeCapture', () => {
 });
 
 describe('AcpSession form elicitation, plans, additionalDirectories, planMode and context usage', () => {
+  it('declines a Worker form before touching the resolver, then accepts after release', async () => {
+    const agent = createFakeAgent();
+    let worker = true;
+    const { session } = await open(agent, { isOrcaWorker: () => worker,
+      onVendorOptionsChange: patch => { worker = patch.orcaRemoteWorker === true; } });
+    const resolve = vi.fn(async () => ({ kind: 'ask_user_question' as const, answers: { scope: 'Build' } }));
+    session.setInteractionResolver(resolve);
+    try {
+      await session.send({ type: 'user', content: 'Review' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const form = { mode: 'form', message: 'Which scope?', requestedSchema: { type: 'object',
+        properties: { scope: { type: 'string', title: 'Which scope?' } } } };
+      expect(await agent.requestElicitation(form)).toMatchObject({ result: { action: 'decline' } });
+      expect(resolve).not.toHaveBeenCalled();
+      await session.setVendorOptions({ orcaRemoteWorker: false });
+      expect(await agent.requestElicitation(form)).toMatchObject({ result: { action: 'accept', content: { scope: 'Build' } } });
+      expect(resolve).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+    }
+  });
+
   it('translates ACP form elicitation (single, multi-select, write-in) into ask_user_question cards', async () => {
     const agent = createFakeAgent();
     const { session } = await open(agent);
@@ -9208,6 +9267,34 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect((agent.prompts[2]!.params.prompt as Array<{ text: string }>)[0]!.text).not.toContain('INITIAL_WORKER_CONTRACT');
     agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
     await session.close();
+  });
+
+  it('withdraws a resumed remote Worker briefing after compaction and release', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { loadSession: true }, handlers: { 'session/load': () => ({}) } });
+    let worker = true;
+    const { session } = await open(agent, {
+      resumeSessionId: 'old-worker',
+      initialRemoteWorkerBriefing: 'REMOTE_WORKER_QUESTION_RULE',
+      getPersistentRoleBriefing: () => 'REMOTE_WORKER_QUESTION_RULE',
+      refreshDurableBriefing: async () => ({ text: 'DURABLE_MEMORY' }),
+      isOrcaWorker: () => worker,
+      onVendorOptionsChange: patch => { worker = patch.orcaRemoteWorker === true; },
+    });
+    try {
+      await session.send({ type: 'user', content: 'Continue as a Worker' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      expect(JSON.stringify(agent.prompts[0]!.params.prompt)).toContain('REMOTE_WORKER_QUESTION_RULE');
+      agent.update({ sessionUpdate: 'context_compacted' }, 'old-worker');
+      await session.setVendorOptions({ orcaRemoteWorker: false });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await session.send({ type: 'user', content: 'Continue after release' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      const prompt = JSON.stringify(agent.prompts[1]!.params.prompt);
+      expect(prompt).toContain('Your Orca Worker assignment has ended.');
+      expect(prompt).toContain('DURABLE_MEMORY');
+      expect(prompt).not.toContain('REMOTE_WORKER_QUESTION_RULE');
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally { await session.close(); }
   });
 
   function makeWatermarkStore() {

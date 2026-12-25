@@ -3948,6 +3948,8 @@ interface ElectronAPI {
   ) => Promise<string>;
   cancelCindyMakeTask: (runId: string) => Promise<{ success: boolean }>;
 
+  canRevealChatFile: (filePath: string) => Promise<boolean>;
+
   /**
    * Reveal a file in the OS file manager (Explorer / Finder). Accepts either
    * an `xdt-image://` URL (resolved on the main side) or an absolute file
@@ -3956,6 +3958,7 @@ interface ElectronAPI {
   showItemInFolder: (params: {
     url?: string;
     filePath?: string;
+    chatFile?: boolean;
   }) => Promise<{ success: boolean; error?: string }>;
 
   /** Copy an in-memory PNG export to the local native clipboard. */
@@ -4621,6 +4624,11 @@ interface ElectronAPI {
     get(): Promise<import('../shared/buddyWorkspaceSettings').BuddyWorkspaceSettingsState>;
     choose(): Promise<import('../shared/buddyWorkspaceSettings').BuddyWorkspaceSettingsState>;
     reset(): Promise<import('../shared/buddyWorkspaceSettings').BuddyWorkspaceSettingsState>;
+  };
+  engineRoot: {
+    get(): Promise<string>;
+    choose(): Promise<string>;
+    reset(): Promise<string>;
   };
   projectsRoot: {
     get(): Promise<import('../shared/projectsRoot').ProjectsRootState>;
@@ -5681,6 +5689,8 @@ interface ElectronAPI {
     commit: (
       params: import('@/lib/gitReview.types').ReviewCommitRequest,
     ) => Promise<import('@/lib/gitReview.types').ReviewCommitResult>;
+    previewLocalMerge?: (params: import('../shared/gitReviewWire').LocalMergeRequest) => Promise<import('../shared/gitReviewWire').LocalMergeResult>;
+    localMerge?: (params: import('../shared/gitReviewWire').LocalMergeRequest & { lease: string }) => Promise<import('../shared/gitReviewWire').LocalMergeResult>;
     push: (params: {
       sessionId: string;
       confirmForce?: import('@/lib/gitReview.types').ReviewPushConfirmForce;
@@ -6376,7 +6386,7 @@ interface ElectronAPI {
     messages: {
       historyView: (
         sessionId: string,
-        opts?: { before?: string | null; lazyDetails?: boolean },
+        opts?: { before?: string | null; lazyDetails?: boolean; retryPending?: boolean },
       ) => Promise<
         import('@cindy/maker-shared/message-window').HistoryViewPage<
           import('@/lib/ccAgent.types').Message
@@ -6978,6 +6988,7 @@ interface ElectronAPI {
     /** token-only 后置刷新：safeStorage write/remove 完成后调用，消除竞态窗口。 */
     refreshCustomMcpCodex: () => Promise<{ ok: true }>;
     authorizeCustomMcp: (config: Pick<import('../shared/customMcp').CustomMcpConfig, 'id' | 'url' | 'transport'>) => Promise<boolean>;
+    disconnectCustomMcp: (mcpId: string) => Promise<boolean>;
     listMcpDuplicates: () => Promise<import('../shared/customMcp').McpDuplicateReport>;
     chooseMcpDuplicate: (input: { id: string; choice: import('../shared/customMcp').McpDuplicateChoice | null }) => Promise<{ ok: true }>;
     /** 自定义 MCP 变更广播订阅（返回 off）。 */

@@ -32,7 +32,7 @@ import { runSessionImportTransaction } from '../worker/opHandlers/sessionImportT
 import { commitGoalEdit } from '../../goal-host/goalEditCore.js';
 import { runGoalEditTransaction } from '../worker/opHandlers/goalEditTx.js';
 import { runTaskTagsTransaction } from '../worker/opHandlers/taskTagsTx.js';
-import { insertTaskImageRefs } from '../worker/opHandlers/taskImageRefsCore.js';
+import { copyForkedImageRefs, insertTaskImageRefs } from '../worker/opHandlers/taskImageRefsCore.js';
 import { recordMediaSpend } from '../worker/opHandlers/mediaSpendTx.js';
 import { writeVideoSettlement, updateVideoSettlementTurn, videoSettlementFromRow } from '../worker/opHandlers/videoSettlementTx.js';
 import { planGatewayVideoSettlementWrite } from '../../usage/gatewayVideoSettlementRecord.js';
@@ -147,6 +147,7 @@ const runPruneCompanionHotWindow = ${runPruneCompanionHotWindow.toString()};
 const runSessionImportTransaction = ${runSessionImportTransaction.toString()};
 const runTaskTagsTransaction = ${runTaskTagsTransaction.toString()};
 const insertTaskImageRefs = ${insertTaskImageRefs.toString()};
+const copyForkedImageRefs = ${copyForkedImageRefs.toString()};
 const recordMediaSpend = ${recordMediaSpend.toString()};
 const planGatewayVideoSettlementWrite = ${planGatewayVideoSettlementWrite.toString()};
 const videoSettlementFromRow = ${videoSettlementFromRow.toString()};
@@ -1558,13 +1559,14 @@ function sessionsSetTerminalStatus(readyDb, args) {
     throw Object.assign(new Error('invalid archivedAt'), { code: 'INVALID_ARGS' });
   }
   return readyDb.transaction(() => {
+    const now = Date.now();
     const guard = payload.projectGuard;
     if (guard && !readyDb.prepare(PROJECT_ARCHIVE_GUARD_SQL).get(
       sessionId, guard.workingDir, guard.projectDir, guard.workspaceKind, guard.remoteHostId, 'active',
     )) throw Object.assign(new Error('Project task changed'), { code: 'PRECONDITION_FAILED' });
     if (payload.idleArchiveCutoff !== undefined && (status !== 'archived'
       || typeof payload.idleArchiveCutoff !== 'number' || !Number.isFinite(payload.idleArchiveCutoff)
-      || !readyDb.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, payload.idleArchiveCutoff))) {
+      || !readyDb.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, payload.idleArchiveCutoff, now))) {
       throw Object.assign(new Error('Task is no longer idle'), { code: 'PRECONDITION_FAILED' });
     }
     if (payload.botGroupIdleCutoff !== undefined && (status !== 'archived'
@@ -1595,7 +1597,6 @@ function sessionsSetTerminalStatus(readyDb, args) {
     if (existing.source === 'bot' && !readyDb.prepare(TASK_LIST_BOT_LANE_SQL).get(sessionId)) throw Object.assign(new Error('Bot sessions must use Bot lifecycle: ' + sessionId), { code: 'PRECONDITION_FAILED' });
     if ((status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId))
         || readyDb.prepare(ATTACHED_OWNED_REMOTE_WORKER_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
-    const now = Date.now();
     if (existing.source === 'bot') {
       readyDb.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'group'").run(now, sessionId);
     }
@@ -2576,6 +2577,7 @@ function forkSession(readyDb, args) {
       );
     }
     insertBatch.flush();
+    copyForkedImageRefs(readyDb, sourceSessionId, newSessionId, sourceMessages);
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
       const markerCreatedAt = newSession.source === 'side-chat'

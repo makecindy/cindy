@@ -587,6 +587,118 @@ test('availability acceptance needs the same lease on return', async () => {
   await assert.rejects(pending);
 });
 
+test('leases exposes read-only access, model, deadlines, and standby flags without leaking token or proofId', async () => {
+  const f = fixture();
+  f.state.approval.proofId = 'secret-proof-id-xyz';
+  await f.send({ sessionId: 'main', standby: { ...standby, limit: 2 } });
+  await f.send({ sessionId: 'anchor-only', standby: { agentKind: 'claude-code', limit: null, only: true } });
+  await f.admit();
+
+  const rows = f.api.leases();
+  assert.equal(rows.length, 3);
+  const mainRow = rows.find(r => r.sessionId === 'main') as Record<string, unknown> | undefined;
+  const onlyRow = rows.find(r => r.sessionId === 'anchor-only') as Record<string, unknown> | undefined;
+  const childRow = rows.find(r => r.sessionId === 'child') as Record<string, unknown> | undefined;
+  assert.ok(mainRow && onlyRow && childRow);
+
+  assert.equal(Object.isFrozen(mainRow), true);
+  assert.deepEqual(mainRow.access, { shareId: 'share', memberId: 'member', providerId: 'provider' });
+  assert.equal(Object.isFrozen(mainRow.access), true);
+  assert.equal(mainRow.model, 'model');
+  assert.equal(mainRow.wallUntil, f.state.wall + 1_800_000);
+  assert.equal(mainRow.monoUntil, f.state.mono + 1_800_000);
+  assert.equal(mainRow.standbyOnly, false);
+  assert.deepEqual(mainRow.standby, { only: false, limit: 2, agentKind: 'codex' });
+  assert.equal(Object.isFrozen(mainRow.standby), true);
+
+  assert.equal(onlyRow.standbyOnly, true);
+  assert.deepEqual(onlyRow.standby, { only: true, limit: null, agentKind: 'claude-code' });
+  assert.equal(childRow.standbyOnly, false);
+  assert.equal('standby' in childRow, false);
+
+  for (const row of [mainRow, onlyRow, childRow]) {
+    assert.equal('token' in row, false);
+    assert.equal('proofId' in row, false);
+    assert.equal('providerEpoch' in row, false);
+    assert.equal('controlEpoch' in row, false);
+    assert.equal('source' in row, false);
+    if (row.standby && typeof row.standby === 'object') {
+      assert.equal('token' in row.standby, false);
+      assert.equal('proofId' in row.standby, false);
+    }
+  }
+  assert.equal(JSON.stringify(rows).includes('secret-proof-id-xyz'), false);
+});
+
+test('locallyProven evaluates per-lease proof, fence, standby proofId, and caches proofs per call', async () => {
+  const f = fixture();
+  let proofCalls = 0;
+  const origProof = f.scope.proof;
+  f.scope.proof = (...args) => {
+    proofCalls++;
+    return origProof(...args);
+  };
+  const locallyProven = (target: string) => (f.api as unknown as { locallyProven(peer: string): boolean }).locallyProven(target);
+
+  assert.equal(locallyProven(peer), false);
+
+  await f.send({ sessionId: 'main' });
+  await f.send({ sessionId: 'second' });
+  proofCalls = 0;
+  assert.equal(locallyProven(peer), true);
+  assert.equal(proofCalls, 1);
+
+  f.state.fence = 'clean';
+  assert.equal(locallyProven(peer), false);
+  f.state.fence = 'pending_cleanup';
+  assert.equal(locallyProven(peer), false);
+  f.state.fence = 'unreadable';
+  assert.equal(locallyProven(peer), false);
+  f.state.fence = 'none';
+  assert.equal(locallyProven(peer), true);
+
+  f.state.online = false;
+  assert.equal(locallyProven(peer), false);
+  f.state.online = true;
+
+  f.state.approval.expiresAt = f.state.wall;
+  assert.equal(locallyProven(peer), false);
+  f.state.approval.expiresAt = 3_700_000;
+
+  f.state.approval.ownerDeviceId = 'other-owner';
+  assert.equal(locallyProven(peer), false);
+  f.state.approval.ownerDeviceId = owner;
+  assert.equal(locallyProven(peer), true);
+
+  f.state.approval.proofId = '';
+  assert.equal(locallyProven(peer), false);
+  f.state.approval.proofId = 'proof';
+  assert.equal(locallyProven(peer), true);
+
+  const mixed = fixture();
+  const mixedLocallyProven = (target: string) =>
+    (mixed.api as unknown as { locallyProven(peer: string): boolean }).locallyProven(target);
+  await mixed.api.applyAvailability(owner, { ...grant, sessionId: 'avail-only' }, { ...mixed.state.approval, proofId: undefined }, mixed.guard);
+  assert.equal(mixed.api.guestAccess(peer)?.providerId, 'provider');
+  assert.equal(mixedLocallyProven(peer), false);
+
+  await mixed.send({ sessionId: 'standby-slot', standby: { ...standby, only: true } });
+  assert.equal(mixedLocallyProven(peer), true);
+
+  mixed.state.approval.proofId = 'rotated-proof';
+  assert.equal(mixed.api.guestAccess(peer)?.providerId, 'provider');
+  assert.equal(mixedLocallyProven(peer), false);
+
+  mixed.state.approval.proofId = 'proof';
+  assert.equal(mixedLocallyProven(peer), true);
+  mixed.state.epoch = 'b';
+  assert.equal(mixedLocallyProven(peer), false);
+
+  mixed.state.epoch = 'a';
+  mixed.state.alive = false;
+  assert.equal(mixedLocallyProven(peer), false);
+});
+
 test('availability cannot send after losing the captured session', async () => {
   const f = fixture();
   await f.available();

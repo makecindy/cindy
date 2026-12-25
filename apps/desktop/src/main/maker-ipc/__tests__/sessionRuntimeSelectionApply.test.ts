@@ -530,6 +530,23 @@ describe('Pi account-pool model window selection', () => {
     expect(f.row.model).toBe(target);
   });
 
+  it('rebuilds the pending handoff again after an earlier model-window rebuild', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', {
+      finalWindow: 240_000,
+      switchBoundary: { role: 'context_rebuild', content: JSON.stringify({
+        reason: 'model-window-switch', consumed: false, handoff: 'previous rebuilt handoff', sourceAgentKind: 'pi',
+      }) },
+    });
+    f.prepareModelWindowSwitch.mockResolvedValue('rebuilt');
+    Object.assign(f.row, { sdkSessionId: null, contextTokens: 0, lastTurnEndedAt: 100 });
+    await expect(f.apply()).resolves.toMatchObject({ deferred: false });
+    expect(f.prepareModelWindowSwitch).toHaveBeenCalledWith(f.row.id, expect.objectContaining({
+      contextWindow: 240_000, rebuildFreshSwitchHandoff: true,
+    }));
+    expect(f.row.model).toBe(target);
+  });
+
   it.each([
     { resumed: true, consumed: false },
     { resumed: false, consumed: true },
