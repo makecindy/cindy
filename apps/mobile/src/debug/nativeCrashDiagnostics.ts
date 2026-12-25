@@ -487,7 +487,7 @@ export async function acknowledgeStoredCrashDiagnostics(
     try {
       const storage = getLaunchStorage();
       if (!storage) return;
-      const text = await storage.readAsync();
+      const text = storage.readSync();
       if (!text) return;
       const existing = parseLaunchJsCrashRecords(text, now);
       const updated = existing.map((item) =>

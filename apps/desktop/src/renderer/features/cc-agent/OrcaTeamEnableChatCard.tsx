@@ -8,7 +8,8 @@ import { Spinner } from '@/components/ui/spinner';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { cn } from '@/lib/utils';
 import { getWorkerCreationErrorMessage, remoteWorkerProjectFailure } from './collaborationErrors';
-import { OrcaTeamEngineMark } from './OrcaTeamEngineMark';
+import { orcaTeamEngineName } from './OrcaTeamEngineMark';
+import { WorkerModelSourceMark } from './WorkerModelSourceMark';
 import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
 import { getTeamEnableDisplay, orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from './orcaTeamEnableRun';
 import { useWorkerProjection } from './hooks/workerProjectionStore';
@@ -144,7 +145,12 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
                     <span aria-hidden>·</span>
                     {followsCompanion ? <span>{t('orca.teamChatCard.companionModel')}</span> : (
                       <>
-                        <OrcaTeamEngineMark kind={customConnection ? 'acp' : form.agent} name={customConnection ? member.modelLabel : pluginEngineName} />
+                        <WorkerModelSourceMark
+                          label={orcaTeamEngineName(customConnection ? 'acp' : form.agent, t('newChat.pluginEngines.genericName'),
+                            customConnection ? member.modelLabel : pluginEngineName)}
+                          agent={customConnection ? 'acp' : form.agent} providerId={form.providerId} modelId={form.model}
+                          agentDeviceId={form.agentDeviceId} taskDeviceId={form.executionDeviceId ?? run.leadDeviceId}
+                          routed={!!form.modelGroup} remote={!!form.agentDeviceId || !!form.executionDeviceId} />
                         {model && <span>{model}{effort && ` · ${t(`effortLevels.${effort}`, { defaultValue: effort })}`}</span>}
                       </>
                     )}

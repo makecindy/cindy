@@ -53,6 +53,8 @@ export interface GroupThreadListTabState {
 }
 
 export interface DmThreadTabState {
+  focusMessageId?: string;
+  focusNonce?: number;
   botId: string;
   rootSessionId: string;
   rootClientId: string;
@@ -96,6 +98,8 @@ export function hydrateDmThreadTabState(raw: unknown): DmThreadTabState {
   return {
     botId: typeof obj.botId === 'string' ? obj.botId : '',
     rootSessionId: typeof obj.rootSessionId === 'string' ? obj.rootSessionId : '',
+    ...(typeof obj.focusMessageId === 'string' && obj.focusMessageId && typeof obj.focusNonce === 'number'
+      ? { focusMessageId: obj.focusMessageId, focusNonce: obj.focusNonce } : {}),
     rootClientId: typeof obj.rootClientId === 'string' ? obj.rootClientId : '',
     ...(typeof obj.threadSessionId === 'string' && obj.threadSessionId
       ? { threadSessionId: obj.threadSessionId }

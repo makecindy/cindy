@@ -356,18 +356,38 @@ describe('createWorktree naming authority', () => {
     ]);
   });
 
-  it('bounds checkout commands so a stalled background fetch cannot hold queue capacity forever', async () => {
+  it('allows a slow background full checkout to finish after 120s and still bounds real timeouts', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { GitExecError } = await import('../worktree/gitExec');
     const previousGit = gitExecMock.getMockImplementation()!;
-    const timeouts: number[] = [];
-    const failures: Array<() => void> = [];
+    const checkoutTimeouts = new Map<string, { selective?: number; full?: number }>();
+    const probeTimeouts: Array<number | undefined> = [];
+    const timeoutError = (args: string[]) => new GitExecError({
+      args,
+      exitCode: null,
+      stdout: '',
+      stderr: 'checkout timed out after process cleanup',
+      timedOut: true,
+    });
     gitExecMock.mockImplementation((args: string[], cwd?: string, opts?: { timeoutMs?: number }) => {
+      if (args[0] === 'ls-tree' || (args[0] === 'config' && args.includes('core.sparseCheckout'))) {
+        probeTimeouts.push(opts?.timeoutMs);
+      }
       if (args[0] === 'ls-tree') return { stdout: 'AGENTS.md\n', stderr: '' };
       if (args[0] === 'checkout') {
-        expect(opts?.timeoutMs).toBe(120_000);
-        if (args.includes(':(exclude).sivi') && failures.length < 2) {
-          return new Promise((_resolve, reject) => {
-            failures.push(() => reject(new Error('checkout timed out after process cleanup')));
-            timeouts.push(opts!.timeoutMs!);
+        const name = path.basename(cwd ?? '');
+        const phase = args.includes('AGENTS.md') ? 'selective' : 'full';
+        const recorded = checkoutTimeouts.get(name) ?? {};
+        recorded[phase] = opts?.timeoutMs;
+        checkoutTimeouts.set(name, recorded);
+        if (phase === 'full' && name !== 'after-timeout') {
+          const durationMs = name === 'slow-success' ? 180_000 : Number.POSITIVE_INFINITY;
+          const limitMs = opts?.timeoutMs ?? 0;
+          return new Promise((resolve, reject) => {
+            setTimeout(() => {
+              if (durationMs > limitMs) reject(timeoutError(args));
+              else resolve({ stdout: '', stderr: '' });
+            }, Math.min(durationMs, limitMs));
           });
         }
       }
@@ -375,18 +395,47 @@ describe('createWorktree naming authority', () => {
     });
 
     try {
+      await expect(create('slow-success', 'slow-success')).resolves.toMatchObject({
+        ok: true,
+        meta: { backgroundCheckoutPending: true },
+      });
+      let slowOutcome: 'ready' | 'failed' | undefined;
+      const slowReady = manager.ensureBackgroundCheckoutReady('slow-success').then(
+        () => { slowOutcome = 'ready'; },
+        () => { slowOutcome = 'failed'; },
+      );
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(slowOutcome).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await slowReady;
+      expect(slowOutcome).toBe('ready');
+      expect(storeMap.get('slow-success')?.backgroundCheckoutPending).toBeUndefined();
+
       await expect(create('stalled-one', 'stalled-one')).resolves.toMatchObject({ ok: true });
       await expect(create('stalled-two', 'stalled-two')).resolves.toMatchObject({ ok: true });
-      expect(timeouts).toEqual([120_000, 120_000]);
       const next = create('after-timeout', 'after-timeout');
-      failures.forEach(fail => fail());
+      await vi.advanceTimersByTimeAsync(300_000);
       await expect(next).resolves.toMatchObject({ ok: true });
-      await manager.ensureBackgroundCheckoutReady('after-timeout');
-      await expect(manager.ensureBackgroundCheckoutReady('stalled-one')).rejects.toThrow('checkout timed out');
-      await expect(manager.ensureBackgroundCheckoutReady('stalled-two')).rejects.toThrow('checkout timed out');
-      expect(checkoutLease.release).toHaveBeenCalledTimes(3);
+      await expect(manager.ensureBackgroundCheckoutReady('after-timeout')).resolves.toBeUndefined();
+      await expect(manager.ensureBackgroundCheckoutReady('stalled-one')).rejects.toMatchObject({
+        message: expect.stringContaining('checkout timed out'),
+        timedOut: true,
+      });
+      await expect(manager.ensureBackgroundCheckoutReady('stalled-two')).rejects.toMatchObject({
+        message: expect.stringContaining('checkout timed out'),
+        timedOut: true,
+      });
+
+      expect(checkoutTimeouts.get('slow-success')).toEqual({ selective: 120_000, full: 300_000 });
+      expect(checkoutTimeouts.get('stalled-one')).toEqual({ selective: 120_000, full: 300_000 });
+      expect(checkoutTimeouts.get('stalled-two')).toEqual({ selective: 120_000, full: 300_000 });
+      expect(checkoutTimeouts.get('after-timeout')).toEqual({ selective: 120_000, full: 300_000 });
+      expect(probeTimeouts.length).toBeGreaterThan(0);
+      expect(probeTimeouts.every((timeout) => timeout === 120_000)).toBe(true);
+      expect(checkoutLease.release).toHaveBeenCalledTimes(4);
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
-      failures.forEach(fail => fail());
+      vi.useRealTimers();
     }
   });
 
