@@ -238,7 +238,9 @@ describe.skipIf(!binaryPath)(
           .poll(() => Boolean(releaseChild), { timeout: 30_000 })
           .toBe(true);
         expect(session.isTurnRunning()).toBe(true);
+        expect(session.isAwaitingBackgroundTasks()).toBe(true);
         await session.steer("BACKGROUND_STEER_CORRECTION");
+        expect(session.isAwaitingBackgroundTasks()).toBe(false);
         await expect
           .poll(() => correctionRequests, { timeout: 30_000 })
           .toBe(1);
@@ -248,6 +250,7 @@ describe.skipIf(!binaryPath)(
             timeout: 30_000,
           })
           .toBe(2);
+        expect(session.isAwaitingBackgroundTasks()).toBe(true);
         releaseChild!();
         releaseChild = undefined;
         await expect

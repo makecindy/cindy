@@ -33,6 +33,12 @@ describe('shared-task compatibility errors', () => {
       expect(sharedTaskErrorKey(Object.assign(new Error('remote control disabled'), { code }))).toBe(key);
       expect(sharedTaskErrorKey(new Error(`Error invoking remote method 'device-link:open-link': Error: [${code}] remote control disabled`))).toBe(key);
     });
+  it.each(['operation', 'join'] as const)('explains local device-link standby for %s instead of suggesting a retry', context => {
+    const standby = Object.assign(new Error('another instance owns the link'), { code: 'DEVICE_LINK_STANDBY' });
+    expect(sharedTaskErrorKey(standby, context)).toBe('settings.devices.standbyHint');
+    expect(sharedTaskErrorKey(new Error("Error invoking remote method 'shared-task:account': Error: [DEVICE_LINK_STANDBY] another instance owns the link"), context))
+      .toBe('settings.devices.standbyHint');
+  });
   it('does not infer a cause from arbitrary error text', () => {
     expect(sharedTaskErrorKey(new Error('NOT_FOUND NETWORK_ERROR'))).toBe('sharedTask.retry');
   });

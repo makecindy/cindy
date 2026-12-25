@@ -13,6 +13,7 @@ import { HtmlSnapshotReader } from '@/session/HtmlFileReader';
 import { HtmlPreviewLoading } from '@/session/HtmlPreviewLoading';
 import { HTML_BROWSER_CONTROL_SIZE } from '@/session/HtmlBrowserChrome.types';
 import { useHtmlSnapshot } from '@/session/useHtmlSnapshot';
+import { formatTransferProgress, formatTransferSize } from '@/session/transferProgress';
 import type { PrepareMobileHtmlPreview } from '@/session/mobileHtmlPreview';
 import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
 import { allowPlayNavigation, isPlayPreview, playCoveredScript, preparePlayShell, playSource } from './tapTapPlayPreview';
@@ -121,6 +122,7 @@ export function PluginWebPreview({ intent, deviceId, read, onClose, cover, minim
     return () => subscription.remove();
   }, [reloadReclaimed]);
   useEffect(() => { if (!minimized) reloadReclaimed(); }, [minimized, reloadReclaimed]);
+  const starting = player && !ready && !failed && !cover && snapshot.progress?.loaded ? snapshot.progress : undefined;
   const reclaim = () => {
     if (!minimized) return leavePlayer();
     reclaimed.current = true;
@@ -174,6 +176,13 @@ export function PluginWebPreview({ intent, deviceId, read, onClose, cover, minim
                 onNavigationStateChange={snapshot.onNavigationStateChange}
                 loading={<HtmlPreviewLoading title={title} poster={poster} progress={snapshot.progress} />} />
             </View>}
+            {starting && !missing && <View pointerEvents="none" style={[styles.progressRow, {
+              bottom: insets.bottom + spacing.lg, left: insets.left + spacing.md, right: insets.right + spacing.md,
+            }]}>
+              <Text numberOfLines={1} style={[styles.progress, chrome, { color: colors.textSecondary }]}>
+                {(starting.total > 0 ? formatTransferProgress(starting) + ' · ' : '') + formatTransferSize(starting)}
+              </Text>
+            </View>}
             {missing && !failed && <View style={[styles.notice, {
               bottom: insets.bottom + spacing.sm, left: insets.left + spacing.md, right: insets.right + spacing.md,
               backgroundColor: colors.surfaceElevated, borderColor: colors.border,
@@ -201,6 +210,10 @@ const styles = StyleSheet.create({
   offscreen: { position: 'absolute', left: -100_000, top: 0 },
   notice: { position: 'absolute', flexDirection: 'row', alignItems: 'center', padding: spacing.sm,
     borderRadius: radius.container, borderWidth: StyleSheet.hairlineWidth },
+  progressRow: { position: 'absolute', alignItems: 'center' },
+  progress: { maxWidth: '100%', overflow: 'hidden', paddingHorizontal: spacing.md, paddingVertical: spacing.xs,
+    borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth, textAlign: 'center',
+    fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontVariant: ['tabular-nums'] },
   warning: { flex: 1, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   controls: { position: 'absolute', flexDirection: 'row', borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth },
   header: { flexDirection: 'row', alignItems: 'center', paddingLeft: spacing.lg, paddingRight: spacing.sm },
