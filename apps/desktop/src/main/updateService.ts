@@ -1480,12 +1480,13 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 
 function keepsInterruptedMacRecord(reason: string): boolean {
   if (process.platform !== 'darwin' || reason !== 'subagent_reclaim_unconfirmed'
-    || (inFlightCheck !== null && currentStatus !== 'ready') || !readyFilePath
-    || getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) === undefined) return false;
+    || !readyFilePath || getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) === undefined) return false;
+  const superseding = currentStatus === 'superseding';
+  if (inFlightCheck !== null && currentStatus !== 'ready' && !superseding) return false;
   const patchInfo = readInterruptedMacPatch();
   return patchInfo?.version === readyVersion
     && patchInfo?.fileName === path.basename(readyFilePath)
-    && setAsideMacArchive(readyFilePath);
+    && (superseding || setAsideMacArchive(readyFilePath));
 }
 
 function handleApplyFailure(reason: string): void {

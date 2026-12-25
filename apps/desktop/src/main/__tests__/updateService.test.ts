@@ -2958,6 +2958,35 @@ describe('app update forward-only policy', () => {
           await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
         });
 
+        it('keeps the interrupted record when a superseding download fails after the stop', async () => {
+          const { service: first, readInfo } = await prepareColdStart('cached', 'idle');
+          await boot(first);
+          const manifest = await fetchManifest();
+          fetchManifest.mockResolvedValue({ ...manifest, app: { ...manifest.app, version: '0.0.66' } });
+          const { DownloadError } = await import('../downloader/index');
+          let failDownload = () => {};
+          download.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+            failDownload = () => reject(new DownloadError('NETWORK', 'offline'));
+          }));
+          const check = first.checkForUpdate();
+          await vi.waitFor(() => expect(first.getUpdateStatus()).toBe('superseding'));
+          await retryWithoutConfirmedStop();
+          expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+          failDownload();
+          await expect(check).resolves.toBe('ready');
+          expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+          expect(fs.readFileSync(archive(), 'utf8')).toBe('update archive');
+          await expect(attemptAuto()).resolves.toMatchObject({ accepted: false });
+
+          fetchManifest.mockResolvedValue(manifest);
+          await restart();
+          expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+          await expect(attemptAuto()).resolves.toMatchObject({ accepted: false });
+          powerMonitorGetSystemIdleState.mockReturnValue('idle');
+          await vi.advanceTimersByTimeAsync(120_000);
+          expect(spawnProcess).not.toHaveBeenCalled();
+        });
+
         it('drops the record when the archive cannot be set aside', async () => {
           const prepared = await prepareColdStart('cached', 'idle');
           await boot(prepared.service);
