@@ -38,7 +38,6 @@ export function groupThreadVisualFixture(path: string, body: unknown) {
     const title = (body as { title?: string })?.title;
     if (!row || !title) throw new Error('Invalid topic rename');
     row.title = title;
-    row.revision++;
     return row;
   }
   if (path.includes('/messages/')) return messages.find(item => path.endsWith('/' + item.id));
