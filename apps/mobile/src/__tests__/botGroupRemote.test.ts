@@ -197,6 +197,13 @@ describe('parseBotGroupChatData', () => {
     expect(legacy.messages[0].canLock).toBe(true);
     expect(legacy.supportsTopicLockManagement).toBeUndefined();
     expect(parseBotGroupChatData(chatData({ supportsTopicLockManagement: 'true' }))?.supportsTopicLockManagement).toBeUndefined();
+
+    const renamable = { id: 'root', sequence: 1, kind: 'message', authorKind: 'user', authorName: 'Leo', content: '话题', createdAt: 1, canRenameTopic: true };
+    const renameDeclared = parseBotGroupChatData(chatData({ serverBacked: true, supportsTopicRename: true, supportsTopicRenameManagement: true, messages: [renamable] }))!;
+    expect(renameDeclared).toMatchObject({ supportsTopicRename: true, supportsTopicRenameManagement: true, messages: [{ canRenameTopic: true }] });
+    const renameLegacy = parseBotGroupChatData(chatData({ serverBacked: true, supportsTopicRename: true, messages: [renamable] }))!;
+    expect(renameLegacy.supportsTopicRename).toBe(true);
+    expect(renameLegacy.supportsTopicRenameManagement).toBeUndefined();
   });
   it.each(['AUTH_REQUIRED', 'private diagnostic', undefined])('preserves only allowlisted runtime failure codes from the computer: %s', runtimeFailureCode => {
     const data = chatData({ messages: [{ id: 'failure', sequence: 1, kind: 'notice', authorKind: 'system',

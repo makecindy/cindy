@@ -3,6 +3,17 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { toUint64StatId } from './pinnedDirectory.js';
+
+export interface ApprovedWindowsMaintenanceTarget {
+  configuredPhysicalPath: string;
+  configuredPhysicalStat: fs.BigIntStats;
+  physicalPath: string;
+  physicalStat: fs.BigIntStats;
+  missingSegments: string[];
+  assertCurrent(): void;
+  assertCreatedSegment(segment: string, identity: string): void;
+}
 
 type Handle = number | bigint;
 const liveDirectories = new WeakMap<object, Handle>();
@@ -82,14 +93,42 @@ function volumePath(native: ReturnType<typeof loadWindowsApi>, handle: Handle) {
   throw Error('Cannot identify maintenance volume');
 }
 
-export function openWindowsMaintenanceDirectory(directory: string, createFrom: number, writable: boolean, expected?: string, parent?: { path: string }) {
+function normalizeWindowsPath(value: string) {
+  return path.toNamespacedPath(path.resolve(value)).toLowerCase();
+}
+
+export function openWindowsMaintenanceDirectory(
+  directory: string,
+  createFrom: number,
+  writable: boolean,
+  expected?: string,
+  parent?: { path: string },
+  approved?: ApprovedWindowsMaintenanceTarget,
+  verifyParent?: () => void,
+  verifyChildSegment?: (segment: string, identity: string) => void,
+) {
   const native = api ??= loadWindowsApi();
   const handles: Handle[] = [];
   const close = () => { liveDirectories.delete(directoryPin); while (handles.length) native.close(handles.pop()!); };
   const directoryPin = { path: '', identity: '', close };
   try {
-    const root = path.parse(directory).root;
-    const segments = path.relative(root, directory).split(path.sep).filter(Boolean);
+    const target = approved
+      ? (approved.missingSegments.length ? path.join(approved.physicalPath, ...approved.missingSegments) : approved.physicalPath)
+      : directory;
+    const root = path.parse(target).root;
+    const segments = path.relative(root, target).split(path.sep).filter(Boolean);
+    const effectiveCreateFrom = approved ? approved.missingSegments.length : createFrom;
+    const firstCreatedIndex = segments.length - effectiveCreateFrom;
+    const expectedRootPath = approved ? normalizeWindowsPath(approved.configuredPhysicalPath) : undefined;
+    const expectedRootIdentity = approved
+      ? approved.configuredPhysicalStat.dev + ':' + toUint64StatId(approved.configuredPhysicalStat.ino)
+      : undefined;
+    const expectedProbePath = approved ? normalizeWindowsPath(approved.physicalPath) : undefined;
+    const expectedProbeIdentity = approved
+      ? approved.physicalStat.dev + ':' + toUint64StatId(approved.physicalStat.ino)
+      : undefined;
+    let matchedRoot = !approved;
+    let matchedProbe = !approved;
     let current: Handle;
     let logical = parent?.path ?? root;
     if (parent) {
@@ -102,8 +141,22 @@ export function openWindowsMaintenanceDirectory(directory: string, createFrom: n
       handles.push(current);
     }
     const verify = () => {
+      verifyParent?.();
+      approved?.assertCurrent();
       const stat = fs.lstatSync(logical, { bigint: true });
-      if (!stat.isDirectory() || directoryIdentity(native, current) !== stat.dev + ':' + stat.ino) throw Error('Directory changed');
+      const currentIdentity = directoryIdentity(native, current);
+      if (!stat.isDirectory() || currentIdentity !== stat.dev + ':' + toUint64StatId(stat.ino)) throw Error('Directory changed');
+      if (approved) {
+        const normalized = normalizeWindowsPath(logical);
+        if (normalized === expectedRootPath) {
+          if (currentIdentity !== expectedRootIdentity) throw Error('Directory changed');
+          matchedRoot = true;
+        }
+        if (normalized === expectedProbePath) {
+          if (currentIdentity !== expectedProbeIdentity) throw Error('Directory changed');
+          matchedProbe = true;
+        }
+      }
     };
     verify();
     for (const [index, segment] of segments.entries()) {
@@ -113,7 +166,7 @@ export function openWindowsMaintenanceDirectory(directory: string, createFrom: n
       try {
         child = openChild(native, current, segment, directoryAccess, share, openExisting, openDirectoryNoFollow);
       } catch (error) {
-        if (index < segments.length - createFrom || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        if (index < segments.length - effectiveCreateFrom || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         verify();
         child = openChild(native, current, segment, directoryAccess, share, createNew, openDirectoryNoFollow);
       }
@@ -122,7 +175,14 @@ export function openWindowsMaintenanceDirectory(directory: string, createFrom: n
       current = child;
       logical = path.join(logical, segment);
       verify();
+      const currentIdentity = directoryIdentity(native, current);
+      if (approved && index >= firstCreatedIndex) {
+        approved.assertCreatedSegment(segment, currentIdentity);
+      } else if (verifyChildSegment) {
+        verifyChildSegment(segment, currentIdentity);
+      }
     }
+    if (!matchedRoot || !matchedProbe) throw Error('Directory changed');
     const identity = directoryIdentity(native, current);
     if (expected !== undefined && identity !== expected) throw Error('Backup directory authorization changed');
     if (writable) {
